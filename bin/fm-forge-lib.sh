@@ -508,6 +508,10 @@ fm_forge_provider_tools() {
     local|unknown)
       return 5
       ;;
+    unknown)
+      echo "FORGE_UNSUPPORTED"
+      return 1
+      ;;
     *)
       return 2
       ;;
