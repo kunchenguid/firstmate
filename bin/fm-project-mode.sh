@@ -28,6 +28,7 @@
 # Registry line format (data/projects.md):
 #   - <name> - <desc> (added <date>)                                 -> no-mistakes off fm/  (legacy default)
 #   - <name> [<mode>] - <desc> (added <date>)                        -> <mode> off fm/
+#   - <name> [<mode>] jj - <desc> (added <date>)       -> <mode> off (jj-managed)
 #   - <name> [<mode> +yolo] - <desc> (added <date>)                  -> <mode> on fm/
 #   - <name> [<mode> +yolo branch=<prefix>] - <desc> (added <date>)  -> <mode> <yolo> <prefix>
 #   - <name> [<mode> forge=gerrit] - <desc> (added <date>)           -> <mode> off, --forge gerrit
@@ -53,6 +54,11 @@
 #                          project as the remote-backed pipeline project it is.
 # yolo (orthogonal) = merge authority only: when on, firstmate merges green,
 #   in-scope work itself (AGENTS.md section 7).
+# jj (orthogonal) = the project's crew worktrees are jj-managed: bin/fm-brief.sh
+#   scaffolds `jj bookmark create` instead of `git checkout -b` because the
+#   project's AGENTS.md forbids raw git write commands. The token implies
+#   captain-side jjhouse provisioning and is ignored by this parser, so the
+#   emitted mode/yolo are unaffected.
 # branch=<prefix> (orthogonal) = overrides the "fm/" ship-branch prefix so a
 #   project's branch and PR do not read as firstmate-authored, e.g. for a
 #   third-party repo that does not use this tooling. Query it with
