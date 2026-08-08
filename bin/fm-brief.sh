@@ -840,6 +840,23 @@ esac
 RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exit 1
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES") || exit 1
 
+# jj-managed projects (registry token `jj` after the mode bracket) get a jj
+# branch step instead of `git checkout -b`: their AGENTS.md forbids raw git
+# write commands and jj is their version control. The token is documented in
+# the registry format header of data/projects.md, so firstmate records this
+# once per project instead of hand-patching every brief.
+JJ_MANAGED=0
+if [ -f "$FM_HOME/data/projects.md" ]; then
+  if grep -Eq "^\- $REPO \[[^]]*\] jj " "$FM_HOME/data/projects.md"; then
+    JJ_MANAGED=1
+  fi
+fi
+if [ "$JJ_MANAGED" = 1 ]; then
+  BRANCH_STEP="1. First action: create your branch. This repo is jj-managed (its AGENTS.md forbids raw git write commands): run \`jj bookmark create fm/$ID\`."
+else
+  BRANCH_STEP="1. First action: create your branch: \`git checkout -b fm/$ID\`"
+fi
+
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.${STATUS_FIRST_SHIP}
 
@@ -854,7 +871,7 @@ $SETUP_BASE
 The path check is authoritative: \`git rev-parse --git-dir\` and \`git rev-parse --git-common-dir\` can help inspect the repo, but they do not prove you are outside the primary checkout.
 If the top-level path is the primary checkout or not the worktree you were launched in, STOP - do not branch or commit here - append \`blocked [at=<epoch>]: launched in primary checkout, not an isolated worktree\` to the status file and stop.
 
-1. ${BRANCH_STEP_LEAD}reate your branch: \`git checkout -b $BRANCH_Q --\`$SETUP2
+$BRANCH_STEP$SETUP2
 
 # Rules
 $RULE1
