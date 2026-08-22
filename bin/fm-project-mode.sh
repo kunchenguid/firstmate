@@ -61,7 +61,9 @@
 #   emitted mode/yolo are unaffected. fm-brief.sh honours the token only when
 #   the jj/jjhouse tooling is on PATH, else it refuses the scaffold: a jj-managed
 #   project without that tooling has no runnable branch step (its AGENTS.md
-#   forbids the raw-git fallback), so no brief is emitted.
+#   forbids the raw-git fallback), so no brief is emitted. The generated brief
+#   also makes the worker verify the tooling in its own environment and report
+#   `blocked:` if it is missing there (mechanics in bin/fm-brief.sh).
 # branch=<prefix> (orthogonal) = overrides the "fm/" ship-branch prefix so a
 #   project's branch and PR do not read as firstmate-authored, e.g. for a
 #   third-party repo that does not use this tooling. Query it with
