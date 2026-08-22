@@ -1869,8 +1869,6 @@ detect_home_summary_publication() {
 # bash's dynamic scoping would let them overwrite a stamp held by a caller.
 local_phase && detect_local_tools
 if network_phase; then
-  forge_report_registry_refused || true
-  forge_report_unsupported || true
   __fm_timing_stamp=$(fm_timing_now_ms)
   # Authentication is checked for each registered supported forge. An unknown
   # origin is reported by the local pass, but must not suppress authentication
