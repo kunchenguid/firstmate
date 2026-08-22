@@ -59,8 +59,9 @@
 #   project's AGENTS.md forbids raw git write commands. The token implies
 #   captain-side jjhouse provisioning and is ignored by this parser, so the
 #   emitted mode/yolo are unaffected. fm-brief.sh honours the token only when
-#   the jj/jjhouse tooling is on PATH, else it warns and falls back to the git
-#   branch step.
+#   the jj/jjhouse tooling is on PATH, else it refuses the scaffold: a jj-managed
+#   project without that tooling has no runnable branch step (its AGENTS.md
+#   forbids the raw-git fallback), so no brief is emitted.
 # branch=<prefix> (orthogonal) = overrides the "fm/" ship-branch prefix so a
 #   project's branch and PR do not read as firstmate-authored, e.g. for a
 #   third-party repo that does not use this tooling. Query it with
