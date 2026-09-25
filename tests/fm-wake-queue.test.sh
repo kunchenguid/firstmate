@@ -1780,14 +1780,64 @@ test_main_is_never_told_to_drain_rows_only_the_branch_owns() {
   sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$err")
   generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$err")
   [ -n "$sequence" ] && [ -n "$generation" ] || fail "the released row was presented without an acknowledgement command"
-  grep -Fq 'queued wakes pending' "$err" || fail "guard stopped warning about a row main can actually drain"
+  ! grep -Fq 'queued wakes pending' "$err" \
+    || fail "the drain told main to drain the row it had just presented"
   ! grep -Fq 'wake rows held by the live supervision branch' "$err" \
     || fail "guard kept advising about a hold that was already released"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-presented.err" || fail "guard failed after the release"
+  grep -Fq '1 presented wake row(s) await acknowledgement' "$dir/guard-presented.err" \
+    || fail "guard went quiet about a presented row main still has to acknowledge"
   FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
     || fail "acknowledgement of the released row failed"
   [ ! -s "$state/.wake-queue" ] || fail "the acknowledged row stayed queued"
 
   pass "a branch-held row raises no queued-wake warning for main, and the same row is presented and acknowledged once the grant clears"
+}
+
+# A drain presents rows and leaves them queued until the post-handling
+# acknowledgement. Those rows are not undrained: a warning to drain them before
+# anything else contradicts the WAKE_ACK_REQUIRED line printed just above it, and
+# the guarded commands run while handling them repeated it. Only a row that
+# arrived after the presentation is undrained and still earns the warning.
+test_presented_rows_await_acknowledgement_not_a_drain() {
+  local dir state out err sequence generation
+  dir=$(make_case presented-rows-await-ack)
+  state="$dir/state"
+  printf 'window=test:fm-x\nkind=ship\n' > "$state/x.meta"
+  append_wake "$state" stale "fleet:w2:p3" "stale: fleet:w2:p3 (idle 400s, possible wedge, escalation 1)" \
+    || fail "stale append failed"
+  append_wake "$state" check "merge-poll" "check: merge landed" || fail "check append failed"
+
+  out="$dir/drain.out"
+  err="$dir/drain.err"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$err" || fail "drain failed: $(cat "$err")"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$err" || fail "drain printed no acknowledgement command"
+  ! grep -Fq 'queued wakes pending' "$err" \
+    || fail "the drain told main to drain the rows it had just presented"
+  ! grep -Fq 'await acknowledgement' "$err" \
+    || fail "the drain repeated its own acknowledgement instruction as a notice"
+
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-mid.err" || fail "guard failed mid-handling"
+  ! grep -Fq 'queued wakes pending' "$dir/guard-mid.err" \
+    || fail "a guarded command mid-handling told main to drain presented rows"
+  grep -Fq '2 presented wake row(s) await acknowledgement' "$dir/guard-mid.err" \
+    || fail "the guard dropped the reminder that presented rows still need acknowledgement"
+
+  append_wake "$state" signal "late-task" "signal: late arrival" || fail "late append failed"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-late.err" || fail "guard failed after a late arrival"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard-late.err" \
+    || fail "a row that arrived after the presentation must still earn the drain warning"
+
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$err")
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
+    || fail "acknowledgement failed"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-after.err" || fail "guard failed after acknowledgement"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard-after.err" \
+    || fail "the unpresented late row must keep its drain warning after the acknowledgement"
+  ! grep -Fq 'await acknowledgement' "$dir/guard-after.err" \
+    || fail "acknowledged rows were still reported as awaiting acknowledgement"
+  pass "presented rows are reported as awaiting acknowledgement, while an unpresented row still earns the drain warning"
 }
 
 # The pending-warning condition must also survive a queue nobody could read: a
@@ -3903,6 +3953,7 @@ test_branch_actor_keeps_its_grant_when_ps_cannot_inspect_the_host
 test_main_drain_excludes_rows_already_granted_to_branch
 test_branch_ack_commits_secondmate_stall_receipts
 test_main_is_never_told_to_drain_rows_only_the_branch_owns
+test_presented_rows_await_acknowledgement_not_a_drain
 test_uncountable_queue_still_raises_the_pending_alarm
 test_unconsumable_rows_are_retired_instead_of_wedging_the_queue
 test_branch_grant_refuses_rows_already_claimed_by_main

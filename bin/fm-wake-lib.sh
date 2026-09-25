@@ -3165,6 +3165,25 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   printf '%s\n' "$count"
 }
 
+# How many still-queued rows main has already presented and not yet
+# acknowledged: the rows named in main's presented set (state/.main-eligible-rows)
+# that remain in the queue. A drain would only present them again, so callers
+# report them as awaiting the WAKE_ACK_REQUIRED command rather than as undrained.
+# An absent, malformed, or unreadable set counts 0, which keeps callers on the
+# ordinary drain warning.
+fm_wake_main_presented_count() {  # [<main-rows-file>]
+  local rows=${1:-$STATE/.main-eligible-rows} count=''
+  [ -f "$FM_WAKE_QUEUE" ] || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$rows" 2>/dev/null || { printf '0\n'; return 0; }
+  count=$(awk -F '\t' -v seqs="$rows" '
+    BEGIN { while ((getline line < seqs) > 0) keep[line] = 1 }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in keep) { n++ }
+    END { print n + 0 }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null) || count=''
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  printf '%s\n' "$count"
+}
+
 # Print which of the given sequence numbers are still queued, one per line.
 # Read without the queue lock, like the count above, so it answers for a
 # caller that asks only after the actor that could consume those rows is done.
