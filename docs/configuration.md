@@ -16,6 +16,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
+| Local commit and log drafts | [Local text helper](#local-text-helper-configlocal-llmjson) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
 ## Local text helper (config/local-llm.json)
@@ -28,8 +29,7 @@ Create the private, gitignored `config/local-llm.json` under the effective `FM_H
 {"base_url":"http://llm-box:8000/v1","model":"nvidia/Qwen3.8-27B-NVFP4"}
 ```
 
-Run `bin/fm-local-llm.py commit-msg --repo <repository>` to draft from its staged diff, or pipe a diff to `commit-msg`.
-Run `bin/fm-local-llm.py summarise-log <log-file>` or pipe a log to `summarise-log`.
+Use `bin/fm-local-llm.py` to draft a conventional commit message from a diff or to summarise a test log; its command help owns the input forms and exact commands.
 The helper requires Python 3, sends requests without an API key, disables model thinking, and exits unsuccessfully without stdout when configuration or the endpoint is unavailable.
 
 ## FM_HOME
