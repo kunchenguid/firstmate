@@ -2839,9 +2839,9 @@ busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-fil
         return 0
       fi
       if [ "$(cat "$STATE/.stale-$key" 2>/dev/null || true)" != "$declared" ]; then
-        fm_wake_append stale "$win" "stale: $win" || exit 1
+        fm_wake_append stale "$win" "stale: $win (task=$task)" || exit 1
         printf '%s' "$declared" > "$STATE/.stale-$key"
-        wake "stale: $win"
+        wake "stale: $win (task=$task)"
       fi
       return 0
     fi
@@ -3475,7 +3475,7 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
     bounded=0
   fi
   if [ "$throttled" -ne 0 ]; then
-    reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $win}" "$dialog")
+    reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $win (task=$task)}" "$dialog")
     fm_wake_append stale "$win" "$reason" || exit 1
     stale_wait_record "$key"
   fi
@@ -5433,7 +5433,7 @@ EOF
               date +%s > "$ssf"
               triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
             else
-              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w}" "$dialog")
+              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w (task=$task)}" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
               stale_wait_record "$key"
               printf '%s' "$h" > "$sf"
@@ -5514,7 +5514,7 @@ EOF
               clear_write_tracking "$key"
               triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
             else
-              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w}" "$dialog")
+              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w (task=$task)}" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
               stale_wait_record "$key"
               printf '%s' "$h" > "$sf"
