@@ -866,6 +866,15 @@ Following a PR grants no ownership or authority to change it.
 Removing a follow stops only its direct notifications, not any task's existing monitoring.
 Removing the flag stops follow observation without deleting requests.
 
+
+## Shell history ignorespace (config/shell-history-ignorespace)
+
+The optional local, gitignored `config/shell-history-ignorespace` presence flag makes `bin/fm-spawn.sh` prefix every setup line and the launch source line it types into a pane shell with a single space.
+Shells and history tools that honor ignorespace, such as zsh `HIST_IGNORE_SPACE`, bash `HISTCONTROL=ignorespace`, and atuin, then keep those automated lines out of the operator's shell history.
+With the file absent, spawn sends the lines unchanged.
+Spawn reads the flag at each launch, so creating or removing it needs no restart.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## PR health monitor (config/pr-health-monitor)
 
 The optional local, gitignored `config/pr-health-monitor` presence flag opts this home into a mechanical monitor of the pull requests it owns.
