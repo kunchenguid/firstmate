@@ -373,6 +373,24 @@ fm_control_claude_resumable_session() {  # <claude-root> <recorded-harness> <rec
   return 1
 }
 
+# The flag that starts a harness on a NEW session whose id the caller chose,
+# then the agent label that harness's Herdr integration reports, tab-separated;
+# nothing for a harness without one.
+#
+# The other half of the failure above: a harness that relaunches fresh into a
+# pane whose Herdr registration outlived its agent keeps that pane bound to the
+# OLD session, so Herdr shows the old session's identity and idle time for the
+# new agent. Choosing the new id up front lets the caller move the binding to
+# it before launch (bin/backends/herdr.sh's
+# fm_backend_herdr_pane_rebind_agent_session), and the replacement then reports
+# exactly that id (measured 2026-10-25: herdr 0.9.1, Claude Code 2.1.310).
+fm_control_relaunch_fresh_session_flag() {  # <harness>
+  case "${1-}" in
+    claude) printf -- '--session-id\tclaude' ;;
+  esac
+  return 0
+}
+
 # fm_control_backend_capable: fm_backend_capable (bin/fm-backend.sh), which
 # every production caller of this file has already sourced. A caller that has
 # not, such as a test reading these tables on their own, gets fm-backend.sh
