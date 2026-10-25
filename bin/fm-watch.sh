@@ -4216,6 +4216,10 @@ while :; do
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   watcher_beat_touch
 
+  # Snapshot the window->meta index once per cycle (bin/fm-backend.sh) so the
+  # many per-window lookups below stop rescanning every meta file each time.
+  fm_backend_meta_index_build "$STATE"
+
   # Opt-in fleet activity ledger (docs/fleet-ledger.md): pick up newly appended
   # status lines before this cycle can exit on a wake. Off costs one file test.
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" capture || true
