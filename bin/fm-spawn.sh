@@ -386,6 +386,10 @@
 #   local secondmate home passes `--root` so its slot comes from a pool outside
 #   the Firstmate home and is a worktree of that home's own clone, never
 #   another home's (bin/fm-wake-lib.sh's fm_treehouse_spawn_root owns the choice).
+#   The same check refuses a worktree (or home) that another task of this home
+#   still records with a positively alive agent endpoint, naming the owning task;
+#   only a positively alive endpoint vetoes, and the calling task's own record
+#   (relaunch) never counts.
 #   That placement is proven only at launch. Every ship or scout therefore
 #   receives `FM_TASK_ID=<task-id>` before launch, on the same backend-specific
 #   environment channel as GOTMPDIR. Tracked primary hooks use that marker to
