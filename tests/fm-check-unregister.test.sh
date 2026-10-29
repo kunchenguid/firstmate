@@ -115,21 +115,39 @@ test_empty_id_and_empty_state_refuse_without_stray_rm() {
   assert_present "$canary_sibling" "bad state override deleted a sibling"
   assert_rm_not_invoked "$log"
 
-  write_registered_check "$home" override-empty
-  status=0
-  : > "$log"
-  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE='' \
-    "$UNREGISTER" override-empty >"$out" 2>"$err" || status=$?
-  expect_code 1 "$status" "unregister with explicitly empty state override"
-  assert_contains "$(cat "$err")" "state directory is unavailable" \
-    "empty state override refusal used the wrong stderr"
-  assert_present "$home/state/override-empty.check.sh" \
-    "empty state override deleted the home state check"
-  assert_present "$home/state/override-empty.check-trust" \
-    "empty state override deleted the home state trust binding"
-  assert_rm_not_invoked "$log"
-
   pass "empty id or missing state dir refuses loudly and never rms a stray path"
+}
+
+# An empty FM_STATE_OVERRIDE means unset, exactly as fm-check-register.sh reads
+# it, so a check registered under that environment can also be retired.
+test_empty_state_override_means_home_state() {
+  local home out err status sibling
+  home=$(make_home override-empty)
+  out="$home/out.txt"
+  err="$home/err.txt"
+  sibling="$home/state/keep.check.sh"
+  printf 'sibling\n' > "$sibling"
+  chmod 0700 "$sibling"
+  cat > "$home/state/override-empty.check.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'custom-ready\n'
+SH
+  chmod 0700 "$home/state/override-empty.check.sh"
+  FM_HOME="$home" FM_STATE_OVERRIDE='' "$REGISTER" override-empty >/dev/null \
+    || fail "register refused an empty state override"
+  assert_present "$home/state/override-empty.check-trust" \
+    "register with an empty override did not bind trust under the home state"
+
+  status=0
+  FM_HOME="$home" FM_STATE_OVERRIDE='' \
+    "$UNREGISTER" override-empty >"$out" 2>"$err" || status=$?
+  expect_code 0 "$status" "unregister with an empty state override"
+  assert_absent "$home/state/override-empty.check.sh" \
+    "empty state override left the home state check in place"
+  assert_absent "$home/state/override-empty.check-trust" \
+    "empty state override left the home state trust binding in place"
+  assert_present "$sibling" "empty state override removed a sibling check"
+  pass "an empty state override retires the check from the home state, like register"
 }
 
 test_happy_path_removes_only_check_and_trust() {
@@ -194,5 +212,6 @@ test_unsafe_hardlink_or_symlink_is_refused() {
 }
 
 test_empty_id_and_empty_state_refuse_without_stray_rm
+test_empty_state_override_means_home_state
 test_happy_path_removes_only_check_and_trust
 test_unsafe_hardlink_or_symlink_is_refused
