@@ -113,6 +113,10 @@ case "$1 $2" in
     fi
     exit 0
     ;;
+  "worktree rm")
+    touch "$DIR/worktree-removed"
+    exit 0
+    ;;
   "terminal send")
     if [ -n "${FM_TEST_ORCA_LOG:-}" ]; then
       prev=
