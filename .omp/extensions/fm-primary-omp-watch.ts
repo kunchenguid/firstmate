@@ -158,6 +158,9 @@ const armReadyTimeoutMs = positiveInteger(
 );
 const hostReadyTimeoutMs = Math.max(armReadyTimeoutMs, 30000);
 const armRetireTimeoutMs = positiveInteger("FM_WATCH_ARM_RETIRE_TIMEOUT_MS", 1000);
+// One replay delivers at most this many distinct wakes, matching the eight-line
+// cap hostWakeMessage applies to one host close.
+const replayActionableLimit = 8;
 const repairOnlyHint = "call fm_watch_arm_omp again only after a later notification says the cycle is missing, failed, or unhealthy";
 const shuttingDownMessage = "watcher: not armed - omp session is shutting down";
 
@@ -730,6 +733,40 @@ export default function (pi: ExtensionAPI) {
     owner.cleanupTimer = timer;
   }
 
+  // A replay can carry one wake many times: an undrained notification stays
+  // pending across every arm and is persisted with each replacement, so the
+  // accumulated copies are byte-identical. Deliver each identical message once,
+  // keeping the earliest record (its predecessor is the arm this batch
+  // replaced), and cap one replay at replayActionableLimit distinct wakes.
+  // Only the replay/batch paths call this, so one notify is still one send.
+  function coalescePendingActionables(owner: SessionGeneration): void {
+    const seen = new Set<string>();
+    const distinct = owner.pendingActionables.filter((pending) => {
+      if (seen.has(pending.message)) return false;
+      seen.add(pending.message);
+      return true;
+    });
+    const keep = new Set(
+      distinct.slice(-replayActionableLimit).map((pending) => pending.token),
+    );
+    for (const pending of owner.pendingActionables.slice()) {
+      if (keep.has(pending.token)) continue;
+      try {
+        finishPendingActionable(owner, pending);
+      } catch (error) {
+        // Keep the record rather than drop a wake: a replay may deliver it
+        // twice, but losing it is worse.
+        const detail = error instanceof Error ? error.message : String(error);
+        if (owner.cleanupFailure === detail) continue;
+        owner.cleanupFailure = detail;
+        surfaceFailure(
+          owner,
+          `watcher: FAILED - omp extension could not clear a replayed replacement-session actionable wake\n${detail}`,
+        );
+      }
+    }
+  }
+
   async function processPendingActionables(owner: SessionGeneration): Promise<void> {
     if (!generationIsLive(owner) || owner.restoring || owner.pendingActionables.length === 0) return;
     owner.restoring = true;
@@ -843,6 +880,7 @@ export default function (pi: ExtensionAPI) {
   const receiveReplacementActionable: ReplacementActionableReceiver = (pending) => {
     if (!generationIsLive(generation)) return;
     enqueuePendingActionable(generation, pending);
+    coalescePendingActionables(generation);
     void processPendingActionables(generation);
   };
 
@@ -1092,6 +1130,7 @@ export default function (pi: ExtensionAPI) {
     for (const actionable of [...pending, ...inProcessPending]) {
       enqueuePendingActionable(owner, actionable);
     }
+    coalescePendingActionables(owner);
     if (owner.pendingActionables.length > 0) {
       if (loadFailure) surfaceFailure(owner, loadFailure);
       const armResult = startArm(owner, owner.pendingActionables[0].predecessorArmPid);
