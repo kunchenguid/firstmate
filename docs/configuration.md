@@ -619,7 +619,8 @@ Task meta records `backend=` only for a non-default backend; an absent `backend=
 - A t3code task additionally records `t3_thread_id=` and `t3_project_id=`, with `window=fm-<id>` kept as the shared firstmate alias.
 
 - A tern task additionally records `tern_session_id=`, `tern_tab_id=`, and `tern_block_id=`.
-- An hc task additionally records `hc_session=` and `hc_terminal=`, with `window=<hc_session>:<hc_terminal>`.
+- An hc task additionally records `hc_session=` and `hc_terminal=`, with `window=<hc_session>:<hc_terminal>`, and `hc_core=` when its core reports an id.
+- A crewmate or scout Claude task records `claude_session_id=`, the conversation id its launch passed to `--session-id`, which a move to another backend resumes ([`agent-control.md`](agent-control.md#moving-a-task-to-another-backend)).
 
 ### Task selectors
 

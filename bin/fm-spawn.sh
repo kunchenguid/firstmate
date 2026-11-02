@@ -506,9 +506,10 @@
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
 #                  supplies its own trailing space, empty never used)
-#     __CLAUDESESSION__ --resume <id> on a move whose old Claude agent's
-#                  session fm-control captured and whose transcript exists
-#                  (supplies its own trailing space), empty otherwise
+#     __CLAUDESESSIONARGS__ --session-id <id> for a new Claude conversation,
+#                  or --resume <id> on a move that continues the recorded one
+#                  (the Claude conversation identity block below; supplies its
+#                  own trailing space, empty for a secondmate or a raw launch)
 #     __CLAUDESETTINGS__ the single claude --settings value: a quoted inline
 #                  JSON object for a crewmate or scout, or a quoted path to
 #                  state/<task-id>.claude-settings.json for a secondmate
@@ -2861,7 +2862,7 @@ launch_template() {
   # project and fetched content. A persistent secondmate receives its own
   # supervisor contract instead, so this task-worker statement does not apply.
   claude)
-    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS____CLAUDESESSION__--settings __CLAUDESETTINGS__ '
+    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS____CLAUDESESSIONARGS__--settings __CLAUDESETTINGS__ '
     if [ "$kind" != secondmate ]; then
       printf '%s' "--append-system-prompt '$(spawn_claude_task_channel_statement)' "
     fi
@@ -3554,6 +3555,28 @@ muse_credential_present() {
   [ -s "$auth" ] || muse_worker_meta_api_key_present
 }
 
+# claude_session_id_valid: whether <id> is a lowercase UUID, the form a task
+# record keeps for Claude's --session-id and --resume flags.
+claude_session_id_valid() {  # <id>
+  case "$1" in
+    ????????-????-????-????-????????????) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *[!0-9a-f-]*) return 1 ;;
+  esac
+}
+
+# claude_new_session_id: a fresh random UUID for a new Claude conversation, or
+# nothing (status 1) when this host has no UUID source.
+claude_new_session_id() {
+  local id
+  id=$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]') || id=
+  claude_session_id_valid "$id" || id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) || id=
+  claude_session_id_valid "$id" || return 1
+  printf '%s' "$id"
+}
+
 # relaunch_resume_args: the launch arguments that keep a RELAUNCH bound to the
 # agent session this endpoint's runtime already reports, so the runtime's own
 # status authority survives the replacement.
@@ -3584,29 +3607,6 @@ muse_credential_present() {
 # agent, a stale one, a malformed reference - degrades to that same
 # fresh-session launch rather than refusing, because nothing here is a safety
 # property; it preserves a display and supervision signal.
-claude_session_id_valid() {  # <id>
-  case "$1" in
-    ????????-????-????-????-????????????) ;;
-    *) return 1 ;;
-  esac
-  case "$1" in
-    *[!0-9a-f-]*) return 1 ;;
-  esac
-}
-
-# claude_session_transcript_present: whether Claude saved <id>'s conversation in
-# the store this launch uses, so --resume can find it. A missing transcript
-# (saving off, another account, a pruned store) falls back to a fresh session.
-claude_session_transcript_present() {  # <id>
-  local id=$1 store transcript
-  claude_session_id_valid "$id" || return 1
-  store=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-  for transcript in "$store"/projects/*/"$id".jsonl; do
-    [ -s "$transcript" ] && return 0
-  done
-  return 1
-}
-
 relaunch_resume_args() {  # <harness> <backend> <target>
   local harness=${1-} backend=${2-} target=${3-} identity agent ref flag
   [ "$backend" = herdr ] || return 0
@@ -7124,16 +7124,36 @@ fi
 META_WINDOW=$T
 [ "$BACKEND" = orca ] && META_WINDOW=$W
 [ "$BACKEND" = t3code ] && META_WINDOW=$W
-# A move continues the old Claude agent's conversation: bin/fm-control.sh
-# captures that agent's session id before stopping it and hands it over in
-# FM_CONTROL_CLAUDE_RESUME. Only a move resumes; an in-place relaunch replaces
-# an agent that may be confused or out of context, so it starts fresh from the
-# brief and the progress note.
-CLAUDE_SESSION_FLAG=
-if [ "$HARNESS" = claude ] && [ "$RAW_LAUNCH" = 0 ] && [ -n "$MOVE_FROM_BACKEND" ] \
-  && [ "$RELAUNCH_PRIOR_HARNESS" = claude ] && [ "$SPAWN_CONTROL_PARENT" = 1 ] \
-  && claude_session_transcript_present "${FM_CONTROL_CLAUDE_RESUME:-}"; then
-  CLAUDE_SESSION_FLAG="--resume $FM_CONTROL_CLAUDE_RESUME "
+# Claude conversation identity, through Claude's own --session-id and --resume
+# flags. A crewmate or scout Claude launch names its conversation with a fresh
+# id that the record keeps as claude_session_id. A move to another backend
+# resumes the recorded id, so the replacement continues the old agent's
+# conversation; an in-place relaunch replaces an agent that may be confused or
+# out of context, so it starts a new conversation from the brief and the
+# progress note. A move with no usable recorded id starts fresh and says so.
+CLAUDE_SESSION_ID=
+CLAUDE_SESSION_ARGS=
+if [ "$HARNESS" = claude ] && [ "$RAW_LAUNCH" = 0 ] && [ "$KIND" != secondmate ]; then
+  if [ -n "$MOVE_FROM_BACKEND" ]; then
+    claude_recorded_session=
+    [ "$RELAUNCH_PRIOR_HARNESS" != claude ] || claude_recorded_session=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
+    if claude_session_id_valid "$claude_recorded_session"; then
+      CLAUDE_SESSION_ID=$claude_recorded_session
+      CLAUDE_SESSION_ARGS="--resume $CLAUDE_SESSION_ID "
+    elif [ "$RELAUNCH_PRIOR_HARNESS" = claude ]; then
+      echo "notice: task $ID's record names no Claude session id, so the moved Claude agent starts a fresh conversation from the brief and the progress note" >&2
+    else
+      echo "notice: task $ID ran $RELAUNCH_PRIOR_HARNESS before the move, so the Claude replacement starts a fresh conversation from the brief and the progress note" >&2
+    fi
+  fi
+  if [ -z "$CLAUDE_SESSION_ID" ]; then
+    if CLAUDE_SESSION_ID=$(claude_new_session_id); then
+      CLAUDE_SESSION_ARGS="--session-id $CLAUDE_SESSION_ID "
+    else
+      CLAUDE_SESSION_ID=
+      echo "notice: this host has no UUID source (uuidgen or /proc/sys/kernel/random/uuid), so task $ID's Claude conversation is not recorded and a later move cannot resume it" >&2
+    fi
+  fi
 fi
 SPAWN_GEN="s$(date +%s).${BASHPID:-$$}.$RANDOM"
 SPAWN_META_PATH="$STATE/$ID.meta"
@@ -7152,7 +7172,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal hc_core home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
+      split("window endpoint_task_id worktree project harness kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal hc_core claude_session_id home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7244,6 +7264,7 @@ preserve_relaunch_meta() {
     echo "hc_terminal=$HC_TERMINAL"
     [ -z "$HC_CORE" ] || echo "hc_core=$HC_CORE"
   fi
+  [ -z "$CLAUDE_SESSION_ID" ] || echo "claude_session_id=$CLAUDE_SESSION_ID"
   if [ "$KIND" = secondmate ]; then
     echo "home=$PROJ_ABS"
     echo "projects=$SECONDMATE_PROJECTS"
@@ -7479,7 +7500,7 @@ case "$LAUNCH" in
   LAUNCH=${LAUNCH//__BRIEFDOORBELL__/"$(shell_quote "$brief_doorbell")"}
   ;;
 esac
-LAUNCH=${LAUNCH//__CLAUDESESSION__/$CLAUDE_SESSION_FLAG}
+LAUNCH=${LAUNCH//__CLAUDESESSIONARGS__/$CLAUDE_SESSION_ARGS}
 case "$LAUNCH" in
 *__CLAUDEADDDIRS__*)
   CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {

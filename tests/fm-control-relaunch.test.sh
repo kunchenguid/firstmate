@@ -3293,39 +3293,55 @@ test_control_move_refuses_before_stop_when_herdr_cannot_run() {
   pass "fm-control relaunch --backend herdr: refuses before the old agent stops when herdr cannot run"
 }
 
-test_control_move_resumes_the_claude_conversation() {
-  local dir out rc=0 agent sid=0f1e2d3c-4b5a-4697-8877-665544332211 launched
+test_control_move_resumes_the_recorded_claude_session() {
+  local dir out rc=0 sid=0f1e2d3c-4b5a-4697-8877-665544332211 launched
   dir=$(new_case control-move-resume rl96)
   add_ship_task "$dir" rl96 claude
+  printf 'claude_session_id=%s\n' "$sid" >> "$dir/home/state/rl96.meta"
   make_hc_stub "$dir"
-  # The running agent's own session record, as Claude keeps it per process.
-  set -m
-  ( cd "$dir/wt" && exec -a claude sleep 60 ) &
-  agent=$!
-  set +m
-  mkdir -p "$dir/user-home/.claude/sessions" "$dir/user-home/.claude/projects/p"
-  printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive"}\n' "$agent" "$sid" "$dir/wt" \
-    > "$dir/user-home/.claude/sessions/$agent.json"
-  printf '{"type":"user"}\n' > "$dir/user-home/.claude/projects/p/$sid.jsonl"
   out=$(run_control_hc "$dir" rl96 relaunch --backend hc --note "moved") || rc=$?
-  kill "$agent" 2>/dev/null || true
-  wait "$agent" 2>/dev/null || true
   expect_code 0 "$rc" "the move should succeed"$'\n'"$out"
   launched=$(cat "$dir/fake/hc/launched-command")
-  assert_contains "$launched" "--resume $sid" "a moved Claude agent must continue its own conversation"
-  pass "fm-control relaunch --backend hc: a moved Claude agent resumes its conversation"
+  assert_contains "$launched" "--resume $sid " "a moved Claude agent must continue the recorded conversation"
+  assert_not_contains "$launched" "--session-id" "a resumed conversation must not also be given a new id"
+  assert_not_contains "$out" "notice:" "a resumed move has nothing to report"
+  [ "$(meta_field "$dir" rl96 claude_session_id)" = "$sid" ] \
+    || fail "the moved record must keep the resumed session id, got $(meta_field "$dir" rl96 claude_session_id)"
+  pass "fm-control relaunch --backend hc: a moved Claude agent resumes the session id its record names"
 }
 
-test_control_move_without_a_session_record_starts_fresh() {
-  local dir out rc=0 launched
+test_control_move_without_a_recorded_session_starts_fresh_and_says_so() {
+  local dir out rc=0 launched sid
   dir=$(new_case control-move-fresh rl97)
   add_ship_task "$dir" rl97 claude
   make_hc_stub "$dir"
   out=$(run_control_hc "$dir" rl97 relaunch --backend hc --note "moved") || rc=$?
   expect_code 0 "$rc" "the move should succeed"$'\n'"$out"
   launched=$(cat "$dir/fake/hc/launched-command")
-  assert_not_contains "$launched" "--resume" "with no live session record the replacement starts fresh"
-  pass "fm-control relaunch --backend hc: without a live session record the replacement starts fresh"
+  assert_not_contains "$launched" "--resume" "with no recorded session id the replacement starts fresh"
+  assert_contains "$out" "notice: task rl97's record names no Claude session id" \
+    "a move that cannot resume must say so rather than start fresh silently"
+  sid=$(meta_field "$dir" rl97 claude_session_id)
+  case "$sid" in
+    ????????-????-????-????-????????????) ;;
+    *) fail "the fresh conversation's id must be recorded, got '$sid'" ;;
+  esac
+  assert_contains "$launched" "--session-id $sid " "the fresh conversation must start with the recorded id"
+  pass "fm-control relaunch --backend hc: without a recorded session id the replacement starts fresh with a notice"
+}
+
+test_in_place_relaunch_starts_a_new_claude_session() {
+  local dir out rc=0 old=0f1e2d3c-4b5a-4697-8877-665544332211 sid
+  dir=$(new_case inplace-claude-session rl95)
+  add_ship_task "$dir" rl95 claude
+  printf 'claude_session_id=%s\n' "$old" >> "$dir/home/state/rl95.meta"
+  out=$(run_control "$dir" rl95 relaunch --note "in place") || rc=$?
+  expect_code 0 "$rc" "the in-place relaunch should succeed"$'\n'"$out"
+  assert_no_grep "--resume $old" "$dir/fake/literal" "an in-place relaunch must not resume the old conversation"
+  sid=$(meta_field "$dir" rl95 claude_session_id)
+  [ -n "$sid" ] && [ "$sid" != "$old" ] || fail "an in-place relaunch must record a new session id, got '$sid'"
+  assert_grep "--session-id $sid " "$dir/fake/literal" "the replacement must start with the newly recorded id"
+  pass "fm-control relaunch: an in-place Claude relaunch starts and records a new conversation id"
 }
 
 test_hc_task_moves_back_to_herdr() {
@@ -3492,8 +3508,9 @@ test_aborted_move_closes_its_new_hc_terminal
 test_control_relaunch_moves_a_running_task_to_hc
 test_control_move_refuses_before_stop_when_hc_is_unreachable
 test_control_move_refuses_before_stop_when_herdr_cannot_run
-test_control_move_resumes_the_claude_conversation
-test_control_move_without_a_session_record_starts_fresh
+test_control_move_resumes_the_recorded_claude_session
+test_control_move_without_a_recorded_session_starts_fresh_and_says_so
+test_in_place_relaunch_starts_a_new_claude_session
 test_hc_task_moves_back_to_herdr
 test_move_to_hc_without_a_core_id_records_none
 test_aborted_hc_rebind_keeps_the_finished_terminal
