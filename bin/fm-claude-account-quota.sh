@@ -6,10 +6,12 @@
 #   fm-claude-account-quota.sh [--model <model>]
 #
 # Each entry is read with CLAUDE_CONFIG_DIR=<root> quota-axi --provider claude
-# --profile-only --json, `ordinary` meaning ~/.claude. Prints a
-# `claude-account-quota:` block of facts and never picks an account.
-# bin/fm-account-quota-lib.sh owns the read, the output rows, and the exit
-# codes; bin/fm-codex-account-quota.sh is the Codex counterpart.
+# --profile-only --json, `ordinary` meaning ~/.claude. A `token:<file>` entry
+# (a `claude setup-token` account) has no config root for that read, so it is
+# reported unmeasured without running quota-axi and without opening the token
+# file. Prints a `claude-account-quota:` block of facts and never picks an
+# account. bin/fm-account-quota-lib.sh owns the read, the output rows, and the
+# exit codes; bin/fm-codex-account-quota.sh is the Codex counterpart.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

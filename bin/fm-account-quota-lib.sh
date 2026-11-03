@@ -37,7 +37,10 @@
 #   runway's projectionConfidence, the default TOON's confidence column.
 #   Uncertainty names a failed or invalid read, quota-axi's own unknown or
 #   rate-limited state and reason, a missing <harness> row, or no applicable
-#   scope. A missing quota-axi prints `error: quota-axi not installed` in the
+#   scope. A Claude `token:<file>` entry is reported unmeasured without running
+#   quota-axi: --profile-only reads only a config root's credential file, and
+#   such an entry has no root, so the token file is never opened. A missing
+#   quota-axi prints `error: quota-axi not installed` in the
 #   block. Readings return 0. Returns 2, with one error, for a missing jq, an
 #   absent list, or a list that bin/fm-worker-account-lib.sh refuses, which is
 #   actionable, never selected around.
@@ -86,7 +89,18 @@ fm_account_quota_report() {
     root=$entry
     [ "$entry" != ordinary ] || root="${HOME:?HOME is required to measure the ordinary account}/.$harness"
     error=
-    if fm_run_timed "$seconds" env -u QUOTA_AXI_SNAPSHOT "$var=$root" \
+    case "$entry" in
+    token:*)
+      # --profile-only reads a config root's credential file, and a setup-token
+      # entry has none, so quota-axi has nothing to read and the token file is
+      # never opened here.
+      root=-
+      error="setup-token account has no config root for quota-axi to read"
+      ;;
+    esac
+    if [ -n "$error" ]; then
+      :
+    elif fm_run_timed "$seconds" env -u QUOTA_AXI_SNAPSHOT "$var=$root" \
         quota-axi --provider "$harness" --profile-only --json > "$work/snapshot.json" 2>/dev/null </dev/null; then
       fm_quota_json_valid < "$work/snapshot.json" || error="quota-axi returned an invalid snapshot"
     elif ! fm_quota_json_valid < "$work/snapshot.json"; then
