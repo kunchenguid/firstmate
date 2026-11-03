@@ -7,6 +7,8 @@
 # refreshed: 2026-12-03
 # fm-mail-check carries its measured sample plus the budget timeouts its
 # new .env budget cases wait out, pending a refresh from green CI.
+# fm-spawn-project-match carries a sample from a full CI run of the PR that
+# added it, before it reached main, pending a refresh from green CI.
 path	duration_ms
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
@@ -290,6 +292,7 @@ tests/fm-spawn-herdr-lease.test.sh	32302
 tests/fm-spawn-manual-pr-text.test.sh	6857
 tests/fm-spawn-orca-worktree.test.sh	51085
 tests/fm-spawn-pool-base-freshen.test.sh	149178
+tests/fm-spawn-project-match.test.sh	13444
 tests/fm-spawn-secondmate-pool.test.sh	3560
 tests/fm-spawn-worktree-settle.test.sh	9871
 tests/fm-startup-growth-check.test.sh	5106
