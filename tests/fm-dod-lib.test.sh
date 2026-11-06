@@ -631,6 +631,25 @@ test_pr_based_dod_draft_check_uses_gh_axi() {
   pass "PR-based DoD draft check uses gh-axi"
 }
 
+# Fast-path deliveries carry the worker's own test evidence and the
+# never-weaken-tests rule; the no-mistakes path reports through its pipeline.
+test_fast_path_dod_requires_test_evidence() {
+  local mode out
+  for mode in direct-PR local-only; do
+    out="$TMP_ROOT/dod-evidence-$mode.md"
+    fm_dod_block "$mode" dod-evidence-task > "$out"
+    assert_grep 'note [at=<epoch>]: verified: {command} -> {result}' "$out" \
+      "$mode: DoD must ask for a verified: evidence line"
+    assert_grep 'verified: Not run: {reason}' "$out" "$mode: DoD must allow an explicit not-run line"
+    assert_grep 'Never weaken, skip, or delete a test to make it pass' "$out" \
+      "$mode: DoD must forbid weakening tests"
+  done
+  out="$TMP_ROOT/dod-evidence-no-mistakes.md"
+  fm_dod_block no-mistakes dod-evidence-task > "$out"
+  assert_no_grep 'verified:' "$out" "no-mistakes DoD must stay unchanged"
+  pass "fast-path DoD requires a test-evidence line"
+}
+
 # A scout spawned on a named base keeps that base through promotion: the ship
 # instructions start from it and the PR targets it; local-only cannot carry it.
 test_promotion_keeps_the_recorded_base_branch() {
@@ -700,6 +719,7 @@ test_standalone_local_only_needs_project_ref
 test_non_done_lines_are_not_gated
 test_fenced_and_indented_captain_lines_are_not_intent
 test_pr_based_dod_draft_check_uses_gh_axi
+test_fast_path_dod_requires_test_evidence
 test_promotion_keeps_the_recorded_base_branch
 
 # The launch role is the generated text a worker receives. It must keep the

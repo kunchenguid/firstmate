@@ -781,6 +781,7 @@ If any captain call remains, ask firstmate to register the inventory and attest 
 If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.
 When the report is complete, append \`done [at=<epoch>]: {one-line conclusion}\` to the status file and stop.
 If your findings reveal work that should ship (e.g. you reproduced a bug and the fix is clear), say so in the report; firstmate may promote this task in place, and you would then receive mode-specific ship instructions as a follow-up message.
+If you found a project fact almost every contributor would need and the project's \`AGENTS.md\` lacks it, never write it; instead name it in one line under a \`Proposed AGENTS.md addition\` heading in the report, at most one per task, and firstmate relays it to the captain, who alone decides additions.
 EOF
 append_brief_include
 echo "scaffolded: $BRIEF (scout; replace {TASK} and {FIRSTMATE_SPEC})"
@@ -858,6 +859,7 @@ $WAIT_BLOCK$INBOX_SECTION
 # Project memory
 A project's \`AGENTS.md\` or \`CLAUDE.md\` is loaded into every agent session in that project, so edit it only to correct information that is factually wrong - including information your own change made wrong - and never to add knowledge because it is missing.
 A correction edits only the wrong text: do not run \`$FM_ROOT/bin/fm-ensure-agents-md.sh\`, create either file, or add sections, headings, or pointers alongside it.
+If you found a project fact almost every contributor would need and the project's \`AGENTS.md\` lacks it, never write it; instead name it in one \`note [at=<epoch>]: proposed AGENTS.md addition: {one line}\` status line, at most one per task, and firstmate relays it to the captain, who alone decides additions.
 
 $DOD
 EOF
