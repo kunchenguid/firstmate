@@ -10,9 +10,11 @@
 # prints the block on stdout with no trailing blank line. The caller validates the
 # mode; an unknown mode is refused rather than silently rendered as the pipeline
 # contract.
-# For local-only tasks, the first accepted done head is latched as exactly one
-# local_done_head= full commit id in the live task metadata. Observing done again
-# never changes that identity. Revised work needs a new task/approval record.
+# For local-only tasks, HEAD must be beyond the recorded base branch (or the
+# default branch) before its first accepted done is latched as exactly one
+# local_done_head= full commit id in the live task metadata. An unresolvable
+# base does not block readiness. Observing done again never changes that
+# identity. Revised work needs a new task/approval record.
 # The optional third argument is the task's full ship-branch name (a project's
 # registered prefix may replace the legacy `fm/` one); it defaults to `fm/<task-id>`
 # and is the immutable task branch rendered in every delivery contract.
