@@ -352,12 +352,14 @@ wait_for_file() {
 }
 
 # A blocking fixture's marker appears only after its runner launches, which
-# has no upper bound under load. Wait on the event instead of a fixed budget:
-# return once the marker exists, or fail once the runner exits without it.
+# can take long under load. Wait on the event rather than a short budget:
+# return once the marker exists, fail once the runner exits without it, and
+# fail after 300 seconds so a stuck launch cannot hang the suite.
 wait_for_runner_marker() {  # <marker> <runner-pid>
-  local file=$1 pid=$2
+  local file=$1 pid=$2 deadline=$((SECONDS + 300))
   while [ ! -s "$file" ]; do
     kill -0 "$pid" 2>/dev/null || { [ -s "$file" ]; return; }
+    [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 0.05
   done
 }

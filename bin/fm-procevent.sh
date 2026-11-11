@@ -1287,7 +1287,7 @@ cmd_start() {
     # launch. A recorded pid that is still alive may be a reused pid or a
     # deliberately reclaimed generation, so refuse rather than remove it.
     local stale_runner_pid=''
-    IFS= read -r stale_runner_pid < "$REG/$runner" 2>/dev/null || :
+    IFS= read -r stale_runner_pid 2>/dev/null < "$REG/$runner" || :
     case "$stale_runner_pid" in
       ''|*[!0-9]*|"$$") ;;
       *)
@@ -1767,8 +1767,10 @@ announce_source_once() {  # <marker> <generation> <key> <payload> [marker-record
 # consult the process group, so a deliberate `start` reclaims this - provided
 # the dead generation's reservation records can still be tidied, because that
 # tidy-up is only waived for a generation proven gone, and this one is not.
+# An extension source's start also refuses while the recorded pid is alive,
+# because its runner record names that pid.
 stranded_reused_pid_detail() {  # <source-id>
-  printf '%s' "its claim names a dead runner whose process group still has members, so reconcile preserves that claim and starts no replacement. Check that nothing is still polling the source, then reclaim it with: bin/fm-procevent.sh start $1 - that reclaims it provided the dead generation's reservation records can still be tidied, and otherwise refuses with: cannot claim source"
+  printf '%s' "its claim names a dead runner whose process group still has members, so reconcile preserves that claim and starts no replacement. Check that nothing is still polling the source, then reclaim it with: bin/fm-procevent.sh start $1 - that reclaims it provided the dead generation's reservation records can still be tidied, and otherwise refuses with: cannot claim source. For an extension source, start also refuses while the recorded pid is alive, with: a live process holds the runner record; confirm that pid is not a feed runner, then remove state/procevent/$1.runner and start again."
 }
 
 # The leaderless strand: the runner leader is gone and its group still has

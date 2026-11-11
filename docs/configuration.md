@@ -3637,6 +3637,8 @@ A stale claim whose process group still has members is one `reconcile` never dis
 When the recorded pid is alive under a different identity but the group still has members, the claim boundary itself does not consult the process group.
 In this case, `bin/fm-procevent.sh start <source-id>` reclaims the claim only if it can tidy the dead generation's reservation records.
 Otherwise it refuses with `cannot claim source`.
+For an extension source, `start` also refuses with `a live process holds the runner record` while the recorded pid is alive.
+Confirm that pid is not a feed runner, then remove `state/procevent/<source-id>.runner` and run `start` again.
 
 Tidy-up is waived only for a generation proved gone.
 This generation does not meet that condition.
