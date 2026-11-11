@@ -313,8 +313,10 @@ run_extension_invocation_cleanup() {  # [cleanup selector...]
   fi
 }
 
-cleanup_extension_binding_invocations() {  # <binding-digest>
-  run_extension_invocation_cleanup --binding-digest "$1"
+# Sources that share one binding have separate invocations. Cleanup for one
+# source is scoped to that source, so a sibling's live poll never blocks it.
+cleanup_extension_source_invocations() {  # <source-id>
+  run_extension_invocation_cleanup --source-id "$1"
 }
 
 cleanup_extension_registration_invocations_locked() {  # <source-id>
@@ -322,7 +324,7 @@ cleanup_extension_registration_invocations_locked() {  # <source-id>
   fm_procevent_extension_registration_load_locked "$STATE" "$1"
   owner_state=$?
   case "$owner_state" in
-    0) cleanup_extension_binding_invocations "$FM_PROCEVENT_EXTENSION_BINDING_DIGEST" ;;
+    0) cleanup_extension_source_invocations "$1" ;;
     1) return 0 ;;
     *) return 1 ;;
   esac
@@ -1279,6 +1281,23 @@ cmd_start() {
   esac
   exec 7<&-
   if [ "$extension_owner" -eq 1 ]; then
+    # This runner holds the claim and the source lock, so a runner record
+    # already here was left by an earlier owner that died before removing it.
+    # The capture helper creates the record exclusively and would refuse every
+    # launch. A recorded pid that is still alive may be a reused pid or a
+    # deliberately reclaimed generation, so refuse rather than remove it.
+    local stale_runner_pid=''
+    IFS= read -r stale_runner_pid < "$REG/$runner" 2>/dev/null || :
+    case "$stale_runner_pid" in
+      ''|*[!0-9]*|"$$") ;;
+      *)
+        if kill -0 "$stale_runner_pid" 2>/dev/null; then
+          fm_procevent_source_lock_release "$id"
+          die "a live process holds the runner record: $id (pid $stale_runner_pid)"
+        fi
+        ;;
+    esac
+    rm -f -- "$REG/$runner"
     launch_ready=".$id.$CLAIM_TOKEN.launch-ready"
     launch_reply="$REG/.$id.$CLAIM_TOKEN.launch-reply"
     (umask 077; : > "$REG/$launch_ready" && : > "$launch_reply") || {
@@ -2304,7 +2323,7 @@ cmd_retire() {
         die "cannot confirm runner identity; source remains registered: $id"
       fi
       if [ -n "$extension_binding_digest" ] \
-        && ! cleanup_extension_binding_invocations "$extension_binding_digest"; then
+        && ! cleanup_extension_source_invocations "$id"; then
         fm_procevent_source_lock_release "$id"
         die "cannot prove external adapter cleanup; source remains registered: $id"
       fi
@@ -2315,7 +2334,7 @@ cmd_retire() {
       rm -f -- "$(staging_file "$id" "$token")"
     fi
   elif [ -n "$extension_binding_digest" ] \
-    && ! cleanup_extension_binding_invocations "$extension_binding_digest"; then
+    && ! cleanup_extension_source_invocations "$id"; then
     fm_procevent_source_lock_release "$id"
     die "cannot prove external adapter cleanup; source remains registered: $id"
   fi

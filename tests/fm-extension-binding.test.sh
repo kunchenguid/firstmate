@@ -1725,6 +1725,54 @@ active_replacement=$(FM_HOME="$H_ACTIVE_RUNNER" "$PROCEVENT" register-extension 
 active_replacement_owner=$(printf '%s\n' "$active_replacement" | sed -n 's/^owner-token: //p')
 FM_HOME="$H_ACTIVE_RUNNER" "$PROCEVENT" retire active-source --if-owner "$active_replacement_owner" >/dev/null
 pass "all registration owner transitions wait for the prior extension runner"
+
+H_STALE_RUNNER="$HOMES/stale-runner"; new_home "$H_STALE_RUNNER"
+bind_package "$H_STALE_RUNNER" "$P_FLOW" ext-flow >/dev/null
+FM_HOME="$H_STALE_RUNNER" "$PROCEVENT" register-extension ext-flow stale-runner-source --config-ref no-result >/dev/null
+sh -c 'exit 0' & dead_runner_pid=$!
+wait "$dead_runner_pid" || true
+printf '%s\n' "$dead_runner_pid" > "$H_STALE_RUNNER/state/procevent/stale-runner-source.runner"
+chmod 0600 "$H_STALE_RUNNER/state/procevent/stale-runner-source.runner"
+FM_HOME="$H_STALE_RUNNER" "$PROCEVENT" start stale-runner-source > "$TMP_ROOT/stale-runner.out" 2>&1 \
+  || fail "a dead runner's leftover record blocked the next extension launch: $(cat "$TMP_ROOT/stale-runner.out")"
+assert_absent "$H_STALE_RUNNER/state/procevent/stale-runner-source.runner" "the replacement runner left its record behind"
+pass "an extension launch replaces the runner record a dead owner left behind"
+
+sleep 300 & live_runner_pid=$!
+printf '%s\n' "$live_runner_pid" > "$H_STALE_RUNNER/state/procevent/stale-runner-source.runner"
+chmod 0600 "$H_STALE_RUNNER/state/procevent/stale-runner-source.runner"
+if FM_HOME="$H_STALE_RUNNER" "$PROCEVENT" start stale-runner-source > "$TMP_ROOT/live-runner.out" 2>&1; then
+  kill "$live_runner_pid" 2>/dev/null || true
+  fail "an extension launch removed a runner record held by a live process"
+fi
+kill "$live_runner_pid" 2>/dev/null || true
+wait "$live_runner_pid" 2>/dev/null || true
+assert_contains "$(cat "$TMP_ROOT/live-runner.out")" "a live process holds the runner record" "the live-record refusal did not name its cause"
+assert_present "$H_STALE_RUNNER/state/procevent/stale-runner-source.runner" "a live process's runner record was removed"
+rm -f -- "$H_STALE_RUNNER/state/procevent/stale-runner-source.runner"
+pass "an extension launch keeps a runner record whose recorded process is alive"
+
+H_SIBLING="$HOMES/sibling-retire"; new_home "$H_SIBLING"
+bind_package "$H_SIBLING" "$P_FLOW" ext-flow >/dev/null
+sibling_marker="$TMP_ROOT/sibling-live.marker"
+sibling_release="$TMP_ROOT/sibling-live.release"
+FM_HOME="$H_SIBLING" "$PROCEVENT" register-extension ext-flow sibling-live --config-ref "active-block|$sibling_marker|$sibling_release" >/dev/null
+sibling_idle=$(FM_HOME="$H_SIBLING" "$PROCEVENT" register-extension ext-flow sibling-idle --config-ref no-result)
+sibling_idle_owner=$(printf '%s\n' "$sibling_idle" | sed -n 's/^owner-token: //p')
+FM_HOME="$H_SIBLING" "$PROCEVENT" start sibling-live > "$TMP_ROOT/sibling-live.out" 2>&1 &
+active_runner_pid=$!
+active_runner_release=$sibling_release
+wait_for_file "$sibling_marker" || fail "sibling extension runner never entered its poll"
+FM_HOME="$H_SIBLING" "$PROCEVENT" retire sibling-idle --if-owner "$sibling_idle_owner" > "$TMP_ROOT/sibling-retire.out" 2>&1 \
+  || fail "a sibling's live poll on the same binding blocked retirement: $(cat "$TMP_ROOT/sibling-retire.out")"
+assert_absent "$H_SIBLING/state/procevent/sibling-idle.source" "sibling retirement left its registration"
+assert_present "$H_SIBLING/state/procevent/sibling-live.source" "retiring one source dropped its sibling"
+kill -0 "$active_runner_pid" 2>/dev/null || fail "retiring one source stopped its sibling's runner"
+touch "$sibling_release"
+active_runner_release=
+wait "$active_runner_pid" || fail "sibling extension runner did not complete"
+active_runner_pid=
+pass "retiring one extension source does not wait on a sibling's live poll"
 fi
 
 # --- owner tokens, overridden state, sweep, and legacy compatibility --------
