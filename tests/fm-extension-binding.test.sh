@@ -351,6 +351,17 @@ wait_for_file() {
   return 1
 }
 
+# A blocking fixture's marker appears only after its runner launches, which
+# has no upper bound under load. Wait on the event instead of a fixed budget:
+# return once the marker exists, or fail once the runner exits without it.
+wait_for_runner_marker() {  # <marker> <runner-pid>
+  local file=$1 pid=$2
+  while [ ! -s "$file" ]; do
+    kill -0 "$pid" 2>/dev/null || { [ -s "$file" ]; return; }
+    sleep 0.05
+  done
+}
+
 wake_payloads() {
   awk -F '\t' '{print $5}' "$1/state/.wake-queue" 2>/dev/null
 }
@@ -1711,7 +1722,7 @@ active_config="active-block|$active_runner_marker|$active_runner_release"
 FM_HOME="$H_ACTIVE_RUNNER" "$PROCEVENT" register-extension ext-flow active-source --config-ref "$active_config" >/dev/null
 FM_HOME="$H_ACTIVE_RUNNER" "$PROCEVENT" start active-source > "$TMP_ROOT/active-runner.out" 2>&1 &
 active_runner_pid=$!
-wait_for_file "$active_runner_marker" || fail "active extension runner never entered its poll"
+wait_for_runner_marker "$active_runner_marker" "$active_runner_pid" || fail "active extension runner never entered its poll"
 expect_failure "prior runner remains active" env FM_HOME="$H_ACTIVE_RUNNER" "$PROCEVENT" register-extension ext-flow active-source --config-ref replacement
 expect_failure "prior runner remains active" env FM_HOME="$H_ACTIVE_RUNNER" "$PROCEVENT" register lavish active-source -- /bin/echo built-in
 touch "$active_runner_release"
@@ -1762,7 +1773,7 @@ sibling_idle_owner=$(printf '%s\n' "$sibling_idle" | sed -n 's/^owner-token: //p
 FM_HOME="$H_SIBLING" "$PROCEVENT" start sibling-live > "$TMP_ROOT/sibling-live.out" 2>&1 &
 active_runner_pid=$!
 active_runner_release=$sibling_release
-wait_for_file "$sibling_marker" || fail "sibling extension runner never entered its poll"
+wait_for_runner_marker "$sibling_marker" "$active_runner_pid" || fail "sibling extension runner never entered its poll"
 FM_HOME="$H_SIBLING" "$PROCEVENT" retire sibling-idle --if-owner "$sibling_idle_owner" > "$TMP_ROOT/sibling-retire.out" 2>&1 \
   || fail "a sibling's live poll on the same binding blocked retirement: $(cat "$TMP_ROOT/sibling-retire.out")"
 assert_absent "$H_SIBLING/state/procevent/sibling-idle.source" "sibling retirement left its registration"
