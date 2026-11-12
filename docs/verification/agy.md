@@ -31,6 +31,25 @@ On macOS, agy 1.5.20 installed through Homebrew runs as a process that `ps -axo 
 `bin/fm-harness.sh` matches the anchored process names `agy` and `antigravity`, and the spawn clears `CLAUDECODE`, `PI_CODING_AGENT`, `GROK_AGENT`, and `FM_PI_HARNESS` at the launch boundary.
 `tests/fm-agy-harness.test.sh` pins the anchored match, the rejection of unrelated names containing the fragment, and that an inherited `CLAUDECODE` never outranks a real `agy` ancestor once the spawn clears it.
 
+### The antigravity binary name and the sandbox init (2026-11-12, agy 1.5.6 via mise, Linux x64)
+
+A mise install ships the executable as `antigravity-cli/<ver>/antigravity`, with `agy` a symlink to it.
+Linux names a process after the file name it was executed by, so the same binary reports a different process name depending on how it was started:
+
+```
+$ ls -l ~/.local/share/mise/installs/antigravity-cli/1.5.6/
+agy -> antigravity
+antigravity
+$ ps -o comm=,args= -p <pid>    # started as .../antigravity-cli/latest/agy
+agy             /home/<user>/.local/share/mise/installs/antigravity-cli/latest/agy
+$ ps -o comm=,args= -p <pid>    # started as .../antigravity-cli/1.5.6/antigravity
+antigravity     /home/<user>/.local/share/mise/installs/antigravity-cli/1.5.6/antigravity
+```
+
+The binary's Linux command sandbox re-executes its jail init through `/proc/self/exe` (the binary carries the `exec /proc/self/exe: %v` error string beside its `jail.Linux` configuration), and the kernel names such a process `exe` while argv[0] keeps the antigravity binary path.
+`bin/fm-harness.sh`, `bin/fm-session-lock-lib.sh`, and `bin/fm-agent-process-lib.sh` therefore also accept the anchored name `antigravity`, and accept `exe` only with that argv[0] evidence.
+`tests/fm-agy-harness.test.sh` pins both shapes and the rejection of unrelated `exe` and `antigravityd` processes.
+
 ## Launch: positional prompt-interactive with auto-submit
 
 ```
