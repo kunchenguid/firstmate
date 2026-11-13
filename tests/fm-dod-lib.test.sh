@@ -644,6 +644,12 @@ test_fast_path_dod_requires_test_evidence() {
     assert_grep 'Never weaken, skip, or delete a test to make it pass' "$out" \
       "$mode: DoD must forbid weakening tests"
   done
+  out="$TMP_ROOT/dod-evidence-gerrit.md"
+  fm_dod_block direct-PR dod-evidence-task fm/dod-evidence-task gerrit > "$out"
+  assert_grep 'note [at=<epoch>]: verified: {command} -> {result}' "$out" \
+    "gerrit direct-PR: DoD must ask for a verified: evidence line"
+  assert_grep 'Never weaken, skip, or delete a test to make it pass' "$out" \
+    "gerrit direct-PR: DoD must forbid weakening tests"
   out="$TMP_ROOT/dod-evidence-no-mistakes.md"
   fm_dod_block no-mistakes dod-evidence-task > "$out"
   assert_no_grep 'verified:' "$out" "no-mistakes DoD must stay unchanged"
@@ -782,6 +788,8 @@ test_external_dod_renders_the_adapter() {
   assert_contains "$dod" "## Review tool instructions (home configuration)" "external DoD lacks the adapter section"
   assert_contains "$dod" "review-tool upload --draft" "external DoD lacks the adapter body"
   assert_not_contains "$dod" "push your branch and open a PR" "external DoD still asks for a pushed PR"
+  assert_contains "$dod" "note [at=<epoch>]: verified: {command} -> {result}" "external DoD lacks the verified: evidence line"
+  assert_contains "$dod" "Never weaken, skip, or delete a test to make it pass" "external DoD does not forbid weakening tests"
   out=$(CONFIG="$TMP_ROOT/no-such-config" fm_dod_block direct-PR t1 fm/t1 external 2>&1) \
     && fail "external DoD rendered with no adapter"
   assert_contains "$out" "external-review.md" "the missing-adapter refusal did not name the file"
