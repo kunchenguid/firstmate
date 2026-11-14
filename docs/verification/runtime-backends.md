@@ -6,6 +6,36 @@ This record contains reusable version-scoped evidence for active runtime guarant
 The backend guides own current setup, safety boundaries, and limitations.
 Exact task chronology, branch names, temporary homes, local paths, process ids, thread ids, and delivery transcripts remain in private reports or PR evidence.
 
+## Worker scratch environment and retirement
+
+On 2026-11-14, direct CLI probes with `TMPDIR`, `TMP`, and `TEMP` set to private scratch outside `/tmp` completed successfully on codex-cli 0.166.0 and Claude Code 2.1.325.
+Codex locks remained under its user configuration directory; Claude's socket was under the user runtime directory and its locks under user configuration/state directories.
+The existing no-mistakes 1.106.1 daemon remained reachable at its user-home socket.
+Python 3.14.4 with pytest 9.2.0 placed temporary files and its test lock in the relocated scratch.
+Chrome could not launch because its executable was absent, so browser socket compatibility is unverified.
+Private runtime traces retain the complete probe evidence.
+
+The common pane export site serves tmux, Herdr, Zellij, cmux, Paseo, Rex, Tern, hc, and Orca; T3 Code delivers the same worker variables through Claude settings or Codex TOML.
+`tests/fm-kimi-harness.test.sh`, `tests/fm-backend-orca.test.sh`, and `tests/fm-backend-t3code.test.sh` exercise those shared delivery boundaries without changing live backend sessions.
+Other harnesses use the common pane environment without a vendor-specific scratch override.
+Persistent secondmate homes retain their prior policy.
+`tests/fm-gotmp.test.sh` exercises real process holders and retirement through the teardown executable, including legacy task and Claude scratch paths.
+The teardown suite also verifies that an unverified pool return keeps scratch and retains exit 4; scratch retirement errors preserve an otherwise successful exit.
+
+Refresh the vendor-specific Claude scratch-path proof with:
+
+```sh
+FM_TASK_SCRATCH_LIVE=1 bash bin/fm-test-run.sh tests/fm-task-scratch-live.test.sh
+```
+
+The 2026-11-14 run printed:
+
+```text
+ok - claude 2.1.325 (Claude Code): Bash inherits relocated scratch and the per-copy scratch slug matches teardown
+```
+
+This prompt-submitting guard is opt-in, uses the installed CLI, and fails with its version if Bash does not inherit the scratch path or the runtime's copy slug no longer matches teardown.
+
 ## Polytoken worker lifecycle
 
 Verified on 2026-10-14 with Polytoken 0.9.0 on macOS arm64 using the tmux worker path.

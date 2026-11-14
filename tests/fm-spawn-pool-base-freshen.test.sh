@@ -944,7 +944,7 @@ SH
   [ -e "$CASE_DIR/holder.ready" ] || fail "the stand-in retry never took the per-id spawn lock"$'\n'"$out"
   assert_contains "$out" "another spawn of $id holds its spawn lock" \
     "the abort did not report skipping its per-id cleanup"$'\n'"$out"
-  [ -d "/tmp/fm-$id" ] || fail "the abort removed the task temp root while another spawn held the per-id lock"
+  [ -d "$HOME_DIR/state/scratch/$id" ] || fail "the abort removed the task temp root while another spawn held the per-id lock"
   [ ! -e "$world/fm-$id.id" ] || fail "the contended abort left its window open"
   [ ! -e "$slot_root/1/.fm-slot-owner" ] || fail "the contended abort left its slot claim behind"
   rm -rf "/tmp/fm-$id"

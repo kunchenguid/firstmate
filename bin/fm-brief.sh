@@ -820,7 +820,8 @@ If the top-level path is the primary checkout or not the worktree you were launc
 
 # Rules
 $RULE1
-2. Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$DATA/$ID/\` or a temporary directory.
+2. Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$DATA/$ID/\` or the task scratch root \`\$TMPDIR\` (recorded as \`tasktmp=\` in \`$STATE/$ID.meta\`).
+   Put scratch, fixtures and validation workspaces there, never directly in \`/tmp\`.
    Outside the worktree, write only that task material and the status and steering-inbox records authorized below.
    Leave the worktree clean before reporting done.
 3. $FORGE_RULE_LINE

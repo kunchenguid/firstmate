@@ -151,6 +151,18 @@ The shared orchestrator behavior lives in [`AGENTS.md`](../AGENTS.md).
 Edit it like any prompt when the fleet is empty.
 While tasks are in flight, dispatch shared-repo edits to a crewmate.
 
+## Worker scratch (config/task-scratch-root)
+
+Worker scratch lives under `state/scratch/<task>/` by default.
+An optional `config/task-scratch-root` file contains one absolute parent directory; its parent must already exist.
+Scratch must stay outside task data and project copies.
+The selected directory and task children must be owned by the launching user, must not be symlinks, and must not be writable by other users.
+The spawn script tightens them to mode 0700.
+Ships and scouts receive `TMPDIR`, `TMP`, and `TEMP` at the task root, and `GOTMPDIR` at its `gotmp/` child.
+Persistent secondmate homes retain their existing temporary-file policy.
+[`bin/fm-spawn.sh`](../bin/fm-spawn.sh) owns path validation and backend environment delivery; [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) owns cleanup after landed-work checks, busy-folder preservation, legacy paths, and the durable task cleanup log.
+`tests/fm-gotmp.test.sh`, `tests/fm-kimi-harness.test.sh`, and `tests/fm-backend-t3code.test.sh` exercise retirement safety and the pane and thread environment channels.
+
 ## Calm preference (config/calm)
 
 The Pi Calm extension and the Claude Code Calm mod share the local, gitignored `config/calm` preference under the effective Firstmate home.

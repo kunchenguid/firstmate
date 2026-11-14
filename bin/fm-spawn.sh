@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
+# Worker scratch: config/task-scratch-root is an absolute parent directory,
+# defaulting to <home>/state/scratch; each task owns its <id>/ child (0700).
+# TMPDIR, TMP and TEMP point there and GOTMPDIR points at its gotmp/ child on
+# every worker backend. tasktmp= freezes the path for teardown, including old
+# /tmp/fm-<id> records; relaunch reuses its recorded path. Secondmate homes
+# keep their existing Go-only temp policy.
+# Reuse only real, user-owned directories that nobody else can write, then
+# tighten permissions. Validate gotmp too, so a planted symlink cannot escape.
 # Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
@@ -6309,28 +6317,74 @@ agy)
   ;;
 esac
 
-# Per-task temp root: /tmp/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
-# create GOTMPDIR, so mkdir before it is used; fm-teardown removes the whole root.
-# Nested (not a bare /tmp/fm-<id>/gotmp) so other per-task temp can live alongside
-# later, and teardown cleans one deterministic path. GOTMPDIR (not TMPDIR) is the
-# targeted knob: TMPDIR is too broad (affects every program's temp, not just Go's).
-# The root is private (0700) because its path is predictable under a shared
-# /tmp: a root that already exists is reused only as a real directory owned by
-# this user and writable by nobody else, then tightened, so no other local user
-# can plant or swap a file in it. The staged launch command lives in a sibling
-# directory namespaced by home identity, not in this shared per-id root.
+# Establish worker scratch under the header's scratch contract.
+spawn_private_scratch_dir() {
+  local dir=$1
+  if (umask 077 && mkdir "$dir") 2>/dev/null; then
+    return 0
+  fi
+  if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ] ||
+    [ -n "$(find "$dir" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ] ||
+    ! chmod 700 "$dir"; then
+    echo "error: task temp root $dir already exists and is not a private directory owned by this user; inspect it before retrying" >&2
+    return 1
+  fi
+}
 TASK_TMP="/tmp/fm-$ID"
-if (umask 077 && mkdir "$TASK_TMP") 2>/dev/null; then
+RELAUNCH_TASK_TMP=
+if [ "$RELAUNCH" -eq 1 ]; then
+  RELAUNCH_TASK_TMP=$(fm_meta_get "$RELAUNCH_META" tasktmp)
+fi
+if [ -n "$RELAUNCH_TASK_TMP" ]; then
+  TASK_TMP=$RELAUNCH_TASK_TMP
+elif [ "$KIND" != secondmate ]; then
+  TASK_SCRATCH_ROOT="$STATE/scratch"
+  if [ -e "$CONFIG/task-scratch-root" ] || [ -L "$CONFIG/task-scratch-root" ]; then
+    if [ ! -f "$CONFIG/task-scratch-root" ] || [ ! -r "$CONFIG/task-scratch-root" ]; then
+      echo "error: config/task-scratch-root must be a readable file containing one absolute directory" >&2
+      exit 1
+    fi
+    TASK_SCRATCH_ROOT=$(cat "$CONFIG/task-scratch-root")
+    case "$TASK_SCRATCH_ROOT" in
+      /*) ;;
+      *) echo "error: config/task-scratch-root must contain one absolute directory" >&2; exit 1 ;;
+    esac
+    case "$TASK_SCRATCH_ROOT" in
+      /|*$'\n'*|*/../*|*/..|*/./*|*/.)
+        echo "error: config/task-scratch-root must name a dedicated absolute directory without dot components" >&2; exit 1 ;;
+    esac
+  fi
+  case "$TASK_SCRATCH_ROOT" in
+    "$FM_HOME"|"$STATE"|"$DATA"|"$DATA"/*|"$CONFIG"|"$CONFIG"/*|"$PROJ_ABS"|"$PROJ_ABS"/*|"$WT"|"$WT"/*)
+      echo "error: worker scratch must use a dedicated directory outside task data and project copies" >&2; exit 1 ;;
+  esac
+  # The parent must already exist for an override; never mkdir -p through an
+  # unvalidated chain of caller-selected ancestors.
+  mkdir -p "$STATE"
+  spawn_private_scratch_dir "$TASK_SCRATCH_ROOT" || exit 1
+  TASK_SCRATCH_ROOT=$(cd "$TASK_SCRATCH_ROOT" && pwd -P)
+  case "$TASK_SCRATCH_ROOT" in
+    "$FM_HOME"|"$STATE"|"$DATA"|"$DATA"/*|"$CONFIG"|"$CONFIG"/*|"$PROJ_ABS"|"$PROJ_ABS"/*|"$WT"|"$WT"/*)
+      echo "error: worker scratch must use a dedicated directory outside task data and project copies" >&2; exit 1 ;;
+  esac
+  TASK_TMP="$TASK_SCRATCH_ROOT/$ID"
+fi
+if [ ! -e "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
+  spawn_private_scratch_dir "$TASK_TMP" || exit 1
   [ "$HARNESS" != polytoken ] || SPAWN_TASK_TMP_CREATED=1
 else
-  if [ -L "$TASK_TMP" ] || [ ! -d "$TASK_TMP" ] || [ ! -O "$TASK_TMP" ] ||
-    [ -n "$(find "$TASK_TMP" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ] ||
-    ! chmod 700 "$TASK_TMP"; then
-    echo "error: task temp root $TASK_TMP already exists and is not a private directory owned by this user; refusing to stage the launch command there; inspect and remove it, then retry" >&2
-    exit 1
-  fi
+  spawn_private_scratch_dir "$TASK_TMP" || exit 1
 fi
-mkdir -p "$TASK_TMP/gotmp"
+# Older spawns used the process umask for gotmp. Its now-private parent
+# prevents foreign access, so tighten an owned real child before reusing it.
+if [ "$KIND" = secondmate ]; then
+  mkdir -p "$TASK_TMP/gotmp"
+elif [ -d "$TASK_TMP/gotmp" ] && [ ! -L "$TASK_TMP/gotmp" ] && [ -O "$TASK_TMP/gotmp" ]; then
+  chmod 700 "$TASK_TMP/gotmp" || exit 1
+fi
+if [ "$KIND" != secondmate ]; then
+  spawn_private_scratch_dir "$TASK_TMP/gotmp" || exit 1
+fi
 
 # Per-harness turn-end hook where enabled: a file that touches
 # state/<id>.turn-ended when the agent finishes a turn. Worktree-resident hooks
@@ -7945,6 +7999,9 @@ if [ "$BACKEND" = t3code ]; then
   # record exists, the same delivered-implies-recorded invariant the pane path
   # keeps by unsetting it when the record fails.
   T3CODE_ENV=("GOTMPDIR=$TASK_TMP/gotmp" COMPACT_ADVISER_DISABLE=1 "FM_TASK_INBOX=$STATE_REAL/$ID.inbox")
+  if [ "$KIND" != secondmate ]; then
+    T3CODE_ENV+=("TMPDIR=$TASK_TMP" "TMP=$TASK_TMP" "TEMP=$TASK_TMP")
+  fi
   if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
     T3CODE_ENV+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$GIT_HOOKS_DIR")
   fi
@@ -7978,7 +8035,10 @@ else
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
 # the env is set when the agent starts; the brief sleep lets the export land.
-spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
+spawn_send_text_line "$T" "export GOTMPDIR=$(shell_quote "$TASK_TMP/gotmp")"
+if [ "$KIND" != secondmate ]; then
+  spawn_send_text_line "$T" "export TMPDIR=$(shell_quote "$TASK_TMP") TMP=$(shell_quote "$TASK_TMP") TEMP=$(shell_quote "$TASK_TMP")"
+fi
 # Export the compact-adviser kill switch into the pane shell through the same
 # pre-launch channel, so later commands in that shell inherit it too. The launch
 # command independently establishes the value for the agent process itself.

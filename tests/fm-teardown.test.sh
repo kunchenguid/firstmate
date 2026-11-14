@@ -2434,11 +2434,16 @@ test_return_that_removes_copy_warns_cannot_verify() {
   write_meta "$case_dir" no-mistakes scout "$wt"
   prepare_scout_teardown "$case_dir"
   add_treehouse_that_removes_copy "$case_dir"
+  mkdir -m 700 "$case_dir/tasktmp"
+  printf 'evidence\n' >"$case_dir/tasktmp/keep"
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >>"$case_dir/state/task-x1.meta"
 
   rc=0
   FM_HOME="$case_dir" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
   expect_code 4 "$rc" "return-removes-copy: an unverified slot should exit 4 after cleanup"
+  assert_present "$case_dir/tasktmp/keep" "return-removes-copy: exit 4 removed scratch"
+  assert_absent "$case_dir/data/task-x1/scratch-cleanup.log" "return-removes-copy: exit 4 attempted scratch cleanup"
   assert_grep "lost this slot" "$case_dir/stderr" "return-removes-copy: no lost-slot warning"
   assert_grep "cannot verify" "$case_dir/stderr" "return-removes-copy: warning did not say the slot is unverified"
   assert_grep "$wt" "$case_dir/stderr" "return-removes-copy: warning did not name the copy"
@@ -5537,7 +5542,7 @@ test_leaked_worktree_process_is_reaped() {
   pass "a leaked descendant process rooted under the task's worktree is reaped by teardown, not left surviving"
 }
 
-test_leaked_tasktmp_process_is_reaped() {
+test_busy_tasktmp_process_is_preserved() {
   local case_dir rc pid
   case_dir=$(make_case leaked-tasktmp-reap)
   write_meta "$case_dir" no-mistakes ship
@@ -5554,14 +5559,18 @@ test_leaked_tasktmp_process_is_reaped() {
   rc=0
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
-  expect_code 0 "$rc" "leaked-tasktmp-reap: teardown should still succeed"
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -KILL "$pid" 2>/dev/null || true
-    fail "leaked-tasktmp-reap: leaked tasktmp process survived teardown"
+  expect_code 0 "$rc" "busy-tasktmp: teardown should still succeed"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "busy-tasktmp: scratch holder was terminated"
   fi
-  assert_grep "reaping leaked worktree process" "$case_dir/stderr" \
-    "leaked-tasktmp-reap: teardown did not report reaping the leaked tasktmp process"
-  pass "a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [ -d "$case_dir/tasktmp" ] || fail "busy-tasktmp: busy scratch was removed"
+  assert_grep "keeping scratch" "$case_dir/stderr" \
+    "busy-tasktmp: teardown did not report keeping scratch"
+  assert_grep "in use by a process" "$case_dir/stderr" \
+    "busy-tasktmp: teardown did not identify the holder"
+  pass "a live process in task scratch is preserved along with its directory"
 }
 
 test_lsof_absent_reaps_tmux_process_group() {
@@ -6857,7 +6866,7 @@ test_not_found_status_after_abort_confirms_completion
 test_another_branchs_parked_run_is_never_touched
 test_own_autonomous_run_is_left_alone
 test_leaked_worktree_process_is_reaped
-test_leaked_tasktmp_process_is_reaped
+test_busy_tasktmp_process_is_preserved
 test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed

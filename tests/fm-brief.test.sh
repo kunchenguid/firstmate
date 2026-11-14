@@ -209,6 +209,10 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep "# Definition of done" "$brief" "$id: brief missing Definition of done section"
     grep -qx "Delivery contract: mode=$mode" "$brief" \
       || fail "$id: brief did not record its machine-readable delivery contract line"
+    # shellcheck disable=SC2016 # Literal worker environment variable in the brief.
+    assert_grep 'task scratch root `$TMPDIR`' "$brief" "$id: scratch root instruction missing"
+    # shellcheck disable=SC2016 # Literal Markdown backticks.
+    assert_grep 'never directly in `/tmp`' "$brief" "$id: scratch placement instruction missing"
     assert_grep "{TASK}" "$brief" "$id: brief missing the {TASK} placeholder"
     assert_grep "{FIRSTMATE_SPEC}" "$brief" "$id: brief missing the {FIRSTMATE_SPEC} placeholder"
     assert_grep "## Captain's intent" "$brief" "$id: brief missing Captain's intent subsection"

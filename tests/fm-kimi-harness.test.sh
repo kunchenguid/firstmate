@@ -328,11 +328,10 @@ EOF
 test_kimi_launch_then_send_is_verified() {
   local id rec out rc launch pointer brief_real meta task_tmp launch_dir launch_file launch_base
   id="kimi-success-z1-$$"
-  task_tmp="/tmp/fm-$id"
-  KIMI_RUNTIME_TASK_TMP=$task_tmp
-  rm -rf "$task_tmp"
   rec=$(make_spawn_case success "$id")
   read_spawn_record "$rec"
+  task_tmp="$HOME_DIR/state/scratch/$id"
+  KIMI_RUNTIME_TASK_TMP=$task_tmp
   launch_dir=$(kimi_launch_dir "$id" "$HOME_DIR")
   KIMI_RUNTIME_LAUNCH_DIR=$launch_dir
   rm -rf "$launch_dir"
@@ -377,8 +376,10 @@ test_kimi_launch_then_send_is_verified() {
     || fail "kimi spawn staged its launch command without mode 0600: $(path_mode "$launch_file")"
   grep -qF -- "-l . '$launch_file'" "$CASE_DIR/tmux-calls.log" \
     || fail "kimi spawn did not type a short line sourcing its staged launch command"
-  assert_grep "export GOTMPDIR=$task_tmp/gotmp" "$CASE_DIR/tmux-calls.log" \
+  assert_grep "export GOTMPDIR='$task_tmp/gotmp'" "$CASE_DIR/tmux-calls.log" \
     "kimi spawn did not export its Go temp directory into the pane"
+  assert_grep "export TMPDIR='$task_tmp' TMP='$task_tmp' TEMP='$task_tmp'" "$CASE_DIR/tmux-calls.log" \
+    "kimi spawn did not export all worker scratch variables"
   assert_grep "export FM_TASK_ID=$id" "$CASE_DIR/tmux-calls.log" \
     "kimi spawn did not mark the pane with its task id"
   assert_grep 'BEGIN FIRSTMATE KIMI TURN-END HOOK' "$HOME_DIR/.kimi-code/config.toml" \
@@ -386,6 +387,39 @@ test_kimi_launch_then_send_is_verified() {
   assert_grep 'token=' "$WT_DIR/.fm-kimi-turnend" "kimi spawn did not write its token pointer"
   assert_present "$HOME_DIR/state/$id.kimi-turnend-token" "kimi spawn did not record its token"
   pass "fm-spawn: kimi launches, delivers its brief, and registers a guarded turn-end token"
+}
+
+test_worker_scratch_override_and_safety() {
+  local shape=$1 id rec out rc root task_tmp
+  id="kimi-scratch-$shape-$$"
+  rec=$(make_spawn_case "scratch-$shape" "$id")
+  read_spawn_record "$rec"
+  root="$CASE_DIR/private scratch"
+  mkdir -m 700 "$root"
+  mkdir -p "$HOME_DIR/config"
+  printf '%s\n' "$root" >"$HOME_DIR/config/task-scratch-root"
+  task_tmp="$root/$id"
+  case "$shape" in
+    override) ;;
+    durable-data) printf '%s\n' "$HOME_DIR/data" >"$HOME_DIR/config/task-scratch-root" ;;
+    relative) printf 'relative/path\n' >"$HOME_DIR/config/task-scratch-root" ;;
+    multiline) printf '%s\nextra\n' "$root" >"$HOME_DIR/config/task-scratch-root" ;;
+    root-link) mv "$root" "$root-target"; ln -s "$root-target" "$root" ;;
+    task-link) ln -s "$root" "$task_tmp" ;;
+    gotmp-link) mkdir -m 700 "$task_tmp"; ln -s "$root" "$task_tmp/gotmp" ;;
+  esac
+  rc=0
+  out=$(run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+  if [ "$shape" = override ]; then
+    expect_code 0 "$rc" "scratch override failed: $out"
+    [ "$(path_mode "$task_tmp")" = 700 ] || fail "override task root is not private"
+    assert_grep "tasktmp=$task_tmp" "$HOME_DIR/state/$id.meta" "override not recorded"
+    assert_grep "export TMPDIR='$task_tmp' TMP='$task_tmp' TEMP='$task_tmp'" "$CASE_DIR/tmux-calls.log" "override was not quoted for shell delivery"
+  else
+    [ "$rc" -ne 0 ] || fail "scratch $shape was accepted"
+    [ ! -s "$CASE_DIR/launch.log" ] || fail "scratch $shape launched a worker"
+  fi
+  pass "worker scratch $shape is enforced through real spawn"
 }
 
 path_mode() {
@@ -417,13 +451,13 @@ kimi_typed_launch_file() {
 test_kimi_spawn_refuses_shared_task_temp_root() {
   local id rec out rc task_tmp launch_dir launch_file stale_file
   id="kimi-sharedtmp-z1-$$"
-  task_tmp="/tmp/fm-$id"
-  KIMI_RUNTIME_TASK_TMP=$task_tmp
-  rm -rf "$task_tmp"
-  mkdir "$task_tmp"
-  chmod 777 "$task_tmp"
   rec=$(make_spawn_case sharedtmp "$id")
   read_spawn_record "$rec"
+  task_tmp="$HOME_DIR/state/scratch/$id"
+  KIMI_RUNTIME_TASK_TMP=$task_tmp
+  mkdir -p "$task_tmp"
+  chmod 700 "$HOME_DIR/state/scratch"
+  chmod 777 "$task_tmp"
   launch_dir=$(kimi_launch_dir "$id" "$HOME_DIR")
   KIMI_RUNTIME_LAUNCH_DIR=$launch_dir
   rm -rf "$launch_dir"
@@ -435,11 +469,14 @@ test_kimi_spawn_refuses_shared_task_temp_root() {
   assert_absent "$task_tmp/launch.sh" "kimi spawn staged its launch command in a shared directory"
   assert_absent "$launch_dir" "kimi spawn staged a namespaced launch directory after refusing the shared temp root"
   [ ! -s "$CASE_DIR/launch.log" ] || fail "kimi spawn launched despite an unsafe task temp root"
-  rm -rf "$task_tmp"
-  mkdir "$task_tmp"
-  chmod 755 "$task_tmp"
   rec=$(make_spawn_case ownedtmp "$id")
   read_spawn_record "$rec"
+  task_tmp="$HOME_DIR/state/scratch/$id"
+  KIMI_RUNTIME_TASK_TMP=$task_tmp
+  mkdir -p "$task_tmp"
+  chmod 700 "$HOME_DIR/state/scratch"
+  chmod 755 "$task_tmp"
+  mkdir -m 775 "$task_tmp/gotmp"
   launch_dir=$(kimi_launch_dir "$id" "$HOME_DIR")
   KIMI_RUNTIME_LAUNCH_DIR=$launch_dir
   rm -rf "$launch_dir"
@@ -456,6 +493,7 @@ test_kimi_spawn_refuses_shared_task_temp_root() {
   launch_file=$(kimi_typed_launch_file "$CASE_DIR/tmux-calls.log")
   [ "$(path_mode "$task_tmp")" = 700 ] \
     || fail "kimi spawn did not tighten its reused task temp root: $(path_mode "$task_tmp")"
+  [ "$(path_mode "$task_tmp/gotmp")" = 700 ] || fail "spawn did not tighten legacy Go scratch"
   [ "$(path_mode "$launch_dir")" = 700 ] \
     || fail "kimi spawn did not tighten its reused launch directory: $(path_mode "$launch_dir")"
   case "$launch_file" in
@@ -1292,3 +1330,7 @@ test_kimi_230_prompt_announcing_a_root_mcp_json_server_receives_no_key
 test_kimi_230_prompt_announcing_a_kimi_code_mcp_json_server_receives_no_key
 test_kimi_230_prompt_in_a_terminal_too_small_to_confirm_receives_no_key
 test_kimi_230_prompt_that_pages_its_disclosure_receives_no_key
+
+for scratch_shape in override relative multiline root-link task-link gotmp-link durable-data; do
+  test_worker_scratch_override_and_safety "$scratch_shape"
+done

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behavior tests for per-task GOTMPDIR support (fm-gotmp).
 #
-# fm-spawn gives each task a temp root /tmp/fm-<id>/ with Go's build temp nested at
+# fm-spawn gives workers a private home/state/scratch/<id>/ root, with Go temp at
 # gotmp/, exports GOTMPDIR into the crewmate pane, and records tasktmp= in the task's
 # meta. fm-teardown reads tasktmp= and removes the whole root on cleanup.
 #
@@ -149,6 +149,7 @@ test_teardown_removes_tasktmp_dir() {
   local id=td-rm-z2
   local task_tmp="$TMP_ROOT/fm-$id"
   mkdir -p "$task_tmp/gotmp"
+  chmod 700 "$task_tmp"
   printf 'leftover\n' > "$task_tmp/gotmp/build-artifact"
   local fake
   fake=$(make_fake_root "$id" "$task_tmp")
@@ -263,6 +264,114 @@ test_teardown_skips_gracefully_when_dir_missing() {
   pass "fm-teardown skips gracefully when tasktmp= points to a nonexistent dir"
 }
 
+# Real descriptor/cwd holders must survive scratch retirement; the test owns
+# their lifetime and cleans them itself after checking both the folder and log.
+test_teardown_keeps_busy_scratch() {
+  local mode=$1 id fake task_tmp holder out rc
+  id="td-busy-$mode"
+  task_tmp="$TMP_ROOT/$id-scratch"
+  mkdir -m 700 "$task_tmp"
+  printf 'keep\n' >"$task_tmp/evidence"
+  fake=$(make_fake_root "$id" "$task_tmp")
+  if [ "$mode" = cwd ]; then
+    ( cd "$task_tmp" && exec sleep 60 ) &
+  else
+    sleep 60 3<"$task_tmp/evidence" &
+  fi
+  holder=$!
+  sleep 0.2
+  rc=0
+  out=$(FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" 2>&1) || rc=$?
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  [ "$rc" = 0 ] || fail "busy $mode: teardown failed: $out"
+  [ -f "$task_tmp/evidence" ] || fail "busy $mode: scratch was removed"
+  case "$out" in *"keeping scratch"*"in use"*) ;; *) fail "busy $mode: missing keep report: $out" ;; esac
+  grep -q 'kept .*in use' "$fake/data/$id/scratch-cleanup.log" || fail "busy $mode: keep not recorded"
+  pass "scratch with a live $mode holder is kept and reported"
+}
+
+test_teardown_legacy_and_claude_scratch() {
+  local id fake task_tmp runtime wt slug
+  id="td-legacy-$$"
+  task_tmp="/tmp/fm-$id"
+  mkdir -m 700 "$task_tmp"
+  fake=$(make_fake_root "$id" "$task_tmp")
+  wt="$TMP_ROOT/nonexistent-worktree-$id"
+  slug=$(printf '%s' "$wt" | LC_ALL=C tr -c 'a-zA-Z0-9' '-')
+  runtime="/tmp/claude-$(id -u)/$slug"
+  mkdir -m 700 "/tmp/claude-$(id -u)" 2>/dev/null || true
+  mkdir -p "$runtime"
+  # Claude creates its copy child with the process umask under a private parent.
+  chmod 775 "$runtime"
+  FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "legacy cleanup failed"
+  [ ! -e "$task_tmp" ] && [ ! -e "$runtime" ] || fail "legacy or Claude scratch survived"
+  grep -q "removed $task_tmp" "$fake/data/$id/scratch-cleanup.log" || fail "legacy removal not recorded"
+  grep -q "removed $runtime" "$fake/data/$id/scratch-cleanup.log" || fail "runtime removal not recorded"
+  pass "legacy /tmp task and Claude per-copy scratch are retired and recorded"
+}
+
+test_teardown_keeps_unsafe_scratch() {
+  local id=td-unsafe fake target task_tmp
+  target="$TMP_ROOT/protected-target"
+  task_tmp="$TMP_ROOT/unsafe-link"
+  mkdir -m 700 "$target"
+  printf 'protected\n' >"$target/evidence"
+  ln -s "$target" "$task_tmp"
+  fake=$(make_fake_root "$id" "$task_tmp")
+  FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "unsafe scratch teardown failed"
+  [ -L "$task_tmp" ] && [ -f "$target/evidence" ] || fail "unsafe symlink was followed or removed"
+  grep -q 'kept .*unsafe' "$fake/data/$id/scratch-cleanup.log" || fail "unsafe preservation not recorded"
+  pass "teardown preserves a scratch symlink and its target"
+}
+
+test_teardown_keeps_uninspectable_scratch() {
+  local id=td-scan-failed fake task_tmp
+  task_tmp="$TMP_ROOT/scan-failed-scratch"
+  mkdir -m 700 "$task_tmp"
+  fake=$(make_fake_root "$id" "$task_tmp")
+  mkdir "$fake/fakebin"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$fake/fakebin/lsof"
+  chmod +x "$fake/fakebin/lsof"
+  PATH="$fake/fakebin:$PATH" FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "failed-scan teardown failed"
+  [ -d "$task_tmp" ] || fail "scratch removed without a successful inspection"
+  grep -q 'kept .*cannot prove unused' "$fake/data/$id/scratch-cleanup.log" || fail "failed scan was not recorded"
+  pass "scratch survives a failed process inspection"
+}
+
+test_scratch_failure_preserves_teardown_success() {
+  local id=td-remove-failed fake task_tmp real_rm
+  task_tmp="$TMP_ROOT/remove-failed-scratch"
+  mkdir -m 700 "$task_tmp"
+  fake=$(make_fake_root "$id" "$task_tmp")
+  real_rm=$(command -v rm)
+  mkdir "$fake/fakebin"
+  cat >"$fake/fakebin/rm" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  [ "$arg" != "$FM_FAIL_SCRATCH" ] || exit 1
+done
+exec "$FM_REAL_RM" "$@"
+SH
+  chmod +x "$fake/fakebin/rm"
+  PATH="$fake/fakebin:$PATH" FM_FAIL_SCRATCH="$task_tmp" FM_REAL_RM="$real_rm" \
+    FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "scratch error replaced teardown success"
+  [ -d "$task_tmp" ] || fail "failed removal unexpectedly removed scratch"
+  [ ! -e "$fake/state/$id.meta" ] || fail "scratch error retained a completed task record"
+  grep -q 'kept .*removal failed' "$fake/data/$id/scratch-cleanup.log" || fail "removal failure not recorded"
+  grep -q "preserving teardown's successful verdict" "$fake/out" || fail "scratch error was not reported"
+  pass "scratch removal failure is recorded without changing successful teardown's exit"
+}
+
 test_teardown_removes_tasktmp_dir
 test_teardown_skips_gracefully_without_tasktmp
 test_teardown_skips_gracefully_when_dir_missing
+
+test_teardown_keeps_busy_scratch cwd
+test_teardown_keeps_busy_scratch descriptor
+test_teardown_legacy_and_claude_scratch
+test_teardown_keeps_unsafe_scratch
+
+test_teardown_keeps_uninspectable_scratch
+
+test_scratch_failure_preserves_teardown_success

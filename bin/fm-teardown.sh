@@ -5,6 +5,14 @@
 # scout tasks before reporting success (a secondmate teardown transitions none,
 # since secondmates are not backlog items), then refresh/prune the project's
 # clone for PR-based ship tasks.
+# Worker scratch retirement runs only after the final successful teardown
+# verdict; a refusal or exit 4 preserves scratch. Cleanup cannot change that
+# verdict. Never kill a
+# scratch holder: retain busy/unsafe/uninspectable folders and record the reason
+# in data/<id>/scratch-cleanup.log, which survives task metadata retirement.
+# One system-wide lsof scan covers cwd, descriptors and named sockets without a
+# recursive +D walk. A missing or failed scanner preserves scratch, even --force.
+# Legacy tasktmp=/tmp/fm-<id> records use the identical guard.
 # An endpoint whose close could not do its job REFUSES before any record naming
 # it is removed: those records are the only thing that names what survived, so
 # reporting such a close as a completed cleanup strands the endpoint instead of
@@ -302,17 +310,17 @@
 #     (an outcome is set) or not parked at a gate is left untouched. Idempotent:
 #     an already-aborted run reads back terminal and is skipped on retry.
 #   Fix 2 - reap leaked descendant processes. A backgrounded/disowned process
-#     started under the worktree (or its per-task tasktmp) does not receive the
+#     started under the worktree does not receive the
 #     SIGHUP/SIGTERM that closing the backend pane sends to its own foreground
 #     process group, so it survives reparented to init (observed 2026-08-03:
 #     two `go test` binaries, deadlines blown past by ~100x, pinning CPU for
 #     hours with no live task meta to attribute them to once teardown had
 #     already removed it). reap_task_worktree_processes finds every process
-#     whose CURRENT WORKING DIRECTORY is this task's own worktree or tasktmp
+#     whose CURRENT WORKING DIRECTORY is this task's own worktree
 #     root via `lsof -a -d cwd` (cheap: bounded by process count, not by
 #     walking the worktree's file tree) and sends TERM, then KILL after a short
-#     grace period to any survivor whose process identity still matches. Both
-#     roots are unique per task and never
+#     grace period to any survivor whose process identity still matches. The
+#     worktrees are unique per task and never
 #     shared, so this can never reach another task's or the primary's
 #     processes. Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
@@ -1303,7 +1311,7 @@ fi
 HOME_PATH=$(grep '^home=' "$META" | cut -d= -f2- || true)
 PR_URL=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
 # tasktmp is recorded by fm-spawn for tasks that set up a per-task temp root
-# (/tmp/fm-<id>/); absent for tasks spawned before that change, so tolerate empty.
+# (including legacy /tmp/fm-<id>/); absent on older tasks, so tolerate empty.
 TASK_TMP=$(grep '^tasktmp=' "$META" | cut -d= -f2- || true)
 BUSY_GEN=$(fm_meta_get "$META" busy_gen)
 if [ -z "$BUSY_GEN" ]; then
@@ -2149,8 +2157,13 @@ teardown_scrub_scratch_copy() {
 # Callers run this only for a copy that was a Treehouse pool slot before the
 # return; a return removes any other copy, and the pool cannot lose it.
 teardown_note_dirty_return() {
-  local wt=$1 residue_rc=0 residue slot_dir slot_label
-  if git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  local wt=$1 residue_rc=0 residue slot_dir slot_label repo_root expected_root
+  expected_root=$(canonical_existing_dir "$wt") || expected_root=
+  repo_root=$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null) || repo_root=
+  repo_root=$(canonical_existing_dir "$repo_root") || repo_root=
+  # Git can discover an enclosing repository after the copy loses its .git.
+  # Only this exact copy's repository can prove a clean pool return.
+  if [ -n "$expected_root" ] && [ "$repo_root" = "$expected_root" ]; then
     residue=$(git -C "$wt" status --porcelain --untracked-files=all) || residue_rc=$?
     [ "$residue_rc" -ne 0 ] || [ -n "$residue" ] || return 0
   else
@@ -2544,8 +2557,8 @@ reap_task_backend_process_group() {  # <label>
   fi
 }
 
-# Reap every process rooted (by cwd) under this task's own worktree or tasktmp
-# - both unique per task and never shared - before either is removed. TERM
+# Reap processes rooted (by cwd) under this task's worktree before it is
+# removed. Worker scratch holders are preserved by scratch retirement. TERM
 # first, then KILL after a short grace period for anything still alive; a
 # process that exits on its own between the two passes is simply absent from
 # the recheck. A missing lsof uses the backend process-group fallback; an lsof
@@ -4003,9 +4016,7 @@ if [ "$BACKEND" = herdr ]; then
 fi
 
 if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
-  reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
-elif [ "$KIND" != secondmate ]; then
-  reap_task_worktree_processes tasktmp "$TASK_TMP"
+  reap_task_worktree_processes worktree "$WT"
 fi
 
 # A worker can write after the first proof, including while its run is concluded
@@ -4227,9 +4238,84 @@ fi
 remove_grok_turnend_auth "$STATE" "$ID" || exit 1
 remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
-# Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/) recorded by spawn.
-# Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
-[ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
+# Retire worker scratch under the header's scratch contract.
+teardown_remove_task_scratch() {  # <directory>
+  local dir=$1 parent_private=${2:-0} physical out line path reason='' removed=0
+  [ -n "$dir" ] || return 0
+  [ -e "$dir" ] || [ -L "$dir" ] || return 0
+  if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ] ||
+    { [ "$parent_private" != 1 ] &&
+      [ -n "$(find "$dir" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ]; }; then
+    reason="unsafe directory or ownership"
+  else
+    physical=$(cd "$dir" && pwd -P) || physical=
+    case "$physical" in
+      ''|/|/tmp|/work|"$FM_HOME"|"$STATE"|"$DATA"|"$DATA"/*|"$CONFIG"|"$CONFIG"/*|"$WT"|"$WT"/*|"$PROJ"|"$PROJ"/*) reason="unsafe scratch boundary" ;;
+    esac
+    if [ -z "$reason" ]; then
+      if ! command -v lsof >/dev/null 2>&1 || ! out=$(lsof -nP -Fpn 2>/dev/null); then
+        reason="cannot prove unused (lsof unavailable or failed)"
+      else
+        while IFS= read -r line; do
+          case "$line" in
+            n*)
+              path=${line#n}
+              case "$path" in
+                "$physical"|"$physical"/*) reason="in use by a process"; break ;;
+              esac
+              ;;
+          esac
+        done <<EOF
+$out
+EOF
+      fi
+    fi
+  fi
+  mkdir -p "$DATA/$ID" || return 1
+  if [ -n "$reason" ]; then
+    echo "teardown: keeping scratch $dir: $reason" >&2
+    printf '%s kept %s: %s\n' "$(date +%s)" "$dir" "$reason" >>"$DATA/$ID/scratch-cleanup.log"
+    return
+  fi
+  # Record intent first so a failed record write cannot produce an unrecorded
+  # deletion. Completion is a separate durable entry after rm succeeds.
+  printf '%s removing %s\n' "$(date +%s)" "$dir" >>"$DATA/$ID/scratch-cleanup.log" || return 1
+  if rm -rf -- "$dir"; then
+    removed=1
+  fi
+  if [ "$removed" = 1 ]; then
+    printf '%s removed %s\n' "$(date +%s)" "$dir" >>"$DATA/$ID/scratch-cleanup.log" || return 1
+    echo "teardown: removed scratch $dir" >&2
+  else
+    printf '%s kept %s: removal failed\n' "$(date +%s)" "$dir" >>"$DATA/$ID/scratch-cleanup.log"
+    return 1
+  fi
+}
+SCRATCH_HARNESS=$(fm_meta_get "$META" harness)
+# Persistent secondmate-home scratch policy is outside worker retirement.
+if [ "$KIND" = secondmate ]; then
+  [ -z "$TASK_TMP" ] || rm -rf -- "$TASK_TMP"
+fi
+teardown_retire_worker_scratch() {
+if [ "$KIND" != secondmate ]; then
+  # Claude's legacy per-copy directory is not a general /tmp sweep. A
+  # relocated runtime directory is already covered by tasktmp retirement.
+  if [ "$SCRATCH_HARNESS" = claude ] && [ -n "$WT" ]; then
+    CLAUDE_SCRATCH_SLUG=$(printf '%s' "$WT" | LC_ALL=C tr -c 'a-zA-Z0-9' '-')
+    CLAUDE_SCRATCH_PARENT="/tmp/claude-$(id -u)"
+    if [ -L "$CLAUDE_SCRATCH_PARENT" ] || { [ -e "$CLAUDE_SCRATCH_PARENT" ] &&
+      { [ ! -d "$CLAUDE_SCRATCH_PARENT" ] || [ ! -O "$CLAUDE_SCRATCH_PARENT" ] ||
+        [ -n "$(find "$CLAUDE_SCRATCH_PARENT" -prune ! -perm 0700 -print 2>/dev/null)" ]; }; }; then
+      mkdir -p "$DATA/$ID" || return 1
+      echo "teardown: keeping Claude scratch: unsafe parent $CLAUDE_SCRATCH_PARENT" >&2
+      printf '%s kept %s/%s: unsafe parent\n' "$(date +%s)" "$CLAUDE_SCRATCH_PARENT" "$CLAUDE_SCRATCH_SLUG" >>"$DATA/$ID/scratch-cleanup.log" || return 1
+    else
+      teardown_remove_task_scratch "$CLAUDE_SCRATCH_PARENT/$CLAUDE_SCRATCH_SLUG" 1 || return 1
+    fi
+  fi
+  teardown_remove_task_scratch "$TASK_TMP" || return 1
+fi
+}
 # Retire only this Firstmate home's launch namespace. Its never-reused per-spawn
 # files leave the equal task-id namespace of every other home untouched.
 teardown_launch_home_token() {
@@ -4357,3 +4443,8 @@ else
 fi
 backlog_refresh_reminder
 [ "$TEARDOWN_POOL_SLOT_LOST" = 0 ] || exit "$TEARDOWN_LOST_SLOT_EXIT"
+
+if ! teardown_retire_worker_scratch; then
+  echo "warning: scratch retirement for $ID did not finish; preserving teardown's successful verdict (see $DATA/$ID/scratch-cleanup.log)" >&2
+fi
+exit 0
