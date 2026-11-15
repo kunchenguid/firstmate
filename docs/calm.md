@@ -14,9 +14,9 @@ Calm is off by default.
 The last `/calm` choice persists for the effective Firstmate home across session starts and resumes on either harness.
 Both harnesses keep that choice in the one shared preference file that [`configuration.md`](configuration.md#calm-preference-configcalm) owns.
 
-## Shared preservation rule for assistant text
+## Assistant text on Pi
 
-Across both harnesses, Calm evaluates each settled assistant text block from a model step that stopped to call tools, or that exhausted its token limit while carrying tool calls.
+On Pi, Calm evaluates each settled assistant text block from a model step that stopped to call tools, or that exhausted its token limit while carrying tool calls.
 Calm hides such a block only in the first case below:
 
 | Settled block | Result |
@@ -84,7 +84,7 @@ The banner is absent from that run's settle until the next session start or a Ca
 Calm hides these rows:
 
 - Collapsed thinking labels.
-- The mid-turn assistant working-note blocks governed by the [shared preservation rule](#shared-preservation-rule-for-assistant-text) above.
+- The mid-turn assistant working-note blocks governed by the [Pi preservation rule](#assistant-text-on-pi) above.
 - The shells for the Pi built-in tool names Calm owns.
 - Firstmate-owned tool shells listed in the [Pi tool audit](calm-mode-feasibility.md#firstmate-pi-tool-audit).
 - Canonically classified Firstmate operational user rows.
@@ -176,7 +176,7 @@ How Calm handles that shared slot depends on whether Calm was already on when th
 - [`calm-mode-feasibility.md`](calm-mode-feasibility.md) owns the version-scoped renderer taxonomy, built-in override constraints, and empirical evidence.
 - [`configuration.md`](configuration.md#calm-preference-configcalm) owns the persisted preference file and resolution rules.
 - `.pi/extensions/lib/fm-calm-visibility.ts` owns the visibility policy.
-- `.claude/mods/firstmate-calm/lib/fm-calm-preservation.ts` owns the shared substantive mid-turn text rule, which Pi imports through its tracked symlink.
+- `.claude/mods/firstmate-calm/lib/fm-calm-preservation.ts` owns Pi's substantive mid-turn text rule, which Pi imports through its tracked symlink.
 - `.pi/extensions/lib/fm-calm-operational-user-layout.ts` owns the zero-height operational-user row adapter.
 - `.pi/extensions/lib/fm-calm-pending-operational-layout.ts` owns the queued-row adapter and its session capability check.
 - `.pi/extensions/lib/fm-calm-working-ship.ts` owns the default boat's animated working presentation over the sprite geometry both harnesses share in `.claude/mods/firstmate-calm/lib/fm-calm-working-ship-sprite.ts`.
@@ -204,16 +204,19 @@ The trusted project auto-loads the mod through the `.claude/skills/firstmate-cal
 
 Claude Code's early-access function-hooks surface is off by default.
 Claude Code can load modules through its rollout flag, or per session with `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`.
-The mod independently requires that environment variable to equal `1` before doing anything.
+The mod independently requires that environment variable to equal `1` before changing presentation or starting supervision notes.
 Firstmate never sets that flag in any project or user settings.
 Enabling it is each captain's own explicit opt-in.
 
-Without that exact value, the mod is a complete no-op, even if Claude Code's rollout flag loads the module:
+Without that exact value, even if Claude Code's rollout flag loads the module:
 
 - There is no `/calm` command.
 - The mod reads neither the preference nor the transcript.
 - The mod runs no timer and writes no supervision note.
-- Every drawing stays exactly as Claude Code draws it, whatever `config/calm` says.
+- Registered render hooks still run and delegate to Claude Code through `next(e)`, whatever `config/calm` says.
+
+Delegating through a registered render hook still uses Claude Code's plugin rendering path and can cause transient layout changes.
+Assistant messages have no Calm render hook, so their streaming and settled text use Claude Code's native rendering path.
 
 ### Toggling Calm on Claude Code
 
@@ -279,7 +282,8 @@ A user row draws at zero height when the canonical operational-input parser reco
 
 Other user rows, including near misses such as a quoted or ASCII-only marker, stay visible unless backed by an operational record as the next section describes.
 
-Assistant text follows the [shared per-block preservation rule](#shared-preservation-rule-for-assistant-text) above, including when `claude --continue` restores the transcript.
+All assistant text remains visible, including short mid-turn working notes and text restored by `claude --continue`.
+Calm does not register an `AssistantMessage` render hook because that hook can briefly remove a completed reply body during Claude Code's streaming-to-transcript transition.
 
 ### Record-backed operational doorbell
 
@@ -317,7 +321,6 @@ Evidence for 2.1.280 and the record-backed doorbell is also in its [2026-09-25 r
   The terminal's own scrollback keeps the earlier rendering above it.
   The fullscreen layout has no such stale copy.
 - The sailboat is painted through Claude Code's Raster element, whose colors are RGB quantized to 256-color escapes rather than the standard 16-color ANSI codes Pi's widget emits.
-- The detailed transcript view (`ctrl+o`) keeps its per-message timestamp and model headers where hidden assistant rows sat, because those headers are not a hookable drawing.
 - Collapsed thinking never appears in Claude Code's default view.
 - Supervision notes are system-notice rows rather than Pi's rendered entries: Claude Code draws them in one gray with its own bullet and the plugin's name, so the glyph cannot take its own color as on Pi.
 - A captain outcome still wakes main through a `Stop hook feedback` row, which fires no hookable drawing, so its anchor line appears beside that row rather than replacing it.

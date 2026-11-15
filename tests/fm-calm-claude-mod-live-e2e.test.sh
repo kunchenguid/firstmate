@@ -3,9 +3,9 @@
 # (.claude/mods/firstmate-calm) in a real Claude Code TUI under tmux, mirroring the
 # Pi interactive case in tests/fm-calm-pi-extension.test.sh. It proves, against the
 # installed Claude Code and the shipped project auto-load path (.claude/skills):
-#   1. With CLAUDE_CODE_ENABLE_FUNCTION_HOOKS unset, the mod is a complete no-op even
-#      with the per-home preference already on: no hooks module loads, /calm is not a
-#      command, the stock working row shows, and tool rows draw as stock.
+#   1. With CLAUDE_CODE_ENABLE_FUNCTION_HOOKS unset and the per-home preference on,
+#      /calm is not a command, the stock working row shows, and tool rows draw as stock.
+#      A rollout may still load the module and run its pass-through render hooks.
 #   2. With the flag on, the sailboat replaces the working row and moves, tool rows and
 #      a record-backed operational doorbell (the carrier Firstmate types into Claude
 #      Code, which strips U+2063 from submitted prompts) draw at zero height, /calm
@@ -214,13 +214,11 @@ wait_settled() {  # <what> [iterations]
 # Claude Code 2.1.280 logs `hooks module fm@<source> loaded`; 2.1.272 had no source suffix.
 MODULE_LOADED='hooks module fm(@[^ ]+)? loaded'
 
-# --- 1. Flag off: a complete no-op even with the preference on --------------------
+# --- 1. Flag off: stock presentation even with the preference on ----------------
 launch "$DEBUG_LOG_OFF" 0
 wait_idle
-grep -q 'hooks modules not loaded' "$DEBUG_LOG_OFF" \
-  || fail "Claude Code $CLAUDE_VERSION did not report hooks modules off with the flag unset"
-if grep -Eq "$MODULE_LOADED" "$DEBUG_LOG_OFF"; then
-  fail "Claude Code $CLAUDE_VERSION loaded the Calm hooks module although the flag was unset"
+if ! grep -q 'hooks modules not loaded' "$DEBUG_LOG_OFF" && ! grep -Eq "$MODULE_LOADED" "$DEBUG_LOG_OFF"; then
+  fail "Claude Code $CLAUDE_VERSION reported neither module loading nor modules disabled"
 fi
 if command_listed calm; then
   fail "Claude Code $CLAUDE_VERSION lists /calm although the flag is unset"
