@@ -375,12 +375,21 @@ The lease outlives the pane: teardown closes the exact pane before it returns th
 An aborted spawn returns the lease only when Herdr confirms the task pane gone and the copy holds no uncommitted work; otherwise it names the `treehouse return --force` command.
 
 Recovery is deliberately conservative and presentation-only.
-A control-plane Herdr reclaim uses the flat container shape rather than presentation projection: projection is presentation-only and never endpoint or ownership authority, and flat is the documented fallback for recoveries that cannot bind exactly.
-An existing journal suppresses another projected create.
+A control-plane Herdr reclaim uses the flat container shape when it cannot prove the exact lost projection absent.
+Projection is presentation-only and never endpoint or ownership authority.
+An existing journal suppresses another projected create unless the exact lost-projection relaunch proof below succeeds.
 Before any recovery mutation, Firstmate holds both the task spawn lock and the named-session presentation lock.
 The presentation lock covers the projected layout mutation only and is released before worktree allocation, the remaining spawn setup, and agent launch.
 That presentation lock lives in a namespace private to the OS account, so another account on the same host running its own Firstmate on Herdr cannot block this account's spawn, recovery, or teardown.
 A namespace at this account's name that another account owns, or that is not mode 700, is still refused and is never adopted, chowned, or removed.
+
+When `--relaunch` proves the recorded pane gone and presentation spaces are enabled, an exact version 2 binding can instead recreate a lost projection.
+The journal must match the physical home, recorded session, workspace, tab and pane; structured reads must prove both that workspace and pane absent, and no workspace may retain its correlator.
+Under the task and session locks, the old journal is atomically replaced with a fresh attempt and a new correlator, and the replacement is created beneath the home's current resolved workspace in the recorded session.
+The normal projection checks then publish the new endpoint binding before task metadata changes.
+No existing projected workspace is adopted by its label, moved, renamed or closed during this recovery.
+A reused workspace ID, surviving token, legacy journal or mismatched binding retains the old journal and the ordinary flat fallback; an invalid journal or unreadable endpoint/workspace refuses recovery.
+A repeat relaunch whose endpoint survives reuses it and leaves its projection journal unchanged.
 
 A same-identity version 2 binding may replace one exact agent-free restart husk in place.
 A husk is a restored same-labeled tab with a missing pane or no registered agent, as [Restart and liveness behavior](#restart-and-liveness-behavior) describes.
@@ -402,7 +411,7 @@ A failed replacement rolls back only the exact response-derived new pane when fo
 These cases fall back flat without mutating the old projection when duplicate-agent risk is positively absent:
 
 - Version 1 journals.
-- Dead or missing panes.
+- Dead or missing panes whose exact projection still exists, or whose lost-projection proof above does not hold.
 - Duplicate or absent tokens.
 - Renamed or detached spaces.
 - Cross-home mismatches.
@@ -479,7 +488,7 @@ Any of these preserves the candidate and lets session startup continue with at m
   Pass `fm-spawn.sh --herdr-resume-lock-wait` to opt that recovery into waiting for the lock instead, so concurrent recoveries can serialize.
   The flag applies to a fresh ship or scout spawn that recovers a journal.
   The multi-task path forwards the flag to each per-pair spawn.
-  `fm-spawn.sh --relaunch` and `--secondmate` take no exact-resume presentation-order lock, so the flag has no effect there.
+  `fm-spawn.sh --relaunch` takes the same lock when recovering a lost projection and honors this flag; `--secondmate` does not take that lock.
   Dead-owner reclaim still stops the wait when a holder crashed.
   Unbounded blocking on the session lock is never the default.
 - Existing layouts are not force-renamed or rearranged.
@@ -488,13 +497,14 @@ Any of these preserves the candidate and lets session startup continue with at m
   Session start removes only the exact home-local, uniquely journal-correlated, childless idle-shell shape above.
 - Spaces have no cross-home cleanup path, and a secondmate child can clean up only from its exact home.
 - Every stale-looking space outside that narrow startup proof still requires manual cleanup in Herdr's UI after human inspection.
-- Regaining a dedicated space after degradation requires stopping the flat task, manually checking the stale projection, and clearing its journal before a genuinely fresh launch.
+- A task already running flat retains that endpoint on relaunch; the lost-projection path applies only while both the recorded endpoint and its exact projection are absent.
 - The visible token is only a restart-stable correlator and never substitutes for the exact binding.
 
 ### Presentation tests
 
 | Test | What it covers |
 | --- | --- |
+| `tests/fm-backend-herdr-restart-recovery-e2e.test.sh` | Lost-projection relaunch after a real lab restart, fresh binding, repeat idempotence, and flat placement when opted out. |
 | `tests/fm-backend-herdr-presentation-e2e.test.sh` | Multi-home ordering, concurrency, lock contention, legacy coexistence, focus preservation, exact same-identity restart replacement, ambiguous bindings and tokens, and exact-pane cleanup through the guarded lab path. |
 | `tests/fm-herdr-session-cleanup.test.sh` | Every discovery, ownership, topology, process, locking, revalidation, focus, retirement, and continue-on-error boundary. |
 | `tests/fm-herdr-session-cleanup-e2e.test.sh` | The restored-shell cleanup in a guarded non-default named lab. |
