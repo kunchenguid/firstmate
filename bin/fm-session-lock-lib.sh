@@ -14,6 +14,10 @@
 # A second decision is owned here too: fm_session_lock_pid_blocks_reclaim
 # answers whether a recorded owner may be reclaimed, so recovery callers
 # delegate that question instead of re-deriving liveness from the fields.
+# A third decision is the anchor pid the lock records, chosen by
+# fm_session_lock_anchor_pid: the one process both the shell inside the session
+# and the harness's own plugin host can agree on, which is why OpenCode 2's PTY
+# daemon never becomes the anchor.
 # This file is sourced by scripts and has no side effects on source.
 
 # Cursor process identity is NOT expressible as a command-name pattern and is
@@ -128,7 +132,7 @@ fm_ps_ppid() {  # <pid> -> parent pid
 # True when the process described by command name $1 and full argument string $2
 # is a verified harness. Optional $3 is the structured argv[0] (FM_PROC_ARGV0),
 # which survives spaces in an install path that the flattened $2 splits.
-# Sets FM_HARNESS_IS_CLAUDE for the ancestry walk.
+# Sets FM_HARNESS_IS_CLAUDE and FM_HARNESS_IS_OPENCODE for the ancestry walk.
 #
 # An omp daemon worker never matches (fm_omp_daemon_worker), whatever its name.
 #
@@ -149,25 +153,43 @@ fm_ps_ppid() {  # <pid> -> parent pid
 #   6. agy's structural identity, owned by bin/fm-agy-process-lib.sh, which
 #      covers the `antigravity` and sandbox-init `exe` process names.
 FM_HARNESS_IS_CLAUDE=0
+# OpenCode 2 also reports more than one session pid: its shell tools run under
+# an `opencode-pty` daemon that is a child of the plugin-hosting server, and the
+# watch-arm plugin lives in that server. The split is described where the walk
+# extends the run, and fm_session_lock_anchor_pid owns what it means for the
+# lock. This flag is what tells the two extending harnesses apart.
+FM_HARNESS_IS_OPENCODE=0
+# Name the harness family $1 identifies, for the ancestry walk's extension rule.
+# $1 is whichever evidence matched: a command basename, a whole path component,
+# or an interpreter's argument string.
+_fm_harness_family() {  # <matched-name-or-args>
+  case "$1" in
+    *claude*) FM_HARNESS_IS_CLAUDE=1 ;;
+  esac
+  case "$1" in
+    *opencode*) FM_HARNESS_IS_OPENCODE=1 ;;
+  esac
+}
 fm_harness_process_matches() {  # <comm> <args> [argv0]
   local comm=$1 args=$2 real_argv0=${3:-} base argv0 name
   FM_HARNESS_IS_CLAUDE=0
+  FM_HARNESS_IS_OPENCODE=0
   fm_omp_daemon_worker "$args" && return 1
   base=$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')
   if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
-    case "$base" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
+    _fm_harness_family "$base"
     return 0
   fi
   argv0=${args%% *}
   if name=$(fm_harness_path_name "$comm") || name=$(fm_harness_path_name "$argv0"); then
-    case "$name" in claude) FM_HARNESS_IS_CLAUDE=1 ;; esac
+    _fm_harness_family "$name"
     return 0
   fi
   # Bare interpreter (e.g. node): match the harness name in its script path.
   case "$comm" in
     *node*|*python*)
       if printf '%s' "$args" | grep -qE "$FM_HARNESS_RE"; then
-        case "$args" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
+        _fm_harness_family "$args"
         return 0
       fi
       ;;
@@ -640,17 +662,31 @@ fm_agy_sandbox_session_pid() {  # <pid>
 # into an unrelated harness further up the real process tree - for example the
 # live session that launched a test as its own subprocess.
 #
-# For every harness except Claude the innermost match is the session, which is
-# where e.g. Pi's shared signed-wrapper ancestry actually holds the lock: a
-# "pi-signed" launcher can be the direct parent of the inner "pi" engine pid that
-# owns the lock, and the wrapper pid above it is not that owner. Claude Code
-# instead runs hooks several levels below the session inside its own nested
-# worker chain (hook shell -> claude bg-spare -> claude bg-pty-host -> claude ->
-# claude), with no non-harness process between them. Which pid in that run is the
-# session cannot be read off the ancestry at all, so the whole contiguous run is
-# reported and the callers below decide what they need from it.
+# For every harness except Claude and OpenCode 2 the session is one pid.
+# That is where e.g. Pi's shared signed-wrapper ancestry actually holds the
+# lock: a "pi-signed" launcher can be the direct parent of the inner "pi"
+# engine pid that owns the lock, and the wrapper pid above it is not that owner.
+# agy's sandbox-init `exe` is the exception inside that single pid:
+# fm_agy_sandbox_session_pid replaces it with the agy parent when that parent
+# is visible, and this walk does not extend an agy run.
+# Claude Code instead runs hooks several levels below the session inside its own
+# nested worker chain (hook shell -> claude bg-spare -> claude bg-pty-host ->
+# claude -> claude), with no non-harness process between them. Which pid in that
+# run is the session cannot be read off the ancestry at all, so the whole
+# contiguous run is reported and the callers below decide what they need from it.
+#
+# OpenCode 2 splits its own session the other way round: shell-tool commands run
+# under an `opencode-pty` daemon that is a CHILD of the plugin-hosting server,
+# which is in turn a child of the TUI the user is sitting in
+# (shell -> opencode-pty daemon -> opencode serve --stdio -> opencode
+# --standalone). Every one of those three matches this file's harness identity,
+# so the run is extended through it exactly as for Claude: the plugin host is an
+# ANCESTOR of the daemon, so only a pid above the daemon can ever be a lock
+# owner the plugin can recognise. The extension stops at the first OpenCode pid
+# that is not OpenCode, so an unrelated harness above the TUI stays out of the
+# run and the cross-harness gap rule is preserved.
 fm_harness_ancestry_pids() {
-  local pid=$$ extending=0 printed=0
+  local pid=$$ extending=0 printed=0 family=''
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     fm_proc_info "$pid" || break
     # An omp daemon worker ends the walk with no verdict: everything above it
@@ -658,14 +694,32 @@ fm_harness_ancestry_pids() {
     # that asked for this command (see fm_omp_daemon_worker).
     fm_omp_daemon_worker "$FM_PROC_ARGS" && break
     if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
-      if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
+      if [ "$family" = opencode ] && [ "$FM_HARNESS_IS_OPENCODE" -eq 0 ]; then
+        # An OpenCode run never crosses into another harness family.
+        break
+      fi
+      if [ "$family" = claude ] && [ "$FM_HARNESS_IS_CLAUDE" -eq 0 ]; then
+        # A Claude run stops at the first non-Claude harness. That match keeps
+        # main's single-pid exit, including the agy sandbox-init parent walk.
         fm_agy_sandbox_session_pid "$pid"
         printed=1
         break
       fi
-      printf '%s\n' "$pid"
-      printed=1
-      extending=1
+      if [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ]; then
+        printf '%s\n' "$pid"
+        printed=1
+        extending=1
+        family=claude
+      elif [ "$FM_HARNESS_IS_OPENCODE" -eq 1 ]; then
+        printf '%s\n' "$pid"
+        printed=1
+        extending=1
+        family=opencode
+      else
+        fm_agy_sandbox_session_pid "$pid"
+        printed=1
+        break
+      fi
     elif [ "$extending" -eq 1 ]; then
       break
     fi
@@ -707,8 +761,9 @@ fm_harness_ancestry_under_omp_worker() {
 # Print the outermost pid of this session's contiguous harness run for callers
 # that need that ancestry identity. This is not necessarily the pid written to
 # the session lock: fm_session_lock_anchor_pid owns that choice and uses a
-# trusted Claude session's model-loop pid instead. Every non-Claude harness
-# reports a single pid, so this remains its innermost match unchanged.
+# trusted Claude session's model-loop pid, or an OpenCode 2 session's own
+# session anchor above its PTY daemon, instead. Every harness that does not
+# extend its run reports the single pid this walk printed.
 fm_harness_ancestry_pid() {
   local pids
   pids=$(fm_harness_ancestry_pids) || return 1
@@ -967,13 +1022,69 @@ fm_session_lock_same_session() {  # <state> [<ancestry-pids>]
   [ "$recorded" = "$trusted" ]
 }
 
+# True when pid $1 has outlived the session that started it: its parent is init
+# (1), the kernel (0), or unreadable. A session-scoped process still has the
+# process that launched it in its chain, so a pid with no such parent can never
+# stand for the session. Only used to keep a long-lived daemon out of the
+# OpenCode anchor; every other anchor keeps its existing rule.
+_fm_pid_detached_from_session() {  # <pid>
+  fm_proc_info "$1" || return 0
+  case "$FM_PROC_PPID" in '') return 0 ;; 0) return 0 ;; 1) return 0 ;; esac
+  return 1
+}
+
+# Print the pid an extended OpenCode 2 run should anchor at, or return 1 when the
+# run is not that shape. $1 is the whole ancestry list.
+#
+# OpenCode 2 parents every shell-tool command with an `opencode-pty` daemon that
+# is a CHILD of the plugin-hosting server, so the innermost pid of the run is a
+# process the watch-arm plugin (which lives in the server and walks upward) can
+# never reach. The outermost pid of the run is the TUI that hosts both, so it is
+# the pid that both sides agree on and that dies with the session.
+#
+# The one ancestor that must never be recorded is a detached shared daemon: a
+# non-standalone OpenCode 2 launch attaches to `opencode serve --service`, a
+# long-lived service parented by init. Recording it would keep a dead session's
+# lock alive behind a live daemon and would let that one plugin host own the
+# locks of homes it does not own. Such a pid is skipped and the next pid inward
+# is used, which on that topology is the session's own PTY daemon - today's
+# behavior, so the plugin keeps refusing that shared host exactly as it does now.
+_fm_opencode_anchor_pid() {  # <ancestry-pids>
+  local pids=$1 pid count=0 outermost
+  local -a run=()
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    run[count]=$pid
+    count=$((count + 1))
+  done <<EOF
+$pids
+EOF
+  # A single-pid run has no split to resolve, and only Claude and OpenCode
+  # extend it, so anything else keeps the old single-pid anchor.
+  [ "$count" -ge 2 ] || return 1
+  outermost=${run[count - 1]}
+  fm_proc_info "$outermost" || return 1
+  fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" || return 1
+  [ "$FM_HARNESS_IS_OPENCODE" -eq 1 ] || return 1
+  while [ "$count" -gt 1 ]; do
+    pid=${run[count - 1]}
+    if ! _fm_pid_detached_from_session "$pid"; then
+      printf '%s\n' "$pid"
+      return 0
+    fi
+    count=$((count - 1))
+  done
+  printf '%s\n' "${run[0]}"
+}
+
 # Print the pid bin/fm-lock.sh records on lock line 1 for this session. For a
 # Claude session with a trusted id that is CLAUDE_PID, the model-loop process:
 # never the shared transient daemon and never a front-end that outlives the
 # session, so "recorded pid dead" keeps meaning "session gone" instead of
 # wedging a home behind a live daemon whose session died. A replaced background
 # helper leaves a dead pid that its own session's next hook reclaims, because
-# the sidecar still names that session. Every other session records the
+# the sidecar still names that session. An OpenCode 2 run records its session's
+# anchor through _fm_opencode_anchor_pid above. Every other session records the
 # outermost pid of its contiguous run, exactly as before; a trusted Windows
 # session's run is its tagged CLAUDE_PID alone, so it records that tagged pid.
 fm_session_lock_anchor_pid() {
@@ -984,6 +1095,7 @@ fm_session_lock_anchor_pid() {
     printf '%s\n' "$CLAUDE_PID"
     return 0
   fi
+  _fm_opencode_anchor_pid "$pids" && return 0
   _fm_harness_outermost_pid "$pids"
 }
 

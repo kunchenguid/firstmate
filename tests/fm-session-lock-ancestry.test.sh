@@ -1864,6 +1864,131 @@ SH
   pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
 }
 
+# OpenCode 2 parents every shell-tool command with an `opencode-pty` daemon that
+# is a CHILD of the plugin-hosting server, so the innermost harness pid of the
+# run is a process the watch-arm plugin can never reach: the plugin lives in the
+# server and walks its own ancestry upward. The lock has to record the session's
+# own pid above the server instead, and never the detached shared service that a
+# non-standalone launch attaches to.
+#
+# The fake ps answers from one declarative table of `pid|comm|args|ppid` rows, so
+# each topology is stated as the process tree it is. A pid absent from the table
+# is the caller shell itself.
+test_opencode_pty_daemon_split_anchors_at_the_session() {
+  local dir fakebin got
+  dir="$TMP_ROOT/opencode-pty"
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/state"
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+row=$(awk -F'|' -v p="$pid" '$1 == p { print; exit }' "${FM_TEST_PROC_TABLE:?}" 2>/dev/null)
+if [ -n "$row" ]; then
+  comm=$(printf '%s\n' "$row" | cut -d'|' -f2)
+  args=$(printf '%s\n' "$row" | cut -d'|' -f3)
+  ppid=$(printf '%s\n' "$row" | cut -d'|' -f4)
+else
+  comm=bash
+  args='bash -c . fm-session-lock-lib.sh'
+  ppid=${FM_TEST_SHELL_PARENT:?}
+fi
+case "$field" in
+  comm=) printf '%s\n' "$comm" ;;
+  args=) printf '%s\n' "$args" ;;
+  ppid=) printf '%s\n' "$ppid" ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  # --- standalone: shell -> pty daemon -> server -> TUI ----------------------
+  cat > "$dir/standalone.table" <<'T'
+5100|opencode-pty|opencode-pty daemon --runtime-dir /run/opencode/pty|5101
+5101|opencode|opencode serve --stdio --port 0|5102
+5102|opencode|opencode --standalone|5000
+5000|zsh|-zsh|1
+T
+  got=$(FM_TEST_PROC_TABLE="$dir/standalone.table" FM_TEST_SHELL_PARENT=5100 \
+    lib_eval "$fakebin" 'fm_harness_ancestry_pids' | tr '\n' ' ')
+  [ "$got" = "5100 5101 5102 " ] \
+    || fail "the OpenCode PTY split did not extend the harness run: got '$got'"
+  got=$(FM_TEST_PROC_TABLE="$dir/standalone.table" FM_TEST_SHELL_PARENT=5100 \
+    lib_eval "$fakebin" 'fm_session_lock_anchor_pid')
+  [ "$got" = 5102 ] \
+    || fail "the standalone OpenCode session anchored at '$got' instead of its TUI pid 5102"
+  # The anchor is an ancestor of the plugin host, so the shell inside the
+  # session recognizes the same lock it records.
+  printf '5102\n' > "$dir/state/.lock"
+  FM_TEST_PROC_TABLE="$dir/standalone.table" FM_TEST_SHELL_PARENT=5100 \
+    lib_eval "$fakebin" "fm_session_lock_owned_by_self '$dir/state'" \
+    || fail "the standalone OpenCode session did not recognize its own anchored lock"
+
+  # --- non-standalone: shell -> pty daemon -> shared service (init parented) -
+  cat > "$dir/service.table" <<'T'
+5200|opencode-pty|opencode-pty daemon --runtime-dir /run/opencode/pty|5201
+5201|opencode|opencode serve --service|1
+T
+  got=$(FM_TEST_PROC_TABLE="$dir/service.table" FM_TEST_SHELL_PARENT=5200 \
+    lib_eval "$fakebin" 'fm_harness_ancestry_pids' | tr '\n' ' ')
+  [ "$got" = "5200 5201 " ] \
+    || fail "the shared-service topology did not resolve its harness run: got '$got'"
+  got=$(FM_TEST_PROC_TABLE="$dir/service.table" FM_TEST_SHELL_PARENT=5200 \
+    lib_eval "$fakebin" 'fm_session_lock_anchor_pid')
+  [ "$got" = 5200 ] \
+    || fail "a detached shared service was recorded as the session anchor: got '$got'"
+
+  # --- an OpenCode run stops at another harness family ----------------------
+  cat > "$dir/cross.table" <<'T'
+5300|opencode-pty|opencode-pty daemon --runtime-dir /run/opencode/pty|5301
+5301|opencode|opencode serve --stdio --port 0|5302
+5302|opencode|opencode --standalone|5303
+5303|claude|claude|5001
+5001|zsh|-zsh|1
+T
+  got=$(FM_TEST_PROC_TABLE="$dir/cross.table" FM_TEST_SHELL_PARENT=5300 \
+    lib_eval "$fakebin" 'fm_harness_ancestry_pids' | tr '\n' ' ')
+  [ "$got" = "5300 5301 5302 " ] \
+    || fail "an OpenCode run crossed into another harness family: got '$got'"
+  got=$(FM_TEST_PROC_TABLE="$dir/cross.table" FM_TEST_SHELL_PARENT=5300 \
+    lib_eval "$fakebin" 'fm_session_lock_anchor_pid')
+  [ "$got" = 5302 ] || fail "the OpenCode run anchored outside itself at '$got'"
+
+  # --- an OpenCode session without the split is unchanged -------------------
+  cat > "$dir/plain.table" <<'T'
+5500|opencode|opencode --standalone|5003
+5003|zsh|-zsh|1
+T
+  got=$(FM_TEST_PROC_TABLE="$dir/plain.table" FM_TEST_SHELL_PARENT=5500 \
+    lib_eval "$fakebin" 'fm_harness_ancestry_pids' | tr '\n' ' ')
+  [ "$got" = "5500 " ] || fail "a plain OpenCode session reported more than one pid: got '$got'"
+  got=$(FM_TEST_PROC_TABLE="$dir/plain.table" FM_TEST_SHELL_PARENT=5500 \
+    lib_eval "$fakebin" 'fm_session_lock_anchor_pid')
+  [ "$got" = 5500 ] || fail "a plain OpenCode session anchored at '$got' instead of 5500"
+
+  # --- another harness sharing a wrapper chain keeps the innermost pid ------
+  cat > "$dir/pi.table" <<'T'
+5400|pi|pi|5401
+5401|pi-signed|pi-signed|5002
+5002|zsh|-zsh|1
+T
+  got=$(FM_TEST_PROC_TABLE="$dir/pi.table" FM_TEST_SHELL_PARENT=5400 \
+    lib_eval "$fakebin" 'fm_harness_ancestry_pids' | tr '\n' ' ')
+  [ "$got" = "5400 " ] || fail "the Pi wrapper chain was extended: got '$got'"
+  got=$(FM_TEST_PROC_TABLE="$dir/pi.table" FM_TEST_SHELL_PARENT=5400 \
+    lib_eval "$fakebin" 'fm_session_lock_anchor_pid')
+  [ "$got" = 5400 ] || fail "the Pi wrapper chain anchored at '$got' instead of its inner engine 5400"
+
+  pass "session-lock: an OpenCode PTY-daemon session anchors above the plugin host, never at a shared service"
+}
+
+test_opencode_pty_daemon_split_anchors_at_the_session
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
 test_capitalized_claude_launch_is_identified

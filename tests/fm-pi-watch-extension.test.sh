@@ -5564,6 +5564,150 @@ EOF
   pass "OpenCode watcher plugin requires session lock ownership"
 }
 
+# OpenCode 2 runs shell-tool commands under an `opencode-pty` daemon that is a
+# CHILD of the plugin-hosting server, and the watch-arm plugin lives in that
+# server and walks its own ancestry UPWARD. The lock therefore has to record a
+# pid above the server, which is what bin/fm-session-lock-lib.sh resolves; this
+# case takes the lock from the real shell library under a stubbed process
+# table, then gives that same table to the real plugin, so the two sides are
+# proved against one topology instead of two guesses.
+test_opencode_pty_daemon_split_arms_from_the_plugin_host() {
+  local plugin repo home log fakebin table tui out status
+  plugin="$ROOT/.opencode/plugins/fm-primary-watch-arm.js"
+  repo="$TMP_ROOT/opencode-pty-arm-root"
+  home="$TMP_ROOT/opencode-pty-arm-home"
+  log="$TMP_ROOT/opencode-pty-arm.log"
+  fakebin="$TMP_ROOT/opencode-pty-arm-bin"
+  table="$TMP_ROOT/opencode-pty-arm.table"
+  mkdir -p "$repo/bin" "$home/state" "$home/config" "$fakebin"
+  git init -q "$repo"
+  : > "$repo/AGENTS.md"
+  cp "$ROOT/bin/fm-supervision-lib.sh" "$repo/bin/fm-supervision-lib.sh"
+  : > "$home/state/task.meta"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'arm\n' >> "${FM_ARM_LOG:?}"
+printf 'watcher: healthy pid=1 (beacon 0s)\n'
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+row=$(awk -F'|' -v p="$pid" '$1 == p { print; exit }' "${FM_TEST_PROC_TABLE:?}" 2>/dev/null)
+if [ -n "$row" ]; then
+  comm=$(printf '%s\n' "$row" | cut -d'|' -f2)
+  args=$(printf '%s\n' "$row" | cut -d'|' -f3)
+  ppid=$(printf '%s\n' "$row" | cut -d'|' -f4)
+else
+  comm=bash
+  args='bash -c . fm-session-lock-lib.sh'
+  ppid=${FM_TEST_SHELL_PARENT:?}
+fi
+case "$field" in
+  comm=) printf '%s\n' "$comm" ;;
+  args=) printf '%s\n' "$args" ;;
+  ppid=) printf '%s\n' "$ppid" ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  # --- standalone: the TUI above the server is an ancestor of the plugin -----
+  cat > "$table" <<'T'
+6100|opencode-pty|opencode-pty daemon --runtime-dir /run/opencode/pty|6101
+6101|opencode|opencode serve --stdio --port 0|6102
+6102|opencode|opencode --standalone|6000
+6000|zsh|-zsh|1
+T
+  tui=$(FM_TEST_PROC_TABLE="$table" FM_TEST_SHELL_PARENT=6100 PATH="$fakebin:$PATH" \
+    bash -c '. "$0/bin/fm-session-lock-lib.sh"; fm_session_lock_anchor_pid' "$ROOT") \
+    || fail "the shell side did not resolve an OpenCode standalone session anchor"
+  [ "$tui" = 6102 ] \
+    || fail "the shell side anchored the OpenCode standalone session at '$tui' instead of the TUI pid 6102"
+  out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" \
+    FM_TEST_PROC_TABLE="$table" TUI_PID="$tui" PATH="$fakebin:$PATH" node 2>&1 <<'EOF'
+import { existsSync, appendFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+// This process is the plugin host: the server that hosts the plugin in-process
+// and parents the PTY daemon whose pid the lock must NOT record.
+appendFileSync(process.env.FM_TEST_PROC_TABLE, `${process.pid}|opencode|opencode serve --stdio --port 0|${process.env.TUI_PID}\n`);
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.env.TUI_PID}\n`);
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+const client = { session: { promptAsync: async () => {} } };
+const hooks = await mod.FmPrimaryWatchArm({
+  client,
+  directory: process.env.WORKTREE,
+  worktree: process.env.WORKTREE,
+});
+const event = { event: { type: "session.idle", properties: { sessionID: "session-test" } } };
+await hooks.event(event);
+const status = await globalThis.__firstmateOpenCodeWatchArm.ensureArmed("session-test", client);
+if (status === "read-only") {
+  console.error("the plugin host did not recognize the session lock anchored above it");
+  process.exit(1);
+}
+for (let i = 0; i < 250 && !existsSync(process.env.FM_ARM_LOG); i += 1) {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+if (!existsSync(process.env.FM_ARM_LOG)) {
+  console.error(`watch arm did not run from the plugin host (status ${status})`);
+  process.exit(1);
+}
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "OpenCode watch plugin must arm from the plugin host when the lock is anchored above it: $out"
+  pass "OpenCode PTY-daemon session: the plugin host arms on a lock anchored above it"
+
+  # --- non-standalone: the plugin host is the detached shared service --------
+  cat > "$table" <<'T'
+6200|opencode-pty|opencode-pty daemon --runtime-dir /run/opencode/pty|6201
+6201|opencode|opencode serve --service|1
+T
+  rm -f "$log"
+  tui=$(FM_TEST_PROC_TABLE="$table" FM_TEST_SHELL_PARENT=6200 PATH="$fakebin:$PATH" \
+    bash -c '. "$0/bin/fm-session-lock-lib.sh"; fm_session_lock_anchor_pid' "$ROOT") \
+    || fail "the shell side did not resolve a shared-service OpenCode session anchor"
+  [ "$tui" = 6200 ] \
+    || fail "the shell side anchored a shared-service OpenCode session at '$tui' instead of its PTY daemon 6200"
+  out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" \
+    FM_TEST_PROC_TABLE="$table" TUI_PID="$tui" PATH="$fakebin:$PATH" node 2>&1 <<'EOF'
+import { existsSync, appendFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+appendFileSync(process.env.FM_TEST_PROC_TABLE, `${process.pid}|opencode|opencode serve --service|1\n`);
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.env.TUI_PID}\n`);
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+const client = { session: { promptAsync: async () => {} } };
+await mod.FmPrimaryWatchArm({
+  client,
+  directory: process.env.WORKTREE,
+  worktree: process.env.WORKTREE,
+});
+const status = await globalThis.__firstmateOpenCodeWatchArm.ensureArmed("session-test", client);
+if (status !== "read-only") {
+  console.error(`a shared-service plugin host armed instead of refusing (got ${status})`);
+  process.exit(1);
+}
+if (existsSync(process.env.FM_ARM_LOG)) {
+  console.error("a shared-service plugin host ran the watch arm for a home it does not own");
+  process.exit(1);
+}
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "OpenCode watch plugin must stay read-only in the shared-service topology: $out"
+  pass "OpenCode shared-service topology: the plugin host refuses a home it does not own"
+}
+
 test_opencode_watch_arm_coordinator_respects_primary_scope() {
   local plugin base repo home log out status
   plugin="$ROOT/.opencode/plugins/fm-primary-watch-arm.js"
@@ -6617,6 +6761,7 @@ test_opencode2_seatbelts_block_only_the_shell_tool
 test_opencode2_prompt_session_never_resends_after_a_failed_attempt
 test_opencode_primary_watch_plugin_sources_effective_config
 test_opencode_primary_watch_plugin_requires_session_lock
+test_opencode_pty_daemon_split_arms_from_the_plugin_host
 test_opencode_watch_arm_coordinator_respects_primary_scope
 test_opencode_primary_watch_plugin_rearms_after_wake
 test_opencode_primary_watch_plugin_runs_the_supervision_host
