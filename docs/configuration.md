@@ -1053,9 +1053,11 @@ This never touches a secondmate home's own pool, a slot leased by another task, 
 ## Park on review
 
 The optional local, gitignored `config/park-on-review` presence flag opts this home into stopping the idle agent of a ship lane whose PR or merge request only awaits human review.
+The optional `config/release-on-review` presence flag also parks clean lanes and returns their leased Treehouse copies while they await review.
+Review activity reacquires a free copy and relaunches the lane; use `bin/fm-park.sh resume <id> --trigger <text>` to deliver a steer to a released lane.
 `config/auto-land` opts into merge-time cleanup of unparked ship lanes.
-Either flag also lets `bin/fm-teardown.sh` accept a merged GitLab merge request, including a squash or merge-train merge, as landed work when the merge request's head contains the lane's work; with neither flag, teardown does not read GitLab merge requests.
-Both flags are home-local and not inherited by secondmate homes.
+These flags also let `bin/fm-teardown.sh` accept a merged GitLab merge request, including a squash or merge-train merge, as landed work when the merge request's head contains the lane's work; without them, teardown does not read GitLab merge requests.
+These flags are home-local and not inherited by secondmate homes.
 Parking never stops a worker whose newest declared wait is `paused [wait=job]` (the tag counts before the first colon or at the start of the note), the tag the generated instructions tell a worker to put on a wait for its own background job; a `paused:` line without the tag, and a `done: PR <url>` line, stay parkable.
 A worker started with instructions from before the tag writes no tag, so its own-job wait can still park.
 While a park record is still pending, the watcher applies the usual declared-wait rechecks to the lane; a confirmed park stays quiet.
