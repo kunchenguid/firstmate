@@ -50,6 +50,12 @@ mark_case_as_treehouse_pool() {  # <case>
   : > "$dir/worktree/sentinel"
 }
 
+# A current spawn records the commit its copy is checked out at, which is what
+# lets teardown prove a detached copy is this task's own.
+pool_slot_base() {  # <case>
+  git -C "$1/worktree" rev-parse HEAD
+}
+
 claim_pool_slot() {  # <case> <task-id> [home]
   local dir=$1 id=$2 home=${3:-$1/home}
   printf 'task=%s\nhome=%s\n' "$id" "$home" > "$dir/pool/1/.fm-slot-owner"
@@ -726,7 +732,7 @@ test_sole_slot_record_still_tears_down() {
   mark_case_as_treehouse_pool "$dir"
   fm_write_meta "$dir/home/state/$id.meta" \
     "window=firstmate:fm-$id" "endpoint_task_id=$id" \
-    "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" "base_commit=$(pool_slot_base "$dir")"
   # A neighbouring task on its OWN slot must not look like a collision.
   mkdir -p "$dir/other-worktree"
   fm_write_meta "$dir/home/state/neighbour.meta" \
@@ -745,6 +751,40 @@ test_sole_slot_record_still_tears_down() {
   kill "$worker" 2>/dev/null || true
   wait "$worker" 2>/dev/null || true
   pass "fm-teardown: a task that solely holds its slot still returns it"
+}
+
+# The 2026-09-30 hand-enforced precondition, now in the script: a pool slot named
+# by more than one task record is never returned, even when the branch checked out
+# there happens to be the task being torn down. The other record is the proof the
+# slot was re-leased, and returning it would reset the leaseholder's copy.
+test_shared_meta_worktree_refuses_even_when_the_branch_matches() {
+  local dir id=stale-task other=live-task rc
+
+  dir=$(make_case slot-shared-meta)
+  mark_case_as_treehouse_pool "$dir"
+  git -C "$dir/worktree" checkout -q -b "fm/$id"
+  fm_write_meta "$dir/home/state/$id.meta" \
+    "window=firstmate:fm-$id" "endpoint_task_id=$id" \
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" "branch=fm/$id"
+  fm_write_meta "$dir/home/state/$other.meta" \
+    "window=firstmate:fm-$other" "endpoint_task_id=$other" \
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" "branch=fm/$other"
+
+  set +e
+  run_case "$dir" "$id" > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "teardown returned a slot a second task record still names"
+  assert_contains "$(cat "$dir/stderr")" "$other" \
+    "the refusal did not name the other task naming the slot"
+  assert_present "$dir/worktree/sentinel" "the refusal reset a slot a second record still names"
+  assert_present "$dir/home/state/$id.meta" "the refusal removed the stale task's record"
+  assert_present "$dir/home/state/$other.meta" "the refusal removed the live task's record"
+  [ "$(git -C "$dir/worktree" rev-parse --abbrev-ref HEAD)" = "fm/$id" ] \
+    || fail "the refusal moved the shared slot off its branch"
+  [ ! -s "$dir/runtime.log" ] \
+    || fail "the refusal reached the runtime: $(cat "$dir/runtime.log")"
+  pass "fm-teardown: a pool slot a second task record names is never returned, even on the task's own branch"
 }
 
 test_recorded_endpoint_that_changed_directory_still_tears_down() {
@@ -769,7 +809,7 @@ SH
   chmod +x "$dir/fakebin/tmux"
   fm_write_meta "$dir/home/state/$id.meta" \
     "window=firstmate:fm-$id" "endpoint_task_id=$id" \
-    "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" "base_commit=$(pool_slot_base "$dir")"
 
   run_case "$dir" "$id" > "$dir/stdout" 2> "$dir/stderr" \
     || fail "teardown refused its recorded endpoint after it changed directory: $(cat "$dir/stderr")"
@@ -885,7 +925,7 @@ test_remote_seeded_home_returns_its_uncontested_slot() {
   write_remote_parent_record "$dir/home"
   fm_write_meta "$dir/home/state/$id.meta" \
     "window=firstmate:fm-$id" "endpoint_task_id=$id" \
-    "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" "base_commit=$(pool_slot_base "$dir")"
 
   set +e
   run_case "$dir" "$id" > "$dir/stdout" 2> "$dir/stderr"
@@ -973,7 +1013,7 @@ test_remote_layout_homes_serialize_on_one_project_lock() {
   git clone -q "$dir/project" "$child_project"
   fm_write_meta "$dir/home/state/$id.meta" \
     "window=firstmate:fm-$id" "endpoint_task_id=$id" \
-    "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" "base_commit=$(pool_slot_base "$dir")"
 
   # The local child takes the lock its own home derives and stays alive holding
   # it, standing in for a slot allocation running in that home right now.
@@ -1180,7 +1220,7 @@ test_stale_record_on_claimed_slot_retires_then_claimant_tears_down() {
     "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
   fm_write_meta "$dir/home/state/$other.meta" \
     "window=firstmate:fm-$other" "endpoint_task_id=$other" \
-    "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" "base_commit=$(pool_slot_base "$dir")"
   claim_pool_slot "$dir" "$other"
 
   set +e
@@ -1212,7 +1252,7 @@ test_own_and_absent_slot_claims_still_tear_down() {
   mark_case_as_treehouse_pool "$dir"
   fm_write_meta "$dir/home/state/$id.meta" \
     "window=firstmate:fm-$id" "endpoint_task_id=$id" \
-    "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" "base_commit=$(pool_slot_base "$dir")"
   claim_pool_slot "$dir" "$id"
 
   run_case "$dir" "$id" > "$dir/stdout" 2> "$dir/stderr" \
@@ -1226,7 +1266,7 @@ test_own_and_absent_slot_claims_still_tear_down() {
   mark_case_as_treehouse_pool "$dir"
   fm_write_meta "$dir/home/state/$id.meta" \
     "window=firstmate:fm-$id" "endpoint_task_id=$id" \
-    "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" "base_commit=$(pool_slot_base "$dir")"
 
   run_case "$dir" "$id" > "$dir/stdout" 2> "$dir/stderr" \
     || fail "teardown of an unclaimed slot failed: $(cat "$dir/stderr")"
@@ -1628,6 +1668,7 @@ test_reassigned_pool_slot_keeps_claimant_codex_overlay_on_t3
 test_stale_record_on_claimed_slot_retires_then_claimant_tears_down
 test_own_and_absent_slot_claims_still_tear_down
 test_recorded_endpoint_that_changed_directory_still_tears_down
+test_shared_meta_worktree_refuses_even_when_the_branch_matches
 test_project_lock_anchors_at_the_local_root_across_home_layouts
 test_remote_seeded_home_returns_its_uncontested_slot
 test_remote_seeded_home_still_refuses_a_slot_its_child_holds

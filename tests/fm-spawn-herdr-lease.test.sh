@@ -103,6 +103,10 @@ case "${1:-} ${2:-}" in
         sends=$(cat "$D/cd-sends" 2>/dev/null || printf 0)
         sends=$((sends + 1)); printf '%s' "$sends" > "$D/cd-sends"
         : > "$D/cd-sent"
+        # The tab was created in the project and its own `cwd` field never
+        # follows the shell; only `foreground_cwd` does. This flag drives the
+        # two fields apart on purpose so a reader of the wrong one is caught.
+        [ ! -f "$D/tab-cwd-frozen" ] || { printf '%s' "$path" > "$D/fg"; exit 0; }
         [ ! -f "$D/never-moves" ] || exit 0
         [ ! -f "$D/delay-reads" ] || exit 0
         [ ! -f "$D/drop-first-cd" ] || [ "$sends" -gt 1 ] || exit 0
@@ -111,7 +115,11 @@ case "${1:-} ${2:-}" in
       *'encode launch-brief'* | *'Firstmate operational input waiting: read'*)
         [ ! -f "$D/launch-send-fails" ] || exit 1
         printf '%s\n' "$payload" > "$D/launched-command"
-        : > "$D/herdr-agent-live" ;;
+        : > "$D/herdr-agent-live"
+        # Once the agent runs, the pane reports where IT runs. Set a
+        # post-launch path to model a pane whose real copy is not the leased
+        # slot (the live incident) or is no worktree at all.
+        [ ! -f "$D/post-launch-fg" ] || cp "$D/post-launch-fg" "$D/fg" ;;
     esac
     exit 0 ;;
   'agent get')
@@ -508,12 +516,65 @@ test_exact_recovery_during_sibling_allocation
 test_default_exact_recovery_refuses_contention
 test_opt_in_exact_recoveries_wait_and_replace_own_husks
 
+test_records_the_panes_foreground_cwd_not_the_tab_creation_cwd() {
+  local id=lease-foreground-cwd dir out status meta
+  dir=$(make_lease_case "$id")
+  : > "$dir/fake/tab-cwd-frozen"
+  out=$(run_lease_spawn "$dir" "$id"); status=$?
+  expect_code 0 "$status" "spawn should succeed reading the pane's foreground cwd"$'\n'"$out"
+  meta="$dir/home/state/$id.meta"
+  assert_grep "worktree=$dir/slot" "$meta" "the pane's foreground cwd was not recorded"
+  assert_no_grep "worktree=$dir/project" "$meta" "the tab's creation cwd was recorded instead of the running copy"
+  assert_contains "$out" "worktree=$dir/slot" "the spawn summary did not name the running copy"
+  [ "$(cat "$dir/fake/cwd")" = "$dir/project" ] \
+    || fail "the fixture did not keep the tab creation cwd at the project"
+  assert_grep "base_commit=$(git -C "$dir/slot" rev-parse HEAD)" "$meta" \
+    "meta did not record the copy's checked-out commit"
+  assert_contains "$out" "base_commit=$(git -C "$dir/slot" rev-parse HEAD)" \
+    "the spawn summary did not print the recorded base commit"
+  pass "a herdr spawn records the pane's foreground cwd and base commit, not the tab's creation cwd"
+}
+
+test_records_the_copy_the_pane_reports_after_launch() {
+  local id=lease-post-launch dir out status meta other
+  dir=$(make_lease_case "$id")
+  other="$dir/slot-other"
+  git -C "$dir/project" worktree add -q --detach "$other"
+  printf '%s' "$other" > "$dir/fake/post-launch-fg"
+  out=$(run_lease_spawn "$dir" "$id"); status=$?
+  expect_code 0 "$status" "spawn should succeed once the running copy is recorded"$'\n'"$out"
+  meta="$dir/home/state/$id.meta"
+  assert_grep "worktree=$other" "$meta" "meta did not record the copy the running agent reports"
+  assert_contains "$out" "worktree=$other" "the spawn summary did not name the copy the agent runs in"
+  assert_grep "base_commit=$(git -C "$other" rev-parse HEAD)" "$meta" \
+    "meta did not record the running copy's checked-out commit"
+  pass "a herdr spawn records the copy the pane reports after the agent starts, with its base commit"
+}
+
+test_refuses_a_pane_running_outside_an_isolated_worktree_after_launch() {
+  local id=lease-post-launch-project dir out status meta
+  dir=$(make_lease_case "$id")
+  printf '%s' "$dir/project" > "$dir/fake/post-launch-fg"
+  out=$(run_lease_spawn "$dir" "$id"); status=$?
+  [ "$status" -ne 0 ] || fail "a pane running in the project itself was accepted"$'\n'"$out"
+  assert_contains "$out" "$dir/project" "the refusal did not name the path the pane reported"
+  assert_contains "$out" "not this task's own copy" "the refusal did not say why that path is refused"
+  meta="$dir/home/state/$id.meta"
+  if [ -e "$meta" ]; then
+    assert_no_grep "worktree=$dir/project" "$meta" "the refused path was recorded anyway"
+  fi
+  pass "a herdr pane that ends up outside an isolated worktree is refused, never recorded"
+}
+
 test_delayed_worktree_entry
 test_dropped_worktree_entry
 test_never_moving_worktree_entry
 
 test_fresh_spawn_leases_and_moves_the_top_level_shell
 test_local_secondmate_leases_from_its_own_pool
+test_records_the_panes_foreground_cwd_not_the_tab_creation_cwd
+test_records_the_copy_the_pane_reports_after_launch
+test_refuses_a_pane_running_outside_an_isolated_worktree_after_launch
 test_failed_lease_refuses_without_a_record
 test_aborted_spawn_names_the_lease_it_keeps
 test_rolled_back_spawn_after_launch_names_the_lease_it_keeps
