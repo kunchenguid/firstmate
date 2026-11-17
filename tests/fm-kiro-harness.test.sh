@@ -439,7 +439,10 @@ Exercise Kiro dispatch.
 Verify launch and hook wiring.
 EOF
   printf 'kiro\n' > "$home/config/crew-harness"
-  fm_git_worktree "$proj" "$wt" "wt-$name"
+  # The task copy holds the task's own branch, exactly as a real spawn
+  # records it (branch=fm/<id>); cleanup proves the slot is this task's
+  # by reading that branch.
+  fm_git_worktree "$proj" "$wt" "fm/$id"
   touch "$home/state/.last-watcher-beat"
   : > "$case_dir/launch.log"
   : > "$case_dir/tmux-calls.log"

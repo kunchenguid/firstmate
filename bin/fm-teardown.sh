@@ -85,6 +85,14 @@
 # branch, or into the task's recorded base branch when it has one (firstmate
 # performs that merge after configured approval), as a fallback for the common
 # case where there is no remote at all.
+# The slot itself must also be proved to hold THIS task's copy before anything
+# destructive runs: require_task_owned_worktree_branch below reads the branch the
+# worktree actually has checked out and refuses, naming the branch and the task it
+# appears to belong to, unless it is fm/<id> (or this record's own branch=) or the
+# slot is detached at this task's recorded base_commit. It refuses when another
+# state/<id>.meta records the same worktree path (require_exclusive_task_worktree_slot).
+# Both are preconditions of the return, not landed-work evidence, and --force does
+# not lift either: it authorizes discarding this task's work, never another task's.
 # Safety is proved again after task processes are reaped, before backlog-close
 # publication, branch deletion, or worktree return.
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
@@ -2750,6 +2758,80 @@ require_exclusive_task_worktree_slot() {
   require_exclusive_worktree_slot_record "$META" "$ID" "$STATE" "$slot"
 }
 
+# Remember, in this task's own transient state, that this teardown already dropped
+# its branch. The endpoint close can still refuse after that point (it runs later
+# than the slot return for the pane backends), and the copy is then detached with
+# no branch left to compare, so the retry's only remaining proof of ownership is
+# this record of having passed the branch check and removed that exact branch
+# itself. Dot-prefixed because it is runtime state, never a task record: the
+# record export archives only <id>.meta/.status/.inbox.
+teardown_branch_removal_marker() {
+  printf '%s/.%s.teardown-branch\n' "$STATE" "$ID"
+}
+
+teardown_record_branch_removal() {  # <branch>
+  local marker tmp
+  marker=$(teardown_branch_removal_marker) || return 1
+  tmp="$marker.tmp.${BASHPID:-$$}"
+  printf '%s\n' "$1" >"$tmp" 2>/dev/null && mv -f "$tmp" "$marker" 2>/dev/null && return 0
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+
+# The branch checked out in the slot, not the recorded path, is the only
+# trustworthy answer to "whose copy is this". A record's worktree= can name a
+# slot another task's checkout already occupies (bin/fm-spawn.sh's Herdr path
+# once recorded the tab-creation directory rather than the pane's real cwd), and
+# the landed-work proof below only ever inspects THIS task's work. On 2026-10-29
+# that combination let a scout's teardown return another in-flight task's slot
+# and delete its branch with two unmerged commits on it.
+# Refuse unless the slot holds this task's own branch (fm/<id>, or the branch=
+# this task's own spawn recorded for a custom prefix) or is provably this task's:
+# detached at exactly the base commit that spawn recorded. --force cannot lift
+# this, because it authorizes discarding THIS task's work, never another task's.
+require_task_owned_worktree_branch() {  # <worktree> <task-id>
+  local worktree=$1 id=$2 branch head base own_branch removed_branch
+  [ "$KIND" = secondmate ] && return 0
+  [ -d "$worktree" ] || return 0
+  inspectable_git_worktree "$worktree" || return 0
+  branch=$(git -C "$worktree" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+  if [ -z "$branch" ]; then
+    echo "REFUSED: task $id's recorded worktree $worktree has no readable HEAD, so the slot cannot be proved to hold this task's copy; nothing was changed - not even with --force." >&2
+    echo "Inspect it with 'git -C $worktree status', reconcile whichever record is wrong (bin/fm-crew-state.sh $id), then re-run teardown." >&2
+    return 1
+  fi
+  own_branch=$(meta_value "$META" branch)
+  [ "$branch" = "fm/$id" ] && return 0
+  [ -z "$own_branch" ] || [ "$branch" != "$own_branch" ] || return 0
+  if [ "$branch" = HEAD ]; then
+    head=$(git -C "$worktree" rev-parse --verify HEAD 2>/dev/null || true)
+    base=$(meta_value "$META" base_commit)
+    [ -n "$head" ] && [ -n "$base" ] && [ "$head" = "$base" ] && return 0
+    # A refused endpoint close can leave this very task's copy detached after its
+    # own earlier pass dropped the branch; the mark that pass wrote is the proof.
+    removed_branch=$(cat "$(teardown_branch_removal_marker)" 2>/dev/null || true)
+    if [ -n "$removed_branch" ]; then
+      [ "$removed_branch" != "fm/$id" ] || return 0
+      [ -z "$own_branch" ] || [ "$removed_branch" != "$own_branch" ] || return 0
+    fi
+  fi
+  echo "REFUSED: task $id's recorded worktree $worktree has '$branch' checked out, not this task's 'fm/$id'." >&2
+  case "$branch" in
+    fm/*)
+      echo "That branch looks like task ${branch#fm/}'s work, so returning this slot would reset its copy and delete its branch; nothing was changed - not even with --force." >&2
+      ;;
+    HEAD)
+      echo "The slot is detached${base:+ at a commit other than the base_commit=$base recorded for this task}, so it cannot be proved to hold this task's copy; returning it would discard whatever is checked out there. Nothing was changed - not even with --force." >&2
+      echo "If this copy really is task $id's, record its commit as base_commit=<sha> in $META, then re-run teardown." >&2
+      ;;
+    *)
+      echo "Returning this slot would reset that copy and delete '$branch'; nothing was changed - not even with --force." >&2
+      ;;
+  esac
+  echo "Confirm which task the slot really holds ('git -C $worktree branch --show-current'; bin/fm-crew-state.sh $id), correct the record that is wrong, then re-run teardown." >&2
+  return 1
+}
+
 # Positive slot ownership, read from the claim the task that took the slot wrote
 # into the slot itself (bin/fm-wake-lib.sh owns the claim and its states).
 #
@@ -3764,6 +3846,9 @@ remove_secondmate_registry_entry() {
 
 require_exclusive_task_worktree_slot || exit 1
 require_owned_task_worktree_slot || exit 1
+if teardown_owns_worktree; then
+  require_task_owned_worktree_branch "$WT" "$ID" || exit 1
+fi
 
 validate_pr_poll_cleanup "$STATE" "$ID" || exit 1
 
@@ -4134,6 +4219,7 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   if [ -d "$WT" ]; then
     branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
     if [ "$branch" != "HEAD" ]; then
+      teardown_record_branch_removal "$branch" || true
       if git -C "$WT" checkout --detach -q 2>/dev/null; then
         git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
       fi
@@ -4153,6 +4239,7 @@ elif [ "$KIND" != secondmate ] && ! teardown_owns_worktree; then
 elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
   if [ "$branch" != "HEAD" ]; then
+    teardown_record_branch_removal "$branch" || true
     if git -C "$WT" checkout --detach -q 2>/dev/null; then
       git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
     fi
@@ -4286,6 +4373,7 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/$ID.review-park" "$STATE/.review-park-closed-$ID" \
   "$STATE/$ID.pr-register-timed-out" \
   "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" \
+  "$(teardown_branch_removal_marker)" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a

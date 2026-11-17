@@ -1449,6 +1449,9 @@ fm_backend_source() {  # <name>
 #   anything else      first matched against recorded backend endpoint fields
 #                      metadata, then treated as an ad hoc bare window name and
 #                      resolved by searching the legacy tmux live inventory.
+#                      A miss is refused with the two accepted selector forms
+#                      named; tmux's own connection or "no window named"
+#                      diagnostics never surface as the answer.
 fm_backend_resolve_selector() {  # <raw-target> <state-dir>
   local raw=$1 state=$2 meta window
   case "$raw" in
@@ -1477,8 +1480,19 @@ fm_backend_resolve_selector() {  # <raw-target> <state-dir>
         printf '%s' "$window"
         return 0
       fi
-      fm_backend_source tmux || return 1
-      fm_backend_tmux_resolve_bare_selector "$raw"
+      # The ad hoc bare window name is the only shape left, and it is the one
+      # that used to fail confusingly: a miss fell straight through to tmux,
+      # whose own "error connecting to .../tmux-501/default" or "no window
+      # named" reads as a firstmate failure rather than a mistyped selector.
+      # Keep the live-endpoint search (it is the only evidence available for a
+      # window with no recorded task) but answer a miss with the two accepted
+      # selector forms, and nothing from tmux.
+      if fm_backend_source tmux 2>/dev/null; then
+        window=$(fm_backend_tmux_resolve_bare_selector "$raw" 2>/dev/null) || window=
+        [ -z "$window" ] || { printf '%s' "$window"; return 0; }
+      fi
+      echo "error: selector '$raw' matches no task metadata in $state and no live endpoint; pass the task id of a record at $state/$raw.meta (or its legacy fm-<id> label), or session:window to target an endpoint outside this firstmate home" >&2
+      return 1
       ;;
   esac
 }

@@ -1209,7 +1209,7 @@ test_meta_get_and_backend_of_meta() {
 }
 
 test_resolve_selector_three_forms() {
-  local state=$TMP_ROOT/resolve-state fakebin out
+  local state=$TMP_ROOT/resolve-state fakebin deadbin out
   mkdir -p "$state"
   fm_write_meta "$state/task1.meta" "window=firstmate:fm-task1"
   fm_write_meta "$state/dotfiles-d6.meta" "window=default:wA:p2" "backend=herdr"
@@ -1259,7 +1259,65 @@ SH
   out=$(PATH="$fakebin:$PATH" fm_backend_resolve_selector 'adhoc' "$state")
   [ "$out" = "firstmate:adhoc" ] || fail "an ad hoc bare name should resolve via the tmux live-window fallback, got '$out'"
 
-  pass "fm_backend_resolve_selector: session:window literal, exact task id first, legacy fm-<id> label fallback, ad hoc bare name via tmux list-windows"
+  # A selector that matches neither metadata nor a live endpoint must answer with
+  # the two accepted selector forms. Before this, it fell through to tmux and the
+  # answer was tmux's own "error connecting to .../tmux-501/default" plus
+  # "no window named <id>", which reads as a firstmate failure instead of a
+  # mistyped target - the exact shape a silently undelivered steer came from.
+  deadbin="$TMP_ROOT/resolve-dead-fakebin"; mkdir -p "$deadbin"
+  cat > "$deadbin/tmux" <<'SH'
+#!/usr/bin/env bash
+echo "error connecting to /private/tmp/tmux-501/default (No such file or directory)" >&2
+exit 1
+SH
+  chmod +x "$deadbin/tmux"
+  out=$(PATH="$deadbin:$PATH" fm_backend_resolve_selector 'kawth-bruno-collection-hygiene-k1' "$state" 2>&1) \
+    && fail "a selector matching nothing should fail"
+  assert_contains "$out" "matches no task metadata" "the miss did not say what it looked for"
+  assert_contains "$out" "kawth-bruno-collection-hygiene-k1.meta" "the miss did not name the task record it looks for"
+  assert_contains "$out" "session:window" "the miss did not name the escape hatch"
+  case "$out" in
+    *"no window named"*) fail "the miss still relays tmux's own window diagnostic" ;;
+  esac
+  case "$out" in
+    *"error connecting"*) fail "the miss still relays tmux's own connection diagnostic" ;;
+  esac
+
+  pass "fm_backend_resolve_selector: session:window literal, exact task id first, legacy fm-<id> label fallback, ad hoc bare name via tmux list-windows, and one actionable miss"
+}
+
+# A bare task id is what an operator types most, and fm-peek resolves it exactly
+# as fm-<id> does: through the task's own record, including its recorded backend.
+test_bare_task_id_peek_uses_the_recorded_herdr_backend() {
+  local home fb log err rc out neutral
+  home="$TMP_ROOT/peek-bare-home"; mkdir -p "$home/state"
+  fb="$TMP_ROOT/peek-bare-fakebin"; mkdir -p "$fb"
+  neutral="$TMP_ROOT/peek-bare-neutral"; mkdir -p "$neutral"
+  log="$TMP_ROOT/peek-bare-herdr.log"; : > "$log"
+  err="$TMP_ROOT/peek-bare.err"
+  fm_write_meta "$home/state/kawth-bruno-collection-hygiene-k1.meta" \
+    "window=fm-lab-peek:wP:p1" "endpoint_task_id=kawth-bruno-collection-hygiene-k1" \
+    "backend=herdr" "herdr_session=fm-lab-peek" "herdr_pane_id=wP:p1"
+  cat > "$fb/herdr" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_HERDR_LOG:?}"
+case "${1:-} ${2:-}" in
+  "status --json") printf '{"client":{"version":"0.9.0","protocol":22},"server":{"running":true}}\n' ;;
+  "pane get") printf '{"result":{"pane":{"pane_id":"%s"}}}\n' "${3:-}" ;;
+  "pane read") printf 'the worker is mid-refactor\n' ;;
+esac
+exit 0
+SH
+  chmod +x "$fb/herdr"
+
+  rc=0
+  out=$(PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$neutral" FM_HOME="$home" FM_HERDR_LOG="$log" \
+    "$ROOT/bin/fm-peek.sh" kawth-bruno-collection-hygiene-k1 5 2>"$err") || rc=$?
+  expect_code 0 "$rc" "a bare task id with a recorded herdr backend should peek: $(cat "$err")"
+  assert_contains "$out" "the worker is mid-refactor" "the pane tail was not printed"
+  assert_grep "pane read wP:p1" "$log" "the bare id was not routed to its recorded herdr pane"
+  assert_grep "fm-lab-peek" "$log" "the bare id was not routed to its recorded herdr session"
+  pass "fm-peek: a bare task id resolves through its record, including backend=herdr and its session"
 }
 
 test_backend_of_selector_matches_explicit_target_meta() {
@@ -1686,12 +1744,15 @@ test_teardown_conformance_old_vs_new() {
   config_old="$TMP_ROOT/teardown-config-old"; config_new="$TMP_ROOT/teardown-config-new"
   mkdir -p "$state_old" "$state_new" "$config_old" "$config_new"
 
+  # Both runs share one copy, and the first one detaches it, so both records
+  # carry the commit a current spawn records (base_commit=) to describe the copy
+  # each run actually finds.
   fm_write_meta "$state_old/$id.meta" \
     "window=firstmate:fm-$id" "worktree=$wt" "project=$proj" "harness=claude" "kind=scout" "mode=no-mistakes" "yolo=off" \
-    "decisions_reviewed=1" "decision_keys="
+    "decisions_reviewed=1" "decision_keys=" "base_commit=$(git -C "$wt" rev-parse HEAD)"
   fm_write_meta "$state_new/$id.meta" \
     "window=firstmate:fm-$id" "worktree=$wt" "project=$proj" "harness=claude" "kind=scout" "mode=no-mistakes" "yolo=off" \
-    "decisions_reviewed=1" "decision_keys="
+    "decisions_reviewed=1" "decision_keys=" "base_commit=$(git -C "$wt" rev-parse HEAD)"
   touch "$state_old/.last-watcher-beat" "$state_new/.last-watcher-beat"
 
   log_old="$TMP_ROOT/teardown-old.log"; log_new="$TMP_ROOT/teardown-new.log"
@@ -1880,6 +1941,7 @@ test_backend_source_requires_unreadable_hermes_helper
 test_backend_validate_spawn_accepts_orca
 test_meta_get_and_backend_of_meta
 test_resolve_selector_three_forms
+test_bare_task_id_peek_uses_the_recorded_herdr_backend
 test_backend_of_selector_matches_explicit_target_meta
 test_send_tmux_contract
 test_peek_conformance_old_vs_new

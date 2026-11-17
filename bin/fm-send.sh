@@ -483,7 +483,7 @@ fm_send_resolve_target() { # <raw-target>
     ;;
   esac
 
-  echo "error: target '$raw' is not resolvable (tried meta=$STATE/$raw.meta; metadata window/terminal lookup; backend=none). Use fm-$raw for a recorded task/lane, or pass a well-formed explicit backend target such as session:window." >&2
+  echo "error: target '$raw' is not resolvable (tried meta=$STATE/$raw.meta; metadata window/terminal lookup; backend=none). Pass the task id (resolved from $STATE/<id>.meta, or its legacy fm-<id> label), or session:window to target an endpoint outside this firstmate home." >&2
   return 1
 }
 

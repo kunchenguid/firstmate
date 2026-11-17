@@ -4756,6 +4756,95 @@ test_teardown_retains_v1_journal_when_workspace_query_ambiguous() {
   pass "teardown retains a v1 presentation journal when the workspace query is ambiguous"
 }
 
+# --- Slot identity: the branch checked out in the slot decides whose copy it is ---
+#
+# On 2026-10-29 a scout's teardown returned a pool slot another in-flight task
+# was working in and deleted that task's branch with two unmerged commits on it,
+# because the scout's record named the slot while the slot held someone else's
+# branch. The task's own landed-work proof never looks at the slot, so these
+# cases pin the separate precondition: the copy must be provably this task's.
+
+test_foreign_branch_in_the_slot_refuses_without_touching_it() {
+  local case_dir rc
+  case_dir=$(make_case slot-foreign-branch)
+  write_meta "$case_dir" local-only ship
+  # The slot the record names now holds another task's checkout.
+  git -C "$case_dir/wt" checkout -q -b fm/other-task
+  wt_commit "$case_dir" "other task's unmerged work"
+  : > "$case_dir/fakebin/treehouse"
+
+  set +e
+  run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  [ "$rc" -ne 0 ] || fail "teardown returned a slot holding another task's branch"
+  assert_contains "$(cat "$case_dir/stderr")" "fm/other-task" \
+    "the refusal did not name the branch it found"
+  assert_contains "$(cat "$case_dir/stderr")" "other-task" \
+    "the refusal did not name the task the branch appears to belong to"
+  assert_contains "$(cat "$case_dir/stderr")" "$case_dir/wt" \
+    "the refusal did not name the slot"
+  assert_contains "$(cat "$case_dir/stderr")" "fm/task-x1" \
+    "the refusal did not name the branch this task's copy should hold"
+  assert_present "$case_dir/state/task-x1.meta" "the refusal removed the task record"
+  [ "$(git -C "$case_dir/wt" log -1 --format=%s)" = "other task's unmerged work" ] \
+    || fail "the refusal moved or reset the slot's checkout"
+  [ "$(git -C "$case_dir/wt" rev-parse --abbrev-ref HEAD)" = "fm/other-task" ] \
+    || fail "the refusal moved the foreign checkout off its branch"
+  git -C "$case_dir/project" rev-parse --verify --quiet refs/heads/fm/other-task >/dev/null \
+    || fail "the refusal deleted the other task's branch"
+  [ ! -s "$case_dir/fakebin/treehouse" ] || fail "the refusal still reached the treehouse return"
+  pass "teardown refuses a slot holding another task's branch, naming the slot, branch, and owner"
+}
+
+test_detached_slot_without_recorded_base_refuses() {
+  local case_dir rc
+  case_dir=$(make_case slot-detached-unknown)
+  write_meta "$case_dir" local-only ship
+  # Neither the task's branch nor a recorded base commit identifies this copy.
+  git -C "$case_dir/wt" checkout -q --detach
+  printf 'other copy\n' > "$case_dir/wt/README.md"
+
+  set +e
+  run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  [ "$rc" -ne 0 ] || fail "teardown returned a detached slot it could not prove was the task's"
+  assert_contains "$(cat "$case_dir/stderr")" "detached" "the refusal did not say the slot is detached"
+  assert_contains "$(cat "$case_dir/stderr")" "base_commit=" \
+    "the refusal did not name the recorded base_commit that would prove ownership"
+  assert_present "$case_dir/state/task-x1.meta" "the refusal removed the task record"
+  assert_grep 'other copy' "$case_dir/wt/README.md" "the refusal discarded the detached copy's content"
+  [ -z "$(git -C "$case_dir/wt" rev-parse --abbrev-ref HEAD | grep -v HEAD || true)" ] \
+    || fail "the refusal created a branch on the detached slot"
+  pass "teardown refuses a detached slot with no recorded base commit"
+}
+
+test_scout_detached_at_its_recorded_base_still_tears_down() {
+  local case_dir rc base
+  case_dir=$(make_case slot-detached-base)
+  # A scout legitimately runs detached: it makes no branch, and its spawn records
+  # the commit it was launched on.
+  git -C "$case_dir/wt" checkout -q --detach
+  base=$(git -C "$case_dir/wt" rev-parse HEAD)
+  write_meta "$case_dir" no-mistakes scout
+  printf 'base_commit=%s\n' "$base" >> "$case_dir/state/task-x1.meta"
+  printf '%s\n' 'decisions_reviewed=1' >> "$case_dir/state/task-x1.meta"
+  mkdir -p "$case_dir/data/task-x1"
+  printf 'scout findings\n' > "$case_dir/data/task-x1/report.md"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "a scout detached at its recorded base commit should tear down: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "the scout teardown left its record"
+  pass "teardown accepts a scout detached at the base commit its spawn recorded"
+}
+
 # --- Fix 1: conclude/abort the task's own parked no-mistakes run before the
 # worker is removed, and Fix 2: reap leaked descendant processes rooted under
 # the task's own worktree/tasktmp - both exercised through the real teardown
@@ -6775,6 +6864,9 @@ test_forced_child_missing_adapter_sibling_refuses_before_cleanup
 test_forced_secondmate_own_missing_adapter_sibling_refuses_before_child_cleanup
 test_retained_sources_still_reach_the_ordinary_refusal
 test_local_only_fork_remote_allows
+test_foreign_branch_in_the_slot_refuses_without_touching_it
+test_detached_slot_without_recorded_base_refuses
+test_scout_detached_at_its_recorded_base_still_tears_down
 test_teardown_closes_the_backlog_item_itself
 test_teardown_closes_a_gerrit_task_with_its_change_url_as_a_note
 test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note

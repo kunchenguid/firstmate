@@ -221,7 +221,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   approved_pr="https://github.com/sample/sample/pull/23"
   repo="$home/projects/sample-approved"
   wt="$home/projects/$approved_id"
-  fm_git_worktree "$repo" "$wt" fm/approved-merge
+  fm_git_worktree "$repo" "$wt" "fm/$approved_id"
   tasks_in "$home" add "$approved_id" "Ship the approved pull request $approved_pr" --kind ship \
     --repo sample --start >/dev/null || fail "could not create the approved merge fixture"
   fm_write_meta "$home/state/$approved_id.meta" \
@@ -493,7 +493,7 @@ test_answer_before_cleanup_replay_notes_a_retained_gerrit_change() {
   id=sample-answer-before-replay-gerrit
   repo="$home/projects/sample"
   wt="$home/projects/$id"
-  fm_git_worktree "$repo" "$wt" fm/answer-before-replay-gerrit
+  fm_git_worktree "$repo" "$wt" "fm/$id"
   tasks_in "$home" add "$id" "Ship the held Gerrit change" --kind ship \
     --repo sample --start >/dev/null || fail "could not create the held Gerrit answer fixture"
   fm_write_meta "$home/state/$id.meta" \
@@ -738,7 +738,7 @@ test_teardown_retains_a_gerrit_captain_call_with_its_change_url() {
   id=sample-held-gerrit
   repo="$home/projects/sample"
   wt="$home/projects/$id"
-  fm_git_worktree "$repo" "$wt" fm/held-gerrit
+  fm_git_worktree "$repo" "$wt" "fm/$id"
   tasks_in "$home" add "$id" "Ship the held Gerrit change" --kind ship \
     --repo sample --start >/dev/null || fail "could not create the held Gerrit fixture"
   fm_write_meta "$home/state/$id.meta" \
@@ -789,7 +789,7 @@ test_merge_approval_releases_before_zero_done_retention() {
   printf '%s\n' 'backend = "markdown"' '' '[markdown]' \
     'path = "data/backlog.md"' 'archive = "data/done-archive.md"' \
     'done_keep = 0' > "$home/.tasks.toml"
-  fm_git_worktree "$repo" "$wt" fm/zero-retention-merge
+  fm_git_worktree "$repo" "$wt" "fm/$id"
   tasks_in "$home" add "$id" "Ship zero-retention merge $pr" --kind ship \
     --repo sample --start >/dev/null || fail "could not create the zero-retention fixture"
   fm_write_meta "$home/state/$id.meta" \
