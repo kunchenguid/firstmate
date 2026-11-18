@@ -1636,7 +1636,9 @@ if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
-    idle) ;;
+    idle)
+      [ "${BUSY_VERDICT#* }" != herdr-native ] || emit idle pane "harness idle (herdr-native)"
+      ;;
     *)
       # Opt-in (config/done-head-latch, docs/configuration.md): without it the
       # unknown pane verdict stops here, exactly as before.
