@@ -1636,10 +1636,20 @@ if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
-    idle)
-      [ "${BUSY_VERDICT#* }" != herdr-native ] || emit idle pane "harness idle (herdr-native)"
-      ;;
+    idle) ;;
     *)
+      CODEX_NATIVE=unknown
+      case "$HARNESS" in
+        codex*)
+          if [ "$TASK_BACKEND" = herdr ] && fm_backend_source herdr 2>/dev/null; then
+            CODEX_NATIVE=$(fm_backend_herdr_codex_native_state "$BACKEND_TARGET" 2>/dev/null || printf unknown)
+          fi
+          ;;
+      esac
+      case "$CODEX_NATIVE" in
+        busy) emit working pane "harness busy (herdr-native)" ;;
+        idle) CODEX_NATIVE_IDLE=1 ;;
+        *)
       # Opt-in (config/done-head-latch, docs/configuration.md): without it the
       # unknown pane verdict stops here, exactly as before.
       if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then
@@ -1664,7 +1674,9 @@ if [ "$KIND" != secondmate ]; then
           emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}done claim refused: $DONE_REFUSAL"
         fi
       fi
-      emit unknown pane "harness state unavailable ($BUSY_VERDICT)"
+          emit unknown pane "harness state unavailable ($BUSY_VERDICT)"
+          ;;
+      esac
       ;;
   esac
 fi
@@ -1684,9 +1696,13 @@ if [ -n "$LOG_VERB" ]; then
     emit_ship_status_done
   fi
   LOG_STATE=$(map_log_state "$LOG_LINE")
+  if [ "$LOG_STATE" = working ] && [ "${CODEX_NATIVE_IDLE:-}" = 1 ]; then
+    emit idle pane "harness idle (herdr-native)"
+  fi
   if [ "$LOG_STATE" != unknown ]; then
     emit "$LOG_STATE" status-log "$(status_line_note "$LOG_LINE")"
   fi
 fi
 
+[ "${CODEX_NATIVE_IDLE:-}" != 1 ] || emit idle pane "harness idle (herdr-native)"
 emit unknown none "no current-state source available"
