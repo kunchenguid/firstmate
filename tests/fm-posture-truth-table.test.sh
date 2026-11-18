@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # tests/fm-posture-truth-table.test.sh - the supervision-posture truth table.
 #
-# Posture is derived from seven inputs by five readers that never consult one
+# Posture is derived from five inputs by five readers that never consult one
 # another. This suite enumerates the inputs (state/.afk flag x state/.afk-contract
 # record x daemon x supervision host x primary tool kind = 4*4*2*2*3 = 192
 # combinations), asks every reader what it implies in an isolated temp home, and
 # PINS today's answers, so a later change to any reader must change this table
 # on purpose. It fixes nothing: rows where two readers disagree are recorded as
-# they are (data/posture-truth-table/findings.md in the operator home explains
-# them).
+# they are.
 #
 # Inputs
 #   flag    absent | away | quiet | other (a directory: present but unreadable)
@@ -115,7 +114,12 @@ pt_summary() {
   case $line in
     '- Away/quiet mode: inactive.'*) s=attended ;;
     '- Quiet mode: active'*) s=quiet ;;
-    *) s=away ;;
+    '- Away mode: active'*) s=away ;;
+    *)
+      # An unrecognised or empty summary line must fail the table, never read as a posture.
+      echo "posture table: unrecognised summary line for flag=$1 kind=$2 host=$3: '$line'" >&2
+      s=UNRECOGNISED
+      ;;
   esac
   case $line in *'daemon owns the watcher'*) s=$s/daemon ;; esac
   printf '%s' "$s"
