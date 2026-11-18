@@ -76,7 +76,8 @@ Only positive socket refusal or absence is a daemon-down finding; escalate that 
 
 ## Recurring stale conditions
 
-When the same stale or stuck condition recurs on the same task across consecutive wakes, stop repeating the steer-and-report cycle: escalate it to the captain as a blocker, naming the recurrence and what each attempt did.
+When the same stale or stuck condition recurs on the same task across consecutive wakes after the escalation steps below that apply to it have been tried, stop repeating the steer-and-report cycle: escalate it to the captain as a blocker, naming the recurrence and what each attempt did.
+This never applies to a declared `paused:` wait whose condition still holds; that wait is verified at step 1 below, not escalated.
 
 ## Live-endpoint escalation
 
