@@ -23,7 +23,7 @@ These skills are not captain-invocable; load them only at their precise triggers
 - `firstmate-orca` - load before switching to Orca, spawning or supervising Orca-backed work, smoke-testing Orca backend behavior, debugging Orca task state, or reconciling Orca-backed task metadata.
 - `ship-intake` - load at every ship or scout task intake, before classifying the deliverable, choosing between waiting and dispatching, resolving delivery mode, yolo merge posture, branch prefix, base branch, or upstream consent, and before passing any of those values to a brief, spawn, or scout promotion.
 - `crewmate-briefs` - load before writing, filling, or altering any ship, scout, or charter brief, and before scaffolding one for Herdr lifecycle work.
-- `knowledge-routing` - load before recording durable knowledge, captain preferences, or learnings, and before editing any project's AGENTS.md or CLAUDE.md.
+- `knowledge-routing` - load before recording durable knowledge, captain preferences, or learnings, when a worker's report carries knowledge for a declared memory tier, and before editing, or briefing a worker to edit, any project's AGENTS.md or CLAUDE.md.
 - `backlog-hygiene` - load before choosing a backlog command, writing or replacing a work item note, or pruning Done entries.
 - `project-management` - load before adding, creating, removing, or initializing a project.
   Cloning or registering a project is add intake and uses the same trigger.

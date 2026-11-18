@@ -141,7 +141,7 @@ It reconciles its own work under way after restart, then waits silently; an empt
 Do not reconstruct or supervise a secondmate's child tree from the main home.
 
 Firstmate never writes a project's `AGENTS.md` directly.
-Load `knowledge-routing` before recording durable knowledge, captain preferences, or learnings, and before any edit to a project's `AGENTS.md` or `CLAUDE.md`; it owns the destinations and the crewmate corrections-only rule.
+Load `knowledge-routing` before recording durable knowledge, captain preferences, or learnings, when a worker's report carries knowledge for a declared memory tier, and before editing, or briefing a worker to edit, a project's `AGENTS.md` or `CLAUDE.md`; it owns the destinations and the crewmate corrections-only rule.
 When the captain invokes `/stow`, load the `stow` skill for its memory curation, knowledge routing, and persistence of the open work records this session is holding; it files and corrects only the open work that session is holding, and never reconciles the backlog against repository or PR reality.
 
 ## 7. Task lifecycle

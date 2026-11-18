@@ -1,6 +1,6 @@
 ---
 name: knowledge-routing
-description: Load before recording durable knowledge, captain preferences, or learnings, and before editing any project's AGENTS.md or CLAUDE.md.
+description: Load before recording durable knowledge, captain preferences, or learnings, when a worker's report carries knowledge for a declared memory tier, and before editing, or briefing a worker to edit, any project's AGENTS.md or CLAUDE.md.
 user-invocable: false
 metadata:
   internal: true
