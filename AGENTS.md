@@ -175,7 +175,7 @@ When the configured tasks-axi backlog gate applies, the spawn itself moves the w
 After spawning, confirm the worker is processing the brief and handle any trust dialog through `harness-adapters`.
 A persistent secondmate is recorded in the secondmate registry and runtime state, never as a backlog work item.
 
-Steer a worker only with ordinary text through fail-closed `fm-send`, and drive its lifecycle only through `bin/fm-control.sh <task-id> interrupt|exit|relaunch`; load `harness-adapters` before steering, which owns the durable-inbox, resend, `--resolve-key`, routed-reply, and mid-task intent-append contracts.
+Steer a worker only with ordinary text through fail-closed `fm-send`, and drive its lifecycle only through `bin/fm-control.sh <task-id> interrupt|exit|relaunch`; load `harness-adapters` before steering, which owns the durable-inbox, resend, `--resolve-key`, and routed-reply contracts, and load `crewmate-briefs` when the captain adds or changes an ask mid-task.
 Supervise all live work under section 8.
 
 ### Selected delivery path and merge authority
