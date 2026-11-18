@@ -138,6 +138,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/backlog-hygiene/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/bearings/SKILL.md",
       "audience": "agent-runtime"
     },
@@ -147,6 +151,10 @@
     },
     {
       "path": ".agents/skills/captain-hold-lifecycle/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/crewmate-briefs/SKILL.md",
       "audience": "agent-runtime"
     },
     {
@@ -266,6 +274,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/knowledge-routing/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/process-event-sources/SKILL.md",
       "audience": "agent-runtime"
     },
@@ -283,6 +295,10 @@
     },
     {
       "path": ".agents/skills/secondmate-provisioning/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/ship-intake/SKILL.md",
       "audience": "agent-runtime"
     },
     {
