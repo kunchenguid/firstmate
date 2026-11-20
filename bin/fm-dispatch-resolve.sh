@@ -8,29 +8,33 @@
 #
 # Opt-in gate: FM_DISPATCH_PROVIDER and FM_DISPATCH_MODEL select the provider
 #   and model from the environment or $FM_HOME/.env (environment wins). With no
-#   provider set, TypeSafe uses jev-latest. TYPESAFE_BASE selection and validation
-#   follow docs/configuration.md "Typed dispatch resolution".
+#   provider set, TypeSafe uses jev-latest. TYPESAFE_BASE and OPENAI_BASE
+#   selection and validation follow docs/configuration.md "Typed dispatch
+#   resolution".
 #   OpenRouter and OpenAI require both their provider selection and a model.
 #   The generic systemone provider requires a model and FM_DISPATCH_BASE_URL
 #   (http:// or https://) and posts to <base>/v1/systemone; its optional
 #   FM_DISPATCH_API_KEY, when absent, means no Authorization header. The openai
 #   provider maps the System One request to OpenAI's Decisions API and maps its
-#   answer back before validation. The typesafe and openrouter keys come from the
-#   environment, else $FM_HOME/.env, else the credential source declared for that
-#   provider (below); the openai and systemone keys come from the environment or
-#   $FM_HOME/.env only. The selected key lives in a non-exported shell variable
-#   and reaches curl through fd 3, never argv, logs, or child environments.
+#   answer back before validation. The typesafe, openrouter, and openai keys
+#   come from the environment, else $FM_HOME/.env, else the credential source
+#   declared for that provider (below); the systemone key comes from the
+#   environment or $FM_HOME/.env only. The selected key lives in a non-exported
+#   shell variable and reaches curl through fd 3, never argv, logs, or child
+#   environments.
 #
 # Credential source declaration: the optional $CONFIG/dispatch-credential-sources.json
 #   ($CONFIG is FM_CONFIG_OVERRIDE, else $FM_HOME/config) is a JSON object keyed
-#   by provider (typesafe or openrouter). Each value says where that provider's
-#   key lives and holds no key: {"source": "macos-keychain", "service": "<name>",
-#   "account": "<name>"}, where account is optional and no other field is
-#   accepted. bin/fm-credential-source-lib.sh owns the schema and its adapters;
-#   macos-keychain reads the generic-password item with `security
-#   find-generic-password -s <service> [-a <account>] -w`, so only the service
-#   and account reach argv. The file is read only when neither the environment
-#   nor .env supplied a key, and only the selected provider's entry is used.
+#   by provider (typesafe, openrouter, or openai). Each value says where that
+#   provider's key lives and holds no key:
+#   {"source": "macos-keychain", "service": "<name>", "account": "<name>"}
+#   (account optional), or {"source": "helper", "path": "/absolute/path"}.
+#   No other field is accepted. bin/fm-credential-source-lib.sh owns the schema
+#   and its adapters; macos-keychain reads the generic-password item with
+#   `security find-generic-password -s <service> [-a <account>] -w`, and helper
+#   runs an absolute-path executable with no arguments and reads the first line
+#   of stdout. The file is read only when neither the environment nor .env
+#   supplied a key, and only the selected provider's entry is used.
 #   With no entry for that provider and no key the tool is off as above. An
 #   unreadable or invalid file exits 2 naming the problem, never a value. A
 #   declared source this host cannot run, or that yields no key within
@@ -113,14 +117,16 @@
 #   Exit 2 only for a usage or configuration error (unreadable brief, an
 #   existing unreadable rules file, malformed rules, an unreadable or invalid
 #   credential source declaration, missing jq, an unknown provider, a selected
-#   non-typesafe provider without a model, an invalid TYPESAFE_BASE, or systemone
-#   without a valid base URL), which is actionable, never selected around.
+#   non-typesafe provider without a model, an invalid TYPESAFE_BASE or
+#   OPENAI_BASE, or systemone without a valid base URL), which is actionable,
+#   never selected around.
 #   The capability probe is the one other exit: 1 for an unsupported source.
 #
 # Environment:
 #   FM_DISPATCH_PROVIDER, FM_DISPATCH_MODEL, FM_DISPATCH_BASE_URL,
-#   FM_DISPATCH_API_KEY, TYPESAFE_API_KEY, TYPESAFE_BASE, OPENROUTER_API_KEY, and
-#   OPENAI_API_KEY are read from the environment or $FM_HOME/.env.
+#   FM_DISPATCH_API_KEY, TYPESAFE_API_KEY, TYPESAFE_BASE, OPENROUTER_API_KEY,
+#   OPENAI_API_KEY, and OPENAI_BASE are read from the environment or
+#   $FM_HOME/.env.
 #
 # Authority: this tool never replaces firstmate's judgment, quota-array-dispatch,
 #   the captain-approval gate, or fm-spawn.sh validation; it publishes one
@@ -246,7 +252,7 @@ declared_key() {
   [ -e "$CRED_PATH" ] || [ -L "$CRED_PATH" ] || return 1
   [ -r "$CRED_PATH" ] || die "credential source declaration not readable: $CRED_PATH"
   command -v jq >/dev/null 2>&1 || die "jq required"
-  problem=$(fm_credsrc_check "$CRED_PATH" typesafe openrouter) \
+  problem=$(fm_credsrc_check "$CRED_PATH" typesafe openrouter openai) \
     || die "malformed credential source declaration: $CRED_PATH - $problem"
   fm_credsrc_declares "$CRED_PATH" "$provider" || return 1
   src=$(fm_credsrc_field "$CRED_PATH" "$provider" source)
@@ -275,11 +281,13 @@ select_key() {
   fi
 }
 
-# Select and validate the same optional base for implicit and explicit TypeSafe.
-# Never echo a rejected value: a misconfigured URL may contain credentials.
-select_typesafe_base() {
-  local base=${TYPESAFE_BASE:-}
-  [ -n "$base" ] || base=$(fmx_env_get TYPESAFE_BASE "$FM_HOME/.env")
+# select_base <ENV_NAME> <target variable>: read an optional base URL from the
+# environment or $FM_HOME/.env, validate it, strip trailing slashes, and store
+# it in <target variable>. Never echo a rejected value: a misconfigured URL may
+# contain credentials.
+select_base() {
+  local name=$1 var=$2 base=${!1:-}
+  [ -n "$base" ] || base=$(fmx_env_get "$name" "$FM_HOME/.env")
   [ -n "$base" ] || return 0
   command -v jq >/dev/null 2>&1 || die "jq required"
   jq -en --arg base "$base" '
@@ -303,9 +311,9 @@ select_typesafe_base() {
     (if .host | startswith("[") then .host[1:-1] | ipv6
      else true end) and
     (.port == null or (.port | tonumber | . >= 1 and . <= 65535))
-  ' >/dev/null 2>&1 || die "TYPESAFE_BASE must be an http(s) URL with a host and no userinfo, query, fragment, whitespace, or brackets in its path"
+  ' >/dev/null 2>&1 || die "$name must be an http(s) URL with a host and no userinfo, query, fragment, whitespace, or brackets in its path"
   while [ "${base%/}" != "$base" ]; do base=${base%/}; done
-  TS_BASE=$base
+  printf -v "$var" '%s' "$base"
 }
 
 DISPATCH_PROVIDER=${FM_DISPATCH_PROVIDER:-}
@@ -316,12 +324,12 @@ case "$DISPATCH_PROVIDER" in
   '')
     DISPATCH_PROVIDER=typesafe
     DISPATCH_MODEL=$TS_MODEL
-    select_typesafe_base
+    select_base TYPESAFE_BASE TS_BASE
     select_key typesafe TYPESAFE_API_KEY TYPESAFE_API_KEY_PRIVATE
     ;;
   typesafe)
     [ -n "$DISPATCH_MODEL" ] || DISPATCH_MODEL=$TS_MODEL
-    select_typesafe_base
+    select_base TYPESAFE_BASE TS_BASE
     select_key typesafe TYPESAFE_API_KEY TYPESAFE_API_KEY_PRIVATE
     ;;
   openrouter)
@@ -343,10 +351,8 @@ case "$DISPATCH_PROVIDER" in
     ;;
   openai)
     [ -n "$DISPATCH_MODEL" ] || die "FM_DISPATCH_MODEL required when FM_DISPATCH_PROVIDER=openai"
-    [ -n "$OPENAI_API_KEY_PRIVATE" ] || OPENAI_API_KEY_PRIVATE=$(fmx_env_get OPENAI_API_KEY "$FM_HOME/.env")
-    if [ -z "$OPENAI_API_KEY_PRIVATE" ]; then
-      resolver_off "OPENAI_API_KEY absent from the environment and $FM_HOME/.env"
-    fi
+    select_base OPENAI_BASE OA_BASE
+    select_key openai OPENAI_API_KEY OPENAI_API_KEY_PRIVATE
     ;;
   *) die "unknown FM_DISPATCH_PROVIDER: $DISPATCH_PROVIDER (expected typesafe, openrouter, systemone, or openai)" ;;
 esac

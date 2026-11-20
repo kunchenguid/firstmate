@@ -11,7 +11,7 @@
 set -u
 # Each case supplies its own provider settings and credentials. Inherited keys
 # would override .env fixtures and invalidate absent-key and Keychain cases.
-unset TYPESAFE_BASE TYPESAFE_API_KEY OPENROUTER_API_KEY OPENAI_API_KEY \
+unset TYPESAFE_BASE OPENAI_BASE TYPESAFE_API_KEY OPENROUTER_API_KEY OPENAI_API_KEY \
   FM_DISPATCH_API_KEY FM_DISPATCH_PROVIDER FM_DISPATCH_MODEL FM_DISPATCH_BASE_URL
 
 # shellcheck source=tests/lib.sh
@@ -795,17 +795,21 @@ for bad in \
   '{"typesafe":|not JSON' \
   '|must hold exactly one JSON object' \
   '[]|top-level value must be an object keyed by provider' \
-  '{"typsafe":{"source":"macos-keychain","service":"s"}}|unknown provider typsafe (expected typesafe or openrouter)' \
+  '{"typsafe":{"source":"macos-keychain","service":"s"}}|unknown provider typsafe (expected typesafe, openrouter, openai)' \
   '{"typesafe":"kc-planted-value"}|typesafe must be an object with a source' \
   '{"typesafe":{"service":"s"}}|typesafe needs a source' \
-  '{"typesafe":{"source":"kc-planted-value","service":"s"}}|typesafe source must be one of macos-keychain' \
+  '{"typesafe":{"source":"kc-planted-value","service":"s"}}|typesafe source must be one of helper, macos-keychain' \
   '{"typesafe":{"source":"macos-keychain"}}|typesafe service must be a non-empty string without control characters' \
   '{"typesafe":{"source":"macos-keychain","service":""}}|typesafe service must be a non-empty string without control characters' \
   '{"typesafe":{"source":"macos-keychain","service":7}}|typesafe service must be a non-empty string without control characters' \
   '{"typesafe":{"source":"macos-keychain","service":"a\nb"}}|typesafe service must be a non-empty string without control characters' \
   '{"typesafe":{"source":"macos-keychain","service":"s","account":""}}|typesafe account must be a non-empty string without control characters when present' \
   '{"typesafe":{"source":"macos-keychain","service":"s","key":"kc-planted-value"}}|typesafe has unknown field key (allowed: source, service, account); credential values do not belong in this file' \
-  '{"openrouter":{"source":"macos-keychain","service":"s","token":"kc-planted-value"}}|openrouter has unknown field token (allowed: source, service, account); credential values do not belong in this file'; do
+  '{"openrouter":{"source":"macos-keychain","service":"s","token":"kc-planted-value"}}|openrouter has unknown field token (allowed: source, service, account); credential values do not belong in this file' \
+  '{"openai":{"source":"helper"}}|openai path must be a non-empty string without control characters' \
+  '{"openai":{"source":"helper","path":""}}|openai path must be a non-empty string without control characters' \
+  '{"openai":{"source":"helper","path":"relative/helper.sh"}}|openai path must be an absolute path' \
+  '{"openai":{"source":"helper","path":"/tmp/x","args":"kc-planted-value"}}|openai has unknown field args (allowed: source, path); credential values do not belong in this file'; do
   printf '%s\n' "${bad%%|*}" > "$CRED"
   reset_log
   run code out err "$BRIEF" --project pager
@@ -923,6 +927,12 @@ assert_equals 'unsupported' "$out" "the probe answers unsupported"
 run_on_path "$NO_SECURITY_BIN" code out err --supports-credential-source macos-keychain
 expect_code 1 "$code" "macos-keychain is unsupported without security"
 assert_equals 'unsupported' "$out" "the probe answers unsupported without the tool"
+run code out err --supports-credential-source helper
+expect_code 0 "$code" "helper is supported on any host"
+assert_equals 'supported' "$out" "helper probe answers supported"
+FAKE_UNAME=Linux run_on_path "$NO_SECURITY_BIN" code out err --supports-credential-source helper
+expect_code 0 "$code" "helper is supported on Linux without security"
+assert_equals 'supported' "$out" "helper probe answers supported without security"
 run code out err --supports-credential-source vault
 expect_code 1 "$code" "an unknown source is unsupported"
 assert_equals 'unsupported' "$out" "the probe answers unsupported for an unknown source"
@@ -1130,6 +1140,136 @@ expect_code 0 "$code" "openai transport failure exits 0"
 assert_contains "$out" '  status: error' "openai transport failure returns to normal intake"
 assert_not_contains "$out" '  profile:' "openai transport failure never emits a profile"
 pass "openai malformed, partial, refused, ambiguous, HTTP, and transport paths return to normal intake"
+
+# --- openai: custom OPENAI_BASE and helper credential source ----------------
+reset_log
+write_openai_response rule_4 0.9
+OPENAI_BASE=https://gateway.example/openai/ FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna \
+  OPENAI_API_KEY=$OA_KEY FAKE_CURL_RESPONSE=$OA_RESPONSE run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "custom OPENAI_BASE resolves"
+assert_contains "$out" '  status: clear' "custom OPENAI_BASE keeps the typed response contract"
+assert_equals 'https://gateway.example/openai/v1/decisions' "$(grep -E '^https?://' "$LOG/argv")" "OPENAI_BASE trims trailing slashes and appends /v1/decisions"
+assert_equals "Authorization: Bearer $OA_KEY" "$(cat "$LOG/header")" "OPENAI_BASE keeps the key on fd 3"
+printf '%s\n' 'OPENAI_BASE=https://dotenv.example/openai///' > "$HOME_DIR/.env"
+reset_log
+FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna OPENAI_API_KEY=$OA_KEY \
+  FAKE_CURL_RESPONSE=$OA_RESPONSE run code out err "$BRIEF" --project pager
+assert_equals 'https://dotenv.example/openai/v1/decisions' "$(grep -E '^https?://' "$LOG/argv")" ".env supplies OPENAI_BASE"
+reset_log
+OPENAI_BASE=https://env.example/gw/ FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna \
+  OPENAI_API_KEY=$OA_KEY FAKE_CURL_RESPONSE=$OA_RESPONSE run code out err "$BRIEF" --project pager
+assert_equals 'https://env.example/gw/v1/decisions' "$(grep -E '^https?://' "$LOG/argv")" "environment OPENAI_BASE wins over .env"
+rm -f "$HOME_DIR/.env"
+for base in \
+  ftp://gateway.example/openai \
+  https://user:secret-pass@gateway.example/openai \
+  'https://gateway.example/openai?a=1' \
+  'https://gateway.example/openai#frag' \
+  https://gateway.example:99999 \
+  'https://[abc]' \
+  'https://gateway.example/tenant[1-2]'; do
+  reset_log
+  OPENAI_BASE=$base FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna \
+    OPENAI_API_KEY=$OA_KEY run code out err "$BRIEF" --project pager
+  expect_code 2 "$code" "invalid OPENAI_BASE is a configuration error"
+  assert_contains "$err" 'OPENAI_BASE' "invalid OPENAI_BASE names the setting"
+  assert_not_contains "$err" "$base" "invalid OPENAI_BASE is never echoed"
+  assert_not_contains "$err" 'secret-pass' "invalid OPENAI_BASE never echoes credentials"
+  assert_absent "$LOG/argv" "invalid OPENAI_BASE sends nothing"
+done
+reset_log
+OPENAI_BASE=invalid-but-unused TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "invalid OPENAI_BASE is ignored when another provider is selected"
+
+HELPER_SECRET='helper-openai-7f3c9b10-never-on-argv'
+HELPER_OK="$TMP_ROOT/helper-ok.sh"
+HELPER_EMPTY="$TMP_ROOT/helper-empty.sh"
+HELPER_FAIL="$TMP_ROOT/helper-fail.sh"
+HELPER_NOEXEC="$TMP_ROOT/helper-noexec.sh"
+HELPER_HANG="$TMP_ROOT/helper-hang.sh"
+cat > "$HELPER_OK" <<SH
+#!/usr/bin/env bash
+printf 'noisy stderr that must be discarded\n' >&2
+printf '%s\nignored-second-line\n' "$HELPER_SECRET"
+SH
+cat > "$HELPER_EMPTY" <<'SH'
+#!/usr/bin/env bash
+printf '\n'
+SH
+cat > "$HELPER_FAIL" <<'SH'
+#!/usr/bin/env bash
+printf 'helper failed\n' >&2
+exit 2
+SH
+printf '#!/usr/bin/env bash\necho nope\n' > "$HELPER_NOEXEC"
+cat > "$HELPER_HANG" <<SH
+#!/usr/bin/env bash
+echo "\$\$" > "$LOG/helper-hang.pid"
+exec sleep 60
+SH
+chmod +x "$HELPER_OK" "$HELPER_EMPTY" "$HELPER_FAIL" "$HELPER_HANG"
+chmod -x "$HELPER_NOEXEC"
+
+jq -n --arg p "$HELPER_OK" '{openai: {source: "helper", path: $p}}' > "$CRED"
+reset_log
+write_openai_response rule_4 0.9
+FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna FAKE_CURL_RESPONSE=$OA_RESPONSE \
+  run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "openai helper credential source resolves"
+assert_contains "$out" '  status: clear' "openai helper turns the resolver on"
+assert_equals "Authorization: Bearer $HELPER_SECRET" "$(cat "$LOG/header")" "helper first line rides on fd 3 only"
+assert_not_contains "$out$err" "$HELPER_SECRET" "helper secret never reaches output"
+assert_not_contains "$out$err" 'noisy stderr' "helper stderr is discarded"
+assert_not_contains "$(cat "$LOG/argv")" "$HELPER_SECRET" "helper secret never appears on curl argv"
+assert_equals $'curl:clean\nquota-axi:clean' "$(cat "$LOG/child-env")" "helper secret stays out of child environments"
+
+reset_log
+FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna OPENAI_API_KEY=env-openai-wins \
+  FAKE_CURL_RESPONSE=$OA_RESPONSE run code out err "$BRIEF" --project pager
+assert_equals 'Authorization: Bearer env-openai-wins' "$(cat "$LOG/header")" "environment OPENAI_API_KEY wins over helper"
+printf '%s\n' 'OPENAI_API_KEY=dotenv-openai-wins' > "$HOME_DIR/.env"
+reset_log
+FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna FAKE_CURL_RESPONSE=$OA_RESPONSE \
+  run code out err "$BRIEF" --project pager
+assert_equals 'Authorization: Bearer dotenv-openai-wins' "$(cat "$LOG/header")" ".env OPENAI_API_KEY wins over helper"
+rm -f "$HOME_DIR/.env"
+
+for bad_helper in "$TMP_ROOT/does-not-exist.sh" "$HELPER_NOEXEC" "$HELPER_EMPTY" "$HELPER_FAIL"; do
+  jq -n --arg p "$bad_helper" '{openai: {source: "helper", path: $p}}' > "$CRED"
+  reset_log
+  FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna run code out err "$BRIEF" --project pager
+  expect_unavailable "openai helper failure ($bad_helper)" 'credential source helper declared for openai is unavailable; nothing sent'
+done
+
+chmod 777 "$HELPER_OK"
+jq -n --arg p "$HELPER_OK" '{openai: {source: "helper", path: $p}}' > "$CRED"
+reset_log
+FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna run code out err "$BRIEF" --project pager
+expect_unavailable "a world-writable helper" 'credential source helper declared for openai is unavailable; nothing sent'
+chmod 755 "$HELPER_OK"
+
+chmod 666 "$CRED"
+reset_log
+FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna run code out err "$BRIEF" --project pager
+expect_unavailable "a world-writable declaration file" 'credential source helper declared for openai is unavailable; nothing sent'
+chmod 644 "$CRED"
+
+jq -n --arg p "$HELPER_HANG" '{openai: {source: "helper", path: $p}}' > "$CRED"
+reset_log
+started=$SECONDS
+FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna run code out err "$BRIEF" --project pager
+elapsed=$((SECONDS - started))
+expect_unavailable "a helper that never answers" 'credential source helper declared for openai did not answer in time; nothing sent'
+[ "$elapsed" -lt 30 ] || fail "a hanging helper held the resolver for ${elapsed}s"
+[ -s "$LOG/helper-hang.pid" ] || fail "the hanging helper was not started"
+hang_pid=$(cat "$LOG/helper-hang.pid")
+for _ in $(seq 1 50); do
+  kill -0 "$hang_pid" 2>/dev/null || break
+  sleep 0.1
+done
+! kill -0 "$hang_pid" 2>/dev/null || fail "the hanging helper was left running"
+rm -f "$CRED"
+pass "openai supports custom OPENAI_BASE and the helper credential source"
 
 # --- never-send list: a match or a bad list withholds the request -------------
 NEVER_SEND="$HOME_DIR/config/dispatch-never-send"
