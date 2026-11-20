@@ -124,12 +124,13 @@
 # (codex's `permissions: YOLO mode` startup banner) proves nothing and demotes
 # nothing.
 #
-# COVERAGE: this is exercised for the bordered box and the pi separator pair,
-# the two shapes claude 2.x renders. The opencode left bar is wired in for the
-# same treatment but is UNEXERCISED - every left-bar row this repo records
-# leads with plain text, and opencode's own prompt character is `>`, a SHELL
-# glyph deliberately outside the agent set, so no opencode shape recorded here
-# can prove a left-bar envelope and open a zone under it.
+# COVERAGE: tests/fm-composer-lib.test.sh exercises bordered boxes, solid
+# separator pairs, and titled/badge envelopes; the latter are pinned by
+# test_matrix_claude_titled_envelope_lower_candidates. The opencode left bar
+# is wired in for the same treatment but is UNEXERCISED - every left-bar row
+# this repo records leads with plain text, and opencode's own prompt character
+# is `>`, a SHELL glyph deliberately outside the agent set, so no opencode
+# shape recorded here can prove a left-bar envelope and open a zone under it.
 #
 # THE SAFETY RULE for glyphs: a bare shell prompt glyph (`>` `$` `%` `#`) -
 # what a pane shows once its agent has exited to a plain login shell - is a
@@ -997,25 +998,23 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
 # requires. Width is proven by comparing canonical space strings, never by
 # `${#row}`, which counts characters under UTF-8 and bytes under LC_ALL=C
 # (issue #1988). Title text is ASCII-printable only, the same boundary
-# _fm_composer_titled_bottom_ok holds; any other glyph leaves residue, and the
-# verdict stays `unknown`, the safe direction.
+# _fm_composer_titled_bottom_ok holds, apart from the two shapes below; any
+# other glyph leaves residue, and the verdict stays `unknown`, the safe
+# direction.
 #
-# The one non-ASCII exception is Claude Code's single-column fast-mode badge
-# `↯` (U+21AF), which a session started with fast mode enabled (`"fastMode":
-# true` in Claude Code settings) burns into the same top rule of an unnamed
-# session as `── ↯ /fast ─` while idle and `── ↯ ─` once text is typed
-# (verified live 2026-11-20 on Claude Code 2.1.327, 2.1.328 and 2.1.329 under
-# Herdr 0.9.0 and tmux; with fast mode off the rule stays solid). It is
-# mapped to one column like a title character; the width proof still decides.
+# For every harness, Claude Code's single-column fast-mode badge `↯` (U+21AF)
+# maps to one space before the width comparison. The dated captures and
+# refresh commands live in docs/verification/runtime-backends.md, "claude
+# fast-mode badge top rule through Herdr".
 #
-# One non-ASCII title shape is known: the Abacus AI CLI 2.10.23 status line is
+# A second, harness-scoped shape: the Abacus AI CLI 2.10.23 status line is
 # its composer's top rule, `──── <model> • <cwd>`, where a long cwd is cut
 # short with `…` (verified on Herdr, which has no cursor row to anchor the
 # composer instead). Only when the caller names the pane's harness as abacusai
 # (FM_COMPOSER_HARNESS, see fm_composer_kiro_scope) does a title holding
 # exactly one ` • ` map that bullet and any `…` to single ASCII columns; every
-# other harness, a read with no harness named, and every other glyph still
-# leave residue.
+# other harness, a read with no harness named, and every other glyph except
+# the badge still leave residue.
 _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
   local row=$1 expected=$2 spaces title=
   case "$row" in
@@ -2049,6 +2048,11 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
 # longer than the pane wraps, so the rows between the glyph row and the
 # closing rule may be its wrap rows: contiguous, non-blank, edge-free, and no
 # more than the FM_COMPOSER_PI_MAX_LINES bound a separator pair accepts.
+#
+# The scan records this local proof before lower footer or popup candidates
+# can replace the glyph row. It remains valid when an earlier transcript rule
+# pairs with the same closing separator: footer selection prefers the local
+# envelope's glyph over that broader pair's glyph.
 #
 # The cursorless staleness rule reads an unmatched separator BELOW a candidate
 # as proof the candidate is scrollback. A titled top rule never opens the
