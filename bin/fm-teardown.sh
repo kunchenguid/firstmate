@@ -84,9 +84,10 @@
 # for the common case where there is no remote at all.
 # Safety is proved again after task processes are reaped, before backlog-close
 # publication, branch deletion, or worktree return.
-# Right after that proof, a ship or scout whose home runs dibs task scopes
-# releases its scope members and refuses while dibs retains one; the scope
-# itself ends after the worktree return (bin/fm-dibs-lib.sh owns the contract).
+# Right after that proof, a ship or scout whose home opts in to dibs task
+# scopes (config/dibs-scopes) releases its scope members and refuses while dibs
+# retains one; the scope itself ends after the worktree return
+# (bin/fm-dibs-lib.sh owns the contract).
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared
@@ -4023,7 +4024,7 @@ fi
 # Release the task's dibs scope members while every record is still intact,
 # keeping the task worktree for the return below (bin/fm-dibs-lib.sh owns the
 # two-phase contract). A member dibs retains refuses cleanup here.
-if [ "$KIND" != secondmate ]; then
+if [ "$KIND" != secondmate ] && fm_dibs_home_opted_in "$CONFIG"; then
   dibs_force=0
   [ "$FORCE" != "--force" ] || dibs_force=1
   fm_dibs_release_members "$STATE" "$ID" "${WT:-}" "$dibs_force" || exit 1
@@ -4193,7 +4194,9 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
     teardown_destroy_pool_slot "$WT" "$PROJ" "worktree"
   fi
 fi
-[ "$KIND" = secondmate ] || fm_dibs_scope_end "$STATE" "$ID"
+if [ "$KIND" != secondmate ] && fm_dibs_home_opted_in "$CONFIG"; then
+  fm_dibs_scope_end "$STATE" "$ID"
+fi
 
 if [ "$BACKEND" = rex ] && [ "$KIND" = secondmate ] && [ "$TEARDOWN_WINDOWLESS" != 1 ]; then
   ( unset FM_ROOT_OVERRIDE; FM_HOME="$HOME_PATH" FM_ROOT="$HOME_PATH" STATE="$HOME_PATH/state" \
