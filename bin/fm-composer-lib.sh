@@ -1000,6 +1000,13 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
 # _fm_composer_titled_bottom_ok holds; any other glyph leaves residue, and the
 # verdict stays `unknown`, the safe direction.
 #
+# The one non-ASCII exception is Claude Code's single-column fast-mode badge
+# `↯` (U+21AF), which it burns into the same top rule of an unnamed session as
+# `── ↯ /fast ─` while idle and `── ↯ ─` once text is typed (verified live
+# 2026-11-20 on Claude Code 2.1.327, 2.1.328 and 2.1.329 under Herdr 0.9.0 and
+# tmux; sessions started before that rendering keep a solid rule). It is
+# mapped to one column like a title character; the width proof still decides.
+#
 # One non-ASCII title shape is known: the Abacus AI CLI 2.10.23 status line is
 # its composer's top rule, `──── <model> • <cwd>`, where a long cwd is cut
 # short with `…` (verified on Herdr, which has no cursor row to anchor the
@@ -1024,6 +1031,7 @@ _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
       ;;
   esac
   spaces=${row//─/ }
+  spaces=${spaces//↯/ }
   spaces=$(printf '%s' "$spaces" | LC_ALL=C sed 's/[!-~]/ /g')
   case "$spaces" in
     *[![:space:]]*) return 1 ;;
