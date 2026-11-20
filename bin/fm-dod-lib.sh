@@ -454,6 +454,7 @@ fm_ask_user_escalation_block() {  # <data-dir> <task-id>
    For a no-mistakes ask-user gate specifically, escalate all ask-user findings as one event plus one snapshot file, using that same shape even when the gate holds only a single ask-user finding: write only the ask-user findings, verbatim and unparaphrased (id, severity, file, line, description, authority), to \`$data/$id/nm-<run>-findings.txt\`, then report the gate with
    \`needs-decision [at=<epoch>] [key=nm-<run>-<step>]: ask-user findings=<id1>,<id2>,... file=$data/$id/nm-<run>-findings.txt\`
    naming every ask-user finding id from that gate. The status line only points at the file; it never restates or summarizes a finding's content.
+   The decision firstmate returns names the ids to fix and the ids to decline as two separate lists; submit the fix ids in \`--findings\` and the decline ids in \`--ignore\` on one \`no-mistakes axi respond --action fix\` call, and account for every id the gate shows, omitting only a finding an earlier round of the same step already decided.
 EOF
 }
 
@@ -505,7 +506,12 @@ Reattach and keep going rather than reporting the pipeline blocked; rule 7 owns 
 Two firstmate-specific rules layer on top of that guidance:
 - ask-user findings are never yours to answer: escalate to firstmate using rule 6's ask-user format and stop.
   Firstmate applies \`ask-user-authority\` and obtains any required captain decision.
-  When the decision comes back, feed it to the gate with \`no-mistakes axi respond\` and let the pipeline apply it - do not route the question to "the user" or implement the fix yourself.
+  When the decision comes back, submit it to the gate with \`no-mistakes axi respond --action fix\`: send the ids decided "fix" in \`--findings <ids>\` and the ids decided "do not change" in \`--ignore <ids>\`.
+  Every finding the gate shows must appear in \`--findings\` or \`--ignore\`, or the response is refused and the gate stays parked.
+  A finding an earlier round of the same step already decided may be omitted, and that omission keeps the earlier decision.
+  Never name a finding an earlier round chose to fix in \`--ignore\`: reverting an applied fix is refused.
+  Read back the \`recorded:\` dispositions the response echoes (\`fixed\`, \`ignored\`, \`kept\`) and confirm each matches the decision you relayed before moving on.
+  Do not route the question to "the user" or implement the fix yourself.
 - NEVER pass \`--yes\` (or \`-y\`) to \`no-mistakes axi run\` or \`no-mistakes axi respond\`. It is banned fleet-wide.
   It auto-resolves every gate including ask-user findings with no escalation, and answering your own ask-user finding is a hard rule violation.
 EOF

@@ -30,7 +30,7 @@ It stops at the finding, routes the decision to firstmate, and applies only the 
 4. Escalate only genuinely ambiguous findings:
    - a Fix that would materially expand the contract by adding a new guarantee, threat model, subsystem, abstraction, compatibility surface, state machine, continuous-monitoring requirement, generalized framework, or broader architecture not required by the accepted intent
    - a product or architecture call not settled by accepted intent
-   - repeated same-theme findings when incremental corrections are preserving a questionable abstraction rather than closing independent defects
+   - repeated same-theme findings when incremental corrections are preserving a questionable abstraction rather than closing independent defects: the expected disposition for this class is a decline (do not change), which ends the repetition, rather than another fix round
    - destructive, irreversible, and genuinely security-sensitive choices, which always escalate under the stronger existing captain boundary
 5. Treat labels such as correctness, security, fail-closed, high-risk, or required as evidence about the finding, never as authority to broaden the task.
 
