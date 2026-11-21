@@ -875,6 +875,37 @@ test_teardown_manual_backend_leaves_the_backlog_to_the_operator() {
   pass "teardown honors config/backlog-backend=manual and still finishes cleanly"
 }
 
+test_teardown_retires_the_retired_endpoints_watcher_markers() {
+  local case_dir key other_key family
+  case_dir=$(make_case retired-endpoint-markers)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "fix the thing"
+  add_fork_with_pushed_branch "$case_dir"
+  key=$(bash -c '. "$1"; window_key "$2"' _ "$ROOT/bin/fm-watch-key-lib.sh" 'firstmate:fm-task-x1')
+  other_key=$(bash -c '. "$1"; window_key "$2"' _ "$ROOT/bin/fm-watch-key-lib.sh" 'firstmate:fm-other')
+  # The endpoint state a sweep keeps for an endpoint it has inventoried, the same
+  # family for an endpoint a DIFFERENT live task owns, and a marker that belongs
+  # to the task rather than the endpoint.
+  for family in .hash- .stale- .stale-since- .wedge-escalations- .paused- .model-stream-episode-; do
+    printf 'x\n' > "$case_dir/state/$family$key"
+  done
+  printf 'x\n' > "$case_dir/state/.hash-$other_key"
+  printf 'x\n' > "$case_dir/state/.subsuper-dialog-task_x1"
+
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "retired-endpoint-markers: teardown failed: $(cat "$case_dir/stderr")"
+
+  for family in .hash- .stale- .stale-since- .wedge-escalations- .paused- .model-stream-episode-; do
+    assert_absent "$case_dir/state/$family$key" \
+      "teardown left the retired endpoint's $family marker standing, so the ledger still holds it"
+  done
+  assert_present "$case_dir/state/.hash-$other_key" \
+    "teardown cleared a still-live endpoint's marker"
+  assert_present "$case_dir/state/.subsuper-dialog-task_x1" \
+    "teardown cleared a task-keyed marker that is not endpoint state"
+  pass "teardown retires the cleaned-up task's per-endpoint markers and nothing else"
+}
+
 test_local_only_truly_unpushed_refuses() {
   local case_dir rc
   case_dir=$(make_case truly-unpushed)
@@ -6775,6 +6806,7 @@ test_forced_child_missing_adapter_sibling_refuses_before_cleanup
 test_forced_secondmate_own_missing_adapter_sibling_refuses_before_child_cleanup
 test_retained_sources_still_reach_the_ordinary_refusal
 test_local_only_fork_remote_allows
+test_teardown_retires_the_retired_endpoints_watcher_markers
 test_teardown_closes_the_backlog_item_itself
 test_teardown_closes_a_gerrit_task_with_its_change_url_as_a_note
 test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note

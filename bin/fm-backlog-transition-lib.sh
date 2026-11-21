@@ -17,6 +17,9 @@
 #                        open captain call (bin/fm-captain-hold.sh `open`), so
 #                        cleanup never retires the captain's own question
 #   bin/fm-bootstrap.sh  replays whatever a crash left behind, THIS HOME ONLY.
+# Removing a task record also retires that endpoint's watcher marker families
+# (fm_backlog_record_remove), so a cleaned-up task leaves the monitoring ledger
+# together with the record that named its endpoint.
 # bin/fm-fleet-snapshot.sh's classifier and bin/fm-secondmate-reconcile.sh's
 # cross-home nudge stay defense in depth, not the primary mechanism.
 #
@@ -728,16 +731,47 @@ fm_backlog_record_present() {
   return 0
 }
 
+# Retire the watcher's per-endpoint marker families for a task record's
+# endpoint. Those families are endpoint state, so they belong to the record that
+# names the endpoint and leave with it; doing it here, at the ONE place a task
+# record is removed, is what lets every cleanup path inherit the retirement.
+# The endpoint is read through fm_backend_target_of_meta (bin/fm-backend.sh),
+# which every caller that removes a task record already sources; a caller that
+# does not keeps the old behavior, and a leftover family is inert because
+# nothing reads an endpoint marker without first inventorying that endpoint.
+# Best effort by design: marker hygiene never fails a record removal.
+# bin/fm-watch-key-lib.sh owns the family list and the clearing itself.
+fm_backlog_record_retire_endpoint_markers() {  # <path> <root> <endpoint>
+  local path=$1 root=$2 endpoint=$3 lib
+  [ -n "$endpoint" ] || return 0
+  case "${path##*/}" in
+    *.meta) ;;
+    *) return 0 ;;
+  esac
+  if ! declare -F watcher_endpoint_markers_clear >/dev/null 2>&1; then
+    lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-watch-key-lib.sh
+    # shellcheck source=bin/fm-watch-key-lib.sh disable=SC1091
+    . "$lib" 2>/dev/null || return 0
+  fi
+  watcher_endpoint_markers_clear "$root" "$endpoint" 2>/dev/null || true
+  return 0
+}
+
 fm_backlog_record_remove() {
-  local path=$1 label=$2 root=$3
+  local path=$1 label=$2 root=$3 endpoint=
   fm_backlog_record_parent_authorized "$path" "$label" "$root" || return 1
   if [ -e "$path" ] || [ -L "$path" ]; then
     fm_backlog_record_present "$path" "$label" "$root" || return 1
+    # Read the endpoint while the record still names it.
+    if declare -F fm_backend_target_of_meta >/dev/null 2>&1; then
+      endpoint=$(fm_backend_target_of_meta "$path" 2>/dev/null || true)
+    fi
   fi
   if ! rm -f "$path" 2>/dev/null || [ -e "$path" ] || [ -L "$path" ]; then
     FM_BACKLOG_TRANSITION_ERROR="$label could not be removed at $path"
     return 1
   fi
+  fm_backlog_record_retire_endpoint_markers "$path" "$root" "$endpoint"
   return 0
 }
 

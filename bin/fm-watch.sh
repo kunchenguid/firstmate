@@ -4963,6 +4963,16 @@ EOF
     fi
     watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || continue
     tail40=$WATCHER_CAPTURE
+    # The sweep inventories endpoints from task records, so cleanup that lands
+    # after this pass inventoried one must never let the pass deliver a row for an
+    # endpoint nothing claims any more. Re-prove ownership here, after the capture
+    # and before any classification: a window no record names is dropped with its
+    # marker families, and a live task's own record always names its endpoint.
+    if [ -z "$(fm_backend_meta_for_window "$w" "$STATE" 2>/dev/null || true)" ]; then
+      watcher_endpoint_markers_clear "$STATE" "$w" 2>/dev/null || true
+      triage_log "dropped retired endpoint with no task record: $w"
+      continue
+    fi
     # The matcher is already defined in this shell. It reads the capture this
     # poll already takes, and a miss drops a name the away daemon saved.
     dialog=$(fm_composer_blocking_dialog "$tail40") || dialog=

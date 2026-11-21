@@ -124,6 +124,9 @@
 # session-start sweep could still close, while a journal bound to any other pane
 # - or a version 1 attempt whose workspace is still present or unreadable - may
 # name a live quarantined space and is retained for that sweep.
+# Removing the task record also retires every per-endpoint watcher marker
+# family for the endpoint that record named (bin/fm-watch-key-lib.sh owns the
+# families), so a retired pane leaves the monitoring ledger with its record.
 # data/<id>/ is deliberately left in place: a successor spawn reads brief.md
 # from it.
 # Worktree-slot ownership (teardown-slot-collision): a treehouse pool slot is
