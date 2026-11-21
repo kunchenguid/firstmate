@@ -11,9 +11,11 @@
 # Usage:
 #   fm-lease.sh claim <task> [--actor main|branch]
 #       Take the lease for the calling actor. Idempotent for the holder (the
-#       claim refreshes its own lease). Refuses with exit 6 while the other
-#       actor holds a live lease. A stale lease (dead pid, or a torn record)
-#       is cleared and re-claimed.
+#       claim refreshes its own lease, which is also how a live handling records
+#       that it is still working). Refuses with exit 6 while the other
+#       actor holds a live lease. A stale lease (dead pid, a torn record, or a
+#       claim from a handling that has gone silent past the silence bound) is
+#       cleared and re-claimed.
 #   fm-lease.sh release <task> [--actor main|branch]
 #       Drop the calling actor's lease. Releasing a lease the actor does not
 #       hold is a silent no-op, so a retry after a partial failure is safe.
@@ -28,7 +30,10 @@
 #   fm-lease.sh sweep
 #       Remove every provably stale lease in this home. Run at session start
 #       (a lease held by a dead actor is cleared at session start); safe to
-#       run any time - a live lease is never touched.
+#       run any time - a live lease, including one whose handling is genuinely
+#       still working, is never touched. Staleness is bin/fm-lease-lib.sh's
+#       contract: a dead or moved holder, or a claim whose handling recorded no
+#       activity for FM_LEASE_SILENCE_SECS (default 1800).
 #
 # The default actor is $FM_SUPERVISION_ACTOR (else main); when --actor is
 # supplied for a mutation, it must name that calling actor. Exit codes: 0 ok,

@@ -792,6 +792,134 @@ test_lease_exclusivity_release_stale_and_sweep() {
   pass "lease exclusivity, same-actor refresh, release, staleness, and sweep hold"
 }
 
+test_finished_handling_claim_is_provably_stale() {
+  local home out status now
+  local -x PI_CODING_AGENT=true
+
+  # The recorded shape: the claim was taken seconds AFTER the task's last
+  # outcome was recorded, so the handling that took it was already over. Its
+  # recorded pid is the session-lock holder, alive for the whole session, so
+  # pid liveness alone keeps such a claim forever and only the silence proof
+  # can reclaim it.
+  home="$TMP_ROOT/finished-claim-home"
+  mkdir -p "$home/state"
+  printf '%s\n' "$$" > "$home/state/.lock"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append \
+    --task task-silent --verdict routine --summary 'handling finished' >/dev/null \
+    || fail "could not seed the task's recorded outcome"
+  sleep 2
+  FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$$ FM_LEASE_SILENCE_SECS=1 \
+    "$ROOT/bin/fm-lease.sh" claim task-silent --actor branch || fail "branch claim failed"
+  out=$(FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-lease.sh" check task-silent)
+  case "$out" in
+    "branch $$ "*" live") ;;
+    *) fail "a claim inside the silence bound did not read live: $out" ;;
+  esac
+  sleep 2
+  out=$(FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-lease.sh" check task-silent)
+  case "$out" in
+    "branch $$ "*" stale") ;;
+    *) fail "a claim from a finished handling still read live: $out" ;;
+  esac
+
+  # The supervising side is no longer refused: main's guarded control call
+  # clears the finished handling's claim and reaches its ordinary behavior.
+  out=$(FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-control.sh" task-silent interrupt 2>&1)
+  status=$?
+  [ "$status" -ne 6 ] || fail "a finished handling's claim still refused main's control call: $out"
+  assert_contains "$out" "no task 'task-silent'" "fm-control lost its ordinary error after clearing the claim"
+  [ ! -e "$home/state/.lease-task-silent" ] || fail "the guarded call left the finished handling's claim behind"
+
+  # The exact fifty-minute silence from the recorded case, under the shipped
+  # default bound: the claim is the only record of that handling and nothing
+  # has happened since.
+  home="$TMP_ROOT/finished-claim-fifty-home"
+  mkdir -p "$home/state"
+  printf '%s\n' "$$" > "$home/state/.lock"
+  now=$(date +%s)
+  printf 'branch\t%s\t%s\n' "$$" "$((now - 3000))" > "$home/state/.lease-task-fifty"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-lease.sh" check task-fifty) || fail "check missed the fifty-minute claim"
+  case "$out" in
+    *" stale") ;;
+    *) fail "a fifty-minute silent claim read live: $out" ;;
+  esac
+  FM_HOME="$home" FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID=$$ "$ROOT/bin/fm-lease.sh" claim task-fifty \
+    || fail "main could not reclaim a fifty-minute silent claim"
+  printf 'branch\t%s\t%s\n' "$$" "$((now - 3000))" > "$home/state/.lease-task-fifty-swept"
+  FM_HOME="$home" "$ROOT/bin/fm-lease.sh" sweep || fail "sweep failed"
+  [ ! -e "$home/state/.lease-task-fifty-swept" ] || fail "sweep kept a fifty-minute silent claim"
+  [ -e "$home/state/.lease-task-fifty" ] || fail "sweep removed the live claim main took over"
+  pass "a claim whose handling finished is provably stale, sweepable, and no longer refuses the other actor"
+}
+
+test_mid_handling_claim_is_never_reclaimed() {
+  local home out status
+  local -x PI_CODING_AGENT=true
+  home="$TMP_ROOT/mid-handling-home"
+  mkdir -p "$home/state"
+  printf '%s\n' "$$" > "$home/state/.lock"
+
+  # A claim taken inside the bound is a handling under way: live, and the other
+  # actor stays refused.
+  FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$$ "$ROOT/bin/fm-lease.sh" claim task-fresh --actor branch \
+    || fail "branch claim failed"
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID=$$ "$ROOT/bin/fm-lease.sh" claim task-fresh 2>&1)
+  status=$?
+  [ "$status" -eq 6 ] || fail "main claimed a handling still under way: $status: $out"
+
+  # A long handling that records its outcome after the claim is active work, so
+  # the silence proof never fires for it.
+  FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$$ FM_LEASE_SILENCE_SECS=1 \
+    "$ROOT/bin/fm-lease.sh" claim task-working --actor branch || fail "branch claim failed"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append \
+    --task task-working --verdict routine --summary 'still handling this task' >/dev/null \
+    || fail "could not record the handling's outcome"
+  sleep 2
+  out=$(FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-lease.sh" check task-working)
+  case "$out" in
+    "branch $$ "*" live") ;;
+    *) fail "a claim with recorded activity after it was reclaimed: $out" ;;
+  esac
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID=$$ FM_LEASE_SILENCE_SECS=1 \
+    "$ROOT/bin/fm-lease.sh" claim task-working 2>&1)
+  status=$?
+  [ "$status" -eq 6 ] || fail "main claimed a handling whose outcome was just recorded: $status: $out"
+
+  # A handling that refreshes its claim before a long step stays live too.
+  FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$$ FM_LEASE_SILENCE_SECS=1 \
+    "$ROOT/bin/fm-lease.sh" claim task-refreshed --actor branch || fail "branch claim failed"
+  sleep 2
+  FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$$ FM_LEASE_SILENCE_SECS=1 \
+    "$ROOT/bin/fm-lease.sh" claim task-refreshed --actor branch || fail "same-actor refresh failed"
+  out=$(FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-lease.sh" check task-refreshed)
+  case "$out" in
+    "branch $$ "*" live") ;;
+    *) fail "a refreshed mid-handling claim was reclaimed: $out" ;;
+  esac
+
+  # A claim with no readable epoch proves no silence and is never reclaimed.
+  printf 'branch\t%s\t\n' "$$" > "$home/state/.lease-task-torn"
+  out=$(FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-lease.sh" check task-torn)
+  case "$out" in
+    *" live") ;;
+    *) fail "a claim without a readable epoch was silenced: $out" ;;
+  esac
+
+  # Under the shipped default bound every one of them is still inside it.
+  FM_HOME="$home" "$ROOT/bin/fm-lease.sh" sweep || fail "default-bound sweep failed"
+  [ -e "$home/state/.lease-task-fresh" ] || fail "sweep dropped a claim inside the bound"
+  [ -e "$home/state/.lease-task-working" ] || fail "sweep dropped a claim with activity after it"
+  [ -e "$home/state/.lease-task-refreshed" ] || fail "sweep dropped a refreshed mid-handling claim"
+  [ -e "$home/state/.lease-task-torn" ] || fail "sweep dropped a claim without a readable epoch"
+
+  # Even under a one-second bound, recorded activity after the claim and an
+  # unreadable epoch still keep their claims.
+  FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-lease.sh" sweep || fail "short-bound sweep failed"
+  [ -e "$home/state/.lease-task-working" ] || fail "the short-bound sweep dropped a claim with activity after it"
+  [ -e "$home/state/.lease-task-torn" ] || fail "the short-bound sweep dropped a claim without a readable epoch"
+  pass "a genuinely mid-handling claim is never reclaimed by the silence proof"
+}
+
 # --- guards in the mutating entrypoints ---------------------------------------
 
 test_mutating_scripts_refuse_the_other_actors_lease() {
@@ -1674,6 +1802,8 @@ test_outcome_processed_marker_is_sequence_bound
 test_outcome_present_reads_without_advancing
 test_outcome_rows_carry_their_recorded_age
 test_lease_exclusivity_release_stale_and_sweep
+test_finished_handling_claim_is_provably_stale
+test_mid_handling_claim_is_never_reclaimed
 test_mutating_scripts_refuse_the_other_actors_lease
 test_main_owned_actions_refuse_the_branch_actor
 test_home_without_branch_is_untouched

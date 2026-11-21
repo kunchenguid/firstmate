@@ -36,13 +36,27 @@
 #     unmarked main honors a live branch lease exactly as a Pi main does. A
 #     same-session re-anchor that moves lock line 1 off a live pid
 #     (bin/fm-lock.sh) moves the leases recorded against that pid with it
-#     (fm_lease_rekey_holder), so they stay live. The one residual is a
+#     (fm_lease_rekey_holder), so they stay live.
+#     A claim can also outlive the handling that took it, and there pid
+#     liveness alone would keep it forever: the recorded pid is the long-lived
+#     supervising process, so it stays alive for the whole session while the
+#     other actor is refused every steer, control action, and cleanup on that
+#     task. The second, independent staleness proof is activity
+#     (fm_lease_silent): a handling refreshes its claim when it takes it and
+#     records its outcome when it ends, so a claim silent for longer than
+#     FM_LEASE_SILENCE_SECS (default 1800, capped at 86400) - no refresh of
+#     the claim and no outcome recorded for that task since it - is a claim from
+#     a finished handling, and the next claim, guard, or sweep clears it like a
+#     dead one.
+#     A genuinely mid-handling claim is never reclaimed: any refresh inside the
+#     bound, or any outcome recorded for that task at or after the claim, keeps
+#     the lease live, and a claim whose recorded epoch is missing or unreadable
+#     proves nothing and is never silenced. The one remaining residual is a
 #     recorded pid recycled onto the next session-lock holder itself; the
 #     host that owns a branch conversation releases that actor's leases when
 #     it activates a new one (the Pi branch extension's
 #     generation-activation cleanup; the supervision host also releases them
-#     after every engine turn), which also recovers a lease held by the live
-#     session but an abandoned branch conversation.
+#     after every engine turn).
 #
 # THREAT MODEL (deliberate, captain-decided): these guards are
 # CONFUSED-AGENT-GRADE, the same grade bin/fm-gate-refuse-lib.sh documents
@@ -174,7 +188,9 @@ fm_lease_path() {
 # fm_lease_read <task>: read the lease into FM_LEASE_ACTOR/FM_LEASE_PID/
 # FM_LEASE_EPOCH. Returns 1 when no lease file exists. A malformed lease
 # (unreadable actor or pid) reads as actor "" so callers treat it as stale
-# rather than blocking forever on a torn record.
+# rather than blocking forever on a torn record. FM_LEASE_EPOCH is the claim's
+# own activity record: a refresh rewrites it, and the silence proof below reads
+# it.
 fm_lease_read() {
   local file line
   file=$(fm_lease_path "$1")
@@ -185,7 +201,6 @@ fm_lease_read() {
   IFS= read -r line < "$file" 2>/dev/null || line=
   FM_LEASE_ACTOR=$(printf '%s' "$line" | cut -f1)
   FM_LEASE_PID=$(printf '%s' "$line" | cut -f2)
-  # shellcheck disable=SC2034 # Consumed by sourcing callers (bin/fm-lease.sh check).
   FM_LEASE_EPOCH=$(printf '%s' "$line" | cut -f3)
   case "$FM_LEASE_ACTOR" in
     main|branch) ;;
@@ -202,9 +217,63 @@ fm_lease_read() {
   return 0
 }
 
+# Default and cap, in seconds, of the finished-handling staleness proof
+# (fm_lease_silent). A malformed, zero, or above-cap FM_LEASE_SILENCE_SECS falls
+# back to the default or the cap, so a bad value can never break the comparison
+# and can only ever make a claim harder to reclaim.
+FM_LEASE_SILENCE_DEFAULT_SECS=1800
+FM_LEASE_SILENCE_MAX_SECS=86400
+
+# fm_lease_silence_secs: print the effective silence bound.
+fm_lease_silence_secs() {
+  local value=${FM_LEASE_SILENCE_SECS:-}
+  case "$value" in
+    '' | 0* | *[!0-9]*) value=$FM_LEASE_SILENCE_DEFAULT_SECS ;;
+  esac
+  # Keep the value inside ordinary shell arithmetic for the comparison below.
+  [ "${#value}" -le 5 ] || value=$FM_LEASE_SILENCE_MAX_SECS
+  [ "$value" -le "$FM_LEASE_SILENCE_MAX_SECS" ] || value=$FM_LEASE_SILENCE_MAX_SECS
+  printf '%s\n' "$value"
+}
+
+# fm_lease_outcome_since <task> <epoch>: 0 iff the outcome store holds a row for
+# <task> recorded at or after <epoch>. Reads the store file directly because
+# this runs inside the liveness test every guarded script calls, and only once a
+# claim is already past the silence bound; a missing, unreadable, or non-JSONL
+# store proves no activity (1), which can only keep a claim live.
+fm_lease_outcome_since() {
+  local task=$1 since=$2 store="$STATE/branch-outcomes.jsonl"
+  [ -f "$store" ] && [ -r "$store" ] || return 1
+  awk -v task="$task" -v since="$since" '
+    {
+      if (!match($0, /"task":"[^"]*"/)) next
+      if (substr($0, RSTART + 8, RLENGTH - 9) != task) next
+      if (!match($0, /"epoch":[0-9]+/)) next
+      if (substr($0, RSTART + 8, RLENGTH - 8) + 0 >= since + 0) { found = 1; exit }
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$store" 2>/dev/null
+}
+
+# fm_lease_silent <task>: 0 iff the lease just read into FM_LEASE_* is a claim
+# from a finished handling - it has shown no holder activity for longer than the
+# silence bound: the claim itself was not refreshed and no outcome was recorded
+# for that task since it was taken (the staleness contract above). A claim
+# without a readable, plausible epoch proves no silence and is never silenced.
+fm_lease_silent() {
+  local task=$1 now
+  case "${FM_LEASE_EPOCH:-}" in '' | *[!0-9]*) return 1 ;; esac
+  [ "${#FM_LEASE_EPOCH}" -le 12 ] || return 1
+  now=$(date +%s)
+  [ $((now - FM_LEASE_EPOCH)) -gt "$(fm_lease_silence_secs)" ] || return 1
+  fm_lease_outcome_since "$task" "$FM_LEASE_EPOCH" && return 1
+  return 0
+}
+
 # fm_lease_live <task>: 0 iff a well-formed lease exists, its recorded pid is
-# alive, and that pid IS the current session-lock holder (the staleness
-# contract above). The calling context never enters the verdict.
+# alive, that pid IS the current session-lock holder, and the claim has not been
+# silent past the silence bound (the staleness contract above). The calling
+# context never enters the verdict.
 fm_lease_live() {
   local lock_pid
   fm_lease_read "$1" || return 1
@@ -217,13 +286,16 @@ fm_lease_live() {
   case "$FM_LEASE_PID" in
     win:*)
       [ "$FM_LEASE_PID" = "$lock_pid" ] || return 1
-      fm_lease_tagged_holder_live "$lock_pid"
-      return
+      fm_lease_tagged_holder_live "$lock_pid" || return 1
+      fm_lease_silent "$1" && return 1
+      return 0
       ;;
   esac
   kill -0 "$FM_LEASE_PID" 2>/dev/null || return 1
   case "$lock_pid" in ''|0|1|*[!0-9]*) return 1 ;; esac
-  [ "$FM_LEASE_PID" = "$lock_pid" ]
+  [ "$FM_LEASE_PID" = "$lock_pid" ] || return 1
+  fm_lease_silent "$1" && return 1
+  return 0
 }
 
 # fm_lease_rekey_holder <old-pid> <new-pid>: rewrite every lease recorded
