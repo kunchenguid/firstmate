@@ -133,6 +133,15 @@
 #                          window forward and must then show its own silence;
 #                          ordinary crews already reach the busy-turn bound
 #                          through the pane-stale path that secondmates skip
+#   check: secondmate backlog neglected: mate=<id> inflight=<n> queued=<n> idle=<seconds>s
+#                          a local secondmate that says it is not working, whose
+#                          pane is not busy, and whose own backlog still carries
+#                          unfinished items (in_flight plus queued) has not seen
+#                          that unfinished-id set change for
+#                          FM_SECONDMATE_NEGLECTED_BACKLOG_SECS; the fingerprint is
+#                          the order-independent sha256 of those ids, so a parent
+#                          editing its ledger cannot refresh it - only completing
+#                          or adding an item can; one check wake per episode
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock.
@@ -313,6 +322,19 @@ case "$SECONDMATE_TURN_HANG_CONFIRM" in ''|*[!0-9]*|0) SECONDMATE_TURN_HANG_CONF
 # idle stays healthy; this arms only on the explicit opt-in.
 SECONDMATE_IDLE_LAPSE_SECS=${FM_SECONDMATE_IDLE_LAPSE_SECS:-}
 case "$SECONDMATE_IDLE_LAPSE_SECS" in ''|*[!0-9]*|0) SECONDMATE_IDLE_LAPSE_SECS=7200 ;; esac
+# A local secondmate's own backlog can hold unfinished items that nobody advances
+# while the mate reports itself idle and its pane is calm - the healthy-looking
+# "done, waiting" shape a 30-day unnoticed stall took. Idle with nothing to do is
+# healthy; idle with an untouched queue is the gap. Past this bound with an
+# unchanged SET OF UNFINISHED IDS one check wake surfaces. A fingerprint of those
+# ids is the whole criterion because the two weaker signals both proved useless:
+# the backlog file's mtime moves when a supervisor edits its ledger, and a
+# whole-file hash moves when any line is reworded, while only completing or
+# adding an item changes the id set - which is exactly "someone advanced the
+# queue". Six hours is the default because a legitimate research turn is long.
+# Per-task meta neglected_backlog_secs= overrides the home default.
+SECONDMATE_NEGLECTED_BACKLOG_SECS=${FM_SECONDMATE_NEGLECTED_BACKLOG_SECS:-}
+case "$SECONDMATE_NEGLECTED_BACKLOG_SECS" in ''|*[!0-9]*|0) SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 ;; esac
 # A crew that declared a pause is idling on a known external wait, so its stale
 # pane is absorbed rather than wedge-escalated.
 # A captain-held or paused crew whose agent has confidently exited uses the same
@@ -1055,7 +1077,7 @@ secondmate_provider_error_tick() {
     # while a different failure context re-alerts.
     error_context=$(printf '%s\n' "$tail" | grep -Eio "$error_re" | tail -1 | tr '\t\r\n' ' ' | tr -s ' ' | cut -c1-240)
     [ -n "$error_context" ] || error_context="$error_line"
-    error_key=$(printf '%s' "$error_context" | tr 'A-Z' 'a-z' | cksum | awk '{ print $1 ":" $2 }') || return 1
+    error_key=$(printf '%s' "$error_context" | tr '[:upper:]' '[:lower:]' | cksum | awk '{ print $1 ":" $2 }') || return 1
     if [ -e "$marker" ] || [ -L "$marker" ]; then
       [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
       if [ "$(cat "$marker" 2>/dev/null || true)" = "$error_key" ]; then
@@ -1205,7 +1227,7 @@ secondmate_idle_lapse_tick() {
     anchor="$STATE/.secondmate-idle-anchor-$task"
     last=$(last_status_line "$STATE/$task.status")
     verb=$(status_line_verb "$last")
-    [ "$verb" = done ] || { rm -f "$STATE/.secondmate-idle-alerted-$task" "$anchor"; continue; }
+    [ "$verb" = 'done' ] || { rm -f "$STATE/.secondmate-idle-alerted-$task" "$anchor"; continue; }
     # A reachable busy verdict means the mate is working the next turn already,
     # whatever its last status line says; the turn-hang tick owns that form.
     if secondmate_pane_busy "$win"; then
@@ -1232,6 +1254,177 @@ secondmate_idle_lapse_tick() {
       fm_wake_append stale "$win" "$reason" || return 1
     fi
     : > "$STATE/.secondmate-idle-alerted-$task" || return 1
+    wake "$reason"
+  done
+  return 0
+}
+
+# Per-task neglect bound for a local secondmate's own backlog: meta
+# neglected_backlog_secs= wins when it is a positive integer, otherwise
+# FM_SECONDMATE_NEGLECTED_BACKLOG_SECS (default 21600) applies.
+secondmate_neglected_backlog_bound_secs() {  # <meta-file>
+  local meta_file=$1 raw
+  raw=$(fm_meta_get "$meta_file" neglected_backlog_secs)
+  case "$raw" in
+    ''|*[!0-9]*|0) printf '%s\n' "$SECONDMATE_NEGLECTED_BACKLOG_SECS" ;;
+    *) printf '%s\n' "$raw" ;;
+  esac
+}
+
+# The unfinished half of one secondmate home's own backlog, read through the same
+# reader the parent's own backlog readers use (bin/fm-backlog-transition-lib.sh
+# over the mate home's own .tasks.toml) rather than a second parser here. That
+# reader arrives with bin/fm-x-lib.sh, which this runtime sources above, so no
+# second source graph is opened for it. Sets FM_NEGLECT_INFLIGHT /
+# FM_NEGLECT_QUEUED to the ordinal counts, and FM_NEGLECT_IDS to the
+# newline-separated sorted id set; returns non-zero, leaving them empty, when the
+# backlog cannot be read at all - a home whose queue cannot be read is not a home
+# with nothing to do.
+secondmate_unfinished_ids() {  # <secondmate-home>
+  local home=$1 out rows
+  FM_NEGLECT_INFLIGHT=
+  FM_NEGLECT_QUEUED=
+  FM_NEGLECT_IDS=
+  [ -d "$home/data" ] || return 1
+  command -v fm_backlog_row_list >/dev/null 2>&1 || return 1
+  out=$(FM_TASKS_AXI_TIMEOUT=${FM_SECONDMATE_NEGLECT_READ_SECS:-10} \
+    fm_backlog_row_list "$home/data" --limit 1000000 2>/dev/null) || return 1
+  # Only the first two comma-separated listing fields are read: both are slugs
+  # that precede any quoted title, so a title carrying commas cannot shift them.
+  rows=$(printf '%s\n' "$out" | awk -F, '
+    /^  [A-Za-z0-9._-]+,/ {
+      id = $1; sub(/^ +/, "", id); state = $2
+      if (state == "in_flight" || state == "queued") printf "%s\t%s\n", state, id
+    }')
+  FM_NEGLECT_INFLIGHT=$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "in_flight"' \
+    | sed '/^$/d' | wc -l | tr -d ' ')
+  FM_NEGLECT_QUEUED=$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "queued"' \
+    | sed '/^$/d' | wc -l | tr -d ' ')
+  FM_NEGLECT_IDS=$(printf '%s\n' "$rows" | awk -F '\t' 'NF == 2 { print $2 }' \
+    | LC_ALL=C sort -u)
+  return 0
+}
+
+# The observation record for one mate's neglect window: "<fingerprint> <observed-at>",
+# the same shape .secondmate-wake-progress-<task> uses. Written atomically so a
+# torn write cannot read as a changed fingerprint and silently restart the window.
+secondmate_neglect_fingerprint_write() {  # <task> <fingerprint> <observed-at>
+  local task=$1 fingerprint=$2 observed_at=$3 marker tmp
+  case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "$fingerprint" in ''|*[!A-Fa-f0-9]*) return 1 ;; esac
+  case "$observed_at" in ''|*[!0-9]*) return 1 ;; esac
+  marker="$STATE/.secondmate-neglect-fingerprint-$task"
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+  fi
+  tmp=$(mktemp "$STATE/.secondmate-neglect-fingerprint.XXXXXX") || return 1
+  if ! printf '%s\t%s\n' "$fingerprint" "$observed_at" > "$tmp" || ! chmod 0600 "$tmp" \
+    || ! mv -f -- "$tmp" "$marker"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+# Parent-side neglected-backlog detector for local secondmates. A mate that
+# reports itself not working, whose pane is calm, and whose own backlog still
+# carries unfinished items is idling on work nobody is advancing - the shape a
+# 30-day unnoticed stall took (observed 2026-11-22). Idling with an EMPTY queue
+# stays healthy; this tick exists only for the other half, which the idle-lapse
+# tick cannot see because that tick judges a status file's age and product-output
+# growth, and both are refreshed by a supervisor editing the mate's records.
+# It fires only when ALL of:
+#   - kind=secondmate and local (a remote mate's backlog lives on its own host)
+#   - the mate's own backlog has at least one in_flight or queued item
+#   - the newest status line is readable and its verb is the done form the idle-lapse
+#     tick above already treats as "finished this turn, waiting" - the shared
+#     status_line_verb vocabulary, never a second verb table here
+#   - the pane is not busy (the turn-hang tick owns the busy form)
+#   - the sorted unfinished-id sha256 has not changed for the bound
+# The fingerprint is deliberately not an mtime and not a whole-file hash: only
+# completing or adding an item changes it, which is precisely "someone advanced
+# the queue". One check wake per episode; the marker clears as soon as the id set
+# moves or the mate starts working, so a later genuine stall alarms afresh.
+secondmate_neglect_wake_key() {  # <task> <fingerprint>
+  printf 'secondmate-backlog-neglected-%s-%s' "$1" "$(printf '%s' "$2" | cut -c1-16)"
+}
+
+secondmate_neglected_backlog_tick() {
+  local meta task kind remote_host home win last verb bound marker anchor
+  local fingerprint observed_at idle reason queued notify_key
+  for meta in "$STATE"/*.meta; do
+    [ -e "$meta" ] || continue
+    kind=$(fm_meta_get "$meta" kind)
+    [ "$kind" = secondmate ] || continue
+    remote_host=$(fm_meta_get "$meta" remote_host)
+    [ -z "$remote_host" ] || continue
+    task=${meta##*/}
+    task=${task%.meta}
+    case "$task" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    home=$(fm_meta_get "$meta" home)
+    [ -n "$home" ] || continue
+    [ -f "$home/.fm-secondmate-home" ] && [ ! -L "$home/.fm-secondmate-home" ] || continue
+    [ "$(cat "$home/.fm-secondmate-home" 2>/dev/null || true)" = "$task" ] || continue
+    marker="$STATE/.secondmate-neglect-alerted-$task"
+    last=$(last_status_line "$STATE/$task.status")
+    verb=$(status_line_verb "$last")
+    # "Not working" is read through the shared verb vocabulary, never a second
+    # table here: this tick owns exactly the done form the idle-lapse tick above
+    # already calls finished-and-waiting, so it takes over no other tick's shape,
+    # and a status log that cannot be read is undecidable rather than proof of
+    # idleness - the same "cannot tell is not proof" rule the pending-reply fold
+    # applies. A mate that is mid-turn, blocked, or parked on a declaration owes
+    # its quiet to something a supervisor can already see.
+    [ -n "$last" ] || continue
+    if status_is_paused_or_captain_held "$last"; then
+      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker"
+      continue
+    fi
+    [ "$verb" = 'done' ] || {
+      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker"
+      continue
+    }
+    # Ordered after the cheap gates on purpose: a mate that is working, parked, or
+    # busy costs no backlog read at all, so the queue probe runs only on the idle
+    # form this tick is about.
+    win=$(fm_backend_target_of_meta "$meta")
+    [ -n "$win" ] || continue
+    if secondmate_pane_busy "$win"; then
+      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker"
+      continue
+    fi
+    # An unreadable queue is not an empty one, so it neither alarms nor clears the
+    # window: it simply leaves this poll's verdict undecided.
+    secondmate_unfinished_ids "$home" || continue
+    if [ -z "$FM_NEGLECT_IDS" ]; then
+      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker"
+      continue
+    fi
+    fingerprint=$(printf '%s\n' "$FM_NEGLECT_IDS" \
+      | (if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi) \
+      | awk '{print $1}')
+    case "$fingerprint" in ''|*[!0-9A-Fa-f]*) continue ;; esac
+    anchor="$STATE/.secondmate-neglect-fingerprint-$task"
+    observed_at=
+    if [ -f "$anchor" ]; then
+      observed_at=$(sed -n '1s/^[^[:space:]]*[[:space:]]*\([0-9][0-9]*\).*$/\1/p' "$anchor")
+    fi
+    case "$observed_at" in ''|*[!0-9]*) observed_at= ;; esac
+    if [ -z "$observed_at" ] || [ "$(sed -n '1s/\([^[:space:]]*\).*/\1/p' "$anchor")" != "$fingerprint" ]; then
+      secondmate_neglect_fingerprint_write "$task" "$fingerprint" "$(( $(date +%s) ))" || return 1
+      rm -f "$marker" || return 1
+      continue
+    fi
+    bound=$(secondmate_neglected_backlog_bound_secs "$meta")
+    idle=$(( $(date +%s) - observed_at ))
+    [ "$idle" -ge "$bound" ] || continue
+    [ -f "$marker" ] && continue
+    notify_key=$(secondmate_neglect_wake_key "$task" "$fingerprint")
+    reason="check: secondmate backlog neglected: mate=$task inflight=$FM_NEGLECT_INFLIGHT queued=$FM_NEGLECT_QUEUED idle=${idle}s"
+    queued=$(fm_wake_queued_keys check)
+    if ! printf '%s\n' "$queued" | grep -Fx "$notify_key" >/dev/null 2>&1; then
+      fm_wake_append check "$notify_key" "$reason" || return 1
+    fi
+    : > "$marker" || return 1
     wake "$reason"
   done
   return 0
@@ -2643,6 +2836,15 @@ while :; do
   # self_continue=1 opt-in for that done-but-not-continuing form.
   secondmate_idle_lapse_tick || {
     echo "watcher: secondmate idle-lapse observation failed" >&2
+    exit 1
+  }
+
+  # The mirror half of the idle case above: a mate that reports itself idle and
+  # whose pane is calm is healthy only when its own backlog has nothing left to
+  # advance. Observe a mate whose unfinished-id set has not moved for the bound,
+  # which no supervisor write to its records can disguise.
+  secondmate_neglected_backlog_tick || {
+    echo "watcher: secondmate neglected-backlog observation failed" >&2
     exit 1
   }
 

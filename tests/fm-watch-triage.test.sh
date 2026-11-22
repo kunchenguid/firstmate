@@ -3802,6 +3802,223 @@ test_secondmate_idle_lapse_reconciles_charter_for_pre_existing_meta() {
   pass "idle lapse reconciles the effective self-continue policy from the charter for a pre-existing meta"
 }
 
+# --- secondmate neglected-backlog detector ---------------------------------
+# A local secondmate that reports itself idle with a calm pane is healthy only
+# when its own backlog has nothing left to advance. These fixtures build a real
+# mate home backlog (a markdown queue read through the production reader) so the
+# detector's ONLY varying input is the unfinished id set and the declarations
+# around it. The shape under test is the observed 30-day stall: status and
+# records were refreshed by a supervisor, the queue was not.
+
+neglect_case_home() {  # <dir> <window> <backlog-body-text>
+  local dir=$1 window=$2 body=$3 home
+  home="$dir/mate-home"
+  mkdir -p "$home/state" "$home/data" "$home/projects"
+  printf 'mate\n' > "$home/.fm-secondmate-home"
+  cat > "$home/.tasks.toml" <<'TOML'
+backend = "markdown"
+
+[markdown]
+path = "data/backlog.md"
+archive = "data/done-archive.md"
+done_keep = 10
+TOML
+  printf '%s' "$body" > "$home/data/backlog.md"
+  printf 'window=%s\nkind=secondmate\nharness=pi\nhome=%s\n' "$window" "$home" > "$dir/state/mate.meta"
+  printf '%s\n' "$home"
+}
+
+# Write the fingerprint marker straight into the observation shape the tick owns,
+# so a fixture can age the window without waiting out a real six-hour bound.
+neglect_seed_fingerprint() {  # <state> <mate-home> <age-seconds>
+  local state=$1 home=$2 age=$3 fp
+  fp=$(fm_backlog_fingerprint_of "$home") || return 1
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"; secondmate_neglect_fingerprint_write "$2" "$3" "$4"
+  ' _ "$ROOT/bin/fm-watch.sh" mate "$fp" "$(( $(date +%s) - age ))"
+}
+
+fm_backlog_fingerprint_of() {  # <mate-home>
+  FM_STATE_OVERRIDE=${FM_STATE_OVERRIDE:-} bash -c '
+    . "$1"; secondmate_unfinished_ids "$2" || exit 1
+    printf "%s\n" "$FM_NEGLECT_IDS"
+  ' _ "$ROOT/bin/fm-watch.sh" "$1" | shasum -a 256 | awk '{print $1}'
+}
+
+test_secondmate_neglect_alerts_once_per_episode() {
+  local dir state fakebin out capture window home body
+  dir=$(make_case secondmate-neglect-stall); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect"
+  printf 'idle\n' > "$capture"
+  body='# Backlog
+
+## In flight
+- [ ] econ-04-overlay - B2 plus F8 (repo: bt) (kind: scout)
+
+## Queued
+- [ ] lit-01-harvest - literature (repo: bt) (kind: scout)
+- [ ] econ-03-freeze - identity (repo: bt) (kind: scout)
+
+## Done
+- [ ] econ-02-reevaluation - landed (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  neglect_seed_fingerprint "$state" "$home" 90000 || fail "fixture could not seed the neglect fingerprint"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  assert_contains "$out" 'check: secondmate backlog neglected: mate=mate inflight=1 queued=2 idle=' \
+    "an idle mate with an untouched queue did not alert"
+  [ "$(printf '%s\n' "$out" | grep -c 'check: secondmate backlog neglected:')" -eq 1 ] \
+    || fail "the neglect episode produced duplicate wakes: $out"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ -z "$out" ] || fail "the same neglect episode re-alerted: $out"
+  pass "an idle secondmate with an untouched unfinished queue alerts once per episode"
+}
+
+test_secondmate_neglect_progress_resets_the_window() {
+  local dir state fakebin out capture window home body
+  dir=$(make_case secondmate-neglect-progress); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect-progress"
+  printf 'idle\n' > "$capture"
+  body='# Backlog
+
+## Queued
+- [ ] lit-01-harvest - literature (repo: bt) (kind: scout)
+- [ ] econ-03-freeze - identity (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  neglect_seed_fingerprint "$state" "$home" 90000 || fail "fixture could not seed the neglect fingerprint"
+  # Rewording a title and touching the file is NOT progress: neither the file's
+  # mtime nor its content hash is the criterion, so the aged window still alarms.
+  body='# Backlog
+
+## Queued
+- [ ] lit-01-harvest - literature harvest, reworded (repo: bt) (kind: scout)
+- [ ] econ-03-freeze - identity freeze, reworded (repo: bt) (kind: scout)
+'
+  printf '%s' "$body" > "$home/data/backlog.md"
+  touch "$home/data/backlog.md"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  assert_contains "$out" 'check: secondmate backlog neglected: mate=mate inflight=0 queued=2 idle=' \
+    "a reworded ledger escaped an already-aged neglect window"
+  rm -f "$state/.secondmate-neglect-alerted-mate"
+  # Completing one item changes the unfinished id set, which IS progress: the
+  # window restarts and the new fingerprint is what the marker records.
+  body='# Backlog
+
+## Queued
+- [ ] econ-03-freeze - identity (repo: bt) (kind: scout)
+
+## Done
+- [ ] lit-01-harvest - literature (repo: bt) (kind: scout)
+'
+  printf '%s' "$body" > "$home/data/backlog.md"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ -z "$out" ] || fail "real queue progress was reported as neglect: $out"
+  local observed_at now
+  observed_at=$(sed -n '1s/^[^[:space:]]*[[:space:]]*\([0-9][0-9]*\).*$/\1/p' "$state/.secondmate-neglect-fingerprint-mate")
+  now=$(date +%s)
+  case "$observed_at" in ''|*[!0-9]*) fail "the neglect window lost its observation time" ;; esac
+  [ $(( now - observed_at )) -lt 60 ] || fail "progress did not restart the neglect window (observed ${observed_at}, now ${now})"
+  pass "completing an item restarts the neglect window while prose and mtime edits do not"
+}
+
+test_secondmate_neglect_quiet_when_queue_is_empty() {
+  local dir state fakebin out capture window home body
+  dir=$(make_case secondmate-neglect-empty); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect-empty"
+  printf 'idle\n' > "$capture"
+  body='# Backlog
+
+## Done
+- [ ] econ-02-reevaluation - landed (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  # Idle with nothing left to do is the healthy form; no marker may be left behind.
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=1 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ -z "$out" ] || fail "an idle mate with an empty queue alerted: $out"
+  [ ! -e "$state/.secondmate-neglect-fingerprint-mate" ] \
+    || fail "an empty queue left a neglect fingerprint behind"
+  pass "an idle secondmate whose queue is empty stays quiet and keeps no window"
+}
+
+test_secondmate_neglect_defers_to_busy_and_working_forms() {
+  local dir state fakebin out capture window home body
+  dir=$(make_case secondmate-neglect-busy); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect-busy"
+  printf 'Working... (next experiment)\n' > "$capture"
+  body='# Backlog
+
+## In flight
+- [ ] econ-04-overlay - B2 plus F8 (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  neglect_seed_fingerprint "$state" "$home" 90000 || fail "fixture could not seed the neglect fingerprint"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ -z "$out" ] || fail "a provably busy mate was reported as a neglected backlog: $out"
+  # A working declaration owns the pane's quiet too; the turn forms stay theirs.
+  printf 'idle\n' > "$capture"
+  printf 'working: long experiment\n' > "$state/mate.status"
+  neglect_seed_fingerprint "$state" "$home" 90000 || fail "fixture could not re-seed the neglect fingerprint"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ -z "$out" ] || fail "a working declaration was reported as a neglected backlog: $out"
+  # A log this tick cannot read is undecidable, never proof of idleness, so a
+  # truncated status record neither alarms nor records a window.
+  : > "$state/mate.status"
+  neglect_seed_fingerprint "$state" "$home" 90000 || fail "fixture could not re-seed for the unreadable case"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ -z "$out" ] || fail "an unreadable status log was read as idleness: $out"
+  pass "a busy pane, a working declaration, or an unreadable log keeps the neglect detector quiet"
+}
+
+# The per-card override is the documented escape hatch for a deliberately long
+# research turn, so it must win over the environment default in both directions.
+test_secondmate_neglect_honours_the_card_bound() {
+  local dir state fakebin out capture window home body
+  dir=$(make_case secondmate-neglect-bound); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect-bound"
+  printf 'idle\n' > "$capture"
+  body='# Backlog
+
+## Queued
+- [ ] lit-01-harvest - literature (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  # A two-hour-old window is stale under no bound here, so a short card bound
+  # alarms while the six-hour home default stays silent on the same fixture.
+  neglect_seed_fingerprint "$state" "$home" 7300 || fail "fixture could not seed the neglect fingerprint"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ -z "$out" ] || fail "the six-hour home default fired on a two-hour window: $out"
+  printf 'neglected_backlog_secs=7200\n' >> "$state/mate.meta"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  assert_contains "$out" 'check: secondmate backlog neglected: mate=mate inflight=0 queued=1 idle=' \
+    "a card's own neglect bound did not override the home default"
+  pass "a card's neglected_backlog_secs overrides the home default bound"
+}
+
+test_secondmate_neglect_ignores_remote_and_unreadable_homes() {
+  local dir state fakebin out capture window home body
+  dir=$(make_case secondmate-neglect-remote); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect-remote"
+  printf 'idle\n' > "$capture"
+  body='# Backlog
+
+## Queued
+- [ ] lit-01-harvest - literature (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  neglect_seed_fingerprint "$state" "$home" 90000 || fail "fixture could not seed the neglect fingerprint"
+  printf 'remote_host=build.example\n' >> "$state/mate.meta"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ -z "$out" ] || fail "a remote mate's unreadable queue was reported as neglect: $out"
+  pass "the neglect detector admits only local mates whose own backlog it can read"
+}
+
 # --- secondmate turn-in-progress hang detector -----------------------------
 # A working secondmate skips the ordinary pane-stale path, so BUSY_TURN_MAX_SECS
 # never reaches it. secondmate_turn_hang_tick closes that gap with dual zero-growth
@@ -5664,6 +5881,12 @@ test_secondmate_idle_lapse_requires_self_continue_and_done
 test_secondmate_idle_lapse_stale_output_cannot_mask_later_silence
 test_secondmate_idle_lapse_skips_rendered_busy_pane
 test_secondmate_idle_lapse_reconciles_charter_for_pre_existing_meta
+test_secondmate_neglect_alerts_once_per_episode
+test_secondmate_neglect_progress_resets_the_window
+test_secondmate_neglect_quiet_when_queue_is_empty
+test_secondmate_neglect_defers_to_busy_and_working_forms
+test_secondmate_neglect_honours_the_card_bound
+test_secondmate_neglect_ignores_remote_and_unreadable_homes
 test_empty_write_prune_widens_the_probe
 test_empty_write_prune_from_the_environment_widens_the_probe
 test_worktree_write_probe_is_wall_clock_bounded
