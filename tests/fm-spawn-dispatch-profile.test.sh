@@ -2038,12 +2038,6 @@ SH
   done
 }
 
-<<<<<<< HEAD
-=======
-# The window a task is about to run in must start with no supervision history.
-# Endpoints are reused - tmux pins the name `fm-<id>`, and a re-dispatched task
-# keeps its id - so timers left by an earlier incarnation are read by the watcher
-# as this task's own: an over-age .stale-since- escalates at once and an inherited
 # .wedge-escalations- count resumes mid-ladder, alerting about work that has not
 # started. Clearing at the creation boundary makes that safe however the previous
 # task ended.
@@ -2122,7 +2116,6 @@ test_spawn_clears_only_its_own_windows_timers() {
   pass "spawn clears its own window's stale timers and leaves another window's alone"
 }
 
->>>>>>> 54ab8a6c (no-mistakes(review): bound legacy marker names to NAME_MAX and key spawn cleanup by endpoint)
 test_launch_environment_allowlist
 test_launch_environment_invalid_config_refuses
 test_launch_environment_inaccessible_config_refuses
@@ -2459,5 +2452,7 @@ test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks
 test_keep_ai_trailers_reaches_secondmate_crew_launches
 test_claude_secondmate_launch_carries_the_attribution_policy
 test_active_dispatch_profile_does_not_block_secondmate_launch
+test_spawn_clears_the_new_windows_stale_timers
+test_spawn_clears_only_its_own_windows_timers
 
 echo "# all fm-spawn-dispatch-profile tests passed"
