@@ -4019,6 +4019,144 @@ test_secondmate_neglect_ignores_remote_and_unreadable_homes() {
   pass "the neglect detector admits only local mates whose own backlog it can read"
 }
 
+# The detector's whole job is to catch a mate nobody is watching, so its own
+# inability to CHECK must never be quieter than the alarm it would have raised.
+# These three cases pin that distinction: an unusable read bound, an unreadable
+# queue, and a host with no working digest tool each have to produce something a
+# supervisor can see, and a healthy read must not. Every assertion is on the
+# durable queue or the triage log rather than on the tick's printed reason,
+# because the undecidable path deliberately raises no alarm about the mate - it
+# reports a broken observation, which must never be mistaken for a clean one.
+neglect_undecidable_assert_reported() {  # <state> <needle> <message>
+  local state=$1 needle=$2 message=$3 what
+  for what in "$state/.watch-triage.log" "$state/.wake-queue"; do
+    [ -f "$what" ] || continue
+    grep -Fq "$needle" "$what" && return 0
+  done
+  fail "$message (nothing matching '$needle' in the triage log or the wake queue)"
+}
+
+test_secondmate_neglect_reports_an_unusable_read_bound() {
+  local dir state fakebin out capture window home body bad
+  dir=$(make_case secondmate-neglect-read-bound); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect-read-bound"
+  printf 'idle\n' > "$capture"
+  body='# Backlog
+
+## Queued
+- [ ] lit-01-harvest - literature (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  # The bound becomes FM_TASKS_AXI_TIMEOUT, whose runner refuses a non-positive
+  # or non-numeric value and so fails EVERY read. Silently continuing from that
+  # would retire the detector on a typo - the exact failure it exists to catch.
+  for bad in 0 00 abc; do
+    rm -f "$state/.wake-queue" "$state/.watch-triage.log"
+    rm -f "$state/.secondmate-neglect-undecidable-mate"
+    out=$(FM_SECONDMATE_NEGLECT_READ_SECS=$bad \
+      FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 \
+      run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+    neglect_undecidable_assert_reported "$state" 'neglect read bound invalid' \
+      "FM_SECONDMATE_NEGLECT_READ_SECS=$bad retired the neglect detector silently"
+  done
+  # The fallback keeps the detector ARMED: an aged window still alarms normally
+  # on the same broken bound, so the report above never replaces the real check.
+  rm -f "$state/.wake-queue" "$state/.watch-triage.log"
+  rm -f "$state/.secondmate-neglect-undecidable-mate"
+  neglect_seed_fingerprint "$state" "$home" 90000 \
+    || fail "fixture could not seed the neglect fingerprint"
+  out=$(FM_SECONDMATE_NEGLECT_READ_SECS=abc FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 \
+    run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  assert_contains "$out" 'check: secondmate backlog neglected: mate=mate inflight=0 queued=1 idle=' \
+    "an unusable read bound disabled the neglect check instead of falling back"
+  pass "an unusable neglect read bound is reported instead of silently retiring the detector"
+}
+
+test_secondmate_neglect_reports_an_unreadable_queue() {
+  local dir state fakebin out capture window home body
+  dir=$(make_case secondmate-neglect-unreadable); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect-unreadable"
+  printf 'idle\n' > "$capture"
+  body='# Backlog
+
+## Queued
+- [ ] lit-01-harvest - literature (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  # A queue this host cannot read is not an empty queue: a mate with fourteen
+  # unfinished items behind a broken config must not read as a mate with none.
+  printf 'backend = "no-such-backend"\n' > "$home/.tasks.toml"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 \
+    run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  neglect_undecidable_assert_reported "$state" 'cause=backlog-unreadable' \
+    "an unreadable mate backlog went unreported"
+  # One report per (mate, cause) episode: a second poll must not re-log it, but
+  # the queued wake stays present until it is handled.
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 \
+    run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ "$(grep -c 'cause=backlog-unreadable' "$state/.wake-queue")" -eq 1 ] \
+    || fail "the undecidable report duplicated its queued wake"
+  [ "$(grep -c 'neglect undecidable' "$state/.watch-triage.log")" -eq 1 ] \
+    || fail "the undecidable report re-logged the same episode"
+  pass "an unreadable mate backlog is reported once instead of reading as an empty queue"
+}
+
+test_secondmate_neglect_reports_a_missing_digest_tool() {
+  local dir state fakebin out capture window home body
+  dir=$(make_case secondmate-neglect-no-digest); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect-no-digest"
+  printf 'idle\n' > "$capture"
+  body='# Backlog
+
+## Queued
+- [ ] lit-01-harvest - literature (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  # Both digest candidates fail on this host: the fingerprint cannot be computed,
+  # so "the id set did not change" is unprovable rather than false. Without the
+  # report this reads as a quiet, healthy mate for as long as the tool stays broken.
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/shasum"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/sha256sum"
+  chmod +x "$fakebin/shasum" "$fakebin/sha256sum"
+  out=$(FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 \
+    run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  neglect_undecidable_assert_reported "$state" 'cause=digest-unavailable' \
+    "a host with no working digest tool went unreported"
+  [ ! -e "$state/.secondmate-neglect-fingerprint-mate" ] \
+    || fail "an uncomputable fingerprint still wrote a neglect window"
+  pass "a missing digest tool is reported instead of reading as an unchanged queue"
+}
+
+test_secondmate_neglect_stays_quiet_when_the_read_is_healthy() {
+  local dir state fakebin out capture window home body
+  dir=$(make_case secondmate-neglect-healthy-read); state="$dir/state"; fakebin="$dir/fakebin"
+  capture="$dir/pane.txt"; window="test:fm-neglect-healthy-read"
+  printf 'idle\n' > "$capture"
+  body='# Backlog
+
+## Queued
+- [ ] lit-01-harvest - literature (repo: bt) (kind: scout)
+'
+  home=$(neglect_case_home "$dir" "$window" "$body")
+  printf 'done: exp-038 complete\n' > "$state/mate.status"
+  # Negative control: a legal bound over a readable queue on a working host must
+  # produce no undecidable report at all, or the alarm would cry wolf every poll.
+  out=$(FM_SECONDMATE_NEGLECT_READ_SECS=10 FM_SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 \
+    run_watch_tick "$state" "$fakebin" "$capture" secondmate_neglected_backlog_tick)
+  [ -z "$out" ] || fail "a healthy read printed a wake: $out"
+  if [ -s "$state/.wake-queue" ]; then
+    fail "a healthy read queued a wake: $(cat "$state/.wake-queue")"
+  fi
+  ! grep -Fq 'neglect undecidable' "$state/.watch-triage.log" 2>/dev/null \
+    || fail "a healthy read logged an undecidable report"
+  ! grep -Fq 'read bound invalid' "$state/.watch-triage.log" 2>/dev/null \
+    || fail "a healthy read logged a read-bound fallback"
+  pass "a legal read bound over a readable queue reports nothing undecidable"
+}
+
 # --- secondmate turn-in-progress hang detector -----------------------------
 # A working secondmate skips the ordinary pane-stale path, so BUSY_TURN_MAX_SECS
 # never reaches it. secondmate_turn_hang_tick closes that gap with dual zero-growth
@@ -5887,6 +6025,10 @@ test_secondmate_neglect_quiet_when_queue_is_empty
 test_secondmate_neglect_defers_to_busy_and_working_forms
 test_secondmate_neglect_honours_the_card_bound
 test_secondmate_neglect_ignores_remote_and_unreadable_homes
+test_secondmate_neglect_reports_an_unusable_read_bound
+test_secondmate_neglect_reports_an_unreadable_queue
+test_secondmate_neglect_reports_a_missing_digest_tool
+test_secondmate_neglect_stays_quiet_when_the_read_is_healthy
 test_empty_write_prune_widens_the_probe
 test_empty_write_prune_from_the_environment_widens_the_probe
 test_worktree_write_probe_is_wall_clock_bounded
