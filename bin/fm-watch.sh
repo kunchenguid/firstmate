@@ -142,6 +142,12 @@
 #                          the order-independent sha256 of those ids, so a parent
 #                          editing its ledger cannot refresh it - only completing
 #                          or adding an item can; one check wake per episode
+#   check: secondmate backlog neglect undecidable: mate=<id> cause=<cause>
+#                          this detector could not CHECK one mate - its backlog
+#                          read failed or no sha256 tool is installed - so "it
+#                          found nothing" is not claimed; one wake per cause, the
+#                          neglect window is left untouched, and the alarm stays
+#                          armed rather than quietly retiring
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock.
@@ -335,6 +341,18 @@ case "$SECONDMATE_IDLE_LAPSE_SECS" in ''|*[!0-9]*|0) SECONDMATE_IDLE_LAPSE_SECS=
 # Per-task meta neglected_backlog_secs= overrides the home default.
 SECONDMATE_NEGLECTED_BACKLOG_SECS=${FM_SECONDMATE_NEGLECTED_BACKLOG_SECS:-}
 case "$SECONDMATE_NEGLECTED_BACKLOG_SECS" in ''|*[!0-9]*|0) SECONDMATE_NEGLECTED_BACKLOG_SECS=21600 ;; esac
+# FM_SECONDMATE_NEGLECT_READ_SECS bounds one mate-backlog read. It becomes
+# FM_TASKS_AXI_TIMEOUT, whose runner refuses a non-positive or non-numeric bound
+# (bin/fm-timeout-lib.sh, exit 125), so an unusable value would fail EVERY read
+# and quietly retire this detector - the very failure mode it exists to catch.
+# Validate it once here, fall back to the default, and remember that we did so
+# the tick can say it fell back rather than going mute about it.
+SECONDMATE_NEGLECT_READ_SECS=${FM_SECONDMATE_NEGLECT_READ_SECS:-}
+SECONDMATE_NEGLECT_READ_SECS_DEFAULTED=0
+case "$SECONDMATE_NEGLECT_READ_SECS" in
+  '') SECONDMATE_NEGLECT_READ_SECS=10 ;;
+  0*|*[!0-9]*) SECONDMATE_NEGLECT_READ_SECS=10; SECONDMATE_NEGLECT_READ_SECS_DEFAULTED=1 ;;
+esac
 # A crew that declared a pause is idling on a known external wait, so its stale
 # pane is absorbed rather than wedge-escalated.
 # A captain-held or paused crew whose agent has confidently exited uses the same
@@ -1287,7 +1305,7 @@ secondmate_unfinished_ids() {  # <secondmate-home>
   FM_NEGLECT_IDS=
   [ -d "$home/data" ] || return 1
   command -v fm_backlog_row_list >/dev/null 2>&1 || return 1
-  out=$(FM_TASKS_AXI_TIMEOUT=${FM_SECONDMATE_NEGLECT_READ_SECS:-10} \
+  out=$(FM_TASKS_AXI_TIMEOUT=$SECONDMATE_NEGLECT_READ_SECS \
     fm_backlog_row_list "$home/data" --limit 1000000 2>/dev/null) || return 1
   # Only the first two comma-separated listing fields are read: both are slugs
   # that precede any quoted title, so a title carrying commas cannot shift them.
@@ -1303,6 +1321,28 @@ secondmate_unfinished_ids() {  # <secondmate-home>
   FM_NEGLECT_IDS=$(printf '%s\n' "$rows" | awk -F '\t' 'NF == 2 { print $2 }' \
     | LC_ALL=C sort -u)
   return 0
+}
+
+# The order-independent sha256 of one sorted unfinished-id set, printed on stdout.
+# Returns non-zero when no usable digest tool is on this host or every available
+# one fails, so its caller can tell "this queue has not moved" from "this detector
+# cannot compute" - the distinction the whole tick exists to preserve. Each
+# candidate is tried in turn, so a present-but-broken shasum still falls through
+# to sha256sum rather than disabling the detector.
+secondmate_neglect_fingerprint() {  # <sorted-ids>
+  local ids=$1 digest tool
+  for tool in shasum sha256sum; do
+    command -v "$tool" >/dev/null 2>&1 || continue
+    if [ "$tool" = shasum ]; then
+      digest=$(printf '%s\n' "$ids" | shasum -a 256 | awk '{print $1}') || continue
+    else
+      digest=$(printf '%s\n' "$ids" | sha256sum | awk '{print $1}') || continue
+    fi
+    case "$digest" in ''|*[!0-9A-Fa-f]*) continue ;; esac
+    printf '%s\n' "$digest"
+    return 0
+  done
+  return 1
 }
 
 # The observation record for one mate's neglect window: "<fingerprint> <observed-at>",
@@ -1348,9 +1388,61 @@ secondmate_neglect_wake_key() {  # <task> <fingerprint>
   printf 'secondmate-backlog-neglected-%s-%s' "$1" "$(printf '%s' "$2" | cut -c1-16)"
 }
 
+# Report one mate's inability to CHECK - a backlog read this runtime cannot bound
+# or a digest this host cannot compute - as its own check wake, keyed by the
+# cause so a persistent cause surfaces once and a NEW cause surfaces again. The
+# neglect window is deliberately left untouched: an undecidable poll must neither
+# start nor restart nor spend a legitimate six-hour window. This is the same
+# "cannot tell is not proof" split bin/fm-watch.sh's idle-lapse tick already makes
+# for an unreadable expectation queue - one report per cause, the alarm stays
+# armed - rather than a second escalation ladder of its own.
+secondmate_neglect_undecidable() {  # <task> <cause>
+  local task=$1 cause=$2 marker reason queued
+  marker="$STATE/.secondmate-neglect-undecidable-$task"
+  reason="check: secondmate backlog neglect undecidable: mate=$task cause=$cause; the neglect alarm stays armed"
+  # Log once per (mate, cause) episode, then keep the queued wake present until
+  # someone handles it: the queue dedupe makes a drained wake return on the next
+  # poll, so a persistent misconfiguration keeps asking instead of going quiet
+  # after a single sighting.
+  if [ "$(cat "$marker" 2>/dev/null || true)" != "$cause" ]; then
+    triage_log "secondmate backlog neglect undecidable ($cause) for $task"
+    printf '%s\n' "$cause" > "$marker" || return 1
+  fi
+  queued=$(fm_wake_queued_keys check)
+  if ! printf '%s\n' "$queued" \
+    | grep -Fx "secondmate-backlog-neglect-undecidable-$task-$cause" >/dev/null 2>&1; then
+    fm_wake_append check "secondmate-backlog-neglect-undecidable-$task-$cause" "$reason" || return 1
+  fi
+  return 0
+}
+
+# An unusable FM_SECONDMATE_NEGLECT_READ_SECS falls back to the default bound (see
+# the validation where it is read), which keeps the detector running - but a
+# silent recovery would still hide an operator hand-editing this home into a
+# shape nobody noticed. Say so durably, without opening a second alarm shape: one
+# triage line per process and one deduped check wake that returns after a drain
+# for as long as the value stays unusable.
+secondmate_neglect_report_read_bound() {
+  local reason queued
+  [ "$SECONDMATE_NEGLECT_READ_SECS_DEFAULTED" = 1 ] || return 0
+  if [ -z "${FM_SECONDMATE_NEGLECT_READ_REPORTED:-}" ]; then
+    triage_log "secondmate backlog neglect read bound invalid; fell back to ${SECONDMATE_NEGLECT_READ_SECS}s"
+    # shellcheck disable=SC2034 # Session-scoped: keeps the line above to one per process.
+    FM_SECONDMATE_NEGLECT_READ_REPORTED=1
+  fi
+  reason="check: secondmate backlog neglect read bound invalid: FM_SECONDMATE_NEGLECT_READ_SECS is not a positive integer; using ${SECONDMATE_NEGLECT_READ_SECS}s"
+  queued=$(fm_wake_queued_keys check)
+  if ! printf '%s\n' "$queued" \
+    | grep -Fx 'secondmate-backlog-neglect-read-bound-invalid' >/dev/null 2>&1; then
+    fm_wake_append check 'secondmate-backlog-neglect-read-bound-invalid' "$reason" || return 1
+  fi
+  return 0
+}
+
 secondmate_neglected_backlog_tick() {
   local meta task kind remote_host home win last verb bound marker anchor
   local fingerprint observed_at idle reason queued notify_key
+  secondmate_neglect_report_read_bound || return 1
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
     kind=$(fm_meta_get "$meta" kind)
@@ -1376,11 +1468,13 @@ secondmate_neglected_backlog_tick() {
     # its quiet to something a supervisor can already see.
     [ -n "$last" ] || continue
     if status_is_paused_or_captain_held "$last"; then
-      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker"
+      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker" \
+        "$STATE/.secondmate-neglect-undecidable-$task"
       continue
     fi
     [ "$verb" = 'done' ] || {
-      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker"
+      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker" \
+        "$STATE/.secondmate-neglect-undecidable-$task"
       continue
     }
     # Ordered after the cheap gates on purpose: a mate that is working, parked, or
@@ -1389,20 +1483,30 @@ secondmate_neglected_backlog_tick() {
     win=$(fm_backend_target_of_meta "$meta")
     [ -n "$win" ] || continue
     if secondmate_pane_busy "$win"; then
-      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker"
+      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker" \
+        "$STATE/.secondmate-neglect-undecidable-$task"
       continue
     fi
-    # An unreadable queue is not an empty one, so it neither alarms nor clears the
-    # window: it simply leaves this poll's verdict undecided.
-    secondmate_unfinished_ids "$home" || continue
+    # Neither an unreadable queue nor an unusable digest tool is evidence that this
+    # mate has nothing to do, so neither alarms nor clears the window. Going quiet
+    # about it is exactly the failure this detector exists to catch, though: a
+    # detector that cannot check must be distinguishable from one that checked and
+    # found nothing, so both leave one check wake naming the cause and stand down
+    # until the cause clears.
+    if ! secondmate_unfinished_ids "$home"; then
+      secondmate_neglect_undecidable "$task" backlog-unreadable || return 1
+      continue
+    fi
     if [ -z "$FM_NEGLECT_IDS" ]; then
-      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker"
+      rm -f "$STATE/.secondmate-neglect-fingerprint-$task" "$marker" \
+        "$STATE/.secondmate-neglect-undecidable-$task"
       continue
     fi
-    fingerprint=$(printf '%s\n' "$FM_NEGLECT_IDS" \
-      | (if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi) \
-      | awk '{print $1}')
-    case "$fingerprint" in ''|*[!0-9A-Fa-f]*) continue ;; esac
+    if ! fingerprint=$(secondmate_neglect_fingerprint "$FM_NEGLECT_IDS"); then
+      secondmate_neglect_undecidable "$task" digest-unavailable || return 1
+      continue
+    fi
+    rm -f "$STATE/.secondmate-neglect-undecidable-$task"
     anchor="$STATE/.secondmate-neglect-fingerprint-$task"
     observed_at=
     if [ -f "$anchor" ]; then
