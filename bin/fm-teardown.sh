@@ -3319,6 +3319,140 @@ endpoint_close_refusal() {  # <subject> <backend> <target> <honors-force>
   return 1
 }
 
+# teardown_retire_window_timer_markers: remove the watcher's per-window timer
+# family for THIS task's recorded endpoint.
+#
+# Those markers are keyed by the endpoint, not by the task id, so every other
+# cleanup list in this script misses them entirely: state/.hash-, .count-,
+# .stale-, .stale-since-, .wedge-escalations-, and their siblings accumulated one
+# set per retired window with nothing ever removing one (measured 240 families,
+# oldest three months). The cost is not disk: a leftover .stale-since- plus
+# .wedge-escalations- pair is a live wedge episode with no window behind it, and
+# the watcher keeps ageing its escalation counter and re-alerting about work that
+# finished - observed as a task escalating to level 10 every 4-6 minutes for two
+# hours after its record, copy, and backlog row were already gone.
+#
+# The family list is bin/fm-watch-key-lib.sh's inventory, not a copy, so a family
+# added there is retired here without a second edit. Both key forms are removed:
+# the current v3 one and the pre-migration suffix an upgraded home still carries.
+#
+# A relaunch reuses the recorded endpoint (bin/fm-spawn.sh --relaunch), so the
+# current endpoint is the only window this record ever owned; a genuinely
+# different window means a different endpoint, which is a different record. A
+# record left behind by a relaunch that moved windows keeps its prior window in
+# state/<id>.control-relaunch.meta-prior - stale evidence bin/fm-backend.sh warns
+# an operator against trusting - so its window is read as well when, and only
+# when, that file still names this same task.
+#
+# Only a task's own window is touched: a marker keyed by any other endpoint may
+# belong to a live task, and erasing it would reset that worker's escalation
+# history and silence a genuine wedge. $T empty (a windowless legacy record)
+# removes nothing.
+#
+teardown_window_of_prior_record() {  # <path>
+  local prior=$1 owner window
+  [ -f "$prior" ] && [ ! -L "$prior" ] || return 0
+  owner=$(fm_meta_get "$prior" endpoint_task_id)
+  [ -n "$owner" ] || owner=$(fm_meta_get "$prior" task_id)
+  [ "$owner" = "$ID" ] || return 0
+  window=$(fm_backend_target_of_meta "$prior")
+  [ -n "$window" ] || window=$(fm_meta_get "$prior" window)
+  [ -n "$window" ] || return 0
+  printf '%s' "$window"
+}
+
+teardown_retire_window_timer_markers() {  # <state-dir> <window>
+  # The family inventory and the removal live in bin/fm-watch-key-lib.sh, which
+  # bin/fm-spawn.sh calls at the window-creation boundary for the same purpose.
+  window_marker_clear "$1" "$2"
+}
+
+# teardown_prune_orphan_window_timer_markers: retire per-window timer families
+# whose window no recorded task in this home owns any more.
+#
+# The per-task retirement above stops new leftovers; this drains the backlog a
+# home already carries, so an operator does not have to hand-delete a marked
+# family and risk the live ones. It runs under the home's task-set lock, which
+# serializes it against spawn's record publication: a window whose record has not
+# been published yet is invisible to the enumeration, so without that lock a
+# fresh task's markers could be judged orphaned and erased moments before its own
+# record landed.
+#
+# Scope is deliberately the LEGACY key form only. A v3 key IS attributable -
+# ownership of either form is decidable the same way, by comparing the key with
+# every recorded endpoint's key under that form - so this sweep's scope is a
+# choice about which population it drains, not a statement that v3 cannot be
+# judged. The legacy form is the one this sweep exists for: it already spells its
+# endpoint in its own filename, it is exactly the population nothing else can
+# ever prove dead because today's watcher never writes it again, and every
+# legacy family whose endpoint no live record names is unambiguous rubbish. A v3
+# family is retired by the per-task retirement above, which knows which endpoint
+# is finished. It is removed only when the endpoint encoded in the filename does
+# not resolve to any recorded endpoint, so a live task's migrated-away markers
+# are never touched.
+#
+# Ownership is decided by re-deriving each recorded endpoint's legacy form and
+# comparing it whole: a legacy key turns `:`, `/`, and `.` into underscores, so a
+# prefix match alone cannot say which endpoint a filename encodes.
+#
+# One task-keyed marker borrows a window family's prefix and is NOT a window
+# marker: .paused-overdue-<task-id> is retired with its task by
+# teardown_retire_status. It is skipped by name rather than by prefix so a future
+# window family with the same shape cannot ride in on the exemption.
+#
+teardown_prune_orphan_window_timer_markers() {  # <state-dir>
+  local state=$1 lock prefix family base candidate window owner killed=0
+  local -a recorded=()
+  [ -d "$state" ] && [ ! -L "$state" ] || return 0
+  # Contended means a spawn is mid-publication: skip the sweep entirely rather
+  # than wait. This is the last step of a teardown that has already closed the
+  # endpoint, returned the copy, and removed the record, so blocking it behind an
+  # unrelated task's spawn is a stall, not a safety property - and taking the lock
+  # away from that spawn and then releasing it would drop the holder's own claim.
+  lock=$(fm_task_set_lock_path "$state") || return 0
+  fm_lock_try_acquire "$lock" || {
+    echo "warning: $state's task set is locked by a concurrent spawn; leaving orphan window timers for a later teardown" >&2
+    return 0
+  }
+  # Every endpoint any recorded task in this home names. Read under the lock so a
+  # spawn publishing a record cannot race this into erasing its fresh markers.
+  for window in "$state"/*.meta; do
+    [ -f "$window" ] && [ ! -L "$window" ] || continue
+    candidate=$(fm_backend_target_of_meta "$window")
+    [ -n "$candidate" ] || continue
+    recorded+=("$candidate")
+  done
+  for family in "$state"/.*; do
+    [ -f "$family" ] && [ ! -L "$family" ] || continue
+    base=${family##*/}
+    base=${base#.}
+    # A current-form name carries its own key and is never a legacy candidate.
+    case "$base" in *-v3.*) continue ;; esac
+    # Task-keyed, not window-keyed (its owner retires it with the task).
+    case "$base" in paused-overdue-*) continue ;; esac
+    candidate=
+    while IFS= read -r prefix; do
+      [ -n "$prefix" ] || continue
+      case "$base" in "$prefix-"*) candidate=${base#"$prefix-"}; break ;; esac
+    done < <(window_marker_prefixes)
+    [ -n "$candidate" ] || continue
+    # A family whose encoded endpoint still maps to a recorded window belongs to
+    # a live task and stays. Any recorded endpoint whose legacy form equals the
+    # candidate is exactly that; a name that maps to none is unambiguously
+    # rubbish because no live window can ever write that form again.
+    owner=0
+    for window in "${recorded[@]+"${recorded[@]}"}"; do
+      [ "$(window_key_legacy "$window")" = "$candidate" ] || continue
+      owner=1
+      break
+    done
+    [ "$owner" -eq 0 ] || continue
+    rm -f -- "$family" && killed=$((killed + 1))
+  done
+  fm_lock_release "$lock"
+  [ "$killed" -eq 0 ] || echo "pruned $killed orphan window timer marker(s)"
+}
+
 cleanup_firstmate_home_children() {
   local home=$1 sub_state child_meta child_id child_t child_wt child_proj child_kind child_home child_backend child_orca_worktree_id child_return_rc child_busy_gen child_owner_rc
   sub_state="$home/state"
