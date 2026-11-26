@@ -2639,7 +2639,7 @@ Only the captain lowers a tier below what the rules give.
 A tier composes only with no `forge=` binding and `pr=auto`; `bin/fm-dod-lib.sh` owns the rendered worker text and refuses every other combination.
 
 Only work that is FULL anyway may be bundled: `bin/fm-brief.sh --tier full --bundle` scaffolds one task that ships a stack of slices as one no-mistakes run on the combined branch and one PR.
-Before its handoff the worker runs the classifier with `--bundle <slice heads>`, which prints the bundle limits - at most 3 slices, each FULL on its own, and at most 1,500 combined production lines - and refuses a stack that exceeds them, so the slices ship as one PR each under their own tiers.
+Before its handoff the worker runs the classifier with `--bundle <slice heads>`, which prints the bundle limits - at most 3 slices, each FULL on its own, and at most 1,500 combined changed lines - and refuses a stack that exceeds them, so the slices ship as one PR each under their own tiers.
 
 ## GitHub Enterprise hosts (config/github-hosts)
 

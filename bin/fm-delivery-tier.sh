@@ -49,7 +49,8 @@
 # slice's last commit. Slice 1 is <base>...<first>, and each later slice runs
 # from the previous slice's head to its own. Only work that is FULL anyway may be
 # bundled: a bundle is allowed only when every slice is FULL on its own, there
-# are at most 3 slices, the combined diff has at most 1500 production lines, and
+# are at most 3 slices, the combined diff has at most 1500 changed lines (every
+# added plus deleted line, docs and tests included), and
 # each slice head is an ancestor of the next and of <head>. An allowed bundle
 # gets one no-mistakes run on the combined branch and one PR; anything else
 # ships per PR under the three tiers.
@@ -60,10 +61,11 @@
 #   expected: <tier>               only with --expected
 #   rose: <yes|no>                 only with --expected
 #   production-lines: <n>
+#   changed-lines: <n>             every added plus deleted line
 #   changed-files: <n>
 #   reason: <text>                 one or more
-#   bundle-limits: slices<=3 production-lines<=1500
-#   bundle-slice: <n> <commit> tier=<tier> production-lines=<n>   with --bundle
+#   bundle-limits: slices<=3 changed-lines<=1500
+#   bundle-slice: <n> <commit> tier=<tier> changed-lines=<n>   with --bundle
 #   bundle: <allowed|refused>      with --bundle
 #   bundle-reason: <text>          with --bundle, one or more
 # Exit 0 with a verdict; 2 on a usage error, an unreadable revision, or an empty
@@ -142,7 +144,7 @@ resolve() {
 BASE_SHA=$(resolve "$BASE") || die "cannot resolve base: $BASE"
 HEAD_SHA=$(resolve "$HEAD_REV") || die "cannot resolve head: $HEAD_REV"
 
-# classify <from> <to> <three|two>: set TIER_COMPUTED, PROD_LINES, FILES, and
+# classify <from> <to> <three|two>: set TIER_COMPUTED, PROD_LINES, CHANGED_LINES, FILES, and
 # REASONS (newline-separated) for the diff between two commits. `three` diffs
 # from their merge base, `two` diffs the commits directly (a stacked slice).
 classify() {
@@ -203,6 +205,7 @@ classify() {
     }
     {
       files++
+      changed += $1 + $2
       p = tolower($3); o = tolower($4)
       doc = is_doc(p); test = is_test(p)
       if (o != "") { doc = doc && is_doc(o); test = test && is_test(o) }
@@ -212,10 +215,11 @@ classify() {
       check(p, $3)
       if (o != "") check(o, $4)
     }
-    BEGIN { all_docs = 1; all_tests = 1; shared = ""; prod_lines = 0; files = 0 }
+    BEGIN { all_docs = 1; all_tests = 1; shared = ""; prod_lines = 0; changed = 0; files = 0 }
     END {
       printf "files\t%d\n", files
       printf "prod\t%d\n", prod_lines
+      printf "changed\t%d\n", changed
       printf "all_docs\t%d\n", all_docs
       printf "all_tests\t%d\n", all_tests
       printf "shared\t%s\n", shared
@@ -226,12 +230,13 @@ classify() {
       }
     }
   ')
-  FILES=0 PROD_LINES=0 all_docs=0 all_tests=0 shared=''
+  FILES=0 PROD_LINES=0 CHANGED_LINES=0 all_docs=0 all_tests=0 shared=''
   REASONS=
   while IFS=$'\t' read -r key value rest; do
     case "$key" in
       files) FILES=$value ;;
       prod) PROD_LINES=$value ;;
+      changed) CHANGED_LINES=$value ;;
       all_docs) all_docs=$value ;;
       all_tests) all_tests=$value ;;
       shared) shared=$value ;;
@@ -310,13 +315,14 @@ if [ -n "$EXPECTED" ]; then
   fi
 fi
 printf 'production-lines: %s\n' "$PROD_LINES"
+printf 'changed-lines: %s\n' "$CHANGED_LINES"
 printf 'changed-files: %s\n' "$FILES"
 printf '%s\n' "$REASONS" | sed 's/^/reason: /'
-printf 'bundle-limits: slices<=%s production-lines<=%s\n' "$BUNDLE_SLICES" "$BUNDLE_LINES"
+printf 'bundle-limits: slices<=%s changed-lines<=%s\n' "$BUNDLE_SLICES" "$BUNDLE_LINES"
 
 [ "$BUNDLE_SET" -eq 1 ] || exit 0
 
-COMBINED_LINES=$PROD_LINES
+COMBINED_LINES=$CHANGED_LINES
 bundle_reasons=
 n=0
 prev=$BASE_SHA
@@ -333,9 +339,9 @@ for slice in "${SLICES[@]}"; do
   rc=0
   classify "$prev" "$sha" "$shape" || rc=$?
   case $rc in
-    0) printf 'bundle-slice: %s %s tier=%s production-lines=%s\n' "$n" "${sha:0:12}" "$TIER_COMPUTED" "$PROD_LINES"
+    0) printf 'bundle-slice: %s %s tier=%s changed-lines=%s\n' "$n" "${sha:0:12}" "$TIER_COMPUTED" "$CHANGED_LINES"
        [ "$TIER_COMPUTED" = FULL ] || bundle_reasons+="slice $n is $TIER_COMPUTED on its own; only work that is FULL anyway may be bundled"$'\n' ;;
-    3) printf 'bundle-slice: %s %s tier=none production-lines=0\n' "$n" "${sha:0:12}"
+    3) printf 'bundle-slice: %s %s tier=none changed-lines=0\n' "$n" "${sha:0:12}"
        bundle_reasons+="slice $n changes nothing"$'\n' ;;
     *) die "cannot diff bundle slice $n" ;;
   esac
@@ -349,11 +355,11 @@ if [ "$n" -gt "$BUNDLE_SLICES" ]; then
   bundle_reasons+="$n slices exceed the limit of $BUNDLE_SLICES"$'\n'
 fi
 if [ "$COMBINED_LINES" -gt "$BUNDLE_LINES" ]; then
-  bundle_reasons+="$COMBINED_LINES combined production lines exceed the limit of $BUNDLE_LINES"$'\n'
+  bundle_reasons+="$COMBINED_LINES combined changed lines exceed the limit of $BUNDLE_LINES"$'\n'
 fi
 if [ -z "$bundle_reasons" ]; then
   printf 'bundle: allowed\n'
-  printf 'bundle-reason: %s FULL slices and %s combined production lines are within the limits\n' "$n" "$COMBINED_LINES"
+  printf 'bundle-reason: %s FULL slices and %s combined changed lines are within the limits\n' "$n" "$COMBINED_LINES"
 else
   printf 'bundle: refused\n'
   printf '%s' "$bundle_reasons" | sed 's/^/bundle-reason: /'

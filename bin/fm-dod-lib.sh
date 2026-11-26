@@ -609,7 +609,7 @@ EOF
 This task is a bundle: its slices are each FULL on their own, and they ship as ONE no-mistakes run on this combined branch and one PR.
 Commit the slices in order, each as its own series of commits, and keep each slice's last commit.
 Before your \`done:\` handoff, run \`git -C <your worktree> fetch origin\`, then \`$helper -C <your worktree> --expected full --bundle <slice-1 head>,<slice-2 head>,... $target HEAD\`.
-It prints the bundle limits - at most 3 slices, each FULL on its own, and at most 1500 combined production lines - and \`bundle: allowed\` or \`bundle: refused\`.
+It prints the bundle limits - at most 3 slices, each FULL on its own, and at most 1500 combined changed lines - and \`bundle: allowed\` or \`bundle: refused\`.
 If it prints \`bundle: refused\`, do not hand off: append \`needs-decision [at=<epoch>] [key=bundle-limit]: bundle refused - {the printed bundle-reason lines}\` and stop, so firstmate can ship the slices as one PR each.
 EOF
       ;;

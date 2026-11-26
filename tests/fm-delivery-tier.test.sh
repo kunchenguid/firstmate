@@ -195,7 +195,7 @@ test_bundle_limits() {
   put "$repo" libs/db/migrations/0001.ts 200; commit "$repo" s1; s1=$(git -C "$repo" rev-parse HEAD)
   put "$repo" libs/db/migrations/0002.ts 200; commit "$repo" s2; s2=$(git -C "$repo" rev-parse HEAD)
   run_tier -C "$repo" --target-ci yes --bundle "$s1,$s2" main HEAD
-  assert_contains "$OUT" 'bundle-limits: slices<=3 production-lines<=1500' 'limits reported'
+  assert_contains "$OUT" 'bundle-limits: slices<=3 changed-lines<=1500' 'limits reported'
   assert_contains "$OUT" 'bundle-slice: 2 ' 'each slice reported'
   assert_contains "$OUT" 'bundle: allowed' 'two FULL slices within limits bundle'
 
@@ -210,7 +210,15 @@ test_bundle_limits() {
   put "$repo" apps/web/src/b.ts 700; commit "$repo" s2; s2=$(git -C "$repo" rev-parse HEAD)
   run_tier -C "$repo" --target-ci yes --bundle "$s1,$s2" main HEAD
   assert_contains "$OUT" 'bundle: refused' 'over 1500 lines refused'
-  assert_contains "$OUT" '1600 combined production lines exceed the limit of 1500' 'line limit named'
+  assert_contains "$OUT" '1600 combined changed lines exceed the limit of 1500' 'line limit named'
+
+  repo=$(new_repo bundle-tests)
+  put "$repo" libs/db/migrations/0001.ts 100
+  put "$repo" libs/db/migrations/0001.spec.ts 1450
+  commit "$repo" s1; s1=$(git -C "$repo" rev-parse HEAD)
+  run_tier -C "$repo" --target-ci yes --bundle "$s1" main HEAD
+  assert_contains "$OUT" 'changed-lines: 1550' 'test lines count as changed lines'
+  assert_contains "$OUT" 'bundle: refused' 'the bundle limit counts every changed line, not only production lines'
 
   repo=$(new_repo bundle-light)
   put "$repo" libs/db/migrations/0001.ts 10; commit "$repo" s1; s1=$(git -C "$repo" rev-parse HEAD)
@@ -219,7 +227,7 @@ test_bundle_limits() {
   assert_contains "$OUT" 'tier: FULL' 'the combined diff is FULL'
   assert_contains "$OUT" 'bundle: refused' 'a LIGHT slice is not bundled'
   assert_contains "$OUT" 'slice 2 is LIGHT on its own; only work that is FULL anyway may be bundled' 'non-FULL slice named'
-  pass 'bundles are limited to 3 FULL slices and 1500 production lines'
+  pass 'bundles are limited to 3 FULL slices and 1500 changed lines'
 }
 
 test_rename_is_classified_on_both_paths() {
