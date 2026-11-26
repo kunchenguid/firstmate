@@ -3558,6 +3558,9 @@ cleanup_firstmate_home_children() {
     status_retire_presentation_task "$sub_state" "$child_id" || return 1
     fm_wake_queue_prune_task "$sub_state" "$child_id" "$child_t" 2>/dev/null || true
     fm_backlog_atomic_transition remove "$sub_state/$child_id.meta" "task record" "$sub_state" || return 1
+    # The child's own per-window timer family, read from its record before the
+    # removal above and retired by the same shared inventory as its parent's.
+    teardown_retire_window_timer_markers "$sub_state" "$child_t" || return 1
     rm -f "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.progress" \
       "$(fm_wake_signal_seen_path "$sub_state" "$sub_state/$child_id.turn-ended")" \
       "$sub_state/$child_id.pi-ext.ts" "$sub_state/$child_id.omp-ext.ts" \
@@ -4035,6 +4038,10 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
 status_retire_presentation_task "$STATE" "$ID" || exit 1
 fm_wake_queue_prune_task "$STATE" "$ID" "$T" 2>/dev/null || true
+# Read the window a relaunch abandoned before the prior-record file is retired
+# with the rest of the relaunch journal below.
+TEARDOWN_PRIOR_WINDOW=$(teardown_window_of_prior_record "$STATE/$ID.control-relaunch.meta-prior") \
+  || TEARDOWN_PRIOR_WINDOW=
 rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
   "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.grok-turnend-token" \
@@ -4045,6 +4052,15 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/$ID.reconcile-nudged" "$STATE/$ID.gemini-settings.json" "$STATE/$ID.devin-config.json" \
   "$STATE/.$ID.branch-outcome-index" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
+# The watcher's per-window timer family is keyed by the endpoint rather than this
+# task id, so it is retired by the shared inventory in bin/fm-watch-key-lib.sh
+# instead of by the filename list above. The prior-record window covers a relaunch
+# that moved the task to a new one: a leftover family from a finished window is a
+# live wedge episode with no window behind it, and the watcher keeps ageing its
+# escalation counter and re-alerting about work that is already gone.
+teardown_retire_window_timer_markers "$STATE" "$T" || exit 1
+[ -z "$TEARDOWN_PRIOR_WINDOW" ] || [ "$TEARDOWN_PRIOR_WINDOW" = "$T" ] \
+  || teardown_retire_window_timer_markers "$STATE" "$TEARDOWN_PRIOR_WINDOW" || exit 1
 # The steering inbox (bin/fm-task-inbox-lib.sh) is runtime state for the
 # retired endpoint; teardown only runs after landing is confirmed, so any
 # leftover unhandled steer here is moot rather than unlanded work.
@@ -4102,6 +4118,7 @@ if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only 
 fi
 # A secondmate retirement may remove the home containing an overridden control
 # state directory. Do not let the side-band refresh recreate that retired home.
+teardown_prune_orphan_window_timer_markers "$STATE" || true
 if [ -d "$STATE" ]; then
   "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
 fi
