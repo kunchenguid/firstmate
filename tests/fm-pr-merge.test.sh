@@ -4477,13 +4477,58 @@ test_allow_red_requires_one_separate_name() {
   write_github_red_json "$case_dir" "$head" lint
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/88 \
-    --allow-red lint --allow-red unit > "$case_dir/stdout" 2> "$case_dir/stderr"
+    --allow-red lint --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  expect_code 2 "$rc" "github-allow-red-duplicate: duplicate waiver must be refused"
+  expect_code 2 "$rc" "github-allow-red-duplicate: a repeated name must be refused"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "github-allow-red-duplicate: gh pr merge ran for duplicate waivers"
-  pass "fm-pr-merge accepts exactly one separately named red-check waiver"
+    "github-allow-red-duplicate: gh pr merge ran for a repeated waiver"
+  pass "fm-pr-merge accepts only separately named, distinct red-check waivers"
+}
+
+# Several distinct --allow-red names each waive their own exact check; a red
+# check left unnamed still refuses, and so does a near-miss name.
+test_allow_red_waives_several_distinct_names() {
+  local case_dir rc head
+  head=abababababababababababababababababababab
+  local analyze='Analyze (javascript-typescript)' build='Build & Unit Tests'
+
+  case_dir=$(make_case github-allow-red-multi)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run "$analyze" COMPLETED FAILURE)" \
+    "$(check_run "$build" COMPLETED FAILURE)" \
+    "$(check_run ci COMPLETED SUCCESS)"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/95 \
+    --allow-red "$analyze" --allow-red "$build" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-allow-red-multi: both named waivers should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 95 example/repo --squash
+
+  case_dir=$(make_case github-allow-red-multi-partial)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run "$analyze" COMPLETED FAILURE)" \
+    "$(check_run "$build" COMPLETED FAILURE)" \
+    "$(check_run lint COMPLETED FAILURE)"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/96 \
+    --allow-red "$analyze" --allow-red 'Build & Unit Test' \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-allow-red-multi-partial: unwaived red checks must refuse"
+  assert_grep "check 'lint' is not green" "$case_dir/stderr" \
+    "github-allow-red-multi-partial: the unnamed red check was not reported"
+  assert_grep "check '$build' is not green" "$case_dir/stderr" \
+    "github-allow-red-multi-partial: a near-miss name waived the check"
+  assert_no_grep "check '$analyze' is not green" "$case_dir/stderr" \
+    "github-allow-red-multi-partial: the waived check was still reported"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-allow-red-multi-partial: gh pr merge ran with a red check unwaived"
+  pass "fm-pr-merge waives several distinct exact-named red checks and nothing else"
 }
 
 test_away_record_permits_any_green_merge_under_away_authority() {
@@ -5549,6 +5594,7 @@ test_allow_red_still_waives_only_the_current_failure
 test_allow_red_is_refused_while_away
 test_quiet_record_keeps_merges_attended
 test_allow_red_requires_one_separate_name
+test_allow_red_waives_several_distinct_names
 test_away_record_permits_any_green_merge_under_away_authority
 test_away_branch_actor_merges_green_under_the_record
 test_away_branch_refuses_when_record_archived_during_preflight
