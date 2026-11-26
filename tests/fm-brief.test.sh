@@ -1691,6 +1691,77 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   pass "fm-brief.sh: every crewmate scaffold forbids administering the shared worktree pool"
 }
 
+# --tier records the delivery tier Firstmate predicted at intake. LIGHT keeps
+# the pipeline but skips its test and document steps; DIRECT reviews with the
+# code-review skill before the PR and returns to no-mistakes when the final diff
+# classifies higher, so it also carries the ask-user rule and the driving
+# contract; a bundle is FULL work only. Every tier names the classifier.
+test_delivery_tier_renders_and_is_bounded() {
+  local home brief out rc label args expect
+  home="$TMP_ROOT/delivery-tier-home"
+  mkdir -p "$home/data"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-tier-light some-proj --mode no-mistakes --tier light >/dev/null 2>&1 \
+    || fail "--tier light should scaffold"
+  brief="$home/data/brief-tier-light/brief.md"
+  assert_grep "Delivery contract: mode=no-mistakes tier=light" "$brief" "LIGHT tier missing from the contract line"
+  # shellcheck disable=SC2016  # literal backticks in rendered prose
+  assert_grep 'Pass `--skip test,document` on every `no-mistakes axi run` that starts a run for this task' "$brief" \
+    "LIGHT brief does not pass the skip flags"
+  assert_grep "fm-delivery-tier.sh -C <your worktree> --expected light" "$brief" "LIGHT brief does not classify the final diff"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-tier-direct some-proj --mode direct-PR --tier direct --base-branch develop >/dev/null 2>&1 \
+    || fail "--tier direct should scaffold"
+  brief="$home/data/brief-tier-direct/brief.md"
+  assert_grep "Delivery contract: mode=direct-PR tier=direct" "$brief" "DIRECT tier missing from the contract line"
+  assert_grep "Before you push, complete the steps in the Delivery tier section below." "$brief" "DIRECT brief does not gate the push"
+  assert_grep "--expected direct --target-ci yes origin/develop HEAD" "$brief" "DIRECT brief does not classify against its target"
+  # shellcheck disable=SC2016
+  assert_grep 'code-review` skill (`mattpocock-skills:code-review` in Claude Code) on both its Standards and Spec axes' "$brief" \
+    "DIRECT brief does not run the code-review skill"
+  assert_grep "Fix every real finding the review reports and commit the fixes" "$brief" "DIRECT brief does not fix real findings"
+  assert_grep "## Returning to no-mistakes" "$brief" "DIRECT brief cannot return to no-mistakes"
+  # shellcheck disable=SC2016
+  assert_grep 'pass `--intent` as only this brief' "$brief" "DIRECT return path lacks the --intent contract"
+  assert_grep "NEVER pass \`--yes\`" "$brief" "DIRECT return path lacks the --yes ban"
+  assert_grep "For a no-mistakes ask-user gate specifically" "$brief" "DIRECT brief lacks the ask-user escalation rule"
+  assert_grep "The configured merge authority decides whether to merge the PR; firstmate relays the outcome." "$brief" \
+    "DIRECT brief lost configured merge authority"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-tier-plain some-proj --mode direct-PR >/dev/null 2>&1 \
+    || fail "an untiered direct-PR brief should scaffold"
+  brief="$home/data/brief-tier-plain/brief.md"
+  assert_no_grep "# Delivery tier" "$brief" "an untiered brief grew a tier section"
+  assert_no_grep "code-review" "$brief" "an untiered direct-PR brief grew a review step"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-tier-bundle some-proj --mode no-mistakes --tier full --bundle >/dev/null 2>&1 \
+    || fail "--tier full --bundle should scaffold"
+  brief="$home/data/brief-tier-bundle/brief.md"
+  assert_grep "Delivery contract: mode=no-mistakes tier=full bundle=yes" "$brief" "bundle missing from the contract line"
+  assert_grep "--expected full --bundle <slice-1 head>,<slice-2 head>,..." "$brief" "bundle brief does not check the limits"
+  assert_grep "[key=bundle-limit]: bundle refused" "$brief" "bundle brief does not escalate a refused bundle"
+
+  while IFS='|' read -r label args expect; do
+    [ -n "$label" ] || continue
+    # shellcheck disable=SC2086 # The row's arguments must split into words.
+    out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-tier-bad some-proj $args 2>&1); rc=$?
+    expect_code 1 "$rc" "$label must be refused"
+    assert_contains "$out" "$expect" "$label was refused without its reason"
+    assert_absent "$home/data/brief-tier-bad/brief.md" "$label left a brief behind"
+  done <<'ROWS'
+light on direct-PR|--mode direct-PR --tier light|ships mode=no-mistakes only
+direct on no-mistakes|--mode no-mistakes --tier direct|ships mode=direct-PR only
+tier on local-only|--mode local-only --tier full|ships mode=no-mistakes only
+unknown tier|--mode no-mistakes --tier huge|unknown delivery tier
+tier with pr=manual|--mode no-mistakes --tier light --pr manual|no forge binding and pr=auto
+tier with a forge|--mode direct-PR --tier direct --forge forgejo|no forge binding and pr=auto
+bundle below FULL|--mode no-mistakes --tier light --bundle|only work that is FULL anyway may be bundled
+bundle without a tier|--mode no-mistakes --bundle|a bundle needs tier full
+tier on a scout|--scout --tier light|apply only to ship briefs
+ROWS
+  pass "fm-brief.sh: --tier renders LIGHT skips, the DIRECT review and return path, and FULL bundles, and refuses impossible shapes"
+}
+
 test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
@@ -1733,3 +1804,4 @@ test_branch_prefix_is_refused_where_it_does_not_apply
 test_branch_prefix_value_is_validated
 test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
+test_delivery_tier_renders_and_is_bounded

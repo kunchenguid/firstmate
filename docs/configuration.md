@@ -2622,6 +2622,25 @@ Firstmate passes it to `bin/fm-brief.sh --pr manual` at intake the same way it p
 The generated brief then has the worker pass `--skip pr,ci` on every `no-mistakes axi run`, write the PR title and body itself, open or update the PR with `gh-axi`, and wait for the PR's checks; `bin/fm-dod-lib.sh` owns that text.
 The token is the thin registry form of no-mistakes' own keep-text option, [kunchenguid/no-mistakes#1648](https://github.com/kunchenguid/no-mistakes/issues/1648), and is meant to map onto it once that exists.
 
+## Delivery tiers
+
+A delivery tier is a per-task refinement inside a project's `no-mistakes` posture, never a registry mode: the registry entry stays `[no-mistakes]`, and a plain note in its description records that the captain adopted tiers for it.
+It is a different axis from `no-mistakes-prod-only`, which splits internal-only work from product work by the task's surface; a tier is chosen from the diff's size and the paths it touches.
+There are three tiers, lowest first:
+
+- **DIRECT** ships `direct-PR` and relies on the CI the PR's target branch runs on pull requests plus any scanner on the PR; before opening the PR, the worker reviews the change with Matt Pocock's `code-review` skill on its Standards and Spec axes and fixes every real finding.
+- **LIGHT** ships `no-mistakes` with `--skip test,document`, keeping rebase, review, lint, push, PR, and CI.
+- **FULL** ships `no-mistakes` with every step.
+
+[`bin/fm-delivery-tier.sh`](../bin/fm-delivery-tier.sh) is the classifier: given a base and a head, it prints the tier and one reason per rule that fired, from the final diff's paths and production-line count, and its header owns every rule and threshold.
+At intake firstmate predicts the tier from the expected change, passes it as `bin/fm-brief.sh --tier <full|light|direct>` with the matching `--mode`, and records it in the backlog item note like any other mode choice; choose DIRECT only for a target branch that runs CI on pull requests.
+The worker runs the classifier on the final diff at ship time with `--expected` set to that tier, and a tier only rises: a LIGHT task that classifies FULL drops its skips, and a DIRECT task that classifies higher returns to no-mistakes in place and reports the no-mistakes ready line.
+Only the captain lowers a tier below what the rules give.
+A tier composes only with no `forge=` binding and `pr=auto`; `bin/fm-dod-lib.sh` owns the rendered worker text and refuses every other combination.
+
+Only work that is FULL anyway may be bundled: `bin/fm-brief.sh --tier full --bundle` scaffolds one task that ships a stack of slices as one no-mistakes run on the combined branch and one PR.
+Before its handoff the worker runs the classifier with `--bundle <slice heads>`, which prints the bundle limits - at most 3 slices, each FULL on its own, and at most 1,500 combined production lines - and refuses a stack that exceeds them, so the slices ship as one PR each under their own tiers.
+
 ## GitHub Enterprise hosts (config/github-hosts)
 
 `config/github-hosts` is an optional local, gitignored file naming the GitHub Enterprise hosts whose pull request URLs this home accepts, one lowercase hostname per line, such as `leadsonline.ghe.com`.

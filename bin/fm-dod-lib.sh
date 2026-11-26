@@ -27,6 +27,12 @@
 # and appends " pr=manual" to the Delivery contract line, which bin/fm-spawn.sh
 # checks against the registry like the forge. fm_pr_text_valid refuses it on any
 # other mode or forge.
+# The optional eighth argument is the task's delivery tier, full|light|direct
+# or empty for none, from bin/fm-brief.sh --tier, and the ninth is non-empty for
+# a bundle of FULL slices (--bundle). fm_tier_valid owns where they are
+# accepted; they append " tier=<tier>" and " bundle=yes" to the Delivery
+# contract line and a "# Delivery tier" section after the mode's block
+# (fm_dod_tier_block owns its text; bin/fm-delivery-tier.sh owns the classifier).
 # The optional sixth argument is the task's recorded upstream consent for a
 # firstmate-repository contribution (bin/fm-role-lib.sh owns the boundary): a
 # captain-approved <host>/<owner>/<repo> publication scope for this one task,
@@ -225,6 +231,44 @@ fm_pr_text_valid() {  # <pr> <mode> <forge> <caller>
   fi
   if [ "$forge" != none ]; then
     echo "error: $caller: pr=manual ships on a GitHub-style forge with no forge binding only, not forge=$forge" >&2
+    return 1
+  fi
+  return 0
+}
+
+# Closed-set gate for the delivery tier (bin/fm-delivery-tier.sh owns the
+# classifier; AGENTS.md section 7 owns who sets a tier). Empty means no tier.
+# full and light refine a no-mistakes ship and direct refines a direct-PR one;
+# a bound forge or pr=manual is refused because their own skip lists and
+# publishing steps are not written to compose with a tier. A bundle is FULL
+# work only.
+fm_tier_valid() {  # <tier> <bundle> <mode> <forge> <pr> <caller>
+  local tier=$1 bundle=$2 mode=$3 forge=$4 pr=$5 caller=$6
+  case "$tier" in
+    '')
+      if [ -n "$bundle" ]; then
+        echo "error: $caller: a bundle needs tier full" >&2
+        return 1
+      fi
+      return 0 ;;
+    full|light) [ "$mode" = no-mistakes ] || {
+        echo "error: $caller: tier $tier ships mode=no-mistakes only (got mode=$mode)" >&2
+        return 1
+      } ;;
+    direct) [ "$mode" = direct-PR ] || {
+        echo "error: $caller: tier direct ships mode=direct-PR only (got mode=$mode)" >&2
+        return 1
+      } ;;
+    *)
+      echo "error: $caller: unknown delivery tier '$tier' (expected full, light, or direct)" >&2
+      return 1 ;;
+  esac
+  if [ "$forge" != none ] || [ "$pr" != auto ]; then
+    echo "error: $caller: a delivery tier applies only with no forge binding and pr=auto (got forge=$forge pr=$pr)" >&2
+    return 1
+  fi
+  if [ -n "$bundle" ] && [ "$tier" != full ]; then
+    echo "error: $caller: only work that is FULL anyway may be bundled (got tier $tier)" >&2
     return 1
   fi
   return 0
@@ -539,12 +583,93 @@ If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the 
 EOF
 }
 
-fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>]
-  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto}
+# The delivery-tier section appended to a tiered ship's Definition of done.
+# bin/fm-delivery-tier.sh owns the classification, its limits, and its output;
+# this owns what a worker does with it. A tier only rises: LIGHT can become
+# FULL, and a DIRECT task whose final diff classifies higher returns to
+# no-mistakes in place, so its block carries the shared driving contract.
+fm_dod_tier_block() {  # <tier> <bundle> <base> <forge> <nm-base>
+  local tier=$1 bundle=$2 base=$3 forge=$4 nm_base=$5 helper target
+  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-delivery-tier.sh"
+  printf -v helper '%q' "$helper"
+  if [ -n "$base" ]; then
+    printf -v target '%q' "origin/$base"
+  else
+    target='origin/<default branch>'
+  fi
+  case "$tier" in
+    full)
+      cat <<EOF
+
+# Delivery tier
+Delivery tier: FULL. Run the whole pipeline and skip no step beyond what this contract already skips; a tier only ever rises, so FULL never changes.
+EOF
+      [ -n "$bundle" ] || return 0
+      cat <<EOF
+This task is a bundle: its slices are each FULL on their own, and they ship as ONE no-mistakes run on this combined branch and one PR.
+Commit the slices in order, each as its own series of commits, and keep each slice's last commit.
+Before your \`done:\` handoff, run \`git -C <your worktree> fetch origin\`, then \`$helper -C <your worktree> --expected full --bundle <slice-1 head>,<slice-2 head>,... $target HEAD\`.
+It prints the bundle limits - at most 3 slices, each FULL on its own, and at most 1500 combined production lines - and \`bundle: allowed\` or \`bundle: refused\`.
+If it prints \`bundle: refused\`, do not hand off: append \`needs-decision [at=<epoch>] [key=bundle-limit]: bundle refused - {the printed bundle-reason lines}\` and stop, so firstmate can ship the slices as one PR each.
+EOF
+      ;;
+    light)
+      cat <<EOF
+
+# Delivery tier
+Delivery tier: LIGHT, predicted at intake; the final diff decides, and a tier only ever rises.
+Pass \`--skip test,document\` on every \`no-mistakes axi run\` that starts a run for this task, and skip nothing else.
+Before your \`done:\` handoff, and again before you start each run, run \`git -C <your worktree> fetch origin\`, then classify the diff: \`$helper -C <your worktree> --expected light $target HEAD\`.
+If it prints \`tier: FULL\`, this task is FULL from then on: start every later run without \`--skip test,document\`, and name the rise and its printed reasons in your \`done:\` handoff line.
+Never skip a step the printed tier does not allow.
+EOF
+      ;;
+    direct)
+      cat <<EOF
+
+# Delivery tier
+Delivery tier: DIRECT, predicted at intake; the final diff decides, and a tier only ever rises.
+DIRECT ships direct-PR, relying on the CI the PR's target branch runs on pull requests, and your own code review takes the place of the pipeline's. Before you push, in this order:
+1. Classify the final diff: run \`git -C <your worktree> fetch origin\`, then \`$helper -C <your worktree> --expected direct --target-ci yes $target HEAD\`.
+   If it prints \`tier: LIGHT\` or \`tier: FULL\`, stop this list and return to no-mistakes as described below.
+2. Review the change with Matt Pocock's \`code-review\` skill (\`mattpocock-skills:code-review\` in Claude Code) on both its Standards and Spec axes, reviewing everything since the merge base of \`$target\` and \`HEAD\`, with this brief's \`## Captain's intent\` as the spec.
+   If that skill is not available in your session, append \`blocked [at=<epoch>]: code-review skill unavailable\` and stop; never open the PR unreviewed.
+3. Fix every real finding the review reports and commit the fixes; for each finding you judge not real, say why in the PR description.
+4. Repeat step 1 on the fixed diff; a rise still returns this task to no-mistakes.
+Then push and open the PR as the Definition of done above says.
+
+## Returning to no-mistakes
+When step 1 prints \`tier: LIGHT\` or \`tier: FULL\`, do not push from this copy and do not open a PR yourself.
+Append \`working [at=<epoch>]: delivery tier rose to {tier}: {printed reasons}\`, run \`no-mistakes doctor\` (and \`no-mistakes init\` if it reports the repo is not initialized here), then validate and ship through /no-mistakes, which owns the push, the PR, and CI from then on.
+Pass \`--skip test,document\` on every \`no-mistakes axi run\` that starts a run when the printed tier is LIGHT, and skip nothing when it is FULL.
+${nm_base}
+EOF
+      fm_nm_driving_block "$forge"
+      cat <<EOF
+
+After /no-mistakes reports CI green, confirm the PR is not a draft as above, then append \`done [at=<epoch>]: PR {url} checks green\` and stop. That \`done:\` replaces the direct-PR report above, and it is accepted only when this copy's HEAD is one the run pushed, so commit nothing after the run.
+EOF
+      ;;
+  esac
+}
+
+fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<tier>] [<bundle>]
+  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} tier=${8:-} bundle=${9:-}
   local branch=${3:-fm/$id} pr_base='' nm_base='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+  local contract_tier='' direct_before='' direct_nm='Do NOT run /no-mistakes.'
   fm_forge_valid_for_mode "$forge" "$mode" fm_dod_block || return 1
   fm_base_branch_valid "$base" "$mode" "$forge" fm_dod_block || return 1
   fm_pr_text_valid "$pr" "$mode" "$forge" fm_dod_block || return 1
+  fm_tier_valid "$tier" "$bundle" "$mode" "$forge" "$pr" fm_dod_block || return 1
+  if [ -n "$tier" ]; then
+    contract_tier=" tier=$tier"
+    [ -z "$bundle" ] || contract_tier="$contract_tier bundle=yes"
+  fi
+  if [ "$tier" = direct ]; then
+    direct_before='Before you push, complete the steps in the Delivery tier section below.
+'
+    direct_nm='Do NOT run /no-mistakes unless the Delivery tier section below returns this task to it.'
+  fi
   if [ -n "$consent" ]; then
     if [ "$mode" = local-only ]; then
       echo "error: fm_dod_block: upstream consent authorizes a publication that local-only never performs; drop it" >&2
@@ -645,18 +770,19 @@ EOF
     direct-PR:*)
       cat <<EOF
 # Definition of done
-Delivery contract: mode=direct-PR$contract_forge$contract_consent
+Delivery contract: mode=direct-PR$contract_forge$contract_consent$contract_tier
 Ship branch: $branch
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch.
-When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
+${direct_before}When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
-Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
+$direct_nm The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 EOF
+      [ -z "$tier" ] || fm_dod_tier_block "$tier" "$bundle" "$base" "$forge" "$nm_base"
       ;;
     local-only:*)
       cat <<EOF
@@ -680,7 +806,7 @@ EOF
       fi
       cat <<EOF
 # Definition of done
-Delivery contract: mode=no-mistakes$contract_forge$contract_consent
+Delivery contract: mode=no-mistakes$contract_forge$contract_consent$contract_tier
 Ship branch: $branch
 The task is complete only when committed on your branch.
 When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
@@ -697,6 +823,7 @@ Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finis
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the run; the check tests that commit, not merely that a branch moved.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
 EOF
+      [ -z "$tier" ] || fm_dod_tier_block "$tier" "$bundle" "$base" "$forge" "$nm_base"
       ;;
     *)
       echo "error: fm_dod_block: unknown delivery mode '$mode'" >&2
