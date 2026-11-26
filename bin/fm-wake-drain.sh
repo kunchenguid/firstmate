@@ -458,6 +458,99 @@ EOF
   [ "$shown" -gt 0 ] || return 0
 }
 
+# First-presentation tracking for OPEN DECISIONS, main only. The standing list
+# below prints every open decision on every drain, so a decision that opened
+# since main's last drain looks exactly like the ones main already knows, and a
+# drain whose wake row was missed or delayed gave main nothing that said "new".
+# This record (state/.open-decisions-presented, one task, key, and content
+# checksum per line) holds what a main drain has already put in front of main.
+# Main prints each open decision that is not in it once, in a leading NEW
+# OPEN DECISIONS block, and the commit below records only what was shown after
+# the prepared output reached stdout, so a failed or closed read repeats the
+# block instead of losing it. A changed verb or note is a new decision again,
+# a resolved decision is pruned from the record, and the first main drain that
+# finds no record only baselines the decisions already open, so an upgrade
+# never replays the whole standing list as new. The supervision engine's drains
+# (branch actor) never read or write the record, so an engine turn can never
+# consume what main has not seen.
+OPEN_DECISIONS_PRESENTED_FILE="$STATE/.open-decisions-presented"
+OPEN_DECISIONS_PRESENTED_NEXT=
+OPEN_DECISIONS_PRESENTED_COMMIT=false
+
+open_decision_identity() {  # <task> <key> <verb> <note>
+  local sum
+  sum=$(printf '%s\n%s' "$3" "$4" | cksum) || return 1
+  printf '%s\t%s\t%s\n' "$1" "$2" "${sum%% *}"
+}
+
+# Print the NEW OPEN DECISIONS block for the folded open rows and stage the
+# record's next content in OPEN_DECISIONS_PRESENTED_NEXT. Prints nothing and
+# stages nothing when this actor is not main or the record is unsafe to trust.
+print_new_open_decisions_block() {  # <open-rows>
+  local open=$1 known='' baseline=false task key verb note id line item_bytes=220
+  local nl=$'\n' output='' used=0 shown=0 omitted=0 bytes global_bytes=1500 next=''
+  OPEN_DECISIONS_PRESENTED_NEXT=
+  OPEN_DECISIONS_PRESENTED_COMMIT=false
+  [ "$ACTOR" = main ] || return 0
+  if [ -e "$OPEN_DECISIONS_PRESENTED_FILE" ] || [ -L "$OPEN_DECISIONS_PRESENTED_FILE" ]; then
+    [ -f "$OPEN_DECISIONS_PRESENTED_FILE" ] && [ -r "$OPEN_DECISIONS_PRESENTED_FILE" ] \
+      && [ ! -L "$OPEN_DECISIONS_PRESENTED_FILE" ] || return 0
+    known=$(LC_ALL=C command cat "$OPEN_DECISIONS_PRESENTED_FILE" 2>/dev/null) || return 0
+  else
+    baseline=true
+  fi
+  known="$nl$known$nl"
+  while IFS=$(printf '\t') read -r task key verb note; do
+    [ -n "$task" ] || continue
+    id=$(open_decision_identity "$task" "$key" "$verb" "$note") || return 0
+    if [ "$baseline" = false ]; then
+      case "$known" in
+        *"$nl$id$nl"*) ;;
+        *)
+          line="$task [key=$key] $verb: $note"
+          fm_cap_line_var "$line" $((item_bytes - 1))
+          line=$FM_LINE_CAP_LINE
+          bytes=$(( ${#line} + 1 ))
+          if [ $((used + bytes)) -gt "$global_bytes" ]; then
+            omitted=$((omitted + 1))
+            continue
+          fi
+          output="$output$line$nl"
+          used=$((used + bytes))
+          shown=$((shown + 1))
+          ;;
+      esac
+    fi
+    next="$next$id$nl"
+  done <<EOF
+$open
+EOF
+  if [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ]; then
+    printf 'NEW OPEN DECISIONS (first drain since they opened or changed - act on each this turn, tell the captain or answer it, and never leave one for a later drain; they are also in the OPEN DECISIONS list below):\n' || return 1
+    printf '%s' "$output" || return 1
+    if [ "$omitted" -gt 0 ]; then
+      printf 'NEW OPEN DECISIONS: %d more omitted (byte cap); they stay new for the next drain\n' "$omitted" || return 1
+    fi
+  fi
+  OPEN_DECISIONS_PRESENTED_NEXT=$next
+  OPEN_DECISIONS_PRESENTED_COMMIT=true
+}
+
+# Record the staged identities once the prepared sections reached stdout. A
+# failure only means the same decisions are shown as new again next drain.
+commit_open_decisions_presented() {
+  local tmp
+  [ "$OPEN_DECISIONS_PRESENTED_COMMIT" = true ] || return 0
+  OPEN_DECISIONS_PRESENTED_COMMIT=false
+  tmp=$(mktemp "$OPEN_DECISIONS_PRESENTED_FILE.XXXXXX") || return 1
+  if ! printf '%s' "$OPEN_DECISIONS_PRESENTED_NEXT" > "$tmp" \
+    || ! chmod 0600 "$tmp" \
+    || ! _fm_atomic_replace "$tmp" "$OPEN_DECISIONS_PRESENTED_FILE"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
 # Print the consolidated OPEN DECISIONS section: every still-open
 # needs-decision/blocked, fleet-wide, folded from the durable status logs by
 # fm-classify-lib.sh's status_open_decisions fold (via its cursor-backed
@@ -482,6 +575,7 @@ print_open_decisions_section() {
   else
     open=$(scan_open_decisions_incremental "$STATE") || return 1
   fi
+  print_new_open_decisions_block "$open" || return 1
   [ -n "$open" ] || return 0
 
   while IFS=$(printf '\t') read -r task key verb note; do
@@ -788,6 +882,7 @@ print_status_sections() {
     rm -f -- "$prepared"
     return 1
   fi
+  commit_open_decisions_presented || true
   rm -f -- "$prepared"
 }
 

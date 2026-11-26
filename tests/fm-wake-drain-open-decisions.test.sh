@@ -215,6 +215,129 @@ test_over_long_decision_note_is_capped_with_a_marker() {
   pass "an over-long open decision is cut to its per-item budget with the shared truncation marker"
 }
 
+# The body of the leading NEW OPEN DECISIONS block, up to the standing list.
+new_block_body() {  # <drain-output>
+  awk '
+    /^NEW OPEN DECISIONS \(/ { in_block=1; next }
+    in_block && /^OPEN DECISIONS/ { exit }
+    in_block { print }
+  ' "$1"
+}
+
+test_new_decision_is_flagged_once_on_the_next_main_drain() {
+  local dir state out first second third body
+  dir=$(make_case new-decision-flag)
+  state="$dir/state"
+  first="$dir/first.out"; second="$dir/second.out"; third="$dir/third.out"; out="$dir/later.out"
+
+  printf 'needs-decision [key=old-call]: standing question\n' > "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$first" || fail "baseline main drain failed"
+  grep -F 'mate [key=old-call] needs-decision: standing question' "$first" >/dev/null \
+    || fail "the standing decision was not listed: $(cat "$first")"
+  if grep -F 'NEW OPEN DECISIONS (' "$first" >/dev/null; then
+    fail "the first main drain replayed the decisions already open as new: $(cat "$first")"
+  fi
+
+  printf 'needs-decision [key=fresh-call] [at=1795722608]: brand new question\n' >> "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$second" || fail "second main drain failed"
+  grep -F 'NEW OPEN DECISIONS (' "$second" >/dev/null \
+    || fail "a decision that opened since the last main drain was not flagged as new: $(cat "$second")"
+  body=$(new_block_body "$second")
+  case "$body" in *'mate [key=fresh-call] needs-decision: brand new question'*) ;; *) fail "the new decision is missing from the new block: $body" ;; esac
+  case "$body" in *old-call*) fail "an already presented decision was flagged new again: $body" ;; esac
+  grep -F 'mate [key=old-call] needs-decision: standing question' "$second" >/dev/null \
+    || fail "the standing list lost a decision after the new block was added: $(cat "$second")"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$third" || fail "third main drain failed"
+  if grep -F 'NEW OPEN DECISIONS (' "$third" >/dev/null; then
+    fail "a presented decision was flagged new a second time: $(cat "$third")"
+  fi
+
+  printf 'needs-decision [key=fresh-call] [at=1795722700]: brand new question\n' >> "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "republish drain failed"
+  if grep -F 'NEW OPEN DECISIONS (' "$out" >/dev/null; then
+    fail "a republished identical decision was flagged new again: $(cat "$out")"
+  fi
+
+  printf 'needs-decision [key=fresh-call]: the question changed\n' >> "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "changed-note drain failed"
+  body=$(new_block_body "$out")
+  case "$body" in *'mate [key=fresh-call] needs-decision: the question changed'*) ;; *) fail "a changed decision was not flagged new: $(cat "$out")" ;; esac
+
+  printf 'resolved [key=fresh-call]: answered\n' >> "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "resolution drain failed"
+  printf 'needs-decision [key=fresh-call]: the question changed\n' >> "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "reopen drain failed"
+  body=$(new_block_body "$out")
+  case "$body" in *'mate [key=fresh-call] needs-decision: the question changed'*) ;; *) fail "a reopened decision was not flagged new: $(cat "$out")" ;; esac
+  pass "a decision first seen by a main drain is flagged new once; a changed or reopened one is flagged again; the standing list is unchanged"
+}
+
+test_branch_drain_cannot_consume_the_main_new_flag() {
+  local dir state branch_out branch_err main_out sequence generation body
+  dir=$(make_case new-decision-branch)
+  state="$dir/state"
+  branch_out="$dir/branch.out"; branch_err="$dir/branch.err"; main_out="$dir/main.out"
+
+  printf 'working: quiet\n' > "$state/lane.status"
+  printf 'needs-decision [key=seen]: baseline decision\n' > "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/baseline.out" || fail "baseline main drain failed"
+
+  printf 'needs-decision [key=unseen]: opened while the engine held a wake\n' >> "$state/mate.status"
+  append_wake "$state" signal lane.status 'signal: lane.status' || fail "could not queue the branch wake"
+  FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-wake-grant.sh" activate "$$" new-decision-grant \
+    || fail "branch owner activation failed"
+  FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-wake-grant.sh" publish new-decision-grant 1 \
+    || fail "branch grant publication failed"
+  FM_STATE_OVERRIDE="$state" FM_SUPERVISION_ACTOR=branch "$DRAIN" > "$branch_out" 2> "$branch_err" \
+    || fail "branch drain failed: $(cat "$branch_err")"
+  if grep -F 'NEW OPEN DECISIONS (' "$branch_out" >/dev/null; then
+    fail "the branch actor printed the main-only new decision block: $(cat "$branch_out")"
+  fi
+  grep -F 'mate [key=unseen] needs-decision: opened while the engine held a wake' "$branch_out" >/dev/null \
+    || fail "the branch drain did not list the standing decision: $(cat "$branch_out")"
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$branch_err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$branch_err")
+  [ -n "$sequence" ] && [ -n "$generation" ] || fail "branch drain omitted its acknowledgement boundary"
+  FM_STATE_OVERRIDE="$state" FM_SUPERVISION_ACTOR=branch "$DRAIN" \
+    --ack-through "$sequence" --recovery-generation "$generation" || fail "branch acknowledgement failed"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$main_out" || fail "main drain failed after the engine drain"
+  body=$(new_block_body "$main_out")
+  case "$body" in *'mate [key=unseen] needs-decision: opened while the engine held a wake'*) ;; *) fail "an engine drain consumed the decision before main saw it: $(cat "$main_out")" ;; esac
+  pass "the supervision engine's drains never consume the new-decision flag main has not seen"
+}
+
+test_failed_output_does_not_record_the_new_decision_as_presented() {
+  local dir state fakebin failed retry real_cat body
+  dir=$(make_case new-decision-output-failure)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  failed="$dir/failed.out"; retry="$dir/retry.out"
+  real_cat=$(command -v cat)
+  mkdir -p "$fakebin"
+
+  printf 'needs-decision [key=seen]: baseline decision\n' > "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/baseline.out" || fail "baseline main drain failed"
+  printf 'needs-decision [key=unseen]: retry me\n' >> "$state/mate.status"
+
+  cat > "$fakebin/cat" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  "$state"/.status-presentation.prepared.*) exit 1 ;;
+esac
+exec "$real_cat" "\$@"
+SH
+  chmod +x "$fakebin/cat"
+  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$failed" || true
+  [ ! -s "$failed" ] || fail "the failed output consumer received unexpected bytes: $(cat "$failed")"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$retry" || fail "retry drain failed"
+  body=$(new_block_body "$retry")
+  case "$body" in *'mate [key=unseen] needs-decision: retry me'*) ;; *) fail "a failed output consumer consumed the new-decision flag: $(cat "$retry")" ;; esac
+  pass "a failed output consumer leaves the new-decision flag for the next drain"
+}
+
 test_buried_decision_still_surfaces
 test_over_long_decision_note_is_capped_with_a_marker
 test_explicit_resolution_closes_it
@@ -224,3 +347,6 @@ test_no_open_decisions_prints_nothing
 test_open_decision_surfaces_even_with_an_unrelated_queued_wake
 test_buried_decision_surfaces_on_the_empty_queue_fast_path
 test_status_symlink_is_not_followed
+test_new_decision_is_flagged_once_on_the_next_main_drain
+test_branch_drain_cannot_consume_the_main_new_flag
+test_failed_output_does_not_record_the_new_decision_as_presented
