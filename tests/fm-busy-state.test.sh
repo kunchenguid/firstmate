@@ -530,6 +530,35 @@ test_launch_prompt_requires_a_captured_tail() {
   pass "the launch-prompt backstop never runs without a captured tail"
 }
 
+# An untouched launch seed has no pane evidence to distinguish a live brief
+# from a launch that never reached the worker. Its timestamp is the bounded
+# backstop, while any real adapter event remains authoritative.
+test_launch_seed_expiry_requires_confirmation() {
+  local state gen out back
+  state=$(new_state_dir launch-seed-expiry)
+  gen=$("$EV" arm "$state" t1)
+  out=$(FM_BUSY_TURN_MAX_SECS=1 fm_busy_classify tmux w1 pi t1 "$state")
+  [ "$out" = "busy fm-spawn" ] \
+    || fail "a fresh launch seed must remain busy, got '$out'"
+
+  back=$(( $(date +%s) - 2 ))
+  printf 'v1 gen=%s seq=1 state=busy source=fm-spawn event=launch-brief ts=%s\n' "$gen" "$back" \
+    > "$state/t1.busy-state"
+  out=$(FM_BUSY_TURN_MAX_SECS=1 fm_busy_classify tmux w1 pi t1 "$state")
+  [ "$out" = "unknown launch-unconfirmed" ] \
+    || fail "an aged launch seed without pane capture must be unknown, got '$out'"
+
+  out=$(FM_BUSY_TURN_MAX_SECS=not-a-number fm_busy_classify tmux w1 pi t1 "$state")
+  [ "$out" = "busy fm-spawn" ] \
+    || fail "an invalid bound must use the safe default, got '$out'"
+
+  "$EV" apply "$state" t1 busy --gen "$gen" --source pi-ext --event agent-start
+  out=$(FM_BUSY_TURN_MAX_SECS=1 fm_busy_classify tmux w1 pi t1 "$state")
+  [ "$out" = "busy pi-ext" ] \
+    || fail "a real start must remain busy regardless of age, got '$out'"
+  pass "only an untouched aged launch seed becomes launch-unconfirmed"
+}
+
 test_grok_regex_isolated() {
   local state out
   state=$(new_state_dir grok-arm)
@@ -847,6 +876,7 @@ test_launch_prompt_never_shortens_a_working_launch
 test_launch_prompt_scoped_to_armed_harnesses
 test_launch_prompt_never_reclassifies_an_advanced_record
 test_launch_prompt_requires_a_captured_tail
+test_launch_seed_expiry_requires_confirmation
 test_grok_regex_isolated
 test_codex_unverified_gate
 test_kimi_unverified_gate
