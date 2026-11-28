@@ -559,7 +559,7 @@ const refreshProviderApis = new Set(["openai-completions", "openai-responses", "
 
 async function refreshDestination(model: ExtensionContext["model"]): Promise<string | undefined> {
   if (!model || model.api === "pi-virtual") return;
-  if (model.api !== "azure-openai-responses" && !(model.provider === "azure" && model.api === "openai-completions")) {
+  if (model.api !== "azure-openai-responses") {
     return model.id;
   }
   try {
@@ -1053,13 +1053,12 @@ export default function (pi: ExtensionAPI) {
       return cleaned;
     }
     const refresh = compactRefresh;
-    const model = ctx.model;
-    const azureChat = model?.provider === "azure" && model.api === "openai-completions";
-    const destination = azureChat && payload.model === model.id ? model.id : await refreshDestination(model);
+    const destination = await refreshDestination(ctx.model);
     if (compactRefresh !== refresh) return cleaned;
-    const remoteItem = (item: unknown): boolean => {
-      if (Array.isArray(item)) return item.some(remoteItem);
+    const remoteItem = (item: unknown, depth = 0): boolean => {
       if (!item || typeof item !== "object") return false;
+      if (depth >= 64) return true;
+      if (Array.isArray(item)) return item.some((value) => remoteItem(value, depth + 1));
       const part = item as Record<string, unknown>;
       const remoteUrl = (value: unknown): boolean => typeof value === "string" && value.length > 0 &&
         !value.startsWith("data:");
@@ -1071,10 +1070,10 @@ export default function (pi: ExtensionAPI) {
         remoteUrl(typeof imageUrl === "string" ? imageUrl : imageUrl?.url) ||
         remoteUrl(part.audio_url) || remoteUrl(part.video_url) ||
         Boolean(source?.file_id || (source?.type === "url" && source.url)) ||
-        remoteItem(part.content);
+        Object.values(part).some((value) => remoteItem(value, depth + 1));
     };
     if (!destination || payload.model !== destination || payload.previous_response_id || payload.conversation ||
-        payload.prompt || remoteItem(payload.messages) || remoteItem(payload.input) || remoteItem(payload.system)) {
+        payload.prompt || remoteItem([payload.messages, payload.input, payload.system, payload.prediction])) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
         `(measured base ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`);
       return cleaned;

@@ -1209,6 +1209,9 @@ for (const api of ["azure-openai-responses", "openai-completions"]) {
     return response.input ?? response.messages.find((message) => message.role === "user")?.content;
   };
   if (await getAzureResponse("unrelated")) throw new Error("unverified Azure deployment received a refresh");
+  if (api === "openai-completions" && await getAzureResponse("deployment")) {
+    throw new Error("Azure Chat Completions accepted the Responses deployment");
+  }
   const azure = await getAzureResponse(api === "openai-completions" ? "catalog" : "deployment");
   if ((api === "openai-completions" || process.env.PI_FIXTURE_ENTRY) && (!azure?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
       Buffer.byteLength(azure) + 4000 + 8192 + Math.ceil(65536 * 0.05) > 65536)) {
@@ -1257,6 +1260,16 @@ for (const [ctx, field, part] of [
   if (result[field].length !== 1 || !stderrNotices.at(-1)?.includes("headroom unavailable")) {
     throw new Error("remote media or file reference did not suppress the refresh");
   }
+}
+await first.handlers.get("context")(contextEvent, responsesCtx);
+const toolOutput = { type: "function_call_output", call_id: "call_fixture",
+  output: [{ type: "input_image", file_id: "file-tool-image" }] };
+const withToolOutput = await providerHook({ payload: {
+  model: responsesCtx.model.id, input: [toolOutput, { role: "user", content: marker }],
+} }, responsesCtx);
+if (withToolOutput.input.length !== 1 || withToolOutput.input[0].output[0].file_id !== "file-tool-image" ||
+    !stderrNotices.at(-1)?.includes("headroom unavailable")) {
+  throw new Error("media in a structured tool output did not suppress the refresh");
 }
 const decideWarm = first.handlers.get("cache_warming_decision");
 if ((await decideWarm({ action: "warm" }, contextCtx))?.action !== "stop") {
