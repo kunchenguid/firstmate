@@ -949,6 +949,7 @@ The optional local, gitignored `config/park-on-review` presence flag opts this h
 The optional `config/park-release-slot` presence flag, off by default, also returns a parked lane's Treehouse pool slot once its copy is clean at the PR head.
 A review comment, a merge conflict, or a due rebase leases a new copy for the relaunched lane from the same Treehouse pool that `fm-spawn.sh` uses for this home, including a secondmate home's own pool; when the pool has no free copy, the lane stays parked and a later tick retries.
 A tick retries a release that was refused, and releases the slot of a park it settles.
+A tick's release first takes the task's lifecycle lock without waiting and reads the recorded endpoint's agent; it keeps the copy unless that agent reads stopped, so a worker relaunched by `fm-control.sh` is never cut off.
 The flag applies only to Herdr and Rex workers.
 A tmux worker keeps its pool slot while parked, because its relaunch cannot move into a new copy.
 A release cut short before the copy is returned is not retried, so that lane keeps its copy until review activity relaunches it or someone cleans it up by hand.

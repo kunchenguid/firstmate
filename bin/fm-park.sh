@@ -89,7 +89,10 @@
 # out again, and the outcome line names why. For a confirmed parked lane that has
 # no slot_released and no resume_error, when no relaunch trigger fired, a tick
 # only starts the release as a detached lane action (run release, under the lane
-# lock); a refusal is reported once per reason and retried on later ticks.
+# lock, then without waiting the task's control lock that fm-control holds
+# for every lifecycle action); a refusal is reported once per reason and retried
+# on later ticks. The release also refuses unless the recorded endpoint's agent
+# reads dead or missing, so a worker relaunched by fm-control keeps its copy.
 # Teardown of a released lane finds
 # no copy and cleans up only the record and endpoint.
 #
@@ -929,10 +932,21 @@ cmd_resume() {
 # Returns a confirmed park's leased copy to the pool. A refusal is reported
 # once per reason and retried on later ticks.
 cmd_release() {
-  local id=${1-} why prev
+  local id=${1-} why prev alive
   task_id_ok "$id" || die "usage: fm-park.sh run <task-id> release" 2
   lock_try "$(lane_lock "$id")" || die "another park action holds $id"
+  lock_try "$STATE/.control-$id.lock" || return 0
   [ -f "$(record_path "$id")" ] && release_due "$id" || return 0
+  # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
+  alive=$(fm_run_timed "$READ_SECS" bash -c '. "$1"; fm_backend_agent_alive "$2" "$3"' _     "$SCRIPT_DIR/fm-backend.sh" "$(fm_backend_of_meta "$STATE/$id.meta")" "$(fm_backend_target_of_meta "$STATE/$id.meta")" 2>/dev/null) || alive=unknown
+  if [ "$alive" != dead ]; then
+    why="the recorded endpoint's agent is not confirmed stopped ($alive)"
+    prev=$(record_get "$id" release_refused)
+    [ "$prev" != "$why" ] || return 0
+    record_set "$id" release_refused "$why" || true
+    printf 'release-kept %s: PR %s: copy kept because %s\n' "$id" "$(record_get "$id" pr)" "$why"
+    return 0
+  fi
   if why=$(slot_release "$id" "$(record_get "$id" head)"); then
     printf 'released %s: PR %s: copy returned to the pool%s\n' "$id" "$(record_get "$id" pr)" "${why:+ ($why)}"
     return 0

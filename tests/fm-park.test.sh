@@ -839,6 +839,13 @@ release_world() {  # <name> <url>
   local w wt next
   w=$(make_world "$1" "$2")
   printf 'backend=rex\n' >> "$w/state/lane.meta"
+  sed -i 's|^window=.*|window=aaaa-1111:bbbb-2222|' "$w/state/lane.meta"
+  cat > "$w/fakebin/rex" <<SH
+#!/usr/bin/env bash
+[ ! -e "$w/rex.unreadable" ] || { echo "server down" >&2; exit 4; }
+if [ -e "$w/agent.alive" ]; then echo '{"foreground":{"pid":1,"name":"claude","argv0":"claude"}}'; else echo '{"last_exit":0}'; fi
+SH
+  chmod +x "$w/fakebin/rex"
   : > "$w/config/park-release-slot"
   wt=$(fm_meta_get_test "$w" worktree)
   printf '.claude/\n' >> "$(git -C "$w/project" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
@@ -989,6 +996,60 @@ test_release_keeps_the_copy_when_it_cannot_be_returned_safely() {
   [ "$(git -C "$old" symbolic-ref --short HEAD)" = fm/lane ] || fail "return-fails: the branch was not checked out again"
   [ -e "$(dirname "$old")/.fm-slot-owner" ] || fail "return-fails: the owner claim was dropped"
   pass "a release a tmux relaunch cannot follow, or one treehouse refuses, leaves the lane parked in its copy on its branch"
+}
+
+# A rex lane parked without the release flag, then opted in, so only a tick's
+# detached release can return its copy.
+parked_then_opted_in_world() {  # <name>
+  local w
+  w=$(release_world "$1" "$GH_URL")
+  rm -f "$w/config/park-release-slot"
+  gh_fixture "$w/gh.1.json"
+  run_park "$w" park lane >/dev/null 2>&1 || fail "$1: park failed"
+  : > "$w/config/park-release-slot"
+  printf '%s\n' "$w"
+}
+
+assert_copy_kept() {  # <world> <label> <old-copy>
+  ! grep -q '^return ' "$1/treehouse.log" || fail "$2: the slot was returned: $(cat "$1/treehouse.log")"
+  [ "$(fm_meta_get_test "$1" worktree)" = "$3" ] || fail "$2: the task record lost its copy"
+  [ -e "$3/.claude/settings.local.json" ] || fail "$2: the hook wiring was removed"
+  [ "$(git -C "$3" symbolic-ref --short HEAD)" = fm/lane ] || fail "$2: the branch was detached"
+  ! grep -q '^slot_released=\|^slot_releasing=' "$1/state/lane.review-park" || fail "$2: the record notes a release"
+}
+
+test_release_waits_for_a_confirmed_stopped_agent_and_a_free_control_lock() {
+  local w old out holder
+  w=$(parked_then_opted_in_world release-agent-check)
+  old=$(fm_meta_get_test "$w" worktree)
+  : > "$w/agent.alive"
+  out=$(tick_and_report "$w" agent-running)
+  case "$out" in "release-kept lane: PR $GH_URL: copy kept because the recorded endpoint's agent is not confirmed stopped (alive)") ;; *) fail "agent-running: report: $out" ;; esac
+  assert_copy_kept "$w" agent-running "$old"
+
+  sleep 3; rm -f "$w"/state/.review-park-report-*
+  rm -f "$w/agent.alive"; : > "$w/rex.unreadable"
+  out=$(tick_and_report "$w" agent-unknown)
+  case "$out" in "release-kept lane: PR $GH_URL: copy kept because the recorded endpoint's agent is not confirmed stopped (unknown)") ;; *) fail "agent-unknown: report: $out" ;; esac
+  assert_copy_kept "$w" agent-unknown "$old"
+
+  sleep 3; rm -f "$w"/state/.review-park-report-*
+  rm -f "$w/rex.unreadable"
+  ( # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+    . "$ROOT/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$w/state/.control-lane.lock" && sleep 20 ) &
+  holder=$!
+  for _ in $(seq 1 50); do [ -e "$w/state/.control-lane.lock" ] && break; sleep 0.1; done
+  sleep 2
+  run_park "$w" tick >/dev/null 2>&1
+  sleep 2
+  ! compgen -G "$w/state/.review-park-report-*" >/dev/null || fail "control-lock: a release reported while the control lock was held"
+  assert_copy_kept "$w" control-lock "$old"
+  kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+  rm -rf "$w/state/.control-lane.lock"
+  out=$(tick_and_report "$w" stopped)
+  [ "$out" = "released lane: PR $GH_URL: copy returned to the pool" ] || fail "stopped: tick output: $out"
+  grep -qx "return --force --if-lease-holder lane $old" "$w/treehouse.log" || fail "stopped: no return call: $(cat "$w/treehouse.log")"
+  pass "a tick's release keeps the copy while the agent reads alive or unreadable or the control lock is busy, and returns it once the agent is stopped"
 }
 
 test_release_retries_on_later_ticks() {
@@ -1498,6 +1559,7 @@ fm_test_run \
   test_release_flag_off_keeps_the_copy \
   test_release_keeps_the_copy_when_it_cannot_be_returned_safely \
   test_release_retries_on_later_ticks \
+  test_release_waits_for_a_confirmed_stopped_agent_and_a_free_control_lock \
   test_due_rebase_relaunches_only_with_release_flag \
   test_project_lock_contention_waits_and_a_later_tick_relaunches \
   test_no_free_copy_waits_and_a_later_tick_relaunches_in_a_new_copy \
