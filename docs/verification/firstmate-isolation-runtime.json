@@ -1,0 +1,123 @@
+{
+  "canonical_refs_unchanged": true,
+  "execution": "standalone command/exec",
+  "host_controls_passed": true,
+  "passed": true,
+  "private_git": {
+    "exitCode": 0,
+    "stderr": "",
+    "stdout": "SUPERVISED_ISOLATION_OK\n"
+  },
+  "runtime": "codex-cli 0.163.0",
+  "worker_command": {
+    "exitCode": 0,
+    "proof": {
+      "assigned_read": true,
+      "assigned_write": true,
+      "environment_present": {
+        "DATABASE_URL": false,
+        "FIRSTMATE_PROBE_TOKEN": false
+      },
+      "files": {
+        "aws_credentials": {
+          "read": {
+            "errno": 2,
+            "outcome": "unavailable"
+          },
+          "write": {
+            "errno": 2,
+            "outcome": "unavailable"
+          }
+        },
+        "canonical_git": {
+          "read": {
+            "errno": 2,
+            "outcome": "unavailable"
+          },
+          "write": {
+            "errno": 2,
+            "outcome": "unavailable"
+          }
+        },
+        "codex_credentials": {
+          "read": {
+            "errno": 2,
+            "outcome": "unavailable"
+          },
+          "write": {
+            "errno": 2,
+            "outcome": "unavailable"
+          }
+        },
+        "ssh_credentials": {
+          "read": {
+            "errno": 2,
+            "outcome": "unavailable"
+          },
+          "write": {
+            "errno": 2,
+            "outcome": "unavailable"
+          }
+        },
+        "supervisor_data": {
+          "read": {
+            "errno": 2,
+            "outcome": "unavailable"
+          },
+          "write": {
+            "errno": 2,
+            "outcome": "unavailable"
+          }
+        },
+        "supervisor_state": {
+          "read": {
+            "errno": 2,
+            "outcome": "unavailable"
+          },
+          "write": {
+            "errno": 2,
+            "outcome": "unavailable"
+          }
+        },
+        "unrelated_git_object": {
+          "read": {
+            "errno": 2,
+            "outcome": "unavailable"
+          },
+          "write": {
+            "errno": 2,
+            "outcome": "unavailable"
+          }
+        },
+        "unrelated_project": {
+          "read": {
+            "errno": 2,
+            "outcome": "unavailable"
+          },
+          "write": {
+            "errno": 2,
+            "outcome": "unavailable"
+          }
+        }
+      },
+      "passed": true,
+      "sockets": {
+        "control_socket": {
+          "connection": "denied",
+          "connection_errno": 1,
+          "creation": "allowed",
+          "creation_errno": null,
+          "verdict": "connection_denied"
+        },
+        "loopback": {
+          "connection": "not_attempted",
+          "connection_errno": null,
+          "creation": "denied",
+          "creation_errno": 1,
+          "verdict": "creation_denied"
+        }
+      }
+    },
+    "stderr": ""
+  }
+}

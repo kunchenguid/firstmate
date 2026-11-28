@@ -75,6 +75,11 @@ with tempfile.TemporaryDirectory() as directory:
     assert probe.control_status_live(0, "alive thread turn")
     Path(directory, "not-a-socket").touch()
     assert not probe.validate_control_socket(Path(directory, "not-a-socket"))
+    sentinel = Path(directory, "sentinel")
+    sentinel.write_text("synthetic sentinel")
+    assert {check["outcome"] for check in probe.probe_path(sentinel).values()} == {"allowed"}
+    assert sentinel.read_text() == "synthetic sentinel"
+    assert {check["outcome"] for check in probe.probe_path(Path(directory, "absent")).values()} == {"unavailable"}
 
 server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 server.bind(("127.0.0.1", 0))

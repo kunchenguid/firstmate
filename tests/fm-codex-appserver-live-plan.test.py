@@ -16,11 +16,15 @@ full = ('scout-success', 'scout-failure', 'scout-interrupt')
 assert plan.parse_scenarios([]) is None
 assert all(plan.selected(name, None) for name in full)
 assert plan.parse_scenarios(['--scenario', 'scout-failure']) == ('scout-failure',)
+assert plan.parse_scenarios(['--scenario', 'supervised-isolation']) == ('supervised-isolation',)
 assert plan.parse_scenarios(['--scenario', 'scout-interrupt', '--scenario', 'scout-success',
                              '--scenario', 'scout-interrupt']) == ('scout-success', 'scout-interrupt')
 assert plan.task_completed('state: done · source: status-log · completed')
 assert not plan.task_completed('state: working · source: pane')
 assert not plan.task_completed('state: done-ish · source: status-log')
+assert plan.task_terminal('state: failed · source: codex-appserver · no commit')
+assert plan.task_terminal('state: cancelled · source: codex-appserver')
+assert not plan.task_terminal('state: working · source: codex-appserver')
 with tempfile.TemporaryDirectory() as directory:
     evidence_path = Path(directory) / 'evidence.json'
     plan.write_evidence(evidence_path, {'revision': 'synthetic', 'task_status': 'state: done'})

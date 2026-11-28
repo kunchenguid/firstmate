@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 SCENARIOS = ('scout-success', 'scout-failure', 'scout-interrupt', 'api-roundtrip',
-             'supervised-offline-delivery')
+             'supervised-isolation')
 
 
 def parse_scenarios(args):
@@ -25,6 +25,10 @@ def selected(name, scenarios):
 
 def task_completed(status):
     return bool(re.search(r"(?m)^state: done(?:$| ·)", status))
+
+
+def task_terminal(status):
+    return bool(re.search(r"(?m)^state: (?:done|failed|cancelled)(?:$| ·)", status))
 
 
 def write_evidence(path, record):

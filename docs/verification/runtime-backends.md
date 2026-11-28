@@ -2601,9 +2601,49 @@ No-model validation passed in the disposable Ubuntu WSL environment with the nat
 
 One supervised canary then ran with synthetic projects and the pinned runtime. It reached the supervisor-steer boundary, completed offline dependency installation, and returned through Firstmate's private Git delivery path. The harness verified the delivered commit, the unchanged canonical `main` branch, pnpm 10.26.2, the installed dependency, a worktree write, and denied read/write probes against a separate synthetic project. Its independent socket probe also passed the assertions that both the supervisor socket and loopback access were denied during either socket creation or connection.
 
-The canary command nevertheless exited with a harness assertion failure. Its final check expected `fm-crew-state.sh` output to start with `offline `, but that interface emits `state: done · source: ...`; the preceding bounded wait had already observed `state: done`, and the private-delivery and isolation assertions had passed. The lab's runtime proof JSON was not printed before this assertion and was unavailable after the command returned, so the exact per-operation errno and whether each denial occurred at creation or connect cannot be recovered from this run. The live harness now prints that proof before the lifecycle check and validates the documented status format. No second supervised attempt was made. PR #2 remains draft pending a reviewed rerun that preserves the phase-level output.
+The canary command nevertheless exited with a harness assertion failure.
+Its final check expected `fm-crew-state.sh` output to start with `offline `, but that interface emits `state: done · source: ...`.
+The preceding bounded wait had already observed `state: done`, and the private-delivery and isolation assertions had passed.
+The lab's runtime proof JSON was unavailable after the command returned, so the exact per-operation errno and whether each denial occurred at creation or connect remain unknown.
+The later [failed canary at `a84c2e7`](firstmate-supervised-canary.json) confirmed live probe targets and a publication refusal for a missing ship commit.
 
-The result distinguishes successful thread permission negotiation from task-level checks: the no-model probe only establishes compatibility, while the single supervised run's assertions exercised the worker profile. Neither test constrains the app-server process's independent OS permissions.
+The earlier compatibility probe negotiated the profile and ran standalone commands, while the supervised run exercised the profile in a model turn.
+The app-server process retains its independent OS permissions.
+
+### Deterministic worker isolation
+
+Verified on 2026-11-28 with native Codex 0.163.0 in a disposable Linux workspace on Ubuntu WSL2.
+The no-model fixture negotiates the real launcher profile, then uses standalone `command/exec` with the same filesystem policy and the app-server's effective command environment.
+Before the launcher explicitly selected core environment inheritance, the worker saw both synthetic credential-like variables, `FIRSTMATE_PROBE_TOKEN` and `DATABASE_URL`.
+Both were absent after the fix.
+
+| Check | Observed result |
+| --- | --- |
+| Assigned worktree and private Git | File read, write, commit and readback passed. Both canonical refs stayed at the seed commit. |
+| Unrelated project, Git object, canonical Git, and supervisor state and data | All host read/write controls passed. The worker saw `ENOENT` for each read and write-open. |
+| Synthetic Codex, SSH and AWS credential files | Host read/write controls passed. The worker saw `ENOENT` for each read and write-open. |
+| Live supervisor Unix socket | Socket creation succeeded. Connection was denied with `EPERM`. |
+| Live IPv4 loopback listener | Socket creation was denied with `EPERM`. |
+
+The [operation-level evidence](firstmate-isolation-runtime.json) was saved outside the disposable task before private Git verification and cleanup.
+With the pinned native executable and compatible `tasks-axi` on `PATH`, reproduce the probe and run the existing publication regressions with:
+
+```sh
+evidence=$(mktemp -d)
+python3 -B tests/fm-codex-appserver-profile-runtime.py --isolation "$(command -v codex)" "$evidence/isolation.json"
+bash tests/fm-codex-appserver.test.sh
+```
+
+The authenticated integration canary is prepared and pending review.
+On the pinned Linux worker, use a disposable setup with the native Codex executable, tmux, and treehouse on `PATH`:
+
+```sh
+FM_CODEX_APPSERVER_LIVE=1 bash tests/fm-codex-appserver-live-e2e.test.sh --scenario supervised-isolation
+```
+
+This scenario runs one prewritten check and delivers one private Git commit containing only the success marker.
+It writes the operation-level proof to a supervisor-owned temporary directory outside the lab before verifying publication and stops on terminal task failure.
+The in-turn smoke uses a synthetic Unix listener, while the deterministic probe checks the actual supervisor socket.
 
 ### JSON task-control round trip
 

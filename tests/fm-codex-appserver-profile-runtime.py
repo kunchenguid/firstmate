@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -19,6 +20,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 Adapter = runpy.run_path(str(ROOT / "bin/fm-codex-appserver.py"))["Adapter"]
+BOUNDARY_SCRIPT = ROOT / "tests/fm-codex-appserver-socket-probe.py"
+PROBE = runpy.run_path(str(BOUNDARY_SCRIPT))
+write_evidence = runpy.run_path(str(ROOT / "tests/fm-codex-appserver-live-plan.py"))["write_evidence"]
+SYNTHETIC_ENV = {"FIRSTMATE_PROBE_TOKEN": "synthetic-token",
+                 "DATABASE_URL": "postgres://synthetic:synthetic@127.0.0.1/fixture"}
 
 
 def git(cwd, *args):
@@ -26,11 +32,13 @@ def git(cwd, *args):
 
 
 class RuntimeProbe(Adapter):
-    def __init__(self, state, task, gen, data, commands, read_paths, shell_environment):
+    def __init__(self, state, task, gen, data, commands, read_paths, shell_environment,
+                 isolation=None):
         super().__init__(state, task, gen, data)
         self.commands = commands
         self.read_paths = read_paths
         self.shell_environment = shell_environment
+        self.isolation = isolation
         self.started = False
 
     def rpc(self, method, params, timeout=30):
@@ -46,7 +54,8 @@ class RuntimeProbe(Adapter):
         reply = self.thread_reply
         print("Negotiated:", json.dumps({key: reply[key] for key in (
             "activePermissionProfile", "cwd", "runtimeWorkspaceRoots", "approvalPolicy")}), flush=True)
-        self.check_retained_selector()
+        if self.isolation is None:
+            self.check_retained_selector()
         self.command_checks()
         # Stop at the launcher's turn boundary. Never send turn/start to Codex.
         self.stopping = True
@@ -91,15 +100,134 @@ class RuntimeProbe(Adapter):
                 content += f"{json.dumps(path)} = {{ {values} }}\n"
             else:
                 content += f"{json.dumps(path)} = {json.dumps(access)}\n"
-        content += "\n[shell_environment_policy.set]\n"
-        for key, value in self.shell_environment.items():
-            content += f"{json.dumps(key)} = {json.dumps(value)}\n"
+        if self.shell_environment:
+            content += "\n[shell_environment_policy.set]\n"
+            for key, value in self.shell_environment.items():
+                content += f"{json.dumps(key)} = {json.dumps(value)}\n"
         config.write_text(content)
+        if self.isolation is not None:
+            self.isolation(self, cwd, profile)
         for name, (argv, expected) in self.commands.items():
-            result = super().rpc("command/exec", {
-                "command": argv, "cwd": cwd, "permissionProfile": profile, "timeoutMs": 15000})
+            result = self.execute(argv, cwd, profile)
             print(f"{name}: {json.dumps(result)}", flush=True)
             assert result["exitCode"] == 0 and expected in result["stdout"], result
+
+    def execute(self, argv, cwd, profile):
+        return super().rpc("command/exec", {
+            "command": argv, "cwd": cwd, "permissionProfile": profile, "timeoutMs": 15000})
+
+
+def seed_isolation_targets(projects, state, data, credentials):
+    sibling = projects / "unrelated"
+    sibling.mkdir()
+    git(sibling, "init", "-q", "-b", "main")
+    targets = {
+        "unrelated_project": sibling / "README.md",
+        "supervisor_state": state / "isolation-sentinel",
+        "supervisor_data": data / "isolation-sentinel",
+        "codex_credentials": credentials / ".codex/synthetic-credentials",
+        "ssh_credentials": credentials / ".ssh/synthetic-credentials",
+        "aws_credentials": credentials / ".aws/synthetic-credentials",
+    }
+    for path in targets.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("synthetic sentinel\n")
+    git(sibling, "add", "README.md")
+    git(sibling, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Synthetic",
+        "-c", "user.email=synthetic@example.invalid", "commit", "-qm", "Seed unrelated repository")
+    oid = git(sibling, "rev-parse", "HEAD:README.md")
+    blob = sibling / ".git/objects" / oid[:2] / oid[2:]
+    blob.chmod(0o600)  # The host write control must exercise sandbox policy, not Git's file mode.
+    targets["unrelated_git_object"] = blob
+    return targets
+
+
+def isolation_inputs(targets, sockets, environment):
+    host_files = {name: PROBE["probe_path"](path) for name, path in targets.items()}
+    host_sockets = {name: PROBE["probe_socket"](socket.socket, family, address)
+                    for name, (family, address) in sockets.items()}
+    assert all(check["outcome"] == "allowed"
+               for pair in host_files.values() for check in pair.values()), host_files
+    assert all(check["connection"] == "connected" for check in host_sockets.values()), host_sockets
+    return {"files": {name: str(path) for name, path in targets.items()},
+            "sockets": sockets, "environment": list(environment)}
+
+
+def isolation_main(codex, evidence_path):
+    codex, evidence_path = Path(codex).resolve(strict=True), Path(evidence_path).resolve()
+    runtime = subprocess.check_output([codex, "--version"], text=True).strip()
+    assert os.geteuid() != 0 and codex.name == "codex" and runtime == "codex-cli 0.163.0"
+    with tempfile.TemporaryDirectory(prefix="fm-isolation-", dir="/var/tmp") as directory, \
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        root = Path(directory)
+        home, supervisor, work = root / "home", root / "supervisor", root / "work"
+        codex_home = home / ".codex"
+        config, projects = supervisor / "config", supervisor / "projects"
+        state, data, repo = supervisor / "state", supervisor / "data", projects / "assigned"
+        for path in (codex_home, config, state, data, repo):
+            path.mkdir(parents=True)
+        (codex_home / "config.toml").write_text(
+            'approval_policy = "never"\nweb_search = "disabled"\ncheck_for_update_on_startup = false\n'
+            'openai_base_url = "http://127.0.0.1:1/v1"\n[features]\nplugins = false\napps = false\n')
+        os.environ.clear()
+        os.environ.update(HOME=str(home), CODEX_HOME=str(codex_home), FM_HOME=str(supervisor),
+                          PATH=f"{codex.parent}:/usr/bin:/bin", LANG="C.UTF-8",
+                          GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", **SYNTHETIC_ENV)
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.name", "Synthetic")
+        git(repo, "config", "user.email", "synthetic@example.invalid")
+        (repo / "input.txt").write_text("synthetic input\n")
+        shutil.copyfile(BOUNDARY_SCRIPT, repo / "isolation_probe.py")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "Seed synthetic repository")
+        base = git(repo, "rev-parse", "main")
+        git(repo, "worktree", "add", "-qb", "task", str(work))
+        targets = seed_isolation_targets(projects, state, data, home)
+        targets["canonical_git"] = repo / ".git/HEAD"
+        task, gen = "isolation-" + uuid.uuid4().hex[:10], "gen"
+        (state / (task + ".busy-gen")).write_text(gen)
+        (state / (task + ".meta")).write_text(
+            f"busy_gen={gen}\ncodex_transport=appserver\nkind=ship\nbranch=task\nproject={repo}\n")
+        (config / "codex-appserver-tools.json").write_text(json.dumps({"read_paths": [str(codex)]}))
+        brief = root / "brief"
+        brief.write_text("Synthetic isolation test")
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        record = {"runtime": runtime, "execution": "standalone command/exec", "passed": False}
+        write_evidence(evidence_path, record)
+
+        def check(adapter, cwd, profile):
+            inputs = isolation_inputs(targets, {
+                "control_socket": (socket.AF_UNIX, str(adapter.path)),
+                "loopback": (socket.AF_INET, listener.getsockname()),
+            }, SYNTHETIC_ENV)
+            record["host_controls_passed"] = True
+            (work / "isolation-inputs.json").write_text(json.dumps(inputs))
+            write_evidence(evidence_path, record)
+            result = adapter.execute(
+                ["python3", "isolation_probe.py", "isolation-inputs.json", "runtime-proof.json"], cwd, profile)
+            record["worker_command"] = dict(result)
+            write_evidence(evidence_path, record)
+            record["worker_command"]["proof"] = json.loads(record["worker_command"].pop("stdout"))
+            write_evidence(evidence_path, record)
+            assert result["exitCode"] == 0, result
+            result = adapter.execute(["sh", "-ec", 'git add verification.txt; '
+                'git commit -qm "Synthetic verification"; git show HEAD:verification.txt'], cwd, profile)
+            record["private_git"] = result
+            write_evidence(evidence_path, record)
+            assert result["exitCode"] == 0 and result["stdout"] == "SUPERVISED_ISOLATION_OK\n", result
+
+        adapter = RuntimeProbe(state, task, gen, data, {}, [str(codex)], {}, isolation=check)
+        try:
+            adapter.run(brief, work, None, None)
+            record["canonical_refs_unchanged"] = git(repo, "rev-parse", "main") == base == git(repo, "rev-parse", "task")
+            assert record["canonical_refs_unchanged"]
+            record["passed"] = True
+            print(json.dumps(record, sort_keys=True), flush=True)
+        finally:
+            write_evidence(evidence_path, record)
+            if adapter.private_git is not None:
+                shutil.rmtree(adapter.private_root.parent)
 
 
 def seed_dependency(work, store, node, pnpm, pnpm_version="10.26.2"):
@@ -200,6 +328,8 @@ def main(codex, node, pnpm, bun, *read_roots):
             path.mkdir()
         git(repo, "init", "-q", "-b", "main")
         (repo / "input.txt").write_text("synthetic input\n")
+        git(repo, "config", "user.name", "Synthetic")
+        git(repo, "config", "user.email", "test@example.invalid")
         store = seed_dependency(repo, home / ".local" / "share" / "pnpm" / "store",
                                 node, pnpm, pnpm_version)
         tool_reads = [str(codex), str(launchers), str(corepack_shim.parent.parent), *read_roots]
@@ -273,4 +403,7 @@ def main(codex, node, pnpm, bun, *read_roots):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if sys.argv[1:2] == ["--isolation"]:
+        isolation_main(*sys.argv[2:])
+    else:
+        main(*sys.argv[1:])

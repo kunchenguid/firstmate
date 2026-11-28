@@ -645,7 +645,8 @@ class Adapter:
             listener.listen(4)
             listener.setblocking(False)
             command = ["codex", "app-server", "--stdio", "--disable", "hooks",
-                       "-c", 'approval_policy="never"']
+                       "-c", 'approval_policy="never"',
+                       "-c", 'shell_environment_policy.inherit="core"']
             for key, value in environment.items():
                 command.extend(("-c", f"shell_environment_policy.set.{key}={json.dumps(value, ensure_ascii=False)}"))
             self.proc = subprocess.Popen(command,
