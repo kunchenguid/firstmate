@@ -571,20 +571,6 @@ function serializedBytes(value: unknown): number {
   }
 }
 
-function sliceUtf8Prefix(value: string, maxBytes: number): string {
-  if (maxBytes <= 0) return "";
-  if (utf8Bytes(value) <= maxBytes) return value;
-  let bytes = 0;
-  let end = 0;
-  for (const codePoint of value) {
-    const codePointBytes = utf8Bytes(codePoint);
-    if (bytes + codePointBytes > maxBytes) break;
-    bytes += codePointBytes;
-    end += codePoint.length;
-  }
-  return value.slice(0, end);
-}
-
 function providerPayloadBytes(value: unknown): number {
   return utf8Bytes(JSON.stringify(value) ?? "");
 }
@@ -679,37 +665,40 @@ let compactRefreshPrefix: string | undefined;
 
 function compactRefreshContent(
   refresh: CompactRefreshState,
-  availableTokens: number,
-  encoding: { prefix: string; pointer: string; pointerBytes: number },
+  fits: (content: string) => boolean,
+  prefix: string,
+  pointer: string,
 ): { content: string; deliveredTokens: number; omitted: boolean } | undefined {
-  if (availableTokens <= 0) return undefined;
-  const { prefix, pointer, pointerBytes } = encoding;
-  const mandatory = compactLockInstruction(refresh.lockVerdict);
-  const wrapperBytes = utf8Bytes(prefix + mandatory);
-  // Sizing needs an UPPER bound on token count so we never claim to fit more
-  // than we do; UTF-8 byte length is a valid upper bound because every token
-  // encodes at least one byte.
+  const header = prefix + compactLockInstruction(refresh.lockVerdict);
   if (refresh.raw && !refresh.hardTruncated) {
-    const fullTokens = wrapperBytes + utf8Bytes(refresh.raw);
-    if (fullTokens <= availableTokens) {
-      return { content: prefix + mandatory + refresh.raw, deliveredTokens: fullTokens, omitted: false };
-    }
+    const content = header + refresh.raw;
+    if (fits(content)) return { content, deliveredTokens: utf8Bytes(content), omitted: false };
   }
-
-  if (pointerBytes > availableTokens) return undefined;
 
   const marker =
     `\n\nPI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY - the refresh contained ` +
     `${refresh.raw.length} available characters from ${refresh.observedBytes} observed output bytes. ` +
     `${compactRefreshSourceIndex()}`;
-  const fixedBytes = wrapperBytes + utf8Bytes(marker);
-  const retained = sliceUtf8Prefix(refresh.raw, Math.max(0, availableTokens - fixedBytes));
-  const content = prefix + mandatory + retained + marker;
-  const deliveredTokens = utf8Bytes(content);
-  if (deliveredTokens > availableTokens) {
-    return { content: pointer, deliveredTokens: pointerBytes, omitted: true };
+  let content = header + marker;
+  if (!fits(content)) {
+    return fits(pointer) ? { content: pointer, deliveredTokens: utf8Bytes(pointer), omitted: true } : undefined;
   }
-  return { content, deliveredTokens, omitted: true };
+  let low = 1;
+  let high = refresh.raw.length;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const next = refresh.raw.charCodeAt(middle);
+    const prior = refresh.raw.charCodeAt(middle - 1);
+    const splitsPair = prior >= 0xd800 && prior <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+    const candidate = header + refresh.raw.slice(0, splitsPair ? middle - 1 : middle) + marker;
+    if (fits(candidate)) {
+      content = candidate;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return { content, deliveredTokens: utf8Bytes(content), omitted: true };
 }
 
 function compactRefreshBudget(
@@ -969,7 +958,6 @@ export default function (pi: ExtensionAPI) {
     }
     const lockInstruction = compactLockInstruction(compactRefresh.lockVerdict);
     const pointer = compactRefreshPrefix + lockInstruction + compactRefreshPointerBody;
-    const encoding = { prefix: compactRefreshPrefix, pointer, pointerBytes: utf8Bytes(pointer) };
     const pointerRequestBytes = requestBytes(pointer) - baseTokens;
     const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, pointerRequestBytes, ctx, outputTokens, windowCeiling);
     if (!budget) {
@@ -981,22 +969,10 @@ export default function (pi: ExtensionAPI) {
     }
     const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, requested output ${outputTokens}, ` +
       `safety ${budget.safetyTokens}, window ${budget.contextWindow}`;
-    let availableContent = budget.availableTokens;
-    let bounded = lockInstruction && pointerRequestBytes > availableContent
+    const fits = (content: string) => requestBytes(content) <= baseTokens + budget.availableTokens;
+    const bounded = lockInstruction && !fits(pointer)
       ? undefined
-      : compactRefreshContent(compactRefresh, availableContent, encoding);
-    while (bounded) {
-      const excess = requestBytes(bounded.content) - baseTokens - budget.availableTokens;
-      if (excess <= 0) break;
-      availableContent = Math.min(availableContent, bounded.deliveredTokens) - excess;
-      if (availableContent < encoding.pointerBytes) {
-        bounded = requestBytes(encoding.pointer) <= baseTokens + budget.availableTokens
-          ? { content: encoding.pointer, deliveredTokens: encoding.pointerBytes, omitted: true }
-          : undefined;
-        break;
-      }
-      bounded = compactRefreshContent(compactRefresh, availableContent, encoding);
-    }
+      : compactRefreshContent(compactRefresh, fits, compactRefreshPrefix, pointer);
     if (!bounded) {
       warn(ctx,
         `Firstmate SUPPRESSED its entire post-compaction refresh: only ${budget.availableTokens} safe bytes remained ` +

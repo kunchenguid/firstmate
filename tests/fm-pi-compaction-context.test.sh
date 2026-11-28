@@ -402,6 +402,17 @@ mapfile -t overflow_paths < <(make_project overflow 1000 on)
 overflow_project=${overflow_paths[0]}
 overflow_home=${overflow_paths[1]}
 printf '%s\n' '{"compaction":{"enabled":true,"reserveTokens":1024,"keepRecentTokens":3000}}' > "$overflow_project/.pi/settings.json"
+cat > "$overflow_project/.pi/extensions/report-settled.ts" <<'TS'
+import { writeFileSync } from "node:fs";
+export default function (pi) {
+  pi.on("agent_end", ({ messages }) => {
+    if (messages.some((message) => message.role === "assistant" &&
+      message.content.some((block) => block.type === "text" && block.text === "OVERFLOW_RETRY_OK"))) {
+      writeFileSync(`${process.env.FM_HOME}/state/.test-overflow-settled`, "");
+    }
+  });
+}
+TS
 start_pi overflow "$overflow_project" "$overflow_home" diag-byte-model
 overflow_history=$(printf '%45000s' '' | tr ' ' X)
 printf 'OVERFLOW_SEED %s' "$overflow_history" | tmux -f /dev/null -S "$SOCKET" load-buffer -b overflow-history - \
@@ -415,8 +426,20 @@ printf '%s\n' 250000 > "$overflow_home/state/.test-digest-bytes"
 overflow_padding=$(printf '%9000s' '' | tr ' ' X)
 send_line overflow "OVERFLOW_RETRY $overflow_padding"
 wait_for_text overflow OVERFLOW_RETRY_OK || fail "overflow: Pi did not retry the rejected request"
-sleep 1
-python3 - "$REQUEST_LOG" <<'PY' || fail "overflow: unexpected provider requests or refresh delivery"
+for ((attempt = 0; attempt < 240; attempt++)); do
+  [ ! -e "$overflow_home/state/.test-overflow-settled" ] || break
+  sleep 0.25
+done
+[ -e "$overflow_home/state/.test-overflow-settled" ] || fail "overflow: retry did not settle"
+send_line overflow /quit
+for ((attempt = 0; attempt < 240; attempt++)); do
+  tmux -f /dev/null -S "$SOCKET" has-session -t overflow 2>/dev/null || break
+  sleep 0.25
+done
+if tmux -f /dev/null -S "$SOCKET" has-session -t overflow 2>/dev/null; then
+  fail "overflow: settled session did not exit"
+fi
+python3 - "$REQUEST_LOG" "$AGENT_DIR/sessions" <<'PY' || fail "overflow: unexpected provider requests or persisted turns"
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as log:
     rows = [json.loads(line) for line in log]
@@ -428,6 +451,37 @@ assert normal[1]["overflow_turns"] == normal[-1]["overflow_turns"] == 1, rows
 assert not rows[1]["current_instructions"] and not rows[1]["truncated_refresh"], rows
 assert rows[-1]["refresh_count"] == 1 and rows[-1]["truncated_refresh"], rows
 assert rows[-1]["current_instructions"], rows
+from pathlib import Path
+
+def text(message):
+    content = message["content"]
+    if isinstance(content, str):
+        return content
+    return "".join(part["text"] for part in content if part["type"] == "text")
+
+sessions = []
+for path in Path(sys.argv[2]).rglob("*.jsonl"):
+    with path.open(encoding="utf-8") as stream:
+        entries = [json.loads(line) for line in stream]
+    if any(entry["type"] == "message" and entry["message"]["role"] == "user"
+           and text(entry["message"]).startswith("OVERFLOW_SEED ") for entry in entries):
+        sessions.append(entries)
+assert len(sessions) == 1, len(sessions)
+entries = sessions[0]
+turns = [entry["message"] for entry in entries if entry["type"] == "message"
+         and entry["message"]["role"] in ("user", "custom")]
+assert [text(turn) for turn in turns if turn["role"] == "user"] == [
+    "OVERFLOW_SEED " + "X" * 45000, "OVERFLOW_RETRY " + "X" * 9000
+], [(turn["role"], text(turn)[:80]) for turn in turns]
+custom_turns = [entry for entry in entries if entry["type"] == "custom_message" or
+                (entry["type"] == "message" and entry["message"]["role"] == "custom")]
+assert len(custom_turns) == 1, [entry["type"] for entry in custom_turns]
+startup = custom_turns[0].get("message", custom_turns[0])
+assert startup["customType"] == "firstmate-sessionstart-nudge", startup["customType"]
+assert "AGENTS_MARKER=initial" in text(startup) and "AGENTS_MARKER=current" not in text(startup)
+assert sum(entry["type"] == "custom" and entry.get("customType") == "firstmate-post-compact-refresh"
+           for entry in entries) == 1
+
 PY
 [ "$(grep -Fc -- '--source compact --pi-prerequisite' "$overflow_home/state/.test-sessionstart-sources")" -eq 1 ] \
   || fail "overflow: expected one compact event"

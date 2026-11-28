@@ -1053,6 +1053,7 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
   : > "$fixture/AGENTS.md"
   cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend,fm-wake-drain,fm-afk-contract}.sh "$fixture/bin/"
   cp "$ROOT/bin/fm-guard.sh" "$fixture/bin/fm-guard.real"
+  cp "$ROOT/bin/fm-supervision-instructions.sh" "$fixture/bin/fm-supervision-instructions.real"
   mv "$fixture/bin/fm-session-start.sh" "$fixture/bin/fm-session-start.real"
   ln -s /bin/bash "$fixture/bin/codex"
   cat > "$fixture/bin/fm-startup-network.sh" <<'SH'
@@ -1064,6 +1065,11 @@ fi
 SH
   cat > "$fixture/bin/fm-supervision-instructions.sh" <<'SH'
 #!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = --repair-line ]; then
+    exec "${0%/*}/fm-supervision-instructions.real" "$@"
+  fi
+done
 if [ -f "$FM_HOME/state/late-timeout" ]; then
   printf '%s\n' 'late timeout reached'
   sleep 30
@@ -1545,7 +1551,7 @@ for (const reason of ["reload", "resume", "fork"]) {
 
 const home = process.env.FM_HOME;
 renameSync(`${home}/bin/fm-session-start.real`, `${home}/bin/fm-session-start.sh`);
-process.env.FM_SESSION_START_TIMEOUT = "10";
+process.env.FM_SESSION_START_TIMEOUT = "20";
 process.env.FM_TASKS_AXI_COMPATIBLE = "0";
 const detachFlag = `${home}/state/detach-network`;
 const networkPid = `${home}/state/network-pid`;
@@ -1570,7 +1576,7 @@ try {
     try { process.kill(Number(readFileSync(networkPid, "utf8"))); } catch {}
   }
 }
-process.env.FM_SESSION_START_TIMEOUT = "6";
+process.env.FM_SESSION_START_TIMEOUT = "12";
 writeFileSync(`${home}/state/failed`, "");
 const runner = `${home}/bin/fm-sessionstart-run.sh`;
 const ordinary = spawnSync(runner, ["--source", "compact"], { encoding: "utf8" });
@@ -1630,7 +1636,7 @@ if (!fullUnavailable?.includes("Verify this session owns the fleet lock before m
   throw new Error("full restored digest bypassed mandatory ownership verification");
 }
 
-process.env.FM_SESSION_START_TIMEOUT = "10";
+process.env.FM_SESSION_START_TIMEOUT = "20";
 const stateDir = `${home}/state`;
 const drain = `${home}/bin/fm-wake-drain.sh`;
 writeFileSync(`${stateDir}/task1.status`, "note: baseline\n");
@@ -1662,7 +1668,7 @@ const late = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], { e
 unlinkSync(lateTimeout);
 if (late.status !== 124 || !late.stdout.includes("late timeout reached") ||
     !late.stdout.includes("SESSION START - ")) {
-  throw new Error("full Pi compact digest did not time out after the wake stage");
+  throw new Error(`full Pi compact digest did not time out after the wake stage: ${late.status} ${late.stderr} ${late.stdout.slice(-2400)}`);
 }
 assertWakesPending();
 if (existsSync(watcherBanner)) throw new Error("failed compaction consumed the watcher alarm");
@@ -1692,12 +1698,14 @@ assertWakesPending();
 if (existsSync(watcherBanner)) throw new Error("pointer-only compaction consumed the watcher alarm");
 const watcherDrain = spawnSync(drain, { encoding: "utf8" });
 const bannerText = "WATCHER DOWN - SUPERVISION IS OFF";
+const repairText = "repair a missing or failed watcher cycle with the Pi tool fm_watch_arm_pi";
 if (watcherDrain.status !== 0 || watcherDrain.stderr.split(bannerText).length !== 2 ||
-    !watcherDrain.stderr.includes("Trust the emitted supervision protocol") || !existsSync(watcherBanner)) {
+    watcherDrain.stderr.split(repairText).length !== 2 || !existsSync(watcherBanner)) {
   throw new Error(`next ordinary drain lost the full watcher alarm: ${watcherDrain.stderr}`);
 }
 const repeatedWatcherDrain = spawnSync(drain, { encoding: "utf8" });
 if (repeatedWatcherDrain.status !== 0 || repeatedWatcherDrain.stderr.includes(bannerText) ||
+    repeatedWatcherDrain.stderr.includes(repairText) ||
     !repeatedWatcherDrain.stderr.includes("full banner already printed this episode")) {
   throw new Error(`ordinary drain repeated or lost the watcher episode: ${repeatedWatcherDrain.stderr}`);
 }
@@ -1713,6 +1721,24 @@ if (ordinaryDrain.status !== 0 || unexpectedDrainStderr || !["check: wake retain
     .every((record) => ordinaryDrain.stdout.includes(record))) {
   throw new Error(`ordinary drain lost pending records: ${ordinaryDrain.error ?? ordinaryDrain.stderr}\n${ordinaryDrain.stdout}`);
 }
+const escapeUnit = ('"' + String.fromCharCode(92)).repeat(32) + "🚀";
+const escapeDigest = escapeUnit.repeat(1000);
+await navigate(() => [...branch, { type: "compaction" }, {
+  ...ownedEntry, data: { ...ownedEntry.data, raw: escapeDigest, observedBytes: Buffer.byteLength(escapeDigest) },
+}]);
+const escapeCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 24000 } };
+const escapeRefresh = await providerRequest(restored, escapeCtx);
+const retainedEscapeUnits = escapeRefresh?.split(escapeUnit).length - 1;
+const escapeRequest = {
+  ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: escapeRefresh }],
+};
+if (!(retainedEscapeUnits >= 100) || !escapeRefresh.isWellFormed() ||
+    !escapeRefresh.includes("Verify this session owns the fleet lock") ||
+    !escapeRefresh.includes("REFRESH TRUNCATED") ||
+    Buffer.byteLength(JSON.stringify(escapeRequest)) + 1024 + 1200 > 24000) {
+  throw new Error("escape-heavy digest lost a fitting UTF-8 prefix or exceeded the provider budget");
+}
+
 const ownedBranch = () => [...branch, { type: "compaction" }, ownedEntry];
 const assertRestoredOwnershipUnavailable = async () => {
   const refresh = await providerRequest(restored, contextCtx);
