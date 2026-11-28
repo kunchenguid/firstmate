@@ -598,41 +598,43 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
 function compactRefreshSourceIndex(): string {
   return (
     `Read ${root}/AGENTS.md completely before acting on omitted instructions. ` +
-    `Inspect only the needed durable sources named in the retained index under ${fmHome}/data and ${fmHome}/state; do not infer omitted state.`
+    `If omitted, read captain.md, captain-shared.md, and learnings.md under ${fmHome}/data.`
   );
 }
+
+const compactRefreshPointerBody = `POST-COMPACTION REFRESH OMITTED FOR CONTEXT SAFETY. ${compactRefreshSourceIndex()}`;
+let compactRefreshEncoding: { prefix: string; pointer: string; pointerBytes: number } | undefined;
 
 function compactRefreshContent(
   refresh: CompactRefreshState,
   availableTokens: number,
-  minimalContent: string,
-  minimalTokens: number,
+  encoding: NonNullable<typeof compactRefreshEncoding>,
 ): { content: string; deliveredTokens: number; omitted: boolean } | undefined {
   if (availableTokens <= 0) return undefined;
-  const fullContent = refresh.raw && !refresh.hardTruncated
-    ? encodeFirstmateOperationalInput("session-start", refresh.raw)
-    : "";
+  const { prefix, pointer, pointerBytes } = encoding;
+  const wrapperBytes = utf8Bytes(prefix);
   // Sizing needs an UPPER bound on token count so we never claim to fit more
   // than we do; UTF-8 byte length is a valid upper bound because every token
   // encodes at least one byte.
-  const fullTokens = utf8Bytes(fullContent);
-  if (fullContent && fullTokens <= availableTokens) {
-    return { content: fullContent, deliveredTokens: fullTokens, omitted: false };
+  if (refresh.raw && !refresh.hardTruncated) {
+    const fullTokens = wrapperBytes + utf8Bytes(refresh.raw);
+    if (fullTokens <= availableTokens) {
+      return { content: prefix + refresh.raw, deliveredTokens: fullTokens, omitted: false };
+    }
   }
 
-  if (minimalTokens > availableTokens) return undefined;
+  if (pointerBytes > availableTokens) return undefined;
 
   const marker =
     `\n\nPI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY - the refresh contained ` +
     `${refresh.raw.length} available characters from ${refresh.observedBytes} observed output bytes. ` +
     `${compactRefreshSourceIndex()}`;
-  const wrapperBytes = utf8Bytes(encodeFirstmateOperationalInput("session-start", "x")) - 1;
   const fixedBytes = wrapperBytes + utf8Bytes(marker);
   const retained = sliceUtf8Prefix(refresh.raw, Math.max(0, availableTokens - fixedBytes));
-  const content = encodeFirstmateOperationalInput("session-start", `${retained}${marker}`);
+  const content = prefix + retained + marker;
   const deliveredTokens = utf8Bytes(content);
   if (deliveredTokens > availableTokens) {
-    return { content: minimalContent, deliveredTokens: minimalTokens, omitted: true };
+    return { content: pointer, deliveredTokens: pointerBytes, omitted: true };
   }
   return { content, deliveredTokens, omitted: true };
 }
@@ -881,40 +883,39 @@ export default function (pi: ExtensionAPI) {
     const extraBytes = includesSystem
       ? (event.messages[0]?.role === "system" ? 0 : undefined)
       : legacyActiveToolBytes(pi);
-    if (extraBytes === undefined || messageBytes === 0) {
+    const effectivePrompt = ctx.getSystemPrompt?.();
+    if (extraBytes === undefined || messageBytes === 0 || typeof effectivePrompt !== "string") {
       warn(
         `Firstmate SUPPRESSED its post-compaction refresh because the effective prompt and tools could not be measured ` +
         `(rebuilt transcript ${messageBytes} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}). ${readInstructions}`,
       );
       return;
     }
-    const baseTokens = messageBytes + extraBytes + (includesSystem ? 0 : utf8Bytes(ctx.getSystemPrompt?.() ?? ""));
-    let minimalContent: string;
-    try {
-      minimalContent = encodeFirstmateOperationalInput(
-        "session-start",
-        `POST-COMPACTION REFRESH OMITTED FOR CONTEXT SAFETY. ${compactRefreshSourceIndex()}`,
-      );
-    } catch {
-      warn(`Firstmate SUPPRESSED its post-compaction refresh because it could not encode the instruction pointer. ${readInstructions}`);
-      return;
+    const baseTokens = messageBytes + extraBytes + utf8Bytes(effectivePrompt);
+    if (!compactRefreshEncoding) {
+      try {
+        const pointer = encodeFirstmateOperationalInput("session-start", compactRefreshPointerBody);
+        compactRefreshEncoding = {
+          prefix: pointer.slice(0, pointer.length - compactRefreshPointerBody.length),
+          pointer,
+          pointerBytes: utf8Bytes(pointer),
+        };
+      } catch {
+        warn(`Firstmate SUPPRESSED its post-compaction refresh because it could not encode the instruction pointer. ${readInstructions}`);
+        return;
+      }
     }
-    const pointerBytes = utf8Bytes(minimalContent);
-    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, pointerBytes, ctx);
+    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, compactRefreshEncoding.pointerBytes, ctx);
     if (!budget) {
-      warn(`Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window. ${readInstructions}`);
+      warn(
+        `Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window ` +
+        `(base context conservatively over-reserved at ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`,
+      );
       return;
     }
     const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, ` +
       `safety ${budget.safetyTokens}, window ${budget.contextWindow}`;
-    let bounded: ReturnType<typeof compactRefreshContent>;
-    try {
-      bounded = compactRefreshContent(compactRefresh, budget.availableTokens, minimalContent, pointerBytes);
-    } catch {
-      if (pointerBytes <= budget.availableTokens) {
-        bounded = { content: minimalContent, deliveredTokens: pointerBytes, omitted: true };
-      }
-    }
+    const bounded = compactRefreshContent(compactRefresh, budget.availableTokens, compactRefreshEncoding);
     if (!bounded) {
       warn(
         `Firstmate SUPPRESSED its entire post-compaction refresh: only ${budget.availableTokens} safe bytes remained ` +
@@ -925,7 +926,7 @@ export default function (pi: ExtensionAPI) {
     if (bounded.omitted) {
       warn(
         `Firstmate TRUNCATED its post-compaction refresh to ${bounded.deliveredTokens} of ${budget.availableTokens} safe bytes ` +
-        `(${figures}). Omitted instructions remain readable at ${root}/AGENTS.md and the durable sources named in the retained index.`,
+        `(${figures}). ${compactRefreshSourceIndex()}`,
       );
     } else {
       compactRefreshNotice = "";

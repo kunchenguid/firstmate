@@ -318,7 +318,7 @@ An intentionally ineligible or cancelled result clears the refresh and writes no
 If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
 Every later provider request receives that refresh ephemerally through Pi's request-context events, including an overflow retry, so delivery neither queues a continuation nor accumulates in session history.
 The selected model's context window and effective compaction reserve set the outer budget.
-When Pi exposes the full request transcript, the extension counts its system messages and effective tool declarations.
+When Pi exposes the full request transcript, the extension counts its system messages and effective tool declarations and also reserves the effective system prompt exposed for the active run.
 For a virtual selection with an unresolved physical window, it suppresses the refresh and reports the measured context and catalog window.
 On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
 The extension sizes each delivered refresh against a UTF-8 byte count, a valid upper bound on its token count since every token encodes at least one byte.

@@ -1126,8 +1126,12 @@ await first.handlers.get("context")(contextEvent, warningCtx);
 await first.handlers.get("context")(contextEvent, warningCtx);
 await first.handlers.get("context")(contextEvent, { ...warningCtx, getSystemPrompt: () => "larger".repeat(1000) });
 await first.handlers.get("context")(contextEvent, { ...warningCtx, model: undefined });
-if (budgetNotices.length !== 3 || budgetNotices.some(([, level]) => level !== "warning") ||
-    budgetNotices[0][0] === budgetNotices[1][0] || !budgetNotices[2][0].includes("no usable model context window")) {
+await first.handlers.get("context")(contextEvent, {
+  ...warningCtx, model: undefined, getSystemPrompt: () => "larger".repeat(1000),
+});
+if (budgetNotices.length !== 4 || budgetNotices.some(([, level]) => level !== "warning") ||
+    budgetNotices[0][0] === budgetNotices[1][0] || budgetNotices[2][0] === budgetNotices[3][0] ||
+    !budgetNotices.slice(2).every(([notice]) => notice.includes("window unavailable, headroom unavailable"))) {
   throw new Error("suppression warnings did not track changing figures and unavailable budgets");
 }
 
@@ -1141,7 +1145,7 @@ if (stderrNotices.length !== 2 || stderrNotices.some((notice, index) => notice !
 }
 
 const modernCtx = {
-  ...warningCtx, model: contextCtx.model,
+  ...warningCtx, model: contextCtx.model, getSystemPrompt: () => "forced".repeat(2000),
   sessionManager: { buildSessionProjection() {} },
 };
 const fullContext = {
@@ -1156,8 +1160,8 @@ if (await first.handlers.get("context")(contextEvent, modernCtx)) {
 }
 const modernResult = await first.handlers.get("context_with_system")(fullContext, modernCtx);
 if (modernResult?.messages.at(-1)?.details.budget.baseTokens <
-    Buffer.byteLength(JSON.stringify(fullContext.messages), "utf8") || !modernResult) {
-  throw new Error("refresh budget excluded the expanded tool declaration");
+    Buffer.byteLength(JSON.stringify(fullContext.messages) + modernCtx.getSystemPrompt(), "utf8") || !modernResult) {
+  throw new Error("refresh budget excluded the expanded tool declaration or effective prompt");
 }
 const routedCtx = { ...modernCtx, model: { api: "pi-virtual", contextWindow: 131072 } };
 if (await first.handlers.get("context_with_system")(fullContext, routedCtx) ||
@@ -1230,7 +1234,8 @@ if (first.entries.length !== 2 || first.entries[1].data.raw !== "") {
 }
 if (!notices.some(([, level]) => level === "warning")) throw new Error("eligible failure lost its warning");
 const fallback = await first.handlers.get("context")(contextEvent, contextCtx);
-if (!fallback?.messages[1]?.content.includes("/AGENTS.md completely")) {
+if (!fallback?.messages[1]?.content.includes("/AGENTS.md completely") ||
+    !fallback.messages[1].content.includes("captain.md, captain-shared.md, and learnings.md")) {
   throw new Error("eligible failure lost its model-readable fallback");
 }
 unlinkSync(`${process.env.FM_HOME}/state/failed`);

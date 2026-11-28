@@ -118,6 +118,10 @@ class Handler(BaseHTTPRequestHandler):
             "bounded_next": "BOUNDED_NEXT" in joined,
             "current_instructions": "AGENTS_MARKER=current" in joined,
             "refresh_count": len(refreshes),
+            "forced_prompt": any(
+                message["role"] in ("system", "developer") and text == "F" * 16000
+                for message, text in zip(messages, texts)
+            ),
             "complete_bounded_refresh": bounded_fixture in refreshes,
             "truncated_refresh": "PI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY" in joined,
         }
@@ -431,6 +435,13 @@ tmux -L "$SOCKET" kill-session -t bounded >/dev/null 2>&1 || true
 mapfile -t byte_paths < <(make_project byte 50000 off)
 byte_project=${byte_paths[0]}
 byte_home=${byte_paths[1]}
+cat > "$byte_project/.pi/extensions/force-prompt.ts" <<'TS'
+export default function (pi) {
+  pi.on("before_agent_start", (event) => {
+    if (event.prompt === "BOUNDED_NEXT2") return { systemPrompt: "F".repeat(16000) };
+  });
+}
+TS
 start_pi byte "$byte_project" "$byte_home" diag-byte-model
 send_line byte BOUNDED_SEED
 wait_for_text byte BOUNDED_SEED_OK || fail "byte: seed turn did not finish"
@@ -456,6 +467,7 @@ pass "real Pi next prompt survives a selected model enforcing one token per UTF-
 # guards that accumulation, now that no subtraction step exists to test.
 send_line byte BOUNDED_NEXT2
 wait_for_text byte BOUNDED_NEXT2_OK || fail "byte: second prompt failed against UTF-8 byte hard limit"
+[ "$(last_normal_field forced_prompt)" = true ] || fail "byte: second prompt did not receive the forced system prompt"
 [ "$(last_normal_field byte_model)" = true ] || fail "byte: second prompt lost the adversarial model selection"
 [ "$(last_normal_field current_instructions)" = true ] || fail "byte: second prompt did not receive current instructions"
 [ "$(last_normal_field refresh_count)" = 1 ] || fail "byte: second prompt did not receive exactly one refresh envelope"
