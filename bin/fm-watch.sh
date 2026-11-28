@@ -439,7 +439,7 @@ STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provabl
 # the crew declared the wait itself, which takes the long pause cadence instead.
 # Set generously above any legitimate interval without observable progress,
 # including silent long tool calls, builds, or test runs.
-BUSY_TURN_MAX_SECS=${FM_BUSY_TURN_MAX_SECS:-3600}
+BUSY_TURN_MAX_SECS=$(fm_busy_turn_max_secs)
 # Optional foreground Pi model observation. Invalid/unset/zero stays off; a
 # current stream silent past this many seconds crosses BUSY_TURN_MAX_SECS early
 # and names that silence in its escalation reason.
