@@ -2529,8 +2529,20 @@ done
 rm "$dir/state/.afk"
 pass "continuous input uses the existing Stop generation and preserves away/quiet ownership"
 
-# A queue lock that stays busy past the handoff bound skips only the receipt:
-# the rewake still commits, so the idle captain gets the handling turn.
+# Drain and acknowledge the fixture queue as a non-session actor.
+ack_queued_input() {
+  local dir=$1 seq gen
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" "$ROOT/bin/fm-wake-drain.sh" > "$dir/drain.out" 2> "$dir/drain.err" \
+    || fail "drain of queued input failed: $(cat "$dir/drain.err")"
+  seq=$(awk -F '\t' 'NF == 5 {print $2}' "$dir/drain.out" | tail -1)
+  gen=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation //p' "$dir/drain.err")
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" "$ROOT/bin/fm-wake-drain.sh" --ack-through "$seq" --recovery-generation "$gen" \
+    || fail "acknowledgement of queued input failed"
+}
+
+# A queue lock that stays busy past the handoff bound defers only the receipt:
+# the rewake still commits, so the idle captain gets the handling turn, and the
+# next queue acknowledgement records the committed generation's handoff.
 dir=$(make_primary_dir "$TMP_ROOT/subscribed-input-busy-lock")
 printf 'v1\n' > "$dir/state/.captain-input"
 printf '1\t1\tcheck\tinbox:busy-1\tcheck: captain inbox note busy-1\n' > "$dir/state/.wake-queue"
@@ -2557,9 +2569,13 @@ wait "$busy_holder" || fail "could not release the wake-queue lock"
 expect_code 2 "$status" "a busy queue lock must not cancel the subscribed rewake"
 assert_contains "$output" "firstmate watcher wake" "busy queue lock must still present the native wake"
 assert_contains "$(cat "$busy_dir/state/.claude-autoarm-epoch")" "outcome=rewake" "busy queue lock must still commit the rewake"
-assert_absent "$busy_dir/state/.input-handoff/busy-1" "busy queue lock skips only the handoff receipt"
+assert_absent "$busy_dir/state/.input-handoff/busy-1" "busy queue lock defers the handoff receipt"
 assert_contains "$(cat "$busy_dir/state/.wake-queue")" busy-1 "busy queue lock preserves queued input"
-pass "a busy queue lock skips the input handoff receipt without cancelling the rewake"
+ack_queued_input "$busy_dir"
+assert_present "$busy_dir/state/.input-handoff/busy-1" "released queue lock records the deferred handoff"
+assert_contains "$(cat "$busy_dir/state/.input-handoff/busy-1")" fixture-generation "deferred handoff keeps the committed recovery generation"
+assert_equals "" "$(cat "$busy_dir/state/.wake-queue")" "acknowledgement retires the input row"
+pass "a busy queue lock defers the input handoff receipt without cancelling the rewake"
 
 # A failed receipt write must also leave the native rewake intact.
 dir=$(make_primary_dir "$TMP_ROOT/subscribed-input-write-failure")
@@ -2572,9 +2588,14 @@ output=$(run_autoarm "$dir") || status=$?
 expect_code 2 "$status" "a failed handoff write must not cancel the subscribed rewake"
 assert_contains "$output" "firstmate watcher wake" "failed handoff write must still present the native wake"
 assert_contains "$(cat "$dir/state/.claude-autoarm-epoch")" "outcome=rewake" "failed handoff write must still commit the rewake"
-assert_absent "$dir/state/.input-handoff/write-1" "failed handoff write creates no receipt"
+assert_absent "$dir/state/.input-handoff/write-1" "failed handoff write creates no receipt yet"
 assert_contains "$(cat "$dir/state/.wake-queue")" write-1 "failed handoff write preserves queued input"
-pass "a failed handoff write does not cancel the rewake"
+rmdir "$dir/state/.input-handoff/write-1.tmp"
+ack_queued_input "$dir"
+assert_present "$dir/state/.input-handoff/write-1" "repaired write records the deferred handoff"
+assert_contains "$(cat "$dir/state/.input-handoff/write-1")" fixture-generation "deferred handoff keeps the committed recovery generation"
+assert_equals "" "$(cat "$dir/state/.wake-queue")" "acknowledgement retires the input row"
+pass "a failed handoff write does not cancel the rewake and is recorded after repair"
 
 TMP_ROOT="$TMP_ROOT/input-matrix"
 mkdir -p "$TMP_ROOT"
