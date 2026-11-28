@@ -1209,8 +1209,8 @@ for (const api of ["azure-openai-responses", "openai-completions"]) {
     return response.input ?? response.messages.find((message) => message.role === "user")?.content;
   };
   if (await getAzureResponse("unrelated")) throw new Error("unverified Azure deployment received a refresh");
-  const azure = await getAzureResponse("deployment");
-  if (process.env.PI_FIXTURE_ENTRY && (!azure.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+  const azure = await getAzureResponse(api === "openai-completions" ? "catalog" : "deployment");
+  if ((api === "openai-completions" || process.env.PI_FIXTURE_ENTRY) && (!azure?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
       Buffer.byteLength(azure) + 4000 + 8192 + Math.ceil(65536 * 0.05) > 65536)) {
     throw new Error("resolved Azure deployment did not receive an output-budgeted refresh");
   }
@@ -1241,6 +1241,22 @@ const conversation = await providerHook({
 if (conversation.input !== "original\n" || conversation.conversation.id !== "stored-history" ||
     !stderrNotices.at(-1)?.includes("window unavailable, headroom unavailable")) {
   throw new Error("server-held Responses history did not suppress the refresh with a diagnostic");
+}
+for (const [ctx, field, part] of [
+  [responsesCtx, "input", { type: "input_image", file_id: "file-image" }],
+  [contextCtx, "messages", { type: "image_url", image_url: { url: "https://example.invalid/image" } }],
+  [contextCtx, "messages", { type: "document", source: { type: "url", url: "https://example.invalid/file" } }],
+]) {
+  await first.handlers.get("context")(contextEvent, ctx);
+  const result = await providerHook({ payload: {
+    model: ctx.model.id, [field]: [
+      { role: "user", content: [part] },
+      { role: "user", content: marker },
+    ],
+  } }, ctx);
+  if (result[field].length !== 1 || !stderrNotices.at(-1)?.includes("headroom unavailable")) {
+    throw new Error("remote media or file reference did not suppress the refresh");
+  }
 }
 const decideWarm = first.handlers.get("cache_warming_decision");
 if ((await decideWarm({ action: "warm" }, contextCtx))?.action !== "stop") {

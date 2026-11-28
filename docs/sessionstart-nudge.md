@@ -324,6 +324,8 @@ Provider requests that reference server-held history omit the refresh because th
 Pi's cache-warming decision hook stops replays while a refresh is active because it cannot identify the exact bounded refresh from the original request.
 For supported payload formats, the extension replaces a request-local slot at `before_provider_request` using the prompt, messages, and tool declarations visible to that handler.
 Provider handlers that run afterward can still change the payload beyond that measurement.
+Earlier third-party handlers can relocate or copy the staged marker outside the supported adapter transforms.
+The extension strips displaced markers and inserts the refresh only at user priority.
 Other provider formats use bounded injection in Pi’s context events for directly selected models.
 The fallback measures the transcript available at that event, and later context handlers can change it beyond that measurement.
 The extension suppresses refreshes when the routed model window cannot be established.

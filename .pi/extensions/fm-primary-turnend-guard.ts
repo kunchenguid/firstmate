@@ -996,6 +996,7 @@ export default function (pi: ExtensionAPI) {
     } | undefined;
     const field = Array.isArray(payload?.messages) ? "messages" : "input";
     const messages = payload?.[field];
+    // Earlier third-party handlers can relocate the slot. Replacement stays at user priority.
     const rewrite = (items: ProviderMessage[] | string, replacement: string) => {
       let found = false;
       const rewriteText = (value: string, userSlot = true): string => {
@@ -1052,17 +1053,28 @@ export default function (pi: ExtensionAPI) {
       return cleaned;
     }
     const refresh = compactRefresh;
-    const destination = await refreshDestination(ctx.model);
+    const model = ctx.model;
+    const azureChat = model?.provider === "azure" && model.api === "openai-completions";
+    const destination = azureChat && payload.model === model.id ? model.id : await refreshDestination(model);
     if (compactRefresh !== refresh) return cleaned;
     const remoteItem = (item: unknown): boolean => {
+      if (Array.isArray(item)) return item.some(remoteItem);
       if (!item || typeof item !== "object") return false;
-      const part = item as { type?: string; file_id?: string; file_url?: string; content?: unknown };
-      return part.type === "item_reference" ||
-        ((part.type === "input_file" || part.type === "file") && Boolean(part.file_id || part.file_url)) ||
-        (Array.isArray(part.content) && part.content.some(remoteItem));
+      const part = item as Record<string, unknown>;
+      const remoteUrl = (value: unknown): boolean => typeof value === "string" && value.length > 0 &&
+        !value.startsWith("data:");
+      const source = part.source as Record<string, unknown> | undefined;
+      const imageUrl = part.image_url as { url?: unknown } | string | undefined;
+      const file = part.file as { file_id?: unknown; file_url?: unknown } | undefined;
+      return part.type === "item_reference" || Boolean(part.file_id || file?.file_id) ||
+        remoteUrl(part.file_url) || remoteUrl(file?.file_url) ||
+        remoteUrl(typeof imageUrl === "string" ? imageUrl : imageUrl?.url) ||
+        remoteUrl(part.audio_url) || remoteUrl(part.video_url) ||
+        Boolean(source?.file_id || (source?.type === "url" && source.url)) ||
+        remoteItem(part.content);
     };
     if (!destination || payload.model !== destination || payload.previous_response_id || payload.conversation ||
-        payload.prompt || (Array.isArray(input) && input.some(remoteItem))) {
+        payload.prompt || remoteItem(payload.messages) || remoteItem(payload.input) || remoteItem(payload.system)) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
         `(measured base ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`);
       return cleaned;
