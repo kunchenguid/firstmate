@@ -97,6 +97,7 @@ afk changes how the captain is informed and what happens at a captain-owned deci
 Empty words are an empty away mandate, not a hold: standing authority the captain already recorded - queued work whose holds, blockers, and date gates cleared, a project's standing merge permission - proceeds as attended.
 A PR ready for merge keeps the merge authority from `AGENTS.md` section 7, and a needs-decision finding keeps the `ask-user-authority` policy; anything requiring the captain still waits for the captain's explicit word.
 While the away-posture record exists, any pull request green at its live head may merge under away authority; which one the captain's words meant is the away session's reading, a project's standing merge permission (its `yolo` posture, `AGENTS.md` section 7, recorded in the task record) merges its green, in-scope pull request whether or not the words name it, and a merge neither calls for holds for the return.
+A GitHub merge while away also needs this account's live permission to merge in that repository, and `fm-pr-merge.sh` refuses without calling merge when it cannot prove that.
 Away authority never releases a captain hold, and it expires when the away record is archived.
 `--allow-red`, `--allow-missing`, and `--allow-no-pipeline` remain attended-only and are refused while the away record exists.
 A merge under away authority must be synchronous; `fm-pr-merge.sh` refuses auto-merge and any GitHub queue state that cannot prove an immediate merge while the away record exists.
