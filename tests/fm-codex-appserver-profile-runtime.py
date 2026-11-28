@@ -46,10 +46,32 @@ class RuntimeProbe(Adapter):
         reply = self.thread_reply
         print("Negotiated:", json.dumps({key: reply[key] for key in (
             "activePermissionProfile", "cwd", "runtimeWorkspaceRoots", "approvalPolicy")}), flush=True)
+        self.check_retained_selector()
         self.command_checks()
         # Stop at the launcher's turn boundary. Never send turn/start to Codex.
         self.stopping = True
         return {"turn": {"id": "unsent"}}
+
+    def check_retained_selector(self):
+        # Replay the session flags without the typed profile selector, which
+        # Codex's retained config rebuild does not carry forward.
+        params = {**self.request, "config": dict(self.request["config"])}
+        profile = params.pop("permissions")
+        selector = params["config"].pop("default_permissions")
+        assert selector == profile
+        try:
+            super().rpc("thread/start", params)
+        except ValueError as exc:
+            assert "does not set `default_permissions`" in str(exc), exc
+            print("Selector omission reproduced:", exc, flush=True)
+        else:
+            raise AssertionError("Codex accepted the profile catalog without a selector")
+        params["config"]["default_permissions"] = selector
+        reply = super().rpc("thread/start", params)
+        assert reply["activePermissionProfile"] == self.thread_reply["activePermissionProfile"], reply
+        for key in ("cwd", "runtimeWorkspaceRoots", "approvalPolicy"):
+            assert reply[key] == self.thread_reply[key], reply
+        print("Session flags alone select the expected profile", flush=True)
 
     def command_checks(self):
         profile = self.request["permissions"]

@@ -345,7 +345,7 @@ for line in sys.stdin:
   if mode in ('scout-toolchain','scout-toolchain-project-b'):
    filesystem[os.path.join(os.environ['CASE_HOME'],'tool payload')]='read'
    filesystem[cache_env['npm_config_store_dir']]='read'
-  assert p['config']=={'features.hooks':False,'permissions.'+profile:{
+  assert p['config']=={'features.hooks':False,'default_permissions':profile,'permissions.'+profile:{
    'filesystem':filesystem,'network':{'enabled':False}}}
   reply={'thread':{'id':'thread'},'approvalPolicy':'never','cwd':work,
          'runtimeWorkspaceRoots':roots,'activePermissionProfile':{'id':profile,'extends':None},
@@ -479,7 +479,7 @@ exec "$CASE_REAL_GIT" "$@"
     cases += ['scout-toolchain','scout-toolchain-project-b','scout-tools-project-missing',
               'scout-tools-relative','scout-tools-missing','scout-tools-state',
               'scout-tools-home','scout-tools-worktree','scout-tools-symlink','scout-tools-writable',
-              'scout-tools-store','scout-tools-keys','scout-tools-legacy-store']
+              'scout-tools-store','scout-tools-keys','scout-tools-legacy-store','ship-tools-invalid']
     if shutil.which('tasks-axi'):
         cases.append('managed-success')
     for case in cases:
@@ -536,7 +536,8 @@ exec "$CASE_REAL_GIT" "$@"
         out = open(home/'output','w')
         command = ['python3',str(ROOT/'bin/fm-codex-appserver.py'),'run',str(state),'t',gen,str(home/'data'),str(brief),str(work)]
         adapter_env = dict(env,CASE=case,FM_HOME=str(home),FM_DATA_OVERRIDE=str(home/'ambient-data'),CASE_STATE=str(state),CASE_GEN=gen,CASE_WORKTREE=str(work),CASE_ROOT=str(ROOT),CASE_HOME=str(home))
-        if case in ('scout-toolchain','scout-toolchain-project-b') or case.startswith('scout-tools-'):
+        invalid_tools = case.startswith('scout-tools-') or case == 'ship-tools-invalid'
+        if case in ('scout-toolchain','scout-toolchain-project-b') or invalid_tools:
             config = home/'supervisor-config'
             config.mkdir()
             adapter_env['FM_CONFIG_OVERRIDE'] = str(config)
@@ -560,7 +561,7 @@ exec "$CASE_REAL_GIT" "$@"
                 file = home/'not-a-store'
                 file.touch()
                 policy['pnpm_stores'][str(repo)] = str(file)
-            if case == 'scout-tools-keys':
+            if case in ('scout-tools-keys', 'ship-tools-invalid'):
                 policy['write_paths'] = [path]
             if case == 'scout-tools-legacy-store':
                 policy['pnpm_store'] = str(store)
@@ -587,11 +588,14 @@ exec "$CASE_REAL_GIT" "$@"
             adapter_env.update(FM_STATE_OVERRIDE=str(state), FM_DATA_OVERRIDE=str(home/'data'))
         proc = subprocess.Popen(command,env=adapter_env,stdout=out,stderr=out)
         try:
-            if case.startswith('scout-tools-'):
+            if invalid_tools:
                 assert proc.wait(timeout=10) != 0
                 output = (home/'output').read_text()
                 assert 'codex-appserver-tools.json' in output, output
                 assert 'app-server started' not in output, output
+                if case == 'ship-tools-invalid':
+                    assert (work/'.git').read_bytes() == original_pointer
+                    assert not (Path('/dev/shm/firstmate-appserver')/'t'/gen).exists()
                 print('ok - appserver '+case,flush=True)
                 continue
             if case.startswith('scout-profile-'):

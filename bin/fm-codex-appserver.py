@@ -593,9 +593,10 @@ class Adapter:
         worktree = worktree.resolve()
         if self.state == worktree or worktree in self.state.parents:
             raise ValueError("worker workspace would grant fleet state")
-        listener = socket.socket(socket.AF_UNIX)
         meta = dict(line.split("=", 1) for line in
                     (self.state / (self.task + ".meta")).read_text().splitlines() if "=" in line)
+        filesystem, environment = tool_access(worktree, self.state, self.data, meta.get("project"))
+        listener = socket.socket(socket.AF_UNIX)
         roots = [str(worktree)]
         # A fresh name keeps this definition separate from merged user and project profiles.
         profile_id = "firstmate-supervised-" + secrets.token_hex(16)
@@ -619,7 +620,6 @@ class Adapter:
             self.private_git = PrivateGit(worktree, self.private_root, meta["branch"],
                                          self.task, self.gen)
             roots.append(str(self.private_root))
-        filesystem, environment = tool_access(worktree, self.state, self.data, meta.get("project"))
         filesystem.update({":minimal": "read", str(worktree): {
             ".": "write", ".git": "read", ".agents": "read", ".codex": "read", ".aws": "read"}})
         if self.private_root is not None:
@@ -652,7 +652,8 @@ class Adapter:
             params = {"cwd": str(worktree), "ephemeral": True, "permissions": profile_id,
                 "runtimeWorkspaceRoots": roots,
                 "approvalPolicy": "never", "dynamicTools": [TOOL], "config": {
-                    "features.hooks": False, "permissions." + profile_id: {
+                    # Codex rebuilds retained session config without the typed permissions override.
+                    "features.hooks": False, "default_permissions": profile_id, "permissions." + profile_id: {
                         "filesystem": filesystem, "network": {"enabled": False}}}}
             if model:
                 params["model"] = model
