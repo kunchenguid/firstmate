@@ -2546,6 +2546,7 @@ ack_queued_input() {
 dir=$(make_primary_dir "$TMP_ROOT/subscribed-input-busy-lock")
 printf 'v1\n' > "$dir/state/.captain-input"
 printf '1\t1\tcheck\tinbox:busy-1\tcheck: captain inbox note busy-1\n' > "$dir/state/.wake-queue"
+printf '0\told-1\told-gen\t1\told-recovery\n' > "$dir/state/.input-handoff-pending"
 write_arm_fixture "$dir" actionable
 busy_dir=$dir
 # shellcheck disable=SC2016 # The holder expands its own positional arguments.
@@ -2571,7 +2572,12 @@ assert_contains "$output" "firstmate watcher wake" "busy queue lock must still p
 assert_contains "$(cat "$busy_dir/state/.claude-autoarm-epoch")" "outcome=rewake" "busy queue lock must still commit the rewake"
 assert_absent "$busy_dir/state/.input-handoff/busy-1" "busy queue lock defers the handoff receipt"
 assert_contains "$(cat "$busy_dir/state/.wake-queue")" busy-1 "busy queue lock preserves queued input"
+assert_equals "$(printf '0\told-1\told-gen\t1\told-recovery')" "$(cat "$busy_dir/state/.input-handoff-pending")" \
+  "a deferral outside the queue lock never rewrites the shared deferred record"
 ack_queued_input "$busy_dir"
+assert_equals "$(printf '0\told-gen\t1\told-recovery')" "$(cat "$busy_dir/state/.input-handoff/old-1")" \
+  "an earlier deferred handoff survives a concurrent busy deferral"
+assert_absent "$busy_dir/state/.input-handoff-pending" "a successful replay clears every deferred handoff"
 assert_present "$busy_dir/state/.input-handoff/busy-1" "released queue lock records the deferred handoff"
 assert_contains "$(cat "$busy_dir/state/.input-handoff/busy-1")" fixture-generation "deferred handoff keeps the committed recovery generation"
 assert_equals "" "$(cat "$busy_dir/state/.wake-queue")" "acknowledgement retires the input row"
