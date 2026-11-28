@@ -30,7 +30,7 @@ const child = spawn(runner, args, {
     : ["ignore", "pipe", "ignore"],
 });
 child.stdio[4]?.on("data", (chunk) => {
-  lockStatus = (lockStatus + chunk.toString()).slice(0, 32);
+  lockStatus = (lockStatus + chunk.toString()).slice(0, 128);
 });
 child.stdout.on("data", (chunk) => {
   outputBytes += chunk.length;

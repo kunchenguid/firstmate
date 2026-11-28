@@ -1081,6 +1081,9 @@ fi
 SH
   cat > "$fixture/bin/fm-role.sh" <<'SH'
 #!/usr/bin/env bash
+if [ -f "$FM_HOME/state/agents-render-race" ]; then
+  printf '%s\n' 'AGENTS_REVISION=B' > "$FM_HOME/AGENTS.md"
+fi
 printf '%s\n' '●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED'
 if [ -f "$FM_HOME/state/failed" ]; then
   printf '%s\n' 'partial digest'
@@ -1094,6 +1097,7 @@ SH
 #!/usr/bin/env bash
 if [ "${1:-}" = --pi-compact-prerequisite ]; then
   printf 'owned\n' >&4
+  node -e 'console.log("agents sha256:" + require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$FM_HOME/AGENTS.md" >&4
 fi
 printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
 printf 'COMPACT_REFRESH_CURRENT_INSTRUCTIONS\n'
@@ -1809,6 +1813,24 @@ try {
   renameSync(lockTarget, fleetLock);
 }
 
+const raceFlag = `${stateDir}/agents-render-race`;
+writeFileSync(raceFlag, "");
+renameSync(lockScript, lockScript + ".real");
+writeFileSync(lockScript, `#!/usr/bin/env bash\n"${lockScript}.real" || exit $?\nprintf '%s\\n' 'AGENTS_REVISION=C' > "$FM_HOME/AGENTS.md"\n`, { mode: 0o755 });
+try {
+  await first.handlers.get("session_compact")({}, sessionCtx);
+  const raced = first.entries.at(-1).data;
+  const renderedRace = await providerRequest(first, contextCtx);
+  if (!raced.raw.includes("AGENTS_REVISION=C") ||
+      readFileSync(agentsFile, "utf8") !== "AGENTS_REVISION=B\n" ||
+      !renderedRace?.includes("POST-COMPACTION REFRESH OMITTED") ||
+      renderedRace.includes("AGENTS_REVISION=C")) {
+    throw new Error("a B-to-C-to-B render race delivered the superseded instruction snapshot");
+  }
+} finally {
+  renameSync(lockScript + ".real", lockScript);
+  unlinkSync(raceFlag);
+}
 const lateInvalidLock = `${stateDir}/late-invalid-lock`;
 if (existsSync(completion)) unlinkSync(completion);
 writeFileSync(lateInvalidLock, "");
@@ -1827,19 +1849,19 @@ try {
 }
 renameSync(lockScript, lockScript + ".real");
 try {
-  for (const replacement of ['mkfifo "$FM_HOME/state/.lock"', 'ln -s .lock.saved "$FM_HOME/state/.lock"']) {
+  for (const replacement of [":", 'mkfifo "$FM_HOME/state/.lock"', 'ln -s .lock.saved "$FM_HOME/state/.lock"']) {
     writeFileSync(lockScript, `#!/usr/bin/env bash\nmv "$FM_HOME/state/.lock" "$FM_HOME/state/.lock.saved"\n${replacement}\n`, { mode: 0o755 });
     try {
       const rejected = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], {
         encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"],
       });
-      if (rejected.status !== 0 || rejected.output[4] !== "unavailable\n" ||
+      if (rejected.status !== 0 || !rejected.output[4]?.startsWith("unavailable\n") ||
           !rejected.stdout.includes("READ-ONLY SESSION") || existsSync(completion)) {
         throw new Error(`invalid lock did not fail closed promptly: ${replacement}, ${rejected.status}, ${rejected.output[4]}`);
       }
     } finally {
       if (existsSync(lockTarget)) {
-        unlinkSync(fleetLock);
+        if (existsSync(fleetLock)) unlinkSync(fleetLock);
         renameSync(lockTarget, fleetLock);
       }
     }

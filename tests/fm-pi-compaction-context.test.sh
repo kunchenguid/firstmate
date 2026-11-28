@@ -294,7 +294,14 @@ make_project() {  # <name> <digest-bytes> <auto:on|off>
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\${FM_HOME:?}/state/.test-sessionstart-sources"
 printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
-cat '$project/AGENTS.md'
+node -e '
+  const fs = require("node:fs");
+  const bytes = fs.readFileSync(process.argv[1]);
+  process.stdout.write(bytes);
+  if (process.argv[2] === "compact") {
+    fs.writeSync(4, "unavailable\\nagents sha256:" + require("node:crypto").createHash("sha256").update(bytes).digest("hex") + "\\n");
+  }
+' '$project/AGENTS.md' "\${2:-}"
 printf '\nFIRSTMATE_LARGE_DIGEST_PREFIX\n'
 head -c "\$(cat "\${FM_HOME:?}/state/.test-digest-bytes")" /dev/zero | tr '\\0' D
 printf '\nFIRSTMATE_LARGE_DIGEST_SUFFIX\n'

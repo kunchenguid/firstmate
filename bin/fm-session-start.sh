@@ -659,6 +659,29 @@ agents_refresh_required() {  # <rebuilding-session-pid>
 
 print_agents_refresh_if_required() {  # <rebuilding-session-pid>
   local lock_pid=$1
+  if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+    local baseline_hash=
+    if [ -f "$AGENTS_BASELINE_FILE" ] && [ ! -L "$AGENTS_BASELINE_FILE" ] &&
+      [ "$(sed -n '1p' "$AGENTS_BASELINE_FILE" 2>/dev/null)" = "$lock_pid" ]; then
+      baseline_hash=$(sed -n '2p' "$AGENTS_BASELINE_FILE" 2>/dev/null || true)
+    fi
+    node -e '
+      const fs = require("node:fs");
+      const { createHash } = require("node:crypto");
+      const bytes = fs.readFileSync(process.argv[1]);
+      const fingerprint = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+      if (fingerprint !== process.argv[2]) {
+        process.stdout.write("\n================================================================================\n" +
+          "CURRENT AGENTS.md - INSTRUCTION REFRESH\n" +
+          "================================================================================\n" +
+          "The complete on-disk AGENTS.md below supersedes the instruction copy this session\n" +
+          "started with. Apply it as the current Firstmate instruction contract.\n\n");
+        process.stdout.write(bytes);
+      }
+      try { fs.writeSync(4, "agents " + fingerprint + "\n"); } catch {}
+    ' "$FM_ROOT/AGENTS.md" "$baseline_hash" 2>/dev/null || true
+    return
+  fi
   agents_refresh_required "$lock_pid" || return 0
   section "CURRENT AGENTS.md - INSTRUCTION REFRESH"
   if [ -f "$FM_ROOT/AGENTS.md" ]; then
@@ -720,7 +743,6 @@ if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
   else
     printf '%s\n' "$lock_verdict" 2>/dev/null >&4 || true
   fi
-  exec 4>&-
 fi
 printf '%s\n' "$LOCK_OUT"
 READ_ONLY=0
@@ -742,6 +764,9 @@ if [ "$lock_verdict" != owned ]; then
 fi
 REBUILDING_SESSION_PID=$(fm_harness_ancestry_pid 2>/dev/null || true)
 print_agents_refresh_if_required "$REBUILDING_SESSION_PID"
+if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+  exec 4>&-
+fi
 
 # --- 1b. home role -------------------------------------------------------
 # This home's firstmate-repository role: user/operator unless an explicit

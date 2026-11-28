@@ -185,7 +185,7 @@ const sessionstartRetireTimeoutMs = 1000;
 // lets only the matching session id claim one persistent provider prerequisite.
 type SessionstartSource = "startup" | "clear" | "resume" | "fork" | "compact";
 type SessionstartResult =
-  | { kind: "ready"; raw: string; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
+  | { kind: "ready"; raw: string; agentsFingerprint?: string; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
   | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
   | { kind: "ineligible" | "cancelled" };
 type SessionstartMessage = {
@@ -422,8 +422,11 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         return;
       }
       const raw = retainedDigest();
-      const lockVerdict = compactLockVerdict(lockStatus);
-      const lockOwnerPid = compactLockOwnerPid(lockStatus);
+      const [verdictLine, fingerprintLine] = lockStatus.split("\n");
+      const verdict = verdictLine + "\n";
+      const lockVerdict = compactLockVerdict(verdict);
+      const lockOwnerPid = compactLockOwnerPid(verdict);
+      const agentsFingerprint = /^agents (sha256:[0-9a-f]{64})$/.exec(fingerprintLine)?.[1];
       if (code !== 0) {
         settle({ kind: "failed", observedBytes, lockVerdict, lockOwnerPid });
         return;
@@ -438,6 +441,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         observedBytes,
         lockVerdict,
         lockOwnerPid,
+        agentsFingerprint,
         hardTruncated: truncated,
       });
     };
@@ -462,7 +466,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
     });
     if (!supervised) {
       child.stdio[4]?.on("data", (chunk: Buffer) => {
-        lockStatus = (lockStatus + chunk.toString()).slice(0, 32);
+        lockStatus = (lockStatus + chunk.toString()).slice(0, 128);
       });
     }
     if (supervised) {
@@ -478,12 +482,12 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
     }
     child.on("error", () => {
       markClosed();
-      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus) });
+      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus.split("\n")[0] + "\n") });
     });
     child.on("close", (code) => {
       markClosed();
       if (supervised) {
-        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus) });
+        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus.split("\n")[0] + "\n") });
         return;
       }
       complete(code);
@@ -902,7 +906,6 @@ export default function (pi: ExtensionAPI) {
     const keepRecentTokens = compactSettings?.keepRecentTokens ?? 20000;
     compactSettings = undefined;
     registerSessionstartExitListener();
-    const agentsFingerprint = currentAgentsFingerprint();
     const generation = createSessionstartGeneration("compact", sessionIdFromContext(ctx));
     sessionstartGeneration = generation;
     const result = await claimSessionstartResult(generation, ctx);
@@ -912,8 +915,8 @@ export default function (pi: ExtensionAPI) {
       compactRefreshNotice = "";
       return;
     }
-    const raw = result.kind === "ready" && agentsFingerprint && agentsFingerprint === currentAgentsFingerprint()
-      ? result.raw : "";
+    const agentsFingerprint = result.kind === "ready" ? result.agentsFingerprint : undefined;
+    const raw = result.kind === "ready" && agentsFingerprint ? result.raw : "";
     const refresh: CompactRefreshState = {
       version: 1,
       raw,

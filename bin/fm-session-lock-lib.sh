@@ -925,21 +925,33 @@ fm_session_lock_anchor_pid() {
 # held by a harness outside this ancestry under another (or no) session id, or
 # an ancestry that cannot be resolved all fail closed.
 fm_session_lock_read_regular() {
-  perl -MFcntl=:DEFAULT,:mode -e '
-    my $path = shift;
-    my @before = lstat($path);
-    exit 1 unless @before && S_ISREG($before[2]) && $before[7] <= 32;
-    sysopen(my $lock, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 1;
-    my @opened = stat($lock);
-    exit 1 unless @opened && S_ISREG($opened[2]);
-    for (0, 1, 7, 9, 10) { exit 1 unless $opened[$_] == $before[$_]; }
-    my $length = sysread($lock, my $value, 33);
-    exit 1 unless defined($length) && $length == $opened[7] && $length <= 32;
-    my @after = lstat($path);
-    exit 1 unless @after && S_ISREG($after[2]);
-    for (0, 1, 7, 9, 10) { exit 1 unless $after[$_] == $opened[$_]; }
-    exit 1 unless $value =~ /\A(?:win:)?[0-9]+\n?\z/;
-    print $value;
+  node -e '
+    const fs = require("node:fs");
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+    const path = process.argv[1];
+    const deadline = setTimeout(() => process.exit(1), 2000);
+    const same = (a, b) => b.isFile() &&
+      ["dev", "ino", "size", "mtimeNs", "ctimeNs"].every(key => a[key] === b[key]);
+    (async () => {
+      if (O_NOFOLLOW === undefined || O_NONBLOCK === undefined) throw Error();
+      const before = await fs.promises.lstat(path, { bigint: true });
+      if (!before.isFile() || before.size > 32n) throw Error();
+      const file = await fs.promises.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      try {
+        const opened = await file.stat({ bigint: true });
+        if (!same(before, opened)) throw Error();
+        const data = Buffer.alloc(33);
+        const { bytesRead } = await file.read(data, 0, data.length, 0);
+        if (BigInt(bytesRead) !== opened.size ||
+            !same(opened, await file.stat({ bigint: true })) ||
+            !same(opened, await fs.promises.lstat(path, { bigint: true }))) throw Error();
+        const owner = data.toString("utf8", 0, bytesRead);
+        if (!/^(?:win:)?[0-9]+\n?(?![\s\S])/.test(owner)) throw Error();
+        process.stdout.write(owner);
+      } finally {
+        await file.close();
+      }
+    })().catch(() => { process.exitCode = 1; }).finally(() => clearTimeout(deadline));
   ' "$1" 2>/dev/null
 }
 
