@@ -381,12 +381,16 @@ LOG_VERB=$(status_line_verb "$LOG_LINE")
 scout_report_reconciled() {
   [ "$KIND" = scout ] && [ "$LOG_VERB" = working ] || return 1
   local report="${FM_DATA_OVERRIDE:-$FM_HOME/data}/$ID/report.md"
-  local busy_state
+  local busy_state turn_start
   [ "$(meta_value decisions_reviewed)" = 1 ] || return 1
   [ -f "$report" ] && [ ! -L "$report" ] && [ -s "$report" ] && [ -r "$report" ] || return 1
   busy_state=$(fm_busy_record_path "$STATE" "$ID")
-  # Stock macOS Bash compares whole seconds: a tie does not prove freshness.
-  [ -f "$busy_state" ] && [ -f "$LOG" ] && [ "$report" -nt "$busy_state" ] && [ "$report" -nt "$LOG" ] || return 1
+  turn_start=$(fm_busy_turn_start_path "$STATE" "$ID")
+  # The report is written before Stop settles the turn, so compare it with the
+  # latest turn start instead of the later idle record. Stock macOS Bash
+  # compares whole seconds: a tie does not prove freshness.
+  [ -f "$busy_state" ] && [ -f "$turn_start" ] && [ -f "$LOG" ] \
+    && [ "$report" -nt "$turn_start" ] && [ "$report" -nt "$LOG" ] || return 1
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     "$SCRIPT_DIR/fm-captain-hold.sh" verify "$ID" >/dev/null 2>&1
 }

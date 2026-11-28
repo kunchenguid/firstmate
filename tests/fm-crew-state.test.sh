@@ -3442,18 +3442,19 @@ test_scout_skips_run_lookup() {
 
 test_idle_scout_reconciles_attested_report() {
   reset_fakes
-  local d id=scout-evidence out gen status report generation busy_state
+  local d id=scout-evidence out gen status report generation busy_state turn_start
   d=$(new_case "$id")
   status="$d/state/$id.status"
   report="$d/data/$id/report.md"
   generation="$d/state/$id.busy-gen"
   busy_state="$d/state/$id.busy-state"
+  turn_start="$d/state/$id.busy-turn-start"
   make_fakebin "$d" >/dev/null
   mkdir -p "$d/wt" "$d/data/$id"
   fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" kind=scout harness=claude
   arm_idle_record "$d/state" "$id"
   printf 'working: preparing the report\n' > "$status"
-  touch -t 202001010000 "$status" "$generation" "$busy_state"
+  touch -t 202001010000 "$status" "$generation" "$busy_state" "$turn_start"
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
   assert_contains "$out" 'state: working · source: status-log' 'idle without a report is not completion'
   printf '# Findings\nNo open decisions.\n' > "$report"
@@ -3463,6 +3464,12 @@ test_idle_scout_reconciles_attested_report() {
   printf 'decisions_reviewed=1\ndecision_keys=\n' >> "$d/state/$id.meta"
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
   assert_contains "$out" 'state: done · source: scout-report' 'a reviewed report supersedes old working status when idle'
+  touch -r "$report" "$turn_start"
+  out=$(FM_HOME="$d" run_crew_state "$d" "$id")
+  assert_contains "$out" 'state: working · source: status-log' 'a report tied with the latest turn start is not proof it is newer'
+  touch -t 202001010002 "$report"
+  out=$(FM_HOME="$d" run_crew_state "$d" "$id")
+  assert_contains "$out" 'state: done · source: scout-report' 'a report newer than the latest turn start reconciles before Stop'
   printf 'working: revisiting the findings\n' >> "$status"
   touch -r "$report" "$status"
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
