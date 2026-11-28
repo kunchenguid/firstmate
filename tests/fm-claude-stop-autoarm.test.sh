@@ -2590,21 +2590,19 @@ assert_contains "$output" "firstmate watcher wake" "failed handoff write must st
 assert_contains "$(cat "$dir/state/.claude-autoarm-epoch")" "outcome=rewake" "failed handoff write must still commit the rewake"
 assert_absent "$dir/state/.input-handoff/write-1" "failed handoff write creates no receipt yet"
 assert_contains "$(cat "$dir/state/.wake-queue")" write-1 "failed handoff write preserves queued input"
-FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" "$ROOT/bin/fm-wake-drain.sh" > "$dir/drain.out" 2> "$dir/drain.err" \
-  || fail "drain of queued input failed"
-seq=$(awk -F '\t' 'NF == 5 {print $2}' "$dir/drain.out" | tail -1)
-gen=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation //p' "$dir/drain.err")
-if FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" "$ROOT/bin/fm-wake-drain.sh" --ack-through "$seq" --recovery-generation "$gen" > "$dir/ack.out" 2> "$dir/ack.err"; then
-  fail "acknowledgement must wait for a failed handoff replay"
-fi
-assert_contains "$(cat "$dir/state/.wake-queue")" write-1 "failed replay must preserve the queued input"
-assert_present "$dir/state/.input-handoff-pending" "failed replay must preserve its continuation"
-rmdir "$dir/state/.input-handoff/write-1.tmp"
 ack_queued_input "$dir"
-assert_present "$dir/state/.input-handoff/write-1" "repaired write records the deferred handoff"
+assert_equals "" "$(cat "$dir/state/.wake-queue")" "a non-session acknowledgement retires the input row while the write still fails"
+assert_absent "$dir/state/.input-handoff/write-1" "a still-failing write records no receipt yet"
+assert_contains "$(cat "$dir/state/.input-handoff-pending")" write-1 "a failed replay keeps the deferred handoff"
+rmdir "$dir/state/.input-handoff/write-1.tmp"
+printf '1\t2\tcheck\tlater-check\tcheck: later event\n' > "$dir/state/.wake-queue"
+ack_queued_input "$dir"
+assert_present "$dir/state/.input-handoff/write-1" "repaired write records the deferred handoff after its row retired"
 assert_contains "$(cat "$dir/state/.input-handoff/write-1")" fixture-generation "deferred handoff keeps the committed recovery generation"
-assert_equals "" "$(cat "$dir/state/.wake-queue")" "acknowledgement retires the input row"
-pass "a failed handoff write does not cancel the rewake and is recorded after repair"
+assert_equals "1" "$(cut -f1 "$dir/state/.input-handoff/write-1")" "deferred handoff keeps the original queue sequence"
+assert_absent "$dir/state/.input-handoff-pending" "a successful replay clears the deferred handoff"
+assert_equals "" "$(cat "$dir/state/.wake-queue")" "acknowledgement retires the later row"
+pass "a failed handoff write does not cancel the rewake or wedge acknowledgement and is recorded after repair"
 
 TMP_ROOT="$TMP_ROOT/input-matrix"
 mkdir -p "$TMP_ROOT"

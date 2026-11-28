@@ -2903,54 +2903,61 @@ fm_wake_append_locked() {
 # An ack is published only after the note is handled, before queue retirement;
 # retries overwrite the same identity, never create a second receipt.
 fm_input_handoff() { # <state> <generation> <session-pid> <recovery-generation>
-  local state=$1 gen=$2 session=$3 recovery=$4 cutoff rc=0
+  local state=$1 gen=$2 session=$3 recovery=$4 rc=0
   [ -f "$state/.captain-input" ] || return 0
   [ -f "$state/.wake-queue" ] || return 0
   if fm_lock_acquire_wait_max "$state/.wake-queue.lock" 2; then
-    _fm_input_handoff_rows_locked "$state" "$gen" "$session" "$recovery" "" || rc=1
-    [ "$rc" -ne 0 ] || rm -f "$state/.input-handoff-pending" || true
+    _fm_input_handoff_defer "$state" "$gen" "$session" "$recovery" || rc=1
+    _fm_input_handoff_replay_locked "$state" || rc=1
     fm_lock_release "$state/.wake-queue.lock"
-    [ "$rc" -ne 0 ] || return 0
+    return "$rc"
   fi
-  # A busy lock or failed write keeps the committed request durable: the next
-  # queue acknowledgement replays it before these rows retire, and the next
-  # successful handoff supersedes it.
-  cutoff=$(awk -F '\t' 'NF >= 5 && $2 ~ /^[0-9]+$/ && $2 > n { n = $2 } END { print n + 0 }' "$state/.wake-queue" 2>/dev/null) || cutoff=
-  printf '%s\t%s\t%s\t%s\n' "$cutoff" "$gen" "$session" "$recovery" > "$state/.input-handoff-pending.tmp" \
-    && mv -f "$state/.input-handoff-pending.tmp" "$state/.input-handoff-pending" || true
+  # A busy lock still keeps each committed request durable as an explicit
+  # (sequence, note) row, so any later queue acknowledgement or handoff
+  # replays it, even after the queue row itself has retired.
+  _fm_input_handoff_defer "$state" "$gen" "$session" "$recovery" || true
   return 1
 }
 
-_fm_input_handoff_rows_locked() { # <state> <generation> <session-pid> <recovery-generation> [cutoff]
-  local state=$1 gen=$2 session=$3 recovery=$4 cutoff=${5:-} epoch seq kind key payload id tmp rc=0
-  mkdir -p "$state/.input-handoff" || return 1
-  while IFS=$'\t' read -r epoch seq kind key payload; do
-    [ "$kind" = check ] || continue
-    case "$key" in inbox:*) id=${key#inbox:} ;; *) continue ;; esac
-    case "$id" in ''|*..*|*[!A-Za-z0-9._-]*) continue ;; esac
-    [ -z "$cutoff" ] || [ "$seq" -le "$cutoff" ] || continue
-    tmp="$state/.input-handoff/$id.tmp"
-    printf '%s\t%s\t%s\t%s\n' "$seq" "$gen" "$session" "$recovery" > "$tmp" \
-      && mv -f "$tmp" "$state/.input-handoff/$id" || rc=1
-  done < "$state/.wake-queue"
-  return "$rc"
+_fm_input_handoff_defer() { # <state> <generation> <session-pid> <recovery-generation>
+  local state=$1 rows tmp="$1/.input-handoff-pending.$$"
+  rows=$(awk -F '\t' -v gen="$2" -v session="$3" -v recovery="$4" '
+    NF >= 5 && $3 == "check" && $4 ~ /^inbox:/ { print $2 "\t" substr($4, 7) "\t" gen "\t" session "\t" recovery }
+  ' "$state/.wake-queue") || return 1
+  [ -n "$rows" ] || return 0
+  {
+    [ ! -f "$state/.input-handoff-pending" ] || awk -F '\t' -v rows="$rows" '
+      BEGIN { n = split(rows, lines, "\n"); for (i = 1; i <= n; i++) { split(lines[i], f, "\t"); drop[f[2]] = 1 } }
+      !($2 in drop) { print }
+    ' "$state/.input-handoff-pending"
+    printf '%s\n' "$rows"
+  } > "$tmp" && mv -f "$tmp" "$state/.input-handoff-pending"
 }
 
 _fm_input_handoff_replay_locked() { # <state>
-  local state=$1 cutoff gen session recovery
+  local state=$1 seq id gen session recovery tmp kept
   [ -f "$state/.input-handoff-pending" ] || return 0
-  IFS=$'\t' read -r cutoff gen session recovery < "$state/.input-handoff-pending" || return 1
-  case "$cutoff" in *[!0-9]*) return 1 ;; esac
-  _fm_input_handoff_rows_locked "$state" "$gen" "$session" "$recovery" "$cutoff" || return 1
-  rm -f "$state/.input-handoff-pending"
+  kept="$state/.input-handoff-pending.tmp"
+  : > "$kept" || return 1
+  mkdir -p "$state/.input-handoff" || true
+  while IFS=$'\t' read -r seq id gen session recovery; do
+    case "$seq" in ''|*[!0-9]*) continue ;; esac
+    case "$id" in ''|*..*|*[!A-Za-z0-9._-]*) continue ;; esac
+    tmp="$state/.input-handoff/$id.tmp"
+    { printf '%s\t%s\t%s\t%s\n' "$seq" "$gen" "$session" "$recovery" > "$tmp" \
+      && mv -f "$tmp" "$state/.input-handoff/$id"; } 2>/dev/null \
+      || printf '%s\t%s\t%s\t%s\t%s\n' "$seq" "$id" "$gen" "$session" "$recovery" >> "$kept" || return 1
+  done < "$state/.input-handoff-pending"
+  if [ -s "$kept" ]; then
+    mv -f "$kept" "$state/.input-handoff-pending" || return 1
+    return 1
+  fi
+  rm -f "$kept" "$state/.input-handoff-pending"
 }
 
 fm_input_ack_locked() { # <cutoff> <owned-sequence-file> <recovery-generation>
   local cutoff=$1 rows=$2 recovery=$3 epoch seq kind key payload id tmp
-  _fm_input_handoff_replay_locked "$STATE" || {
-    printf 'wake drain: deferred input handoff could not be recorded; retry acknowledgement\n' >&2
-    return 1
-  }
+  _fm_input_handoff_replay_locked "$STATE" || true
   [ -f "$STATE/.captain-input" ] || [ -d "$STATE/.input-handoff" ] || return 0
   while IFS=$'\t' read -r epoch seq kind key payload; do
     [ "$kind" = check ] || continue
