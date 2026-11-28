@@ -25,10 +25,22 @@
 # Every invocation is appended verbatim to <log-file>, so a test reads back what
 # the remote pane received. Creating <send-fail-flag> makes every pane write
 # fail, which is how a test simulates an endpoint that cannot be reached.
+#
+# The adapter proves a shell-only pane against the real process table, so
+# process-info names a dedicated shell that polls until the suite's own shell
+# ends, however it ends. Source tests/lib.sh first. The install fails the suite
+# unless an unregistered pane reads `shell`, because an unreadable process view
+# also ends in `no-agent` and would hide a dead shell pid.
 
 install_remote_herdr_fixture() { # <remote-root> <state> <log> <send-fail> <socket>
-  local remote_root=$1 state=$2 log=$3 send_fail=$4 socket=$5 script="$1/bin/herdr"
+  local remote_root=$1 state=$2 log=$3 send_fail=$4 socket=$5 script="$1/bin/herdr" shell_pid
   mkdir -p "$remote_root/bin"
+  # Started inside a substitution so it is not a job a suite's `wait` blocks on.
+  shell_pid=$(
+    bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done' \
+      remote-herdr-pane-shell "$FM_TEST_SUITE_PID" </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!"
+  )
   cat > "$script" <<SH
 #!/usr/bin/env bash
 set -u
@@ -36,6 +48,7 @@ STATE='$state'
 LOG='$log'
 SEND_FAIL='$send_fail'
 SOCKET='$socket'
+SHELL_PID='$shell_pid'
 SH
   cat >> "$script" <<'SH'
 printf '%s\n' "$*" >> "$LOG"
@@ -102,7 +115,7 @@ case "${1:-} ${2:-}" in
     proc=codex
     [ "$(jq_state -r --arg p "$pane" '(.typed[$p] // false) or (.working[$p] // false)')" = true ] || proc=bash
     printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":%s,"foreground_process_group_id":%s,"foreground_processes":[{"pid":%s,"name":"%s","argv0":"%s","argv":["%s"],"cmdline":"%s"}]}}}\n' \
-      "$pane" "$$" "$$" "$$" "$proc" "$proc" "$proc" "$proc" ;;
+      "$pane" "$SHELL_PID" "$SHELL_PID" "$SHELL_PID" "$proc" "$proc" "$proc" "$proc" ;;
   "agent get")
     pane=${3:-}
     if [ "$(jq_state -r --arg p "$pane" '.working[$p] // false')" = true ]; then
@@ -121,6 +134,21 @@ exit 0
 SH
   chmod +x "$script"
   reset_remote_herdr_fixture "$state"
+  assert_remote_herdr_fixture_shell_view "$remote_root/bin"
+  reset_remote_herdr_fixture "$state"
+  rm -f "$log"
+}
+
+assert_remote_herdr_fixture_shell_view() { # <herdr-bin-dir>
+  local views
+  # shellcheck disable=SC2016 # expanded by the child bash
+  views=$(PATH="$1:$PATH" bash -c '
+    . "$0/bin/backends/herdr.sh"
+    pane=$(herdr workspace create --label probe --cwd / | jq -r .result.root_pane.pane_id)
+    printf "%s %s" "$(fm_backend_herdr_pane_process_state fm-remote "$pane")" \
+      "$(fm_backend_herdr_pane_agent_state fm-remote "$pane")"' "$ROOT")
+  [ "$views" = "shell no-agent" ] \
+    || fail "the remote herdr fixture's unregistered pane must read 'shell no-agent', got '$views'"
 }
 
 # reset_remote_herdr_fixture <state>: return the fake host to "no workspaces,
