@@ -31,6 +31,8 @@ VERSIONED_CLAUDE="$CLAUDE_VERSION_DIR/2.1.220"
 FAKEBIN=$(fm_fakebin "$TMP_ROOT/harness-bin")
 ln -s /bin/bash "$FAKEBIN/claude"
 NAMED_CLAUDE="$FAKEBIN/claude"
+ln -s /bin/bash "$FAKEBIN/omp"
+NAMED_OMP="$FAKEBIN/omp"
 
 # --- unit layer: identity behind a deterministic process table ---------------
 
@@ -138,6 +140,20 @@ SH
   lib_eval "$fakebin" "fm_session_lock_owned_by_self '$dir/state'" \
     || fail "the session holding the lock at namespace pid 1 did not recognize itself as the owner"
   pass "session-lock: a harness that is pid 1 of its own namespace is examined, not skipped"
+}
+
+test_bun_run_omp_is_identified_on_both_platforms() {
+  local comm fakebin
+  fakebin=$(fm_fakebin "$TMP_ROOT/bun-omp")
+  # macOS reports the executable path in comm, procps on Linux the exec name.
+  for comm in bun /Users/u/.bun/bin/bun /opt/homebrew/bin/bun; do
+    lib_eval "$fakebin" "fm_harness_process_matches '$comm' 'bun /Users/u/.bun/bin/omp'" \
+      || fail "$comm running the omp launcher must be identified"
+    if lib_eval "$fakebin" "fm_harness_process_matches '$comm' 'bun /Users/u/.bun/bin/ompd'"; then
+      fail "$comm running ompd was identified as a harness"
+    fi
+  done
+  pass "session-lock: a bun-run omp script is identified under both platforms' comm reporting"
 }
 
 test_ordinary_paths_are_never_harness_processes() {
@@ -626,6 +642,84 @@ test_windows_tagged_holder_is_a_live_foreign_owner() {
   pass "session-lock: a live tagged lock holder is a live foreign owner to a second Windows session"
 }
 
+test_windows_tagged_lock_acquisition_uses_the_shared_owner_verdict() {
+  local dir fakebin home current_row live_table dead_table reused_table out status record
+  dir="$TMP_ROOT/win-lock-acquire"
+  fakebin=$(cygwin_fakebin "$dir")
+  home="$dir/home"
+  mkdir -p "$home/state" "$home/endpoints" "$home/bin" "$home/config"
+  git init -q "$home"
+  git -C "$home" commit -q --allow-empty -m fixture
+  : > "$home/AGENTS.md"
+  : > "$home/state/task.meta"
+  current_row='  4201600       0       0       7300  ?              0 22:30:00 C:\Users\u\.local\bin\claude.exe'
+  live_table="$WIN_TABLE
+$current_row"
+  dead_table=$current_row
+  reused_table="  4201508       0       0       7204  ?              0 22:24:48 C:\\Windows\\explorer.exe
+$current_row"
+
+  attempt_lock() {  # <caller-pid> <session-id> <windows-table> <table-fails> <local-ppid>
+    local caller_pid=$1 caller_session=$2 table=$3 table_fails=$4 local_ppid=$5
+    local -a assignments=()
+    assignments+=("PATH=$fakebin:$PATH" "FM_HOME=$home" "FM_TEST_WIN_TABLE=$table")
+    [ -z "$local_ppid" ] || assignments+=("FM_TEST_CYG_PPID=$local_ppid")
+    [ -z "$caller_pid" ] || assignments+=("CLAUDE_PID=$caller_pid" "CLAUDE_CODE_SESSION_ID=$caller_session")
+    [ "$table_fails" != 1 ] || assignments+=("FM_TEST_WIN_PS_FAIL=1")
+    env -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_TEST_WIN_PS_FAIL -u FM_TEST_CYG_PPID \
+      "${assignments[@]}" "$ROOT/bin/fm-lock.sh"
+  }
+  attempt_hook() {  # <script-name> <payload>
+    local script=$1 payload=$2
+    printf '%s' "$payload" | env -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
+      -u FM_TEST_WIN_PS_FAIL -u FM_TEST_CYG_PPID -u PI_CODING_AGENT -u CURSOR_AGENT -u CURSOR_INVOKED_AS \
+      PATH="$fakebin:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
+      FM_TEST_WIN_TABLE="$live_table" CLAUDE_PID=7300 CLAUDE_CODE_SESSION_ID=S2 \
+      "$ROOT/bin/$script"
+  }
+
+  printf 'win:7204\n' > "$home/state/.lock"
+  printf 'S1\n' > "$home/state/.lock-session"
+  if out=$(attempt_lock 7300 S2 "$live_table" 0 '' 2>&1); then status=0; else status=$?; fi
+  [ "$status" -eq 1 ] || fail "fm-lock.sh acquired a live tagged harness lock: $out"
+  case "$out" in *'another live firstmate session holds the lock'*) ;; *) fail "live tagged owner refusal was not reported: $out" ;; esac
+  [ "$(cat "$home/state/.lock")" = 'win:7204' ] || fail "a live tagged owner lock was replaced"
+
+  if out=$(attempt_hook fm-claude-stop-autoarm.sh '' 2>&1); then status=0; else status=$?; fi
+  [ "$status" -eq 0 ] || fail "Stop recovery did not stand down for a live tagged owner: $out"
+  [ "$(cat "$home/state/.lock")" = 'win:7204' ] || fail "Stop recovery replaced a live tagged owner lock"
+  if out=$(attempt_hook fm-turnend-guard-cursor.sh '{"loop_count":0,"session_id":"S2"}' 2>&1); then status=0; else status=$?; fi
+  [ "$status" -eq 0 ] || fail "turn-end recovery did not stand down for a live tagged owner: $out"
+  [ "$(cat "$home/state/.lock")" = 'win:7204' ] || fail "turn-end recovery replaced a live tagged owner lock"
+
+  printf 'win:7204\n' > "$home/state/.lock"
+  printf 'S1\n' > "$home/state/.lock-session"
+  if out=$(attempt_lock '' '' "$live_table" 1 700 2>&1); then status=0; else status=$?; fi
+  [ "$status" -eq 1 ] || fail "fm-lock.sh acquired through an unreadable Windows process table: $out"
+  [ "$(cat "$home/state/.lock")" = 'win:7204' ] || fail "an unreadable Windows table allowed the tagged owner lock to be replaced"
+
+  printf 'win:7204\n' > "$home/state/.lock"
+  printf 'S1\n' > "$home/state/.lock-session"
+  if out=$(attempt_lock 7300 S2 "$dead_table" 0 '' 2>&1); then status=0; else status=$?; fi
+  [ "$status" -eq 0 ] || fail "fm-lock.sh refused a tagged owner absent from the Windows table: $out"
+  [ "$(cat "$home/state/.lock")" = 'win:7300' ] || fail "a dead tagged owner was not replaced by the current session"
+
+  printf 'win:7204\n' > "$home/state/.lock"
+  printf 'S1\n' > "$home/state/.lock-session"
+  if out=$(attempt_lock 7300 S2 "$reused_table" 0 '' 2>&1); then status=0; else status=$?; fi
+  [ "$status" -eq 0 ] || fail "fm-lock.sh refused a reused tagged pid naming a non-harness: $out"
+  [ "$(cat "$home/state/.lock")" = 'win:7300' ] || fail "a reused non-harness pid was not reclaimed"
+
+  for record in '' '   ' not-a-pid 0 00 000 0000 win: win:7abc; do
+    printf '%s\n' "$record" > "$home/state/.lock"
+    printf 'S1\n' > "$home/state/.lock-session"
+    if out=$(attempt_lock 7300 S2 "$dead_table" 0 '' 2>&1); then status=0; else status=$?; fi
+    [ "$status" -eq 0 ] || fail "fm-lock.sh refused non-owner record '$record': $out"
+    [ "$(cat "$home/state/.lock")" = 'win:7300' ] || fail "non-owner record '$record' was not replaced"
+  done
+  pass "session-lock: fm-lock.sh protects valid tagged owners and reclaims dead or malformed records"
+}
+
 test_windows_published_pid_needs_its_claude_session_id() {
   local dir fakebin got
   dir="$TMP_ROOT/win-session-id"
@@ -787,6 +881,7 @@ install_autoarm_scripts() {
   cp "$ROOT/bin/fm-wake-lib.sh" "$dir/bin/fm-wake-lib.sh"
   cp "$ROOT/bin/fm-path-lib.sh" "$dir/bin/fm-path-lib.sh"
   cp "$ROOT/bin/fm-session-lock-lib.sh" "$dir/bin/fm-session-lock-lib.sh"
+  cp "$ROOT/bin/fm-omp-process-lib.sh" "$dir/bin/fm-omp-process-lib.sh"
   cp "$ROOT/bin/fm-cursor-lib.sh" "$dir/bin/fm-cursor-lib.sh"
   # Launch probe sibling of fm-cursor-lib.sh; keep it next to the copy so a
   # fixture that ever verifies an executable does not source a missing file.
@@ -1564,8 +1659,117 @@ test_reanchor_keeps_autoarm_midturn_healthy() {
   pass "session-lock: a re-anchor during a rewake turn keeps the mid-turn auto-arm proof healthy"
 }
 
+# omp's daemon broker (`omp __omp_worker_daemon_broker`) runs every bash call
+# made with `name`, carries the bare name `omp`, and is shared by every omp in
+# one project directory, so it outlives sessions and its parent is whichever
+# omp started it. Recording it as the lock owner pinned a home's lock for days
+# (omp 18.8.0-18.8.4). The table is: tool shell 900 -> broker 800 -> session 700.
+test_omp_daemon_worker_is_never_the_session() {
+  local dir fakebin got
+  dir="$TMP_ROOT/omp-daemon-worker"
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/state"
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field:${FM_TEST_OMP_SHAPE:-broker}" in
+  800:comm=:*) printf '%s\n' /opt/homebrew/Cellar/omp/18.8.4/bin/omp ;;
+  800:args=:*) printf '%s\n' '/opt/homebrew/Cellar/omp/18.8.4/bin/omp __omp_worker_daemon_broker' ;;
+  800:ppid=:*) printf '%s\n' 700 ;;
+  700:comm=:*) printf '%s\n' omp ;;
+  700:args=:*) printf '%s\n' 'omp --resume 01a0d36d' ;;
+  700:ppid=:*) printf '%s\n' 1 ;;
+  *:comm=:*) printf '%s\n' bash ;;
+  *:args=:*) printf '%s\n' 'bash /repo/bin/fm-lock.sh' ;;
+  *:ppid=:broker) printf '%s\n' 800 ;;
+  *:ppid=:direct) printf '%s\n' 700 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  # Non-vacuity: an ordinary tool call straight under the session resolves it.
+  got=$(FM_TEST_OMP_SHAPE=direct lib_eval "$fakebin" 'fm_harness_ancestry_pid') \
+    || fail "an omp session directly above the tool shell was not found"
+  [ "$got" = 700 ] || fail "direct ancestry resolved '$got', expected the omp session pid 700"
+  if FM_TEST_OMP_SHAPE=direct lib_eval "$fakebin" 'fm_harness_ancestry_under_omp_worker'; then
+    fail "a direct tool call was reported as running under an omp daemon worker"
+  fi
+
+  # Under the broker the walk must stop with no verdict, not climb to 700: the
+  # broker's parent is not necessarily the session that asked for the command.
+  if got=$(lib_eval "$fakebin" 'fm_harness_ancestry_pid'); then
+    fail "a broker-hosted command resolved harness pid '$got'; the walk must stop at the omp daemon worker"
+  fi
+  lib_eval "$fakebin" 'fm_harness_ancestry_under_omp_worker' \
+    || fail "a broker-hosted command was not reported as running under an omp daemon worker"
+
+  # A lock pinned to the broker is stale, so the next session can reclaim it.
+  if lib_eval "$fakebin" 'fm_harness_pid_alive 800'; then
+    fail "a live omp daemon broker was recognized as a harness"
+  fi
+  lib_eval "$fakebin" 'fm_harness_pid_alive 700' \
+    || fail "a live omp session was not recognized as a harness"
+  printf '800\n' > "$dir/state/.lock"
+  got=$(lib_eval "$fakebin" "fm_session_lock_inspect '$dir/state'; printf '%s' \"\$FM_LOCK_INSPECT_STATE\"")
+  [ "$got" != held ] || fail "a lock recorded with the omp daemon broker pid read as held"
+  pass "session-lock: an omp daemon worker is never the session, and a lock pinned to one is stale"
+}
+
+# The same shape through the real bin/fm-lock.sh, in a real process tree. The
+# fake worker is invoked exactly as omp starts one - `omp __omp_worker_daemon_broker`
+# - by running a script of that name from its own directory. Under it the
+# acquisition must fail and say why instead of recording the worker; the session
+# acquiring directly must then reclaim a lock that a live worker pid pinned.
+test_e2e_fm_lock_under_omp_daemon_worker() {
+  local dir session_pid
+  dir="$TMP_ROOT/e2e-omp-daemon-worker"
+  mkdir -p "$dir/state" "$dir/worker"
+  cat > "$dir/worker/__omp_worker_daemon_broker" <<'SH'
+case "$WORKER_MODE" in
+  lock)
+    "$FM_LOCK" > "$FM_HOME/state/worker.out" 2>&1
+    printf '%s\n' "$?" > "$FM_HOME/state/worker.rc"
+    ;;
+  hold) sleep 30 ;;
+esac
+SH
+  cat > "$dir/session.sh" <<'SH'
+cd "$FM_HOME/worker" || exit 1
+WORKER_MODE=lock "$OMP" __omp_worker_daemon_broker
+printf '%s\n' "$$" > "$FM_HOME/state/session-pid"
+WORKER_MODE=hold "$OMP" __omp_worker_daemon_broker &
+held=$!
+printf '%s\n' "$held" > "$FM_HOME/state/.lock"
+"$FM_LOCK" > "$FM_HOME/state/session.out" 2>&1
+printf '%s\n' "$?" > "$FM_HOME/state/session.rc"
+kill "$held" 2>/dev/null
+SH
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" OMP="$NAMED_OMP" \
+    "$NAMED_OMP" "$dir/session.sh"
+  expect_code 1 "$(tr -d '[:space:]' < "$dir/state/worker.rc")" \
+    "fm-lock.sh under an omp daemon worker must refuse: $(cat "$dir/state/worker.out")"
+  grep -q 'omp daemon worker' "$dir/state/worker.out" \
+    || fail "the refusal does not name the omp daemon worker: $(cat "$dir/state/worker.out")"
+  session_pid=$(tr -d '[:space:]' < "$dir/state/session-pid")
+  expect_code 0 "$(tr -d '[:space:]' < "$dir/state/session.rc")" \
+    "the session could not reclaim a lock pinned to a live omp daemon worker: $(cat "$dir/state/session.out")"
+  [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = "$session_pid" ] \
+    || fail "the reclaimed lock names $(cat "$dir/state/.lock"), expected the omp session $session_pid"
+  pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
+}
+
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
+test_bun_run_omp_is_identified_on_both_platforms
 test_ordinary_paths_are_never_harness_processes
 test_harness_beyond_a_gap_never_owns_the_lock
 test_competing_version_named_session_is_seen_as_live
@@ -1576,6 +1780,7 @@ test_windows_published_pid_is_confirmed_before_it_is_trusted
 test_windows_pid_is_never_resolved_as_a_cygwin_pid
 test_a_published_identity_is_accepted_by_the_gates_that_read_the_lock
 test_windows_tagged_holder_is_a_live_foreign_owner
+test_windows_tagged_lock_acquisition_uses_the_shared_owner_verdict
 test_windows_published_pid_needs_its_claude_session_id
 test_windows_clear_rekeys_the_lock_under_the_same_pid
 test_tagged_lock_is_inert_off_windows
@@ -1592,3 +1797,5 @@ test_failed_lock_write_removes_new_sidecar_when_none_existed
 test_verified_reclaim_keeps_new_sidecar
 test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
+test_omp_daemon_worker_is_never_the_session
+test_e2e_fm_lock_under_omp_daemon_worker
