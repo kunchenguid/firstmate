@@ -121,6 +121,7 @@ class Handler(BaseHTTPRequestHandler):
             "over": over,
             "requested_output": requested_output,
             "auto": "AUTO_TRIGGER" in joined,
+            "overflow_turns": sum(text.startswith("OVERFLOW_RETRY ") for text in texts),
             "manual_next": "MANUAL_NEXT" in joined,
             "bounded_next": "BOUNDED_NEXT" in joined,
             "current_instructions": "AGENTS_MARKER=current" in joined,
@@ -159,6 +160,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if compact:
             text = "## Goal\nKeep the isolated compaction test running.\n\n## Progress\nCompaction summary complete."
+        elif any(text.startswith("OVERFLOW_RETRY ") for text in texts):
+            text = "OVERFLOW_RETRY_OK"
+        elif "OVERFLOW_SEED" in joined:
+            text = "R" * 5000 + "\nOVERFLOW_SEED_OK"
         elif "AUTO_NEXT" in joined:
             text = "AUTO_NEXT_OK"
         elif "AUTO_TRIGGER" in joined:
@@ -332,7 +337,7 @@ send_line() {  # <session> <text>
 
 start_pi() {  # <session> <project> <home> [model]
   local session=$1 project=$2 home=$3 model=${4:-diag-model} tools_flag=--no-tools
-  if [ "$session" = byte ]; then tools_flag=--no-builtin-tools; fi
+  if [ "$session" = byte ] || [ "$session" = overflow ]; then tools_flag=--no-builtin-tools; fi
   tmux -f /dev/null -S "$SOCKET" new-session -d -s "$session" -c "$project" -x 220 -y 55 \
     "env PI_CODING_AGENT_DIR='$AGENT_DIR' PI_OFFLINE=1 FM_HOME='$home' FM_ROOT_OVERRIDE='$project' FM_GATE_REFUSE_BYPASS=1 pi --approve --no-context-files $tools_flag -e '$project/.pi/extensions/fm-primary-turnend-guard.ts' --model diag-mock/$model" \
     || fail "$session: could not start isolated Pi TUI"
@@ -391,6 +396,43 @@ auto_compactions=$(grep -Fc -- '--source compact --pi-prerequisite' "$auto_home/
 [ "$(last_normal_field over)" = false ] || fail "auto: bounded refresh still exceeded the provider limit"
 pass "real Pi automatic compaction settles once without a refresh-only request and the next prompt succeeds"
 tmux -f /dev/null -S "$SOCKET" kill-session -t auto >/dev/null 2>&1 || true
+
+: > "$REQUEST_LOG"
+mapfile -t overflow_paths < <(make_project overflow 1000 on)
+overflow_project=${overflow_paths[0]}
+overflow_home=${overflow_paths[1]}
+printf '%s\n' '{"compaction":{"enabled":true,"reserveTokens":1024,"keepRecentTokens":3000}}' > "$overflow_project/.pi/settings.json"
+start_pi overflow "$overflow_project" "$overflow_home" diag-byte-model
+overflow_history=$(printf '%45000s' '' | tr ' ' X)
+printf 'OVERFLOW_SEED %s' "$overflow_history" | tmux -f /dev/null -S "$SOCKET" load-buffer -b overflow-history - \
+  || fail "overflow: could not load the history prompt"
+tmux -f /dev/null -S "$SOCKET" paste-buffer -d -p -b overflow-history -t overflow \
+  || fail "overflow: could not paste the history prompt"
+tmux -f /dev/null -S "$SOCKET" send-keys -t overflow Enter
+wait_for_text overflow OVERFLOW_SEED_OK || fail "overflow: seed turn did not finish"
+printf '%s\n' 'AGENTS_MARKER=current' > "$overflow_project/AGENTS.md"
+printf '%s\n' 250000 > "$overflow_home/state/.test-digest-bytes"
+overflow_padding=$(printf '%9000s' '' | tr ' ' X)
+send_line overflow "OVERFLOW_RETRY $overflow_padding"
+wait_for_text overflow OVERFLOW_RETRY_OK || fail "overflow: Pi did not retry the rejected request"
+sleep 1
+python3 - "$REQUEST_LOG" <<'PY' || fail "overflow: unexpected provider requests or refresh delivery"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as log:
+    rows = [json.loads(line) for line in log]
+normal = [row for row in rows if not row["compact"]]
+assert [row["over"] for row in normal] == [False, True, False], rows
+assert rows[:2] == normal[:2] and rows[-1] == normal[-1], rows
+assert len(rows) > 3 and all(row["compact"] and not row["over"] for row in rows[2:-1]), rows
+assert normal[1]["overflow_turns"] == normal[-1]["overflow_turns"] == 1, rows
+assert not rows[1]["current_instructions"] and not rows[1]["truncated_refresh"], rows
+assert rows[-1]["refresh_count"] == 1 and rows[-1]["truncated_refresh"], rows
+assert rows[-1]["current_instructions"], rows
+PY
+[ "$(grep -Fc -- '--source compact --pi-prerequisite' "$overflow_home/state/.test-sessionstart-sources")" -eq 1 ] \
+  || fail "overflow: expected one compact event"
+pass "real Pi automatically retries an enforced overflow with one bounded refresh"
+tmux -f /dev/null -S "$SOCKET" kill-session -t overflow >/dev/null 2>&1 || true
 
 # Manual /compact is submitted once. Success must not hide a persistent refill:
 # no provider request occurs until MANUAL_NEXT, which then succeeds with current

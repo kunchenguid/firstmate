@@ -1052,6 +1052,7 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
   git init -q "$fixture"
   : > "$fixture/AGENTS.md"
   cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend,fm-wake-drain,fm-afk-contract}.sh "$fixture/bin/"
+  cp "$ROOT/bin/fm-guard.sh" "$fixture/bin/fm-guard.real"
   mv "$fixture/bin/fm-session-start.sh" "$fixture/bin/fm-session-start.real"
   ln -s /bin/bash "$fixture/bin/codex"
   cat > "$fixture/bin/fm-startup-network.sh" <<'SH'
@@ -1099,6 +1100,9 @@ if [ -f "$FM_HOME/state/track-recovery" ]; then
   completion=pending
   [ ! -e "$FM_HOME/state/.session-start-complete" ] || completion=published
   printf '%s %s %s\n' "${0##*/}" "${1:-check}" "$completion" >> "$FM_HOME/state/recovery-log"
+fi
+if [ "${0##*/}" = fm-guard.sh ] && [ -f "$FM_HOME/state/test-stale-watcher" ]; then
+  FM_SUPERVISION_MODEL=persistent exec "${0%/*}/fm-guard.real"
 fi
 SH
   done
@@ -1648,6 +1652,11 @@ const assertWakesPending = () => {
 const completion = `${stateDir}/.session-start-complete`;
 if (existsSync(completion)) unlinkSync(completion);
 const lateTimeout = `${stateDir}/late-timeout`;
+const staleWatcher = `${stateDir}/test-stale-watcher`;
+const watcherTask = `${stateDir}/watcher-task.meta`;
+const watcherBanner = `${stateDir}/.guard-watcher-stale-banner`;
+writeFileSync(staleWatcher, "");
+writeFileSync(watcherTask, "window=firstmate:fm-task\nkind=ship\n");
 writeFileSync(lateTimeout, "");
 const late = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
 unlinkSync(lateTimeout);
@@ -1656,6 +1665,7 @@ if (late.status !== 124 || !late.stdout.includes("late timeout reached") ||
   throw new Error("full Pi compact digest did not time out after the wake stage");
 }
 assertWakesPending();
+if (existsSync(watcherBanner)) throw new Error("failed compaction consumed the watcher alarm");
 const recoveryFlag = `${stateDir}/track-recovery`;
 writeFileSync(recoveryFlag, "");
 try {
@@ -1679,9 +1689,25 @@ if (ownedEntry?.data.lockVerdict !== "owned" ||
   throw new Error("successful owned refresh inferred a refusal from quoted digest prose");
 }
 assertWakesPending();
-const ordinaryDrain = spawnSync(drain, { encoding: "utf8" });
-const unexpectedDrainStderr = ordinaryDrain.stderr?.split("\n").some((line) =>
-  line && !line.startsWith("WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 7 "));
+if (existsSync(watcherBanner)) throw new Error("pointer-only compaction consumed the watcher alarm");
+const watcherDrain = spawnSync(drain, { encoding: "utf8" });
+const bannerText = "WATCHER DOWN - SUPERVISION IS OFF";
+if (watcherDrain.status !== 0 || watcherDrain.stderr.split(bannerText).length !== 2 ||
+    !watcherDrain.stderr.includes("Trust the emitted supervision protocol") || !existsSync(watcherBanner)) {
+  throw new Error(`next ordinary drain lost the full watcher alarm: ${watcherDrain.stderr}`);
+}
+const repeatedWatcherDrain = spawnSync(drain, { encoding: "utf8" });
+if (repeatedWatcherDrain.status !== 0 || repeatedWatcherDrain.stderr.includes(bannerText) ||
+    !repeatedWatcherDrain.stderr.includes("full banner already printed this episode")) {
+  throw new Error(`ordinary drain repeated or lost the watcher episode: ${repeatedWatcherDrain.stderr}`);
+}
+unlinkSync(staleWatcher);
+unlinkSync(watcherTask);
+const ordinaryDrain = watcherDrain;
+const stderrWithoutBanner = ordinaryDrain.stderr.replace(/^●[^\n]*\n/gm, "");
+const unexpectedDrainStderr = stderrWithoutBanner.split("\n").some((line) =>
+  line && !line.startsWith("WARNING: queued wakes pending") &&
+  !line.startsWith("WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 7 "));
 if (ordinaryDrain.status !== 0 || unexpectedDrainStderr || !["check: wake retained across compaction", "UNREAD STATUS",
     "task1 note: captain approved the REST endpoint", "OPEN DECISIONS", "choose response format"]
     .every((record) => ordinaryDrain.stdout.includes(record))) {

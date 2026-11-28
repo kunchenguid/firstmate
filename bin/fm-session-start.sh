@@ -823,7 +823,7 @@ if [ "$READ_ONLY" -eq 1 ]; then
     [ -s "$STATE/.wake-queue" ] && QLEN=$(grep -c . "$STATE/.wake-queue" 2>/dev/null || printf '0')
     printf 'skipped (read-only session) - %s record(s) remain queued because this session lacks verified fleet-lock ownership.\n' "$QLEN"
   fi
-  GUARD_OUT=$(FM_GUARD_READ_ONLY=1 "$SCRIPT_DIR/fm-guard.sh" 2>&1)
+  GUARD_OUT=$(FM_GUARD_READ_ONLY=1 FM_GUARD_PRESENT_WATCHER_ALARM="$present_wakes" "$SCRIPT_DIR/fm-guard.sh" 2>&1)
   [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
 else
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-branch-outcome.sh" seed-tail >/dev/null 2>&1 || true
@@ -850,7 +850,7 @@ else
       printf '(no queued wakes)\n'
     fi
   else
-    GUARD_OUT=$("$SCRIPT_DIR/fm-guard.sh" 2>&1)
+    GUARD_OUT=$(FM_GUARD_PRESENT_WATCHER_ALARM=0 "$SCRIPT_DIR/fm-guard.sh" 2>&1)
     [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
   fi
 fi

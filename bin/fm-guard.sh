@@ -58,6 +58,7 @@ queue_pending=false
 queue_branch_held=false
 READ_ONLY=${FM_GUARD_READ_ONLY:-0}
 case "$READ_ONLY" in 1|true|TRUE|yes|YES) READ_ONLY=1 ;; *) READ_ONLY=0 ;; esac
+PRESENT_WATCHER_ALARM=${FM_GUARD_PRESENT_WATCHER_ALARM:-1}
 CONTINUE_LINE=${FM_GUARD_CONTINUE_LINE:-This is a supervision warning only; the guarded operation WILL still run.}
 
 # Volatile, home-scoped episode marker: one line = the current stale-episode key.
@@ -209,7 +210,7 @@ fi
 # bordered banner FIRST so it reads as an alarm, not a buried stderr line. Later
 # calls in the same episode get a one-line reminder only. The supervision branch
 # actor neither sees nor advances an episode (header).
-if [ "$GUARD_ACTOR" = branch ]; then
+if [ "$GUARD_ACTOR" = branch ] || { [ "$watcher_healthy" = false ] && [ "$PRESENT_WATCHER_ALARM" = 0 ]; }; then
   :
 elif [ "$watcher_healthy" = false ]; then
   episode_key=$(fm_guard_stale_episode_key "$watcher_down_reason")
