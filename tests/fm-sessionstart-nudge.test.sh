@@ -1055,6 +1055,8 @@ function makePi() {
   };
 }
 
+const stderrNotices = [];
+console.error = (notice) => stderrNotices.push(notice);
 const first = makePi();
 first.api.getSettings = () => ({
   compaction: { reserveTokens: 1024, modelOverrides: { "local/wide": { reserveTokens: 16000 } } },
@@ -1129,6 +1131,15 @@ if (budgetNotices.length !== 3 || budgetNotices.some(([, level]) => level !== "w
   throw new Error("suppression warnings did not track changing figures and unavailable budgets");
 }
 
+stderrNotices.length = 0;
+const headlessCtx = { ...warningCtx, hasUI: false };
+await first.handlers.get("context")(contextEvent, headlessCtx);
+await first.handlers.get("context")(contextEvent, headlessCtx);
+await first.handlers.get("context")(contextEvent, { ...headlessCtx, getSystemPrompt: () => "larger".repeat(1000) });
+if (stderrNotices.length !== 2 || stderrNotices.some((notice, index) => notice !== budgetNotices[index][0])) {
+  throw new Error("headless stderr did not report the same figure-keyed suppression as the UI");
+}
+
 const restored = makePi();
 const restoredExtension = await import(`${pathToFileURL(process.env.EXT).href}?restore=${Date.now()}`);
 restoredExtension.default(restored.api);
@@ -1196,6 +1207,19 @@ if (!notices.some(([, level]) => level === "warning")) throw new Error("eligible
 const fallback = await first.handlers.get("context")(contextEvent, contextCtx);
 if (!fallback?.messages[1]?.content.includes("/AGENTS.md completely")) {
   throw new Error("eligible failure lost its model-readable fallback");
+}
+unlinkSync(`${process.env.FM_HOME}/state/failed`);
+first.api.appendEntry = () => { throw new Error("refresh write failed"); };
+stderrNotices.length = 0;
+await first.handlers.get("session_compact")({}, sessionCtx);
+if (await first.handlers.get("before_agent_start")({ prompt: "next" }, sessionCtx)) {
+  throw new Error("failed refresh write reopened persistent startup delivery");
+}
+if (await first.handlers.get("context")(contextEvent, contextCtx)) {
+  throw new Error("failed refresh write left a refresh active without a saved entry");
+}
+if (stderrNotices.length !== 1 || !stderrNotices[0].includes("could not save the refresh entry")) {
+  throw new Error("failed refresh write was not reported");
 }
 await first.handlers.get("session_shutdown")({});
 

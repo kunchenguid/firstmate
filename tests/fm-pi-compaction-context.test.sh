@@ -110,6 +110,11 @@ class Handler(BaseHTTPRequestHandler):
             "manual_next": "MANUAL_NEXT" in joined,
             "bounded_next": "BOUNDED_NEXT" in joined,
             "current_instructions": "AGENTS_MARKER=current" in joined,
+            "current_refresh_count": joined.count("AGENTS_MARKER=current"),
+            "current_digest_suffix": any(
+                "AGENTS_MARKER=current" in text and "FIRSTMATE_LARGE_DIGEST_SUFFIX" in text
+                for text in texts
+            ),
             "truncated_refresh": "PI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY" in joined,
         }
         with lock:
@@ -408,6 +413,7 @@ wait_for_text bounded 'Compacted from' || fail "bounded: manual compaction did n
 send_line bounded BOUNDED_NEXT
 wait_for_text bounded BOUNDED_NEXT_OK || fail "bounded: next prompt did not succeed"
 [ "$(last_normal_field current_instructions)" = true ] || fail "bounded: current instruction refresh was absent"
+[ "$(last_normal_field current_digest_suffix)" = true ] || fail "bounded: current digest suffix was absent"
 [ "$(last_normal_field truncated_refresh)" = false ] || fail "bounded: small digest was truncated unnecessarily"
 [ "$(last_normal_field over)" = false ] || fail "bounded: provider rejected a small refresh"
 pass "real Pi bounded refresh control remains complete and below the provider limit"
@@ -447,7 +453,7 @@ pass "real Pi next prompt survives a selected model enforcing one token per UTF-
 send_line byte BOUNDED_NEXT2
 wait_for_text byte BOUNDED_NEXT2_OK || fail "byte: second prompt failed against UTF-8 byte hard limit"
 [ "$(last_normal_field byte_model)" = true ] || fail "byte: second prompt lost the adversarial model selection"
-[ "$(last_normal_field current_instructions)" = true ] || fail "byte: second prompt did not retain current instructions"
+[ "$(last_normal_field current_refresh_count)" = 1 ] || fail "byte: second prompt did not receive exactly one current refresh"
 [ "$(last_normal_field truncated_refresh)" = true ] || fail "byte: second prompt did not still deliver a bounded refresh"
 [ "$(last_normal_field over)" = false ] || fail "byte: second prompt exceeded the UTF-8 byte hard limit"
 pass "real Pi second post-compaction prompt keeps a bounded refresh without accumulating the prior one"

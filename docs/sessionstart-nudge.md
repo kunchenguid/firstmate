@@ -314,7 +314,8 @@ Whenever the digest is incomplete, this approved containment keeps the prefix an
 
 Compaction shares that same generation ownership and cancellation - a stale or superseded compaction cannot deliver - but is deliberately different from startup delivery: a persistent full custom message would refill the context Pi just reduced and would itself enter a later summarization span, and an automatic retry may have no new `before_agent_start` to await.
 The extension captures the active compaction reserve from `session_before_compact`, runs the ordinary `compact` source through the same generation machinery, and stores its bounded output as a custom entry that does not participate in model context, never through an optionless `sendMessage`.
-An intentionally ineligible or cancelled result clears the refresh and writes no refresh entry; an eligible failed or empty digest retains a fallback pointer and emits a warning when the UI is available.
+An intentionally ineligible or cancelled result clears the refresh and writes no refresh entry; an eligible failed or empty digest retains a fallback pointer and emits a warning.
+If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
 Every later provider request receives that refresh ephemerally through Pi's `context` event, including an overflow retry, so delivery neither queues a continuation nor accumulates in session history.
 The selected model's context window and effective compaction reserve set the outer budget.
 On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
@@ -332,6 +333,7 @@ That trade is accepted deliberately: over-reserving is safe, and under-reserving
 
 A five-percent safety margin with a 2,048-token floor remains outside the refresh whenever headroom permits, but yields enough space for the concise current-instruction pointer rather than suppressing that pointer itself.
 Because that shrinkage is the accepted cost, it is never silent: every truncation or suppression of the refresh reports what was withheld and why, naming the delivered and available byte counts, the reserved base context, and where the omitted instructions remain readable.
+Reports go to the Pi UI when available and to stderr otherwise.
 The report is keyed on those measured figures rather than on the kind of degradation, so a budget that keeps shrinking keeps reporting instead of falling silent after the first notice.
 If the digest does not fit, the retained prefix ends with model-readable omission accounting and directs the model to the current `AGENTS.md` plus the named durable sources instead of silently dropping current instructions.
 Tree navigation, reload, resume, and fork restore only an explicit valid non-context refresh entry after the branch's latest compaction, without making the digest summarizable user content.

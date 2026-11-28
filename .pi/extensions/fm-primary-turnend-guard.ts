@@ -561,6 +561,11 @@ function activeToolTokens(pi: ExtensionAPI): number {
   }
 }
 
+function warnCompactRefresh(ctx: { hasUI: boolean; ui: { notify(message: string, level: "warning"): void } }, notice: string): void {
+  if (ctx.hasUI) ctx.ui.notify(notice, "warning");
+  else console.error(notice);
+}
+
 function restoreCompactRefresh(ctx: SessionStartContext): void {
   compactRefresh = undefined;
   compactRefreshNotice = "";
@@ -797,7 +802,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on?.("before_agent_start", async (_event, ctx) => {
     const generation = sessionstartGeneration;
-    if (!generation) return;
+    if (!generation || generation.source === "compact") return;
     const message = await claimSessionstartMessage(generation, ctx);
     return message ? { message } : undefined;
   });
@@ -837,7 +842,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     const raw = result.kind === "ready" ? result.raw : "";
-    compactRefresh = {
+    const refresh: CompactRefreshState = {
       version: 1,
       raw,
       observedBytes: result.kind === "ready" ? result.observedBytes : 0,
@@ -847,15 +852,15 @@ export default function (pi: ExtensionAPI) {
     };
     compactRefreshNotice = "";
     try {
-      pi.appendEntry(compactRefreshStateType, compactRefresh);
+      pi.appendEntry(compactRefreshStateType, refresh);
     } catch {
-      generation.delivered = false;
+      compactRefresh = undefined;
+      warnCompactRefresh(ctx, `Firstmate SUPPRESSED its post-compaction refresh because it could not save the refresh entry. Read ${root}/AGENTS.md before continuing.`);
+      return;
     }
-    if (!raw && ctx.hasUI) {
-      ctx.ui.notify(
-        `Firstmate could not rebuild its post-compaction digest; read ${root}/AGENTS.md before continuing.`,
-        "warning",
-      );
+    compactRefresh = refresh;
+    if (!raw) {
+      warnCompactRefresh(ctx, `Firstmate could not rebuild its post-compaction digest; read ${root}/AGENTS.md before continuing.`);
     }
   });
 
@@ -875,9 +880,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("context", (event, ctx) => {
     if (!compactRefresh) return;
     const warn = (notice: string): void => {
-      if (ctx.hasUI && compactRefreshNotice !== notice) {
+      if (compactRefreshNotice !== notice) {
         compactRefreshNotice = notice;
-        ctx.ui.notify(notice, "warning");
+        warnCompactRefresh(ctx, notice);
       }
     };
     const readInstructions = `Read ${root}/AGENTS.md before continuing.`;
