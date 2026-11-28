@@ -537,14 +537,14 @@ test_launch_seed_expiry_requires_confirmation() {
   local state gen out back
   state=$(new_state_dir launch-seed-expiry)
   gen=$("$EV" arm "$state" t1)
-  out=$(FM_BUSY_TURN_MAX_SECS=1 fm_busy_classify tmux w1 pi t1 "$state")
+  out=$(FM_BUSY_TURN_MAX_SECS=60 fm_busy_classify tmux w1 pi t1 "$state")
   [ "$out" = "busy fm-spawn" ] \
     || fail "a fresh launch seed must remain busy, got '$out'"
 
-  back=$(( $(date +%s) - 2 ))
+  back=$(( $(date +%s) - 120 ))
   printf 'v1 gen=%s seq=1 state=busy source=fm-spawn event=launch-brief ts=%s\n' "$gen" "$back" \
     > "$state/t1.busy-state"
-  out=$(FM_BUSY_TURN_MAX_SECS=1 fm_busy_classify tmux w1 pi t1 "$state")
+  out=$(FM_BUSY_TURN_MAX_SECS=60 fm_busy_classify tmux w1 pi t1 "$state")
   [ "$out" = "unknown launch-unconfirmed" ] \
     || fail "an aged launch seed without pane capture must be unknown, got '$out'"
 
@@ -553,9 +553,12 @@ test_launch_seed_expiry_requires_confirmation() {
     || fail "an invalid bound must use the safe default, got '$out'"
 
   "$EV" apply "$state" t1 busy --gen "$gen" --source pi-ext --event agent-start
-  out=$(FM_BUSY_TURN_MAX_SECS=1 fm_busy_classify tmux w1 pi t1 "$state")
+  awk -v ts="$back" '{ sub(/ts=[0-9]+$/, "ts=" ts); print }' \
+    "$state/t1.busy-state" > "$state/t1.busy-state.tmp" \
+    && mv "$state/t1.busy-state.tmp" "$state/t1.busy-state"
+  out=$(FM_BUSY_TURN_MAX_SECS=60 fm_busy_classify tmux w1 pi t1 "$state")
   [ "$out" = "busy pi-ext" ] \
-    || fail "a real start must remain busy regardless of age, got '$out'"
+    || fail "an aged real start must remain busy regardless of age, got '$out'"
   pass "only an untouched aged launch seed becomes launch-unconfirmed"
 }
 
