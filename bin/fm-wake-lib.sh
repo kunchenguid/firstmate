@@ -2922,31 +2922,34 @@ fm_input_handoff() { # <state> <generation> <session-pid> <recovery-generation>
     fm_lock_release "$state/.wake-queue.lock"
     return "$rc"
   fi
-  # A busy lock still keeps each committed request durable as an explicit
-  # (sequence, note) row, so any later queue acknowledgement or handoff
-  # replays it, even after the queue row itself has retired.
+  # A busy lock still keeps each committed request durable as explicit
+  # (sequence, note) rows in a new file that only a locked replay merges, so
+  # any later queue acknowledgement or handoff replays it after the queue row
+  # itself has retired.
   _fm_input_handoff_defer "$state" "$gen" "$session" "$recovery" || true
   return 1
 }
 
 _fm_input_handoff_defer() { # <state> <generation> <session-pid> <recovery-generation>
-  local state=$1 rows tmp="$1/.input-handoff-pending.$$"
+  local state=$1 rows name
   rows=$(awk -F '\t' -v gen="$2" -v session="$3" -v recovery="$4" '
     NF >= 5 && $3 == "check" && $4 ~ /^inbox:/ { print $2 "\t" substr($4, 7) "\t" gen "\t" session "\t" recovery }
   ' "$state/.wake-queue") || return 1
   [ -n "$rows" ] || return 0
-  {
-    [ ! -f "$state/.input-handoff-pending" ] || awk -F '\t' -v rows="$rows" '
-      BEGIN { n = split(rows, lines, "\n"); for (i = 1; i <= n; i++) { split(lines[i], f, "\t"); drop[f[2]] = 1 } }
-      !($2 in drop) { print }
-    ' "$state/.input-handoff-pending"
-    printf '%s\n' "$rows"
-  } > "$tmp" && mv -f "$tmp" "$state/.input-handoff-pending"
+  name="$state/.input-handoff-pending.$(date +%s).$$"
+  printf '%s\n' "$rows" > "$name.tmp" && mv -f "$name.tmp" "$name.rows"
 }
 
 _fm_input_handoff_replay_locked() { # <state>
-  local state=$1 seq id gen session recovery tmp kept
-  [ -f "$state/.input-handoff-pending" ] || return 0
+  local state=$1 seq id gen session recovery tmp kept f
+  local -a sources=() deferred=()
+  [ ! -f "$state/.input-handoff-pending" ] || sources+=("$state/.input-handoff-pending")
+  for f in "$state"/.input-handoff-pending.*.rows; do
+    [ -f "$f" ] || continue
+    sources+=("$f")
+    deferred+=("$f")
+  done
+  [ "${#sources[@]}" -gt 0 ] || return 0
   kept="$state/.input-handoff-pending.tmp"
   : > "$kept" || return 1
   mkdir -p "$state/.input-handoff" || true
@@ -2957,12 +2960,17 @@ _fm_input_handoff_replay_locked() { # <state>
     { printf '%s\t%s\t%s\t%s\n' "$seq" "$gen" "$session" "$recovery" > "$tmp" \
       && mv -f "$tmp" "$state/.input-handoff/$id"; } 2>/dev/null \
       || printf '%s\t%s\t%s\t%s\t%s\n' "$seq" "$id" "$gen" "$session" "$recovery" >> "$kept" || return 1
-  done < "$state/.input-handoff-pending"
+  done < <(awk -F '\t' '
+    !($2 in last) { order[++n] = $2 }
+    { last[$2] = $0 }
+    END { for (i = 1; i <= n; i++) print last[order[i]] }
+  ' "${sources[@]}")
   if [ -s "$kept" ]; then
     mv -f "$kept" "$state/.input-handoff-pending" || return 1
+    rm -f ${deferred[@]+"${deferred[@]}"}
     return 1
   fi
-  rm -f "$kept" "$state/.input-handoff-pending"
+  rm -f "$kept" "$state/.input-handoff-pending" ${deferred[@]+"${deferred[@]}"}
 }
 
 fm_input_ack_locked() { # <cutoff> <owned-sequence-file> <recovery-generation>
