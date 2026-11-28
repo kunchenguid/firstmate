@@ -2947,7 +2947,10 @@ _fm_input_handoff_replay_locked() { # <state>
 
 fm_input_ack_locked() { # <cutoff> <owned-sequence-file> <recovery-generation>
   local cutoff=$1 rows=$2 recovery=$3 epoch seq kind key payload id tmp
-  _fm_input_handoff_replay_locked "$STATE" || true
+  _fm_input_handoff_replay_locked "$STATE" || {
+    printf 'wake drain: deferred input handoff could not be recorded; retry acknowledgement\n' >&2
+    return 1
+  }
   [ -f "$STATE/.captain-input" ] || [ -d "$STATE/.input-handoff" ] || return 0
   while IFS=$'\t' read -r epoch seq kind key payload; do
     [ "$kind" = check ] || continue

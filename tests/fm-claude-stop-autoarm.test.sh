@@ -2590,6 +2590,15 @@ assert_contains "$output" "firstmate watcher wake" "failed handoff write must st
 assert_contains "$(cat "$dir/state/.claude-autoarm-epoch")" "outcome=rewake" "failed handoff write must still commit the rewake"
 assert_absent "$dir/state/.input-handoff/write-1" "failed handoff write creates no receipt yet"
 assert_contains "$(cat "$dir/state/.wake-queue")" write-1 "failed handoff write preserves queued input"
+FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" "$ROOT/bin/fm-wake-drain.sh" > "$dir/drain.out" 2> "$dir/drain.err" \
+  || fail "drain of queued input failed"
+seq=$(awk -F '\t' 'NF == 5 {print $2}' "$dir/drain.out" | tail -1)
+gen=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation //p' "$dir/drain.err")
+if FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" "$ROOT/bin/fm-wake-drain.sh" --ack-through "$seq" --recovery-generation "$gen" > "$dir/ack.out" 2> "$dir/ack.err"; then
+  fail "acknowledgement must wait for a failed handoff replay"
+fi
+assert_contains "$(cat "$dir/state/.wake-queue")" write-1 "failed replay must preserve the queued input"
+assert_present "$dir/state/.input-handoff-pending" "failed replay must preserve its continuation"
 rmdir "$dir/state/.input-handoff/write-1.tmp"
 ack_queued_input "$dir"
 assert_present "$dir/state/.input-handoff/write-1" "repaired write records the deferred handoff"
