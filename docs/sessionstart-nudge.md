@@ -319,7 +319,9 @@ If saving the refresh entry fails, the extension suppresses the refresh and warn
 The extension generates the refresh once per compaction and reuses it ephemerally for later prompts, tool continuations, and overflow retries.
 Delivery neither queues a continuation nor accumulates in session history.
 The selected model's context window sets the outer budget.
-At the provider hook, the extension reserves the larger of Pi's effective compaction reserve and the requested output allowance.
+The extension reserves the larger of Pi's effective compaction reserve and the request's output allowance, using the selected model's maximum output when the request allowance is unavailable.
+Provider requests that reference server-held history omit the refresh because that history is unavailable to the budget.
+Pi's cache-warming decision hook stops replays while a refresh is active because it cannot identify the exact bounded refresh from the original request.
 For supported payload formats, the extension replaces a request-local slot at `before_provider_request` using the prompt, messages, and tool declarations visible to that handler.
 Provider handlers that run afterward can still change the payload beyond that measurement.
 Other provider formats use bounded injection in Pi’s context events for directly selected models.

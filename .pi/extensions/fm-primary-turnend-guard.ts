@@ -554,7 +554,7 @@ function providerContentBytes(value: unknown): number {
 }
 
 type ProviderMessage = { role?: string; content?: string | { type: string; text?: string }[] };
-const refreshProviderApis = new Set(["openai-completions", "openai-responses", "openai-codex-responses", "anthropic-messages"]);
+const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages"]);
 
 function warnCompactRefresh(ctx: { hasUI: boolean; ui: { notify(message: string, level: "warning"): void } }, notice: string): void {
   if (ctx.hasUI) ctx.ui.notify(notice, "warning");
@@ -866,7 +866,7 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  const measureRefresh = (baseTokens: number, ctx: ExtensionContext, outputTokens = 0) => {
+  const measureRefresh = (baseTokens: number, ctx: ExtensionContext, outputTokens = ctx.model?.maxTokens ?? 0) => {
     if (!compactRefresh) return;
     if (!compactRefreshEncoding) {
       try {
@@ -958,13 +958,17 @@ export default function (pi: ExtensionAPI) {
     return contextFallback(event.messages, ctx, true);
   });
 
+  pi.on("cache_warming_decision", () => {
+    if (compactRefresh || staged) return { action: "stop" } as const;
+  });
+
   // Measure the payload at this handler. Later provider handlers can still mutate it.
   pi.on("before_provider_request", (event, ctx) => {
     const expected = staged;
     staged = false;
     const payload = event.payload as {
       model?: string; messages?: ProviderMessage[]; input?: ProviderMessage[] | string;
-      system?: unknown; instructions?: unknown; tools?: unknown; previous_response_id?: unknown;
+      system?: unknown; instructions?: unknown; tools?: unknown; previous_response_id?: unknown; conversation?: unknown;
       max_tokens?: number; max_completion_tokens?: number; max_output_tokens?: number;
     } | undefined;
     const field = Array.isArray(payload?.messages) ? "messages" : "input";
@@ -1016,7 +1020,10 @@ export default function (pi: ExtensionAPI) {
         `(measured base ${baseTokens} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
       return cleaned;
     }
-    if (payload.previous_response_id || (payload.model && ctx.model?.id && payload.model !== ctx.model.id)) {
+    const model = ctx.model;
+    const mismatchedModel = model?.api !== "azure-openai-responses" &&
+      payload.model && model?.id && payload.model !== model.id;
+    if (payload.previous_response_id || payload.conversation || mismatchedModel) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
         `(measured base ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`);
       return cleaned;

@@ -1189,6 +1189,38 @@ if (moved.input !== "ordinary" || moved.instructions !== "keep " ||
     !stderrNotices.at(-1)?.includes("staged content was unavailable")) {
   throw new Error("moved Responses marker was not scrubbed and reported");
 }
+const azureCtx = {
+  ...contextCtx, model: { ...contextCtx.model, api: "azure-openai-responses", id: "catalog", maxTokens: 8192 },
+};
+await first.handlers.get("context")(contextEvent, azureCtx);
+const azure = await providerHook({
+  payload: { model: "deployment", input: marker, instructions: "P".repeat(4000), max_output_tokens: 8192 },
+}, azureCtx);
+if (!azure?.input.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+    Buffer.byteLength(azure.input) + 4000 + 8192 + Math.ceil(65536 * 0.05) > 65536) {
+  throw new Error("Azure deployment did not receive an output-budgeted refresh");
+}
+await first.handlers.get("context")(contextEvent, responsesCtx);
+const conversation = await providerHook({
+  payload: { input: `original\n${marker}`, conversation: { id: "stored-history" } },
+}, responsesCtx);
+if (conversation.input !== "original\n" || conversation.conversation.id !== "stored-history" ||
+    !stderrNotices.at(-1)?.includes("window unavailable, headroom unavailable")) {
+  throw new Error("server-held Responses history did not suppress the refresh with a diagnostic");
+}
+const decideWarm = first.handlers.get("cache_warming_decision");
+if ((await decideWarm({ action: "warm" }, contextCtx))?.action !== "stop") {
+  throw new Error("cache replay could recalculate the bounded refresh");
+}
+const fallbackOutputCtx = { ...geminiCtx, model: { ...geminiCtx.model, maxTokens: 24000 } };
+const fallbackOutput = await first.handlers.get("context_with_system")({
+  messages: [{ role: "system", content: geminiPrompt }, ...contextEvent.messages],
+}, fallbackOutputCtx);
+const fallbackContent = fallbackOutput?.messages.at(-1)?.content;
+if (!fallbackContent?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+    Buffer.byteLength(fallbackContent) + 25000 + 24000 + Math.ceil(65536 * 0.05) > 65536) {
+  throw new Error("context fallback did not reserve the selected model's maximum output");
+}
 const inactiveTools = { get description() { throw new Error("inactive payload was measured"); } };
 if (await providerHook({ payload: { input: "ordinary request", tools: inactiveTools } }, responsesCtx)) {
   throw new Error("inactive Responses payload was rewritten");
@@ -1243,6 +1275,9 @@ await first.handlers.get("session_compact")({}, sessionCtx);
 if (first.entries.length !== 1) throw new Error("ineligible compaction persisted refresh state");
 if (await providerRequest(first, contextCtx)) {
   throw new Error("ineligible compaction retained or injected refresh context");
+}
+if (await decideWarm({ action: "warm" }, contextCtx)) {
+  throw new Error("cache warming changed after the refresh was cleared");
 }
 unlinkSync(`${process.env.FM_HOME}/state/ineligible`);
 
