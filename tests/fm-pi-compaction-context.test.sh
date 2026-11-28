@@ -22,14 +22,16 @@ command -v python3 >/dev/null 2>&1 || {
 }
 
 LAB=$(fm_test_tmproot fm-pi-compaction-context)
-SOCKET="fm-pi-compact-$$"
+SOCKET="$LAB/tmux.sock"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
 AGENT_DIR="$LAB/agent"
 PORT_FILE="$LAB/provider.port"
 REQUEST_LOG="$LAB/provider.requests.jsonl"
 SERVER_PID=
 
 cleanup() {
-  tmux -L "$SOCKET" kill-server >/dev/null 2>&1 || true
+  tmux -f /dev/null -S "$SOCKET" kill-server >/dev/null 2>&1 || true
   if [ -n "$SERVER_PID" ]; then
     kill "$SERVER_PID" >/dev/null 2>&1 || true
     wait "$SERVER_PID" >/dev/null 2>&1 || true
@@ -106,7 +108,9 @@ class Handler(BaseHTTPRequestHandler):
         byte_model = payload.get("model") == "diag-byte-model"
         compact = is_summarization(messages, texts)
         hard_units = utf8_bytes if byte_model else math.ceil(chars / 4)
-        over = hard_units > context_tokens
+        requested_output = max(payload.get(field, 0) or 0 for field in
+                               ("max_tokens", "max_completion_tokens", "max_output_tokens"))
+        over = hard_units + requested_output > context_tokens
         record = {
             "path": self.path,
             "chars": chars,
@@ -114,6 +118,7 @@ class Handler(BaseHTTPRequestHandler):
             "byte_model": byte_model,
             "compact": compact,
             "over": over,
+            "requested_output": requested_output,
             "auto": "AUTO_TRIGGER" in joined,
             "manual_next": "MANUAL_NEXT" in joined,
             "bounded_next": "BOUNDED_NEXT" in joined,
@@ -250,7 +255,7 @@ cat > "$AGENT_DIR/models.json" <<EOF
           "input": ["text"],
           "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
           "contextWindow": 65536,
-          "maxTokens": 2048
+          "maxTokens": 8192
         }
       ]
     }
@@ -306,7 +311,7 @@ SH
   printf '%s\n%s\n' "$project" "$home"
 }
 
-capture() { tmux -L "$SOCKET" capture-pane -p -t "$1" -S -500 2>/dev/null || true; }
+capture() { tmux -f /dev/null -S "$SOCKET" capture-pane -p -t "$1" -S -500 2>/dev/null || true; }
 
 wait_for_text() {  # <session> <text> [attempts]
   local session=$1 expected=$2 attempts=${3:-240} i=0
@@ -320,14 +325,14 @@ wait_for_text() {  # <session> <text> [attempts]
 }
 
 send_line() {  # <session> <text>
-  tmux -L "$SOCKET" send-keys -t "$1" -l "$2"
-  tmux -L "$SOCKET" send-keys -t "$1" Enter
+  tmux -f /dev/null -S "$SOCKET" send-keys -t "$1" -l "$2"
+  tmux -f /dev/null -S "$SOCKET" send-keys -t "$1" Enter
 }
 
 start_pi() {  # <session> <project> <home> [model]
   local session=$1 project=$2 home=$3 model=${4:-diag-model} tools_flag=--no-tools
   if [ "$session" = byte ]; then tools_flag=--no-builtin-tools; fi
-  tmux -L "$SOCKET" new-session -d -s "$session" -c "$project" -x 220 -y 55 \
+  tmux -f /dev/null -S "$SOCKET" new-session -d -s "$session" -c "$project" -x 220 -y 55 \
     "env PI_CODING_AGENT_DIR='$AGENT_DIR' PI_OFFLINE=1 FM_HOME='$home' FM_ROOT_OVERRIDE='$project' FM_GATE_REFUSE_BYPASS=1 pi --approve --no-context-files $tools_flag -e '$project/.pi/extensions/fm-primary-turnend-guard.ts' --model diag-mock/$model" \
     || fail "$session: could not start isolated Pi TUI"
   i=0
@@ -384,7 +389,7 @@ auto_compactions=$(grep -Fc -- '--source compact --pi-prerequisite' "$auto_home/
 [ "$(last_normal_field truncated_refresh)" = true ] || fail "auto: large digest was not bounded with model-readable omission accounting"
 [ "$(last_normal_field over)" = false ] || fail "auto: bounded refresh still exceeded the provider limit"
 pass "real Pi automatic compaction settles once without a refresh-only request and the next prompt succeeds"
-tmux -L "$SOCKET" kill-session -t auto >/dev/null 2>&1 || true
+tmux -f /dev/null -S "$SOCKET" kill-session -t auto >/dev/null 2>&1 || true
 
 # Manual /compact is submitted once. Success must not hide a persistent refill:
 # no provider request occurs until MANUAL_NEXT, which then succeeds with current
@@ -408,7 +413,7 @@ wait_for_text manual MANUAL_NEXT_OK || fail "manual: next prompt failed after a 
 [ "$(last_normal_field truncated_refresh)" = true ] || fail "manual: oversized refresh lacked omission accounting"
 [ "$(last_normal_field over)" = false ] || fail "manual: next prompt exceeded the hard provider limit"
 pass "real Pi manual /compact submits once, leaves headroom, refreshes instructions, and permits the next prompt"
-tmux -L "$SOCKET" kill-session -t manual >/dev/null 2>&1 || true
+tmux -f /dev/null -S "$SOCKET" kill-session -t manual >/dev/null 2>&1 || true
 
 # Bounded control: a small digest remains complete rather than taking the
 # truncation path, and still survives a real manual compaction.
@@ -429,7 +434,7 @@ wait_for_text bounded BOUNDED_NEXT_OK || fail "bounded: next prompt did not succ
 [ "$(last_normal_field truncated_refresh)" = false ] || fail "bounded: small digest was truncated unnecessarily"
 [ "$(last_normal_field over)" = false ] || fail "bounded: provider rejected a small refresh"
 pass "real Pi bounded refresh control remains complete and below the provider limit"
-tmux -L "$SOCKET" kill-session -t bounded >/dev/null 2>&1 || true
+tmux -f /dev/null -S "$SOCKET" kill-session -t bounded >/dev/null 2>&1 || true
 
 # Adversarial control: the existing model keeps the representative chars/4
 # path, while this selected model reports and enforces one token per UTF-8 byte.
@@ -470,6 +475,7 @@ send_line byte /compact
 wait_for_text byte 'Compacted from' || fail "byte: manual compaction did not complete"
 send_line byte BOUNDED_NEXT
 wait_for_text byte BOUNDED_NEXT_OK || fail "byte: next prompt failed against UTF-8 byte hard limit"
+[ "$(last_normal_field requested_output)" = 8192 ] || fail "byte: expected an 8192-token output allowance"
 [ "$(last_normal_field byte_model)" = true ] || fail "byte: adversarial model was not selected"
 [ "$(last_normal_field current_instructions)" = true ] || fail "byte: current instruction refresh was absent"
 [ "$(last_normal_field truncated_refresh)" = true ] || fail "byte: large refresh was not bounded"
@@ -495,7 +501,7 @@ wait_for_text byte BOUNDED_NEXT2_OK || fail "byte: second prompt failed against 
 [ "$(last_normal_field truncated_refresh)" = true ] || fail "byte: second prompt did not still deliver a bounded refresh"
 [ "$(last_normal_field over)" = false ] || fail "byte: second prompt exceeded the UTF-8 byte hard limit"
 pass "real Pi second post-compaction prompt keeps a bounded refresh without accumulating the prior one"
-tmux -L "$SOCKET" kill-session -t byte >/dev/null 2>&1 || true
+tmux -f /dev/null -S "$SOCKET" kill-session -t byte >/dev/null 2>&1 || true
 
 # Over-hard-limit control: the same provider rejects an actually oversized
 # startup request, proving the successful cases are not using a permissive mock.

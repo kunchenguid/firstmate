@@ -318,7 +318,8 @@ An intentionally ineligible or cancelled result clears the refresh and writes no
 If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
 The extension generates the refresh once per compaction and reuses it ephemerally for later prompts, tool continuations, and overflow retries.
 Delivery neither queues a continuation nor accumulates in session history.
-The selected model's context window and effective compaction reserve set the outer budget.
+The selected model's context window sets the outer budget.
+At the provider hook, the extension reserves the larger of Pi's effective compaction reserve and the requested output allowance.
 For supported payload formats, the extension replaces a request-local slot at `before_provider_request` using the prompt, messages, and tool declarations visible to that handler.
 Provider handlers that run afterward can still change the payload beyond that measurement.
 Other provider formats use bounded injection in Pi’s context events for directly selected models.

@@ -640,10 +640,13 @@ function compactRefreshBudget(
   baseTokens: number,
   pointerBytes: number,
   ctx: ExtensionContext,
+  outputTokens: number,
 ): Omit<CompactRefreshBudget, "deliveredTokens" | "omitted"> | undefined {
-  const contextWindow = [ctx.model?.contextWindow, ctx.getContextUsage?.()?.contextWindow]
-    .find((window): window is number => typeof window === "number" && Number.isFinite(window) && window > 0);
-  if (contextWindow === undefined) return undefined;
+  const validWindow = (window: unknown): window is number =>
+    typeof window === "number" && Number.isFinite(window) && window > 0;
+  const selectedWindow = ctx.model?.contextWindow;
+  const contextWindow = validWindow(selectedWindow) ? selectedWindow : ctx.getContextUsage?.()?.contextWindow;
+  if (!validWindow(contextWindow)) return undefined;
   const settings = pi.getSettings?.();
   const model = ctx.model;
   const compaction = settings?.compaction;
@@ -654,7 +657,7 @@ function compactRefreshBudget(
   const selectedReserve = settings && Number.isSafeInteger(configuredReserve) && configuredReserve >= 0
     ? configuredReserve
     : Math.max(refresh.reserveTokens, defaultCompactReserveTokens);
-  const reserveTokens = Math.min(contextWindow, selectedReserve);
+  const reserveTokens = Math.min(contextWindow, Math.max(selectedReserve, outputTokens));
   const desiredSafetyTokens = Math.max(compactRefreshSafetyTokens, Math.ceil(contextWindow * 0.05));
   const headroomTokens = Math.max(0, Math.floor(contextWindow - reserveTokens - baseTokens));
   // Preserve the normal safety margin without letting that margin itself crowd
@@ -863,7 +866,7 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  const measureRefresh = (baseTokens: number, ctx: ExtensionContext) => {
+  const measureRefresh = (baseTokens: number, ctx: ExtensionContext, outputTokens = 0) => {
     if (!compactRefresh) return;
     if (!compactRefreshEncoding) {
       try {
@@ -879,7 +882,7 @@ export default function (pi: ExtensionAPI) {
         return undefined;
       }
     }
-    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, compactRefreshEncoding.pointerBytes, ctx);
+    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, compactRefreshEncoding.pointerBytes, ctx, outputTokens);
     if (!budget) {
       warn(ctx,
         `Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window ` +
@@ -887,7 +890,7 @@ export default function (pi: ExtensionAPI) {
       );
       return undefined;
     }
-    const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, ` +
+    const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, requested output ${outputTokens}, ` +
       `safety ${budget.safetyTokens}, window ${budget.contextWindow}`;
     const bounded = compactRefreshContent(compactRefresh, budget.availableTokens, compactRefreshEncoding);
     if (!bounded) {
@@ -962,6 +965,7 @@ export default function (pi: ExtensionAPI) {
     const payload = event.payload as {
       model?: string; messages?: ProviderMessage[]; input?: ProviderMessage[] | string;
       system?: unknown; instructions?: unknown; tools?: unknown; previous_response_id?: unknown;
+      max_tokens?: number; max_completion_tokens?: number; max_output_tokens?: number;
     } | undefined;
     const field = Array.isArray(payload?.messages) ? "messages" : "input";
     const messages = payload?.[field];
@@ -995,21 +999,33 @@ export default function (pi: ExtensionAPI) {
     const input = typeof messages === "string" || Array.isArray(messages) ? messages : [];
     const { found, rewritten } = rewrite(input, "");
     if (!found && !(expected && compactRefresh)) return;
-    if (found && payload && !compactRefresh) return { ...payload, [field]: rewritten };
-    const baseTokens = providerContentBytes(rewritten) + providerContentBytes(payload?.system) +
-      providerContentBytes(payload?.instructions) + providerContentBytes(payload?.tools);
+    const scrub = (value: unknown): unknown => {
+      if (typeof value === "string") return value.replaceAll(refreshMarker, "");
+      if (Array.isArray(value)) return value.map(scrub);
+      if (value && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, scrub(item)]));
+      }
+      return value;
+    };
+    const cleaned = payload ? scrub(found ? { ...payload, [field]: rewritten } : payload) as typeof payload : undefined;
+    if (!compactRefresh) return cleaned;
+    const baseTokens = providerContentBytes(cleaned?.[field]) + providerContentBytes(cleaned?.system) +
+      providerContentBytes(cleaned?.instructions) + providerContentBytes(cleaned?.tools);
     if (!found || !payload) {
-      if (expected && compactRefresh) warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because its staged content was unavailable ` +
+      warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because its staged content was unavailable ` +
         `(measured base ${baseTokens} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
-      return;
+      return cleaned;
     }
     if (payload.previous_response_id || (payload.model && ctx.model?.id && payload.model !== ctx.model.id)) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
         `(measured base ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`);
-      return { ...payload, [field]: rewritten };
+      return cleaned;
     }
-    const content = measureRefresh(baseTokens, ctx);
-    return { ...payload, [field]: content ? rewrite(input, content).rewritten : rewritten };
+    const requested = [payload.max_tokens, payload.max_completion_tokens, payload.max_output_tokens]
+      .filter((limit): limit is number => typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0);
+    const outputTokens = requested.length ? Math.max(...requested) : (ctx.model?.maxTokens ?? 0);
+    const content = measureRefresh(baseTokens, ctx, outputTokens);
+    return content ? { ...cleaned, [field]: scrub(rewrite(input, content).rewritten) } : cleaned;
   });
   pi.on("model_select", () => {
     compactRefreshNotice = "";

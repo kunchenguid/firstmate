@@ -1183,6 +1183,12 @@ if (!flattened.input.startsWith("original\n") || flattened.input.includes(marker
     flattened.input.split("COMPACT_REFRESH_CURRENT_INSTRUCTIONS").length !== 2) {
   throw new Error("Responses string input did not replace the marker exactly once");
 }
+await first.handlers.get("context")(contextEvent, responsesCtx);
+const moved = await providerHook({ payload: { input: "ordinary", instructions: `keep ${marker}` } }, responsesCtx);
+if (moved.input !== "ordinary" || moved.instructions !== "keep " ||
+    !stderrNotices.at(-1)?.includes("staged content was unavailable")) {
+  throw new Error("moved Responses marker was not scrubbed and reported");
+}
 const inactiveTools = { get description() { throw new Error("inactive payload was measured"); } };
 if (await providerHook({ payload: { input: "ordinary request", tools: inactiveTools } }, responsesCtx)) {
   throw new Error("inactive Responses payload was rewritten");
