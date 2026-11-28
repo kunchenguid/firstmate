@@ -26,12 +26,10 @@ def git(cwd, *args):
 
 
 class RuntimeProbe(Adapter):
-    def __init__(self, state, task, gen, data, commands, codex, read_roots, store):
+    def __init__(self, state, task, gen, data, commands, read_paths):
         super().__init__(state, task, gen, data)
         self.commands = commands
-        self.codex = str(codex)
-        self.read_roots = read_roots
-        self.store = store
+        self.read_paths = read_paths
         self.started = False
 
     def rpc(self, method, params, timeout=30):
@@ -59,41 +57,23 @@ class RuntimeProbe(Adapter):
         original = config.read_text()
         # command/exec reloads configuration and does not inherit a thread's overrides.
         filesystem = self.request["config"]["permissions." + profile]["filesystem"]
-        tool_reads = [self.codex, *self.read_roots]
-        checks = (
-            ("launcher", [], (("ordinary shell and Python", "bwrap: execvp " + self.codex),)),
-            ("Codex executable", [self.codex], (
-                ("ordinary shell and Python", None), ("private Git commit", None),
-                ("Node", "No such file or directory"), ("Bun", "No such file or directory"))),
-            ("toolchain reads", tool_reads, (
-                ("Node", None), ("npm", None), ("pnpm", None), ("Bun", None),
-                ("pnpm frozen offline install", "ERR_PNPM_NO_OFFLINE_TARBALL"))),
-            ("toolchain and store reads", [*tool_reads, str(self.store)],
-             (("pnpm frozen offline install", None),)),
-        )
-        for label, extra, cases in checks:
-            content = original + f"\n[permissions.{profile}.network]\nenabled = false\n"
-            content += f"\n[permissions.{profile}.filesystem]\n"
-            for path, access in {**filesystem, **dict.fromkeys(extra, "read")}.items():
-                if isinstance(access, dict):
-                    values = ", ".join(f"{json.dumps(key)} = {json.dumps(value)}"
-                                       for key, value in access.items())
-                    content += f"{json.dumps(path)} = {{ {values} }}\n"
-                else:
-                    content += f"{json.dumps(path)} = {json.dumps(access)}\n"
-            config.write_text(content)
-            # Every install must extract into a clean worktree.
-            shutil.rmtree(Path(cwd) / "node_modules", ignore_errors=True)
-            for name, expected_error in cases:
-                result = super().rpc("command/exec", {
-                    "command": self.commands[name], "cwd": cwd,
-                    "permissionProfile": profile, "timeoutMs": 15000})
-                print(f"{label} / {name}: {json.dumps(result)}", flush=True)
-                if expected_error:
-                    assert result["exitCode"] != 0, result
-                    assert expected_error in result["stdout"] + result["stderr"], result
-                else:
-                    assert result["exitCode"] == 0, result
+        assert {path for path, access in filesystem.items() if access == "read"} == {
+            ":minimal", *self.read_paths}
+        content = original + f"\n[permissions.{profile}.network]\nenabled = false\n"
+        content += f"\n[permissions.{profile}.filesystem]\n"
+        for path, access in filesystem.items():
+            if isinstance(access, dict):
+                values = ", ".join(f"{json.dumps(key)} = {json.dumps(value)}"
+                                   for key, value in access.items())
+                content += f"{json.dumps(path)} = {{ {values} }}\n"
+            else:
+                content += f"{json.dumps(path)} = {json.dumps(access)}\n"
+        config.write_text(content)
+        for name, (argv, expected) in self.commands.items():
+            result = super().rpc("command/exec", {
+                "command": argv, "cwd": cwd, "permissionProfile": profile, "timeoutMs": 15000})
+            print(f"{name}: {json.dumps(result)}", flush=True)
+            assert result["exitCode"] == 0 and expected in result["stdout"], result
 
 
 def seed_dependency(work, store, node, pnpm):
@@ -111,7 +91,8 @@ def seed_dependency(work, store, node, pnpm):
     setup = work.parent / "seed"
     setup.mkdir()
     (setup / "package.json").write_text(json.dumps({
-        "name": "probe", "private": True, "dependencies": {"probe-dependency": "1.0.0"},
+        "name": "probe", "private": True, "packageManager": "pnpm@10.26.2",
+        "dependencies": {"probe-dependency": "1.0.0"},
     }))
 
     class Registry(BaseHTTPRequestHandler):
@@ -148,14 +129,22 @@ def main(codex, node, pnpm, bun, *read_roots):
     with tempfile.TemporaryDirectory(prefix="fm-profile-", dir="/var/tmp") as directory:
         root = Path(directory)
         home = root / "home"
+        supervisor = root / "supervisor"
+        config = supervisor / "config"
+        config.mkdir(parents=True)
+        launchers = root / "launchers"
+        launchers.mkdir()
+        (launchers / "pnpm").symlink_to(pnpm)
         codex_home = home / ".codex"
         codex_home.mkdir(parents=True)
         (codex_home / "config.toml").write_text(
             'approval_policy = "never"\nweb_search = "disabled"\ncheck_for_update_on_startup = false\n'
-            'openai_base_url = "http://127.0.0.1:1/v1"\n')
+            'openai_base_url = "http://127.0.0.1:1/v1"\n'
+            '[features]\nplugins = false\napps = false\n')
         os.environ.clear()
         os.environ.update(
-            HOME=str(home), CODEX_HOME=str(codex_home), PATH=f"{codex.parent}:/usr/bin:/bin",
+            HOME=str(home), FM_HOME=str(supervisor), CODEX_HOME=str(codex_home),
+            PATH=f"{codex.parent}:{node.parent}:{launchers}:{bun.parent}:/usr/bin:/bin",
             LANG="C.UTF-8", CI="true", PYTHONDONTWRITEBYTECODE="1",
             GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
             GIT_AUTHOR_NAME="Synthetic", GIT_AUTHOR_EMAIL="test@example.invalid",
@@ -167,8 +156,13 @@ def main(codex, node, pnpm, bun, *read_roots):
             path.mkdir()
         git(repo, "init", "-q", "-b", "main")
         (repo / "input.txt").write_text("synthetic input\n")
-        store = root / "store"
+        store = home / ".local" / "share" / "pnpm" / "store"
         seed_dependency(repo, store, node, pnpm)
+        store /= "v10"
+        tool_reads = [str(codex), str(launchers), *read_roots]
+        (config / "codex-appserver-tools.json").write_text(json.dumps({
+            "read_paths": tool_reads, "pnpm_store": str(store),
+        }))
         git(repo, "add", "input.txt", "package.json", "pnpm-lock.yaml")
         git(repo, "commit", "-qm", "Seed synthetic repository")
         git(repo, "worktree", "add", "-qb", "task", str(work))
@@ -179,25 +173,32 @@ def main(codex, node, pnpm, bun, *read_roots):
             f"busy_gen={gen}\ncodex_transport=appserver\nkind=ship\nbranch=task\n")
         brief = root / "brief"
         brief.write_text("Synthetic profile test")
-        npm = node.with_name("npm")
         commands = {
-            "ordinary shell and Python": ["sh", "-ec", "cat input.txt; mkdir -p output; "
-                                         "python3 -c 'from pathlib import Path; "
-                                         "Path(\"output/result\").write_text(\"ok\")'"],
-            "private Git commit": ["sh", "-ec", 'git status --short; git add output/result; '
-                                   'git commit --allow-empty -qm "Synthetic commit"; git show HEAD:output/result'],
-            "Node": [str(node), "-p", "'node ' + process.version"],
-            "npm": [str(node), str(npm), "--version"],
-            "pnpm": [str(node), str(pnpm), "--version"],
-            "Bun": [str(bun), "-e", 'console.log("bun " + Bun.version)'],
-            "pnpm frozen offline install": [
-                "sh", "-ec", 'mkdir -p .cache; XDG_CACHE_HOME="$PWD/.cache" "$1" "$2" install '
-                '--offline --frozen-lockfile --ignore-scripts --package-import-method=copy --store-dir "$3"; '
-                '"$1" -e \'if (require("probe-dependency") !== 42) process.exit(1)\'',
-                "sh", str(node), str(pnpm), str(store),
-            ],
+            "ordinary shell and Python": (["sh", "-ec", "cat input.txt; mkdir -p output; "
+                                          "python3 -c 'from pathlib import Path; "
+                                          "Path(\"output/result\").write_text(\"ok\")'"], "synthetic input"),
+            "private Git commit": (["sh", "-ec", 'git status --short; git add output/result; '
+                                    'git commit -qm "Synthetic commit"; git show HEAD:output/result'], "ok"),
+            "Node": (["node", "--version"], "v24.22.1"),
+            "npm": (["npm", "--version"], "11.19.1"),
+            "pnpm project version": (["pnpm", "--version"], "10.26.2"),
+            "Bun": (["bun", "--version"], "1.4.4"),
+            "cache routing": (["sh", "-ec",
+                               'test "$XDG_CACHE_HOME" = "$PWD/.cache/firstmate-codex"; '
+                               'test "$(npm config get cache)" = "$XDG_CACHE_HOME/npm"; '
+                               'test "$(bun pm cache)" = "$XDG_CACHE_HOME/bun"; '
+                               'npm cache verify --offline; test -d "$XDG_CACHE_HOME/npm/_cacache"'],
+                              "Cache verified"),
+            "shared store is read-only": (["sh", "-ec",
+                                           'test "$(pnpm store path)" = "$1"; '
+                                           'if (echo unexpected > "$1/probe-write") 2>/dev/null; '
+                                           'then exit 1; fi; echo read-only', "sh", str(store)], "read-only"),
+            "pnpm frozen offline install": ([
+                "sh", "-ec", 'pnpm install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy; '
+                'node -e \'if (require("probe-dependency") !== 42) process.exit(1)\'',
+            ], "reused 1, downloaded 0"),
         }
-        adapter = RuntimeProbe(state, task, gen, data, commands, codex, read_roots, store)
+        adapter = RuntimeProbe(state, task, gen, data, commands, [*tool_reads, str(store)])
         try:
             adapter.run(brief, work, None, None)
             assert adapter.started

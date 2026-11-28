@@ -2528,18 +2528,17 @@ The archive matched the registry integrity `sha512-uwRaOsrYogLQhcxAM/GoeWrw0QIWE
 The real app-server accepted the production launcher's profile and returned its generated ID with no inheritance, the expected working directory and both runtime roots, and approval policy `never`.
 The probe stopped at the launcher's first turn boundary.
 
-The probe then selected the same profile rules through standalone `command/exec`, which loads a profile from configuration independently of the thread.
+The probe then selected the launcher's exact filesystem policy through standalone `command/exec`, which loads a profile independently of the thread.
+The initial investigation found that bubblewrap requires read access to the native Codex executable outside the minimal platform paths and that pnpm needs the preseeded store to resolve offline packages.
+The current probe writes the synthetic policy to the supervisor's supported [tool access configuration](../configuration.md#supervised-codex-tool-access).
 
-| Read grants | Observed result |
+| Check | Observed result |
 | --- | --- |
-| Launcher profile | Bubblewrap could not execute the native Codex binary from the fixture's external tool directory. |
-| Exact native Codex executable | Shell, Python reads and writes, and private Git staging, commit, and readback passed. Node and Bun outside the allowed paths were unavailable. |
-| Node `bin`, its npm package, the pnpm distribution, and the Bun executable | Node 24.22.1, npm 11.19.1, pnpm 10.26.2, and Bun 1.4.4 ran. A frozen offline pnpm install failed with `ERR_PNPM_NO_OFFLINE_TARBALL`. |
-| Preseeded pnpm store, read-only | The frozen offline install imported the synthetic package and loaded it with Node. pnpm reported one reused package and zero downloads. |
-
-Before using this launcher on a worker with tools outside the minimal platform paths, add read access to the resolved Codex executable and the approved toolchain and preseeded store paths.
-Include launchers and their resolved package targets where the worker uses symlinks.
-The test used `--package-import-method=copy`, placed the package manager's writable cache under the worktree, and gave the shared store read access only.
+| Shell, Python, and private Git | Read and wrote worktree files, staged and committed a change, and read it back from the private Git directory. The canonical branch stayed at the seed commit. |
+| Package-manager selection | Node 24.22.1, npm 11.19.1, pnpm 10.26.2, and Bun 1.4.4 resolved through `PATH`. pnpm matched the fixture's `packageManager` pin. |
+| Cache paths | npm wrote to its worktree cache and Bun reported its dedicated worktree cache. |
+| Preseeded pnpm store | pnpm selected the supervisor-configured, versioned store, and the sandbox rejected a write to it. |
+| Frozen offline install | With `--package-import-method=copy`, pnpm reused one package and downloaded zero. Node loaded the installed package. |
 
 To reproduce, set the following variables to verified binaries and package directories staged outside the minimal platform paths in a disposable Linux or WSL directory.
 Use the native Codex binary, the Node distribution root, the pnpm package root, and the Bun executable.
@@ -2551,6 +2550,7 @@ python3 tests/fm-codex-appserver-profile-runtime.py \
 ```
 
 The probe runs a loopback registry only to seed a synthetic package and closes it before launching Codex.
+The launcher gets the approved tool paths and store from the fixture's private Firstmate configuration.
 These checks establish protocol negotiation and standalone sandbox compatibility.
 Project isolation, model-turn tool execution, delivery publication, and the app-server process's independent OS access require separate validation.
 

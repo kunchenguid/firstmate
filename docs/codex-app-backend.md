@@ -24,6 +24,7 @@ For Codex 0.163.0, the supervisor defines a fresh named permission profile in th
 It supplies the task worktree and, for ships, the private Git directory as explicit runtime workspace roots.
 The profile grants writes to those paths, keeps `.git`, `.agents`, `.codex`, and `.aws` in the worktree read-only, and grants the minimal platform reads needed by the sandbox.
 It disables command network access and grants no implicit temporary-directory writes.
+The supervisor can add narrowly scoped read access and select a preseeded read-only store using [supervised Codex tool access](configuration.md#supervised-codex-tool-access).
 The adapter requires `approvalPolicy: never` and checks the exact returned working directory, runtime roots, and profile ID with no inherited profile before starting the turn.
 This assumes Codex host configuration and managed policy are operator-controlled and permit the generated profile.
 An incompatible policy can cause launch to fail before the first turn.

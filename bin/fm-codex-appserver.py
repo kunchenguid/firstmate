@@ -16,6 +16,7 @@ import re
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -63,6 +64,63 @@ def socket_path(state, task, gen):
     if len(os.fsencode(path)) >= 104:
         raise ValueError("app-server socket path exceeds portable Unix socket limit")
     return path
+
+
+def tool_access(worktree, state, data):
+    home = Path(os.environ.get("FM_HOME") or BIN.parent).resolve()
+    config = Path(os.environ.get("FM_CONFIG_OVERRIDE") or home / "config").resolve()
+    settings_path = config / "codex-appserver-tools.json"
+    cache = worktree / ".cache" / "firstmate-codex"
+    environment = {"XDG_CACHE_HOME": str(cache), "npm_config_cache": str(cache / "npm"),
+                   "BUN_INSTALL_CACHE_DIR": str(cache / "bun")}
+    try:
+        try:
+            settings_file = open(settings_path, encoding="utf-8", opener=lambda path, flags:
+                                 os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK))
+        except FileNotFoundError:
+            return {}, environment
+        with settings_file:
+            file_info = os.fstat(settings_file.fileno())
+            for info in (file_info, config.stat()):
+                if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
+                    raise ValueError("configuration must be supervisor-owned and writable only by its owner")
+            if not stat.S_ISREG(file_info.st_mode) or config.is_relative_to(worktree):
+                raise ValueError("expected a regular supervisor file outside the worktree")
+            settings = json.load(settings_file)
+        if (not isinstance(settings, dict) or set(settings) - {"read_paths", "pnpm_store"}
+                or not isinstance(settings.get("read_paths"), list)):
+            raise ValueError("expected a read_paths list and optional pnpm_store")
+
+        worker_home = Path.home().resolve()
+        protected = (
+            worktree, state, data, config, Path("/dev/shm/firstmate-appserver"),
+            Path(os.environ.get("FM_PROJECTS_OVERRIDE") or home / "projects").resolve(),
+            Path(os.environ.get("CODEX_HOME") or worker_home / ".codex").resolve(),
+            *((worker_home / name).resolve() for name in (".ssh", ".aws", ".gnupg")),
+        )
+
+        def approved_path(value):
+            if not isinstance(value, str) or not Path(value).is_absolute():
+                raise ValueError("read grants must be absolute paths")
+            path = Path(value).resolve(strict=True)
+            if (len(path.parts) < 3 or path in (Path("/usr/local"), Path("/var/tmp"))
+                    or any(char in str(path) for char in "*?[]")
+                    or home.is_relative_to(path) or worker_home.is_relative_to(path)
+                    or any(path.is_relative_to(root) or root.is_relative_to(path) for root in protected)
+                    or not (path.is_file() or path.is_dir())):
+                raise ValueError(f"unsafe read grant: {path}")
+            return path
+
+        reads = {str(approved_path(value)): "read" for value in settings["read_paths"]}
+        if "pnpm_store" in settings:
+            store = approved_path(settings["pnpm_store"])
+            if not store.is_dir():
+                raise ValueError("pnpm_store must be an existing directory")
+            reads[str(store)] = "read"
+            environment["npm_config_store_dir"] = str(store)
+        return reads, environment
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError(f"{settings_path.name}: {exc}") from exc
 
 
 class Adapter:
@@ -517,12 +575,13 @@ class Adapter:
         worktree = worktree.resolve()
         if self.state == worktree or worktree in self.state.parents:
             raise ValueError("worker workspace would grant fleet state")
+        filesystem, environment = tool_access(worktree, self.state, self.data)
         listener = socket.socket(socket.AF_UNIX)
         meta = dict(line.split("=", 1) for line in
                     (self.state / (self.task + ".meta")).read_text().splitlines() if "=" in line)
         roots = [str(worktree)]
-        filesystem = {":minimal": "read", str(worktree): {
-            ".": "write", ".git": "read", ".agents": "read", ".codex": "read", ".aws": "read"}}
+        filesystem.update({":minimal": "read", str(worktree): {
+            ".": "write", ".git": "read", ".agents": "read", ".codex": "read", ".aws": "read"}})
         # A fresh name keeps this definition separate from merged user and project profiles.
         profile_id = "firstmate-supervised-" + secrets.token_hex(16)
         if meta.get("kind") == "ship":
@@ -559,8 +618,11 @@ class Adapter:
             os.chmod(self.path, 0o600)
             listener.listen(4)
             listener.setblocking(False)
-            self.proc = subprocess.Popen(["codex", "app-server", "--stdio", "--disable", "hooks",
-                "-c", 'approval_policy="never"'],
+            command = ["codex", "app-server", "--stdio", "--disable", "hooks",
+                       "-c", 'approval_policy="never"']
+            for key, value in environment.items():
+                command.extend(("-c", f"shell_environment_policy.set.{key}={json.dumps(value, ensure_ascii=False)}"))
+            self.proc = subprocess.Popen(command,
                 cwd=worktree, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                 start_new_session=True)
             print("app-server started pid=" + str(self.proc.pid), flush=True)
