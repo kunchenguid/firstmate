@@ -18,7 +18,7 @@ type CompactRefreshState = {
   version: 1;
   raw: string;
   observedBytes: number;
-  lockVerdict?: string;
+  lockVerdict?: CompactLockVerdict;
   hardTruncated: boolean;
   reserveTokens: number;
   keepRecentTokens: number;
@@ -173,8 +173,8 @@ const sessionstartRetireTimeoutMs = 1000;
 // lets only the matching session id claim one persistent provider prerequisite.
 type SessionstartSource = "startup" | "clear" | "resume" | "fork" | "compact";
 type SessionstartResult =
-  | { kind: "ready"; raw: string; observedBytes: number; hardTruncated: boolean; lockVerdict?: string }
-  | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: string }
+  | { kind: "ready"; raw: string; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict }
+  | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: CompactLockVerdict }
   | { kind: "ineligible" | "cancelled" };
 type SessionstartMessage = {
   customType: "firstmate-sessionstart-nudge";
@@ -311,8 +311,12 @@ const readOnlySessionVerdict = `${readOnlySessionHeading}\n` +
   "●  Operate read-only until this resolves - do not spawn, steer, merge, or\n" +
   "●  otherwise mutate fleet state from this session.";
 
-function digestLockVerdict(digest: string): string | undefined {
-  return digest.split("\n").includes(readOnlySessionHeading) ? readOnlySessionVerdict : undefined;
+type CompactLockVerdict = "owned" | "read-only";
+
+function compactLockVerdict(status: string): CompactLockVerdict | undefined {
+  if (status === "owned\n") return "owned";
+  if (status === "read-only\n") return "read-only";
+  return undefined;
 }
 
 function runSessionstartHook(generation: SessionstartGeneration): Promise<SessionstartResult> {
@@ -351,7 +355,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
           detached: supervised,
           stdio: supervised
             ? ["ignore", "pipe", "ignore", "ipc"]
-            : ["ignore", "pipe", "ignore"],
+            : ["ignore", "pipe", "ignore", "ignore", "pipe"],
         },
       );
     } catch {
@@ -366,6 +370,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
     const chunks: Buffer[] = [];
     let retainedBytes = 0;
     let truncated = false;
+    let lockStatus = "";
     let pendingCompletion: { code: number | null; bytes: number } | null = null;
     const unrefSupervisor = (): void => {
       if (!supervised) return;
@@ -393,13 +398,13 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         return;
       }
       const raw = retainedDigest();
-      const lockVerdict = digestLockVerdict(raw);
+      const lockVerdict = compactLockVerdict(lockStatus);
       if (code !== 0) {
         settle({ kind: "failed", observedBytes, lockVerdict });
         return;
       }
       if (!raw) {
-        settle({ kind: "empty", observedBytes });
+        settle({ kind: "empty", observedBytes, lockVerdict });
         return;
       }
       settle({
@@ -429,24 +434,30 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
       if (retained.length !== chunk.length) truncated = true;
       completePending();
     });
+    if (!supervised) {
+      child.stdio[4]?.on("data", (chunk: Buffer) => {
+        lockStatus = (lockStatus + chunk.toString()).slice(0, 32);
+      });
+    }
     if (supervised) {
       child.on("message", (message: unknown) => {
-        const result = message as { type?: unknown; code?: unknown; bytes?: unknown };
+        const result = message as { type?: unknown; code?: unknown; bytes?: unknown; lockStatus?: unknown };
         if (result.type !== "result" ||
             (typeof result.code !== "number" && result.code !== null) ||
             typeof result.bytes !== "number") return;
+        lockStatus = typeof result.lockStatus === "string" ? result.lockStatus : "";
         pendingCompletion = { code: result.code, bytes: result.bytes };
         completePending();
       });
     }
     child.on("error", () => {
       markClosed();
-      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: digestLockVerdict(retainedDigest()) });
+      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus) });
     });
     child.on("close", (code) => {
       markClosed();
       if (supervised) {
-        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: digestLockVerdict(retainedDigest()) });
+        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus) });
         return;
       }
       complete(code);
@@ -631,9 +642,12 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
       Number.isFinite(data.observedBytes) && typeof data.hardTruncated === "boolean" &&
       Number.isFinite(data.reserveTokens) && Number.isFinite(data.keepRecentTokens)
     ) {
-      const refresh = data as CompactRefreshState;
-      compactRefresh = { ...refresh, lockVerdict: refresh.lockVerdict === readOnlySessionVerdict
-        ? refresh.lockVerdict : digestLockVerdict(refresh.raw) };
+      const verdict: unknown = data.lockVerdict;
+      compactRefresh = {
+        ...data as CompactRefreshState,
+        lockVerdict: verdict === "owned" ? "owned"
+          : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : undefined,
+      };
     }
     return;
   }
@@ -673,7 +687,7 @@ function compactRefreshContent(
     `\n\nPI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY - the refresh contained ` +
     `${refresh.raw.length} available characters from ${refresh.observedBytes} observed output bytes. ` +
     `${compactRefreshSourceIndex()}`;
-  const mandatory = refresh.lockVerdict ? refresh.lockVerdict + "\n\n" : "";
+  const mandatory = refresh.lockVerdict === "read-only" ? readOnlySessionVerdict + "\n\n" : "";
   const fixedBytes = wrapperBytes + utf8Bytes(mandatory + marker);
   const retained = sliceUtf8Prefix(refresh.raw, Math.max(0, availableTokens - fixedBytes));
   const content = prefix + mandatory + retained + marker;
@@ -940,8 +954,8 @@ export default function (pi: ExtensionAPI) {
         return undefined;
       }
     }
-    const pointer = compactRefresh.lockVerdict
-      ? compactRefreshEncoding.prefix + compactRefresh.lockVerdict + "\n\n" + compactRefreshPointerBody
+    const pointer = compactRefresh.lockVerdict === "read-only"
+      ? compactRefreshEncoding.prefix + readOnlySessionVerdict + "\n\n" + compactRefreshPointerBody
       : compactRefreshEncoding.pointer;
     const encoding = { ...compactRefreshEncoding, pointer, pointerBytes: utf8Bytes(pointer) };
     const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, requestBytes(pointer) - baseTokens, ctx, outputTokens, windowCeiling);

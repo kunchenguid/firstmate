@@ -147,7 +147,7 @@ case "$SOURCE" in
       digest_args=(--reemit "${digest_args[@]}")
     fi
     if [ "$PI_PREREQUISITE" = 1 ] && [ "$SOURCE" = compact ]; then
-      exec "$SCRIPT_DIR/fm-session-start.sh" "${digest_args[@]}"
+      exec "$SCRIPT_DIR/fm-session-start.sh" --pi-compact-prerequisite "${digest_args[@]}"
     fi
     "$SCRIPT_DIR/fm-session-start.sh" "${digest_args[@]}" || true
     ;;

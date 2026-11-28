@@ -1010,21 +1010,25 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
     "$ROOT/.pi/extensions/lib/fm-sessionstart-supervisor.mjs" "$fixture/.pi/extensions/lib/"
   git init -q "$fixture"
   : > "$fixture/AGENTS.md"
-  cp "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-gate-refuse-lib,fm-primary-scope-lib,fm-session-lock-lib,fm-hook-host-lib,fm-cursor-lib,fm-omp-process-lib}.sh "$fixture/bin/"
+  cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend}.sh "$fixture/bin/"
+  mv "$fixture/bin/fm-session-start.sh" "$fixture/bin/fm-session-start.real"
+  ln -s /bin/bash "$fixture/bin/codex"
+  cat > "$fixture/bin/fm-role.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' '●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED'
+if [ -f "$FM_HOME/state/failed" ]; then
+  printf '%s\n' 'partial digest'
+  sleep 30
+else
+  head -c 260000 /dev/zero | tr '\0' D
+  printf '\n'
+fi
+SH
   cat > "$fixture/bin/fm-session-start.sh" <<'SH'
 #!/usr/bin/env bash
-if [ -f "$FM_HOME/state/failed" ]; then
-  printf '%s' 'partial digest'
-  exit 1
-fi
 printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
 printf 'COMPACT_REFRESH_CURRENT_INSTRUCTIONS\n'
 head -c 260000 /dev/zero | tr '\0' D
-if [ -f "$FM_HOME/state/competing-primary" ]; then
-  printf '\n%s\n' '●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED' \
-    '●  Operate read-only until this resolves - do not spawn, steer, merge, or' \
-    '●  otherwise mutate fleet state from this session.'
-fi
 SH
   for script in fm-turnend-guard.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh; do
     cat > "$fixture/bin/$script" <<'SH'
@@ -1038,10 +1042,10 @@ SH
     FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" \
     PI_FIXTURE_ENTRY="$(command -v pi || true)" node --input-type=module 2>&1 <<'JS'
 import { pathToFileURL } from "node:url";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 delete process.env.NO_MISTAKES_GATE;
 process.env.FM_GATE_REFUSE_BYPASS = "0";
-import { writeFileSync, unlinkSync } from "node:fs";
+import { renameSync, writeFileSync, unlinkSync } from "node:fs";
 
 function makePi() {
   const handlers = new Map();
@@ -1462,30 +1466,51 @@ for (const reason of ["reload", "resume", "fork"]) {
   }
 }
 
-writeFileSync(`${process.env.FM_HOME}/state/failed`, "");
-const ordinary = spawnSync(`${process.env.FM_HOME}/bin/fm-sessionstart-run.sh`, ["--source", "compact"], { encoding: "utf8" });
-if (ordinary.status !== 0 || ordinary.stdout !== "partial digest") {
-  throw new Error("ordinary compact hook lost its always-zero behavior");
+const home = process.env.FM_HOME;
+renameSync(`${home}/bin/fm-session-start.real`, `${home}/bin/fm-session-start.sh`);
+process.env.FM_SESSION_START_TIMEOUT = "6";
+process.env.FM_TASKS_AXI_COMPATIBLE = "0";
+writeFileSync(`${home}/state/failed`, "");
+const runner = `${home}/bin/fm-sessionstart-run.sh`;
+const ordinary = spawnSync(runner, ["--source", "compact"], { encoding: "utf8" });
+if (ordinary.status !== 0 || !ordinary.stdout.includes("partial digest")) {
+  throw new Error(`ordinary compact hook lost its partial output or always-zero behavior: ${ordinary.status} ${ordinary.stdout} ${ordinary.stderr}`);
+}
+const prerequisite = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
+if (prerequisite.status !== 124 || !prerequisite.stdout.includes("partial digest")) {
+  throw new Error(`timed partial digest did not propagate failure: ${prerequisite.status} ${prerequisite.stdout}`);
 }
 const notices = [];
 await first.handlers.get("session_compact")({}, {
   ...sessionCtx, hasUI: true, ui: { notify: (...args) => notices.push(args) },
 });
-if (first.entries.length !== 2 || first.entries[1].data.raw !== "" || first.entries[1].data.observedBytes !== Buffer.byteLength("partial digest")) {
-  throw new Error("eligible failure lost its durable fallback");
+const failedRefresh = first.entries.at(-1)?.data;
+if (first.entries.length !== 2 || failedRefresh?.raw !== "" || failedRefresh.lockVerdict !== "owned" ||
+    !(failedRefresh.observedBytes >= Buffer.byteLength("partial digest"))) {
+  throw new Error("eligible failure lost its measured durable fallback");
 }
 if (!notices.some(([notice, level]) => level === "warning" &&
-    notice.includes("observed 14 refresh bytes, delivered 0 bytes, headroom unavailable"))) {
+    notice.includes(`observed ${failedRefresh.observedBytes} refresh bytes, delivered 0 bytes, headroom unavailable`))) {
   throw new Error("eligible failure lost its measured warning");
 }
 const fallback = await providerRequest(first, contextCtx);
 if (!fallback?.includes("/AGENTS.md completely") ||
-    !fallback.includes("captain.md, captain-shared.md, and learnings.md")) {
-  throw new Error("eligible failure lost its model-readable fallback");
+    !fallback.includes("captain.md, captain-shared.md, and learnings.md") ||
+    fallback.includes("READ-ONLY SESSION")) {
+  throw new Error("eligible failure lost its fallback or inferred a refusal from quoted prose");
 }
-unlinkSync(`${process.env.FM_HOME}/state/failed`);
-writeFileSync(`${process.env.FM_HOME}/state/competing-primary`, "");
-await first.handlers.get("session_compact")({}, sessionCtx);
+unlinkSync(`${home}/state/failed`);
+process.env.FM_SESSION_START_TIMEOUT = "10";
+const competitor = spawn(`${home}/bin/codex`, ["-c", "read -r _; :"], { stdio: ["pipe", "ignore", "ignore"] });
+try {
+  writeFileSync(`${home}/state/.lock`, `${competitor.pid}\n`);
+  await first.handlers.get("session_compact")({}, sessionCtx);
+} finally {
+  competitor.stdin.end();
+}
+if (!first.entries.at(-1)?.data.raw.includes("another live firstmate session holds the lock")) {
+  throw new Error("real lock did not refuse ownership to the competing primary");
+}
 const lockVerdict = [
   "●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED",
   "●  Operate read-only until this resolves - do not spawn, steer, merge, or",
@@ -1506,7 +1531,12 @@ const lockTruncated = await providerRequest(first, contextCtx);
 if (!lockTruncated?.includes(lockVerdict) || !lockTruncated.includes("REFRESH TRUNCATED")) {
   throw new Error("truncation displaced the competing-primary verdict");
 }
-unlinkSync(`${process.env.FM_HOME}/state/competing-primary`);
+restored.api.getSettings = first.api.getSettings;
+await navigate(() => [...branch, { type: "compaction" }, first.entries.at(-1)]);
+if (await providerRequest(restored, lockCtx) !== lockPointer) {
+  throw new Error("restoration lost the structured competing-primary verdict");
+}
+unlinkSync(`${home}/state/.lock`);
 first.api.appendEntry = () => { throw new Error("refresh write failed"); };
 stderrNotices.length = 0;
 await first.handlers.get("session_compact")({}, sessionCtx);
