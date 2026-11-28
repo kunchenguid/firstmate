@@ -1,9 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ContextEvent, ContextWithSystemEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   classifyFirstmateCurrentOperationalText,
   encodeFirstmateOperationalInput,
@@ -544,22 +544,17 @@ function sliceUtf8Prefix(value: string, maxBytes: number): string {
   return value.slice(0, end);
 }
 
-function legacyActiveToolBytes(pi: ExtensionAPI): number | undefined {
-  try {
-    const active = new Set(pi.getActiveTools());
-    const tools = pi.getAllTools()
-      .filter((tool) => active.has(tool.name))
-      .map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parameters,
-        promptGuidelines: tool.promptGuidelines,
-      }));
-    return tools.length === active.size ? utf8Bytes(JSON.stringify(tools)) : undefined;
-  } catch {
-    return undefined;
+function providerContentBytes(value: unknown): number {
+  if (typeof value === "string") return utf8Bytes(value);
+  if (Array.isArray(value)) return value.reduce<number>((sum, item) => sum + providerContentBytes(item), 0);
+  if (value && typeof value === "object") {
+    return Object.entries(value).reduce((sum, [key, item]) => sum + utf8Bytes(key) + providerContentBytes(item), 0);
   }
+  return value == null ? 0 : utf8Bytes(String(value));
 }
+
+type ProviderMessage = { role?: string; content?: string | { type: string; text?: string }[] };
+const refreshProviderApis = new Set(["openai-completions", "openai-responses", "openai-codex-responses", "anthropic-messages"]);
 
 function warnCompactRefresh(ctx: { hasUI: boolean; ui: { notify(message: string, level: "warning"): void } }, notice: string): void {
   if (ctx.hasUI) ctx.ui.notify(notice, "warning");
@@ -859,39 +854,57 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  const applyCompactRefresh = (
-    event: ContextEvent | ContextWithSystemEvent,
-    ctx: ExtensionContext,
-    includesSystem: boolean,
-  ) => {
+  const refreshMarker = `Firstmate refresh slot ${randomUUID()}`;
+  const readInstructions = `Read ${root}/AGENTS.md before continuing.`;
+  const warn = (ctx: ExtensionContext, notice: string): void => {
+    if (compactRefreshNotice !== notice) {
+      compactRefreshNotice = notice;
+      warnCompactRefresh(ctx, notice);
+    }
+  };
+
+  pi.on("context", (event, ctx) => {
     if (!compactRefresh) return;
-    const warn = (notice: string): void => {
-      if (compactRefreshNotice !== notice) {
-        compactRefreshNotice = notice;
-        warnCompactRefresh(ctx, notice);
-      }
-    };
-    const readInstructions = `Read ${root}/AGENTS.md before continuing.`;
-    const messageBytes = serializedBytes(event.messages);
-    if (ctx.model?.api === "pi-virtual") {
-      warn(
-        `Firstmate SUPPRESSED its post-compaction refresh because Pi does not expose the routed model window ` +
-        `(catalog window ${ctx.model.contextWindow}, rebuilt transcript ${messageBytes} bytes). ${readInstructions}`,
-      );
+    const api = ctx.model?.api;
+    if (!api || !refreshProviderApis.has(api)) {
+      const reason = api === "pi-virtual" ? "Pi does not expose the routed model window" : "the request format is unavailable";
+      warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because ${reason} ` +
+        `(catalog window ${ctx.model?.contextWindow ?? "unavailable"}, rebuilt transcript ${serializedBytes(event.messages)} bytes). ${readInstructions}`);
       return;
     }
-    const extraBytes = includesSystem
-      ? (event.messages[0]?.role === "system" ? 0 : undefined)
-      : legacyActiveToolBytes(pi);
-    const effectivePrompt = ctx.getSystemPrompt?.();
-    if (extraBytes === undefined || messageBytes === 0 || typeof effectivePrompt !== "string") {
-      warn(
-        `Firstmate SUPPRESSED its post-compaction refresh because the effective prompt and tools could not be measured ` +
-        `(rebuilt transcript ${messageBytes} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}). ${readInstructions}`,
-      );
-      return;
+    return { messages: [...event.messages, {
+      role: "custom",
+      customType: "firstmate-sessionstart-nudge",
+      content: refreshMarker,
+      display: false,
+      timestamp: Date.now(),
+    }] };
+  });
+
+  pi.on("before_provider_request", (event, ctx) => {
+    const payload = event.payload as {
+      model?: string; messages?: ProviderMessage[]; input?: ProviderMessage[];
+      system?: unknown; instructions?: unknown; tools?: unknown; previous_response_id?: unknown;
+    } | undefined;
+    const field = Array.isArray(payload?.messages) ? "messages" : "input";
+    const messages = payload?.[field];
+    if (!payload || !Array.isArray(messages)) return;
+    const isSlot = (message: ProviderMessage): boolean => message.role === "user" && (
+      message.content === refreshMarker ||
+      (Array.isArray(message.content) && message.content.length === 1 && message.content[0]?.text === refreshMarker)
+    );
+    const index = messages.findIndex(isSlot);
+    if (index < 0) return;
+    const baseMessages = messages.filter((message) => !isSlot(message));
+    const withoutRefresh = { ...payload, [field]: baseMessages };
+    if (!compactRefresh) return withoutRefresh;
+    const baseTokens = providerContentBytes(baseMessages) + providerContentBytes(payload.system) +
+      providerContentBytes(payload.instructions) + providerContentBytes(payload.tools);
+    if (payload.previous_response_id || (payload.model && ctx.model?.id && payload.model !== ctx.model.id)) {
+      warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
+        `(measured base ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`);
+      return withoutRefresh;
     }
-    const baseTokens = messageBytes + extraBytes + utf8Bytes(effectivePrompt);
     if (!compactRefreshEncoding) {
       try {
         const pointer = encodeFirstmateOperationalInput("session-start", compactRefreshPointerBody);
@@ -901,58 +914,44 @@ export default function (pi: ExtensionAPI) {
           pointerBytes: utf8Bytes(pointer),
         };
       } catch {
-        warn(`Firstmate SUPPRESSED its post-compaction refresh because it could not encode the instruction pointer. ${readInstructions}`);
-        return;
+        warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because it could not encode the instruction pointer ` +
+          `(measured base ${baseTokens} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
+        return withoutRefresh;
       }
     }
     const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, compactRefreshEncoding.pointerBytes, ctx);
     if (!budget) {
-      warn(
+      warn(ctx,
         `Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window ` +
         `(base context conservatively over-reserved at ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`,
       );
-      return;
+      return withoutRefresh;
     }
     const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, ` +
       `safety ${budget.safetyTokens}, window ${budget.contextWindow}`;
     const bounded = compactRefreshContent(compactRefresh, budget.availableTokens, compactRefreshEncoding);
     if (!bounded) {
-      warn(
+      warn(ctx,
         `Firstmate SUPPRESSED its entire post-compaction refresh: only ${budget.availableTokens} safe bytes remained ` +
         `(${figures}). Current Firstmate operating instructions are absent from model context. ${readInstructions}`,
       );
-      return;
+      return withoutRefresh;
     }
     if (bounded.omitted) {
-      warn(
+      warn(ctx,
         `Firstmate TRUNCATED its post-compaction refresh to ${bounded.deliveredTokens} of ${budget.availableTokens} safe bytes ` +
         `(${figures}). ${compactRefreshSourceIndex()}`,
       );
     } else {
       compactRefreshNotice = "";
     }
-    const refreshMessage = {
-      role: "custom" as const,
-      customType: "firstmate-sessionstart-nudge",
-      content: bounded.content,
-      display: false,
-      details: {
-        kind: "session-start",
-        source: "compact",
-        ephemeral: true,
-        budget: { ...budget, deliveredTokens: bounded.deliveredTokens, omitted: bounded.omitted },
-      },
-      timestamp: Date.now(),
-    };
-    return { messages: [...event.messages, refreshMessage] };
-  };
-
-  pi.on("context", (event, ctx) => {
-    if (typeof ctx.sessionManager?.buildSessionProjection === "function") return;
-    return applyCompactRefresh(event, ctx, false);
+    const slot = messages[index];
+    const content = Array.isArray(slot.content)
+      ? [{ ...slot.content[0], text: bounded.content }]
+      : bounded.content;
+    baseMessages.splice(index, 0, { ...slot, content });
+    return withoutRefresh;
   });
-
-  pi.on("context_with_system", (event, ctx) => applyCompactRefresh(event, ctx, true));
 
   pi.on("model_select", () => {
     compactRefreshNotice = "";

@@ -1081,54 +1081,57 @@ await first.handlers.get("session_compact")({}, sessionCtx);
 if (first.sent.length !== 0) throw new Error("session_compact queued or persisted a model message");
 if (first.entries.length !== 1) throw new Error(`expected one durable refresh entry, got ${first.entries.length}`);
 const contextCtx = {
-  model: { contextWindow: 65536 },
-  getContextUsage: () => ({ tokens: null, contextWindow: 65536, percent: null }),
-  getSystemPrompt: () => "S".repeat(4000),
+  model: { api: "openai-completions", contextWindow: 65536 },
   hasUI: false,
 };
-const contextEvent = {
-  messages: [{ role: "user", content: [{ type: "text", text: "next prompt 🚀" }], timestamp: Date.now() }],
-};
-const result = await first.handlers.get("context")(contextEvent, contextCtx);
-if (!result || result.messages.length !== 2) throw new Error("compact refresh did not reach model context");
-const refresh = result.messages[1];
-if (!refresh.content.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS")) throw new Error("current instruction prefix was lost");
-if (!refresh.content.includes("PI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY")) throw new Error("bounded omission was not model-readable");
-if (!refresh.content.includes("/AGENTS.md completely")) throw new Error("omitted instruction pointer was lost");
-const budget = refresh.details?.budget;
-if (!budget || budget.omitted !== true) throw new Error("bounded delivery accounting was absent");
-if (budget.deliveredTokens > budget.availableTokens) throw new Error("delivery exceeded the selected model budget");
-if (budget.deliveredTokens !== Buffer.byteLength(refresh.content, "utf8")) throw new Error("delivery accounting was not UTF-8 byte bounded");
-if (budget.baseTokens < Buffer.byteLength(JSON.stringify(contextEvent.messages), "utf8") + 4000) {
-  throw new Error("fallback budget did not conservatively include retained messages and system prompt");
+const contextEvent = { messages: [{ role: "user", content: "next prompt 🚀" }] };
+async function providerRequest(fixture, ctx, finalPrompt = "S".repeat(4000), tools = []) {
+  const staged = await fixture.handlers.get("context")(contextEvent, ctx);
+  if (!staged) return;
+  const slot = staged.messages.at(-1);
+  const messages = [
+    { role: "system", content: finalPrompt },
+    ...contextEvent.messages,
+    { role: "user", content: slot.content },
+  ];
+  const result = await fixture.handlers.get("before_provider_request")({
+    payload: { messages, tools },
+  }, ctx);
+  if (!result || result.messages.some((message) => message.content === slot.content)) {
+    throw new Error("provider hook left the staging slot in the request");
+  }
+  return result.messages.length === messages.length ? result.messages.at(-1).content : undefined;
 }
-if (first.sent.length !== 0) throw new Error("context delivery triggered a model turn");
+const refresh = await providerRequest(first, contextCtx);
+if (!refresh?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+    !refresh.includes("PI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY") ||
+    !refresh.includes("/AGENTS.md completely")) {
+  throw new Error("provider request lacked a bounded current instruction refresh");
+}
+if (first.sent.length !== 0) throw new Error("refresh delivery triggered a model turn");
 
-const selected = await first.handlers.get("context")(contextEvent, {
+const selected = await providerRequest(first, {
   ...contextCtx, model: { ...contextCtx.model, provider: "local", id: "wide" },
 });
-if (selected?.messages[1]?.details.budget.reserveTokens !== 16000) {
+if (!selected || Buffer.byteLength(refresh) - Buffer.byteLength(selected) !== 16000 - 1024) {
   throw new Error("refresh ignored the selected model's reserve override");
 }
-const tight = await first.handlers.get("context")(contextEvent, {
-  ...contextCtx, model: { contextWindow: budget.baseTokens + budget.reserveTokens + 1000 },
+const tight = await providerRequest(first, {
+  ...contextCtx, model: { ...contextCtx.model, contextWindow: 5900 },
 });
-if (!tight?.messages[1]?.content.includes("/AGENTS.md completely")) {
-  throw new Error("safety margin crowded out a pointer that fit");
-}
+if (!tight?.includes("/AGENTS.md completely")) throw new Error("safety margin crowded out the pointer");
 
 const budgetNotices = [];
 const warningCtx = {
-  ...contextCtx, model: { contextWindow: 100 }, getContextUsage: () => undefined,
+  ...contextCtx, model: { ...contextCtx.model, contextWindow: 100 },
   hasUI: true, ui: { notify: (...args) => budgetNotices.push(args) },
 };
-await first.handlers.get("context")(contextEvent, warningCtx);
-await first.handlers.get("context")(contextEvent, warningCtx);
-await first.handlers.get("context")(contextEvent, { ...warningCtx, getSystemPrompt: () => "larger".repeat(1000) });
-await first.handlers.get("context")(contextEvent, { ...warningCtx, model: undefined });
-await first.handlers.get("context")(contextEvent, {
-  ...warningCtx, model: undefined, getSystemPrompt: () => "larger".repeat(1000),
-});
+const noWindow = { ...warningCtx, model: { ...warningCtx.model, contextWindow: undefined } };
+await providerRequest(first, warningCtx);
+await providerRequest(first, warningCtx);
+await providerRequest(first, warningCtx, "larger".repeat(1000));
+await providerRequest(first, noWindow);
+await providerRequest(first, noWindow, "larger".repeat(1000));
 if (budgetNotices.length !== 4 || budgetNotices.some(([, level]) => level !== "warning") ||
     budgetNotices[0][0] === budgetNotices[1][0] || budgetNotices[2][0] === budgetNotices[3][0] ||
     !budgetNotices.slice(2).every(([notice]) => notice.includes("window unavailable, headroom unavailable"))) {
@@ -1137,34 +1140,19 @@ if (budgetNotices.length !== 4 || budgetNotices.some(([, level]) => level !== "w
 
 stderrNotices.length = 0;
 const headlessCtx = { ...warningCtx, hasUI: false };
-await first.handlers.get("context")(contextEvent, headlessCtx);
-await first.handlers.get("context")(contextEvent, headlessCtx);
-await first.handlers.get("context")(contextEvent, { ...headlessCtx, getSystemPrompt: () => "larger".repeat(1000) });
+await providerRequest(first, headlessCtx);
+await providerRequest(first, headlessCtx);
+await providerRequest(first, headlessCtx, "larger".repeat(1000));
 if (stderrNotices.length !== 2 || stderrNotices.some((notice, index) => notice !== budgetNotices[index][0])) {
   throw new Error("headless stderr did not report the same figure-keyed suppression as the UI");
 }
 
-const modernCtx = {
-  ...warningCtx, model: contextCtx.model, getSystemPrompt: () => "forced".repeat(2000),
-  sessionManager: { buildSessionProjection() {} },
-};
-const fullContext = {
-  messages: [
-    { role: "system", content: "effective prompt",
-      toolsAdded: [{ name: "read", description: "expanded".repeat(2000), parameters: {} }] },
-    ...contextEvent.messages,
-  ],
-};
-if (await first.handlers.get("context")(contextEvent, modernCtx)) {
-  throw new Error("conversation-only hook injected before the effective tools were visible");
+const expanded = await providerRequest(first, contextCtx, "forced".repeat(2000), [{ description: "A".repeat(10000) }]);
+if (!expanded || Buffer.byteLength(refresh) - Buffer.byteLength(expanded) < 18000) {
+  throw new Error("refresh budget excluded the effective provider prompt or tools");
 }
-const modernResult = await first.handlers.get("context_with_system")(fullContext, modernCtx);
-if (modernResult?.messages.at(-1)?.details.budget.baseTokens <
-    Buffer.byteLength(JSON.stringify(fullContext.messages) + modernCtx.getSystemPrompt(), "utf8") || !modernResult) {
-  throw new Error("refresh budget excluded the expanded tool declaration or effective prompt");
-}
-const routedCtx = { ...modernCtx, model: { api: "pi-virtual", contextWindow: 131072 } };
-if (await first.handlers.get("context_with_system")(fullContext, routedCtx) ||
+const routedCtx = { ...warningCtx, model: { api: "pi-virtual", contextWindow: 131072 } };
+if (await providerRequest(first, routedCtx) ||
     !budgetNotices.at(-1)?.[0].includes("routed model window (catalog window 131072")) {
   throw new Error("unresolved virtual model received a refresh or lacked a measured warning");
 }
@@ -1181,31 +1169,31 @@ await restored.handlers.get("session_start")(
   { reason: "reload" },
   { sessionManager: { getHeader: () => ({ timestamp: new Date().toISOString() }), getBranch: () => branch }, hasUI: false },
 );
-const restoredResult = await restored.handlers.get("context")(contextEvent, contextCtx);
-if (!restoredResult?.messages[1]?.content.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS")) {
+const restoredResult = await providerRequest(restored, contextCtx);
+if (!restoredResult?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS")) {
   throw new Error("durable non-context refresh state was not restored after reload");
 }
 if (restored.sent.length !== 0) throw new Error("reload restoration persisted or triggered a model message");
 
-if (restoredResult.messages[1].details.budget.reserveTokens < 16000) {
+if (Buffer.byteLength(refresh) - Buffer.byteLength(restoredResult) < 15000) {
   throw new Error("older Pi did not conservatively reserve the default");
 }
 const navigate = (getBranch) => restored.handlers.get("session_tree")(
   { type: "session_tree" }, { ...sessionCtx, sessionManager: { getBranch } },
 );
 await navigate(() => [...branch, { type: "compaction" }]);
-if (await restored.handlers.get("context")(contextEvent, contextCtx)) {
+if (await providerRequest(restored, contextCtx)) {
   throw new Error("tree navigation leaked the previous branch's refresh");
 }
 await navigate(() => branch);
-if (!(await restored.handlers.get("context")(contextEvent, contextCtx))?.messages[1]) {
+if (!(await providerRequest(restored, contextCtx))) {
   throw new Error("tree navigation did not restore the selected branch's refresh");
 }
 
 writeFileSync(`${process.env.FM_HOME}/state/ineligible`, "");
 await first.handlers.get("session_compact")({}, sessionCtx);
 if (first.entries.length !== 1) throw new Error("ineligible compaction persisted refresh state");
-if (await first.handlers.get("context")(contextEvent, contextCtx)) {
+if (await providerRequest(first, contextCtx)) {
   throw new Error("ineligible compaction retained or injected refresh context");
 }
 unlinkSync(`${process.env.FM_HOME}/state/ineligible`);
@@ -1217,7 +1205,7 @@ for (const reason of ["reload", "resume", "fork"]) {
       { ...sessionCtx, sessionManager: { ...sessionCtx.sessionManager,
         getBranch: () => [...branch, { type: "compaction" }, ...tail] } },
     );
-    if (await restored.handlers.get("context")(contextEvent, contextCtx)) {
+    if (await providerRequest(restored, contextCtx)) {
       throw new Error(`${reason} synthesized refresh without valid state after latest compaction`);
     }
     await restored.handlers.get("session_shutdown")({});
@@ -1233,9 +1221,9 @@ if (first.entries.length !== 2 || first.entries[1].data.raw !== "") {
   throw new Error("eligible failure lost its durable fallback");
 }
 if (!notices.some(([, level]) => level === "warning")) throw new Error("eligible failure lost its warning");
-const fallback = await first.handlers.get("context")(contextEvent, contextCtx);
-if (!fallback?.messages[1]?.content.includes("/AGENTS.md completely") ||
-    !fallback.messages[1].content.includes("captain.md, captain-shared.md, and learnings.md")) {
+const fallback = await providerRequest(first, contextCtx);
+if (!fallback?.includes("/AGENTS.md completely") ||
+    !fallback.includes("captain.md, captain-shared.md, and learnings.md")) {
   throw new Error("eligible failure lost its model-readable fallback");
 }
 unlinkSync(`${process.env.FM_HOME}/state/failed`);
@@ -1245,7 +1233,7 @@ await first.handlers.get("session_compact")({}, sessionCtx);
 if (await first.handlers.get("before_agent_start")({ prompt: "next" }, sessionCtx)) {
   throw new Error("failed refresh write reopened persistent startup delivery");
 }
-if (await first.handlers.get("context")(contextEvent, contextCtx)) {
+if (await providerRequest(first, contextCtx)) {
   throw new Error("failed refresh write left a refresh active without a saved entry");
 }
 if (stderrNotices.length !== 1 || !stderrNotices[0].includes("could not save the refresh entry")) {

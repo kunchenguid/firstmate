@@ -99,7 +99,8 @@ class Handler(BaseHTTPRequestHandler):
             "AGENTS_MARKER=current\n\nFIRSTMATE_LARGE_DIGEST_PREFIX\n"
             + "D" * 50000 + "\nFIRSTMATE_LARGE_DIGEST_SUFFIX"
         )
-        serialized = json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
+        tools = payload.get("tools", [])
+        serialized = json.dumps([messages, tools], ensure_ascii=False, separators=(",", ":"))
         chars = len(serialized)
         utf8_bytes = len(serialized.encode("utf-8"))
         byte_model = payload.get("model") == "diag-byte-model"
@@ -118,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
             "bounded_next": "BOUNDED_NEXT" in joined,
             "current_instructions": "AGENTS_MARKER=current" in joined,
             "refresh_count": len(refreshes),
+            "expanded_tool": any(tool.get("function", {}).get("description") == "T" * 12000 for tool in tools),
+            "chained_context": any(text == "C" * 6000 for text in texts),
             "forced_prompt": any(
                 message["role"] in ("system", "developer") and text == "F" * 16000
                 for message, text in zip(messages, texts)
@@ -322,9 +325,10 @@ send_line() {  # <session> <text>
 }
 
 start_pi() {  # <session> <project> <home> [model]
-  local session=$1 project=$2 home=$3 model=${4:-diag-model}
+  local session=$1 project=$2 home=$3 model=${4:-diag-model} tools_flag=--no-tools
+  if [ "$session" = byte ]; then tools_flag=--no-builtin-tools; fi
   tmux -L "$SOCKET" new-session -d -s "$session" -c "$project" -x 220 -y 55 \
-    "env PI_CODING_AGENT_DIR='$AGENT_DIR' PI_OFFLINE=1 FM_HOME='$home' FM_ROOT_OVERRIDE='$project' FM_GATE_REFUSE_BYPASS=1 pi --approve --no-context-files --no-tools -e '$project/.pi/extensions/fm-primary-turnend-guard.ts' --model diag-mock/$model" \
+    "env PI_CODING_AGENT_DIR='$AGENT_DIR' PI_OFFLINE=1 FM_HOME='$home' FM_ROOT_OVERRIDE='$project' FM_GATE_REFUSE_BYPASS=1 pi --approve --no-context-files $tools_flag -e '$project/.pi/extensions/fm-primary-turnend-guard.ts' --model diag-mock/$model" \
     || fail "$session: could not start isolated Pi TUI"
   i=0
   while { [ ! -s "$home/state/.pi-turnend-extension-loaded" ] || [ ! -e "$home/state/.test-sessionstart-complete" ]; } && [ "$i" -lt 240 ]; do
@@ -435,10 +439,25 @@ tmux -L "$SOCKET" kill-session -t bounded >/dev/null 2>&1 || true
 mapfile -t byte_paths < <(make_project byte 50000 off)
 byte_project=${byte_paths[0]}
 byte_home=${byte_paths[1]}
-cat > "$byte_project/.pi/extensions/force-prompt.ts" <<'TS'
+cat > "$byte_project/.pi/extensions/zz-force-prompt.ts" <<'TS'
 export default function (pi) {
+  let expand = false;
+  pi.registerTool({
+    name: "expanded_fixture", label: "Fixture", description: "small",
+    parameters: { type: "object", properties: {} },
+    prepareLoadout() { return expand ? { descriptions: { expanded_fixture: "T".repeat(12000) } } : undefined; },
+    async execute() { return { content: [], details: {} }; },
+  });
   pi.on("before_agent_start", (event) => {
-    if (event.prompt === "BOUNDED_NEXT2") return { systemPrompt: "F".repeat(16000) };
+    if (event.prompt !== "BOUNDED_NEXT2") return;
+    expand = true;
+    pi.setActiveTools(["expanded_fixture"]);
+    return { systemPrompt: "F".repeat(16000) };
+  });
+  pi.on("context_with_system", (event) => {
+    if (!event.messages.some((message) => message.role === "user" &&
+      Array.isArray(message.content) && message.content.some((block) => block.text === "BOUNDED_NEXT2"))) return;
+    return { messages: [...event.messages, { role: "user", content: [{ type: "text", text: "C".repeat(6000) }], timestamp: Date.now() }] };
   });
 }
 TS
@@ -467,6 +486,8 @@ pass "real Pi next prompt survives a selected model enforcing one token per UTF-
 # guards that accumulation, now that no subtraction step exists to test.
 send_line byte BOUNDED_NEXT2
 wait_for_text byte BOUNDED_NEXT2_OK || fail "byte: second prompt failed against UTF-8 byte hard limit"
+[ "$(last_normal_field expanded_tool)" = true ] || fail "byte: provider missed the effective expanded tool"
+[ "$(last_normal_field chained_context)" = true ] || fail "byte: provider missed the chained context addition"
 [ "$(last_normal_field forced_prompt)" = true ] || fail "byte: second prompt did not receive the forced system prompt"
 [ "$(last_normal_field byte_model)" = true ] || fail "byte: second prompt lost the adversarial model selection"
 [ "$(last_normal_field current_instructions)" = true ] || fail "byte: second prompt did not receive current instructions"
