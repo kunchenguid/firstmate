@@ -983,6 +983,10 @@ export default function (pi: ExtensionAPI) {
     if (compactRefresh.lockVerdict === "owned" && lockOwnership() !== "owned") {
       compactRefresh = { ...compactRefresh, lockVerdict: "unavailable" };
     }
+    if (compactRefresh.raw && (!compactRefresh.agentsFingerprint ||
+        compactRefresh.agentsFingerprint !== currentAgentsFingerprint())) {
+      compactRefresh = { ...compactRefresh, raw: "" };
+    }
     const header = compactRefreshPrefix + compactLockInstruction(compactRefresh.lockVerdict);
     const pointer = header + compactRefreshPointerBody;
     const full = fullCompactRefresh(compactRefresh, header);

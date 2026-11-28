@@ -1070,6 +1070,10 @@ for arg in "$@"; do
     exec "${0%/*}/fm-supervision-instructions.real" "$@"
   fi
 done
+if [ -f "$FM_HOME/state/late-invalid-lock" ]; then
+  mv "$FM_HOME/state/.lock" "$FM_HOME/state/.lock.saved"
+  mkfifo "$FM_HOME/state/.lock"
+fi
 if [ -f "$FM_HOME/state/late-timeout" ]; then
   printf '%s\n' 'late timeout reached'
   sleep 30
@@ -1763,6 +1767,12 @@ const assertRestoredOwnershipUnavailable = async () => {
   }
 };
 writeFileSync(agentsFile, "AGENTS_REVISION=C\n");
+const liveChangedInstructions = await providerRequest(first, contextCtx);
+if (!liveChangedInstructions?.includes("POST-COMPACTION REFRESH OMITTED") ||
+    !liveChangedInstructions.includes("/AGENTS.md completely") ||
+    liveChangedInstructions.includes("AGENTS_REVISION=B")) {
+  throw new Error("live refresh replayed instructions superseded on disk");
+}
 await restored.handlers.get("session_start")({ reason: "resume" }, {
   ...sessionCtx, sessionManager: { ...sessionCtx.sessionManager, getBranch: ownedBranch },
 });
@@ -1797,6 +1807,45 @@ try {
 } finally {
   unlinkSync(fleetLock);
   renameSync(lockTarget, fleetLock);
+}
+
+const lateInvalidLock = `${stateDir}/late-invalid-lock`;
+if (existsSync(completion)) unlinkSync(completion);
+writeFileSync(lateInvalidLock, "");
+try {
+  const lateFifo = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
+  if (lateFifo.status !== 0 || !lateFifo.stdout.includes("SESSION_START_COMPLETION: not recorded") ||
+      existsSync(completion)) {
+    throw new Error(`completion read blocked on or accepted a FIFO: ${lateFifo.status} ${lateFifo.stderr}`);
+  }
+} finally {
+  unlinkSync(lateInvalidLock);
+  if (existsSync(lockTarget)) {
+    unlinkSync(fleetLock);
+    renameSync(lockTarget, fleetLock);
+  }
+}
+renameSync(lockScript, lockScript + ".real");
+try {
+  for (const replacement of ['mkfifo "$FM_HOME/state/.lock"', 'ln -s .lock.saved "$FM_HOME/state/.lock"']) {
+    writeFileSync(lockScript, `#!/usr/bin/env bash\nmv "$FM_HOME/state/.lock" "$FM_HOME/state/.lock.saved"\n${replacement}\n`, { mode: 0o755 });
+    try {
+      const rejected = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], {
+        encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"],
+      });
+      if (rejected.status !== 0 || rejected.output[4] !== "unavailable\n" ||
+          !rejected.stdout.includes("READ-ONLY SESSION") || existsSync(completion)) {
+        throw new Error(`invalid lock did not fail closed promptly: ${replacement}, ${rejected.status}, ${rejected.output[4]}`);
+      }
+    } finally {
+      if (existsSync(lockTarget)) {
+        unlinkSync(fleetLock);
+        renameSync(lockTarget, fleetLock);
+      }
+    }
+  }
+} finally {
+  renameSync(lockScript + ".real", lockScript);
 }
 
 const competitor = spawn(`${home}/bin/codex`, ["-c", "read -r _; :"], { stdio: ["pipe", "ignore", "ignore"] });

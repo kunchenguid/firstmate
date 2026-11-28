@@ -924,10 +924,33 @@ fm_session_lock_anchor_pid() {
 # silently owned with a dead anchor. A missing lock, a malformed lock, a lock
 # held by a harness outside this ancestry under another (or no) session id, or
 # an ancestry that cannot be resolved all fail closed.
+fm_session_lock_read_regular() {
+  perl -MFcntl=:DEFAULT,:mode -e '
+    my $path = shift;
+    my @before = lstat($path);
+    exit 1 unless @before && S_ISREG($before[2]) && $before[7] <= 32;
+    sysopen(my $lock, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 1;
+    my @opened = stat($lock);
+    exit 1 unless @opened && S_ISREG($opened[2]);
+    for (0, 1, 7, 9, 10) { exit 1 unless $opened[$_] == $before[$_]; }
+    my $length = sysread($lock, my $value, 33);
+    exit 1 unless defined($length) && $length == $opened[7] && $length <= 32;
+    my @after = lstat($path);
+    exit 1 unless @after && S_ISREG($after[2]);
+    for (0, 1, 7, 9, 10) { exit 1 unless $after[$_] == $opened[$_]; }
+    exit 1 unless $value =~ /\A(?:win:)?[0-9]+\n?\z/;
+    print $value;
+  ' "$1" 2>/dev/null
+}
+
 fm_session_lock_owned_by_self() {
   local state=$1 lock_pid pids
-  lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
-  [ "$#" -lt 2 ] || [ "$lock_pid" = "$2" ] || return 1
+  if [ "$#" -ge 2 ]; then
+    lock_pid=$(fm_session_lock_read_regular "$state/.lock") || return 1
+    [ "$lock_pid" = "$2" ] || return 1
+  else
+    lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
+  fi
   fm_session_pid_valid "$lock_pid" || return 1
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0

@@ -709,8 +709,7 @@ if [ "$LOCK_RC" -eq 0 ]; then
 fi
 if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
   if [ "$lock_verdict" = owned ]; then
-    lock_owner=$(cat "$STATE/.lock" 2>/dev/null || true)
-    if [ ! -f "$STATE/.lock" ] || [ -L "$STATE/.lock" ] ||
+    if ! lock_owner=$(fm_session_lock_read_regular "$STATE/.lock") ||
       ! fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
       lock_verdict=unavailable
       LOCK_OUT='Fleet lock ownership changed or could not be verified. Verify this session owns the fleet lock before mutating fleet state.'
@@ -1148,13 +1147,14 @@ EOF
 
 if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
   COMPLETION_RECORDED=0
-  COMPLETION_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
-  fm_session_pid_valid "$COMPLETION_PID" || COMPLETION_PID=
   if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
-    if [ "$COMPLETION_PID" != "$lock_owner" ] || [ ! -f "$STATE/.lock" ] || [ -L "$STATE/.lock" ] ||
-      ! fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
-      COMPLETION_PID=
+    COMPLETION_PID=
+    if fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
+      COMPLETION_PID=$lock_owner
     fi
+  else
+    COMPLETION_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
+    fm_session_pid_valid "$COMPLETION_PID" || COMPLETION_PID=
   fi
   COMPLETION_TMP=$(mktemp "$STATE/.session-start-complete.XXXXXX" 2>/dev/null || true)
   if [ -n "$COMPLETION_PID" ] && [ -n "$COMPLETION_TMP" ] \
