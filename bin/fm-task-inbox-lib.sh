@@ -379,19 +379,19 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
 # composer pre-check, then the backend's submit machinery with a minimal retry
 # budget, verdict discarded.
-# Returns 0 rang, 1 skipped because the composer PROVENLY holds pending text
-# other than our own doorbell (the watcher re-rings later), 2 the backend send
-# failed, 3 skipped because the endpoint is positively dead or missing (nothing
-# typed; recovery owns the record). No return value is delivery proof; the
+# Returns 0 rang, 1 skipped without typing - either the composer PROVENLY holds
+# pending text other than our own doorbell, or it holds exactly our own line and
+# the agent reports busy (the watcher re-rings later), 2 the backend send failed,
+# 3 skipped because the endpoint is positively dead or missing (nothing typed;
+# recovery owns the record). No return value is delivery proof; the
 # acknowledgement move is the only delivery signal.
-# One condition decides that skip and it reads the composer content alone, never
-# the pane's turn state: text that is not our own constant doorbell line is
-# never typed over, idle or generating. Text sitting in a composer belongs to
-# whoever put it there - the captain, or the worker queueing a follow-up - never
-# to the running turn, so an Enter over it submits their draft with our line
-# appended. A `busy` verdict is therefore not an upgrade path; the doorbell
-# waits for a composer that holds only our line, exactly as it already waited
-# for an idle draft, and the caller records the skip and its reason.
+# The two skips protect different things. Text that is not our own constant
+# doorbell line is never typed over, idle or generating: it belongs to whoever
+# put it there - the captain, or the worker queueing a follow-up - so an Enter
+# over it submits their draft with our line appended, and a `busy` verdict is
+# therefore not an upgrade path. Our own line over an agent reported busy is
+# withheld for turn state, not for content. The caller records either skip and
+# its reason, with wording that covers both causes.
 # The skip is deliberately narrow: only an exact `pending` verdict can defer,
 # because there our Enter could submit someone's real half-typed content.
 # `pending-unproven` and `unknown` still ring - the worst outcome is a garbled

@@ -1048,7 +1048,7 @@ test_watcher_never_types_over_foreign_text_while_generating() {
     || fail "a generating pane's foreign composer text was typed over:"$'\n'"$(cat "$dir/send.log")"
   grep -qF 'inbox-ring-001.msg' "$statusf" \
     || fail "the skip over foreign composer text was not recorded in the task status:"$'\n'"$(cat "$statusf")"
-  grep -qF 'not this doorbell' "$statusf" \
+  grep -qF 'holds text other than this doorbell, or the agent is still busy on a turn' "$statusf" \
     || fail "the recorded skip did not say why the doorbell was not typed:"$'\n'"$(cat "$statusf")"
   rec="$dir/state/t1.inbox/001.msg"
   [ -f "$rec" ] || fail "a skipped doorbell stopped being durable"

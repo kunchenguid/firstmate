@@ -455,7 +455,7 @@ test_busy_inbox_dispatch_preserves_other_stale_reasons() {
   for detail in \
     '' \
     'busy for 4000s without a turn boundary' \
-    "unread firstmate instruction: $state/ordinary.inbox/001.msg still unhandled after 3 doorbell delivery attempts with an idle pane; inspect the worker" \
+    "unread firstmate instruction: $state/ordinary.inbox/001.msg still unhandled after 3 doorbell delivery attempts, none of which landed; inspect the worker" \
     'steering-inbox ladder bookkeeping unwritable: .ring-state cannot be written' \
     'steering-inbox retry mark unremovable: .retry-ring cannot be removed'; do
     FM_ESCALATE_BATCH_SECS=999999 handle_wake "stale: sess:fm-ordinary${detail:+ ($detail)}" "$state" \

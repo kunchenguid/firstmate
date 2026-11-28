@@ -612,7 +612,7 @@ test_recorded_line_stays_recorded_across_a_resolve() {
 test_delivery_notes_never_stand_in_for_the_workers_state() {
   local dir f note
   dir=$(case_dir delivery-note)
-  note='note [key=inbox-ring-001.msg] [at=1700000000]: the steering-inbox doorbell for 001.msg did not land (the composer holds text that is not this doorbell, so the doorbell was not typed over it); the instruction stays durable and the retry ladder continues'
+  note='note [key=inbox-ring-001.msg] [at=1700000000]: the steering-inbox doorbell for 001.msg did not land (the composer was not free to take it - it holds text other than this doorbell, or the agent is still busy on a turn - so the doorbell was not typed over it); the instruction stays durable and the retry ladder continues'
 
   f="$dir/paused.status"
   printf 'working: drafting\npaused: waiting on the vendor release\n' > "$f"

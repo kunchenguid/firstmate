@@ -657,7 +657,7 @@ inbox_steer_busy() {  # <verdict>
 # again. Best-effort - a status this watcher cannot safely append to never
 # blocks the retry ladder, which still escalates on its own budget.
 inbox_steer_note_ring_failure() {  # <task> <record-path> <ring-result>
-  local task=$1 rec=$2 result=$3 marker statusf base detail line
+  local task=$1 rec=$2 result=$3 marker statusf base stamp detail line append_rc
   base=${rec##*/}
   case "$base" in ''|*[!A-Za-z0-9._-]*) return 0 ;; esac
   marker="$STATE/.inbox-ring-failure-$task"
@@ -665,9 +665,14 @@ inbox_steer_note_ring_failure() {  # <task> <record-path> <ring-result>
     rm -f "$marker" 2>/dev/null || true
     return 0
   fi
-  [ "$(cat "$marker" 2>/dev/null || true)" != "$base $result" ] || return 0
+  # The record's own `at=` header stamp is its identity: a relaunched worker's
+  # fresh inbox restarts numbering, so basename plus result alone would let a
+  # previous incarnation's marker suppress this one's note.
+  stamp=$(grep -m1 '^at=' "$rec" 2>/dev/null | cut -d= -f2- || true)
+  stamp=${stamp:-none}
+  [ "$(cat "$marker" 2>/dev/null || true)" != "$base $result $stamp" ] || return 0
   case "$result" in
-    1) detail='the composer holds text that is not this doorbell, so the doorbell was not typed over it' ;;
+    1) detail='the composer was not free to take it - it holds text other than this doorbell, or the agent is still busy on a turn - so the doorbell was not typed over it' ;;
     2) detail='the backend send failed, so the doorbell was not submitted' ;;
     *) return 0 ;;
   esac
@@ -681,7 +686,7 @@ inbox_steer_note_ring_failure() {  # <task> <record-path> <ring-result>
   # marker over an unverified append would repeat the same note on every retry of
   # the same failure, which is the noise this reporter exists to replace.
   if [ "$append_rc" -ne 2 ]; then
-    printf '%s %s\n' "$base" "$result" > "$marker" 2>/dev/null || true
+    printf '%s %s %s\n' "$base" "$result" "$stamp" > "$marker" 2>/dev/null || true
     return 0
   fi
   triage_log "steer-inbox doorbell for $task $base did not land ($detail) and the failure could not be written to $statusf"
@@ -803,7 +808,7 @@ inbox_steer_check() {  # <window> <task>
       triage_log "steer-inbox retry ring: $task ${rec##*/} result=$ring_rc"
       ;;
     escalate)
-      reason=${reason:-"stale: $w (unread firstmate instruction: $rec still unhandled after $count doorbell delivery attempts with an idle pane; inspect the worker)"}
+      reason=${reason:-"stale: $w (unread firstmate instruction: $rec still unhandled after $count doorbell delivery attempts, none of which landed; inspect the worker)"}
       if [ ! -d "${rec%/*}" ] || [ ! -f "$rec" ]; then
         fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
         return 0
