@@ -1113,6 +1113,7 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 FM_BACKEND_META_INDEX=()
 FM_BACKEND_META_INDEX_STATE=''
 FM_BACKEND_META_INDEX_HIT=''
+FM_BACKEND_META_INDEX_STAMP=''
 
 # fm_meta_last_target_fields: sets FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL
 # to the last window= and terminal= (else t3_thread_id=) values of <meta-file>, in one read,
@@ -1145,6 +1146,9 @@ fm_meta_last_target_fields() {  # <meta-file>
 fm_backend_meta_index_build() {  # <state-dir>
   local state=$1 meta tab=$'\t'
   FM_BACKEND_META_INDEX=()
+  # The stamp predates the scan, so any meta written after it reads as newer.
+  [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
+  FM_BACKEND_META_INDEX_STAMP=$(mktemp "${TMPDIR:-/tmp}/fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     fm_meta_last_target_fields "$meta" || continue
@@ -1159,6 +1163,8 @@ fm_backend_meta_index_build() {  # <state-dir>
 }
 
 fm_backend_meta_index_clear() {
+  [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
+  FM_BACKEND_META_INDEX_STAMP=''
   FM_BACKEND_META_INDEX=()
   FM_BACKEND_META_INDEX_STATE=''
 }
@@ -1189,6 +1195,13 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
     break
   done
   [ -n "$meta" ] || return 1
+  # A scan returns the first matching meta, so an earlier meta created or
+  # rewritten since the build could beat the cached one: scan instead.
+  [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+  for entry in "$state"/*.meta; do
+    [ "$entry" != "$meta" ] || break
+    [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+  done
   fm_meta_last_target_fields "$meta" || return 1
   [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] \
     || { [ "$mode" = any ] && [ "$FM_META_LAST_THREAD" = "$target" ]; } || return 1

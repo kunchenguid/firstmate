@@ -144,6 +144,8 @@ test_index_hit_reads_no_other_meta() {
   # that finishes proves it never walked the other records.
   fifo="$state/0-block.meta"
   mkfifo "$fifo" || fail "could not create the blocking meta"
+  # Older than the build, so the lookup trusts it by mtime without opening it.
+  touch -t 200001010000 "$fifo"
 
   ( fm_backend_meta_for_window sess:w5:p5 "$state" > "$out" ) &
   pid=$!
@@ -173,6 +175,22 @@ test_index_hit_reads_no_other_meta() {
   pass "an indexed hit answers without reading any other meta"
 }
 
+test_index_yields_to_earlier_changed_meta() {
+  local state="$TMP_ROOT/earlier/state" want
+  mkdir -p "$state"
+  fm_write_meta "$state/bravo.meta" window=sess:w1:p1
+  fm_backend_meta_index_build "$state"
+  fm_write_meta "$state/alpha.meta" window=sess:w1:p1
+  want=$(scan_meta sess:w1:p1 "$state")
+  [ "$(fm_backend_meta_for_window sess:w1:p1 "$state")" = "$want" ] \
+    || fail "a new earlier meta did not win over the cached hit"
+  [ "$(window_to_task sess:w1:p1 "$state")" = alpha ] \
+    || fail "window_to_task kept the cached later meta"
+  fm_backend_meta_index_clear
+  pass "an earlier meta created after the build wins over the cached hit"
+}
+
 test_index_matches_scan
+test_index_yields_to_earlier_changed_meta
 test_index_falls_back_when_home_changes
 test_index_hit_reads_no_other_meta
