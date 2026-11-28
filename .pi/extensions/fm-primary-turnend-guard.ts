@@ -18,7 +18,7 @@ type CompactRefreshState = {
   version: 1;
   raw: string;
   observedBytes: number;
-  lockVerdict?: CompactLockVerdict;
+  lockVerdict: CompactLockVerdict;
   hardTruncated: boolean;
   reserveTokens: number;
   keepRecentTokens: number;
@@ -311,12 +311,18 @@ const readOnlySessionVerdict = `${readOnlySessionHeading}\n` +
   "●  Operate read-only until this resolves - do not spawn, steer, merge, or\n" +
   "●  otherwise mutate fleet state from this session.";
 
-type CompactLockVerdict = "owned" | "read-only";
+type CompactLockVerdict = "owned" | "read-only" | "unavailable";
 
-function compactLockVerdict(status: string): CompactLockVerdict | undefined {
+function compactLockVerdict(status: string): CompactLockVerdict {
   if (status === "owned\n") return "owned";
   if (status === "read-only\n") return "read-only";
-  return undefined;
+  return "unavailable";
+}
+
+function compactLockInstruction(verdict: CompactLockVerdict): string {
+  if (verdict === "owned") return "";
+  if (verdict === "read-only") return readOnlySessionVerdict + "\n\n";
+  return "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.\n\n";
 }
 
 function runSessionstartHook(generation: SessionstartGeneration): Promise<SessionstartResult> {
@@ -355,7 +361,9 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
           detached: supervised,
           stdio: supervised
             ? ["ignore", "pipe", "ignore", "ipc"]
-            : ["ignore", "pipe", "ignore", "ignore", "pipe"],
+            : generation.source === "compact"
+              ? ["ignore", "pipe", "ignore", "ignore", "pipe"]
+              : ["ignore", "pipe", "ignore"],
         },
       );
     } catch {
@@ -646,7 +654,7 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
       compactRefresh = {
         ...data as CompactRefreshState,
         lockVerdict: verdict === "owned" ? "owned"
-          : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : undefined,
+          : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
     return;
@@ -661,23 +669,24 @@ function compactRefreshSourceIndex(): string {
 }
 
 const compactRefreshPointerBody = `POST-COMPACTION REFRESH OMITTED FOR CONTEXT SAFETY. ${compactRefreshSourceIndex()}`;
-let compactRefreshEncoding: { prefix: string; pointer: string; pointerBytes: number } | undefined;
+let compactRefreshPrefix: string | undefined;
 
 function compactRefreshContent(
   refresh: CompactRefreshState,
   availableTokens: number,
-  encoding: NonNullable<typeof compactRefreshEncoding>,
+  encoding: { prefix: string; pointer: string; pointerBytes: number },
 ): { content: string; deliveredTokens: number; omitted: boolean } | undefined {
   if (availableTokens <= 0) return undefined;
   const { prefix, pointer, pointerBytes } = encoding;
-  const wrapperBytes = utf8Bytes(prefix);
+  const mandatory = compactLockInstruction(refresh.lockVerdict);
+  const wrapperBytes = utf8Bytes(prefix + mandatory);
   // Sizing needs an UPPER bound on token count so we never claim to fit more
   // than we do; UTF-8 byte length is a valid upper bound because every token
   // encodes at least one byte.
   if (refresh.raw && !refresh.hardTruncated) {
     const fullTokens = wrapperBytes + utf8Bytes(refresh.raw);
     if (fullTokens <= availableTokens) {
-      return { content: prefix + refresh.raw, deliveredTokens: fullTokens, omitted: false };
+      return { content: prefix + mandatory + refresh.raw, deliveredTokens: fullTokens, omitted: false };
     }
   }
 
@@ -687,8 +696,7 @@ function compactRefreshContent(
     `\n\nPI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY - the refresh contained ` +
     `${refresh.raw.length} available characters from ${refresh.observedBytes} observed output bytes. ` +
     `${compactRefreshSourceIndex()}`;
-  const mandatory = refresh.lockVerdict === "read-only" ? readOnlySessionVerdict + "\n\n" : "";
-  const fixedBytes = wrapperBytes + utf8Bytes(mandatory + marker);
+  const fixedBytes = wrapperBytes + utf8Bytes(marker);
   const retained = sliceUtf8Prefix(refresh.raw, Math.max(0, availableTokens - fixedBytes));
   const content = prefix + mandatory + retained + marker;
   const deliveredTokens = utf8Bytes(content);
@@ -892,7 +900,7 @@ export default function (pi: ExtensionAPI) {
       version: 1,
       raw,
       observedBytes: "observedBytes" in result ? result.observedBytes : 0,
-      lockVerdict: "lockVerdict" in result ? result.lockVerdict : undefined,
+      lockVerdict: result.lockVerdict ?? "unavailable",
       hardTruncated: result.kind === "ready" ? result.hardTruncated : false,
       reserveTokens,
       keepRecentTokens,
@@ -940,25 +948,21 @@ export default function (pi: ExtensionAPI) {
 
   const measureRefresh = (baseTokens: number, ctx: ExtensionContext, outputTokens: number, windowCeiling: number, requestBytes: (content: string) => number) => {
     if (!compactRefresh) return;
-    if (!compactRefreshEncoding) {
+    if (compactRefreshPrefix === undefined) {
       try {
         const pointer = encodeFirstmateOperationalInput("session-start", compactRefreshPointerBody);
-        compactRefreshEncoding = {
-          prefix: pointer.slice(0, pointer.length - compactRefreshPointerBody.length),
-          pointer,
-          pointerBytes: utf8Bytes(pointer),
-        };
+        compactRefreshPrefix = pointer.slice(0, pointer.length - compactRefreshPointerBody.length);
       } catch {
         warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because it could not encode the instruction pointer ` +
           `(measured base ${baseTokens} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
         return undefined;
       }
     }
-    const pointer = compactRefresh.lockVerdict === "read-only"
-      ? compactRefreshEncoding.prefix + readOnlySessionVerdict + "\n\n" + compactRefreshPointerBody
-      : compactRefreshEncoding.pointer;
-    const encoding = { ...compactRefreshEncoding, pointer, pointerBytes: utf8Bytes(pointer) };
-    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, requestBytes(pointer) - baseTokens, ctx, outputTokens, windowCeiling);
+    const lockInstruction = compactLockInstruction(compactRefresh.lockVerdict);
+    const pointer = compactRefreshPrefix + lockInstruction + compactRefreshPointerBody;
+    const encoding = { prefix: compactRefreshPrefix, pointer, pointerBytes: utf8Bytes(pointer) };
+    const pointerRequestBytes = requestBytes(pointer) - baseTokens;
+    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, pointerRequestBytes, ctx, outputTokens, windowCeiling);
     if (!budget) {
       warn(ctx,
         `Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window ` +
@@ -969,7 +973,9 @@ export default function (pi: ExtensionAPI) {
     const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, requested output ${outputTokens}, ` +
       `safety ${budget.safetyTokens}, window ${budget.contextWindow}`;
     let availableContent = budget.availableTokens;
-    let bounded = compactRefreshContent(compactRefresh, availableContent, encoding);
+    let bounded = lockInstruction && pointerRequestBytes > availableContent
+      ? undefined
+      : compactRefreshContent(compactRefresh, availableContent, encoding);
     while (bounded) {
       const excess = requestBytes(bounded.content) - baseTokens - budget.availableTokens;
       if (excess <= 0) break;

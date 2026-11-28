@@ -1013,6 +1013,13 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
   cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend}.sh "$fixture/bin/"
   mv "$fixture/bin/fm-session-start.sh" "$fixture/bin/fm-session-start.real"
   ln -s /bin/bash "$fixture/bin/codex"
+  cat > "$fixture/bin/fm-startup-network.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = start ] && [ -f "$FM_HOME/state/detach-network" ]; then
+  sleep 30 </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$FM_HOME/state/network-pid"
+fi
+SH
   cat > "$fixture/bin/fm-role.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' '●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED'
@@ -1026,6 +1033,9 @@ fi
 SH
   cat > "$fixture/bin/fm-session-start.sh" <<'SH'
 #!/usr/bin/env bash
+if [ "${1:-}" = --pi-compact-prerequisite ]; then
+  printf 'owned\n' >&4
+fi
 printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
 printf 'COMPACT_REFRESH_CURRENT_INSTRUCTIONS\n'
 head -c 260000 /dev/zero | tr '\0' D
@@ -1045,7 +1055,7 @@ import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 delete process.env.NO_MISTAKES_GATE;
 process.env.FM_GATE_REFUSE_BYPASS = "0";
-import { renameSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
 
 function makePi() {
   const handlers = new Map();
@@ -1468,8 +1478,32 @@ for (const reason of ["reload", "resume", "fork"]) {
 
 const home = process.env.FM_HOME;
 renameSync(`${home}/bin/fm-session-start.real`, `${home}/bin/fm-session-start.sh`);
-process.env.FM_SESSION_START_TIMEOUT = "6";
+process.env.FM_SESSION_START_TIMEOUT = "10";
 process.env.FM_TASKS_AXI_COMPATIBLE = "0";
+const detachFlag = `${home}/state/detach-network`;
+const networkPid = `${home}/state/network-pid`;
+writeFileSync(detachFlag, "");
+let startupDeadline;
+try {
+  await first.handlers.get("session_start")({ reason: "startup" }, sessionCtx);
+  const firstPrompt = await Promise.race([
+    first.handlers.get("before_agent_start")({ prompt: "first prompt" }, sessionCtx),
+    new Promise((_, reject) => {
+      startupDeadline = setTimeout(() => reject(new Error("lingering network worker delayed the first prompt")), 15000);
+    }),
+  ]);
+  if (!JSON.stringify(firstPrompt)?.includes("NETWORK CHECKS") || !existsSync(networkPid)) {
+    throw new Error("real startup digest or detached network worker did not run");
+  }
+  process.kill(Number(readFileSync(networkPid, "utf8")), 0);
+} finally {
+  clearTimeout(startupDeadline);
+  unlinkSync(detachFlag);
+  if (existsSync(networkPid)) {
+    try { process.kill(Number(readFileSync(networkPid, "utf8"))); } catch {}
+  }
+}
+process.env.FM_SESSION_START_TIMEOUT = "6";
 writeFileSync(`${home}/state/failed`, "");
 const runner = `${home}/bin/fm-sessionstart-run.sh`;
 const ordinary = spawnSync(runner, ["--source", "compact"], { encoding: "utf8" });
@@ -1500,7 +1534,48 @@ if (!fallback?.includes("/AGENTS.md completely") ||
   throw new Error("eligible failure lost its fallback or inferred a refusal from quoted prose");
 }
 unlinkSync(`${home}/state/failed`);
+const lockScript = `${home}/bin/fm-lock.sh`;
+renameSync(lockScript, lockScript + ".real");
+writeFileSync(lockScript, "#!/usr/bin/env bash\nsleep 30\n", { mode: 0o755 });
+try {
+  await first.handlers.get("session_compact")({}, sessionCtx);
+} finally {
+  renameSync(lockScript + ".real", lockScript);
+}
+const unavailable = await providerRequest(first, contextCtx);
+if (first.entries.at(-1)?.data.lockVerdict !== "unavailable" ||
+    !unavailable?.includes("Verify this session owns the fleet lock before mutating fleet state.")) {
+  throw new Error("failure before the lock check gave the model an unrestricted fallback");
+}
+stderrNotices.length = 0;
+if (await providerRequest(first, exact) || !stderrNotices.at(-1)?.includes("SUPPRESSED")) {
+  throw new Error("unavailable-verdict fallback was not loudly suppressed at the owned pointer budget");
+}
+
+const unavailableEntry = first.entries.at(-1);
+restored.api.getSettings = first.api.getSettings;
+await navigate(() => [...branch, { type: "compaction" }, {
+  ...unavailableEntry, data: { ...unavailableEntry.data, raw: "Short saved digest", hardTruncated: false },
+}]);
+const fullUnavailable = await providerRequest(restored, contextCtx);
+if (!fullUnavailable?.includes("Verify this session owns the fleet lock before mutating fleet state.") ||
+    !fullUnavailable.includes("Short saved digest") || await providerRequest(restored, exact)) {
+  throw new Error("full restored digest bypassed mandatory ownership verification");
+}
+
 process.env.FM_SESSION_START_TIMEOUT = "10";
+await first.handlers.get("session_compact")({}, sessionCtx);
+const ownedEntry = first.entries.at(-1);
+if (ownedEntry?.data.lockVerdict !== "owned" ||
+    !ownedEntry.data.raw.split("\n").includes("●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED") ||
+    await providerRequest(first, exact) !== tight) {
+  throw new Error("successful owned refresh inferred a refusal from quoted digest prose");
+}
+await navigate(() => [...branch, { type: "compaction" }, ownedEntry]);
+if (await providerRequest(restored, exact) !== tight) {
+  throw new Error("restoration inferred a refusal from quoted digest prose");
+}
+
 const competitor = spawn(`${home}/bin/codex`, ["-c", "read -r _; :"], { stdio: ["pipe", "ignore", "ignore"] });
 try {
   writeFileSync(`${home}/state/.lock`, `${competitor.pid}\n`);
@@ -1531,7 +1606,6 @@ const lockTruncated = await providerRequest(first, contextCtx);
 if (!lockTruncated?.includes(lockVerdict) || !lockTruncated.includes("REFRESH TRUNCATED")) {
   throw new Error("truncation displaced the competing-primary verdict");
 }
-restored.api.getSettings = first.api.getSettings;
 await navigate(() => [...branch, { type: "compaction" }, first.entries.at(-1)]);
 if (await providerRequest(restored, lockCtx) !== lockPointer) {
   throw new Error("restoration lost the structured competing-primary verdict");

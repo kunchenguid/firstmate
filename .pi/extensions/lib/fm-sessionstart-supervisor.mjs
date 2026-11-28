@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 
 const [runner, ...args] = process.argv.slice(2);
+const collectLockVerdict = args[0] === "--source" && args[1] === "compact" && args[2] === "--pi-prerequisite";
 let runnerCode;
 let outputBytes = 0;
 let lockStatus = "";
@@ -24,9 +25,11 @@ process.on("disconnect", () => {
 
 const child = spawn(runner, args, {
   env: { ...process.env, FM_SESSIONSTART_SUPERVISOR_PID: String(process.pid) },
-  stdio: ["ignore", "pipe", "ignore", "ignore", "pipe"],
+  stdio: collectLockVerdict
+    ? ["ignore", "pipe", "ignore", "ignore", "pipe"]
+    : ["ignore", "pipe", "ignore"],
 });
-child.stdio[4].on("data", (chunk) => {
+child.stdio[4]?.on("data", (chunk) => {
   lockStatus = (lockStatus + chunk.toString()).slice(0, 32);
 });
 child.stdout.on("data", (chunk) => {

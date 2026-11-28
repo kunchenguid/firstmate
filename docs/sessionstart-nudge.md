@@ -316,7 +316,7 @@ Compaction shares that same generation ownership and cancellation - a stale or s
 The extension captures the active compaction reserve from `session_before_compact`, runs the ordinary `compact` source through the same generation machinery, and stores its bounded output as a custom entry that does not participate in model context, never through an optionless `sendMessage`.
 An intentionally ineligible or cancelled result clears the refresh and writes no refresh entry; an eligible failed or empty digest retains a fallback pointer and emits a warning.
 Pi compaction preflight propagates the timed digest child’s failure so partial output uses the fallback.
-The lock check reports its verdict separately from digest text. A read-only verdict is saved with the refresh and stays mandatory in truncated and pointer-only delivery.
+Only Pi compaction preflight opens a separate channel for the fleet lock verdict. The refresh saves whether ownership was verified, refused, or unavailable. Truncated and pointer-only delivery preserve a refusal or require ownership verification before any fleet mutation when the verdict is unavailable.
 If the verdict and pointer exceed the budget, the extension suppresses the refresh and warns the operator.
 If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
 The extension generates the refresh once per compaction and reuses it ephemerally for later prompts, tool continuations, and overflow retries.
