@@ -2561,6 +2561,21 @@ assert_absent "$busy_dir/state/.input-handoff/busy-1" "busy queue lock skips onl
 assert_contains "$(cat "$busy_dir/state/.wake-queue")" busy-1 "busy queue lock preserves queued input"
 pass "a busy queue lock skips the input handoff receipt without cancelling the rewake"
 
+# A failed receipt write must also leave the native rewake intact.
+dir=$(make_primary_dir "$TMP_ROOT/subscribed-input-write-failure")
+printf 'v1\n' > "$dir/state/.captain-input"
+printf '1\t1\tcheck\tinbox:write-1\tcheck: captain inbox note write-1\n' > "$dir/state/.wake-queue"
+mkdir -p "$dir/state/.input-handoff/write-1.tmp"
+write_arm_fixture "$dir" actionable
+status=0
+output=$(run_autoarm "$dir") || status=$?
+expect_code 2 "$status" "a failed handoff write must not cancel the subscribed rewake"
+assert_contains "$output" "firstmate watcher wake" "failed handoff write must still present the native wake"
+assert_contains "$(cat "$dir/state/.claude-autoarm-epoch")" "outcome=rewake" "failed handoff write must still commit the rewake"
+assert_absent "$dir/state/.input-handoff/write-1" "failed handoff write creates no receipt"
+assert_contains "$(cat "$dir/state/.wake-queue")" write-1 "failed handoff write preserves queued input"
+pass "a failed handoff write does not cancel the rewake"
+
 TMP_ROOT="$TMP_ROOT/input-matrix"
 mkdir -p "$TMP_ROOT"
 INPUT_MATRIX=1
