@@ -1331,6 +1331,25 @@ if (await getAnthropicRefresh("unverified") || !stderrNotices.at(-1)?.includes("
   throw new Error("unverified Anthropic fallback did not suppress the refresh");
 }
 
+for (const [api, call] of [
+  ["pi-messages", { type: "toolCall", arguments: { document: "invoice-123", parts: [{ type: "image" }] } }],
+  ["anthropic-messages", { type: "tool_use", input: { document: "invoice-123", parts: [{ type: "image" }] } }],
+  ["bedrock-converse-stream", { toolUse: { input: { document: "invoice-123", parts: [{ type: "image" }] } } }],
+]) {
+  const ctx = { ...contextCtx, model: { ...contextCtx.model, api } };
+  const stage = await first.handlers.get("context")(contextEvent, ctx);
+  const slot = stage.messages.at(-1).content;
+  const messages = [
+    { role: "assistant", content: [call] },
+    { role: "user", content: [{ text: slot }] },
+  ];
+  const body = api === "pi-messages" ? { context: { messages } } : { messages };
+  const result = await providerHook({ payload: { model: ctx.model.id, ...body } }, ctx);
+  const delivered = (result.context?.messages ?? result.messages).at(-1)?.content?.[0]?.text;
+  if (!delivered?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS")) {
+    throw new Error(`${api} classified opaque tool arguments as media`);
+  }
+}
 const pointerPayload = {
   model: contextCtx.model.id, tools: [],
   messages: [{ role: "system", content: "S".repeat(4000) },

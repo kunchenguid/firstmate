@@ -329,8 +329,8 @@ Provider handlers that run afterward can still change the payload beyond that me
 Earlier third-party handlers can relocate or copy the staged marker outside the supported adapter transforms.
 The extension strips displaced markers and inserts the refresh only at user priority.
 Adapters without a measurable finalized payload suppress the refresh and report that the budget is unavailable.
-The budget includes UTF-8 bytes of the serialized provider request, including its message and content-block framing.
-Provider-side chat-template expansion after transmission is outside this measurement.
+The budget includes the UTF-8 bytes of the serialized provider hook object, including its message and content-block framing.
+Adapter or SDK key renaming and wire serialization after the hook, along with provider-side chat-template expansion, are outside this measurement.
 The extension suppresses refreshes when the routed model window cannot be established.
 On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
 The extension sizes each delivered refresh against a UTF-8 byte count, a valid upper bound on its token count since every token encodes at least one byte.

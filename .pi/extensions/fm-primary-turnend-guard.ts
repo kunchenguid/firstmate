@@ -560,11 +560,9 @@ function hasUnmeasurableContext(item: unknown, depth = 0): boolean {
   if (Array.isArray(item)) return item.some((value) => hasUnmeasurableContext(value, depth + 1));
   const part = item as Record<string, unknown>;
   if (unmeasurableContentTypes.has(String(part.type)) || part.inlineData || part.fileData || part.image || part.document || part.video || part.audio) return true;
-  return Object.entries(part).some(([key, value]) =>
-    !(part.type === "tool_use" && key === "input") &&
-    key !== "functionCall" && key !== "toolUse" && (key === "functionResponse"
-      ? hasUnmeasurableContext((value as { parts?: unknown } | undefined)?.parts, depth + 1)
-      : hasUnmeasurableContext(value, depth + 1)));
+  const functionResponse = part.functionResponse as { parts?: unknown } | undefined;
+  return [part.content, part.parts, part.output, part.toolResult, functionResponse?.parts]
+    .some((value) => hasUnmeasurableContext(value, depth + 1));
 }
 
 type ProviderTextBlock = { text?: string };
@@ -993,7 +991,7 @@ export default function (pi: ExtensionAPI) {
     if (compactRefresh || staged) return { action: "stop" } as const;
   });
 
-  // Measure the payload at this handler. Later provider handlers can still mutate it.
+  // Budget the hook object. Later handlers, adapter/SDK wire projection, and provider framing are outside this measurement.
   pi.on("before_provider_request", async (event, ctx) => {
     const expected = staged;
     staged = false;

@@ -515,5 +515,4 @@ wait_for_text over "maximum context length is 65536 tokens" || fail "over-limit:
 [ "$(last_normal_field over)" = true ] || fail "over-limit: request log did not record hard-limit enforcement"
 pass "local provider hard-limit control rejects an oversized real Pi request"
 
-pass "Pi and pi-signed share this extension path; other primary harnesses and runtime backends do not execute its compaction hook"
 echo "# fm-pi-compaction-context.test.sh: all assertions passed"
