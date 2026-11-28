@@ -315,7 +315,7 @@ Whenever the digest is incomplete, this approved containment keeps the prefix an
 Compaction shares that same generation ownership and cancellation - a stale or superseded compaction cannot deliver - but is deliberately different from startup delivery: a persistent full custom message would refill the context Pi just reduced and would itself enter a later summarization span, and an automatic retry may have no new `before_agent_start` to await.
 The extension captures the active compaction reserve from `session_before_compact`, runs the ordinary `compact` source through the same generation machinery, and stores its bounded output as a custom entry that does not participate in model context, never through an optionless `sendMessage`.
 An intentionally ineligible or cancelled result clears the refresh and writes no refresh entry; an eligible failed or empty digest retains a fallback pointer and emits a warning.
-Every Pi compaction prerequisite, including a full digest, skips wake draining and presentation. Queued wakes, unread status, and open decisions remain pending for the next ordinary drain. Startup and ordinary re-emits still present them.
+Every Pi compaction prerequisite, including a full digest, skips wake draining and presentation. Queued wakes, unread status, and open decisions remain pending for the next ordinary drain. Branch-outcome tail seeding, Pi lease sweeping, and watcher-health checks still run before startup completion. Branch-outcome replay remains pending along with wake presentation. Startup and ordinary re-emits still present them.
 Pi compaction preflight propagates the timed digest child’s failure so partial output uses the fallback.
 Only Pi compaction preflight opens a separate channel for the fleet lock verdict. The refresh saves whether ownership was verified, refused, or unavailable. Truncated and pointer-only delivery preserve a refusal or require ownership verification before any fleet mutation when the verdict is unavailable.
 A restored refresh requires ownership verification before any fleet mutation unless its saved verdict already requires read-only operation. A fresh compaction obtains a new ownership verdict through the fleet lock command.
@@ -334,12 +334,12 @@ Provider handlers that run afterward can still change the payload beyond that me
 Earlier third-party handlers can relocate or copy the staged marker outside the supported adapter transforms.
 The extension strips displaced markers and inserts the refresh only at user priority.
 Adapters without a measurable finalized payload suppress the refresh and report that the budget is unavailable.
-The budget includes the UTF-8 bytes of the serialized provider hook object, including its message and content-block framing.
+The budget includes the UTF-8 bytes of the serialized provider hook object, including its message and content-block framing and adapter request metadata. Metadata that never enters model context still counts toward this conservative estimate. Unusually metadata-heavy requests may suppress a refresh. Counting those extra bytes only reduces the available budget.
 Adapter or SDK key renaming and wire serialization after the hook, along with provider-side chat-template expansion, are outside this measurement.
 The extension suppresses refreshes when the routed model window cannot be established.
 On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
 The extension sizes each delivered refresh against a UTF-8 byte count, a valid upper bound on its token count since every token encodes at least one byte.
-Base context is estimated the same way: a UTF-8 byte sum of the rebuilt messages, effective system prompt, and active tool definitions.
+The base estimate counts the rebuilt messages, effective system prompt, and active tool definitions as part of the serialized hook object.
 Those messages are rebuilt from persisted session entries for each request, and the refresh is deliberately never persisted, so this estimate never needs to net a prior delivery back out of provider usage.
 Netting one back out would need a lower bound on that delivery's token count, and no fixed bytes-per-token divisor is safe across tokenizers, since a single token can encode arbitrarily many bytes.
 

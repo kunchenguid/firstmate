@@ -288,7 +288,7 @@ done
 # that one as never emitted. Keep it in the exact order the digest prints.
 SESSION_START_STAGES='lock role bootstrap wake-queue supervision-instructions read-once fleet-state network-checks context next-step'
 if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
-  SESSION_START_STAGES=${SESSION_START_STAGES/ wake-queue/}
+  SESSION_START_STAGES=${SESSION_START_STAGES/wake-queue/wake-recovery}
   present_wakes=0
 else
   present_wakes=1
@@ -814,33 +814,44 @@ fi
 if [ "$present_wakes" -eq 1 ]; then
   stage wake-queue
   subsection "WAKE QUEUE"
-  if [ "$READ_ONLY" -eq 1 ]; then
+else
+  stage wake-recovery
+fi
+if [ "$READ_ONLY" -eq 1 ]; then
+  if [ "$present_wakes" -eq 1 ]; then
     QLEN=0
     [ -s "$STATE/.wake-queue" ] && QLEN=$(grep -c . "$STATE/.wake-queue" 2>/dev/null || printf '0')
     printf 'skipped (read-only session) - %s record(s) remain queued because this session lacks verified fleet-lock ownership.\n' "$QLEN"
-    GUARD_OUT=$(FM_GUARD_READ_ONLY=1 "$SCRIPT_DIR/fm-guard.sh" 2>&1)
-    [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
-  else
-    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-branch-outcome.sh" seed-tail >/dev/null 2>&1 || true
-    # Pi supervision-branch recovery, locked path only: clear leases whose
-    # supervising session died, and surface outcomes the branch stored durably
-    # that never reached main (docs/pi-supervision-branch.md). Gated to the
-    # pi/pi-signed primary so a non-Pi home runs neither step - homes on any
-    # other harness stay entirely untouched (captain-decided criterion).
-    if [ "$PRIMARY_HARNESS" = pi ] || [ "$PRIMARY_HARNESS" = pi-signed ]; then
-      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-lease.sh" sweep 2>/dev/null || true
+  fi
+  GUARD_OUT=$(FM_GUARD_READ_ONLY=1 "$SCRIPT_DIR/fm-guard.sh" 2>&1)
+  [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
+else
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-branch-outcome.sh" seed-tail >/dev/null 2>&1 || true
+  # Pi supervision-branch recovery, locked path only: clear leases whose
+  # supervising session died, and surface outcomes the branch stored durably
+  # that never reached main (docs/pi-supervision-branch.md). Gated to the
+  # pi/pi-signed primary so a non-Pi home runs neither step - homes on any
+  # other harness stay entirely untouched (captain-decided criterion).
+  if [ "$PRIMARY_HARNESS" = pi ] || [ "$PRIMARY_HARNESS" = pi-signed ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-lease.sh" sweep 2>/dev/null || true
+    if [ "$present_wakes" -eq 1 ]; then
       BRANCH_REPLAY_OUT=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
         "$SCRIPT_DIR/fm-branch-outcome.sh" startup-replay 2>&1) || BRANCH_REPLAY_OUT=
       if [ -n "$BRANCH_REPLAY_OUT" ]; then
         printf '%s\n' "$BRANCH_REPLAY_OUT"
       fi
     fi
+  fi
+  if [ "$present_wakes" -eq 1 ]; then
     DRAIN_OUT=$("$SCRIPT_DIR/fm-wake-drain.sh" 2>&1)
     if [ -n "$DRAIN_OUT" ]; then
       printf '%s\n' "$DRAIN_OUT"
     else
       printf '(no queued wakes)\n'
     fi
+  else
+    GUARD_OUT=$("$SCRIPT_DIR/fm-guard.sh" 2>&1)
+    [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
   fi
 fi
 

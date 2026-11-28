@@ -1088,7 +1088,21 @@ printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
 printf 'COMPACT_REFRESH_CURRENT_INSTRUCTIONS\n'
 head -c 260000 /dev/zero | tr '\0' D
 SH
-  for script in fm-turnend-guard.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh fm-guard.sh; do
+  cat > "$fixture/bin/fm-harness.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' pi
+SH
+  for script in fm-branch-outcome.sh fm-lease.sh fm-guard.sh; do
+    cat > "$fixture/bin/$script" <<'SH'
+#!/usr/bin/env bash
+if [ -f "$FM_HOME/state/track-recovery" ]; then
+  completion=pending
+  [ ! -e "$FM_HOME/state/.session-start-complete" ] || completion=published
+  printf '%s %s %s\n' "${0##*/}" "${1:-check}" "$completion" >> "$FM_HOME/state/recovery-log"
+fi
+SH
+  done
+  for script in fm-turnend-guard.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh; do
     cat > "$fixture/bin/$script" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -1642,7 +1656,21 @@ if (late.status !== 124 || !late.stdout.includes("late timeout reached") ||
   throw new Error("full Pi compact digest did not time out after the wake stage");
 }
 assertWakesPending();
-await first.handlers.get("session_compact")({}, sessionCtx);
+const recoveryFlag = `${stateDir}/track-recovery`;
+writeFileSync(recoveryFlag, "");
+try {
+  await first.handlers.get("session_compact")({}, sessionCtx);
+} finally {
+  unlinkSync(recoveryFlag);
+}
+const recovery = readFileSync(`${stateDir}/recovery-log`, "utf8").trim().split("\n");
+if (JSON.stringify(recovery) !== JSON.stringify([
+  "fm-branch-outcome.sh seed-tail pending",
+  "fm-lease.sh sweep pending",
+  "fm-guard.sh check pending",
+]) || !existsSync(completion)) {
+  throw new Error(`full compact did not run recovery before publishing completion: ${recovery}`);
+}
 const ownedEntry = first.entries.at(-1);
 if (ownedEntry?.data.lockVerdict !== "owned" ||
     !ownedEntry.data.raw.includes("SESSION START - ") ||
