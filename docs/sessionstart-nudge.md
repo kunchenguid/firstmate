@@ -318,7 +318,7 @@ An intentionally ineligible or cancelled result clears the refresh and writes no
 Every Pi compaction prerequisite, including a full digest, skips wake draining and presentation. Queued wakes, unread status, and open decisions remain pending for the next ordinary drain. Startup and ordinary re-emits still present them.
 Pi compaction preflight propagates the timed digest child’s failure so partial output uses the fallback.
 Only Pi compaction preflight opens a separate channel for the fleet lock verdict. The refresh saves whether ownership was verified, refused, or unavailable. Truncated and pointer-only delivery preserve a refusal or require ownership verification before any fleet mutation when the verdict is unavailable.
-Restoration accepts an owned verdict only when the same Pi session independently verifies the saved lock owner. Otherwise it requires ownership verification before any fleet mutation.
+A restored refresh requires ownership verification before any fleet mutation unless its saved verdict already requires read-only operation. A fresh compaction obtains a new ownership verdict through the fleet lock command.
 If the verdict and pointer exceed the budget, the extension suppresses the refresh and warns the operator.
 If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
 The extension generates the refresh once per compaction and reuses it ephemerally for later prompts, tool continuations, and overflow retries.

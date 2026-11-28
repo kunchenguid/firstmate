@@ -1044,13 +1044,14 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
     return 0
   }
   fixture="$TMP_ROOT/pi-compact-refresh"
-  mkdir -p "$fixture/.pi/extensions/lib" "$fixture/bin" "$fixture/state"
+  mkdir -p "$fixture/.pi/extensions/lib" "$fixture/bin" "$fixture/state" "$fixture/config"
+  : > "$fixture/config/supervision-host-off"
   cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$fixture/.pi/extensions/"
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" \
     "$ROOT/.pi/extensions/lib/fm-sessionstart-supervisor.mjs" "$fixture/.pi/extensions/lib/"
   git init -q "$fixture"
   : > "$fixture/AGENTS.md"
-  cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend,fm-wake-drain}.sh "$fixture/bin/"
+  cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend,fm-wake-drain,fm-afk-contract}.sh "$fixture/bin/"
   mv "$fixture/bin/fm-session-start.sh" "$fixture/bin/fm-session-start.real"
   ln -s /bin/bash "$fixture/bin/codex"
   cat > "$fixture/bin/fm-startup-network.sh" <<'SH'
@@ -1087,7 +1088,7 @@ printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
 printf 'COMPACT_REFRESH_CURRENT_INSTRUCTIONS\n'
 head -c 260000 /dev/zero | tr '\0' D
 SH
-  for script in fm-turnend-guard.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh; do
+  for script in fm-turnend-guard.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh fm-guard.sh; do
     cat > "$fixture/bin/$script" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -1102,7 +1103,7 @@ import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 delete process.env.NO_MISTAKES_GATE;
 process.env.FM_GATE_REFUSE_BYPASS = "0";
-import { existsSync, readFileSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, symlinkSync, writeFileSync, unlinkSync } from "node:fs";
 
 function makePi() {
   const handlers = new Map();
@@ -1615,7 +1616,10 @@ process.env.FM_SESSION_START_TIMEOUT = "10";
 const stateDir = `${home}/state`;
 const drain = `${home}/bin/fm-wake-drain.sh`;
 writeFileSync(`${stateDir}/task1.status`, "note: baseline\n");
-if (spawnSync(drain).status !== 0) throw new Error("could not prime wake presentation");
+const primeDrain = spawnSync(drain, { encoding: "utf8" });
+if (primeDrain.status !== 0 || primeDrain.stderr) {
+  throw new Error(`could not prime wake presentation: ${primeDrain.error ?? primeDrain.stderr}`);
+}
 writeFileSync(`${stateDir}/task1.status`,
   "note: baseline\nnote: captain approved the REST endpoint\nneeds-decision [key=api-shape]: choose response format\n");
 writeFileSync(`${stateDir}/.wake-queue`, "100\t7\tcheck\tcompact-wake\tcheck: wake retained across compaction\n");
@@ -1648,14 +1652,43 @@ if (ownedEntry?.data.lockVerdict !== "owned" ||
 }
 assertWakesPending();
 const ordinaryDrain = spawnSync(drain, { encoding: "utf8" });
-if (ordinaryDrain.status !== 0 || !["check: wake retained across compaction", "UNREAD STATUS",
+const unexpectedDrainStderr = ordinaryDrain.stderr?.split("\n").some((line) =>
+  line && !line.startsWith("WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 7 "));
+if (ordinaryDrain.status !== 0 || unexpectedDrainStderr || !["check: wake retained across compaction", "UNREAD STATUS",
     "task1 note: captain approved the REST endpoint", "OPEN DECISIONS", "choose response format"]
     .every((record) => ordinaryDrain.stdout.includes(record))) {
-  throw new Error(`ordinary drain lost pending records: ${ordinaryDrain.stdout}`);
+  throw new Error(`ordinary drain lost pending records: ${ordinaryDrain.error ?? ordinaryDrain.stderr}\n${ordinaryDrain.stdout}`);
 }
-await navigate(() => [...branch, { type: "compaction" }, ownedEntry]);
-if (await providerRequest(restored, exact) !== tight) {
-  throw new Error("restoration inferred a refusal from quoted digest prose");
+const ownedBranch = () => [...branch, { type: "compaction" }, ownedEntry];
+const assertRestoredOwnershipUnavailable = async () => {
+  const refresh = await providerRequest(restored, contextCtx);
+  if (!refresh?.includes("Verify this session owns the fleet lock before mutating fleet state.") ||
+      await providerRequest(restored, exact)) {
+    throw new Error("restored refresh treated historical ownership as a fresh verdict");
+  }
+};
+await navigate(ownedBranch);
+await assertRestoredOwnershipUnavailable();
+
+const fleetLock = `${stateDir}/.lock`;
+const lockTarget = fleetLock + ".saved";
+renameSync(fleetLock, lockTarget);
+symlinkSync(lockTarget, fleetLock);
+try {
+  await restored.handlers.get("session_start")({ reason: "resume" }, {
+    ...sessionCtx, sessionManager: { ...sessionCtx.sessionManager, getBranch: ownedBranch },
+  });
+  await assertRestoredOwnershipUnavailable();
+  await restored.handlers.get("session_shutdown")({});
+  await first.handlers.get("session_compact")({}, sessionCtx);
+  const symlinkRefresh = first.entries.at(-1)?.data;
+  if (symlinkRefresh?.lockVerdict !== "read-only" ||
+      !symlinkRefresh.raw.includes("session lock is not a regular file")) {
+    throw new Error("authoritative lock check did not refuse the symlinked lock");
+  }
+} finally {
+  unlinkSync(fleetLock);
+  renameSync(lockTarget, fleetLock);
 }
 
 const competitor = spawn(`${home}/bin/codex`, ["-c", "read -r _; :"], { stdio: ["pipe", "ignore", "ignore"] });

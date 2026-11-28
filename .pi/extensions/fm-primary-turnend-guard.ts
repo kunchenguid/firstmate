@@ -72,14 +72,13 @@ function lockHolderPid(lockPid: string): string {
   return /^[0-9]+$/.test(pid) && pid !== "1" ? pid : "";
 }
 
-function lockOwnership(expectedOwner?: string): LockOwnership {
+function lockOwnership(): LockOwnership {
   let lockPid = "";
   try {
     lockPid = readFileSync(`${state}/.lock`, "utf8").trim();
   } catch {
     return "missing";
   }
-  if (expectedOwner !== undefined && lockPid !== expectedOwner) return "other";
   const holderPid = lockHolderPid(lockPid);
   if (!holderPid) return "other";
   let pid = String(process.pid);
@@ -659,14 +658,9 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
       Number.isFinite(data.reserveTokens) && Number.isFinite(data.keepRecentTokens)
     ) {
       const verdict: unknown = data.lockVerdict;
-      const owner = data.lockOwner;
-      const owned = verdict === "owned" && owner && typeof owner.pid === "string" &&
-        typeof owner.sessionId === "string" && owner.sessionId !== "" &&
-        owner.sessionId === sessionIdFromContext(ctx) && lockOwnership(owner.pid) === "owned";
       compactRefresh = {
         ...data as CompactRefreshState,
-        lockVerdict: owned ? "owned"
-          : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
+        lockVerdict: verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
     return;
