@@ -545,13 +545,8 @@ function sliceUtf8Prefix(value: string, maxBytes: number): string {
   return value.slice(0, end);
 }
 
-function providerContentBytes(value: unknown): number {
-  if (typeof value === "string") return utf8Bytes(value);
-  if (Array.isArray(value)) return value.reduce<number>((sum, item) => sum + providerContentBytes(item), 0);
-  if (value && typeof value === "object") {
-    return Object.entries(value).reduce((sum, [key, item]) => sum + utf8Bytes(key) + providerContentBytes(item), 0);
-  }
-  return value == null ? 0 : utf8Bytes(String(value));
+function providerPayloadBytes(value: unknown): number {
+  return utf8Bytes(JSON.stringify(value) ?? "");
 }
 
 const unmeasurableContentTypes = new Set([
@@ -564,15 +559,17 @@ function hasUnmeasurableContext(item: unknown, depth = 0): boolean {
   if (depth >= 64) return true;
   if (Array.isArray(item)) return item.some((value) => hasUnmeasurableContext(value, depth + 1));
   const part = item as Record<string, unknown>;
-  if (unmeasurableContentTypes.has(String(part.type)) || part.inlineData || part.fileData) return true;
+  if (unmeasurableContentTypes.has(String(part.type)) || part.inlineData || part.fileData || part.image || part.document || part.video || part.audio) return true;
   return Object.entries(part).some(([key, value]) =>
     !(part.type === "tool_use" && key === "input") &&
-    key !== "functionCall" && hasUnmeasurableContext(value, depth + 1));
+    key !== "functionCall" && key !== "toolUse" && (key === "functionResponse"
+      ? hasUnmeasurableContext((value as { parts?: unknown } | undefined)?.parts, depth + 1)
+      : hasUnmeasurableContext(value, depth + 1)));
 }
 
 type ProviderTextBlock = { text?: string };
 type ProviderMessage = { role?: string; content?: string | ProviderTextBlock[]; parts?: ProviderTextBlock[] };
-const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages", "google-generative-ai", "google-vertex"]);
+const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages", "google-generative-ai", "google-vertex", "mistral-conversations", "bedrock-converse-stream", "pi-messages"]);
 
 async function refreshDestination(model: ExtensionContext["model"]): Promise<string | undefined> {
   if (!model || model.api === "pi-virtual") return;
@@ -876,7 +873,7 @@ export default function (pi: ExtensionAPI) {
     } catch {
       compactRefresh = undefined;
       warnCompactRefresh(ctx, `Firstmate SUPPRESSED its post-compaction refresh because it could not save the refresh entry ` +
-        `(observed ${refresh.observedBytes} refresh bytes, delivered 0 bytes, headroom unavailable). Read ${root}/AGENTS.md before continuing.`);
+        `(observed ${refresh.observedBytes} refresh bytes, delivered 0 bytes, headroom unavailable, available bytes unavailable). Read ${root}/AGENTS.md before continuing.`);
       return;
     }
     compactRefresh = refresh;
@@ -901,13 +898,16 @@ export default function (pi: ExtensionAPI) {
   const refreshMarker = `Firstmate refresh slot ${randomUUID()}`;
   const readInstructions = `Read ${root}/AGENTS.md before continuing.`;
   const warn = (ctx: ExtensionContext, notice: string): void => {
-    if (compactRefreshNotice !== notice) {
-      compactRefreshNotice = notice;
-      warnCompactRefresh(ctx, notice);
+    const sizes = notice.includes("observed ") ? "" :
+      ` Observed ${compactRefresh?.observedBytes ?? 0} refresh bytes, delivered 0 bytes.`;
+    const diagnostic = notice + sizes + (/available [0-9]+ bytes/.test(notice) ? "" : " Available bytes unavailable.");
+    if (compactRefreshNotice !== diagnostic) {
+      compactRefreshNotice = diagnostic;
+      warnCompactRefresh(ctx, diagnostic);
     }
   };
 
-  const measureRefresh = (baseTokens: number, ctx: ExtensionContext, outputTokens = ctx.model?.maxTokens ?? 0, windowCeiling = Infinity) => {
+  const measureRefresh = (baseTokens: number, ctx: ExtensionContext, outputTokens: number, windowCeiling: number, requestBytes: (content: string) => number) => {
     if (!compactRefresh) return;
     if (!compactRefreshEncoding) {
       try {
@@ -933,18 +933,31 @@ export default function (pi: ExtensionAPI) {
     }
     const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, requested output ${outputTokens}, ` +
       `safety ${budget.safetyTokens}, window ${budget.contextWindow}`;
-    const bounded = compactRefreshContent(compactRefresh, budget.availableTokens, compactRefreshEncoding);
+    let availableContent = budget.availableTokens;
+    let bounded = compactRefreshContent(compactRefresh, availableContent, compactRefreshEncoding);
+    while (bounded) {
+      const excess = requestBytes(bounded.content) - baseTokens - budget.availableTokens;
+      if (excess <= 0) break;
+      availableContent = Math.min(availableContent, bounded.deliveredTokens) - excess;
+      if (availableContent < compactRefreshEncoding.pointerBytes) {
+        bounded = requestBytes(compactRefreshEncoding.pointer) <= baseTokens + budget.availableTokens
+          ? { content: compactRefreshEncoding.pointer, deliveredTokens: compactRefreshEncoding.pointerBytes, omitted: true }
+          : undefined;
+        break;
+      }
+      bounded = compactRefreshContent(compactRefresh, availableContent, compactRefreshEncoding);
+    }
     if (!bounded) {
       warn(ctx,
         `Firstmate SUPPRESSED its entire post-compaction refresh: only ${budget.availableTokens} safe bytes remained ` +
-        `(${figures}). Current Firstmate operating instructions are absent from model context. ${readInstructions}`,
+        `(observed ${compactRefresh.observedBytes} refresh bytes, delivered 0 bytes, available ${budget.availableTokens} bytes, ${figures}). Current Firstmate operating instructions are absent from model context. ${readInstructions}`,
       );
       return undefined;
     }
     if (bounded.omitted) {
       warn(ctx,
         `Firstmate TRUNCATED its post-compaction refresh to ${bounded.deliveredTokens} of ${budget.availableTokens} safe bytes ` +
-        `(${figures}). ${compactRefreshSourceIndex()}`,
+        `(observed ${compactRefresh.observedBytes} refresh bytes, delivered ${bounded.deliveredTokens} bytes, available ${budget.availableTokens} bytes, ${figures}). ${compactRefreshSourceIndex()}`,
       );
     } else {
       compactRefreshNotice = "";
@@ -959,38 +972,6 @@ export default function (pi: ExtensionAPI) {
     display: false,
     timestamp: Date.now(),
   });
-  // For unsupported payload formats, measure at the context event. Later context handlers can still change it.
-  const contextFallback = <T,>(messages: T[], ctx: ExtensionContext, includesSystem: boolean) => {
-    const prompt = includesSystem ? undefined : ctx.getSystemPrompt?.();
-    const active = pi.getActiveTools();
-    const declared = new Set<string>();
-    if (includesSystem) {
-      for (const message of messages) {
-        const entry = message as { role?: string; toolsAdded?: { name: string }[]; toolsRemoved?: { name: string }[] };
-        if (entry.role !== "system") continue;
-        for (const tool of entry.toolsRemoved ?? []) declared.delete(tool.name);
-        for (const tool of entry.toolsAdded ?? []) declared.add(tool.name);
-      }
-    }
-    const tools = includesSystem ? undefined : pi.getAllTools().filter((tool) => active.includes(tool.name));
-    const bytes = providerContentBytes(messages) + providerContentBytes(prompt) + providerContentBytes(tools);
-    const missingLoadout = includesSystem
-      ? active.some((name) => !declared.has(name))
-      : typeof prompt !== "string" || tools?.length !== active.length;
-    if (missingLoadout) {
-      warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the prompt or tools are unavailable ` +
-        `(measured base ${bytes} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
-      return;
-    }
-    if (hasUnmeasurableContext(messages)) {
-      warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because media input has unmeasurable context cost ` +
-        `(measured base ${bytes} bytes, observed ${compactRefresh?.observedBytes ?? 0} refresh bytes, delivered 0 bytes, headroom unavailable). ${readInstructions}`);
-      return;
-    }
-    const content = measureRefresh(bytes, ctx);
-    if (content) return { messages: [...messages, refreshMessage(content)] };
-  };
-
   let staged = false;
   pi.on("context", (event, ctx) => {
     if (!compactRefresh) return;
@@ -1004,16 +985,8 @@ export default function (pi: ExtensionAPI) {
       staged = true;
       return { messages: [...event.messages, refreshMessage(refreshMarker)] };
     }
-    if (typeof ctx.sessionManager?.buildSessionProjection !== "function") {
-      return contextFallback(event.messages, ctx, false);
-    }
-  });
-
-  pi.on("context_with_system", (event, ctx) => {
-    const api = ctx.model?.api;
-    if (!compactRefresh || api === "pi-virtual" || (api && refreshProviderApis.has(api)) ||
-        typeof ctx.sessionManager?.buildSessionProjection !== "function") return;
-    return contextFallback(event.messages, ctx, true);
+    warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because a finalized provider hook is unavailable ` +
+      `(rebuilt transcript ${serializedBytes(event.messages)} bytes, headroom unavailable). ${readInstructions}`);
   });
 
   pi.on("cache_warming_decision", () => {
@@ -1025,7 +998,11 @@ export default function (pi: ExtensionAPI) {
     const expected = staged;
     staged = false;
     const payload = event.payload as {
-      model?: string; messages?: ProviderMessage[]; input?: ProviderMessage[] | string; contents?: ProviderMessage[];
+      model?: string; modelId?: string; maxTokens?: number;
+      inferenceConfig?: { maxTokens?: number };
+      options?: { maxTokens?: number };
+      context?: { messages?: ProviderMessage[] };
+      messages?: ProviderMessage[]; input?: ProviderMessage[] | string; contents?: ProviderMessage[];
       config?: { systemInstruction?: unknown; tools?: unknown; maxOutputTokens?: number; cachedContent?: unknown; responseSchema?: unknown; responseJsonSchema?: unknown };
       fallbacks?: { model?: string }[];
       system?: unknown; instructions?: unknown; tools?: unknown; previous_response_id?: unknown; conversation?: unknown;
@@ -1036,7 +1013,10 @@ export default function (pi: ExtensionAPI) {
     const google = ctx.model?.api === "google-generative-ai" || ctx.model?.api === "google-vertex";
     const field = google ? "contents" : Array.isArray(payload?.messages) ? "messages" : "input";
     const blockField = google ? "parts" : "content";
-    const messages = payload?.[field];
+    const wrapped = Array.isArray(payload?.context?.messages);
+    const messages = wrapped ? payload?.context?.messages : payload?.[field];
+    const withMessages = (body: NonNullable<typeof payload>, items: ProviderMessage[] | string) =>
+      wrapped ? { ...body, context: { ...body.context, messages: items } } : { ...body, [field]: items };
     // Earlier third-party handlers can relocate the slot. Replacement stays at user priority.
     const rewrite = (items: ProviderMessage[] | string, replacement: string) => {
       let found = false;
@@ -1055,13 +1035,13 @@ export default function (pi: ExtensionAPI) {
       const rewritten = items.flatMap((message) => {
         const original = message[blockField];
         if (typeof original === "string" && original.includes(refreshMarker)) {
-          const content = rewriteText(original, message.role === "user");
+          const content = rewriteText(original, message.role === "user" || (wrapped && message.role === "custom"));
           return content ? [{ ...message, [blockField]: content }] : [];
         }
         if (!Array.isArray(original) || !original.some((block) => block?.text?.includes(refreshMarker))) return [message];
         const content = original.flatMap((block) => {
           if (!block?.text?.includes(refreshMarker)) return [block];
-          const text = rewriteText(block.text, message.role === "user");
+          const text = rewriteText(block.text, message.role === "user" || (wrapped && message.role === "custom"));
           return text ? [{ ...block, text }] : [];
         });
         return content.length ? [{ ...message, [blockField]: content }] : [];
@@ -1084,13 +1064,9 @@ export default function (pi: ExtensionAPI) {
       }
       return value;
     };
-    const cleaned = payload ? scrub(found || displaced ? { ...payload, [field]: rewritten } : payload) as typeof payload : undefined;
+    const cleaned = payload ? scrub(found || displaced ? withMessages(payload, rewritten) : payload) as typeof payload : undefined;
     if (!compactRefresh) return cleaned;
-    const baseTokens = providerContentBytes([
-      cleaned?.messages, cleaned?.input, cleaned?.system, cleaned?.instructions, cleaned?.tools,
-      cleaned?.functions, cleaned?.response_format, cleaned?.text?.format, cleaned?.prediction, cleaned?.contents,
-      cleaned?.config?.systemInstruction, cleaned?.config?.tools, cleaned?.config?.responseSchema, cleaned?.config?.responseJsonSchema,
-    ]);
+    const baseTokens = providerPayloadBytes(cleaned);
     if (!found || !payload) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because its staged content was unavailable ` +
         `(measured base ${baseTokens} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
@@ -1115,21 +1091,25 @@ export default function (pi: ExtensionAPI) {
         }
       }
     }
-    if (!destination || payload.model !== destination || payload.previous_response_id || payload.conversation ||
+    if (!destination || (payload.model ?? payload.modelId) !== destination || payload.previous_response_id || payload.conversation ||
         payload.prompt || payload.config?.cachedContent || windowCeiling === 0 ||
         hasUnmeasurableContext([payload.messages, payload.input, payload.system, payload.prediction,
-          payload.contents, payload.config?.systemInstruction])) {
+          payload.contents, payload.context?.messages, payload.config?.systemInstruction])) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
         `(measured base ${baseTokens} bytes, observed ${refresh.observedBytes} refresh bytes, delivered 0 bytes, window unavailable, headroom unavailable). ${readInstructions}`);
       return cleaned;
     }
-    const requested = [payload.max_tokens, payload.max_completion_tokens, payload.max_output_tokens, payload.config?.maxOutputTokens]
+    const requested = [payload.max_tokens, payload.max_completion_tokens, payload.max_output_tokens,
+      payload.config?.maxOutputTokens, payload.maxTokens, payload.inferenceConfig?.maxTokens, payload.options?.maxTokens]
       .filter((limit): limit is number => typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0);
     const outputTokens = requested.length ? Math.max(...requested) : (ctx.model?.maxTokens ?? 0);
-    const framed = scrub(rewrite(input, "x").rewritten);
-    const framingBytes = providerContentBytes(framed) - providerContentBytes(cleaned?.[field]) - 1;
-    const content = measureRefresh(baseTokens + Math.max(0, framingBytes), ctx, outputTokens, windowCeiling);
-    return content ? { ...cleaned, [field]: scrub(rewrite(input, content).rewritten) } : cleaned;
+    const render = (content: string) => {
+      const rewritten = rewrite(input, content).rewritten;
+      return withMessages(cleaned ?? payload, scrub(rewritten) as typeof rewritten);
+    };
+    const requestBytes = (content: string) => providerPayloadBytes(render(content));
+    const content = measureRefresh(requestBytes("x") - 1, ctx, outputTokens, windowCeiling, requestBytes);
+    return content ? render(content) : cleaned;
   });
   pi.on("model_select", () => {
     compactRefreshNotice = "";

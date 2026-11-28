@@ -1113,7 +1113,7 @@ if (first.sent.length !== 0) throw new Error("refresh delivery triggered a model
 const selected = await providerRequest(first, {
   ...contextCtx, model: { ...contextCtx.model, provider: "local", id: "wide" },
 });
-if (!selected || Buffer.byteLength(refresh) - Buffer.byteLength(selected) !== 16000 - 1024) {
+if (!selected || Buffer.byteLength(refresh) - Buffer.byteLength(selected) !== 16000 - 1024 + Buffer.byteLength("wide") - Buffer.byteLength(contextCtx.model.id)) {
   throw new Error("refresh ignored the selected model's reserve override");
 }
 const tight = await providerRequest(first, {
@@ -1151,40 +1151,13 @@ const expanded = await providerRequest(first, contextCtx, "forced".repeat(2000),
 if (!expanded || Buffer.byteLength(refresh) - Buffer.byteLength(expanded) < 18000) {
   throw new Error("refresh budget excluded the effective provider prompt or tools");
 }
-const geminiPrompt = "G".repeat(25000);
-const geminiCtx = {
-  ...contextCtx, model: { ...contextCtx.model, api: "mistral-conversations", provider: "local", id: "wide" },
-  sessionManager: { buildSessionProjection() {} }, getSystemPrompt: () => geminiPrompt,
+const unsupportedCtx = {
+  ...contextCtx, model: { ...contextCtx.model, api: "unsupported-provider-api" },
 };
-const geminiTools = first.api.getAllTools();
-const geminiMessages = [{ role: "system", content: geminiPrompt, toolsAdded: geminiTools }, ...contextEvent.messages];
-const gemini = await first.handlers.get("context_with_system")({
-  messages: geminiMessages,
-}, geminiCtx);
-if (!gemini?.messages.at(-1).content.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS")) {
-  throw new Error("provider without a payload adapter lost its bounded context refresh");
-}
-const largeDeclaration = 12000;
-const geminiWithExpandedTool = await first.handlers.get("context_with_system")({
-  messages: [{ ...geminiMessages[0], toolsAdded: [
-    { ...geminiTools[0], description: geminiTools[0].description + "T".repeat(largeDeclaration) },
-    geminiTools[1],
-  ] }, ...contextEvent.messages],
-}, geminiCtx);
-if (!geminiWithExpandedTool ||
-    Buffer.byteLength(gemini.messages.at(-1).content) -
-      Buffer.byteLength(geminiWithExpandedTool.messages.at(-1).content) !== largeDeclaration) {
-  throw new Error("Gemini refresh ignored the effective tool loadout");
-}
-if (await first.handlers.get("context_with_system")({
-  messages: [{ role: "system", content: geminiPrompt }, ...contextEvent.messages],
-}, geminiCtx) || !stderrNotices.at(-1)?.includes("tools are unavailable")) {
-  throw new Error("Gemini refresh accepted an unresolved loadout");
-}
-if (await first.handlers.get("context_with_system")({
-  messages: [...geminiMessages, { role: "user", content: [{ type: "image", data: "AA==" }] }],
-}, geminiCtx) || !stderrNotices.at(-1)?.includes("delivered 0 bytes, headroom unavailable")) {
-  throw new Error("Gemini fallback accepted inline media");
+if (await first.handlers.get("context")(contextEvent, unsupportedCtx) ||
+    !stderrNotices.at(-1)?.includes("finalized provider hook is unavailable") ||
+    !stderrNotices.at(-1)?.includes("delivered 0 bytes")) {
+  throw new Error("provider without a finalized hook did not report suppression");
 }
 const staged = await first.handlers.get("context")(contextEvent, contextCtx);
 const marker = staged.messages.at(-1).content;
@@ -1301,14 +1274,16 @@ const decideWarm = first.handlers.get("cache_warming_decision");
 if ((await decideWarm({ action: "warm" }, contextCtx))?.action !== "stop") {
   throw new Error("cache replay could recalculate the bounded refresh");
 }
-const fallbackOutputCtx = { ...geminiCtx, model: { ...geminiCtx.model, maxTokens: 24000 } };
-const fallbackOutput = await first.handlers.get("context_with_system")({
-  messages: geminiMessages,
-}, fallbackOutputCtx);
-const fallbackContent = fallbackOutput?.messages.at(-1)?.content;
-if (!fallbackContent?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
-    Buffer.byteLength(fallbackContent) + 25000 + 24000 + Math.ceil(65536 * 0.05) > 65536) {
-  throw new Error("context fallback did not reserve the selected model's maximum output");
+const mistralCtx = { ...contextCtx, model: { ...contextCtx.model, api: "mistral-conversations" } };
+const mistralStage = await first.handlers.get("context")(contextEvent, mistralCtx);
+const mistral = await providerHook({ payload: {
+  model: mistralCtx.model.id, maxTokens: 8192,
+  messages: [{ role: "system", content: "F".repeat(32000) },
+    { role: "user", content: mistralStage.messages.at(-1).content }],
+} }, mistralCtx);
+if (!mistral?.messages.at(-1)?.content.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+    Buffer.byteLength(JSON.stringify(mistral)) + 8192 > 65536) {
+  throw new Error("Mistral did not budget the finalized system prompt and output allowance");
 }
 for (const api of ["google-generative-ai", "google-vertex"]) {
   const ctx = { ...contextCtx, model: { ...contextCtx.model, api } };
@@ -1320,9 +1295,9 @@ for (const api of ["google-generative-ai", "google-vertex"]) {
     abortSignal: new AbortController().signal,
   };
   const result = await providerHook({ payload: {
-    model: ctx.model.id, config, contents: [{ role: "user", parts: [{ text: slot }] }],
+    model: ctx.model.id, config, contents: [{ role: "user", parts: [{ functionResponse: { response: { output: { type: "file" } } } }] }, { role: "user", parts: [{ text: slot }] }],
   } }, ctx);
-  const delivered = result?.contents[0]?.parts[0]?.text;
+  const delivered = result?.contents.at(-1)?.parts[0]?.text;
   if (!delivered?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
       Buffer.byteLength(delivered) + 16000 + 12000 + 8192 > 65536 ||
       result.config.abortSignal !== config.abortSignal) {
@@ -1356,9 +1331,12 @@ if (await getAnthropicRefresh("unverified") || !stderrNotices.at(-1)?.includes("
   throw new Error("unverified Anthropic fallback did not suppress the refresh");
 }
 
-const payloadFrame = Buffer.byteLength("rolesystemcontentroleusercontentroleusercontent");
-const tightLimit = 4000 + Buffer.byteLength(contextEvent.messages[0].content) +
-  Buffer.byteLength(tight) + payloadFrame + 1024;
+const pointerPayload = {
+  model: contextCtx.model.id, tools: [],
+  messages: [{ role: "system", content: "S".repeat(4000) },
+    ...contextEvent.messages, { role: "user", content: tight }],
+};
+const tightLimit = Buffer.byteLength(JSON.stringify(pointerPayload)) + 1024;
 const exact = { ...contextCtx, model: { ...contextCtx.model, contextWindow: tightLimit } };
 if (!(await providerRequest(first, exact))?.includes("/AGENTS.md completely") ||
     await providerRequest(first, { ...exact, model: { ...exact.model, contextWindow: tightLimit - 1 } })) {

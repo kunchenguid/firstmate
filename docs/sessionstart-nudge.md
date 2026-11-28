@@ -328,8 +328,9 @@ For supported payload formats, the extension replaces a request-local slot at `b
 Provider handlers that run afterward can still change the payload beyond that measurement.
 Earlier third-party handlers can relocate or copy the staged marker outside the supported adapter transforms.
 The extension strips displaced markers and inserts the refresh only at user priority.
-Other provider formats use bounded injection in Pi’s context events for directly selected models.
-The fallback measures the transcript available at that event, and later context handlers can change it beyond that measurement.
+Adapters without a measurable finalized payload suppress the refresh and report that the budget is unavailable.
+The budget includes UTF-8 bytes of the serialized provider request, including its message and content-block framing.
+Provider-side chat-template expansion after transmission is outside this measurement.
 The extension suppresses refreshes when the routed model window cannot be established.
 On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
 The extension sizes each delivered refresh against a UTF-8 byte count, a valid upper bound on its token count since every token encodes at least one byte.
