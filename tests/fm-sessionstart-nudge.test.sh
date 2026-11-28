@@ -1012,7 +1012,10 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
   cat > "$fixture/bin/fm-sessionstart-run.sh" <<'SH'
 #!/usr/bin/env bash
 [ ! -f "$FM_HOME/state/ineligible" ] || exit 3
-[ ! -f "$FM_HOME/state/failed" ] || exit 1
+if [ -f "$FM_HOME/state/failed" ]; then
+  printf '%s' 'partial digest'
+  exit 1
+fi
 printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
 printf 'COMPACT_REFRESH_CURRENT_INSTRUCTIONS\n'
 head -c 260000 /dev/zero | tr '\0' D
@@ -1350,6 +1353,21 @@ for (const [api, call] of [
     throw new Error(`${api} classified opaque tool arguments as media`);
   }
 }
+const cacheStage = await first.handlers.get("context")(contextEvent, anthropicCtx);
+const cacheControl = { type: "ephemeral", ttl: "1h" };
+const originalBlocks = [{ type: "text", text: "original prompt" },
+  { type: "image", source: { type: "base64", data: "AA==" } }];
+const cachedSuppression = await providerHook({ payload: {
+  model: anthropicModel.id, messages: [
+    { role: "user", content: originalBlocks },
+    { role: "user", content: [{ type: "text", text: cacheStage.messages.at(-1).content, cache_control: cacheControl }] },
+  ],
+} }, anthropicCtx);
+if (JSON.stringify(cachedSuppression.messages) !== JSON.stringify([
+  { role: "user", content: [originalBlocks[0], { ...originalBlocks[1], cache_control: cacheControl }] },
+]) || originalBlocks[1].cache_control) {
+  throw new Error("Anthropic suppression did not preserve the original cache breakpoint");
+}
 const pointerPayload = {
   model: contextCtx.model.id, tools: [],
   messages: [{ role: "system", content: "S".repeat(4000) },
@@ -1440,10 +1458,13 @@ const notices = [];
 await first.handlers.get("session_compact")({}, {
   ...sessionCtx, hasUI: true, ui: { notify: (...args) => notices.push(args) },
 });
-if (first.entries.length !== 2 || first.entries[1].data.raw !== "") {
+if (first.entries.length !== 2 || first.entries[1].data.raw !== "" || first.entries[1].data.observedBytes !== Buffer.byteLength("partial digest")) {
   throw new Error("eligible failure lost its durable fallback");
 }
-if (!notices.some(([, level]) => level === "warning")) throw new Error("eligible failure lost its warning");
+if (!notices.some(([notice, level]) => level === "warning" &&
+    notice.includes("observed 14 refresh bytes, delivered 0 bytes, headroom unavailable"))) {
+  throw new Error("eligible failure lost its measured warning");
+}
 const fallback = await providerRequest(first, contextCtx);
 if (!fallback?.includes("/AGENTS.md completely") ||
     !fallback.includes("captain.md, captain-shared.md, and learnings.md")) {

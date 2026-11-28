@@ -173,7 +173,8 @@ const sessionstartRetireTimeoutMs = 1000;
 type SessionstartSource = "startup" | "clear" | "resume" | "fork" | "compact";
 type SessionstartResult =
   | { kind: "ready"; raw: string; observedBytes: number; hardTruncated: boolean }
-  | { kind: "empty" | "failed" | "ineligible" | "cancelled" };
+  | { kind: "empty" | "failed"; observedBytes: number }
+  | { kind: "ineligible" | "cancelled" };
 type SessionstartMessage = {
   customType: "firstmate-sessionstart-nudge";
   content: string;
@@ -330,6 +331,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
           runner,
           ["--source", generation.source, "--pi-prerequisite"],
         );
+    let observedBytes = 0;
     let child: ChildProcess;
     try {
       child = spawn(
@@ -343,7 +345,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         },
       );
     } catch {
-      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed" });
+      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes });
       return;
     }
     generation.child = child;
@@ -352,7 +354,6 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
       closeChild = resolveClose;
     });
     const chunks: Buffer[] = [];
-    let observedBytes = 0;
     let retainedBytes = 0;
     let truncated = false;
     let pendingCompletion: { code: number | null; bytes: number } | null = null;
@@ -381,12 +382,12 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         return;
       }
       if (code !== 0) {
-        settle({ kind: "failed" });
+        settle({ kind: "failed", observedBytes });
         return;
       }
       const raw = Buffer.concat(chunks).toString("utf8").trim();
       if (!raw) {
-        settle({ kind: "empty" });
+        settle({ kind: "empty", observedBytes });
         return;
       }
       settle({
@@ -427,12 +428,12 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
     }
     child.on("error", () => {
       markClosed();
-      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed" });
+      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes });
     });
     child.on("close", (code) => {
       markClosed();
       if (supervised) {
-        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed" });
+        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes });
         return;
       }
       complete(code);
@@ -565,7 +566,7 @@ function hasUnmeasurableContext(item: unknown, depth = 0): boolean {
     .some((value) => hasUnmeasurableContext(value, depth + 1));
 }
 
-type ProviderTextBlock = { text?: string };
+type ProviderTextBlock = { type?: string; text?: string; cache_control?: unknown };
 type ProviderMessage = { role?: string; content?: string | ProviderTextBlock[]; parts?: ProviderTextBlock[] };
 const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages", "google-generative-ai", "google-vertex", "mistral-conversations", "bedrock-converse-stream", "pi-messages"]);
 
@@ -860,7 +861,7 @@ export default function (pi: ExtensionAPI) {
     const refresh: CompactRefreshState = {
       version: 1,
       raw,
-      observedBytes: result.kind === "ready" ? result.observedBytes : 0,
+      observedBytes: "observedBytes" in result ? result.observedBytes : 0,
       hardTruncated: result.kind === "ready" ? result.hardTruncated : false,
       reserveTokens,
       keepRecentTokens,
@@ -876,7 +877,8 @@ export default function (pi: ExtensionAPI) {
     }
     compactRefresh = refresh;
     if (!raw) {
-      warnCompactRefresh(ctx, `Firstmate could not rebuild its post-compaction digest; read ${root}/AGENTS.md before continuing.`);
+      warnCompactRefresh(ctx, `Firstmate could not rebuild its post-compaction digest ` +
+        `(observed ${refresh.observedBytes} refresh bytes, delivered 0 bytes, headroom unavailable). Read ${root}/AGENTS.md before continuing.`);
     }
   });
 
@@ -1018,6 +1020,7 @@ export default function (pi: ExtensionAPI) {
     // Earlier third-party handlers can relocate the slot. Replacement stays at user priority.
     const rewrite = (items: ProviderMessage[] | string, replacement: string) => {
       let found = false;
+      let removedCacheControl: unknown;
       const rewriteText = (value: string, userSlot = true): string => {
         if (!userSlot) return value.replaceAll(refreshMarker, "");
         return value.split(refreshMarker).map((part, index) => {
@@ -1040,10 +1043,30 @@ export default function (pi: ExtensionAPI) {
         const content = original.flatMap((block) => {
           if (!block?.text?.includes(refreshMarker)) return [block];
           const text = rewriteText(block.text, message.role === "user" || (wrapped && message.role === "custom"));
-          return text ? [{ ...block, text }] : [];
+          if (text) return [{ ...block, text }];
+          if (ctx.model?.api === "anthropic-messages" && message.role === "user") {
+            removedCacheControl = block.cache_control ?? removedCacheControl;
+          }
+          return [];
         });
         return content.length ? [{ ...message, [blockField]: content }] : [];
       });
+      if (!replacement && removedCacheControl !== undefined) {
+        for (let index = rewritten.length - 1; index >= 0; index--) {
+          const message = rewritten[index];
+          if (message.role !== "user") continue;
+          const blocks: ProviderTextBlock[] | undefined = typeof message.content === "string"
+            ? [{ type: "text", text: message.content }]
+            : message.content;
+          if (!blocks) continue;
+          const eligible = blocks.findLastIndex((block) =>
+            ["text", "image", "tool_result", "tool_addition", "tool_removal"].includes(block.type ?? ""));
+          if (eligible < 0) continue;
+          rewritten[index] = { ...message, content: blocks.map((block, blockIndex) =>
+            blockIndex === eligible && !block.cache_control ? { ...block, cache_control: removedCacheControl } : block) };
+          break;
+        }
+      }
       return { found, rewritten };
     };
     const input = typeof messages === "string" || Array.isArray(messages) ? messages : [];
