@@ -4340,6 +4340,8 @@ test_interrupted_return_retry_refuses_reassigned_slot() {
   [ "$rc" -ne 0 ] || fail "$label: the retry reported success without reading the slot's lease"
   assert_contains "$(cat "$case_dir/stderr2")" "treehouse lease cannot be read" \
     "$label: the refusal did not say the lease could not be read"
+  [ -n "$(find "$case_dir" -maxdepth 1 -name '.fm-identity-restore.*' -print)" ] \
+    || fail "$label: an unreadable lease discarded the identity backup"
   rm -f "$case_dir/status-fails"
 
   rc=0
@@ -4354,8 +4356,8 @@ test_interrupted_return_retry_refuses_reassigned_slot() {
     "$label: the retry stamped the reassigned slot with the retired parent binding"
   assert_absent "$case_dir/treehouse-returned" \
     "$label: the retry returned a slot another holder leased"
-  [ -n "$(find "$case_dir" -maxdepth 1 -name '.fm-identity-restore.*' -print)" ] \
-    || fail "$label: a refused retry discarded the identity backup"
+  [ -z "$(find "$case_dir" -maxdepth 1 -name '.fm-identity-restore.*' -print)" ] \
+    || fail "$label: the stale identity backup of a slot another holder leased was left behind"
   pass "a retry of an interrupted retirement refuses a slot whose lease it cannot read or another holder took"
 }
 

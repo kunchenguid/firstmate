@@ -3225,8 +3225,8 @@ restore_firstmate_home_identity() {  # <abs-home> <label> <backup>
 # behind a slot the pool may already have handed to someone else. The durable
 # lease bin/fm-home-seed.sh took under the secondmate id is the one record of who
 # holds the slot, so restore only while that lease is still this secondmate's;
-# a lease held by anyone else (or by nobody), or one that cannot be read,
-# refuses and keeps the backup. Restoring otherwise would stamp the new holder's
+# a lease that cannot be read refuses and keeps the backup, and a lease held by
+# anyone else (or by nobody) refuses and discards the now-stale backup. Restoring otherwise would stamp the new holder's
 # worktree as this secondmate's home and the retry would return it.
 firstmate_home_lease_holder() {  # <abs-home>
   local home=$1 out rows path holder
@@ -3252,7 +3252,8 @@ recover_firstmate_home_identity() {  # <abs-home> <label> <secondmate-id>
     return 1
   fi
   if [ -z "$id" ] || [ "$holder" != "$id" ]; then
-    echo "REFUSED: $label $home was already returned by an interrupted retirement; its treehouse lease is now ${holder:+held by }${holder:-not held}, not by secondmate ${id:-unknown}, so its home identity was not restored and the slot was not returned. The leftover backup at $backup is no longer needed once that is confirmed." >&2
+    rm -rf -- "$backup"
+    echo "REFUSED: $label $home was already returned by an interrupted retirement; its treehouse lease is now ${holder:+held by }${holder:-not held}, not by secondmate ${id:-unknown}, so its home identity was not restored and the slot was not returned. The stale backup at $backup was removed." >&2
     return 1
   fi
   restore_firstmate_home_identity "$home" "$label" "$backup" || return 1
