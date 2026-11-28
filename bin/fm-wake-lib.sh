@@ -2597,9 +2597,10 @@ _fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] 
   if [ -n "$marker_identity" ] && ! fm_autoarm_session_matches "$state" "$marker_identity" "$marker_session"; then
     return 2
   fi
-  if [ "$outcome" = rewake ] && ! fm_input_handoff "$state" "$gen" "$session" "$recovery"; then
-    return 1
-  fi
+  # The handoff is a receipt, not the wake authority: a queue lock that stays
+  # busy past its bound skips that receipt but never cancels the rewake, so the
+  # queued note still gets its handling turn.
+  [ "$outcome" != rewake ] || fm_input_handoff "$state" "$gen" "$session" "$recovery" || true
   tmp="$epoch.tmp.$pid"
   if ! {
       printf 'epoch=%s owner_pid=%s outcome=%s updated_at=%s' \

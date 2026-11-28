@@ -2529,6 +2529,38 @@ done
 rm "$dir/state/.afk"
 pass "continuous input uses the existing Stop generation and preserves away/quiet ownership"
 
+# A queue lock that stays busy past the handoff bound skips only the receipt:
+# the rewake still commits, so the idle captain gets the handling turn.
+dir=$(make_primary_dir "$TMP_ROOT/subscribed-input-busy-lock")
+printf 'v1\n' > "$dir/state/.captain-input"
+printf '1\t1\tcheck\tinbox:busy-1\tcheck: captain inbox note busy-1\n' > "$dir/state/.wake-queue"
+write_arm_fixture "$dir" actionable
+busy_dir=$dir
+# shellcheck disable=SC2016 # The holder expands its own positional arguments.
+STATE="$busy_dir/state" bash -c '
+  . "$1/bin/fm-wake-lib.sh"
+  fm_lock_acquire_wait "$2/state/.wake-queue.lock" || exit 1
+  : > "$2/queue-held"
+  # Bounded, so a failed assertion cannot strand this holder.
+  for _ in $(seq 600); do [ ! -e "$2/queue-release" ] || break; sleep 0.1; done
+  fm_lock_release "$2/state/.wake-queue.lock"
+' holder "$ROOT" "$busy_dir" &
+busy_holder=$!
+until [ -e "$busy_dir/queue-held" ]; do
+  kill -0 "$busy_holder" 2>/dev/null || fail "could not hold the wake-queue lock"
+  sleep 0.1
+done
+status=0
+output=$(run_autoarm "$busy_dir") || status=$?
+: > "$busy_dir/queue-release"
+wait "$busy_holder" || fail "could not release the wake-queue lock"
+expect_code 2 "$status" "a busy queue lock must not cancel the subscribed rewake"
+assert_contains "$output" "firstmate watcher wake" "busy queue lock must still present the native wake"
+assert_contains "$(cat "$busy_dir/state/.claude-autoarm-epoch")" "outcome=rewake" "busy queue lock must still commit the rewake"
+assert_absent "$busy_dir/state/.input-handoff/busy-1" "busy queue lock skips only the handoff receipt"
+assert_contains "$(cat "$busy_dir/state/.wake-queue")" busy-1 "busy queue lock preserves queued input"
+pass "a busy queue lock skips the input handoff receipt without cancelling the rewake"
+
 TMP_ROOT="$TMP_ROOT/input-matrix"
 mkdir -p "$TMP_ROOT"
 INPUT_MATRIX=1

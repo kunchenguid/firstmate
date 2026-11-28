@@ -604,6 +604,11 @@ pass "idle demand, owner refusal, body-free notification, and one shared acknowl
 home=$(make_home subscribed-daemon)
 owned "$INBOX_BIN" subscribe
 id=$(run_inbox "$home" note --request-id away-1 --json 'while away' | json_get id)
+# A waiting note is visible with its queue sequence before any handoff exists.
+queued_seq=$(awk -F '\t' -v key="inbox:$id" '$4 == key {print $2}' "$home/state/.wake-queue")
+receipts=$(run_inbox "$home" input-receipts)
+assert_equals "$id $queued_seq no-handoff" "$(printf '%s' "$receipts" | python3 -c 'import json,sys; r=json.load(sys.stdin)["records"]; print(" ".join("%s %s %s" % (x["note_id"], x["queued"]["sequence"], "handoff" if "handoff" in x else "no-handoff") for x in r))')" \
+  "input-receipts lists a waiting note with its queue sequence"
 FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_wake_append check ordinary "check: ordinary"' check "$ROOT"
 FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-wake-drain.sh" > "$home/daemon.out" 2> "$home/daemon.err" \
   || fail "daemon-style drain of subscribed input failed"

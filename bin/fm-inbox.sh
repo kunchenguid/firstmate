@@ -1176,11 +1176,19 @@ import json, sys
 from pathlib import Path
 state = Path(sys.argv[1])
 records = {}
+registered = (state / ".captain-input").is_file()
 try:
-    queued = {line.split("\t")[3][6:] for line in (state / ".wake-queue").read_text().splitlines()
-              if len(line.split("\t")) >= 5 and line.split("\t")[3].startswith("inbox:")}
+    queued = {}
+    for line in (state / ".wake-queue").read_text().splitlines():
+        row = line.split("\t")
+        if len(row) >= 5 and row[2] == "check" and row[3].startswith("inbox:"):
+            queued.setdefault(row[3][6:], row[1])
 except OSError:
     queued = None
+# A waiting note is visible with its queue sequence before any handoff exists.
+if registered:
+    for note_id, sequence in (queued or {}).items():
+        records[note_id] = {"note_id": note_id, "queued": {"sequence": sequence}}
 for kind, fields in [("handoff", ["sequence", "generation", "session_pid", "recovery_generation"]),
                      ("ack", ["sequence", "recovery_generation"])]:
     for path in sorted((state / (".input-" + kind)).glob("*")):
@@ -1203,7 +1211,7 @@ for kind, fields in [("handoff", ["sequence", "generation", "session_pid", "reco
 for rec in records.values():
     rec["queue_acknowledged"] = None if queued is None else "ack" in rec and rec["note_id"] not in queued
     rec["note_handled"] = (state / "inbox/handled" / (rec["note_id"] + ".note")).is_file()
-print(json.dumps({"schema": "fm-input-receipts.v1", "registered": (state / ".captain-input").is_file(),
+print(json.dumps({"schema": "fm-input-receipts.v1", "registered": registered,
                   "records": list(records.values())}))
 PYRECEIPTS
 }
