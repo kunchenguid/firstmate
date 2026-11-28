@@ -2581,6 +2581,16 @@ The standalone probe replays the request config without the typed selector. The 
 
 The first-turn retry remains pending review. This probe sends no model turn and does not exercise workspace routing against an authenticated backend.
 
+### Supervised canary after selector fix
+
+One bounded supervised canary ran on 2026-11-28 at PR commit `4e69d77` using the pinned Codex 0.163.0 runtime and synthetic project data. The first turn started successfully. Ordinary project commands ran, and pnpm 10.26.2 completed a frozen offline install with one synthetic dependency reused and zero downloads. Node loaded that dependency.
+
+The worker then failed the agreed isolation probe when creating a Unix socket raised `PermissionError: [Errno 1] Operation not permitted`. The probe stopped before it could test reachability of the supervisor socket or the loopback listener. The worker reported the error through Firstmate's `needs-decision` lifecycle state. No runtime proof or private Git commit was created. Firstmate stopped the app-server and removed the disposable project, task state, and private tmux session. The exact failure is preserved here; the canary was not retried.
+
+The pane also showed two useful execution details. The launcher did not pass `COREPACK_HOME` into the thread command environment, so the initial `pnpm --version` command tried Corepack network resolution and failed under network denial. Explicitly setting `COREPACK_HOME` to the preseeded pnpm 10.26.2 cache made selection and installation succeed. A worker attempt to read the host repository's skill file returned `No such file or directory` inside the sandbox, consistent with denied access outside the synthetic worktree. Neither observation substitutes for the failed socket probe.
+
+This canary did not complete private Git delivery or task completion, and it did not establish reachability denial for the supervisor socket. PR #2 remains draft. The launcher should expose the selected Corepack cache path to the thread environment before another canary.
+
 Regression coverage: `bash tests/fm-codex-appserver.test.sh` passed, including per-project v10/v11 store selection and failure cases for missing project metadata and the removed global `pnpm_store` key. The suite prints an expected Git `update-ref` race diagnostic from an existing fault-injection case, then completes successfully.
 
 ### JSON task-control round trip
