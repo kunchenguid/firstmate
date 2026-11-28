@@ -2077,4 +2077,76 @@ assert_contains "$out" 'spendPriority=' "shared_quota false prints quota evidenc
 pass "shared_quota false keeps the unchanged quota-ranked behavior"
 cp "$BASE_RULES" "$RULES"
 
+# --- per-task record: the printed answer is saved beside the task's brief -----
+# record_body <task-dir>: the saved file minus its five-line record header.
+record_body() { tail -n +6 "$1/dispatch-resolve.txt"; }
+rules_sha() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$1"; else sha256sum < "$1"; fi | awk '{print $1}'
+}
+CLEAR_TASK="$HOME_DIR/data/route-clear"
+ESCALATE_TASK="$HOME_DIR/data/route-escalate"
+mkdir -p "$CLEAR_TASK" "$ESCALATE_TASK"
+cp "$BRIEF" "$CLEAR_TASK/brief.md"
+cp "$BRIEF" "$ESCALATE_TASK/brief.md"
+
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$CLEAR_TASK/brief.md" --project pager
+expect_code 0 "$code" "a recorded clear answer exits 0"
+assert_contains "$out" '  status: clear' "the recorded run resolves clear"
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the recorded run picks its profile"
+[ -f "$CLEAR_TASK/dispatch-resolve.txt" ] || fail "a clear answer leaves no per-task record"
+assert_equals "$out" "$(record_body "$CLEAR_TASK")" "the clear record holds exactly the printed block"
+clear_record=$(cat "$CLEAR_TASK/dispatch-resolve.txt")
+assert_equals 'dispatch-resolve-record:' "$(head -n 1 "$CLEAR_TASK/dispatch-resolve.txt")" "the record opens with its header"
+assert_contains "$clear_record" '  task: route-clear' "the record names its task"
+assert_contains "$clear_record" '  project: pager' "the record names its project"
+assert_contains "$clear_record" "  rules: $RULES sha256=$(rules_sha "$RULES")" "the record names the rules version in force"
+printf '%s\n' "$clear_record" | grep -Eq '^  recorded_at: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' || fail "the record carries a UTC time"
+printf '%s\n' "$clear_record" | grep -q '^  rule: rule_4 ' || fail "the clear record names the matched rule"
+assert_equals "$(printf '%s\n' "$out" | grep '^  profile: ')" "$(printf '%s\n' "$clear_record" | grep '^  profile: ')" "the record's profile is the printed profile"
+[ -z "$(find "$CLEAR_TASK" -name '.dispatch-resolve.*')" ] || fail "the record save left a temporary file"
+pass "per-task record: a clear answer is saved beside its brief with its rule, profile, and rules version"
+
+reset_log
+write_response "$RESPONSE" rule_3 0.95
+TYPESAFE_API_KEY=$KEY run code out err "$ESCALATE_TASK/brief.md" --project pager
+expect_code 0 "$code" "a recorded escalate answer exits 0"
+assert_contains "$out" '  status: escalate' "the recorded run escalates"
+assert_equals "$out" "$(record_body "$ESCALATE_TASK")" "the escalate record holds exactly the printed block"
+grep -q '^  rule: rule_3 ' "$ESCALATE_TASK/dispatch-resolve.txt" || fail "the escalate record names the matched rule"
+grep -q '^  profile: ' "$ESCALATE_TASK/dispatch-resolve.txt" && fail "the escalate record carries a profile"
+pass "per-task record: an escalate answer is saved with its rule and no profile"
+
+reset_log
+FAKE_CURL_FAIL=1 TYPESAFE_API_KEY=$KEY run code out err "$ESCALATE_TASK/brief.md" --project pager
+expect_code 0 "$code" "a recorded error answer exits 0"
+assert_contains "$out" '  status: error' "the transport failure is an error outcome"
+assert_equals "$out" "$(record_body "$ESCALATE_TASK")" "a later answer replaces the task's record"
+pass "per-task record: an error answer replaces the earlier record for that brief"
+
+reset_log
+rm -f "$CLEAR_TASK/dispatch-resolve.txt"
+run code out err "$CLEAR_TASK/brief.md" --project pager
+expect_code 0 "$code" "an off resolver with a task brief exits 0"
+assert_equals '' "$out" "an off resolver prints nothing"
+assert_absent "$CLEAR_TASK/dispatch-resolve.txt" "an off resolver saves no record"
+[ -f "$OVERRIDE_DATA/pager-fix/dispatch-resolve.txt" ] || fail "a brief under FM_DATA_OVERRIDE leaves no per-task record"
+assert_absent "$TMP_ROOT/data/pager-fix/dispatch-resolve.txt" "a data/<id>/ brief outside the configured data root saves no record"
+[ -z "$(find "$TMP_ROOT" -name dispatch-resolve.txt -not -path "$HOME_DIR/data/*" -not -path "$OVERRIDE_DATA/*")" ] ||
+  fail "a brief outside the home's data directory left a record"
+pass "per-task record: an off resolver and a brief outside data save nothing"
+
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+mkdir "$CLEAR_TASK/dispatch-resolve.txt"
+TYPESAFE_API_KEY=$KEY run code out err "$CLEAR_TASK/brief.md" --project pager
+expect_code 0 "$code" "an unsaved record still exits 0"
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "an unsaved record keeps the answer"
+assert_contains "$err" "dispatch-resolve: warning (could not save the answer to " "an unsaved record warns on stderr"
+[ ! -f "$CLEAR_TASK/dispatch-resolve.txt" ] || fail "a failed save still created a regular record file"
+[ -z "$(find "$CLEAR_TASK" -name '.dispatch-resolve.*')" ] || fail "a failed save left a temporary file"
+rmdir "$CLEAR_TASK/dispatch-resolve.txt"
+pass "per-task record: a failed save warns and leaves the outcome unchanged"
+
 printf '# all fm-dispatch-resolve tests passed\n'
