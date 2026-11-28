@@ -405,9 +405,10 @@ printf '%s\n' '{"compaction":{"enabled":true,"reserveTokens":1024,"keepRecentTok
 cat > "$overflow_project/.pi/extensions/report-settled.ts" <<'TS'
 import { writeFileSync } from "node:fs";
 export default function (pi) {
-  pi.on("agent_end", ({ messages }) => {
-    if (messages.some((message) => message.role === "assistant" &&
-      message.content.some((block) => block.type === "text" && block.text === "OVERFLOW_RETRY_OK"))) {
+  pi.on("agent_settled", ({ aborted }, ctx) => {
+    if (!aborted && ctx.isIdle() && ctx.sessionManager.getBranch().some(({ type, message }) => type === "message" &&
+      message.role === "assistant" && message.content.some((block) =>
+        block.type === "text" && block.text === "OVERFLOW_RETRY_OK"))) {
       writeFileSync(`${process.env.FM_HOME}/state/.test-overflow-settled`, "");
     }
   });

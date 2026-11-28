@@ -1173,6 +1173,8 @@ await first.handlers.get("session_start")({ reason: "startup" }, sessionCtx);
 const startupResult = await first.handlers.get("before_agent_start")({ prompt: "test" }, sessionCtx);
 if (!startupResult?.message) throw new Error("expected one persistent preflight message from before_agent_start");
 if (first.sent.length !== 0) throw new Error(`startup used sendMessage instead of before_agent_start delivery, got ${first.sent.length}`);
+const syntheticLock = `${process.env.FM_HOME}/state/.lock`;
+writeFileSync(syntheticLock, `${process.pid}\n`);
 await first.handlers.get("session_before_compact")({
   preparation: { settings: { reserveTokens: 1024, keepRecentTokens: 512 } },
 });
@@ -1550,6 +1552,7 @@ for (const reason of ["reload", "resume", "fork"]) {
 }
 
 const home = process.env.FM_HOME;
+unlinkSync(syntheticLock);
 renameSync(`${home}/bin/fm-session-start.real`, `${home}/bin/fm-session-start.sh`);
 process.env.FM_SESSION_START_TIMEOUT = "20";
 process.env.FM_TASKS_AXI_COMPATIBLE = "0";
@@ -1632,8 +1635,17 @@ await navigate(() => [...branch, { type: "compaction" }, {
 }]);
 const fullUnavailable = await providerRequest(restored, contextCtx);
 if (!fullUnavailable?.includes("Verify this session owns the fleet lock before mutating fleet state.") ||
-    !fullUnavailable.includes("Short saved digest") || await providerRequest(restored, exact)) {
+    !fullUnavailable.includes("Short saved digest")) {
   throw new Error("full restored digest bypassed mandatory ownership verification");
+}
+
+const fullLimit = Buffer.byteLength(JSON.stringify({
+  ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: fullUnavailable }],
+})) + 1024;
+const tightFullCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: fullLimit } };
+if (await providerRequest(restored, tightFullCtx) !== fullUnavailable ||
+    await providerRequest(restored, { ...tightFullCtx, model: { ...tightFullCtx.model, contextWindow: fullLimit - 1 } })) {
+  throw new Error("full refresh was not preferred when only the full digest fit");
 }
 
 process.env.FM_SESSION_START_TIMEOUT = "20";
@@ -1760,8 +1772,8 @@ try {
   });
   await assertRestoredOwnershipUnavailable();
   await restored.handlers.get("session_shutdown")({});
-  await first.handlers.get("session_compact")({}, sessionCtx);
-  const symlinkRefresh = first.entries.at(-1)?.data;
+  await restored.handlers.get("session_compact")({}, sessionCtx);
+  const symlinkRefresh = restored.entries.at(-1)?.data;
   if (symlinkRefresh?.lockVerdict !== "read-only" ||
       !symlinkRefresh.raw.includes("session lock is not a regular file")) {
     throw new Error("authoritative lock check did not refuse the symlinked lock");
@@ -1774,6 +1786,21 @@ try {
 const competitor = spawn(`${home}/bin/codex`, ["-c", "read -r _; :"], { stdio: ["pipe", "ignore", "ignore"] });
 try {
   writeFileSync(`${home}/state/.lock`, `${competitor.pid}\n`);
+  const ownershipWarning = "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.";
+  const stalePointer = tight.replace("POST-COMPACTION", ownershipWarning + "\n\nPOST-COMPACTION");
+  const stalePointerLimit = Buffer.byteLength(JSON.stringify({
+    ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: stalePointer }],
+  })) + 1024;
+  const stalePointerCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: stalePointerLimit } };
+  const staleFullCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 1000000 } };
+  const staleFull = await providerRequest(first, staleFullCtx);
+  const staleTruncated = await providerRequest(first, contextCtx);
+  if (!staleFull?.endsWith(ownedEntry.data.raw) || !staleFull.includes(ownershipWarning) ||
+      !staleTruncated?.includes("REFRESH TRUNCATED") || !staleTruncated.includes(ownershipWarning) ||
+      await providerRequest(first, stalePointerCtx) !== stalePointer) {
+    throw new Error("live lock replacement left a delivery path with historical ownership");
+  }
+
   await restored.handlers.get("session_start")({ reason: "resume" }, {
     ...sessionCtx, sessionManager: {
       ...sessionCtx.sessionManager, getBranch: () => [...branch, { type: "compaction" }, ownedEntry],

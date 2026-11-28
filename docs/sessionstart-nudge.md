@@ -318,7 +318,7 @@ An intentionally ineligible or cancelled result clears the refresh and writes no
 Every Pi compaction prerequisite, including a full digest, skips wake draining and presentation. Queued wakes, unread status, and open decisions remain pending for the next ordinary drain. Branch-outcome tail seeding, Pi lease sweeping, and watcher-health checks still run before startup completion. Branch-outcome replay remains pending along with wake presentation. Startup and ordinary re-emits still present them.
 Pi compaction preflight propagates the timed digest child’s failure so partial output uses the fallback.
 Only Pi compaction preflight opens a separate channel for the fleet lock verdict. The refresh saves whether ownership was verified, refused, or unavailable. Truncated and pointer-only delivery preserve a refusal or require ownership verification before any fleet mutation when the verdict is unavailable.
-A restored refresh requires ownership verification before any fleet mutation unless its saved verdict already requires read-only operation. A fresh compaction obtains a new ownership verdict through the fleet lock command.
+A restored refresh requires ownership verification before any fleet mutation unless its saved verdict already requires read-only operation. A fresh compaction obtains a new ownership verdict through the fleet lock command. Delivery downgrades a cached owned verdict when the current lock no longer verifies ownership in this session lineage.
 If the verdict and pointer exceed the budget, the extension suppresses the refresh and warns the operator.
 If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
 The extension generates the refresh once per compaction and reuses it ephemerally for later prompts, tool continuations, and overflow retries.
@@ -334,7 +334,7 @@ Provider handlers that run afterward can still change the payload beyond that me
 Earlier third-party handlers can relocate or copy the staged marker outside the supported adapter transforms.
 The extension strips displaced markers and inserts the refresh only at user priority.
 Adapters without a measurable finalized payload suppress the refresh and report that the budget is unavailable.
-The budget includes the UTF-8 bytes of the serialized provider hook object, including its message and content-block framing and adapter request metadata. Metadata that never enters model context still counts toward this conservative estimate. Unusually metadata-heavy requests may suppress a refresh. Counting those extra bytes only reduces the available budget.
+The budget includes the UTF-8 bytes of the serialized provider hook object, including its message and content-block framing and all adapter request metadata and response schemas. Metadata that never enters model context still counts toward this conservative estimate. Unusually metadata-heavy requests may suppress a refresh. Counting those extra bytes only reduces the available budget.
 Adapter or SDK key renaming and wire serialization after the hook, along with provider-side chat-template expansion, are outside this measurement.
 The extension suppresses refreshes when the routed model window cannot be established.
 On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.

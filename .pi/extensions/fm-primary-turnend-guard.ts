@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { findPackageJSON } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -69,15 +69,25 @@ function pidAlive(pid: string): boolean {
 function lockHolderPid(lockPid: string): string {
   const tagged = process.platform === "win32" ? /^win:([0-9]+)$/.exec(lockPid) : null;
   const pid = tagged ? tagged[1] : lockPid;
-  return /^[0-9]+$/.test(pid) && pid !== "1" ? pid : "";
+  return /^[1-9][0-9]*$/.test(pid) && pid !== "1" && Number.isSafeInteger(Number(pid)) ? pid : "";
 }
 
 function lockOwnership(): LockOwnership {
-  let lockPid = "";
+  const path = `${state}/.lock`;
+  let lockPid: string;
   try {
-    lockPid = readFileSync(`${state}/.lock`, "utf8").trim();
-  } catch {
-    return "missing";
+    const file = lstatSync(path);
+    if (!file.isFile()) return "other";
+    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.dev !== file.dev || opened.ino !== file.ino || opened.size > 32) return "other";
+      lockPid = readFileSync(fd, "utf8").replace(/\r?\n$/, "");
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "other";
   }
   const holderPid = lockHolderPid(lockPid);
   if (!holderPid) return "other";
@@ -663,18 +673,16 @@ function compactRefreshSourceIndex(): string {
 const compactRefreshPointerBody = `POST-COMPACTION REFRESH OMITTED FOR CONTEXT SAFETY. ${compactRefreshSourceIndex()}`;
 let compactRefreshPrefix: string | undefined;
 
+function fullCompactRefresh(refresh: CompactRefreshState, header: string): string | undefined {
+  return refresh.raw && !refresh.hardTruncated ? header + refresh.raw : undefined;
+}
+
 function compactRefreshContent(
   refresh: CompactRefreshState,
   fits: (content: string) => boolean,
-  prefix: string,
+  header: string,
   pointer: string,
 ): { content: string; deliveredTokens: number; omitted: boolean } | undefined {
-  const header = prefix + compactLockInstruction(refresh.lockVerdict);
-  if (refresh.raw && !refresh.hardTruncated) {
-    const content = header + refresh.raw;
-    if (fits(content)) return { content, deliveredTokens: utf8Bytes(content), omitted: false };
-  }
-
   const marker =
     `\n\nPI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY - the refresh contained ` +
     `${refresh.raw.length} available characters from ${refresh.observedBytes} observed output bytes. ` +
@@ -956,10 +964,18 @@ export default function (pi: ExtensionAPI) {
         return undefined;
       }
     }
-    const lockInstruction = compactLockInstruction(compactRefresh.lockVerdict);
-    const pointer = compactRefreshPrefix + lockInstruction + compactRefreshPointerBody;
-    const pointerRequestBytes = requestBytes(pointer) - baseTokens;
-    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, pointerRequestBytes, ctx, outputTokens, windowCeiling);
+    if (compactRefresh.lockVerdict === "owned" && lockOwnership() !== "owned") {
+      compactRefresh = { ...compactRefresh, lockVerdict: "unavailable" };
+    }
+    const header = compactRefreshPrefix + compactLockInstruction(compactRefresh.lockVerdict);
+    const pointer = header + compactRefreshPointerBody;
+    const full = fullCompactRefresh(compactRefresh, header);
+    const fullRequestBytes = full === undefined ? Infinity : requestBytes(full);
+    const fitsBudget = (bytes: number, availableTokens: number) => bytes <= baseTokens + availableTokens;
+    let budget = compactRefreshBudget(pi, compactRefresh, baseTokens, 0, ctx, outputTokens, windowCeiling);
+    if (budget && !fitsBudget(fullRequestBytes, budget.availableTokens)) {
+      budget = compactRefreshBudget(pi, compactRefresh, baseTokens, requestBytes(pointer) - baseTokens, ctx, outputTokens, windowCeiling);
+    }
     if (!budget) {
       warn(ctx,
         `Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window ` +
@@ -969,10 +985,11 @@ export default function (pi: ExtensionAPI) {
     }
     const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, requested output ${outputTokens}, ` +
       `safety ${budget.safetyTokens}, window ${budget.contextWindow}`;
-    const fits = (content: string) => requestBytes(content) <= baseTokens + budget.availableTokens;
-    const bounded = lockInstruction && !fits(pointer)
-      ? undefined
-      : compactRefreshContent(compactRefresh, fits, compactRefreshPrefix, pointer);
+    const availableTokens = budget.availableTokens;
+    const fits = (content: string) => fitsBudget(requestBytes(content), availableTokens);
+    const bounded = full !== undefined && fitsBudget(fullRequestBytes, budget.availableTokens)
+      ? { content: full, deliveredTokens: utf8Bytes(full), omitted: false }
+      : compactRefreshContent(compactRefresh, fits, header, pointer);
     if (!bounded) {
       warn(ctx,
         `Firstmate SUPPRESSED its entire post-compaction refresh: only ${budget.availableTokens} safe bytes remained ` +
