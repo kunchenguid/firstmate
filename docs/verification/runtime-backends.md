@@ -2521,6 +2521,39 @@ The security proof comes from a real shell command with a successful workspace-w
 A deliberately unavailable model produces terminal failure; cancellation of a pending dynamic call produces terminal interruption and a reaped app-server process.
 At this 2026-09-30 verification, other platforms, Codex versions, and endpoint providers were not established by this guard.
 
+### Named-profile compatibility without a model turn
+
+Verified on 2026-11-28 in a separate Ubuntu WSL2 distro as a non-root user, using a synthetic ship repository and the pinned Linux x64 Codex 0.163.0 npm archive.
+The archive matched the registry integrity `sha512-uwRaOsrYogLQhcxAM/GoeWrw0QIWEMRo7c9gM8sKAviVkZQHlu9kRLJ5PkufbV+ABGjyZgIwiFdJ0LCJ0N6e8w==`.
+The real app-server accepted the production launcher's profile and returned its generated ID with no inheritance, the expected working directory and both runtime roots, and approval policy `never`.
+The probe stopped at the launcher's first turn boundary.
+
+The probe then selected the same profile rules through standalone `command/exec`, which loads a profile from configuration independently of the thread.
+
+| Read grants | Observed result |
+| --- | --- |
+| Launcher profile | Bubblewrap could not execute the native Codex binary from the fixture's external tool directory. |
+| Exact native Codex executable | Shell, Python reads and writes, and private Git staging, commit, and readback passed. Node and Bun outside the allowed paths were unavailable. |
+| Node `bin`, its npm package, the pnpm distribution, and the Bun executable | Node 24.22.1, npm 11.19.1, pnpm 10.26.2, and Bun 1.4.4 ran. A frozen offline pnpm install failed with `ERR_PNPM_NO_OFFLINE_TARBALL`. |
+| Preseeded pnpm store, read-only | The frozen offline install imported the synthetic package and loaded it with Node. pnpm reported one reused package and zero downloads. |
+
+Before using this launcher on a worker with tools outside the minimal platform paths, add read access to the resolved Codex executable and the approved toolchain and preseeded store paths.
+Include launchers and their resolved package targets where the worker uses symlinks.
+The test used `--package-import-method=copy`, placed the package manager's writable cache under the worktree, and gave the shared store read access only.
+
+To reproduce, set the following variables to verified binaries and package directories staged outside the minimal platform paths in a disposable Linux or WSL directory.
+Use the native Codex binary, the Node distribution root, the pnpm package root, and the Bun executable.
+
+```sh
+python3 tests/fm-codex-appserver-profile-runtime.py \
+  "$codex" "$node_home/bin/node" "$pnpm_package/bin/pnpm.cjs" "$bun" \
+  "$node_home/bin" "$node_home/lib/node_modules/npm" "$pnpm_package" "$bun"
+```
+
+The probe runs a loopback registry only to seed a synthetic package and closes it before launching Codex.
+These checks establish protocol negotiation and standalone sandbox compatibility.
+Project isolation, model-turn tool execution, delivery publication, and the app-server process's independent OS access require separate validation.
+
 ### JSON task-control round trip
 
 Verified on 2026-10-21 with codex-cli 0.163.0 on Linux/WSL using the existing Firstmate JSON interface, a private tmux server, and a disposable registered project.
