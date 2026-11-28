@@ -108,6 +108,7 @@ SH
 printf '%s\n' "\$*" >> "$world/control.log"
 if [ "\${2:-}" = relaunch ] && [ "\${3:-}" = --note-file ]; then cat "\$4" >> "$world/control.log"; fi
 [ ! -e "$world/control.fail" ] || { echo "error: control refused"; exit 1; }
+if [ "\${2:-}" = exit ] && [ -e "$world/control.relaunch-after-exit" ]; then : > "$world/agent.alive"; fi
 SH
   cat > "$fakebin/fm-teardown.sh" <<SH
 #!/usr/bin/env bash
@@ -1052,6 +1053,30 @@ test_release_waits_for_a_confirmed_stopped_agent_and_a_free_control_lock() {
   pass "a tick's release keeps the copy while the agent reads alive or unreadable or the control lock is busy, and returns it once the agent is stopped"
 }
 
+test_park_keeps_the_copy_when_the_agent_is_relaunched_or_the_control_lock_is_busy() {
+  local w old out holder
+  w=$(release_world park-guard "$GH_URL")
+  old=$(fm_meta_get_test "$w" worktree)
+  gh_fixture "$w/gh.1.json"
+  : > "$w/control.relaunch-after-exit"
+  out=$(run_park "$w" park lane 2>&1) || fail "relaunched: park failed: $out"
+  case "$out" in *"agent stopped; copy kept because the recorded endpoint's agent is not confirmed stopped (alive)") ;; *) fail "relaunched: output: $out" ;; esac
+  assert_copy_kept "$w" relaunched "$old"
+
+  w=$(release_world park-guard-busy "$GH_URL")
+  old=$(fm_meta_get_test "$w" worktree)
+  gh_fixture "$w/gh.1.json"
+  ( # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+    . "$ROOT/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$w/state/.control-lane.lock" && sleep 20 ) &
+  holder=$!
+  for _ in $(seq 1 50); do [ -e "$w/state/.control-lane.lock" ] && break; sleep 0.1; done
+  out=$(run_park "$w" park lane 2>&1) || fail "busy: park failed: $out"
+  case "$out" in *"agent stopped; copy kept because the task's control lock is busy") ;; *) fail "busy: output: $out" ;; esac
+  assert_copy_kept "$w" busy "$old"
+  kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+  pass "park keeps the copy, wiring and branch when the agent was relaunched after the stop or the control lock is busy"
+}
+
 test_release_retries_on_later_ticks() {
   local w old out
   w=$(release_world release-retry "$GH_URL")
@@ -1560,6 +1585,7 @@ fm_test_run \
   test_release_keeps_the_copy_when_it_cannot_be_returned_safely \
   test_release_retries_on_later_ticks \
   test_release_waits_for_a_confirmed_stopped_agent_and_a_free_control_lock \
+  test_park_keeps_the_copy_when_the_agent_is_relaunched_or_the_control_lock_is_busy \
   test_due_rebase_relaunches_only_with_release_flag \
   test_project_lock_contention_waits_and_a_later_tick_relaunches \
   test_no_free_copy_waits_and_a_later_tick_relaunches_in_a_new_copy \

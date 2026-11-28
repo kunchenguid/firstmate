@@ -89,10 +89,12 @@
 # out again, and the outcome line names why. For a confirmed parked lane that has
 # no slot_released and no resume_error, when no relaunch trigger fired, a tick
 # only starts the release as a detached lane action (run release, under the lane
-# lock, then without waiting the task's control lock that fm-control holds
-# for every lifecycle action); a refusal is reported once per reason and retried
-# on later ticks. The release also refuses unless the recorded endpoint's agent
-# reads dead or missing, so a worker relaunched by fm-control keeps its copy.
+# lock); a refusal is reported once per reason and retried on later ticks.
+# Park and the detached release share one guard: the release takes without
+# waiting the task's control lock that fm-control holds for every lifecycle
+# action, keeps it to the end, and refuses unless the recorded endpoint's agent
+# reads dead, so a worker relaunched by fm-control keeps its copy. A busy
+# control lock leaves park keeping the copy and makes a tick retry silently.
 # Teardown of a released lane finds
 # no copy and cleans up only the record and endpoint.
 #
@@ -702,8 +704,8 @@ slot_lease() {  # <id>
 # Gives a parked lane's leased pool slot back to the pool. Returns 1 with the
 # reason printed while the copy stays the lane's; returns 0 once the slot is
 # returned, printing a warning when the records could not all follow it.
-slot_release() {  # <id> <head>
-  local id=$1 head=$2 meta project wt backend branch harness lock path dirty local_head out warn=''
+slot_release_locked() {  # <id> <head>
+  local id=$1 head=$2 meta project wt backend branch harness lock path dirty local_head out warn='' alive
   meta="$STATE/$id.meta"
   project=$(fm_meta_get "$meta" project)
   wt=$(fm_meta_get "$meta" worktree)
@@ -718,6 +720,11 @@ slot_release() {  # <id> <head>
   lock=$(fm_treehouse_project_lock_path "$project") \
     || { echo "the Treehouse project lock could not be resolved"; return 1; }
   lock_wait "$lock" "$LOCK_SECS" || { echo "another slot allocation or return holds the project"; return 1; }
+  # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
+  alive=$(fm_run_timed "$READ_SECS" bash -c '. "$1"; fm_backend_agent_alive "$2" "$3"' _ "$SCRIPT_DIR/fm-backend.sh" "$backend" "$(fm_backend_target_of_meta "$meta")" 2>/dev/null) || alive=unknown
+  if [ "$alive" != dead ]; then
+    lock_drop "$lock"; echo "the recorded endpoint's agent is not confirmed stopped (${alive:-unknown})"; return 1
+  fi
   fm_treehouse_slot_owner_state "$wt" "$id"
   case "$FM_TREEHOUSE_SLOT_OWNER" in
     mine|absent) ;;
@@ -756,6 +763,18 @@ EOF
   [ -n "$warn" ] || record_set "$id" slot_releasing "" || true
   lock_drop "$lock"
   [ -z "$warn" ] || printf 'warning: %s\n' "$warn"
+}
+
+# Both callers hold the lane lock. This takes the task's control lock, which
+# fm-control holds for every lifecycle action, without waiting, and keeps it
+# until the release ends; slot_release_locked then reads the agent state under
+# the project lock. Returns 3 with a reason when the control lock is busy.
+slot_release() {  # <id> <head>
+  local id=$1 rc=0
+  lock_try "$STATE/.control-$id.lock" || { echo "the task's control lock is busy"; return 3; }
+  slot_release_locked "$id" "$2" || rc=$?
+  lock_drop "$STATE/.control-$id.lock"
+  return "$rc"
 }
 
 # True for a confirmed park that still holds its leased copy and may return it.
@@ -932,22 +951,14 @@ cmd_resume() {
 # Returns a confirmed park's leased copy to the pool. A refusal is reported
 # once per reason and retried on later ticks.
 cmd_release() {
-  local id=${1-} why prev alive
+  local id=${1-} why prev rc
   task_id_ok "$id" || die "usage: fm-park.sh run <task-id> release" 2
   lock_try "$(lane_lock "$id")" || die "another park action holds $id"
-  lock_try "$STATE/.control-$id.lock" || return 0
   [ -f "$(record_path "$id")" ] && release_due "$id" || return 0
-  # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
-  alive=$(fm_run_timed "$READ_SECS" bash -c '. "$1"; fm_backend_agent_alive "$2" "$3"' _     "$SCRIPT_DIR/fm-backend.sh" "$(fm_backend_of_meta "$STATE/$id.meta")" "$(fm_backend_target_of_meta "$STATE/$id.meta")" 2>/dev/null) || alive=unknown
-  if [ "$alive" != dead ]; then
-    why="the recorded endpoint's agent is not confirmed stopped ($alive)"
-    prev=$(record_get "$id" release_refused)
-    [ "$prev" != "$why" ] || return 0
-    record_set "$id" release_refused "$why" || true
-    printf 'release-kept %s: PR %s: copy kept because %s\n' "$id" "$(record_get "$id" pr)" "$why"
-    return 0
-  fi
-  if why=$(slot_release "$id" "$(record_get "$id" head)"); then
+  rc=0
+  why=$(slot_release "$id" "$(record_get "$id" head)") || rc=$?
+  [ "$rc" -ne 3 ] || return 0
+  if [ "$rc" -eq 0 ]; then
     printf 'released %s: PR %s: copy returned to the pool%s\n' "$id" "$(record_get "$id" pr)" "${why:+ ($why)}"
     return 0
   fi
