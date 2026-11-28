@@ -217,7 +217,7 @@
 #             artifact writes) - and
 #             re-emit the rest. Ordinary re-emits still present queued work
 #             for the owning session to handle and acknowledge. Pi compaction
-#             prerequisites in re-emit mode skip wake presentation entirely
+#             prerequisites skip wake presentation entirely, including full digests
 #             because the refresh may be shortened or dropped. Lock acquisition
 #             still re-verifies ownership: fm-lock.sh
 #             already treats a lock owned through shared ancestry or a trusted
@@ -287,7 +287,7 @@ done
 # names the stage it is entering, and the parent reports every stage at or after
 # that one as never emitted. Keep it in the exact order the digest prints.
 SESSION_START_STAGES='lock role bootstrap wake-queue supervision-instructions read-once fleet-state network-checks context next-step'
-if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ] && [ "$REEMIT" -eq 1 ]; then
+if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
   SESSION_START_STAGES=${SESSION_START_STAGES/ wake-queue/}
   present_wakes=0
 else
@@ -704,7 +704,10 @@ LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
 LOCK_RC=$?
 if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
   if [ "$LOCK_RC" -eq 0 ]; then
-    printf '%s\n' owned 2>/dev/null >&4 || true
+    lock_owner=$(cat "$STATE/.lock" 2>/dev/null || true)
+    if fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
+      printf 'owned %s\n' "$lock_owner" 2>/dev/null >&4 || true
+    fi
   else
     printf '%s\n' read-only 2>/dev/null >&4 || true
   fi

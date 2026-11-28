@@ -19,6 +19,7 @@ type CompactRefreshState = {
   raw: string;
   observedBytes: number;
   lockVerdict: CompactLockVerdict;
+  lockOwner?: { pid: string; sessionId: string };
   hardTruncated: boolean;
   reserveTokens: number;
   keepRecentTokens: number;
@@ -71,13 +72,14 @@ function lockHolderPid(lockPid: string): string {
   return /^[0-9]+$/.test(pid) && pid !== "1" ? pid : "";
 }
 
-function lockOwnership(): LockOwnership {
+function lockOwnership(expectedOwner?: string): LockOwnership {
   let lockPid = "";
   try {
     lockPid = readFileSync(`${state}/.lock`, "utf8").trim();
   } catch {
     return "missing";
   }
+  if (expectedOwner !== undefined && lockPid !== expectedOwner) return "other";
   const holderPid = lockHolderPid(lockPid);
   if (!holderPid) return "other";
   let pid = String(process.pid);
@@ -173,8 +175,8 @@ const sessionstartRetireTimeoutMs = 1000;
 // lets only the matching session id claim one persistent provider prerequisite.
 type SessionstartSource = "startup" | "clear" | "resume" | "fork" | "compact";
 type SessionstartResult =
-  | { kind: "ready"; raw: string; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict }
-  | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: CompactLockVerdict }
+  | { kind: "ready"; raw: string; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
+  | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
   | { kind: "ineligible" | "cancelled" };
 type SessionstartMessage = {
   customType: "firstmate-sessionstart-nudge";
@@ -314,9 +316,13 @@ const readOnlySessionVerdict = `${readOnlySessionHeading}\n` +
 type CompactLockVerdict = "owned" | "read-only" | "unavailable";
 
 function compactLockVerdict(status: string): CompactLockVerdict {
-  if (status === "owned\n") return "owned";
+  if (status === "owned\n" || compactLockOwnerPid(status)) return "owned";
   if (status === "read-only\n") return "read-only";
   return "unavailable";
+}
+
+function compactLockOwnerPid(status: string): string | undefined {
+  return /^owned ((?:win:)?[1-9][0-9]*)\r?\n$/.exec(status)?.[1];
 }
 
 function compactLockInstruction(verdict: CompactLockVerdict): string {
@@ -407,12 +413,13 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
       }
       const raw = retainedDigest();
       const lockVerdict = compactLockVerdict(lockStatus);
+      const lockOwnerPid = compactLockOwnerPid(lockStatus);
       if (code !== 0) {
-        settle({ kind: "failed", observedBytes, lockVerdict });
+        settle({ kind: "failed", observedBytes, lockVerdict, lockOwnerPid });
         return;
       }
       if (!raw) {
-        settle({ kind: "empty", observedBytes, lockVerdict });
+        settle({ kind: "empty", observedBytes, lockVerdict, lockOwnerPid });
         return;
       }
       settle({
@@ -420,6 +427,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         raw: truncated ? `${raw}${sessionstartTruncatedMarker}` : raw,
         observedBytes,
         lockVerdict,
+        lockOwnerPid,
         hardTruncated: truncated,
       });
     };
@@ -651,9 +659,13 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
       Number.isFinite(data.reserveTokens) && Number.isFinite(data.keepRecentTokens)
     ) {
       const verdict: unknown = data.lockVerdict;
+      const owner = data.lockOwner;
+      const owned = verdict === "owned" && owner && typeof owner.pid === "string" &&
+        typeof owner.sessionId === "string" && owner.sessionId !== "" &&
+        owner.sessionId === sessionIdFromContext(ctx) && lockOwnership(owner.pid) === "owned";
       compactRefresh = {
         ...data as CompactRefreshState,
-        lockVerdict: verdict === "owned" ? "owned"
+        lockVerdict: owned ? "owned"
           : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
@@ -901,6 +913,9 @@ export default function (pi: ExtensionAPI) {
       raw,
       observedBytes: "observedBytes" in result ? result.observedBytes : 0,
       lockVerdict: result.lockVerdict ?? "unavailable",
+      lockOwner: result.lockOwnerPid && generation.sessionId
+        ? { pid: result.lockOwnerPid, sessionId: generation.sessionId }
+        : undefined,
       hardTruncated: result.kind === "ready" ? result.hardTruncated : false,
       reserveTokens,
       keepRecentTokens,

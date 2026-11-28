@@ -97,6 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         envelope = "\u2063FIRSTMATE_OP: v1 session-start: "
         refreshes = [text[len(envelope):] for text in texts if text.startswith(envelope)]
         bounded_fixture = (
+            "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.\n\n"
             "CURRENT AGENTS.md - INSTRUCTION REFRESH\n"
             "AGENTS_MARKER=current\n\nFIRSTMATE_LARGE_DIGEST_PREFIX\n"
             + "D" * 50000 + "\nFIRSTMATE_LARGE_DIGEST_SUFFIX"

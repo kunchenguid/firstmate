@@ -927,6 +927,7 @@ fm_session_lock_anchor_pid() {
 fm_session_lock_owned_by_self() {
   local state=$1 lock_pid pids
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
+  [ "$#" -lt 2 ] || [ "$lock_pid" = "$2" ] || return 1
   fm_session_pid_valid "$lock_pid" || return 1
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0

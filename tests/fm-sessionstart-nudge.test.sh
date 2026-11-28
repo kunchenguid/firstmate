@@ -1050,7 +1050,7 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
     "$ROOT/.pi/extensions/lib/fm-sessionstart-supervisor.mjs" "$fixture/.pi/extensions/lib/"
   git init -q "$fixture"
   : > "$fixture/AGENTS.md"
-  cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend}.sh "$fixture/bin/"
+  cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend,fm-wake-drain}.sh "$fixture/bin/"
   mv "$fixture/bin/fm-session-start.sh" "$fixture/bin/fm-session-start.real"
   ln -s /bin/bash "$fixture/bin/codex"
   cat > "$fixture/bin/fm-startup-network.sh" <<'SH'
@@ -1058,6 +1058,13 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
 if [ "$1" = start ] && [ -f "$FM_HOME/state/detach-network" ]; then
   sleep 30 </dev/null >/dev/null 2>&1 &
   printf '%s\n' "$!" > "$FM_HOME/state/network-pid"
+fi
+SH
+  cat > "$fixture/bin/fm-supervision-instructions.sh" <<'SH'
+#!/usr/bin/env bash
+if [ -f "$FM_HOME/state/late-timeout" ]; then
+  printf '%s\n' 'late timeout reached'
+  sleep 30
 fi
 SH
   cat > "$fixture/bin/fm-role.sh" <<'SH'
@@ -1133,6 +1140,7 @@ const sessionCtx = {
   sessionManager: {
     getHeader: () => ({ timestamp: new Date().toISOString() }),
     getBranch: () => [],
+    getSessionId: () => "compact-session",
   },
   hasUI: false,
 };
@@ -1480,7 +1488,7 @@ if (Buffer.byteLength(refresh) - Buffer.byteLength(restoredResult) < 15000) {
   throw new Error("older Pi did not conservatively reserve the default");
 }
 const navigate = (getBranch) => restored.handlers.get("session_tree")(
-  { type: "session_tree" }, { ...sessionCtx, sessionManager: { getBranch } },
+  { type: "session_tree" }, { ...sessionCtx, sessionManager: { ...sessionCtx.sessionManager, getBranch } },
 );
 await navigate(() => [...branch, { type: "compaction" }]);
 if (await providerRequest(restored, contextCtx)) {
@@ -1604,12 +1612,46 @@ if (!fullUnavailable?.includes("Verify this session owns the fleet lock before m
 }
 
 process.env.FM_SESSION_START_TIMEOUT = "10";
+const stateDir = `${home}/state`;
+const drain = `${home}/bin/fm-wake-drain.sh`;
+writeFileSync(`${stateDir}/task1.status`, "note: baseline\n");
+if (spawnSync(drain).status !== 0) throw new Error("could not prime wake presentation");
+writeFileSync(`${stateDir}/task1.status`,
+  "note: baseline\nnote: captain approved the REST endpoint\nneeds-decision [key=api-shape]: choose response format\n");
+writeFileSync(`${stateDir}/.wake-queue`, "100\t7\tcheck\tcompact-wake\tcheck: wake retained across compaction\n");
+const presentationPaths = [".wake-queue", ".status-presentation-cursor", ".task1.open-decisions-cursor"]
+  .map((file) => `${stateDir}/${file}`);
+const presentationBefore = presentationPaths.map((file) => readFileSync(file));
+const assertWakesPending = () => {
+  if (!presentationPaths.every((file, index) => readFileSync(file).equals(presentationBefore[index]))) {
+    throw new Error("full Pi compact digest advanced wake presentation");
+  }
+};
+const completion = `${stateDir}/.session-start-complete`;
+if (existsSync(completion)) unlinkSync(completion);
+const lateTimeout = `${stateDir}/late-timeout`;
+writeFileSync(lateTimeout, "");
+const late = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
+unlinkSync(lateTimeout);
+if (late.status !== 124 || !late.stdout.includes("late timeout reached") ||
+    !late.stdout.includes("SESSION START - ")) {
+  throw new Error("full Pi compact digest did not time out after the wake stage");
+}
+assertWakesPending();
 await first.handlers.get("session_compact")({}, sessionCtx);
 const ownedEntry = first.entries.at(-1);
 if (ownedEntry?.data.lockVerdict !== "owned" ||
+    !ownedEntry.data.raw.includes("SESSION START - ") ||
     !ownedEntry.data.raw.split("\n").includes("●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED") ||
     await providerRequest(first, exact) !== tight) {
   throw new Error("successful owned refresh inferred a refusal from quoted digest prose");
+}
+assertWakesPending();
+const ordinaryDrain = spawnSync(drain, { encoding: "utf8" });
+if (ordinaryDrain.status !== 0 || !["check: wake retained across compaction", "UNREAD STATUS",
+    "task1 note: captain approved the REST endpoint", "OPEN DECISIONS", "choose response format"]
+    .every((record) => ordinaryDrain.stdout.includes(record))) {
+  throw new Error(`ordinary drain lost pending records: ${ordinaryDrain.stdout}`);
 }
 await navigate(() => [...branch, { type: "compaction" }, ownedEntry]);
 if (await providerRequest(restored, exact) !== tight) {
@@ -1619,6 +1661,17 @@ if (await providerRequest(restored, exact) !== tight) {
 const competitor = spawn(`${home}/bin/codex`, ["-c", "read -r _; :"], { stdio: ["pipe", "ignore", "ignore"] });
 try {
   writeFileSync(`${home}/state/.lock`, `${competitor.pid}\n`);
+  await restored.handlers.get("session_start")({ reason: "resume" }, {
+    ...sessionCtx, sessionManager: {
+      ...sessionCtx.sessionManager, getBranch: () => [...branch, { type: "compaction" }, ownedEntry],
+    },
+  });
+  const resumed = await providerRequest(restored, contextCtx);
+  if (!resumed?.includes("Verify this session owns the fleet lock before mutating fleet state.") ||
+      await providerRequest(restored, exact)) {
+    throw new Error("resumed refresh reused historical lock ownership after a competitor took the lock");
+  }
+  await restored.handlers.get("session_shutdown")({});
   await first.handlers.get("session_compact")({}, sessionCtx);
 } finally {
   competitor.stdin.end();
