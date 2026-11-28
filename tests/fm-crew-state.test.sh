@@ -3442,17 +3442,18 @@ test_scout_skips_run_lookup() {
 
 test_idle_scout_reconciles_attested_report() {
   reset_fakes
-  local d id=scout-evidence out gen status report generation
+  local d id=scout-evidence out gen status report generation busy_state
   d=$(new_case "$id")
   status="$d/state/$id.status"
   report="$d/data/$id/report.md"
   generation="$d/state/$id.busy-gen"
+  busy_state="$d/state/$id.busy-state"
   make_fakebin "$d" >/dev/null
   mkdir -p "$d/wt" "$d/data/$id"
   fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" kind=scout harness=claude
   arm_idle_record "$d/state" "$id"
   printf 'working: preparing the report\n' > "$status"
-  touch -t 202001010000 "$status" "$generation"
+  touch -t 202001010000 "$status" "$generation" "$busy_state"
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
   assert_contains "$out" 'state: working · source: status-log' 'idle without a report is not completion'
   printf '# Findings\nNo open decisions.\n' > "$report"
@@ -3474,8 +3475,7 @@ test_idle_scout_reconciles_attested_report() {
   assert_contains "$out" 'state: working · source: status-log' 'newer work invalidates the old report as completion evidence'
   printf 'working: preparing the report\n' > "$status"
   touch -t 202001010000 "$status"
-  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" "$id")
-  touch -r "$report" "$generation"
+  gen=$(cat "$generation")
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
   assert_contains "$out" 'harness busy (claude-hook)' 'positive active work takes precedence over report evidence'
