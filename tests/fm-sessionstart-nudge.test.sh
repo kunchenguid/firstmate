@@ -1056,6 +1056,9 @@ function makePi() {
 }
 
 const first = makePi();
+first.api.getSettings = () => ({
+  compaction: { reserveTokens: 1024, modelOverrides: { "local/wide": { reserveTokens: 16000 } } },
+});
 const extension = await import(`${pathToFileURL(process.env.EXT).href}?compact=${Date.now()}`);
 extension.default(first.api);
 const sessionCtx = {
@@ -1099,6 +1102,33 @@ if (budget.baseTokens < Buffer.byteLength(JSON.stringify(contextEvent.messages),
 }
 if (first.sent.length !== 0) throw new Error("context delivery triggered a model turn");
 
+const selected = await first.handlers.get("context")(contextEvent, {
+  ...contextCtx, model: { ...contextCtx.model, provider: "local", id: "wide" },
+});
+if (selected?.messages[1]?.details.budget.reserveTokens !== 16000) {
+  throw new Error("refresh ignored the selected model's reserve override");
+}
+const tight = await first.handlers.get("context")(contextEvent, {
+  ...contextCtx, model: { contextWindow: budget.baseTokens + budget.reserveTokens + 1000 },
+});
+if (!tight?.messages[1]?.content.includes("/AGENTS.md completely")) {
+  throw new Error("safety margin crowded out a pointer that fit");
+}
+
+const budgetNotices = [];
+const warningCtx = {
+  ...contextCtx, model: { contextWindow: 100 }, getContextUsage: () => undefined,
+  hasUI: true, ui: { notify: (...args) => budgetNotices.push(args) },
+};
+await first.handlers.get("context")(contextEvent, warningCtx);
+await first.handlers.get("context")(contextEvent, warningCtx);
+await first.handlers.get("context")(contextEvent, { ...warningCtx, getSystemPrompt: () => "larger".repeat(1000) });
+await first.handlers.get("context")(contextEvent, { ...warningCtx, model: undefined });
+if (budgetNotices.length !== 3 || budgetNotices.some(([, level]) => level !== "warning") ||
+    budgetNotices[0][0] === budgetNotices[1][0] || !budgetNotices[2][0].includes("no usable model context window")) {
+  throw new Error("suppression warnings did not track changing figures and unavailable budgets");
+}
+
 const restored = makePi();
 const restoredExtension = await import(`${pathToFileURL(process.env.EXT).href}?restore=${Date.now()}`);
 restoredExtension.default(restored.api);
@@ -1116,6 +1146,21 @@ if (!restoredResult?.messages[1]?.content.includes("COMPACT_REFRESH_CURRENT_INST
   throw new Error("durable non-context refresh state was not restored after reload");
 }
 if (restored.sent.length !== 0) throw new Error("reload restoration persisted or triggered a model message");
+
+if (restoredResult.messages[1].details.budget.reserveTokens < 16000) {
+  throw new Error("older Pi did not conservatively reserve the default");
+}
+const navigate = (getBranch) => restored.handlers.get("session_tree")(
+  { type: "session_tree" }, { ...sessionCtx, sessionManager: { getBranch } },
+);
+await navigate(() => [...branch, { type: "compaction" }]);
+if (await restored.handlers.get("context")(contextEvent, contextCtx)) {
+  throw new Error("tree navigation leaked the previous branch's refresh");
+}
+await navigate(() => branch);
+if (!(await restored.handlers.get("context")(contextEvent, contextCtx))?.messages[1]) {
+  throw new Error("tree navigation did not restore the selected branch's refresh");
+}
 
 writeFileSync(`${process.env.FM_HOME}/state/ineligible`, "");
 await first.handlers.get("session_compact")({}, sessionCtx);

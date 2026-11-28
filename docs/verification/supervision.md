@@ -140,7 +140,7 @@ Codex exec exposes only startup and context-preserving resume through tracked re
 
 ### Model-budgeted Pi compaction refresh
 
-The credential-free context-limit regression last ran on 2026-10-27, passing against Pi 1.4.0, the version CI installs, and against Pi 0.85.1.
+The credential-free context-limit regression last ran on 2026-10-27, passing against Pi 1.4.0 and Pi 0.85.1.
 The Pi 1.4.0 run put an isolated `npm install` of `@earendil-works/pi-coding-agent@1.4.0` first on `PATH`, while the Pi 0.85.1 run used the host's global install.
 Pi 1.4.0 serializes a split turn's prefix for summarization under a `# Conversation` heading rather than the `<conversation>` block of earlier versions, so the local provider classifies a request as a summary on any one of those markers or the summarizer's system prompt.
 It used the real Pi TUI, the real Firstmate primary extension, isolated Pi and Firstmate homes, and a local OpenAI-compatible provider that both advertised and enforced a 65,536-token context window.

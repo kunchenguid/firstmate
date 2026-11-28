@@ -316,7 +316,8 @@ Compaction shares that same generation ownership and cancellation - a stale or s
 The extension captures the active compaction reserve from `session_before_compact`, runs the ordinary `compact` source through the same generation machinery, and stores its bounded output as a custom entry that does not participate in model context, never through an optionless `sendMessage`.
 An intentionally ineligible or cancelled result clears the refresh and writes no refresh entry; an eligible failed or empty digest retains a fallback pointer and emits a warning when the UI is available.
 Every later provider request receives that refresh ephemerally through Pi's `context` event, including an overflow retry, so delivery neither queues a continuation nor accumulates in session history.
-The selected model's context window and the active output reserve set the outer budget.
+The selected model's context window and effective compaction reserve set the outer budget.
+On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
 The extension sizes each delivered refresh against a UTF-8 byte count, a valid upper bound on its token count since every token encodes at least one byte.
 Base context is estimated the same way: a UTF-8 byte sum of the rebuilt messages, effective system prompt, and active tool definitions.
 Those messages are rebuilt from persisted session entries on every `context` event, and the refresh is deliberately never persisted, so this estimate never needs to net a prior delivery back out of provider usage.
@@ -333,7 +334,7 @@ A five-percent safety margin with a 2,048-token floor remains outside the refres
 Because that shrinkage is the accepted cost, it is never silent: every truncation or suppression of the refresh reports what was withheld and why, naming the delivered and available byte counts, the reserved base context, and where the omitted instructions remain readable.
 The report is keyed on those measured figures rather than on the kind of degradation, so a budget that keeps shrinking keeps reporting instead of falling silent after the first notice.
 If the digest does not fit, the retained prefix ends with model-readable omission accounting and directs the model to the current `AGENTS.md` plus the named durable sources instead of silently dropping current instructions.
-Reload, resume, and fork restore only an explicit valid non-context refresh entry after the branch's latest compaction, without making the digest summarizable user content.
+Tree navigation, reload, resume, and fork restore only an explicit valid non-context refresh entry after the branch's latest compaction, without making the digest summarizable user content.
 If no such entry exists, they inject no compaction refresh rather than synthesizing a fallback that could bypass an intentional stand-down.
 
 ### OpenCode
