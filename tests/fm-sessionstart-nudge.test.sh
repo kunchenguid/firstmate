@@ -292,6 +292,46 @@ test_run_clear_and_compact_reemit() {
   pass "run wrapper: clear and compact re-emit the digest without repeating startup sweeps"
 }
 
+test_pi_compact_reemit_leaves_wake_presentation_pending() {
+  local root="$TMP_ROOT/pi-compact-wakes" out
+  make_run_primary "$root"
+  : > "$root/config/supervision-host-off"
+  printf '%s\n' 'note: baseline' > "$root/state/task1.status"
+  # shellcheck disable=SC2016
+  pi_session '
+    set -e
+    root=$1
+    state=$root/state
+    run_hook_pi "$root" --source startup </dev/null > "$root/startup.out"
+    cp "$state/.status-presentation-cursor" "$root/status.before"
+    cp "$state/.task1.open-decisions-cursor" "$root/decisions.before"
+    printf "%s\n" "note: captain approved the REST endpoint" \
+      "needs-decision [key=api-shape]: choose response format" >> "$state/task1.status"
+    printf "100\t7\tcheck\tcompact-wake\tcheck: wake retained across compaction\n" > "$state/.wake-queue"
+    cp "$state/.wake-queue" "$root/queue.before"
+    run_hook_pi "$root" --source compact --pi-prerequisite </dev/null > "$root/compact.out"
+    cmp "$root/queue.before" "$state/.wake-queue"
+    cmp "$root/status.before" "$state/.status-presentation-cursor"
+    cmp "$root/decisions.before" "$state/.task1.open-decisions-cursor"
+    run_hook_pi "$root" --source compact </dev/null > "$root/ordinary.out"
+    ! cmp -s "$root/status.before" "$state/.status-presentation-cursor" || exit 1
+    ! cmp -s "$root/decisions.before" "$state/.task1.open-decisions-cursor" || exit 1
+    run_hook_pi "$root" --source compact </dev/null > "$root/subsequent.out"' "$root" || fail "Pi compact re-emit changed pending wake presentation state or ordinary re-emit failed"
+  out=$(cat "$root/compact.out")
+  assert_contains "$out" "$REEMIT_BANNER$root" "Pi prerequisite did not exercise re-emit mode"
+  assert_not_contains "$out" "WAKE QUEUE" "Pi compact prerequisite entered wake presentation"
+  out=$(cat "$root/ordinary.out")
+  assert_contains "$out" "$REEMIT_BANNER$root" "ordinary compact did not exercise re-emit mode"
+  assert_contains "$out" "check: wake retained across compaction" "ordinary drain lost the queued wake"
+  assert_contains "$out" "UNREAD STATUS" "ordinary drain omitted unread status"
+  assert_contains "$out" "task1 note: captain approved the REST endpoint" "ordinary drain lost the captain reply"
+  assert_contains "$out" "OPEN DECISIONS" "ordinary drain omitted open decisions"
+  assert_contains "$out" "choose response format" "ordinary drain lost the decision"
+  assert_not_contains "$(cat "$root/subsequent.out")" "task1 note: captain approved the REST endpoint" \
+    "ordinary re-emit failed to advance past the presented reply"
+  pass "Pi compact re-emit leaves wakes and presentation cursors for the next ordinary drain"
+}
+
 test_run_rebuild_forwards_source_to_drifted_instruction_refresh() {
   local root="$TMP_ROOT/run-instruction-refresh" baseline compact_out clear_out resume_out
   make_run_primary "$root"
@@ -1769,6 +1809,7 @@ test_namespace_pid1_lock_holder_is_silent
 test_opencode_plugin_delivers_exact_nudge_once
 test_run_startup_runs_the_full_digest
 test_run_clear_and_compact_reemit
+test_pi_compact_reemit_leaves_wake_presentation_pending
 test_run_rebuild_forwards_source_to_drifted_instruction_refresh
 test_run_compact_without_completion_refreshes_before_finishing_startup
 test_run_clear_without_completion_finishes_startup
