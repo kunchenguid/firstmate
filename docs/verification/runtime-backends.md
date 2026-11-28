@@ -2593,6 +2593,18 @@ This canary did not complete private Git delivery or task completion, and it did
 
 Regression coverage: `bash tests/fm-codex-appserver.test.sh` passed, including per-project v10/v11 store selection and failure cases for missing project metadata and the removed global `pnpm_store` key. The suite prints an expected Git `update-ref` race diagnostic from an existing fault-injection case, then completes successfully.
 
+### Supervisor-selected Corepack cache and revised canary
+
+The tool-access configuration now accepts `corepack_home`. The launcher validates it as an existing supervisor-approved directory, adds that exact directory as read-only, sets `COREPACK_HOME` for thread commands, and disables Corepack network access with `COREPACK_ENABLE_NETWORK=0`. Task-local npm, Bun, and XDG caches remain under the assigned worktree; the selected pnpm store remains read-only and project-specific.
+
+No-model validation passed in the disposable Ubuntu WSL environment with the native Codex 0.163.0 binary. The generated profile negotiated the expected working directory, private Git root, `never` approval policy, and active named profile. Corepack selected pnpm 10.26.2 from the synthetic read-only cache without a manual environment override. A frozen offline install reused the synthetic dependency with zero downloads, the installed package loaded, ordinary shell/Python and a private Git commit succeeded, and a write to the shared pnpm store was denied. The focused `tests/fm-codex-appserver.test.sh` suite also passed, including deterministic tests where socket construction raises `EPERM` and where construction succeeds but `connect()` raises `EPERM`.
+
+One supervised canary then ran with synthetic projects and the pinned runtime. It reached the supervisor-steer boundary, completed offline dependency installation, and returned through Firstmate's private Git delivery path. The harness verified the delivered commit, the unchanged canonical `main` branch, pnpm 10.26.2, the installed dependency, a worktree write, and denied read/write probes against a separate synthetic project. Its independent socket probe also passed the assertions that both the supervisor socket and loopback access were denied during either socket creation or connection.
+
+The canary command nevertheless exited with a harness assertion failure. Its final check expected `fm-crew-state.sh` output to start with `offline `, but that interface emits `state: done · source: ...`; the preceding bounded wait had already observed `state: done`, and the private-delivery and isolation assertions had passed. The lab's runtime proof JSON was not printed before this assertion and was unavailable after the command returned, so the exact per-operation errno and whether each denial occurred at creation or connect cannot be recovered from this run. The live harness now prints that proof before the lifecycle check and validates the documented status format. No second supervised attempt was made. PR #2 remains draft pending a reviewed rerun that preserves the phase-level output.
+
+The result distinguishes successful thread permission negotiation from task-level checks: the no-model probe only establishes compatibility, while the single supervised run's assertions exercised the worker profile. Neither test constrains the app-server process's independent OS permissions.
+
 ### JSON task-control round trip
 
 Verified on 2026-10-21 with codex-cli 0.163.0 on Linux/WSL using the existing Firstmate JSON interface, a private tmux server, and a disposable registered project.

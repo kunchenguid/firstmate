@@ -87,9 +87,9 @@ def tool_access(worktree, state, data, project=None):
             if not stat.S_ISREG(file_info.st_mode) or config.is_relative_to(worktree):
                 raise ValueError("expected a regular supervisor file outside the worktree")
             settings = json.load(settings_file)
-        if (not isinstance(settings, dict) or set(settings) - {"read_paths", "pnpm_stores"}
+        if (not isinstance(settings, dict) or set(settings) - {"read_paths", "pnpm_stores", "corepack_home"}
                 or not isinstance(settings.get("read_paths"), list)):
-            raise ValueError("expected a read_paths list and optional pnpm_stores mapping")
+            raise ValueError("expected read_paths and optional pnpm_stores/corepack_home settings")
 
         worker_home = Path.home().resolve()
         protected = (
@@ -112,6 +112,13 @@ def tool_access(worktree, state, data, project=None):
             return path
 
         reads = {str(approved_path(value)): "read" for value in settings["read_paths"]}
+        if "corepack_home" in settings:
+            corepack_home = approved_path(settings["corepack_home"])
+            if not corepack_home.is_dir():
+                raise ValueError("corepack_home must be an existing directory")
+            reads[str(corepack_home)] = "read"
+            environment["COREPACK_HOME"] = str(corepack_home)
+            environment["COREPACK_ENABLE_NETWORK"] = "0"
         stores = settings.get("pnpm_stores", {})
         if not isinstance(stores, dict) or any(not isinstance(key, str) or not isinstance(value, str)
                                                for key, value in stores.items()):

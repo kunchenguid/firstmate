@@ -299,6 +299,8 @@ cache=os.path.join(work,'.cache','firstmate-codex')
 cache_env={'XDG_CACHE_HOME':cache,'npm_config_cache':os.path.join(cache,'npm'),
            'BUN_INSTALL_CACHE_DIR':os.path.join(cache,'bun')}
 if mode in ('scout-toolchain','scout-toolchain-project-b'):
+ cache_env['COREPACK_HOME']=os.environ['CASE_COREPACK_HOME']
+ cache_env['COREPACK_ENABLE_NETWORK']='0'
  cache_env['npm_config_store_dir']=os.environ['CASE_SELECTED_STORE']
  cache_env['pnpm_config_store_dir']=os.environ['CASE_SELECTED_STORE']
  if mode=='scout-toolchain-project-b': cache_env['pnpm_config_frozen_store']='true'
@@ -345,6 +347,7 @@ for line in sys.stdin:
   if mode in ('scout-toolchain','scout-toolchain-project-b'):
    filesystem[os.path.join(os.environ['CASE_HOME'],'tool payload')]='read'
    filesystem[cache_env['npm_config_store_dir']]='read'
+   filesystem[cache_env['COREPACK_HOME']]='read'
   assert p['config']=={'features.hooks':False,'default_permissions':profile,'permissions.'+profile:{
    'filesystem':filesystem,'network':{'enabled':False}}}
   reply={'thread':{'id':'thread'},'approvalPolicy':'never','cwd':work,
@@ -477,6 +480,7 @@ exec "$CASE_REAL_GIT" "$@"
     cases += ['scout-profile-'+case for case in ('missing','malformed','wrong','inherited',
                                                'roots-missing','roots-extra','cwd','approval')]
     cases += ['scout-toolchain','scout-toolchain-project-b','scout-tools-project-missing',
+              'scout-tools-corepack-invalid',
               'scout-tools-relative','scout-tools-missing','scout-tools-state',
               'scout-tools-home','scout-tools-worktree','scout-tools-symlink','scout-tools-writable',
               'scout-tools-store','scout-tools-keys','scout-tools-legacy-store','ship-tools-invalid']
@@ -550,13 +554,21 @@ exec "$CASE_REAL_GIT" "$@"
             store_other = home/'store-other'/'v11'
             store_other.mkdir(parents=True)
             (store_other/'files').mkdir()
+            corepack_home = home/'corepack-cache'
+            (corepack_home/'v1/pnpm/10.26.2').mkdir(parents=True)
             adapter_env['CASE_SELECTED_STORE'] = str(store_other if case == 'scout-toolchain-project-b' else store)
+            adapter_env['CASE_COREPACK_HOME'] = str(corepack_home)
             path = {'scout-tools-relative': 'relative', 'scout-tools-missing': str(home/'absent'),
                     'scout-tools-state': str(state), 'scout-tools-home': str(home),
                     'scout-tools-worktree': str(work)}.get(case, str(alias))
             settings = config/'codex-appserver-tools.json'
-            policy = {'read_paths': [path], 'pnpm_stores': {str(repo): str(store),
+            policy = {'read_paths': [path], 'corepack_home': str(corepack_home),
+                      'pnpm_stores': {str(repo): str(store),
                                                              str(other_project): str(store_other)}}
+            if case == 'scout-tools-corepack-invalid':
+                file = home/'corepack-file'
+                file.touch()
+                policy['corepack_home'] = str(file)
             if case == 'scout-tools-store':
                 file = home/'not-a-store'
                 file.touch()

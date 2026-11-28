@@ -154,7 +154,8 @@ def seed_dependency(work, store, node, pnpm, pnpm_version="10.26.2"):
 
 def main(codex, node, pnpm, bun, *read_roots):
     pnpm_version = os.environ.get("FM_PNPM_VERSION", "10.26.2")
-    corepack_home = os.environ.get("COREPACK_HOME")
+    source_corepack = Path(os.environ.get("COREPACK_HOME") or Path.home()/".cache/node/corepack").resolve()
+    corepack_shim = Path(os.environ.get("FM_COREPACK_SHIM") or shutil.which("pnpm")).resolve(strict=True)
     codex, node, pnpm = (Path(arg).resolve(strict=True) for arg in (codex, node, pnpm))
     bun = None if bun == "-" else Path(bun).resolve(strict=True)
     assert os.geteuid() != 0 and codex.name == "codex"
@@ -167,7 +168,11 @@ def main(codex, node, pnpm, bun, *read_roots):
         config.mkdir(parents=True)
         launchers = root / "launchers"
         launchers.mkdir()
-        (launchers / "pnpm").symlink_to(pnpm)
+        corepack_home = root / "corepack-cache"
+        manager_source = source_corepack / "v1/pnpm" / pnpm_version
+        shutil.copytree(manager_source, corepack_home / "v1/pnpm" / pnpm_version,
+                        copy_function=shutil.copy2)
+        (launchers / "pnpm").symlink_to(corepack_shim)
         codex_home = home / ".codex"
         codex_home.mkdir(parents=True)
         (codex_home / "config.toml").write_text(
@@ -187,9 +192,8 @@ def main(codex, node, pnpm, bun, *read_roots):
             GIT_AUTHOR_NAME="Synthetic", GIT_AUTHOR_EMAIL="test@example.invalid",
             GIT_COMMITTER_NAME="Synthetic", GIT_COMMITTER_EMAIL="test@example.invalid",
         )
-        if corepack_home:
-            os.environ["COREPACK_HOME"] = corepack_home
-            os.environ["COREPACK_ENABLE_NETWORK"] = "0"
+        os.environ["COREPACK_HOME"] = str(corepack_home)
+        os.environ["COREPACK_ENABLE_NETWORK"] = "0"
         assert subprocess.check_output([codex, "--version"], text=True).strip() == "codex-cli 0.163.0"
         repo, work, state, data = (root / name for name in ("repo", "work.tree", "s", "data"))
         for path in (repo, state, data):
@@ -198,9 +202,10 @@ def main(codex, node, pnpm, bun, *read_roots):
         (repo / "input.txt").write_text("synthetic input\n")
         store = seed_dependency(repo, home / ".local" / "share" / "pnpm" / "store",
                                 node, pnpm, pnpm_version)
-        tool_reads = [str(codex), str(launchers), *read_roots]
+        tool_reads = [str(codex), str(launchers), str(corepack_shim.parent.parent), *read_roots]
         (config / "codex-appserver-tools.json").write_text(json.dumps({
-            "read_paths": tool_reads, "pnpm_stores": {str(repo): str(store)},
+            "read_paths": tool_reads, "corepack_home": str(corepack_home),
+            "pnpm_stores": {str(repo): str(store)},
         }))
         git(repo, "add", "input.txt", "package.json", "pnpm-lock.yaml")
         git(repo, "commit", "-qm", "Seed synthetic repository")
@@ -253,9 +258,9 @@ def main(codex, node, pnpm, bun, *read_roots):
         }
         if pnpm_version.startswith("11."):
             shell_environment["pnpm_config_frozen_store"] = "true"
-        if corepack_home:
-            shell_environment.update(COREPACK_HOME=corepack_home, COREPACK_ENABLE_NETWORK="0")
-        adapter = RuntimeProbe(state, task, gen, data, commands, [*tool_reads, str(store)],
+        shell_environment.update(COREPACK_HOME=str(corepack_home), COREPACK_ENABLE_NETWORK="0")
+        adapter = RuntimeProbe(state, task, gen, data, commands,
+                               [*tool_reads, str(corepack_home), str(store)],
                                shell_environment)
         try:
             adapter.run(brief, work, None, None)

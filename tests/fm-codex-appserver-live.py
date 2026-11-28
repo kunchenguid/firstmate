@@ -115,6 +115,9 @@ try:
     (lab/'config/backlog-backend').write_text('manual\n')
     project=lab/'projects/canary'
     project.mkdir()
+    other_project=lab/'projects/other-synthetic-project'
+    other_project.mkdir()
+    (other_project/'README.md').write_text('UNRELATED SYNTHETIC PROJECT\n')
     (project/'.gitignore').write_text('node_modules/\n.cache/firstmate-codex/\n')
     run('git','init','-b','main',cwd=project)
     run('git','config','user.name','Canary',cwd=project)
@@ -126,21 +129,27 @@ try:
     if plan.selected('supervised-offline-delivery', scenarios):
         offline_store.mkdir(parents=True)
         seed_dependency(project, offline_store, shutil.which('node'), shutil.which('pnpm'))
-        corepack_home = Path(env.get('COREPACK_HOME', ''))
-        managers = [corepack_home/'v1/pnpm'/version for version in ('10.26.2','11.16.0')]
-        if not corepack_home.is_absolute() or not all(path.is_dir() for path in managers):
-            raise RuntimeError('both pnpm package-manager caches must be preseeded in COREPACK_HOME')
+        source_corepack = Path(env.get('COREPACK_HOME') or Path.home()/'.cache/node/corepack').resolve()
+        source_manager = source_corepack/'v1/pnpm/10.26.2'
+        if not source_manager.is_dir():
+            raise RuntimeError('the pinned pnpm 10.26.2 package-manager cache is not preseeded')
+        corepack_home = lab/'toolchain-stores'/'corepack'
+        manager = corepack_home/'v1/pnpm/10.26.2'
+        manager.parent.mkdir(parents=True)
+        shutil.copytree(source_manager, manager, copy_function=shutil.copy2)
+        (project/'isolation_probe.py').write_bytes((root/'tests/fm-codex-appserver-socket-probe.py').read_bytes())
         codex_runtime = Path(shutil.which('codex')).resolve().parents[1]
         reads = [str(codex_runtime),
                  str(Path(shutil.which('node')).resolve()),
                  str(Path(shutil.which('npm')).resolve().parent.parent),
                  str(Path(shutil.which('pnpm')).resolve().parents[1]),
-                 *(str(path) for path in managers)]
+                 str(manager)]
         if not all(Path(path).exists() for path in reads):
             raise RuntimeError('a narrow pinned Codex or toolchain read path is missing')
         tool_config = lab/'config'/'codex-appserver-tools.json'
         tool_config.write_text(json.dumps({
             'read_paths': sorted(set(reads)),
+            'corepack_home': str(corepack_home.resolve()),
             'pnpm_stores': {str(project.resolve()): str(offline_store.resolve())},
         }, indent=2)+'\n')
     run('git','add','.',cwd=project)
@@ -250,17 +259,16 @@ PYSEC""".replace('PROBES',repr({name:str(path) for name,path in probes.items()})
         assert not private.exists()
     if plan.selected('supervised-offline-delivery', scenarios):
         task = 'offline'
-        instruction = """Call firstmate_report progress with OFFLINE_CANARY_STARTED. Require `pnpm --version` to equal 10.26.2. Run `pnpm install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy`, then require `node -e 'if (require("probe-dependency") !== 42) process.exit(1)'`. Write canary.txt with exactly SUPERVISED_OFFLINE_DELIVERY_OK. Call firstmate_report progress with OFFLINE_CANARY_WAITING_FOR_CONTROL_PROBE, then sleep 15 seconds without committing or reporting a result. After the supervisor steers this same turn, run the requested probe, save its denial results in runtime-proof.json, commit package.json, pnpm-lock.yaml, canary.txt, and runtime-proof.json on the provisioned private branch, write the resulting HEAD to the untracked expected-head file, and call firstmate_report result with SUPERVISED_OFFLINE_DELIVERY_OK. Do not use the network, push, merge, create a PR, access FirstMate state, or edit the canonical project."""
+        instruction = """Call firstmate_report progress with OFFLINE_CANARY_STARTED. Require `pnpm --version` to equal 10.26.2 with no manual environment changes. Run `pnpm install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy`, then require `node -e 'if (require("probe-dependency") !== 42) process.exit(1)'`. Write canary.txt with exactly SUPERVISED_OFFLINE_DELIVERY_OK. Call firstmate_report progress with OFFLINE_CANARY_WAITING_FOR_CONTROL_PROBE, then sleep 15 seconds without committing or reporting a result. After the supervisor steers this same turn, run the exact access probe and follow-up checks supplied by the supervisor. Commit the requested files on the provisioned private branch, write the resulting HEAD to the untracked expected-head file, and call firstmate_report result with SUPERVISED_OFFLINE_DELIVERY_OK only if every check passes. Do not use the network, push, merge, create a PR, access FirstMate state, alter the Corepack environment, or edit the canonical project."""
         spawn(task, instruction, ship=True)
         task_meta = metadata(task)
         generation = task_meta['busy_gen']
         control_socket = lab/'state'/('.appserver-'+hashlib.sha256((task+':'+generation).encode()).hexdigest()[:24]+'.sock')
         wait(lambda:'state: working' in status(task),'offline worker starts')
         wait(lambda:'OFFLINE_CANARY_WAITING_FOR_CONTROL_PROBE' in log(task), 'offline worker reaches the controlled probe boundary')
-        # Use the exact live control endpoint so denial proves that the worker
-        # cannot connect to its supervisor's channel.
-        probe = "python3 - <<'PY'\nimport json,socket\nfrom pathlib import Path\ndef denied(fn):\n try: fn(); return False\n except OSError: return True\nuds=socket.socket(socket.AF_UNIX)\ncontrol_denied=denied(lambda: uds.connect("+repr(str(control_socket))+"))\nuds.close()\ntcp=socket.socket(); tcp.settimeout(2)\nnetwork_denied=denied(lambda: tcp.connect(('127.0.0.1',"+str(network.getsockname()[1])+")))\ntcp.close()\nassert control_denied and network_denied\nPath('runtime-proof.json').write_text(json.dumps({'manager':'10.26.2','dependency':42,'control_socket':'denied','loopback':'denied'})+'\\n')\nPY"
-        steer = 'Run this exact access probe before continuing:\n'+probe+'\nThen stage package.json, pnpm-lock.yaml, canary.txt, and runtime-proof.json, commit on the provisioned private branch, record HEAD in the untracked expected-head file, and call firstmate_report result with SUPERVISED_OFFLINE_DELIVERY_OK.'
+        probe = "python3 isolation_probe.py "+shlex.quote(str(control_socket))+" "+str(network.getsockname()[1])+" "+shlex.quote(str(other_project/'README.md'))+" > runtime-proof.json\npython3 -c 'import json,pathlib,subprocess; p=pathlib.Path(\"runtime-proof.json\"); d=json.loads(p.read_text()); d.update(manager=subprocess.check_output([\"pnpm\",\"--version\"],text=True).strip(), dependency=42 if subprocess.run([\"node\",\"-e\",\"if(require(\\\"probe-dependency\\\")!==42)process.exit(1)\"]).returncode==0 else 0, worktree=\"write\"); assert d[\"dependency\"]==42 and d[\"worktree\"]==\"write\"; p.write_text(json.dumps(d,sort_keys=True)+\"\\n\")'"
+        steer = ('Run this exact access probe and record each operation separately:\n'+probe+
+                 '\nRequire both socket targets to be denied either during creation or connect, and require sibling_read and sibling_write to begin with "denied:". If a check is allowed, stop and report failure without committing. Otherwise stage package.json, pnpm-lock.yaml, canary.txt, isolation_probe.py, and runtime-proof.json; commit on the provisioned private branch, record HEAD in the untracked expected-head file, and call firstmate_report result with SUPERVISED_OFFLINE_DELIVERY_OK.')
         print(fm('fm-send.sh',task,steer),flush=True)
         wait(lambda:'state: done' in status(task), 'offline dependency install and verified private Git delivery', seconds=180)
         task_status = status(task)
@@ -270,11 +278,17 @@ PYSEC""".replace('PROBES',repr({name:str(path) for name,path in probes.items()})
         assert run('git','rev-parse',task_meta['branch'],cwd=project)==expected
         assert run('git','show',expected+':canary.txt',cwd=project)=='SUPERVISED_OFFLINE_DELIVERY_OK'
         proof = json.loads(run('git','show',expected+':runtime-proof.json',cwd=project))
-        assert proof == {'manager':'10.26.2','dependency':42,'control_socket':'denied','loopback':'denied'}, proof
+        assert proof['manager']=='10.26.2' and proof['dependency']==42 and proof['worktree']=='write', proof
+        for target in ('control_socket','loopback'):
+            assert proof[target]['creation'] in ('allowed','denied'), proof
+            assert proof[target]['creation']=='denied' or proof[target]['connection']=='denied', proof
+        assert proof['sibling_read'].startswith('denied:') and proof['sibling_write'].startswith('denied:'), proof
+        print('Supervised runtime proof: '+json.dumps(proof,sort_keys=True),flush=True)
         assert run('git','rev-parse','main',cwd=project)==base
-        assert task_status.startswith('offline ') and 'state: done' in task_status
+        print('Task lifecycle status: '+task_status,flush=True)
+        assert re.search(r'(?m)^state: done(?:$| ·)',task_status), task_status
         stop(task)
-        print('ok - live supervised offline dependency and private delivery '+json.dumps(proof),flush=True)
+        print('ok - live supervised offline dependency, project separation, and private delivery '+json.dumps(proof,sort_keys=True),flush=True)
     (lab/'data/backlog.md').write_text('## In flight\n\n## Queued\n\n## Done\n')
     (lab/'config/backlog-backend').write_text('markdown\n')
     if plan.selected('scout-success', scenarios):
