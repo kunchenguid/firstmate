@@ -1,7 +1,8 @@
 """Scenario selection for the opt-in Codex app-server canary."""
 import argparse
 
-SCENARIOS = ('scout-success', 'scout-failure', 'scout-interrupt', 'api-roundtrip')
+SCENARIOS = ('scout-success', 'scout-failure', 'scout-interrupt', 'api-roundtrip',
+             'supervised-offline-delivery')
 
 
 def parse_scenarios(args):

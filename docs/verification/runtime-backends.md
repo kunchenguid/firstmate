@@ -2554,6 +2554,27 @@ The launcher gets the approved tool paths and store from the fixture's private F
 These checks establish protocol negotiation and standalone sandbox compatibility.
 Project isolation, model-turn tool execution, delivery publication, and the app-server process's independent OS access require separate validation.
 
+### Project-selected pnpm stores and supervised-turn canary
+
+Verified on 2026-11-28 in the same disposable Ubuntu distro with the pinned Codex 0.163.0 Linux x64 archive and synthetic repositories. The launcher selected a separate supervisor-configured store for each repository and reported its generated permission profile, worktree, private Git root, and `never` approval policy at `thread/start`.
+
+| Check | pnpm 10.26.2 | pnpm 11.16.0 |
+| --- | --- | --- |
+| Project pin selects manager | Passed | Passed |
+| Frozen offline install from selected shared store | Passed; one package reused, zero downloaded | Passed; one package reused, zero downloaded |
+| Node loads installed synthetic dependency | Passed | Passed |
+| Shared store write attempt under the profile | Denied | Denied |
+
+The v11 launcher sets `pnpm_config_frozen_store=true` for selected store paths whose final directory is `v11`; pnpm 11.16.0 supports frozen-store mode and the runtime probe confirmed it works with the read-only store. `--trust-lockfile` is needed in this synthetic v11 fixture to keep the command offline. The v10 fixture uses `--offline --frozen-lockfile` directly. The probe also ran ordinary shell/Python writes, a private Git commit, Node 22.23.2, npm 10.9.8, and task-local npm cache checks. It used standalone `command/exec` with the thread's filesystem configuration explicitly loaded, and stopped before sending a model turn.
+
+One real supervised `ship` canary was then started with the same pinned Codex runtime, a disposable repository, pnpm 10.26.2, a preseeded local synthetic dependency, and Firstmate's private-branch delivery lifecycle. `thread/start` succeeded, but the first `turn/start` immediately completed as failed with `failed to load workspace requirements`. The worker ran none of the requested install, control-socket probe, or delivery commands. The task was stopped and the disposable lab and private tmux session were cleaned up. The initial test gate lacked `treehouse` on its `PATH`; retry used the preinstalled v2.3.0 binary staged in the disposable runtime directory, without changing installed tools.
+
+This is a runtime blocker for task execution. It does not invalidate the successful configuration negotiation or standalone command checks, but it means this increment has **not** demonstrated ordinary engineering work, supervised offline installation, private Git delivery, lifecycle completion, runtime project isolation, or in-turn denial of access to the supervisor control socket. The exact cause of Codex's workspace-requirements failure remains unresolved. Do not treat these mocked and standalone checks as proof of project isolation.
+
+The app-server process is started by Firstmate outside the thread's sandbox and owns the local supervisor control socket; a thread profile constrains Codex's worker commands, not that process's independent OS access. This canary did not reach the in-turn control-socket probe, so runtime confirmation of that separation remains outstanding.
+
+Regression coverage: `bash tests/fm-codex-appserver.test.sh` passed, including per-project v10/v11 store selection and failure cases for missing project metadata and the removed global `pnpm_store` key. The suite prints an expected Git `update-ref` race diagnostic from an existing fault-injection case, then completes successfully.
+
 ### JSON task-control round trip
 
 Verified on 2026-10-21 with codex-cli 0.163.0 on Linux/WSL using the existing Firstmate JSON interface, a private tmux server, and a disposable registered project.

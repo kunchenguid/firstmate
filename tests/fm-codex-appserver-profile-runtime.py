@@ -26,10 +26,11 @@ def git(cwd, *args):
 
 
 class RuntimeProbe(Adapter):
-    def __init__(self, state, task, gen, data, commands, read_paths):
+    def __init__(self, state, task, gen, data, commands, read_paths, shell_environment):
         super().__init__(state, task, gen, data)
         self.commands = commands
         self.read_paths = read_paths
+        self.shell_environment = shell_environment
         self.started = False
 
     def rpc(self, method, params, timeout=30):
@@ -68,6 +69,9 @@ class RuntimeProbe(Adapter):
                 content += f"{json.dumps(path)} = {{ {values} }}\n"
             else:
                 content += f"{json.dumps(path)} = {json.dumps(access)}\n"
+        content += "\n[shell_environment_policy.set]\n"
+        for key, value in self.shell_environment.items():
+            content += f"{json.dumps(key)} = {json.dumps(value)}\n"
         config.write_text(content)
         for name, (argv, expected) in self.commands.items():
             result = super().rpc("command/exec", {
@@ -76,7 +80,7 @@ class RuntimeProbe(Adapter):
             assert result["exitCode"] == 0 and expected in result["stdout"], result
 
 
-def seed_dependency(work, store, node, pnpm):
+def seed_dependency(work, store, node, pnpm, pnpm_version="10.26.2"):
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as package:
         for name, content in (
@@ -91,7 +95,7 @@ def seed_dependency(work, store, node, pnpm):
     setup = work.parent / "seed"
     setup.mkdir()
     (setup / "package.json").write_text(json.dumps({
-        "name": "probe", "private": True, "packageManager": "pnpm@10.26.2",
+        "name": "probe", "private": True, "packageManager": "pnpm@" + pnpm_version,
         "dependencies": {"probe-dependency": "1.0.0"},
     }))
 
@@ -108,7 +112,8 @@ def seed_dependency(work, store, node, pnpm):
 
     with HTTPServer(("127.0.0.1", 0), Registry) as registry:
         url = f"http://127.0.0.1:{registry.server_port}"
-        metadata = json.dumps({"name": "probe-dependency", "dist-tags": {"latest": "1.0.0"}, "versions": {
+        metadata = json.dumps({"name": "probe-dependency", "dist-tags": {"latest": "1.0.0"},
+          "time": {"1.0.0": "2020-01-01T00:00:00.000Z"}, "versions": {
             "1.0.0": {"name": "probe-dependency", "version": "1.0.0",
                       "dist": {"tarball": url + "/fixture.tgz", "integrity": integrity}},
         }}).encode()
@@ -120,10 +125,16 @@ def seed_dependency(work, store, node, pnpm):
             registry.shutdown()
     for name in ("package.json", "pnpm-lock.yaml"):
         shutil.copyfile(setup / name, work / name)
+    store_path = subprocess.check_output([node, pnpm, "store", "path", "--store-dir", store],
+                                        cwd=setup, text=True).strip()
+    return Path(store_path).resolve()
 
 
 def main(codex, node, pnpm, bun, *read_roots):
-    codex, node, pnpm, bun = (Path(arg).resolve(strict=True) for arg in (codex, node, pnpm, bun))
+    pnpm_version = os.environ.get("FM_PNPM_VERSION", "10.26.2")
+    corepack_home = os.environ.get("COREPACK_HOME")
+    codex, node, pnpm = (Path(arg).resolve(strict=True) for arg in (codex, node, pnpm))
+    bun = None if bun == "-" else Path(bun).resolve(strict=True)
     assert os.geteuid() != 0 and codex.name == "codex"
     read_roots = [str(Path(path).resolve(strict=True)) for path in read_roots]
     with tempfile.TemporaryDirectory(prefix="fm-profile-", dir="/var/tmp") as directory:
@@ -142,26 +153,32 @@ def main(codex, node, pnpm, bun, *read_roots):
             'openai_base_url = "http://127.0.0.1:1/v1"\n'
             '[features]\nplugins = false\napps = false\n')
         os.environ.clear()
+        tool_path = [str(codex.parent), str(node.parent), str(launchers)]
+        if bun:
+            tool_path.append(str(bun.parent))
+        tool_path.extend(("/usr/bin", "/bin"))
         os.environ.update(
             HOME=str(home), FM_HOME=str(supervisor), CODEX_HOME=str(codex_home),
-            PATH=f"{codex.parent}:{node.parent}:{launchers}:{bun.parent}:/usr/bin:/bin",
+            PATH=":".join(tool_path),
             LANG="C.UTF-8", CI="true", PYTHONDONTWRITEBYTECODE="1",
             GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
             GIT_AUTHOR_NAME="Synthetic", GIT_AUTHOR_EMAIL="test@example.invalid",
             GIT_COMMITTER_NAME="Synthetic", GIT_COMMITTER_EMAIL="test@example.invalid",
         )
+        if corepack_home:
+            os.environ["COREPACK_HOME"] = corepack_home
+            os.environ["COREPACK_ENABLE_NETWORK"] = "0"
         assert subprocess.check_output([codex, "--version"], text=True).strip() == "codex-cli 0.163.0"
         repo, work, state, data = (root / name for name in ("repo", "work.tree", "s", "data"))
         for path in (repo, state, data):
             path.mkdir()
         git(repo, "init", "-q", "-b", "main")
         (repo / "input.txt").write_text("synthetic input\n")
-        store = home / ".local" / "share" / "pnpm" / "store"
-        seed_dependency(repo, store, node, pnpm)
-        store /= "v10"
+        store = seed_dependency(repo, home / ".local" / "share" / "pnpm" / "store",
+                                node, pnpm, pnpm_version)
         tool_reads = [str(codex), str(launchers), *read_roots]
         (config / "codex-appserver-tools.json").write_text(json.dumps({
-            "read_paths": tool_reads, "pnpm_store": str(store),
+            "read_paths": tool_reads, "pnpm_stores": {str(repo): str(store)},
         }))
         git(repo, "add", "input.txt", "package.json", "pnpm-lock.yaml")
         git(repo, "commit", "-qm", "Seed synthetic repository")
@@ -170,7 +187,7 @@ def main(codex, node, pnpm, bun, *read_roots):
         task, gen = "probe-" + uuid.uuid4().hex[:10], "gen"
         (state / (task + ".busy-gen")).write_text(gen)
         (state / (task + ".meta")).write_text(
-            f"busy_gen={gen}\ncodex_transport=appserver\nkind=ship\nbranch=task\n")
+            f"busy_gen={gen}\ncodex_transport=appserver\nkind=ship\nbranch=task\nproject={repo}\n")
         brief = root / "brief"
         brief.write_text("Synthetic profile test")
         commands = {
@@ -179,26 +196,45 @@ def main(codex, node, pnpm, bun, *read_roots):
                                           "Path(\"output/result\").write_text(\"ok\")'"], "synthetic input"),
             "private Git commit": (["sh", "-ec", 'git status --short; git add output/result; '
                                     'git commit -qm "Synthetic commit"; git show HEAD:output/result'], "ok"),
-            "Node": (["node", "--version"], "v24.22.1"),
-            "npm": (["npm", "--version"], "11.19.1"),
-            "pnpm project version": (["pnpm", "--version"], "10.26.2"),
-            "Bun": (["bun", "--version"], "1.4.4"),
-            "cache routing": (["sh", "-ec",
-                               'test "$XDG_CACHE_HOME" = "$PWD/.cache/firstmate-codex"; '
-                               'test "$(npm config get cache)" = "$XDG_CACHE_HOME/npm"; '
-                               'test "$(bun pm cache)" = "$XDG_CACHE_HOME/bun"; '
-                               'npm cache verify --offline; test -d "$XDG_CACHE_HOME/npm/_cacache"'],
-                              "Cache verified"),
-            "shared store is read-only": (["sh", "-ec",
-                                           'test "$(pnpm store path)" = "$1"; '
-                                           'if (echo unexpected > "$1/probe-write") 2>/dev/null; '
-                                           'then exit 1; fi; echo read-only', "sh", str(store)], "read-only"),
+            "pnpm project version": (["pnpm", "--version"], pnpm_version),
             "pnpm frozen offline install": ([
-                "sh", "-ec", 'pnpm install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy; '
+                "sh", "-ec", 'pnpm install --offline --frozen-lockfile '
+                + ('--trust-lockfile ' if pnpm_version.startswith("11.") else '')
+                + '--ignore-scripts --package-import-method=copy; '
                 'node -e \'if (require("probe-dependency") !== 42) process.exit(1)\'',
             ], "reused 1, downloaded 0"),
         }
-        adapter = RuntimeProbe(state, task, gen, data, commands, [*tool_reads, str(store)])
+        node_version = subprocess.check_output([node, "--version"], text=True).strip()
+        npm_version = subprocess.check_output(["npm", "--version"], text=True).strip()
+        commands["Node"] = (["node", "--version"], node_version)
+        commands["npm"] = (["npm", "--version"], npm_version)
+        cache_check = ('test "$XDG_CACHE_HOME" = "$PWD/.cache/firstmate-codex"; '
+                       'test "$(npm config get cache)" = "$XDG_CACHE_HOME/npm"; ')
+        if bun:
+            commands["Bun"] = (["bun", "--version"],
+                               subprocess.check_output([bun, "--version"], text=True).strip())
+            cache_check += 'test "$(bun pm cache)" = "$XDG_CACHE_HOME/bun"; '
+        commands["cache routing"] = (["sh", "-ec", cache_check +
+                                      'npm cache verify --offline; test -d "$XDG_CACHE_HOME/npm/_cacache"'],
+                                     "Cache verified")
+        pnpm_active_store = store
+        commands["pnpm selected store"] = (["pnpm", "store", "path"], str(pnpm_active_store))
+        commands["shared store remains read-only"] = (["sh", "-ec",
+            'if (echo unexpected > "$1/probe-write") 2>/dev/null; then exit 1; fi; echo read-only',
+            "sh", str(store)], "read-only")
+        shell_environment = {
+            "XDG_CACHE_HOME": str(work / ".cache" / "firstmate-codex"),
+            "npm_config_cache": str(work / ".cache" / "firstmate-codex" / "npm"),
+            "BUN_INSTALL_CACHE_DIR": str(work / ".cache" / "firstmate-codex" / "bun"),
+            "npm_config_store_dir": str(store),
+            "pnpm_config_store_dir": str(pnpm_active_store),
+        }
+        if pnpm_version.startswith("11."):
+            shell_environment["pnpm_config_frozen_store"] = "true"
+        if corepack_home:
+            shell_environment.update(COREPACK_HOME=corepack_home, COREPACK_ENABLE_NETWORK="0")
+        adapter = RuntimeProbe(state, task, gen, data, commands, [*tool_reads, str(store)],
+                               shell_environment)
         try:
             adapter.run(brief, work, None, None)
             assert adapter.started

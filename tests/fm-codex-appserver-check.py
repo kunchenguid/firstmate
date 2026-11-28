@@ -298,8 +298,10 @@ work=os.environ['CASE_WORKTREE']
 cache=os.path.join(work,'.cache','firstmate-codex')
 cache_env={'XDG_CACHE_HOME':cache,'npm_config_cache':os.path.join(cache,'npm'),
            'BUN_INSTALL_CACHE_DIR':os.path.join(cache,'bun')}
-if mode=='scout-toolchain':
- cache_env['npm_config_store_dir']=os.path.join(os.environ['CASE_HOME'],'store','v10')
+if mode in ('scout-toolchain','scout-toolchain-project-b'):
+ cache_env['npm_config_store_dir']=os.environ['CASE_SELECTED_STORE']
+ cache_env['pnpm_config_store_dir']=os.environ['CASE_SELECTED_STORE']
+ if mode=='scout-toolchain-project-b': cache_env['pnpm_config_frozen_store']='true'
 assert {arg.split('=',1)[0].removeprefix('shell_environment_policy.set.'):json.loads(arg.split('=',1)[1])
         for arg in sys.argv if arg.startswith('shell_environment_policy.set.')}==cache_env
 committed=False
@@ -340,7 +342,7 @@ for line in sys.stdin:
   assert profile.startswith('firstmate-supervised-')
   filesystem={':minimal':'read',work:{'.':'write','.git':'read','.agents':'read','.codex':'read','.aws':'read'}}
   if len(roots)==2:filesystem[git_root]='write'
-  if mode=='scout-toolchain':
+  if mode in ('scout-toolchain','scout-toolchain-project-b'):
    filesystem[os.path.join(os.environ['CASE_HOME'],'tool payload')]='read'
    filesystem[cache_env['npm_config_store_dir']]='read'
   assert p['config']=={'features.hooks':False,'permissions.'+profile:{
@@ -474,9 +476,10 @@ exec "$CASE_REAL_GIT" "$@"
                  'duplicate-request','bad-json','bad-params','bad-turn','bad-response','oversized','large-report','bad-shape','unknown-tool']
     cases += ['scout-profile-'+case for case in ('missing','malformed','wrong','inherited',
                                                'roots-missing','roots-extra','cwd','approval')]
-    cases += ['scout-toolchain','scout-tools-relative','scout-tools-missing','scout-tools-state',
+    cases += ['scout-toolchain','scout-toolchain-project-b','scout-tools-project-missing',
+              'scout-tools-relative','scout-tools-missing','scout-tools-state',
               'scout-tools-home','scout-tools-worktree','scout-tools-symlink','scout-tools-writable',
-              'scout-tools-store','scout-tools-keys']
+              'scout-tools-store','scout-tools-keys','scout-tools-legacy-store']
     if shutil.which('tasks-axi'):
         cases.append('managed-success')
     for case in cases:
@@ -490,13 +493,13 @@ exec "$CASE_REAL_GIT" "$@"
             (home/'data'/'t'/'report.md').write_text('preserve existing\n')
         shutil.copyfile(ROOT/'.tasks.toml', home/'.tasks.toml')
         work = home / 'work.test space'
+        repo = home / 'repo'
+        repo.mkdir()
         is_scout = case.startswith('scout-')
         branch = ''
         if is_scout:
             work.mkdir()
         else:
-            repo = home / 'repo'
-            repo.mkdir()
             real_git(repo, 'init', '--quiet', '-b', 'main')
             real_git(repo, 'config', 'user.name', 'FirstMate Test')
             real_git(repo, 'config', 'user.email', 'fm-test@example.invalid')
@@ -511,7 +514,11 @@ exec "$CASE_REAL_GIT" "$@"
         brief = home / 'brief'
         brief.write_text('test')
         gen = subprocess.check_output(['bash',str(ROOT/'bin/fm-busy-event.sh'),'arm',str(state),'t'],text=True).strip()
-        (state/'t.meta').write_text(f'spawn_gen=spawn-test\nbusy_gen={gen}\ncodex_transport=appserver\nworktree={work}\nkind={'scout' if case.startswith('scout-') else 'ship'}\nmode=local-only\nbranch={branch}\nharness=codex\nwindow=test:fm-t\n')
+        other_project = home/'other-project'
+        other_project.mkdir()
+        project = (other_project if case == 'scout-toolchain-project-b' else
+                   home/'missing-project' if case == 'scout-tools-project-missing' else repo)
+        (state/'t.meta').write_text(f'spawn_gen=spawn-test\nbusy_gen={gen}\ncodex_transport=appserver\nworktree={work}\nproject={project}\nkind={'scout' if case.startswith('scout-') else 'ship'}\nmode=local-only\nbranch={branch}\nharness=codex\nwindow=test:fm-t\n')
         (state/'sibling.status').write_text('PRESERVE')
         def send(text, key=''):
             args = ['bash',str(ROOT/'bin/fm-send.sh'),'t']
@@ -529,7 +536,7 @@ exec "$CASE_REAL_GIT" "$@"
         out = open(home/'output','w')
         command = ['python3',str(ROOT/'bin/fm-codex-appserver.py'),'run',str(state),'t',gen,str(home/'data'),str(brief),str(work)]
         adapter_env = dict(env,CASE=case,FM_HOME=str(home),FM_DATA_OVERRIDE=str(home/'ambient-data'),CASE_STATE=str(state),CASE_GEN=gen,CASE_WORKTREE=str(work),CASE_ROOT=str(ROOT),CASE_HOME=str(home))
-        if case == 'scout-toolchain' or case.startswith('scout-tools-'):
+        if case in ('scout-toolchain','scout-toolchain-project-b') or case.startswith('scout-tools-'):
             config = home/'supervisor-config'
             config.mkdir()
             adapter_env['FM_CONFIG_OVERRIDE'] = str(config)
@@ -539,17 +546,25 @@ exec "$CASE_REAL_GIT" "$@"
             alias.symlink_to(tool, target_is_directory=True)
             store = home/'store'/'v10'
             store.mkdir(parents=True)
+            store_other = home/'store-other'/'v11'
+            store_other.mkdir(parents=True)
+            (store_other/'files').mkdir()
+            adapter_env['CASE_SELECTED_STORE'] = str(store_other if case == 'scout-toolchain-project-b' else store)
             path = {'scout-tools-relative': 'relative', 'scout-tools-missing': str(home/'absent'),
                     'scout-tools-state': str(state), 'scout-tools-home': str(home),
                     'scout-tools-worktree': str(work)}.get(case, str(alias))
             settings = config/'codex-appserver-tools.json'
-            policy = {'read_paths': [path], 'pnpm_store': str(store)}
+            policy = {'read_paths': [path], 'pnpm_stores': {str(repo): str(store),
+                                                             str(other_project): str(store_other)}}
             if case == 'scout-tools-store':
                 file = home/'not-a-store'
                 file.touch()
-                policy['pnpm_store'] = str(file)
+                policy['pnpm_stores'][str(repo)] = str(file)
             if case == 'scout-tools-keys':
                 policy['write_paths'] = [path]
+            if case == 'scout-tools-legacy-store':
+                policy['pnpm_store'] = str(store)
+                del policy['pnpm_stores']
             settings.write_text(json.dumps(policy))
             if case == 'scout-tools-symlink':
                 settings.rename(config/'other.json')
@@ -745,10 +760,10 @@ exec "$CASE_REAL_GIT" "$@"
                     assert 'turn-interrupted' in busy.read_text()
             else:
                 wait(lambda:'state=idle' in busy.read_text() or proc.poll() is not None,'terminal '+case)
-                assert ('done' in statuses()) == (case in ('success','scout-success','scout-duplicate','scout-toolchain')), statuses()+chr(10)+busy.read_text()+chr(10)+(home/'output').read_text()
+                assert ('done' in statuses()) == (case in ('success','scout-success','scout-duplicate','scout-toolchain','scout-toolchain-project-b')), statuses()+chr(10)+busy.read_text()+chr(10)+(home/'output').read_text()
                 report=home/'data'/'t'/'report.md'
                 assert not (home/'ambient-data'/'t'/'report.md').exists()
-                if case in ('scout-success','scout-duplicate','scout-toolchain'):
+                if case in ('scout-success','scout-duplicate','scout-toolchain','scout-toolchain-project-b'):
                     assert report.read_text()=='# Findings\n'+('evidence line\n'*1000)
                 elif case=='scout-preexisting':
                     assert report.read_text()=='preserve existing\n'

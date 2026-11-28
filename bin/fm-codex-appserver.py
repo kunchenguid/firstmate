@@ -66,7 +66,7 @@ def socket_path(state, task, gen):
     return path
 
 
-def tool_access(worktree, state, data):
+def tool_access(worktree, state, data, project=None):
     home = Path(os.environ.get("FM_HOME") or BIN.parent).resolve()
     config = Path(os.environ.get("FM_CONFIG_OVERRIDE") or home / "config").resolve()
     settings_path = config / "codex-appserver-tools.json"
@@ -87,9 +87,9 @@ def tool_access(worktree, state, data):
             if not stat.S_ISREG(file_info.st_mode) or config.is_relative_to(worktree):
                 raise ValueError("expected a regular supervisor file outside the worktree")
             settings = json.load(settings_file)
-        if (not isinstance(settings, dict) or set(settings) - {"read_paths", "pnpm_store"}
+        if (not isinstance(settings, dict) or set(settings) - {"read_paths", "pnpm_stores"}
                 or not isinstance(settings.get("read_paths"), list)):
-            raise ValueError("expected a read_paths list and optional pnpm_store")
+            raise ValueError("expected a read_paths list and optional pnpm_stores mapping")
 
         worker_home = Path.home().resolve()
         protected = (
@@ -112,12 +112,30 @@ def tool_access(worktree, state, data):
             return path
 
         reads = {str(approved_path(value)): "read" for value in settings["read_paths"]}
-        if "pnpm_store" in settings:
-            store = approved_path(settings["pnpm_store"])
+        stores = settings.get("pnpm_stores", {})
+        if not isinstance(stores, dict) or any(not isinstance(key, str) or not isinstance(value, str)
+                                               for key, value in stores.items()):
+            raise ValueError("pnpm_stores must map project paths to store paths")
+        if project is not None:
+            project = str(Path(project).resolve(strict=True))
+        elif stores:
+            raise ValueError("pnpm_stores requires the supervisor-recorded project path")
+        selected = {}
+        for key, value in stores.items():
+            root = Path(key)
+            if not root.is_absolute() or str(root.resolve(strict=True)) != key or not root.is_dir():
+                raise ValueError("pnpm_stores project keys must be canonical existing directories")
+            store = approved_path(value)
             if not store.is_dir():
-                raise ValueError("pnpm_store must be an existing directory")
+                raise ValueError("pnpm_stores values must be existing directories")
+            selected[key] = store
+        if project in selected:
+            store = selected[project]
             reads[str(store)] = "read"
             environment["npm_config_store_dir"] = str(store)
+            environment["pnpm_config_store_dir"] = str(store)
+            if store.name == "v11":
+                environment["pnpm_config_frozen_store"] = "true"
         return reads, environment
     except (OSError, ValueError, RuntimeError) as exc:
         raise ValueError(f"{settings_path.name}: {exc}") from exc
@@ -575,13 +593,10 @@ class Adapter:
         worktree = worktree.resolve()
         if self.state == worktree or worktree in self.state.parents:
             raise ValueError("worker workspace would grant fleet state")
-        filesystem, environment = tool_access(worktree, self.state, self.data)
         listener = socket.socket(socket.AF_UNIX)
         meta = dict(line.split("=", 1) for line in
                     (self.state / (self.task + ".meta")).read_text().splitlines() if "=" in line)
         roots = [str(worktree)]
-        filesystem.update({":minimal": "read", str(worktree): {
-            ".": "write", ".git": "read", ".agents": "read", ".codex": "read", ".aws": "read"}})
         # A fresh name keeps this definition separate from merged user and project profiles.
         profile_id = "firstmate-supervised-" + secrets.token_hex(16)
         if meta.get("kind") == "ship":
@@ -604,6 +619,10 @@ class Adapter:
             self.private_git = PrivateGit(worktree, self.private_root, meta["branch"],
                                          self.task, self.gen)
             roots.append(str(self.private_root))
+        filesystem, environment = tool_access(worktree, self.state, self.data, meta.get("project"))
+        filesystem.update({":minimal": "read", str(worktree): {
+            ".": "write", ".git": "read", ".agents": "read", ".codex": "read", ".aws": "read"}})
+        if self.private_root is not None:
             filesystem[str(self.private_root)] = "write"
         # bind is exclusive for this generation. A competing launch must not
         # overwrite lifecycle evidence or remove the existing owner's socket.

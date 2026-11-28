@@ -145,7 +145,9 @@ Neither the file nor its directory may be group- or world-writable.
     "/opt/pnpm-pinned/dist",
     "/opt/bun-pinned/bin/bun"
   ],
-  "pnpm_store": "/home/worker/.local/share/pnpm/store/v10"
+  "pnpm_stores": {
+    "/home/worker/projects/example": "/home/worker/.local/share/pnpm/store/v10"
+  }
 }
 ```
 
@@ -156,8 +158,8 @@ The launcher resolves the entries and rejects missing paths, glob patterns, file
 Each accepted path grants read access only.
 An absent file adds no read grants.
 
-`pnpm_store` is optional and also selects the store via pnpm's `npm_config_store_dir` setting.
-The pinned npm 11.19.1 may warn about that pnpm-specific setting.
+`pnpm_stores` optionally maps each canonical FirstMate project root to its approved store. The launcher selects only the entry matching the task's supervisor-recorded `project` path; there is no global-store fallback. It points both `npm_config_store_dir` and `pnpm_config_store_dir` at that read-only store. For pnpm v11 stores (directory name `v11`), it also enables pnpm's `frozenStore` mode so pnpm opens the SQLite index read-only and does not register the project in the shared store. The selected v11 store must already contain every package and build output required by the install. Use separate map entries when projects use different pnpm generations or stores.
+The pinned npm may warn about the pnpm-specific `npm_config_store_dir` setting.
 Task commands use `XDG_CACHE_HOME` under `.cache/firstmate-codex/` in the worktree, with dedicated npm and Bun cache subdirectories.
 Populate the shared store and install the package-manager version declared by the project before launching an offline worker.
 

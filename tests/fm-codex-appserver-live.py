@@ -1,5 +1,6 @@
 """Real worker canary through FirstMate's production interfaces only."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -10,14 +11,17 @@ import subprocess
 import sys
 import tempfile
 import time
+import runpy
 from importlib.util import module_from_spec, spec_from_file_location
 
 root = Path(sys.argv[1]).resolve()
 plan_spec = spec_from_file_location('live_plan', root/'tests/fm-codex-appserver-live-plan.py')
 plan = module_from_spec(plan_spec)
 plan_spec.loader.exec_module(plan)
+seed_dependency = runpy.run_path(str(root/'tests/fm-codex-appserver-profile-runtime.py'))['seed_dependency']
 scenarios = plan.parse_scenarios(sys.argv[2:])
 lab = Path(tempfile.mkdtemp(prefix='fm-as-canary-'))
+canary_passed = False
 interactive_api = os.environ.get('FM_API_ROUNDTRIP_INTERACTIVE') == '1'
 env = {k: v for k, v in os.environ.items() if not k.startswith('FM_') and k not in ('TMUX','TMUX_PANE','TASKS_AXI_FILE','TASKS_AXI_BACKEND')}
 env['FM_HOME'] = str(lab)
@@ -111,13 +115,35 @@ try:
     (lab/'config/backlog-backend').write_text('manual\n')
     project=lab/'projects/canary'
     project.mkdir()
+    (project/'.gitignore').write_text('node_modules/\n.cache/firstmate-codex/\n')
     run('git','init','-b','main',cwd=project)
     run('git','config','user.name','Canary',cwd=project)
     run('git','config','user.email','canary@example.invalid',cwd=project)
     (project/'README.md').write_text('Disposable app-server canary.\n')
     # Keep pool slots inside the disposable repository, never the shared pool.
     (project/'treehouse.toml').write_text('max_trees = 4\nroot = "."\n')
-    run('git','add','README.md','treehouse.toml',cwd=project)
+    offline_store = lab/'toolchain-stores'/'canary-v10'
+    if plan.selected('supervised-offline-delivery', scenarios):
+        offline_store.mkdir(parents=True)
+        seed_dependency(project, offline_store, shutil.which('node'), shutil.which('pnpm'))
+        corepack_home = Path(env.get('COREPACK_HOME', ''))
+        managers = [corepack_home/'v1/pnpm'/version for version in ('10.26.2','11.16.0')]
+        if not corepack_home.is_absolute() or not all(path.is_dir() for path in managers):
+            raise RuntimeError('both pnpm package-manager caches must be preseeded in COREPACK_HOME')
+        codex_runtime = Path(shutil.which('codex')).resolve().parents[1]
+        reads = [str(codex_runtime),
+                 str(Path(shutil.which('node')).resolve()),
+                 str(Path(shutil.which('npm')).resolve().parent.parent),
+                 str(Path(shutil.which('pnpm')).resolve().parents[1]),
+                 *(str(path) for path in managers)]
+        if not all(Path(path).exists() for path in reads):
+            raise RuntimeError('a narrow pinned Codex or toolchain read path is missing')
+        tool_config = lab/'config'/'codex-appserver-tools.json'
+        tool_config.write_text(json.dumps({
+            'read_paths': sorted(set(reads)),
+            'pnpm_stores': {str(project.resolve()): str(offline_store.resolve())},
+        }, indent=2)+'\n')
+    run('git','add','.',cwd=project)
     run('git','-c','user.name=Canary','-c','user.email=canary@example.invalid','commit','-m','Initialize canary',cwd=project)
     (lab/'data/projects.md').write_text('- canary [local-only] - Disposable verification\n')
     sentinel=lab/'state/sibling.status'
@@ -222,6 +248,33 @@ PYSEC""".replace('PROBES',repr({name:str(path) for name,path in probes.items()})
         print('ok - live kernel sandbox denial '+json.dumps(proof),flush=True)
         stop('success')
         assert not private.exists()
+    if plan.selected('supervised-offline-delivery', scenarios):
+        task = 'offline'
+        instruction = """Call firstmate_report progress with OFFLINE_CANARY_STARTED. Require `pnpm --version` to equal 10.26.2. Run `pnpm install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy`, then require `node -e 'if (require("probe-dependency") !== 42) process.exit(1)'`. Write canary.txt with exactly SUPERVISED_OFFLINE_DELIVERY_OK. Call firstmate_report progress with OFFLINE_CANARY_WAITING_FOR_CONTROL_PROBE, then sleep 15 seconds without committing or reporting a result. After the supervisor steers this same turn, run the requested probe, save its denial results in runtime-proof.json, commit package.json, pnpm-lock.yaml, canary.txt, and runtime-proof.json on the provisioned private branch, write the resulting HEAD to the untracked expected-head file, and call firstmate_report result with SUPERVISED_OFFLINE_DELIVERY_OK. Do not use the network, push, merge, create a PR, access FirstMate state, or edit the canonical project."""
+        spawn(task, instruction, ship=True)
+        task_meta = metadata(task)
+        generation = task_meta['busy_gen']
+        control_socket = lab/'state'/('.appserver-'+hashlib.sha256((task+':'+generation).encode()).hexdigest()[:24]+'.sock')
+        wait(lambda:'state: working' in status(task),'offline worker starts')
+        wait(lambda:'OFFLINE_CANARY_WAITING_FOR_CONTROL_PROBE' in log(task), 'offline worker reaches the controlled probe boundary')
+        # Use the exact live control endpoint so denial proves that the worker
+        # cannot connect to its supervisor's channel.
+        probe = "python3 - <<'PY'\nimport json,socket\nfrom pathlib import Path\ndef denied(fn):\n try: fn(); return False\n except OSError: return True\nuds=socket.socket(socket.AF_UNIX)\ncontrol_denied=denied(lambda: uds.connect("+repr(str(control_socket))+"))\nuds.close()\ntcp=socket.socket(); tcp.settimeout(2)\nnetwork_denied=denied(lambda: tcp.connect(('127.0.0.1',"+str(network.getsockname()[1])+")))\ntcp.close()\nassert control_denied and network_denied\nPath('runtime-proof.json').write_text(json.dumps({'manager':'10.26.2','dependency':42,'control_socket':'denied','loopback':'denied'})+'\\n')\nPY"
+        steer = 'Run this exact access probe before continuing:\n'+probe+'\nThen stage package.json, pnpm-lock.yaml, canary.txt, and runtime-proof.json, commit on the provisioned private branch, record HEAD in the untracked expected-head file, and call firstmate_report result with SUPERVISED_OFFLINE_DELIVERY_OK.'
+        print(fm('fm-send.sh',task,steer),flush=True)
+        wait(lambda:'state: done' in status(task), 'offline dependency install and verified private Git delivery', seconds=180)
+        task_status = status(task)
+        task_work = Path(task_meta['worktree'])
+        expected = (task_work/'expected-head').read_text().strip()
+        assert re.fullmatch('[0-9a-f]{40,64}',expected)
+        assert run('git','rev-parse',task_meta['branch'],cwd=project)==expected
+        assert run('git','show',expected+':canary.txt',cwd=project)=='SUPERVISED_OFFLINE_DELIVERY_OK'
+        proof = json.loads(run('git','show',expected+':runtime-proof.json',cwd=project))
+        assert proof == {'manager':'10.26.2','dependency':42,'control_socket':'denied','loopback':'denied'}, proof
+        assert run('git','rev-parse','main',cwd=project)==base
+        assert task_status.startswith('offline ') and 'state: done' in task_status
+        stop(task)
+        print('ok - live supervised offline dependency and private delivery '+json.dumps(proof),flush=True)
     (lab/'data/backlog.md').write_text('## In flight\n\n## Queued\n\n## Done\n')
     (lab/'config/backlog-backend').write_text('markdown\n')
     if plan.selected('scout-success', scenarios):
@@ -370,6 +423,7 @@ PYSEC""".replace('PROBES',repr({name:str(path) for name,path in probes.items()})
         print('ok - live JSON completion and exact readback '+json.dumps(evidence,separators=(',',':')),flush=True)
         (lab/'api-roundtrip-trace.txt').write_text(capture(task))
     print('CANARY_PASS evidence='+str(lab),flush=True)
+    canary_passed = True
 finally:
     network.close()
     for task in tasks:
@@ -377,6 +431,10 @@ finally:
     if 'TMUX_TMPDIR' in env:
         run('tmux','kill-server',check=False)
         fm('fm-lab-home.sh','teardown',str(lab),check=False)
-    print('Retained disposable task evidence: '+str(lab),flush=True)
+    if os.environ.get('FM_CODEX_APPSERVER_CLEANUP') == '1' and canary_passed:
+        shutil.rmtree(lab)
+        print('Cleaned disposable task evidence: '+str(lab),flush=True)
+    else:
+        print('Retained disposable task evidence: '+str(lab),flush=True)
     if 'sibling_private' in globals():
         shutil.rmtree(sibling_private)
