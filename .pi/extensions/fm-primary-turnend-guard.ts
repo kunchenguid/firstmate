@@ -17,6 +17,7 @@ type LockOwnership = "owned" | "missing" | "other";
 type CompactRefreshState = {
   version: 1;
   raw: string;
+  agentsFingerprint?: string;
   observedBytes: number;
   lockVerdict: CompactLockVerdict;
   lockOwner?: { pid: string; sessionId: string };
@@ -630,6 +631,14 @@ function warnCompactRefresh(ctx: { hasUI: boolean; ui: { notify(message: string,
   else console.error(notice);
 }
 
+function currentAgentsFingerprint(): string | undefined {
+  try {
+    return "sha256:" + createHash("sha256").update(readFileSync(`${root}/AGENTS.md`)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
 function restoreCompactRefresh(ctx: SessionStartContext): void {
   compactRefresh = undefined;
   compactRefreshNotice = "";
@@ -656,6 +665,7 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
       const verdict: unknown = data.lockVerdict;
       compactRefresh = {
         ...data as CompactRefreshState,
+        raw: data.agentsFingerprint && data.agentsFingerprint === currentAgentsFingerprint() ? data.raw : "",
         lockVerdict: verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
@@ -683,6 +693,9 @@ function compactRefreshContent(
   header: string,
   pointer: string,
 ): { content: string; deliveredTokens: number; omitted: boolean } | undefined {
+  if (!refresh.raw) {
+    return fits(pointer) ? { content: pointer, deliveredTokens: utf8Bytes(pointer), omitted: true } : undefined;
+  }
   const marker =
     `\n\nPI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY - the refresh contained ` +
     `${refresh.raw.length} available characters from ${refresh.observedBytes} observed output bytes. ` +
@@ -889,6 +902,7 @@ export default function (pi: ExtensionAPI) {
     const keepRecentTokens = compactSettings?.keepRecentTokens ?? 20000;
     compactSettings = undefined;
     registerSessionstartExitListener();
+    const agentsFingerprint = currentAgentsFingerprint();
     const generation = createSessionstartGeneration("compact", sessionIdFromContext(ctx));
     sessionstartGeneration = generation;
     const result = await claimSessionstartResult(generation, ctx);
@@ -898,10 +912,12 @@ export default function (pi: ExtensionAPI) {
       compactRefreshNotice = "";
       return;
     }
-    const raw = result.kind === "ready" ? result.raw : "";
+    const raw = result.kind === "ready" && agentsFingerprint && agentsFingerprint === currentAgentsFingerprint()
+      ? result.raw : "";
     const refresh: CompactRefreshState = {
       version: 1,
       raw,
+      agentsFingerprint: raw ? agentsFingerprint : undefined,
       observedBytes: "observedBytes" in result ? result.observedBytes : 0,
       lockVerdict: result.lockVerdict ?? "unavailable",
       lockOwner: result.lockOwnerPid && generation.sessionId

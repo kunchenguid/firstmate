@@ -702,20 +702,30 @@ stage lock
 subsection "LOCK"
 LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
 LOCK_RC=$?
+lock_verdict=read-only
+lock_owner=
+if [ "$LOCK_RC" -eq 0 ]; then
+  lock_verdict=owned
+fi
 if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
-  if [ "$LOCK_RC" -eq 0 ]; then
+  if [ "$lock_verdict" = owned ]; then
     lock_owner=$(cat "$STATE/.lock" 2>/dev/null || true)
-    if fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
-      printf 'owned %s\n' "$lock_owner" 2>/dev/null >&4 || true
+    if [ ! -f "$STATE/.lock" ] || [ -L "$STATE/.lock" ] ||
+      ! fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
+      lock_verdict=unavailable
+      LOCK_OUT='Fleet lock ownership changed or could not be verified. Verify this session owns the fleet lock before mutating fleet state.'
     fi
+  fi
+  if [ "$lock_verdict" = owned ]; then
+    printf 'owned %s\n' "$lock_owner" 2>/dev/null >&4 || true
   else
-    printf '%s\n' read-only 2>/dev/null >&4 || true
+    printf '%s\n' "$lock_verdict" 2>/dev/null >&4 || true
   fi
   exec 4>&-
 fi
 printf '%s\n' "$LOCK_OUT"
 READ_ONLY=0
-if [ "$LOCK_RC" -ne 0 ]; then
+if [ "$lock_verdict" != owned ]; then
   READ_ONLY=1
   BAR='●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
   {
@@ -1140,6 +1150,12 @@ if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
   COMPLETION_RECORDED=0
   COMPLETION_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$COMPLETION_PID" || COMPLETION_PID=
+  if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+    if [ "$COMPLETION_PID" != "$lock_owner" ] || [ ! -f "$STATE/.lock" ] || [ -L "$STATE/.lock" ] ||
+      ! fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
+      COMPLETION_PID=
+    fi
+  fi
   COMPLETION_TMP=$(mktemp "$STATE/.session-start-complete.XXXXXX" 2>/dev/null || true)
   if [ -n "$COMPLETION_PID" ] && [ -n "$COMPLETION_TMP" ] \
     && printf '%s\n' "$COMPLETION_PID" > "$COMPLETION_TMP" 2>/dev/null \

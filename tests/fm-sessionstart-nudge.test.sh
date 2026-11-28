@@ -1050,7 +1050,7 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" \
     "$ROOT/.pi/extensions/lib/fm-sessionstart-supervisor.mjs" "$fixture/.pi/extensions/lib/"
   git init -q "$fixture"
-  : > "$fixture/AGENTS.md"
+  printf '%s\n' "AGENTS_REVISION=A" > "$fixture/AGENTS.md"
   cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend,fm-wake-drain,fm-afk-contract}.sh "$fixture/bin/"
   cp "$ROOT/bin/fm-guard.sh" "$fixture/bin/fm-guard.real"
   cp "$ROOT/bin/fm-supervision-instructions.sh" "$fixture/bin/fm-supervision-instructions.real"
@@ -1631,7 +1631,8 @@ if (await providerRequest(first, exact) || !stderrNotices.at(-1)?.includes("SUPP
 const unavailableEntry = first.entries.at(-1);
 restored.api.getSettings = first.api.getSettings;
 await navigate(() => [...branch, { type: "compaction" }, {
-  ...unavailableEntry, data: { ...unavailableEntry.data, raw: "Short saved digest", hardTruncated: false },
+  ...unavailableEntry, data: { ...unavailableEntry.data, raw: "Short saved digest", hardTruncated: false,
+    agentsFingerprint: first.entries[0].data.agentsFingerprint },
 }]);
 const fullUnavailable = await providerRequest(restored, contextCtx);
 if (!fullUnavailable?.includes("Verify this session owns the fleet lock before mutating fleet state.") ||
@@ -1684,6 +1685,8 @@ if (late.status !== 124 || !late.stdout.includes("late timeout reached") ||
 }
 assertWakesPending();
 if (existsSync(watcherBanner)) throw new Error("failed compaction consumed the watcher alarm");
+const agentsFile = `${home}/AGENTS.md`;
+writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
 const recoveryFlag = `${stateDir}/track-recovery`;
 writeFileSync(recoveryFlag, "");
 try {
@@ -1701,7 +1704,7 @@ if (JSON.stringify(recovery) !== JSON.stringify([
 }
 const ownedEntry = first.entries.at(-1);
 if (ownedEntry?.data.lockVerdict !== "owned" ||
-    !ownedEntry.data.raw.includes("SESSION START - ") ||
+    !ownedEntry.data.raw.includes("SESSION START - ") || !ownedEntry.data.raw.includes("AGENTS_REVISION=B") ||
     !ownedEntry.data.raw.split("\n").includes("●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED") ||
     await providerRequest(first, exact) !== tight) {
   throw new Error("successful owned refresh inferred a refusal from quoted digest prose");
@@ -1759,6 +1762,19 @@ const assertRestoredOwnershipUnavailable = async () => {
     throw new Error("restored refresh treated historical ownership as a fresh verdict");
   }
 };
+writeFileSync(agentsFile, "AGENTS_REVISION=C\n");
+await restored.handlers.get("session_start")({ reason: "resume" }, {
+  ...sessionCtx, sessionManager: { ...sessionCtx.sessionManager, getBranch: ownedBranch },
+});
+const changedInstructions = await providerRequest(restored, contextCtx);
+if (!changedInstructions?.includes("POST-COMPACTION REFRESH OMITTED") ||
+    !changedInstructions.includes("/AGENTS.md completely") ||
+    !changedInstructions.includes("Verify this session owns the fleet lock") ||
+    changedInstructions.includes("AGENTS_REVISION=B")) {
+  throw new Error("a resumed refresh replayed instructions superseded on disk");
+}
+await restored.handlers.get("session_shutdown")({});
+writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
 await navigate(ownedBranch);
 await assertRestoredOwnershipUnavailable();
 
@@ -1785,7 +1801,7 @@ try {
 
 const competitor = spawn(`${home}/bin/codex`, ["-c", "read -r _; :"], { stdio: ["pipe", "ignore", "ignore"] });
 try {
-  writeFileSync(`${home}/state/.lock`, `${competitor.pid}\n`);
+  const verifiedLock = readFileSync(fleetLock);
   const ownershipWarning = "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.";
   const stalePointer = tight.replace("POST-COMPACTION", ownershipWarning + "\n\nPOST-COMPACTION");
   const stalePointerLimit = Buffer.byteLength(JSON.stringify({
@@ -1793,12 +1809,39 @@ try {
   })) + 1024;
   const stalePointerCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: stalePointerLimit } };
   const staleFullCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 1000000 } };
-  const staleFull = await providerRequest(first, staleFullCtx);
-  const staleTruncated = await providerRequest(first, contextCtx);
-  if (!staleFull?.endsWith(ownedEntry.data.raw) || !staleFull.includes(ownershipWarning) ||
-      !staleTruncated?.includes("REFRESH TRUNCATED") || !staleTruncated.includes(ownershipWarning) ||
-      await providerRequest(first, stalePointerCtx) !== stalePointer) {
-    throw new Error("live lock replacement left a delivery path with historical ownership");
+  for (const [name, deliveryCtx] of [
+    ["full", staleFullCtx], ["truncated", contextCtx], ["pointer", stalePointerCtx],
+  ]) {
+    writeFileSync(fleetLock, verifiedLock);
+    await first.handlers.get("session_compact")({}, sessionCtx);
+    const fresh = first.entries.at(-1).data;
+    if (fresh.lockVerdict !== "owned" || !fresh.raw) throw new Error(`no fresh owned digest for ${name}`);
+    writeFileSync(fleetLock, `${competitor.pid}\n`);
+    const refresh = await providerRequest(first, deliveryCtx);
+    if (!refresh?.includes(ownershipWarning) ||
+        (name === "full" && !refresh.endsWith(fresh.raw)) ||
+        (name === "truncated" && !refresh.includes("REFRESH TRUNCATED")) ||
+        (name === "pointer" && refresh !== stalePointer)) {
+      throw new Error(`live lock replacement left ${name} delivery with historical ownership`);
+    }
+  }
+
+  if (existsSync(completion)) unlinkSync(completion);
+  unlinkSync(`${stateDir}/recovery-log`);
+  writeFileSync(recoveryFlag, "");
+  renameSync(lockScript, lockScript + ".real");
+  writeFileSync(lockScript, `#!/usr/bin/env bash\nprintf '%s\\n' '${competitor.pid}' > "$FM_HOME/state/.lock"\n`, { mode: 0o755 });
+  try {
+    await first.handlers.get("session_compact")({}, sessionCtx);
+    const raced = first.entries.at(-1).data;
+    const recoveryCalls = readFileSync(`${stateDir}/recovery-log`, "utf8").trim();
+    if (raced.lockVerdict !== "unavailable" || !raced.raw.includes("READ-ONLY SESSION") ||
+        recoveryCalls !== "fm-guard.sh check pending" || existsSync(completion)) {
+      throw new Error(`lock replacement after successful acquisition allowed startup recovery: ${recoveryCalls}`);
+    }
+  } finally {
+    renameSync(lockScript + ".real", lockScript);
+    unlinkSync(recoveryFlag);
   }
 
   await restored.handlers.get("session_start")({ reason: "resume" }, {
