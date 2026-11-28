@@ -5,7 +5,8 @@ This record covers opt-in continuous captain input demand, registered through `b
 No process-event runner was added because input already has a durable inbox and wake queue; a second result queue would duplicate that ownership.
 
 The runtime pieces are `fm-supervision-lib.sh` (demand), `fm-inbox.sh` (registration and serialized note acknowledgement), `fm-wake-lib.sh` (body-free notification and generation/sequence receipts), `fm-wake-drain.sh` (post-handling receipt call), `fm-watch.sh` plus `fm-input-wait.py` (interruptible idle sleep and scan checkpoints), and `fm-watch-arm.sh` plus `fm-claude-stop-autoarm.sh` (existing delivery and generation handoff).
-Without `state/.captain-input`, every path above keeps its existing behavior.
+In a home that never subscribed, every path above keeps its existing behavior.
+After unsubscribing, a note already handed off while subscribed still requires the owning session to handle it before acknowledging its wake and still gets its one input receipt.
 
 ## Native evidence
 
@@ -35,7 +36,7 @@ The synthetic listener driver and its raw evidence are not tracked; the portable
 Run `bin/fm-lint.sh` and `bin/fm-doc-audience-check.sh`.
 Run `bin/fm-test-run.sh tests/fm-inbox.test.sh tests/fm-claude-stop-autoarm.test.sh tests/fm-wake-queue.test.sh tests/fm-watch-arm.test.sh tests/fm-watch-recovery-loop.test.sh`.
 
-The new cases cover idle demand without tasks, refusal by an unowned session, simultaneous ordinary input, shared queue acknowledgement, non-session daemon acknowledgement without a receipt, concurrent note acknowledgement, a busy bounded check batch, attached-arm delivery, repeated Stop, interrupted arm and re-arm, supersession, and away/quiet ownership.
+The new cases cover idle demand without tasks, refusal by an unowned session, simultaneous ordinary input, shared queue acknowledgement, non-session daemon acknowledgement without a receipt, a handed-off note's receipt after unsubscribe, concurrent note acknowledgement, a busy bounded check batch, attached-arm delivery, repeated Stop, interrupted arm and re-arm, supersession, and away/quiet ownership.
 Default-off regression behavior remains covered by the existing suites.
 The arm suite has a timing-sensitive three-second teardown assertion that can fail under heavy concurrent load and pass alone, including the new input delivery bound.
 
