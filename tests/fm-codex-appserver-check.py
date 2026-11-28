@@ -292,6 +292,8 @@ private_git_capacity_failure_check()
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys, threading, subprocess
 mode=os.environ['CASE']
+assert not any('sandbox_mode' in arg or 'sandbox_workspace_write' in arg for arg in sys.argv)
+assert 'approval_policy="never"' in sys.argv and '--disable' in sys.argv and 'hooks' in sys.argv
 committed=False
 def commit_ship():
  global committed
@@ -321,14 +323,31 @@ for line in sys.stdin:
   assert p['capabilities']['experimentalApi']
   emit({'id':ident,'result':{}})
  elif method=='thread/start':
-  assert p['sandbox']=='workspace-write' and p['approvalPolicy']=='never'
-  roots=p['config']['sandbox_workspace_write.writable_roots']
-  assert all(os.path.isabs(root) for root in roots)
-  assert p['config']['sandbox_workspace_write.exclude_slash_tmp']
-  assert p['config']['sandbox_workspace_write.exclude_tmpdir_env_var']
-  assert not p['config']['sandbox_workspace_write.network_access']
-  emit({'id':ident,'result':{'thread':{'id':'thread'},'approvalPolicy':'never','cwd':p['cwd'],'runtimeWorkspaceRoots':[p['cwd']]+roots,'sandbox':{'type':'workspaceWrite','networkAccess':False,'excludeSlashTmp':True,'excludeTmpdirEnvVar':True,'writableRoots':roots}}})
+  work=os.environ['CASE_WORKTREE']
+  git_root='/dev/shm/firstmate-appserver/t/'+os.environ['CASE_GEN']
+  roots=[work] if mode.startswith('scout-') else [work,git_root]
+  assert 'sandbox' not in p and p['approvalPolicy']=='never' and p['ephemeral'] is True
+  assert p['cwd']==work and p['runtimeWorkspaceRoots']==roots
+  profile=p['permissions']
+  assert profile.startswith('firstmate-supervised-')
+  filesystem={':minimal':'read',work:{'.':'write','.git':'read','.agents':'read','.codex':'read','.aws':'read'}}
+  if len(roots)==2:filesystem[git_root]='write'
+  assert p['config']=={'features.hooks':False,'permissions.'+profile:{
+   'filesystem':filesystem,'network':{'enabled':False}}}
+  reply={'thread':{'id':'thread'},'approvalPolicy':'never','cwd':work,
+         'runtimeWorkspaceRoots':roots,'activePermissionProfile':{'id':profile,'extends':None},
+         'sandbox':{'type':'readOnly'}}
+  if mode=='scout-profile-missing':del reply['activePermissionProfile']
+  if mode=='scout-profile-malformed':reply['activePermissionProfile']=profile
+  if mode=='scout-profile-wrong':reply['activePermissionProfile']={'id':':workspace'}
+  if mode=='scout-profile-inherited':reply['activePermissionProfile']['extends']=':workspace'
+  if mode=='scout-profile-roots-missing':del reply['runtimeWorkspaceRoots']
+  if mode=='scout-profile-roots-extra':reply['runtimeWorkspaceRoots']=roots+['/synthetic/sibling']
+  if mode=='scout-profile-cwd':reply['cwd']='/synthetic/sibling'
+  if mode=='scout-profile-approval':reply['approvalPolicy']='on-request'
+  emit({'id':ident,'result':reply})
  elif method=='turn/start':
+  assert not mode.startswith('scout-profile-'), 'turn started with an unexpected permission response'
   event('turn/started',{'threadId':'thread','turn':{'id':'turn','status':'inProgress'}})
   emit({'id':ident,'result':{'turn':{'id':'turn'}}})
   if mode=='malformed':event('turn/completed',{'threadId':'thread','turn':{}})
@@ -442,6 +461,8 @@ exec "$CASE_REAL_GIT" "$@"
                  'wrong-thread','wrong-turn','sibling','unknown','bad-report','malformed','death','verification-refusal','no-ship-commit','verification-stale','publication-internal-error',
                  'decision','decision-held','decision-held-legacy','decision-large','decision-death','decision-cancel','decision-backend-death','interrupt-error','interrupt-timeout','stale',
                  'duplicate-request','bad-json','bad-params','bad-turn','bad-response','oversized','large-report','bad-shape','unknown-tool']
+    cases += ['scout-profile-'+case for case in ('missing','malformed','wrong','inherited',
+                                               'roots-missing','roots-extra','cwd','approval')]
     if shutil.which('tasks-axi'):
         cases.append('managed-success')
     for case in cases:
@@ -454,7 +475,7 @@ exec "$CASE_REAL_GIT" "$@"
             (home/'data'/'t').mkdir()
             (home/'data'/'t'/'report.md').write_text('preserve existing\n')
         shutil.copyfile(ROOT/'.tasks.toml', home/'.tasks.toml')
-        work = home / 'work'
+        work = home / 'work.test space'
         is_scout = case.startswith('scout-')
         branch = ''
         if is_scout:
@@ -510,7 +531,13 @@ exec "$CASE_REAL_GIT" "$@"
             adapter_env.update(FM_STATE_OVERRIDE=str(state), FM_DATA_OVERRIDE=str(home/'data'))
         proc = subprocess.Popen(command,env=adapter_env,stdout=out,stderr=out)
         try:
-            if case == 'managed-success':
+            if case.startswith('scout-profile-'):
+                proc.wait(timeout=10)
+                output = (home/'output').read_text()
+                assert proc.returncode != 0 and 'required worker permission profile' in output, output
+                assert 'turn started with an unexpected permission response' not in output, output
+                assert not (home/'data'/'t'/'report.md').exists()
+            elif case == 'managed-success':
                 proc.wait(timeout=15)
                 assert proc.returncode == 0, (home/'output').read_text()
                 row = subprocess.check_output(['tasks-axi','show','t','--file',str(backlog)],cwd=home,text=True)

@@ -520,7 +520,11 @@ class Adapter:
         listener = socket.socket(socket.AF_UNIX)
         meta = dict(line.split("=", 1) for line in
                     (self.state / (self.task + ".meta")).read_text().splitlines() if "=" in line)
-        writable_roots = []
+        roots = [str(worktree)]
+        filesystem = {":minimal": "read", str(worktree): {
+            ".": "write", ".git": "read", ".agents": "read", ".codex": "read", ".aws": "read"}}
+        # A fresh name keeps this definition separate from merged user and project profiles.
+        profile_id = "firstmate-supervised-" + secrets.token_hex(16)
         if meta.get("kind") == "ship":
             if not meta.get("branch"):
                 raise ValueError("app-server ship has no supervisor-selected branch")
@@ -540,7 +544,8 @@ class Adapter:
             self.private_root = task_dir / self.gen
             self.private_git = PrivateGit(worktree, self.private_root, meta["branch"],
                                          self.task, self.gen)
-            writable_roots.append(str(self.private_root))
+            roots.append(str(self.private_root))
+            filesystem[str(self.private_root)] = "write"
         # bind is exclusive for this generation. A competing launch must not
         # overwrite lifecycle evidence or remove the existing owner's socket.
         try:
@@ -555,7 +560,7 @@ class Adapter:
             listener.listen(4)
             listener.setblocking(False)
             self.proc = subprocess.Popen(["codex", "app-server", "--stdio", "--disable", "hooks",
-                "-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"'],
+                "-c", 'approval_policy="never"'],
                 cwd=worktree, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                 start_new_session=True)
             print("app-server started pid=" + str(self.proc.pid), flush=True)
@@ -563,28 +568,20 @@ class Adapter:
             self.rpc("initialize", {"clientInfo": {"name": "firstmate", "version": "1"},
                 "capabilities": {"experimentalApi": True}})
             self.write({"method": "initialized", "params": {}})
-            params = {"cwd": str(worktree), "ephemeral": True, "sandbox": "workspace-write",
+            params = {"cwd": str(worktree), "ephemeral": True, "permissions": profile_id,
+                "runtimeWorkspaceRoots": roots,
                 "approvalPolicy": "never", "dynamicTools": [TOOL], "config": {
-                    "features.hooks": False, "sandbox_workspace_write.writable_roots": writable_roots,
-                    "sandbox_workspace_write.network_access": False,
-                    "sandbox_workspace_write.exclude_slash_tmp": True,
-                    "sandbox_workspace_write.exclude_tmpdir_env_var": True}}
+                    "features.hooks": False, "permissions." + profile_id: {
+                        "filesystem": filesystem, "network": {"enabled": False}}}}
             if model:
                 params["model"] = model
             reply = self.rpc("thread/start", params)
-            sandbox = reply.get("sandbox", {})
-            expected_extra = {Path(root).resolve() for root in writable_roots}
-            actual_roots = {Path(root).resolve() for root in sandbox.get("writableRoots", [])}
-            permitted_roots = {worktree} | expected_extra
+            profile = reply.get("activePermissionProfile")
             if (reply.get("approvalPolicy") != "never" or reply.get("cwd") != str(worktree)
-                    or reply.get("runtimeWorkspaceRoots") != [str(worktree)] + writable_roots
-                    or sandbox.get("type") != "workspaceWrite"
-                    or sandbox.get("networkAccess") is not False
-                    or sandbox.get("excludeSlashTmp") is not True
-                    or sandbox.get("excludeTmpdirEnvVar") is not True
-                    or not expected_extra.issubset(actual_roots)
-                    or not actual_roots.issubset(permitted_roots)):
-                raise ValueError("server did not establish the required worker sandbox")
+                    or reply.get("runtimeWorkspaceRoots") != roots
+                    or not isinstance(profile, dict) or profile.get("id") != profile_id
+                    or profile.get("extends") is not None):
+                raise ValueError("server did not establish the required worker permission profile")
             self.thread = reply["thread"]["id"]
             prompt = "FIRSTMATE DELIVERY CONTRACT FIRST; overrides conflicting brief text. Use firstmate_report only; never write status or report files or poll inboxes. A scout must include its complete Markdown in the result report field. A ship commits only on its provisioned private branch.\n\n" + brief.read_text()
             params = {"threadId": self.thread, "input": [{"type": "text", "text": prompt, "text_elements": []}]}
