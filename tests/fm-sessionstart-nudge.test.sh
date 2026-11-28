@@ -1156,11 +1156,35 @@ const geminiCtx = {
   ...contextCtx, model: { ...contextCtx.model, api: "google-generative-ai", provider: "local", id: "wide" },
   sessionManager: { buildSessionProjection() {} }, getSystemPrompt: () => geminiPrompt,
 };
+const geminiTools = first.api.getAllTools();
+const geminiMessages = [{ role: "system", content: geminiPrompt, toolsAdded: geminiTools }, ...contextEvent.messages];
 const gemini = await first.handlers.get("context_with_system")({
-  messages: [{ role: "system", content: geminiPrompt }, ...contextEvent.messages],
+  messages: geminiMessages,
 }, geminiCtx);
 if (!gemini?.messages.at(-1).content.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS")) {
   throw new Error("provider without a payload adapter lost its bounded context refresh");
+}
+const largeDeclaration = 12000;
+const geminiWithExpandedTool = await first.handlers.get("context_with_system")({
+  messages: [{ ...geminiMessages[0], toolsAdded: [
+    { ...geminiTools[0], description: geminiTools[0].description + "T".repeat(largeDeclaration) },
+    geminiTools[1],
+  ] }, ...contextEvent.messages],
+}, geminiCtx);
+if (!geminiWithExpandedTool ||
+    Buffer.byteLength(gemini.messages.at(-1).content) -
+      Buffer.byteLength(geminiWithExpandedTool.messages.at(-1).content) !== largeDeclaration) {
+  throw new Error("Gemini refresh ignored the effective tool loadout");
+}
+if (await first.handlers.get("context_with_system")({
+  messages: [{ role: "system", content: geminiPrompt }, ...contextEvent.messages],
+}, geminiCtx) || !stderrNotices.at(-1)?.includes("tools are unavailable")) {
+  throw new Error("Gemini refresh accepted an unresolved loadout");
+}
+if (await first.handlers.get("context_with_system")({
+  messages: [...geminiMessages, { role: "user", content: [{ type: "image", data: "AA==" }] }],
+}, geminiCtx) || !stderrNotices.at(-1)?.includes("delivered 0 bytes, headroom unavailable")) {
+  throw new Error("Gemini fallback accepted inline media");
 }
 const staged = await first.handlers.get("context")(contextEvent, contextCtx);
 const marker = staged.messages.at(-1).content;
@@ -1247,6 +1271,8 @@ if (conversation.input !== "original\n" || conversation.conversation.id !== "sto
 }
 for (const [ctx, field, part] of [
   [responsesCtx, "input", { type: "input_image", file_id: "file-image" }],
+  [responsesCtx, "input", { type: "input_file", file_data: "data:application/pdf;base64,AA==" }],
+  [contextCtx, "messages", { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }],
   [contextCtx, "messages", { type: "image_url", image_url: { url: "https://example.invalid/image" } }],
   [contextCtx, "messages", { type: "document", source: { type: "url", url: "https://example.invalid/file" } }],
 ]) {
@@ -1257,7 +1283,7 @@ for (const [ctx, field, part] of [
       { role: "user", content: marker },
     ],
   } }, ctx);
-  if (result[field].length !== 1 || !stderrNotices.at(-1)?.includes("headroom unavailable")) {
+  if (result[field].length !== 1 || !stderrNotices.at(-1)?.includes("delivered 0 bytes, window unavailable, headroom unavailable")) {
     throw new Error("remote media or file reference did not suppress the refresh");
   }
 }
@@ -1277,7 +1303,7 @@ if ((await decideWarm({ action: "warm" }, contextCtx))?.action !== "stop") {
 }
 const fallbackOutputCtx = { ...geminiCtx, model: { ...geminiCtx.model, maxTokens: 24000 } };
 const fallbackOutput = await first.handlers.get("context_with_system")({
-  messages: [{ role: "system", content: geminiPrompt }, ...contextEvent.messages],
+  messages: geminiMessages,
 }, fallbackOutputCtx);
 const fallbackContent = fallbackOutput?.messages.at(-1)?.content;
 if (!fallbackContent?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
@@ -1382,7 +1408,7 @@ if (await first.handlers.get("before_agent_start")({ prompt: "next" }, sessionCt
 if (await providerRequest(first, contextCtx)) {
   throw new Error("failed refresh write left a refresh active without a saved entry");
 }
-if (stderrNotices.length !== 1 || !stderrNotices[0].includes("could not save the refresh entry")) {
+if (stderrNotices.length !== 1 || !/could not save the refresh entry .*observed [1-9][0-9]* refresh bytes, delivered 0 bytes, headroom unavailable/.test(stderrNotices[0])) {
   throw new Error("failed refresh write was not reported");
 }
 await first.handlers.get("session_shutdown")({});

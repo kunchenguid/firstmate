@@ -554,6 +554,29 @@ function providerContentBytes(value: unknown): number {
   return value == null ? 0 : utf8Bytes(String(value));
 }
 
+const unmeasurableContentTypes = new Set([
+  "item_reference", "image", "image_url", "input_image", "document", "file", "input_file",
+  "input_audio", "audio", "audio_url", "input_video", "video", "video_url",
+]);
+
+function hasUnmeasurableContext(item: unknown, depth = 0): boolean {
+  if (!item || typeof item !== "object") return false;
+  if (depth >= 64) return true;
+  if (Array.isArray(item)) return item.some((value) => hasUnmeasurableContext(value, depth + 1));
+  const part = item as Record<string, unknown>;
+  const remoteUrl = (value: unknown): boolean => typeof value === "string" && value.length > 0 &&
+    !value.startsWith("data:");
+  const source = part.source as Record<string, unknown> | undefined;
+  const imageUrl = part.image_url as { url?: unknown } | string | undefined;
+  const file = part.file as { file_id?: unknown; file_url?: unknown } | undefined;
+  return unmeasurableContentTypes.has(String(part.type)) || Boolean(part.file_id || file?.file_id) ||
+    remoteUrl(part.file_url) || remoteUrl(file?.file_url) ||
+    remoteUrl(typeof imageUrl === "string" ? imageUrl : imageUrl?.url) ||
+    remoteUrl(part.audio_url) || remoteUrl(part.video_url) ||
+    Boolean(source?.file_id || (source?.type === "url" && source.url)) ||
+    Object.values(part).some((value) => hasUnmeasurableContext(value, depth + 1));
+}
+
 type ProviderMessage = { role?: string; content?: string | { type: string; text?: string }[] };
 const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages"]);
 
@@ -856,7 +879,8 @@ export default function (pi: ExtensionAPI) {
       pi.appendEntry(compactRefreshStateType, refresh);
     } catch {
       compactRefresh = undefined;
-      warnCompactRefresh(ctx, `Firstmate SUPPRESSED its post-compaction refresh because it could not save the refresh entry. Read ${root}/AGENTS.md before continuing.`);
+      warnCompactRefresh(ctx, `Firstmate SUPPRESSED its post-compaction refresh because it could not save the refresh entry ` +
+        `(observed ${refresh.observedBytes} refresh bytes, delivered 0 bytes, headroom unavailable). Read ${root}/AGENTS.md before continuing.`);
       return;
     }
     compactRefresh = refresh;
@@ -942,12 +966,29 @@ export default function (pi: ExtensionAPI) {
   // For unsupported payload formats, measure at the context event. Later context handlers can still change it.
   const contextFallback = <T,>(messages: T[], ctx: ExtensionContext, includesSystem: boolean) => {
     const prompt = includesSystem ? undefined : ctx.getSystemPrompt?.();
-    const active = includesSystem ? [] : pi.getActiveTools();
-    const tools = includesSystem ? [] : pi.getAllTools().filter((tool) => active.includes(tool.name));
+    const active = pi.getActiveTools();
+    const declared = new Set<string>();
+    if (includesSystem) {
+      for (const message of messages) {
+        const entry = message as { role?: string; toolsAdded?: { name: string }[]; toolsRemoved?: { name: string }[] };
+        if (entry.role !== "system") continue;
+        for (const tool of entry.toolsRemoved ?? []) declared.delete(tool.name);
+        for (const tool of entry.toolsAdded ?? []) declared.add(tool.name);
+      }
+    }
+    const tools = includesSystem ? undefined : pi.getAllTools().filter((tool) => active.includes(tool.name));
     const bytes = providerContentBytes(messages) + providerContentBytes(prompt) + providerContentBytes(tools);
-    if (!includesSystem && (typeof prompt !== "string" || tools.length !== active.length)) {
+    const missingLoadout = includesSystem
+      ? active.some((name) => !declared.has(name))
+      : typeof prompt !== "string" || tools?.length !== active.length;
+    if (missingLoadout) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the prompt or tools are unavailable ` +
         `(measured base ${bytes} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
+      return;
+    }
+    if (hasUnmeasurableContext(messages)) {
+      warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because media input has unmeasurable context cost ` +
+        `(measured base ${bytes} bytes, observed ${compactRefresh?.observedBytes ?? 0} refresh bytes, delivered 0 bytes, headroom unavailable). ${readInstructions}`);
       return;
     }
     const content = measureRefresh(bytes, ctx);
@@ -1055,27 +1096,10 @@ export default function (pi: ExtensionAPI) {
     const refresh = compactRefresh;
     const destination = await refreshDestination(ctx.model);
     if (compactRefresh !== refresh) return cleaned;
-    const remoteItem = (item: unknown, depth = 0): boolean => {
-      if (!item || typeof item !== "object") return false;
-      if (depth >= 64) return true;
-      if (Array.isArray(item)) return item.some((value) => remoteItem(value, depth + 1));
-      const part = item as Record<string, unknown>;
-      const remoteUrl = (value: unknown): boolean => typeof value === "string" && value.length > 0 &&
-        !value.startsWith("data:");
-      const source = part.source as Record<string, unknown> | undefined;
-      const imageUrl = part.image_url as { url?: unknown } | string | undefined;
-      const file = part.file as { file_id?: unknown; file_url?: unknown } | undefined;
-      return part.type === "item_reference" || Boolean(part.file_id || file?.file_id) ||
-        remoteUrl(part.file_url) || remoteUrl(file?.file_url) ||
-        remoteUrl(typeof imageUrl === "string" ? imageUrl : imageUrl?.url) ||
-        remoteUrl(part.audio_url) || remoteUrl(part.video_url) ||
-        Boolean(source?.file_id || (source?.type === "url" && source.url)) ||
-        Object.values(part).some((value) => remoteItem(value, depth + 1));
-    };
     if (!destination || payload.model !== destination || payload.previous_response_id || payload.conversation ||
-        payload.prompt || remoteItem([payload.messages, payload.input, payload.system, payload.prediction])) {
+        payload.prompt || hasUnmeasurableContext([payload.messages, payload.input, payload.system, payload.prediction])) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
-        `(measured base ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`);
+        `(measured base ${baseTokens} bytes, observed ${refresh.observedBytes} refresh bytes, delivered 0 bytes, window unavailable, headroom unavailable). ${readInstructions}`);
       return cleaned;
     }
     const requested = [payload.max_tokens, payload.max_completion_tokens, payload.max_output_tokens]
