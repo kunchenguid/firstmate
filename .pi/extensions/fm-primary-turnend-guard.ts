@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ContextEvent, ContextWithSystemEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   classifyFirstmateCurrentOperationalText,
   encodeFirstmateOperationalInput,
@@ -544,7 +544,7 @@ function sliceUtf8Prefix(value: string, maxBytes: number): string {
   return value.slice(0, end);
 }
 
-function activeToolTokens(pi: ExtensionAPI): number {
+function legacyActiveToolBytes(pi: ExtensionAPI): number | undefined {
   try {
     const active = new Set(pi.getActiveTools());
     const tools = pi.getAllTools()
@@ -555,9 +555,9 @@ function activeToolTokens(pi: ExtensionAPI): number {
         parameters: tool.parameters,
         promptGuidelines: tool.promptGuidelines,
       }));
-    return serializedBytes(tools);
+    return tools.length === active.size ? utf8Bytes(JSON.stringify(tools)) : undefined;
   } catch {
-    return 0;
+    return undefined;
   }
 }
 
@@ -640,13 +640,9 @@ function compactRefreshContent(
 function compactRefreshBudget(
   pi: ExtensionAPI,
   refresh: CompactRefreshState,
-  eventMessages: unknown[],
+  baseTokens: number,
   pointerBytes: number,
-  ctx: {
-    model?: { contextWindow?: number; provider?: string; id?: string };
-    getContextUsage?: () => { tokens: number | null; contextWindow: number } | undefined;
-    getSystemPrompt?: () => string;
-  },
+  ctx: ExtensionContext,
 ): Omit<CompactRefreshBudget, "deliveredTokens" | "omitted"> | undefined {
   const contextWindow = [ctx.model?.contextWindow, ctx.getContextUsage?.()?.contextWindow]
     .find((window): window is number => typeof window === "number" && Number.isFinite(window) && window > 0);
@@ -663,22 +659,6 @@ function compactRefreshBudget(
     : Math.max(refresh.reserveTokens, defaultCompactReserveTokens);
   const reserveTokens = Math.min(contextWindow, selectedReserve);
   const desiredSafetyTokens = Math.max(compactRefreshSafetyTokens, Math.ceil(contextWindow * 0.05));
-  // event.messages is rebuilt from persisted session entries on every context
-  // event, and the refresh this function injects is deliberately ephemeral
-  // (never persisted - see the session_compact handler), so eventMessages
-  // never contains a prior turn's injected refresh to double-count. That
-  // makes a plain UTF-8 byte sum of the real messages a safe, uncontaminated
-  // upper bound on base context - unlike ctx.getContextUsage().tokens, which
-  // is the provider's billed total for the prior turn and DOES include
-  // whatever refresh was injected into that turn's request. Netting a prior
-  // refresh's cost back out of that billed total would need a sound LOWER
-  // bound on its token count, but no fixed bytes-per-token divisor is safe
-  // across tokenizers - a single token can encode arbitrarily many bytes. So
-  // base context is estimated from the clean message list instead of trying
-  // to un-contaminate the authoritative total.
-  const messageTokens = serializedBytes(eventMessages);
-  const systemTokens = utf8Bytes(String(ctx.getSystemPrompt?.() ?? ""));
-  const baseTokens = messageTokens + systemTokens + activeToolTokens(pi);
   const headroomTokens = Math.max(0, Math.floor(contextWindow - reserveTokens - baseTokens));
   // Preserve the normal safety margin without letting that margin itself crowd
   // out the concise current-instruction pointer it exists to protect.
@@ -877,7 +857,11 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  pi.on("context", (event, ctx) => {
+  const applyCompactRefresh = (
+    event: ContextEvent | ContextWithSystemEvent,
+    ctx: ExtensionContext,
+    includesSystem: boolean,
+  ) => {
     if (!compactRefresh) return;
     const warn = (notice: string): void => {
       if (compactRefreshNotice !== notice) {
@@ -886,6 +870,25 @@ export default function (pi: ExtensionAPI) {
       }
     };
     const readInstructions = `Read ${root}/AGENTS.md before continuing.`;
+    const messageBytes = serializedBytes(event.messages);
+    if (ctx.model?.api === "pi-virtual") {
+      warn(
+        `Firstmate SUPPRESSED its post-compaction refresh because Pi does not expose the routed model window ` +
+        `(catalog window ${ctx.model.contextWindow}, rebuilt transcript ${messageBytes} bytes). ${readInstructions}`,
+      );
+      return;
+    }
+    const extraBytes = includesSystem
+      ? (event.messages[0]?.role === "system" ? 0 : undefined)
+      : legacyActiveToolBytes(pi);
+    if (extraBytes === undefined || messageBytes === 0) {
+      warn(
+        `Firstmate SUPPRESSED its post-compaction refresh because the effective prompt and tools could not be measured ` +
+        `(rebuilt transcript ${messageBytes} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}). ${readInstructions}`,
+      );
+      return;
+    }
+    const baseTokens = messageBytes + extraBytes + (includesSystem ? 0 : utf8Bytes(ctx.getSystemPrompt?.() ?? ""));
     let minimalContent: string;
     try {
       minimalContent = encodeFirstmateOperationalInput(
@@ -897,7 +900,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     const pointerBytes = utf8Bytes(minimalContent);
-    const budget = compactRefreshBudget(pi, compactRefresh, event.messages, pointerBytes, ctx);
+    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, pointerBytes, ctx);
     if (!budget) {
       warn(`Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window. ${readInstructions}`);
       return;
@@ -941,7 +944,14 @@ export default function (pi: ExtensionAPI) {
       timestamp: Date.now(),
     };
     return { messages: [...event.messages, refreshMessage] };
+  };
+
+  pi.on("context", (event, ctx) => {
+    if (typeof ctx.sessionManager?.buildSessionProjection === "function") return;
+    return applyCompactRefresh(event, ctx, false);
   });
+
+  pi.on("context_with_system", (event, ctx) => applyCompactRefresh(event, ctx, true));
 
   pi.on("model_select", () => {
     compactRefreshNotice = "";

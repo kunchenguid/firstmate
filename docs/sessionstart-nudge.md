@@ -316,12 +316,14 @@ Compaction shares that same generation ownership and cancellation - a stale or s
 The extension captures the active compaction reserve from `session_before_compact`, runs the ordinary `compact` source through the same generation machinery, and stores its bounded output as a custom entry that does not participate in model context, never through an optionless `sendMessage`.
 An intentionally ineligible or cancelled result clears the refresh and writes no refresh entry; an eligible failed or empty digest retains a fallback pointer and emits a warning.
 If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
-Every later provider request receives that refresh ephemerally through Pi's `context` event, including an overflow retry, so delivery neither queues a continuation nor accumulates in session history.
+Every later provider request receives that refresh ephemerally through Pi's request-context events, including an overflow retry, so delivery neither queues a continuation nor accumulates in session history.
 The selected model's context window and effective compaction reserve set the outer budget.
+When Pi exposes the full request transcript, the extension counts its system messages and effective tool declarations.
+For a virtual selection with an unresolved physical window, it suppresses the refresh and reports the measured context and catalog window.
 On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
 The extension sizes each delivered refresh against a UTF-8 byte count, a valid upper bound on its token count since every token encodes at least one byte.
 Base context is estimated the same way: a UTF-8 byte sum of the rebuilt messages, effective system prompt, and active tool definitions.
-Those messages are rebuilt from persisted session entries on every `context` event, and the refresh is deliberately never persisted, so this estimate never needs to net a prior delivery back out of provider usage.
+Those messages are rebuilt from persisted session entries for each request, and the refresh is deliberately never persisted, so this estimate never needs to net a prior delivery back out of provider usage.
 Netting one back out would need a lower bound on that delivery's token count, and no fixed bytes-per-token divisor is safe across tokenizers, since a single token can encode arbitrarily many bytes.
 
 This bound is a deliberate conservative over-reservation, not an authoritative measurement, because Pi does not expose the measurement it would need.

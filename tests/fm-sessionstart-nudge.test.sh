@@ -1140,6 +1140,31 @@ if (stderrNotices.length !== 2 || stderrNotices.some((notice, index) => notice !
   throw new Error("headless stderr did not report the same figure-keyed suppression as the UI");
 }
 
+const modernCtx = {
+  ...warningCtx, model: contextCtx.model,
+  sessionManager: { buildSessionProjection() {} },
+};
+const fullContext = {
+  messages: [
+    { role: "system", content: "effective prompt",
+      toolsAdded: [{ name: "read", description: "expanded".repeat(2000), parameters: {} }] },
+    ...contextEvent.messages,
+  ],
+};
+if (await first.handlers.get("context")(contextEvent, modernCtx)) {
+  throw new Error("conversation-only hook injected before the effective tools were visible");
+}
+const modernResult = await first.handlers.get("context_with_system")(fullContext, modernCtx);
+if (modernResult?.messages.at(-1)?.details.budget.baseTokens <
+    Buffer.byteLength(JSON.stringify(fullContext.messages), "utf8") || !modernResult) {
+  throw new Error("refresh budget excluded the expanded tool declaration");
+}
+const routedCtx = { ...modernCtx, model: { api: "pi-virtual", contextWindow: 131072 } };
+if (await first.handlers.get("context_with_system")(fullContext, routedCtx) ||
+    !budgetNotices.at(-1)?.[0].includes("routed model window (catalog window 131072")) {
+  throw new Error("unresolved virtual model received a refresh or lacked a measured warning");
+}
+
 const restored = makePi();
 const restoredExtension = await import(`${pathToFileURL(process.env.EXT).href}?restore=${Date.now()}`);
 restoredExtension.default(restored.api);
