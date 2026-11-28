@@ -683,7 +683,7 @@ slot_lease() {  # <id>
   # A lane parked before and relaunched since still holds its lease, which
   # treehouse lease refuses to take again, so this task's own lease counts.
   secs=$(step_secs 60) || return 1
-  holder=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json "${root[@]}") 2>/dev/null \
+  holder=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json ${root[@]+"${root[@]}"}) 2>/dev/null \
     | jq -r --arg p "$(CDPATH='' cd -- "$wt" && pwd -P)" \
       '[.[] | select(.status == "leased" and .path == $p) | .lease_holder] | first // empty' 2>/dev/null) || holder=
   if [ "$holder" = "$id" ]; then
@@ -691,7 +691,7 @@ slot_lease() {  # <id>
     return 0
   fi
   secs=$(step_secs 60) || return 1
-  leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$id" "${root[@]}") 2>/dev/null) || return 1
+  leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$id" ${root[@]+"${root[@]}"}) 2>/dev/null) || return 1
   [ "$(CDPATH='' cd -- "$leased" 2>/dev/null && pwd -P)" = "$(CDPATH='' cd -- "$wt" && pwd -P)" ] || return 1
   printf 'yes\n'
 }
@@ -784,7 +784,7 @@ slot_reacquire() {  # <id>
   wt=$(fm_meta_get "$meta" worktree)
   fm_treehouse_slot_owner_state "$wt" "$id"
   if ! fm_treehouse_pool_slot "$project" "$wt" || [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ]; then
-    if ! wt=$( (cd "$project" && fm_run_timed "$ACTION_SECS" treehouse get --lease --lease-holder "$id" "${get_root[@]}") 2>"$PARK_TMP/get.err"); then
+    if ! wt=$( (cd "$project" && fm_run_timed "$ACTION_SECS" treehouse get --lease --lease-holder "$id" ${get_root[@]+"${get_root[@]}"}) 2>"$PARK_TMP/get.err"); then
       lock_drop "$lock"
       echo "no pool slot could be leased: $(tail -1 "$PARK_TMP/get.err" 2>/dev/null)"
       return 2
