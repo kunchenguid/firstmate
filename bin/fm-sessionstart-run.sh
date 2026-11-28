@@ -142,11 +142,14 @@ case "$SOURCE" in
     exec "$SCRIPT_DIR/fm-sessionstart-nudge.sh"
     ;;
   clear|compact)
+    digest_args=(--source "$SOURCE")
     if session_start_completed; then
-      "$SCRIPT_DIR/fm-session-start.sh" --reemit --source "$SOURCE" || true
-    else
-      "$SCRIPT_DIR/fm-session-start.sh" --source "$SOURCE" || true
+      digest_args=(--reemit "${digest_args[@]}")
     fi
+    if [ "$PI_PREREQUISITE" = 1 ] && [ "$SOURCE" = compact ]; then
+      exec "$SCRIPT_DIR/fm-session-start.sh" "${digest_args[@]}"
+    fi
+    "$SCRIPT_DIR/fm-session-start.sh" "${digest_args[@]}" || true
     ;;
   *)
     "$SCRIPT_DIR/fm-session-start.sh" --source "$SOURCE" || true

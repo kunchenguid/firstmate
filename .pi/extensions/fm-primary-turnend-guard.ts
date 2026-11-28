@@ -18,6 +18,7 @@ type CompactRefreshState = {
   version: 1;
   raw: string;
   observedBytes: number;
+  lockVerdict?: string;
   hardTruncated: boolean;
   reserveTokens: number;
   keepRecentTokens: number;
@@ -172,8 +173,8 @@ const sessionstartRetireTimeoutMs = 1000;
 // lets only the matching session id claim one persistent provider prerequisite.
 type SessionstartSource = "startup" | "clear" | "resume" | "fork" | "compact";
 type SessionstartResult =
-  | { kind: "ready"; raw: string; observedBytes: number; hardTruncated: boolean }
-  | { kind: "empty" | "failed"; observedBytes: number }
+  | { kind: "ready"; raw: string; observedBytes: number; hardTruncated: boolean; lockVerdict?: string }
+  | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: string }
   | { kind: "ineligible" | "cancelled" };
 type SessionstartMessage = {
   customType: "firstmate-sessionstart-nudge";
@@ -305,6 +306,15 @@ function stopSessionstartGeneration(generation: SessionstartGeneration): Promise
   return generation.stopPromise;
 }
 
+const readOnlySessionHeading = "●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED";
+const readOnlySessionVerdict = `${readOnlySessionHeading}\n` +
+  "●  Operate read-only until this resolves - do not spawn, steer, merge, or\n" +
+  "●  otherwise mutate fleet state from this session.";
+
+function digestLockVerdict(digest: string): string | undefined {
+  return digest.split("\n").includes(readOnlySessionHeading) ? readOnlySessionVerdict : undefined;
+}
+
 function runSessionstartHook(generation: SessionstartGeneration): Promise<SessionstartResult> {
   return new Promise((resolveResult) => {
     let settled = false;
@@ -371,6 +381,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
       generation.processGroupId = null;
       closeChild();
     };
+    const retainedDigest = () => Buffer.concat(chunks).toString("utf8").trim();
     const complete = (code: number | null): void => {
       unrefSupervisor();
       if (generation.stopping) {
@@ -381,11 +392,12 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         settle({ kind: "ineligible" });
         return;
       }
+      const raw = retainedDigest();
+      const lockVerdict = digestLockVerdict(raw);
       if (code !== 0) {
-        settle({ kind: "failed", observedBytes });
+        settle({ kind: "failed", observedBytes, lockVerdict });
         return;
       }
-      const raw = Buffer.concat(chunks).toString("utf8").trim();
       if (!raw) {
         settle({ kind: "empty", observedBytes });
         return;
@@ -394,6 +406,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         kind: "ready",
         raw: truncated ? `${raw}${sessionstartTruncatedMarker}` : raw,
         observedBytes,
+        lockVerdict,
         hardTruncated: truncated,
       });
     };
@@ -428,12 +441,12 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
     }
     child.on("error", () => {
       markClosed();
-      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes });
+      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: digestLockVerdict(retainedDigest()) });
     });
     child.on("close", (code) => {
       markClosed();
       if (supervised) {
-        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes });
+        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: digestLockVerdict(retainedDigest()) });
         return;
       }
       complete(code);
@@ -618,7 +631,9 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
       Number.isFinite(data.observedBytes) && typeof data.hardTruncated === "boolean" &&
       Number.isFinite(data.reserveTokens) && Number.isFinite(data.keepRecentTokens)
     ) {
-      compactRefresh = data as CompactRefreshState;
+      const refresh = data as CompactRefreshState;
+      compactRefresh = { ...refresh, lockVerdict: refresh.lockVerdict === readOnlySessionVerdict
+        ? refresh.lockVerdict : digestLockVerdict(refresh.raw) };
     }
     return;
   }
@@ -658,9 +673,10 @@ function compactRefreshContent(
     `\n\nPI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY - the refresh contained ` +
     `${refresh.raw.length} available characters from ${refresh.observedBytes} observed output bytes. ` +
     `${compactRefreshSourceIndex()}`;
-  const fixedBytes = wrapperBytes + utf8Bytes(marker);
+  const mandatory = refresh.lockVerdict ? refresh.lockVerdict + "\n\n" : "";
+  const fixedBytes = wrapperBytes + utf8Bytes(mandatory + marker);
   const retained = sliceUtf8Prefix(refresh.raw, Math.max(0, availableTokens - fixedBytes));
-  const content = prefix + retained + marker;
+  const content = prefix + mandatory + retained + marker;
   const deliveredTokens = utf8Bytes(content);
   if (deliveredTokens > availableTokens) {
     return { content: pointer, deliveredTokens: pointerBytes, omitted: true };
@@ -862,6 +878,7 @@ export default function (pi: ExtensionAPI) {
       version: 1,
       raw,
       observedBytes: "observedBytes" in result ? result.observedBytes : 0,
+      lockVerdict: "lockVerdict" in result ? result.lockVerdict : undefined,
       hardTruncated: result.kind === "ready" ? result.hardTruncated : false,
       reserveTokens,
       keepRecentTokens,
@@ -923,7 +940,11 @@ export default function (pi: ExtensionAPI) {
         return undefined;
       }
     }
-    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, compactRefreshEncoding.pointerBytes, ctx, outputTokens, windowCeiling);
+    const pointer = compactRefresh.lockVerdict
+      ? compactRefreshEncoding.prefix + compactRefresh.lockVerdict + "\n\n" + compactRefreshPointerBody
+      : compactRefreshEncoding.pointer;
+    const encoding = { ...compactRefreshEncoding, pointer, pointerBytes: utf8Bytes(pointer) };
+    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, requestBytes(pointer) - baseTokens, ctx, outputTokens, windowCeiling);
     if (!budget) {
       warn(ctx,
         `Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window ` +
@@ -934,18 +955,18 @@ export default function (pi: ExtensionAPI) {
     const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, requested output ${outputTokens}, ` +
       `safety ${budget.safetyTokens}, window ${budget.contextWindow}`;
     let availableContent = budget.availableTokens;
-    let bounded = compactRefreshContent(compactRefresh, availableContent, compactRefreshEncoding);
+    let bounded = compactRefreshContent(compactRefresh, availableContent, encoding);
     while (bounded) {
       const excess = requestBytes(bounded.content) - baseTokens - budget.availableTokens;
       if (excess <= 0) break;
       availableContent = Math.min(availableContent, bounded.deliveredTokens) - excess;
-      if (availableContent < compactRefreshEncoding.pointerBytes) {
-        bounded = requestBytes(compactRefreshEncoding.pointer) <= baseTokens + budget.availableTokens
-          ? { content: compactRefreshEncoding.pointer, deliveredTokens: compactRefreshEncoding.pointerBytes, omitted: true }
+      if (availableContent < encoding.pointerBytes) {
+        bounded = requestBytes(encoding.pointer) <= baseTokens + budget.availableTokens
+          ? { content: encoding.pointer, deliveredTokens: encoding.pointerBytes, omitted: true }
           : undefined;
         break;
       }
-      bounded = compactRefreshContent(compactRefresh, availableContent, compactRefreshEncoding);
+      bounded = compactRefreshContent(compactRefresh, availableContent, encoding);
     }
     if (!bounded) {
       warn(ctx,

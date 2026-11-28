@@ -315,6 +315,9 @@ Whenever the digest is incomplete, this approved containment keeps the prefix an
 Compaction shares that same generation ownership and cancellation - a stale or superseded compaction cannot deliver - but is deliberately different from startup delivery: a persistent full custom message would refill the context Pi just reduced and would itself enter a later summarization span, and an automatic retry may have no new `before_agent_start` to await.
 The extension captures the active compaction reserve from `session_before_compact`, runs the ordinary `compact` source through the same generation machinery, and stores its bounded output as a custom entry that does not participate in model context, never through an optionless `sendMessage`.
 An intentionally ineligible or cancelled result clears the refresh and writes no refresh entry; an eligible failed or empty digest retains a fallback pointer and emits a warning.
+Pi compaction preflight propagates the digest exit status so a failed partial digest uses the fallback.
+A read-only lock verdict stays mandatory in truncated and pointer-only delivery.
+If the verdict and pointer exceed the budget, the extension suppresses the refresh and warns the operator.
 If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
 The extension generates the refresh once per compaction and reuses it ephemerally for later prompts, tool continuations, and overflow retries.
 Delivery neither queues a continuation nor accumulates in session history.

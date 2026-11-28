@@ -1008,10 +1008,11 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
   cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$fixture/.pi/extensions/"
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" \
     "$ROOT/.pi/extensions/lib/fm-sessionstart-supervisor.mjs" "$fixture/.pi/extensions/lib/"
-  cp "$ROOT/bin/fm-operational-input.sh" "$fixture/bin/"
-  cat > "$fixture/bin/fm-sessionstart-run.sh" <<'SH'
+  git init -q "$fixture"
+  : > "$fixture/AGENTS.md"
+  cp "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-gate-refuse-lib,fm-primary-scope-lib,fm-session-lock-lib,fm-hook-host-lib,fm-cursor-lib,fm-omp-process-lib}.sh "$fixture/bin/"
+  cat > "$fixture/bin/fm-session-start.sh" <<'SH'
 #!/usr/bin/env bash
-[ ! -f "$FM_HOME/state/ineligible" ] || exit 3
 if [ -f "$FM_HOME/state/failed" ]; then
   printf '%s' 'partial digest'
   exit 1
@@ -1019,6 +1020,11 @@ fi
 printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
 printf 'COMPACT_REFRESH_CURRENT_INSTRUCTIONS\n'
 head -c 260000 /dev/zero | tr '\0' D
+if [ -f "$FM_HOME/state/competing-primary" ]; then
+  printf '\n%s\n' '●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED' \
+    '●  Operate read-only until this resolves - do not spawn, steer, merge, or' \
+    '●  otherwise mutate fleet state from this session.'
+fi
 SH
   for script in fm-turnend-guard.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh; do
     cat > "$fixture/bin/$script" <<'SH'
@@ -1032,6 +1038,9 @@ SH
     FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" \
     PI_FIXTURE_ENTRY="$(command -v pi || true)" node --input-type=module 2>&1 <<'JS'
 import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
+delete process.env.NO_MISTAKES_GATE;
+process.env.FM_GATE_REFUSE_BYPASS = "0";
 import { writeFileSync, unlinkSync } from "node:fs";
 
 function makePi() {
@@ -1428,7 +1437,7 @@ if (!(await providerRequest(restored, contextCtx))) {
   throw new Error("tree navigation did not restore the selected branch's refresh");
 }
 
-writeFileSync(`${process.env.FM_HOME}/state/ineligible`, "");
+process.env.NO_MISTAKES_GATE = "1";
 await first.handlers.get("session_compact")({}, sessionCtx);
 if (first.entries.length !== 1) throw new Error("ineligible compaction persisted refresh state");
 if (await providerRequest(first, contextCtx)) {
@@ -1437,7 +1446,7 @@ if (await providerRequest(first, contextCtx)) {
 if (await decideWarm({ action: "warm" }, contextCtx)) {
   throw new Error("cache warming changed after the refresh was cleared");
 }
-unlinkSync(`${process.env.FM_HOME}/state/ineligible`);
+delete process.env.NO_MISTAKES_GATE;
 
 for (const reason of ["reload", "resume", "fork"]) {
   for (const tail of [[], [{ type: "custom", customType: first.entries[0].customType, data: { version: 1 } }]]) {
@@ -1454,6 +1463,10 @@ for (const reason of ["reload", "resume", "fork"]) {
 }
 
 writeFileSync(`${process.env.FM_HOME}/state/failed`, "");
+const ordinary = spawnSync(`${process.env.FM_HOME}/bin/fm-sessionstart-run.sh`, ["--source", "compact"], { encoding: "utf8" });
+if (ordinary.status !== 0 || ordinary.stdout !== "partial digest") {
+  throw new Error("ordinary compact hook lost its always-zero behavior");
+}
 const notices = [];
 await first.handlers.get("session_compact")({}, {
   ...sessionCtx, hasUI: true, ui: { notify: (...args) => notices.push(args) },
@@ -1471,6 +1484,29 @@ if (!fallback?.includes("/AGENTS.md completely") ||
   throw new Error("eligible failure lost its model-readable fallback");
 }
 unlinkSync(`${process.env.FM_HOME}/state/failed`);
+writeFileSync(`${process.env.FM_HOME}/state/competing-primary`, "");
+await first.handlers.get("session_compact")({}, sessionCtx);
+const lockVerdict = [
+  "●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED",
+  "●  Operate read-only until this resolves - do not spawn, steer, merge, or",
+  "●  otherwise mutate fleet state from this session.",
+].join("\n");
+const lockPointer = tight.replace("POST-COMPACTION", lockVerdict + "\n\nPOST-COMPACTION");
+const lockLimit = Buffer.byteLength(JSON.stringify({
+  ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: lockPointer }],
+})) + 1024;
+const lockCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: lockLimit } };
+if (await providerRequest(first, lockCtx) !== lockPointer) {
+  throw new Error("pointer-only delivery lost the exact competing-primary verdict");
+}
+if (await providerRequest(first, { ...lockCtx, model: { ...lockCtx.model, contextWindow: lockLimit - 1 } })) {
+  throw new Error("refresh was delivered when its mandatory lock verdict could not fit");
+}
+const lockTruncated = await providerRequest(first, contextCtx);
+if (!lockTruncated?.includes(lockVerdict) || !lockTruncated.includes("REFRESH TRUNCATED")) {
+  throw new Error("truncation displaced the competing-primary verdict");
+}
+unlinkSync(`${process.env.FM_HOME}/state/competing-primary`);
 first.api.appendEntry = () => { throw new Error("refresh write failed"); };
 stderrNotices.length = 0;
 await first.handlers.get("session_compact")({}, sessionCtx);
