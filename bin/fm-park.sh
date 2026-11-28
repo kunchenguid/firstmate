@@ -768,11 +768,14 @@ release_due() {  # <id>
 # allocation held the project lock). A copy the record already names and this task claims is reused,
 # so a retry after a failure takes no second slot.
 slot_reacquire() {  # <id>
-  local id=$1 meta project branch head wt lock fresh=0 why=''
+  local id=$1 meta project branch head wt lock fresh=0 why='' pool_root get_root=()
   meta="$STATE/$id.meta"
   project=$(fm_meta_get "$meta" project)
   branch=$(fm_meta_get "$meta" branch)
   [ -n "$branch" ] || branch="fm/$id"
+  pool_root=$(fm_treehouse_spawn_root "$FM_HOME") \
+    || { echo "could not resolve which Treehouse pool this home's clone of $project uses"; return 1; }
+  [ -z "$pool_root" ] || get_root=(--root "$pool_root")
   head=$(record_get "$id" head)
   [ -n "$project" ] && [ -d "$project" ] || { echo "the project $project is missing"; return 1; }
   lock=$(fm_treehouse_project_lock_path "$project") \
@@ -781,7 +784,7 @@ slot_reacquire() {  # <id>
   wt=$(fm_meta_get "$meta" worktree)
   fm_treehouse_slot_owner_state "$wt" "$id"
   if ! fm_treehouse_pool_slot "$project" "$wt" || [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ]; then
-    if ! wt=$( (cd "$project" && fm_run_timed "$ACTION_SECS" treehouse get --lease --lease-holder "$id") 2>"$PARK_TMP/get.err"); then
+    if ! wt=$( (cd "$project" && fm_run_timed "$ACTION_SECS" treehouse get --lease --lease-holder "$id" "${get_root[@]}") 2>"$PARK_TMP/get.err"); then
       lock_drop "$lock"
       echo "no pool slot could be leased: $(tail -1 "$PARK_TMP/get.err" 2>/dev/null)"
       return 2

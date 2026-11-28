@@ -896,6 +896,23 @@ test_released_copy_returns_to_the_pool_and_resumes_in_a_new_one() {
   pass "with config/park-release-slot a parked lane returns its slot, and review activity relaunches its worker in a new copy on the same branch"
 }
 
+test_resume_in_a_secondmate_home_leases_from_the_spawn_pool() {
+  local w later parent pool out
+  later=$(date -u -v+1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
+  w=$(release_world release-secondmate "$GH_URL")
+  parent="$TMP_ROOT/release-secondmate-parent"
+  mkdir -p "$parent/state" "$parent/config"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" > "$w/.fm-secondmate-parent"
+  pool="$TMP_ROOT/release-secondmate-pools/fm-secondmate/$(printf '%s' "$(cd "$w" && pwd -P)" | git hash-object --stdin)"
+  gh_fixture "$w/gh.1.json"
+  out=$(TREEHOUSE_ROOT="$TMP_ROOT/release-secondmate-pools" run_park "$w" park lane 2>&1) || fail "secondmate: park failed: $out"
+  gh_fixture "$w/gh.1.json" comments="[{\"author\":{\"login\":\"carol\",\"__typename\":\"User\"},\"createdAt\":\"$later\",\"updatedAt\":\"$later\"}]"
+  TREEHOUSE_ROOT="$TMP_ROOT/release-secondmate-pools" tick_and_report "$w" release-secondmate >/dev/null
+  grep -qx "get --lease --lease-holder lane --root $pool" "$w/treehouse.log" \
+    || fail "secondmate: the resume did not lease from the home's pool: $(cat "$w/treehouse.log")"
+  pass "a resume in a secondmate home leases from that home's own Treehouse pool"
+}
+
 test_release_keeps_the_task_record_parseable_for_the_merge_poll() {
   local w
   w=$(release_world release-pr-identity "$GH_URL")
@@ -1475,6 +1492,7 @@ fm_test_run \
   test_edited_comment_beyond_first_hundred_triggers_relaunch \
   test_behind_base_does_not_relaunch \
   test_released_copy_returns_to_the_pool_and_resumes_in_a_new_one \
+  test_resume_in_a_secondmate_home_leases_from_the_spawn_pool \
   test_release_keeps_the_task_record_parseable_for_the_merge_poll \
   test_interrupted_release_resumes_in_a_new_copy \
   test_release_flag_off_keeps_the_copy \
