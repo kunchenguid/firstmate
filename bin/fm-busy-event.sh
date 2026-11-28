@@ -129,6 +129,7 @@ fi
 
 REC=$(fm_busy_record_path "$STATE" "$ID")
 GEN_FILE=$(fm_busy_gen_path "$STATE" "$ID")
+TURN_START=$(fm_busy_turn_start_path "$STATE" "$ID")
 LOCK="$REC.lock"
 
 # Portable mtime in epoch seconds. macOS (BSD) stat uses `-f <fmt>`; Linux (GNU)
@@ -216,7 +217,7 @@ if [ "$CMD" = arm ]; then
   lock_acquire || exit 1
   {
     printf '%s\n' "$GEN" > "$GEN_FILE.tmp.$$" && mv -f "$GEN_FILE.tmp.$$" "$GEN_FILE" \
-      && write_record "$GEN" 1 && rm -f "$STATE/$ID.progress" && clear_stream_incarnation
+      && touch "$TURN_START" && write_record "$GEN" 1 && rm -f "$STATE/$ID.progress" && clear_stream_incarnation
   } || { lock_release; umask "$old_umask"; echo "error: arm failed for $ID" >&2; exit 1; }
   lock_release
   umask "$old_umask"
@@ -239,7 +240,7 @@ fi
 lock_acquire || { umask "$old_umask"; exit 1; }
 CURRENT=$(fm_busy_current_gen "$STATE" "$ID") || {
   if [ "$CMD" = retire ] && [ ! -e "$GEN_FILE" ] && [ ! -L "$GEN_FILE" ]; then
-    if ! { rm -f "$REC" "$STATE/$ID.progress" && clear_stream_incarnation; }; then
+    if ! { rm -f "$REC" "$TURN_START" "$STATE/$ID.progress" && clear_stream_incarnation; }; then
       lock_release
       umask "$old_umask"
       echo "error: busy-state retirement failed for $ID" >&2
@@ -264,7 +265,7 @@ if [ "$GEN" != "$CURRENT" ]; then
   exit 1
 fi
 if [ "$CMD" = retire ]; then
-  if ! { rm -f "$GEN_FILE" "$REC" "$STATE/$ID.progress" && clear_stream_incarnation; }; then
+  if ! { rm -f "$GEN_FILE" "$REC" "$TURN_START" "$STATE/$ID.progress" && clear_stream_incarnation; }; then
     lock_release
     umask "$old_umask"
     echo "error: busy-state retirement failed for $ID" >&2
@@ -336,6 +337,14 @@ if [ -f "$REC" ]; then
       esac
       ;;
   esac
+fi
+if [ "$NEW_STATE" = busy ]; then
+  touch "$TURN_START" || {
+    lock_release
+    umask "$old_umask"
+    echo "error: turn-start record failed for $ID" >&2
+    exit 1
+  }
 fi
 write_record "$GEN" $((OLD_SEQ + 1)) || {
   lock_release
