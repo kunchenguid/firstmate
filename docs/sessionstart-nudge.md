@@ -321,6 +321,8 @@ Delivery neither queues a continuation nor accumulates in session history.
 The selected model's context window sets the outer budget.
 The extension reserves the larger of Pi's effective compaction reserve and the request's output allowance, using the selected model's maximum output when the request allowance is unavailable.
 Provider requests that reference server-held history omit the refresh because that history is unavailable to the budget.
+Anthropic requests with declared fallbacks use the smallest verified destination window.
+The provider hook accounts for the added message and content fields when sizing a refresh or pointer.
 Pi's cache-warming decision hook stops replays while a refresh is active because it cannot identify the exact bounded refresh from the original request.
 For supported payload formats, the extension replaces a request-local slot at `before_provider_request` using the prompt, messages, and tool declarations visible to that handler.
 Provider handlers that run afterward can still change the payload beyond that measurement.

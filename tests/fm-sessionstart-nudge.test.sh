@@ -1153,7 +1153,7 @@ if (!expanded || Buffer.byteLength(refresh) - Buffer.byteLength(expanded) < 1800
 }
 const geminiPrompt = "G".repeat(25000);
 const geminiCtx = {
-  ...contextCtx, model: { ...contextCtx.model, api: "google-generative-ai", provider: "local", id: "wide" },
+  ...contextCtx, model: { ...contextCtx.model, api: "mistral-conversations", provider: "local", id: "wide" },
   sessionManager: { buildSessionProjection() {} }, getSystemPrompt: () => geminiPrompt,
 };
 const geminiTools = first.api.getAllTools();
@@ -1309,6 +1309,60 @@ const fallbackContent = fallbackOutput?.messages.at(-1)?.content;
 if (!fallbackContent?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
     Buffer.byteLength(fallbackContent) + 25000 + 24000 + Math.ceil(65536 * 0.05) > 65536) {
   throw new Error("context fallback did not reserve the selected model's maximum output");
+}
+for (const api of ["google-generative-ai", "google-vertex"]) {
+  const ctx = { ...contextCtx, model: { ...contextCtx.model, api } };
+  const stage = await first.handlers.get("context")(contextEvent, ctx);
+  const slot = stage.messages.at(-1).content;
+  const config = {
+    systemInstruction: "F".repeat(16000), maxOutputTokens: 8192,
+    tools: [{ functionDeclarations: [{ name: "read", description: "T".repeat(12000) }] }],
+    abortSignal: new AbortController().signal,
+  };
+  const result = await providerHook({ payload: {
+    model: ctx.model.id, config, contents: [{ role: "user", parts: [{ text: slot }] }],
+  } }, ctx);
+  const delivered = result?.contents[0]?.parts[0]?.text;
+  if (!delivered?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+      Buffer.byteLength(delivered) + 16000 + 12000 + 8192 > 65536 ||
+      result.config.abortSignal !== config.abortSignal) {
+    throw new Error(`${api} did not budget the finalized prompt, tools, and output`);
+  }
+}
+const anthropicModel = { ...contextCtx.model, api: "anthropic-messages", provider: "local" };
+const anthropicCtx = {
+  ...contextCtx, model: anthropicModel,
+  modelRegistry: { find(provider, id) {
+    return provider === "local" && id === "smaller" ?
+      { ...anthropicModel, id, contextWindow: 32000 } : undefined;
+  } },
+};
+const getAnthropicRefresh = async (fallback) => {
+  const stage = await first.handlers.get("context")(contextEvent, anthropicCtx);
+  const result = await providerHook({ payload: {
+    model: anthropicModel.id, max_tokens: 8192, fallbacks: [{ model: fallback }],
+    messages: [
+      { role: "assistant", content: [{ type: "tool_use", input: { file_id: "invoice-123" } }] },
+      { role: "user", content: stage.messages.at(-1).content },
+    ],
+  } }, anthropicCtx);
+  return result.messages[1]?.content;
+};
+const smaller = await getAnthropicRefresh("smaller");
+if (!smaller?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") || Buffer.byteLength(smaller) + 8192 > 32000) {
+  throw new Error("Anthropic refresh ignored the smaller fallback or mistook tool data for media");
+}
+if (await getAnthropicRefresh("unverified") || !stderrNotices.at(-1)?.includes("headroom unavailable")) {
+  throw new Error("unverified Anthropic fallback did not suppress the refresh");
+}
+
+const payloadFrame = Buffer.byteLength("rolesystemcontentroleusercontentroleusercontent");
+const tightLimit = 4000 + Buffer.byteLength(contextEvent.messages[0].content) +
+  Buffer.byteLength(tight) + payloadFrame + 1024;
+const exact = { ...contextCtx, model: { ...contextCtx.model, contextWindow: tightLimit } };
+if (!(await providerRequest(first, exact))?.includes("/AGENTS.md completely") ||
+    await providerRequest(first, { ...exact, model: { ...exact.model, contextWindow: tightLimit - 1 } })) {
+  throw new Error("tight pointer did not respect the combined limit including message framing");
 }
 const inactiveTools = { get description() { throw new Error("inactive payload was measured"); } };
 if (await providerHook({ payload: { input: "ordinary request", tools: inactiveTools } }, responsesCtx)) {

@@ -564,21 +564,15 @@ function hasUnmeasurableContext(item: unknown, depth = 0): boolean {
   if (depth >= 64) return true;
   if (Array.isArray(item)) return item.some((value) => hasUnmeasurableContext(value, depth + 1));
   const part = item as Record<string, unknown>;
-  const remoteUrl = (value: unknown): boolean => typeof value === "string" && value.length > 0 &&
-    !value.startsWith("data:");
-  const source = part.source as Record<string, unknown> | undefined;
-  const imageUrl = part.image_url as { url?: unknown } | string | undefined;
-  const file = part.file as { file_id?: unknown; file_url?: unknown } | undefined;
-  return unmeasurableContentTypes.has(String(part.type)) || Boolean(part.file_id || file?.file_id) ||
-    remoteUrl(part.file_url) || remoteUrl(file?.file_url) ||
-    remoteUrl(typeof imageUrl === "string" ? imageUrl : imageUrl?.url) ||
-    remoteUrl(part.audio_url) || remoteUrl(part.video_url) ||
-    Boolean(source?.file_id || (source?.type === "url" && source.url)) ||
-    Object.values(part).some((value) => hasUnmeasurableContext(value, depth + 1));
+  if (unmeasurableContentTypes.has(String(part.type)) || part.inlineData || part.fileData) return true;
+  return Object.entries(part).some(([key, value]) =>
+    !(part.type === "tool_use" && key === "input") &&
+    key !== "functionCall" && hasUnmeasurableContext(value, depth + 1));
 }
 
-type ProviderMessage = { role?: string; content?: string | { type: string; text?: string }[] };
-const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages"]);
+type ProviderTextBlock = { text?: string };
+type ProviderMessage = { role?: string; content?: string | ProviderTextBlock[]; parts?: ProviderTextBlock[] };
+const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages", "google-generative-ai", "google-vertex"]);
 
 async function refreshDestination(model: ExtensionContext["model"]): Promise<string | undefined> {
   if (!model || model.api === "pi-virtual") return;
@@ -685,12 +679,14 @@ function compactRefreshBudget(
   pointerBytes: number,
   ctx: ExtensionContext,
   outputTokens: number,
+  windowCeiling = Infinity,
 ): Omit<CompactRefreshBudget, "deliveredTokens" | "omitted"> | undefined {
   const validWindow = (window: unknown): window is number =>
     typeof window === "number" && Number.isFinite(window) && window > 0;
   const selectedWindow = ctx.model?.contextWindow;
-  const contextWindow = validWindow(selectedWindow) ? selectedWindow : ctx.getContextUsage?.()?.contextWindow;
-  if (!validWindow(contextWindow)) return undefined;
+  const window = validWindow(selectedWindow) ? selectedWindow : ctx.getContextUsage?.()?.contextWindow;
+  if (!validWindow(window)) return undefined;
+  const contextWindow = Math.min(window, windowCeiling);
   const settings = pi.getSettings?.();
   const model = ctx.model;
   const compaction = settings?.compaction;
@@ -911,7 +907,7 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  const measureRefresh = (baseTokens: number, ctx: ExtensionContext, outputTokens = ctx.model?.maxTokens ?? 0) => {
+  const measureRefresh = (baseTokens: number, ctx: ExtensionContext, outputTokens = ctx.model?.maxTokens ?? 0, windowCeiling = Infinity) => {
     if (!compactRefresh) return;
     if (!compactRefreshEncoding) {
       try {
@@ -927,7 +923,7 @@ export default function (pi: ExtensionAPI) {
         return undefined;
       }
     }
-    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, compactRefreshEncoding.pointerBytes, ctx, outputTokens);
+    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, compactRefreshEncoding.pointerBytes, ctx, outputTokens, windowCeiling);
     if (!budget) {
       warn(ctx,
         `Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window ` +
@@ -1029,13 +1025,17 @@ export default function (pi: ExtensionAPI) {
     const expected = staged;
     staged = false;
     const payload = event.payload as {
-      model?: string; messages?: ProviderMessage[]; input?: ProviderMessage[] | string;
+      model?: string; messages?: ProviderMessage[]; input?: ProviderMessage[] | string; contents?: ProviderMessage[];
+      config?: { systemInstruction?: unknown; tools?: unknown; maxOutputTokens?: number; cachedContent?: unknown; responseSchema?: unknown; responseJsonSchema?: unknown };
+      fallbacks?: { model?: string }[];
       system?: unknown; instructions?: unknown; tools?: unknown; previous_response_id?: unknown; conversation?: unknown;
       max_tokens?: number; max_completion_tokens?: number; max_output_tokens?: number;
       prompt?: unknown; functions?: unknown; response_format?: unknown; prediction?: unknown;
       text?: { format?: unknown };
     } | undefined;
-    const field = Array.isArray(payload?.messages) ? "messages" : "input";
+    const google = ctx.model?.api === "google-generative-ai" || ctx.model?.api === "google-vertex";
+    const field = google ? "contents" : Array.isArray(payload?.messages) ? "messages" : "input";
+    const blockField = google ? "parts" : "content";
     const messages = payload?.[field];
     // Earlier third-party handlers can relocate the slot. Replacement stays at user priority.
     const rewrite = (items: ProviderMessage[] | string, replacement: string) => {
@@ -1053,10 +1053,10 @@ export default function (pi: ExtensionAPI) {
         return { found, rewritten };
       }
       const rewritten = items.flatMap((message) => {
-        const original = message.content;
+        const original = message[blockField];
         if (typeof original === "string" && original.includes(refreshMarker)) {
           const content = rewriteText(original, message.role === "user");
-          return content ? [{ ...message, content }] : [];
+          return content ? [{ ...message, [blockField]: content }] : [];
         }
         if (!Array.isArray(original) || !original.some((block) => block?.text?.includes(refreshMarker))) return [message];
         const content = original.flatMap((block) => {
@@ -1064,20 +1064,22 @@ export default function (pi: ExtensionAPI) {
           const text = rewriteText(block.text, message.role === "user");
           return text ? [{ ...block, text }] : [];
         });
-        return content.length ? [{ ...message, content }] : [];
+        return content.length ? [{ ...message, [blockField]: content }] : [];
       });
       return { found, rewritten };
     };
     const input = typeof messages === "string" || Array.isArray(messages) ? messages : [];
     const { found, rewritten } = rewrite(input, "");
-    const displaced = typeof input !== "string" && input.some((message) =>
-      typeof message.content === "string" ? message.content.includes(refreshMarker) :
-        Array.isArray(message.content) && message.content.some((block) => block?.text?.includes(refreshMarker)));
+    const displaced = typeof input !== "string" && input.some((message) => {
+      const blocks = message[blockField];
+      return typeof blocks === "string" ? blocks.includes(refreshMarker) :
+        Array.isArray(blocks) && blocks.some((block) => block?.text?.includes(refreshMarker));
+    });
     if (!found && !displaced && !expected) return;
     const scrub = (value: unknown): unknown => {
       if (typeof value === "string") return value.replaceAll(refreshMarker, "");
       if (Array.isArray(value)) return value.map(scrub);
-      if (value && typeof value === "object") {
+      if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
         return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, scrub(item)]));
       }
       return value;
@@ -1086,7 +1088,8 @@ export default function (pi: ExtensionAPI) {
     if (!compactRefresh) return cleaned;
     const baseTokens = providerContentBytes([
       cleaned?.messages, cleaned?.input, cleaned?.system, cleaned?.instructions, cleaned?.tools,
-      cleaned?.functions, cleaned?.response_format, cleaned?.text?.format, cleaned?.prediction,
+      cleaned?.functions, cleaned?.response_format, cleaned?.text?.format, cleaned?.prediction, cleaned?.contents,
+      cleaned?.config?.systemInstruction, cleaned?.config?.tools, cleaned?.config?.responseSchema, cleaned?.config?.responseJsonSchema,
     ]);
     if (!found || !payload) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because its staged content was unavailable ` +
@@ -1096,16 +1099,36 @@ export default function (pi: ExtensionAPI) {
     const refresh = compactRefresh;
     const destination = await refreshDestination(ctx.model);
     if (compactRefresh !== refresh) return cleaned;
+    let windowCeiling = Infinity;
+    if (payload.fallbacks != null) {
+      const model = ctx.model;
+      if (model?.api !== "anthropic-messages" || !Array.isArray(payload.fallbacks)) {
+        windowCeiling = 0;
+      } else {
+        for (const entry of payload.fallbacks) {
+          const fallback = typeof entry?.model === "string" ? ctx.modelRegistry?.find(model.provider, entry.model) : undefined;
+          if (!fallback || fallback.api !== model.api || !Number.isFinite(fallback.contextWindow) || fallback.contextWindow <= 0) {
+            windowCeiling = 0;
+            break;
+          }
+          windowCeiling = Math.min(windowCeiling, fallback.contextWindow);
+        }
+      }
+    }
     if (!destination || payload.model !== destination || payload.previous_response_id || payload.conversation ||
-        payload.prompt || hasUnmeasurableContext([payload.messages, payload.input, payload.system, payload.prediction])) {
+        payload.prompt || payload.config?.cachedContent || windowCeiling === 0 ||
+        hasUnmeasurableContext([payload.messages, payload.input, payload.system, payload.prediction,
+          payload.contents, payload.config?.systemInstruction])) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
         `(measured base ${baseTokens} bytes, observed ${refresh.observedBytes} refresh bytes, delivered 0 bytes, window unavailable, headroom unavailable). ${readInstructions}`);
       return cleaned;
     }
-    const requested = [payload.max_tokens, payload.max_completion_tokens, payload.max_output_tokens]
+    const requested = [payload.max_tokens, payload.max_completion_tokens, payload.max_output_tokens, payload.config?.maxOutputTokens]
       .filter((limit): limit is number => typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0);
     const outputTokens = requested.length ? Math.max(...requested) : (ctx.model?.maxTokens ?? 0);
-    const content = measureRefresh(baseTokens, ctx, outputTokens);
+    const framed = scrub(rewrite(input, "x").rewritten);
+    const framingBytes = providerContentBytes(framed) - providerContentBytes(cleaned?.[field]) - 1;
+    const content = measureRefresh(baseTokens + Math.max(0, framingBytes), ctx, outputTokens, windowCeiling);
     return content ? { ...cleaned, [field]: scrub(rewrite(input, content).rewritten) } : cleaned;
   });
   pi.on("model_select", () => {
