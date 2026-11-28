@@ -118,8 +118,9 @@
 #   The capability probe is the one other exit: 1 for an unsupported source.
 #
 # Record: every resolution that reached the API (clear, ambiguous, escalate, or
-#   error after the request) appends one JSON line to $FM_HOME/state/
-#   dispatch-resolve.jsonl: ts, task (the <id> of data/<id>/brief.md, else
+#   error after the request) appends one JSON line to <state>/
+#   dispatch-resolve.jsonl, where <state> is FM_STATE_OVERRIDE, else
+#   $FM_HOME/state: ts, task (the <id> of <data>/<id>/brief.md, else
 #   null), project, status, rule, rule_when (first 60 characters), confidence,
 #   probabilities, fallback_rule when taken, and, when clear, profile_source
 #   (the rule or "default" that supplied the profile) and profile (harness,
@@ -486,7 +487,7 @@ done < <(jq -r '
 
 RULE_COUNT=$(jq -r '(.rules // []) | length' "$RULES")
 
-RECORD_PATH="$FM_HOME/state/dispatch-resolve.jsonl"
+RECORD_PATH="${FM_STATE_OVERRIDE:-$FM_HOME/state}/dispatch-resolve.jsonl"
 record_resolution() {
   local line
   line=$(jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg task "$TASK_ID" --arg project "$PROJECT" --argjson r "$1" '

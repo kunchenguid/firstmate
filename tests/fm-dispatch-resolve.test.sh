@@ -2082,6 +2082,9 @@ RECORD="$HOME_DIR/state/dispatch-resolve.jsonl"
 TASK_BRIEF="$HOME_DIR/data/pager-fix/brief.md"
 mkdir -p "$(dirname "$TASK_BRIEF")"
 cp "$BRIEF" "$TASK_BRIEF"
+LONG_WHEN='A simple bug fix with a stated root cause and a one-line reproduction in the test suite.'
+jq --arg w "$LONG_WHEN" '.rules[3].when = $w' "$BASE_RULES" > "$RULES"
+EXPECTED_WHEN='A simple bug fix with a stated root cause and a one-line rep'
 reset_log
 rm -rf "$RECORD"
 write_response "$RESPONSE" rule_4 0.9
@@ -2095,7 +2098,7 @@ assert_equals 'pager-fix' "$(jq -r .task <<<"$record")" "record names the task i
 assert_equals 'pager' "$(jq -r .project <<<"$record")" "record names the project"
 assert_equals 'clear' "$(jq -r .status <<<"$record")" "record holds the status"
 assert_equals 'rule_4' "$(jq -r .rule <<<"$record")" "record holds the matched rule"
-assert_equals 'A simple bug fix with a stated root cause.' "$(jq -r .rule_when <<<"$record")" "record holds the rule when excerpt"
+assert_equals "$EXPECTED_WHEN" "$(jq -r .rule_when <<<"$record")" "record holds the 60-character rule when excerpt"
 assert_equals '0.9' "$(jq -r .confidence <<<"$record")" "record holds the confidence"
 assert_equals '0.96' "$(jq -r .probabilities.rule_4 <<<"$record")" "record holds the probabilities"
 assert_equals 'cursor cursor-grok-4.6-medium' "$(jq -r '.profile | "\(.harness) \(.model)"' <<<"$record")" "record holds the chosen profile"
@@ -2161,8 +2164,20 @@ record=$(cat "$RECORD")
 assert_equals 'error' "$(jq -r .status <<<"$record")" "a late error is recorded as error"
 assert_equals 'rule_4' "$(jq -r .rule <<<"$record")" "an error after a valid answer keeps the chosen rule"
 assert_equals '0.9' "$(jq -r .confidence <<<"$record")" "an error after a valid answer keeps the confidence"
-assert_equals "$(jq -r '.rules[3].when[0:60]' "$RULES")" "$(jq -r .rule_when <<<"$record")" "an error after a valid answer keeps the rule text"
+assert_equals "$EXPECTED_WHEN" "$(jq -r .rule_when <<<"$record")" "an error after a valid answer keeps the 60-character rule text"
 
+STATE_ALT="$TMP_ROOT/alt-state"
+reset_log
+rm -rf "$RECORD" "$STATE_ALT"
+write_response "$RESPONSE" rule_4 0.9
+pushd "$HOME_DIR" >/dev/null || exit
+FM_STATE_OVERRIDE=$STATE_ALT TYPESAFE_API_KEY=$KEY run code out err data/pager-fix/brief.md --project pager
+popd >/dev/null || exit
+expect_code 0 "$code" "a state override resolution exits 0"
+assert_equals 1 "$(wc -l < "$STATE_ALT/dispatch-resolve.jsonl" | tr -d ' ')" "the record goes to FM_STATE_OVERRIDE"
+[ ! -e "$RECORD" ] || fail "no record under the home state when FM_STATE_OVERRIDE is set"
+
+cp "$BASE_RULES" "$RULES"
 rm -rf "$RECORD" "$HOME_DIR/.env"
 reset_log
 run code out err "$BRIEF" --project pager
