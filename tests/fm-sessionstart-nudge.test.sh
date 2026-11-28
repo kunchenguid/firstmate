@@ -1027,7 +1027,7 @@ SH
 
   out=$(EXT="$fixture/.pi/extensions/fm-primary-turnend-guard.ts" \
     FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" \
-    node --input-type=module 2>&1 <<'JS'
+    PI_FIXTURE_ENTRY="$(command -v pi || true)" node --input-type=module 2>&1 <<'JS'
 import { pathToFileURL } from "node:url";
 import { writeFileSync, unlinkSync } from "node:fs";
 
@@ -1081,7 +1081,7 @@ await first.handlers.get("session_compact")({}, sessionCtx);
 if (first.sent.length !== 0) throw new Error("session_compact queued or persisted a model message");
 if (first.entries.length !== 1) throw new Error(`expected one durable refresh entry, got ${first.entries.length}`);
 const contextCtx = {
-  model: { api: "openai-completions", contextWindow: 65536 },
+  model: { api: "openai-completions", id: "local-model", contextWindow: 65536 },
   hasUI: false,
 };
 const contextEvent = { messages: [{ role: "user", content: "next prompt 🚀" }] };
@@ -1095,7 +1095,7 @@ async function providerRequest(fixture, ctx, finalPrompt = "S".repeat(4000), too
     { role: "user", content: slot.content },
   ];
   const result = await fixture.handlers.get("before_provider_request")({
-    payload: { messages, tools },
+    payload: { model: ctx.model?.id, messages, tools },
   }, ctx);
   if (!result || result.messages.some((message) => message.content === slot.content)) {
     throw new Error("provider hook left the staging slot in the request");
@@ -1170,7 +1170,7 @@ const coalesced = { role: "user", content: [
   { type: "text", text: marker },
 ] };
 const providerHook = first.handlers.get("before_provider_request");
-const coalescedResult = await providerHook({ payload: { messages: [coalesced] } }, contextCtx);
+const coalescedResult = await providerHook({ payload: { model: contextCtx.model.id, messages: [coalesced] } }, contextCtx);
 const blocks = coalescedResult.messages[0].content;
 if (blocks.length !== 2 || blocks[0].text !== "preserved user text" ||
     !blocks[1].text.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") || JSON.stringify(blocks).includes(marker)) {
@@ -1178,7 +1178,7 @@ if (blocks.length !== 2 || blocks[0].text !== "preserved user text" ||
 }
 const responsesCtx = { ...contextCtx, model: { ...contextCtx.model, api: "openai-responses" } };
 await first.handlers.get("context")(contextEvent, responsesCtx);
-const flattened = await providerHook({ payload: { input: `original\n${marker}\n${marker}` } }, responsesCtx);
+const flattened = await providerHook({ payload: { model: responsesCtx.model.id, input: `original\n${marker}\n${marker}` } }, responsesCtx);
 if (!flattened.input.startsWith("original\n") || flattened.input.includes(marker) ||
     flattened.input.split("COMPACT_REFRESH_CURRENT_INSTRUCTIONS").length !== 2) {
   throw new Error("Responses string input did not replace the marker exactly once");
@@ -1189,20 +1189,54 @@ if (moved.input !== "ordinary" || moved.instructions !== "keep " ||
     !stderrNotices.at(-1)?.includes("staged content was unavailable")) {
   throw new Error("moved Responses marker was not scrubbed and reported");
 }
-const azureCtx = {
-  ...contextCtx, model: { ...contextCtx.model, api: "azure-openai-responses", id: "catalog", maxTokens: 8192 },
-};
-await first.handlers.get("context")(contextEvent, azureCtx);
-const azure = await providerHook({
-  payload: { model: "deployment", input: marker, instructions: "P".repeat(4000), max_output_tokens: 8192 },
-}, azureCtx);
-if (!azure?.input.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
-    Buffer.byteLength(azure.input) + 4000 + 8192 + Math.ceil(65536 * 0.05) > 65536) {
-  throw new Error("Azure deployment did not receive an output-budgeted refresh");
+const originalArg = process.argv[1];
+const originalDeploymentMap = process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP;
+if (process.env.PI_FIXTURE_ENTRY) process.argv[1] = process.env.PI_FIXTURE_ENTRY;
+process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP = "catalog=deployment";
+for (const api of ["azure-openai-responses", "openai-completions"]) {
+  const azureCtx = {
+    ...contextCtx, model: { ...contextCtx.model, api, provider: "azure", id: "catalog", maxTokens: 8192 },
+  };
+  const getAzureResponse = async (model) => {
+    await first.handlers.get("context")(contextEvent, azureCtx);
+    const payload = api === "azure-openai-responses"
+      ? { model, input: marker, instructions: "P".repeat(4000), max_output_tokens: 8192 }
+      : { model, max_completion_tokens: 8192, messages: [
+          { role: "system", content: "P".repeat(4000) },
+          { role: "user", content: marker },
+        ] };
+    const response = await providerHook({ payload }, azureCtx);
+    return response.input ?? response.messages.find((message) => message.role === "user")?.content;
+  };
+  if (await getAzureResponse("unrelated")) throw new Error("unverified Azure deployment received a refresh");
+  const azure = await getAzureResponse("deployment");
+  if (process.env.PI_FIXTURE_ENTRY && (!azure.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+      Buffer.byteLength(azure) + 4000 + 8192 + Math.ceil(65536 * 0.05) > 65536)) {
+    throw new Error("resolved Azure deployment did not receive an output-budgeted refresh");
+  }
+}
+process.argv[1] = originalArg;
+if (originalDeploymentMap === undefined) delete process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP;
+else process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP = originalDeploymentMap;
+
+await first.handlers.get("context")(contextEvent, contextCtx);
+const displacedRole = await providerHook({ payload: {
+  model: contextCtx.model.id, messages: [{ role: "developer", content: `keep ${marker}` }],
+} }, contextCtx);
+if (displacedRole.messages[0].content !== "keep " ||
+    !stderrNotices.at(-1)?.includes("staged content was unavailable")) {
+  throw new Error("displaced marker elevated the refresh or was not reported");
+}
+await first.handlers.get("context")(contextEvent, responsesCtx);
+const savedPrompt = await providerHook({ payload: {
+  model: responsesCtx.model.id, input: `original\n${marker}`, prompt: { id: "saved-template" },
+} }, responsesCtx);
+if (savedPrompt.input !== "original\n" || !stderrNotices.at(-1)?.includes("headroom unavailable")) {
+  throw new Error("server-held prompt did not suppress the refresh");
 }
 await first.handlers.get("context")(contextEvent, responsesCtx);
 const conversation = await providerHook({
-  payload: { input: `original\n${marker}`, conversation: { id: "stored-history" } },
+  payload: { model: responsesCtx.model.id, input: `original\n${marker}`, conversation: { id: "stored-history" } },
 }, responsesCtx);
 if (conversation.input !== "original\n" || conversation.conversation.id !== "stored-history" ||
     !stderrNotices.at(-1)?.includes("window unavailable, headroom unavailable")) {

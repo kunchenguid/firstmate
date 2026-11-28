@@ -1,8 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { findPackageJSON } from "node:module";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   classifyFirstmateCurrentOperationalText,
@@ -556,6 +557,26 @@ function providerContentBytes(value: unknown): number {
 type ProviderMessage = { role?: string; content?: string | { type: string; text?: string }[] };
 const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages"]);
 
+async function refreshDestination(model: ExtensionContext["model"]): Promise<string | undefined> {
+  if (!model || model.api === "pi-virtual") return;
+  if (model.api !== "azure-openai-responses" && !(model.provider === "azure" && model.api === "openai-completions")) {
+    return model.id;
+  }
+  try {
+    const resolver = await import("@earendil-works/pi-ai/api/azure-openai-config").catch(async () => {
+      const manifest = findPackageJSON("@earendil-works/pi-ai", pathToFileURL(realpathSync(process.argv[1])));
+      if (!manifest) return undefined;
+      const entry = JSON.parse(readFileSync(manifest, "utf8")).exports?.["./api/*"]?.import;
+      if (typeof entry !== "string") return undefined;
+      return import(pathToFileURL(resolve(dirname(manifest), entry.replace("*", "azure-openai-config"))).href);
+    });
+    return resolver?.resolveDeploymentName(model);
+  } catch {
+    return undefined;
+  }
+}
+
+
 function warnCompactRefresh(ctx: { hasUI: boolean; ui: { notify(message: string, level: "warning"): void } }, notice: string): void {
   if (ctx.hasUI) ctx.ui.notify(notice, "warning");
   else console.error(notice);
@@ -963,23 +984,28 @@ export default function (pi: ExtensionAPI) {
   });
 
   // Measure the payload at this handler. Later provider handlers can still mutate it.
-  pi.on("before_provider_request", (event, ctx) => {
+  pi.on("before_provider_request", async (event, ctx) => {
     const expected = staged;
     staged = false;
     const payload = event.payload as {
       model?: string; messages?: ProviderMessage[]; input?: ProviderMessage[] | string;
       system?: unknown; instructions?: unknown; tools?: unknown; previous_response_id?: unknown; conversation?: unknown;
       max_tokens?: number; max_completion_tokens?: number; max_output_tokens?: number;
+      prompt?: unknown; functions?: unknown; response_format?: unknown; prediction?: unknown;
+      text?: { format?: unknown };
     } | undefined;
     const field = Array.isArray(payload?.messages) ? "messages" : "input";
     const messages = payload?.[field];
     const rewrite = (items: ProviderMessage[] | string, replacement: string) => {
       let found = false;
-      const rewriteText = (value: string): string => value.split(refreshMarker).map((part, index) => {
-        if (index === 0 || found) return part;
-        found = true;
-        return replacement + part;
-      }).join("");
+      const rewriteText = (value: string, userSlot = true): string => {
+        if (!userSlot) return value.replaceAll(refreshMarker, "");
+        return value.split(refreshMarker).map((part, index) => {
+          if (index === 0 || found) return part;
+          found = true;
+          return replacement + part;
+        }).join("");
+      };
       if (typeof items === "string") {
         const rewritten = rewriteText(items);
         return { found, rewritten };
@@ -987,13 +1013,13 @@ export default function (pi: ExtensionAPI) {
       const rewritten = items.flatMap((message) => {
         const original = message.content;
         if (typeof original === "string" && original.includes(refreshMarker)) {
-          const content = rewriteText(original);
+          const content = rewriteText(original, message.role === "user");
           return content ? [{ ...message, content }] : [];
         }
         if (!Array.isArray(original) || !original.some((block) => block?.text?.includes(refreshMarker))) return [message];
         const content = original.flatMap((block) => {
           if (!block?.text?.includes(refreshMarker)) return [block];
-          const text = rewriteText(block.text);
+          const text = rewriteText(block.text, message.role === "user");
           return text ? [{ ...block, text }] : [];
         });
         return content.length ? [{ ...message, content }] : [];
@@ -1002,7 +1028,10 @@ export default function (pi: ExtensionAPI) {
     };
     const input = typeof messages === "string" || Array.isArray(messages) ? messages : [];
     const { found, rewritten } = rewrite(input, "");
-    if (!found && !(expected && compactRefresh)) return;
+    const displaced = typeof input !== "string" && input.some((message) =>
+      typeof message.content === "string" ? message.content.includes(refreshMarker) :
+        Array.isArray(message.content) && message.content.some((block) => block?.text?.includes(refreshMarker)));
+    if (!found && !displaced && !expected) return;
     const scrub = (value: unknown): unknown => {
       if (typeof value === "string") return value.replaceAll(refreshMarker, "");
       if (Array.isArray(value)) return value.map(scrub);
@@ -1011,19 +1040,29 @@ export default function (pi: ExtensionAPI) {
       }
       return value;
     };
-    const cleaned = payload ? scrub(found ? { ...payload, [field]: rewritten } : payload) as typeof payload : undefined;
+    const cleaned = payload ? scrub(found || displaced ? { ...payload, [field]: rewritten } : payload) as typeof payload : undefined;
     if (!compactRefresh) return cleaned;
-    const baseTokens = providerContentBytes(cleaned?.[field]) + providerContentBytes(cleaned?.system) +
-      providerContentBytes(cleaned?.instructions) + providerContentBytes(cleaned?.tools);
+    const baseTokens = providerContentBytes([
+      cleaned?.messages, cleaned?.input, cleaned?.system, cleaned?.instructions, cleaned?.tools,
+      cleaned?.functions, cleaned?.response_format, cleaned?.text?.format, cleaned?.prediction,
+    ]);
     if (!found || !payload) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because its staged content was unavailable ` +
         `(measured base ${baseTokens} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
       return cleaned;
     }
-    const model = ctx.model;
-    const mismatchedModel = model?.api !== "azure-openai-responses" &&
-      payload.model && model?.id && payload.model !== model.id;
-    if (payload.previous_response_id || payload.conversation || mismatchedModel) {
+    const refresh = compactRefresh;
+    const destination = await refreshDestination(ctx.model);
+    if (compactRefresh !== refresh) return cleaned;
+    const remoteItem = (item: unknown): boolean => {
+      if (!item || typeof item !== "object") return false;
+      const part = item as { type?: string; file_id?: string; file_url?: string; content?: unknown };
+      return part.type === "item_reference" ||
+        ((part.type === "input_file" || part.type === "file") && Boolean(part.file_id || part.file_url)) ||
+        (Array.isArray(part.content) && part.content.some(remoteItem));
+    };
+    if (!destination || payload.model !== destination || payload.previous_response_id || payload.conversation ||
+        payload.prompt || (Array.isArray(input) && input.some(remoteItem))) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
         `(measured base ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`);
       return cleaned;
