@@ -316,10 +316,13 @@ Compaction shares that same generation ownership and cancellation - a stale or s
 The extension captures the active compaction reserve from `session_before_compact`, runs the ordinary `compact` source through the same generation machinery, and stores its bounded output as a custom entry that does not participate in model context, never through an optionless `sendMessage`.
 An intentionally ineligible or cancelled result clears the refresh and writes no refresh entry; an eligible failed or empty digest retains a fallback pointer and emits a warning.
 If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
-Every later provider request receives that refresh ephemerally through Pi's request-context events, including an overflow retry, so delivery neither queues a continuation nor accumulates in session history.
+The extension generates the refresh once per compaction and reuses it ephemerally for later prompts, tool continuations, and overflow retries.
+Delivery neither queues a continuation nor accumulates in session history.
 The selected model's context window and effective compaction reserve set the outer budget.
-Pi stages a request-local slot and budgets the refresh at `before_provider_request` using the final prompt, messages, and tool declarations.
-The extension suppresses refreshes when the request format or routed model window cannot be established.
+For supported payload formats, the extension replaces a request-local slot at `before_provider_request` using the prompt, messages, and tool declarations visible to that handler.
+Provider handlers that run afterward can still change the payload beyond that measurement.
+Other provider formats use bounded injection in Pi’s context events for directly selected models.
+The extension suppresses refreshes when the routed model window cannot be established.
 On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
 The extension sizes each delivered refresh against a UTF-8 byte count, a valid upper bound on its token count since every token encodes at least one byte.
 Base context is estimated the same way: a UTF-8 byte sum of the rebuilt messages, effective system prompt, and active tool definitions.

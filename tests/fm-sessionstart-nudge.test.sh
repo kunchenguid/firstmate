@@ -1151,6 +1151,36 @@ const expanded = await providerRequest(first, contextCtx, "forced".repeat(2000),
 if (!expanded || Buffer.byteLength(refresh) - Buffer.byteLength(expanded) < 18000) {
   throw new Error("refresh budget excluded the effective provider prompt or tools");
 }
+const geminiCtx = {
+  ...contextCtx, model: { ...contextCtx.model, api: "google-generative-ai" },
+  sessionManager: { buildSessionProjection() {} }, getSystemPrompt: () => "effective",
+};
+const gemini = await first.handlers.get("context_with_system")({
+  messages: [{ role: "system", content: "effective" }, ...contextEvent.messages],
+}, geminiCtx);
+if (!gemini?.messages.at(-1).content.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS")) {
+  throw new Error("provider without a payload adapter lost its bounded context refresh");
+}
+const staged = await first.handlers.get("context")(contextEvent, contextCtx);
+const marker = staged.messages.at(-1).content;
+const coalesced = { role: "user", content: [
+  { type: "text", text: "preserved user text" },
+  { type: "text", text: marker },
+  { type: "text", text: marker },
+] };
+const providerHook = first.handlers.get("before_provider_request");
+const coalescedResult = await providerHook({ payload: { messages: [coalesced] } }, contextCtx);
+const blocks = coalescedResult.messages[0].content;
+if (blocks.length !== 2 || blocks[0].text !== "preserved user text" ||
+    !blocks[1].text.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") || JSON.stringify(blocks).includes(marker)) {
+  throw new Error("provider hook leaked or duplicated a coalesced refresh marker");
+}
+await first.handlers.get("context")(contextEvent, warningCtx);
+await providerHook({ payload: { messages: contextEvent.messages } }, warningCtx);
+if (!budgetNotices.at(-1)?.[0].includes("staged content was unavailable")) {
+  throw new Error("lost refresh marker did not produce a measured warning");
+}
+
 const routedCtx = { ...warningCtx, model: { api: "pi-virtual", contextWindow: 131072 } };
 if (await providerRequest(first, routedCtx) ||
     !budgetNotices.at(-1)?.[0].includes("routed model window (catalog window 131072")) {
