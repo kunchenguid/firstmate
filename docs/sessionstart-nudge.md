@@ -322,6 +322,7 @@ The selected model's context window and effective compaction reserve set the out
 For supported payload formats, the extension replaces a request-local slot at `before_provider_request` using the prompt, messages, and tool declarations visible to that handler.
 Provider handlers that run afterward can still change the payload beyond that measurement.
 Other provider formats use bounded injection in Pi’s context events for directly selected models.
+The fallback measures the transcript available at that event, and later context handlers can change it beyond that measurement.
 The extension suppresses refreshes when the routed model window cannot be established.
 On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
 The extension sizes each delivered refresh against a UTF-8 byte count, a valid upper bound on its token count since every token encodes at least one byte.

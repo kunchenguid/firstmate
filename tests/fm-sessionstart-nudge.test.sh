@@ -1151,12 +1151,13 @@ const expanded = await providerRequest(first, contextCtx, "forced".repeat(2000),
 if (!expanded || Buffer.byteLength(refresh) - Buffer.byteLength(expanded) < 18000) {
   throw new Error("refresh budget excluded the effective provider prompt or tools");
 }
+const geminiPrompt = "G".repeat(25000);
 const geminiCtx = {
-  ...contextCtx, model: { ...contextCtx.model, api: "google-generative-ai" },
-  sessionManager: { buildSessionProjection() {} }, getSystemPrompt: () => "effective",
+  ...contextCtx, model: { ...contextCtx.model, api: "google-generative-ai", provider: "local", id: "wide" },
+  sessionManager: { buildSessionProjection() {} }, getSystemPrompt: () => geminiPrompt,
 };
 const gemini = await first.handlers.get("context_with_system")({
-  messages: [{ role: "system", content: "effective" }, ...contextEvent.messages],
+  messages: [{ role: "system", content: geminiPrompt }, ...contextEvent.messages],
 }, geminiCtx);
 if (!gemini?.messages.at(-1).content.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS")) {
   throw new Error("provider without a payload adapter lost its bounded context refresh");
@@ -1174,6 +1175,17 @@ const blocks = coalescedResult.messages[0].content;
 if (blocks.length !== 2 || blocks[0].text !== "preserved user text" ||
     !blocks[1].text.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") || JSON.stringify(blocks).includes(marker)) {
   throw new Error("provider hook leaked or duplicated a coalesced refresh marker");
+}
+const responsesCtx = { ...contextCtx, model: { ...contextCtx.model, api: "openai-responses" } };
+await first.handlers.get("context")(contextEvent, responsesCtx);
+const flattened = await providerHook({ payload: { input: `original\n${marker}\n${marker}` } }, responsesCtx);
+if (!flattened.input.startsWith("original\n") || flattened.input.includes(marker) ||
+    flattened.input.split("COMPACT_REFRESH_CURRENT_INSTRUCTIONS").length !== 2) {
+  throw new Error("Responses string input did not replace the marker exactly once");
+}
+const inactiveTools = { get description() { throw new Error("inactive payload was measured"); } };
+if (await providerHook({ payload: { input: "ordinary request", tools: inactiveTools } }, responsesCtx)) {
+  throw new Error("inactive Responses payload was rewritten");
 }
 await first.handlers.get("context")(contextEvent, warningCtx);
 await providerHook({ payload: { messages: contextEvent.messages } }, warningCtx);

@@ -915,12 +915,13 @@ export default function (pi: ExtensionAPI) {
     display: false,
     timestamp: Date.now(),
   });
+  // For unsupported payload formats, measure at the context event. Later context handlers can still change it.
   const contextFallback = <T,>(messages: T[], ctx: ExtensionContext, includesSystem: boolean) => {
-    const prompt = ctx.getSystemPrompt?.();
+    const prompt = includesSystem ? undefined : ctx.getSystemPrompt?.();
     const active = includesSystem ? [] : pi.getActiveTools();
     const tools = includesSystem ? [] : pi.getAllTools().filter((tool) => active.includes(tool.name));
     const bytes = providerContentBytes(messages) + providerContentBytes(prompt) + providerContentBytes(tools);
-    if (typeof prompt !== "string" || tools.length !== active.length) {
+    if (!includesSystem && (typeof prompt !== "string" || tools.length !== active.length)) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the prompt or tools are unavailable ` +
         `(measured base ${bytes} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
       return;
@@ -959,18 +960,22 @@ export default function (pi: ExtensionAPI) {
     const expected = staged;
     staged = false;
     const payload = event.payload as {
-      model?: string; messages?: ProviderMessage[]; input?: ProviderMessage[];
+      model?: string; messages?: ProviderMessage[]; input?: ProviderMessage[] | string;
       system?: unknown; instructions?: unknown; tools?: unknown; previous_response_id?: unknown;
     } | undefined;
     const field = Array.isArray(payload?.messages) ? "messages" : "input";
     const messages = payload?.[field];
-    const rewrite = (items: ProviderMessage[], replacement: string) => {
+    const rewrite = (items: ProviderMessage[] | string, replacement: string) => {
       let found = false;
       const rewriteText = (value: string): string => value.split(refreshMarker).map((part, index) => {
         if (index === 0 || found) return part;
         found = true;
         return replacement + part;
       }).join("");
+      if (typeof items === "string") {
+        const rewritten = rewriteText(items);
+        return { found, rewritten };
+      }
       const rewritten = items.flatMap((message) => {
         const original = message.content;
         if (typeof original === "string" && original.includes(refreshMarker)) {
@@ -987,22 +992,24 @@ export default function (pi: ExtensionAPI) {
       });
       return { found, rewritten };
     };
-    const { found, rewritten } = rewrite(Array.isArray(messages) ? messages : [], "");
+    const input = typeof messages === "string" || Array.isArray(messages) ? messages : [];
+    const { found, rewritten } = rewrite(input, "");
+    if (!found && !(expected && compactRefresh)) return;
+    if (found && payload && !compactRefresh) return { ...payload, [field]: rewritten };
     const baseTokens = providerContentBytes(rewritten) + providerContentBytes(payload?.system) +
       providerContentBytes(payload?.instructions) + providerContentBytes(payload?.tools);
-    if (!found || !payload || !Array.isArray(messages)) {
+    if (!found || !payload) {
       if (expected && compactRefresh) warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because its staged content was unavailable ` +
         `(measured base ${baseTokens} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
       return;
     }
-    if (!compactRefresh) return { ...payload, [field]: rewritten };
     if (payload.previous_response_id || (payload.model && ctx.model?.id && payload.model !== ctx.model.id)) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
         `(measured base ${baseTokens} bytes, window unavailable, headroom unavailable). ${readInstructions}`);
       return { ...payload, [field]: rewritten };
     }
     const content = measureRefresh(baseTokens, ctx);
-    return { ...payload, [field]: content ? rewrite(messages, content).rewritten : rewritten };
+    return { ...payload, [field]: content ? rewrite(input, content).rewritten : rewritten };
   });
   pi.on("model_select", () => {
     compactRefreshNotice = "";
