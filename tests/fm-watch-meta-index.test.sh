@@ -3,10 +3,10 @@
 # index (bin/fm-backend.sh fm_backend_meta_index_build / _lookup).
 #
 # A home with ~75 records made every per-window lookup rescan every meta, so one
-# watcher cycle outlasted the liveness grace and every re-arm refused the live
-# watcher as stale. The library cases pin that an indexed lookup returns what a
-# scan returns, falls back to the scan whenever the snapshot no longer matches
-# the home, and answers a hit without reading any other meta.
+# watcher cycle outlasted the liveness grace. The cases pin that an indexed
+# lookup returns what a scan returns, falls back to the scan whenever the
+# snapshot no longer matches the home, and answers a hit without reading any
+# other meta.
 set -u
 
 # shellcheck source=tests/wake-helpers.sh
@@ -16,14 +16,11 @@ set -u
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-classify-lib.sh"
 
-WATCH="$ROOT/bin/fm-watch.sh"
 TMP_ROOT=$(fm_test_tmproot fm-watch-meta-index-tests)
 
 BLOCKER_PID=
-WATCH_PID=
 cleanup() {
   [ -z "$BLOCKER_PID" ] || kill "$BLOCKER_PID" 2>/dev/null || true
-  [ -z "$WATCH_PID" ] || kill "$WATCH_PID" 2>/dev/null || true
   fm_test_cleanup
 }
 trap cleanup EXIT
