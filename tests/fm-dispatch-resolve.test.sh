@@ -2103,6 +2103,20 @@ assert_not_contains "$record" 'off-by-one' "record holds no brief text"
 assert_not_contains "$record" "$KEY" "record holds no key"
 assert_not_contains "$record" 'SECRET-WHY-TEXT' "record holds no rule why text"
 
+reset_log
+rm -rf "$RECORD"
+write_response "$RESPONSE" rule_4 0.9
+FM_DATA_OVERRIDE=$TMP_ROOT/custom-records TYPESAFE_API_KEY=$KEY run code out err "$TMP_ROOT/custom-records/pager-fix/brief.md" --project pager
+assert_equals 'pager-fix' "$(jq -r .task "$RECORD")" "a brief under an FM_DATA_OVERRIDE outside a data directory records its task id"
+
+reset_log
+rm -rf "$RECORD"
+write_response "$RESPONSE" rule_4 0.9
+pushd "$HOME_DIR/data/pager-fix" >/dev/null || exit
+TYPESAFE_API_KEY=$KEY run code out err brief.md --project pager
+popd >/dev/null || exit
+assert_equals 'pager-fix' "$(jq -r .task "$RECORD")" "a relative brief.md run inside the task directory records its task id"
+
 cp "$RULES" "$RULES.bak"
 cp "$FLOOR_RULES" "$RULES"
 reset_log

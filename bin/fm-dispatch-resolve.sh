@@ -489,10 +489,10 @@ RULE_COUNT=$(jq -r '(.rules // []) | length' "$RULES")
 RECORD_PATH="$FM_HOME/state/dispatch-resolve.jsonl"
 record_resolution() {
   local line
-  line=$(jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg brief "$BRIEF" --arg project "$PROJECT" --argjson r "$1" '
+  line=$(jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg task "$TASK_ID" --arg project "$PROJECT" --argjson r "$1" '
     {
       ts: $ts,
-      task: ($brief | capture("(^|/)data/(?<id>[^/]+)/brief\\.md$").id? // null),
+      task: (if $task == "" then null else $task end),
       project: $project,
       status: $r.status,
       rule: ($r.rule // null),
