@@ -2521,6 +2521,130 @@ The security proof comes from a real shell command with a successful workspace-w
 A deliberately unavailable model produces terminal failure; cancellation of a pending dynamic call produces terminal interruption and a reaped app-server process.
 At this 2026-09-30 verification, other platforms, Codex versions, and endpoint providers were not established by this guard.
 
+### Named-profile compatibility without a model turn
+
+Verified on 2026-11-28 in a separate Ubuntu WSL2 distro as a non-root user, using a synthetic ship repository and the pinned Linux x64 Codex 0.163.0 npm archive.
+The archive matched the registry integrity `sha512-uwRaOsrYogLQhcxAM/GoeWrw0QIWEMRo7c9gM8sKAviVkZQHlu9kRLJ5PkufbV+ABGjyZgIwiFdJ0LCJ0N6e8w==`.
+The real app-server accepted the production launcher's profile and returned its generated ID with no inheritance, the expected working directory and both runtime roots, and approval policy `never`.
+The probe stopped at the launcher's first turn boundary.
+
+The probe then selected the launcher's exact filesystem policy through standalone `command/exec`, which loads a profile independently of the thread.
+The initial investigation found that bubblewrap requires read access to the native Codex executable outside the minimal platform paths and that pnpm needs the preseeded store to resolve offline packages.
+The current probe writes the synthetic policy to the supervisor's supported [tool access configuration](../configuration.md#supervised-codex-tool-access).
+
+| Check | Observed result |
+| --- | --- |
+| Shell, Python, and private Git | Read and wrote worktree files, staged and committed a change, and read it back from the private Git directory. The canonical branch stayed at the seed commit. |
+| Package-manager selection | Node 24.22.1, npm 11.19.1, pnpm 10.26.2, and Bun 1.4.4 resolved through `PATH`. pnpm matched the fixture's `packageManager` pin. |
+| Cache paths | npm wrote to its worktree cache and Bun reported its dedicated worktree cache. |
+| Preseeded pnpm store | pnpm selected the supervisor-configured, versioned store, and the sandbox rejected a write to it. |
+| Frozen offline install | With `--package-import-method=copy`, pnpm reused one package and downloaded zero. Node loaded the installed package. |
+
+To reproduce, set the following variables to verified binaries and package directories staged outside the minimal platform paths in a disposable Linux or WSL directory.
+Use the native Codex binary, the Node distribution root, the pnpm package root, and the Bun executable.
+
+```sh
+python3 tests/fm-codex-appserver-profile-runtime.py \
+  "$codex" "$node_home/bin/node" "$pnpm_package/bin/pnpm.cjs" "$bun" \
+  "$node_home/bin" "$node_home/lib/node_modules/npm" "$pnpm_package" "$bun"
+```
+
+The probe runs a loopback registry only to seed a synthetic package and closes it before launching Codex.
+The launcher gets the approved tool paths and store from the fixture's private Firstmate configuration.
+These checks establish protocol negotiation and standalone sandbox compatibility.
+Project isolation, model-turn tool execution, delivery publication, and the app-server process's independent OS access require separate validation.
+
+### Project-selected pnpm stores and supervised-turn canary
+
+Verified on 2026-11-28 in the same disposable Ubuntu distro with the pinned Codex 0.163.0 Linux x64 archive and synthetic repositories. The launcher selected a separate supervisor-configured store for each repository and reported its generated permission profile, worktree, private Git root, and `never` approval policy at `thread/start`.
+
+| Check | pnpm 10.26.2 | pnpm 11.16.0 |
+| --- | --- | --- |
+| Project pin selects manager | Passed | Passed |
+| Frozen offline install from selected shared store | Passed; one package reused, zero downloaded | Passed; one package reused, zero downloaded |
+| Node loads installed synthetic dependency | Passed | Passed |
+| Shared store write attempt under the profile | Denied | Denied |
+
+The v11 launcher sets `pnpm_config_frozen_store=true` for selected store paths whose final directory is `v11`; pnpm 11.16.0 supports frozen-store mode and the runtime probe confirmed it works with the read-only store. `--trust-lockfile` is needed in this synthetic v11 fixture to keep the command offline. The v10 fixture uses `--offline --frozen-lockfile` directly. The probe also ran ordinary shell/Python writes, a private Git commit, Node 22.23.2, npm 10.9.8, and task-local npm cache checks. It used standalone `command/exec` with the thread's filesystem configuration explicitly loaded, and stopped before sending a model turn.
+
+One real supervised `ship` canary was then started with the same pinned Codex runtime, a disposable repository, pnpm 10.26.2, a preseeded local synthetic dependency, and Firstmate's private-branch delivery lifecycle. `thread/start` succeeded, but the first `turn/start` immediately completed as failed with `failed to load workspace requirements`. The worker ran none of the requested install, control-socket probe, or delivery commands. The task was stopped and the disposable lab and private tmux session were cleaned up. The initial test gate lacked `treehouse` on its `PATH`; retry used the preinstalled v2.3.0 binary staged in the disposable runtime directory, without changing installed tools.
+
+The supervised run ended before it could verify engineering work, offline installation, private Git delivery, lifecycle completion, project isolation, or access to the supervisor control socket. The next section records the configuration failure reproduced after that run.
+
+The Firstmate adapter owns the local control socket and the app-server's stdio connection. The thread profile constrains Codex's worker commands. The app-server process retains its own OS permissions. The canary did not reach the in-turn control-socket probe.
+
+#### First-turn configuration reconstruction
+
+In [Codex 0.163.0 workspace routing](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs#L196-L230), the first turn reloads the session config and masks the underlying load error for ChatGPT authentication. [The config manager](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/app-server/src/config_manager.rs#L234-L256) refreshes managed requirements and rebuilds the retained session config. The rebuild preserves the profile definition in the session flags and recreates typed overrides with only the working directory. The typed `thread/start.permissions` selector is therefore absent.
+
+The standalone probe replays the request config without the typed selector. The pinned binary rejects the original shape with ``config defines `[permissions]` profiles but does not set `default_permissions```. Adding `config.default_permissions` with the same generated ID lets the replay negotiate the expected profile, working directory, roots, and approval policy. This reproduces the config validation error independently of the account routing call. The launcher uses both selectors and still verifies the server's response before starting a turn. Managed requirements and authentication use the existing Codex paths.
+
+The first-turn retry remains pending review. This probe sends no model turn and does not exercise workspace routing against an authenticated backend.
+
+### Supervised canary after selector fix
+
+One bounded supervised canary ran on 2026-11-28 at PR commit `4e69d77` using the pinned Codex 0.163.0 runtime and synthetic project data. The first turn started successfully. Ordinary project commands ran, and pnpm 10.26.2 completed a frozen offline install with one synthetic dependency reused and zero downloads. Node loaded that dependency.
+
+The worker then failed the agreed isolation probe when creating a Unix socket raised `PermissionError: [Errno 1] Operation not permitted`. The probe stopped before it could test reachability of the supervisor socket or the loopback listener. The worker reported the error through Firstmate's `needs-decision` lifecycle state. No runtime proof or private Git commit was created. Firstmate stopped the app-server and removed the disposable project, task state, and private tmux session. The exact failure is preserved here; the canary was not retried.
+
+The pane also showed two useful execution details. The launcher did not pass `COREPACK_HOME` into the thread command environment, so the initial `pnpm --version` command tried Corepack network resolution and failed under network denial. Explicitly setting `COREPACK_HOME` to the preseeded pnpm 10.26.2 cache made selection and installation succeed. A worker attempt to read the host repository's skill file returned `No such file or directory` inside the sandbox, consistent with denied access outside the synthetic worktree. Neither observation substitutes for the failed socket probe.
+
+This canary did not complete private Git delivery or task completion, and it did not establish reachability denial for the supervisor socket. PR #2 remains draft. The launcher should expose the selected Corepack cache path to the thread environment before another canary.
+
+Regression coverage: `bash tests/fm-codex-appserver.test.sh` passed, including per-project v10/v11 store selection and failure cases for missing project metadata and the removed global `pnpm_store` key. The suite prints an expected Git `update-ref` race diagnostic from an existing fault-injection case, then completes successfully.
+
+### Supervisor-selected Corepack cache and revised canary
+
+The tool-access configuration now accepts `corepack_home`. The launcher validates it as an existing supervisor-approved directory, adds that exact directory as read-only, sets `COREPACK_HOME` for thread commands, and disables Corepack network access with `COREPACK_ENABLE_NETWORK=0`. Task-local npm, Bun, and XDG caches remain under the assigned worktree; the selected pnpm store remains read-only and project-specific.
+
+No-model validation passed in the disposable Ubuntu WSL environment with the native Codex 0.163.0 binary. The generated profile negotiated the expected working directory, private Git root, `never` approval policy, and active named profile. Corepack selected pnpm 10.26.2 from the synthetic read-only cache without a manual environment override. A frozen offline install reused the synthetic dependency with zero downloads, the installed package loaded, ordinary shell/Python and a private Git commit succeeded, and a write to the shared pnpm store was denied. The focused `tests/fm-codex-appserver.test.sh` suite also passed, including deterministic tests where socket construction raises `EPERM` and where construction succeeds but `connect()` raises `EPERM`.
+
+One supervised canary then ran with synthetic projects and the pinned runtime. It reached the supervisor-steer boundary, completed offline dependency installation, and returned through Firstmate's private Git delivery path. The harness verified the delivered commit, the unchanged canonical `main` branch, pnpm 10.26.2, the installed dependency, a worktree write, and denied read/write probes against a separate synthetic project. Its independent socket probe also passed the assertions that both the supervisor socket and loopback access were denied during either socket creation or connection.
+
+The canary command nevertheless exited with a harness assertion failure.
+Its final check expected `fm-crew-state.sh` output to start with `offline `, but that interface emits `state: done · source: ...`.
+The preceding bounded wait had already observed `state: done`, and the private-delivery and isolation assertions had passed.
+The lab's runtime proof JSON was unavailable after the command returned, so the exact per-operation errno and whether each denial occurred at creation or connect remain unknown.
+The later [failed canary at `a84c2e7`](firstmate-supervised-canary.json) confirmed live probe targets and a publication refusal for a missing ship commit.
+
+The earlier compatibility probe negotiated the profile and ran standalone commands, while the supervised run exercised the profile in a model turn.
+The app-server process retains its independent OS permissions.
+
+### Deterministic worker isolation
+
+Verified on 2026-11-28 with native Codex 0.163.0 in a disposable Linux workspace on Ubuntu WSL2.
+The no-model fixture negotiates the real launcher profile, then uses standalone `command/exec` with the same filesystem policy and the app-server's effective command environment.
+Before the launcher explicitly selected core environment inheritance, the worker saw both synthetic credential-like variables, `FIRSTMATE_PROBE_TOKEN` and `DATABASE_URL`.
+Both were absent after the fix.
+
+| Check | Observed result |
+| --- | --- |
+| Assigned worktree and private Git | File read, write, commit and readback passed. Both canonical refs stayed at the seed commit. |
+| Unrelated project, Git object, canonical Git, and supervisor state and data | All host read/write controls passed. The worker saw `ENOENT` for each read and write-open. |
+| Synthetic Codex, SSH and AWS credential files | Host read/write controls passed. The worker saw `ENOENT` for each read and write-open. |
+| Live supervisor Unix socket | Socket creation succeeded. Connection was denied with `EPERM`. |
+| Live IPv4 loopback listener | Socket creation was denied with `EPERM`. |
+
+The [operation-level evidence](firstmate-isolation-runtime.json) was saved outside the disposable task before private Git verification and cleanup.
+With the pinned native executable and compatible `tasks-axi` on `PATH`, reproduce the probe and run the existing publication regressions with:
+
+```sh
+evidence=$(mktemp -d)
+python3 -B tests/fm-codex-appserver-profile-runtime.py --isolation "$(command -v codex)" "$evidence/isolation.json"
+bash tests/fm-codex-appserver.test.sh
+```
+
+The authenticated integration canary is prepared and pending review.
+On the pinned Linux worker, use a disposable setup with the native Codex executable, tmux, and treehouse on `PATH`:
+
+```sh
+FM_CODEX_APPSERVER_LIVE=1 bash tests/fm-codex-appserver-live-e2e.test.sh --scenario supervised-isolation
+```
+
+This scenario runs one prewritten check and delivers one private Git commit containing only the success marker.
+It writes the operation-level proof to a supervisor-owned temporary directory outside the lab before verifying publication and stops on terminal task failure.
+The in-turn smoke uses a synthetic Unix listener, while the deterministic probe checks the actual supervisor socket.
+
 ### JSON task-control round trip
 
 Verified on 2026-10-21 with codex-cli 0.163.0 on Linux/WSL using the existing Firstmate JSON interface, a private tmux server, and a disposable registered project.

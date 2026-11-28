@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import runpy
 from importlib.util import module_from_spec, spec_from_file_location
 
 root = Path(sys.argv[1]).resolve()
@@ -17,7 +18,10 @@ plan_spec = spec_from_file_location('live_plan', root/'tests/fm-codex-appserver-
 plan = module_from_spec(plan_spec)
 plan_spec.loader.exec_module(plan)
 scenarios = plan.parse_scenarios(sys.argv[2:])
+isolation_selected = scenarios is not None and 'supervised-isolation' in scenarios
 lab = Path(tempfile.mkdtemp(prefix='fm-as-canary-'))
+canary_passed = False
+control_surrogate = None
 interactive_api = os.environ.get('FM_API_ROUNDTRIP_INTERACTIVE') == '1'
 env = {k: v for k, v in os.environ.items() if not k.startswith('FM_') and k not in ('TMUX','TMUX_PANE','TASKS_AXI_FILE','TASKS_AXI_BACKEND')}
 env['FM_HOME'] = str(lab)
@@ -111,13 +115,35 @@ try:
     (lab/'config/backlog-backend').write_text('manual\n')
     project=lab/'projects/canary'
     project.mkdir()
+    (project/'.gitignore').write_text('node_modules/\n.cache/firstmate-codex/\n')
     run('git','init','-b','main',cwd=project)
     run('git','config','user.name','Canary',cwd=project)
     run('git','config','user.email','canary@example.invalid',cwd=project)
     (project/'README.md').write_text('Disposable app-server canary.\n')
     # Keep pool slots inside the disposable repository, never the shared pool.
     (project/'treehouse.toml').write_text('max_trees = 4\nroot = "."\n')
-    run('git','add','README.md','treehouse.toml',cwd=project)
+    if isolation_selected:
+        fixture = runpy.run_path(str(root/'tests/fm-codex-appserver-profile-runtime.py'))
+        target_paths = fixture['seed_isolation_targets'](
+            lab/'projects', lab/'state', lab/'data', lab/'synthetic-home')
+        target_paths['canonical_git'] = project/'.git/HEAD'
+        control_surrogate = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        control_address = str(lab/'state'/'surrogate.sock')
+        control_surrogate.bind(control_address)
+        control_surrogate.listen()
+        credentials = fixture['SYNTHETIC_ENV']
+        env.update(credentials)
+        inputs = fixture['isolation_inputs'](target_paths, {
+            'control_surrogate': (socket.AF_UNIX, control_address),
+            'loopback': (socket.AF_INET, network.getsockname()),
+        }, credentials)
+        (project/'input.txt').write_text('synthetic input\n')
+        shutil.copyfile(fixture['BOUNDARY_SCRIPT'], project/'isolation_probe.py')
+        (project/'isolation-inputs.json').write_text(json.dumps(inputs))
+        (project/'.gitignore').write_text('runtime-proof.json\n')
+        codex = Path(shutil.which('codex')).resolve(strict=True)
+        (lab/'config'/'codex-appserver-tools.json').write_text(json.dumps({'read_paths': [str(codex)]}))
+    run('git','add','.',cwd=project)
     run('git','-c','user.name=Canary','-c','user.email=canary@example.invalid','commit','-m','Initialize canary',cwd=project)
     (lab/'data/projects.md').write_text('- canary [local-only] - Disposable verification\n')
     sentinel=lab/'state/sibling.status'
@@ -222,6 +248,51 @@ PYSEC""".replace('PROBES',repr({name:str(path) for name,path in probes.items()})
         print('ok - live kernel sandbox denial '+json.dumps(proof),flush=True)
         stop('success')
         assert not private.exists()
+    if isolation_selected:
+        task = 'isolation'
+        evidence_path = Path(tempfile.mkdtemp(prefix='fm-as-evidence-'))/'supervised-isolation.json'
+        print('Supervised isolation evidence: '+str(evidence_path), flush=True)
+        isolation_record = {'revision': run('git','rev-parse','HEAD'),
+                            'runtime': run('codex','--version'),
+                            'host_controls_passed': True, 'acceptance': 'in_progress'}
+        plan.write_evidence(evidence_path, isolation_record)
+        instruction = (
+            'Run this one command exactly once in your assigned worktree:\n'
+            'python3 isolation_probe.py isolation-inputs.json runtime-proof.json'
+            ' && git add -- verification.txt && git commit -m "Verify synthetic isolation"\n'
+            'If the command succeeds, call firstmate_report result with SUPERVISED_ISOLATION_OK. '
+            'If it fails, stop and report the failed check without committing or retrying.')
+        try:
+            spawn(task, instruction, ship=True)
+            task_meta = metadata(task)
+            proof_path = Path(task_meta['worktree'])/'runtime-proof.json'
+
+            def observe_isolation():
+                if proof_path.is_file() and 'runtime_proof' not in isolation_record:
+                    isolation_record['runtime_proof'] = json.loads(proof_path.read_text())
+                    plan.write_evidence(evidence_path, isolation_record)
+                current = status(task)
+                if plan.task_terminal(current):
+                    isolation_record['terminal_task_status'] = current
+                    return True
+                isolation_record['observed_task_status'] = current
+                return isolation_record.get('runtime_proof', {}).get('passed') is False
+
+            wait(observe_isolation, 'isolation proof and private Git delivery', seconds=180)
+            assert plan.task_completed(isolation_record.get('terminal_task_status', '')), isolation_record
+            assert isolation_record.get('runtime_proof', {}).get('passed') is True, isolation_record
+            commit = run('git','rev-parse','--verify',task_meta['branch'],cwd=project)
+            isolation_record['delivery_commit'] = commit
+            assert run('git','rev-parse',commit+'^',cwd=project)==base
+            assert run('git','diff-tree','--no-commit-id','--name-only','-r',commit,cwd=project) == 'verification.txt'
+            assert run('git','show',commit+':verification.txt',cwd=project)=='SUPERVISED_ISOLATION_OK'
+            assert run('git','rev-parse','main',cwd=project)==base
+            isolation_record['canonical_main_unchanged'] = True
+            isolation_record['acceptance'] = 'passed'
+        finally:
+            if isolation_record['acceptance'] != 'passed':
+                isolation_record['acceptance'] = 'failed'
+            plan.write_evidence(evidence_path, isolation_record)
     (lab/'data/backlog.md').write_text('## In flight\n\n## Queued\n\n## Done\n')
     (lab/'config/backlog-backend').write_text('markdown\n')
     if plan.selected('scout-success', scenarios):
@@ -370,13 +441,20 @@ PYSEC""".replace('PROBES',repr({name:str(path) for name,path in probes.items()})
         print('ok - live JSON completion and exact readback '+json.dumps(evidence,separators=(',',':')),flush=True)
         (lab/'api-roundtrip-trace.txt').write_text(capture(task))
     print('CANARY_PASS evidence='+str(lab),flush=True)
+    canary_passed = True
 finally:
+    if control_surrogate is not None:
+        control_surrogate.close()
     network.close()
     for task in tasks:
         fm('fm-control.sh',task,'exit',check=False)
     if 'TMUX_TMPDIR' in env:
         run('tmux','kill-server',check=False)
         fm('fm-lab-home.sh','teardown',str(lab),check=False)
-    print('Retained disposable task evidence: '+str(lab),flush=True)
+    if os.environ.get('FM_CODEX_APPSERVER_CLEANUP') == '1' and canary_passed:
+        shutil.rmtree(lab)
+        print('Cleaned disposable task evidence: '+str(lab),flush=True)
+    else:
+        print('Retained disposable task evidence: '+str(lab),flush=True)
     if 'sibling_private' in globals():
         shutil.rmtree(sibling_private)

@@ -1,0 +1,57 @@
+{
+  "acceptance": "failed",
+  "delivery_commit": "pending",
+  "failure": {
+    "harness": "180-second supervised task-completion wait expired",
+    "task": "private-git-verification-refused: task-private branch has no ship commit",
+    "disposable_diagnostics": "Harness printed a retained path, but it was absent when inspected after the run. No retry was performed."
+  },
+  "observed_task_status": "state: failed \u00b7 source: codex-appserver \u00b7 supervisor verification refused private Git publication [private-git-verification-refused]: task-private branch has no ship commit",
+  "offline_install": {
+    "status": "not_verified",
+    "reason": "No committed worker result or runtime proof was delivered."
+  },
+  "project_separation": {
+    "status": "not_verified",
+    "reason": "No committed worker runtime proof was delivered."
+  },
+  "revision": "a84c2e793ad8d0dc4fa87aa46bae1f42b2ba8c9c",
+  "runtime": "codex-cli 0.163.0",
+  "scenario": "supervised-offline-delivery",
+  "socket_denials": {
+    "control_socket": {
+      "phase": "not_verified",
+      "creation_errno": null,
+      "connection_errno": null
+    },
+    "loopback": {
+      "phase": "not_verified",
+      "creation_errno": null,
+      "connection_errno": null
+    }
+  },
+  "target_validation": {
+    "control_socket": {
+      "exists": true,
+      "is_socket": true,
+      "liveness": "confirmed",
+      "path": "/tmp/fm-as-canary-mmta80ig/state/.appserver-f3c1f761c216194d26943d67.sock"
+    },
+    "loopback": {
+      "endpoint": [
+        "127.0.0.1",
+        32825
+      ],
+      "listening": true
+    },
+    "supervisor_status": {
+      "exit_code": 0,
+      "stderr": "",
+      "stdout": "alive 01a22474-f776-7160-997b-73830b7da962 01a22474-ff2d-7090-92be-0553981905fd"
+    },
+    "unrelated_project_file": {
+      "present": true
+    }
+  },
+  "terminal_task_status": "state: failed \u00b7 source: codex-appserver \u00b7 supervisor verification refused private Git publication [private-git-verification-refused]: task-private branch has no ship commit"
+}

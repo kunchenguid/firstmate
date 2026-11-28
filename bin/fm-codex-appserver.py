@@ -16,6 +16,7 @@ import re
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -63,6 +64,88 @@ def socket_path(state, task, gen):
     if len(os.fsencode(path)) >= 104:
         raise ValueError("app-server socket path exceeds portable Unix socket limit")
     return path
+
+
+def tool_access(worktree, state, data, project=None):
+    home = Path(os.environ.get("FM_HOME") or BIN.parent).resolve()
+    config = Path(os.environ.get("FM_CONFIG_OVERRIDE") or home / "config").resolve()
+    settings_path = config / "codex-appserver-tools.json"
+    cache = worktree / ".cache" / "firstmate-codex"
+    environment = {"XDG_CACHE_HOME": str(cache), "npm_config_cache": str(cache / "npm"),
+                   "BUN_INSTALL_CACHE_DIR": str(cache / "bun")}
+    try:
+        try:
+            settings_file = open(settings_path, encoding="utf-8", opener=lambda path, flags:
+                                 os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK))
+        except FileNotFoundError:
+            return {}, environment
+        with settings_file:
+            file_info = os.fstat(settings_file.fileno())
+            for info in (file_info, config.stat()):
+                if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
+                    raise ValueError("configuration must be supervisor-owned and writable only by its owner")
+            if not stat.S_ISREG(file_info.st_mode) or config.is_relative_to(worktree):
+                raise ValueError("expected a regular supervisor file outside the worktree")
+            settings = json.load(settings_file)
+        if (not isinstance(settings, dict) or set(settings) - {"read_paths", "pnpm_stores", "corepack_home"}
+                or not isinstance(settings.get("read_paths"), list)):
+            raise ValueError("expected read_paths and optional pnpm_stores/corepack_home settings")
+
+        worker_home = Path.home().resolve()
+        protected = (
+            worktree, state, data, config, Path("/dev/shm/firstmate-appserver"),
+            Path(os.environ.get("FM_PROJECTS_OVERRIDE") or home / "projects").resolve(),
+            Path(os.environ.get("CODEX_HOME") or worker_home / ".codex").resolve(),
+            *((worker_home / name).resolve() for name in (".ssh", ".aws", ".gnupg")),
+        )
+
+        def approved_path(value):
+            if not isinstance(value, str) or not Path(value).is_absolute():
+                raise ValueError("read grants must be absolute paths")
+            path = Path(value).resolve(strict=True)
+            if (len(path.parts) < 3 or path in (Path("/usr/local"), Path("/var/tmp"))
+                    or any(char in str(path) for char in "*?[]")
+                    or home.is_relative_to(path) or worker_home.is_relative_to(path)
+                    or any(path.is_relative_to(root) or root.is_relative_to(path) for root in protected)
+                    or not (path.is_file() or path.is_dir())):
+                raise ValueError(f"unsafe read grant: {path}")
+            return path
+
+        reads = {str(approved_path(value)): "read" for value in settings["read_paths"]}
+        if "corepack_home" in settings:
+            corepack_home = approved_path(settings["corepack_home"])
+            if not corepack_home.is_dir():
+                raise ValueError("corepack_home must be an existing directory")
+            reads[str(corepack_home)] = "read"
+            environment["COREPACK_HOME"] = str(corepack_home)
+            environment["COREPACK_ENABLE_NETWORK"] = "0"
+        stores = settings.get("pnpm_stores", {})
+        if not isinstance(stores, dict) or any(not isinstance(key, str) or not isinstance(value, str)
+                                               for key, value in stores.items()):
+            raise ValueError("pnpm_stores must map project paths to store paths")
+        if project is not None:
+            project = str(Path(project).resolve(strict=True))
+        elif stores:
+            raise ValueError("pnpm_stores requires the supervisor-recorded project path")
+        selected = {}
+        for key, value in stores.items():
+            root = Path(key)
+            if not root.is_absolute() or str(root.resolve(strict=True)) != key or not root.is_dir():
+                raise ValueError("pnpm_stores project keys must be canonical existing directories")
+            store = approved_path(value)
+            if not store.is_dir():
+                raise ValueError("pnpm_stores values must be existing directories")
+            selected[key] = store
+        if project in selected:
+            store = selected[project]
+            reads[str(store)] = "read"
+            environment["npm_config_store_dir"] = str(store)
+            environment["pnpm_config_store_dir"] = str(store)
+            if store.name == "v11":
+                environment["pnpm_config_frozen_store"] = "true"
+        return reads, environment
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError(f"{settings_path.name}: {exc}") from exc
 
 
 class Adapter:
@@ -517,10 +600,13 @@ class Adapter:
         worktree = worktree.resolve()
         if self.state == worktree or worktree in self.state.parents:
             raise ValueError("worker workspace would grant fleet state")
-        listener = socket.socket(socket.AF_UNIX)
         meta = dict(line.split("=", 1) for line in
                     (self.state / (self.task + ".meta")).read_text().splitlines() if "=" in line)
-        writable_roots = []
+        filesystem, environment = tool_access(worktree, self.state, self.data, meta.get("project"))
+        listener = socket.socket(socket.AF_UNIX)
+        roots = [str(worktree)]
+        # A fresh name keeps this definition separate from merged user and project profiles.
+        profile_id = "firstmate-supervised-" + secrets.token_hex(16)
         if meta.get("kind") == "ship":
             if not meta.get("branch"):
                 raise ValueError("app-server ship has no supervisor-selected branch")
@@ -540,7 +626,11 @@ class Adapter:
             self.private_root = task_dir / self.gen
             self.private_git = PrivateGit(worktree, self.private_root, meta["branch"],
                                          self.task, self.gen)
-            writable_roots.append(str(self.private_root))
+            roots.append(str(self.private_root))
+        filesystem.update({":minimal": "read", str(worktree): {
+            ".": "write", ".git": "read", ".agents": "read", ".codex": "read", ".aws": "read"}})
+        if self.private_root is not None:
+            filesystem[str(self.private_root)] = "write"
         # bind is exclusive for this generation. A competing launch must not
         # overwrite lifecycle evidence or remove the existing owner's socket.
         try:
@@ -554,8 +644,12 @@ class Adapter:
             os.chmod(self.path, 0o600)
             listener.listen(4)
             listener.setblocking(False)
-            self.proc = subprocess.Popen(["codex", "app-server", "--stdio", "--disable", "hooks",
-                "-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"'],
+            command = ["codex", "app-server", "--stdio", "--disable", "hooks",
+                       "-c", 'approval_policy="never"',
+                       "-c", 'shell_environment_policy.inherit="core"']
+            for key, value in environment.items():
+                command.extend(("-c", f"shell_environment_policy.set.{key}={json.dumps(value, ensure_ascii=False)}"))
+            self.proc = subprocess.Popen(command,
                 cwd=worktree, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                 start_new_session=True)
             print("app-server started pid=" + str(self.proc.pid), flush=True)
@@ -563,28 +657,21 @@ class Adapter:
             self.rpc("initialize", {"clientInfo": {"name": "firstmate", "version": "1"},
                 "capabilities": {"experimentalApi": True}})
             self.write({"method": "initialized", "params": {}})
-            params = {"cwd": str(worktree), "ephemeral": True, "sandbox": "workspace-write",
+            params = {"cwd": str(worktree), "ephemeral": True, "permissions": profile_id,
+                "runtimeWorkspaceRoots": roots,
                 "approvalPolicy": "never", "dynamicTools": [TOOL], "config": {
-                    "features.hooks": False, "sandbox_workspace_write.writable_roots": writable_roots,
-                    "sandbox_workspace_write.network_access": False,
-                    "sandbox_workspace_write.exclude_slash_tmp": True,
-                    "sandbox_workspace_write.exclude_tmpdir_env_var": True}}
+                    # Codex rebuilds retained session config without the typed permissions override.
+                    "features.hooks": False, "default_permissions": profile_id, "permissions." + profile_id: {
+                        "filesystem": filesystem, "network": {"enabled": False}}}}
             if model:
                 params["model"] = model
             reply = self.rpc("thread/start", params)
-            sandbox = reply.get("sandbox", {})
-            expected_extra = {Path(root).resolve() for root in writable_roots}
-            actual_roots = {Path(root).resolve() for root in sandbox.get("writableRoots", [])}
-            permitted_roots = {worktree} | expected_extra
+            profile = reply.get("activePermissionProfile")
             if (reply.get("approvalPolicy") != "never" or reply.get("cwd") != str(worktree)
-                    or reply.get("runtimeWorkspaceRoots") != [str(worktree)] + writable_roots
-                    or sandbox.get("type") != "workspaceWrite"
-                    or sandbox.get("networkAccess") is not False
-                    or sandbox.get("excludeSlashTmp") is not True
-                    or sandbox.get("excludeTmpdirEnvVar") is not True
-                    or not expected_extra.issubset(actual_roots)
-                    or not actual_roots.issubset(permitted_roots)):
-                raise ValueError("server did not establish the required worker sandbox")
+                    or reply.get("runtimeWorkspaceRoots") != roots
+                    or not isinstance(profile, dict) or profile.get("id") != profile_id
+                    or profile.get("extends") is not None):
+                raise ValueError("server did not establish the required worker permission profile")
             self.thread = reply["thread"]["id"]
             prompt = "FIRSTMATE DELIVERY CONTRACT FIRST; overrides conflicting brief text. Use firstmate_report only; never write status or report files or poll inboxes. A scout must include its complete Markdown in the result report field. A ship commits only on its provisioned private branch.\n\n" + brief.read_text()
             params = {"threadId": self.thread, "input": [{"type": "text", "text": prompt, "text_elements": []}]}

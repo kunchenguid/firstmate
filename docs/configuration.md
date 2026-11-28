@@ -128,6 +128,43 @@ The shared orchestrator behavior lives in [`AGENTS.md`](../AGENTS.md).
 Edit it like any prompt when the fleet is empty.
 While tasks are in flight, dispatch shared-repo edits to a crewmate.
 
+## Supervised Codex tool access
+
+The opt-in Codex app-server launcher reads `config/codex-appserver-tools.json` from the supervisor's Firstmate home.
+`FM_CONFIG_OVERRIDE` selects the supervisor config directory when set.
+The optional file and its config directory must be owned by root or the supervisor and kept outside the task worktree.
+Use a regular file for the configuration.
+Neither the file nor its directory may be group- or world-writable.
+
+```json
+{
+  "read_paths": [
+    "/opt/codex-pinned/bin/codex",
+    "/opt/node-pinned/bin",
+    "/opt/node-pinned/lib/node_modules/npm",
+    "/opt/pnpm-pinned/dist",
+    "/opt/bun-pinned/bin/bun"
+  ],
+  "corepack_home": "/var/cache/firstmate/corepack",
+  "pnpm_stores": {
+    "/home/worker/projects/example": "/home/worker/.local/share/pnpm/store/v10"
+  }
+}
+```
+
+Use the actual absolute paths of the native Codex executable, the installed tool launchers and package files they need, and the preseeded versioned pnpm store when applicable.
+The paths shown are examples.
+Include a narrow launcher directory when a tool is invoked through a symlink, along with the approved target files or package directory.
+The launcher resolves the entries and rejects missing paths, glob patterns, filesystem roots, and overlaps with protected Firstmate paths or the task worktree.
+Each accepted path grants read access only.
+An absent file adds no read grants.
+
+`pnpm_stores` optionally maps each canonical FirstMate project root to its approved store. The launcher selects only the entry matching the task's supervisor-recorded `project` path; there is no global-store fallback. It points both `npm_config_store_dir` and `pnpm_config_store_dir` at that read-only store. For pnpm v11 stores (directory name `v11`), it also enables pnpm's `frozenStore` mode so pnpm opens the SQLite index read-only and does not register the project in the shared store. The selected v11 store must already contain every package and build output required by the install. Use separate map entries when projects use different pnpm generations or stores.
+`corepack_home` optionally selects one supervisor-approved Corepack cache directory. The launcher grants that exact directory read access, sets `COREPACK_HOME` for thread commands, and sets `COREPACK_ENABLE_NETWORK=0`; it does not expose the worker home or allow Corepack to fetch a missing manager. The directory must already contain each project-pinned package-manager version.
+The pinned npm may warn about the pnpm-specific `npm_config_store_dir` setting.
+Task commands use `XDG_CACHE_HOME` under `.cache/firstmate-codex/` in the worktree, with dedicated npm and Bun cache subdirectories.
+Populate the shared store and install the package-manager version declared by the project before launching an offline worker.
+
 ## Calm preference (config/calm)
 
 The Pi Calm extension and the Claude Code Calm mod share the local, gitignored `config/calm` preference under the effective Firstmate home.
