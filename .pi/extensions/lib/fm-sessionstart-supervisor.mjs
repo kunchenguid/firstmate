@@ -45,7 +45,8 @@ async function deliverySnapshot(instructionsPath, lockPath, lockLibrary) {
     if (!sameSnapshot(instructions.stat, await fs.lstat(instructionsPath, { bigint: true })) ||
         !sameSnapshot(lock.stat, await fs.lstat(lockPath, { bigint: true }))) return;
     const flags = regularSnapshotFlags();
-    if (flags === undefined || !sameSnapshot(instructions.stat, lstatSync(instructionsPath, { bigint: true }))) return;
+    if (flags === undefined || !sameSnapshot(lock.stat, lstatSync(lockPath, { bigint: true })) ||
+        !sameSnapshot(instructions.stat, lstatSync(instructionsPath, { bigint: true }))) return;
     const fd = openSync(instructionsPath, flags);
     try {
       if (!sameSnapshot(instructions.stat, fstatSync(fd, { bigint: true }))) return;

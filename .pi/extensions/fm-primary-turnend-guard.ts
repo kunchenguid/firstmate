@@ -1268,7 +1268,10 @@ export default function (pi: ExtensionAPI) {
     };
     const cleaned = payload ? scrub(found || displaced ? withMessages(payload, rewritten) : payload) as typeof payload : undefined;
     if (!compactRefresh) return cleaned;
-    const baseTokens = contextBytes(scrub(rewritten)) +
+    const modelMessages = Array.isArray(rewritten) && (wrapped || ctx.model?.api === "pi-messages")
+      ? rewritten.map(message => message.content)
+      : rewritten;
+    const baseTokens = contextBytes(scrub(modelMessages)) +
       contextBytes([cleaned?.system, cleaned?.systemPrompt, cleaned?.instructions, cleaned?.context?.systemPrompt, cleaned?.config?.systemInstruction]) +
       contextBytes([cleaned?.tools, cleaned?.functions, cleaned?.context?.tools, cleaned?.config?.tools, cleaned?.toolConfig?.tools], true);
     if (!found || !payload) {

@@ -1377,6 +1377,7 @@ backlog_record_reconcile() {
           ;;
         closed_incomplete)
           if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+            printf 'cleanup %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label" 2>/dev/null >&4 || true
             printf 'BACKLOG_RECONCILE: %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label"
           else
             echo "BOOTSTRAP_INFO: closed the backlog item for $label after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
@@ -1387,6 +1388,7 @@ backlog_record_reconcile() {
           ;;
         retained_incomplete)
           if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+            printf 'cleanup %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label" 2>/dev/null >&4 || true
             printf 'BACKLOG_RECONCILE: %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label"
           else
             echo "BOOTSTRAP_INFO: kept the captain call for $label open with its deliverable recorded after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
@@ -1549,6 +1551,10 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ] && local_phase; then
       exit 1
     fi
   fi
+fi
+
+if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+  exec 4>&-
 fi
 
 # Local detection: presence, version floors, and configuration. Nothing here

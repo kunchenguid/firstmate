@@ -1247,6 +1247,24 @@ try {
 } finally {
   contextEvent.messages.pop();
 }
+const wrappedCtx = { ...contextCtx, model: { ...contextCtx.model, api: "pi-messages" } };
+const wrappedToolRefresh = async (text, details) => {
+  const staged = await first.handlers.get("context")(contextEvent, wrappedCtx);
+  const result = await first.handlers.get("before_provider_request")({ payload: {
+    model: wrappedCtx.model.id,
+    context: { messages: [
+      { role: "toolResult", content: [{ type: "text", text }], details },
+      { role: "user", content: staged.messages.at(-1).content },
+    ] },
+  } }, wrappedCtx);
+  return result.context.messages[1]?.content;
+};
+const shortToolRefresh = await wrappedToolRefresh("short result", {});
+if (!shortToolRefresh?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+    await wrappedToolRefresh("short result", { diagnostic: oversized }) !== shortToolRefresh ||
+    await wrappedToolRefresh(oversized, {})) {
+  throw new Error("wrapped Pi message budgeting confused tool details with model-facing result content");
+}
 const ownedGuidance = "Fleet lock ownership verified for this session.";
 const instructionFixture = `${process.env.FM_HOME}/AGENTS.md`;
 const originalInstructions = readFileSync(instructionFixture);
@@ -1747,14 +1765,22 @@ fm_backlog_close_marker_replay() {
       }
       if (outcome === "retained_incomplete") {
         writeFileSync(marker, "");
+        const stallFlag = `${home}/config/pr-health-monitor`;
+        const stallScript = `${home}/bin/fm-pr-health.sh`;
+        const stallStarted = `${home}/state/cleanup-stall-started`;
+        writeFileSync(stallFlag, "");
+        writeFileSync(stallScript, `#!/bin/sh\n: > "${stallStarted}"\nexec sleep 60\n`, { mode: 0o755 });
         process.env.FM_TEST_RETIRE_CLOSE_MARKER = "1";
         try {
           await restored.handlers.get("session_compact")({}, sessionCtx);
         } finally {
           delete process.env.FM_TEST_RETIRE_CLOSE_MARKER;
+          unlinkSync(stallFlag);
+          unlinkSync(stallScript);
         }
         const saved = restored.entries.at(-1);
-        if (existsSync(marker) || !saved?.data.cleanup?.some(row => row.task === label && row.outcome === outcome)) {
+        if (!existsSync(stallStarted) || existsSync(marker) || saved?.data.raw !== "" ||
+            saved?.data.cleanup?.filter(row => row.task === label && row.outcome === outcome).length !== 1) {
           throw new Error("retired cleanup outcome was not saved with the refresh");
         }
         await navigate(() => [...branch, { type: "compaction" }, saved]);
@@ -1776,7 +1802,7 @@ fm_backlog_close_marker_replay() {
         } finally {
           writeFileSync(instructionFixture, instructionsBeforePointer);
         }
-        if (!pointer?.includes("POST-COMPACTION REFRESH OMITTED") || !pointer.includes(detail)) {
+        if (!pointer?.includes("POST-COMPACTION REFRESH OMITTED") || pointer.split(detail).length !== 2) {
           throw new Error("restored pointer lost the retired cleanup outcome");
         }
       }
@@ -2376,6 +2402,13 @@ if (process.argv[2] === "--delivery-snapshot") {
       }
       return lstat(name, ...args);
     };
+  } else if (process.env.FM_TEST_LOCK_PROBE === "final-lock") {
+    let lockStats = 0;
+    fs.promises.lstat = async (name, ...args) => {
+      const captured = await lstat(name, ...args);
+      if (name === path && ++lockStats === 7) fs.writeFileSync(path, ${JSON.stringify(competitor.pid + "\n")});
+      return captured;
+    };
   } else if (process.env.FM_TEST_LOCK_PROBE === "handoff") {
     fs.promises.open = async (name, ...args) => {
       const file = await open(name, ...args);
@@ -2415,12 +2448,12 @@ if (process.argv[2] === "--delivery-snapshot") {
         throw new Error(`lock probe ${mode} did not promptly fall back to the unverified pointer`);
       }
     }
-    for (const mode of ["instructions", "handoff", "final-stat"]) {
+    for (const mode of ["instructions", "handoff", "final-stat", "final-lock"]) {
       process.env.FM_TEST_LOCK_PROBE = mode;
       writeFileSync(fleetLock, verifiedLock);
       const changed = await providerRequest(first, staleFullCtx);
       try {
-        const raceOccurred = mode !== "handoff"
+        const raceOccurred = mode === "instructions" || mode === "final-stat"
           ? readFileSync(agentsFile, "utf8") === "AGENTS_REVISION=C\n"
           : readFileSync(fleetLock, "utf8") === `${competitor.pid}\n`;
         if (!raceOccurred || !changed?.includes("POST-COMPACTION REFRESH OMITTED") ||

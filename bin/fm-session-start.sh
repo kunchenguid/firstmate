@@ -852,8 +852,11 @@ elif [ "$REEMIT" -eq 1 ]; then
     FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1) || BOOT_RC=$?
 else
   BOOT_OUT=$(
+    "$SCRIPT_DIR/fm-herdr-session-cleanup.sh" 9>&- 2>&1 || true
+    if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+      { exec 4>&9; } 2>/dev/null || true
+    fi
     exec 9>&-
-    "$SCRIPT_DIR/fm-herdr-session-cleanup.sh" 2>&1 || true
     FM_BOOTSTRAP_NETWORK=skip FM_TASKS_AXI_COMPATIBLE="$TASKS_AXI_COMPATIBLE" \
       FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" \
       "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1
@@ -865,11 +868,6 @@ if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
   else
     printf 'Bootstrap failed during digest rendering (exit %s).\n' "$BOOT_RC"
   fi
-  while read -r cleanup_outcome cleanup_task; do
-    printf 'cleanup %s %s\n' "$cleanup_outcome" "$cleanup_task" 2>/dev/null >&9 || true
-  done < <(printf '%s\n' "$BOOT_OUT" | LC_ALL=C awk '
-    /^BACKLOG_RECONCILE: (closed_incomplete|retained_incomplete) [A-Za-z0-9_-][A-Za-z0-9._-]*$/ { print $2, $3 }
-  ' 9>&-)
   exec 9>&-
   printf '%s\n' "$BOOT_OUT" | LC_ALL=C awk '
     /^[[:space:]]*$/ || /^BOOTSTRAP_INFO:/ { next }
