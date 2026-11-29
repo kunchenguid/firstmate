@@ -264,12 +264,16 @@ while IFS= read -r line || [ -n "$line" ]; do
     emit "host=$host"
     emit "home=$home"
     last=unknown
-    if run_step "$SCRIPT_DIR/fm-on.sh" "$id" fm-stow-cascade.sh --last-pass; then
+    run_step "$SCRIPT_DIR/fm-on.sh" "$id" fm-stow-cascade.sh --last-pass || rc=$?
+    if [ "$rc" -eq 0 ]; then
       last=$(sed -n 's/^last_stow=//p' "$STEP_OUT" | head -1)
       last_pass_valid "$last" || last=unknown
     fi
     emit "last_stow=$last"
-    run_step "$SCRIPT_DIR/fm-on.sh" "$id" "$BUDGET_CMD" report || rc=$?
+    if [ "$rc" -ne 124 ]; then
+      rc=0
+      run_step "$SCRIPT_DIR/fm-on.sh" "$id" "$BUDGET_CMD" report || rc=$?
+    fi
   else
     emit 'placement=local'
     if ! validate_secondmate_home "$id" "$home"; then
@@ -297,7 +301,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   if [ "$rc" -eq 124 ]; then
     emit 'budget_report=timeout'
     emit 'transport=unavailable'
-    emit "reason=this home's own accounting exceeded the ${BOUND}s bound"
+    emit "reason=this home exceeded the ${BOUND}s bound"
     exceptions=$((exceptions + 1))
     continue
   fi

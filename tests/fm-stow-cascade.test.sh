@@ -34,6 +34,7 @@ done
 argv=$6
 # tr runs inside the pipeline because command substitution drops NUL bytes.
 command=$(printf '%s' "$argv" | base64 --decode 2>/dev/null | tr '\000' '\n' | head -1)
+[ -z "${FM_FAKE_SSH_LOG:-}" ] || printf '%s\n' "$command" >> "$FM_FAKE_SSH_LOG"
 case "${FM_FAKE_SSH_MODE:-normal}" in
   unreachable) exit 255 ;;
   hang) sleep 45; exit 0 ;;
@@ -323,11 +324,14 @@ test_a_slow_remote_is_bounded_and_the_rest_still_report() {
   out=$(run_cascade "$primary" \
     FM_STOW_CASCADE_TIMEOUT=2 \
     FM_FAKE_SSH_MODE=hang \
+    FM_FAKE_SSH_LOG="$TMP_ROOT/bounded-ssh.log" \
     FM_FAKE_REMOTE_BUDGET="$TMP_ROOT/remote-budget.txt")
   rc=$?
   set -e
   elapsed=$(( $(date +%s) - started ))
   [ "$elapsed" -lt 30 ] || fail "the sweep waited $elapsed s on a host that never answered"
+  [ "$(wc -l < "$TMP_ROOT/bounded-ssh.log" | tr -d ' ')" = 1 ] \
+    || fail "a host that never answered was given a second bounded step"
   s=$(stanza "$out" bounded-remote)
   [ "$(value_in "$s" budget_report)" = timeout ] \
     || fail "an unanswered home did not report a bounded exception"
