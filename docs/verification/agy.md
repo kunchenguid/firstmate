@@ -171,7 +171,7 @@ No slash-skill invocation form was verified, so skill invocation stays natural l
 
 ## Refreshing this record
 
-Run the portable suite and the live guard after any agy upgrade, because the process name, marker set, trust dialog text, and rendered busy/interrupt text are all vendor-controlled surfaces that the spawn gate and the busy fallback match verbatim:
+Run the portable suite and the live guard after any agy upgrade, because the process name, marker set, trust dialog text, and rendered busy/idle/interrupt text are all vendor-controlled surfaces that the spawn gate and the busy fallback match verbatim:
 
 ```
 bin/fm-test-run.sh tests/fm-agy-harness.test.sh

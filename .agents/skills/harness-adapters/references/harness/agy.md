@@ -47,7 +47,7 @@ agy is included in the session-lock name vocabulary in `../../../../../bin/fm-se
 `../../../../../bin/fm-spawn.sh` arms no busy generation for agy and writes no sidecar, exactly because no writer could ever clear a seeded record.
 `fm_busy_agy_tail_busy` matches the pinned `esc to cancel` status row alone, hardcoded with no environment override.
 `fm_busy_classify` runs that busy check first, and when it finds no `esc to cancel`, `fm_busy_agy_tail_idle` classifies `idle agy-regex` only on a positive idle reading: an empty `>` row between two solid `─` rules directly above a final status row containing `? for shortcuts`.
-Any ambiguous, busy, text-bearing, scrolled, or partial tail still reports `unknown agy-regex`.
+Any ambiguous, text-bearing, scrolled, or partial tail still reports `unknown agy-regex`.
 Teardown removes nothing agy-specific because the spawn leaves nothing behind.
 
 ## Primary and secondmate integration
