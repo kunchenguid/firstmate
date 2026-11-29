@@ -43,6 +43,11 @@
 # the sidecar, as for a line 1 in the ancestry, and a later acquisition
 # re-anchors.
 #
+# Each verified acquisition also records the owner's process start time in
+# state/.lock-start, so a pid the OS has handed to another process (after a
+# reboot, say) reads as gone; bin/fm-session-lock-lib.sh
+# (fm_session_lock_pid_reused) owns that record's format and verdict.
+#
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
 #        fm-lock.sh status    print holder and liveness; always exits 0.
 #                             A held lock is not proof the holder is consuming
@@ -56,6 +61,9 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LOCK="$STATE/.lock"
 LOCK_SESSION="$STATE/.lock-session"
+# The owner's start time beside line 1 (fm_session_lock_pid_reused in
+# bin/fm-session-lock-lib.sh), so a pid reused after a reboot reads as gone.
+LOCK_START="$STATE/.lock-start"
 mkdir -p "$STATE" 2>/dev/null || {
   echo "error: cannot create session-lock state directory $STATE; operate read-only until resolved" >&2
   exit 1
@@ -237,6 +245,7 @@ confirm_own_lock() {  # <recorded-pid>
     fi
     publish_lock_session_or_die
     commit_lock_session
+    record_lock_start "$recorded"
     release_claim_lock
     echo "lock acquired: harness pid $recorded"
     exit 0
@@ -245,6 +254,23 @@ confirm_own_lock() {  # <recorded-pid>
     release_claim_lock
   fi
   return 1
+}
+
+# Record pid $1's start time in $LOCK_START, unless it already holds exactly
+# that. Called only while the claim lock is held. A start time that cannot be
+# read or written leaves no record, so the pid alone is judged, as before.
+record_lock_start() {  # <pid>
+  local start tmp
+  if ! start=$(fm_pid_start_time "$1"); then
+    rm -f "$LOCK_START" 2>/dev/null || true
+    return 0
+  fi
+  [ "$(cat "$LOCK_START" 2>/dev/null)" = "$1 $start" ] && return 0
+  tmp=$(mktemp "$STATE/.lock-start.XXXXXX" 2>/dev/null) || { rm -f "$LOCK_START" 2>/dev/null; return 0; }
+  if ! { printf '%s %s\n' "$1" "$start" > "$tmp" && mv -f "$tmp" "$LOCK_START"; } 2>/dev/null; then
+    rm -f "$tmp" "$LOCK_START" 2>/dev/null
+  fi
+  return 0
 }
 
 refuse_live_owner() {  # <recorded-pid>
@@ -263,7 +289,7 @@ if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
     confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
   fi
-  if [ -z "$REANCHOR" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+  if [ -z "$REANCHOR" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
     refuse_live_owner "$old"
   fi
 fi
@@ -291,10 +317,10 @@ if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
   }
   # A re-anchor decided above has held the claim lock since, so line 1 is the
   # pid it recorded and needs no second verdict.
-  if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+  if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
     fm_session_lock_owned_by_self "$STATE" && confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
-    if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+    if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
       refuse_live_owner "$old"
     fi
   fi
@@ -320,6 +346,9 @@ if [ -f "$LOCK" ]; then
   fi
 fi
 LOCK_SESSION_PHASE=2
+# The previous owner's start time must not stand beside this pid: were the two
+# pids equal, it would read this live owner as a reused pid.
+rm -f "$LOCK_START" 2>/dev/null || true
 if ! { printf '%s\n' "$me" > "$LOCK"; } 2>/dev/null; then
   lock_unchanged=0
   if [ -n "$LOCK_LINE_PRE" ] && cmp -s "$LOCK_LINE_PRE" "$LOCK"; then
@@ -358,6 +387,7 @@ if [ -n "$REANCHOR" ] && fm_autoarm_ledger_read "$STATE" && [ "$FM_AUTOARM_SESSI
   release_autoarm_lock
 fi
 commit_lock_session
+record_lock_start "$me"
 release_lease_lock
 release_claim_lock
 echo "lock acquired: harness pid $me"
