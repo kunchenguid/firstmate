@@ -1766,10 +1766,26 @@ try {
   contextEvent.messages.pop();
   writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
 }
+const longRevision = "AGENTS_REVISION=B-long\n" + "I".repeat(30000) + "\nCHANGED_FLEET_RULE=wait\n";
+writeFileSync(agentsFile, longRevision);
+try {
+  await restored.handlers.get("session_compact")({}, sessionCtx);
+  const longDigest = restored.entries.at(-1)?.data.raw;
+  const partialBudget = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 24000 } };
+  const delivery = await providerRequest(restored, partialBudget);
+  if (!longDigest?.includes("CHANGED_FLEET_RULE=wait") ||
+      !delivery?.includes("supersedes every retained instruction copy and must be read before fleet action") ||
+      delivery.includes("The complete on-disk AGENTS.md below") ||
+      delivery.includes("AGENTS_REVISION=B-long")) {
+    throw new Error("compaction delivered a partial instruction block instead of a superseding pointer");
+  }
+} finally {
+  writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
+}
 const escapeUnit = ('"' + String.fromCharCode(92)).repeat(32) + "🚀";
 const escapeDigest = escapeUnit.repeat(1000);
 await navigate(() => [...branch, { type: "compaction" }, {
-  ...ownedEntry, data: { ...ownedEntry.data, raw: escapeDigest, observedBytes: Buffer.byteLength(escapeDigest) },
+  ...ownedEntry, data: { ...ownedEntry.data, raw: escapeDigest, agentsBlock: false, observedBytes: Buffer.byteLength(escapeDigest) },
 }]);
 const escapeCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 24000 } };
 const escapeRefresh = await providerRequest(restored, escapeCtx);
@@ -1847,6 +1863,13 @@ await navigate(ownedBranch);
 renameSync(agentsFile, instructionBackup);
 try {
   if (spawnSync("mkfifo", [agentsFile]).status !== 0) throw new Error("could not create instruction FIFO");
+  const fifoRender = spawnSync(`${home}/bin/fm-session-start.sh`, ["--source", "compact", "--pi-compact-prerequisite"], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"],
+  });
+  if (fifoRender.status !== 0 || !fifoRender.output[4]?.includes("agents unavailable\n") ||
+      !fifoRender.stdout.includes("The current on-disk AGENTS.md supersedes every retained instruction copy.")) {
+    throw new Error(`compact renderer did not emit the unavailable verdict and pointer for a FIFO: ${fifoRender.status} ${fifoRender.output[4]} ${fifoRender.stdout.slice(-1800)} ${fifoRender.stderr}`);
+  }
   await expectInstructionPointer();
 } finally {
   if (existsSync(agentsFile)) unlinkSync(agentsFile);

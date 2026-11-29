@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, promises as fs, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { findPackageJSON } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,6 +18,7 @@ type CompactRefreshState = {
   version: 1;
   raw: string;
   agentsFingerprint?: string;
+  agentsBlock?: boolean;
   observedBytes: number;
   lockVerdict: CompactLockVerdict;
   lockOwner?: { pid: string; sessionId: string };
@@ -191,7 +192,7 @@ const sessionstartRetireTimeoutMs = 1000;
 // lets only the matching session id claim one persistent provider prerequisite.
 type SessionstartSource = "startup" | "clear" | "resume" | "fork" | "compact";
 type SessionstartResult =
-  | { kind: "ready"; raw: string; agentsFingerprint?: string; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
+  | { kind: "ready"; raw: string; agentsFingerprint?: string; agentsBlock?: boolean; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
   | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
   | { kind: "ineligible" | "cancelled" };
 type SessionstartMessage = {
@@ -432,7 +433,8 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
       const verdict = verdictLine + "\n";
       const lockVerdict = compactLockVerdict(verdict);
       const lockOwnerPid = compactLockOwnerPid(verdict);
-      const agentsFingerprint = /^agents (sha256:[0-9a-f]{64})$/.exec(fingerprintLine)?.[1];
+      const agentsMetadata = /^agents (sha256:[0-9a-f]{64})( block)?$/.exec(fingerprintLine);
+      const agentsFingerprint = agentsMetadata?.[1];
       if (code !== 0) {
         settle({ kind: "failed", observedBytes, lockVerdict, lockOwnerPid });
         return;
@@ -448,6 +450,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         lockVerdict,
         lockOwnerPid,
         agentsFingerprint,
+        agentsBlock: Boolean(agentsMetadata?.[2]),
         hardTruncated: truncated,
       });
     };
@@ -641,45 +644,12 @@ function warnCompactRefresh(ctx: { hasUI: boolean; ui: { notify(message: string,
   else console.error(notice);
 }
 
-async function currentAgentsFingerprint(): Promise<string | undefined> {
-  const path = `${root}/AGENTS.md`;
-  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
-  if (O_NOFOLLOW === undefined || O_NONBLOCK === undefined) return undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let expired = false;
-  const timeout = new Promise<undefined>((resolveTimeout) => {
-    timer = setTimeout(() => {
-      expired = true;
-      resolveTimeout(undefined);
-    }, 1000);
-  });
-  const snapshot = async (): Promise<string | undefined> => {
-    try {
-      const before = await fs.lstat(path, { bigint: true });
-      if (expired || !before.isFile() || before.size > BigInt(sessionstartDeliveryBytes)) return undefined;
-      const file = await fs.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-      try {
-        const sameSnapshot = (stat: typeof before) => stat.isFile() &&
-          stat.dev === before.dev && stat.ino === before.ino && stat.size === before.size &&
-          stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs;
-        if (expired || !sameSnapshot(await file.stat({ bigint: true }))) return undefined;
-        const bytes = Buffer.alloc(Number(before.size) + 1);
-        const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-        if (expired || BigInt(bytesRead) !== before.size ||
-            !sameSnapshot(await file.stat({ bigint: true })) ||
-            !sameSnapshot(await fs.lstat(path, { bigint: true }))) return undefined;
-        return "sha256:" + createHash("sha256").update(bytes.subarray(0, bytesRead)).digest("hex");
-      } finally {
-        await file.close();
-      }
-    } catch {
-      return undefined;
-    }
-  };
+async function currentInstructionSnapshot(): Promise<Buffer | undefined> {
   try {
-    return await Promise.race([snapshot(), timeout]);
-  } finally {
-    clearTimeout(timer);
+    const { readInstructionSnapshot } = await import("./lib/fm-sessionstart-supervisor.mjs");
+    return await readInstructionSnapshot(`${root}/AGENTS.md`);
+  } catch {
+    return undefined;
   }
 }
 
@@ -718,7 +688,7 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
 
 function compactRefreshSourceIndex(): string {
   return (
-    `Read ${root}/AGENTS.md completely before acting on omitted instructions. ` +
+    `Read ${root}/AGENTS.md completely before acting on omitted instructions. The current on-disk AGENTS.md supersedes every retained instruction copy and must be read before fleet action. ` +
     `If omitted, read captain.md, captain-shared.md, and learnings.md under ${fmHome}/data.`
   );
 }
@@ -735,6 +705,7 @@ function compactRefreshContent(
   fits: (content: string) => boolean,
   header: string,
   pointer: string,
+  instructionEnd: number,
 ): { content: string; deliveredTokens: number; omitted: boolean } | undefined {
   if (!refresh.raw) {
     return fits(pointer) ? { content: pointer, deliveredTokens: utf8Bytes(pointer), omitted: true } : undefined;
@@ -743,11 +714,11 @@ function compactRefreshContent(
     `\n\nPI POST-COMPACTION REFRESH TRUNCATED FOR CONTEXT SAFETY - the refresh contained ` +
     `${refresh.raw.length} available characters from ${refresh.observedBytes} observed output bytes. ` +
     `${compactRefreshSourceIndex()}`;
-  let content = header + marker;
+  let content = header + refresh.raw.slice(0, instructionEnd) + marker;
   if (!fits(content)) {
     return fits(pointer) ? { content: pointer, deliveredTokens: utf8Bytes(pointer), omitted: true } : undefined;
   }
-  let low = 1;
+  let low = instructionEnd + 1;
   let high = refresh.raw.length;
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);
@@ -960,6 +931,7 @@ export default function (pi: ExtensionAPI) {
       version: 1,
       raw,
       agentsFingerprint: raw ? agentsFingerprint : undefined,
+      agentsBlock: result.kind === "ready" && result.agentsBlock,
       observedBytes: "observedBytes" in result ? result.observedBytes : 0,
       lockVerdict: result.lockVerdict ?? "unavailable",
       lockOwner: result.lockOwnerPid && generation.sessionId
@@ -1022,12 +994,23 @@ export default function (pi: ExtensionAPI) {
         return undefined;
       }
     }
+    let instructionEnd = 0;
     if (compactRefresh.raw) {
       const refresh = compactRefresh;
-      const fingerprint = refresh.agentsFingerprint ? await currentAgentsFingerprint() : undefined;
+      const bytes = refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
       if (compactRefresh !== refresh) return undefined;
-      if (!fingerprint || refresh.agentsFingerprint !== fingerprint) {
+      const fingerprint = bytes && "sha256:" + createHash("sha256").update(bytes).digest("hex");
+      const marker = "Apply it as the current Firstmate instruction contract.\n\n";
+      const start = refresh.raw.indexOf(marker);
+      const instructions = bytes?.toString("utf8");
+      if ((refresh.agentsBlock || start >= 0) && start >= 0 && instructions &&
+          refresh.raw.startsWith(instructions, start + marker.length)) {
+        instructionEnd = start + marker.length + instructions.length;
+      }
+      if (!fingerprint || refresh.agentsFingerprint !== fingerprint ||
+          ((refresh.agentsBlock || start >= 0) && instructionEnd === 0)) {
         compactRefresh = { ...refresh, raw: "" };
+        instructionEnd = 0;
       }
     }
     if (compactRefresh.lockVerdict === "owned" && lockOwnership() !== "owned") {
@@ -1055,7 +1038,7 @@ export default function (pi: ExtensionAPI) {
     const fits = (content: string) => fitsBudget(requestBytes(content), availableTokens);
     const bounded = full !== undefined && fitsBudget(fullRequestBytes, budget.availableTokens)
       ? { content: full, deliveredTokens: utf8Bytes(full), omitted: false }
-      : compactRefreshContent(compactRefresh, fits, header, pointer);
+      : compactRefreshContent(compactRefresh, fits, header, pointer, instructionEnd);
     if (!bounded) {
       warn(ctx,
         `Firstmate SUPPRESSED its entire post-compaction refresh: only ${budget.availableTokens} safe bytes remained ` +

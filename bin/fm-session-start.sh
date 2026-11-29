@@ -660,11 +660,13 @@ agents_refresh_required() {  # <rebuilding-session-pid>
 print_agents_refresh_if_required() {  # <rebuilding-session-pid>
   local lock_pid=$1
   if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
-    if ! node -e '
-      const fs = require("node:fs");
-      const { createHash } = require("node:crypto");
-      const bytes = fs.readFileSync(process.argv[1]);
-      if (!bytes.length) process.exit(1);
+    if ! node --input-type=module -e '
+      import { writeSync } from "node:fs";
+      import { createHash } from "node:crypto";
+      import { pathToFileURL } from "node:url";
+      const { readInstructionSnapshot } = await import(pathToFileURL(process.argv[2]).href);
+      const bytes = await readInstructionSnapshot(process.argv[1]);
+      if (!bytes?.length) process.exit(1);
       process.stdout.write("\n================================================================================\n" +
         "CURRENT AGENTS.md - INSTRUCTION REFRESH\n" +
         "================================================================================\n" +
@@ -676,10 +678,11 @@ print_agents_refresh_if_required() {  # <rebuilding-session-pid>
           return;
         }
         const fingerprint = "sha256:" + createHash("sha256").update(bytes).digest("hex");
-        try { fs.writeSync(4, "agents " + fingerprint + "\n"); } catch {}
+        try { writeSync(4, "agents " + fingerprint + " block\n"); } catch {}
       });
-    ' "$FM_ROOT/AGENTS.md" 2>/dev/null; then
-      printf 'Read %s/AGENTS.md completely before applying retained Firstmate instructions.\n' "$FM_ROOT"
+    ' "$FM_ROOT/AGENTS.md" "$SCRIPT_DIR/../.pi/extensions/lib/fm-sessionstart-supervisor.mjs" 2>/dev/null; then
+      printf 'agents unavailable\n' 2>/dev/null >&4 || true
+      printf 'Read %s/AGENTS.md completely before fleet action. The current on-disk AGENTS.md supersedes every retained instruction copy.\n' "$FM_ROOT"
     fi
     return
   fi
