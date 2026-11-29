@@ -123,7 +123,9 @@ last_pass_of() { # <state-dir> -> UTC stamp, never, or unknown
 record_pass() { # <state-dir>
   local dir=$1 stamp tmp
   [ -d "$dir" ] && [ ! -L "$dir" ] || die "state directory is missing: $dir"
-  [ ! -L "$dir/$LAST_PASS_FILE" ] || die "refusing a symlinked $dir/$LAST_PASS_FILE"
+  if [ -L "$dir/$LAST_PASS_FILE" ] || { [ -e "$dir/$LAST_PASS_FILE" ] && [ ! -f "$dir/$LAST_PASS_FILE" ]; }; then
+    die "refusing $dir/$LAST_PASS_FILE: it is not a regular file"
+  fi
   stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || die "the clock could not be read"
   tmp=$(mktemp "$dir/$LAST_PASS_FILE.XXXXXX") || die "cannot write under $dir"
   if ! { printf '%s\n' "$stamp" > "$tmp" && mv -f "$tmp" "$dir/$LAST_PASS_FILE"; }; then

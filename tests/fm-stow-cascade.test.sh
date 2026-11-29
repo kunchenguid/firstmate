@@ -390,6 +390,15 @@ test_last_stow_date_is_shown_per_home() {
   out=$(run_cascade_args "$fresh" -- --last-pass)
   case "$out" in "last_stow=$today"T*Z) ;; *) fail "a secondmate's own pass was not readable back: $out" ;; esac
   rm -f "$fresh/state/.stow-last-pass"
+  mkdir "$fresh/state/.stow-last-pass"
+  set +e
+  out=$(run_cascade_args "$fresh" -- --record-pass 2>&1)
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "recording over a directory stamp must fail, not report a saved date"
+  case "$out" in *last_stow=*) fail "a refused record still printed a saved date: $out" ;; esac
+  [ -z "$(ls -A "$fresh/state/.stow-last-pass")" ] || fail "a refused record left a file inside the directory"
+  rmdir "$fresh/state/.stow-last-pass"
   set +e
   run_cascade_args "$primary" -- --record-pass laststow-remote >/dev/null 2>&1
   rc=$?
