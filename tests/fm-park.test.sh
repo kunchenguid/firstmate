@@ -959,6 +959,90 @@ test_interrupted_release_resumes_in_a_new_copy() {
   pass "a release cut short after the return resumes in a newly leased copy, never the returned one"
 }
 
+# A release cut short after the return: the record names the returned slot, its
+# owner claim is still this task's, and Treehouse reports $2 for it.
+interrupted_release_world() {  # <name> <status-row-json-or-empty>
+  local w old
+  w=$(release_world "$1" "$GH_URL")
+  old=$(fm_meta_get_test "$w" worktree)
+  gh_fixture "$w/gh.1.json"
+  run_park "$w" park lane >/dev/null 2>&1 || fail "$1: park failed"
+  sed -i.bak '/^slot_released=/d' "$w/state/lane.review-park"
+  printf 'slot_releasing=1\n' >> "$w/state/lane.review-park"
+  sed -i.bak "s|^worktree=.*|worktree=$old|" "$w/state/lane.meta"
+  printf 'task=lane\nhome=%s\n' "$w" > "$(dirname "$old")/.fm-slot-owner"
+  printf '%s\n' "$2" | sed "s|@OLD@|$old|g" > "$w/treehouse.status.json"
+  : > "$w/treehouse.log"
+  printf '%s\n' "$w"
+}
+
+test_resume_reuses_an_owned_copy_only_while_treehouse_leases_it_to_the_task() {
+  local w old new out rc
+  new_for() { cat "$1/treehouse.next"; }
+
+  w=$(interrupted_release_world resume-returned '[{"name":"3","path":"@OLD@","status":"available","lease_holder":""}]')
+  old=$(fm_meta_get_test "$w" worktree); new=$(new_for "$w")
+  out=$(run_park "$w" resume lane --trigger "new comments" 2>&1) || fail "returned: resume failed: $out"
+  grep -qx "get --lease --lease-holder lane" "$w/treehouse.log" || fail "returned: no new lease: $(cat "$w/treehouse.log")"
+  ! grep -q '^lease ' "$w/treehouse.log" || fail "returned: treehouse lease ran on the returned copy"
+  [ "$(fm_meta_get_test "$w" worktree)" = "$new" ] || fail "returned: the task record names $(fm_meta_get_test "$w" worktree)"
+  [ ! -e "$(dirname "$old")/.fm-slot-owner" ] || fail "returned: the old slot is still claimed"
+
+  w=$(interrupted_release_world resume-still-leased '[{"name":"3","path":"@OLD@","status":"leased","lease_holder":"lane"}]')
+  old=$(fm_meta_get_test "$w" worktree)
+  out=$(run_park "$w" resume lane --trigger "new comments" 2>&1) || fail "leased: resume failed: $out"
+  [ ! -s "$w/treehouse.log" ] || ! grep -q '^get \|^lease ' "$w/treehouse.log" || fail "leased: a lease or get call ran: $(cat "$w/treehouse.log")"
+  [ "$(fm_meta_get_test "$w" worktree)" = "$old" ] || fail "leased: the task record left the leased copy"
+
+  w=$(interrupted_release_world resume-foreign-lease '[{"name":"3","path":"@OLD@","status":"leased","lease_holder":"other-task"}]')
+  old=$(fm_meta_get_test "$w" worktree); new=$(new_for "$w")
+  out=$(run_park "$w" resume lane --trigger "new comments" 2>&1) || fail "foreign: resume failed: $out"
+  grep -qx "get --lease --lease-holder lane" "$w/treehouse.log" || fail "foreign: no new lease"
+  [ "$(fm_meta_get_test "$w" worktree)" = "$new" ] || fail "foreign: relaunched in $(fm_meta_get_test "$w" worktree)"
+
+  local mode
+  for mode in failing invalid missing; do
+    w=$(interrupted_release_world "resume-status-$mode" '[{"name":"9","path":"/elsewhere","status":"available","lease_holder":""}]')
+    old=$(fm_meta_get_test "$w" worktree)
+    case "$mode" in
+      failing) printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$*\" >> $w/treehouse.log" "[ \"\${1:-}\" = status ] && exit 1" 'exit 0' > "$w/fakebin/treehouse" ;;
+      invalid) printf 'not json\n' > "$w/treehouse.status.json" ;;
+    esac
+    rc=0
+    out=$(run_park "$w" resume lane --trigger "new comments" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$mode: resume succeeded: $out"
+    case "$out" in *"$old"*) ;; *) fail "$mode: the report does not name the copy: $out" ;; esac
+    ! grep -q '^get \|^lease \|^return ' "$w/treehouse.log" || fail "$mode: a lease, get or return call ran: $(cat "$w/treehouse.log")"
+    ! grep -q " relaunch " "$w/control.log" || fail "$mode: a relaunch ran"
+    grep -qx task=lane "$(dirname "$old")/.fm-slot-owner" || fail "$mode: the claim changed"
+    [ "$(fm_meta_get_test "$w" worktree)" = "$old" ] || fail "$mode: the task record changed"
+    grep -q '^resume_error=' "$w/state/lane.review-park" || fail "$mode: resume_error is not set"
+  done
+  pass "resume reuses an owned copy only while Treehouse leases it to the task, and stops with nothing changed when the lease cannot be read"
+}
+
+test_failed_hand_resume_of_a_pending_park_keeps_the_error_through_the_next_tick() {
+  local w out gen
+  w=$(make_world pending-resume-fail "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  printf 'pending=1\n' >> "$w/state/lane.review-park"
+  gen=$(grep '^spawn_gen=' "$w/state/lane.review-park")
+  : > "$w/control.fail"
+  out=$(run_park "$w" resume lane --trigger "hand" 2>&1) && fail "pending: resume succeeded: $out"
+  ! grep -q '^pending=' "$w/state/lane.review-park" || fail "pending: the failed resume left pending"
+  grep -q '^resume_error=' "$w/state/lane.review-park" || fail "pending: resume_error missing"
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
+  rm -f "$w/control.log"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] && [ ! -e "$w/control.log" ] || fail "pending: the tick acted: $out"
+  grep -q '^resume_error=' "$w/state/lane.review-park" || fail "pending: the tick dropped resume_error"
+  grep -qx "$gen" "$w/state/lane.review-park" || fail "pending: spawn_gen changed"
+  case "$(crew_state "$w")" in *blocked*) ;; *) fail "pending: crew state: $(crew_state "$w")" ;; esac
+  rm -f "$w/control.fail"
+  out=$(run_park "$w" resume lane --trigger "hand again" 2>&1) || fail "pending: the later resume failed: $out"
+  [ ! -e "$w/state/lane.review-park" ] || fail "pending: the later resume kept the record"
+  pass "a failed hand resume of a pending park keeps resume_error through the next tick, and a later resume relaunches"
+}
+
 test_a_release_whose_return_is_not_fully_recorded_reads_as_paused_and_resumes() {
   local w head new later out state real_mktemp
   later=$(date -u -v+1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
@@ -1761,6 +1845,8 @@ fm_test_run \
   test_resume_in_a_secondmate_home_leases_from_the_spawn_pool \
   test_release_keeps_the_task_record_parseable_for_the_merge_poll \
   test_interrupted_release_resumes_in_a_new_copy \
+  test_resume_reuses_an_owned_copy_only_while_treehouse_leases_it_to_the_task \
+  test_failed_hand_resume_of_a_pending_park_keeps_the_error_through_the_next_tick \
   test_a_release_whose_return_is_not_fully_recorded_reads_as_paused_and_resumes \
   test_a_lane_with_no_release_marker_and_no_copy_still_reads_worktree_gone \
   test_release_flag_off_keeps_the_copy \

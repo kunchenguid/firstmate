@@ -113,8 +113,10 @@
 # lock: treehouse get --lease --lease-holder <id> from the project, an owner
 # claim, a checkout of the ship branch (created at the parked head when it is
 # gone), and worktree= rewritten to that copy; the relaunch then starts there.
-# A retry after a failure reuses a copy the record already names and this task
-# claims. A working: line superseding the declared wait is appended just
+# A retry after a failure reuses a copy the record already names only while
+# treehouse status shows it leased to this task; a copy that is no longer leased
+# to it loses the claim and is replaced by a new lease, and an unreadable status
+# or a missing row fails the relaunch with nothing changed. A working: line superseding the declared wait is appended just
 # before the launch, so the fresh worker's own reports always follow it. Success
 # removes the park record; failure keeps it with resume_error=, which crew state
 # reports as blocked and which stops tick retrying until resume runs by hand.
@@ -354,6 +356,17 @@ record_set() {  # <id> <key> [<value>]
   done < "$(record_path "$id")" || return 1
   [ -z "$value" ] || kept+=("$key=$value")
   record_write "$id" "${kept[@]}"
+}
+
+# Marks a failed relaunch in one rewrite: resume_error is set and pending is
+# dropped, so no record keeps both.
+record_resume_failed() {  # <id>
+  local id=$1 line
+  local -a kept=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in pending=*|resume_error=*) ;; *) kept+=("$line") ;; esac
+  done < "$(record_path "$id")" || return 1
+  record_write "$id" "${kept[@]}" "resume_error=$(date +%s)"
 }
 
 released_copy() { printf '%s/%s.released-copy' "$STATE" "$1"; }
@@ -675,11 +688,35 @@ park_preflight() {  # <id>
   esac
 }
 
+# The --root directory of the pool that holds a slot copy, or nothing for the
+# default pool: a pool under <root>/.treehouse/<pool> is addressed through <root>.
+slot_pool_root() {  # <wt>
+  local pool
+  pool=$(dirname "$(dirname "$(CDPATH='' cd -- "$1" && pwd -P)")") || return 1
+  [ "$(basename "$(dirname "$pool")")" != .treehouse ] || dirname "$(dirname "$pool")"
+}
+
+# Prints "<status><TAB><lease holder>" for the pool row of a slot copy, with
+# status none when the pool has no row for it; fails when the status cannot be
+# read or parsed.
+slot_row() {  # <project> <wt>
+  local project=$1 wt=$2 secs root real out
+  local -a rootarg=()
+  real=$(CDPATH='' cd -- "$wt" && pwd -P) || return 1
+  root=$(slot_pool_root "$wt") || return 1
+  [ -z "$root" ] || rootarg=(--root "$root")
+  secs=$(step_secs 60) || return 1
+  out=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json ${rootarg[@]+"${rootarg[@]}"}) 2>/dev/null \
+    | jq -r --arg p "$real" '[.[] | select(.path == $p)] | first | if . == null then "none\t" else "\(.status)\t\(.lease_holder // "")" end' 2>/dev/null) || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+
 # Durable Treehouse lease for a pool slot; prints yes when taken, no when the
 # copy is not a Treehouse slot, and fails when a slot cannot be leased.
 slot_lease() {  # <id>
-  local id=$1 meta project wt slot_dir pool slot leased holder secs
-  local -a root=()
+  local id=$1 meta project wt slot leased row holder secs root
+  local -a rootarg=()
   meta="$STATE/$id.meta"
   project=$(fm_meta_get "$meta" project)
   wt=$(fm_meta_get "$meta" worktree)
@@ -690,22 +727,20 @@ slot_lease() {  # <id>
   # treehouse lease names a slot, resolved against the pool of the repository
   # it runs in, so a pool under a non-default root (<root>/.treehouse/<pool>)
   # is addressed through that root; the printed path is verified either way.
-  slot_dir=$(dirname "$(CDPATH='' cd -- "$wt" && pwd -P)")
-  slot=$(basename "$slot_dir")
-  pool=$(dirname "$slot_dir")
-  [ "$(basename "$(dirname "$pool")")" != .treehouse ] || root=(--root "$(dirname "$(dirname "$pool")")")
+  slot=$(basename "$(dirname "$(CDPATH='' cd -- "$wt" && pwd -P)")")
+  root=$(slot_pool_root "$wt") || return 1
+  [ -z "$root" ] || rootarg=(--root "$root")
   # A lane parked before and relaunched since still holds its lease, which
   # treehouse lease refuses to take again, so this task's own lease counts.
-  secs=$(step_secs 60) || return 1
-  holder=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json ${root[@]+"${root[@]}"}) 2>/dev/null \
-    | jq -r --arg p "$(CDPATH='' cd -- "$wt" && pwd -P)" \
-      '[.[] | select(.status == "leased" and .path == $p) | .lease_holder] | first // empty' 2>/dev/null) || holder=
+  row=$(slot_row "$project" "$wt" 2>/dev/null) || row=
+  holder=
+  [ "${row%%$'\t'*}" != leased ] || holder=${row#*$'\t'}
   if [ "$holder" = "$id" ]; then
     printf 'yes\n'
     return 0
   fi
   secs=$(step_secs 60) || return 1
-  leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$id" ${root[@]+"${root[@]}"}) 2>/dev/null) || return 1
+  leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$id" ${rootarg[@]+"${rootarg[@]}"}) 2>/dev/null) || return 1
   [ "$(CDPATH='' cd -- "$leased" 2>/dev/null && pwd -P)" = "$(CDPATH='' cd -- "$wt" && pwd -P)" ] || return 1
   printf 'yes\n'
 }
@@ -810,10 +845,15 @@ release_due() {  # <id>
 # Leases a copy again for a released lane, checks out its ship branch, and
 # records it as the task's worktree; prints the copy, or the reason and
 # returns 1 (2 when the pool had no free copy or another
-# allocation held the project lock). A copy the record already names and this task claims is reused,
-# so a retry after a failure takes no second slot.
+# allocation held the project lock). A copy the record already names is reused
+# only while Treehouse still leases it to this task, so a retry after a failure
+# takes no second slot and a returned copy is never reused. A copy this task
+# claims that the pool does not lease to it loses the claim and is replaced by
+# a new lease; an unreadable status, or a pool with no row for the copy, fails
+# with nothing changed.
 slot_reacquire() {  # <id>
-  local id=$1 meta project branch head wt lock fresh=0 why='' pool_root get_root=()
+  local id=$1 meta project branch head wt lock fresh=0 why='' pool_root get_root=() reuse=0 row
+
   meta="$STATE/$id.meta"
   project=$(fm_meta_get "$meta" project)
   branch=$(fm_meta_get "$meta" branch)
@@ -828,7 +868,22 @@ slot_reacquire() {  # <id>
   lock_wait "$lock" "$LOCK_SECS" || { echo "another slot allocation or return holds the project"; return 2; }
   wt=$(fm_meta_get "$meta" worktree)
   fm_treehouse_slot_owner_state "$wt" "$id"
-  if ! fm_treehouse_pool_slot "$project" "$wt" || [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ]; then
+  if fm_treehouse_pool_slot "$project" "$wt" && [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ]; then
+    row=$(slot_row "$project" "$wt" 2>/dev/null) || row=
+    case "$row" in
+      '')
+        lock_drop "$lock"
+        echo "the Treehouse status could not be read, so the lease on $wt is unconfirmed"
+        return 1 ;;
+      "none$(printf '\t')"*)
+        lock_drop "$lock"
+        echo "Treehouse has no row for $wt, so the lease on it is unconfirmed"
+        return 1 ;;
+      "leased$(printf '\t')$id") reuse=1 ;;
+      *) fm_treehouse_slot_owner_release "$wt" "$id" ;;
+    esac
+  fi
+  if [ "$reuse" = 0 ]; then
     if ! wt=$( (cd "$project" && fm_run_timed "$ACTION_SECS" treehouse get --lease --lease-holder "$id" ${get_root[@]+"${get_root[@]}"}) 2>"$PARK_TMP/get.err"); then
       lock_drop "$lock"
       echo "no pool slot could be leased: $(tail -1 "$PARK_TMP/get.err" 2>/dev/null)"
@@ -943,7 +998,7 @@ cmd_resume() {
       fi
       return 1
     elif [ "$reacquire_rc" -ne 0 ]; then
-      record_set "$id" resume_error "$(date +%s)" || true
+      record_resume_failed "$id" || true
       printf 'relaunch-failed %s: PR %s (%s): no copy to relaunch in: %s\n' "$id" "$pr" "$trigger" "$out"
       return 1
     fi
@@ -962,7 +1017,7 @@ cmd_resume() {
   status_append "$id" "working [at=$(date +%s)]: relaunched from review park: $trigger"
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch --note-file "$note" 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
-    record_set "$id" resume_error "$(date +%s)" || true
+    record_resume_failed "$id" || true
     printf 'relaunch-failed %s: PR %s (%s): %s\n' "$id" "$pr" "$trigger" "$(printf '%s\n' "$out" | tail -1)"
     return 1
   fi
