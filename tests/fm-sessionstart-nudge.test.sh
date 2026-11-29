@@ -1053,6 +1053,7 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
   printf '%s\n' "AGENTS_REVISION=A" > "$fixture/AGENTS.md"
   cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend,fm-wake-drain,fm-afk-contract}.sh "$fixture/bin/"
   cp "$ROOT/bin/fm-startup-network.sh" "$fixture/bin/fm-startup-network.real"
+  cp "$ROOT/bin/fm-bootstrap.sh" "$fixture/bin/fm-bootstrap.fixture"
   cp "$ROOT/bin/fm-public-followup.sh" "$fixture/bin/"
   cp "$ROOT/bin/fm-guard.sh" "$fixture/bin/fm-guard.real"
   cp "$ROOT/bin/fm-supervision-instructions.sh" "$fixture/bin/fm-supervision-instructions.real"
@@ -1469,20 +1470,31 @@ for (const [api, call] of [
     throw new Error(`${api} classified opaque tool arguments as media`);
   }
 }
-const cacheStage = await first.handlers.get("context")(contextEvent, anthropicCtx);
 const cacheControl = { type: "ephemeral", ttl: "1h" };
 const originalBlocks = [{ type: "text", text: "original prompt" },
   { type: "image", source: { type: "base64", data: "AA==" } }];
-const cachedSuppression = await providerHook({ payload: {
-  model: anthropicModel.id, messages: [
-    { role: "user", content: originalBlocks },
-    { role: "user", content: [{ type: "text", text: cacheStage.messages.at(-1).content, cache_control: cacheControl }] },
-  ],
-} }, anthropicCtx);
-if (JSON.stringify(cachedSuppression.messages) !== JSON.stringify([
-  { role: "user", content: [originalBlocks[0], { ...originalBlocks[1], cache_control: cacheControl }] },
-]) || originalBlocks[1].cache_control) {
-  throw new Error("Anthropic suppression did not preserve the original cache breakpoint");
+const anthropicUser = { role: "user", content: originalBlocks };
+const anthropicAssistant = { role: "assistant", content: [{ type: "text", text: "answer" }] };
+const anthropicSystem = { role: "system", content: "system instruction" };
+const ineligibleTail = { role: "system", content: [{ type: "text", text: "earlier text" }, { type: "thinking", thinking: "tail" }] };
+for (const [original, expected] of [
+  [[anthropicUser], [{ ...anthropicUser, content: [originalBlocks[0], { ...originalBlocks[1], cache_control: cacheControl }] }]],
+  [[anthropicUser, anthropicAssistant], [anthropicUser, anthropicAssistant]],
+  [[anthropicUser, anthropicSystem], [anthropicUser, { ...anthropicSystem, content: [
+    { type: "text", text: anthropicSystem.content, cache_control: cacheControl },
+  ] }]],
+  [[anthropicUser, ineligibleTail], [anthropicUser, ineligibleTail]],
+]) {
+  const stage = await first.handlers.get("context")(contextEvent, anthropicCtx);
+  const suppression = await providerHook({ payload: {
+    model: anthropicModel.id, messages: [
+      ...original,
+      { role: "user", content: [{ type: "text", text: stage.messages.at(-1).content, cache_control: cacheControl }] },
+    ],
+  } }, anthropicCtx);
+  if (JSON.stringify(suppression.messages) !== JSON.stringify(expected) || originalBlocks[1].cache_control) {
+    throw new Error(`Anthropic suppression changed cache placement for a ${original.at(-1).role}-ended request`);
+  }
 }
 const bedrockCtx = { ...contextCtx, model: { ...contextCtx.model, api: "bedrock-converse-stream" } };
 const cachePoint = { cachePoint: { type: "default" } };
@@ -1600,6 +1612,25 @@ const networkStarts = `${home}/state/network-starts`;
 const compactBeforeStartup = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
 if (compactBeforeStartup.status !== 0 || existsSync(initialCompletion) || existsSync(networkStarts)) {
   throw new Error("compact before startup marked ordinary work complete");
+}
+const bootstrap = `${home}/bin/fm-bootstrap.sh`;
+const invalidData = `${home}/inaccessible-backlog`;
+const bootstrapTask = `${home}/state/bootstrap-fixture.meta`;
+writeFileSync(invalidData, "not a directory\n");
+writeFileSync(bootstrapTask, "kind=ship\n");
+renameSync(`${home}/bin/fm-bootstrap.fixture`, bootstrap);
+try {
+  const env = { ...process.env, FM_DATA_OVERRIDE: invalidData, FM_BOOTSTRAP_NETWORK: "skip" };
+  const failedBootstrap = spawnSync(bootstrap, [], { encoding: "utf8", env });
+  const failedRefresh = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8", env });
+  if (failedBootstrap.status !== 1 || !failedBootstrap.stderr.includes("cannot access configured backlog data directory") ||
+      failedRefresh.status !== 0 || !failedRefresh.stdout.includes("Bootstrap failed during digest rendering (exit 1).") ||
+      failedRefresh.stdout.includes("cannot access configured backlog data directory")) {
+    throw new Error(`compact lost the neutral backlog failure fact: ${failedBootstrap.stderr} / ${failedRefresh.stdout.slice(0, 1200)}`);
+  }
+} finally {
+  unlinkSync(bootstrap);
+  unlinkSync(bootstrapTask);
 }
 const clear = spawnSync(initialRunner, ["--source", "clear", "--pi-prerequisite"], { encoding: "utf8" });
 if (clear.status !== 0 || !clear.stdout.includes("SESSION START - ") ||

@@ -1200,23 +1200,19 @@ export default function (pi: ExtensionAPI) {
         }
         return content.length ? [{ ...message, [blockField]: content }] : [];
       });
-      if (!replacement && removedCacheControl !== undefined) {
-        for (let index = rewritten.length - 1; index >= 0; index--) {
-          const message = rewritten[index];
-          if (message.role !== "user") continue;
-          const blocks: ProviderTextBlock[] | undefined = typeof message.content === "string"
-            ? [{ type: "text", text: message.content }]
-            : message.content;
-          if (!blocks) continue;
-          const eligible = blocks.findLastIndex((block) =>
-            ["text", "image", "tool_result", "tool_addition", "tool_removal"].includes(block.type ?? ""));
-          if (eligible < 0) continue;
-          rewritten[index] = { ...message, content: blocks.map((block, blockIndex) =>
-            blockIndex === eligible && !block.cache_control ? { ...block, cache_control: removedCacheControl } : block) };
-          break;
+      const lastMessage = rewritten.at(-1);
+      if (removedCacheControl !== undefined && (lastMessage?.role === "user" || lastMessage?.role === "system")) {
+        const blocks: ProviderTextBlock[] | undefined = typeof lastMessage.content === "string"
+          ? [{ type: "text", text: lastMessage.content }]
+          : lastMessage.content;
+        const lastBlock = blocks?.at(-1);
+        if (blocks && lastBlock && !lastBlock.cache_control &&
+            ["text", "image", "tool_result", "tool_addition", "tool_removal"].includes(lastBlock.type ?? "")) {
+          rewritten[rewritten.length - 1] = { ...lastMessage, content: [
+            ...blocks.slice(0, -1), { ...lastBlock, cache_control: removedCacheControl },
+          ] };
         }
       }
-      const lastMessage = rewritten.at(-1);
       if (removedCachePoints && lastMessage?.role === "user" &&
           Array.isArray(lastMessage.content) && lastMessage.content.length &&
           !lastMessage.content.some((block) => block?.cachePoint != null)) {
