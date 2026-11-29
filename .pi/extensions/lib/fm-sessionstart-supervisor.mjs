@@ -16,10 +16,7 @@ async function probeLock(path, lockLibrary) {
   if (!/^(?:win:)?[1-9][0-9]*$/.test(holder)) return "unavailable";
   const result = spawnSync("bash", ["-c", `
     . "$1" || exit 2
-    fm_session_pid_valid "$3" || exit 2
-    if fm_session_lock_owned_by_self "$2" "$3"; then exit 0; fi
-    fm_harness_ancestry_pids >/dev/null && fm_harness_pid_alive "$3" || exit 2
-    exit 1
+    fm_session_lock_ownership_status "$2" "$3"
   `, "fm-probe-lock", lockLibrary, dirname(path), holder], { stdio: "ignore", timeout: 2000 });
   try {
     if (!sameSnapshot(snapshot.stat, await fs.lstat(path, { bigint: true }))) return "unavailable";

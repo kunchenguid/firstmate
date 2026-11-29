@@ -15,7 +15,7 @@ let guardFollowupActive = false;
 
 type LockOwnership = "owned" | "missing" | "other";
 type CompactRefreshState = {
-  version: 3;
+  version: 4;
   raw: string;
   agentsFingerprint?: string;
   agentsBlock?: boolean;
@@ -704,15 +704,15 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
     if (entry?.type !== "custom" || entry.customType !== compactRefreshStateType) continue;
     const data = entry.data as (Partial<Omit<CompactRefreshState, "version">> & { version?: unknown }) | undefined;
     if (
-      (data?.version === 1 || data?.version === 2 || data?.version === 3) && typeof data.raw === "string" &&
+      (data?.version === 1 || data?.version === 2 || data?.version === 3 || data?.version === 4) && typeof data.raw === "string" &&
       Number.isFinite(data.observedBytes) && typeof data.hardTruncated === "boolean" &&
       Number.isFinite(data.reserveTokens) && Number.isFinite(data.keepRecentTokens)
     ) {
       const verdict: unknown = data.lockVerdict;
       compactRefresh = {
         ...data as CompactRefreshState,
-        version: 3,
-        raw: data.version === 3 && data.agentsBlock === true ? data.raw : "",
+        version: 4,
+        raw: data.version === 4 && data.agentsBlock === true ? data.raw : "",
         lockVerdict: verdict === "owned" ? "owned" : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
@@ -962,7 +962,7 @@ export default function (pi: ExtensionAPI) {
     const agentsFingerprint = result.kind === "ready" ? result.agentsFingerprint : undefined;
     const raw = result.kind === "ready" && agentsFingerprint ? result.raw : "";
     const refresh: CompactRefreshState = {
-      version: 3,
+      version: 4,
       raw,
       agentsFingerprint: raw ? agentsFingerprint : undefined,
       agentsBlock: result.kind === "ready" && result.agentsBlock,
@@ -1031,7 +1031,7 @@ export default function (pi: ExtensionAPI) {
     let instructionEnd = 0;
     if (compactRefresh.raw) {
       const refresh = compactRefresh;
-      const bytes = refresh.version === 3 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
+      const bytes = refresh.version === 4 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
       if (compactRefresh !== refresh) return undefined;
       const fingerprint = bytes && "sha256:" + createHash("sha256").update(bytes).digest("hex");
       const marker = "Apply it as the current Firstmate instruction contract.\n\n";
@@ -1048,7 +1048,11 @@ export default function (pi: ExtensionAPI) {
       }
     }
     const refresh = compactRefresh;
-    const header = compactRefreshPrefix + compactLockInstruction(verdict);
+    const tangle = /^TANGLE: At digest render time the primary checkout was on feature branch /m.test(rendered.raw);
+    const tangleGuidance = !tangle ? "" : verdict === "owned"
+      ? "Recheck the primary checkout and obtain current guarded repair guidance if the tangle persists.\n\n"
+      : "Do not mutate the primary checkout. Leave worktree repair to a verified fleet-lock holder.\n\n";
+    const header = compactRefreshPrefix + compactLockInstruction(verdict) + tangleGuidance;
     const pointer = header + compactRefreshPointerBody;
     const full = fullCompactRefresh(refresh, header);
     const fullRequestBytes = full === undefined ? Infinity : requestBytes(full);

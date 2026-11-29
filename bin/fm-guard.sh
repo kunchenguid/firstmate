@@ -155,6 +155,10 @@ fm_guard_clear_stale_banner() {
 tangle_branch=$(fm_primary_tangle_branch "$FM_ROOT" || true)
 if [ -n "$tangle_branch" ]; then
   tangle_default=$(fm_default_branch "$FM_ROOT" 2>/dev/null || echo main)
+fi
+if [ -n "$tangle_branch" ] && [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+  fm_print_compact_tangle "$tangle_branch" "$tangle_default" >&2
+elif [ -n "$tangle_branch" ]; then
   trule='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
   {
     printf '●%s\n' "$trule"
@@ -163,9 +167,7 @@ if [ -n "$tangle_branch" ]; then
     printf '●  A crewmate likely branched/committed in the primary instead of its own worktree.\n'
     printf "●  The work is SAFE on the '%s' ref.\n" "$tangle_branch"
     if [ "$READ_ONLY" -eq 1 ]; then
-      if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" != 1 ]; then
-        printf '●  This read-only session must leave restore work to a session with verified fleet-lock ownership.\n'
-      fi
+      printf '●  This read-only session must leave restore work to a session with verified fleet-lock ownership.\n'
     else
       printf "●  Restore the primary to '%s':\n" "$tangle_default"
       printf '●      git -C %s checkout %s\n' "$FM_ROOT" "$tangle_default"

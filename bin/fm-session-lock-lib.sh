@@ -955,19 +955,30 @@ fm_session_lock_read_regular() {
   ' "$1" 2>/dev/null
 }
 
-fm_session_lock_owned_by_self() {
-  local state=$1 lock_pid pids
+fm_session_lock_ownership_status() {
+  local state=$1 lock_pid pids trusted recorded
   if [ "$#" -ge 2 ]; then
-    lock_pid=$(fm_session_lock_read_regular "$state/.lock") || return 1
-    [ "$lock_pid" = "$2" ] || return 1
+    lock_pid=$(fm_session_lock_read_regular "$state/.lock") || return 2
+    [ "$lock_pid" = "$2" ] || return 2
   else
     lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fi
-  fm_session_pid_valid "$lock_pid" || return 1
-  pids=$(fm_harness_ancestry_pids) || return 1
+  fm_session_pid_valid "$lock_pid" || return 2
+  pids=$(fm_harness_ancestry_pids) || return 2
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0
-  fm_session_lock_same_session "$state" "$pids" || return 1
-  fm_harness_pid_alive "$lock_pid"
+  if trusted=$(fm_session_lock_trusted_session_id "$pids"); then
+    recorded=$(fm_session_lock_recorded_session_id "$state") || return 2
+    if [ "$recorded" = "$trusted" ]; then
+      fm_harness_pid_alive "$lock_pid" && return 0
+      return 2
+    fi
+  fi
+  [ "$#" -ge 2 ] && fm_harness_pid_alive "$lock_pid" || return 2
+  return 1
+}
+
+fm_session_lock_owned_by_self() {
+  fm_session_lock_ownership_status "$@" || return 1
 }
 
 # True when state dir $1 records a lock owner outside this process's contiguous

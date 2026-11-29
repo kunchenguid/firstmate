@@ -2176,6 +2176,57 @@ if (process.argv[2] === "--probe-lock") {
   if (await providerRequest(restored, lockCtx) !== lockPointer) {
     throw new Error("restoration lost the structured competing-primary verdict");
   }
+
+  const brokenNodeDir = `${home}/missing-probe-node`;
+  if (spawnSync("mkdir", [brokenNodeDir]).status !== 0) throw new Error("could not create probe PATH fixture");
+  writeFileSync(`${brokenNodeDir}/node`, "#!/bin/sh\nexit 127\n", { mode: 0o755 });
+  const probe = (env) => spawnSync(process.execPath, probeArgs, { encoding: "utf8", timeout: 3500, env });
+  const refusedProbe = probe(process.env);
+  const failedRead = probe({ ...process.env, PATH: `${brokenNodeDir}:${process.env.PATH}` });
+  if (refusedProbe.status !== 0 || refusedProbe.stdout !== "read-only\n" ||
+      failedRead.status !== 0 || failedRead.stdout !== "unavailable\n") {
+    throw new Error(`lock read failure was confused with a live-owner refusal: ${refusedProbe.stdout} / ${failedRead.stdout}`);
+  }
+
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", home, ...args], { encoding: "utf8" });
+    if (result.status !== 0) throw new Error(result.stderr);
+  };
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture");
+  git("branch", "-M", "main");
+  git("checkout", "-b", "tangle-fixture");
+  const renderTangle = (lock, readOnly) => {
+    writeFileSync(fleetLock, lock);
+    const rendered = spawnSync(`${home}/bin/fm-guard.real`, [], {
+      encoding: "utf8", env: { ...process.env, FM_GUARD_READ_ONLY: readOnly,
+        FM_SUPERVISION_MODEL: "persistent", FM_SESSIONSTART_COMPACT_LOCK_METADATA: "1" },
+    });
+    const diagnostic = rendered.stderr.split("\n").find((line) => line.startsWith("TANGLE:"));
+    if (!diagnostic?.includes("Its current state requires rechecking.") ||
+        /git -C .*checkout|leave restore work|Restore the primary/.test(rendered.stderr)) {
+      throw new Error(`compact guard produced historical authority: ${rendered.stderr}`);
+    }
+    return diagnostic;
+  };
+  const foreignLock = `${competitor.pid}\n`;
+  const owningDiagnostic = renderTangle(verifiedLock, "0");
+  const refusedDiagnostic = renderTangle(foreignLock, "1");
+  if (owningDiagnostic !== refusedDiagnostic) throw new Error("tangle diagnostic depends on historical ownership");
+  for (const [diagnostic, lock, expected, forbidden] of [
+    [owningDiagnostic, foreignLock, "Leave worktree repair to a verified fleet-lock holder.", "obtain current guarded repair guidance"],
+    [refusedDiagnostic, verifiedLock, "obtain current guarded repair guidance", "Leave worktree repair to a verified fleet-lock holder."],
+  ]) {
+    const saved = { ...ownedEntry, data: { ...ownedEntry.data, raw: `${currentInstructionBlock()}${diagnostic}\n`, hardTruncated: false } };
+    await navigate(() => [...branch, { type: "compaction" }, saved]);
+    writeFileSync(fleetLock, lock);
+    const delivered = await providerRequest(restored, staleFullCtx);
+    if (!delivered?.includes(diagnostic) || !delivered.includes(expected) ||
+        delivered.includes(forbidden) || delivered.includes("git -C")) {
+      throw new Error(`restored tangle contradicted fresh ownership: ${delivered}`);
+    }
+  }
+  git("checkout", "main");
+  writeFileSync(fleetLock, foreignLock);
 } finally {
   competitor.stdin.end();
 }
