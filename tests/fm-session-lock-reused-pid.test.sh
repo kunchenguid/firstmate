@@ -64,6 +64,19 @@ start_time_of() {  # <home> <pid>
   lib_eval "$1" "fm_pid_start_time $2"
 }
 
+# A start time in the live format of pid $2 that is not its own, as the previous
+# boot's owner of a reused pid would have recorded on this host.
+earlier_start_time_of() {  # <home> <pid>
+  local live
+  live=$(start_time_of "$1" "$2") || return 1
+  case "$live" in
+    proc-starttime=1) printf '%s\n' 'proc-starttime=2' ;;
+    proc-starttime=*) printf '%s\n' 'proc-starttime=1' ;;
+    'Thu Jan  1 00:00:01 1970') printf '%s\n' 'Thu Jan  1 00:00:02 1970' ;;
+    *) printf '%s\n' 'Thu Jan  1 00:00:01 1970' ;;
+  esac
+}
+
 inspect() {  # <home> -> "<state> <live-harness>"
   lib_eval "$1" 'fm_session_lock_inspect "$STATE"; printf "%s %s\n" "$FM_LOCK_INSPECT_STATE" "$FM_LOCK_INSPECT_LIVE_HARNESS"'
 }
@@ -97,12 +110,13 @@ test_the_owner_with_its_own_start_time_holds_the_lock() {
 }
 
 test_a_reused_pid_reads_as_stale_and_is_reclaimable() {
-  local home pid
+  local home pid earlier
   home=$(new_home reused)
   start_standin; pid=$STANDIN
+  earlier=$(earlier_start_time_of "$home" "$pid") || fail "reused: cannot read the stand-in's start time"
   printf '%s\n' "$pid" > "$home/state/.lock"
   # The previous boot's owner had this pid but started at another time.
-  printf '%s %s\n' "$pid" 'proc-starttime=1' > "$home/state/.lock-start"
+  printf '%s %s\n' "$pid" "$earlier" > "$home/state/.lock-start"
   [ "$(inspect "$home")" = "stale false" ] || fail "reused: inspect said $(inspect "$home")"
   [ "$(blocks "$home" "$pid" state)" = no ] || fail "reused: a reused pid still blocked reclaim"
   [ "$(blocks "$home" "$pid")" = yes ] || fail "reused: without the state dir the verdict changed"
@@ -146,12 +160,13 @@ test_a_start_time_in_the_other_format_is_not_compared() {
 # a live claude-named process had that pid in the new boot. A new session's
 # fm-lock.sh takes the lock over it and records its own start time.
 test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start() {
-  local home pid out rc session_pid
+  local home pid out rc session_pid earlier
   home=$(new_home fm-lock)
   start_standin; pid=$STANDIN
   printf '%s\n' "$pid" > "$home/state/.lock"
   printf '%s\n' S-old > "$home/state/.lock-session"
-  printf '%s %s\n' "$pid" 'proc-starttime=1' > "$home/state/.lock-start"
+  earlier=$(earlier_start_time_of "$home" "$pid") || fail "fm-lock: cannot read the stand-in's start time"
+  printf '%s %s\n' "$pid" "$earlier" > "$home/state/.lock-start"
   out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$CLAUDE_BIN" -c 'printf "%s\n" "$$" > "$FM_HOME/session-pid"
 CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bin/fm-lock.sh")
@@ -182,7 +197,7 @@ CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bi
 # even after the write is possible again. A read-only .lock in a writable state
 # dir is that failure.
 test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock() {
-  local home pid out rc record
+  local home pid out rc record earlier
   home=$(new_home write-fails)
   if [ "$(id -u)" = 0 ]; then
     pass "fm-lock: a failed write keeps the previous start time (skipped as root)"
@@ -191,7 +206,8 @@ test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock() {
   start_standin; pid=$STANDIN
   printf '%s\n' "$pid" > "$home/state/.lock"
   printf '%s\n' S-old > "$home/state/.lock-session"
-  record="$pid proc-starttime=1"
+  earlier=$(earlier_start_time_of "$home" "$pid") || fail "write-fails: cannot read the stand-in's start time"
+  record="$pid $earlier"
   printf '%s\n' "$record" > "$home/state/.lock-start"
   chmod 444 "$home/state/.lock"
   out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
@@ -218,11 +234,12 @@ test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock() {
 # fm-lock.sh status reads the lock through the same verdict as acquisition, so
 # a reused pid that acquisition would reclaim is reported stale, not held.
 test_fm_lock_status_reports_a_reused_pid_as_stale() {
-  local home pid start out
+  local home pid start out earlier
   home=$(new_home status-reused)
   start_standin; pid=$STANDIN
   printf '%s\n' "$pid" > "$home/state/.lock"
-  printf '%s %s\n' "$pid" 'proc-starttime=1' > "$home/state/.lock-start"
+  earlier=$(earlier_start_time_of "$home" "$pid") || fail "status-reused: cannot read the stand-in's start time"
+  printf '%s %s\n' "$pid" "$earlier" > "$home/state/.lock-start"
   out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$ROOT/bin/fm-lock.sh" status 2>&1)
   [ "$out" = "lock: stale (pid $pid dead or not a harness)" ] || fail "status-reused: $out"
