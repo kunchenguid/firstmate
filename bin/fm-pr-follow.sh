@@ -4,7 +4,7 @@
 #        fm-pr-follow.sh remove <url> | list | arm | poll
 #        fm-pr-follow.sh watch <url> [--interval <seconds>] [--error-after <polls>]
 #        fm-pr-follow.sh watch --task <id> [--repo <https-repository-url>]
-#          [--forge github|gitlab|forgejo] [--branch <head>] [watch options]
+#          [--forge github|gitlab] [--branch <head>] [watch options]
 #
 # watch is a session-local, read-only stream, independent of config/pr-follow,
 # the fleet lock, and the durable add/remove path below. Start it as a managed

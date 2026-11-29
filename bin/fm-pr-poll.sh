@@ -100,7 +100,7 @@ case "$provider" in
     esac
     [ "$url" = "https://$host/$owner/$repo/pull/$number" ] || exit 0
     if [ "$snapshot" = 1 ]; then
-      GH_HOST=$host gh pr view "$url" --json state,isDraft,headRefOid,statusCheckRollup,reviewDecision,mergedAt,mergeCommit 2>/dev/null || exit 3
+      GH_HOST=$host gh pr view "$url" --json state,isDraft,headRefOid,headRefName,statusCheckRollup,reviewDecision,mergedAt,mergeCommit 2>/dev/null || exit 3
       exit 0
     fi
     if [ "$degraded_enabled" != 1 ]; then

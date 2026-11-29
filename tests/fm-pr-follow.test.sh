@@ -243,12 +243,15 @@ set -eu
 step=$(< "$FM_WATCH_STEP")
 case "$1 $2" in
   'pr list')
-    [ "$*" = 'pr list --repo github.com/example/project --head fixes/retired --state all --limit 100 --json url,headRefName' ] || exit 2
-    printf '[{"url":"https://github.com/example/project/pull/17","headRefName":"fixes/retired"}]\n'
+    [ "$*" = "pr list --repo github.com/example/project --head ${FM_WATCH_HEAD:-fixes/retired} --state all --limit 100 --json url,headRefName" ] || exit 2
+    list='[{"url":"https://github.com/example/project/pull/17","headRefName":"fixes/retired"}]'
+    printf '%s\n' "${FM_WATCH_LIST:-$list}"
     ;;
   'pr view')
-    [ "$3" = "https://github.com/example/project/pull/17" ] || exit 2
-    cat "$FM_WATCH_FIXTURES/$step.json"
+    case "$3" in https://github.com/example/project/pull/*) ;; *) exit 2 ;; esac
+    fixture="$FM_WATCH_FIXTURES/${3##*/}-$step.json"
+    [ -f "$fixture" ] || fixture="$FM_WATCH_FIXTURES/$step.json"
+    cat "$fixture"
     ;;
   *) exit 2 ;;
 esac
@@ -264,6 +267,7 @@ if [ "$step" = 0 ] && [ "${FM_WATCH_APPEND:-0}" = 1 ]; then
     'needs-decision [key=route]: pick a route' 'failed: worker exited' \
     'paused: parked on review' >> "$FM_HOME/state/ship.status"
 fi
+if [ -x "$FM_WATCH_FIXTURES/hook" ]; then "$FM_WATCH_FIXTURES/hook" "$step"; fi
 printf '%s\n' "$next" > "$FM_WATCH_STEP"
 SH
 chmod +x "$TMP_ROOT/tools/sleep"
@@ -273,8 +277,8 @@ watch() {
     FM_DATA_OVERRIDE="$watch_home/data" FM_WATCH_MAX_STEPS=10 follow watch --interval 1 --error-after 2 "$@"
 }
 watch_fixture() {
-  jq -n --arg state "$2" --argjson draft "$3" --argjson checks "$4" \
-    '{state:$state,isDraft:$draft,statusCheckRollup:$checks,
+  jq -n --arg state "$2" --argjson draft "$3" --argjson checks "$4" --arg ref "${WATCH_REF:-fm/ship}" \
+    '{state:$state,isDraft:$draft,statusCheckRollup:$checks,headRefName:$ref,
       headRefOid:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       mergedAt:"2026-01-01T00:00:00Z",mergeCommit:{oid:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}' \
     > "$FM_WATCH_FIXTURES/$1.json"
@@ -303,7 +307,7 @@ red="WATCH CHECK-FAILED $watched head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b
 assert_equals "$red"$'\n'"$green"$'\n'"WATCH CLOSED $watched" "$(watch "$watched")" 'draft, zero checks, pending, failed, ready and closed'
 pass 'watch waits for all checks, reports failure separately, and terminates on unmerged closure'
 
-watch_fixture 0 MERGED false '[]'
+WATCH_REF=fixes/retired watch_fixture 0 MERGED false '[]'
 assert_equals "$merged" "$(watch --task retired --repo https://github.com/example/project --branch fixes/retired)" 'deleted task records hide its merged PR'
 printf 'done: PR %s checks green\npaused: parked on review\n' "$watched" > "$watch_home/state/ship.status"
 watch_fixture 0 OPEN false "$ready"
@@ -341,39 +345,62 @@ assert_equals "WATCH READY $mr head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"$'\
   "$(watch "$mr")" 'GitLab must ignore the pipeline for an old head'
 pass 'GitLab readiness uses the current head pipeline and reports authoritative merge details'
 
-cat > "$TMP_ROOT/tools/tea" <<'SH'
+# GitHub keeps a cancelled run beside the rerun that replaced it; only the
+# newest run of each check name decides readiness.
+rerun='[{"name":"build","status":"COMPLETED","conclusion":"CANCELLED","startedAt":"2026-01-01T00:00:00Z"},
+  {"name":"build","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:05:00Z"}]'
+stale='[{"name":"build","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:00:00Z"},
+  {"name":"build","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-01-01T00:05:00Z"}]'
+watch_fixture 0 OPEN false "$rerun"
+watch_fixture 1 OPEN false "$stale"
+watch_fixture 2 MERGED false '[]'
+assert_equals "$green"$'\n'"WATCH CHECK-FAILED $watched head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa build:FAILURE"$'\n'"$merged" \
+  "$(watch "$watched")" 'a superseded check run decided readiness'
+pass 'watch judges each GitHub check by its newest run'
+
+# A PR the worker only mentions is not the task's PR, and pr= in metadata
+# replaces any URL found another way.
+other='{"state":"MERGED","isDraft":false,"statusCheckRollup":[],"headRefName":"fm/upstream-dep",
+  "headRefOid":"cccccccccccccccccccccccccccccccccccccccc","mergedAt":"2026-01-01T00:00:00Z","mergeCommit":{"oid":"cccccccccccccccccccccccccccccccccccccccc"}}'
+rm -f "$FM_WATCH_FIXTURES"/*.json
+printf '%s\n' "$other" > "$FM_WATCH_FIXTURES/12-0.json"
+printf 'blocked: waiting on https://github.com/example/project/pull/12 to land\n' > "$watch_home/state/detour.status"
+cat > "$FM_WATCH_FIXTURES/hook" <<SH
 #!/usr/bin/env bash
-set -eu
-case "$*" in
-  'login list --output json')
-    printf '[{"name":"lab","url":"https://forge.example"}]\n'
-    ;;
-  'api --login lab --repo example/project /repos/{owner}/{repo}/pulls/17')
-    cat "$FM_WATCH_FIXTURES/$(< "$FM_WATCH_STEP").json"
-    ;;
-  'api --login lab --repo example/project /repos/{owner}/{repo}/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?limit=50&page=1')
-    printf '{"state":"success","statuses":[{"context":"build","status":"success"}]}\n'
-    ;;
-  'api --login lab --repo example/project /repos/{owner}/{repo}/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?limit=50&page=2')
-    if [ "$(< "$FM_WATCH_STEP")" = 0 ]; then
-      printf '{"state":"failure","statuses":[{"context":"lint","status":"failure"}]}\n'
-    else
-      printf '{"state":"pending","statuses":[]}\n'
-    fi
-    ;;
-  'api --login lab --repo example/project /repos/{owner}/{repo}/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?limit=50&page=3')
-    printf '{"state":"pending","statuses":[]}\n'
-    ;;
-  *) exit 2 ;;
-esac
+[ "\$1" = 0 ] && rm "$watch_home/state/detour.status"
+exit 0
 SH
-chmod +x "$TMP_ROOT/tools/tea"
+chmod +x "$FM_WATCH_FIXTURES/hook"
+rc=0; out=$(watch --task detour) || rc=$?
+assert_equals "WATCH ERROR task detour records are gone with no PR found and no known repository; rerun with --repo" "$out" 'a mentioned PR on another branch was bound, or loss of records went silent'
+assert_equals 2 "$rc" 'unresolvable task watch kept running'
+WATCH_REF=fm/swap watch_fixture 12-0 OPEN false '[{"context":"lint","state":"PENDING"}]'
+WATCH_REF=fm/swap watch_fixture 12-1 MERGED false '[]'
+WATCH_REF=fm/swap watch_fixture 12-2 MERGED false '[]'
+watch_fixture 1 OPEN false "$ready"
+watch_fixture 2 MERGED false '[]'
+printf 'working: see https://github.com/example/project/pull/12\n' > "$watch_home/state/swap.status"
+cat > "$FM_WATCH_FIXTURES/hook" <<SH
+#!/usr/bin/env bash
+[ "\$1" = 0 ] && printf 'pr=https://github.com/example/project/pull/17\n' > "$watch_home/state/swap.meta"
+exit 0
+SH
+assert_equals "$green"$'\n'"$merged" "$(watch --task swap)" 'a status-log URL outranked the task metadata pr='
+rm -f "$FM_WATCH_FIXTURES/hook" "$FM_WATCH_FIXTURES"/12-*.json "$watch_home/state/swap.status" "$watch_home/state/swap.meta"
+pass 'watch binds only the task branch PR and lets metadata replace a log URL'
+
+rc=0; out=$(FM_WATCH_HEAD=fm/twins FM_WATCH_LIST='[{"url":"https://github.com/example/project/pull/17","headRefName":"fm/twins"},{"url":"https://github.com/example/project/pull/18","headRefName":"fm/twins"}]' \
+  watch --task twins --repo https://github.com/example/project 2>/dev/null) || rc=$?
+assert_equals "WATCH ERROR multiple PRs match task twins branch fm/twins; watch the exact PR URL" "$out" 'ambiguous branch lookup ended the watch silently'
+assert_equals 2 "$rc" 'ambiguous branch lookup kept running'
+pass 'watch reports a watch-ending failure on its WATCH stream'
+
 forge_pr=https://forge.example/example/project/pulls/17
-cat > "$FM_WATCH_FIXTURES/0.json" <<'JSON'
-{"state":"open","draft":false,"merged":false,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
-JSON
-cp "$FM_WATCH_FIXTURES/0.json" "$FM_WATCH_FIXTURES/1.json"
-jq '.state = "closed"' "$FM_WATCH_FIXTURES/0.json" > "$FM_WATCH_FIXTURES/2.json"
-assert_equals "WATCH CHECK-FAILED $forge_pr head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa lint:failure"$'\n'"WATCH READY $forge_pr head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"$'\n'"WATCH CLOSED $forge_pr" \
-  "$(watch "$forge_pr")" 'Forgejo must inspect every page of statuses'
-pass 'Forgejo checks every combined-status page before reporting green'
+if watch "$forge_pr" > "$TMP_ROOT/out" 2>&1; then fail 'Forgejo PR watch started'; fi
+assert_equals 'fm-pr-follow watch: forgejo PRs are not supported; watch supports GitHub and GitLab only' "$(< "$TMP_ROOT/out")" 'Forgejo PR refusal'
+printf 'pr=%s\n' "$forge_pr" > "$watch_home/state/gitea.meta"
+rc=0; out=$(watch --task gitea) || rc=$?
+assert_equals "WATCH ERROR $forge_pr is a forgejo PR; watch supports GitHub and GitLab only" "$out" 'Forgejo task PR polled silently'
+assert_equals 2 "$rc" 'Forgejo task PR watch kept running'
+rm "$watch_home/state/gitea.meta"
+pass 'watch refuses Forgejo PRs as unsupported'
