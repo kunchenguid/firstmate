@@ -1558,6 +1558,8 @@ test_land_waits_for_an_action_under_way() {
   pass "a merge-time cleanup waits for a relaunch of the same lane that is under way"
 }
 
+unset REX_BIN_DIR REX_SERVER REX_BLOCK REX_SESSION
+
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
   test_github_gate_refuses_until_every_required_check_reports \
