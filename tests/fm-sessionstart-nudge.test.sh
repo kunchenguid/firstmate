@@ -1204,7 +1204,7 @@ const contextCtx = {
   hasUI: false,
 };
 const contextEvent = { messages: [{ role: "user", content: "next prompt 🚀" }] };
-async function providerRequest(fixture, ctx, finalPrompt = "S".repeat(4000), tools = []) {
+async function providerRequest(fixture, ctx, finalPrompt = "S".repeat(4000), tools = [], outputSchema) {
   const staged = await fixture.handlers.get("context")(contextEvent, ctx);
   if (!staged) return;
   const slot = staged.messages.at(-1);
@@ -1214,7 +1214,7 @@ async function providerRequest(fixture, ctx, finalPrompt = "S".repeat(4000), too
     { role: "user", content: slot.content },
   ];
   const result = await fixture.handlers.get("before_provider_request")({
-    payload: { model: ctx.model?.id, messages, tools },
+    payload: { model: ctx.model?.id, messages, tools, response_format: outputSchema },
   }, ctx);
   if (!result || result.messages.some((message) => message.content === slot.content)) {
     throw new Error("provider hook left the staging slot in the request");
@@ -1232,14 +1232,32 @@ if (first.sent.length !== 0) throw new Error("refresh delivery triggered a model
 const selected = await providerRequest(first, {
   ...contextCtx, model: { ...contextCtx.model, provider: "local", id: "wide" },
 });
-if (!selected || Buffer.byteLength(refresh) - Buffer.byteLength(selected) !== 16000 - 1024 + Buffer.byteLength("wide") - Buffer.byteLength(contextCtx.model.id)) {
+if (!selected || Buffer.byteLength(refresh) - Buffer.byteLength(selected) !== 16000 - 1024) {
   throw new Error("refresh ignored the selected model's reserve override");
 }
+const oversized = "X".repeat(70000);
+if (await providerRequest(first, contextCtx, undefined, [], { json_schema: { description: oversized } }) !== refresh ||
+    await providerRequest(first, contextCtx, oversized) ||
+    await providerRequest(first, contextCtx, undefined, [{ description: oversized }])) {
+  throw new Error("refresh budget confused output schemas with input context");
+}
+contextEvent.messages.push({ role: "user", content: oversized });
+try {
+  if (await providerRequest(first, contextCtx)) throw new Error("large rebuilt message did not consume refresh budget");
+} finally {
+  contextEvent.messages.pop();
+}
 const ownedGuidance = "Fleet lock ownership verified for this session.";
-const tight = await providerRequest(first, {
-  ...contextCtx, model: { ...contextCtx.model, contextWindow: 5900 },
-});
-if (!tight?.includes("/AGENTS.md completely")) throw new Error("safety margin crowded out the pointer");
+const instructionFixture = `${process.env.FM_HOME}/AGENTS.md`;
+const originalInstructions = readFileSync(instructionFixture);
+let tight;
+try {
+  writeFileSync(instructionFixture, "temporarily changed instructions\n");
+  tight = await providerRequest(first, contextCtx);
+} finally {
+  writeFileSync(instructionFixture, originalInstructions);
+}
+if (!tight?.includes("POST-COMPACTION REFRESH OMITTED")) throw new Error("stale instructions did not use the pointer");
 
 const budgetNotices = [];
 const warningCtx = {
@@ -1331,8 +1349,8 @@ for (const api of ["azure-openai-responses", "openai-completions"]) {
   }
   const azure = await getAzureResponse(api === "openai-completions" ? "catalog" : "deployment");
   if ((api === "openai-completions" || process.env.PI_FIXTURE_ENTRY) && (!azure?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
-      Buffer.byteLength(azure) + 4000 + 8192 + Math.ceil(65536 * 0.05) > 65536)) {
-    throw new Error("resolved Azure deployment did not receive an output-budgeted refresh");
+      Buffer.byteLength(azure) + 4000 + 8192 > 65536)) {
+    throw new Error(`${api} resolved Azure deployment did not receive an output-budgeted refresh: ${azure?.slice(0, 350)} (${azure ? Buffer.byteLength(azure) : 0} bytes)`);
   }
 }
 process.argv[1] = originalArg;
@@ -1402,7 +1420,7 @@ const mistral = await providerHook({ payload: {
     { role: "user", content: mistralStage.messages.at(-1).content }],
 } }, mistralCtx);
 if (!mistral?.messages.at(-1)?.content.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
-    Buffer.byteLength(JSON.stringify(mistral)) + 8192 > 65536) {
+    Buffer.byteLength(mistral.messages.map(message => message.content).join("")) + 8192 > 65536) {
   throw new Error("Mistral did not budget the finalized system prompt and output allowance");
 }
 for (const api of ["google-generative-ai", "google-vertex"]) {
@@ -1445,7 +1463,7 @@ const getAnthropicRefresh = async (fallback) => {
 };
 const smaller = await getAnthropicRefresh("smaller");
 if (!smaller?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") || Buffer.byteLength(smaller) + 8192 > 32000) {
-  throw new Error("Anthropic refresh ignored the smaller fallback or mistook tool data for media");
+  throw new Error(`Anthropic refresh ignored the smaller fallback or mistook tool data for media: ${smaller?.slice(0, 240)}`);
 }
 if (await getAnthropicRefresh("unverified") || !stderrNotices.at(-1)?.includes("headroom unavailable")) {
   throw new Error("unverified Anthropic fallback did not suppress the refresh");
@@ -1521,11 +1539,18 @@ const pointerPayload = {
   messages: [{ role: "system", content: "S".repeat(4000) },
     ...contextEvent.messages, { role: "user", content: tight }],
 };
-const tightLimit = Buffer.byteLength(JSON.stringify(pointerPayload)) + 1024;
+const rawMessageBytes = messages => messages.reduce((sum, message) => sum + Buffer.byteLength(message.content), 0);
+const tightLimit = rawMessageBytes(pointerPayload.messages) + 1024;
 const exact = { ...contextCtx, model: { ...contextCtx.model, contextWindow: tightLimit } };
-if (!(await providerRequest(first, exact))?.includes("/AGENTS.md completely") ||
-    await providerRequest(first, { ...exact, model: { ...exact.model, contextWindow: tightLimit - 1 } })) {
-  throw new Error("tight pointer did not respect the combined limit including message framing");
+try {
+  writeFileSync(instructionFixture, "temporarily changed instructions\n");
+  const atLimit = await providerRequest(first, exact);
+  const below = await providerRequest(first, { ...exact, model: { ...exact.model, contextWindow: tightLimit - 1 } });
+  if (atLimit !== tight || below) {
+    throw new Error(`tight pointer did not respect the raw UTF-8 limit: ${tightLimit}, ${JSON.stringify([tight, atLimit, below])}`);
+  }
+} finally {
+  writeFileSync(instructionFixture, originalInstructions);
 }
 const inactiveTools = { get description() { throw new Error("inactive payload was measured"); } };
 if (await providerHook({ payload: { input: "ordinary request", tools: inactiveTools } }, responsesCtx)) {
@@ -1697,6 +1722,7 @@ fm_backlog_close_marker_replay() {
   FM_BACKLOG_CLOSE_REPLAY_RESULT=\${2##*/}
   FM_BACKLOG_CLOSE_REPLAY_RESULT=\${FM_BACKLOG_CLOSE_REPLAY_RESULT%.backlog-close}
   FM_BACKLOG_CLOSE_REPLAY_RESULT=\${FM_BACKLOG_CLOSE_REPLAY_RESULT#fixture-}
+  if [ "\${FM_TEST_RETIRE_CLOSE_MARKER:-0}" = 1 ]; then rm -f -- "$2"; fi
 }
 `);
     const baseline = compactDiagnosticSummary(runCompact(), true);
@@ -1718,6 +1744,41 @@ fm_backlog_close_marker_replay() {
           compact.stdout.includes(`for ${label} that an interrupted cleanup`) ||
           compact.stdout.includes("should be reconciled")) {
         throw new Error(`compact mishandled cleanup outcome ${outcome}: ${ordinary.stdout} / ${summary}`);
+      }
+      if (outcome === "retained_incomplete") {
+        writeFileSync(marker, "");
+        process.env.FM_TEST_RETIRE_CLOSE_MARKER = "1";
+        try {
+          await restored.handlers.get("session_compact")({}, sessionCtx);
+        } finally {
+          delete process.env.FM_TEST_RETIRE_CLOSE_MARKER;
+        }
+        const saved = restored.entries.at(-1);
+        if (existsSync(marker) || !saved?.data.cleanup?.some(row => row.task === label && row.outcome === outcome)) {
+          throw new Error("retired cleanup outcome was not saved with the refresh");
+        }
+        await navigate(() => [...branch, { type: "compaction" }, saved]);
+        const pointerContext = contextCtx;
+        const instructionsBeforePointer = readFileSync(instructionFixture);
+        let pointer;
+        try {
+          writeFileSync(instructionFixture, "temporarily changed instructions while restoring cleanup\n");
+          pointer = await providerRequest(restored, pointerContext);
+          if (pointer) {
+            const notices = [];
+            const window = Math.max(saved.data.reserveTokens, 16384) + 4000 + rawMessageBytes(contextEvent.messages) + Buffer.byteLength(pointer) - 1;
+            const below = { ...pointerContext, model: { ...pointerContext.model, contextWindow: window },
+              hasUI: true, ui: { notify: notice => notices.push(notice) } };
+            if (await providerRequest(restored, below) || !notices.some(notice => notice.includes("SUPPRESSED") && notice.includes(detail))) {
+              throw new Error("refresh did not suppress and warn when mandatory cleanup details could not fit");
+            }
+          }
+        } finally {
+          writeFileSync(instructionFixture, instructionsBeforePointer);
+        }
+        if (!pointer?.includes("POST-COMPACTION REFRESH OMITTED") || !pointer.includes(detail)) {
+          throw new Error("restored pointer lost the retired cleanup outcome");
+        }
       }
     }
   } finally {
@@ -1906,9 +1967,7 @@ if (!fullUnavailable?.includes("Verify this session owns the fleet lock before m
 writeFileSync(syntheticLock, heldLock);
 const shortFull = await providerRequest(restored, contextCtx);
 if (!shortFull?.includes("Short saved digest")) throw new Error("verified lock did not restore the full digest");
-const fullLimit = Buffer.byteLength(JSON.stringify({
-  ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: shortFull }],
-})) + 1024;
+const fullLimit = rawMessageBytes([...pointerPayload.messages.slice(0, -1), { role: "user", content: shortFull }]) + 1024;
 const tightFullCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: fullLimit } };
 if (await providerRequest(restored, tightFullCtx) !== shortFull ||
     await providerRequest(restored, { ...tightFullCtx, model: { ...tightFullCtx.model, contextWindow: fullLimit - 1 } })) {
@@ -2062,7 +2121,7 @@ const escapeRequest = {
 };
 if (!(retainedEscapeUnits >= 100) || !escapeRefresh.isWellFormed() ||
     !escapeRefresh.includes("REFRESH TRUNCATED") ||
-    Buffer.byteLength(JSON.stringify(escapeRequest)) + 1024 + 1200 > 24000) {
+    rawMessageBytes(escapeRequest.messages) + 1024 > 24000) {
   throw new Error("escape-heavy digest lost a fitting UTF-8 prefix or exceeded the provider budget");
 }
 
@@ -2249,9 +2308,7 @@ try {
   const verifiedLock = readFileSync(fleetLock);
   const ownershipWarning = "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.";
   const stalePointer = tight.replace(ownedGuidance, ownershipWarning);
-  const stalePointerLimit = Buffer.byteLength(JSON.stringify({
-    ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: stalePointer }],
-  })) + 1024;
+  const stalePointerLimit = rawMessageBytes([...pointerPayload.messages.slice(0, -1), { role: "user", content: stalePointer }]) + 1024;
   const stalePointerCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: stalePointerLimit } };
   const staleFullCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 1000000 } };
   await first.handlers.get("session_compact")({}, sessionCtx);
@@ -2303,6 +2360,22 @@ if (process.argv[2] === "--delivery-snapshot") {
       }
       return lstat(name, ...args);
     };
+  } else if (process.env.FM_TEST_LOCK_PROBE === "final-stat") {
+    const agents = ${JSON.stringify(agentsFile)};
+    let instructionStats = 0;
+    let lastInstructionStat;
+    let lockStats = 0;
+    fs.promises.lstat = async (name, ...args) => {
+      if (name === agents && ++instructionStats === 5) {
+        lastInstructionStat = lstat(name, ...args);
+        return lastInstructionStat;
+      }
+      if (name === path && ++lockStats === 7) {
+        await lastInstructionStat;
+        fs.writeFileSync(agents, "AGENTS_REVISION=C\\n");
+      }
+      return lstat(name, ...args);
+    };
   } else if (process.env.FM_TEST_LOCK_PROBE === "handoff") {
     fs.promises.open = async (name, ...args) => {
       const file = await open(name, ...args);
@@ -2342,12 +2415,12 @@ if (process.argv[2] === "--delivery-snapshot") {
         throw new Error(`lock probe ${mode} did not promptly fall back to the unverified pointer`);
       }
     }
-    for (const mode of ["instructions", "handoff"]) {
+    for (const mode of ["instructions", "handoff", "final-stat"]) {
       process.env.FM_TEST_LOCK_PROBE = mode;
       writeFileSync(fleetLock, verifiedLock);
       const changed = await providerRequest(first, staleFullCtx);
       try {
-        const raceOccurred = mode === "instructions"
+        const raceOccurred = mode !== "handoff"
           ? readFileSync(agentsFile, "utf8") === "AGENTS_REVISION=C\n"
           : readFileSync(fleetLock, "utf8") === `${competitor.pid}\n`;
         if (!raceOccurred || !changed?.includes("POST-COMPACTION REFRESH OMITTED") ||
@@ -2421,9 +2494,7 @@ if (process.argv[2] === "--delivery-snapshot") {
     "●  otherwise mutate fleet state from this session.",
   ].join("\n");
   const lockPointer = tight.replace(ownedGuidance, lockVerdict);
-  const lockLimit = Buffer.byteLength(JSON.stringify({
-    ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: lockPointer }],
-  })) + 1024;
+  const lockLimit = rawMessageBytes([...pointerPayload.messages.slice(0, -1), { role: "user", content: lockPointer }]) + 1024;
   const lockCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: lockLimit } };
   if (await providerRequest(first, lockCtx) !== lockPointer) {
     throw new Error("pointer-only delivery lost the exact competing-primary verdict");

@@ -794,6 +794,7 @@ fi
 REBUILDING_SESSION_PID=$(fm_harness_ancestry_pid 2>/dev/null || true)
 print_agents_refresh_if_required "$REBUILDING_SESSION_PID"
 if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+  { exec 9>&4; } 2>/dev/null || true
   exec 4>&-
 fi
 
@@ -803,19 +804,19 @@ fi
 # Purely local resolution - no network, no gh call.
 stage role
 subsection "HOME ROLE"
-FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 2>/dev/null \
+FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 9>&- 2>/dev/null \
   || printf 'fm-role: unknown (bin/fm-role.sh report failed)\n'
 
 if [ "$READ_ONLY" -eq 0 ]; then
   if [ "$REEMIT" -eq 0 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
     rm -f "$COMPLETION_FILE" 2>/dev/null || true
   fi
-  fm_trace_context_session_start "$CONFIG" "$STATE/.trace-context-effective"
+  fm_trace_context_session_start "$CONFIG" "$STATE/.trace-context-effective" 9>&-
   # A full locked start publishes this home's current structured summary.
   # Publication is side-band and best-effort, so it can never change the
   # session-start result. A context re-emit is not another session start.
   if [ "$REEMIT" -eq 0 ]; then
-    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort 9>&- || true
   fi
   # Every network call and the potentially slow inactive-outcome startup scan
   # are launched HERE, detached and bounded, so they run concurrently with the
@@ -842,15 +843,16 @@ stage bootstrap
 subsection "BOOTSTRAP"
 BOOT_RC=0
 if [ "$READ_ONLY" -eq 1 ]; then
-  BOOT_OUT=$(FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_NETWORK=skip \
+  BOOT_OUT=$(exec 9>&-; FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_NETWORK=skip \
     FM_TASKS_AXI_COMPATIBLE="$TASKS_AXI_COMPATIBLE" \
     FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1) || BOOT_RC=$?
 elif [ "$REEMIT" -eq 1 ]; then
-  BOOT_OUT=$(FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_LOCKED=1 FM_BOOTSTRAP_NETWORK=skip \
+  BOOT_OUT=$(exec 9>&-; FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_LOCKED=1 FM_BOOTSTRAP_NETWORK=skip \
     FM_TASKS_AXI_COMPATIBLE="$TASKS_AXI_COMPATIBLE" \
     FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1) || BOOT_RC=$?
 else
   BOOT_OUT=$(
+    exec 9>&-
     "$SCRIPT_DIR/fm-herdr-session-cleanup.sh" 2>&1 || true
     FM_BOOTSTRAP_NETWORK=skip FM_TASKS_AXI_COMPATIBLE="$TASKS_AXI_COMPATIBLE" \
       FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" \
@@ -863,6 +865,12 @@ if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
   else
     printf 'Bootstrap failed during digest rendering (exit %s).\n' "$BOOT_RC"
   fi
+  while read -r cleanup_outcome cleanup_task; do
+    printf 'cleanup %s %s\n' "$cleanup_outcome" "$cleanup_task" 2>/dev/null >&9 || true
+  done < <(printf '%s\n' "$BOOT_OUT" | LC_ALL=C awk '
+    /^BACKLOG_RECONCILE: (closed_incomplete|retained_incomplete) [A-Za-z0-9_-][A-Za-z0-9._-]*$/ { print $2, $3 }
+  ' 9>&-)
+  exec 9>&-
   printf '%s\n' "$BOOT_OUT" | LC_ALL=C awk '
     /^[[:space:]]*$/ || /^BOOTSTRAP_INFO:/ { next }
     {

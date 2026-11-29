@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { constants, promises as fs } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readSync, promises as fs } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -42,11 +42,22 @@ async function deliverySnapshot(instructionsPath, lockPath, lockLibrary) {
       await probeLock(lockPath, lockLibrary, checkedLock) !== verdict) return;
   const fingerprint = "sha256:" + createHash("sha256").update(instructions.bytes).digest("hex");
   try {
-    const [finalInstructions, finalLock] = await Promise.all(
-      [instructionsPath, lockPath].map(path => fs.lstat(path, { bigint: true })),
-    );
-    if (sameSnapshot(instructions.stat, finalInstructions) && sameSnapshot(lock.stat, finalLock)) {
-      return { verdict, fingerprint, instructions: instructions.bytes.toString("base64") };
+    if (!sameSnapshot(instructions.stat, await fs.lstat(instructionsPath, { bigint: true })) ||
+        !sameSnapshot(lock.stat, await fs.lstat(lockPath, { bigint: true }))) return;
+    const flags = regularSnapshotFlags();
+    if (flags === undefined || !sameSnapshot(instructions.stat, lstatSync(instructionsPath, { bigint: true }))) return;
+    const fd = openSync(instructionsPath, flags);
+    try {
+      if (!sameSnapshot(instructions.stat, fstatSync(fd, { bigint: true }))) return;
+      const bytes = Buffer.alloc(instructions.bytes.length + 1);
+      const size = readSync(fd, bytes, 0, bytes.length, 0);
+      if (size !== instructions.bytes.length ||
+          "sha256:" + createHash("sha256").update(bytes.subarray(0, size)).digest("hex") !== fingerprint ||
+          !sameSnapshot(instructions.stat, fstatSync(fd, { bigint: true })) ||
+          !sameSnapshot(instructions.stat, lstatSync(instructionsPath, { bigint: true }))) return;
+      return { verdict, fingerprint, instructions: bytes.subarray(0, size).toString("base64") };
+    } finally {
+      closeSync(fd);
     }
   } catch {}
 }
@@ -55,11 +66,16 @@ export async function readInstructionSnapshot(path) {
   return (await readRegularSnapshot(path, 524288n))?.bytes;
 }
 
-async function readRegularSnapshot(path, maxBytes) {
+function regularSnapshotFlags() {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
   const nativeWindows = process.platform === "win32";
   if (!nativeWindows && (O_NOFOLLOW === undefined || O_NONBLOCK === undefined)) return undefined;
-  const flags = nativeWindows ? O_RDONLY : O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+  return nativeWindows ? O_RDONLY : O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+}
+
+async function readRegularSnapshot(path, maxBytes) {
+  const flags = regularSnapshotFlags();
+  if (flags === undefined) return undefined;
   let timer;
   let expired = false;
   const timeout = new Promise((resolveTimeout) => {
@@ -135,7 +151,7 @@ if (isMain && process.argv[2] === "--delivery-snapshot") {
       : ["ignore", "pipe", "ignore"],
   });
   child.stdio[4]?.on("data", (chunk) => {
-    lockStatus = (lockStatus + chunk.toString()).slice(0, 192);
+    lockStatus = (lockStatus + chunk.toString()).slice(0, 524288);
   });
   child.stdout.on("data", (chunk) => {
     outputBytes += chunk.length;

@@ -14,7 +14,29 @@ import {
 let guardFollowupActive = false;
 
 type LockOwnership = "owned" | "missing" | "other";
-type CompactDigestFacts = { tanglePresent: boolean; queuedWork: boolean };
+type CleanupDiagnostic = { task: string; outcome: "closed_incomplete" | "retained_incomplete" };
+type CompactDigestFacts = { tanglePresent: boolean; queuedWork: boolean; cleanup: CleanupDiagnostic[] };
+
+function cleanupDiagnostics(value: unknown): CleanupDiagnostic[] {
+  return Array.isArray(value) ? value.filter((item): item is CleanupDiagnostic =>
+    item && typeof item.task === "string" && /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(item.task) &&
+    (item.outcome === "closed_incomplete" || item.outcome === "retained_incomplete")) : [];
+}
+
+function compactMetadataFacts(status: string): CompactDigestFacts {
+  const metadata = status.split("\n").slice(1, -1);
+  const factLine = metadata.find((line) => line.startsWith("facts "));
+  const flags = /^facts tangle=([01]) queued=([01])$/.exec(factLine ?? "");
+  const cleanup = cleanupDiagnostics(metadata.flatMap((line) => {
+    const match = /^cleanup (closed_incomplete|retained_incomplete) (\S+)$/.exec(line);
+    return match ? [{ outcome: match[1], task: match[2] }] : [];
+  }));
+  return { cleanup, tanglePresent: flags?.[1] === "1", queuedWork: flags?.[2] === "1" };
+}
+
+function cleanupLine({ task, outcome }: CleanupDiagnostic): string {
+  return `Backlog cleanup for ${task} reported ${outcome}. Its endpoint or local copy may remain.`;
+}
 type CompactRefreshState = CompactDigestFacts & {
   version: 7;
   raw: string;
@@ -30,7 +52,6 @@ type CompactRefreshBudget = {
   contextWindow: number;
   reserveTokens: number;
   baseTokens: number;
-  safetyTokens: number;
   availableTokens: number;
   deliveredTokens: number;
   omitted: boolean;
@@ -142,7 +163,6 @@ function markLoaded(): void {
 // separate session_compact event fires after a compaction. "new" is Pi's /clear
 // while reload, resume, and fork all keep prior context.
 const sessionstartDeliveryBytes = 512 * 1024;
-const compactRefreshSafetyTokens = 2048;
 const defaultCompactReserveTokens = 16384;
 
 type SessionStartContext = {
@@ -370,7 +390,7 @@ function snapshotCompactDelivery(): Promise<CompactDeliverySnapshot> {
       child.unref();
       done(unavailable);
     };
-    const timer = setTimeout(abort, 2000);
+    const timer = setTimeout(abort, 3500);
     child.stdout.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes > 700000) abort();
@@ -479,9 +499,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
       }
       const raw = retainedDigest();
       const [verdictLine, ...metadata] = lockStatus.split("\n");
-      const factLine = metadata.find((line) => line.startsWith("facts "));
-      const parsedFacts = /^facts tangle=([01]) queued=([01])$/.exec(factLine ?? "");
-      const facts = { tanglePresent: parsedFacts?.[1] === "1", queuedWork: parsedFacts?.[2] === "1" };
+      const facts = compactMetadataFacts(lockStatus);
       const fingerprintLine = metadata.find((line) => line.startsWith("agents ")) ?? "";
       const verdict = verdictLine + "\n";
       const lockVerdict = compactLockVerdict(verdict);
@@ -527,7 +545,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
     });
     if (!supervised) {
       child.stdio[4]?.on("data", (chunk: Buffer) => {
-        lockStatus = (lockStatus + chunk.toString()).slice(0, 192);
+        lockStatus = (lockStatus + chunk.toString()).slice(0, 524288);
       });
     }
     if (supervised) {
@@ -543,12 +561,12 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
     }
     child.on("error", () => {
       markClosed();
-      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus.split("\n")[0] + "\n") });
+      settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus.split("\n")[0] + "\n"), facts: compactMetadataFacts(lockStatus) });
     });
     child.on("close", (code) => {
       markClosed();
       if (supervised) {
-        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus.split("\n")[0] + "\n") });
+        settle(generation.stopping ? { kind: "cancelled" } : { kind: "failed", observedBytes, lockVerdict: compactLockVerdict(lockStatus.split("\n")[0] + "\n"), facts: compactMetadataFacts(lockStatus) });
         return;
       }
       complete(code);
@@ -647,8 +665,22 @@ function serializedBytes(value: unknown): number {
   }
 }
 
-function providerPayloadBytes(value: unknown): number {
-  return utf8Bytes(JSON.stringify(value) ?? "");
+const contextMetadataKeys = new Set([
+  "role", "type", "cache_control", "cachePoint", "timestamp", "id", "status", "thoughtSignature",
+  "encrypted_content", "tool_call_id", "call_id", "signature", "customType", "display",
+]);
+const contextDataKeys = new Set(["arguments", "args", "input", "response", "json"]);
+
+function contextBytes(value: unknown, definition = false, depth = 0): number {
+  if (typeof value === "string") return utf8Bytes(value);
+  if (value == null) return 0;
+  if (depth >= 64) return Infinity;
+  if (Array.isArray(value)) return value.reduce((sum, item) => sum + contextBytes(item, definition, depth + 1), 0);
+  if (typeof value !== "object") return utf8Bytes(String(value));
+  return Object.entries(value).reduce((sum, [key, item]) => {
+    if (!definition && contextMetadataKeys.has(key)) return sum;
+    return sum + (definition ? utf8Bytes(key) : 0) + contextBytes(item, definition || contextDataKeys.has(key), depth + 1);
+  }, 0);
 }
 
 const unmeasurableContentTypes = new Set([
@@ -723,6 +755,7 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
       compactRefresh = {
         ...data as CompactRefreshState,
         version: 7,
+        cleanup: cleanupDiagnostics(data.cleanup),
         tanglePresent: data.version === 4
           ? /^TANGLE: At digest render time the primary checkout was on feature branch .+ \(expected .+\)\. Its current state requires rechecking\.$/m.test(data.raw)
           : (data.version === 5 || data.version === 6 || data.version === 7) && data.tanglePresent === true,
@@ -789,7 +822,6 @@ function compactRefreshBudget(
   pi: ExtensionAPI,
   refresh: CompactRefreshState,
   baseTokens: number,
-  pointerBytes: number,
   ctx: ExtensionContext,
   outputTokens: number,
   windowCeiling = Infinity,
@@ -811,13 +843,8 @@ function compactRefreshBudget(
     ? configuredReserve
     : Math.max(refresh.reserveTokens, defaultCompactReserveTokens);
   const reserveTokens = Math.min(contextWindow, Math.max(selectedReserve, outputTokens));
-  const desiredSafetyTokens = Math.max(compactRefreshSafetyTokens, Math.ceil(contextWindow * 0.05));
-  const headroomTokens = Math.max(0, Math.floor(contextWindow - reserveTokens - baseTokens));
-  // Preserve the normal safety margin without letting that margin itself crowd
-  // out the concise current-instruction pointer it exists to protect.
-  const safetyTokens = Math.min(desiredSafetyTokens, Math.max(0, headroomTokens - pointerBytes));
-  const availableTokens = Math.max(0, headroomTokens - safetyTokens);
-  return { contextWindow, reserveTokens, baseTokens, safetyTokens, availableTokens };
+  const availableTokens = Math.max(0, Math.floor(contextWindow - reserveTokens - baseTokens));
+  return { contextWindow, reserveTokens, baseTokens, availableTokens };
 }
 
 function runGuard(): Promise<{ code: number; stderr: string }> {
@@ -980,6 +1007,7 @@ export default function (pi: ExtensionAPI) {
       version: 7,
       tanglePresent: result.facts?.tanglePresent ?? false,
       queuedWork: result.facts?.queuedWork ?? false,
+      cleanup: result.facts?.cleanup ?? [],
       raw,
       agentsFingerprint: raw ? agentsFingerprint : undefined,
       agentsBlock: result.kind === "ready" && result.agentsBlock,
@@ -990,6 +1018,7 @@ export default function (pi: ExtensionAPI) {
       keepRecentTokens,
     };
     compactRefreshNotice = "";
+    if (refresh.cleanup.length) warnCompactRefresh(ctx, refresh.cleanup.map(cleanupLine).join("\n"));
     try {
       pi.appendEntry(compactRefreshStateType, refresh);
     } catch {
@@ -1030,7 +1059,7 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  const measureRefresh = (delivery: CompactDeliverySnapshot, baseTokens: number, ctx: ExtensionContext, outputTokens: number, windowCeiling: number, requestBytes: (content: string) => number) => {
+  const measureRefresh = (delivery: CompactDeliverySnapshot, baseTokens: number, ctx: ExtensionContext, outputTokens: number, windowCeiling: number) => {
     if (!compactRefresh) return;
     if (compactRefreshPrefix === undefined) {
       try {
@@ -1062,21 +1091,21 @@ export default function (pi: ExtensionAPI) {
         instructionEnd = 0;
       }
     }
+    const cleanup = rendered.cleanup.map(cleanupLine);
+    if (cleanup.length && refresh.raw) {
+      refresh = { ...refresh, raw: refresh.raw.slice(0, instructionEnd) + refresh.raw.slice(instructionEnd).split("\n").filter(line => !cleanup.includes(line)).join("\n") };
+    }
+    const cleanupGuidance = cleanup.length ? cleanup.join("\n") + "\n\n" : "";
     const tangleGuidance = !rendered.tanglePresent ? "" : verdict === "owned"
       ? "Recheck the primary checkout and obtain current guarded repair guidance if the tangle persists.\n\n"
       : "Do not mutate the primary checkout. Leave worktree repair to a verified fleet-lock holder.\n\n";
     const queueGuidance = !rendered.queuedWork ? "" : verdict === "owned"
       ? "Recheck pending main-session wakes and present current rows with bin/fm-wake-drain.sh.\n\n"
       : "Do not drain or acknowledge wakes. Leave pending wake work to a verified fleet-lock holder.\n\n";
-    const header = compactRefreshPrefix + compactLockInstruction(verdict) + tangleGuidance + queueGuidance;
+    const header = compactRefreshPrefix + compactLockInstruction(verdict) + cleanupGuidance + tangleGuidance + queueGuidance;
     const pointer = header + compactRefreshPointerBody;
     const full = fullCompactRefresh(refresh, header);
-    const fullRequestBytes = full === undefined ? Infinity : requestBytes(full);
-    const fitsBudget = (bytes: number, availableTokens: number) => bytes <= baseTokens + availableTokens;
-    let budget = compactRefreshBudget(pi, compactRefresh, baseTokens, 0, ctx, outputTokens, windowCeiling);
-    if (budget && !fitsBudget(fullRequestBytes, budget.availableTokens)) {
-      budget = compactRefreshBudget(pi, compactRefresh, baseTokens, requestBytes(pointer) - baseTokens, ctx, outputTokens, windowCeiling);
-    }
+    const budget = compactRefreshBudget(pi, compactRefresh, baseTokens, ctx, outputTokens, windowCeiling);
     if (!budget) {
       warn(ctx,
         `Firstmate SUPPRESSED its post-compaction refresh because Pi supplied no usable model context window ` +
@@ -1085,16 +1114,17 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
     const figures = `base context conservatively over-reserved at ${budget.baseTokens} bytes, reserve ${budget.reserveTokens}, requested output ${outputTokens}, ` +
-      `safety ${budget.safetyTokens}, window ${budget.contextWindow}`;
+      `window ${budget.contextWindow}`;
     const availableTokens = budget.availableTokens;
-    const fits = (content: string) => fitsBudget(requestBytes(content), availableTokens);
-    const bounded = full !== undefined && fitsBudget(fullRequestBytes, budget.availableTokens)
-      ? { content: full, deliveredTokens: utf8Bytes(full), omitted: false }
-      : compactRefreshContent(refresh, fits, header, pointer, instructionEnd);
+    const fits = (content: string) => Number.isFinite(baseTokens) && utf8Bytes(content) <= availableTokens;
+    const bounded = cleanup.length && !fits(pointer) ? undefined
+      : full !== undefined && fits(full)
+        ? { content: full, deliveredTokens: utf8Bytes(full), omitted: false }
+        : compactRefreshContent(refresh, fits, header, pointer, instructionEnd);
     if (!bounded) {
       warn(ctx,
         `Firstmate SUPPRESSED its entire post-compaction refresh: only ${budget.availableTokens} safe bytes remained ` +
-        `(observed ${compactRefresh.observedBytes} refresh bytes, delivered 0 bytes, available ${budget.availableTokens} bytes, ${figures}). Current Firstmate operating instructions are absent from model context. ${readInstructions}`,
+        `(observed ${compactRefresh.observedBytes} refresh bytes, delivered 0 bytes, available ${budget.availableTokens} bytes, ${figures}). Current Firstmate operating instructions are absent from model context. ${readInstructions} ${cleanup.join(" ")}`,
       );
       return undefined;
     }
@@ -1137,7 +1167,6 @@ export default function (pi: ExtensionAPI) {
     if (compactRefresh || staged) return { action: "stop" } as const;
   });
 
-  // Budget the hook object. Later handlers, adapter/SDK wire projection, and provider framing are outside this measurement.
   pi.on("before_provider_request", async (event, ctx) => {
     const expected = staged;
     staged = false;
@@ -1145,11 +1174,11 @@ export default function (pi: ExtensionAPI) {
       model?: string; modelId?: string; maxTokens?: number;
       inferenceConfig?: { maxTokens?: number };
       options?: { maxTokens?: number };
-      context?: { messages?: ProviderMessage[] };
+      context?: { messages?: ProviderMessage[]; systemPrompt?: unknown; tools?: unknown };
       messages?: ProviderMessage[]; input?: ProviderMessage[] | string; contents?: ProviderMessage[];
       config?: { systemInstruction?: unknown; tools?: unknown; maxOutputTokens?: number; cachedContent?: unknown; responseSchema?: unknown; responseJsonSchema?: unknown };
       fallbacks?: { model?: string }[];
-      system?: unknown; instructions?: unknown; tools?: unknown; previous_response_id?: unknown; conversation?: unknown;
+      system?: unknown; systemPrompt?: unknown; toolConfig?: { tools?: unknown }; instructions?: unknown; tools?: unknown; previous_response_id?: unknown; conversation?: unknown;
       max_tokens?: number; max_completion_tokens?: number; max_output_tokens?: number;
       prompt?: unknown; functions?: unknown; response_format?: unknown; prediction?: unknown;
       text?: { format?: unknown };
@@ -1162,8 +1191,7 @@ export default function (pi: ExtensionAPI) {
     const withMessages = (body: NonNullable<typeof payload>, items: ProviderMessage[] | string) =>
       wrapped ? { ...body, context: { ...body.context, messages: items } } : { ...body, [field]: items };
     // Earlier third-party handlers can relocate the slot. Replacement stays at user priority.
-    const rewrite = (items: ProviderMessage[] | string, replacement: string,
-      captureEdges?: (left: string, right: string) => void) => {
+    const rewrite = (items: ProviderMessage[] | string, replacement: string) => {
       let found = false;
       let removedCacheControl: unknown;
       let removedCachePoints: ProviderTextBlock[] | undefined;
@@ -1173,7 +1201,6 @@ export default function (pi: ExtensionAPI) {
         const suffix = parts.join("");
         if (!userSlot || found) return prefix + suffix;
         found = true;
-        captureEdges?.(prefix.slice(-1), suffix.slice(0, 1));
         return prefix + replacement + suffix;
       };
       if (typeof items === "string") {
@@ -1241,7 +1268,9 @@ export default function (pi: ExtensionAPI) {
     };
     const cleaned = payload ? scrub(found || displaced ? withMessages(payload, rewritten) : payload) as typeof payload : undefined;
     if (!compactRefresh) return cleaned;
-    const baseTokens = providerPayloadBytes(cleaned);
+    const baseTokens = contextBytes(scrub(rewritten)) +
+      contextBytes([cleaned?.system, cleaned?.systemPrompt, cleaned?.instructions, cleaned?.context?.systemPrompt, cleaned?.config?.systemInstruction]) +
+      contextBytes([cleaned?.tools, cleaned?.functions, cleaned?.context?.tools, cleaned?.config?.tools, cleaned?.toolConfig?.tools], true);
     if (!found || !payload) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because its staged content was unavailable ` +
         `(measured base ${baseTokens} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);
@@ -1268,7 +1297,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (!destination || (payload.model ?? payload.modelId) !== destination || payload.previous_response_id || payload.conversation ||
         payload.prompt || payload.config?.cachedContent || windowCeiling === 0 ||
-        hasUnmeasurableContext([payload.messages, payload.input, payload.system, payload.prediction,
+        hasUnmeasurableContext([payload.messages, payload.input, payload.system,
           payload.contents, payload.context?.messages, payload.config?.systemInstruction])) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because the provider context could not be resolved ` +
         `(measured base ${baseTokens} bytes, observed ${refresh.observedBytes} refresh bytes, delivered 0 bytes, window unavailable, headroom unavailable). ${readInstructions}`);
@@ -1278,22 +1307,11 @@ export default function (pi: ExtensionAPI) {
       payload.config?.maxOutputTokens, payload.maxTokens, payload.inferenceConfig?.maxTokens, payload.options?.maxTokens]
       .filter((limit): limit is number => typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0);
     const outputTokens = requested.length ? Math.max(...requested) : (ctx.model?.maxTokens ?? 0);
-    const render = (content: string, captureEdges?: (left: string, right: string) => void) => {
-      const rewritten = rewrite(input, content, captureEdges).rewritten;
-      return withMessages(cleaned ?? payload, scrub(rewritten) as typeof rewritten);
-    };
-    let leftEdge = "";
-    let rightEdge = "";
-    const sample = render("x", (left, right) => {
-      leftEdge = left;
-      rightEdge = right;
-    });
-    const framingBytes = providerPayloadBytes(sample) - providerPayloadBytes(leftEdge + "x" + rightEdge);
-    const requestBytes = (content: string) =>
-      framingBytes + providerPayloadBytes(leftEdge + content.replaceAll(refreshMarker, "") + rightEdge);
+    const render = (content: string) =>
+      withMessages(cleaned ?? payload, scrub(rewrite(input, content).rewritten) as typeof rewritten);
     const delivery = await snapshotCompactDelivery();
     if (refresh !== compactRefresh) return cleaned;
-    const content = measureRefresh(delivery, requestBytes("x") - 1, ctx, outputTokens, windowCeiling, requestBytes);
+    const content = measureRefresh(delivery, baseTokens, ctx, outputTokens, windowCeiling);
     return content ? render(content) : cleaned;
   });
   pi.on("model_select", () => {

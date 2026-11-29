@@ -117,7 +117,17 @@ class Handler(BaseHTTPRequestHandler):
         utf8_bytes = len(serialized.encode("utf-8"))
         byte_model = payload.get("model") == "diag-byte-model"
         compact = is_summarization(messages, texts)
-        hard_units = utf8_bytes if byte_model else math.ceil(chars / 4)
+        def definition_bytes(value):
+            if isinstance(value, dict):
+                return sum(len(key.encode("utf-8")) + definition_bytes(item) for key, item in value.items())
+            if isinstance(value, list):
+                return sum(map(definition_bytes, value))
+            if value is None:
+                return 0
+            return len(str(value).encode("utf-8"))
+
+        context_bytes = sum(len(text.encode("utf-8")) for text in texts) + definition_bytes(tools)
+        hard_units = context_bytes if byte_model else math.ceil(chars / 4)
         requested_output = max(payload.get(field, 0) or 0 for field in
                                ("max_tokens", "max_completion_tokens", "max_output_tokens"))
         over = hard_units + requested_output > context_tokens
