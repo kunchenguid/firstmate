@@ -526,6 +526,7 @@ test_pi_sessionstart_generation_prerequisite() {
   }
   fixture="$TMP_ROOT/pi-sessionstart-generation"
   mkdir -p "$fixture/.pi/extensions/lib" "$fixture/bin" "$fixture/state"
+  printf '%s\n' 'Current Firstmate instructions' > "$fixture/AGENTS.md"
   cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$fixture/.pi/extensions/"
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" \
     "$ROOT/.pi/extensions/lib/fm-sessionstart-supervisor.mjs" "$fixture/.pi/extensions/lib/"
@@ -553,6 +554,16 @@ printf 'launch:%s\n' "$count" >> "$state/events"
 case "$behavior" in
   success)
     printf 'GENERATION_DIGEST_%s source=%s\n' "$count" "$source_name"
+    if [ "$source_name" = compact ]; then
+      printf 'Apply it as the current Firstmate instruction contract.\n\n'
+      node -e '
+        const fs = require("node:fs");
+        const bytes = fs.readFileSync(process.argv[1]);
+        const fingerprint = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+        process.stdout.write(bytes);
+        fs.writeSync(4, "unavailable\nagents sha256:" + fingerprint + " block\n");
+      ' "$FM_HOME/AGENTS.md"
+    fi
     : > "$state/completed-$count"
     ;;
   slow|timeout)
@@ -844,7 +855,7 @@ await waitDead(compactPid, "shutdown left the compaction child alive");
 await waitDead(compactGrandchild, "shutdown left a compaction grandchild alive");
 JS
   ) || status=$?
-  expect_code 0 "$status" "Pi session-start generation prerequisite"
+  [ "$status" -eq 0 ] || fail "Pi session-start generation prerequisite failed: $out"
   [ -z "$out" ] || fail "Pi session-start generation prerequisite printed output: $out"
   pass "Pi provider preflight owns one generation-bound startup prerequisite with deterministic fallback, replacement, cancellation, timeout, and truncation"
 }
@@ -1193,6 +1204,14 @@ if (!startupResult?.message) throw new Error("expected one persistent preflight 
 if (first.sent.length !== 0) throw new Error(`startup used sendMessage instead of before_agent_start delivery, got ${first.sent.length}`);
 const syntheticLock = `${process.env.FM_HOME}/state/.lock`;
 writeFileSync(syntheticLock, `${process.pid}\n`);
+// The projection cases use a synthetic owner. Keep the real snapshot checks
+// while avoiding repeated harness ancestry probes under concurrent test load.
+const lockLibrary = `${process.env.FM_HOME}/bin/fm-session-lock-lib.sh`;
+renameSync(lockLibrary, lockLibrary + ".real");
+writeFileSync(lockLibrary, `fm_session_lock_ownership_status() {
+  [ "$2" = "${process.pid}" ] || return 2
+}
+`);
 await first.handlers.get("session_before_compact")({
   preparation: { settings: { reserveTokens: 1024, keepRecentTokens: 512 } },
 });
@@ -1724,6 +1743,7 @@ for (const reason of ["reload", "resume", "fork"]) {
 
 const home = process.env.FM_HOME;
 unlinkSync(syntheticLock);
+renameSync(lockLibrary + ".real", lockLibrary);
 renameSync(`${home}/bin/fm-session-start.real`, `${home}/bin/fm-session-start.sh`);
 process.env.FM_SESSION_START_TIMEOUT = "20";
 process.env.FM_TASKS_AXI_COMPATIBLE = "0";
