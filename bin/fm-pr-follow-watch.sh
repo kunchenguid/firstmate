@@ -9,7 +9,8 @@
 # TASK-CLOSED. Stop the job after READY when only readiness was requested.
 # READY means open, not draft, and at least one completed check with none
 # failing or pending. GitHub counts only the newest run of each named check, so
-# a cancelled run replaced by a rerun does not count. GitLab's check is the
+# a cancelled run replaced by a rerun does not count. A check is named by its
+# workflow and job, so same-named jobs in different workflows are judged apart. GitLab's check is the
 # current head pipeline. CHECK-FAILED names the failed checks,
 # even if other checks are pending. MERGED includes the forge's merge time and
 # commit (unknown if omitted by the forge). This is not a mergeability check.
@@ -181,7 +182,7 @@ observe() {
     if $provider == "github" then
       {state:(.state | ascii_downcase),draft:.isDraft,head:.headRefOid,ref:.headRefName,at:.mergedAt,commit:.mergeCommit.oid,
        checks:((if has("statusCheckRollup") and .statusCheckRollup == null then [] else .statusCheckRollup end)
-         | if type == "array" then map({name:(.name // .context // "check"),started_at:(.startedAt // .createdAt // ""),
+         | if type == "array" then map({name:([.workflowName, (.name // .context // "check")] | map(strings | select(length > 0)) | join("/")),started_at:(.startedAt // .createdAt // ""),
          result:(.conclusion // .state),
          complete:(if has("status") then .status == "COMPLETED" and (.conclusion | type == "string" and length > 0) else .state == "SUCCESS" end)})
          | latest_checks else null end)}

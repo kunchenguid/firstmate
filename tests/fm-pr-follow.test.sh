@@ -358,6 +358,14 @@ assert_equals "$green"$'\n'"WATCH CHECK-FAILED $watched head=aaaaaaaaaaaaaaaaaaa
   "$(watch "$watched")" 'a superseded check run decided readiness'
 pass 'watch judges each GitHub check by its newest run'
 
+split='[{"name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-01-01T00:00:00Z"},
+  {"name":"test","workflowName":"Release","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:05:00Z"}]'
+watch_fixture 0 OPEN false "$split"
+watch_fixture 1 MERGED false '[]'
+assert_equals "WATCH CHECK-FAILED $watched head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CI/test:FAILURE"$'\n'"$merged" \
+  "$(watch "$watched")" 'a same-named job in another workflow hid a failing check'
+pass 'watch judges same-named jobs from different workflows separately'
+
 # A PR the worker only mentions is not the task's PR, and pr= in metadata
 # replaces any URL found another way.
 other='{"state":"MERGED","isDraft":false,"statusCheckRollup":[],"headRefName":"fm/upstream-dep",
