@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [compaction summarizer](#compaction-summarizer-configcompaction-summarizerjson), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -268,6 +268,51 @@ Before enabling the managed guard, preserve both legacy files and any existing c
 Retain the backup and deliberately review the existing configuration before setting `enabled: true` and reloading extensions normally.
 No automatic migration, removal, overwrite, reload or live-process change occurs.
 For a locally installed file at either new managed path, preflight the update and use Git's `--no-overwrite-ignore` fast-forward option; an older updater does not protect arbitrary ignored-path collisions.
+
+## Compaction summarizer (config/compaction-summarizer.json)
+
+Create the home-local `config/compaction-summarizer.json` file to have Pi's compaction summary written by a cheap model instead of the session's own model.
+
+The tracked `.pi/extensions/fm-compaction-summarizer.ts` supplies the summary through Pi's `session_before_compact` event, which fires immediately before every compaction: manual `/compact`, the context threshold, and overflow recovery.
+It never decides *when* to compact, never replaces Pi's summarizer permanently, and never rewrites the conversation Pi serializes beyond adding its own instruction line.
+The feature is off when the file is absent, and an unconfigured home therefore behaves exactly as before.
+
+The file is local to each home and is not inherited by secondmate homes.
+It is read at every compaction, so changing the model needs no restart.
+It holds one JSON object; `model` is required and every other field is optional:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `model` | required | The summarizer model. A `provider/modelId` value also selects that Pi provider's `baseUrl` and credential. |
+| `provider` | from `model` | The Pi provider to take a server and credential from. |
+| `baseUrl` | provider's | The summarizer server, as an OpenAI-compatible chat-completions base. |
+| `apiKey`, `apiKeyEnv`, `apiKeyFile` | provider's | A credential, in precedence order of the environment variable, the file, the literal value, then the provider's own. A relative `apiKeyFile` resolves against the operational home. |
+| `timeoutMs` | `120000` | The whole request's time budget. |
+| `maxTokens` | `4096` | The summary's token ceiling. |
+| `tinyContext` | `false` | Declares that this home's compaction requests are genuinely tiny, which is what permits the reviewer host below. |
+| `tinyContextMaxChars` | `8000` | The measured request size `tinyContext` allows. |
+| `allowReviewerHost` | `false` | Accepts the reviewer host without the tiny-context argument. |
+
+### The reviewer host is refused
+
+The summarization prompt is large: Pi serializes every message being dropped, with each tool result capped at 2000 characters.
+A summarizer on the server the fleet's reviewers run on competes with those reviews for the same capacity.
+The extension therefore refuses a summarizer whose server is the reviewer host, unless the config names a different server, sets `allowReviewerHost`, or declares `tinyContext` and the request is within `tinyContextMaxChars`.
+Hosts compare as normalized `host:port`, so two spellings of one server do not slip past.
+
+The reviewer host is the optional one-line `config/reviewer-inference-host` file when present, and otherwise the server of the Pi agent directory's default provider (`defaultProvider` in `settings.json`, resolved through `models.json`).
+A refusal is a session warning; nothing is sent.
+
+### Every failure falls back
+
+An absent or malformed config, an unreachable or non-2xx server, a malformed or empty answer, a timeout, and an abort all return no summary, which leaves Pi's own summarizer to run and the session to continue.
+Each of those paths says so in a session warning naming the reason, except the ordinary unconfigured case, which stays silent.
+
+Only a Pi session that discovers this repository's `.pi/extensions` gets the summarizer: the primary session and any Pi session started in this checkout.
+A worker's Pi session runs in a project worktree and loads that project's own extensions, not these.
+
+The extension is covered by [`tests/fm-compaction-summarizer.test.sh`](../tests/fm-compaction-summarizer.test.sh), which drives the real event handler against a stand-in inference server.
+Pi 1.6.1 was also verified live: a manual `/compact` in an RPC session used the configured server's summary as the compaction summary, and the same session compacted normally through Pi's own summarizer when that server answered HTTP 500.
 
 ## Pi supervision branch
 
