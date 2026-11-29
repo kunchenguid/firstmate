@@ -13,6 +13,10 @@ composer:
   # already reads; the shipped default `band` and six other shapes are not in
   # its catalogue, and the shape is otherwise a captain-level setting.
   shape: borderless
+  # Predictions render the model's guessed next message as ghost text in the
+  # composer; a worker has no use for it. Belt and braces with the classifier,
+  # which also reads that ghost as empty. Setting exists from omp 19.2.0.
+  predictions: false
 plan:
   # `plan.defaultOnStartup: true` opens every session read-only; a worker that
   # cannot edit files sits on its brief forever.
