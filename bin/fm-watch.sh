@@ -9,8 +9,9 @@
 # since the previous poll. Every other no-verb wake surfaces, so a crew
 # that finishes (or stops and waits) is never silently swallowed. A declared wait,
 # either a paused: external wait or a verified captain-held transfer, is the
-# separate idle absorb case and re-surfaces only on its long bounded cadence,
-# although its initial no-verb status signal still surfaces in normal mode.
+# separate idle absorb case and re-surfaces only on its long bounded cadence; on
+# the signal path a paused: wait's first notification surfaces and its repeats are
+# then absorbed for that pause episode, re-surfacing on the same cadence.
 # That cadence is hours long and condition-aware: a paused: line naming
 # `until <UTC ISO 8601>` is rechecked when that time passes, but a declared time
 # beyond FM_PAUSE_RESURFACE_SECS cannot extend the ordinary recheck cadence, and
@@ -971,6 +972,111 @@ signal_turnend_panes_churned() {  # <file> ...
     fi
   done
   return 0
+}
+
+# 0 (benign/absorb) when EVERY task in a no-verb "signal:" batch is parked under a
+# declared external wait and this batch is a repeat inside that pause episode; 1
+# otherwise. The pane-staleness backbone has always collapsed repeats for a lane
+# that declared `paused:` (handle_paused_stale through resurface_absorbed); the
+# signal path had no such class at all, so a correctly parked lane reported one
+# wake per turn end for as long as it stayed parked. The recorded incident is 19
+# wakes over 174 minutes from one parked lane, every one of them a deadline
+# extension of the same standing wait.
+#
+# The identity is the PAUSE EPISODE, not the notification. A turn-ended marker's
+# signature is its mtime, which is new by construction on every turn end, and a
+# status file's signature changes on every append - the incident's worker appended
+# a fresh `until` deadline every round, so a signature-keyed scope would re-surface
+# exactly the churn this exists to collapse (the reason handle_paused_stale's own
+# signature-keyed scope is not reusable here). One episode therefore runs from the
+# first notification observed while the task is parked until the task stops being
+# parked. It is recorded per task in state/.signal-paused-<task>: the file's
+# existence is the episode, its mtime is the last surface, and its body is the
+# declaration text as last seen - for the operator, never for the decision.
+#
+# The cadence is the one the stale path already uses, PAUSE_RESURFACE_SECS: the
+# first sight of an episode surfaces and stamps the marker, a repeat inside the
+# window is absorbed, and a repeat past the window surfaces once and re-stamps, so
+# a wait lasting hours cannot rot invisibly. Deliberately no new tunable - a
+# setting a home can forget is how the current churn survived a home that already
+# had config/turnend-churn-absorb - and no buffering: this watcher holds no state
+# about a future wake (it exits on an actionable one and the next cycle starts
+# from durable markers only), and absorbing after first sight means a lane that
+# resumes mid-window still reports its next notification instead of silently
+# swallowing the last and most interesting one.
+#
+# Everything captain-relevant still wins, through independent guards.
+# signal_files_actionable has already read this batch's whole new status span
+# before this predicate is reached, so a done:/failed:/needs-decision:/blocked:/
+# merge line surfaces the batch unchanged even when it lands after an absorbed
+# turn end. afk_present is the caller's first disjunct, so away mode still takes
+# every wake. An overdue declared wait is left to the staleness backbone, which
+# re-surfaces it with min_age=0 and opens its keyed decision. A task that is no
+# longer parked fails the first check below and has its marker cleared, so a
+# resumed lane is a fresh first sight rather than inheriting a stale episode.
+#
+# The one decision a reviewer will want to argue with: this can absorb a routine
+# .status append on a parked lane, and signal_turnend_panes_churned's own comment
+# says an authored append is content the supervisor may need to read. The
+# mitigation is the ordering above - signal_files_actionable has already found
+# nothing captain-relevant in that span - so what is absorbed is a working:/
+# paused: progress note or deadline extension from a lane that has declared it is
+# waiting, which is the class the stale path already absorbs. That is also why
+# this is the last and most conservative clause of the triage chain: it is the
+# only predicate that can absorb a batch containing a .status file.
+#
+# NOT a pure read: it writes and clears its own per-task episode marker. That is
+# why it lives here rather than in bin/fm-classify-lib.sh, whose library is
+# read-only and is sourced by tests and other consumers.
+#
+# Every negative outcome returns 1 (surface). Nothing is recorded until the whole
+# batch is validated, so a mixed batch never consumes a parked task's first-sight
+# slot: the absorb is all-or-nothing across the batch, exactly as
+# signal_crew_provably_working is.
+signal_paused_wait_absorbed() {  # <file> ...
+  local f base dir task decl marker mtime age now seen="" i surface=0
+  local -a tasks=() dirs=() decls=()
+  [ "$#" -gt 0 ] || return 1
+  case "$PAUSE_RESURFACE_SECS" in ''|*[!0-9]*) return 1 ;; esac
+  now=$(date +%s)
+  for f in "$@"; do
+    base=${f##*/}
+    dir=${f%/*}
+    [ "$dir" != "$f" ] || dir=.
+    case "$base" in
+      *.status)     task=${base%.status} ;;
+      *.turn-ended) task=${base%.turn-ended} ;;
+      *)            return 1 ;;
+    esac
+    [ -n "$task" ] || return 1
+    case " $seen " in *" $task "*) continue ;; esac
+    seen="$seen $task"
+    marker="$dir/.signal-paused-$task"
+    # The authoritative current state must be the declared pause, and the latest
+    # declaration must still be a paused: line. Either failing means the episode
+    # is over, so the marker goes rather than lingering for a resumed lane.
+    crew_is_paused "$task" || { rm -f "$marker"; return 1; }
+    decl=$(status_declared_wait_line "$dir/$task.status")
+    status_is_paused "$decl" || { rm -f "$marker"; return 1; }
+    tasks+=("$task"); dirs+=("$dir"); decls+=("$decl")
+  done
+  [ "${#tasks[@]}" -gt 0 ] || return 1
+  for i in "${!tasks[@]}"; do
+    marker="${dirs[$i]}/.signal-paused-${tasks[$i]}"
+    if [ -e "$marker" ]; then
+      [ ! -L "$marker" ] || return 1
+      mtime=$(stat_mtime "$marker")
+      case "$mtime" in ''|*[!0-9]*) return 1 ;; esac
+      age=$(( now - mtime ))
+      # Inside the episode's window: this repeat is absorbed.
+      if [ "$age" -lt "$PAUSE_RESURFACE_SECS" ]; then continue; fi
+    fi
+    # First sight of the episode, or the cadence elapsed: surface and re-stamp.
+    printf '%s' "${decls[$i]}" > "$marker" || return 1
+    surface=1
+  done
+  [ "$surface" -eq 0 ] && return 0
+  return 1
 }
 
 recorded_windows() {
@@ -4842,19 +4948,24 @@ EOF
     #     (even via an interactive menu that wrote no done: status), waiting on a
     #     decision, or wedged. Absorbing such a turn-end is exactly the
     #     swallowed-finish this change guards against.
-    # Positive evidence is either an authoritative provably-working verdict or, in a
+    # Positive evidence is either an authoritative provably-working verdict, in a
     # home that opts in with config/turnend-churn-absorb and for a BARE turn-end
-    # alone, a pane that rendered something since the previous poll
+    # alone a pane that rendered something since the previous poll
     # (signal_turnend_panes_churned) - the only proof available to a harness whose
     # busy state has no verified semantic source, bounded so it cannot defer that
-    # task's turn-ends forever. Absorb stays evidence-driven: with neither proof the
-    # wake surfaces exactly as before.
+    # task's turn-ends forever - or, last and most conservatively, a task parked
+    # under a declared external wait repeating inside its own pause episode
+    # (signal_paused_wait_absorbed). Absorb stays evidence-driven: with no proof
+    # the wake surfaces exactly as before.
     # Actionable -> enqueue, advance .seen-* markers, exit. Benign (a no-verb wake
-    # whose crew is still executing) in always-on mode -> advance the markers so it
-    # will not re-fire, log, and keep blocking without enqueuing. Both evidence
-    # checks are costly (a bounded no-mistakes call, then a pane capture), so the ||
-    # ordering evaluates them ONLY for a non-afk signal with no captain-relevant
-    # status span, and the capture only once the authoritative verdict comes up short.
+    # whose crew is still executing, or a repeat inside a declared wait's pause
+    # episode) in always-on mode -> advance the markers so it will not re-fire,
+    # log, and keep blocking without enqueuing. Every evidence check is costly (a
+    # bounded no-mistakes call, then a pane capture, then a per-task current-state
+    # read), so the || ordering evaluates them ONLY for a non-afk signal with no
+    # captain-relevant status span, and each only once the previous comes up short.
+    # The paused-wait absorb goes last because it is the only clause that can
+    # absorb a batch containing a .status file.
     FM_SIGNAL_SURFACE_ENDPOINTS=''
     FM_SIGNAL_NEEDS_DECISION_FILES=''
     # shellcheck disable=SC2086  # $files is a space-separated status-path list (ids carry no spaces)
@@ -4872,7 +4983,8 @@ EOF
     # bin/fm-supervise-daemon.sh).
     # shellcheck disable=SC2086  # same space-separated status-path list
     if afk_present || [ "$signal_actionable" -eq 0 ] \
-      || { ! signal_crew_provably_working $files && ! signal_turnend_panes_churned $files; }; then
+      || { ! signal_crew_provably_working $files && ! signal_turnend_panes_churned $files \
+             && ! signal_paused_wait_absorbed $files; }; then
       while IFS=$(printf '\t') read -r sf sig f; do
         [ -n "$sf" ] || continue
         file_reason="$reason"

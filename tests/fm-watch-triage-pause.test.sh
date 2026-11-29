@@ -2066,6 +2066,454 @@ test_superseded_wait_check_skips_away_mode() {
   pass "with the away-mode flag present an armed busy paused worker at a human gate behaves exactly as with the flag absent: no superseded wake and no crew-state read"
 }
 
+# --- one parked lane is ONE pause episode on the signal path ------------------
+# A lane that correctly declared `paused:` for an external wait reported one
+# supervision wake per turn end for as long as it stayed parked. The staleness
+# backbone had always collapsed such a lane's repeats (handle_paused_stale ->
+# resurface_absorbed), but the no-verb signal path had no such class, so a worker
+# extending its own deadline every round produced a wake per round: the recorded
+# incident is 19 wakes over 174 minutes from one parked lane.
+# signal_paused_wait_absorbed (bin/fm-watch.sh) now keys that collapse to the
+# PAUSE EPISODE - first sight of an episode surfaces and records
+# state/.signal-paused-<task>, a repeat inside PAUSE_RESURFACE_SECS is absorbed,
+# and a repeat past it surfaces once and re-stamps. These cases pin that rule and
+# every guarantee it must not cost: a captain-relevant status line, an overdue
+# wait, the away posture, and a genuinely stuck busy lane all still surface, two
+# tasks never share an episode, and the recorded incident collapses as a count.
+
+PARKED_SIGNAL_WINDOW='test:fm-parked'
+PARKED_SIGNAL_DECL='paused: awaiting the validation run'
+
+# The §2.2 incident fixture: one ship parked on a declared external wait, with
+# the standing pause as the latest status line and the crew's authoritative state
+# the declared pause. Both signal files start already-seen so a case's own
+# turn-end is the only new span in the batch, and the pane's stale hash starts
+# already-classified so these cases exercise the signal path alone rather than the
+# staleness backbone's own first sight.
+parked_signal_case() {  # <name>
+  local dir state key pane
+  dir=$(make_case "$1"); state="$dir/state"
+  mkdir -p "$dir/config"
+  pane='parked at the validation gate'
+  printf '%s\n' "$pane" > "$dir/pane.txt"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$PARKED_SIGNAL_WINDOW" > "$state/parked.meta"
+  printf 'working: implementation complete\n%s\n' "$PARKED_SIGNAL_DECL" > "$state/parked.status"
+  printf '%s' "$(seen_sig "$state/parked.status")" > "$state/.seen-parked_status"
+  : > "$state/parked.turn-ended"
+  prime_turnend_seen "$state/parked.turn-ended"
+  key=$(watch_window_key "$PARKED_SIGNAL_WINDOW")
+  printf '%s' "$(hash_text "$pane")" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  printf '%s' "$(hash_text "$pane")" > "$state/.stale-$key"
+  printf '%s\n' "$dir"
+}
+
+# Mint the next real turn end. Content carries a counter, so two turn ends
+# inside one second are still two distinct signatures.
+parked_signal_turnend() {  # <dir> <task>
+  local n
+  n=$(cat "$1/turn-counter" 2>/dev/null || printf 0)
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$1/turn-counter"
+  printf 'turn %s\n' "$n" > "$1/state/$2.turn-ended"
+}
+
+# Run one watcher round against a parked-signal fixture. <mode> `exit` requires
+# the watcher to surface and exit; `absorb` requires it to survive whole poll
+# cycles. Extra VAR=value words reach the watcher's environment and override the
+# defaults below, which is how a case states a different crew verdict or cadence.
+# PARKED_SIGNAL_CYCLES trims the absorb-mode cycle count for a case that runs many
+# rounds: one completed cycle boundary already proves the watcher decided the
+# round was benign and stayed up.
+# Each round starts fresh capture and triage logs, so both describe only that
+# round. Returns 1 when the watcher does the other thing.
+parked_signal_round() {  # <dir> <exit|absorb> [VAR=value...]
+  local dir=$1 mode=$2 state pid cycles=0 want=${PARKED_SIGNAL_CYCLES:-3}
+  shift 2
+  state="$dir/state"
+  : > "$dir/watch.out"
+  : > "$state/.watch-triage.log"
+  env PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$PARKED_SIGNAL_WINDOW" \
+    FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" FM_FAKE_TMUX_CURRENT_COMMAND=grok \
+    FM_FAKE_CREW_STATE='state: paused · source: status-log · declared external wait' \
+    FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$@" "$WATCH" >> "$dir/watch.out" 2>&1 &
+  pid=$!
+  if [ "$mode" = exit ]; then
+    wait_for_exit "$pid" 100 || { reap "$pid"; return 1; }
+    return 0
+  fi
+  while [ "$cycles" -lt "$want" ]; do
+    wait_poll_cycle "$state" "$pid" 200 || { reap "$pid"; return 1; }
+    cycles=$((cycles + 1))
+  done
+  reap "$pid"
+  return 0
+}
+
+# Source the real watcher and call one triage predicate against a case, exactly
+# as the triage chain calls it, with the case's own state, config, and crew
+# verdict. Extra env (FM_PAUSE_RESURFACE_SECS, a per-id crew verdict) is exported
+# by the caller.
+parked_signal_predicate() {  # <dir> <function> [args...]
+  local dir=$1 fn=$2
+  shift 2
+  FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
+    FM_FAKE_CREW_STATE='state: paused · source: status-log · declared external wait' \
+    bash -c '. "$1"; shift; "$@"' _ "$WATCH" "$fn" "$@"
+}
+
+test_parked_lane_turnends_collapse_to_one_wake() {
+  local dir state marker n
+  dir=$(parked_signal_case parked-signal-collapse); state="$dir/state"
+  marker="$state/.signal-paused-parked"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit \
+    || fail "the first turn end of a pause episode did not surface: $(cat "$dir/watch.out")"
+  grep -F "signal: $state/parked.turn-ended" "$dir/watch.out" >/dev/null \
+    || fail "the first turn end surfaced for the wrong reason: $(cat "$dir/watch.out")"
+  n=$(grep -cF "signal: $state/parked.turn-ended" "$state/.wake-queue" 2>/dev/null || printf 0)
+  [ "$n" -ge 1 ] \
+    || fail "the first turn end was not queued for the supervisor: $(cat "$state/.wake-queue")"
+  [ -e "$marker" ] || fail "the first turn end of a pause episode recorded no episode marker"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first turn end"
+  local k
+  for k in 2 3 4; do
+    parked_signal_turnend "$dir" parked
+    parked_signal_round "$dir" absorb \
+      || fail "turn end $k of one pause episode surfaced instead of being absorbed: $(cat "$dir/watch.out")"
+    [ ! -s "$state/.wake-queue" ] || fail "turn end $k of one pause episode grew the wake queue: $(cat "$state/.wake-queue")"
+    grep -F 'absorbed benign signal:' "$state/.watch-triage.log" >/dev/null \
+      || fail "turn end $k of one pause episode recorded no absorb: $(cat "$state/.watch-triage.log")"
+  done
+  pass "a parked lane's turn ends collapse to one wake per pause episode"
+}
+
+test_parked_lane_turnends_resurface_past_cadence() {
+  local dir state marker
+  dir=$(parked_signal_case parked-signal-resurface); state="$dir/state"
+  marker="$state/.signal-paused-parked"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=60 \
+    || fail "the first turn end of a pause episode did not surface: $(cat "$dir/watch.out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first turn end"
+  # Still inside the cadence: absorbed.
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" absorb FM_PAUSE_RESURFACE_SECS=60 \
+    || fail "a turn end inside the pause cadence surfaced: $(cat "$dir/watch.out")"
+  # The cadence elapses. The marker's mtime IS the last surface, so back-dating it
+  # is exactly what 60 real minutes of parking would do, without sleeping them.
+  set_mtime "$(( $(date +%s) - 120 ))" "$marker"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=60 \
+    || fail "a turn end past the pause cadence was absorbed instead of re-surfacing: $(cat "$dir/watch.out")"
+  [ "$(file_mtime "$marker")" -ge "$(( $(date +%s) - 5 ))" ] \
+    || fail "the re-surface did not re-stamp the pause episode"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the re-surface"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" absorb FM_PAUSE_RESURFACE_SECS=60 \
+    || fail "the turn end after a re-surface was not absorbed into the new window: $(cat "$dir/watch.out")"
+  pass "a parked lane re-surfaces once per elapsed pause cadence and then goes quiet again"
+}
+
+test_parked_lane_deadline_extension_stays_absorbed() {
+  local dir state marker until stamped
+  dir=$(parked_signal_case parked-signal-deadline); state="$dir/state"
+  marker="$state/.signal-paused-parked"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "the first turn end of a pause episode did not surface: $(cat "$dir/watch.out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first turn end"
+  # The incident's exact shape: the same standing wait with a pushed-out deadline.
+  # A signature-keyed collapse re-surfaces here; an episode-keyed one does not.
+  until=$(iso_utc_at "$(( $(date +%s) + 3600 ))")
+  stamped=$(file_mtime "$marker")
+  printf '%s until %s\n' "$PARKED_SIGNAL_DECL" "$until" >> "$state/parked.status"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" absorb FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "a deadline extension of the same standing wait surfaced instead of being absorbed: $(cat "$dir/watch.out")"
+  [ ! -s "$state/.wake-queue" ] || fail "a deadline extension grew the wake queue: $(cat "$state/.wake-queue")"
+  grep -F 'absorbed benign signal:' "$state/.watch-triage.log" >/dev/null \
+    || fail "the deadline extension was absorbed without recording it: $(cat "$state/.watch-triage.log")"
+  # An absorbed repeat deliberately does not rewrite the marker: its mtime is the
+  # cadence anchor, so a write here would either move the window or leave the body
+  # and the anchor disagreeing about when the lane was last heard from.
+  [ "$(file_mtime "$marker")" = "$stamped" ] \
+    || fail "absorbing a deadline extension moved the pause cadence anchor"
+  pass "a parked lane's deadline extension is the same episode, not a new wake"
+}
+
+test_parked_lane_captain_event_always_surfaces() {
+  local dir state line
+  dir=$(parked_signal_case parked-signal-captain-event); state="$dir/state"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "the first turn end of a pause episode did not surface: $(cat "$dir/watch.out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first turn end"
+  # A late captain-relevant line landing after an absorbed turn end still wins.
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" absorb FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "a routine turn end inside the episode surfaced: $(cat "$dir/watch.out")"
+  for line in 'done: implemented and validated' 'needs-decision: which API shape?' \
+              'blocked: the credential is missing' 'failed: the build broke'; do
+    printf '%s\n' "$line" >> "$state/parked.status"
+    parked_signal_turnend "$dir" parked
+    parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+      || fail "a parked lane's '$line' did not surface: $(cat "$dir/watch.out")"
+    grep -F "signal: $state/parked.status" "$dir/watch.out" >/dev/null \
+      || fail "'$line' surfaced without naming the status log: $(cat "$dir/watch.out")"
+    ack_stopped_cycle "$state" || fail "could not acknowledge '$line'"
+    # Restore the standing wait so the next line is appended to a parked lane.
+    printf '%s\n' "$PARKED_SIGNAL_DECL" >> "$state/parked.status"
+    parked_signal_turnend "$dir" parked
+    parked_signal_round "$dir" absorb FM_PAUSE_RESURFACE_SECS=999 \
+      || fail "the turn end after '$line' surfaced instead of rejoining the episode: $(cat "$dir/watch.out")"
+  done
+  pass "done:/needs-decision:/blocked:/failed: always surface, including after an absorbed turn end"
+}
+
+test_parked_lane_overdue_wait_surfaces() {
+  local dir state
+  dir=$(parked_signal_case parked-signal-overdue); state="$dir/state"
+  printf '%s, until %s\n' "$PARKED_SIGNAL_DECL" "$(iso_utc_at "$(( $(date +%s) - 9000 ))")" > "$state/parked.status"
+  printf '%s' "$(seen_sig "$state/parked.status")" > "$state/.seen-parked_status"
+  arm_pause_ceiling "$dir"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "the first turn end of an overdue pause episode did not surface: $(cat "$dir/watch.out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first turn end"
+  # Inside the episode the signal is absorbed, so the staleness backbone must
+  # still reach the overdue declared wait and open its keyed decision.
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "an overdue declared wait never surfaced once its turn ends were absorbed: $(cat "$dir/watch.out")"
+  grep -F 'wait overdue - decide or release' "$dir/watch.out" >/dev/null \
+    || fail "the overdue declared wait did not request a decision: $(cat "$dir/watch.out")"
+  grep -F 'possible wedge' "$dir/watch.out" >/dev/null \
+    && fail "an overdue declared wait was mislabeled a possible wedge"
+  status_open_decisions "$state/parked.status" | grep -F 'paused-overdue-parked' >/dev/null \
+    || fail "the overdue declared wait opened no keyed decision"
+  pass "an overdue declared wait still surfaces and opens its decision while its turn ends are absorbed"
+}
+
+test_two_lanes_one_parked_do_not_merge() {
+  local dir state key pane
+  dir=$(parked_signal_case parked-signal-two-lanes); state="$dir/state"
+  # A second, unparked lane on its own endpoint and window, its pane already
+  # classified so this case stays on the signal path.
+  printf 'window=test:fm-idle\nkind=ship\nharness=grok\nbackend=tmux\n' > "$state/idle.meta"
+  printf 'working: implementing\n' > "$state/idle.status"
+  printf '%s' "$(seen_sig "$state/idle.status")" > "$state/.seen-idle_status"
+  : > "$state/idle.turn-ended"
+  prime_turnend_seen "$state/idle.turn-ended"
+  key=$(watch_window_key 'test:fm-idle')
+  pane=$(cat "$dir/pane.txt")
+  printf '%s' "$(hash_text "$pane")" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  printf '%s' "$(hash_text "$pane")" > "$state/.stale-$key"
+  export FM_FAKE_CREW_STATE_idle='state: unknown · source: none · no current-state source'
+  parked_signal_turnend "$dir" parked
+  parked_signal_turnend "$dir" idle
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "a batch mixing a parked and an unparked lane was absorbed: $(cat "$dir/watch.out")"
+  # One wake names every file in the batch, so both lanes must appear in it.
+  grep -F "$state/parked.turn-ended" "$dir/watch.out" >/dev/null \
+    || fail "the mixed batch did not name the parked lane: $(cat "$dir/watch.out")"
+  grep -F "$state/idle.turn-ended" "$dir/watch.out" >/dev/null \
+    || fail "the mixed batch did not name the unparked lane: $(cat "$dir/watch.out")"
+  [ ! -e "$state/.signal-paused-parked" ] \
+    || fail "a batch that surfaced anyway consumed the parked lane's first-sight slot"
+  [ ! -e "$state/.signal-paused-idle" ] \
+    || fail "an unparked lane was given a pause episode"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the mixed batch"
+  # The parked lane's own batch is therefore a first sight, and only its repeat
+  # inside that episode is absorbed: two tasks never share one episode.
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "the parked lane's own first sight was absorbed by the mixed batch: $(cat "$dir/watch.out")"
+  [ -e "$state/.signal-paused-parked" ] || fail "the parked lane's own first sight recorded no episode"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the parked lane's first sight"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" absorb FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "the parked lane's repeat was not absorbed: $(cat "$dir/watch.out")"
+  unset FM_FAKE_CREW_STATE_idle
+  pass "two lanes never share a pause episode and a mixed batch surfaces both"
+}
+
+test_resumed_lane_first_turnend_wakes() {
+  local dir state marker
+  dir=$(parked_signal_case parked-signal-resumed); state="$dir/state"
+  marker="$state/.signal-paused-parked"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "the first turn end of a pause episode did not surface: $(cat "$dir/watch.out")"
+  [ -e "$marker" ] || fail "the first turn end recorded no episode marker"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first turn end"
+  # The lane resumes: its own state is no longer the declared pause.
+  printf 'working: resumed after the wait\n' >> "$state/parked.status"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    FM_FAKE_CREW_STATE='state: unknown · source: none · no current-state source' \
+    || fail "a resumed lane's turn end did not surface: $(cat "$dir/watch.out")"
+  [ ! -e "$marker" ] || fail "a resumed lane kept its pause episode"
+  pass "a lane that resumes surfaces its next turn end and loses the pause episode"
+}
+
+test_away_mode_still_wakes_parked_turnends() {
+  local dir state k
+  dir=$(parked_signal_case parked-signal-away); state="$dir/state"
+  date '+%s' > "$state/.afk"
+  for k in 1 2 3; do
+    parked_signal_turnend "$dir" parked
+    parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+      || fail "away mode absorbed turn end $k of a parked lane: $(cat "$dir/watch.out")"
+    grep -F "signal: $state/parked.turn-ended" "$dir/watch.out" >/dev/null \
+      || fail "away mode did not surface turn end $k as a signal: $(cat "$dir/watch.out")"
+    ack_stopped_cycle "$state" || fail "could not acknowledge away-mode turn end $k"
+  done
+  pass "the away posture still takes every wake, parked lane or not"
+}
+
+test_parked_turnends_absorb_with_status_append() {
+  local dir state
+  dir=$(parked_signal_case parked-signal-status-append); state="$dir/state"
+  # The pane-churn proof refuses any batch carrying a .status file, which is
+  # exactly why a parked lane appending a deadline was never collapsed before.
+  : > "$dir/config/turnend-churn-absorb"
+  parked_signal_predicate "$dir" signal_turnend_panes_churned "$state/parked.status" "$state/parked.turn-ended" \
+    && fail "the pane-churn proof accepted a batch carrying a .status file"
+  rm -f "$dir/config/turnend-churn-absorb"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "the first turn end of a pause episode did not surface: $(cat "$dir/watch.out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first turn end"
+  # A re-declaration of the same standing wait, in one batch with its turn end.
+  printf '%s\n' "$PARKED_SIGNAL_DECL" >> "$state/parked.status"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" absorb FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "a re-declared standing wait plus its turn end surfaced instead of being absorbed: $(cat "$dir/watch.out")"
+  grep -F 'absorbed benign signal:' "$state/.watch-triage.log" >/dev/null \
+    || fail "the .status batch was not absorbed through the triage chain: $(cat "$state/.watch-triage.log")"
+  pass "a parked lane's status append plus turn end is absorbed where the pane-churn proof refuses it"
+}
+
+test_signal_paused_wait_absorbed_classifier() {
+  local dir state statusf turnend marker now
+  dir=$(parked_signal_case parked-signal-classifier); state="$dir/state"
+  statusf="$state/parked.status"; turnend="$state/parked.turn-ended"
+  marker="$state/.signal-paused-parked"
+  # A non-signal record, an empty list, and a batch with no parked task all
+  # surface, and none of them records an episode.
+  parked_signal_predicate "$dir" signal_paused_wait_absorbed "$state/parked.meta" \
+    && fail "a batch naming a non-signal record was absorbed"
+  parked_signal_predicate "$dir" signal_paused_wait_absorbed \
+    && fail "an empty signal file list was absorbed"
+  [ ! -e "$marker" ] || fail "a batch that surfaced recorded a pause episode"
+  parked_signal_predicate "$dir" signal_paused_wait_absorbed "$statusf" "$turnend" \
+    && fail "the first sight of a pause episode was absorbed"
+  grep -F 'awaiting the validation run' "$marker" >/dev/null \
+    || fail "the pause episode did not record the declaration: $(cat "$marker")"
+  parked_signal_predicate "$dir" signal_paused_wait_absorbed "$statusf" "$turnend" \
+    || fail "a repeat inside the pause episode was not absorbed"
+  # Past the cadence it surfaces and re-stamps, and the new window absorbs again.
+  now=$(date +%s)
+  set_mtime "$(( now - 2000 ))" "$marker"
+  export FM_PAUSE_RESURFACE_SECS=600
+  parked_signal_predicate "$dir" signal_paused_wait_absorbed "$statusf" "$turnend" \
+    && fail "a repeat past the pause cadence was absorbed"
+  [ "$(file_mtime "$marker")" -ge "$(( now - 5 ))" ] \
+    || fail "the elapsed-cadence surface did not re-stamp the episode"
+  parked_signal_predicate "$dir" signal_paused_wait_absorbed "$statusf" "$turnend" \
+    || fail "a repeat inside the re-stamped window was not absorbed"
+  unset FM_PAUSE_RESURFACE_SECS
+  # A lane that is no longer parked surfaces and loses its episode, so its next
+  # notification is a fresh first sight rather than an inherited one.
+  printf 'working: resumed\n' >> "$statusf"
+  export FM_FAKE_CREW_STATE_parked='state: unknown · source: none · no current-state source'
+  parked_signal_predicate "$dir" signal_paused_wait_absorbed "$statusf" "$turnend" \
+    && fail "a batch for a lane that is no longer parked was absorbed"
+  [ ! -e "$marker" ] || fail "a lane that is no longer parked kept its pause episode"
+  unset FM_FAKE_CREW_STATE_parked
+  pass "signal_paused_wait_absorbed: one episode per task, first sight and each elapsed cadence surface, repeats absorb"
+}
+
+# The recorded incident as a count: 19 turn ends from one parked lane over 174
+# minutes, every one a deadline extension of the same standing wait, against this
+# home's own 1800s cadence (config/watch.env). The unfixed behavior is one wake
+# per turn end - 19 - and the rule must collapse that to the first sight plus one
+# per elapsed cadence. The marker's mtime carries the simulated clock, so the 174
+# minutes run without sleeping them.
+test_parked_lane_incident_nineteen_turnends_collapse() {
+  local dir state marker now k t last=0 wakes=0 until
+  dir=$(parked_signal_case parked-signal-incident); state="$dir/state"
+  marker="$state/.signal-paused-parked"
+  now=$(date +%s)
+  until=$(iso_utc_at "$(( now + 86400 ))")
+  PARKED_SIGNAL_CYCLES=1
+  k=0
+  while [ "$k" -lt 19 ]; do
+    t=$(( k * 580 ))
+    # Age the episode marker to what the simulated clock says: the last surface
+    # was at t-last seconds before this turn end.
+    [ ! -e "$marker" ] || set_mtime "$(( $(date +%s) - (t - last) ))" "$marker"
+    printf '%s until %s\n' "$PARKED_SIGNAL_DECL" "$until" >> "$state/parked.status"
+    parked_signal_turnend "$dir" parked
+    # The round reports which way the watcher went: surviving the cycle means the
+    # turn end was absorbed, exiting means it surfaced as a wake.
+    if parked_signal_round "$dir" absorb FM_PAUSE_RESURFACE_SECS=1800; then
+      [ -e "$marker" ] \
+        || fail "turn end $((k + 1)) was absorbed with no pause episode recorded: $(cat "$dir/watch.out")"
+    else
+      wakes=$((wakes + 1))
+      last=$t
+      ack_stopped_cycle "$state" || fail "could not acknowledge turn end $((k + 1))"
+    fi
+    k=$((k + 1))
+  done
+  unset PARKED_SIGNAL_CYCLES
+  [ "$wakes" -eq 5 ] \
+    || fail "19 turn ends over 174 minutes from one parked lane produced $wakes wake(s) instead of the first sight plus one per 1800s cadence (5)"
+  pass "the recorded 19-wake incident collapses to 5 wakes over the same 174 minutes"
+}
+
+# A genuinely stuck busy lane is untouched: the signal collapse covers a lane that
+# declared a wait and must never stand between a busy pane that stopped
+# completing turns and the bound that escalates it.
+test_stuck_busy_lane_still_alarms() {
+  local dir state
+  dir=$(make_case parked-signal-busy); state="$dir/state"
+  mkdir -p "$dir/config"
+  printf 'Working...\n' > "$dir/pane.txt"
+  printf 'window=%s\nkind=ship\nharness=claude\nbackend=tmux\n' "$PARKED_SIGNAL_WINDOW" > "$state/parked.meta"
+  printf 'working: still implementing\n' > "$state/parked.status"
+  printf '%s' "$(seen_sig "$state/parked.status")" > "$state/.seen-parked_status"
+  : > "$state/parked.turn-ended"
+  set_mtime "$(( $(date +%s) - 4000 ))" "$state/parked.turn-ended"
+  prime_turnend_seen "$state/parked.turn-ended"
+  # A fresh turn end lands on the same busy lane, so the round proves both at once:
+  # the signal path absorbs it (the working proof already owns that) and the
+  # crossed bound still alarms. Its mtime stays old, so the bound is still crossed.
+  printf 'turn finished, still busy\n' > "$state/parked.turn-ended"
+  set_mtime "$(( $(date +%s) - 4000 ))" "$state/parked.turn-ended"
+  printf 'gen1\n' > "$state/parked.busy-gen"
+  printf 'v1 gen=gen1 seq=1 state=busy source=claude-hook event=prompt ts=%s\n' \
+    "$(( $(date +%s) - 4000 ))" > "$state/parked.busy-state"
+  parked_signal_round "$dir" exit FM_BUSY_TURN_MAX_SECS=60 FM_STALE_ESCALATE_SECS=1 \
+    FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (claude-hook)' \
+    || fail "a busy lane past its turn bound did not alarm: $(cat "$dir/watch.out")"
+  grep -F "stale: $PARKED_SIGNAL_WINDOW" "$dir/watch.out" >/dev/null \
+    || fail "the stuck-busy lane's alarm did not name its window: $(cat "$dir/watch.out")"
+  grep -F 'absorbed benign signal:' "$state/.watch-triage.log" >/dev/null \
+    || fail "the fixture's turn end was not absorbed by the working proof, so the alarm was not independent of the signal path: $(cat "$state/.watch-triage.log")"
+  [ ! -e "$state/.signal-paused-parked" ] \
+    || fail "a busy lane that never declared a wait was given a pause episode"
+  pass "a genuinely stuck busy lane still alarms while its turn ends are absorbed"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -2123,4 +2571,16 @@ fm_test_run \
   test_silent_recheck_flag_on_wakes_when_the_agent_exited \
   test_silent_recheck_flag_on_wakes_when_declared_time_is_due \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
-  test_paused_bg_job_until_timeout_rechecks_after_the_job_ends
+  test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \
+  test_parked_lane_turnends_collapse_to_one_wake \
+  test_parked_lane_turnends_resurface_past_cadence \
+  test_parked_lane_deadline_extension_stays_absorbed \
+  test_parked_lane_captain_event_always_surfaces \
+  test_parked_lane_overdue_wait_surfaces \
+  test_two_lanes_one_parked_do_not_merge \
+  test_resumed_lane_first_turnend_wakes \
+  test_away_mode_still_wakes_parked_turnends \
+  test_parked_turnends_absorb_with_status_append \
+  test_signal_paused_wait_absorbed_classifier \
+  test_parked_lane_incident_nineteen_turnends_collapse \
+  test_stuck_busy_lane_still_alarms

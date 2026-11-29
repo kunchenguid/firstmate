@@ -24,8 +24,9 @@
 # STATE (or remove the reviewed files). Limit this to the families
 # watcher_endpoint_marker_families prints. Preserve every current filename
 # containing -v3.; only legacy/v2 suffixes in those families are obsolete.
-# Do not bulk-clear STATE: task records, wake queues, and task-keyed .subsuper-*
-# markers are outside this cleanup. Leaving obsolete files in place is safe.
+# Do not bulk-clear STATE: task records, wake queues, and task-keyed markers - the
+# .subsuper-* family and the watcher's pause-episode .signal-paused-<task> - are
+# outside this cleanup. Leaving obsolete files in place is safe.
 window_key() {  # <window>
   local digest
   if command -v shasum >/dev/null 2>&1; then
