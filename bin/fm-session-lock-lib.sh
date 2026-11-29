@@ -871,11 +871,16 @@ fm_session_pid_identity() {  # <value>
 # "<pid> <start-time>". A live pid whose start time differs is another process:
 # the recorded owner is gone. No sidecar, a sidecar for another pid, or a start
 # time that cannot be read leaves the verdict to the pid alone, exactly as before.
+# fm_pid_start_time has two formats, proc-starttime=<ticks> from a readable
+# /proc and ps lstart otherwise, and which one a reader gets depends on its view
+# of /proc (hidepid, another user), so a recorder and a checker can differ for
+# the same live owner. Only same-format values are compared; a mixed pair also
+# leaves the verdict to the pid alone.
 
 # True when state dir $1's lock recorded pid $2 with a start time that the live
 # process now holding pid $2 does not have.
 fm_session_lock_pid_reused() {  # <state> <pid>
-  local state=$1 pid=$2 rec rec_pid rec_start now
+  local state=$1 pid=$2 rec rec_pid rec_start now rec_format
   command -v fm_pid_start_time >/dev/null 2>&1 || return 1
   [ -f "$state/.lock-start" ] && [ ! -L "$state/.lock-start" ] || return 1
   IFS= read -r rec < "$state/.lock-start" 2>/dev/null || [ -n "${rec:-}" ] || return 1
@@ -883,6 +888,11 @@ fm_session_lock_pid_reused() {  # <state> <pid>
   rec_start=${rec#* }
   [ -n "$rec_pid" ] && [ "$rec_pid" = "$pid" ] && [ "$rec_start" != "$rec" ] && [ -n "$rec_start" ] || return 1
   now=$(fm_pid_start_time "$pid") || return 1
+  case "$rec_start" in proc-starttime=*) rec_format='proc' ;; *) rec_format='ps' ;; esac
+  case "$now" in
+    proc-starttime=*) [ "$rec_format" = proc ] || return 1 ;;
+    *) [ "$rec_format" = ps ] || return 1 ;;
+  esac
   [ "$now" != "$rec_start" ]
 }
 
