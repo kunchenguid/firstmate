@@ -2487,6 +2487,14 @@ if (process.argv[2] === "--delivery-snapshot") {
       if (name === path && ++lockStats === 7) fs.writeFileSync(path, ${JSON.stringify(competitor.pid + "\n")});
       return captured;
     };
+  } else if (process.env.FM_TEST_LOCK_PROBE === "final-read") {
+    const readSync = fs.readSync;
+    fs.readSync = (fd, ...args) => {
+      const size = readSync(fd, ...args);
+      if (args[3] === 0) fs.renameSync(${JSON.stringify(replacement)}, path);
+      return size;
+    };
+    require("node:module").syncBuiltinESMExports();
   } else if (process.env.FM_TEST_LOCK_PROBE === "handoff") {
     fs.promises.open = async (name, ...args) => {
       const file = await open(name, ...args);
@@ -2526,8 +2534,9 @@ if (process.argv[2] === "--delivery-snapshot") {
         throw new Error(`lock probe ${mode} did not promptly fall back to the unverified pointer`);
       }
     }
-    for (const mode of ["instructions", "handoff", "final-stat", "final-lock"]) {
+    for (const mode of ["instructions", "handoff", "final-stat", "final-lock", "final-read"]) {
       process.env.FM_TEST_LOCK_PROBE = mode;
+      if (mode === "final-read") writeFileSync(replacement, `${competitor.pid}\n`);
       writeFileSync(fleetLock, verifiedLock);
       const changed = await providerRequest(first, staleFullCtx);
       try {

@@ -48,6 +48,7 @@ async function deliverySnapshot(instructionsPath, lockPath, lockLibrary) {
     if (flags === undefined || !sameSnapshot(lock.stat, lstatSync(lockPath, { bigint: true })) ||
         !sameSnapshot(instructions.stat, lstatSync(instructionsPath, { bigint: true }))) return;
     const fd = openSync(instructionsPath, flags);
+    let encodedInstructions;
     try {
       if (!sameSnapshot(instructions.stat, fstatSync(fd, { bigint: true }))) return;
       const bytes = Buffer.alloc(instructions.bytes.length + 1);
@@ -56,10 +57,12 @@ async function deliverySnapshot(instructionsPath, lockPath, lockLibrary) {
           "sha256:" + createHash("sha256").update(bytes.subarray(0, size)).digest("hex") !== fingerprint ||
           !sameSnapshot(instructions.stat, fstatSync(fd, { bigint: true })) ||
           !sameSnapshot(instructions.stat, lstatSync(instructionsPath, { bigint: true }))) return;
-      return { verdict, fingerprint, instructions: bytes.subarray(0, size).toString("base64") };
+      encodedInstructions = bytes.subarray(0, size).toString("base64");
     } finally {
       closeSync(fd);
     }
+    if (!sameSnapshot(lock.stat, lstatSync(lockPath, { bigint: true }))) return;
+    return { verdict, fingerprint, instructions: encodedInstructions };
   } catch {}
 }
 
