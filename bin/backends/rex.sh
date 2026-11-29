@@ -386,7 +386,7 @@ fm_backend_rex_launcher_session() {
     printf '%s' "$sid"
     return 0
   fi
-  fm_backend_rex_launcher_refusal "the session inventory could not be read and this Rex build does not resolve a block id as a session target"
+  fm_backend_rex_launcher_refusal "the session inventory could not be read and the block-target fallback did not resolve it"
   return 1
 }
 
