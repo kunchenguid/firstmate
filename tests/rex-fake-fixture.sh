@@ -13,7 +13,10 @@
 # Marker files under <dir>/fake steer failure modes: `unreachable` (every
 # call exits 4), `down` (a stopped server: --autostart=false reads exit 4, any
 # other call starts a fresh exit-empty server with no sessions, as Rex's
-# automatic start does), `ls-fail`, `close-noop`
+# automatic start does), `ls-fail`, `block-target-ok` (session.view accepts a
+# block id as its session target, as early Rex 0.1.0 previews did; without it
+# the fake rejects one the way current Rex 0.1.0 builds do),
+# `close-noop`
 # (a close that leaves the block alive), and `do-fail` (`do` exits 3 before
 # subscribing). Per-block canned reads live in fake/process/<uuid>.json,
 # fake/status/<uuid>.json, fake/capture/<uuid>.txt and fake/capture/<uuid>.vt.
@@ -135,6 +138,8 @@ case "$cmd:$sub" in
       session.view)
         case "$sid" in
           block:*)
+            [ -f "$D/block-target-ok" ] \
+              || { echo "Error: session target \"$sid\" not found: \"$sid\" is a block ID, not a session" >&2; exit 3; }
             sid=$(jq -r --arg b "$sid" '.sessions[]
               | select(any(.windows[].blocks[]; .block_id == $b)) | .session_id' "$S")
             ;;
