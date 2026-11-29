@@ -863,7 +863,11 @@ secondmate_handoff_detect() {
       continue
     fi
     count=$(awk '/^- \[[ x]\] / { count++ } END { print count + 0 }' "$outbox" 2>/dev/null || printf unknown)
-    echo "SECONDMATE_HANDOFF: secondmate $id: pending delivery: $count item(s)"
+    if [ "$count" = 0 ]; then
+      bootstrap_success_fact SECONDMATE_HANDOFF "secondmate $id: pending delivery: 0 item(s)"
+    else
+      echo "SECONDMATE_HANDOFF: secondmate $id: pending delivery: $count item(s)"
+    fi
   done
 }
 

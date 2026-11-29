@@ -1695,7 +1695,7 @@ try {
   writeFileSync(poolFlag, "");
   const poolState = `${treehouseRoot}/pool/treehouse-state.json`;
   writeFileSync(poolState, JSON.stringify({ worktrees: [{ path: home }] }));
-  writeFileSync(outbox, "- [ ] pending\n");
+  writeFileSync(outbox, "# Handoff outbox\n");
   const awkShim = `${shimDir}/awk`;
   writeFileSync(awkShim,
     '#!/bin/sh\ncase "$2" in */fixture.outbox.md) exit 2;; esac\n' +
@@ -1710,6 +1710,18 @@ try {
     const compact = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8", env });
     const summary = compactDiagnosticSummary(compact);
     const diagnosticCount = line => Number(line.match(/\((\d+) lines; prefixes:/)?.[1]);
+    const readableEnv = { ...env, PATH: process.env.PATH };
+    const ordinaryReadable = spawnSync(bootstrap, [], { encoding: "utf8", env: readableEnv });
+    const readable = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], {
+      encoding: "utf8", env: readableEnv,
+    });
+    const readableSummary = compactDiagnosticSummary(readable);
+    if (ordinaryReadable.status !== 0 ||
+        !ordinaryReadable.stdout.includes("SECONDMATE_HANDOFF: secondmate fixture: pending delivery: 0 item(s)") ||
+        readableSummary.includes("SECONDMATE_HANDOFF") ||
+        diagnosticCount(summary) !== diagnosticCount(readableSummary) + 1) {
+      throw new Error(`empty handoff outbox affected compact diagnostics: ${ordinaryReadable.stdout} / ${readableSummary}`);
+    }
     if (ordinary.status !== 0 || !ordinary.stdout.includes("project path unavailable:") ||
         !ordinary.stdout.includes("TREEHOUSE_POOL_REPORT: scanned 1 pools") ||
         healthySummary.includes("TREEHOUSE_POOL_REPORT") ||
