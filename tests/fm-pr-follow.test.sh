@@ -366,6 +366,15 @@ assert_equals "WATCH CHECK-FAILED $watched head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   "$(watch "$watched")" 'a same-named job in another workflow hid a failing check'
 pass 'watch judges same-named jobs from different workflows separately'
 
+# An undated rerun cannot be proved older than the run it may replace, so it
+# still decides readiness.
+undated='[{"name":"build","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:00:00Z"},
+  {"name":"build","status":"QUEUED"}]'
+watch_fixture 0 OPEN false "$undated"
+watch_fixture 1 MERGED false '[]'
+assert_equals "$merged" "$(watch "$watched")" 'an undated pending rerun was hidden by an older passing run'
+pass 'watch keeps an undated rerun blocking readiness'
+
 # A PR the worker only mentions is not the task's PR, and pr= in metadata
 # replaces any URL found another way.
 other='{"state":"MERGED","isDraft":false,"statusCheckRollup":[],"headRefName":"fm/upstream-dep",
@@ -396,6 +405,16 @@ SH
 assert_equals "$green"$'\n'"$merged" "$(watch --task swap)" 'a status-log URL outranked the task metadata pr='
 rm -f "$FM_WATCH_FIXTURES/hook" "$FM_WATCH_FIXTURES"/12-*.json "$watch_home/state/swap.status" "$watch_home/state/swap.meta"
 pass 'watch binds only the task branch PR and lets metadata replace a log URL'
+
+# The task's own PR stays a candidate when a later-mentioned dependency PR is
+# rejected as belonging to another branch.
+printf '%s\n' "$other" > "$FM_WATCH_FIXTURES/12-0.json"
+WATCH_REF=fm/dep watch_fixture 0 OPEN false "$ready"
+WATCH_REF=fm/dep watch_fixture 1 MERGED false '[]'
+printf 'working: opened %s\nblocked: waiting on https://github.com/example/project/pull/12 to land\n' "$watched" > "$watch_home/state/dep.status"
+assert_equals "$green"$'\n'"$merged" "$(watch --task dep)" 'a rejected dependency PR made the task PR in the log unrecoverable'
+rm -f "$FM_WATCH_FIXTURES"/*.json "$watch_home/state/dep.status"
+pass 'watch tries earlier status-log PR URLs after rejecting a later one'
 
 rc=0; out=$(FM_WATCH_HEAD=fm/twins FM_WATCH_LIST='[{"url":"https://github.com/example/project/pull/17","headRefName":"fm/twins"},{"url":"https://github.com/example/project/pull/18","headRefName":"fm/twins"}]' \
   watch --task twins --repo https://github.com/example/project 2>/dev/null) || rc=$?

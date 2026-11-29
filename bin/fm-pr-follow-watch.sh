@@ -9,7 +9,8 @@
 # TASK-CLOSED. Stop the job after READY when only readiness was requested.
 # READY means open, not draft, and at least one completed check with none
 # failing or pending. GitHub counts only the newest run of each named check, so
-# a cancelled run replaced by a rerun does not count. A check is named by its
+# a cancelled run replaced by a rerun does not count; an undated run is never
+# treated as replaced. A check is named by its
 # workflow and job, so same-named jobs in different workflows are judged apart. GitLab's check is the
 # current head pipeline. CHECK-FAILED names the failed checks,
 # even if other checks are pending. MERGED includes the forge's merge time and
@@ -24,7 +25,7 @@
 # Task lookup uses pr= in task metadata, then a canonical PR URL anywhere in
 # its status log, then an all-states exact branch lookup. A later pr= replaces
 # a URL found any other way, and a status-log URL is used only once its head
-# branch is the task branch. Once resolved, the URL stays bound even if task
+# branch is the task branch; the newest is tried first, then earlier ones. Once resolved, the URL stays bound even if task
 # records disappear. Supply --repo when records may already be gone or
 # repository inference cannot identify the forge (only GitHub is inferred);
 # records vanishing with no PR bound and no known repository report ERROR.
@@ -107,7 +108,7 @@ read_task_meta() {
 # Status content is evidence, never code. Establish a byte cursor even when a
 # URL is already recorded, so every later complete actionable line is seen.
 read_task_status() {
-  local line verb='' token edge candidate='' LC_ALL=C
+  local line verb='' token edge LC_ALL=C
   local -a words
   readable_record "$status_file" && _fm_status_read_ident_size "$status_file" || return 0
   if [ "$status_identity" != "$_FM_STAT_IDENTITY" ] || [ "$offset" -gt "$_FM_STAT_SIZE" ]; then
@@ -133,11 +134,18 @@ read_task_status() {
       if [ -n "$repo_host" ]; then
         repo_matches "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" || continue
       fi
-      candidate=$FM_PR_URL
+      log_urls+=("$FM_PR_URL")
     done
   done < <(tail -c "+$((offset + 1))" "$status_file" 2>/dev/null)
-  if [ -n "$candidate" ]; then accept_url "$candidate" log; fi
   return 0
+}
+
+# Bind the newest status-log URL not yet tried; earlier ones stay candidates.
+next_log_url() {
+  local n=${#log_urls[@]}
+  [ "$n" -gt 0 ] || return 0
+  accept_url "${log_urls[n-1]}" log
+  unset "log_urls[n-1]"
 }
 
 # Success emits zero or one canonical candidate. Ambiguity returns 4, distinct
@@ -174,11 +182,12 @@ observe() {
       ;;
     *) return 1 ;;
   esac
-  jq -er -L "$SCRIPT_DIR" --arg provider "$provider" --arg url "$url" --arg branch "$1" '
-    include "fm-contributions";
+  jq -er --arg provider "$provider" --arg url "$url" --arg branch "$1" '
     def sha: type == "string" and test("^([0-9a-f]{40}|[0-9a-f]{64})$");
     def fail: type == "string" and (ascii_upcase | IN("FAILURE","FAILED","ERROR","CANCELLED","CANCELED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"));
     def clean: gsub("[\u0000-\u001f\u007f-\u009f]"; " ");
+    def latest_checks: [group_by(.name)[]
+      | (.[] | select(.started_at == "")), (map(select(.started_at != "")) | max_by(.started_at) // empty)];
     if $provider == "github" then
       {state:(.state | ascii_downcase),draft:.isDraft,head:.headRefOid,ref:.headRefName,at:.mergedAt,commit:.mergeCommit.oid,
        checks:((if has("statusCheckRollup") and .statusCheckRollup == null then [] else .statusCheckRollup end)
@@ -253,12 +262,13 @@ fi
 
 records_gone() { [ ! -e "$meta" ] && [ ! -L "$meta" ] && [ ! -e "$status_file" ] && [ ! -L "$status_file" ]; }
 
-last='' failures=0 offset=0 status_identity='' first_poll=1
+last='' failures=0 offset=0 status_identity='' first_poll=1 log_urls=()
 while :; do
   rc=0 want_branch=''
   if [ -n "$task" ]; then
     read_task_meta
     read_task_status
+    [ -n "$url" ] || next_log_url
     branch=${branch:-fm/$task}
     if [ "$url_source" != meta ] && ! git check-ref-format "refs/heads/$branch"; then
       stop "task $task records an invalid head branch"
@@ -285,8 +295,12 @@ while :; do
     [ "$url_source" = meta ] || want_branch=$branch
   fi
   current=PENDING
-  if [ "$rc" = 0 ] && [ -n "$url" ]; then current=$(observe "$want_branch") || rc=$?; fi
-  if [ "$current" = FOREIGN ]; then url='' url_source='' current=PENDING; fi
+  while [ "$rc" = 0 ] && [ -n "$url" ]; do
+    current=$(observe "$want_branch") || rc=$?
+    [ "$current" = FOREIGN ] || break
+    url='' url_source='' current=PENDING
+    next_log_url
+  done
   if [ "$rc" = 0 ]; then
     failures=0
     if [ "$current" != "$last" ]; then
