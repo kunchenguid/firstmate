@@ -119,6 +119,28 @@ SH
 # tmux kill-window etc.: succeed silently.
 exit 0
 SH
+  cat > "$fakebin/docker" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  ps)
+    case "$*" in
+      *"label=com.docker.compose.project.working_dir=$FM_FAKE_DOCKER_DIR --format "*)
+        printf '%s\n' worker-stack worker-stack ;;
+      *'label=com.docker.compose.project=worker-stack --format '*)
+        printf '%s\n' 'worker-container running' 'stopped-container exited' ;;
+    esac
+    ;;
+  inspect)
+    case "${@: -1}" in
+      worker-container) printf '%s\n' "$FM_FAKE_DOCKER_DIR" ;;
+      stopped-container) printf '%s\n' "${FM_FAKE_DOCKER_STOPPED_DIR:-$FM_FAKE_DOCKER_DIR}" ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  stop) printf '%s\n' "$*" >> "$FM_FAKE_DOCKER_LOG" ;;
+  *) exit 1 ;;
+esac
+SH
   # Default gh-axi mock: no PR is associated with the branch, and viewing any PR
   # number fails. This keeps the landed-work check hermetic (never reaching the real
   # gh-axi) and represents the common "no GitHub PR" baseline. Tests that need a
@@ -201,7 +223,7 @@ case "${1:-}" in
 esac
 exit 0
 SH
-  chmod +x "$fakebin/treehouse" "$fakebin/tmux" "$fakebin/gh-axi" "$fakebin/gh" "$fakebin/no-mistakes"
+  chmod +x "$fakebin/treehouse" "$fakebin/tmux" "$fakebin/docker" "$fakebin/gh-axi" "$fakebin/gh" "$fakebin/no-mistakes"
 
   # Bare origin so the clone has an `origin` remote and origin/HEAD.
   git init -q --bare "$case_dir/origin.git"
@@ -912,6 +934,31 @@ test_local_only_merged_to_local_main_allows() {
   expect_code 0 "$rc" "merged-main: teardown should succeed when work is merged into local main"
   ! grep -q REFUSED "$case_dir/stderr" || fail "merged-main: teardown printed a REFUSED line"
   pass "local-only worktree with work merged into local main is torn down (no regression)"
+}
+
+test_teardown_stops_only_worker_compose_containers() {
+  local case_dir rc
+  case_dir=$(make_case worker-compose)
+  write_meta "$case_dir" local-only ship
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "worker Compose teardown failed"
+  [ "$(cat "$case_dir/docker.log")" = 'stop worker-container' ] \
+    || fail "teardown did not stop only the worker container"
+  pass "teardown stops the worker-named Compose container"
+
+  case_dir=$(make_case shared-compose)
+  write_meta "$case_dir" local-only ship
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOPPED_DIR="$case_dir/project" \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "Compose project outside the worker worktree must refuse"
+  grep -q 'REFUSED: Compose project worker-stack' "$case_dir/stderr" || fail "teardown did not explain the Compose refusal"
+  [ ! -e "$case_dir/docker.log" ] || fail "teardown stopped a shared Compose container"
+  pass "teardown refuses a mixed Compose project even when the foreign container is stopped"
 }
 
 # A merge-time cleanup request belongs to the detached cleanup that runs this
@@ -6731,6 +6778,7 @@ test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
+test_teardown_stops_only_worker_compose_containers
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
 test_landed_on_other_origin_branch_with_stale_refs_allows
 test_refresh_failure_does_not_read_as_landed
