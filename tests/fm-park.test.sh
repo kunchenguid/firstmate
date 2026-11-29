@@ -44,7 +44,7 @@ make_world() {
   fm_write_meta "$world/state/lane.meta" \
     "window=fm:fm-lane" "endpoint_task_id=lane" "worktree=$wt" \
     "project=$world/project" "kind=ship" "mode=no-mistakes" "harness=claude" \
-    "branch=fm/lane" "pr=$url"
+    "branch=fm/lane" "spawn_gen=gen-1" "pr=$url"
   printf 'gen1\n' > "$world/state/lane.busy-gen"
   printf 'v1 gen=gen1 seq=3 state=idle source=claude-hook event=Stop ts=%s\n' "$(date +%s)" \
     > "$world/state/lane.busy-state"
@@ -109,6 +109,7 @@ printf '%s\n' "\$*" >> "$world/control.log"
 if [ "\${2:-}" = relaunch ] && [ "\${3:-}" = --note-file ]; then cat "\$4" >> "$world/control.log"; fi
 [ ! -e "$world/control.fail" ] || { echo "error: control refused"; exit 1; }
 if [ "\${2:-}" = exit ] && [ -e "$world/control.relaunch-after-exit" ]; then : > "$world/agent.alive"; fi
+if [ "\${2:-}" = exit ] && [ -e "$world/control.regen-after-exit" ]; then sed -i.bak 's/^spawn_gen=.*/spawn_gen=gen-2/' "$world/state/lane.meta"; fi
 SH
   cat > "$fakebin/fm-teardown.sh" <<SH
 #!/usr/bin/env bash
@@ -1077,6 +1078,58 @@ test_park_keeps_the_copy_when_the_agent_is_relaunched_or_the_control_lock_is_bus
   pass "park keeps the copy, wiring and branch when the agent was relaunched after the stop or the control lock is busy"
 }
 
+test_a_relaunch_since_the_park_cancels_the_release() {
+  local w old out
+  w=$(parked_then_opted_in_world regen-tick)
+  old=$(fm_meta_get_test "$w" worktree)
+  grep -qx 'spawn_gen=gen-1' "$w/state/lane.review-park" || fail "tick: park did not save spawn_gen"
+  sed -i.bak 's/^spawn_gen=.*/spawn_gen=gen-2/' "$w/state/lane.meta"
+  out=$(tick_and_report "$w" regen-tick)
+  case "$out" in "release-kept lane: PR $GH_URL: copy kept because the worker was spawned or relaunched since the park"*) ;; *) fail "tick: report: $out" ;; esac
+  assert_copy_kept "$w" regen-tick "$old"
+  [ -e "$w/state/lane.review-park" ] || fail "tick: the park record was deleted"
+
+  w=$(release_world regen-park "$GH_URL")
+  old=$(fm_meta_get_test "$w" worktree)
+  gh_fixture "$w/gh.1.json"
+  : > "$w/control.regen-after-exit"
+  out=$(run_park "$w" park lane 2>&1) || fail "park: failed: $out"
+  case "$out" in *"agent stopped; copy kept because the worker was spawned or relaunched since the park"*) ;; *) fail "park: output: $out" ;; esac
+  assert_copy_kept "$w" regen-park "$old"
+
+  w=$(release_world regen-settle "$GH_URL")
+  sed -i 's/^backend=rex$/backend=herdr/' "$w/state/lane.meta"
+  # shellcheck disable=SC2016
+  printf '#!/usr/bin/env bash\n[ "${1:-} ${2:-}" = "status --json" ] || exit 1\necho "{\\"server\\":{\\"running\\":false}}"\n' > "$w/fakebin/herdr"
+  chmod +x "$w/fakebin/herdr"
+  old=$(fm_meta_get_test "$w" worktree)
+  gh_fixture "$w/gh.1.json"
+  kill_park_during_stop "$w"
+  rm -f "$w/config/park-release-slot"
+  run_park "$w" tick >/dev/null 2>&1
+  ! grep -q '^pending=' "$w/state/lane.review-park" || fail "settle: the record was not promoted"
+  grep -qx 'spawn_gen=gen-1' "$w/state/lane.review-park" || fail "settle: the saved spawn_gen was not kept"
+  sed -i.bak 's/^spawn_gen=.*/spawn_gen=gen-2/' "$w/state/lane.meta"
+  : > "$w/config/park-release-slot"
+  out=$(tick_and_report "$w" settle)
+  case "$out" in "release-kept lane: PR $GH_URL: copy kept because the worker was spawned or relaunched since the park"*) ;; *) fail "settle: report: $out" ;; esac
+  assert_copy_kept "$w" regen-settle "$old"
+
+  w=$(parked_then_opted_in_world regen-missing)
+  old=$(fm_meta_get_test "$w" worktree)
+  sed -i.bak '/^spawn_gen=/d' "$w/state/lane.review-park"
+  out=$(tick_and_report "$w" missing-park)
+  case "$out" in "release-kept lane: "*"spawn_gen is missing") ;; *) fail "missing-park: report: $out" ;; esac
+  assert_copy_kept "$w" missing-park "$old"
+  w=$(parked_then_opted_in_world regen-missing-task)
+  old=$(fm_meta_get_test "$w" worktree)
+  sed -i.bak '/^spawn_gen=/d' "$w/state/lane.meta"
+  out=$(tick_and_report "$w" missing-task)
+  case "$out" in "release-kept lane: "*"spawn_gen is missing") ;; *) fail "missing-task: report: $out" ;; esac
+  assert_copy_kept "$w" missing-task "$old"
+  pass "a changed or missing spawn_gen refuses the release in a tick, in park and after settle_pending"
+}
+
 test_release_retries_on_later_ticks() {
   local w old out
   w=$(release_world release-retry "$GH_URL")
@@ -1585,6 +1638,7 @@ fm_test_run \
   test_interrupted_release_resumes_in_a_new_copy \
   test_release_flag_off_keeps_the_copy \
   test_release_keeps_the_copy_when_it_cannot_be_returned_safely \
+  test_a_relaunch_since_the_park_cancels_the_release \
   test_release_retries_on_later_ticks \
   test_release_waits_for_a_confirmed_stopped_agent_and_a_free_control_lock \
   test_park_keeps_the_copy_when_the_agent_is_relaunched_or_the_control_lock_is_busy \

@@ -92,8 +92,11 @@
 # lock); a refusal is reported once per reason and retried on later ticks.
 # Park and the detached release share one guard: the release takes without
 # waiting the task's control lock that fm-control holds for every lifecycle
-# action, keeps it to the end, and refuses unless the recorded endpoint's agent
-# reads dead, so a worker relaunched by fm-control keeps its copy. A busy
+# action, keeps it to the end, and refuses unless the task record's spawn_gen
+# still equals the one the park saved and the recorded endpoint's agent reads
+# dead, so a worker relaunched by fm-control keeps its copy. A relaunch leaves
+# the park record, so a changed or missing spawn_gen stays refused until a new
+# park saves a new one. A busy
 # control lock leaves park keeping the copy and makes a tick retry silently.
 # Teardown of a released lane finds
 # no copy and cleans up only the record and endpoint.
@@ -182,7 +185,8 @@
 # list prints each parked lane: id, PR, parked head, when it parked, and
 # whether its copy went back to the pool.
 #
-# The record is key=value lines (pr, head, parked_at, slot_leased, pending
+# The record is key=value lines (pr, head, parked_at, slot_leased, spawn_gen,
+# the task's spawn_gen when it parked, never refreshed, pending
 # until the stop is confirmed, slot_released while the copy is back in the
 # pool, slot_releasing from just before the copy is returned until the release
 # is fully recorded, so a release cut short is resumed like a released lane;
@@ -705,8 +709,12 @@ slot_lease() {  # <id>
 # reason printed while the copy stays the lane's; returns 0 once the slot is
 # returned, printing a warning when the records could not all follow it.
 slot_release_locked() {  # <id> <head>
-  local id=$1 head=$2 meta project wt backend branch harness lock path dirty local_head out warn='' alive
+  local id=$1 head=$2 meta project wt backend branch harness lock path dirty local_head out warn='' alive gen
   meta="$STATE/$id.meta"
+  gen=$(fm_meta_get "$meta" spawn_gen)
+  if [ -z "$gen" ] || [ "$gen" != "$(record_get "$id" spawn_gen)" ]; then
+    echo "the worker was spawned or relaunched since the park, or its spawn_gen is missing"; return 1
+  fi
   project=$(fm_meta_get "$meta" project)
   wt=$(fm_meta_get "$meta" worktree)
   backend=$(fm_backend_of_meta "$meta")
@@ -840,7 +848,7 @@ slot_reacquire() {  # <id>
 }
 
 cmd_park() {
-  local id=${1-} why result head local_head pr lease parked_at out rc=0 line inbox_lock copy outcome
+  local id=${1-} why result head local_head pr lease parked_at out rc=0 line inbox_lock copy outcome gen
   task_id_ok "$id" || die "usage: fm-park.sh park <task-id>" 2
   lock_try "$(lane_lock "$id")" || die "another park action holds $id"
   why=$(park_preflight "$id") || die "refusing to park $id: $why"
@@ -855,6 +863,7 @@ cmd_park() {
   lease=$(slot_lease "$id") || die "refusing to park $id: its pool slot could not be leased durably"
   # Review activity after this moment relaunches the lane once it is parked.
   parked_at=$(date +%s)
+  gen=$(fm_meta_get "$STATE/$id.meta" spawn_gen)
   # The verdict above is already history: read the forge once more, bound to
   # the head just verified, immediately before anything is stopped.
   if ! result=$(gate_eval "$id" "$head") || ! gate_print "$result" > "$PARK_TMP/gate"; then
@@ -870,13 +879,13 @@ cmd_park() {
   fi
   # Written before the stop and marked pending, so a park that dies after the
   # stop still leaves the lane watched; the next tick settles it.
-  record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" "pending=1" \
+  record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" "spawn_gen=$gen" "pending=1" \
     || die "refusing to park $id: its park record could not be written"
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" exit 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
     die "refusing to park $id: the agent could not be stopped: $(printf '%s\n' "$out" | tail -1); the next tick settles its pending park record"
   fi
-  record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" \
+  record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" "spawn_gen=$gen" \
     || die "$id: the agent was stopped but its park record could not be marked parked; the next tick settles it"
   lock_drop "$inbox_lock"
   copy="agent stopped, relaunches on review activity"
@@ -1123,7 +1132,7 @@ settle_pending() {  # <id>
   case "$alive" in
     dead)
       record_write "$id" "pr=$(record_get "$id" pr)" "head=$(record_get "$id" head)" \
-        "parked_at=$(record_get "$id" parked_at)" "slot_leased=$(record_get "$id" slot_leased)" ;;
+        "parked_at=$(record_get "$id" parked_at)" "slot_leased=$(record_get "$id" slot_leased)" "spawn_gen=$(record_get "$id" spawn_gen)" ;;
     alive)
       parked_at=$(record_get "$id" parked_at)
       [[ "$parked_at" =~ ^[0-9]+$ ]] || return 0
