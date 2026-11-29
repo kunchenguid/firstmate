@@ -1128,7 +1128,7 @@ if [ "${0##*/}" = fm-guard.sh ] && [ -f "$FM_HOME/state/test-stale-watcher" ]; t
 fi
 SH
   done
-  for script in fm-turnend-guard.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh; do
+  for script in fm-turnend-guard.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh fm-herdr-session-cleanup.sh; do
     cat > "$fixture/bin/$script" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -1613,6 +1613,14 @@ const compactBeforeStartup = spawnSync(initialRunner, ["--source", "compact", "-
 if (compactBeforeStartup.status !== 0 || existsSync(initialCompletion) || existsSync(networkStarts)) {
   throw new Error("compact before startup marked ordinary work complete");
 }
+function compactDiagnosticSummary(result) {
+  const lines = result.stdout.split("\n").filter(line => line.startsWith("Bootstrap reported diagnostics needing review"));
+  if (result.status !== 0 || lines.length !== 1) {
+    throw new Error(`expected one compact diagnostic summary: ${result.status} ${result.stdout.slice(0, 1800)}`);
+  }
+  return lines[0];
+}
+
 const bootstrap = `${home}/bin/fm-bootstrap.sh`;
 const invalidData = `${home}/inaccessible-backlog`;
 const bootstrapTask = `${home}/state/bootstrap-fixture.meta`;
@@ -1642,7 +1650,7 @@ try {
     const coverageRefresh = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
     if (ordinaryBootstrap.status !== 0 || !ordinaryBootstrap.stdout.includes("MISSING: the PR health monitor could not be armed") ||
         ordinaryBootstrap.stdout.includes("BOOTSTRAP_COVERAGE_FAILED") || coverageRefresh.status !== 0 ||
-        !coverageRefresh.stdout.includes("PR health monitor coverage was not established.") ||
+        !compactDiagnosticSummary(coverageRefresh).includes("MISSING") ||
         coverageRefresh.stdout.includes("could not be armed") || coverageRefresh.stdout.includes("Bootstrap failed during")) {
       throw new Error(`compact lost the zero-exit coverage failure: ${ordinaryBootstrap.status} ${ordinaryBootstrap.stdout} / ${coverageRefresh.stdout.slice(0, 1800)}`);
     }
@@ -1659,7 +1667,7 @@ try {
           const compactRelay = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
           if (ordinaryRelay.status !== 0 || !ordinaryRelay.stdout.includes("failed to arm relay poll shim or 30s cadence") ||
               ordinaryRelay.stdout.includes("BOOTSTRAP_COVERAGE_FAILED") || compactRelay.status !== 0 ||
-              !compactRelay.stdout.includes("Relay poll setup or cleanup failed.") ||
+              !compactDiagnosticSummary(compactRelay).includes("FMX") ||
               compactRelay.stdout.includes("failed to arm relay poll shim") || compactRelay.stdout.includes("Bootstrap failed during")) {
             throw new Error(`compact lost the Relay coverage failure for ${artifact}: ${ordinaryRelay.status} ${ordinaryRelay.stdout} / ${compactRelay.stdout.slice(0, 1800)}`);
           }
@@ -1674,6 +1682,55 @@ try {
     unlinkSync(backlogConfig);
     unlinkSync(prFlag);
     unlinkSync(prHealth);
+  }
+
+  const treehouseRoot = `${home}/treehouse-fixture`;
+  const poolFlag = `${home}/config/treehouse-pool-report`;
+  const handoffDir = `${home}/data/handoff`;
+  const outbox = `${handoffDir}/fixture.outbox.md`;
+  const shimDir = `${home}/bootstrap-fixture-bin`;
+  await fs.mkdir(`${treehouseRoot}/pool`, { recursive: true });
+  await fs.mkdir(handoffDir, { recursive: true });
+  await fs.mkdir(shimDir);
+  writeFileSync(poolFlag, "");
+  writeFileSync(`${treehouseRoot}/pool/treehouse-state.json`,
+    JSON.stringify({ worktrees: [{ path: `${home}/missing-treehouse-checkout` }] }));
+  writeFileSync(outbox, "- [ ] pending\n");
+  const awkShim = `${shimDir}/awk`;
+  writeFileSync(awkShim,
+    '#!/bin/sh\ncase "$2" in */fixture.outbox.md) exit 2;; esac\n' +
+    'PATH=$BOOTSTRAP_FIXTURE_PATH exec awk "$@"\n', { mode: 0o755 });
+  try {
+    const env = { ...process.env, TREEHOUSE_ROOT: treehouseRoot, FM_BOOTSTRAP_NETWORK: "skip",
+      PATH: `${shimDir}:${process.env.PATH}`, BOOTSTRAP_FIXTURE_PATH: process.env.PATH };
+    const ordinary = spawnSync(bootstrap, [], { encoding: "utf8", env });
+    const compact = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8", env });
+    const summary = compactDiagnosticSummary(compact);
+    if (ordinary.status !== 0 || !ordinary.stdout.includes("project path unavailable:") ||
+        !ordinary.stdout.includes("pending delivery: unknown item(s)") ||
+        !summary.includes("TREEHOUSE_POOL_REPORT") || !summary.includes("SECONDMATE_HANDOFF") ||
+        compact.stdout.includes("missing-treehouse-checkout") || compact.stdout.includes("pending delivery: unknown")) {
+      throw new Error(`compact lost or leaked bootstrap diagnostics: ${ordinary.stdout} / ${summary}`);
+    }
+  } finally {
+    unlinkSync(poolFlag);
+    unlinkSync(outbox);
+  }
+
+  const realBootstrap = `${bootstrap}.real`;
+  renameSync(bootstrap, realBootstrap);
+  try {
+    writeFileSync(bootstrap,
+      "#!/bin/sh\nprintf '%s\\n' 'BOOTSTRAP_INFO: quiet fact' 'FUTURE-CHECK_2: secret diagnostic' " +
+      "'FUTURE-CHECK_2: another secret' '' 'unprefixed private detail' >&2\n", { mode: 0o755 });
+    const compact = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
+    if (compactDiagnosticSummary(compact) !==
+        "Bootstrap reported diagnostics needing review (3 lines; prefixes: FUTURE-CHECK_2, (unprefixed))." ||
+        /quiet fact|secret diagnostic|another secret|private detail/.test(compact.stdout)) {
+      throw new Error(`compact mishandled unknown bootstrap diagnostics: ${compactDiagnosticSummary(compact)}`);
+    }
+  } finally {
+    renameSync(realBootstrap, bootstrap);
   }
 
 } finally {
