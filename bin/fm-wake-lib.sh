@@ -2932,14 +2932,14 @@ _fm_input_handoff_defer() { # <state> <generation> <session-pid> <recovery-gener
 
 _fm_input_handoff_replay_locked() { # <state>
   local state=$1 seq id gen session recovery tmp kept f
-  local -a sources=() deferred=()
-  [ ! -f "$state/.input-handoff-pending" ] || sources+=("$state/.input-handoff-pending")
+  local -a input_sources=() input_deferred=()
+  [ ! -f "$state/.input-handoff-pending" ] || input_sources+=("$state/.input-handoff-pending")
   for f in "$state"/.input-handoff-pending.*.rows; do
     [ -f "$f" ] || continue
-    sources+=("$f")
-    deferred+=("$f")
+    input_sources+=("$f")
+    input_deferred+=("$f")
   done
-  [ "${#sources[@]}" -gt 0 ] || return 0
+  [ "${#input_sources[@]}" -gt 0 ] || return 0
   kept="$state/.input-handoff-pending.tmp"
   : > "$kept" || return 1
   mkdir -p "$state/.input-handoff" || true
@@ -2954,13 +2954,13 @@ _fm_input_handoff_replay_locked() { # <state>
     !($2 in last) { order[++n] = $2 }
     { last[$2] = $0 }
     END { for (i = 1; i <= n; i++) print last[order[i]] }
-  ' "${sources[@]}")
+  ' "${input_sources[@]}")
   if [ -s "$kept" ]; then
     mv -f "$kept" "$state/.input-handoff-pending" || return 1
-    rm -f ${deferred[@]+"${deferred[@]}"}
+    rm -f ${input_deferred[@]+"${input_deferred[@]}"}
     return 1
   fi
-  rm -f "$kept" "$state/.input-handoff-pending" ${deferred[@]+"${deferred[@]}"}
+  rm -f "$kept" "$state/.input-handoff-pending" ${input_deferred[@]+"${input_deferred[@]}"}
 }
 
 fm_input_ack_locked() { # <cutoff> <owned-sequence-file> <recovery-generation>
