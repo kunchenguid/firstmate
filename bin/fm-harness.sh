@@ -81,6 +81,14 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-gemini-lib.sh"
 # shellcheck source=bin/fm-hermes-process-lib.sh
 . "${SCRIPT_DIR:-/}/fm-hermes-process-lib.sh"
+# shellcheck source=bin/fm-omp-process-lib.sh
+. "${SCRIPT_DIR:-/}/fm-omp-process-lib.sh"
+
+# Keep the parent walks in sync with fm_harness_ancestry_pids in
+# bin/fm-session-lock-lib.sh. Otherwise the deeply nested Codex SessionStart
+# probes can miss the native process while the session lock still names it.
+# See docs/verification/runtime-backends.md for measured hook depths.
+HARNESS_ANCESTRY_HOPS=16
 
 # Print the harness named by a verified environment marker, or nothing when no
 # marker is present. Markers only report what the environment CLAIMS; detect_own
@@ -163,14 +171,17 @@ harness_marker() {
   return 0
 }
 
-# True when an exact `omp` process sits within eight parents of this one. The
-# same anchored match as the ancestry walk below, kept separate so the marker
-# precedence above can demand real process evidence before trusting FM_OMP_HARNESS.
+# True when an omp process sits within the walk's reach of this one. The same
+# identity as the ancestry walk below (bin/fm-omp-process-lib.sh), kept separate
+# so the marker precedence above can demand real process evidence before
+# trusting FM_OMP_HARNESS.
 ancestry_names_omp() {
-  local pid=$$ comm
-  for _ in 1 2 3 4 5 6 7 8; do
+  local pid=$$ comm args hop=0
+  while [ "$hop" -lt "$HARNESS_ANCESTRY_HOPS" ]; do
+    hop=$((hop + 1))
     comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
-    [ "$(basename -- "$comm")" = omp ] && return 0
+    args=$(ps -o args= -p "$pid" 2>/dev/null) || args=
+    fm_omp_process_matches "$comm" "$args" && return 0
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
     [ -n "$pid" ] && [ "$pid" -gt 1 ] || return 1
   done
@@ -200,6 +211,15 @@ harness_process_verdict() {  # <pid>
   args=$(ps -o args= -p "$pid" 2>/dev/null) || args=
   if fm_hermes_process_matches "$args" "$pid"; then
     echo "comm hermes"
+    return
+  fi
+  # omp, compiled binary or bun package (bin/fm-omp-process-lib.sh owns both
+  # shapes). It sits above the node*|python* interpreter fallback deliberately:
+  # the optional claude-bridge extension runs a nested executable literally
+  # named `claude` with its own node child, and that fallback's *claude* args
+  # glob would otherwise claim it if that subtree were ever walked.
+  if fm_omp_process_matches "$comm" "$args"; then
+    echo "comm omp"
     return
   fi
   case "$(basename -- "$comm")" in
@@ -233,15 +253,6 @@ harness_process_verdict() {  # <pid>
     # is why detect_own keeps a marker that agrees on the family.
     pi-signed) echo "comm pi"; return ;;
     pi) echo "comm pi"; return ;;
-    # omp is a Bun-compiled single binary whose process name is exactly `omp`
-    # (verified, omp 18.1.11: `ps -o comm=` reports omp from both its `!`
-    # bash path and the model's bash tool). Anchored, never *omp*, so ompd,
-    # comp, and similar unrelated commands are not misread as this harness.
-    # It sits above the node*|python* interpreter fallback deliberately: the
-    # optional claude-bridge extension runs a nested executable literally
-    # named `claude` with its own node child, and that fallback's *claude*
-    # args glob would otherwise claim it if that subtree were ever walked.
-    omp) echo "comm omp"; return ;;
     # agy (Antigravity CLI) is a Go-compiled single binary whose process name
     # is exactly `agy` (verified, agy 1.2.0: `ps -o comm=` reports agy and
     # Herdr's process-info reports name agy with argv[0] agy). Anchored, never
@@ -310,8 +321,9 @@ harness_process_verdict() {  # <pid>
 # nothing when the walk finds none. The nearest match wins, so a worker nested
 # inside another harness resolves to its own harness.
 harness_ancestry() {  # [<pid>]
-  local pid=${1:-$$} verdict
-  for _ in 1 2 3 4 5 6 7 8; do
+  local pid=${1:-$$} verdict hop=0
+  while [ "$hop" -lt "$HARNESS_ANCESTRY_HOPS" ]; do
+    hop=$((hop + 1))
     verdict=$(harness_process_verdict "$pid")
     [ -z "$verdict" ] || { echo "$verdict"; return; }
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
@@ -331,8 +343,8 @@ harness_ancestry() {  # [<pid>]
 # Print the pids on the UPWARD path between the deepest descendant of <root> and
 # <root> itself, deepest first. Optional <eligible-leaf-pid> values restrict which
 # descendants may be chosen as that deepest one; with none given every descendant
-# is eligible. Bounded to the same eight levels harness_ancestry climbs, so a deep
-# or pathological tree cannot make this walk unbounded.
+# is eligible. Limit the search to HARNESS_ANCESTRY_HOPS edges below the root
+# so a deep or pathological tree cannot make this walk unbounded.
 process_descent_path() {  # <root> [<eligible-leaf-pid>...]
   local root=${1:-$$} eligible any hit pairs frontier next pid child parent verdict
   local parents='' depth=0 best best_depth=0 best_strength='' hops=0
@@ -344,7 +356,7 @@ process_descent_path() {  # <root> [<eligible-leaf-pid>...]
   pairs=$(ps -eo pid=,ppid= 2>/dev/null) || { printf '%s\n' "$root"; return 0; }
   best=$root
   frontier=$root
-  while [ -n "$frontier" ] && [ "$depth" -lt 8 ]; do
+  while [ -n "$frontier" ] && [ "$depth" -lt "$HARNESS_ANCESTRY_HOPS" ]; do
     next=
     for pid in $frontier; do
       while read -r child parent; do
@@ -386,7 +398,7 @@ EOF
   done
 
   pid=$best
-  while [ -n "$pid" ] && [ "$hops" -le 8 ]; do
+  while [ -n "$pid" ] && [ "$hops" -le "$HARNESS_ANCESTRY_HOPS" ]; do
     printf '%s\n' "$pid"
     [ "$pid" != "$root" ] || break
     parent=
