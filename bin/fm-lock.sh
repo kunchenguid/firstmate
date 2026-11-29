@@ -128,6 +128,9 @@ LOCK_SESSION_PHASE=0
 LOCK_SESSION_KIND=0
 LOCK_SESSION_PREV="$STATE/.lock-session.prev"
 LOCK_LINE_PRE=
+# The previous owner's .lock-start, moved aside while line 1 is rewritten.
+LOCK_START_PREV="$STATE/.lock-start.prev"
+LOCK_START_SAVED=0
 release_autoarm_lock() {
   if [ "$AUTOARM_LOCK_HELD" -eq 1 ]; then
     fm_lock_release "$AUTOARM_LOCK"
@@ -159,6 +162,27 @@ restore_uncommitted_lock_session() {
   LOCK_SESSION_PHASE=0
   LOCK_SESSION_KIND=0
 }
+# True when line 1 is still exactly what it was before this acquisition wrote
+# it: the copy in $LOCK_LINE_PRE, or absent when there was none.
+lock_line_unchanged() {
+  if [ -n "$LOCK_LINE_PRE" ]; then
+    cmp -s "$LOCK_LINE_PRE" "$LOCK"
+  else
+    [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]
+  fi
+}
+# Put the moved-aside .lock-start back while line 1 still names its pid, so a
+# failed write does not leave a reused pid with no record to show it reused;
+# drop it once line 1 has changed.
+restore_uncommitted_lock_start() {
+  [ "$LOCK_START_SAVED" -eq 1 ] || return 0
+  if lock_line_unchanged; then
+    mv -f "$LOCK_START_PREV" "$LOCK_START" 2>/dev/null || true
+  else
+    rm -f "$LOCK_START_PREV" 2>/dev/null || true
+  fi
+  LOCK_START_SAVED=0
+}
 commit_lock_session() {
   LOCK_SESSION_PHASE=0
   LOCK_SESSION_KIND=0
@@ -166,6 +190,7 @@ commit_lock_session() {
 }
 on_lock_exit() {
   restore_uncommitted_lock_session
+  restore_uncommitted_lock_start
   [ -n "$LOCK_LINE_PRE" ] && rm -f "$LOCK_LINE_PRE"
   release_autoarm_lock
   release_lease_lock
@@ -349,16 +374,17 @@ if [ -f "$LOCK" ]; then
 fi
 LOCK_SESSION_PHASE=2
 # The previous owner's start time must not stand beside this pid: were the two
-# pids equal, it would read this live owner as a reused pid.
-rm -f "$LOCK_START" 2>/dev/null || true
-if ! { printf '%s\n' "$me" > "$LOCK"; } 2>/dev/null; then
-  lock_unchanged=0
-  if [ -n "$LOCK_LINE_PRE" ] && cmp -s "$LOCK_LINE_PRE" "$LOCK"; then
-    lock_unchanged=1
-  elif [ -z "$LOCK_LINE_PRE" ] && [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]; then
-    lock_unchanged=1
+# pids equal, it would read this live owner as a reused pid. It is moved aside
+# rather than removed, and on_lock_exit puts it back if line 1 is left unchanged.
+if [ -e "$LOCK_START" ] || [ -L "$LOCK_START" ]; then
+  if mv -f "$LOCK_START" "$LOCK_START_PREV" 2>/dev/null; then
+    LOCK_START_SAVED=1
+  else
+    rm -f "$LOCK_START" 2>/dev/null || true
   fi
-  if [ "$lock_unchanged" -eq 1 ]; then
+fi
+if ! { printf '%s\n' "$me" > "$LOCK"; } 2>/dev/null; then
+  if lock_line_unchanged; then
     if [ "$LOCK_SESSION_KIND" -ne 0 ]; then
       LOCK_SESSION_PHASE=1
     else
@@ -368,6 +394,10 @@ if ! { printf '%s\n' "$me" > "$LOCK"; } 2>/dev/null; then
   echo "error: cannot write session lock; operate read-only until resolved" >&2
   exit 1
 fi
+# Line 1 now names this session, possibly the same pid it named before, so the
+# previous owner's start time is dropped rather than restored.
+rm -f "$LOCK_START_PREV" 2>/dev/null || true
+LOCK_START_SAVED=0
 written=$(cat "$LOCK" 2>/dev/null) || {
   echo "error: cannot verify session lock ownership; operate read-only until resolved" >&2
   exit 1
