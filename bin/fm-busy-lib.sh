@@ -1014,14 +1014,14 @@ fm_busy_agy_tail_busy() {
 
 # fm_busy_agy_tail_idle: positive idle classification for AGY's rendered tail.
 # Consumes the tail on stdin; 0 only when the bottom of the capture proves AGY
-# is sitting at an empty idle prompt with no busy marker in the tail window:
-#   - no `esc to cancel` in the last 12 non-blank lines (same window as
-#     fm_busy_agy_tail_busy);
-#   - ignoring trailing blank lines, the final four contiguous rows are:
-#       1. a solid `─` rule (at least 8 columns wide),
-#       2. an empty `>` prompt row (only `>` after whitespace normalization),
-#       3. a solid `─` rule (at least 8 columns wide),
-#       4. the pinned idle status row containing `? for shortcuts`.
+# is sitting at an empty idle prompt: ignoring trailing blank lines, the final
+# four contiguous rows are:
+#   1. a solid `─` rule (at least 8 columns wide),
+#   2. an empty `>` prompt row (only `>` after whitespace normalization),
+#   3. a solid `─` rule (at least 8 columns wide),
+#   4. the pinned idle status row containing `? for shortcuts`.
+# fm_busy_agy_tail_busy owns the `esc to cancel` busy check and fm_busy_classify
+# runs it first; this function checks the idle shape only.
 # Anything ambiguous - text in the composer, wrapped/blank rows inside the
 # rules, a scrolled or partial tail, trailing output below the status row, or
 # an empty capture - returns nonzero so fm_busy_classify stays unknown.
@@ -1041,18 +1041,10 @@ fm_busy_agy_tail_idle() {
     }
     {
       raw[NR] = $0
-      t = trim($0)
-      if (t != "") {
-        nb[++nb_n] = t
-        last = NR
-      }
+      if (trim($0) != "") last = NR
     }
     END {
       if (last < 4) exit 1
-      start = (nb_n > 12) ? (nb_n - 11) : 1
-      for (i = start; i <= nb_n; i++) {
-        if (tolower(nb[i]) ~ /esc[ \t]+to[ \t]+cancel/) exit 1
-      }
       if (!is_rule(raw[last - 3])) exit 1
       if (trim(raw[last - 2]) != ">") exit 1
       if (!is_rule(raw[last - 1])) exit 1

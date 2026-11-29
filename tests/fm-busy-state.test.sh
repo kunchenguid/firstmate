@@ -572,19 +572,15 @@ test_agy_regex_positive_idle_and_ambiguous_cases() {
   [ "$out" = "busy agy-regex" ] || fail "agy captured busy pane (Flash) must classify 'busy agy-regex', got '$out'"
 
   # Conflict: `esc to cancel` in the last 12 non-blank lines must classify busy
-  # and fm_busy_agy_tail_idle itself must refuse it even if the bottom rows look idle.
+  # even if the bottom rows look idle.
   local conflict
   conflict=$(printf '… esc to cancel      auto · Gemini 4 Neon · xhigh\n%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
   out=$(fm_busy_classify tmux w1 agy t1 "$state" "$conflict")
   [ "$out" = "busy agy-regex" ] || fail "agy tail with esc to cancel in window must classify 'busy agy-regex', got '$out'"
-  printf '%s' "$conflict" | fm_busy_agy_tail_idle \
-    && fail "fm_busy_agy_tail_idle must refuse a tail containing esc to cancel" || true
   local same_row_conflict
   same_row_conflict=$(printf '%s\n>\n%s\n? for shortcuts · esc to cancel' "$rule" "$rule")
   out=$(fm_busy_classify tmux w1 agy t1 "$state" "$same_row_conflict")
   [ "$out" = "busy agy-regex" ] || fail "same-row esc to cancel must classify busy, got '$out'"
-  printf '%s' "$same_row_conflict" | fm_busy_agy_tail_idle \
-    && fail "fm_busy_agy_tail_idle must refuse esc to cancel on the status row" || true
 
   # Stale `esc to cancel` scrolled more than 12 non-blank lines above a settled
   # idle composer does not block idle (consistent with the 12-line tail window).
