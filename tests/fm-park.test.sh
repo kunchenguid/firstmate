@@ -841,7 +841,7 @@ release_world() {  # <name> <url>
   local w wt next
   w=$(make_world "$1" "$2")
   printf 'backend=rex\n' >> "$w/state/lane.meta"
-  sed -i 's|^window=.*|window=aaaa-1111:bbbb-2222|' "$w/state/lane.meta"
+  sed -i.bak 's|^window=.*|window=aaaa-1111:bbbb-2222|' "$w/state/lane.meta"
   cat > "$w/fakebin/rex" <<SH
 #!/usr/bin/env bash
 [ ! -e "$w/rex.unreadable" ] || { echo "server down" >&2; exit 4; }
@@ -925,7 +925,7 @@ test_resume_in_a_secondmate_home_leases_from_the_spawn_pool() {
 test_release_keeps_the_task_record_parseable_for_the_merge_poll() {
   local w
   w=$(release_world release-pr-identity "$GH_URL")
-  grep -v '^backend=' "$w/state/lane.meta" | sed '/^pr=/i backend=rex' > "$w/state/lane.meta.new"
+  grep -v '^backend=' "$w/state/lane.meta" | awk '/^pr=/{print "backend=rex"} {print}' > "$w/state/lane.meta.new"
   mv "$w/state/lane.meta.new" "$w/state/lane.meta"
   (. "$ROOT/bin/fm-pr-lib.sh"; fm_pr_metadata_identity_parse "$w/state/lane.meta") || fail "identity: the fixture record does not parse before the release"
   gh_fixture "$w/gh.1.json"
@@ -947,9 +947,9 @@ test_interrupted_release_resumes_in_a_new_copy() {
   new=$(cat "$w/treehouse.next")
   gh_fixture "$w/gh.1.json"
   run_park "$w" park lane >/dev/null 2>&1 || fail "interrupted: park failed"
-  sed -i '/^slot_released=/d' "$w/state/lane.review-park"
+  sed -i.bak '/^slot_released=/d' "$w/state/lane.review-park"
   printf 'slot_releasing=1\n' >> "$w/state/lane.review-park"
-  sed -i "s|^worktree=.*|worktree=$old|" "$w/state/lane.meta"
+  sed -i.bak "s|^worktree=.*|worktree=$old|" "$w/state/lane.meta"
   : > "$w/treehouse.log"
   gh_fixture "$w/gh.1.json" comments="[{\"author\":{\"login\":\"carol\",\"__typename\":\"User\"},\"createdAt\":\"$later\",\"updatedAt\":\"$later\"}]"
   out=$(tick_and_report "$w" release-interrupted)
@@ -1098,7 +1098,7 @@ test_a_relaunch_since_the_park_cancels_the_release() {
   assert_copy_kept "$w" regen-park "$old"
 
   w=$(release_world regen-settle "$GH_URL")
-  sed -i 's/^backend=rex$/backend=herdr/' "$w/state/lane.meta"
+  sed -i.bak 's/^backend=rex$/backend=herdr/' "$w/state/lane.meta"
   # shellcheck disable=SC2016
   printf '#!/usr/bin/env bash\n[ "${1:-} ${2:-}" = "status --json" ] || exit 1\necho "{\\"server\\":{\\"running\\":false}}"\n' > "$w/fakebin/herdr"
   chmod +x "$w/fakebin/herdr"
@@ -1130,6 +1130,86 @@ test_a_relaunch_since_the_park_cancels_the_release() {
   pass "a changed or missing spawn_gen refuses the release in a tick, in park and after settle_pending"
 }
 
+test_release_keeps_the_copy_unless_the_ship_branch_is_at_the_parked_head() {
+  local w old new head out later real_git real_mktemp
+  later=$(date -u -v+1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
+
+  w=$(release_world ship-other-branch "$GH_URL")
+  old=$(fm_meta_get_test "$w" worktree)
+  head=$(cat "$w/head")
+  git -C "$old" checkout -q -b other
+  git -C "$w/project" branch -f fm/lane main
+  gh_fixture "$w/gh.1.json"
+  out=$(run_park "$w" park lane 2>&1) || fail "other-branch: park failed: $out"
+  case "$out" in *"agent stopped; copy kept because the copy is on other, not its ship branch fm/lane") ;; *) fail "other-branch: output: $out" ;; esac
+  ! grep -q '^return ' "$w/treehouse.log" || fail "other-branch: the slot was returned"
+  [ "$(git -C "$old" symbolic-ref --short HEAD)" = other ] || fail "other-branch: HEAD moved"
+  gh_fixture "$w/gh.1.json" comments="[{\"author\":{\"login\":\"carol\",\"__typename\":\"User\"},\"createdAt\":\"$later\",\"updatedAt\":\"$later\"}]"
+  out=$(tick_and_report "$w" other-branch)
+  case "$out" in "relaunched lane: PR $GH_URL - new comments from carol") ;; *) fail "other-branch: tick output: $out" ;; esac
+  [ "$(fm_meta_get_test "$w" worktree)" = "$old" ] || fail "other-branch: the relaunch left the copy"
+  [ "$(git -C "$old" rev-parse HEAD)" = "$head" ] || fail "other-branch: the copy left the PR head"
+
+  w=$(release_world ship-stale-detached "$GH_URL")
+  old=$(fm_meta_get_test "$w" worktree)
+  head=$(cat "$w/head")
+  git -C "$old" checkout -q --detach
+  git -C "$w/project" branch -f fm/lane main
+  gh_fixture "$w/gh.1.json"
+  out=$(run_park "$w" park lane 2>&1) || fail "stale-detached: park failed: $out"
+  case "$out" in *"agent stopped; copy kept because the ship branch fm/lane is at "*", not the PR head ${head:0:12}") ;; *) fail "stale-detached: output: $out" ;; esac
+  ! grep -q '^return ' "$w/treehouse.log" || fail "stale-detached: the slot was returned"
+  [ "$(git -C "$old" rev-parse HEAD)" = "$head" ] || fail "stale-detached: HEAD moved"
+  ! git -C "$old" symbolic-ref -q HEAD >/dev/null || fail "stale-detached: HEAD was attached"
+  [ "$(git -C "$w/project" rev-parse fm/lane)" = "$(git -C "$w/project" rev-parse main)" ] || fail "stale-detached: the branch moved"
+
+  w=$(release_world ship-same-commit "$GH_URL")
+  old=$(fm_meta_get_test "$w" worktree)
+  git -C "$old" checkout -q -b other
+  gh_fixture "$w/gh.1.json"
+  out=$(run_park "$w" park lane 2>&1) || fail "same-commit: park failed: $out"
+  case "$out" in *"agent stopped; copy kept because the copy is on other, not its ship branch fm/lane") ;; *) fail "same-commit: output: $out" ;; esac
+  ! grep -q '^return ' "$w/treehouse.log" || fail "same-commit: the slot was returned"
+  [ "$(git -C "$old" symbolic-ref --short HEAD)" = other ] || fail "same-commit: HEAD moved"
+
+  w=$(release_world ship-branch-missing "$GH_URL")
+  old=$(fm_meta_get_test "$w" worktree)
+  head=$(cat "$w/head")
+  new=$(cat "$w/treehouse.next")
+  git -C "$old" checkout -q --detach
+  git -C "$w/project" branch -D fm/lane >/dev/null
+  gh_fixture "$w/gh.1.json"
+  out=$(run_park "$w" park lane 2>&1) || fail "branch-missing: park failed: $out"
+  [ "$out" = "parked lane: PR $GH_URL clean at ${head:0:12}; agent stopped; copy returned to the pool" ] || fail "branch-missing: output: $out"
+  gh_fixture "$w/gh.1.json" comments="[{\"author\":{\"login\":\"carol\",\"__typename\":\"User\"},\"createdAt\":\"$later\",\"updatedAt\":\"$later\"}]"
+  out=$(tick_and_report "$w" branch-missing)
+  case "$out" in "relaunched lane: PR $GH_URL - new comments from carol") ;; *) fail "branch-missing: tick output: $out" ;; esac
+  [ "$(git -C "$new" symbolic-ref --short HEAD)" = fm/lane ] && [ "$(git -C "$new" rev-parse HEAD)" = "$head" ] \
+    || fail "branch-missing: resume did not create fm/lane at the parked head"
+
+  w=$(release_world ship-mark-fails "$GH_URL")
+  old=$(fm_meta_get_test "$w" worktree)
+  real_git=$(command -v git)
+  real_mktemp=$(command -v mktemp)
+  cat > "$w/fakebin/git" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" --detach "*) : > "$w/detached.flag" ;; esac
+exec "$real_git" "\$@"
+SH
+  cat > "$w/fakebin/mktemp" <<SH
+#!/usr/bin/env bash
+case "\$*" in *.review-park.*) [ ! -e "$w/detached.flag" ] || exit 1 ;; esac
+exec "$real_mktemp" "\$@"
+SH
+  chmod +x "$w/fakebin/git" "$w/fakebin/mktemp"
+  gh_fixture "$w/gh.1.json"
+  out=$(run_park "$w" park lane 2>&1) || true
+  case "$out" in *"the park record could not be marked as releasing"*) ;; *) fail "mark-fails: output: $out" ;; esac
+  ! grep -q '^return ' "$w/treehouse.log" || fail "mark-fails: the slot was returned"
+  [ "$(git -C "$old" symbolic-ref --short HEAD)" = fm/lane ] || fail "mark-fails: the branch was not checked out again"
+  pass "a release keeps the copy unless it is on its ship branch with that branch at the parked head, and undoes the detach when it cannot be recorded"
+}
+
 test_release_retries_on_later_ticks() {
   local w old out
   w=$(release_world release-retry "$GH_URL")
@@ -1152,7 +1232,7 @@ test_release_retries_on_later_ticks() {
   [ "$(fm_meta_get_test "$w" worktree)" = "$w/state/lane.released-copy" ] || fail "retry: the task record still names the copy"
 
   w=$(release_world release-settled "$GH_URL")
-  sed -i 's/^backend=rex$/backend=herdr/' "$w/state/lane.meta"
+  sed -i.bak 's/^backend=rex$/backend=herdr/' "$w/state/lane.meta"
   # shellcheck disable=SC2016
   printf '#!/usr/bin/env bash\n[ "${1:-} ${2:-}" = "status --json" ] || exit 1\necho "{\\"server\\":{\\"running\\":false}}"\n' > "$w/fakebin/herdr"
   chmod +x "$w/fakebin/herdr"
@@ -1639,6 +1719,7 @@ fm_test_run \
   test_release_flag_off_keeps_the_copy \
   test_release_keeps_the_copy_when_it_cannot_be_returned_safely \
   test_a_relaunch_since_the_park_cancels_the_release \
+  test_release_keeps_the_copy_unless_the_ship_branch_is_at_the_parked_head \
   test_release_retries_on_later_ticks \
   test_release_waits_for_a_confirmed_stopped_agent_and_a_free_control_lock \
   test_park_keeps_the_copy_when_the_agent_is_relaunched_or_the_control_lock_is_busy \

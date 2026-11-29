@@ -709,7 +709,7 @@ slot_lease() {  # <id>
 # reason printed while the copy stays the lane's; returns 0 once the slot is
 # returned, printing a warning when the records could not all follow it.
 slot_release_locked() {  # <id> <head>
-  local id=$1 head=$2 meta project wt backend branch harness lock path dirty local_head out warn='' alive gen
+  local id=$1 head=$2 meta project wt backend branch harness lock path dirty local_head out warn='' alive gen current branch_head
   meta="$STATE/$id.meta"
   gen=$(fm_meta_get "$meta" spawn_gen)
   if [ -z "$gen" ] || [ "$gen" != "$(record_get "$id" spawn_gen)" ]; then
@@ -753,10 +753,20 @@ EOF
   if [ "$local_head" != "$head" ]; then
     lock_drop "$lock"; echo "the copy is at ${local_head:0:12}, not the PR head ${head:0:12}"; return 1
   fi
+  current=$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null || true)
+  if [ -n "$current" ] && [ "$current" != "$branch" ]; then
+    lock_drop "$lock"; echo "the copy is on $current, not its ship branch $branch"; return 1
+  fi
+  branch_head=$(git -C "$wt" rev-parse -q --verify "refs/heads/$branch^{commit}" 2>/dev/null || true)
+  if [ -n "$branch_head" ] && [ "$branch_head" != "$head" ]; then
+    lock_drop "$lock"; echo "the ship branch $branch is at ${branch_head:0:12}, not the PR head ${head:0:12}"; return 1
+  fi
   git -C "$wt" checkout -q --detach 2>/dev/null \
     || { lock_drop "$lock"; echo "the copy's HEAD could not be detached from $branch"; return 1; }
-  record_set "$id" slot_releasing 1 \
-    || { lock_drop "$lock"; echo "the park record could not be marked as releasing"; return 1; }
+  if ! record_set "$id" slot_releasing 1; then
+    git -C "$wt" checkout -q "$branch" 2>/dev/null || true
+    lock_drop "$lock"; echo "the park record could not be marked as releasing"; return 1
+  fi
   if ! out=$( (cd "$project" && fm_run_timed "$ACTION_SECS" treehouse return --force --if-lease-holder "$id" "$wt") 2>&1); then
     git -C "$wt" checkout -q "$branch" 2>/dev/null || true
     record_set "$id" slot_releasing "" || true
