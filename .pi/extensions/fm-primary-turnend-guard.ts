@@ -1312,6 +1312,8 @@ export default function (pi: ExtensionAPI) {
     const outputTokens = requested.length ? Math.max(...requested) : (ctx.model?.maxTokens ?? 0);
     const render = (content: string) =>
       withMessages(cleaned ?? payload, scrub(rewrite(input, content).rewritten) as typeof rewritten);
+    // The subprocess's final synchronous lock identity and AGENTS.md identity and fingerprint checks
+    // define the snapshot boundary. State can change during the IPC hand-back or before the provider send.
     const delivery = await snapshotCompactDelivery();
     if (refresh !== compactRefresh) return cleaned;
     const content = measureRefresh(delivery, baseTokens, ctx, outputTokens, windowCeiling);
