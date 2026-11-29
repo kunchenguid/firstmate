@@ -1520,6 +1520,7 @@ A local standalone-clone home cannot receive a primary-local commit through that
 The rules cover chat, documentation, commit messages, pull request bodies, issue text, and code comments; code, identifiers, and test fixtures are outside this prose scope.
 Any secondmate home provisioned while `config/worker-writing-style.md` was absent or blank - including one provisioned after this support landed - is excluded, because its existing `data/charter.md` never mentions the file and launch relaunches that charter; such a home takes up the rules when it is next provisioned fresh.
 When the file is absent, or present with no non-blank content, the heading and content are both omitted, so generated briefs retain their existing content.
+When the path is present but is not a readable regular file, `bin/fm-brief.sh` stops with an error before writing the scaffold, so workers never silently lose the rules.
 Ship and scout briefs retain the rules copied when generated; launch does not refresh them.
 When the file is present with non-blank content at generation, a secondmate charter also instructs the worker to read its own `$FM_HOME/config/worker-writing-style.md` at every intake and use the embedded rules only when that file is absent.
 Secondmate inheritance and mandatory reread framing are owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md).

@@ -137,7 +137,8 @@
 # With non-blank content, each new scaffold includes that content under one
 # Worker writing style heading; see docs/configuration.md "Worker writing style"
 # for scope. An absent file and one with no non-blank content both stay silent,
-# so the scaffold keeps its pre-writing-style bytes.
+# so the scaffold keeps its pre-writing-style bytes; a present path that is not a
+# readable regular file stops the scaffold before anything is written.
 # Ship tasks include a project-memory section bounding crewmate edits to a
 # project's AGENTS.md/CLAUDE.md: only corrections of factually wrong
 # information, including wrong information the task itself introduced - never
@@ -442,6 +443,18 @@ append_brief_include() {
     "$BRIEF_INCLUDE_BODY" >> "$BRIEF"
 }
 
+# The optional writing style is read before anything is written too, so a
+# present file that cannot be read stops the scaffold instead of dropping rules.
+WRITING_STYLE_FILE="$CONFIG/worker-writing-style.md"
+WRITING_STYLE_CONTENT=
+if [ -e "$WRITING_STYLE_FILE" ] || [ -L "$WRITING_STYLE_FILE" ]; then
+  { [ -f "$WRITING_STYLE_FILE" ] && WRITING_STYLE_CONTENT=$(cat "$WRITING_STYLE_FILE" 2>/dev/null); } || {
+    echo "error: $WRITING_STYLE_FILE must be a readable regular file" >&2
+    exit 1
+  }
+  [ -n "$(printf '%s' "$WRITING_STYLE_CONTENT" | tr -d '[:space:]')" ] || WRITING_STYLE_CONTENT=
+fi
+
 BRIEF="$DATA/$ID/brief.md"
 [ -e "$BRIEF" ] && { echo "error: $BRIEF already exists" >&2; exit 1; }
 mkdir -p "$DATA/$ID"
@@ -488,9 +501,7 @@ fi
 INBOX_SECTION=${INBOX_SECTION%$'\n'}
 
 WRITING_STYLE_SECTION=
-WRITING_STYLE_FILE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/worker-writing-style.md"
-if [ -f "$WRITING_STYLE_FILE" ] && grep -q '[^[:space:]]' "$WRITING_STYLE_FILE"; then
-  WRITING_STYLE_CONTENT=$(cat "$WRITING_STYLE_FILE")
+if [ -n "$WRITING_STYLE_CONTENT" ]; then
   IFS= read -r -d '' WRITING_STYLE_SECTION <<EOF || true
 # Worker writing style
 $WRITING_STYLE_CONTENT

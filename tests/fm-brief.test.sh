@@ -344,6 +344,48 @@ Keep this exact second line.'
   pass "fm-brief.sh: writing style reaches newly generated scaffolds and secondmates reread it at intake"
 }
 
+# A present writing-style file that cannot be read must stop the scaffold, not
+# render as if the captain had blanked it, so workers never silently lose rules.
+test_unreadable_worker_writing_style_fails_closed() {
+  local home style kind id out rc
+  home="$TMP_ROOT/unreadable-style-home"
+  style="$home/config/worker-writing-style.md"
+  mkdir -p "$home/config"
+  for kind in ship scout secondmate; do
+    id="unusable-style-$kind"
+    rm -rf "$style"
+    mkdir "$style"
+    case "$kind" in
+      ship) out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode direct-PR 2>&1); rc=$? ;;
+      scout) out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --scout 2>&1); rc=$? ;;
+      secondmate)
+        out=$(FM_HOME="$home" FM_SECONDMATE_CHARTER='writing-style charter' \
+          "$ROOT/bin/fm-brief.sh" "$id" --secondmate --no-projects 2>&1); rc=$?
+        ;;
+    esac
+    expect_code 1 "$rc" "$kind scaffold must stop when the writing-style path is not a regular file"
+    assert_contains "$out" "worker-writing-style.md must be a readable regular file" \
+      "$kind writing-style refusal did not name the file"
+    assert_absent "$home/data/$id" "$kind writing-style refusal left a partial scaffold behind"
+  done
+
+  rm -rf "$style"
+  printf '%s\n' 'Use the configured prose convention.' > "$style"
+  chmod 000 "$style"
+  if [ -r "$style" ]; then
+    chmod 644 "$style"
+    pass "fm-brief.sh: unreadable writing-style file case skipped (permissions not enforced for this user)"
+  else
+    out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" unreadable-style some-proj --mode direct-PR 2>&1); rc=$?
+    chmod 644 "$style"
+    expect_code 1 "$rc" "an unreadable writing-style file must stop the scaffold"
+    assert_contains "$out" "worker-writing-style.md must be a readable regular file" \
+      "unreadable writing-style refusal did not name the file"
+    assert_absent "$home/data/unreadable-style" "unreadable writing-style refusal left a partial scaffold behind"
+  fi
+  pass "fm-brief.sh: a present but unreadable writing-style file stops every scaffold"
+}
+
 # --forge forgejo is the Forgejo value of the project's registered forge binding
 # (bin/fm-project-mode.sh --forge), passed at intake exactly like --mode. It
 # names tea instead of gh-axi in the ship brief's forge-CLI rule and in the
@@ -1821,6 +1863,7 @@ test_ship_modes_generate_clean_briefs
 test_absent_worker_writing_style_preserves_pre_change_bytes
 test_blank_worker_writing_style_is_treated_as_absent
 test_worker_writing_style_is_optional_and_reaches_new_scaffolds
+test_unreadable_worker_writing_style_fails_closed
 test_forge_selection_renders_correct_cli
 test_forge_external_renders_the_review_rail
 test_ship_mode_is_required_and_closed_set
