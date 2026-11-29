@@ -77,16 +77,21 @@
 # leased above, on a backend whose relaunch can start in another copy
 # (bin/fm-control-lib.sh fm_control_backend_relaunch_moves_copy: herdr, rex),
 # and only while the copy is clean with untracked files counted, its HEAD is
-# still the PR head the gate just verified on the forge, and its owner claim is
-# this task's or absent. Under the Treehouse project lock it then removes the
+# still the PR head the gate just verified on the forge, its HEAD is on the
+# recorded ship branch (branch=, default fm/<id>) or detached, the ship branch,
+# if it exists, is at that head, and its owner claim is this task's or absent.
+# A detached HEAD with no ship branch is released, and resume creates the
+# branch at the parked head. Under the Treehouse project lock it then removes the
 # harness wiring the recorded adapter keeps inside the copy
 # (fm_control_harness_wiring_paths), detaches HEAD so the ship branch stays in
 # the repository for the next copy, runs treehouse return --force
 # --if-lease-holder <id>, drops the owner claim, and rewrites the task record's
 # worktree= to the never-created path state/<id>.released-copy, so no record
-# names a slot the pool may hand to another task. Any refusal or failure
-# before the return leaves the lane parked in its copy with the branch checked
-# out again, and the outcome line names why. For a confirmed parked lane that has
+# names a slot the pool may hand to another task. A refusal before the detach
+# leaves HEAD and all refs unchanged. A failure after the detach, in the
+# slot_releasing write or in treehouse return, tries to check out the ship
+# branch again. Either way the lane stays parked in its copy, and the outcome
+# line names why. For a confirmed parked lane that has
 # no slot_released and no resume_error, when no relaunch trigger fired, a tick
 # only starts the release as a detached lane action (run release, under the lane
 # lock); a refusal is reported once per reason and retried on later ticks.
