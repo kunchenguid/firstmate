@@ -45,8 +45,8 @@ SH
 }
 
 # A wrapper that records every call, accepts every profile but unknown-profile,
-# behaves like a wrapper without --profile under FM_FAKE_SANDBOX_MODE=old, and
-# on a real (non dry-run) call execs the command after `--`.
+# behaves like a wrapper without --profile under FM_FAKE_SANDBOX_MODE=old, like
+# one that predates a flag named by FM_FAKE_SANDBOX_REJECT, and on a real (non dry-run) call execs the command after `--`.
 make_fake_sandbox() {  # <fakebin>
   cat > "$1/worker-sandbox" <<'SH'
 #!/usr/bin/env bash
@@ -58,6 +58,10 @@ for a in "$@"; do
   [ "$a" = -- ] && break
   [ "$prev" = --profile ] && profile=$a
   [ "$a" = --dry-run ] && dry=1
+  if [ -n "${FM_FAKE_SANDBOX_REJECT:-}" ] && [ "$a" = "$FM_FAKE_SANDBOX_REJECT" ]; then
+    echo "worker-sandbox: unknown option $a" >&2
+    exit 2
+  fi
   prev=$a
 done
 if [ "${FM_FAKE_SANDBOX_MODE:-}" = old ] && [ -n "$profile" ]; then
@@ -440,6 +444,13 @@ test_unusable_wrapper_refuses_without_a_raw_launch() {
   out=$(FM_FAKE_SANDBOX_MODE=old run_spawn "$id" "$PROJ_DIR" --scout --harness omp)
   status=$?
   expect_refusal "$out" "$status" "does not accept --profile strict" "$id"
+
+  local flag
+  for flag in --ro --rw --rw-create --env --host-helper; do
+    out=$(FM_FAKE_SANDBOX_REJECT=$flag run_spawn "$id" "$PROJ_DIR" --scout --harness omp)
+    status=$?
+    expect_refusal "$out" "$status" "does not accept --profile strict" "$id"
+  done
 
   out=$(run_spawn "$id" "$PROJ_DIR" --scout --harness omp --sandbox unknown-profile)
   status=$?
