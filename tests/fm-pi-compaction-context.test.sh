@@ -40,6 +40,14 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+export FM_STATE_OVERRIDE="$LAB/simulated-live-state"
+export FM_OPERATIONAL_INPUT_SCRIPT="$LAB/simulated-live-operational-input.sh"
+mkdir -p "$FM_STATE_OVERRIDE"
+LIVE_MARKER="$FM_STATE_OVERRIDE/.pi-turnend-extension-loaded"
+printf '%s\n' 'simulated live marker' > "$LIVE_MARKER"
+printf '%s\n' '#!/bin/sh' 'exit 99' > "$FM_OPERATIONAL_INPUT_SCRIPT"
+chmod +x "$FM_OPERATIONAL_INPUT_SCRIPT"
+
 cat > "$LAB/provider.py" <<'PY'
 import json
 import math
@@ -347,7 +355,7 @@ start_pi() {  # <session> <project> <home> [model]
   local session=$1 project=$2 home=$3 model=${4:-diag-model} tools_flag=--no-tools
   if [ "$session" = byte ] || [ "$session" = overflow ]; then tools_flag=--no-builtin-tools; fi
   tmux -f /dev/null -S "$SOCKET" new-session -d -s "$session" -c "$project" -x 220 -y 55 \
-    "env PI_CODING_AGENT_DIR='$AGENT_DIR' PI_OFFLINE=1 FM_HOME='$home' FM_ROOT_OVERRIDE='$project' FM_GATE_REFUSE_BYPASS=1 pi --approve --no-context-files $tools_flag -e '$project/.pi/extensions/fm-primary-turnend-guard.ts' --model diag-mock/$model" \
+    "env PI_CODING_AGENT_DIR='$AGENT_DIR' PI_OFFLINE=1 FM_HOME='$home' FM_STATE_OVERRIDE='$home/state' FM_OPERATIONAL_INPUT_SCRIPT='$project/bin/fm-operational-input.sh' FM_ROOT_OVERRIDE='$project' FM_GATE_REFUSE_BYPASS=1 pi --approve --no-context-files $tools_flag -e '$project/.pi/extensions/fm-primary-turnend-guard.ts' --model diag-mock/$model" \
     || fail "$session: could not start isolated Pi TUI"
   i=0
   while { [ ! -s "$home/state/.pi-turnend-extension-loaded" ] || [ ! -e "$home/state/.test-sessionstart-complete" ]; } && [ "$i" -lt 240 ]; do
@@ -362,6 +370,7 @@ start_pi() {  # <session> <project> <home> [model]
     capture "$session" >&2
     fail "$session: Firstmate session-start digest did not finish"
   }
+  [ "$(cat "$LIVE_MARKER")" = 'simulated live marker' ] || fail "$session: simulated live extension marker changed"
   sleep 0.5
 }
 

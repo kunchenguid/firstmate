@@ -1613,12 +1613,12 @@ const compactBeforeStartup = spawnSync(initialRunner, ["--source", "compact", "-
 if (compactBeforeStartup.status !== 0 || existsSync(initialCompletion) || existsSync(networkStarts)) {
   throw new Error("compact before startup marked ordinary work complete");
 }
-function compactDiagnosticSummary(result) {
+function compactDiagnosticSummary(result, allowEmpty = false) {
   const lines = result.stdout.split("\n").filter(line => line.startsWith("Bootstrap reported diagnostics needing review"));
-  if (result.status !== 0 || lines.length !== 1) {
+  if (result.status !== 0 || (lines.length !== 1 && !(allowEmpty && lines.length === 0))) {
     throw new Error(`expected one compact diagnostic summary: ${result.status} ${result.stdout.slice(0, 1800)}`);
   }
-  return lines[0];
+  return lines[0] ?? "";
 }
 
 const bootstrap = `${home}/bin/fm-bootstrap.sh`;
@@ -1682,6 +1682,41 @@ try {
     unlinkSync(backlogConfig);
     unlinkSync(prFlag);
     unlinkSync(prHealth);
+  }
+
+  const transitionLib = `${home}/bin/fm-backlog-transition-lib.sh`;
+  const originalTransitionLib = readFileSync(transitionLib);
+  const outcomes = ["closed_incomplete", "retained_incomplete", "closed"];
+  const replayMarkers = outcomes.map(outcome => `${home}/state/${outcome}.backlog-close`);
+  const bootstrapEnv = { ...process.env, FM_BOOTSTRAP_NETWORK: "skip" };
+  const runCompact = () => spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
+  try {
+    await fs.appendFile(transitionLib, `
+fm_backlog_transition_applies() { return 0; }
+fm_backlog_close_marker_replay() {
+  FM_BACKLOG_CLOSE_REPLAY_RESULT=\${2##*/}
+  FM_BACKLOG_CLOSE_REPLAY_RESULT=\${FM_BACKLOG_CLOSE_REPLAY_RESULT%.backlog-close}
+}
+`);
+    const baseline = compactDiagnosticSummary(runCompact(), true);
+    for (const marker of replayMarkers) writeFileSync(marker, "");
+    const ordinary = spawnSync(bootstrap, [], { encoding: "utf8", env: bootstrapEnv });
+    const compact = runCompact();
+    const summary = compactDiagnosticSummary(compact);
+    const count = line => line ? Number(line.match(/\((\d+) lines; prefixes:/)?.[1]) : 0;
+    for (const outcome of outcomes) {
+      if (!ordinary.stdout.split("\n").some(line => line.startsWith("BOOTSTRAP_INFO:") && line.includes(`for ${outcome} `))) {
+        throw new Error(`ordinary bootstrap lost cleanup outcome ${outcome}: ${ordinary.stdout}`);
+      }
+    }
+    if (ordinary.status !== 0 || count(summary) !== count(baseline) + 2 ||
+        !summary.includes("BACKLOG_RECONCILE") ||
+        /for (closed_incomplete|retained_incomplete|closed) |should be reconciled/.test(compact.stdout)) {
+      throw new Error(`compact lost or leaked incomplete cleanup diagnostics: ${summary}`);
+    }
+  } finally {
+    writeFileSync(transitionLib, originalTransitionLib);
+    for (const marker of replayMarkers) if (existsSync(marker)) unlinkSync(marker);
   }
 
   const treehouseRoot = `${home}/treehouse-fixture`;
