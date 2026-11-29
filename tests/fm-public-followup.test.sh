@@ -115,6 +115,26 @@ SH
 # make_home <name> [relay-on|relay-off]: a firstmate home with its own backlog.
 # relay-off omits .env entirely, which is exactly what a home that never opted
 # into the myfirstmate relay looks like.
+# A real task copy for a synthetic child task. Cleanup proves a slot belongs to
+# the task by reading the branch it holds, so the fixture's copy carries the
+# task's own branch exactly as a real spawn's worktree does.
+child_task_copy() {  # <child-home> <task-id>
+  local child=$1 id=$2 wt
+  wt="$child/task-copies/$id"
+  mkdir -p "$child/task-copies"
+  [ -d "$wt" ] || git -C "$child" worktree add -q -b "fm/$id" "$wt" HEAD
+  printf '%s\n' "$wt"
+}
+
+# A real task copy cut from a fixture project, on the task's own branch, so
+# cleanup can prove the copy is that task's exactly as it does for a real spawn.
+project_task_copy() {  # <project-dir> <task-id>
+  local project=$1 id=$2 wt
+  wt="$project-copy-$id"
+  [ -d "$wt" ] || git -C "$project" worktree add -q -b "fm/$id" "$wt" HEAD
+  printf '%s\n' "$wt"
+}
+
 make_home() {  # <name> [relay-on|relay-off]
   local home="$TMP_ROOT/$1" relay=${2:-relay-on}
   mkdir -p "$home/data" "$home/state" "$home/config" "$home/projects"
@@ -871,7 +891,7 @@ SH
 }
 
 test_secondmate_teardown_resolves_parent_from_durable_record_when_env_lost() {
-  local parent child parent_resolved
+  local parent child parent_resolved work_copy
   parent=$(make_home teardown-durable-parent)
   child="$TMP_ROOT/teardown-durable-child"
   FM_SECONDMATE_CHARTER='Durable-record regression charter.' \
@@ -886,9 +906,10 @@ test_secondmate_teardown_resolves_parent_from_durable_record_when_env_lost() {
 
   seed_commitment "$parent" pf-durable req-durable x secondmate:mate work-child
   fm_write_meta "$parent/state/mate.meta" "kind=secondmate" "home=$child"
+  work_copy=$(child_task_copy "$child" work-child)
   fm_write_meta "$child/state/work-child.meta" \
     "window=firstmate:fm-work-child" "endpoint_task_id=work-child" \
-    "worktree=$child" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
+    "worktree=$work_copy" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
 
   # No FM_PUBLIC_FOLLOWUP_PRIMARY_HOME at all here: a restart of the secondmate
   # agent that drops the launch-time prefix must still find the real parent
@@ -908,7 +929,7 @@ test_secondmate_teardown_resolves_parent_from_durable_record_when_env_lost() {
 }
 
 test_secondmate_teardown_durable_record_missing_parent_registration_still_refuses() {
-  local parent child parent_resolved
+  local parent child parent_resolved work_copy
   parent=$(make_home teardown-durable-missing-parent relay-off)
   child="$TMP_ROOT/teardown-durable-missing-child"
   FM_SECONDMATE_CHARTER='Durable-record missing-registration regression charter.' \
@@ -919,9 +940,10 @@ test_secondmate_teardown_durable_record_missing_parent_registration_still_refuse
   make_fake_curl "$child" >/dev/null
   fm_fake_exit0 "$child/fakebin" tmux treehouse no-mistakes gh gh-axi
   assert_local_secondmate_parent_record "$child" "$parent_resolved"
+  work_copy=$(child_task_copy "$child" work-child)
   fm_write_meta "$child/state/work-child.meta" \
     "window=firstmate:fm-work-child" "endpoint_task_id=work-child" \
-    "worktree=$child" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
+    "worktree=$work_copy" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
   # No parent/state/mate.meta at all: the parent never recorded this secondmate's
   # own agent, so its side of the binding is genuinely missing. A durable LOCAL
   # record naming the real parent path must not be enough on its own to bypass
@@ -939,7 +961,7 @@ test_secondmate_teardown_durable_record_missing_parent_registration_still_refuse
 }
 
 test_secondmate_teardown_durable_record_with_unknown_field_succeeds() {
-  local parent parent_alias child parent_resolved rc out
+  local parent parent_alias child parent_resolved rc out work_copy
   parent=$(make_home teardown-durable-clean-parent relay-off)
   child="$TMP_ROOT/teardown-durable-clean-child"
   FM_SECONDMATE_CHARTER='Durable-record clean-cleanup regression charter.' \
@@ -956,9 +978,10 @@ test_secondmate_teardown_durable_record_with_unknown_field_succeeds() {
   fm_write_meta "$parent/state/mate.meta" "kind=secondmate" "home=$child"
   fm_git_init_commit "$child/projects/worktree"
   printf 'manual\n' > "$child/config/backlog-backend"
+  work_copy=$(project_task_copy "$child/projects/worktree" work-clean)
   fm_write_meta "$child/state/work-clean.meta" \
     "window=firstmate:fm-work-clean" "endpoint_task_id=work-clean" \
-    "worktree=$child/projects/worktree" "project=$child/projects/worktree" \
+    "worktree=$work_copy" "project=$child/projects/worktree" \
     "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
 
   rc=0
@@ -973,7 +996,7 @@ test_secondmate_teardown_durable_record_with_unknown_field_succeeds() {
 }
 
 test_secondmate_teardown_rejects_conflicting_live_and_durable_parent_bindings() {
-  local durable_parent live_parent child parent_resolved
+  local durable_parent live_parent child parent_resolved work_copy
   durable_parent=$(make_home teardown-durable-conflict-recorded relay-off)
   live_parent=$(make_home teardown-durable-conflict-live relay-off)
   child="$TMP_ROOT/teardown-durable-conflict-child"
@@ -988,9 +1011,10 @@ test_secondmate_teardown_rejects_conflicting_live_and_durable_parent_bindings() 
   fm_write_meta "$durable_parent/state/mate.meta" "kind=secondmate" "home=$child"
   fm_git_init_commit "$child/projects/worktree"
   printf 'manual\n' > "$child/config/backlog-backend"
+  work_copy=$(project_task_copy "$child/projects/worktree" work-conflict)
   fm_write_meta "$child/state/work-conflict.meta" \
     "window=firstmate:fm-work-conflict" "endpoint_task_id=work-conflict" \
-    "worktree=$child/projects/worktree" "project=$child/projects/worktree" \
+    "worktree=$work_copy" "project=$child/projects/worktree" \
     "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
 
   PATH="$child/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$child" \
@@ -1006,7 +1030,7 @@ test_secondmate_teardown_rejects_conflicting_live_and_durable_parent_bindings() 
 }
 
 test_secondmate_teardown_rejects_unsafe_durable_parent_records() {
-  local case_name parent child parent_record
+  local case_name parent child parent_record work_copy
   for case_name in symlink invalid-route duplicate-route remote-parent-home local-parent-host; do
     parent=$(make_home "teardown-durable-$case_name-parent" relay-off)
     child="$TMP_ROOT/teardown-durable-$case_name-child"
@@ -1016,9 +1040,10 @@ test_secondmate_teardown_rejects_unsafe_durable_parent_records() {
     child=$(cd "$child" && pwd -P)
     make_fake_curl "$child" >/dev/null
     fm_fake_exit0 "$child/fakebin" tmux treehouse no-mistakes gh gh-axi
+    work_copy=$(child_task_copy "$child" work-child)
     fm_write_meta "$child/state/work-child.meta" \
       "window=firstmate:fm-work-child" "endpoint_task_id=work-child" \
-      "worktree=$child" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
+      "worktree=$work_copy" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
     parent_record="$child/.fm-secondmate-parent"
     case "$case_name" in
       symlink)
@@ -1068,7 +1093,7 @@ test_secondmate_teardown_rejects_unsafe_durable_parent_records() {
 # cleanup PROCEEDED - the refusal asserted here is the parser failing closed,
 # not the fixture refusing for some unrelated reason.
 test_secondmate_teardown_rejects_nul_bearing_durable_parent_record() {
-  local parent child parent_resolved pre suf record
+  local parent child parent_resolved pre suf record work_copy
   parent=$(make_home teardown-durable-nul-parent relay-off)
   child="$TMP_ROOT/teardown-durable-nul-child"
   FM_SECONDMATE_CHARTER='Durable-record NUL regression charter.' \
@@ -1082,9 +1107,10 @@ test_secondmate_teardown_rejects_nul_bearing_durable_parent_record() {
   fm_write_meta "$parent/state/mate.meta" "kind=secondmate" "home=$child"
   fm_git_init_commit "$child/projects/worktree"
   printf 'manual\n' > "$child/config/backlog-backend"
+  work_copy=$(project_task_copy "$child/projects/worktree" work-child)
   fm_write_meta "$child/state/work-child.meta" \
     "window=firstmate:fm-work-child" "endpoint_task_id=work-child" \
-    "worktree=$child/projects/worktree" "project=$child/projects/worktree" \
+    "worktree=$work_copy" "project=$child/projects/worktree" \
     "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
   pre=${parent_resolved%??????}
   suf=${parent_resolved#"$pre"}
@@ -1109,7 +1135,7 @@ test_secondmate_teardown_rejects_nul_bearing_durable_parent_record() {
 }
 
 test_relay_disabled_unmarked_teardown_skips_public_path() {
-  local home tasks_log out rc
+  local home tasks_log out rc work_copy
   home=$(make_home teardown-disabled-unmarked relay-off)
   fm_git_init_commit "$home/projects/worktree"
   tasks_log="$home/tasks-axi.log"; : > "$tasks_log"
@@ -1120,9 +1146,10 @@ echo "$*" >> "$FAKE_TASKS_AXI_LOG"
 exit 99
 SH
   chmod +x "$home/fakebin/tasks-axi"
+  work_copy=$(project_task_copy "$home/projects/worktree" work-disabled)
   fm_write_meta "$home/state/work-disabled.meta" \
     "window=firstmate:fm-work-disabled" "endpoint_task_id=work-disabled" \
-    "worktree=$home/projects/worktree" "project=$home/projects/worktree" \
+    "worktree=$work_copy" "project=$home/projects/worktree" \
     "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
 
   rc=0
@@ -1140,7 +1167,7 @@ SH
 }
 
 test_relay_disabled_parent_allows_marked_child_teardown() {
-  local parent child tasks_log out rc
+  local parent child tasks_log out rc work_copy
   parent=$(make_home teardown-disabled-parent relay-off)
   child=$(make_home teardown-disabled-child relay-off)
   fm_git_init_commit "$child/projects/worktree"
@@ -1156,9 +1183,10 @@ echo "$*" >> "$FAKE_TASKS_AXI_LOG"
 exit 99
 SH
   chmod +x "$child/fakebin/tasks-axi"
+  work_copy=$(project_task_copy "$child/projects/worktree" work-disabled)
   fm_write_meta "$child/state/work-disabled.meta" \
     "window=firstmate:fm-work-disabled" "endpoint_task_id=work-disabled" \
-    "worktree=$child/projects/worktree" "project=$child/projects/worktree" \
+    "worktree=$work_copy" "project=$child/projects/worktree" \
     "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
 
   rc=0
@@ -1501,7 +1529,7 @@ test_typed_records_exclude_raw_public_material() {
 # --- 10. delivery does not close the public loop --------------------------------
 
 test_dropped_baton_now_surfaces_open_loop() {
-  local parent child log
+  local parent child log work_copy
   parent=$(make_home baton-parent)
   child="$TMP_ROOT/baton-child"
   FM_SECONDMATE_CHARTER='Baton repro charter.' FM_HOME="$parent" \
@@ -1526,9 +1554,10 @@ test_dropped_baton_now_surfaces_open_loop() {
   assert_present "$parent/state/public-followup/registry/public-final-pi-rearm-repro" \
     "delivery must retain the registration"
 
+  work_copy=$(child_task_copy "$child" pi-rearm-loop-fix-r1)
   fm_write_meta "$child/state/pi-rearm-loop-fix-r1.meta" \
     "window=firstmate:fm-pi-rearm-loop-fix-r1" "endpoint_task_id=pi-rearm-loop-fix-r1" \
-    "worktree=$child" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
+    "worktree=$work_copy" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
 
   PATH="$parent/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$parent" \
     FM_STATE_OVERRIDE="$parent/state" "$PF" guard-work secondmate:mate pi-rearm-loop-fix-r1 \
@@ -1562,9 +1591,10 @@ test_control_registered_followon_is_guarded() {
   seed_repro_commitment "$parent" public-final-pi-rearm-ship req-pirearm2 \
     secondmate:mate pi-rearm-loop-fix-r1
   fm_write_meta "$parent/state/mate.meta" "kind=secondmate" "home=$child"
+  work_copy=$(child_task_copy "$child" pi-rearm-loop-fix-r1)
   fm_write_meta "$child/state/pi-rearm-loop-fix-r1.meta" \
     "window=firstmate:fm-pi-rearm-loop-fix-r1" "endpoint_task_id=pi-rearm-loop-fix-r1" \
-    "worktree=$child" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
+    "worktree=$work_copy" "project=$child" "kind=ship" "mode=local-only" "spawn_gen=public-followup-fixture"
   PATH="$child/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$child" \
     FM_STATE_OVERRIDE="$child/state" FM_DATA_OVERRIDE="$child/data" \
     expect_failure "registered follow-on must be guarded" "$TEARDOWN" pi-rearm-loop-fix-r1

@@ -200,6 +200,32 @@ test_fm_prefixed_herdr_session_is_an_explicit_target() {
   pass "fm-send strict: fm-prefixed Herdr sessions remain explicit backend targets"
 }
 
+# A bare task id is the shape an operator types most, and it must resolve the
+# task's own recorded backend instead of falling through to the legacy tmux
+# path: on 2026-10-29 a steer to a live herdr crew took the tmux path, exited
+# after "no window named <id>", and was never delivered.
+test_bare_task_id_send_uses_the_recorded_herdr_backend() {
+  local dir fb home err tmux_log herdr_log rc
+  dir="$TMP_ROOT/bare-herdr"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); home=$(setup_home bareherdr)
+  err="$dir/send.err"; tmux_log="$dir/tmux.log"; herdr_log="$dir/herdr.log"
+  : > "$tmux_log"; : > "$herdr_log"
+  fm_write_meta "$home/state/kawth-bruno-collection-hygiene-k1.meta" \
+    "window=fm-lab-send:wA:p7" "endpoint_task_id=kawth-bruno-collection-hygiene-k1" \
+    "backend=herdr" "herdr_session=fm-lab-send" "herdr_pane_id=wA:p7" "kind=ship"
+
+  PATH="$fb:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_TMUX_LOG="$tmux_log" \
+    FM_HERDR_LOG="$herdr_log" FM_SEND_SETTLE=0 \
+    "$SEND" kawth-bruno-collection-hygiene-k1 --key Escape >/dev/null 2>"$err"; rc=$?
+  expect_code 0 "$rc" "a bare task id with a recorded herdr backend should send: $(cat "$err")"
+  assert_grep 'status --json --session fm-lab-send' "$herdr_log" \
+    "the bare id was not routed to its recorded herdr session"
+  assert_grep 'pane send-keys wA:p7 escape --session fm-lab-send' "$herdr_log" \
+    "the bare id did not reach its recorded herdr pane"
+  [ ! -s "$tmux_log" ] || fail "a bare herdr task id fell through to the tmux path"$'\n'"$(cat "$tmux_log")"
+  pass "fm-send: a bare task id resolves its recorded herdr backend instead of falling back to tmux"
+}
+
 test_healthy_fm_id_send_still_works() {
   local dir fb home err log rc got
   dir="$TMP_ROOT/healthy"; mkdir -p "$dir"
@@ -256,3 +282,4 @@ test_prefixless_herdr_pane_id_fails
 test_unmatched_single_colon_target_must_exist
 test_fm_prefixed_herdr_session_is_an_explicit_target
 test_healthy_fm_id_send_still_works
+test_bare_task_id_send_uses_the_recorded_herdr_backend

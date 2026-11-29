@@ -60,6 +60,8 @@ Select Herdr in any of these ways:
 Herdr is also auto-detected when the primary runs natively under `HERDR_ENV=1` and is not inside tmux.
 A tmux pane nested inside Herdr resolves to tmux because the innermost multiplexer wins.
 An auto-detected Herdr spawn stays silent, matching the verified tmux default path.
+A Herdr pane's `pane get` reports two directories: `cwd` is the tab's creation directory and never changes, while `foreground_cwd` follows the process actually running there.
+Spawn therefore records the running agent's copy from `foreground_cwd` after launch, proves it with the same isolation assertion every launch path uses, and writes that path and the checked-out `base_commit=` into the task record, so nothing downstream acts on a tab-creation path that disagrees with where the worker really is.
 
 ### Spawn preflight and CI
 

@@ -743,7 +743,10 @@
 # keeps no data/backlog.md. A configured non-markdown adapter remains
 # active without a markdown file; any active automatic backend without
 # compatible tasks-axi refuses before creating lifecycle state.
-# On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> [mode=<mode> yolo=<on|off>] window=<backend-target> worktree=<path>
+# On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> [mode=<mode> yolo=<on|off>] window=<backend-target> worktree=<path> [base_commit=<sha>]
+# base_commit= is the commit the task's copy was checked out at, so a stale pool
+# base shows up at spawn time instead of as a surprising diff later; it is also
+# what lets teardown prove a detached scout's copy is that task's own.
 # A ship task records the explicit mode/yolo it was passed; a secondmate spawn records
 # mode=secondmate, yolo=off, home=, and projects=; a scout records neither, and both the
 # success line and state/<id>.meta omit them.
@@ -5643,6 +5646,83 @@ spawn_assert_agent_worktree() {
   exit 1
 }
 
+# Bind the recorded copy to the pane that is actually running the agent, after
+# launch. Herdr keeps `pane get ... cwd` at the directory the TAB was created in
+# forever; only `foreground_cwd` follows the running process, so a slot read any
+# other way can disagree with where the worker really is - the disagreement that
+# let one task's teardown act on another task's checkout. The path is proved with
+# the same isolation assertion every other launch path uses, then recorded, so
+# everything that later acts on this record (teardown above all) acts on the real
+# slot. A path that fails that assertion is refused rather than recorded: an
+# unreadable pane keeps the pre-launch assertion's answer, since nothing there
+# can be wrong in the dangerous direction, and a read that answers with the
+# project, the primary checkout, or a non-worktree refuses the spawn.
+spawn_record_worktree_meta() {  # <worktree> <base-commit>
+  local meta="$STATE/$ID.meta" status=0 acquired=0
+  local -a lines
+  lines=("worktree=$1")
+  [ -z "$2" ] || lines+=("base_commit=$2")
+  # Fresh publication still owns the lock; a relaunch reuses the same critical
+  # section shape spawn_record_traceparent uses.
+  if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
+    SPAWN_META_LOCK=$(fm_meta_lock_path "$meta") || return 1
+    fm_lock_acquire_wait "$SPAWN_META_LOCK"
+    SPAWN_META_LOCK_HELD=1
+    acquired=1
+  fi
+  SPAWN_META_TMP="$STATE/.$ID.meta.worktree.${BASHPID:-$$}"
+  if [ ! -f "$meta" ] || [ ! -w "$meta" ] ||
+    ! spawn_meta_rewrite_before_pr "$meta" "$SPAWN_META_TMP" "worktree base_commit" "${lines[@]}" ||
+    ! fm_backlog_atomic_transition publish "$SPAWN_META_TMP" "$meta" "task record" "$STATE"; then
+    status=1
+    rm -f "$SPAWN_META_TMP" 2>/dev/null || true
+  fi
+  SPAWN_META_TMP=
+  if [ "$acquired" = 1 ]; then
+    fm_lock_release "$SPAWN_META_LOCK" || status=1
+    SPAWN_META_LOCK_HELD=0
+  fi
+  return "$status"
+}
+
+spawn_record_agent_worktree() {
+  local i seen last_seen reason candidate base
+  last_seen=
+  candidate=
+  base=
+  reason="the pane reported no foreground cwd"
+  [ "$BACKEND" = herdr ] || return 0
+  [ "$KIND" = secondmate ] && return 0
+  for i in $(seq 1 20); do
+    seen=$(spawn_current_path "$WT_TARGET" 2>/dev/null || true)
+    if [ -n "$seen" ]; then
+      last_seen=$seen
+      if spawn_worktree_isolated "$seen"; then
+        candidate=$seen
+        break
+      fi
+      reason=$SPAWN_WT_REASON
+    fi
+    [ "$i" -eq 20 ] || sleep 0.5
+  done
+  if [ -z "$candidate" ]; then
+    if [ -z "$last_seen" ]; then
+      echo "warning: Herdr pane '$WT_TARGET' reported no foreground cwd after launching $ID; keeping the launched copy '$WT' as its recorded worktree - verify it (fm-peek.sh $ID) before trusting that record" >&2
+      return 0
+    fi
+    echo "error: task $ID's Herdr pane '$WT_TARGET' reports its agent running in '$last_seen' ($reason), so that is not this task's own copy; refusing to record a slot the worker is not in. Inspect the pane and the worktree, then re-run the spawn" >&2
+    exit 1
+  fi
+  [ "$(real_path_or_raw "$candidate")" != "$(real_path_or_raw "$WT")" ] || return 0
+  base=$(git -C "$candidate" rev-parse --verify HEAD 2>/dev/null || true)
+  if ! spawn_record_worktree_meta "$candidate" "$base"; then
+    echo "error: task $ID's real worktree '$candidate' could not be recorded in $STATE/$ID.meta; refusing to report a spawn whose record names a different copy" >&2
+    exit 1
+  fi
+  WT=$candidate
+  SPAWN_BASE_COMMIT=$base
+}
+
 kimi_capture() {
   fm_backend_capture "$BACKEND" "$T" 120 "$W" 2>/dev/null || true
 }
@@ -7339,6 +7419,15 @@ fi
 META_WINDOW=$T
 [ "$BACKEND" = orca ] && META_WINDOW=$W
 [ "$BACKEND" = t3code ] && META_WINDOW=$W
+# The commit this task's copy is checked out at, recorded so a stale pool base is
+# visible the moment it is spawned and so a detached scout can later be proved to
+# be this task's own copy (bin/fm-teardown.sh's branch check). Read from the copy
+# itself, never from the project. A Herdr spawn re-recorded it from the pane's real
+# cwd below, because that is where the worker actually runs.
+SPAWN_BASE_COMMIT=
+if [ "$KIND" != secondmate ] && [ -n "$WT" ] && [ -d "$WT" ]; then
+  SPAWN_BASE_COMMIT=$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null || true)
+fi
 SPAWN_GEN="s$(date +%s).${BASHPID:-$$}.$RANDOM"
 SPAWN_META_PATH="$STATE/$ID.meta"
 if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
@@ -7356,7 +7445,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch base_commit upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7366,6 +7455,7 @@ preserve_relaunch_meta() {
   echo "window=$META_WINDOW"
   echo "endpoint_task_id=$ID"
   echo "worktree=$WT"
+  [ -z "$SPAWN_BASE_COMMIT" ] || echo "base_commit=$SPAWN_BASE_COMMIT"
   echo "project=$PROJ_ABS"
   echo "harness=$HARNESS"
   if [ "$RAW_LAUNCH" = 0 ]; then
@@ -8139,6 +8229,10 @@ else
     trap - HUP INT TERM
   fi
 fi
+# Record the copy the running agent is really in, now that it has started. A
+# Herdr pane's foreground cwd is the authoritative answer; see
+# spawn_record_agent_worktree for why the tab's cwd is not.
+spawn_record_agent_worktree
 if [ "$HARNESS" = hermes ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   HERMES_READY=0
   HERMES_DECLINED=0
@@ -8341,9 +8435,11 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
+SPAWN_BASE_NOTE=
+[ -z "$SPAWN_BASE_COMMIT" ] || SPAWN_BASE_NOTE=" base_commit=$SPAWN_BASE_COMMIT"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
-echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"
+echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT$SPAWN_BASE_NOTE"
