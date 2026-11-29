@@ -65,16 +65,15 @@
 # does not replace it with a newly read head. Omitting the flag keeps the
 # previous behavior: the live head read at verification is the matched value.
 # Reading that state needs gh and jq, and either one absent stops the merge before any
-# state is recorded. An attended --allow-red <check-name> may be repeated with
-# distinct names, each as a separate argument, and a repeated name is refused;
-# each name waives only checks with that exact name, every other check must
-# still be green, and the head stays bound. Its twin, an attended
-# --allow-missing <check-name>, follows the same rules for required checks that
-# have not reported: each name waives only that exact name, every other
-# required check must still have reported, and every check must be green
-# unless separately waived by --allow-red. It matches the required
-# context name even for an app-bound requirement, and never waives an unreadable
-# required source or producer read. Both are
+# state is recorded. Both --allow-red <check-name> and --allow-missing <check-name>
+# may be repeated. Pass each nonempty, valid UTF-8 name as a separate argument;
+# a name may appear only once per invocation, even across the two flags.
+# --allow-red waives only checks with that exact name. --allow-missing waives
+# only unreported required checks with that exact context name, even for an
+# app-bound requirement, and never waives an unreadable required source or
+# producer read. Matching uses the whole name, including any line breaks.
+# Every unwaived check must still be green, every unwaived required check must
+# still have reported, and the head stays bound. Both flags are
 # refused while the away-posture record exists, and neither
 # applies on GitLab, where a merge already requires the head pipeline to have
 # succeeded, or on Forgejo, where a merge already requires the head's combined
