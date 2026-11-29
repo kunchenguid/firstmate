@@ -476,9 +476,13 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
         sid=$(printf '%s' "$out" | jq -r '.session_id // empty' 2>/dev/null)
         wid=$(printf '%s' "$out" | jq -r '.initial_windows[0].window_id // empty' 2>/dev/null)
         bid=$(printf '%s' "$out" | jq -r '.initial_windows[0].block_ids[0] // empty' 2>/dev/null)
-        if [ "$relationship" = other-home ] && launcher_sid=$(fm_backend_rex_launcher_session 2>/dev/null); then
-          fm_backend_rex_cli session move "$sid" --after "$launcher_sid" >/dev/null 2>&1 \
-            || echo "warning: could not place Rex secondmate session $sid after its launcher session" >&2
+        if [ "$relationship" = other-home ]; then
+          launcher_rc=0
+          launcher_sid=$(fm_backend_rex_launcher_session 2>/dev/null) || launcher_rc=$?
+          if [ "$launcher_rc" -eq 1 ] \
+            || { [ "$launcher_rc" -eq 0 ] && ! fm_backend_rex_cli session move "$sid" --after "$launcher_sid" >/dev/null 2>&1; }; then
+            echo "warning: could not place Rex secondmate session $sid after its launcher session" >&2
+          fi
         fi
         ;;
       1) sid=$sessions ;;

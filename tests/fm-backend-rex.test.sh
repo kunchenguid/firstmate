@@ -263,6 +263,25 @@ test_create_secondmate_orders_new_session_after_launcher() {
   pass "Rex orders a new secondmate session after its resolved launcher session"
 }
 
+test_create_secondmate_warns_when_launcher_unresolved() {
+  local dir out err rc=0
+  dir=$(new_case secondmate-unresolved)
+  fake_rex "$dir" new launcher --window launcher-main --cwd /tmp --json >/dev/null
+  out=$(rex_env "$dir" TERM_PROGRAM=rex REX_BLOCK=block:00000000-0000-7000-8000-0000000000ff \
+    'fm_backend_rex_create_task fm-mate /tmp other-home' 2>"$dir/err") || rc=$?
+  err=$(cat "$dir/err")
+  expect_code 0 "$rc" "an unresolved launcher must not block the secondmate session: $err"
+  [ -n "$out" ] || fail "the secondmate tab triple must still be printed"
+  assert_equals "launcher-main fm-mate" "$(state_json "$dir" '[.sessions[].windows[0].label] | join(" ")')" \
+    "the secondmate session must still be created"
+  assert_contains "$err" "could not place Rex secondmate session" "an unresolved launcher must report the skipped placement"
+  case "$err" in
+    *"could not resolve Rex block"*) fail "the launcher refusal text must stay suppressed on the other-home path: $err" ;;
+  esac
+  assert_no_grep 'session move' "$dir/fake/log" "no move may be attempted without a resolved launcher"
+  pass "Rex warns, without the launcher refusal, when a new secondmate session cannot be placed after an unresolved launcher"
+}
+
 # shellcheck disable=SC2016
 test_discover_rex_supervisor() {
   local dir out
@@ -1163,6 +1182,7 @@ test_create_task_per_home_session_create_then_adopt
 test_launcher_session_resolution
 test_create_task_uses_confirmed_launcher_session
 test_create_secondmate_orders_new_session_after_launcher
+test_create_secondmate_warns_when_launcher_unresolved
 test_discover_rex_supervisor
 test_create_task_refusals
 test_reclaim_replaces_a_husk_and_refuses_a_live_one
