@@ -125,19 +125,24 @@ case "$1" in
   ps)
     case "$*" in
       *"label=com.docker.compose.project.working_dir=$FM_FAKE_DOCKER_DIR --format "*)
+        [ "${FM_FAKE_DOCKER_DISCOVERY_FAIL:-0}" != 1 ] || exit 1
         printf '%s\n' worker-stack worker-stack ;;
       *'label=com.docker.compose.project=worker-stack --format '*)
         printf '%s\n' 'worker-container running' 'stopped-container exited' ;;
     esac
     ;;
   inspect)
+    [ "${FM_FAKE_DOCKER_INSPECTION_FAIL:-0}" != 1 ] || exit 1
     case "${@: -1}" in
       worker-container) printf '%s\n' "$FM_FAKE_DOCKER_DIR" ;;
       stopped-container) printf '%s\n' "${FM_FAKE_DOCKER_STOPPED_DIR:-$FM_FAKE_DOCKER_DIR}" ;;
       *) exit 1 ;;
     esac
     ;;
-  stop) printf '%s\n' "$*" >> "$FM_FAKE_DOCKER_LOG" ;;
+  stop)
+    printf '%s\n' "$*" >> "$FM_FAKE_DOCKER_LOG"
+    [ "${FM_FAKE_DOCKER_STOP_FAIL:-0}" != 1 ] || exit 1
+    ;;
   *) exit 1 ;;
 esac
 SH
@@ -937,7 +942,7 @@ test_local_only_merged_to_local_main_allows() {
 }
 
 test_teardown_stops_only_worker_compose_containers() {
-  local case_dir rc
+  local case_dir rc head
   case_dir=$(make_case worker-compose)
   write_meta "$case_dir" local-only ship
   FM_FAKE_DOCKER_DIR="$case_dir/wt" \
@@ -947,18 +952,60 @@ test_teardown_stops_only_worker_compose_containers() {
     || fail "teardown did not stop only the worker container"
   pass "teardown stops the worker-named Compose container"
 
-  case_dir=$(make_case shared-compose)
+  case_dir=$(make_case compose-discovery-failure)
   write_meta "$case_dir" local-only ship
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
   set +e
-  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOPPED_DIR="$case_dir/project" \
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_DISCOVERY_FAIL=1 \
     FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  expect_code 1 "$rc" "Compose project outside the worker worktree must refuse"
+  expect_code 1 "$rc" "Compose discovery failure must refuse"
+  assert_refusal_retained_task_state "$case_dir" "Compose discovery failure" "$head"
+  [ ! -e "$case_dir/docker.log" ] || fail "discovery failure stopped a Compose container"
+
+  case_dir=$(make_case compose-inspection-failure)
+  write_meta "$case_dir" local-only ship
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_INSPECTION_FAIL=1 \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "Compose inspection failure must refuse"
+  assert_refusal_retained_task_state "$case_dir" "Compose inspection failure" "$head"
+  [ ! -e "$case_dir/docker.log" ] || fail "inspection failure stopped a Compose container"
+
+  case_dir=$(make_case compose-stop-failure)
+  write_meta "$case_dir" local-only ship
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOP_FAIL=1 \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "Compose stop failure must refuse"
+  assert_refusal_retained_task_state "$case_dir" "Compose stop failure" "$head"
+  [ "$(cat "$case_dir/docker.log")" = 'stop worker-container' ] \
+    || fail "stop failure did not attempt the worker container"
+
+  case_dir=$(make_case shared-compose)
+  write_meta "$case_dir" local-only ship
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOPPED_DIR="$case_dir/project" \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forced mixed Compose project must refuse"
+  assert_refusal_retained_task_state "$case_dir" "forced mixed Compose project" "$head"
   grep -q 'REFUSED: Compose project worker-stack' "$case_dir/stderr" || fail "teardown did not explain the Compose refusal"
   [ ! -e "$case_dir/docker.log" ] || fail "teardown stopped a shared Compose container"
-  pass "teardown refuses a mixed Compose project even when the foreign container is stopped"
+  pass "teardown refuses failed Docker cleanup and forced mixed Compose projects without losing task state"
 }
 
 # A merge-time cleanup request belongs to the detached cleanup that runs this
