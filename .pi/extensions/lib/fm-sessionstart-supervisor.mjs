@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { constants, promises as fs } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -9,8 +10,8 @@ function sameSnapshot(before, current) {
     current.ctimeNs === before.ctimeNs;
 }
 
-async function probeLock(path, lockLibrary) {
-  const snapshot = await readRegularSnapshot(path, 32n);
+async function probeLock(path, lockLibrary, snapshot = undefined) {
+  snapshot ??= await readRegularSnapshot(path, 32n);
   if (!snapshot) return "unavailable";
   const holder = snapshot.bytes.toString("utf8").replace(/\r?\n$/, "");
   if (!/^(?:win:)?[1-9][0-9]*$/.test(holder)) return "unavailable";
@@ -24,6 +25,30 @@ async function probeLock(path, lockLibrary) {
   } catch {
     return "unavailable";
   }
+}
+
+async function deliverySnapshot(instructionsPath, lockPath, lockLibrary) {
+  const lock = await readRegularSnapshot(lockPath, 32n);
+  if (!lock) return;
+  const instructions = await readRegularSnapshot(instructionsPath, 524288n);
+  if (!instructions) return;
+  const verdict = await probeLock(lockPath, lockLibrary, lock);
+  if (verdict === "unavailable") return;
+  const checkedInstructions = await readRegularSnapshot(instructionsPath, 524288n);
+  const checkedLock = await readRegularSnapshot(lockPath, 32n);
+  if (!checkedInstructions || !checkedLock ||
+      !sameSnapshot(instructions.stat, checkedInstructions.stat) || !instructions.bytes.equals(checkedInstructions.bytes) ||
+      !sameSnapshot(lock.stat, checkedLock.stat) || !lock.bytes.equals(checkedLock.bytes) ||
+      await probeLock(lockPath, lockLibrary, checkedLock) !== verdict) return;
+  const fingerprint = "sha256:" + createHash("sha256").update(instructions.bytes).digest("hex");
+  try {
+    const [finalInstructions, finalLock] = await Promise.all(
+      [instructionsPath, lockPath].map(path => fs.lstat(path, { bigint: true })),
+    );
+    if (sameSnapshot(instructions.stat, finalInstructions) && sameSnapshot(lock.stat, finalLock)) {
+      return { verdict, fingerprint, instructions: instructions.bytes.toString("base64") };
+    }
+  } catch {}
 }
 
 export async function readInstructionSnapshot(path) {
@@ -73,7 +98,10 @@ async function readRegularSnapshot(path, maxBytes) {
 
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
-if (isMain && process.argv[2] === "--probe-lock") {
+if (isMain && process.argv[2] === "--delivery-snapshot") {
+  const snapshot = await deliverySnapshot(...process.argv.slice(3));
+  if (snapshot) process.stdout.write(JSON.stringify(snapshot));
+} else if (isMain && process.argv[2] === "--probe-lock") {
   const [, , , path, lockLibrary] = process.argv;
   process.stdout.write(await probeLock(path, lockLibrary) + "\n");
 } else if (isMain) {

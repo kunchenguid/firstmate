@@ -348,34 +348,48 @@ function compactLockInstruction(verdict: CompactLockVerdict): string {
   return "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.\n\n";
 }
 
-function probeCompactLock(): Promise<CompactLockVerdict> {
-  return new Promise<CompactLockVerdict>((done) => {
+type CompactDeliverySnapshot = { verdict: CompactLockVerdict; bytes?: Buffer; fingerprint?: string };
+
+function snapshotCompactDelivery(): Promise<CompactDeliverySnapshot> {
+  return new Promise((done) => {
+    const unavailable: CompactDeliverySnapshot = { verdict: "unavailable" };
     const detached = process.platform !== "win32";
     const child = spawn(process.execPath, [
       resolve(extensionDir, "lib/fm-sessionstart-supervisor.mjs"),
-      "--probe-lock", `${state}/.lock`, `${root}/bin/fm-session-lock-lib.sh`,
+      "--delivery-snapshot", `${root}/AGENTS.md`, `${state}/.lock`, `${root}/bin/fm-session-lock-lib.sh`,
     ], { detached, stdio: ["ignore", "pipe", "ignore"] });
-    let output = "";
-    const timer = setTimeout(() => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    const abort = () => {
+      clearTimeout(timer);
       try {
         if (detached && child.pid) process.kill(-child.pid, "SIGKILL");
         else child.kill("SIGKILL");
       } catch {}
       child.stdout.destroy();
       child.unref();
-      done("unavailable");
-    }, 2000);
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      output = (output + chunk).slice(0, 13);
+      done(unavailable);
+    };
+    const timer = setTimeout(abort, 2000);
+    child.stdout.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > 700000) abort();
+      else chunks.push(chunk);
     });
-    child.once("error", () => {
-      clearTimeout(timer);
-      done("unavailable");
-    });
+    child.once("error", abort);
     child.once("close", (code) => {
       clearTimeout(timer);
-      const valid = code === 0 && (output === "owned\n" || output === "read-only\n");
-      done(valid ? compactLockVerdict(output) : "unavailable");
+      if (code === 0 && bytes <= 700000) {
+        try {
+          const { verdict, fingerprint, instructions } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if ((verdict === "owned" || verdict === "read-only") && typeof instructions === "string" &&
+              typeof fingerprint === "string" && /^sha256:[a-f0-9]{64}$/.test(fingerprint)) {
+            done({ verdict, fingerprint, bytes: Buffer.from(instructions, "base64") });
+            return;
+          }
+        } catch {}
+      }
+      done(unavailable);
     });
   });
 }
@@ -680,15 +694,6 @@ async function refreshDestination(model: ExtensionContext["model"]): Promise<str
 function warnCompactRefresh(ctx: { hasUI: boolean; ui: { notify(message: string, level: "warning"): void } }, notice: string): void {
   if (ctx.hasUI) ctx.ui.notify(notice, "warning");
   else console.error(notice);
-}
-
-async function currentInstructionSnapshot(): Promise<Buffer | undefined> {
-  try {
-    const { readInstructionSnapshot } = await import("./lib/fm-sessionstart-supervisor.mjs");
-    return await readInstructionSnapshot(`${root}/AGENTS.md`);
-  } catch {
-    return undefined;
-  }
 }
 
 function restoreCompactRefresh(ctx: SessionStartContext): void {
@@ -1025,7 +1030,7 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  const measureRefresh = async (baseTokens: number, ctx: ExtensionContext, outputTokens: number, windowCeiling: number, requestBytes: (content: string) => number) => {
+  const measureRefresh = (delivery: CompactDeliverySnapshot, baseTokens: number, ctx: ExtensionContext, outputTokens: number, windowCeiling: number, requestBytes: (content: string) => number) => {
     if (!compactRefresh) return;
     if (compactRefreshPrefix === undefined) {
       try {
@@ -1038,14 +1043,12 @@ export default function (pi: ExtensionAPI) {
       }
     }
     const rendered = compactRefresh;
-    const verdict = await probeCompactLock();
-    if (rendered !== compactRefresh) return undefined;
+    const { verdict } = delivery;
     let instructionEnd = 0;
     let refresh = rendered;
     if (refresh.raw) {
-      const bytes = refresh.version === 7 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
-      if (compactRefresh !== refresh) return undefined;
-      const fingerprint = bytes && "sha256:" + createHash("sha256").update(bytes).digest("hex");
+      const bytes = refresh.version === 7 && refresh.agentsBlock === true && refresh.agentsFingerprint ? delivery.bytes : undefined;
+      const fingerprint = bytes && delivery.fingerprint;
       const marker = "Apply it as the current Firstmate instruction contract.\n\n";
       const start = refresh.raw.indexOf(marker);
       const instructions = bytes?.toString("utf8");
@@ -1288,7 +1291,9 @@ export default function (pi: ExtensionAPI) {
     const framingBytes = providerPayloadBytes(sample) - providerPayloadBytes(leftEdge + "x" + rightEdge);
     const requestBytes = (content: string) =>
       framingBytes + providerPayloadBytes(leftEdge + content.replaceAll(refreshMarker, "") + rightEdge);
-    const content = await measureRefresh(requestBytes("x") - 1, ctx, outputTokens, windowCeiling, requestBytes);
+    const delivery = await snapshotCompactDelivery();
+    if (refresh !== compactRefresh) return cleaned;
+    const content = measureRefresh(delivery, requestBytes("x") - 1, ctx, outputTokens, windowCeiling, requestBytes);
     return content ? render(content) : cleaned;
   });
   pi.on("model_select", () => {

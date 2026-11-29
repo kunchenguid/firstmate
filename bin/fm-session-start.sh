@@ -866,6 +866,9 @@ if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
   printf '%s\n' "$BOOT_OUT" | LC_ALL=C awk '
     /^[[:space:]]*$/ || /^BOOTSTRAP_INFO:/ { next }
     {
+      if ($0 ~ /^BACKLOG_RECONCILE: (closed_incomplete|retained_incomplete) [A-Za-z0-9_-][A-Za-z0-9._-]*$/) {
+        printf "Backlog cleanup for %s reported %s. Its endpoint or local copy may remain.\n", $3, $2
+      }
       count++
       prefix = "(unprefixed)"
       if (match($0, /^[A-Za-z_][A-Za-z0-9_-]*:/)) {

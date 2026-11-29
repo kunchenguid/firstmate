@@ -1687,7 +1687,7 @@ try {
   const transitionLib = `${home}/bin/fm-backlog-transition-lib.sh`;
   const originalTransitionLib = readFileSync(transitionLib);
   const outcomes = ["closed_incomplete", "retained_incomplete", "closed"];
-  const replayMarkers = outcomes.map(outcome => `${home}/state/${outcome}.backlog-close`);
+  const replayMarkers = outcomes.map(outcome => `${home}/state/fixture-${outcome}.backlog-close`);
   const bootstrapEnv = { ...process.env, FM_BOOTSTRAP_NETWORK: "skip" };
   const runCompact = () => spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
   try {
@@ -1696,23 +1696,29 @@ fm_backlog_transition_applies() { return 0; }
 fm_backlog_close_marker_replay() {
   FM_BACKLOG_CLOSE_REPLAY_RESULT=\${2##*/}
   FM_BACKLOG_CLOSE_REPLAY_RESULT=\${FM_BACKLOG_CLOSE_REPLAY_RESULT%.backlog-close}
+  FM_BACKLOG_CLOSE_REPLAY_RESULT=\${FM_BACKLOG_CLOSE_REPLAY_RESULT#fixture-}
 }
 `);
     const baseline = compactDiagnosticSummary(runCompact(), true);
-    for (const marker of replayMarkers) writeFileSync(marker, "");
-    const ordinary = spawnSync(bootstrap, [], { encoding: "utf8", env: bootstrapEnv });
-    const compact = runCompact();
-    const summary = compactDiagnosticSummary(compact);
     const count = line => line ? Number(line.match(/\((\d+) lines; prefixes:/)?.[1]) : 0;
-    for (const outcome of outcomes) {
-      if (!ordinary.stdout.split("\n").some(line => line.startsWith("BOOTSTRAP_INFO:") && line.includes(`for ${outcome} `))) {
-        throw new Error(`ordinary bootstrap lost cleanup outcome ${outcome}: ${ordinary.stdout}`);
+    for (const [index, outcome] of outcomes.entries()) {
+      const label = `fixture-${outcome}`;
+      const marker = replayMarkers[index];
+      writeFileSync(marker, "");
+      const ordinary = spawnSync(bootstrap, [], { encoding: "utf8", env: bootstrapEnv });
+      const compact = runCompact();
+      unlinkSync(marker);
+      const summary = compactDiagnosticSummary(compact, true);
+      const incomplete = outcome.endsWith("_incomplete");
+      const detail = `Backlog cleanup for ${label} reported ${outcome}. Its endpoint or local copy may remain.`;
+      if (ordinary.status !== 0 ||
+          !ordinary.stdout.split("\n").some(line => line.startsWith("BOOTSTRAP_INFO:") && line.includes(`for ${label} `)) ||
+          count(summary) !== count(baseline) + Number(incomplete) ||
+          compact.stdout.includes(detail) !== incomplete ||
+          compact.stdout.includes(`for ${label} that an interrupted cleanup`) ||
+          compact.stdout.includes("should be reconciled")) {
+        throw new Error(`compact mishandled cleanup outcome ${outcome}: ${ordinary.stdout} / ${summary}`);
       }
-    }
-    if (ordinary.status !== 0 || count(summary) !== count(baseline) + 2 ||
-        !summary.includes("BACKLOG_RECONCILE") ||
-        /for (closed_incomplete|retained_incomplete|closed) |should be reconciled/.test(compact.stdout)) {
-      throw new Error(`compact lost or leaked incomplete cleanup diagnostics: ${summary}`);
     }
   } finally {
     writeFileSync(transitionLib, originalTransitionLib);
@@ -1892,20 +1898,23 @@ await navigate(() => [...branch, { type: "compaction" }, {
 }]);
 const fullUnavailable = await providerRequest(restored, contextCtx);
 if (!fullUnavailable?.includes("Verify this session owns the fleet lock before mutating fleet state.") ||
-    !fullUnavailable.includes("Short saved digest")) {
+    !fullUnavailable.includes("POST-COMPACTION REFRESH OMITTED") ||
+    fullUnavailable.includes("Short saved digest")) {
   throw new Error("full restored digest bypassed mandatory ownership verification");
 }
 
+writeFileSync(syntheticLock, heldLock);
+const shortFull = await providerRequest(restored, contextCtx);
+if (!shortFull?.includes("Short saved digest")) throw new Error("verified lock did not restore the full digest");
 const fullLimit = Buffer.byteLength(JSON.stringify({
-  ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: fullUnavailable }],
+  ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: shortFull }],
 })) + 1024;
 const tightFullCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: fullLimit } };
-if (await providerRequest(restored, tightFullCtx) !== fullUnavailable ||
+if (await providerRequest(restored, tightFullCtx) !== shortFull ||
     await providerRequest(restored, { ...tightFullCtx, model: { ...tightFullCtx.model, contextWindow: fullLimit - 1 } })) {
   throw new Error("full refresh was not preferred when only the full digest fit");
 }
 
-writeFileSync(syntheticLock, heldLock);
 process.env.FM_SESSION_START_TIMEOUT = "20";
 const stateDir = `${home}/state`;
 const drain = `${home}/bin/fm-wake-drain.sh`;
@@ -1960,12 +1969,13 @@ if (JSON.stringify(recovery) !== JSON.stringify([
   throw new Error(`full compact did not recover locally without marking startup complete: ${recovery}`);
 }
 const ownedEntry = first.entries.at(-1);
+const ownedDelivery = await providerRequest(first, contextCtx);
 if (ownedEntry?.data.lockVerdict !== "owned" ||
     !ownedEntry.data.raw.includes("SESSION START - ") || !ownedEntry.data.raw.includes("AGENTS_REVISION=B") ||
     !ownedEntry.data.raw.includes("ROLE_REPORT_FIXTURE") || ownedEntry.data.raw.includes("READ-ONLY SESSION") ||
     !ownedEntry.data.queuedWork ||
-    !(await providerRequest(first, contextCtx))?.includes("present current rows with bin/fm-wake-drain.sh")) {
-  throw new Error("successful owned refresh inferred a refusal from quoted digest prose");
+    !ownedDelivery?.includes("present current rows with bin/fm-wake-drain.sh")) {
+  throw new Error(`successful owned refresh lost guidance: ${ownedEntry?.data.lockVerdict} / ${ownedEntry?.data.queuedWork} / ${ownedDelivery?.slice(0, 400)}`);
 }
 assertWakesPending();
 if (existsSync(watcherBanner)) throw new Error("pointer-only compaction consumed the watcher alarm");
@@ -2154,23 +2164,28 @@ if (!existsSync(stalledSnapshotStarted) || stalledRender.status !== 0 || !stalle
   throw new Error(`compact renderer did not release a stalled snapshot: ${stalledRender.error ?? stalledRender.stderr}`);
 }
 await navigate(ownedBranch);
-const openSnapshot = fs.open;
-let instructionReplaced = false;
-fs.open = async (path, ...args) => {
-  const file = await openSnapshot(path, ...args);
-  if (path === agentsFile) {
-    renameSync(agentsFile, instructionBackup);
-    writeFileSync(agentsFile, "AGENTS_REVISION=C\n");
-    instructionReplaced = true;
+const replaceInstructionPreload = `${home}/replace-instruction-snapshot.cjs`;
+writeFileSync(replaceInstructionPreload, `
+const fs = require("node:fs");
+const open = fs.promises.open;
+fs.promises.open = async (path, ...args) => {
+  const file = await open(path, ...args);
+  if (path === ${JSON.stringify(agentsFile)}) {
+    fs.renameSync(path, ${JSON.stringify(instructionBackup)});
+    fs.writeFileSync(path, "AGENTS_REVISION=C\\n");
   }
   return file;
 };
+`);
+const replacementNodeOptions = process.env.NODE_OPTIONS;
+process.env.NODE_OPTIONS = `--require=${replaceInstructionPreload}`;
 try {
   await expectInstructionPointer();
-  if (!instructionReplaced) throw new Error("instruction replacement did not occur during the snapshot");
+  if (!existsSync(instructionBackup)) throw new Error("instruction replacement did not occur during the snapshot");
 } finally {
-  fs.open = openSnapshot;
-  if (instructionReplaced) renameSync(instructionBackup, agentsFile);
+  if (replacementNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+  else process.env.NODE_OPTIONS = replacementNodeOptions;
+  if (existsSync(instructionBackup)) renameSync(instructionBackup, agentsFile);
 }
 const raceFlag = `${stateDir}/agents-render-race`;
 writeFileSync(raceFlag, "");
@@ -2271,7 +2286,7 @@ try {
   writeFileSync(replacement, `${competitor.pid}\n`);
   writeFileSync(probePreload, `
 const fs = require("node:fs");
-if (process.argv[2] === "--probe-lock") {
+if (process.argv[2] === "--delivery-snapshot") {
   fs.writeFileSync(${JSON.stringify(probeStarted)}, "");
   const { lstat, open } = fs.promises;
   const path = ${JSON.stringify(fleetLock)};
@@ -2281,9 +2296,18 @@ if (process.argv[2] === "--probe-lock") {
       return lstat(name, ...args);
     };
   } else if (process.env.FM_TEST_LOCK_PROBE === "instructions") {
+    let lockStats = 0;
     fs.promises.lstat = async (name, ...args) => {
-      if (name === path) await new Promise((resolve) => setTimeout(resolve, 150));
+      if (name === path && ++lockStats === 3) {
+        fs.writeFileSync(${JSON.stringify(agentsFile)}, "AGENTS_REVISION=C\\n");
+      }
       return lstat(name, ...args);
+    };
+  } else if (process.env.FM_TEST_LOCK_PROBE === "handoff") {
+    fs.promises.open = async (name, ...args) => {
+      const file = await open(name, ...args);
+      if (name === ${JSON.stringify(agentsFile)}) fs.writeFileSync(path, ${JSON.stringify(competitor.pid + "\n")});
+      return file;
     };
   } else if (process.env.FM_TEST_LOCK_PROBE === "replace") {
     fs.promises.open = async (name, ...args) => {
@@ -2318,22 +2342,23 @@ if (process.argv[2] === "--probe-lock") {
         throw new Error(`lock probe ${mode} did not promptly fall back to the unverified pointer`);
       }
     }
-    process.env.FM_TEST_LOCK_PROBE = "instructions";
-    writeFileSync(fleetLock, verifiedLock);
-    unlinkSync(probeStarted);
-    const pendingDelivery = providerRequest(first, staleFullCtx);
-    for (let retry = 0; retry < 100 && !existsSync(probeStarted); retry += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    if (!existsSync(probeStarted)) throw new Error("delayed lock probe did not start");
-    writeFileSync(agentsFile, "AGENTS_REVISION=C\n");
-    try {
-      const changed = await pendingDelivery;
-      if (!changed?.includes("POST-COMPACTION REFRESH OMITTED") || changed.includes("AGENTS_REVISION=B")) {
-        throw new Error("instructions changed during the ownership probe reached the provider");
+    for (const mode of ["instructions", "handoff"]) {
+      process.env.FM_TEST_LOCK_PROBE = mode;
+      writeFileSync(fleetLock, verifiedLock);
+      const changed = await providerRequest(first, staleFullCtx);
+      try {
+        const raceOccurred = mode === "instructions"
+          ? readFileSync(agentsFile, "utf8") === "AGENTS_REVISION=C\n"
+          : readFileSync(fleetLock, "utf8") === `${competitor.pid}\n`;
+        if (!raceOccurred || !changed?.includes("POST-COMPACTION REFRESH OMITTED") ||
+            !changed.includes(ownershipWarning) || changed.includes(ownedGuidance) ||
+            changed.includes("AGENTS_REVISION=B")) {
+          throw new Error(`delivery snapshot accepted stale state during ${mode}`);
+        }
+      } finally {
+        writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
+        writeFileSync(fleetLock, verifiedLock);
       }
-    } finally {
-      writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
     }
   } finally {
     delete process.env.FM_TEST_LOCK_PROBE;

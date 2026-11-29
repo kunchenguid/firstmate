@@ -105,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
         envelope = "\u2063FIRSTMATE_OP: v1 session-start: "
         refreshes = [text[len(envelope):] for text in texts if text.startswith(envelope)]
         bounded_fixture = (
-            "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.\n\n"
+            "Fleet lock ownership verified for this session.\n\n"
             "CURRENT AGENTS.md - INSTRUCTION REFRESH\n"
             "Apply it as the current Firstmate instruction contract.\n\n"
             "AGENTS_MARKER=current\n\nFIRSTMATE_LARGE_DIGEST_PREFIX\n"
@@ -298,7 +298,7 @@ make_project() {  # <name> <digest-bytes> <auto:on|off>
   cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$project/.pi/extensions/"
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" \
     "$ROOT/.pi/extensions/lib/fm-sessionstart-supervisor.mjs" "$project/.pi/extensions/lib/"
-  cp "$ROOT/bin/fm-operational-input.sh" "$project/bin/"
+  cp "$ROOT/bin/fm-operational-input.sh" "$ROOT"/bin/{fm-session-lock,fm-cursor,fm-omp-process}-lib.sh "$project/bin/"
   cat > "$project/bin/fm-sessionstart-run.sh" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\${FM_HOME:?}/state/.test-sessionstart-sources"
@@ -355,7 +355,7 @@ start_pi() {  # <session> <project> <home> [model]
   local session=$1 project=$2 home=$3 model=${4:-diag-model} tools_flag=--no-tools
   if [ "$session" = byte ] || [ "$session" = overflow ]; then tools_flag=--no-builtin-tools; fi
   tmux -f /dev/null -S "$SOCKET" new-session -d -s "$session" -c "$project" -x 220 -y 55 \
-    "env PI_CODING_AGENT_DIR='$AGENT_DIR' PI_OFFLINE=1 FM_HOME='$home' FM_STATE_OVERRIDE='$home/state' FM_OPERATIONAL_INPUT_SCRIPT='$project/bin/fm-operational-input.sh' FM_ROOT_OVERRIDE='$project' FM_GATE_REFUSE_BYPASS=1 pi --approve --no-context-files $tools_flag -e '$project/.pi/extensions/fm-primary-turnend-guard.ts' --model diag-mock/$model" \
+    "printf '%s\\n' \"\$\$\" > '$home/state/.lock'; exec env PI_CODING_AGENT_DIR='$AGENT_DIR' PI_OFFLINE=1 FM_HOME='$home' FM_STATE_OVERRIDE='$home/state' FM_OPERATIONAL_INPUT_SCRIPT='$project/bin/fm-operational-input.sh' FM_ROOT_OVERRIDE='$project' FM_GATE_REFUSE_BYPASS=1 pi --approve --no-context-files $tools_flag -e '$project/.pi/extensions/fm-primary-turnend-guard.ts' --model diag-mock/$model" \
     || fail "$session: could not start isolated Pi TUI"
   i=0
   while { [ ! -s "$home/state/.pi-turnend-extension-loaded" ] || [ ! -e "$home/state/.test-sessionstart-complete" ]; } && [ "$i" -lt 240 ]; do

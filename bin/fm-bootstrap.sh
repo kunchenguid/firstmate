@@ -1377,7 +1377,7 @@ backlog_record_reconcile() {
           ;;
         closed_incomplete)
           if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
-            echo "BACKLOG_RECONCILE: an interrupted cleanup may have left an endpoint or local copy"
+            printf 'BACKLOG_RECONCILE: %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label"
           else
             echo "BOOTSTRAP_INFO: closed the backlog item for $label after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
           fi
@@ -1387,7 +1387,7 @@ backlog_record_reconcile() {
           ;;
         retained_incomplete)
           if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
-            echo "BACKLOG_RECONCILE: an interrupted cleanup may have left an endpoint or local copy"
+            printf 'BACKLOG_RECONCILE: %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label"
           else
             echo "BOOTSTRAP_INFO: kept the captain call for $label open with its deliverable recorded after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
           fi
