@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, promises as fs, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, promises as fs, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { findPackageJSON } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -83,7 +83,13 @@ function lockOwnership(): LockOwnership {
     try {
       const opened = fstatSync(fd);
       if (!opened.isFile() || opened.dev !== file.dev || opened.ino !== file.ino || opened.size > 32) return "other";
-      lockPid = readFileSync(fd, "utf8").replace(/\r?\n$/, "");
+      const bytes = Buffer.alloc(33);
+      const bytesRead = readSync(fd, bytes, 0, bytes.length, 0);
+      const current = lstatSync(path);
+      if (bytesRead !== opened.size || !current.isFile() || current.dev !== opened.dev ||
+          current.ino !== opened.ino || current.size !== opened.size ||
+          current.mtimeMs !== opened.mtimeMs || current.ctimeMs !== opened.ctimeMs) return "other";
+      lockPid = bytes.toString("utf8", 0, bytesRead).replace(/\r?\n$/, "");
     } finally {
       closeSync(fd);
     }

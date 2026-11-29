@@ -1135,7 +1135,8 @@ import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 delete process.env.NO_MISTAKES_GATE;
 process.env.FM_GATE_REFUSE_BYPASS = "0";
-import { existsSync, promises as fs, readFileSync, renameSync, symlinkSync, writeFileSync, unlinkSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import nativeFs, { existsSync, promises as fs, readFileSync, renameSync, symlinkSync, writeFileSync, unlinkSync } from "node:fs";
 
 function makePi() {
   const handlers = new Map();
@@ -1923,8 +1924,33 @@ try {
     await first.handlers.get("session_compact")({}, sessionCtx);
     const fresh = first.entries.at(-1).data;
     if (fresh.lockVerdict !== "owned" || !fresh.raw) throw new Error(`no fresh owned digest for ${name}`);
-    writeFileSync(fleetLock, `${competitor.pid}\n`);
-    const refresh = await providerRequest(first, deliveryCtx);
+    const replacement = fleetLock + ".next";
+    writeFileSync(replacement, `${competitor.pid}\n`);
+    const owner = nativeFs.lstatSync(fleetLock);
+    const fstat = nativeFs.fstatSync;
+    let replacedDuringRead = false;
+    if (name === "full") {
+      nativeFs.fstatSync = (fd, ...args) => {
+        const opened = fstat(fd, ...args);
+        if (!replacedDuringRead && opened.dev === owner.dev && opened.ino === owner.ino) {
+          renameSync(replacement, fleetLock);
+          replacedDuringRead = true;
+        }
+        return opened;
+      };
+      syncBuiltinESMExports();
+    } else {
+      renameSync(replacement, fleetLock);
+    }
+    let refresh;
+    try {
+      refresh = await providerRequest(first, deliveryCtx);
+    } finally {
+      nativeFs.fstatSync = fstat;
+      syncBuiltinESMExports();
+      if (existsSync(replacement)) unlinkSync(replacement);
+    }
+    if (name === "full" && !replacedDuringRead) throw new Error("lock was not replaced during the open read");
     if (!refresh?.includes(ownershipWarning) ||
         (name === "full" && !refresh.endsWith(fresh.raw)) ||
         (name === "truncated" && !refresh.includes("REFRESH TRUNCATED")) ||
