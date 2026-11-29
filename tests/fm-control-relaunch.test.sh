@@ -401,6 +401,9 @@ test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll() {
   cat > "$dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 case "$*" in
+  *headRefOid,body*)
+    printf '%s\n' 0123456789abcdef0123456789abcdef01234567 \
+      '<!-- no-mistakes-pipeline-attestation:v1 {"head_sha":"0123456789abcdef0123456789abcdef01234567","steps":[]} -->' ;;
   *headRefOid*) printf '%s\n' 0123456789abcdef0123456789abcdef01234567 ;;
   *isDraft*) printf '%s\n' '{"isDraft":false}' ;;
   *state*) printf '%s\n' MERGED ;;

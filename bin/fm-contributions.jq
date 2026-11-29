@@ -95,11 +95,16 @@ def projected($input; $saved; $now; $max_age):
     | [$checks[] | select(.status == "completed" and .conclusion != null
         and .conclusion != "" and (.conclusion | IN("success","skipped","neutral") | not))] as $failed
     | (($record.verdict != null) and $observed_head != null and ($record.verdict.head != $observed_head)) as $stale
-    # A pipeline record that attests some other head than the one this
-    # observation holds can never pass the repository's own check there, so the
-    # row says unbound instead of reporting the delivery as merely awaiting the
-    # maintainer. The verdict was computed by bin/fm-dod-lib.sh during the read.
-    | (($o.readiness // null) == "refused" and $observed_head != null) as $unbound
+    # A row whose readiness is not bound can never be green here: a pipeline
+    # record that attests some other head than the one this observation holds
+    # can never pass the repository's own check there, and a body that binds no
+    # record at all proves nothing about this head. Both say so instead of
+    # reporting the delivery as merely awaiting the maintainer or as mergeable.
+    # The verdict was computed by bin/fm-dod-lib.sh during the read; the board
+    # cannot know a lane's delivery mode, so it reports the state rather than
+    # assuming which rows are pipeline-managed.
+    | (($o.readiness // null) == "refused" and $observed_head != null) as $unbound_refused
+    | (($o.readiness // null) == "unverified" and $observed_head != null) as $unbound_unverified
     | (if $record.verdict == null then null
        else $record.verdict + {freshness:(if $stale then "STALE" elif $fresh then "current" else "unverified" end)} end) as $verdict
     | ([$o.reviews[]? | select(.state != "COMMENTED")] | group_by(.user.login)
@@ -119,9 +124,12 @@ def projected($input; $saved; $now; $max_age):
          if $o.ready then {actor:"fleet",reason:"filed issue is ready-for-pr"}
          else {actor:"maintainer",reason:"awaiting issue triage"} end
        elif $o.draft then {actor:"fleet",reason:"draft delivery"}
-       elif $unbound then
+       elif $unbound_refused then
          {actor:"fleet",reason:("readiness unbound: the pipeline record attests "
            + ($o.body_head_sha[0:12]) + " but the pull request head is " + ($observed_head[0:12]))}
+       elif $unbound_unverified then
+         {actor:"fleet",reason:("readiness unverified: no pipeline record binds the pull request head "
+           + ($observed_head[0:12]))}
        elif $o.mergeable != "mergeable" then {actor:"fleet",reason:("mergeability " + ($o.mergeable // "unknown"))}
        elif ($failed | length) > 0 then {actor:"fleet",reason:"checks failed"}
        elif ($no_verdict | length) > 0 or (($o.absent_checks // []) | length) > 0 then

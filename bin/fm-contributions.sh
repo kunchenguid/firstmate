@@ -45,8 +45,10 @@
 # (bin/fm-dod-lib.sh owns that comparison), plus the attested head when there is
 # one. A record bound to another head can never pass the repository's own check
 # there, so projection reports that row unbound instead of merely awaiting the
-# maintainer. Full attestation verification, its signature and steps, belongs to
-# the forge's own required-check workflow and is never repeated here.
+# maintainer, and a row whose body binds no record at all reports unverified
+# readiness rather than reaching a green branch. Full attestation verification,
+# its signature and steps, belongs to the forge's own required-check workflow and
+# is never repeated here.
 # Reviews keep only id, state, submitted_at, commit_id and user.login, so a
 # long review history cannot push a task's file past the 1 MiB cap above which
 # a read refuses it as an unreadable record.

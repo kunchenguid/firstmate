@@ -369,6 +369,10 @@ if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/d
 fi
 
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
+# The worker-owned PR text binding. A [no-mistakes pr=manual] lane runs the
+# pipeline with --skip pr,ci by design and its worker writes the body, so no
+# pipeline stamp can ever exist there and the guard below must not refuse it.
+PR_TEXT=$(grep '^pr_text=' "$META" | tail -1 | cut -d= -f2- || true)
 PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
 # The gate is asked about the ready report this task's worker was told to give;
 # on a Gerrit change both publishing modes report the same published line.
@@ -386,8 +390,13 @@ esac
 # retries a refused registration on later sweeps, so a body the pipeline
 # re-stamps is recorded without help. It applies to mode=no-mistakes only: that
 # is the mode whose pull request runs the pipeline, and every ship spawn records
-# its mode, so a lane that never ran the pipeline is not newly blocked here.
-if [ "$PROVIDER" = github ] && [ "$MODE" = no-mistakes ]; then
+# its mode, so a lane that never ran the pipeline is not newly blocked here. A
+# pr=manual lane is exempt for the same reason: its pipeline never writes the
+# body, so an absent stamp says nothing about its head. A pull request whose live
+# head could not be read is left to the named-head gate below, which names the
+# unreachable commit rather than reporting an unattributable head here.
+if [ "$PROVIDER" = github ] && [ "$MODE" = no-mistakes ] && [ "$PR_TEXT" != manual ] \
+  && [ -n "$PR_HEAD" ]; then
   ATTESTATION_RC=0
   fm_dod_nm_attestation_binds "$PR_HEAD" "$PR_BODY" || ATTESTATION_RC=$?
   case "$ATTESTATION_RC" in
@@ -399,9 +408,11 @@ if [ "$PROVIDER" = github ] && [ "$MODE" = no-mistakes ]; then
     2)
       # FM_PR_CHECK_ATTENDED_OVERRIDE is set by bin/fm-pr-merge.sh only when the
       # captain's own instruction for this concrete merge is its authority, the
-      # same single waiver that merge's preflight honours. An unbound readiness
-      # is still recorded here, never reported ready, and still refused on every
-      # unattended sweep.
+      # same single waiver that merge's preflight honours; it is attended-only
+      # and refused while the away-posture record exists. Unverified is
+      # otherwise never green and never merged, so an unbound readiness is
+      # recorded here only under that instruction, never reported ready, and
+      # still refused on every unattended sweep.
       if [ "${FM_PR_CHECK_ATTENDED_OVERRIDE:-0}" = 1 ]; then
         echo "note: recording $URL for an attended merge although its readiness is unbound: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
       else
