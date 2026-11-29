@@ -1955,3 +1955,39 @@ test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
+
+# Context-badge unit suffixes other than uppercase K (1M windows, lowercase k/m
+# from other omp builds) must still read as furniture, not as wrapped input.
+test_omp_status_row_accepts_every_badge_unit() {
+  local unit
+  for unit in 272K 272k 1M 1m 6.9M 1G; do
+    _fm_composer_row_is_omp_status " ◔ GPT-6-Astra · ◫ 6.9%/$unit ⟲" \
+      || fail "omp status row with badge %/$unit must be recognized as furniture"
+  done
+  _fm_composer_row_is_omp_status " ◔ GPT-6-Astra · ◫ 6.9%/272" \
+    && fail "a unitless badge must not be taken as the context cell"
+  pass "omp status row recognizes K/k/M/m/G badge units"
+}
+
+test_omp_status_row_accepts_every_badge_unit
+
+# omp 19.2.0 (real tmux -e capture, tests/fixtures/omp-19.2.0-composer): with
+# composer.predictions on, omp draws the predicted next message after the `❯`
+# glyph in truecolor 95;102;115 (luminance 101, under the ghost ceiling of 128),
+# and its status row carries a 1M-token context cell (`4.9%/1M`) that the old
+# K-only furniture rule missed, so an idle composer read `pending`.
+test_omp_prediction_ghost_reads_empty_and_typed_text_stays_pending() {
+  local fx="$ROOT/tests/fixtures/omp-19.2.0-composer/prediction-ghost.ansi" caps screen out typed
+  caps=$(printf 'styled=1\ncursor=0\nidentity=0')
+  screen=$(cat "$fx")
+  out=$(fm_composer_classify_screen "$caps" "$screen")
+  [ "$out" = empty ] || fail "omp prediction ghost text must read empty, got '$out'"
+  # Same row typed in the normal foreground (229;229;231) must still defer.
+  typed=${screen//$'\033[38;2;95;102;115m'/$'\033[38;2;229;229;231m'}
+  [ "$typed" != "$screen" ] || fail "fixture no longer carries the ghost colour, the typed-text control is vacuous"
+  out=$(fm_composer_classify_screen "$caps" "$typed")
+  [ "$out" = pending ] || fail "omp typed text in the normal foreground must stay pending, got '$out'"
+  pass "omp prediction ghost reads empty while typed text stays pending (omp 19.2.0 capture)"
+}
+
+test_omp_prediction_ghost_reads_empty_and_typed_text_stays_pending

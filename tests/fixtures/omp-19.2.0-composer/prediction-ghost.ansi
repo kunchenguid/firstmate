@@ -1,0 +1,40 @@
+ [38;2;228;192;15mWarning: Failed to load extension ~/.omp/plugins/node_modules/pi-lens/dist/index.js: Failed to load extension:
+[39m [38;2;228;192;15m/home/user/.omp/plugins/node_modules/pi-lens/dist/index.js import…[39m
+
+[38;2;228;192;15m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m [1m[38;2;228;192;15mUpdate Available[0m
+ [38;2;119;125;136mNew version 19.2.1 is available. Run: [38;2;254;188;56momp update[39m
+[38;2;228;192;15m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+[39m[48;2;34;29;26m
+ [38;2;229;229;231mReply with exactly: ok. Then wait for my next question about git branches.[39m
+
+
+[49m ok
+
+❯ [38;2;95;102;115mwhich branches in this repo are ahead of origin/main and not merged yet?[39m
+ [38;2;215;135;175m◔ Sonnet 5.5[39m [38;5;244m·[39m [38;2;0;175;175m⑂ main[39m                      ◫ [38;2;135;135;175m4.9%/1M[39m [38;2;135;135;175m⟲[39m [38;5;244m·[39m [38;2;95;175;175m⤵ 1.1K[39m [38;5;244m·[39m [38;5;205m⤴ 60[39m [38;5;244m·[39m ⏱ 5h [38;2;119;125;136m14% (4h 26m)[39m · 7d [38;2;119;125;136m38% (5d 12h)[39m · [38;2;137;210;129m✦ 2 (1 usable) exp 12d 1h[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
