@@ -1,9 +1,48 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { constants, promises as fs } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+function sameSnapshot(before, current) {
+  return current.isFile() && current.dev === before.dev && current.ino === before.ino &&
+    current.size === before.size && current.mtimeNs === before.mtimeNs &&
+    current.ctimeNs === before.ctimeNs;
+}
+
+async function probeLock(path, sessionPid) {
+  const snapshot = await readRegularSnapshot(path, 32n);
+  if (!snapshot) return "unavailable";
+  const lockPid = snapshot.bytes.toString("utf8").replace(/\r?\n$/, "");
+  const holder = process.platform === "win32" ? lockPid.replace(/^win:/, "") : lockPid;
+  if (!/^[1-9][0-9]*$/.test(holder) || holder === "1" || !Number.isSafeInteger(Number(holder))) {
+    return "unavailable";
+  }
+  let pid = sessionPid;
+  let owned = false;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (pid === holder) {
+      owned = true;
+      break;
+    }
+    const status = spawnSync("ps", ["-o", "ppid=", "-p", pid], { encoding: "utf8", timeout: 1000 });
+    pid = status.stdout?.trim();
+    if (status.status !== 0 || !/^[1-9][0-9]*$/.test(pid ?? "")) return "unavailable";
+    if (pid === "1") break;
+  }
+  try {
+    process.kill(Number(holder), 0);
+    if (!sameSnapshot(snapshot.stat, await fs.lstat(path, { bigint: true }))) return "unavailable";
+    return owned ? "owned" : "read-only";
+  } catch {
+    return "unavailable";
+  }
+}
+
 export async function readInstructionSnapshot(path) {
+  return (await readRegularSnapshot(path, 524288n))?.bytes;
+}
+
+async function readRegularSnapshot(path, maxBytes) {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
   if (O_NOFOLLOW === undefined || O_NONBLOCK === undefined) return undefined;
   let timer;
@@ -17,19 +56,16 @@ export async function readInstructionSnapshot(path) {
   const snapshot = async () => {
     try {
       const before = await fs.lstat(path, { bigint: true });
-      if (expired || !before.isFile() || before.size > 524288n) return undefined;
+      if (expired || !before.isFile() || before.size > maxBytes) return undefined;
       const file = await fs.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
       try {
-        const sameSnapshot = (stat) => stat.isFile() &&
-          stat.dev === before.dev && stat.ino === before.ino && stat.size === before.size &&
-          stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs;
-        if (expired || !sameSnapshot(await file.stat({ bigint: true }))) return undefined;
+        if (expired || !sameSnapshot(before, await file.stat({ bigint: true }))) return undefined;
         const bytes = Buffer.alloc(Number(before.size) + 1);
         const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
         if (expired || BigInt(bytesRead) !== before.size ||
-            !sameSnapshot(await file.stat({ bigint: true })) ||
-            !sameSnapshot(await fs.lstat(path, { bigint: true }))) return undefined;
-        return bytes.subarray(0, bytesRead);
+            !sameSnapshot(before, await file.stat({ bigint: true })) ||
+            !sameSnapshot(before, await fs.lstat(path, { bigint: true }))) return undefined;
+        return { bytes: bytes.subarray(0, bytesRead), stat: before };
       } finally {
         await file.close();
       }
@@ -46,7 +82,11 @@ export async function readInstructionSnapshot(path) {
 
 
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isMain && process.argv[2] === "--probe-lock") {
+  const [, , , path, sessionPid] = process.argv;
+  process.stdout.write(await probeLock(path, sessionPid) + "\n");
+} else if (isMain) {
   const [runner, ...args] = process.argv.slice(2);
   const collectLockVerdict = args[0] === "--source" && args[1] === "compact" && args[2] === "--pi-prerequisite";
   let runnerCode;

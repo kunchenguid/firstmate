@@ -348,6 +348,38 @@ function compactLockInstruction(verdict: CompactLockVerdict): string {
   return "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.\n\n";
 }
 
+function probeCompactLock(): Promise<CompactLockVerdict> {
+  return new Promise<CompactLockVerdict>((done) => {
+    const detached = process.platform !== "win32";
+    const child = spawn(process.execPath, [
+      resolve(extensionDir, "lib/fm-sessionstart-supervisor.mjs"),
+      "--probe-lock", `${state}/.lock`, String(process.pid),
+    ], { detached, stdio: ["ignore", "pipe", "ignore"] });
+    let output = "";
+    const timer = setTimeout(() => {
+      try {
+        if (detached && child.pid) process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch {}
+      child.stdout.destroy();
+      child.unref();
+      done("unavailable");
+    }, 1000);
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      output = (output + chunk).slice(0, 13);
+    });
+    child.once("error", () => {
+      clearTimeout(timer);
+      done("unavailable");
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      const valid = code === 0 && (output === "owned\n" || output === "read-only\n");
+      done(valid ? compactLockVerdict(output) : "unavailable");
+    });
+  });
+}
+
 function runSessionstartHook(generation: SessionstartGeneration): Promise<SessionstartResult> {
   return new Promise((resolveResult) => {
     let settled = false;
@@ -684,7 +716,7 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
         ...data as CompactRefreshState,
         version: 2,
         raw: data.version === 2 && data.agentsBlock === true ? data.raw : "",
-        lockVerdict: verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
+        lockVerdict: verdict === "owned" ? "owned" : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
     return;
@@ -1018,12 +1050,13 @@ export default function (pi: ExtensionAPI) {
         instructionEnd = 0;
       }
     }
-    if (compactRefresh.lockVerdict === "owned" && lockOwnership() !== "owned") {
-      compactRefresh = { ...compactRefresh, lockVerdict: "unavailable" };
-    }
-    const header = compactRefreshPrefix + compactLockInstruction(compactRefresh.lockVerdict);
+    const rendered = compactRefresh;
+    const verdict = await probeCompactLock();
+    if (rendered !== compactRefresh) return undefined;
+    const refresh = verdict === rendered.lockVerdict ? rendered : { ...rendered, raw: "" };
+    const header = compactRefreshPrefix + compactLockInstruction(verdict);
     const pointer = header + compactRefreshPointerBody;
-    const full = fullCompactRefresh(compactRefresh, header);
+    const full = fullCompactRefresh(refresh, header);
     const fullRequestBytes = full === undefined ? Infinity : requestBytes(full);
     const fitsBudget = (bytes: number, availableTokens: number) => bytes <= baseTokens + availableTokens;
     let budget = compactRefreshBudget(pi, compactRefresh, baseTokens, 0, ctx, outputTokens, windowCeiling);
@@ -1043,7 +1076,7 @@ export default function (pi: ExtensionAPI) {
     const fits = (content: string) => fitsBudget(requestBytes(content), availableTokens);
     const bounded = full !== undefined && fitsBudget(fullRequestBytes, budget.availableTokens)
       ? { content: full, deliveredTokens: utf8Bytes(full), omitted: false }
-      : compactRefreshContent(compactRefresh, fits, header, pointer, instructionEnd);
+      : compactRefreshContent(refresh, fits, header, pointer, instructionEnd);
     if (!bounded) {
       warn(ctx,
         `Firstmate SUPPRESSED its entire post-compaction refresh: only ${budget.availableTokens} safe bytes remained ` +
