@@ -58,6 +58,18 @@ try:
         assert requests[-1][1]["chat_template_kwargs"] == {"enable_thinking": False}
         assert requests[-1][1]["model"] == "test-model"
 
+        root_env = {key: value for key, value in os.environ.items()
+                    if key not in ("FM_HOME", "FM_CONFIG_OVERRIDE")}
+        root_env["FM_ROOT_OVERRIDE"] = temp
+        from_root = run("commit-msg", input="diff", env=root_env)
+        assert from_root.returncode == 0, from_root.stderr
+        assert requests[-1][1]["model"] == "test-model"
+        unconfigured_home = Path(temp) / "home"
+        (unconfigured_home / "config").mkdir(parents=True)
+        home_first = run("commit-msg", input="diff",
+                         env={**root_env, "FM_HOME": str(unconfigured_home)})
+        assert home_first.returncode != 0 and str(unconfigured_home) in home_first.stderr, home_first.stderr
+
         repo = Path(temp) / "repo"
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True)

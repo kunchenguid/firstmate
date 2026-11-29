@@ -23,7 +23,7 @@ Start with the directory layout, then use the setting reference for the behavior
 
 `bin/fm-local-llm.py` is optional help for workers drafting a commit message or summarising a test log before reading it in full.
 It does not make implementation or safety decisions, and workers review its output before use.
-Create the private, gitignored `local-llm.json` in the effective config directory, which is `FM_CONFIG_OVERRIDE` when set and `$FM_HOME/config` otherwise:
+Create the private, gitignored `local-llm.json` in the effective config directory, which is `FM_CONFIG_OVERRIDE` when set and otherwise `config/` under the operational home selected as described in [FM_HOME](#fm_home) and [Root and directory overrides](#root-and-directory-overrides):
 
 ```json
 {"base_url":"http://llm-box:8000/v1","model":"nvidia/Qwen3.8-27B-NVFP4"}

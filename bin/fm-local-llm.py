@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Optional local text drafts: commit-msg [--repo PATH] or summarise-log [FILE].
 
-Read config/local-llm.json from FM_CONFIG_OVERRIDE, FM_HOME, or this repo.
+Read config/local-llm.json from FM_CONFIG_OVERRIDE, else the home's config/:
+FM_HOME, FM_ROOT_OVERRIDE, or this repo.
 The JSON file contains base_url and model. No network request is made without it.
 Output is written only after a complete, valid response has been received.
 """
@@ -29,9 +30,9 @@ def fail(reason):
 
 
 def config_path():
-    root = Path(__file__).resolve().parent.parent
-    return Path(os.environ.get("FM_CONFIG_OVERRIDE") or
-                Path(os.environ.get("FM_HOME", root)) / "config") / "local-llm.json"
+    home = (os.environ.get("FM_HOME") or os.environ.get("FM_ROOT_OVERRIDE") or
+            Path(__file__).resolve().parent.parent)
+    return Path(os.environ.get("FM_CONFIG_OVERRIDE") or Path(home) / "config") / "local-llm.json"
 
 
 def load_config():
