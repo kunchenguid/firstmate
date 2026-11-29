@@ -15,6 +15,7 @@ fi
 project="$TMP_ROOT/project"
 mkdir -p "$project/.pi/extensions/lib" "$project/bin" "$project/state"
 cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$project/.pi/extensions/"
+cp "$ROOT"/bin/{fm-session-lock-lib,fm-cursor-lib,fm-omp-process-lib}.sh "$project/bin/"
 cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" \
   "$ROOT/.pi/extensions/lib/fm-sessionstart-supervisor.mjs" "$project/.pi/extensions/lib/"
 
@@ -53,8 +54,33 @@ out=$(EXT="$project/.pi/extensions/fm-primary-turnend-guard.ts" \
   FM_OPERATIONAL_INPUT_SCRIPT="$project/bin/fm-operational-input.sh" \
   node --input-type=module 2>&1 <<'JS'
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, promises as fs } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+const home = process.env.FM_HOME;
+const instructions = join(home, "AGENTS.md");
+const replacement = join(home, "replacement.md");
+await fs.writeFile(instructions, "current instructions\n");
+await fs.writeFile(replacement, "changed instructions\n");
+const { readInstructionSnapshot } = await import(new URL("./lib/fm-sessionstart-supervisor.mjs", pathToFileURL(process.env.EXT)));
+if ((await readInstructionSnapshot(instructions))?.toString() !== "current instructions\n" ||
+    await readInstructionSnapshot(home) !== undefined) {
+  throw new Error("Windows instruction snapshot did not distinguish a regular file from a directory");
+}
+const open = fs.open;
+fs.open = async (path, ...args) => {
+  await fs.rename(path, path + ".old");
+  await fs.rename(replacement, path);
+  return open(path, ...args);
+};
+try {
+  if (await readInstructionSnapshot(instructions) !== undefined) {
+    throw new Error("Windows instruction snapshot accepted a replaced file");
+  }
+} finally {
+  fs.open = open;
+}
 
 const handlers = new Map();
 const pi = {
@@ -117,3 +143,12 @@ status=$?
 expect_code 0 "$status" "native-Windows Pi shell seams"
 [ -z "$out" ] || fail "native-Windows Pi shell seam test printed output: $out"
 pass "Pi session-start, pre-tool, turn-end, and operational-input seams invoke Bash owners on native Windows"
+
+printf 'win:7204\n' > "$project/state/.lock"
+. "$project/bin/fm-session-lock-lib.sh"
+[ "$(fm_session_lock_read_regular "$project/state/.lock")" = win:7204 ] \
+  || fail "native Windows lock snapshot rejected a valid tagged lock"
+if fm_session_lock_read_regular "$project/state" >/dev/null; then
+  fail "native Windows lock snapshot accepted a directory"
+fi
+pass "Pi instruction and lock snapshots accept regular files on native Windows"

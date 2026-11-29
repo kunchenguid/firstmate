@@ -924,14 +924,63 @@ fm_session_lock_anchor_pid() {
 # silently owned with a dead anchor. A missing lock, a malformed lock, a lock
 # held by a harness outside this ancestry under another (or no) session id, or
 # an ancestry that cannot be resolved all fail closed.
-fm_session_lock_owned_by_self() {
-  local state=$1 lock_pid pids
-  lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
-  fm_session_pid_valid "$lock_pid" || return 1
-  pids=$(fm_harness_ancestry_pids) || return 1
+fm_session_lock_read_regular() {
+  node -e '
+    const fs = require("node:fs");
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+    const path = process.argv[1];
+    const deadline = setTimeout(() => process.exit(1), 2000);
+    const same = (a, b) => b.isFile() &&
+      ["dev", "ino", "size", "mtimeNs", "ctimeNs"].every(key => a[key] === b[key]);
+    (async () => {
+      const nativeWindows = process.platform === "win32";
+      if (!nativeWindows && (O_NOFOLLOW === undefined || O_NONBLOCK === undefined)) throw Error();
+      const flags = nativeWindows ? O_RDONLY : O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+      const before = await fs.promises.lstat(path, { bigint: true });
+      if (!before.isFile() || before.size > 32n) throw Error();
+      const file = await fs.promises.open(path, flags);
+      try {
+        const opened = await file.stat({ bigint: true });
+        if (!same(before, opened)) throw Error();
+        const data = Buffer.alloc(33);
+        const { bytesRead } = await file.read(data, 0, data.length, 0);
+        if (BigInt(bytesRead) !== opened.size ||
+            !same(opened, await file.stat({ bigint: true })) ||
+            !same(opened, await fs.promises.lstat(path, { bigint: true }))) throw Error();
+        const owner = data.toString("utf8", 0, bytesRead);
+        if (!/^(?:win:)?[0-9]+\n?(?![\s\S])/.test(owner)) throw Error();
+        process.stdout.write(owner);
+      } finally {
+        await file.close();
+      }
+    })().catch(() => { process.exitCode = 1; }).finally(() => clearTimeout(deadline));
+  ' "$1" 2>/dev/null
+}
+
+fm_session_lock_ownership_status() {
+  local state=$1 lock_pid pids trusted recorded
+  if [ "$#" -ge 2 ]; then
+    lock_pid=$(fm_session_lock_read_regular "$state/.lock") || return 2
+    [ "$lock_pid" = "$2" ] || return 2
+  else
+    lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
+  fi
+  fm_session_pid_valid "$lock_pid" || return 2
+  pids=$(fm_harness_ancestry_pids) || return 2
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0
-  fm_session_lock_same_session "$state" "$pids" || return 1
-  fm_harness_pid_alive "$lock_pid"
+  if trusted=$(fm_session_lock_trusted_session_id "$pids"); then
+    recorded=$(fm_session_lock_recorded_session_id "$state") || return 2
+    if [ "$recorded" = "$trusted" ]; then
+      fm_harness_pid_alive "$lock_pid" && return 0
+      return 2
+    fi
+  fi
+  [ "$#" -ge 2 ] && fm_harness_pid_alive "$lock_pid" || return 2
+  return 1
+}
+
+fm_session_lock_owned_by_self() {
+  fm_session_lock_ownership_status "$@" || return 1
 }
 
 # True when state dir $1 records a lock owner outside this process's contiguous

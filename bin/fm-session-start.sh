@@ -215,11 +215,11 @@
 #             sync, same-home backlog reconciliation, secondmate convergence and
 #             liveness, pending remote handoff retry, X-mode
 #             artifact writes) - and
-#             re-emit the rest. Wake-queue presentation is NOT skipped: queued
-#             records are this turn's work queue, they arrived after startup,
-#             and a session that owns the lock is exactly the session that must
-#             handle and acknowledge them. Lock acquisition still runs, because
-#             ownership must be re-verified rather than assumed: fm-lock.sh
+#             re-emit the rest. Ordinary re-emits still present queued work
+#             for the owning session to handle and acknowledge. Pi compaction
+#             prerequisites skip wake presentation entirely, including full digests
+#             because the refresh may be shortened or dropped. Lock acquisition
+#             still re-verifies ownership: fm-lock.sh
 #             already treats a lock owned through shared ancestry or a trusted
 #             same-session Claude id as its own, so the re-emit proceeds, while
 #             a lock another live session took meanwhile still produces the
@@ -250,9 +250,14 @@ COMPLETION_FILE="$STATE/.session-start-complete"
 AGENTS_BASELINE_FILE="$STATE/.session-start-agents-baseline"
 
 REEMIT=0
+PI_COMPACT_PREREQUISITE=0
 SESSION_SOURCE=
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --pi-compact-prerequisite)
+      PI_COMPACT_PREREQUISITE=1
+      shift
+      ;;
     --reemit)
       REEMIT=1
       shift
@@ -282,6 +287,14 @@ done
 # names the stage it is entering, and the parent reports every stage at or after
 # that one as never emitted. Keep it in the exact order the digest prints.
 SESSION_START_STAGES='lock role bootstrap wake-queue supervision-instructions read-once fleet-state network-checks context next-step'
+FM_SESSIONSTART_COMPACT_LOCK_METADATA=0
+if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+  export FM_SESSIONSTART_COMPACT_LOCK_METADATA=1
+  SESSION_START_STAGES=${SESSION_START_STAGES/wake-queue/wake-recovery}
+  present_wakes=0
+else
+  present_wakes=1
+fi
 
 stage() {  # <stage-name>: breadcrumb for the parent's truncation banner
   [ -n "${FM_SESSION_START_STAGE_FILE:-}" ] || return 0
@@ -306,25 +319,13 @@ if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
     # is lost, so the child still runs bounded.
     SESSION_START_STAGE_FILE=/dev/null
   fi
-  if [ "$REEMIT" -eq 1 ]; then
-    if [ -n "$SESSION_SOURCE" ]; then
-      fm_run_timed "$SESSION_START_BUDGET" \
-        env FM_SESSION_START_STAGE_FILE="$SESSION_START_STAGE_FILE" \
-        "$SCRIPT_DIR/fm-session-start.sh" --reemit --source "$SESSION_SOURCE"
-    else
-      fm_run_timed "$SESSION_START_BUDGET" \
-        env FM_SESSION_START_STAGE_FILE="$SESSION_START_STAGE_FILE" \
-        "$SCRIPT_DIR/fm-session-start.sh" --reemit
-    fi
-  elif [ -n "$SESSION_SOURCE" ]; then
-    fm_run_timed "$SESSION_START_BUDGET" \
-      env FM_SESSION_START_STAGE_FILE="$SESSION_START_STAGE_FILE" \
-      "$SCRIPT_DIR/fm-session-start.sh" --source "$SESSION_SOURCE"
-  else
-    fm_run_timed "$SESSION_START_BUDGET" \
-      env FM_SESSION_START_STAGE_FILE="$SESSION_START_STAGE_FILE" \
-      "$SCRIPT_DIR/fm-session-start.sh"
-  fi
+  digest_args=()
+  [ "$REEMIT" -eq 0 ] || digest_args+=(--reemit)
+  [ -z "$SESSION_SOURCE" ] || digest_args+=(--source "$SESSION_SOURCE")
+  [ "$PI_COMPACT_PREREQUISITE" -eq 0 ] || digest_args+=(--pi-compact-prerequisite)
+  fm_run_timed "$SESSION_START_BUDGET" \
+    env FM_SESSION_START_STAGE_FILE="$SESSION_START_STAGE_FILE" \
+    "$SCRIPT_DIR/fm-session-start.sh" ${digest_args[@]+"${digest_args[@]}"}
   SESSION_START_RC=$?
   # ANY nonzero child exit is a truncation: the banner contract promises that
   # a stage that cannot print is named. Exit 124 is the bound firing; any
@@ -360,6 +361,10 @@ if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
     printf '%s\n' "$BAR"
   fi
   rm -f "$SESSION_START_STAGE_FILE" 2>/dev/null || true
+  if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+    [ "$SESSION_START_RC" -ne 3 ] || exit 1
+    exit "$SESSION_START_RC"
+  fi
   exit 0
 fi
 
@@ -375,6 +380,8 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-trace-context-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-tangle-lib.sh
+. "$SCRIPT_DIR/fm-tangle-lib.sh"
 # shellcheck source=bin/fm-line-cap-lib.sh
 . "$SCRIPT_DIR/fm-line-cap-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh
@@ -656,6 +663,33 @@ agents_refresh_required() {  # <rebuilding-session-pid>
 
 print_agents_refresh_if_required() {  # <rebuilding-session-pid>
   local lock_pid=$1
+  if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+    if ! node --input-type=module -e '
+      import { writeSync } from "node:fs";
+      import { createHash } from "node:crypto";
+      import { pathToFileURL } from "node:url";
+      const { readInstructionSnapshot } = await import(pathToFileURL(process.argv[2]).href);
+      const bytes = await readInstructionSnapshot(process.argv[1]);
+      if (!bytes?.length) process.exit(1);
+      process.stdout.write("\n================================================================================\n" +
+        "CURRENT AGENTS.md - INSTRUCTION REFRESH\n" +
+        "================================================================================\n" +
+        "The complete on-disk AGENTS.md below supersedes the instruction copy this session\n" +
+        "started with. Apply it as the current Firstmate instruction contract.\n\n");
+      process.stdout.write(bytes, (error) => {
+        if (error) {
+          process.exitCode = 1;
+          return;
+        }
+        const fingerprint = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+        try { writeSync(4, "agents " + fingerprint + " block\n"); } catch {}
+      });
+    ' "$FM_ROOT/AGENTS.md" "$SCRIPT_DIR/../.pi/extensions/lib/fm-sessionstart-supervisor.mjs" 2>/dev/null; then
+      printf 'agents unavailable\n' 2>/dev/null >&4 || true
+      printf 'Read %s/AGENTS.md completely before fleet action. The current on-disk AGENTS.md supersedes every retained instruction copy.\n' "$FM_ROOT"
+    fi
+    return
+  fi
   agents_refresh_required "$lock_pid" || return 0
   section "CURRENT AGENTS.md - INSTRUCTION REFRESH"
   if [ -f "$FM_ROOT/AGENTS.md" ]; then
@@ -675,7 +709,10 @@ if [ "$REEMIT" -eq 0 ] && [ "$SESSION_SOURCE" = startup ]; then
   AGENTS_START_HASH=$(hash_file_sha256 "$FM_ROOT/AGENTS.md" 2>/dev/null || true)
 fi
 
-if [ "$REEMIT" -eq 1 ]; then
+if [ "$REEMIT" -eq 1 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  section "SESSION START (CONTEXT RE-EMIT) - $FM_HOME"
+  printf 'Durable records follow. Startup sweeps were not repeated.\n'
+elif [ "$REEMIT" -eq 1 ]; then
   # First in the output on purpose: a harness that spills a large hook output
   # delivers only a short head inline (Claude: about 2,000 characters), and
   # CONTEXT prints last, so this cue is the part that must survive the spill.
@@ -688,19 +725,44 @@ if [ "$REEMIT" -eq 1 ]; then
   printf 'reprinted, but the sweeps startup already reconciled - project clone refresh,\n'
   printf 'secondmate convergence and liveness, pending remote handoff\n'
   printf 'retry, X-mode artifact writes, and stale Herdr child cleanup - are NOT repeated.\n'
-  printf 'Queued wakes ARE still drained: they arrived after startup and are this turn work.\n'
+  if [ "$present_wakes" -eq 1 ]; then
+    printf 'Queued wakes ARE still drained: they arrived after startup and are this turn work.\n'
+  fi
 else
   section "SESSION START - $FM_HOME"
 fi
 # --- 1. lock -----------------------------------------------------------
 stage lock
-subsection "LOCK"
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
+  subsection "LOCK"
+fi
 LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
 LOCK_RC=$?
-printf '%s\n' "$LOCK_OUT"
+lock_verdict=read-only
+lock_owner=
+if [ "$LOCK_RC" -eq 0 ]; then
+  lock_verdict=owned
+fi
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  if [ "$lock_verdict" = owned ]; then
+    if ! lock_owner=$(fm_session_lock_read_regular "$STATE/.lock") ||
+      ! fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
+      lock_verdict=unavailable
+    fi
+  fi
+  if [ "$lock_verdict" = owned ]; then
+    printf 'owned %s\n' "$lock_owner" 2>/dev/null >&4 || true
+  else
+    printf '%s\n' "$lock_verdict" 2>/dev/null >&4 || true
+  fi
+else
+  printf '%s\n' "$LOCK_OUT"
+fi
 READ_ONLY=0
-if [ "$LOCK_RC" -ne 0 ]; then
+if [ "$lock_verdict" != owned ]; then
   READ_ONLY=1
+fi
+if [ "$READ_ONLY" -eq 1 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
   BAR='●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
   {
     printf '%s\n' "$BAR"
@@ -715,8 +777,27 @@ if [ "$LOCK_RC" -ne 0 ]; then
     printf '%s\n' "$BAR"
   }
 fi
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  compact_tangle=$(fm_primary_tangle_branch "$FM_ROOT" 2>/dev/null || true)
+  compact_pending=$(fm_wake_actor_pending_count main)
+  compact_tangle_present=0
+  compact_queue_pending=0
+  [ -z "$compact_tangle" ] || compact_tangle_present=1
+  [ "$compact_pending" -eq 0 ] || compact_queue_pending=1
+  printf 'facts tangle=%s queued=%s\n' "$compact_tangle_present" "$compact_queue_pending" 2>/dev/null >&4 || true
+  if [ "$compact_queue_pending" -eq 1 ]; then
+    printf 'Pending main-session wake rows existed at digest render time.\n'
+  fi
+  if [ -n "$compact_tangle" ]; then
+    fm_print_compact_tangle "$compact_tangle" "$(fm_default_branch "$FM_ROOT" || echo main)"
+  fi
+fi
 REBUILDING_SESSION_PID=$(fm_harness_ancestry_pid 2>/dev/null || true)
 print_agents_refresh_if_required "$REBUILDING_SESSION_PID"
+if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+  { exec 9>&4; } 2>/dev/null || true
+  exec 4>&-
+fi
 
 # --- 1b. home role -------------------------------------------------------
 # This home's firstmate-repository role: user/operator unless an explicit
@@ -724,19 +805,19 @@ print_agents_refresh_if_required "$REBUILDING_SESSION_PID"
 # Purely local resolution - no network, no gh call.
 stage role
 subsection "HOME ROLE"
-FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 2>/dev/null \
+FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 9>&- 2>/dev/null \
   || printf 'fm-role: unknown (bin/fm-role.sh report failed)\n'
 
 if [ "$READ_ONLY" -eq 0 ]; then
-  if [ "$REEMIT" -eq 0 ]; then
+  if [ "$REEMIT" -eq 0 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
     rm -f "$COMPLETION_FILE" 2>/dev/null || true
   fi
-  fm_trace_context_session_start "$CONFIG" "$STATE/.trace-context-effective"
+  fm_trace_context_session_start "$CONFIG" "$STATE/.trace-context-effective" 9>&-
   # A full locked start publishes this home's current structured summary.
   # Publication is side-band and best-effort, so it can never change the
   # session-start result. A context re-emit is not another session start.
   if [ "$REEMIT" -eq 0 ]; then
-    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort 9>&- || true
   fi
   # Every network call and the potentially slow inactive-outcome startup scan
   # are launched HERE, detached and bounded, so they run concurrently with the
@@ -747,10 +828,12 @@ if [ "$READ_ONLY" -eq 0 ]; then
   # read-only GitHub-auth probe is owed. A read-only session starts nothing at
   # all: it holds no mutation authority for the sweeps, and it must not spawn,
   # steer, or merge anyway, so it has no action left for an auth verdict to gate.
-  NETWORK_STAGE_LOCKED=1
-  [ "$REEMIT" -eq 0 ] || NETWORK_STAGE_LOCKED=0
-  "$SCRIPT_DIR/fm-startup-network.sh" start \
-    --locked "$NETWORK_STAGE_LOCKED" --harvest-pid $$ >/dev/null 2>&1 || true
+  if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
+    NETWORK_STAGE_LOCKED=1
+    [ "$REEMIT" -eq 0 ] || NETWORK_STAGE_LOCKED=0
+    "$SCRIPT_DIR/fm-startup-network.sh" start \
+      --locked "$NETWORK_STAGE_LOCKED" --harvest-pid $$ >/dev/null 2>&1 || true
+  fi
 fi
 
 # --- 2. bootstrap --------------------------------------------------------
@@ -759,23 +842,54 @@ fi
 # re-block this digest and race the worker's sweeps against themselves.
 stage bootstrap
 subsection "BOOTSTRAP"
+BOOT_RC=0
 if [ "$READ_ONLY" -eq 1 ]; then
-  BOOT_OUT=$(FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_NETWORK=skip \
+  BOOT_OUT=$(exec 9>&-; FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_NETWORK=skip \
     FM_TASKS_AXI_COMPATIBLE="$TASKS_AXI_COMPATIBLE" \
-    FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1)
+    FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1) || BOOT_RC=$?
 elif [ "$REEMIT" -eq 1 ]; then
-  BOOT_OUT=$(FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_LOCKED=1 FM_BOOTSTRAP_NETWORK=skip \
+  BOOT_OUT=$(exec 9>&-; FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_LOCKED=1 FM_BOOTSTRAP_NETWORK=skip \
     FM_TASKS_AXI_COMPATIBLE="$TASKS_AXI_COMPATIBLE" \
-    FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1)
+    FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1) || BOOT_RC=$?
 else
   BOOT_OUT=$(
-    "$SCRIPT_DIR/fm-herdr-session-cleanup.sh" 2>&1 || true
+    "$SCRIPT_DIR/fm-herdr-session-cleanup.sh" 9>&- 2>&1 || true
+    if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+      { exec 4>&9; } 2>/dev/null || true
+    fi
+    exec 9>&-
     FM_BOOTSTRAP_NETWORK=skip FM_TASKS_AXI_COMPATIBLE="$TASKS_AXI_COMPATIBLE" \
       FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" \
       "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1
-  )
+  ) || BOOT_RC=$?
 fi
-if [ -n "$BOOT_OUT" ]; then
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  if [ "$BOOT_RC" -eq 0 ]; then
+    printf 'Bootstrap status was evaluated during digest rendering.\n'
+  else
+    printf 'Bootstrap failed during digest rendering (exit %s).\n' "$BOOT_RC"
+  fi
+  exec 9>&-
+  printf '%s\n' "$BOOT_OUT" | LC_ALL=C awk '
+    /^[[:space:]]*$/ || /^BOOTSTRAP_INFO:/ { next }
+    {
+      if ($0 ~ /^BACKLOG_RECONCILE: (closed_incomplete|retained_incomplete) [A-Za-z0-9_-][A-Za-z0-9._-]*$/) {
+        printf "Backlog cleanup for %s reported %s. Its endpoint or local copy may remain.\n", $3, $2
+      }
+      count++
+      prefix = "(unprefixed)"
+      if (match($0, /^[A-Za-z_][A-Za-z0-9_-]*:/)) {
+        prefix = substr($0, 1, RLENGTH - 1)
+      }
+      if (!seen[prefix]++) {
+        prefixes = prefixes (prefixes == "" ? "" : ", ") prefix
+      }
+    }
+    END {
+      if (count) printf "Bootstrap reported diagnostics needing review (%d lines; prefixes: %s).\n", count, prefixes
+    }
+  '
+elif [ -n "$BOOT_OUT" ]; then
   printf '%s\n' "$BOOT_OUT"
 else
   printf '(silent - all good)\n'
@@ -795,13 +909,23 @@ fi
 # authority, and another session may be actively handling it. It still runs
 # fm-guard.sh directly with non-mutating advisory text, so the same alarms
 # surface without repair commands.
-stage wake-queue
-subsection "WAKE QUEUE"
+if [ "$present_wakes" -eq 1 ]; then
+  stage wake-queue
+  subsection "WAKE QUEUE"
+else
+  stage wake-recovery
+fi
 if [ "$READ_ONLY" -eq 1 ]; then
-  QLEN=0
-  [ -s "$STATE/.wake-queue" ] && QLEN=$(grep -c . "$STATE/.wake-queue" 2>/dev/null || printf '0')
-  printf 'skipped (read-only session) - %s record(s) remain queued because this session lacks verified fleet-lock ownership.\n' "$QLEN"
-  GUARD_OUT=$(FM_GUARD_READ_ONLY=1 "$SCRIPT_DIR/fm-guard.sh" 2>&1)
+  if [ "$present_wakes" -eq 1 ]; then
+    QLEN=0
+    [ -s "$STATE/.wake-queue" ] && QLEN=$(grep -c . "$STATE/.wake-queue" 2>/dev/null || printf '0')
+    if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+      printf '%s record(s) remain queued.\n' "$QLEN"
+    else
+      printf 'skipped (read-only session) - %s record(s) remain queued because this session lacks verified fleet-lock ownership.\n' "$QLEN"
+    fi
+  fi
+  GUARD_OUT=$(FM_GUARD_READ_ONLY=1 FM_GUARD_PRESENT_WATCHER_ALARM="$present_wakes" "$SCRIPT_DIR/fm-guard.sh" 2>&1)
   [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
 else
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-branch-outcome.sh" seed-tail >/dev/null 2>&1 || true
@@ -812,17 +936,24 @@ else
   # other harness stay entirely untouched (captain-decided criterion).
   if [ "$PRIMARY_HARNESS" = pi ] || [ "$PRIMARY_HARNESS" = pi-signed ]; then
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-lease.sh" sweep 2>/dev/null || true
-    BRANCH_REPLAY_OUT=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-      "$SCRIPT_DIR/fm-branch-outcome.sh" startup-replay 2>&1) || BRANCH_REPLAY_OUT=
-    if [ -n "$BRANCH_REPLAY_OUT" ]; then
-      printf '%s\n' "$BRANCH_REPLAY_OUT"
+    if [ "$present_wakes" -eq 1 ]; then
+      BRANCH_REPLAY_OUT=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+        "$SCRIPT_DIR/fm-branch-outcome.sh" startup-replay 2>&1) || BRANCH_REPLAY_OUT=
+      if [ -n "$BRANCH_REPLAY_OUT" ]; then
+        printf '%s\n' "$BRANCH_REPLAY_OUT"
+      fi
     fi
   fi
-  DRAIN_OUT=$("$SCRIPT_DIR/fm-wake-drain.sh" 2>&1)
-  if [ -n "$DRAIN_OUT" ]; then
-    printf '%s\n' "$DRAIN_OUT"
+  if [ "$present_wakes" -eq 1 ]; then
+    DRAIN_OUT=$("$SCRIPT_DIR/fm-wake-drain.sh" 2>&1)
+    if [ -n "$DRAIN_OUT" ]; then
+      printf '%s\n' "$DRAIN_OUT"
+    else
+      printf '(no queued wakes)\n'
+    fi
   else
-    printf '(no queued wakes)\n'
+    GUARD_OUT=$(FM_GUARD_PRESENT_WATCHER_ALARM=0 "$SCRIPT_DIR/fm-guard.sh" 2>&1)
+    [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
   fi
 fi
 
@@ -846,7 +977,11 @@ if [ "$PRIMARY_HARNESS" = pi ] || [ "$PRIMARY_HARNESS" = pi-signed ]; then
   PI_TURNEND_VERSION=$(fm_pi_extension_version "$PI_TURNEND_EXT" || printf '')
   if ! fm_pi_extension_loaded "$PI_WATCH_MARKER" "$PI_WATCH_VERSION" "$PI_LOCK" active \
     || ! fm_pi_extension_loaded "$PI_TURNEND_MARKER" "$PI_TURNEND_VERSION" "$PI_LOCK"; then
-    printf 'PI_WATCH_EXTENSION: not loaded - approve Pi project trust once per clone, then restart %s so %s and %s auto-load for turn-end guard and background wake coverage; use -e %s -e %s only if project hooks are not trusted\n' "$PI_RESTART_COMMAND" "$PI_TURNEND_EXT" "$PI_EXT" "$PI_TURNEND_EXT" "$PI_EXT"
+    if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+      printf 'PI_WATCH_EXTENSION: watcher or turn-end extension was not verified at digest render time.\n'
+    else
+      printf 'PI_WATCH_EXTENSION: not loaded - approve Pi project trust once per clone, then restart %s so %s and %s auto-load for turn-end guard and background wake coverage; use -e %s -e %s only if project hooks are not trusted\n' "$PI_RESTART_COMMAND" "$PI_TURNEND_EXT" "$PI_EXT" "$PI_TURNEND_EXT" "$PI_EXT"
+    fi
   fi
 fi
 # omp (Oh My Pi) has no project-trust gate: it auto-discovers <cwd>/.omp/extensions
@@ -880,12 +1015,17 @@ if [ "$PRIMARY_HARNESS" = omp ]; then
     fi
   fi
 fi
-"$SCRIPT_DIR/fm-supervision-instructions.sh" \
-  --harness "$PRIMARY_HARNESS" \
-  --read-only "$READ_ONLY" \
-  --afk "$AFK_PRESENT" \
-  --afk-mode "$AFK_MODE" \
-  --x-mode "$X_MODE_PRESENT"
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  "$SCRIPT_DIR/fm-supervision-instructions.sh" --harness "$PRIMARY_HARNESS" --read-only "$READ_ONLY" \
+    --afk "$AFK_PRESENT" --afk-mode "$AFK_MODE" --x-mode "$X_MODE_PRESENT" >/dev/null 2>&1
+else
+  "$SCRIPT_DIR/fm-supervision-instructions.sh" \
+    --harness "$PRIMARY_HARNESS" \
+    --read-only "$READ_ONLY" \
+    --afk "$AFK_PRESENT" \
+    --afk-mode "$AFK_MODE" \
+    --x-mode "$X_MODE_PRESENT"
+fi
 
 # --- 5. read-once contract -------------------------------------------------
 # Ahead of the two digests it governs, not after them: a truncated tail is
@@ -894,6 +1034,7 @@ fi
 # arrives BEFORE its subject, it also names the one condition that voids it -
 # a stage that never ran, which the truncation banner names by stage.
 stage read-once
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
 section "READ-ONCE CONTRACT"
 cat <<'EOF'
 Everything below is printed in full for this session start: every state/*.meta,
@@ -919,6 +1060,7 @@ Go to a source directly only when:
   - or a context re-emit opened with a read cue because the
     harness cut the digest short.
 EOF
+fi
 
 # --- 6. fleet-state digest ---------------------------------------------
 # Before CONTEXT: see this file's ORDERING note. Live fleet identity is what a
@@ -983,7 +1125,19 @@ subsection "AFK"
 # still marks a running daemon on the harnesses that launch one.
 # A quiet record (bin/fm-afk-contract.sh mode) is a present captain: it holds
 # nothing for a return.
-if [ -f "$STATE/.afk-contract" ]; then
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  if [ -f "$STATE/.afk-contract" ] || [ -e "$STATE/.afk" ]; then
+    daemon_flag=absent
+    [ ! -e "$STATE/.afk" ] || daemon_flag=present
+    recorded_posture=$AFK_MODE
+    if [ -f "$STATE/.afk-contract" ]; then
+      recorded_posture=$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null || printf unknown)
+    fi
+    printf 'Recorded posture: %s; daemon marker: %s.\n' "$recorded_posture" "$daemon_flag"
+  else
+    printf 'absent\n'
+  fi
+elif [ -f "$STATE/.afk-contract" ]; then
   if [ "$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = quiet ]; then
     printf 'present - quiet mode recorded at %s (the captain is present and nothing is held for a return: requested actions proceed under ordinary attended authority; only an explicit /quiet off exits it)' \
       "$("$SCRIPT_DIR/fm-afk-contract.sh" field entered 2>/dev/null || printf unknown)"
@@ -1017,14 +1171,18 @@ fi
 # subsection, and never reaches fm-public-followup.sh.
 if fm_pf_relay_active "$FM_HOME" \
   && { fm_pf_has_registrations "$STATE" || fm_pf_has_events "$STATE"; }; then
-  PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || PUBLIC_FOLLOWUP=
-  if [ -n "$PUBLIC_FOLLOWUP" ]; then
-    subsection "Public commitments"
-    printf '%s\n' "$PUBLIC_FOLLOWUP"
-    printf '\nEach line is a public loop this home still holds: a reply still owed, or an open loop with nothing owed.\n'
-    printf 'Reconcile terminal results with %s/bin/fm-public-followup.sh consume, then deliver a ready one with\n' "$FM_ROOT"
-    printf '%s/bin/fm-public-followup.sh deliver <id>. Hand a delivered loop on with rechain, or close it with\n' "$FM_ROOT"
-    printf '%s/bin/fm-public-followup.sh retire <id> --reason "...". Load fmx-respond for the procedure.\n' "$FM_ROOT"
+  if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+    "$SCRIPT_DIR/fm-public-followup.sh" pending --facts 2>/dev/null || true
+  else
+    PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || PUBLIC_FOLLOWUP=
+    if [ -n "$PUBLIC_FOLLOWUP" ]; then
+      subsection "Public commitments"
+      printf '%s\n' "$PUBLIC_FOLLOWUP"
+      printf '\nEach line is a public loop this home still holds: a reply still owed, or an open loop with nothing owed.\n'
+      printf 'Reconcile terminal results with %s/bin/fm-public-followup.sh consume, then deliver a ready one with\n' "$FM_ROOT"
+      printf '%s/bin/fm-public-followup.sh deliver <id>. Hand a delivered loop on with rechain, or close it with\n' "$FM_ROOT"
+      printf '%s/bin/fm-public-followup.sh retire <id> --reason "...". Load fmx-respond for the procedure.\n' "$FM_ROOT"
+    fi
   fi
 fi
 
@@ -1038,7 +1196,9 @@ fi
 # printed, and whatever it has not is named as not yet confirmed.
 stage network-checks
 section "NETWORK CHECKS"
-if [ "$READ_ONLY" -eq 1 ]; then
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  printf 'Network checks are outside this context refresh.\n'
+elif [ "$READ_ONLY" -eq 1 ]; then
   printf 'skipped (read-only session) - GitHub authentication, project clone refresh,\n'
   printf 'secondmate liveness and convergence, and pending handoff delivery were not run.\n'
   printf 'They need the fleet lock, and this session must not spawn, steer, or merge, so it\n'
@@ -1059,14 +1219,16 @@ print_file_or_absent "$DATA/secondmates.md" "data/secondmates.md"
 print_file_or_absent "$DATA/captain.md" "data/captain.md"
 print_file_or_absent "$DATA/captain-shared.md" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)"
 print_file_or_absent "$DATA/learnings.md" "data/learnings.md"
-if [ -e "$CONFIG/pr-follow" ]; then
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ] && [ -e "$CONFIG/pr-follow" ]; then
   printf 'PR following is enabled: for follow or unfollow requests, read %s/docs/configuration.md (Explicit PR follows).\n' "$FM_ROOT"
 fi
 
 # --- 9. closing reminder -----------------------------------------------
 stage next-step
 section "NEXT STEP"
-if [ "$READ_ONLY" -eq 1 ]; then
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  :
+elif [ "$READ_ONLY" -eq 1 ]; then
   cat <<'EOF'
 This session did not acquire the fleet lock. Stay read-only: do not arm,
 drain, spawn, steer, merge, or repair fleet state from here. Only a session
@@ -1102,12 +1264,14 @@ This script never starts supervision itself.
 
 EOF
 fi
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
 cat <<'EOF'
 The digest above is complete for this session start. The READ-ONCE CONTRACT
 section near the top of it governs what may still be read from disk.
 EOF
+fi
 
-if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
+if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
   COMPLETION_RECORDED=0
   COMPLETION_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$COMPLETION_PID" || COMPLETION_PID=

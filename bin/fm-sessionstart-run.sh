@@ -101,11 +101,17 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || stand_down
 
 session_start_completed() {
   local lock_pid completion_pid
-  [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] || return 1
-  [ -f "$COMPLETION_FILE" ] && [ ! -L "$COMPLETION_FILE" ] || return 1
-  fm_session_lock_owned_by_self "$STATE" || return 1
-  lock_pid=$(cat "$STATE/.lock" 2>/dev/null) || return 1
-  completion_pid=$(cat "$COMPLETION_FILE" 2>/dev/null) || return 1
+  if [ "$PI_PREREQUISITE" = 1 ] && [ "$SOURCE" = compact ]; then
+    completion_pid=$(fm_session_lock_read_regular "$COMPLETION_FILE") || return 1
+    lock_pid=$(fm_session_lock_read_regular "$STATE/.lock") || return 1
+    fm_session_lock_owned_by_self "$STATE" "$lock_pid" || return 1
+  else
+    [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] || return 1
+    [ -f "$COMPLETION_FILE" ] && [ ! -L "$COMPLETION_FILE" ] || return 1
+    fm_session_lock_owned_by_self "$STATE" || return 1
+    lock_pid=$(cat "$STATE/.lock" 2>/dev/null) || return 1
+    completion_pid=$(cat "$COMPLETION_FILE" 2>/dev/null) || return 1
+  fi
   fm_session_pid_valid "$lock_pid" || return 1
   [ "$completion_pid" = "$lock_pid" ]
 }
@@ -142,11 +148,14 @@ case "$SOURCE" in
     exec "$SCRIPT_DIR/fm-sessionstart-nudge.sh"
     ;;
   clear|compact)
+    digest_args=(--source "$SOURCE")
     if session_start_completed; then
-      "$SCRIPT_DIR/fm-session-start.sh" --reemit --source "$SOURCE" || true
-    else
-      "$SCRIPT_DIR/fm-session-start.sh" --source "$SOURCE" || true
+      digest_args=(--reemit "${digest_args[@]}")
     fi
+    if [ "$PI_PREREQUISITE" = 1 ] && [ "$SOURCE" = compact ]; then
+      exec "$SCRIPT_DIR/fm-session-start.sh" --pi-compact-prerequisite "${digest_args[@]}"
+    fi
+    "$SCRIPT_DIR/fm-session-start.sh" "${digest_args[@]}" || true
     ;;
   *)
     "$SCRIPT_DIR/fm-session-start.sh" --source "$SOURCE" || true

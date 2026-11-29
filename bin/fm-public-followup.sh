@@ -858,8 +858,28 @@ print_open_loop() {
   printf '  -> bind the follow-on with rechain, or close the loop with retire %s --reason ...\n' "$id"
 }
 
+print_pending_fact() {
+  local id=$1 state=$2 request=$3 request_json=null
+  fm_pf_slug_valid "$id" || return 0
+  if fm_pf_slug_valid "$request"; then
+    request_json=\"$request\"
+  fi
+  printf 'PUBLIC_FOLLOWUP: {"state":"%s","id":"%s","requestId":%s}\n' "$state" "$id" "$request_json"
+}
+
+print_pending_events() {
+  fm_pf_has_events "$STATE" || return 0
+  if [ "$1" -eq 1 ]; then
+    printf 'PUBLIC_FOLLOWUP: {"terminalResultsPending":true}\n'
+  else
+    printf 'unconsumed terminal results are waiting; run %s/bin/fm-public-followup.sh consume\n' "$FM_ROOT"
+  fi
+}
+
 cmd_pending() {
   gate_or_exit
+  local facts=0 fact_state
+  case "${1:-}" in --facts) facts=1 ;; "") ;; *) die "unknown pending argument: $1" ;; esac
 
   local listing id payload delivery task_state summary platform request expires printed=0 loop_state settled stamp_rc
   # An unreadable backlog with registrations present is exactly the silence this
@@ -875,6 +895,16 @@ cmd_pending() {
           and (.public_followup | type == "object")
           and (.state | type == "string"))
       ' >/dev/null 2>&1; then
+    if [ "$facts" -eq 1 ]; then
+      while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        fact_state=unknown
+        [ "$(fm_pf_registry_loop_state "$STATE" "$id")" != delivered ] || fact_state=delivered
+        print_pending_fact "$id" "$fact_state" "$(fm_pf_registry_get "$STATE" "$id" request_id)"
+      done < <(fm_pf_registry_ids "$STATE")
+      print_pending_events "$facts"
+      return 0
+    fi
     if fm_pf_has_registrations "$STATE"; then
       printf 'cannot read this home'\''s public commitments through tasks-axi; %s registration(s) are still recorded under state/%s/registry\n' \
         "$(fm_pf_registry_ids "$STATE" | grep -c . || true)" "$FM_PF_DIRNAME"
@@ -900,6 +930,14 @@ cmd_pending() {
         || [ "$delivery" = 'posted' ] || [ "$delivery" = 'waived' ] \
         || [ "$loop_state" = delivered ]; then
       settled=1
+    fi
+    if [ "$facts" -eq 1 ]; then
+      fact_state=open
+      [ "$settled" -eq 0 ] || fact_state=delivered
+      request=$(fm_pf_registry_get "$STATE" "$id" request_id)
+      [ -n "$request" ] || request=$(pf_field "$payload" '.public_followup.request.request_id')
+      print_pending_fact "$id" "$fact_state" "$request"
+      continue
     fi
     if [ "$settled" -eq 1 ]; then
       if [ "$loop_state" != delivered ]; then
@@ -938,10 +976,7 @@ EOF
 
   # Events that arrived while no agent was present are actionable on their own,
   # so surface them even when every registration currently looks settled.
-  if fm_pf_has_events "$STATE"; then
-    printf 'unconsumed terminal results are waiting; run %s/bin/fm-public-followup.sh consume\n' "$FM_ROOT"
-    printed=1
-  fi
+  print_pending_events "$facts"
   [ "$printed" -eq 1 ] || exit 0
 }
 

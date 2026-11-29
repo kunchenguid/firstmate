@@ -91,7 +91,8 @@ The full digest updates the completion record in this order:
 2. It clears the completion record.
 3. It republishes the lock owner's pid only after every stage completes.
 
-So `clear` or `compact` cannot skip startup sweeps after a truncated run.
+So `clear` or `compact` cannot use the re-emit path after a truncated run.
+The [Pi compaction prerequisite](#pi-compaction-delivery) has its own exclusions even on the full-digest path.
 
 `bin/fm-lock.sh` treats a lock as this session's own when it is owned through either of these:
 
@@ -279,12 +280,13 @@ The extension maps Pi events onto wrapper sources:
 
 Setup-created entries such as `--name` are not restoration evidence.
 
-Each mapped session generation starts one native prerequisite.
+Each mapped `session_start` generation starts one native prerequisite.
 `before_agent_start` awaits its matching result and returns one persistent context message before the first provider call.
+Compaction uses the separate [Pi compaction delivery](#pi-compaction-delivery) path.
 
 #### Pi message delivery
 
-Pi is the only adapter that injects a message rather than hook stdout.
+Pi is the only adapter that injects a message or ephemeral context rather than hook stdout.
 So whatever it injects must carry operational provenance, or the Ahoy skill would have to guess whether it was captain-authored.
 
 For `session_start`, the extension does the following:
@@ -302,15 +304,66 @@ So native and manual startup never run concurrently.
 An intentional gate or non-primary stand-down returns no message.
 Context-preserving sources retain their existing silent result when the current process already holds the lock.
 
-Manual and automatic compaction retain the existing persistent delivery path, because an automatic retry may have no new `before_agent_start`.
-That path still shares the same generation cancellation and exactly-once claim.
-
 The extension encodes an unencoded digest or fallback as `session-start` operational input and leaves an already-encoded nudge alone.
 
 #### Pi delivery size limit
 
 The extension streams the hook to completion and retains at most 512 KiB for message delivery.
 Whenever the digest is incomplete, this approved containment keeps the prefix and appends a loud `PI SESSION-START DELIVERY TRUNCATED` marker with direct-inspection guidance.
+
+#### Pi compaction delivery
+
+Compaction shares that same generation ownership and cancellation - a stale or superseded compaction cannot deliver - but is deliberately different from startup delivery: a persistent full custom message would refill the context Pi just reduced and would itself enter a later summarization span, and an automatic retry may have no new `before_agent_start` to await.
+The extension captures the active compaction reserve from `session_before_compact`, runs the ordinary `compact` source through the same generation machinery, and stores its bounded output as a custom entry that does not participate in model context, never through an optionless `sendMessage`.
+An intentionally ineligible or cancelled result clears the refresh and writes no refresh entry; an eligible failed or empty digest retains a fallback pointer and emits a warning.
+Every Pi compaction prerequisite, including a full digest, skips wake draining and presentation, startup network checks, and publishing the startup completion record.
+Queued wakes, unread status, open decisions, and branch-outcome replay remain pending for ordinary startup or a drain.
+Branch-outcome tail seeding, Pi lease sweeping, and watcher-health checks still run.
+Pi compaction preflight propagates the timed digest child’s failure so partial output uses the fallback.
+Only Pi compaction preflight opens a separate channel for the fleet lock verdict. The refresh saves whether ownership was verified, refused, or unavailable. Truncated and pointer-only delivery preserve a refusal or require ownership verification before any fleet mutation when the verdict is unavailable.
+The digest renderer fingerprints the same AGENTS.md bytes it uses for the refresh and reports that SHA-256 fingerprint separately from the digest text. Each delivery checks that fingerprint against the current file, including in the session that generated it. A missing or changed fingerprint limits delivery to the bounded pointer. The compact renderer keeps ownership prose out of the saved digest. Live and restored delivery use one bounded subprocess to snapshot the instruction file and apply the canonical harness ownership rule. Entries saved before ownership prose was removed use the bounded pointer. Queued work and tangle presence are saved as structured facts. Full and pointer refreshes use the current verdict to generate wake and repair guidance, even when multiple requests encounter stale instructions. The subprocess completes the canonical ownership probe, then checks the lock identity and the AGENTS.md identity and fingerprint synchronously. Immediately before returning, it checks the same lock identity again. That second lock check defines the snapshot return boundary. A mismatch, unreadable or non-regular state, or a timeout at that boundary makes ownership unavailable and rules out raw digest delivery. The provider hook awaits the IPC hand-back and assembles the request from the returned snapshot. State can change during the hand-back or before the provider sends the request.
+Incomplete backlog cleanup outcomes are saved with their task labels and included in every delivery form. If the verdict, pointer, and cleanup diagnostics exceed the budget, the extension suppresses the refresh and warns the operator.
+If saving the refresh entry fails, the extension suppresses the refresh and warns the operator.
+The extension generates the refresh once per compaction and reuses it ephemerally for later prompts, tool continuations, and overflow retries.
+Delivery neither queues a continuation nor accumulates in session history.
+The selected model's context window sets the outer budget.
+The extension reserves the larger of Pi's effective compaction reserve and the request's output allowance, using the selected model's maximum output when the request allowance is unavailable.
+Provider requests that reference server-held history omit the refresh because that history is unavailable to the budget.
+Anthropic requests with declared fallbacks use the smallest verified destination window.
+Pi's cache-warming decision hook stops replays while a refresh is active because it cannot identify the exact bounded refresh from the original request.
+For supported payload formats, the extension replaces a request-local slot at `before_provider_request` using the prompt, messages, and tool declarations visible to that handler.
+Provider handlers that run afterward can still change the payload beyond that measurement.
+Earlier third-party handlers can relocate or copy the staged marker outside the supported adapter transforms.
+The extension strips displaced markers, preserves other provider-visible payload in those messages, and inserts the refresh only at user priority.
+Adapters without a measurable finalized payload suppress the refresh and report that the budget is unavailable.
+The base budget recursively sums the raw UTF-8 bytes of keys and values in the rebuilt provider-visible messages, the effective system prompt, and active tool definitions after marker removal.
+This includes system sections, structured tool arguments and results, and every occurrence of a tool declaration, including inline `tools`, Pi `toolsAdded`, and Anthropic `tool_addition` blocks.
+Unknown message fields count toward the budget.
+Wrapped and Pi Messages payloads exclude the [explicit list of Pi message metadata fields](../.pi/extensions/fm-primary-turnend-guard.ts), such as local details, usage, timestamps, routing bookkeeping, and diagnostics.
+Output-only metadata, response schemas, JSON wire serialization, adapter or SDK key renaming after the hook (such as Mistral mapping `toolCallId` to `tool_call_id`), and provider-side chat templates are outside the measurement.
+The refresh uses the same byte measure.
+After accounting for the base and the separate reserve, Pi sends a full refresh, a truncated refresh, or the pointer according to the remaining space, with no fixed slack.
+Pi suppresses delivery and warns the operator when mandatory content cannot fit.
+The extension suppresses refreshes when the routed model window cannot be established.
+On Pi versions without a settings API, the extension uses the larger of the saved reserve and Pi's default.
+The extension sizes each delivered refresh against a UTF-8 byte count, a valid upper bound on its token count since every token encodes at least one byte.
+Pi rebuilds the request messages from session entries each time.
+The saved refresh entry stays outside that transcript, so the budget does not subtract prior deliveries from provider usage.
+Netting one back out would need a lower bound on that delivery's token count, and no fixed bytes-per-token divisor is safe across tokenizers, since a single token can encode arbitrarily many bytes.
+
+This bound is a deliberate conservative over-reservation, not an authoritative measurement, because Pi does not expose the measurement it would need.
+Verified against Pi 0.84.3 and again against Pi 1.4.0: there is no per-entry or per-content token count in the extension surface, the session format, or the documented API.
+The exported `estimateTokens` is a `chars / 4` heuristic rather than a tokenizer, and `ctx.getContextUsage()` is itself partly estimated, using the last assistant usage plus that same heuristic for trailing messages.
+Authoritative token figures exist only as per-request provider `Usage` totals, which cannot be attributed to one injected entry.
+Because base context is counted in bytes while the model's limit is counted in tokens, the reservation typically overshoots real token usage by several times, so the refresh is smaller than strictly necessary and can shrink as a session fills.
+That trade is accepted deliberately: over-reserving is safe, and under-reserving would put the session back over the model limit.
+
+Because that shrinkage is the accepted cost, it is never silent: every truncation or suppression of the refresh reports what was withheld and why, naming the delivered and available byte counts, the reserved base context, and where the omitted instructions remain readable.
+Reports go to the Pi UI when available and to stderr otherwise.
+The report is keyed on those measured figures rather than on the kind of degradation, so a budget that keeps shrinking keeps reporting instead of falling silent after the first notice.
+If the digest does not fit, the retained prefix ends with model-readable omission accounting and directs the model to the current `AGENTS.md` plus the named durable sources instead of silently dropping current instructions.
+Tree navigation, reload, resume, and fork restore only an explicit valid non-context refresh entry after the branch's latest compaction, without making the digest summarizable user content.
+If no such entry exists, they inject no compaction refresh rather than synthesizing a fallback that could bypass an intentional stand-down.
 
 ### OpenCode
 
@@ -472,7 +525,9 @@ That mode proves both an immediate prompt and a completed-before-prompt control 
 
 Cursor uses the separate primary live guard named in [Cursor tests](#cursor-tests) because its source-free `sessionStart` and stop-hook park are validated together.
 
-`tests/fm-sessionstart-instruction-refresh-live-e2e.test.sh` is the separate opt-in real-Pi guard for a post-start AGENTS.md update followed by compaction.
+`tests/fm-sessionstart-instruction-refresh-live-e2e.test.sh` is the separate opt-in authenticated real-Pi guard for a post-start AGENTS.md update followed by compaction.
+
+`tests/fm-pi-compaction-context.test.sh` is the credential-free real-Pi/local-provider guard for near-limit automatic and manual compaction, bounded large-digest delivery, hard-limit controls, current-instruction refresh, and independence from guard or watcher activity.
 
 ### Guard, monitoring, and away-mode tests
 

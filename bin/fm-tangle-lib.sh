@@ -51,3 +51,7 @@ fm_primary_tangle_branch() {
   printf '%s\n' "$cur"
   return 0
 }
+
+fm_print_compact_tangle() {
+  printf 'TANGLE: At digest render time the primary checkout was on feature branch %s (expected %s). Its current state requires rechecking.\n' "$1" "$2"
+}

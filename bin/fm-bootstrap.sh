@@ -863,7 +863,11 @@ secondmate_handoff_detect() {
       continue
     fi
     count=$(awk '/^- \[[ x]\] / { count++ } END { print count + 0 }' "$outbox" 2>/dev/null || printf unknown)
-    echo "SECONDMATE_HANDOFF: secondmate $id: pending delivery: $count item(s)"
+    if [ "$count" = 0 ]; then
+      bootstrap_success_fact SECONDMATE_HANDOFF "secondmate $id: pending delivery: 0 item(s)"
+    else
+      echo "SECONDMATE_HANDOFF: secondmate $id: pending delivery: $count item(s)"
+    fi
   done
 }
 
@@ -1002,6 +1006,14 @@ tasks_axi_requirement() {
   missing=$(fm_tasks_axi_missing_capabilities)
   [ -z "$missing" ] || req="$req with $missing"
   printf '%s' "$req"
+}
+
+bootstrap_success_fact() {
+  local prefix=$1
+  if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+    prefix=BOOTSTRAP_INFO
+  fi
+  printf '%s: %s\n' "$prefix" "$2"
 }
 
 x_mode_write_if_changed() {
@@ -1160,7 +1172,7 @@ EOF
 )
   x_mode_write_if_changed "$cadence" "$cadence_body" 600 || { fmx_arm_failed; return 0; }
 
-  echo "FMX: X mode on - relay poll armed via state/x-watch.check.sh; 30s watcher cadence in config/x-mode.env"
+  bootstrap_success_fact FMX "X mode on - relay poll armed via state/x-watch.check.sh; 30s watcher cadence in config/x-mode.env"
 }
 
 crew_dispatch_validate() {
@@ -1364,13 +1376,23 @@ backlog_record_reconcile() {
           echo "BOOTSTRAP_INFO: closed the backlog item for $label that an interrupted cleanup left open"
           ;;
         closed_incomplete)
-          echo "BOOTSTRAP_INFO: closed the backlog item for $label after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
+          if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+            printf 'cleanup %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label" 2>/dev/null >&4 || true
+            printf 'BACKLOG_RECONCILE: %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label"
+          else
+            echo "BOOTSTRAP_INFO: closed the backlog item for $label after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
+          fi
           ;;
         retained)
           echo "BOOTSTRAP_INFO: kept the captain call for $label open with its deliverable recorded after an interrupted cleanup"
           ;;
         retained_incomplete)
-          echo "BOOTSTRAP_INFO: kept the captain call for $label open with its deliverable recorded after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
+          if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+            printf 'cleanup %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label" 2>/dev/null >&4 || true
+            printf 'BACKLOG_RECONCILE: %s %s\n' "$FM_BACKLOG_CLOSE_REPLAY_RESULT" "$label"
+          else
+            echo "BOOTSTRAP_INFO: kept the captain call for $label open with its deliverable recorded after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
+          fi
           ;;
         answered)
           echo "BOOTSTRAP_INFO: finished the interrupted cleanup for $label; the captain had already answered its call"
@@ -1531,6 +1553,10 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ] && local_phase; then
   fi
 fi
 
+if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+  exec 4>&-
+fi
+
 # Local detection: presence, version floors, and configuration. Nothing here
 # leaves this machine, so it stays on the session-start critical path.
 detect_local_tools() {
@@ -1661,7 +1687,7 @@ treehouse_pool_report() {
         ;;
     esac
   done
-  [ "$pool_count" -eq 0 ] || echo "TREEHOUSE_POOL_REPORT: scanned $pool_count pools under $root"
+  [ "$pool_count" -eq 0 ] || bootstrap_success_fact TREEHOUSE_POOL_REPORT "scanned $pool_count pools under $root"
   rm -f "$records"
 }
 
@@ -1677,7 +1703,9 @@ detect_local_config() {
   tangle_branch=$(fm_primary_tangle_branch "$FM_ROOT" 2>/dev/null || true)
   if [ -n "$tangle_branch" ]; then
     tangle_default=$(fm_default_branch "$FM_ROOT" 2>/dev/null || echo main)
-    if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" = 1 ] && [ "${FM_BOOTSTRAP_LOCKED:-0}" != 1 ]; then
+    if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+      fm_print_compact_tangle "$tangle_branch" "$tangle_default"
+    elif [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" = 1 ] && [ "${FM_BOOTSTRAP_LOCKED:-0}" != 1 ]; then
       echo "TANGLE: primary checkout on feature branch '$tangle_branch' (expected '$tangle_default'); the work is safe on that ref - read-only session must leave restore work to the session holding the fleet lock"
     else
       echo "TANGLE: primary checkout on feature branch '$tangle_branch' (expected '$tangle_default'); the work is safe on that ref - restore the primary with: git -C $FM_ROOT checkout $tangle_default, then re-validate the branch in a proper worktree"
