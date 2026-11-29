@@ -1037,7 +1037,7 @@ test_release_waits_for_a_confirmed_stopped_agent_and_a_free_control_lock() {
 
   sleep 3; rm -f "$w"/state/.review-park-report-*
   rm -f "$w/rex.unreadable"
-  ( # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+  ( # shellcheck source=/dev/null
     . "$ROOT/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$w/state/.control-lane.lock" && sleep 20 ) &
   holder=$!
   for _ in $(seq 1 50); do [ -e "$w/state/.control-lane.lock" ] && break; sleep 0.1; done
@@ -1067,7 +1067,7 @@ test_park_keeps_the_copy_when_the_agent_is_relaunched_or_the_control_lock_is_bus
   w=$(release_world park-guard-busy "$GH_URL")
   old=$(fm_meta_get_test "$w" worktree)
   gh_fixture "$w/gh.1.json"
-  ( # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+  ( # shellcheck source=/dev/null
     . "$ROOT/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$w/state/.control-lane.lock" && sleep 20 ) &
   holder=$!
   for _ in $(seq 1 50); do [ -e "$w/state/.control-lane.lock" ] && break; sleep 0.1; done
