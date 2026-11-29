@@ -63,7 +63,7 @@
 #          directly to redo the stage by hand from the lock-owning harness.
 #          Exits non-zero when the stage was refused or could not publish,
 #          including a lock a live process still held at its deadline.
-#        fm-startup-network.sh harvest --pid <pid>
+#        fm-startup-network.sh harvest --pid <pid> [--discard]
 #          Print the digest's NETWORK CHECKS section and release the inline-print
 #          claim. Called by bin/fm-session-start.sh, not by hand.
 #        fm-startup-network.sh report
@@ -680,7 +680,7 @@ print_state() {
 }
 
 cmd_harvest() {  # <pid>
-  local pid=$1 generation state claim_record claim_generation claim_pid
+  local pid=$1 discard=$2 generation state claim_record claim_generation claim_pid
   if ! take_lock "$PUBLISH_LOCK" "$(delivery_budget)"; then
     printf 'NETWORK_CHECKS: the deferred check record is locked by %s, so %s could not be confirmed; read %s/bin/fm-startup-network.sh report once that lock is released\n' \
       "$(held_by)" "$(phase_label "$(status_get phases)")" "$FM_ROOT"
@@ -697,6 +697,10 @@ EOF
       && { [ -z "$pid" ] || [ "$claim_pid" = "$pid" ]; }; then
       rm -f "$CLAIM_FILE" 2>/dev/null || true
     fi
+  fi
+  if [ "$discard" -eq 1 ]; then
+    fm_lock_release "$PUBLISH_LOCK"
+    return 0
   fi
   state=$(status_get state)
   print_state
@@ -727,6 +731,7 @@ cmd_wait() {  # <seconds>
 
 LOCKED=0
 HARVEST_PID=
+DISCARD=0
 LOCK_PID=
 GENERATION=
 MODE=${1:-}
@@ -735,6 +740,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --locked) LOCKED=${2:-0}; shift; [ $# -eq 0 ] || shift ;;
     --harvest-pid|--pid) HARVEST_PID=${2:-}; shift; [ $# -eq 0 ] || shift ;;
+    --discard) DISCARD=1; shift ;;
     --lock-pid) LOCK_PID=${2:-}; shift; [ $# -eq 0 ] || shift ;;
     --generation) GENERATION=${2:-}; shift; [ $# -eq 0 ] || shift ;;
     -h|--help) usage; exit 0 ;;
@@ -746,7 +752,10 @@ case "$LOCKED" in 0|1) ;; *) LOCKED=0 ;; esac
 case "$MODE" in
   start) cmd_start "$LOCKED" "${HARVEST_PID:-0}" ;;
   run) cmd_run "$LOCKED" "$LOCK_PID" "$GENERATION" || exit $? ;;
-  harvest) cmd_harvest "${HARVEST_PID:-}" ;;
+  harvest)
+    [ "$DISCARD" -eq 0 ] || [ -n "$HARVEST_PID" ] || exit 2
+    cmd_harvest "${HARVEST_PID:-}" "$DISCARD"
+    ;;
   report) print_state; print_timings ;;
   wait) cmd_wait "${1:-120}" || exit $? ;;
   -h|--help) usage ;;

@@ -1126,14 +1126,24 @@ fi
 # subsection, and never reaches fm-public-followup.sh.
 if fm_pf_relay_active "$FM_HOME" \
   && { fm_pf_has_registrations "$STATE" || fm_pf_has_events "$STATE"; }; then
-  PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || PUBLIC_FOLLOWUP=
-  if [ -n "$PUBLIC_FOLLOWUP" ]; then
-    subsection "Public commitments"
-    printf '%s\n' "$PUBLIC_FOLLOWUP"
-    printf '\nEach line is a public loop this home still holds: a reply still owed, or an open loop with nothing owed.\n'
-    printf 'Reconcile terminal results with %s/bin/fm-public-followup.sh consume, then deliver a ready one with\n' "$FM_ROOT"
-    printf '%s/bin/fm-public-followup.sh deliver <id>. Hand a delivered loop on with rechain, or close it with\n' "$FM_ROOT"
-    printf '%s/bin/fm-public-followup.sh retire <id> --reason "...". Load fmx-respond for the procedure.\n' "$FM_ROOT"
+  if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+    while IFS= read -r id; do
+      case "$id" in ''|*[!a-zA-Z0-9_-]*) continue ;; esac
+      printf 'PUBLIC_FOLLOWUP: {"state":"registered","id":"%s"}\n' "$id"
+    done < <(fm_pf_registry_ids "$STATE")
+    if fm_pf_has_events "$STATE"; then
+      printf 'PUBLIC_FOLLOWUP: {"terminalResultsPending":true}\n'
+    fi
+  else
+    PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || PUBLIC_FOLLOWUP=
+    if [ -n "$PUBLIC_FOLLOWUP" ]; then
+      subsection "Public commitments"
+      printf '%s\n' "$PUBLIC_FOLLOWUP"
+      printf '\nEach line is a public loop this home still holds: a reply still owed, or an open loop with nothing owed.\n'
+      printf 'Reconcile terminal results with %s/bin/fm-public-followup.sh consume, then deliver a ready one with\n' "$FM_ROOT"
+      printf '%s/bin/fm-public-followup.sh deliver <id>. Hand a delivered loop on with rechain, or close it with\n' "$FM_ROOT"
+      printf '%s/bin/fm-public-followup.sh retire <id> --reason "...". Load fmx-respond for the procedure.\n' "$FM_ROOT"
+    fi
   fi
 fi
 
@@ -1149,7 +1159,7 @@ stage network-checks
 section "NETWORK CHECKS"
 if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
   if [ "$READ_ONLY" -eq 0 ]; then
-    "$SCRIPT_DIR/fm-startup-network.sh" harvest --pid $$ >/dev/null 2>&1 || true
+    "$SCRIPT_DIR/fm-startup-network.sh" harvest --pid $$ --discard >/dev/null 2>&1 || true
   fi
 elif [ "$READ_ONLY" -eq 1 ]; then
   printf 'skipped (read-only session) - GitHub authentication, project clone refresh,\n'

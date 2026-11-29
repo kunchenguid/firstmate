@@ -247,6 +247,20 @@ EOF
   assert_grep 'check	startup-network' "$home/state/.wake-queue" \
     "a dead session's stale claim swallowed the result"
   assert_absent "$home/state/.startup-network.claim" "a dead claim was not reaped"
+  : > "$home/state/.wake-queue"
+  FM_SESSION_START_TIMEOUT=15 FM_FAKE_BOOTSTRAP_LOG="$log" FM_FAKE_BOOTSTRAP_RC=1 \
+    FM_FAKE_BOOTSTRAP_OUT='failed compact report' \
+    run_stage "$home" "$root" start --locked 0 --harvest-pid "$$"
+  run_stage "$home" "$root" wait 30 >/dev/null || fail "the compact worker never published"
+  [ -s "$home/state/.startup-network.claim" ] || fail "compact worker lost its claim before discard"
+  output=$(run_stage "$home" "$root" harvest --pid "$$" --discard)
+  [ -z "$output" ] || fail "compact discard unexpectedly printed a report"
+  assert_absent "$home/state/.startup-network.claim" "compact discard did not release its claim"
+  assert_absent "$home/state/.startup-network.delivered" "compact discard acknowledged an unprinted report"
+  wait_for_startup_network_wake "$home" || fail "the discarded compact report never queued a wake"
+  run_stage "$home" "$root" harvest --pid "$$" --discard
+  [ "$(grep -c $'check\tstartup-network' "$home/state/.wake-queue")" -eq 1 ] \
+    || fail "the discarded compact report did not queue exactly one wake"
   pass "fm-startup-network: exactly one of the digest and the wake reports each actionable result"
 }
 

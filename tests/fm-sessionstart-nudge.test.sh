@@ -1075,7 +1075,7 @@ if [ -f "$FM_HOME/state/late-invalid-lock" ]; then
   mkfifo "$FM_HOME/state/.lock"
 fi
 if [ -f "$FM_HOME/state/late-timeout" ]; then
-  printf '%s\n' 'late timeout reached'
+  : > "$FM_HOME/state/late-timeout-reached"
   sleep 30
 fi
 SH
@@ -1700,7 +1700,7 @@ writeFileSync(watcherTask, "window=firstmate:fm-task\nkind=ship\n");
 writeFileSync(lateTimeout, "");
 const late = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
 unlinkSync(lateTimeout);
-if (late.status !== 124 || !late.stdout.includes("CURRENT AGENTS.md") ||
+if (late.status !== 124 || !existsSync(`${stateDir}/late-timeout-reached`) || !late.stdout.includes("CURRENT AGENTS.md") ||
     !late.stdout.includes("SESSION START - ")) {
   throw new Error(`full Pi compact digest did not time out after the wake stage: ${late.status} ${late.stderr} ${late.stdout.slice(-2400)}`);
 }
@@ -2205,7 +2205,12 @@ if (process.argv[2] === "--probe-lock") {
   const refusedRepair = "Leave worktree repair to a verified fleet-lock holder.";
   const ownedWake = "present current rows with bin/fm-wake-drain.sh";
   const refusedWake = "Do not drain or acknowledge wakes.";
-  const forbiddenRaw = /lock acquired:|Lock ownership is re-verified|READ-ONLY SESSION|another live firstmate session holds the lock|git -C .*checkout|leave restore work|Restore the primary|wake-drain\.sh|before anything else|Queued wakes ARE still drained|do not drain them|WATCHER.*repair/i;
+  process.env.FMX_PAIRING_TOKEN = "fixture-relay-token";
+  const relayRegistry = `${stateDir}/public-followup/registry`;
+  if (spawnSync("mkdir", ["-p", relayRegistry]).status !== 0) throw new Error("could not create Relay fixture");
+  writeFileSync(`${relayRegistry}/commitment-123`, "work_id=task1\n");
+  writeFileSync(`${home}/bin/fm-public-followup.sh`, "#!/bin/sh\nprintf '%s\n' 'unresolved commitment-123'\n", { mode: 0o755 });
+  const forbiddenRaw = /lock acquired:|Lock ownership is re-verified|READ-ONLY SESSION|another live firstmate session holds the lock|git -C .*checkout|leave restore work|Restore the primary|wake-drain\.sh|before anything else|Queued wakes ARE still drained|do not drain them|WATCHER.*repair|fm-public-followup\.sh|\brechain\b|\bretire <id>|Load fmx-respond/i;
   for (const [renderLock, renderVerdict, freshLock, required, forbidden] of [
     [verifiedLock, "owned", foreignLock, [refusedRepair, refusedWake], [ownedRepair, ownedWake]],
     [foreignLock, "read-only", verifiedLock, [ownedRepair, ownedWake], [refusedRepair, refusedWake]],
@@ -2218,8 +2223,21 @@ if (process.argv[2] === "--probe-lock") {
         readFileSync(queuePath, "utf8") !== pendingRow) {
       throw new Error(`compact prerequisite lost neutral durable facts: ${saved?.data.raw.slice(0, 1800)}`);
     }
-    await navigate(() => [...branch, { type: "compaction" }, saved]);
+    const relayLine = saved.data.raw.split("\n").find((line) => line.startsWith("PUBLIC_FOLLOWUP: "));
+    const relayRecord = JSON.parse(relayLine?.slice("PUBLIC_FOLLOWUP: ".length) ?? "null");
+    if (relayRecord?.state !== "registered" || relayRecord.id !== "commitment-123") {
+      throw new Error("compact digest lost the Relay commitment correlation");
+    }
+    const legacy = { ...saved, data: { ...saved.data, version: 4,
+      raw: saved.data.raw + "Legacy authority: git -C primary checkout main\n" } };
+    await navigate(() => [...branch, { type: "compaction" }, legacy]);
     writeFileSync(fleetLock, freshLock);
+    const legacyPointer = await providerRequest(restored, staleFullCtx);
+    if (!legacyPointer?.includes("POST-COMPACTION REFRESH OMITTED") ||
+        !legacyPointer.includes(required[0]) || legacyPointer.includes("Legacy authority")) {
+      throw new Error("v4 restoration lost neutral tangle guidance or replayed its raw digest");
+    }
+    await navigate(() => [...branch, { type: "compaction" }, saved]);
     const assertGuidance = (delivered) => {
       if (!required.every((text) => delivered?.includes(text)) ||
           forbidden.some((text) => delivered?.includes(text))) {
@@ -2240,6 +2258,7 @@ if (process.argv[2] === "--probe-lock") {
       writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
     }
   }
+  delete process.env.FMX_PAIRING_TOKEN;
   unlinkSync(queuePath);
   git("checkout", "main");
   writeFileSync(fleetLock, foreignLock);
