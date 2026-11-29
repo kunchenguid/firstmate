@@ -1004,6 +1004,14 @@ tasks_axi_requirement() {
   printf '%s' "$req"
 }
 
+bootstrap_success_fact() {
+  local prefix=$1
+  if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+    prefix=BOOTSTRAP_INFO
+  fi
+  printf '%s: %s\n' "$prefix" "$2"
+}
+
 x_mode_write_if_changed() {
   local dest=$1 content=$2 mode=$3 parent tmp parent_device current_mode
   parent=${dest%/*}
@@ -1160,7 +1168,7 @@ EOF
 )
   x_mode_write_if_changed "$cadence" "$cadence_body" 600 || { fmx_arm_failed; return 0; }
 
-  echo "FMX: X mode on - relay poll armed via state/x-watch.check.sh; 30s watcher cadence in config/x-mode.env"
+  bootstrap_success_fact FMX "X mode on - relay poll armed via state/x-watch.check.sh; 30s watcher cadence in config/x-mode.env"
 }
 
 crew_dispatch_validate() {
@@ -1661,7 +1669,7 @@ treehouse_pool_report() {
         ;;
     esac
   done
-  [ "$pool_count" -eq 0 ] || echo "TREEHOUSE_POOL_REPORT: scanned $pool_count pools under $root"
+  [ "$pool_count" -eq 0 ] || bootstrap_success_fact TREEHOUSE_POOL_REPORT "scanned $pool_count pools under $root"
   rm -f "$records"
 }
 

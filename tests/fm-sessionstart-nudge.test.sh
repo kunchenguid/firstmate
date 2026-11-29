@@ -1693,8 +1693,8 @@ try {
   await fs.mkdir(handoffDir, { recursive: true });
   await fs.mkdir(shimDir);
   writeFileSync(poolFlag, "");
-  writeFileSync(`${treehouseRoot}/pool/treehouse-state.json`,
-    JSON.stringify({ worktrees: [{ path: `${home}/missing-treehouse-checkout` }] }));
+  const poolState = `${treehouseRoot}/pool/treehouse-state.json`;
+  writeFileSync(poolState, JSON.stringify({ worktrees: [{ path: home }] }));
   writeFileSync(outbox, "- [ ] pending\n");
   const awkShim = `${shimDir}/awk`;
   writeFileSync(awkShim,
@@ -1703,10 +1703,17 @@ try {
   try {
     const env = { ...process.env, TREEHOUSE_ROOT: treehouseRoot, FM_BOOTSTRAP_NETWORK: "skip",
       PATH: `${shimDir}:${process.env.PATH}`, BOOTSTRAP_FIXTURE_PATH: process.env.PATH };
+    const healthy = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8", env });
+    const healthySummary = compactDiagnosticSummary(healthy);
+    writeFileSync(poolState, JSON.stringify({ worktrees: [{ path: `${home}/missing-treehouse-checkout` }] }));
     const ordinary = spawnSync(bootstrap, [], { encoding: "utf8", env });
     const compact = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8", env });
     const summary = compactDiagnosticSummary(compact);
+    const diagnosticCount = line => Number(line.match(/\((\d+) lines; prefixes:/)?.[1]);
     if (ordinary.status !== 0 || !ordinary.stdout.includes("project path unavailable:") ||
+        !ordinary.stdout.includes("TREEHOUSE_POOL_REPORT: scanned 1 pools") ||
+        healthySummary.includes("TREEHOUSE_POOL_REPORT") ||
+        diagnosticCount(summary) !== diagnosticCount(healthySummary) + 1 ||
         !ordinary.stdout.includes("pending delivery: unknown item(s)") ||
         !summary.includes("TREEHOUSE_POOL_REPORT") || !summary.includes("SECONDMATE_HANDOFF") ||
         compact.stdout.includes("missing-treehouse-checkout") || compact.stdout.includes("pending delivery: unknown")) {
