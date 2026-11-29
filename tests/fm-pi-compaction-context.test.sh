@@ -117,16 +117,16 @@ class Handler(BaseHTTPRequestHandler):
         utf8_bytes = len(serialized.encode("utf-8"))
         byte_model = payload.get("model") == "diag-byte-model"
         compact = is_summarization(messages, texts)
-        def definition_bytes(value):
+        def raw_context_bytes(value):
             if isinstance(value, dict):
-                return sum(len(key.encode("utf-8")) + definition_bytes(item) for key, item in value.items())
+                return sum(len(key.encode("utf-8")) + raw_context_bytes(item) for key, item in value.items())
             if isinstance(value, list):
-                return sum(map(definition_bytes, value))
+                return sum(map(raw_context_bytes, value))
             if value is None:
                 return 0
             return len(str(value).encode("utf-8"))
 
-        context_bytes = sum(len(text.encode("utf-8")) for text in texts) + definition_bytes(tools)
+        context_bytes = raw_context_bytes(messages) + raw_context_bytes(tools)
         hard_units = context_bytes if byte_model else math.ceil(chars / 4)
         requested_output = max(payload.get(field, 0) or 0 for field in
                                ("max_tokens", "max_completion_tokens", "max_output_tokens"))
@@ -639,5 +639,34 @@ send_line over OVER_HARD_LIMIT
 wait_for_text over "maximum context length is 65536 tokens" || fail "over-limit: provider did not surface its enforced context rejection"
 [ "$(last_normal_field over)" = true ] || fail "over-limit: request log did not record hard-limit enforcement"
 pass "local provider hard-limit control rejects an oversized real Pi request"
+
+python3 - "$PORT" <<'PY' || fail "byte-limit provider did not charge the inline message schema"
+import json
+import sys
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+
+opener = build_opener(ProxyHandler({}))
+url = f"http://127.0.0.1:{sys.argv[1]}/v1/chat/completions"
+payload = {"model": "diag-byte-model", "messages": [{"role": "system", "content": "fixture"}]}
+
+def send():
+    request = Request(url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+    return opener.open(request, timeout=5)
+
+with send() as response:
+    assert response.status == 200
+payload["messages"][0]["tools"] = [{
+    "type": "function",
+    "function": {"name": "fixture", "parameters": {"properties": {"K" * 65536: {}}}},
+}]
+try:
+    with send():
+        raise AssertionError("inline schema exceeding the context limit was accepted")
+except HTTPError as error:
+    assert error.code == 400
+    assert "maximum context length is 65536 tokens" in error.read().decode()
+PY
+pass "byte-limit provider rejects growth in an inline message schema"
 
 echo "# fm-pi-compaction-context.test.sh: all assertions passed"
