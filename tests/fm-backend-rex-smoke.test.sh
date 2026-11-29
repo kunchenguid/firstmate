@@ -50,7 +50,8 @@ read -r OTHER_SID _ <<<"$OTHER"
 TERM_PROGRAM=rex REX_SESSION="$OTHER_SID" REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_launcher_session >/dev/null 2>"$WORK/refusal" \
   && fail "a REX_SESSION that does not hold the launcher block must refuse"
 grep -q 'unset TERM_PROGRAM' "$WORK/refusal" || fail "the refusal must say what to do next"
-! grep -qE $'\t''ls( |$)' "$WORK/calls" || fail "a refused REX_SESSION must not walk the inventory"
+grep -qE $'\t''(--[^ ]+ |-[SC] [^ ]+ )*ls( |$)' "$WORK/calls"
+[ "$?" = 1 ] || fail "a refused REX_SESSION must not walk the inventory, got:"$'\n'"$(cat "$WORK/calls")"
 pass "real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses"
 
 # --- placement: a Rex-hosted launcher gets focus-safe tabs in its own session
