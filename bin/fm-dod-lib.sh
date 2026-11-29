@@ -1051,6 +1051,14 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # comparison over the two values a caller just read, so it needs no network and
 # no interpreter, and a transient outage can never refuse a sound pull request.
 #
+# The invariant this helper owns is GitHub-only for now: the attestation is read
+# from a GitHub pull request body, and the guard is wired at the sites this
+# change covers (readiness registration, the GitHub merge preflight, the
+# crew-state view, and the contributions board). The GitLab and Forgejo merge
+# paths do not consult it, because neither has a required check that refuses a
+# body stamped for another head; lifting the invariant to those forges is
+# follow-up work, not something this helper may assume.
+#
 # Print the head <body>'s attestation names, or nothing when it names none. A
 # body without the marker comment names no head, however many bare head_sha
 # fields it happens to hold. Both commit-id widths a repository can hold are
@@ -1080,7 +1088,11 @@ FM_DOD_NM_ATTESTATION_DETAIL=
 # FM_DOD_NM_ATTESTATION_DETAIL to one line in every case. Returns 0 (bound),
 # 1 (refused), or 2 (unverified). This is early warning, not a substitute for
 # the forge's own required check, which stays the only verdict anyone else
-# believes. No caller may read unverified as green.
+# believes. No caller may read unverified as green, and none may merge it: the
+# one exception is a captain's own concrete attended merge instruction, honoured
+# only through bin/fm-pr-merge.sh's single --attended-override flag, which is
+# attended-only and refused while the away-posture record exists. --yes is never
+# that instruction.
 # The GitHub merge preflight and registration, the crew-state view, and the
 # contributions board are its call sites; none of them may reimplement the
 # comparison, because two spellings of it would eventually disagree.

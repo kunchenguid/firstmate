@@ -739,7 +739,9 @@ fi
 
 # The no-mistakes readiness guard applies only to the mode that runs the
 # pipeline: its body attestation is what a no-mistakes pull request carries.
+# A pr=manual lane's pipeline skips the pr step, so its body never carries one.
 MERGE_MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
+MERGE_PR_TEXT=$(grep '^pr_text=' "$META" | tail -1 | cut -d= -f2- || true)
 
 # Pre-merge conditions for a GitLab merge request, read from one live view of
 # the merge request. Sets FM_PR_MERGE_HEAD to the verified head on success and
@@ -1206,11 +1208,14 @@ FIELDS
   # The body's pipeline record must attest this live head before any check is
   # judged, because a body stamped for an earlier head cannot pass the
   # repository's own required check at this one however green its reported checks
-  # are. bin/fm-dod-lib.sh owns the guard. A refused body refuses the merge
-  # outright; an unbound readiness refuses it too, and only an explicit attended
-  # instruction for this concrete merge (--attended-override) may proceed past
-  # that state, which leaves it the only waiver.
-  if [ "$MERGE_MODE" = no-mistakes ]; then
+  # are. bin/fm-dod-lib.sh owns the guard, and its invariant is GitHub-only.
+  # Unverified is never green and never merged: a refused body refuses the merge
+  # outright, and so does an unbound readiness. The one exception is the
+  # captain's own concrete attended instruction for this merge, honoured through
+  # --attended-override alone, which is attended-only and refused while the
+  # away-posture record exists; --yes is never that instruction. A pr=manual
+  # lane is exempt because its pipeline never writes a body to attest.
+  if [ "$MERGE_MODE" = no-mistakes ] && [ "$MERGE_PR_TEXT" != manual ]; then
     attestation_rc=0
     fm_dod_nm_attestation_binds "$live_head" "$body" || attestation_rc=$?
     case "$attestation_rc" in
@@ -1221,9 +1226,13 @@ FIELDS
 "
         ;;
       2)
-        if [ "$ATTENDED_OVERRIDE" = true ]; then
-          printf 'note: the no-mistakes readiness of %s is unbound at head %s, and --attended-override accepts that state: %s\n' \
+        if [ "$ATTENDED_OVERRIDE" = true ] && ! fm_afk_contract_away_present; then
+          printf "note: the no-mistakes readiness of %s is unbound at head %s, and the captain's attended --attended-override instruction accepts that state: %s\n" \
             "$URL" "$live_head" "$FM_DOD_NM_ATTESTATION_DETAIL" >&2
+        elif [ "$ATTENDED_OVERRIDE" = true ]; then
+          FM_PR_GITHUB_OTHER_REFUSAL=true
+          refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, and --attended-override is refused while the away-posture record exists: $FM_DOD_NM_ATTESTATION_DETAIL
+"
         else
           FM_PR_GITHUB_OTHER_REFUSAL=true
           refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, so the merge is refused rather than taken on an unproven state: $FM_DOD_NM_ATTESTATION_DETAIL

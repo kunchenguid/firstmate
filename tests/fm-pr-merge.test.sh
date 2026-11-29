@@ -5623,7 +5623,7 @@ test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head() {
   pass "fm-pr-merge refuses a pipeline record stamped for a head the pull request has left"
 }
 
-test_readiness_guard_refuses_a_record_it_cannot_bind() {
+test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_authority() {
   local case_dir rc url
   url=https://github.com/example/repo/pull/31
   case_dir=$(make_case github-readiness-unverified)
@@ -5654,11 +5654,66 @@ test_readiness_guard_refuses_a_record_it_cannot_bind() {
   expect_code 0 "$rc" "github-readiness-unverified: an attended instruction should still land the merge: $(cat "$case_dir/stderr2")"
   assert_grep 'pr merge' "$case_dir/gh.log" \
     "github-readiness-unverified: an attended merge never reached the forge"
-  pass "a readiness this home cannot bind refuses the merge unless the captain's instruction says otherwise"
+
+  # That waiver is attended-only: while the away-posture record exists the same
+  # unverified readiness is refused, because away authority is not the captain's
+  # concrete instruction for this merge.
+  case_dir=$(make_case github-readiness-unverified-away)
+  add_gh_mocks "$case_dir" cccccccccccccccccccccccccccccccccccccccc
+  printf '%s\n' 'A pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  write_away_record "$case_dir" --words 'merge it when green'
+  : > "$case_dir/gh.log"
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --attended-override \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-readiness-unverified-away: the attended waiver must be refused while away"
+  assert_grep 'away-posture' "$case_dir/stderr" \
+    "github-readiness-unverified-away: the refusal did not name the away posture"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified-away: an unverified readiness merged under away authority"
+  pass "unverified is never green and never merged unless the captain's own attended instruction is the authority"
+}
+
+# A [no-mistakes pr=manual] lane runs the pipeline with --skip pr,ci by design,
+# so its worker writes the body and no pipeline attestation can exist. The guard
+# must not refuse that documented delivery mode.
+test_a_pr_manual_lane_is_exempt_from_the_readiness_guard() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/41
+  case_dir=$(make_case github-pr-manual)
+  add_gh_mocks "$case_dir" dddddddddddddddddddddddddddddddddddddddd
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  printf 'pr_text=manual\n' >> "$case_dir/state/task-x1.meta"
+  : > "$case_dir/gh.log"
+
+  # Registration reports the lane ready: its body carries no attestation because
+  # its pipeline skips the pr step, and that absence says nothing about its head.
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-manual: registration must report a pr=manual lane ready: $(cat "$case_dir/check-stderr")"
+  [ -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-manual: registration did not arm the merge poll for a ready lane"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-manual: a pr=manual lane must merge on an unverified body: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-manual: the merge never reached the forge"
+  assert_grep "pr=https://github.com/example/repo/pull/41" "$case_dir/state/task-x1.meta" \
+    "github-pr-manual: the recorded pull request identity was not written"
+  pass "a pr=manual lane with an unverified body is still reported ready and merges"
 }
 
 test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head
-test_readiness_guard_refuses_a_record_it_cannot_bind
+test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_authority
+test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
 
 # Args: case_dir title body. Writes the PR title and body gh reports.
 write_github_text() {
