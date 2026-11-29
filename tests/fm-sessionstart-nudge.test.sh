@@ -1484,6 +1484,23 @@ if (JSON.stringify(cachedSuppression.messages) !== JSON.stringify([
 ]) || originalBlocks[1].cache_control) {
   throw new Error("Anthropic suppression did not preserve the original cache breakpoint");
 }
+const bedrockCtx = { ...contextCtx, model: { ...contextCtx.model, api: "bedrock-converse-stream" } };
+const bedrockStage = await first.handlers.get("context")(contextEvent, bedrockCtx);
+const cachePoint = { cachePoint: { type: "default" } };
+const bedrockBlocks = [{ text: "original prompt" }, { image: { format: "png", source: { bytes: "AA==" } } }];
+const bedrockSuppression = await providerHook({ payload: {
+  modelId: bedrockCtx.model.id, messages: [
+    { role: "user", content: bedrockBlocks },
+    { role: "assistant", content: [{ text: "original answer" }] },
+    { role: "user", content: [{ text: bedrockStage.messages.at(-1).content }, cachePoint] },
+  ],
+} }, bedrockCtx);
+if (JSON.stringify(bedrockSuppression.messages) !== JSON.stringify([
+  { role: "user", content: [...bedrockBlocks, cachePoint] },
+  { role: "assistant", content: [{ text: "original answer" }] },
+]) || bedrockBlocks.length !== 2) {
+  throw new Error("Bedrock suppression did not restore the original cache breakpoint");
+}
 const pointerPayload = {
   model: contextCtx.model.id, tools: [],
   messages: [{ role: "system", content: "S".repeat(4000) },
@@ -2193,8 +2210,9 @@ if (process.argv[2] === "--probe-lock") {
   if (await providerRequest(first, lockCtx) !== lockPointer) {
     throw new Error("pointer-only delivery lost the exact competing-primary verdict");
   }
-  if (await providerRequest(first, { ...lockCtx, model: { ...lockCtx.model, contextWindow: lockLimit - 1 } })) {
-    throw new Error("refresh was delivered when its mandatory lock verdict could not fit");
+  const belowLockLimit = await providerRequest(first, { ...lockCtx, model: { ...lockCtx.model, contextWindow: lockLimit - 1 } });
+  if (belowLockLimit) {
+    throw new Error(`refresh was delivered when its mandatory lock verdict could not fit: ${belowLockLimit}`);
   }
   const lockTruncated = await providerRequest(first, contextCtx);
   if (!lockTruncated?.includes(lockVerdict) || !lockTruncated.includes("REFRESH TRUNCATED")) {

@@ -653,7 +653,7 @@ function hasUnmeasurableContext(item: unknown, depth = 0): boolean {
     .some((value) => hasUnmeasurableContext(value, depth + 1));
 }
 
-type ProviderTextBlock = { type?: string; text?: string; cache_control?: unknown };
+type ProviderTextBlock = { type?: string; text?: string; cache_control?: unknown; cachePoint?: unknown };
 type ProviderMessage = { role?: string; content?: string | ProviderTextBlock[]; parts?: ProviderTextBlock[] };
 const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages", "google-generative-ai", "google-vertex", "mistral-conversations", "bedrock-converse-stream", "pi-messages"]);
 
@@ -1159,16 +1159,19 @@ export default function (pi: ExtensionAPI) {
     const withMessages = (body: NonNullable<typeof payload>, items: ProviderMessage[] | string) =>
       wrapped ? { ...body, context: { ...body.context, messages: items } } : { ...body, [field]: items };
     // Earlier third-party handlers can relocate the slot. Replacement stays at user priority.
-    const rewrite = (items: ProviderMessage[] | string, replacement: string) => {
+    const rewrite = (items: ProviderMessage[] | string, replacement: string,
+      captureEdges?: (left: string, right: string) => void) => {
       let found = false;
       let removedCacheControl: unknown;
+      let removedCachePoints: ProviderTextBlock[] | undefined;
       const rewriteText = (value: string, userSlot = true): string => {
-        if (!userSlot) return value.replaceAll(refreshMarker, "");
-        return value.split(refreshMarker).map((part, index) => {
-          if (index === 0 || found) return part;
-          found = true;
-          return replacement + part;
-        }).join("");
+        const [prefix, ...parts] = value.split(refreshMarker);
+        if (!parts.length) return value;
+        const suffix = parts.join("");
+        if (!userSlot || found) return prefix + suffix;
+        found = true;
+        captureEdges?.(prefix.slice(-1), suffix.slice(0, 1));
+        return prefix + replacement + suffix;
       };
       if (typeof items === "string") {
         const rewritten = rewriteText(items);
@@ -1190,6 +1193,11 @@ export default function (pi: ExtensionAPI) {
           }
           return [];
         });
+        if (!replacement && ctx.model?.api === "bedrock-converse-stream" && message.role === "user" &&
+            content.length && content.every((block) => block?.cachePoint != null)) {
+          removedCachePoints = content;
+          return [];
+        }
         return content.length ? [{ ...message, [blockField]: content }] : [];
       });
       if (!replacement && removedCacheControl !== undefined) {
@@ -1205,6 +1213,17 @@ export default function (pi: ExtensionAPI) {
           if (eligible < 0) continue;
           rewritten[index] = { ...message, content: blocks.map((block, blockIndex) =>
             blockIndex === eligible && !block.cache_control ? { ...block, cache_control: removedCacheControl } : block) };
+          break;
+        }
+      }
+      if (removedCachePoints) {
+        for (let index = rewritten.length - 1; index >= 0; index--) {
+          const message = rewritten[index];
+          if (message.role !== "user" || !Array.isArray(message.content) ||
+              !message.content.some((block) => block && block.cachePoint == null)) continue;
+          if (!message.content.some((block) => block?.cachePoint != null)) {
+            rewritten[index] = { ...message, content: [...message.content, ...removedCachePoints] };
+          }
           break;
         }
       }
@@ -1265,11 +1284,19 @@ export default function (pi: ExtensionAPI) {
       payload.config?.maxOutputTokens, payload.maxTokens, payload.inferenceConfig?.maxTokens, payload.options?.maxTokens]
       .filter((limit): limit is number => typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0);
     const outputTokens = requested.length ? Math.max(...requested) : (ctx.model?.maxTokens ?? 0);
-    const render = (content: string) => {
-      const rewritten = rewrite(input, content).rewritten;
+    const render = (content: string, captureEdges?: (left: string, right: string) => void) => {
+      const rewritten = rewrite(input, content, captureEdges).rewritten;
       return withMessages(cleaned ?? payload, scrub(rewritten) as typeof rewritten);
     };
-    const requestBytes = (content: string) => providerPayloadBytes(render(content));
+    let leftEdge = "";
+    let rightEdge = "";
+    const sample = render("x", (left, right) => {
+      leftEdge = left;
+      rightEdge = right;
+    });
+    const framingBytes = providerPayloadBytes(sample) - providerPayloadBytes(leftEdge + "x" + rightEdge);
+    const requestBytes = (content: string) =>
+      framingBytes + providerPayloadBytes(leftEdge + content.replaceAll(refreshMarker, "") + rightEdge);
     const content = await measureRefresh(requestBytes("x") - 1, ctx, outputTokens, windowCeiling, requestBytes);
     return content ? render(content) : cleaned;
   });
