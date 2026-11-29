@@ -863,6 +863,13 @@ if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
   else
     printf 'Bootstrap failed during digest rendering (exit %s).\n' "$BOOT_RC"
   fi
+  while IFS= read -r bootstrap_line; do
+    case "$bootstrap_line" in
+      'BOOTSTRAP_COVERAGE_FAILED: contribution-observation') printf 'Contribution observation coverage was not established.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: pr-health') printf 'PR health monitor coverage was not established.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: pr-follow') printf 'Explicit PR follow coverage was not established.\n' ;;
+    esac
+  done <<< "$BOOT_OUT"
 elif [ -n "$BOOT_OUT" ]; then
   printf '%s\n' "$BOOT_OUT"
 else

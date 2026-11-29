@@ -933,10 +933,12 @@ fm_session_lock_read_regular() {
     const same = (a, b) => b.isFile() &&
       ["dev", "ino", "size", "mtimeNs", "ctimeNs"].every(key => a[key] === b[key]);
     (async () => {
-      if (O_NOFOLLOW === undefined || O_NONBLOCK === undefined) throw Error();
+      const nativeWindows = process.platform === "win32";
+      if (!nativeWindows && (O_NOFOLLOW === undefined || O_NONBLOCK === undefined)) throw Error();
+      const flags = nativeWindows ? O_RDONLY : O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
       const before = await fs.promises.lstat(path, { bigint: true });
       if (!before.isFile() || before.size > 32n) throw Error();
-      const file = await fs.promises.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      const file = await fs.promises.open(path, flags);
       try {
         const opened = await file.stat({ bigint: true });
         if (!same(before, opened)) throw Error();

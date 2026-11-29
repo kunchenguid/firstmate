@@ -1787,6 +1787,14 @@ detect_home_summary_publication() {
 # The stamp variable is named for the library rather than `start` on purpose:
 # fleet_sync and others assign plain names like `start` without `local`, and
 # bash's dynamic scoping would let them overwrite a stamp held by a caller.
+report_coverage_failure() {
+  if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+    printf 'BOOTSTRAP_COVERAGE_FAILED: %s\n' "$1"
+  else
+    printf '%s\n' "$2"
+  fi
+}
+
 local_phase && detect_local_tools
 if network_phase; then
   __fm_timing_stamp=$(fm_timing_now_ms)
@@ -1841,16 +1849,16 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
   if local_phase && command -v jq >/dev/null 2>&1 \
     && [ -d "$DATA" ] && [ -x "$SCRIPT_DIR/fm-contributions.sh" ]; then
     "$SCRIPT_DIR/fm-contributions.sh" arm --if-owned >/dev/null \
-      || echo "MISSING: contribution observation could not be armed; coverage is unconfirmed"
+      || report_coverage_failure contribution-observation "MISSING: contribution observation could not be armed; coverage is unconfirmed"
   fi
   if local_phase && [ -e "$CONFIG/pr-health-monitor" ] && command -v jq >/dev/null 2>&1 \
     && [ -d "$DATA" ] && [ -x "$SCRIPT_DIR/fm-pr-health.sh" ]; then
     "$SCRIPT_DIR/fm-pr-health.sh" arm >/dev/null \
-      || echo "MISSING: the PR health monitor could not be armed; owned PRs are not watched"
+      || report_coverage_failure pr-health "MISSING: the PR health monitor could not be armed; owned PRs are not watched"
   fi
   if local_phase && [ -e "$CONFIG/pr-follow" ] && [ -f "$DATA/pr-follows.json" ] && command -v jq >/dev/null 2>&1; then
     "$SCRIPT_DIR/fm-pr-follow.sh" arm >/dev/null \
-      || echo "MISSING: explicitly followed PRs could not be armed"
+      || report_coverage_failure pr-follow "MISSING: explicitly followed PRs could not be armed"
   fi
   if [ -n "$fleet_sync_pid" ]; then
     wait "$fleet_sync_pid" || true

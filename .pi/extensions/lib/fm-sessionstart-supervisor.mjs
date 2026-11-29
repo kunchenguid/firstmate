@@ -32,7 +32,9 @@ export async function readInstructionSnapshot(path) {
 
 async function readRegularSnapshot(path, maxBytes) {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
-  if (O_NOFOLLOW === undefined || O_NONBLOCK === undefined) return undefined;
+  const nativeWindows = process.platform === "win32";
+  if (!nativeWindows && (O_NOFOLLOW === undefined || O_NONBLOCK === undefined)) return undefined;
+  const flags = nativeWindows ? O_RDONLY : O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
   let timer;
   let expired = false;
   const timeout = new Promise((resolveTimeout) => {
@@ -45,7 +47,7 @@ async function readRegularSnapshot(path, maxBytes) {
     try {
       const before = await fs.lstat(path, { bigint: true });
       if (expired || !before.isFile() || before.size > maxBytes) return undefined;
-      const file = await fs.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      const file = await fs.open(path, flags);
       try {
         if (expired || !sameSnapshot(before, await file.stat({ bigint: true }))) return undefined;
         const bytes = Buffer.alloc(Number(before.size) + 1);

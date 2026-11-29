@@ -1628,6 +1628,30 @@ try {
       failedRefresh.stdout.includes("cannot access configured backlog data directory")) {
     throw new Error(`compact lost the neutral backlog failure fact: ${failedBootstrap.stderr} / ${failedRefresh.stdout.slice(0, 1200)}`);
   }
+  await fs.mkdir(`${home}/data`, { recursive: true });
+  const backlogConfig = `${home}/config/backlog-backend`;
+  const prFlag = `${home}/config/pr-health-monitor`;
+  const prHealth = `${home}/bin/fm-pr-health.sh`;
+  writeFileSync(backlogConfig, "manual\n");
+  writeFileSync(prFlag, "");
+  writeFileSync(prHealth, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  try {
+    const ordinaryBootstrap = spawnSync(bootstrap, [], {
+      encoding: "utf8", env: { ...process.env, FM_BOOTSTRAP_NETWORK: "skip" },
+    });
+    const coverageRefresh = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
+    if (ordinaryBootstrap.status !== 0 || !ordinaryBootstrap.stdout.includes("MISSING: the PR health monitor could not be armed") ||
+        ordinaryBootstrap.stdout.includes("BOOTSTRAP_COVERAGE_FAILED") || coverageRefresh.status !== 0 ||
+        !coverageRefresh.stdout.includes("PR health monitor coverage was not established.") ||
+        coverageRefresh.stdout.includes("could not be armed") || coverageRefresh.stdout.includes("Bootstrap failed during")) {
+      throw new Error(`compact lost the zero-exit coverage failure: ${ordinaryBootstrap.status} ${ordinaryBootstrap.stdout} / ${coverageRefresh.stdout.slice(0, 1800)}`);
+    }
+  } finally {
+    unlinkSync(backlogConfig);
+    unlinkSync(prFlag);
+    unlinkSync(prHealth);
+  }
+
 } finally {
   unlinkSync(bootstrap);
   unlinkSync(bootstrapTask);
