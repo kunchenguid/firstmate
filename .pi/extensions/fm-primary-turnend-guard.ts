@@ -699,8 +699,8 @@ function hasUnmeasurableContext(item: unknown, depth = 0): boolean {
     .some((value) => hasUnmeasurableContext(value, depth + 1));
 }
 
-type ProviderTextBlock = { type?: string; text?: string; cache_control?: unknown; cachePoint?: unknown };
-type ProviderMessage = { role?: string; content?: string | ProviderTextBlock[]; parts?: ProviderTextBlock[] };
+type ProviderTextBlock = { type?: string; text?: string; cache_control?: unknown; cachePoint?: unknown; tool?: unknown };
+type ProviderMessage = { role?: string; content?: string | ProviderTextBlock[]; parts?: ProviderTextBlock[]; toolsAdded?: unknown };
 const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages", "google-generative-ai", "google-vertex", "mistral-conversations", "bedrock-converse-stream", "pi-messages"]);
 
 async function refreshDestination(model: ExtensionContext["model"]): Promise<string | undefined> {
@@ -1268,10 +1268,21 @@ export default function (pi: ExtensionAPI) {
     };
     const cleaned = payload ? scrub(found || displaced ? withMessages(payload, rewritten) : payload) as typeof payload : undefined;
     if (!compactRefresh) return cleaned;
-    const modelMessages = Array.isArray(rewritten) && (wrapped || ctx.model?.api === "pi-messages")
-      ? rewritten.map(message => message.content)
-      : rewritten;
-    const baseTokens = contextBytes(scrub(modelMessages)) +
+    const piMessages = ctx.model?.api === "pi-messages";
+    const anthropic = ctx.model?.api === "anthropic-messages";
+    const messageBytes = typeof rewritten === "string" ? contextBytes(scrub(rewritten)) : rewritten.reduce((sum, message) => {
+      if (piMessages || wrapped) {
+        return sum + contextBytes(scrub(message.content)) +
+          (piMessages && message.role === "system" ? contextBytes(scrub(message.toolsAdded), true) : 0);
+      }
+      if (anthropic && Array.isArray(message.content)) {
+        const { content, ...envelope } = message;
+        return sum + contextBytes(scrub(envelope)) + content.reduce((bytes, block) =>
+          bytes + (block?.type === "tool_addition" ? contextBytes(scrub(block.tool), true) : contextBytes(scrub(block))), 0);
+      }
+      return sum + contextBytes(scrub(message));
+    }, 0);
+    const baseTokens = messageBytes +
       contextBytes([cleaned?.system, cleaned?.systemPrompt, cleaned?.instructions, cleaned?.context?.systemPrompt, cleaned?.config?.systemInstruction]) +
       contextBytes([cleaned?.tools, cleaned?.functions, cleaned?.context?.tools, cleaned?.config?.tools, cleaned?.toolConfig?.tools], true);
     if (!found || !payload) {

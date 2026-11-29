@@ -1265,6 +1265,35 @@ if (!shortToolRefresh?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
     await wrappedToolRefresh(oversized, {})) {
   throw new Error("wrapped Pi message budgeting confused tool details with model-facing result content");
 }
+const embeddedSchema = { type: "object", properties: { ["K".repeat(34000)]: { type: "string" } } };
+const embeddedTool = { name: "fixture", description: "Fixture tool", parameters: embeddedSchema };
+for (const api of ["pi-messages", "anthropic-messages"]) {
+  const ctx = { ...contextCtx, model: { ...contextCtx.model, api } };
+  const makeRequest = async (embed, topLevel = false, details) => {
+    const stage = await first.handlers.get("context")(contextEvent, ctx);
+    const declaration = api === "pi-messages" ? embeddedTool :
+      { name: embeddedTool.name, description: embeddedTool.description, input_schema: embeddedSchema };
+    const system = api === "pi-messages"
+      ? { role: "system", content: "", details, ...(embed ? { toolsAdded: [declaration] } : {}) }
+      : { role: "system", content: embed ? [{ type: "tool_addition", tool: { type: "tool_definition", definition: declaration } }] : [] };
+    const messages = [system, { role: "user", content: stage.messages.at(-1).content }];
+    const tools = topLevel ? [declaration] : [];
+    const payload = api === "pi-messages"
+      ? { model: ctx.model.id, context: { messages, tools } }
+      : { model: ctx.model.id, messages, tools };
+    const result = await first.handlers.get("before_provider_request")({ payload }, ctx);
+    return (result.context?.messages ?? result.messages)[1]?.content;
+  };
+  const ordinary = await makeRequest(false);
+  const embedded = await makeRequest(true);
+  const repeated = await makeRequest(true, true);
+  const withDetails = api === "pi-messages" ? await makeRequest(false, false, embeddedSchema) : ordinary;
+  if (!ordinary || !embedded || Buffer.byteLength(ordinary) - Buffer.byteLength(embedded) < 34000 ||
+      repeated || withDetails !== ordinary) {
+    const sizes = [ordinary, embedded, repeated, withDetails].map(text => Buffer.byteLength(text ?? ""));
+    throw new Error(`${api} did not count embedded declaration keys and each transmitted occurrence: ${sizes}`);
+  }
+}
 const ownedGuidance = "Fleet lock ownership verified for this session.";
 const instructionFixture = `${process.env.FM_HOME}/AGENTS.md`;
 const originalInstructions = readFileSync(instructionFixture);
