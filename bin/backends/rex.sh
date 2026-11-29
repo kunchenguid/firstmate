@@ -300,7 +300,8 @@ fm_backend_rex_view_holds_block() {  # <view-json> <session-id> <block-id>
 # print, one per line, every session whose view holds <block-id> exactly once.
 # Returns 3 when the inventory itself cannot be read; 1 when a listed
 # session's view fails for any reason but a structured not-found (a session
-# that closed mid-walk), because an unread session could hide a second match.
+# that closed mid-walk), or answers with something that is not that session's
+# view, because an unread session could hide a second match.
 fm_backend_rex_sessions_holding_block() {  # <block-id>
   local block=$1 list sid view err rc
   list=$(fm_backend_rex_read ls --json 2>/dev/null) || return 3
@@ -315,6 +316,7 @@ fm_backend_rex_sessions_holding_block() {  # <block-id>
       rm -f "$err"
       return 1
     fi
+    printf '%s' "$view" | jq -e --arg s "$sid" '.session_id == $s' >/dev/null 2>&1 || { rm -f "$err"; return 1; }
     ! fm_backend_rex_view_holds_block "$view" "$sid" "$block" || printf '%s\n' "$sid"
   done < <(printf '%s' "$list" | jq -r '.sessions[].session_id // ""')
   rm -f "$err"

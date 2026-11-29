@@ -17,7 +17,8 @@
 # block id as its session target, as early Rex 0.1.0 previews and build 2181
 # (0.1.0-preview.25, commit b070aae) do; without it the fake rejects one the
 # way Rex build 1758, commit d018d2d, does),
-# `view-no-session-id` (session.view omits session_id), `close-noop`
+# `view-no-session-id` (session.view omits session_id), `view-garbled`
+# (holding a session id: that session's view exits 0 with truncated JSON), `close-noop`
 # (a close that leaves the block alive), and `do-fail` (`do` exits 3 before
 # subscribing). Per-block canned reads live in fake/process/<uuid>.json,
 # fake/status/<uuid>.json, fake/capture/<uuid>.txt and fake/capture/<uuid>.vt.
@@ -146,6 +147,10 @@ case "$cmd:$sub" in
             ;;
         esac
         has_session "$sid" || notfound "session"
+        if [ "$(cat "$D/view-garbled" 2>/dev/null)" = "$sid" ]; then
+          printf '{"session_id":"%s","windows":[' "$sid"
+          exit 0
+        fi
         jq -c --arg s "$sid" --argjson omit "$([ -f "$D/view-no-session-id" ] && echo true || echo false)" \
           '.sessions[] | select(.session_id == $s)
           | if ((.windows // []) | length) == 0 then {session_id, label}

@@ -190,8 +190,14 @@ test_launcher_session_resolution() {
   assert_equals "1 " "$rc $out" "a REX_SESSION view that names no session_id must refuse"
   resolve "REX_BLOCK=$capbid"
   assert_equals "1 " "$rc $out" "a walked view that names no session_id must not match"
-  assert_grep "no live session holds it" "$err" "a walk over views without session_id finds no match"
+  assert_grep "a live session's view could not be read" "$err" "a walked view without session_id is unreadable, not a non-match"
   rm -f "$dir/fake/view-no-session-id"
+
+  printf '%s' "$othersid" >"$dir/fake/view-garbled"
+  resolve "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "a walked view that exits 0 with unreadable JSON must refuse, not be skipped"
+  assert_grep "a live session's view could not be read" "$err" "the unreadable-view refusal must name its reason"
+  rm -f "$dir/fake/view-garbled"
 
   resolve "REX_BLOCK=block:00000000-0000-7000-8000-0000000000ff"
   assert_equals "1 " "$rc $out" "a block no session holds must refuse"
