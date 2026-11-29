@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Present durable watcher wake records, retire rows no actor could ever consume,
 # optionally acknowledge handled records,
+# reconcile each presented stale row against its named steering-inbox record,
 # annotate every unread line for validated signal status keys, surface unread
 # informational status lines, latest captain-facing statuses not covered by a
 # newer branch outcome, OPEN DECISIONS, captain-call record divergence, and on
@@ -39,6 +40,7 @@ DRAIN_TMP=
 DRAIN_VIEW_TMP=
 DRAIN_LOCK_HELD=false
 RAW_ROWS=
+PRESENTED_ROWS=
 RECOVERY_MARKER="$STATE/.watcher-down"
 RECOVERY_MARKER_TOKEN=
 RECOVERY_ACK_REQUIRED=false
@@ -816,6 +818,39 @@ print_status_sections() {
   rm -f -- "$prepared"
 }
 
+# A queued stale row's payload is composed once, at the instant its record was
+# the oldest pending one, and is then re-presented verbatim until acknowledged.
+# A lane that acknowledges that record in the meantime therefore leaves an alarm
+# naming a file that no longer exists. Reconcile the presented line against the
+# inbox now, and annotate rather than drop: dropping would mutate the durable
+# queue from a read path and silently shorten the row set the caller is asked to
+# acknowledge, while an annotation carries the same information and leaves the
+# acknowledgement contract (the stored rows and their sequences) untouched.
+# Rows naming no inbox record are presented unchanged.
+fm_wake_reconcile_stale_rows() {  # <deduped-raw-rows>
+  local epoch seq kind key payload rec base inbox
+  while IFS=$(printf '\t') read -r epoch seq kind key payload; do
+    rec=
+    if [ "$kind" = stale ] && [[ $payload =~ ([^[:space:]]*\.inbox/[0-9]+\.msg) ]]; then
+      rec=${BASH_REMATCH[1]}
+    fi
+    if [ -n "$rec" ] && [ ! -e "$rec" ]; then
+      base=${rec##*/}
+      inbox=${rec%/*}
+      if [ -e "$inbox/handled/$base" ]; then
+        payload="$payload [resolved: $base was acknowledged before this row was read]"
+      elif [ ! -d "$inbox" ]; then
+        payload="$payload [resolved: $base and its inbox are gone - the lane was cleaned up]"
+      else
+        payload="$payload [resolved: $base is no longer pending in its inbox]"
+      fi
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$epoch" "$seq" "$kind" "$key" "$payload"
+  done <<EOF
+$1
+EOF
+}
+
 print_status_presentation() {  # [<deduped-raw-rows>]
   local rows=${1:-} lock="$STATE/.status-presentation-lock" snapshot annotation_manifest fully_presented='' rc=0
   local lock_rc holder_pid
@@ -1104,13 +1139,20 @@ RAW_ROWS=$(fm_wake_print_deduped "$DRAIN_VIEW_TMP") || exit "$?"
 rm -f -- "$DRAIN_VIEW_TMP" || exit 1
 DRAIN_VIEW_TMP=
 ACK_THROUGH=$(printf '%s\n' "$RAW_ROWS" | awk -F '\t' '$2 ~ /^[0-9]+$/ && $2 > max { max=$2 } END { print (max == "" ? 0 : max) }') || exit 1
+# Reconciliation runs after the acknowledgement boundary is derived from the
+# stored rows, so a presented annotation can never change what --ack-through
+# covers.
+PRESENTED_ROWS=$RAW_ROWS
+if [ -n "$RAW_ROWS" ]; then
+  PRESENTED_ROWS=$(fm_wake_reconcile_stale_rows "$RAW_ROWS") || exit 1
+fi
 case "${FM_WAKE_DRAIN_TEST_DELAY_BEFORE_COMMIT:-0}" in
   0) ;;
   ''|*[!0-9]*) ;;
   *) sleep "$FM_WAKE_DRAIN_TEST_DELAY_BEFORE_COMMIT" ;;
 esac
-if [ -n "$RAW_ROWS" ]; then
-  printf '%s\n' "$RAW_ROWS" || exit "$?"
+if [ -n "$PRESENTED_ROWS" ]; then
+  printf '%s\n' "$PRESENTED_ROWS" || exit "$?"
 fi
 fm_recovery_marker_snapshot "$RECOVERY_MARKER" || exit 1
 RECOVERY_MARKER_TOKEN=$FM_RECOVERY_MARKER_TOKEN
@@ -1127,7 +1169,7 @@ fi
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
 
-(print_status_presentation "$RAW_ROWS") || true
+(print_status_presentation "$PRESENTED_ROWS") || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
 assert_watcher_liveness
 exit "$BRANCH_OUTCOMES_RC"

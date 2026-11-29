@@ -2296,6 +2296,68 @@ test_recovery_mint_and_delivery_log_avoid_sibling_subst() {
   pass "recovery mint and delivery log avoid sibling \$()"
 }
 
+# A stale row's payload is frozen when it is queued, so the record it names can
+# be acknowledged before anyone reads the row. The drain reconciles the row
+# against the inbox at presentation time: an annotation, never a dropped row, so
+# the acknowledgement boundary stays exactly what the stored rows define.
+test_drain_annotates_a_stale_row_whose_record_was_acknowledged() {
+  local dir state out inbox rec sequence generation
+  dir=$(make_case stale-row-acknowledged)
+  state="$dir/state"
+  inbox="$state/t1.inbox"
+  out="$dir/drain.out"
+  mkdir -p "$inbox/handled"
+  rec="$inbox/002.msg"
+  printf 'schema=fm-task-inbox.v1\n--\nbody\n' > "$rec"
+  append_wake "$state" stale 'sess:fm-t1' \
+    "stale: sess:fm-t1 (unread firstmate instruction: stuck-busy after 2 consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)" \
+    || fail "stale append failed"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "drain failed"
+  grep -F "$rec stays unhandled" "$out" >/dev/null \
+    || fail "a stale row whose record is still pending was not presented"
+  ! grep -F 'resolved:' "$out" >/dev/null \
+    || fail "a still-pending record's row was annotated as resolved"
+
+  mv "$rec" "$inbox/handled/"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "drain failed"
+  grep -F '[resolved: 002.msg was acknowledged before this row was read]' "$out" >/dev/null \
+    || fail "an acknowledged record's frozen row was not annotated as resolved"
+  [ -s "$state/.wake-queue" ] \
+    || fail "the annotated row was dropped from the durable queue instead of annotated"
+
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$dir/drain.err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$dir/drain.err")
+  [ -n "$sequence" ] && [ -n "$generation" ] \
+    || fail "the annotated presentation omitted its acknowledgement boundary"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" \
+    --recovery-generation "$generation" \
+    || fail "acknowledging the annotated row failed"
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "acknowledgement through the annotated row did not consume it"
+  pass "wake queue: an acknowledged record's stale row is annotated and still acknowledged"
+}
+
+test_drain_annotates_a_stale_row_whose_inbox_is_gone() {
+  local dir state out inbox rec
+  dir=$(make_case stale-row-cleaned-up)
+  state="$dir/state"
+  inbox="$state/gone.inbox"
+  out="$dir/drain.out"
+  mkdir -p "$inbox"
+  rec="$inbox/003.msg"
+  : > "$rec"
+  append_wake "$state" stale 'sess:fm-gone' \
+    "stale: sess:fm-gone (unread firstmate instruction: stuck-busy after 2 consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)" \
+    || fail "stale append failed"
+  rm -rf "$inbox"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "drain failed"
+  grep -F '[resolved: 003.msg and its inbox are gone - the lane was cleaned up]' "$out" >/dev/null \
+    || fail "a cleaned-up lane's frozen row was not annotated as cleaned up"
+  [ -s "$state/.wake-queue" ] || fail "a cleaned-up lane's row was dropped from the queue"
+  pass "wake queue: a cleaned-up lane's stale row is annotated and left durable"
+}
+
 # Sequence identifiers are exact digit-only decimals end to end. The allocator
 # keeps bash's 64-bit counter contract whatever the counter's state; the drain
 # compares sequences as awk numbers, so presentation and acknowledgement are
@@ -4058,6 +4120,8 @@ test_branch_actor_without_eligible_snapshot_refuses
 test_branch_repeat_ack_after_consumed_grant_names_the_consumed_grant
 test_wake_publish_requires_atomic_recovery_evidence
 test_recovery_mint_and_delivery_log_avoid_sibling_subst
+test_drain_annotates_a_stale_row_whose_record_was_acknowledged
+test_drain_annotates_a_stale_row_whose_inbox_is_gone
 test_large_sequences_stay_exact_decimal_identifiers
 test_legacy_generationless_wake_is_adopted
 test_handover_restore_undoes_only_its_own_stop
