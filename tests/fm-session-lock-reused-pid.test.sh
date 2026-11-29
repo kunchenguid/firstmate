@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# tests/fm-session-lock-reused-pid.test.sh - a session-lock pid reused by
+# another process reads as gone (bin/fm-session-lock-lib.sh,
+# fm_session_lock_pid_reused; bin/fm-lock.sh, state/.lock-start).
+#
+# Line 1 of state/.lock is a bare pid. After a reboot the previous boot's owner
+# pid is handed to whatever the new boot starts, often a process of the new
+# session's own startup, and judged by the pid alone that process held the
+# home's lock against the new session. These cases run real processes named
+# claude, so the pid in the lock is genuinely live and harness-shaped, and only
+# the recorded start time can tell it is not the process that took the lock.
+# shellcheck disable=SC2016 # single quotes are deliberate: the expressions expand inside the fixture child
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+TMP_ROOT=$(fm_test_tmproot fm-session-lock-reused-pid)
+
+FAKEBIN=$(fm_fakebin "$TMP_ROOT/harness-bin")
+ln -s /bin/bash "$FAKEBIN/claude"
+CLAUDE_BIN="$FAKEBIN/claude"
+
+STANDINS=()
+reap_standins() {
+  local pid
+  for pid in ${STANDINS[@]+"${STANDINS[@]}"}; do
+    kill "$pid" 2>/dev/null || true
+  done
+}
+trap reap_standins EXIT
+
+# A live process whose command name is claude, as a reused pid's would be when
+# the new boot's session took it. Its trailing command keeps bash from exec'ing
+# sleep in its place, which would rename it.
+# Sets STANDIN; called in this shell, never in a command substitution, whose
+# read would wait on the stand-in's inherited stdout.
+STANDIN=
+start_standin() {
+  "$CLAUDE_BIN" -c 'sleep 600; exit 0' </dev/null >/dev/null 2>&1 &
+  STANDIN=$!
+  STANDINS+=("$STANDIN")
+}
+
+# Run one library expression with the wake library's start-time reader, as
+# bin/fm-inbox.sh ready and bin/fm-lock.sh have it, in a scrubbed environment.
+lib_eval() {  # <home> <expression>
+  local home=$1 expr=$2
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" STATE="$home/state" \
+    FM_ROOT_OVERRIDE="$home" bash -c "
+    . \"\$0/bin/fm-wake-lib.sh\"
+    . \"\$0/bin/fm-session-lock-lib.sh\"
+    $expr
+  " "$ROOT"
+}
+
+new_home() {  # <name> -> home
+  local home="$TMP_ROOT/$1"
+  mkdir -p "$home/state"
+  printf '%s\n' "$home"
+}
+
+start_time_of() {  # <home> <pid>
+  lib_eval "$1" "fm_pid_start_time $2"
+}
+
+inspect() {  # <home> -> "<state> <live-harness>"
+  lib_eval "$1" 'fm_session_lock_inspect "$STATE"; printf "%s %s\n" "$FM_LOCK_INSPECT_STATE" "$FM_LOCK_INSPECT_LIVE_HARNESS"'
+}
+
+blocks() {  # <home> <pid> [state] -> yes|no
+  local with=
+  [ "${3:-}" = state ] && with=' "$STATE"'
+  lib_eval "$1" "if fm_session_lock_pid_blocks_reclaim $2$with; then echo yes; else echo no; fi"
+}
+
+test_a_lock_without_a_start_time_is_judged_by_its_pid_as_before() {
+  local home pid
+  home=$(new_home no-start)
+  start_standin; pid=$STANDIN
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  [ "$(inspect "$home")" = "held true" ] || fail "no-start: inspect said $(inspect "$home")"
+  [ "$(blocks "$home" "$pid" state)" = yes ] || fail "no-start: a live harness pid was reclaimable"
+  pass "session-lock: a lock with no recorded start time is judged by its pid alone"
+}
+
+test_the_owner_with_its_own_start_time_holds_the_lock() {
+  local home pid start
+  home=$(new_home own-start)
+  start_standin; pid=$STANDIN
+  start=$(start_time_of "$home" "$pid") || fail "own-start: cannot read the stand-in's start time"
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  printf '%s %s\n' "$pid" "$start" > "$home/state/.lock-start"
+  [ "$(inspect "$home")" = "held true" ] || fail "own-start: inspect said $(inspect "$home")"
+  [ "$(blocks "$home" "$pid" state)" = yes ] || fail "own-start: the recorded owner was reclaimable"
+  pass "session-lock: the process the start time records holds the lock"
+}
+
+test_a_reused_pid_reads_as_stale_and_is_reclaimable() {
+  local home pid
+  home=$(new_home reused)
+  start_standin; pid=$STANDIN
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  # The previous boot's owner had this pid but started at another time.
+  printf '%s %s\n' "$pid" 'proc-starttime=1' > "$home/state/.lock-start"
+  [ "$(inspect "$home")" = "stale false" ] || fail "reused: inspect said $(inspect "$home")"
+  [ "$(blocks "$home" "$pid" state)" = no ] || fail "reused: a reused pid still blocked reclaim"
+  [ "$(blocks "$home" "$pid")" = yes ] || fail "reused: without the state dir the verdict changed"
+  pass "session-lock: a live pid with another start time reads as stale and is reclaimable"
+}
+
+test_a_start_time_for_another_pid_is_ignored() {
+  local home pid
+  home=$(new_home other-pid)
+  start_standin; pid=$STANDIN
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  printf '%s %s\n' "$((pid + 1))" 'proc-starttime=1' > "$home/state/.lock-start"
+  [ "$(inspect "$home")" = "held true" ] || fail "other-pid: inspect said $(inspect "$home")"
+  pass "session-lock: a start time recorded for another pid says nothing of this one"
+}
+
+# The 2026-11-29 reboot: state/.lock still named the previous boot's owner, and
+# a live claude-named process had that pid in the new boot. A new session's
+# fm-lock.sh takes the lock over it and records its own start time.
+test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start() {
+  local home pid out rc session_pid
+  home=$(new_home fm-lock)
+  start_standin; pid=$STANDIN
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  printf '%s\n' S-old > "$home/state/.lock-session"
+  printf '%s %s\n' "$pid" 'proc-starttime=1' > "$home/state/.lock-start"
+  out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$CLAUDE_BIN" -c 'printf "%s\n" "$$" > "$FM_HOME/session-pid"
+CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bin/fm-lock.sh")
+  rc=$?
+  session_pid=$(cat "$home/session-pid")
+  [ "$rc" -eq 0 ] || fail "fm-lock: refused a reused pid ($rc): $out"
+  [ "$(cat "$home/state/.lock")" = "$session_pid" ] || fail "fm-lock: line 1 is $(cat "$home/state/.lock"), not $session_pid"
+  [ "$(cat "$home/state/.lock-session")" = S-new ] || fail "fm-lock: sidecar is $(cat "$home/state/.lock-session")"
+  case "$(cat "$home/state/.lock-start")" in
+    "$session_pid "?*) ;;
+    *) fail "fm-lock: .lock-start is '$(cat "$home/state/.lock-start")', not the new owner's" ;;
+  esac
+
+  # Without the start time the same live pid is refused, as before the record.
+  home=$(new_home fm-lock-no-start)
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$CLAUDE_BIN" -c 'CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bin/fm-lock.sh")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "fm-lock-no-start: took a lock a live harness pid holds ($rc): $out"
+  case "$out" in *"another live firstmate session holds the lock (pid $pid)"*) ;; *) fail "fm-lock-no-start: $out" ;; esac
+  pass "fm-lock: takes the lock over a reused pid and records its own start time"
+}
+
+fm_test_run \
+  test_a_lock_without_a_start_time_is_judged_by_its_pid_as_before \
+  test_the_owner_with_its_own_start_time_holds_the_lock \
+  test_a_reused_pid_reads_as_stale_and_is_reclaimable \
+  test_a_start_time_for_another_pid_is_ignored \
+  test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start
