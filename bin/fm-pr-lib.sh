@@ -1205,7 +1205,7 @@ github_read_required_contexts() {
 
 github_required_checks_missing() {
   local json=$1 required=$2 producers=$3
-  printf '%s' "$json" | jq -r --argjson required "$required" --argjson producers "$producers" '
+  printf '%s' "$json" | jq -c --argjson required "$required" --argjson producers "$producers" '
     if (.statusCheckRollup | type) != "array" then error("no check rollup") else . end
     | .statusCheckRollup as $reported
     | $required
@@ -1219,7 +1219,7 @@ github_required_checks_missing() {
           else
             .context == $requirement.context
           end) | not)
-      | .context) | unique[]
+      | .context) | unique
   ' 2>/dev/null || return 1
 }
 

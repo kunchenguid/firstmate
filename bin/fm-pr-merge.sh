@@ -334,7 +334,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --allow-red)
       [ -n "${2:-}" ] || { echo "error: --allow-red requires a check name" >&2; exit 2; }
-      ! name_in_list "$2" ${ALLOW_RED[@]+"${ALLOW_RED[@]}"} || { echo "error: --allow-red '$2' is given more than once" >&2; exit 2; }
+      ! name_in_list "$2" ${ALLOW_RED[@]+"${ALLOW_RED[@]}"} ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} || { echo "error: --allow-red '$2' is given more than once" >&2; exit 2; }
       ALLOW_RED+=("$2")
       shift 2
       ;;
@@ -344,7 +344,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --allow-missing)
       [ -n "${2:-}" ] || { echo "error: --allow-missing requires a check name" >&2; exit 2; }
-      ! name_in_list "$2" ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} || { echo "error: --allow-missing '$2' is given more than once" >&2; exit 2; }
+      ! name_in_list "$2" ${ALLOW_RED[@]+"${ALLOW_RED[@]}"} ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} || { echo "error: --allow-missing '$2' is given more than once" >&2; exit 2; }
       ALLOW_MISSING+=("$2")
       shift 2
       ;;
@@ -1083,12 +1083,12 @@ forgejo_default_merge_style() {
 # stays red. A name whose runs are all green needs no timestamp, while a name
 # with no green run stays red.
 #
-# The reported name is also what --allow-red matches. An unnamed check run is
-# grouped alone and can neither supersede nor be superseded, because unrelated
-# unnamed checks must not be treated as one.
+# An unnamed check run is grouped alone and can neither supersede nor be
+# superseded, because unrelated unnamed checks must not be treated as one.
 github_checks_not_green() {
-  local json=$1
-  printf '%s' "$json" | jq -r --argjson settled_only "${2:-false}" '
+  local json=$1 settled_only=$2
+  shift 2
+  printf '%s' "$json" | jq -r --argjson settled_only "$settled_only" --args '
     def settled_at:
       if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
       then . else null end;
@@ -1138,8 +1138,10 @@ github_checks_not_green() {
           | .name
         )
       )
-    | if . == "" then "(unnamed check)" else . end
-  ' 2>/dev/null || return 1
+    | . as $name | select(any($ARGS.positional[]; . == $name) | not)
+    | if . == "" then "(unnamed check)"
+      else tostring | if test("[[:cntrl:]]") then @json | .[1:-1] else . end end
+  ' -- "$@" 2>/dev/null || return 1
 }
 
 # Pre-merge conditions from a live PR view, base requirements, and head producers.
@@ -1147,7 +1149,7 @@ github_checks_not_green() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name missing unreported producers pending
+  local json fields line red failed name missing missing_names unreported producers
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
@@ -1201,27 +1203,21 @@ FIELDS
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
-  if ! red=$(github_checks_not_green "$json"); then
+  if ! red=$(github_checks_not_green "$json" false ${ALLOW_RED[@]+"${ALLOW_RED[@]}"}); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
   # Reuse current-run supersession when separating settled failures from waits.
-  if ! failed=$(github_checks_not_green "$json" true); then
+  if ! failed=$(github_checks_not_green "$json" true ${ALLOW_RED[@]+"${ALLOW_RED[@]}"}); then
     echo "error: could not read the GitHub pull request checks before merging" >&2
     return 1
   fi
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    ! name_in_list "$name" ${ALLOW_RED[@]+"${ALLOW_RED[@]}"} || continue
-    FM_PR_GITHUB_CHECKS_FAILED=true
-  done <<EOF
-$failed
-EOF
-  pending=$(printf '%s' "$json" | jq -r '.statusCheckRollup[] |
-    if .__typename == "CheckRun" and .status != "COMPLETED" then .name // "(unnamed check)"
-    elif .__typename == "StatusContext" and (.state == "PENDING" or .state == "EXPECTED") then .context // "(unnamed check)"
-    else empty end' 2>/dev/null) || pending=''
-  [ -z "$pending" ] || FM_PR_GITHUB_CHECKS_PENDING=true
+  [ -z "$failed" ] || FM_PR_GITHUB_CHECKS_FAILED=true
+  if printf '%s' "$json" | jq -e 'any(.statusCheckRollup[];
+    (.__typename == "CheckRun" and .status != "COMPLETED") or
+    (.__typename == "StatusContext" and (.state == "PENDING" or .state == "EXPECTED")))' >/dev/null 2>&1; then
+    FM_PR_GITHUB_CHECKS_PENDING=true
+  fi
 
   case "$state" in
     [oO][pP][eE][nN]) ;;
@@ -1250,11 +1246,9 @@ EOF
   uncovered=''
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    name_in_list "$name" ${ALLOW_RED[@]+"${ALLOW_RED[@]}"} || {
-      refusals="$refusals  - check '$name' is not green
+    refusals="$refusals  - check '$name' is not green
 "
-      uncovered="${uncovered:+$uncovered, }$name"
-    }
+    uncovered="${uncovered:+$uncovered, }$name"
   done <<EOF
 $red
 EOF
@@ -1275,20 +1269,23 @@ EOF
 "
   fi
   producers=$FM_PR_GITHUB_PRODUCERS
-  if ! missing=$(github_required_checks_missing "$json" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
+  if ! missing=$(github_required_checks_missing "$json" "$FM_PR_GITHUB_REQUIRED" "$producers") \
+    || ! missing_names=$(printf '%s' "$missing" | jq -r --args '
+      .[] as $name | select(any($ARGS.positional[]; . == $name) | not) | $name
+      | if test("[[:cntrl:]]") then @json | .[1:-1] else . end
+    ' -- ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} 2>/dev/null); then
     FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - the GitHub pull request check rollup could not be read
 "
   else
     while IFS= read -r name; do
       [ -n "$name" ] || continue
-      ! name_in_list "$name" ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} || continue
       refusals="$refusals  - required check '$name' has not reported at head $live_head
 "
       FM_PR_GITHUB_UNREPORTED=true
       unreported="${unreported:+$unreported, }$name"
     done <<EOF
-$missing
+$missing_names
 EOF
   fi
 
