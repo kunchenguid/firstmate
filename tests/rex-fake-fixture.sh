@@ -16,7 +16,7 @@
 # automatic start does), `ls-fail`, `block-target-ok` (session.view accepts a
 # block id as its session target, as early Rex 0.1.0 previews did; without it
 # the fake rejects one the way current Rex 0.1.0 builds do),
-# `close-noop`
+# `view-no-session-id` (session.view omits session_id), `close-noop`
 # (a close that leaves the block alive), and `do-fail` (`do` exits 3 before
 # subscribing). Per-block canned reads live in fake/process/<uuid>.json,
 # fake/status/<uuid>.json, fake/capture/<uuid>.txt and fake/capture/<uuid>.vt.
@@ -145,10 +145,12 @@ case "$cmd:$sub" in
             ;;
         esac
         has_session "$sid" || notfound "session"
-        jq -c --arg s "$sid" '.sessions[] | select(.session_id == $s)
+        jq -c --arg s "$sid" --argjson omit "$([ -f "$D/view-no-session-id" ] && echo true || echo false)" \
+          '.sessions[] | select(.session_id == $s)
           | if ((.windows // []) | length) == 0 then {session_id, label}
             else {session_id, label, windows: [.windows[] | {window_id, label,
-              layers: [{blocks: [.blocks[] | {block_id, label}]}]}]} end' "$S" ;;
+              layers: [{blocks: [.blocks[] | {block_id, label}]}]}]} end
+          | if $omit then del(.session_id) else . end' "$S" ;;
       *) exit 2 ;;
     esac ;;
   new:)

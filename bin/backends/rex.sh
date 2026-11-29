@@ -288,12 +288,11 @@ fm_backend_rex_session_view() {  # <session-id>
   fm_backend_rex_read api call -s "$1" session.view 2>/dev/null
 }
 
-# fm_backend_rex_view_holds_block: <view> is session <session-id>'s view (a
-# view that names no session_id is taken as the one asked for) and holds
-# <block-id> exactly once.
+# fm_backend_rex_view_holds_block: <view> names session <session-id> as its
+# session_id and holds <block-id> exactly once.
 fm_backend_rex_view_holds_block() {  # <view-json> <session-id> <block-id>
   printf '%s' "$1" | jq -e --arg s "$2" --arg b "$3" \
-    '(.session_id // $s) == $s
+    '.session_id == $s
       and ([.windows[]?.layers[]?.blocks[]? | select(.block_id == $b)] | length == 1)' >/dev/null 2>&1
 }
 

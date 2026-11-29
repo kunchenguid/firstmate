@@ -185,6 +185,14 @@ test_launcher_session_resolution() {
   assert_equals "0 $capsid" "$rc $out" "without REX_SESSION the one session holding the block must resolve"
   assert_no_grep "api call -s $capbid session.view" "$dir/fake/log" "the walk must not need the block-target call"
 
+  touch "$dir/fake/view-no-session-id"
+  resolve "REX_SESSION=$capsid" "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "a REX_SESSION view that names no session_id must refuse"
+  resolve "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "a walked view that names no session_id must not match"
+  assert_grep "no live session holds it" "$err" "a walk over views without session_id finds no match"
+  rm -f "$dir/fake/view-no-session-id"
+
   resolve "REX_BLOCK=block:00000000-0000-7000-8000-0000000000ff"
   assert_equals "1 " "$rc $out" "a block no session holds must refuse"
   assert_grep "no live session holds it" "$err" "the zero-match refusal must name its reason"
