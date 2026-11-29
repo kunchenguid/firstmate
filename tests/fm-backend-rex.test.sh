@@ -783,9 +783,13 @@ test_retire_from_a_rex_terminal() {
     "an unresolved launcher claim must skip the per-home cleanup"
   assert_grep "unset TERM_PROGRAM" "$err" "a skipped cleanup must say what to do next"
 
+  : >"$dir/fake/log"
   rex_env "$dir" TERM_PROGRAM=rex "REX_SESSION=$capsid" "REX_BLOCK=$capbid" \
-    "fm_backend_rex_retire_session '$capsid'; fm_backend_rex_retire_session '$sid'" \
-    || fail "retirement from a Rex terminal must succeed"
+    "fm_backend_rex_retire_session '$capsid'" || fail "retiring the launcher session must be a no-op success"
+  assert_equals 1 "$(grep -cF -- "api call -s $capsid session.view" "$dir/fake/log")" \
+    "the launcher session must be excluded before retirement reads its view"
+  rex_env "$dir" TERM_PROGRAM=rex "REX_SESSION=$capsid" "REX_BLOCK=$capbid" \
+    "fm_backend_rex_retire_session '$sid'" || fail "retirement from a Rex terminal must succeed"
   assert_equals "$capsid" "$(state_json "$dir" '[.sessions[].session_id] | join(" ")')" \
     "the emptied per-home session must be retired and the launcher session kept"
   pass "Rex retirement from a Rex terminal resolves the launcher, retires an emptied per-home session, and skips on an unresolved claim"
