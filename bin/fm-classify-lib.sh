@@ -1839,7 +1839,7 @@ _status_observed_darwin_fields() {  # <file>; sets path_state size ident
   size=${size//[[:space:]]/}
   case "$size" in ''|*[!0-9]*) size='size-error' ;; esac
   case "$ident$birth" in
-    *$'\t'*|*$'\n'*|'') ident=identity-error ;;
+    *$'\t'*|*$'\n'*|'') ident='identity-error' ;;
     *) if [ -n "$birth" ]; then ident="strong:$ident:$birth"; else ident="weak:$ident"; fi ;;
   esac
 }
