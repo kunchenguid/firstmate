@@ -149,6 +149,37 @@ fm_backend_tmux_send_literal() {  # <target> <text>
   tmux send-keys -t "$1" -l "$2"
 }
 
+# --- pane label --------------------------------------------------------------
+#
+# The label rides the pane TITLE, never the window name. A task window's name is
+# its identity: fm_backend_tmux_create_task pins it to fm-<id> with
+# automatic-rename/allow-rename off precisely so a captain's tmux config cannot
+# rename it, and every name-based target and endpoint validation resolves
+# through that exact value - a label written there would break them. The pane
+# title is the per-pane surface tmux renders in the pane border, which is where
+# a captain reading several lanes sees the task and its pinned model.
+
+# fm_backend_tmux_pane_label: <target>'s pane title, or nothing when it has none
+# or cannot be read.
+fm_backend_tmux_pane_label() {  # <target>
+  tmux display-message -p -t "$1" '#{pane_title}' 2>/dev/null
+}
+
+# fm_backend_tmux_set_pane_label: retitle <target>'s pane.
+# allow-set-title is turned off on that pane first, best-effort: that option is
+# exactly the switch that lets a pane's own program overwrite its title, and
+# every harness here writes one - so a label set with it left on is not durable.
+# An older tmux that does not know the option still gets the title set and simply
+# keeps its previous behaviour.
+fm_backend_tmux_set_pane_label() {  # <target> <label>
+  local target=$1 label=$2
+  tmux set-option -p -t "$target" allow-set-title off 2>/dev/null || true
+  tmux select-pane -t "$target" -T "$label" 2>/dev/null || {
+    echo "error: tmux could not retitle the pane at $target" >&2
+    return 1
+  }
+}
+
 # fm_backend_tmux_window_inventory: <session-target>'s window names, one per
 # line on stdout, together with a verdict on the READ ITSELF, which is what
 # every caller that must not guess depends on:

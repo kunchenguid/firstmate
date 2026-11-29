@@ -158,6 +158,24 @@ zsh
 A persistent parent shell waiting for a child remained reported as the parent process, while a shell that directly execed a simple command changed identity with the process itself.
 Pi and pi-signed 0.82.0 were reverified on 2026-07-27 through real isolated `fm-spawn.sh` launches.
 
+A lane's pane label (`"<task-id> <short-model>"`, `fm_backend_tmux_set_pane_label`) rides the pane TITLE, not the window name, and was verified on 2026-11-29 with tmux 3.7c on throwaway sockets:
+
+```sh
+tmux select-pane -t 'probe:fm-abc' -T 'fm-abc DeepSeek-V4.1-Flash-1017'
+tmux list-panes -t 'probe:fm-abc' -F '#{window_name}|#{pane_title}'
+tmux set-option -p -t 'probe:fm-abc' allow-set-title off
+```
+
+```text
+fm-abc|fm-abc DeepSeek-V4.1-Flash-1017
+```
+
+`select-pane -T` exited 0 and `display-message -p '#{pane_title}'` returned the label, while `#{window_name}` stayed `fm-<id>`.
+That split is deliberate: a task window's name is its identity - `fm_backend_tmux_create_task` pins it with `automatic-rename`/`allow-rename` off, and name-form targets and duplicate detection resolve through that exact value - so the label must not overwrite it.
+With `allow-set-title off` set on that pane, sending an OSC 0 escape (`printf '\033]0;hijacked\007'`) into it left `#{pane_title}` unchanged.
+That is why the setter turns the option off (best-effort, since an older tmux may not know it) before retitling: `allow-set-title` is exactly the switch that lets a pane's own program overwrite its title, and every harness here writes one.
+`show-options -p` without `-t` exits 1 on a session with no pane options listed, so the setter never treats that read as a failure.
+
 ### Agent liveness name sources
 
 Hermes Agent v0.21.7 was verified as a tmux worker on Linux on 2026-11-02: native Node TUI / Python module argv yielded `alive`, and the tool-side harness detector returned `hermes`.
@@ -1553,6 +1571,7 @@ The CLI matrix was checked directly:
 | Styled viewport capture | `herdr pane read <pane> --source visible --format ansi` | Verified on 2026-09-26 against Herdr 0.9.0 with Claude Code 2.1.283: the flag pair exited 0 and returned the viewport with SGR attributes intact, which is the styled read behind `fm_backend_herdr_visible_capture_ansi` that ghost/placeholder stripping needs (see "Claude exit behind the slash-command popup" below). |
 | Native state | `herdr agent get <pane>` | Working and done transitions were visible on some harnesses; live Claude Code 2.1.236 on Herdr 0.8.0 kept `agent_status=idle` for an entire landed turn, including a multi-second tool call, so submit confirmation falls through to the shared composer verdict. Native `busy` remains positive activity evidence, while native `idle` cannot close a turn and the adapter's semantic lifecycle decides worker state. |
 | Restart | guarded named-session stop then start | Workspace, tab, pane, and labels persisted; the agent process and registration did not. |
+| Pane label | `herdr pane rename <pane> <label> --session <name>` and `herdr pane rename <pane> --clear --session <name>` | Verified 2026-11-29 against Herdr 0.7.4: `pane rename` reported the new `.result.pane.label`, `pane get` read it back, and `--clear` removed it, leaving the pane's terminal title and the tab's `fm-<id>` label untouched. This is the retitle behind `fm_backend_herdr_set_pane_label` (a lane's `"<task-id> <short-model>"` pane label). |
 | Close | `herdr pane close <pane> --session <name>` | The exact one-pane task tab closed; closing a final tab could remove the workspace. |
 
 All destructive verification used `bin/fm-herdr-lab.sh` with a non-default `fm-lab-` name and a byte-identical default-session tripwire.

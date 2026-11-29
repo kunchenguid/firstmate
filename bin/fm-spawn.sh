@@ -7725,6 +7725,16 @@ if [ "$RELAUNCH" -eq 1 ]; then
   CLAUDE_RESUME_ARGS=$(relaunch_claude_resume_args "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || CLAUDE_RESUME_ARGS=
 fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
+
+# Label the lane's endpoint "<task-id> <short-model>" so a captain reading
+# several lanes sees which task and which model each one is, rather than the bare
+# harness name every pane shows by default. This is the one point where both the
+# endpoint (WT_TARGET, the recorded target when relaunching) and the resolved
+# model are final, so a fresh spawn and a relaunch both reach it. The helper is
+# idempotent (an endpoint already carrying this exact label is left alone, so a
+# replacement that keeps the model re-issues nothing) and never fails the
+# launch: an endpoint that cannot be retitled is an ordinary no-op.
+fm_backend_pane_label_apply "$BACKEND" "${WT_TARGET:-$T}" "$ID" "$HARNESS" "$MODEL"
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
 [ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "

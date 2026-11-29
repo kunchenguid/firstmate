@@ -162,6 +162,9 @@ case "${1:-}" in
           if fake_opencode_composer_drawn; then printf '1\n'; exit 0; fi
         fi
         ;;
+      # The pane title a spawn reads back before deciding whether the lane's
+      # pane label is already in place (bin/fm-backend.sh pane labels).
+      *"#{pane_title}"*) printf '%s\n' "${FM_FAKE_PANE_TITLE:-}"; exit 0 ;;
     esac
     printf 'firstmate\n'
     exit 0
@@ -195,6 +198,20 @@ case "${1:-}" in
     ;;
   kill-window)
     : > "$window_file"
+    exit 0
+    ;;
+  select-pane)
+    # A pane label write: `select-pane -t <target> -T <label>`. Recorded to
+    # FM_FAKE_PANE_LABEL_LOG so a suite can assert what the pane was retitled
+    # to, and failed on request to prove a failed retitle never fails a spawn.
+    [ -z "${FM_FAKE_PANE_LABEL_FAIL:-}" ] || exit 1
+    label=
+    previous=
+    for arg in "$@"; do
+      [ "$previous" = -T ] && label=$arg
+      previous=$arg
+    done
+    [ -z "${FM_FAKE_PANE_LABEL_LOG:-}" ] || printf '%s\n' "$label" >> "$FM_FAKE_PANE_LABEL_LOG"
     exit 0
     ;;
   has-session|new-session|set-window-option) exit 0 ;;

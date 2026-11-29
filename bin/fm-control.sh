@@ -1222,7 +1222,7 @@ record_note() {
 }
 
 do_relaunch() {
-  local exit_result state note_line
+  local exit_result state note_line relaunch_label_model
   local -a spawn_args
 
   require_state_verified_backend relaunch
@@ -1303,6 +1303,16 @@ do_relaunch() {
     die "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
   }
   RELAUNCH_AGENT_CONFIRMED=1
+
+  # A relaunch is the one moment a lane's model can change under a live endpoint,
+  # so the pane label is re-derived from the model this replacement actually runs
+  # - read back from the record the launch owner just published, which resolves an
+  # unpinned model exactly as the launch did. The helper reads the label already
+  # on the endpoint and re-issues only a real change, so a replacement that keeps
+  # its model writes nothing, and a backend that cannot retitle a pane (or a
+  # failed retitle) never fails a relaunch that already replaced the agent.
+  relaunch_label_model=$(fm_meta_get "$META" model 2>/dev/null) || relaunch_label_model=
+  fm_backend_pane_label_apply "$BACKEND" "$T" "$ID" "$TARGET_HARNESS" "${relaunch_label_model:-$TARGET_MODEL}"
 
   journal_write complete "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
   RELAUNCH_ACTIVE=0
