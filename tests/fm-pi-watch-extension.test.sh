@@ -97,6 +97,26 @@ ARM_READY_TIMEOUT_MS=2000
 # shard.
 export FM_PI_TEST_WAIT_MS=120000
 
+# pi_rerun_until_started <file-prefix> <scenario-function>
+# Runs a scenario that exits 75 when its successor never started, up to five
+# attempts, leaving the final attempt's output and exit code in out and status.
+# A rerun attempt can leave a successor alive that already ignores TERM, so each
+# attempt gets its own log and release files and the process group of a rerun
+# attempt is killed before the next one starts.
+pi_rerun_until_started() {
+  local _attempt pgid
+  for _attempt in 1 2 3 4 5; do
+    log="$1-$_attempt.log"
+    release="$1-$_attempt.release"
+    rm -f "$log" "$release"
+    out=$("$2" 2>&1)
+    status=$?
+    [ "$status" -eq 75 ] || return 0
+    pgid=$(tail -n 1 "$PI_PROCESS_GROUPS")
+    pi_owned_group_live "$pgid" && kill -s KILL -- "-$pgid" 2>/dev/null
+  done
+}
+
 install_pi_watch_extension_fixture() {
   local repo=$1
   mkdir -p \
@@ -2840,12 +2860,55 @@ EOF
   pass "Pi hung successor falls back to one typed actionable wake"
 }
 
+test_pi_rerun_stops_a_term_ignoring_successor_before_retrying() {
+  local prefix pidfile log release out status
+  prefix="$TMP_ROOT/pi-rerun-isolation"
+  pidfile="$prefix.child-pid"
+  # Attempt 1 leaves a successor that ignores TERM and keeps appending arm rows,
+  # then asks for a rerun. Its argv names TMP_ROOT, as an exec'd arm stub does.
+  # Attempt 2 passes only once that successor is gone
+  # with no row of it in attempt 2's own log.
+  pi_rerun_isolation_attempt() {
+    local child stat end
+    if [ ! -e "$pidfile" ]; then
+      FM_ARM_LOG="$log" FM_CHILD_PID_FILE="$pidfile" FM_TMP_ROOT="$TMP_ROOT" node --input-type=module <<'EOF'
+import { spawn } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+
+const child = spawn("bash", ["-c", 'trap "" TERM INT; while [ -d "$FM_TMP_ROOT" ]; do printf "arm=%s\\n" "$$" >> "$FM_ARM_LOG"; sleep 0.02; done', `${process.env.FM_TMP_ROOT}/rerun-successor`], { stdio: "ignore" });
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+child.kill("SIGTERM");
+writeFileSync(process.env.FM_CHILD_PID_FILE, `${child.pid}\n`);
+process.exit(75);
+EOF
+      return
+    fi
+    child=$(cat "$pidfile")
+    end=$((SECONDS + FM_PI_TEST_WAIT_MS / 1000))
+    while [ "$SECONDS" -lt "$end" ]; do
+      if [ -s "$log" ]; then
+        echo "attempt 2 log has rows from attempt 1's successor: $(cat "$log")"
+        return 1
+      fi
+      stat=$(ps -o stat= -p "$child" 2>/dev/null)
+      case "$stat" in ''|Z*) return 0 ;; esac
+      sleep 0.02
+    done
+    echo "attempt 1 successor $child survived into attempt 2"
+    return 1
+  }
+  pi_rerun_until_started "$prefix" pi_rerun_isolation_attempt
+  expect_code 0 "$status" "a rerun must not reach the next attempt through a surviving successor"
+  [ -z "$out" ] || fail "rerun-isolation test printed output: $out"
+  pass "Pi rerun stops a TERM-ignoring successor before retrying"
+}
+
 test_pi_unretired_successor_falls_back_without_retry() {
   local repo home plugin log release out status
   repo="$TMP_ROOT/pi-unretired-successor-root"
   home="$TMP_ROOT/pi-unretired-successor-home"
-  log="$TMP_ROOT/pi-unretired-successor.log"
-  release="$TMP_ROOT/pi-unretired-successor.release"
   mkdir -p "$repo/bin" "$home/state" "$home/config"
   install_pi_watch_extension_fixture "$repo"
   plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
@@ -2867,9 +2930,8 @@ printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
 while [ ! -e "$FM_RELEASE_FILE" ] && [ -e "$0" ]; do sleep 0.1; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
-  for _attempt in 1 2 3 4 5; do
-    rm -f "$log" "$release"
-  out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_RELEASE_FILE="$release" FM_PI_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
+  pi_unretired_successor_attempt() {
+    PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_RELEASE_FILE="$release" FM_PI_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -2912,10 +2974,8 @@ if (!prompt.includes("unready successor arm did not exit within 20ms")) throw ne
 writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
 await new Promise((resolve) => setTimeout(resolve, 80));
 EOF
-)
-  status=$?
-    [ "$status" -eq 75 ] || break
-  done
+  }
+  pi_rerun_until_started "$TMP_ROOT/pi-unretired-successor" pi_unretired_successor_attempt
   expect_code 0 "$status" "Pi must fall back without overlapping an unretired successor"
   [ -z "$out" ] || fail "Pi unretired-successor test printed output: $out"
   pass "Pi unretired successor falls back without an overlapping retry"
@@ -5817,8 +5877,6 @@ test_opencode_unretired_successor_falls_back_without_retry() {
   plugin="$ROOT/.opencode/plugins/fm-primary-watch-arm.js"
   repo="$TMP_ROOT/opencode-unretired-successor-root"
   home="$TMP_ROOT/opencode-unretired-successor-home"
-  log="$TMP_ROOT/opencode-unretired-successor.log"
-  release="$TMP_ROOT/opencode-unretired-successor.release"
   mkdir -p "$repo/bin" "$home/state" "$home/config"
   git init -q "$repo"
   : > "$repo/AGENTS.md"
@@ -5842,9 +5900,8 @@ printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
 while [ ! -e "$FM_RELEASE_FILE" ] && [ -e "$0" ]; do sleep 0.1; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
-  for _attempt in 1 2 3 4 5; do
-    rm -f "$log" "$release"
-  out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_RELEASE_FILE="$release" FM_OPENCODE_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node 2>&1 <<'EOF'
+  opencode_unretired_successor_attempt() {
+    PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_RELEASE_FILE="$release" FM_OPENCODE_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node 2>&1 <<'EOF'
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -5887,10 +5944,8 @@ if (!prompt.includes("unready successor arm did not exit within 20ms")) throw ne
 writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
 await new Promise((resolve) => setTimeout(resolve, 80));
 EOF
-)
-  status=$?
-    [ "$status" -eq 75 ] || break
-  done
+  }
+  pi_rerun_until_started "$TMP_ROOT/opencode-unretired-successor" opencode_unretired_successor_attempt
   expect_code 0 "$status" "OpenCode must fall back without overlapping an unretired successor"
   [ -z "$out" ] || fail "OpenCode unretired-successor test printed output: $out"
   pass "OpenCode unretired successor falls back without an overlapping retry"
@@ -6437,6 +6492,7 @@ test_pi_scheduled_retry_starts_fresh_arm_over_dead_child
 test_pi_deferred_close_starts_fresh_arm_over_dead_child
 test_pi_failed_case_poller_is_reaped_as_a_group
 test_pi_hung_successor_falls_back_to_typed_wake
+test_pi_rerun_stops_a_term_ignoring_successor_before_retrying
 test_pi_unretired_successor_falls_back_without_retry
 test_pi_late_unretired_close_resumes_supervision
 test_pi_empty_close_retries_instead_of_disappearing
