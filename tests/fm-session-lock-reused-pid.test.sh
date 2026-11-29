@@ -25,6 +25,8 @@ STANDINS=()
 reap_standins() {
   local pid
   for pid in ${STANDINS[@]+"${STANDINS[@]}"}; do
+    # The stand-in's sleep is its child and outlives it unless killed too.
+    pkill -P "$pid" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
   done
 }
