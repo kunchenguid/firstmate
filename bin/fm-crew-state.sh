@@ -467,80 +467,131 @@ nm_field() {  # <key>
   fm_nm_field "$RUN_OUT" "$1"
 }
 
+# The live head and body read with the record, and the shared guard's verdict
+# over them (bin/fm-dod-lib.sh owns the comparison). A reader that cannot supply
+# a body leaves the verdict unverified, which no caller may read as green.
+FM_PR_RECORD_HEAD=
+FM_PR_RECORD_ATTESTATION=
+FM_PR_RECORD_ATTESTED=
+
+# Parse one bounded forge read into the record globals. A read that carried no
+# readiness verdict reads as unverified, because a forge whose CLI exposes no
+# pull request body here cannot bind its head to a pipeline record.
+pr_record_fields_parse() {  # <record>
+  local record=$1
+  FM_PR_RECORD_STATE=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
+  FM_PR_RECORD_MERGED=$(printf '%s\n' "$record" | sed -n 's/^merged=//p' | head -1)
+  FM_PR_RECORD_HEAD=$(printf '%s\n' "$record" | sed -n 's/^head=//p' | head -1)
+  FM_PR_RECORD_ATTESTATION=$(printf '%s\n' "$record" | sed -n 's/^attest=//p' | head -1)
+  FM_PR_RECORD_ATTESTED=$(printf '%s\n' "$record" | sed -n 's/^attested=//p' | head -1)
+  [ -n "$FM_PR_RECORD_STATE" ] || return 1
+  case "$FM_PR_RECORD_MERGED" in true|false) ;; *) return 1 ;; esac
+  case "$FM_PR_RECORD_ATTESTATION" in
+    '') FM_PR_RECORD_ATTESTATION=unverified ;;
+    bound|refused|unverified) ;;
+    *) return 1 ;;
+  esac
+}
+
 pr_read_record_bounded() {  # <host> <owner> <repo> <number>
-  local record state merged
+  local record
   # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
   if ! record=$(fm_run_timed 5 bash -c '
     . "$1"
-    fm_pr_github_read_record "$2" "$3" "$4" "$5" || exit 1
-    printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
-  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" "$4" 2>/dev/null); then
+    . "$2"
+    fm_pr_github_read_record "$3" "$4" "$5" "$6" || exit 1
+    fm_dod_nm_attestation_binds "$FM_PR_RECORD_HEAD" "$FM_PR_RECORD_BODY" || :
+    printf "state=%s\nmerged=%s\nhead=%s\nattest=%s\nattested=%s\n" \
+      "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED" "$FM_PR_RECORD_HEAD" \
+      "$FM_DOD_NM_ATTESTATION" "$FM_DOD_NM_ATTESTATION_HEAD"
+  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$SCRIPT_DIR/fm-dod-lib.sh" "$1" "$2" "$3" "$4" 2>/dev/null); then
     return 1
   fi
-  state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
-  merged=$(printf '%s\n' "$record" | sed -n 's/^merged=//p' | head -1)
-  [ -n "$state" ] || return 1
-  [ "$merged" = true ] || [ "$merged" = false ] || return 1
-  FM_PR_RECORD_STATE=$state
-  FM_PR_RECORD_MERGED=$merged
+  pr_record_fields_parse "$record"
 }
 
 mr_read_record_bounded() {  # <host> <path> <number>
-  local record state merged
+  local record
   # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
   if ! record=$(fm_run_timed 5 bash -c '
     . "$1"
-    fm_pr_gitlab_read_record "$2" "$3" "$4" || exit 1
-    printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
-  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" 2>/dev/null); then
+    . "$2"
+    fm_pr_gitlab_read_record "$3" "$4" "$5" || exit 1
+    fm_dod_nm_attestation_binds "$FM_PR_RECORD_HEAD" "$FM_PR_RECORD_BODY" || :
+    printf "state=%s\nmerged=%s\nhead=%s\nattest=%s\nattested=%s\n" \
+      "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED" "$FM_PR_RECORD_HEAD" \
+      "$FM_DOD_NM_ATTESTATION" "$FM_DOD_NM_ATTESTATION_HEAD"
+  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$SCRIPT_DIR/fm-dod-lib.sh" "$1" "$2" "$3" 2>/dev/null); then
     return 1
   fi
-  state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
-  merged=$(printf '%s\n' "$record" | sed -n 's/^merged=//p' | head -1)
-  [ -n "$state" ] || return 1
-  [ "$merged" = true ] || [ "$merged" = false ] || return 1
-  FM_PR_RECORD_STATE=$state
-  FM_PR_RECORD_MERGED=$merged
+  pr_record_fields_parse "$record"
 }
 
 forgejo_read_record_bounded() {  # <host> <path> <number>
-  local record state merged
+  local record
   # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
   if ! record=$(fm_run_timed 5 bash -c '
     . "$1"
-    fm_pr_forgejo_read_record "$2" "$3" "$4" || exit 1
-    printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
-  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" 2>/dev/null); then
+    . "$2"
+    fm_pr_forgejo_read_record "$3" "$4" "$5" || exit 1
+    fm_dod_nm_attestation_binds "$FM_PR_RECORD_HEAD" "$FM_PR_RECORD_BODY" || :
+    printf "state=%s\nmerged=%s\nhead=%s\nattest=%s\nattested=%s\n" \
+      "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED" "$FM_PR_RECORD_HEAD" \
+      "$FM_DOD_NM_ATTESTATION" "$FM_DOD_NM_ATTESTATION_HEAD"
+  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$SCRIPT_DIR/fm-dod-lib.sh" "$1" "$2" "$3" 2>/dev/null); then
     return 1
   fi
-  state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
-  merged=$(printf '%s\n' "$record" | sed -n 's/^merged=//p' | head -1)
-  [ -n "$state" ] || return 1
-  [ "$merged" = true ] || [ "$merged" = false ] || return 1
-  FM_PR_RECORD_STATE=$state
-  FM_PR_RECORD_MERGED=$merged
+  pr_record_fields_parse "$record"
 }
 
 change_read_record_bounded() {  # <host> <number>
-  local record state merged
+  local record
   # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
   if ! record=$(fm_run_timed 5 bash -c '
     . "$1"
     fm_pr_gerrit_read_record "$2" "$3" || exit 1
-    printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
+    printf "state=%s\nmerged=%s\nhead=%s\nattest=unverified\nattested=\n" \
+      "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED" "${FM_PR_RECORD_HEAD:-}"
   ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" 2>/dev/null); then
     return 1
   fi
-  state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
-  merged=$(printf '%s\n' "$record" | sed -n 's/^merged=//p' | head -1)
-  [ -n "$state" ] || return 1
-  [ "$merged" = true ] || [ "$merged" = false ] || return 1
-  FM_PR_RECORD_STATE=$state
-  FM_PR_RECORD_MERGED=$merged
+  pr_record_fields_parse "$record"
 }
 
+# A passed run leaves its pipeline attestation in the pull request body naming
+# the head it validated. The body's attestation must name the head the forge
+# holds right now, because a commit pushed after the run leaves the stamp bound
+# to the old commit and the repository's own required check can never pass at the
+# new one. <verdict> is the shared guard's outcome (bin/fm-dod-lib.sh owns it) and
+# <attested> is the head the body names.
+# Sets FM_PASSED_PR_HEAD_NOTE, empty only when the guard bound the two, so no
+# caller can read green over a head this home never checked.
+FM_PASSED_PR_HEAD_NOTE=
+passed_pr_attestation_note() {  # <verdict> <attested>
+  local verdict=${1:-unverified} attested=${2:-}
+  FM_PASSED_PR_HEAD_NOTE=
+  case "$verdict" in
+    bound) return 0 ;;
+    refused)
+      FM_PASSED_PR_HEAD_NOTE="; the pull request body's pipeline record attests ${attested:-(an unreadable commit)} while its head is ${FM_PR_RECORD_HEAD:-(unread)}, so this head is unvalidated"
+      ;;
+    *)
+      FM_PASSED_PR_HEAD_NOTE="; the pull request's head is unbound by any pipeline record"
+      ;;
+  esac
+}
+
+# Sets FM_PASSED_PR_DETAIL, the plain disposition of a passed run's pull
+# request, and FM_PASSED_PR_HEAD_NOTE, empty only when the body's pipeline record
+# was compared with the forge's live head and the two agree. They are globals
+# rather than printed output because a caller's `$(...)` would throw the note
+# away, and every caller must be able to see it: nothing here may read as green
+# over a head this home never checked.
+FM_PASSED_PR_DETAIL=
 passed_pr_detail() {
   local provider url host path number owner repo raw_pr state_lc
+  FM_PASSED_PR_DETAIL=
+  FM_PASSED_PR_HEAD_NOTE=
   raw_pr=$(strip_quotes "$(nm_field pr)")
   if fm_pr_url_parse "$raw_pr"; then
     provider=$FM_PR_PROVIDER
@@ -555,7 +606,7 @@ passed_pr_detail() {
     path=$FM_PR_META_PATH
     number=$FM_PR_META_NUMBER
   else
-    printf 'run passed: PR state unknown (no PR identity)'
+    FM_PASSED_PR_DETAIL='run passed: PR state unknown (no PR identity)'
     return
   fi
   if fm_pr_poll_retirement_receipt_valid "$STATE" "$ID" \
@@ -564,11 +615,11 @@ passed_pr_detail() {
     && [ "$FM_PR_RETIRE_HOST" = "$host" ] \
     && [ "$FM_PR_RETIRE_PATH" = "$path" ] \
     && [ "$FM_PR_RETIRE_NUMBER" = "$number" ]; then
-    printf 'run passed: PR merged'
+    FM_PASSED_PR_DETAIL='run passed: PR merged'
     return
   fi
   if [ "${FM_CREW_STATE_NO_FORGE:-0}" = 1 ]; then
-    printf 'run passed: PR state unknown (forge read skipped)'
+    FM_PASSED_PR_DETAIL='run passed: PR state unknown (forge read skipped)'
     return
   fi
 
@@ -577,73 +628,79 @@ passed_pr_detail() {
       owner=${path%%/*}
       repo=${path#*/}
       if ! pr_read_record_bounded "$host" "$owner" "$repo" "$number"; then
-        printf 'run passed: PR state unknown (unreadable)'
+        FM_PASSED_PR_DETAIL='run passed: PR state unknown (unreadable)'
         return
       fi
       if [ "$FM_PR_RECORD_MERGED" = true ]; then
-        printf 'run passed: PR merged'
+        FM_PASSED_PR_DETAIL='run passed: PR merged'
         return
       fi
       state_lc=$(printf '%s' "$FM_PR_RECORD_STATE" | tr '[:upper:]' '[:lower:]')
       case "$state_lc" in
-        open)   printf 'run passed: PR open' ;;
-        closed) printf 'run passed: PR closed' ;;
-        *)      printf 'run passed: PR state %s' "$state_lc" ;;
+        open)
+          passed_pr_attestation_note "$FM_PR_RECORD_ATTESTATION" "$FM_PR_RECORD_ATTESTED"
+          FM_PASSED_PR_DETAIL='run passed: PR open' ;;
+        closed) FM_PASSED_PR_DETAIL='run passed: PR closed' ;;
+        *)      FM_PASSED_PR_DETAIL="run passed: PR state $state_lc" ;;
       esac
       ;;
     gitlab)
       if ! mr_read_record_bounded "$host" "$path" "$number"; then
-        printf 'run passed: PR state unknown (unreadable)'
+        FM_PASSED_PR_DETAIL='run passed: PR state unknown (unreadable)'
         return
       fi
       if [ "$FM_PR_RECORD_MERGED" = true ]; then
-        printf 'run passed: PR merged'
+        FM_PASSED_PR_DETAIL='run passed: PR merged'
         return
       fi
       state_lc=$(printf '%s' "$FM_PR_RECORD_STATE" | tr '[:upper:]' '[:lower:]')
       case "$state_lc" in
-        open|opened) printf 'run passed: PR open' ;;
-        closed)      printf 'run passed: PR closed' ;;
-        *)           printf 'run passed: PR state %s' "$state_lc" ;;
+        open|opened)
+          passed_pr_attestation_note "$FM_PR_RECORD_ATTESTATION" "$FM_PR_RECORD_ATTESTED"
+          FM_PASSED_PR_DETAIL='run passed: PR open' ;;
+        closed) FM_PASSED_PR_DETAIL='run passed: PR closed' ;;
+        *)      FM_PASSED_PR_DETAIL="run passed: PR state $state_lc" ;;
       esac
       ;;
     forgejo)
       if ! forgejo_read_record_bounded "$host" "$path" "$number"; then
-        printf 'run passed: PR state unknown (unreadable)'
+        FM_PASSED_PR_DETAIL='run passed: PR state unknown (unreadable)'
         return
       fi
       if [ "$FM_PR_RECORD_MERGED" = true ]; then
-        printf 'run passed: PR merged'
+        FM_PASSED_PR_DETAIL='run passed: PR merged'
         return
       fi
       # Forgejo reports a merged pull request as closed with merged true, so
       # an unmerged one is its own open or closed state.
       state_lc=$(printf '%s' "$FM_PR_RECORD_STATE" | tr '[:upper:]' '[:lower:]')
       case "$state_lc" in
-        open)   printf 'run passed: PR open' ;;
-        closed) printf 'run passed: PR closed' ;;
-        *)      printf 'run passed: PR state %s' "$state_lc" ;;
+        open)
+          passed_pr_attestation_note "$FM_PR_RECORD_ATTESTATION" "$FM_PR_RECORD_ATTESTED"
+          FM_PASSED_PR_DETAIL='run passed: PR open' ;;
+        closed) FM_PASSED_PR_DETAIL='run passed: PR closed' ;;
+        *)      FM_PASSED_PR_DETAIL="run passed: PR state $state_lc" ;;
       esac
       ;;
     gerrit)
       if ! change_read_record_bounded "$host" "$number"; then
-        printf 'run passed: PR state unknown (unreadable)'
+        FM_PASSED_PR_DETAIL='run passed: PR state unknown (unreadable)'
         return
       fi
       if [ "$FM_PR_RECORD_MERGED" = true ]; then
-        printf 'run passed: PR merged'
+        FM_PASSED_PR_DETAIL='run passed: PR merged'
         return
       fi
       # Gerrit spells an open change NEW and a closed one ABANDONED.
       state_lc=$(printf '%s' "$FM_PR_RECORD_STATE" | tr '[:upper:]' '[:lower:]')
       case "$state_lc" in
-        new)       printf 'run passed: PR open' ;;
-        abandoned) printf 'run passed: PR closed' ;;
-        *)         printf 'run passed: PR state %s' "$state_lc" ;;
+        new)       FM_PASSED_PR_DETAIL='run passed: PR open' ;;
+        abandoned) FM_PASSED_PR_DETAIL='run passed: PR closed' ;;
+        *)         FM_PASSED_PR_DETAIL="run passed: PR state $state_lc" ;;
       esac
       ;;
     *)
-      printf 'run passed: PR state unknown (unreadable: %s)' "$url"
+      FM_PASSED_PR_DETAIL="run passed: PR state unknown (unreadable: $url)"
       ;;
   esac
 }
@@ -904,13 +961,19 @@ EOF
 # prove current PR disposition: a subsequent close can itself end the monitor.
 nm_reclassify_failed_run_as_held_green() {
   nm_failed_run_is_green_held_ci || return 1
-  local disposition pr_url
-  disposition=$(passed_pr_detail)
-  case "$disposition" in
-    "run passed: PR open") RUN_DETAIL="checks green: PR held for merge (ci monitor ended)" ;;
-    "run passed: PR merged") RUN_DETAIL="checks green: PR merged (ci monitor ended)" ;;
-    *) return 1 ;;
-  esac
+  local pr_url
+  passed_pr_detail
+  if [ -n "$FM_PASSED_PR_HEAD_NOTE" ]; then
+    # The monitor ended green at the run's own head; that is not a green claim
+    # about the head the pull request holds now.
+    RUN_DETAIL="$FM_PASSED_PR_DETAIL$FM_PASSED_PR_HEAD_NOTE (ci monitor ended)"
+  else
+    case "$FM_PASSED_PR_DETAIL" in
+      "run passed: PR open") RUN_DETAIL="checks green: PR held for merge (ci monitor ended)" ;;
+      "run passed: PR merged") RUN_DETAIL="checks green: PR merged (ci monitor ended)" ;;
+      *) return 1 ;;
+    esac
+  fi
   RUN_STATE="done"
   pr_url=$(strip_quotes "$(nm_field pr)")
   [ -n "$pr_url" ] && RUN_DETAIL="$RUN_DETAIL: $pr_url"
@@ -1334,9 +1397,27 @@ if [ "$HAVE_RUN" = 1 ]; then
 
     if [ -n "$outcome" ]; then
       case "$outcome" in
-        passed|passed-with-override) RUN_STATE="done"; RUN_DETAIL=$(passed_pr_detail) ;;
-        passed-with-skips) RUN_STATE="done"; RUN_DETAIL="$(passed_pr_detail) (publication/CI verification skipped)" ;;
-        checks-passed) RUN_STATE="done"; RUN_DETAIL="checks green: PR ready for review" ;;
+        passed|passed-with-override)
+          RUN_STATE="done"
+          passed_pr_detail
+          RUN_DETAIL="$FM_PASSED_PR_DETAIL$FM_PASSED_PR_HEAD_NOTE"
+          ;;
+        passed-with-skips)
+          RUN_STATE="done"
+          passed_pr_detail
+          RUN_DETAIL="$FM_PASSED_PR_DETAIL$FM_PASSED_PR_HEAD_NOTE (publication/CI verification skipped)"
+          ;;
+        # The run's own record says checks passed and read no pull request body,
+        # so this detail must not read as a green verdict for the head the pull
+        # request holds.
+        checks-passed)
+          RUN_STATE="done"
+          if fm_pr_head_valid "$RUN_HEAD"; then
+            RUN_DETAIL="run reported checks passed at head $RUN_HEAD; the pull request's head is unbound"
+          else
+            RUN_DETAIL="run reported checks passed; the run names no head, so the pull request's head is unbound"
+          fi
+          ;;
         failed)
           if nm_reclassify_failed_run_as_held_green; then :; else
             RUN_STATE=failed; RUN_DETAIL="run failed"
@@ -1387,8 +1468,14 @@ if [ "$HAVE_RUN" = 1 ]; then
           running)
             CI_LOG_STATE=$(nm_ci_checks_state)
             if [ "$CI_LOG_STATE" = green ]; then
+              # The ci log's marker names no head at all, so it says what the
+              # pipeline observed and leaves the pull request's head unbound.
               RUN_STATE="done"
-              RUN_DETAIL="checks green: PR ready for review (still monitoring for merge/close)"
+              if fm_pr_head_valid "$RUN_HEAD"; then
+                RUN_DETAIL="run reported checks passed at head $RUN_HEAD; the pull request's head is unbound (still monitoring for merge/close)"
+              else
+                RUN_DETAIL="run reported checks passed; the run names no head, so the pull request's head is unbound (still monitoring for merge/close)"
+              fi
               # The run's own PR URL makes this reading actionable even when
               # the worker never reported it and no pr= was recorded.
               ci_pr_url=$(strip_quotes "$(nm_field pr)")

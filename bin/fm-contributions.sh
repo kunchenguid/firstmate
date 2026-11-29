@@ -40,6 +40,13 @@
 # checks/reviews). Checks are normalized by name, id, started_at, status and
 # conclusion; projection picks the newest attempt per distinct name. The last
 # observation's lane names also disclose a lane absent from the next head.
+# A pull observation also carries the shared readiness verdict over the body's
+# no-mistakes pipeline attestation and the live head read with it
+# (bin/fm-dod-lib.sh owns that comparison), plus the attested head when there is
+# one. A record bound to another head can never pass the repository's own check
+# there, so projection reports that row unbound instead of merely awaiting the
+# maintainer. Full attestation verification, its signature and steps, belongs to
+# the forge's own required-check workflow and is never repeated here.
 # Reviews keep only id, state, submitted_at, commit_id and user.login, so a
 # long review history cannot push a task's file past the 1 MiB cap above which
 # a read refuses it as an unreadable record.
@@ -185,6 +192,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-path-lib.sh
 . "$SCRIPT_DIR/fm-path-lib.sh"
+# shellcheck source=bin/fm-dod-lib.sh
+. "$SCRIPT_DIR/fm-dod-lib.sh"
 
 fail() { printf 'fm-contributions: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0"; }
@@ -432,7 +441,7 @@ wait_forges() { # background forge pids from one independent read wave
 }
 
 observe() { # canonical GitHub URL -> normalized JSON
-  local url=$1 part number kind endpoint head after label
+  local url=$1 part number kind endpoint head after label body readiness attested
   case "$url" in https://github.com/*) ;; *) return 1 ;; esac
   part=${url#https://github.com/}; number=${part##*/}; part=${part%/*}; kind=${part##*/}; part=${part%/*}
   case "$kind" in pull) endpoint="repos/$part/pulls/$number" ;; issues) endpoint="repos/$part/issues/$number" ;; *) return 1 ;; esac
@@ -444,6 +453,14 @@ observe() { # canonical GitHub URL -> normalized JSON
   if [ "$kind" = pull ]; then
     head=$(jq -er '.head.sha | select(test("^[a-fA-F0-9]{40}$"))' "$TMP/core.json") \
       || unobserved 'core read named no head commit' || return 1
+    # The body's pipeline attestation is compared with this same head through
+    # the shared guard (bin/fm-dod-lib.sh owns it); the board renders that
+    # verdict instead of comparing the two again.
+    body=$(jq -r '.body // ""' "$TMP/core.json" 2>/dev/null) \
+      || unobserved 'core read carried no readable body' || return 1
+    fm_dod_nm_attestation_binds "$head" "$body" || :
+    readiness=$FM_DOD_NM_ATTESTATION
+    attested=$FM_DOD_NM_ATTESTATION_HEAD
     FORGE_ERR="$TMP/comments.err" forge api "repos/$part/issues/$number/comments?per_page=100" --paginate --slurp > "$TMP/comments.json" &
     local comments_pid=$!
     FORGE_ERR="$TMP/reviews.err" forge api "$endpoint/reviews?per_page=100" --paginate --slurp > "$TMP/reviews.json" &
@@ -476,7 +493,8 @@ observe() { # canonical GitHub URL -> normalized JSON
     jq -n --slurpfile core "$TMP/core.json" --slurpfile comments "$TMP/comments.json" \
       --slurpfile reviews "$TMP/reviews.json" --slurpfile inline "$TMP/inline.json" --slurpfile after "$TMP/after.json" --slurpfile checks "$TMP/checks.json" \
       --slurpfile statuses "$TMP/statuses.json" --slurpfile repo "$TMP/repo.json" --slurpfile threads "$TMP/threads.json" \
-      --argjson track "$TRACK_THREADS" --argjson bots "$(review_bots)" '
+      --argjson track "$TRACK_THREADS" --argjson bots "$(review_bots)" \
+      --arg readiness "$readiness" --arg attested "$attested" '
       $core[0] as $c
       | ($reviews[0] | add // []) as $reviews
       | ($comments[0] | add // []) as $issue_comments
@@ -488,6 +506,7 @@ observe() { # canonical GitHub URL -> normalized JSON
         + [$inline_comments[] | select(.user.login == $c.user.login) | .created_at]
         + [$reviews[] | select(.user.login == $c.user.login and ((.body // "") != "")) | .submitted_at]) as $replied_at
       | {head:$c.head.sha,state:(if $c.merged_at != null then "merged" else $c.state end),
+          readiness:$readiness,body_head_sha:(if $attested == "" then null else $attested end),
           draft:$c.draft,mergeable:(if $c.mergeable == true then "mergeable" elif $c.mergeable == false then "conflicting" else "unknown" end),
           can_merge:($repo[0].permissions.push // false),
           review_decision:($after[0].reviewDecision // ""),

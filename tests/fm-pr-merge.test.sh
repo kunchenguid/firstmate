@@ -184,6 +184,25 @@ printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
 case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
+      *headRefOid,body*)
+        # bin/fm-pr-check.sh reads the head and the body in one call, and a
+        # no-mistakes task's fixture record attests the head its pull request
+        # holds unless a case writes the body itself.
+        view_json=$FM_TEST_GH_VIEW_JSON
+        if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
+          view_json=$FM_TEST_GH_UPDATE_VIEW
+        fi
+        view_head=$(jq -r '.headRefOid // ""' "$view_json" 2>/dev/null)
+        [ -n "$view_head" ] || view_head=$(cat "$FM_TEST_GH_HEAD")
+        printf '%s\n' "$view_head"
+        body_file=$(dirname "$FM_TEST_GH_VIEW_JSON")/github-body
+        if [ -f "$body_file" ]; then
+          cat "$body_file"
+        else
+          printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$view_head\"} -->"
+        fi
+        exit 0
+        ;;
       *statusCheckRollup*)
         view_json=$FM_TEST_GH_VIEW_JSON
         if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
@@ -201,11 +220,11 @@ case "${1:-} ${2:-}" in
           if [ -f "$view_dir/github-head-by-call" ]; then
             call_h=$(sed -n "${call_n}p" "$view_dir/github-head-by-call")
           fi
-          jq -c --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" \
+          view_out=$(jq -c --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" \
             '.mergeable = $m | if $h != "" then .headRefOid = $h else . end | if $c != "" then .statusCheckRollup[0].conclusion = $c else . end' \
-            "$view_json"
+            "$view_json")
         else
-          cat "$view_json"
+          view_out=$(cat "$view_json")
         fi
         if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ] \
           && [ -f "${FM_TEST_GH_UPDATE_FINAL_VIEW:-}" ]; then
@@ -222,6 +241,18 @@ case "${1:-} ${2:-}" in
         if [ -f "$view_dir/github-head-after-view" ]; then
           cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
           rm -f "$view_dir/github-head-after-view"
+        fi
+        # Every fixture pull request carries a pipeline record that attests the
+        # head it reports, which is what a no-mistakes task's merge may rely on.
+        # A case that wants an unbound record rewrites this body itself.
+        body_file=$view_dir/github-body
+        if [ -f "$body_file" ]; then
+          printf '%s\n' "$view_out" | jq -c --rawfile b "$body_file" '. + {body: $b}' \
+            || printf '%s\n' "$view_out"
+        else
+          printf '%s\n' "$view_out" | jq -c '
+            . + {body: (.body // ("<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"" + ((.headRefOid // "") | tostring) + "\"} -->"))}' \
+            || printf '%s\n' "$view_out"
         fi
         exit 0
         ;;
@@ -5562,6 +5593,72 @@ test_expected_head_keeps_existing_refusals
 SQUASH_TITLE='fix: wake once when a ready PR degrades'
 SQUASH_BODY=$'## Intent\n\nraw operator brief with ~/private/paths\n\n## What Changed\n\n- Wake the merge poll once when a ready PR degrades.\n- Add shared PR polling helpers.\n\n  Indented detail line.\n### Notes\n- A subheading stays in the section.\n\n## Risk Assessment\n\nlow\n\n## Pipeline\n\n<!-- no-mistakes-pipeline-attestation:v1 {} -->\n'
 SQUASH_SECTION=$'- Wake the merge poll once when a ready PR degrades.\n- Add shared PR polling helpers.\n\n  Indented detail line.\n### Notes\n- A subheading stays in the section.'
+
+test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/8769
+  case_dir=$(make_case github-readiness-stale-stamp)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  # The exact incident: the pipeline stamped 42b4927e but the pull request's
+  # live head is 1547a29f, so the repository's own required check can never
+  # pass at the head the merge would land.
+  printf '%s\n' '<!-- no-mistakes-pipeline-attestation:v1 {"head_sha":"42b4927e00000000000000000000000000000000"} -->' \
+    > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-readiness-stale-stamp: a record stamped for another head must refuse the merge"
+  assert_grep '42b4927e' "$case_dir/stderr" \
+    "github-readiness-stale-stamp: the refusal never named the head the record attests"
+  assert_grep 'aaaaaaaa' "$case_dir/stderr" \
+    "github-readiness-stale-stamp: the refusal never named the head the pull request holds"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-stale-stamp: the merge ran on a record bound to another head"
+  assert_no_grep 'checks green' "$case_dir/stdout" \
+    "github-readiness-stale-stamp: an unbound record was reported ready"
+  pass "fm-pr-merge refuses a pipeline record stamped for a head the pull request has left"
+}
+
+test_readiness_guard_refuses_a_record_it_cannot_bind() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/31
+  case_dir=$(make_case github-readiness-unverified)
+  add_gh_mocks "$case_dir" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  # The body carries no pipeline attestation, so whether a passed run binds this
+  # head is unanswerable offline: unverified must never read as green.
+  printf '%s\n' 'A pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-readiness-unverified: a readiness that cannot be bound must refuse the merge"
+  assert_grep 'does not bind' "$case_dir/stderr" \
+    "github-readiness-unverified: the refusal did not say the readiness could not be bound"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified: the merge ran on an unverified readiness state"
+
+  # The captain's own instruction for this concrete merge is the one waiver.
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --attended-override \
+    > "$case_dir/stdout2" 2> "$case_dir/stderr2"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-readiness-unverified: an attended instruction should still land the merge: $(cat "$case_dir/stderr2")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified: an attended merge never reached the forge"
+  pass "a readiness this home cannot bind refuses the merge unless the captain's instruction says otherwise"
+}
+
+test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head
+test_readiness_guard_refuses_a_record_it_cannot_bind
 
 # Args: case_dir title body. Writes the PR title and body gh reports.
 write_github_text() {

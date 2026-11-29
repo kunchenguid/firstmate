@@ -257,6 +257,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-dod-lib.sh
+. "$SCRIPT_DIR/fm-dod-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -735,6 +737,10 @@ if [ "$PROVIDER" = gitlab ] || [ "$PROVIDER" = forgejo ]; then
   RECORDED_HEAD=$(grep '^pr_head=' "$META" | tail -1 | cut -d= -f2- || true)
 fi
 
+# The no-mistakes readiness guard applies only to the mode that runs the
+# pipeline: its body attestation is what a no-mistakes pull request carries.
+MERGE_MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
+
 # Pre-merge conditions for a GitLab merge request, read from one live view of
 # the merge request. Sets FM_PR_MERGE_HEAD to the verified head on success and
 # returns non-zero after reporting every condition that failed.
@@ -1139,7 +1145,8 @@ github_checks_not_green() {
 github_verify_mergeable() {
   local json fields line red failed name covered missing unreported producers pending
   local total=0 named=0 refusals='' mergeable_refusal=''
-  local state='' draft='' mergeable='' merge_state='' live_head='' base=''
+  local state='' draft='' mergeable='' merge_state='' live_head='' base='' body=''
+  local attestation_rc=0
   FM_PR_GITHUB_BEHIND=false
   FM_PR_GITHUB_CHECKS_PENDING=false
   FM_PR_GITHUB_CHECKS_FAILED=false
@@ -1147,8 +1154,14 @@ github_verify_mergeable() {
   FM_PR_GITHUB_UNREPORTED=false
   FM_PR_GITHUB_LIVE_HEAD=
 
-  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup 2>/dev/null) \
+  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup,body 2>/dev/null) \
     || [ -z "$json" ]; then
+    echo "error: could not read the GitHub pull request state before merging" >&2
+    return 1
+  fi
+  # The body is read apart from the five scalar fields, so its own newlines and
+  # any '=' inside it can never be mistaken for a field line.
+  if ! body=$(printf '%s' "$json" | jq -r '.body // "" | strings' 2>/dev/null); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
@@ -1190,6 +1203,35 @@ FIELDS
     return 1
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
+  # The body's pipeline record must attest this live head before any check is
+  # judged, because a body stamped for an earlier head cannot pass the
+  # repository's own required check at this one however green its reported checks
+  # are. bin/fm-dod-lib.sh owns the guard. A refused body refuses the merge
+  # outright; an unbound readiness refuses it too, and only an explicit attended
+  # instruction for this concrete merge (--attended-override) may proceed past
+  # that state, which leaves it the only waiver.
+  if [ "$MERGE_MODE" = no-mistakes ]; then
+    attestation_rc=0
+    fm_dod_nm_attestation_binds "$live_head" "$body" || attestation_rc=$?
+    case "$attestation_rc" in
+      0) ;;
+      1)
+        FM_PR_GITHUB_OTHER_REFUSAL=true
+        refusals="$refusals  - the pipeline record in this pull request body does not attest its live head: $FM_DOD_NM_ATTESTATION_DETAIL
+"
+        ;;
+      2)
+        if [ "$ATTENDED_OVERRIDE" = true ]; then
+          printf 'note: the no-mistakes readiness of %s is unbound at head %s, and --attended-override accepts that state: %s\n' \
+            "$URL" "$live_head" "$FM_DOD_NM_ATTESTATION_DETAIL" >&2
+        else
+          FM_PR_GITHUB_OTHER_REFUSAL=true
+          refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, so the merge is refused rather than taken on an unproven state: $FM_DOD_NM_ATTESTATION_DETAIL
+"
+        fi
+        ;;
+    esac
+  fi
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
   if ! red=$(github_checks_not_green "$json"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
@@ -1547,7 +1589,13 @@ METHODS
 }
 
 record_pr_metadata() {
-  if ! FM_PR_CHECK_MERGE=1 "$SCRIPT_DIR/fm-pr-check.sh" "$ID" "$URL"; then
+  # An attended merge carries its own single waiver into the recording step, so
+  # a readiness state that step cannot bind is recorded rather than refused
+  # here. bin/fm-pr-check.sh owns that path.
+  local attended=0
+  [ "$ATTENDED_OVERRIDE" != true ] || attended=1
+  if ! FM_PR_CHECK_MERGE=1 FM_PR_CHECK_ATTENDED_OVERRIDE="$attended" \
+    "$SCRIPT_DIR/fm-pr-check.sh" "$ID" "$URL"; then
     return 1
   fi
   grep -qxF "pr=$URL" "$META" || {
