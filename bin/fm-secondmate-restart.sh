@@ -284,6 +284,14 @@ while [ "$i" -lt "${#IDS[@]}" ]; do
     fi
     HARNESS[i]=$resolved_harness
     [ -n "${HARNESS[i]}" ] || HARNESS[i]=$FM_SECONDMATE_RESTART_HARNESS
+    # The host's relaunch refuses Droid, and remote Droid recovery is not yet
+    # live-verified, so refuse it here before any request crosses the transport.
+    if [ "${HARNESS[i]}" = droid ]; then
+      report_unreached "$id" "a remote Droid secondmate restart is not yet live-verified, so its host was not contacted; restart it on its host by hand"
+      PLAN[i]="done"
+      i=$((i + 1))
+      continue
+    fi
     if ! MODEL[i]=$("$SCRIPT_DIR/fm-harness.sh" secondmate-model "$id"); then
       REASON[i]="its configured model pin could not be read; fix config/secondmate-harness"
       i=$((i + 1))
@@ -338,7 +346,7 @@ i=0
 while [ "$i" -lt "${#IDS[@]}" ]; do
   if [ "${PLAN[i]}" = persisted-pending ]; then
     pending_count=$((pending_count + 1))
-  else
+  elif [ "${PLAN[i]}" != "done" ]; then
     fall_back_to_nudge "${IDS[$i]}" "${REASON[i]}"
     PLAN[i]="done"
   fi
