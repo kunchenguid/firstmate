@@ -1149,7 +1149,7 @@ github_checks_not_green() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name missing missing_names unreported producers
+  local json fields line red failed name missing missing_names unreported producers pending
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
@@ -1213,11 +1213,11 @@ FIELDS
     return 1
   fi
   [ -z "$failed" ] || FM_PR_GITHUB_CHECKS_FAILED=true
-  if printf '%s' "$json" | jq -e 'any(.statusCheckRollup[];
-    (.__typename == "CheckRun" and .status != "COMPLETED") or
-    (.__typename == "StatusContext" and (.state == "PENDING" or .state == "EXPECTED")))' >/dev/null 2>&1; then
-    FM_PR_GITHUB_CHECKS_PENDING=true
-  fi
+  pending=$(printf '%s' "$json" | jq -r '.statusCheckRollup[] |
+    if .__typename == "CheckRun" and .status != "COMPLETED" then .name // "(unnamed check)"
+    elif .__typename == "StatusContext" and (.state == "PENDING" or .state == "EXPECTED") then .context // "(unnamed check)"
+    else empty end' 2>/dev/null) || pending=''
+  [ -z "$pending" ] || FM_PR_GITHUB_CHECKS_PENDING=true
 
   case "$state" in
     [oO][pP][eE][nN]) ;;

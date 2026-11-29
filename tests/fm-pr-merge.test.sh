@@ -3924,6 +3924,33 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
   pass "fm-pr-merge refuses failed updated checks immediately while other checks are pending"
 }
 
+test_github_updated_head_empty_pending_name_refuses_without_retry() {
+  local case_dir kind old_head new_head
+  old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  for kind in check-run status-context; do
+    case_dir=$(make_case "github-behind-empty-pending-$kind")
+    add_gh_mocks "$case_dir" "$old_head"
+    jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
+    mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+    jq --arg head "$new_head" --arg kind "$kind" '
+      .mergeStateStatus = "CLEAN" | .headRefOid = $head |
+      .statusCheckRollup = (if $kind == "check-run" then
+        [{"__typename":"CheckRun","name":"","status":"IN_PROGRESS","conclusion":null}]
+      else
+        [{"__typename":"StatusContext","context":"","state":"PENDING"}]
+      end)' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
+    printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
+    FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=1 run_required_case "$case_dir" 6185 --update-branch
+    expect_code 1 "$RC" "github-behind-empty-pending-$kind: the updated head must refuse"
+    [ "$(grep -c 'statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+      || fail "github-behind-empty-pending-$kind: expected one read before and one after the update"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" \
+      "github-behind-empty-pending-$kind: merged despite an ungreen check"
+  done
+  pass "fm-pr-merge refuses an updated head with only an empty-named pending check without polling"
+}
+
 test_github_behind_updates_and_rechecks_before_merge() {
   local case_dir rc old_head new_head
   old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -5603,6 +5630,7 @@ test_backend_override_bypasses_unreadable_user_config
 test_github_behind_update_requires_opt_in_and_passing_guards
 test_github_behind_update_keeps_expected_head_pin
 test_github_updated_head_failure_refuses_without_waiting_for_pending
+test_github_updated_head_empty_pending_name_refuses_without_retry
 test_github_behind_updates_and_rechecks_before_merge
 test_github_red_checks_refuse_and_allow_red_waives_named
 test_allow_red_repeats_for_several_named_checks
