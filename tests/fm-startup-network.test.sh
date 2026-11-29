@@ -247,56 +247,6 @@ EOF
   assert_grep 'check	startup-network' "$home/state/.wake-queue" \
     "a dead session's stale claim swallowed the result"
   assert_absent "$home/state/.startup-network.claim" "a dead claim was not reaped"
-  : > "$home/state/.wake-queue"
-  cat > "$root/bin/sleep" <<'SH'
-#!/usr/bin/env bash
-if [ "${FM_TEST_PARK_DELIVERY:-0}" = 1 ] && [ "$1" = 0.1 ] &&
-    [ "$PPID" = "$(sed -n 's/^pid=//p' "$FM_HOME/state/.startup-network.status")" ]; then
-  : > "$FM_HOME/state/delivery-parked"
-  for ((i=0; i<300; i++)); do
-    [ ! -f "$FM_HOME/state/delivery-release" ] || exit 0
-    /bin/sleep 0.1
-  done
-fi
-exec /bin/sleep "$@"
-SH
-  chmod +x "$root/bin/sleep"
-  FM_TEST_PARK_DELIVERY=1 FM_SESSION_START_TIMEOUT=15 FM_FAKE_BOOTSTRAP_LOG="$log" FM_FAKE_BOOTSTRAP_RC=1 \
-    FM_FAKE_BOOTSTRAP_OUT='failed compact report' \
-    run_stage "$home" "$root" start --locked 0 --harvest-pid "$$"
-  run_stage "$home" "$root" wait 30 >/dev/null || fail "the compact worker never published"
-  [ -s "$home/state/.startup-network.claim" ] || fail "compact worker lost its claim before discard"
-  local prior_generation prior_worker next_generation discard_rc=0 start_rc=0
-  prior_generation=$(sed -n 's/^generation=//p' "$home/state/.startup-network.status")
-  prior_worker=$(sed -n 's/^pid=//p' "$home/state/.startup-network.status")
-  waited=0
-  while [ ! -f "$home/state/delivery-parked" ] && [ "$waited" -lt 50 ]; do
-    sleep 0.1
-    waited=$((waited + 1))
-  done
-  [ -f "$home/state/delivery-parked" ] || fail "could not park the first generation"
-  output=$(run_stage "$home" "$root" harvest --pid "$$" --discard) || discard_rc=$?
-  FM_SESSION_START_TIMEOUT=15 FM_FAKE_BOOTSTRAP_LOG="$log" \
-    run_stage "$home" "$root" start --locked 0 --harvest-pid "$$" || start_rc=$?
-  next_generation=$(sed -n 's/^generation=//p' "$home/state/.startup-network.status")
-  : > "$home/state/delivery-release"
-  [ "$discard_rc" -eq 0 ] && [ -z "$output" ] || fail "compact discard unexpectedly printed a report"
-  [ "$start_rc" -eq 0 ] && [ "$prior_generation" != "$next_generation" ] \
-    || fail "the replacement generation never started"
-  run_stage "$home" "$root" wait 30 >/dev/null || fail "the replacement generation never published"
-  assert_grep 'state=done' "$home/state/.startup-network.status" "the replacement generation did not succeed"
-  assert_absent "$home/state/.startup-network.delivered" "compact discard acknowledged an unprinted report"
-  run_stage "$home" "$root" harvest --pid "$$" --discard
-  waited=0
-  while kill -0 "$prior_worker" 2>/dev/null && [ "$waited" -lt 50 ]; do
-    sleep 0.1
-    waited=$((waited + 1))
-  done
-  ! kill -0 "$prior_worker" 2>/dev/null || fail "the superseded worker did not settle"
-  assert_contains "$(cat "$home/state/.wake-queue")" "failed compact report" \
-    "the replacement lost the prior report details"
-  [ "$(grep -c $'check\tstartup-network' "$home/state/.wake-queue")" -eq 1 ] \
-    || fail "the superseded compact report did not queue exactly one wake"
   pass "fm-startup-network: exactly one of the digest and the wake reports each actionable result"
 }
 

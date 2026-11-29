@@ -63,7 +63,7 @@
 #          directly to redo the stage by hand from the lock-owning harness.
 #          Exits non-zero when the stage was refused or could not publish,
 #          including a lock a live process still held at its deadline.
-#        fm-startup-network.sh harvest --pid <pid> [--discard]
+#        fm-startup-network.sh harvest --pid <pid>
 #          Print the digest's NETWORK CHECKS section and release the inline-print
 #          claim. Called by bin/fm-session-start.sh, not by hand.
 #        fm-startup-network.sh report
@@ -125,7 +125,6 @@ STATUS_FILE="$STATE/.startup-network.status"
 REPORT_FILE="$STATE/.startup-network.report"
 CLAIM_FILE="$STATE/.startup-network.claim"
 DELIVERED_FILE="$STATE/.startup-network.delivered"
-WAKE_GENERATION_FILE="$STATE/.startup-network.wake-generation"
 TIMINGS_FILE="$STATE/.startup-network.timings"
 PUBLISH_LOCK="$STATE/.startup-network.lock"
 
@@ -262,10 +261,6 @@ cmd_start() {  # <locked> <harvest-pid>
     return 0
   fi
 
-  if ! handoff_previous_result; then
-    fm_lock_release "$PUBLISH_LOCK"
-    return 1
-  fi
   generation="$(now).$$.$harvest_pid"
   started=$(now)
   phases=probe
@@ -363,33 +358,10 @@ report_requires_wake() {  # <state>
     "$REPORT_FILE" 2>/dev/null
 }
 
-network_wake_not_handed_off() {
-  local generation=$1
-  [ "$(status_get generation)" = "$generation" ] &&
-    [ "$(cat "$WAKE_GENERATION_FILE" 2>/dev/null || true)" != "$generation" ] &&
-    ! awk -F '\t' -v marker="generation $generation)" '$3 == "check" && $4 == "startup-network" && index($5, marker) { found=1; exit } END { exit !found }' "$FM_WAKE_QUEUE" 2>/dev/null
-}
-
-queue_result_wake() {  # <state> <generation>
-  local state=$1 generation=$2 result
-  [ "$(cat "$WAKE_GENERATION_FILE" 2>/dev/null || true)" != "$generation" ] || return 0
-  result=$(awk '/[^[:space:]]/ && !/^BOOTSTRAP_INFO:/ { print substr($0, 1, 500); exit }' "$REPORT_FILE" 2>/dev/null || true)
-  fm_wake_append_guarded network_wake_not_handed_off check startup-network \
-    "check: startup-network: deferred startup network checks finished ($state, generation $generation)${result:+: $result}; current report: $FM_ROOT/bin/fm-startup-network.sh report" "$generation" || {
-    network_wake_not_handed_off "$generation" && return 1
-  }
-  [ "$(status_get generation)" = "$generation" ] || return 0
-  write_atomic "$WAKE_GENERATION_FILE" <<< "$generation"
-}
-
-handoff_previous_result() {
-  local state generation
-  state=$(status_get state)
-  case "$state" in done|timeout|failed) ;; *) return 0 ;; esac
-  [ ! -f "$DELIVERED_FILE" ] || return 0
-  generation=$(status_get generation)
-  [ -n "$generation" ] || return 0
-  ! report_requires_wake "$state" || queue_result_wake "$state" "$generation"
+queue_result_wake() {  # <state>
+  fm_wake_append check startup-network \
+    "check: startup-network: deferred startup network checks finished ($1); read them with $FM_ROOT/bin/fm-startup-network.sh report" \
+    || true
 }
 
 # Bounded by DELIVERY_DEADLINE, which publish() sets from the delivery budget.
@@ -403,7 +375,7 @@ await_delivery() {  # <generation> <state>
       # A live holder outlived the whole delivery budget, so the claim cannot be
       # judged under the lock. A possible duplicate of an inline print is
       # cheaper than an actionable result nobody is woken for.
-      ! report_requires_wake "$state" || queue_result_wake "$state" "$generation"
+      ! report_requires_wake "$state" || queue_result_wake "$state"
       return 1
     fi
     if [ "$(status_get generation)" != "$generation" ]; then
@@ -428,7 +400,7 @@ EOF
       [ "$claim_live" -eq 1 ] || rm -f "$CLAIM_FILE" 2>/dev/null || true
     fi
     if [ "$claim_live" -eq 0 ]; then
-      ! report_requires_wake "$state" || queue_result_wake "$state" "$generation"
+      ! report_requires_wake "$state" || queue_result_wake "$state"
       fm_lock_release "$PUBLISH_LOCK"
       return 0
     fi
@@ -504,7 +476,7 @@ publish_lock_held() {  # <generation> <phases> <locked> <started> <lockdir> <out
     return 1
   fi
   record_result "$generation" failed "$phases" "$locked" "$started" 124 "$out" "$timings" >/dev/null
-  queue_result_wake failed "$generation"
+  queue_result_wake failed
 }
 
 cmd_run() {  # <locked> <lock-pid> <generation>
@@ -558,11 +530,6 @@ cmd_run() {  # <locked> <lock-pid> <generation>
       return 1
     fi
     if [ "$(status_get state)" = running ] && worker_alive; then
-      fm_lock_release "$PUBLISH_LOCK"
-      run_cleanup "$out" "$timings"
-      return 1
-    fi
-    if ! handoff_previous_result; then
       fm_lock_release "$PUBLISH_LOCK"
       run_cleanup "$out" "$timings"
       return 1
@@ -713,7 +680,7 @@ print_state() {
 }
 
 cmd_harvest() {  # <pid>
-  local pid=$1 discard=$2 generation state claim_record claim_generation claim_pid
+  local pid=$1 generation state claim_record claim_generation claim_pid
   if ! take_lock "$PUBLISH_LOCK" "$(delivery_budget)"; then
     printf 'NETWORK_CHECKS: the deferred check record is locked by %s, so %s could not be confirmed; read %s/bin/fm-startup-network.sh report once that lock is released\n' \
       "$(held_by)" "$(phase_label "$(status_get phases)")" "$FM_ROOT"
@@ -730,10 +697,6 @@ EOF
       && { [ -z "$pid" ] || [ "$claim_pid" = "$pid" ]; }; then
       rm -f "$CLAIM_FILE" 2>/dev/null || true
     fi
-  fi
-  if [ "$discard" -eq 1 ]; then
-    fm_lock_release "$PUBLISH_LOCK"
-    return 0
   fi
   state=$(status_get state)
   print_state
@@ -764,7 +727,6 @@ cmd_wait() {  # <seconds>
 
 LOCKED=0
 HARVEST_PID=
-DISCARD=0
 LOCK_PID=
 GENERATION=
 MODE=${1:-}
@@ -773,7 +735,6 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --locked) LOCKED=${2:-0}; shift; [ $# -eq 0 ] || shift ;;
     --harvest-pid|--pid) HARVEST_PID=${2:-}; shift; [ $# -eq 0 ] || shift ;;
-    --discard) DISCARD=1; shift ;;
     --lock-pid) LOCK_PID=${2:-}; shift; [ $# -eq 0 ] || shift ;;
     --generation) GENERATION=${2:-}; shift; [ $# -eq 0 ] || shift ;;
     -h|--help) usage; exit 0 ;;
@@ -785,10 +746,7 @@ case "$LOCKED" in 0|1) ;; *) LOCKED=0 ;; esac
 case "$MODE" in
   start) cmd_start "$LOCKED" "${HARVEST_PID:-0}" ;;
   run) cmd_run "$LOCKED" "$LOCK_PID" "$GENERATION" || exit $? ;;
-  harvest)
-    [ "$DISCARD" -eq 0 ] || [ -n "$HARVEST_PID" ] || exit 2
-    cmd_harvest "${HARVEST_PID:-}" "$DISCARD"
-    ;;
+  harvest) cmd_harvest "${HARVEST_PID:-}" ;;
   report) print_state; print_timings ;;
   wait) cmd_wait "${1:-120}" || exit $? ;;
   -h|--help) usage ;;

@@ -826,10 +826,12 @@ if [ "$READ_ONLY" -eq 0 ]; then
   # read-only GitHub-auth probe is owed. A read-only session starts nothing at
   # all: it holds no mutation authority for the sweeps, and it must not spawn,
   # steer, or merge anyway, so it has no action left for an auth verdict to gate.
-  NETWORK_STAGE_LOCKED=1
-  [ "$REEMIT" -eq 0 ] || NETWORK_STAGE_LOCKED=0
-  "$SCRIPT_DIR/fm-startup-network.sh" start \
-    --locked "$NETWORK_STAGE_LOCKED" --harvest-pid $$ >/dev/null 2>&1 || true
+  if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
+    NETWORK_STAGE_LOCKED=1
+    [ "$REEMIT" -eq 0 ] || NETWORK_STAGE_LOCKED=0
+    "$SCRIPT_DIR/fm-startup-network.sh" start \
+      --locked "$NETWORK_STAGE_LOCKED" --harvest-pid $$ >/dev/null 2>&1 || true
+  fi
 fi
 
 # --- 2. bootstrap --------------------------------------------------------
@@ -1141,7 +1143,13 @@ if fm_pf_relay_active "$FM_HOME" \
   if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
     while IFS= read -r id; do
       fm_pf_slug_valid "$id" || continue
-      printf 'PUBLIC_FOLLOWUP: {"state":"registered","id":"%s"}\n' "$id"
+      loop_state=$(fm_pf_registry_loop_state "$STATE" "$id")
+      request_id=$(fm_pf_registry_get "$STATE" "$id" request_id)
+      request_json=null
+      if fm_pf_slug_valid "$request_id"; then
+        request_json=\"$request_id\"
+      fi
+      printf 'PUBLIC_FOLLOWUP: {"state":"%s","id":"%s","requestId":%s}\n' "$loop_state" "$id" "$request_json"
     done < <(fm_pf_registry_ids "$STATE")
     if fm_pf_has_events "$STATE"; then
       printf 'PUBLIC_FOLLOWUP: {"terminalResultsPending":true}\n'
@@ -1170,9 +1178,7 @@ fi
 stage network-checks
 section "NETWORK CHECKS"
 if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
-  if [ "$READ_ONLY" -eq 0 ]; then
-    "$SCRIPT_DIR/fm-startup-network.sh" harvest --pid $$ --discard >/dev/null 2>&1 || true
-  fi
+  printf 'Network checks are outside this context refresh.\n'
 elif [ "$READ_ONLY" -eq 1 ]; then
   printf 'skipped (read-only session) - GitHub authentication, project clone refresh,\n'
   printf 'secondmate liveness and convergence, and pending handoff delivery were not run.\n'
