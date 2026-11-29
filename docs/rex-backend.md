@@ -44,7 +44,7 @@ When `REX_SESSION` is set, that session alone is checked, and a session that doe
 Otherwise Firstmate walks the session list and uses the single session holding the block; no match or several matches refuse.
 Only when the session list cannot be read does it fall back to asking the server to resolve the block ID as a session target, which Rex build 1758 (commit `d018d2d`) rejects and earlier 0.1.0 previews and build 2181 (`0.1.0-preview.25`, commit `b070aae`) accept.
 A refusal names its reason and the next step; unsetting `TERM_PROGRAM` in that terminal runs Firstmate on the default backend instead, which is the expected fallback rather than a bug.
-Otherwise, and always for a secondmate's own home, the tab opens in one session per home labeled with the home tag (`firstmate-<hash>` or `2ndmate-<id>-<hash>`), adopted when exactly one session carries that label, created once when none does, and refused when several do.
+When Firstmate is not running directly inside Rex, and always for a secondmate's own home, the tab opens in one session per home labeled with the home tag (`firstmate-<hash>` or `2ndmate-<id>-<hash>`), adopted when exactly one session carries that label, created once when none does, and refused when several do.
 Firstmate places a new local secondmate session immediately after the resolved launcher session.
 It moves a respawned secondmate tab in an adopted session to the first position ahead of its crews.
 Both ordering steps are best-effort: a failure warns without failing the launch.
