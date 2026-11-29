@@ -121,10 +121,12 @@ exit 0
 SH
   cat > "$fakebin/docker" <<'SH'
 #!/usr/bin/env bash
+[ -z "${FM_FAKE_DOCKER_CALL_LOG:-}" ] || printf '%s\n' "$*" >> "$FM_FAKE_DOCKER_CALL_LOG"
 case "$1" in
   ps)
     case "$*" in
       *"label=com.docker.compose.project.working_dir=$FM_FAKE_DOCKER_DIR --format "*)
+        [ "${FM_FAKE_DOCKER_DISCOVERY_HANG:-0}" != 1 ] || exec sleep 60
         [ "${FM_FAKE_DOCKER_DISCOVERY_FAIL:-0}" != 1 ] || exit 1
         printf '%s\n' worker-stack worker-stack ;;
       *'label=com.docker.compose.project=worker-stack --format '*)
@@ -943,8 +945,15 @@ test_local_only_merged_to_local_main_allows() {
 
 test_teardown_stops_only_worker_compose_containers() {
   local case_dir rc head
+  case_dir=$(make_case unconfigured-compose)
+  write_meta "$case_dir" local-only ship
+  FM_FAKE_DOCKER_CALL_LOG="$case_dir/docker-calls.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "unconfigured teardown failed"
+  [ ! -e "$case_dir/docker-calls.log" ] || fail "unconfigured teardown called Docker"
+
   case_dir=$(make_case worker-compose)
   write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
   FM_FAKE_DOCKER_DIR="$case_dir/wt" \
     FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "worker Compose teardown failed"
@@ -954,6 +963,7 @@ test_teardown_stops_only_worker_compose_containers() {
 
   case_dir=$(make_case compose-discovery-failure)
   write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
   head=$(git -C "$case_dir/wt" rev-parse HEAD)
   set +e
   FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_DISCOVERY_FAIL=1 \
@@ -962,11 +972,30 @@ test_teardown_stops_only_worker_compose_containers() {
   rc=$?
   set -e
   expect_code 1 "$rc" "Compose discovery failure must refuse"
+  grep -q 'REFUSED: Docker Compose project discovery failed for task task-x1' "$case_dir/stderr" \
+    || fail "teardown did not explain failed Compose discovery"
   assert_refusal_retained_task_state "$case_dir" "Compose discovery failure" "$head"
   [ ! -e "$case_dir/docker.log" ] || fail "discovery failure stopped a Compose container"
 
+  case_dir=$(make_case compose-discovery-timeout)
+  write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_DISCOVERY_HANG=1 \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "Compose discovery timeout must refuse"
+  grep -q 'REFUSED: Docker Compose project discovery timed out for task task-x1' "$case_dir/stderr" \
+    || fail "teardown did not explain timed-out Compose discovery"
+  assert_refusal_retained_task_state "$case_dir" "Compose discovery timeout" "$head"
+  [ ! -e "$case_dir/docker.log" ] || fail "discovery timeout stopped a Compose container"
+
   case_dir=$(make_case compose-inspection-failure)
   write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
   head=$(git -C "$case_dir/wt" rev-parse HEAD)
   set +e
   FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_INSPECTION_FAIL=1 \
@@ -975,11 +1004,14 @@ test_teardown_stops_only_worker_compose_containers() {
   rc=$?
   set -e
   expect_code 1 "$rc" "Compose inspection failure must refuse"
+  grep -q 'REFUSED: Docker Compose container inspection for worker-container failed for task task-x1' "$case_dir/stderr" \
+    || fail "teardown did not explain failed Compose inspection"
   assert_refusal_retained_task_state "$case_dir" "Compose inspection failure" "$head"
   [ ! -e "$case_dir/docker.log" ] || fail "inspection failure stopped a Compose container"
 
   case_dir=$(make_case compose-stop-failure)
   write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
   head=$(git -C "$case_dir/wt" rev-parse HEAD)
   set +e
   FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOP_FAIL=1 \
@@ -988,12 +1020,15 @@ test_teardown_stops_only_worker_compose_containers() {
   rc=$?
   set -e
   expect_code 1 "$rc" "Compose stop failure must refuse"
+  grep -q 'REFUSED: Docker Compose container stop failed for task task-x1' "$case_dir/stderr" \
+    || fail "teardown did not explain failed Compose stop"
   assert_refusal_retained_task_state "$case_dir" "Compose stop failure" "$head"
   [ "$(cat "$case_dir/docker.log")" = 'stop worker-container' ] \
     || fail "stop failure did not attempt the worker container"
 
   case_dir=$(make_case shared-compose)
   write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
   head=$(git -C "$case_dir/wt" rev-parse HEAD)
   set +e
   FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOPPED_DIR="$case_dir/project" \
