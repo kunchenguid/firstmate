@@ -153,9 +153,31 @@ CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bi
   pass "fm-lock: takes the lock over a reused pid and records its own start time"
 }
 
+# fm-lock.sh status reads the lock through the same verdict as acquisition, so
+# a reused pid that acquisition would reclaim is reported stale, not held.
+test_fm_lock_status_reports_a_reused_pid_as_stale() {
+  local home pid start out
+  home=$(new_home status-reused)
+  start_standin; pid=$STANDIN
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  printf '%s %s\n' "$pid" 'proc-starttime=1' > "$home/state/.lock-start"
+  out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$ROOT/bin/fm-lock.sh" status 2>&1)
+  [ "$out" = "lock: stale (pid $pid dead or not a harness)" ] || fail "status-reused: $out"
+
+  # The recorded owner itself still reads as held.
+  start=$(start_time_of "$home" "$pid") || fail "status-reused: cannot read the stand-in's start time"
+  printf '%s %s\n' "$pid" "$start" > "$home/state/.lock-start"
+  out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$ROOT/bin/fm-lock.sh" status 2>&1)
+  [ "$out" = "lock: held by live harness pid $pid" ] || fail "status-owner: $out"
+  pass "fm-lock status: reports a reused pid as stale and the recorded owner as held"
+}
+
 fm_test_run \
   test_a_lock_without_a_start_time_is_judged_by_its_pid_as_before \
   test_the_owner_with_its_own_start_time_holds_the_lock \
   test_a_reused_pid_reads_as_stale_and_is_reclaimable \
   test_a_start_time_for_another_pid_is_ignored \
-  test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start
+  test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start \
+  test_fm_lock_status_reports_a_reused_pid_as_stale
