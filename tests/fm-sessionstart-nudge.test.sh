@@ -1084,7 +1084,7 @@ SH
 if [ -f "$FM_HOME/state/agents-render-race" ]; then
   printf '%s\n' 'AGENTS_REVISION=B' > "$FM_HOME/AGENTS.md"
 fi
-printf '%s\n' '●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED'
+printf '%s\n' 'ROLE_REPORT_FIXTURE'
 if [ -f "$FM_HOME/state/failed" ]; then
   printf '%s\n' 'partial digest'
   sleep 30
@@ -1135,6 +1135,7 @@ SH
     PI_FIXTURE_ENTRY="$(command -v pi || true)" node --input-type=module 2>&1 <<'JS'
 import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
+process.title = "pi";
 delete process.env.NO_MISTAKES_GATE;
 process.env.FM_GATE_REFUSE_BYPASS = "0";
 import { createHash } from "node:crypto";
@@ -1228,6 +1229,7 @@ const selected = await providerRequest(first, {
 if (!selected || Buffer.byteLength(refresh) - Buffer.byteLength(selected) !== 16000 - 1024 + Buffer.byteLength("wide") - Buffer.byteLength(contextCtx.model.id)) {
   throw new Error("refresh ignored the selected model's reserve override");
 }
+const ownedGuidance = "Fleet lock ownership verified for this session.";
 const tight = await providerRequest(first, {
   ...contextCtx, model: { ...contextCtx.model, contextWindow: 5900 },
 });
@@ -1724,7 +1726,7 @@ if (JSON.stringify(recovery) !== JSON.stringify([
 const ownedEntry = first.entries.at(-1);
 if (ownedEntry?.data.lockVerdict !== "owned" ||
     !ownedEntry.data.raw.includes("SESSION START - ") || !ownedEntry.data.raw.includes("AGENTS_REVISION=B") ||
-    !ownedEntry.data.raw.split("\n").includes("●  READ-ONLY SESSION - FLEET LOCK OWNERSHIP WAS NOT VERIFIED") ||
+    !ownedEntry.data.raw.includes("ROLE_REPORT_FIXTURE") || ownedEntry.data.raw.includes("READ-ONLY SESSION") ||
     await providerRequest(first, exact) !== tight) {
   throw new Error("successful owned refresh inferred a refusal from quoted digest prose");
 }
@@ -1860,7 +1862,7 @@ try {
   await restored.handlers.get("session_compact")({}, sessionCtx);
   const symlinkRefresh = restored.entries.at(-1)?.data;
   if (symlinkRefresh?.lockVerdict !== "read-only" ||
-      !symlinkRefresh.raw.includes("session lock is not a regular file")) {
+      symlinkRefresh.raw.includes("session lock is not a regular file")) {
     throw new Error("authoritative lock check did not refuse the symlinked lock");
   }
 } finally {
@@ -1906,7 +1908,7 @@ fs.lstat = async (path, ...args) => {
 };
 `);
 const stalledRender = spawnSync(`${home}/bin/fm-session-start.sh`, ["--source", "compact", "--pi-compact-prerequisite"], {
-  encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"], timeout: 12000,
+  encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"], timeout: 18000,
   env: { ...process.env, NODE_OPTIONS: `--require=${stalledSnapshot}` },
 });
 if (!existsSync(stalledSnapshotStarted) || stalledRender.status !== 0 || !stalledRender.output[4]?.includes("agents unavailable\n") ||
@@ -1975,7 +1977,7 @@ try {
         encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"],
       });
       if (rejected.status !== 0 || !rejected.output[4]?.startsWith("unavailable\n") ||
-          !rejected.stdout.includes("READ-ONLY SESSION") || existsSync(completion)) {
+          rejected.stdout.includes("READ-ONLY SESSION") || existsSync(completion)) {
         throw new Error(`invalid lock did not fail closed promptly: ${replacement}, ${rejected.status}, ${rejected.output[4]}`);
       }
     } finally {
@@ -1993,7 +1995,7 @@ const competitor = spawn(`${home}/bin/codex`, ["-c", "read -r _; :"], { stdio: [
 try {
   const verifiedLock = readFileSync(fleetLock);
   const ownershipWarning = "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.";
-  const stalePointer = tight.replace("POST-COMPACTION", ownershipWarning + "\n\nPOST-COMPACTION");
+  const stalePointer = tight.replace(ownedGuidance, ownershipWarning);
   const stalePointerLimit = Buffer.byteLength(JSON.stringify({
     ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: stalePointer }],
   })) + 1024;
@@ -2001,18 +2003,32 @@ try {
   const staleFullCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 1000000 } };
   await first.handlers.get("session_compact")({}, sessionCtx);
   const fresh = first.entries.at(-1).data;
-  if (fresh.lockVerdict !== "owned" || !fresh.raw.includes("lock acquired:")) {
+  if (fresh.lockVerdict !== "owned" || !fresh.raw || fresh.raw.includes("lock acquired:")) {
     throw new Error("fixture did not render a lock acquisition");
   }
   writeFileSync(fleetLock, `${competitor.pid}\n`);
   const refused = await providerRequest(first, staleFullCtx);
-  if (!refused?.includes("READ-ONLY SESSION") || !refused.includes("POST-COMPACTION REFRESH OMITTED") ||
+  if (!refused?.includes("READ-ONLY SESSION") || !refused.includes("AGENTS_REVISION=B") ||
       refused.includes("lock acquired:")) {
-    throw new Error("live lock refusal replayed a superseded acquisition");
+    throw new Error(`live lock refusal lost fresh guidance: ${refused?.slice(0, 1200)}`);
   }
 
   const probePreload = `${home}/probe-lock-test.cjs`;
   const probeStarted = probePreload + ".started";
+  writeFileSync(fleetLock, verifiedLock);
+  const worker = `${home}/.pi/extensions/lib/fm-sessionstart-supervisor.mjs`;
+  const probeArgs = [worker, "--probe-lock", fleetLock, `${home}/bin/fm-session-lock-lib.sh`];
+  const outer = spawnSync(process.execPath, probeArgs, { encoding: "utf8", timeout: 3500 });
+  const inner = spawnSync(process.execPath, ["-e", `
+    process.title = "pi";
+    const result = require("node:child_process").spawnSync(process.execPath, process.argv.slice(1),
+      { encoding: "utf8", timeout: 3500 });
+    process.stdout.write(result.stdout ?? "");
+    process.exitCode = result.status ?? 1;
+  `, ...probeArgs], { encoding: "utf8", timeout: 4500 });
+  if (outer.status !== 0 || outer.stdout !== "owned\n" || inner.status !== 0 || inner.stdout !== "read-only\n") {
+    throw new Error(`nested Pi crossed the harness boundary: ${outer.stdout} / ${inner.stdout}`);
+  }
   const replacement = fleetLock + ".next";
   writeFileSync(replacement, `${competitor.pid}\n`);
   writeFileSync(probePreload, `
@@ -2024,6 +2040,11 @@ if (process.argv[2] === "--probe-lock") {
   if (process.env.FM_TEST_LOCK_PROBE === "state") {
     fs.promises.lstat = async (name, ...args) => {
       if (name === path) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+      return lstat(name, ...args);
+    };
+  } else if (process.env.FM_TEST_LOCK_PROBE === "instructions") {
+    fs.promises.lstat = async (name, ...args) => {
+      if (name === path) await new Promise((resolve) => setTimeout(resolve, 150));
       return lstat(name, ...args);
     };
   } else if (process.env.FM_TEST_LOCK_PROBE === "replace") {
@@ -2059,6 +2080,23 @@ if (process.argv[2] === "--probe-lock") {
         throw new Error(`lock probe ${mode} did not promptly fall back to the unverified pointer`);
       }
     }
+    process.env.FM_TEST_LOCK_PROBE = "instructions";
+    writeFileSync(fleetLock, verifiedLock);
+    unlinkSync(probeStarted);
+    const pendingDelivery = providerRequest(first, staleFullCtx);
+    for (let retry = 0; retry < 100 && !existsSync(probeStarted); retry += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    if (!existsSync(probeStarted)) throw new Error("delayed lock probe did not start");
+    writeFileSync(agentsFile, "AGENTS_REVISION=C\n");
+    try {
+      const changed = await pendingDelivery;
+      if (!changed?.includes("POST-COMPACTION REFRESH OMITTED") || changed.includes("AGENTS_REVISION=B")) {
+        throw new Error("instructions changed during the ownership probe reached the provider");
+      }
+    } finally {
+      writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
+    }
   } finally {
     delete process.env.FM_TEST_LOCK_PROBE;
     if (oldNodeOptions === undefined) delete process.env.NODE_OPTIONS;
@@ -2067,14 +2105,15 @@ if (process.argv[2] === "--probe-lock") {
   }
 
   await navigate(() => [...branch, { type: "compaction" }, {
-    ...ownedEntry, data: { ...ownedEntry.data, lockVerdict: "unavailable", raw: fresh.raw + "SUPERSEDED UNAVAILABLE" },
+    ...ownedEntry, data: { ...ownedEntry.data, version: 2, lockOwner: { pid: String(competitor.pid), sessionId: "prior-session" },
+      raw: fresh.raw + `lock acquired: harness pid ${competitor.pid}` },
   }]);
   writeFileSync(fleetLock, verifiedLock);
   const nowOwned = await providerRequest(restored, staleFullCtx);
   if (!nowOwned?.includes("POST-COMPACTION REFRESH OMITTED") ||
-      nowOwned.includes("SUPERSEDED UNAVAILABLE") || nowOwned.includes(ownershipWarning) ||
+      !nowOwned.includes(ownedGuidance) || nowOwned.includes(ownershipWarning) ||
       nowOwned.includes("lock acquired:")) {
-    throw new Error("a restored unavailable digest survived a fresh owned verdict");
+    throw new Error("a prior owner’s acquisition survived resume by the current owner");
   }
   writeFileSync(fleetLock, `${competitor.pid}\n`);
 
@@ -2087,7 +2126,7 @@ if (process.argv[2] === "--probe-lock") {
     await first.handlers.get("session_compact")({}, sessionCtx);
     const raced = first.entries.at(-1).data;
     const recoveryCalls = readFileSync(`${stateDir}/recovery-log`, "utf8").trim();
-    if (raced.lockVerdict !== "unavailable" || !raced.raw.includes("READ-ONLY SESSION") ||
+    if (raced.lockVerdict !== "unavailable" || raced.raw.includes("READ-ONLY SESSION") ||
         recoveryCalls !== "fm-guard.sh check pending" || existsSync(completion)) {
       throw new Error(`lock replacement after successful acquisition allowed startup recovery: ${recoveryCalls}`);
     }
@@ -2102,14 +2141,15 @@ if (process.argv[2] === "--probe-lock") {
     },
   });
   const resumed = await providerRequest(restored, contextCtx);
-  if (!resumed?.includes("READ-ONLY SESSION") || !resumed.includes("POST-COMPACTION REFRESH OMITTED") ||
+  if (!resumed?.includes("READ-ONLY SESSION") || !resumed.includes("AGENTS_REVISION=B") ||
       resumed.includes("lock acquired:") ||
       await providerRequest(restored, exact)) {
     throw new Error("resumed refresh reused historical lock ownership after a competitor took the lock");
   }
   await restored.handlers.get("session_shutdown")({});
   await first.handlers.get("session_compact")({}, sessionCtx);
-  if (!first.entries.at(-1)?.data.raw.includes("another live firstmate session holds the lock")) {
+  if (first.entries.at(-1)?.data.lockVerdict !== "read-only" ||
+      first.entries.at(-1)?.data.raw.includes("another live firstmate session holds the lock")) {
     throw new Error("real lock did not refuse ownership to the competing primary");
   }
   const lockVerdict = [
@@ -2117,7 +2157,7 @@ if (process.argv[2] === "--probe-lock") {
     "●  Operate read-only until this resolves - do not spawn, steer, merge, or",
     "●  otherwise mutate fleet state from this session.",
   ].join("\n");
-  const lockPointer = tight.replace("POST-COMPACTION", lockVerdict + "\n\nPOST-COMPACTION");
+  const lockPointer = tight.replace(ownedGuidance, lockVerdict);
   const lockLimit = Buffer.byteLength(JSON.stringify({
     ...pointerPayload, messages: [...pointerPayload.messages.slice(0, -1), { role: "user", content: lockPointer }],
   })) + 1024;

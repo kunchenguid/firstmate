@@ -163,7 +163,9 @@ if [ -n "$tangle_branch" ]; then
     printf '●  A crewmate likely branched/committed in the primary instead of its own worktree.\n'
     printf "●  The work is SAFE on the '%s' ref.\n" "$tangle_branch"
     if [ "$READ_ONLY" -eq 1 ]; then
-      printf '●  This read-only session must leave restore work to a session with verified fleet-lock ownership.\n'
+      if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" != 1 ]; then
+        printf '●  This read-only session must leave restore work to a session with verified fleet-lock ownership.\n'
+      fi
     else
       printf "●  Restore the primary to '%s':\n" "$tangle_default"
       printf '●      git -C %s checkout %s\n' "$FM_ROOT" "$tangle_default"
@@ -254,7 +256,9 @@ elif [ "$watcher_healthy" = false ]; then
         printf '●  X-mode relay polling needs supervision, but %s.\n' "$watcher_cause"
       fi
       if [ "$READ_ONLY" -eq 1 ]; then
-        printf '●  This read-only session should report the lapse, not repair it.\n'
+        if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" != 1 ]; then
+          printf '●  This read-only session should report the lapse, not repair it.\n'
+        fi
       else
         printf '●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.\n'
       fi

@@ -726,7 +726,13 @@ else
 fi
 # --- 1. lock -----------------------------------------------------------
 stage lock
-subsection "LOCK"
+FM_SESSIONSTART_COMPACT_LOCK_METADATA=0
+if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+  FM_SESSIONSTART_COMPACT_LOCK_METADATA=1
+  export FM_SESSIONSTART_COMPACT_LOCK_METADATA
+else
+  subsection "LOCK"
+fi
 LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
 LOCK_RC=$?
 lock_verdict=read-only
@@ -734,12 +740,11 @@ lock_owner=
 if [ "$LOCK_RC" -eq 0 ]; then
   lock_verdict=owned
 fi
-if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
   if [ "$lock_verdict" = owned ]; then
     if ! lock_owner=$(fm_session_lock_read_regular "$STATE/.lock") ||
       ! fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
       lock_verdict=unavailable
-      LOCK_OUT='Fleet lock ownership changed or could not be verified. Verify this session owns the fleet lock before mutating fleet state.'
     fi
   fi
   if [ "$lock_verdict" = owned ]; then
@@ -747,11 +752,14 @@ if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
   else
     printf '%s\n' "$lock_verdict" 2>/dev/null >&4 || true
   fi
+else
+  printf '%s\n' "$LOCK_OUT"
 fi
-printf '%s\n' "$LOCK_OUT"
 READ_ONLY=0
 if [ "$lock_verdict" != owned ]; then
   READ_ONLY=1
+fi
+if [ "$READ_ONLY" -eq 1 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
   BAR='●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
   {
     printf '%s\n' "$BAR"
@@ -859,7 +867,11 @@ if [ "$READ_ONLY" -eq 1 ]; then
   if [ "$present_wakes" -eq 1 ]; then
     QLEN=0
     [ -s "$STATE/.wake-queue" ] && QLEN=$(grep -c . "$STATE/.wake-queue" 2>/dev/null || printf '0')
-    printf 'skipped (read-only session) - %s record(s) remain queued because this session lacks verified fleet-lock ownership.\n' "$QLEN"
+    if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+      printf '%s record(s) remain queued.\n' "$QLEN"
+    else
+      printf 'skipped (read-only session) - %s record(s) remain queued because this session lacks verified fleet-lock ownership.\n' "$QLEN"
+    fi
   fi
   GUARD_OUT=$(FM_GUARD_READ_ONLY=1 FM_GUARD_PRESENT_WATCHER_ALARM="$present_wakes" "$SCRIPT_DIR/fm-guard.sh" 2>&1)
   [ -n "$GUARD_OUT" ] && printf '%s\n' "$GUARD_OUT"
@@ -1105,7 +1117,9 @@ fi
 # printed, and whatever it has not is named as not yet confirmed.
 stage network-checks
 section "NETWORK CHECKS"
-if [ "$READ_ONLY" -eq 1 ]; then
+if [ "$READ_ONLY" -eq 1 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  printf 'Network checks were deferred.\n'
+elif [ "$READ_ONLY" -eq 1 ]; then
   printf 'skipped (read-only session) - GitHub authentication, project clone refresh,\n'
   printf 'secondmate liveness and convergence, and pending handoff delivery were not run.\n'
   printf 'They need the fleet lock, and this session must not spawn, steer, or merge, so it\n'
@@ -1133,7 +1147,9 @@ fi
 # --- 9. closing reminder -----------------------------------------------
 stage next-step
 section "NEXT STEP"
-if [ "$READ_ONLY" -eq 1 ]; then
+if [ "$READ_ONLY" -eq 1 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  :
+elif [ "$READ_ONLY" -eq 1 ]; then
   cat <<'EOF'
 This session did not acquire the fleet lock. Stay read-only: do not arm,
 drain, spawn, steer, merge, or repair fleet state from here. Only a session

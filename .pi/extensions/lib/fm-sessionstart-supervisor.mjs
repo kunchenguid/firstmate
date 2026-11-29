@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { constants, promises as fs } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 function sameSnapshot(before, current) {
@@ -9,30 +9,21 @@ function sameSnapshot(before, current) {
     current.ctimeNs === before.ctimeNs;
 }
 
-async function probeLock(path, sessionPid) {
+async function probeLock(path, lockLibrary) {
   const snapshot = await readRegularSnapshot(path, 32n);
   if (!snapshot) return "unavailable";
-  const lockPid = snapshot.bytes.toString("utf8").replace(/\r?\n$/, "");
-  const holder = process.platform === "win32" ? lockPid.replace(/^win:/, "") : lockPid;
-  if (!/^[1-9][0-9]*$/.test(holder) || holder === "1" || !Number.isSafeInteger(Number(holder))) {
-    return "unavailable";
-  }
-  let pid = sessionPid;
-  let owned = false;
-  for (let depth = 0; depth < 8; depth += 1) {
-    if (pid === holder) {
-      owned = true;
-      break;
-    }
-    const status = spawnSync("ps", ["-o", "ppid=", "-p", pid], { encoding: "utf8", timeout: 1000 });
-    pid = status.stdout?.trim();
-    if (status.status !== 0 || !/^[1-9][0-9]*$/.test(pid ?? "")) return "unavailable";
-    if (pid === "1") break;
-  }
+  const holder = snapshot.bytes.toString("utf8").replace(/\r?\n$/, "");
+  if (!/^(?:win:)?[1-9][0-9]*$/.test(holder)) return "unavailable";
+  const result = spawnSync("bash", ["-c", `
+    . "$1" || exit 2
+    fm_session_pid_valid "$3" || exit 2
+    if fm_session_lock_owned_by_self "$2" "$3"; then exit 0; fi
+    fm_harness_ancestry_pids >/dev/null && fm_harness_pid_alive "$3" || exit 2
+    exit 1
+  `, "fm-probe-lock", lockLibrary, dirname(path), holder], { stdio: "ignore", timeout: 2000 });
   try {
-    process.kill(Number(holder), 0);
     if (!sameSnapshot(snapshot.stat, await fs.lstat(path, { bigint: true }))) return "unavailable";
-    return owned ? "owned" : "read-only";
+    return result.status === 0 ? "owned" : result.status === 1 ? "read-only" : "unavailable";
   } catch {
     return "unavailable";
   }
@@ -84,8 +75,8 @@ async function readRegularSnapshot(path, maxBytes) {
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
 if (isMain && process.argv[2] === "--probe-lock") {
-  const [, , , path, sessionPid] = process.argv;
-  process.stdout.write(await probeLock(path, sessionPid) + "\n");
+  const [, , , path, lockLibrary] = process.argv;
+  process.stdout.write(await probeLock(path, lockLibrary) + "\n");
 } else if (isMain) {
   const [runner, ...args] = process.argv.slice(2);
   const collectLockVerdict = args[0] === "--source" && args[1] === "compact" && args[2] === "--pi-prerequisite";

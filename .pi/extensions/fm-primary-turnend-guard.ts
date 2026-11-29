@@ -15,13 +15,12 @@ let guardFollowupActive = false;
 
 type LockOwnership = "owned" | "missing" | "other";
 type CompactRefreshState = {
-  version: 2;
+  version: 3;
   raw: string;
   agentsFingerprint?: string;
   agentsBlock?: boolean;
   observedBytes: number;
   lockVerdict: CompactLockVerdict;
-  lockOwner?: { pid: string; sessionId: string };
   hardTruncated: boolean;
   reserveTokens: number;
   keepRecentTokens: number;
@@ -192,8 +191,8 @@ const sessionstartRetireTimeoutMs = 1000;
 // lets only the matching session id claim one persistent provider prerequisite.
 type SessionstartSource = "startup" | "clear" | "resume" | "fork" | "compact";
 type SessionstartResult =
-  | { kind: "ready"; raw: string; agentsFingerprint?: string; agentsBlock?: boolean; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
-  | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: CompactLockVerdict; lockOwnerPid?: string }
+  | { kind: "ready"; raw: string; agentsFingerprint?: string; agentsBlock?: boolean; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict }
+  | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: CompactLockVerdict }
   | { kind: "ineligible" | "cancelled" };
 type SessionstartMessage = {
   customType: "firstmate-sessionstart-nudge";
@@ -343,7 +342,7 @@ function compactLockOwnerPid(status: string): string | undefined {
 }
 
 function compactLockInstruction(verdict: CompactLockVerdict): string {
-  if (verdict === "owned") return "";
+  if (verdict === "owned") return "Fleet lock ownership verified for this session.\n\n";
   if (verdict === "read-only") return readOnlySessionVerdict + "\n\n";
   return "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.\n\n";
 }
@@ -353,7 +352,7 @@ function probeCompactLock(): Promise<CompactLockVerdict> {
     const detached = process.platform !== "win32";
     const child = spawn(process.execPath, [
       resolve(extensionDir, "lib/fm-sessionstart-supervisor.mjs"),
-      "--probe-lock", `${state}/.lock`, String(process.pid),
+      "--probe-lock", `${state}/.lock`, `${root}/bin/fm-session-lock-lib.sh`,
     ], { detached, stdio: ["ignore", "pipe", "ignore"] });
     let output = "";
     const timer = setTimeout(() => {
@@ -364,7 +363,7 @@ function probeCompactLock(): Promise<CompactLockVerdict> {
       child.stdout.destroy();
       child.unref();
       done("unavailable");
-    }, 1000);
+    }, 2000);
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       output = (output + chunk).slice(0, 13);
     });
@@ -467,15 +466,14 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
       const [verdictLine, fingerprintLine] = lockStatus.split("\n");
       const verdict = verdictLine + "\n";
       const lockVerdict = compactLockVerdict(verdict);
-      const lockOwnerPid = compactLockOwnerPid(verdict);
       const agentsMetadata = /^agents (sha256:[0-9a-f]{64})( block)?$/.exec(fingerprintLine);
       const agentsFingerprint = agentsMetadata?.[1];
       if (code !== 0) {
-        settle({ kind: "failed", observedBytes, lockVerdict, lockOwnerPid });
+        settle({ kind: "failed", observedBytes, lockVerdict });
         return;
       }
       if (!raw) {
-        settle({ kind: "empty", observedBytes, lockVerdict, lockOwnerPid });
+        settle({ kind: "empty", observedBytes, lockVerdict });
         return;
       }
       settle({
@@ -483,7 +481,6 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         raw: truncated ? `${raw}${sessionstartTruncatedMarker}` : raw,
         observedBytes,
         lockVerdict,
-        lockOwnerPid,
         agentsFingerprint,
         agentsBlock: Boolean(agentsMetadata?.[2]),
         hardTruncated: truncated,
@@ -707,15 +704,15 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
     if (entry?.type !== "custom" || entry.customType !== compactRefreshStateType) continue;
     const data = entry.data as (Partial<Omit<CompactRefreshState, "version">> & { version?: unknown }) | undefined;
     if (
-      (data?.version === 1 || data?.version === 2) && typeof data.raw === "string" &&
+      (data?.version === 1 || data?.version === 2 || data?.version === 3) && typeof data.raw === "string" &&
       Number.isFinite(data.observedBytes) && typeof data.hardTruncated === "boolean" &&
       Number.isFinite(data.reserveTokens) && Number.isFinite(data.keepRecentTokens)
     ) {
       const verdict: unknown = data.lockVerdict;
       compactRefresh = {
         ...data as CompactRefreshState,
-        version: 2,
-        raw: data.version === 2 && data.agentsBlock === true ? data.raw : "",
+        version: 3,
+        raw: data.version === 3 && data.agentsBlock === true ? data.raw : "",
         lockVerdict: verdict === "owned" ? "owned" : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
@@ -965,15 +962,12 @@ export default function (pi: ExtensionAPI) {
     const agentsFingerprint = result.kind === "ready" ? result.agentsFingerprint : undefined;
     const raw = result.kind === "ready" && agentsFingerprint ? result.raw : "";
     const refresh: CompactRefreshState = {
-      version: 2,
+      version: 3,
       raw,
       agentsFingerprint: raw ? agentsFingerprint : undefined,
       agentsBlock: result.kind === "ready" && result.agentsBlock,
       observedBytes: "observedBytes" in result ? result.observedBytes : 0,
       lockVerdict: result.lockVerdict ?? "unavailable",
-      lockOwner: result.lockOwnerPid && generation.sessionId
-        ? { pid: result.lockOwnerPid, sessionId: generation.sessionId }
-        : undefined,
       hardTruncated: result.kind === "ready" ? result.hardTruncated : false,
       reserveTokens,
       keepRecentTokens,
@@ -1031,10 +1025,13 @@ export default function (pi: ExtensionAPI) {
         return undefined;
       }
     }
+    const rendered = compactRefresh;
+    const verdict = await probeCompactLock();
+    if (rendered !== compactRefresh) return undefined;
     let instructionEnd = 0;
     if (compactRefresh.raw) {
       const refresh = compactRefresh;
-      const bytes = refresh.version === 2 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
+      const bytes = refresh.version === 3 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
       if (compactRefresh !== refresh) return undefined;
       const fingerprint = bytes && "sha256:" + createHash("sha256").update(bytes).digest("hex");
       const marker = "Apply it as the current Firstmate instruction contract.\n\n";
@@ -1050,10 +1047,7 @@ export default function (pi: ExtensionAPI) {
         instructionEnd = 0;
       }
     }
-    const rendered = compactRefresh;
-    const verdict = await probeCompactLock();
-    if (rendered !== compactRefresh) return undefined;
-    const refresh = verdict === rendered.lockVerdict ? rendered : { ...rendered, raw: "" };
+    const refresh = compactRefresh;
     const header = compactRefreshPrefix + compactLockInstruction(verdict);
     const pointer = header + compactRefreshPointerBody;
     const full = fullCompactRefresh(refresh, header);
