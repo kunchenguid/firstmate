@@ -1485,21 +1485,24 @@ if (JSON.stringify(cachedSuppression.messages) !== JSON.stringify([
   throw new Error("Anthropic suppression did not preserve the original cache breakpoint");
 }
 const bedrockCtx = { ...contextCtx, model: { ...contextCtx.model, api: "bedrock-converse-stream" } };
-const bedrockStage = await first.handlers.get("context")(contextEvent, bedrockCtx);
 const cachePoint = { cachePoint: { type: "default" } };
 const bedrockBlocks = [{ text: "original prompt" }, { image: { format: "png", source: { bytes: "AA==" } } }];
-const bedrockSuppression = await providerHook({ payload: {
-  modelId: bedrockCtx.model.id, messages: [
-    { role: "user", content: bedrockBlocks },
-    { role: "assistant", content: [{ text: "original answer" }] },
-    { role: "user", content: [{ text: bedrockStage.messages.at(-1).content }, cachePoint] },
-  ],
-} }, bedrockCtx);
-if (JSON.stringify(bedrockSuppression.messages) !== JSON.stringify([
-  { role: "user", content: [...bedrockBlocks, cachePoint] },
-  { role: "assistant", content: [{ text: "original answer" }] },
-]) || bedrockBlocks.length !== 2) {
-  throw new Error("Bedrock suppression did not restore the original cache breakpoint");
+const originalUser = { role: "user", content: bedrockBlocks };
+const originalAssistant = { role: "assistant", content: [{ text: "original answer" }] };
+for (const [original, expected] of [
+  [[originalUser], [{ ...originalUser, content: [...bedrockBlocks, cachePoint] }]],
+  [[originalUser, originalAssistant], [originalUser, originalAssistant]],
+]) {
+  const stage = await first.handlers.get("context")(contextEvent, bedrockCtx);
+  const suppression = await providerHook({ payload: {
+    modelId: bedrockCtx.model.id, messages: [
+      ...original,
+      { role: "user", content: [{ text: stage.messages.at(-1).content }, cachePoint] },
+    ],
+  } }, bedrockCtx);
+  if (JSON.stringify(suppression.messages) !== JSON.stringify(expected) || bedrockBlocks.length !== 2) {
+    throw new Error(`Bedrock suppression changed cache placement for a ${original.at(-1).role}-ended request`);
+  }
 }
 const pointerPayload = {
   model: contextCtx.model.id, tools: [],

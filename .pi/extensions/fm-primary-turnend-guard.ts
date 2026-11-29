@@ -1216,16 +1216,11 @@ export default function (pi: ExtensionAPI) {
           break;
         }
       }
-      if (removedCachePoints) {
-        for (let index = rewritten.length - 1; index >= 0; index--) {
-          const message = rewritten[index];
-          if (message.role !== "user" || !Array.isArray(message.content) ||
-              !message.content.some((block) => block && block.cachePoint == null)) continue;
-          if (!message.content.some((block) => block?.cachePoint != null)) {
-            rewritten[index] = { ...message, content: [...message.content, ...removedCachePoints] };
-          }
-          break;
-        }
+      const lastMessage = rewritten.at(-1);
+      if (removedCachePoints && lastMessage?.role === "user" &&
+          Array.isArray(lastMessage.content) && lastMessage.content.length &&
+          !lastMessage.content.some((block) => block?.cachePoint != null)) {
+        rewritten[rewritten.length - 1] = { ...lastMessage, content: [...lastMessage.content, ...removedCachePoints] };
       }
       return { found, rewritten };
     };
