@@ -2583,6 +2583,58 @@ ok - real rex: relaunch reclaim opens a tab in the exact session, and a gone ses
 ok - real rex: no state-changing call left the test sessions and every other session is byte-identical
 ```
 
+Launcher session resolution was re-verified on 2026-11-28 on macOS 26.2 against a private server (the [`tests/rex-test-safety.sh`](../../tests/rex-test-safety.sh) contract), using the CLI the Rex 0.1.0 server bundle (build 1758) ships:
+
+```text
+$ rex version
+rex 0.0.1793645657-gd018d2
+commit: d018d2de8cc31281265906a4648ec9cae8d2f4c5
+built: 2026-11-02T18:54:17Z
+api: revision 10 (supports 0 to 10)
+$ rex --autostart=false -S <private> api call -s <block id> session.view
+Error: session target "block:<uuid>" not found: "block:<uuid>" is a block ID, not a session
+$ rex --autostart=false -S <private> api call -s <session id> session.view | jq -c '[.session_id, [.windows[].layers[].blocks[].block_id]]'
+["session:<uuid>",["block:<uuid>"]]
+$ env | grep -E '^(TERM_PROGRAM|REX_)'   # typed into that private server's block
+TERM_PROGRAM=rex
+TERM_PROGRAM_VERSION=0.0.1793645657-gd018d2
+REX_SESSION=session:<uuid>
+REX_BIN_DIR=<server bundle>/Contents/MacOS
+REX_BLOCK=block:<uuid>
+REX_SERVER=unix://<private>/rex.sock
+```
+
+The block-target call exits 3, so the launcher session is resolved from `REX_SESSION` or a walk of `ls --json`, each confirmed against a session view (`docs/rex-backend.md` "Task shape and metadata"); `tests/fm-backend-rex-smoke.test.sh` exercises both paths and the refusal on that build:
+
+```text
+ok - real rex: supervisor target resolves from the launcher block
+ok - real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses
+ok - real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused
+```
+
+The same resolution was re-verified on 2026-11-28 against Rex build 2181, after Rex auto-updated, again on a private server.
+That build accepts a block ID as a `session.view` target again and does not export `REX_SESSION`, so the launcher session resolves through the `ls --json` walk, and the block-target fallback (reached only when `ls --json` cannot be read) resolves and is still confirmed against the session view:
+
+```text
+$ rex version
+rex 0.1.0-preview.25
+commit: b070aae645f5cbfac65d65d031a8b712b2ebca36
+built: 2026-11-25T21:59:11Z
+api: revision 24 (supports 0 to 24)
+$ rex --autostart=false -S <private> api call -s <block id> session.view | jq -r .session_id
+session:<uuid>
+$ env | grep -E '^(TERM_PROGRAM|REX_)'   # typed into that private server's block
+REX_BIN_DIR=<server bundle>/Contents/MacOS
+REX_BLOCK=block:<uuid>
+REX_SERVER=unix://<private>/rex.sock
+TERM_PROGRAM_VERSION=0.1.0-preview.25
+TERM_PROGRAM=rex
+$ bash tests/fm-backend-rex-smoke.test.sh
+ok - real rex: supervisor target resolves from the launcher block
+ok - real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses
+ok - real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused
+```
+
 The away launcher's Rex end-to-end case in `tests/fm-afk-launch.test.sh` printed:
 
 ```text

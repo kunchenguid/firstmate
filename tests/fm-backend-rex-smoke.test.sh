@@ -36,6 +36,24 @@ TARGET=$(TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" FM_SUPERVISOR_TARGET="" \
 [ "$TARGET" = "${SMOKE_SID#session:}:${MAIN_BLOCK#block:}" ] || fail "supervisor discovery returned a different endpoint"
 pass "real rex: supervisor target resolves from the launcher block"
 
+# --- launcher resolution: the server must show the block in the chosen session
+
+GOT=$(TERM_PROGRAM=rex REX_SESSION="$SMOKE_SID" REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_launcher_session) \
+  || fail "a REX_SESSION that holds the launcher block must resolve"
+[ "$GOT" = "$SMOKE_SID" ] || fail "REX_SESSION resolution returned $GOT"
+GOT=$(unset REX_SESSION; TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_launcher_session) \
+  || fail "without REX_SESSION the inventory walk must resolve the launcher block"
+[ "$GOT" = "$SMOKE_SID" ] || fail "the inventory walk returned $GOT"
+OTHER=$(rex_test_new_session other) || fail "could not create a second fm-test- session"
+read -r OTHER_SID _ <<<"$OTHER"
+: >"$WORK/calls"
+TERM_PROGRAM=rex REX_SESSION="$OTHER_SID" REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_launcher_session >/dev/null 2>"$WORK/refusal" \
+  && fail "a REX_SESSION that does not hold the launcher block must refuse"
+grep -q 'unset TERM_PROGRAM' "$WORK/refusal" || fail "the refusal must say what to do next"
+grep -qE $'\t''(--[^ ]+ |-[SC] [^ ]+ )*ls( |$)' "$WORK/calls"
+[ "$?" = 1 ] || fail "a refused REX_SESSION must not walk the inventory, got:"$'\n'"$(cat "$WORK/calls")"
+pass "real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses"
+
 # --- placement: a Rex-hosted launcher gets focus-safe tabs in its own session
 
 TRIPLE=$(TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_create_task fm-test-alpha "$WORK") \
