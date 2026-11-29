@@ -1097,9 +1097,11 @@ SH
 #!/usr/bin/env bash
 if [ "${1:-}" = --pi-compact-prerequisite ]; then
   printf 'owned\n' >&4
-  node -e 'console.log("agents sha256:" + require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$FM_HOME/AGENTS.md" >&4
+  node -e 'const bytes = require("node:fs").readFileSync(process.argv[1]); console.log("agents sha256:" + require("node:crypto").createHash("sha256").update(bytes).digest("hex") + " block")' "$FM_HOME/AGENTS.md" >&4
 fi
 printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
+printf 'Apply it as the current Firstmate instruction contract.\n\n'
+cat "$FM_HOME/AGENTS.md"
 printf 'COMPACT_REFRESH_CURRENT_INSTRUCTIONS\n'
 head -c 260000 /dev/zero | tr '\0' D
 SH
@@ -1639,9 +1641,11 @@ if (await providerRequest(first, exact) || !stderrNotices.at(-1)?.includes("SUPP
 }
 
 const unavailableEntry = first.entries.at(-1);
+const currentInstructionBlock = () => "Apply it as the current Firstmate instruction contract.\n\n" +
+  readFileSync(`${home}/AGENTS.md`, "utf8");
 restored.api.getSettings = first.api.getSettings;
 await navigate(() => [...branch, { type: "compaction" }, {
-  ...unavailableEntry, data: { ...unavailableEntry.data, raw: "Short saved digest", hardTruncated: false,
+  ...unavailableEntry, data: { ...unavailableEntry.data, raw: currentInstructionBlock() + "Short saved digest", hardTruncated: false, agentsBlock: true,
     agentsFingerprint: first.entries[0].data.agentsFingerprint },
 }]);
 const fullUnavailable = await providerRequest(restored, contextCtx);
@@ -1762,6 +1766,14 @@ try {
         .update(instructions.slice(0, revisionA.length)).digest("hex")) {
     throw new Error("compaction attested startup revision A without delivering its instruction bytes");
   }
+  const legacy = { ...reverted, version: 1, raw: "Legacy digest without reverted instructions" };
+  delete legacy.agentsBlock;
+  await navigate(() => [...branch, { type: "compaction" }, { ...ownedEntry, data: legacy }]);
+  const legacyDelivery = await providerRequest(restored, roomyCtx);
+  if (!legacyDelivery?.includes("supersedes every retained instruction copy and must be read before fleet action") ||
+      !legacyDelivery.includes("Verify this session owns the fleet lock") || legacyDelivery.includes(legacy.raw)) {
+    throw new Error("legacy refresh attested omitted instructions after A-to-B-to-A restore");
+  }
 } finally {
   contextEvent.messages.pop();
   writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
@@ -1783,9 +1795,9 @@ try {
   writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
 }
 const escapeUnit = ('"' + String.fromCharCode(92)).repeat(32) + "🚀";
-const escapeDigest = escapeUnit.repeat(1000);
+const escapeDigest = currentInstructionBlock() + escapeUnit.repeat(1000);
 await navigate(() => [...branch, { type: "compaction" }, {
-  ...ownedEntry, data: { ...ownedEntry.data, raw: escapeDigest, agentsBlock: false, observedBytes: Buffer.byteLength(escapeDigest) },
+  ...ownedEntry, data: { ...ownedEntry.data, raw: escapeDigest, agentsBlock: true, observedBytes: Buffer.byteLength(escapeDigest) },
 }]);
 const escapeCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 24000 } };
 const escapeRefresh = await providerRequest(restored, escapeCtx);
@@ -1874,6 +1886,27 @@ try {
 } finally {
   if (existsSync(agentsFile)) unlinkSync(agentsFile);
   renameSync(instructionBackup, agentsFile);
+}
+const stalledSnapshot = `${home}/stall-instruction-snapshot.cjs`;
+const stalledSnapshotStarted = `${home}/stall-instruction-snapshot.started`;
+writeFileSync(stalledSnapshot, `
+const fs = require("node:fs").promises;
+const lstat = fs.lstat;
+fs.lstat = async (path, ...args) => {
+  if (path === ${JSON.stringify(agentsFile)}) {
+    require("node:fs").writeFileSync(${JSON.stringify(stalledSnapshotStarted)}, "");
+    await new Promise((resolve) => setTimeout(resolve, 30000));
+  }
+  return lstat(path, ...args);
+};
+`);
+const stalledRender = spawnSync(`${home}/bin/fm-session-start.sh`, ["--source", "compact", "--pi-compact-prerequisite"], {
+  encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"], timeout: 12000,
+  env: { ...process.env, NODE_OPTIONS: `--require=${stalledSnapshot}` },
+});
+if (!existsSync(stalledSnapshotStarted) || stalledRender.status !== 0 || !stalledRender.output[4]?.includes("agents unavailable\n") ||
+    !stalledRender.stdout.includes("The current on-disk AGENTS.md supersedes every retained instruction copy.")) {
+  throw new Error(`compact renderer did not release a stalled snapshot: ${stalledRender.error ?? stalledRender.stderr}`);
 }
 await navigate(ownedBranch);
 const openSnapshot = fs.open;

@@ -15,7 +15,7 @@ let guardFollowupActive = false;
 
 type LockOwnership = "owned" | "missing" | "other";
 type CompactRefreshState = {
-  version: 1;
+  version: 2;
   raw: string;
   agentsFingerprint?: string;
   agentsBlock?: boolean;
@@ -417,7 +417,10 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
       generation.processGroupId = null;
       closeChild();
     };
-    const retainedDigest = () => Buffer.concat(chunks).toString("utf8").trim();
+    const retainedDigest = () => {
+      const digest = Buffer.concat(chunks).toString("utf8");
+      return generation.source === "compact" ? digest.trimStart() : digest.trim();
+    };
     const complete = (code: number | null): void => {
       unrefSupervisor();
       if (generation.stopping) {
@@ -670,15 +673,17 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
   for (let i = branch.length - 1; i > latestCompactionIndex; i -= 1) {
     const entry = branch[i] as { type?: unknown; customType?: unknown; data?: unknown };
     if (entry?.type !== "custom" || entry.customType !== compactRefreshStateType) continue;
-    const data = entry.data as Partial<CompactRefreshState> | undefined;
+    const data = entry.data as (Partial<Omit<CompactRefreshState, "version">> & { version?: unknown }) | undefined;
     if (
-      data?.version === 1 && typeof data.raw === "string" &&
+      (data?.version === 1 || data?.version === 2) && typeof data.raw === "string" &&
       Number.isFinite(data.observedBytes) && typeof data.hardTruncated === "boolean" &&
       Number.isFinite(data.reserveTokens) && Number.isFinite(data.keepRecentTokens)
     ) {
       const verdict: unknown = data.lockVerdict;
       compactRefresh = {
         ...data as CompactRefreshState,
+        version: 2,
+        raw: data.version === 2 && data.agentsBlock === true ? data.raw : "",
         lockVerdict: verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
@@ -928,7 +933,7 @@ export default function (pi: ExtensionAPI) {
     const agentsFingerprint = result.kind === "ready" ? result.agentsFingerprint : undefined;
     const raw = result.kind === "ready" && agentsFingerprint ? result.raw : "";
     const refresh: CompactRefreshState = {
-      version: 1,
+      version: 2,
       raw,
       agentsFingerprint: raw ? agentsFingerprint : undefined,
       agentsBlock: result.kind === "ready" && result.agentsBlock,
@@ -997,18 +1002,18 @@ export default function (pi: ExtensionAPI) {
     let instructionEnd = 0;
     if (compactRefresh.raw) {
       const refresh = compactRefresh;
-      const bytes = refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
+      const bytes = refresh.version === 2 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
       if (compactRefresh !== refresh) return undefined;
       const fingerprint = bytes && "sha256:" + createHash("sha256").update(bytes).digest("hex");
       const marker = "Apply it as the current Firstmate instruction contract.\n\n";
       const start = refresh.raw.indexOf(marker);
       const instructions = bytes?.toString("utf8");
-      if ((refresh.agentsBlock || start >= 0) && start >= 0 && instructions &&
+      if (start >= 0 && instructions && bytes?.equals(Buffer.from(instructions, "utf8")) &&
           refresh.raw.startsWith(instructions, start + marker.length)) {
         instructionEnd = start + marker.length + instructions.length;
       }
       if (!fingerprint || refresh.agentsFingerprint !== fingerprint ||
-          ((refresh.agentsBlock || start >= 0) && instructionEnd === 0)) {
+          instructionEnd === 0) {
         compactRefresh = { ...refresh, raw: "" };
         instructionEnd = 0;
       }

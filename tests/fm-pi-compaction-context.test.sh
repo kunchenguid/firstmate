@@ -99,8 +99,9 @@ class Handler(BaseHTTPRequestHandler):
         bounded_fixture = (
             "Fleet lock ownership could not be verified. Verify this session owns the fleet lock before mutating fleet state.\n\n"
             "CURRENT AGENTS.md - INSTRUCTION REFRESH\n"
+            "Apply it as the current Firstmate instruction contract.\n\n"
             "AGENTS_MARKER=current\n\nFIRSTMATE_LARGE_DIGEST_PREFIX\n"
-            + "D" * 50000 + "\nFIRSTMATE_LARGE_DIGEST_SUFFIX"
+            + "D" * 50000 + "\nFIRSTMATE_LARGE_DIGEST_SUFFIX\n"
         )
         tools = payload.get("tools", [])
         serialized = json.dumps([messages, tools], ensure_ascii=False, separators=(",", ":"))
@@ -293,13 +294,13 @@ make_project() {  # <name> <digest-bytes> <auto:on|off>
   cat > "$project/bin/fm-sessionstart-run.sh" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\${FM_HOME:?}/state/.test-sessionstart-sources"
-printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\n'
+printf 'CURRENT AGENTS.md - INSTRUCTION REFRESH\nApply it as the current Firstmate instruction contract.\n\n'
 node -e '
   const fs = require("node:fs");
   const bytes = fs.readFileSync(process.argv[1]);
   process.stdout.write(bytes);
   if (process.argv[2] === "compact") {
-    fs.writeSync(4, "unavailable\\nagents sha256:" + require("node:crypto").createHash("sha256").update(bytes).digest("hex") + "\\n");
+    fs.writeSync(4, "unavailable\\nagents sha256:" + require("node:crypto").createHash("sha256").update(bytes).digest("hex") + " block\\n");
   }
 ' '$project/AGENTS.md' "\${2:-}"
 printf '\nFIRSTMATE_LARGE_DIGEST_PREFIX\n'
