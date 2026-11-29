@@ -865,11 +865,21 @@ if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
   fi
   while IFS= read -r bootstrap_line; do
     case "$bootstrap_line" in
+      'BOOTSTRAP_COVERAGE_FAILED: record-hygiene') printf 'Bootstrap detected a record hygiene problem.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: relay') printf 'Relay poll setup or cleanup failed.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: local-tools') printf 'At least one required local tool check failed.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: presentation') printf 'Lavish presentation is unavailable.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: crew-dispatch') printf 'Crew dispatch configuration validation failed.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: runtime-backend') printf 'Runtime backend configuration validation failed.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: startup-memory') printf 'Startup memory budget setup failed.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: backlog-reconciliation') printf 'Bootstrap detected a backlog reconciliation problem.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: home-summary') printf 'Bootstrap detected failed home summary publication.\n' ;;
+      'BOOTSTRAP_COVERAGE_FAILED: secondmate-handoff') printf 'Bootstrap detected an unsafe secondmate handoff outbox.\n' ;;
       'BOOTSTRAP_COVERAGE_FAILED: contribution-observation') printf 'Contribution observation coverage was not established.\n' ;;
       'BOOTSTRAP_COVERAGE_FAILED: pr-health') printf 'PR health monitor coverage was not established.\n' ;;
       'BOOTSTRAP_COVERAGE_FAILED: pr-follow') printf 'Explicit PR follow coverage was not established.\n' ;;
     esac
-  done <<< "$BOOT_OUT"
+  done < <(printf '%s\n' "$BOOT_OUT" | awk '/^BOOTSTRAP_COVERAGE_FAILED: / && !seen[$0]++')
 elif [ -n "$BOOT_OUT" ]; then
   printf '%s\n' "$BOOT_OUT"
 else

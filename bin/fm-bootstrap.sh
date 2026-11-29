@@ -859,7 +859,7 @@ secondmate_handoff_detect() {
     id=$(basename "$outbox" .outbox.md)
     case "$id" in ''|*[!A-Za-z0-9._-]*) id=unknown ;; esac
     if [ ! -f "$outbox" ] || [ -L "$outbox" ]; then
-      echo "SECONDMATE_HANDOFF: secondmate $id: pending delivery: unsafe outbox"
+      report_coverage_failure secondmate-handoff "SECONDMATE_HANDOFF: secondmate $id: pending delivery: unsafe outbox"
       continue
     fi
     count=$(awk '/^- \[[ x]\] / { count++ } END { print count + 0 }' "$outbox" 2>/dev/null || printf unknown)
@@ -907,10 +907,10 @@ manual_install_url() {
 missing_tool_diagnostic() {
   local tool=$1 instructions
   if instructions=$(manual_install_url "$tool"); then
-    echo "MISSING_MANUAL: $tool (instructions: $instructions)"
+    report_coverage_failure local-tools "MISSING_MANUAL: $tool (instructions: $instructions)"
     return 0
   fi
-  echo "MISSING: $tool (install: $(install_cmd "$tool"))"
+  report_coverage_failure local-tools "MISSING: $tool (install: $(install_cmd "$tool"))"
 }
 
 # Required-tool detection follows the RESOLVED backend, not a one-size default:
@@ -1002,6 +1002,14 @@ tasks_axi_requirement() {
   missing=$(fm_tasks_axi_missing_capabilities)
   [ -z "$missing" ] || req="$req with $missing"
   printf '%s' "$req"
+}
+
+report_coverage_failure() {
+  if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+    printf 'BOOTSTRAP_COVERAGE_FAILED: %s\n' "$1"
+  else
+    printf '%s\n' "$2"
+  fi
 }
 
 x_mode_write_if_changed() {
@@ -1104,7 +1112,7 @@ x_mode_setup() {
       if x_mode_remove_artifacts; then
         echo "FMX: X mode off - removed relay poll shim and 30s cadence; default cadence applies on the next supervision cycle; $(x_mode_supervision_repair)"
       else
-        echo "FMX: X mode off - failed to remove relay poll shim or 30s cadence"
+        report_coverage_failure relay "FMX: X mode off - failed to remove relay poll shim or 30s cadence"
       fi
     fi
     return 0
@@ -1113,16 +1121,16 @@ x_mode_setup() {
   missing=0
   for tool in curl jq; do
     if ! command -v "$tool" >/dev/null 2>&1; then
-      echo "MISSING: $tool (install: $(install_cmd "$tool"))"
+      report_coverage_failure relay "MISSING: $tool (install: $(install_cmd "$tool"))"
       missing=1
     fi
   done
   if [ "$missing" -ne 0 ]; then
     if x_mode_artifact_present "$shim" || x_mode_artifact_present "$cadence"; then
       if x_mode_remove_artifacts; then
-        echo "FMX: X mode off - missing relay poll dependencies; install them and rerun bootstrap"
+        report_coverage_failure relay "FMX: X mode off - missing relay poll dependencies; install them and rerun bootstrap"
       else
-        echo "FMX: X mode off - failed to remove relay poll shim or 30s cadence after missing relay poll dependencies"
+        report_coverage_failure relay "FMX: X mode off - failed to remove relay poll shim or 30s cadence after missing relay poll dependencies"
       fi
     fi
     return 0
@@ -1130,9 +1138,9 @@ x_mode_setup() {
 
   fmx_arm_failed() {
     if x_mode_remove_artifacts; then
-      echo "FMX: X mode off - failed to arm relay poll shim or 30s cadence"
+      report_coverage_failure relay "FMX: X mode off - failed to arm relay poll shim or 30s cadence"
     else
-      echo "FMX: X mode off - failed to arm relay poll shim or 30s cadence; stale artifacts remain"
+      report_coverage_failure relay "FMX: X mode off - failed to arm relay poll shim or 30s cadence; stale artifacts remain"
     fi
   }
 
@@ -1168,11 +1176,11 @@ crew_dispatch_validate() {
   file="$CONFIG/crew-dispatch.json"
   [ -f "$file" ] || return 0
   if ! command -v jq >/dev/null 2>&1; then
-    echo "MISSING: jq (install: $(install_cmd jq))"
+    report_coverage_failure local-tools "MISSING: jq (install: $(install_cmd jq))"
     return 0
   fi
   if ! jq -e . "$file" >/dev/null 2>&1; then
-    echo "CREW_DISPATCH: invalid config/crew-dispatch.json - malformed JSON"
+    report_coverage_failure crew-dispatch "CREW_DISPATCH: invalid config/crew-dispatch.json - malformed JSON"
     return 0
   fi
   typed_key=$TYPESAFE_API_KEY_PRIVATE
@@ -1287,7 +1295,7 @@ crew_dispatch_validate() {
     end
   ' "$file" 2>/dev/null || true)
   if [ -n "$err" ]; then
-    echo "CREW_DISPATCH: invalid config/crew-dispatch.json - $err"
+    report_coverage_failure crew-dispatch "CREW_DISPATCH: invalid config/crew-dispatch.json - $err"
     return 0
   fi
   if [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" = 1 ]; then
@@ -1347,7 +1355,7 @@ backlog_record_reconcile() {
   for marker in "$STATE"/*.backlog-close; do
     [ -e "$marker" ] || [ -L "$marker" ] || continue
     if ! fm_backlog_record_present "$marker" "pending-close record" "$STATE"; then
-      echo "BACKLOG_RECONCILE: unsafe pending close refused: $FM_BACKLOG_TRANSITION_ERROR"
+      report_coverage_failure backlog-reconciliation "BACKLOG_RECONCILE: unsafe pending close refused: $FM_BACKLOG_TRANSITION_ERROR"
       return 2
     fi
     label=$(basename "$marker" .backlog-close)
@@ -1364,20 +1372,20 @@ backlog_record_reconcile() {
           echo "BOOTSTRAP_INFO: closed the backlog item for $label that an interrupted cleanup left open"
           ;;
         closed_incomplete)
-          echo "BOOTSTRAP_INFO: closed the backlog item for $label after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
+          report_coverage_failure backlog-reconciliation "BOOTSTRAP_INFO: closed the backlog item for $label after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
           ;;
         retained)
           echo "BOOTSTRAP_INFO: kept the captain call for $label open with its deliverable recorded after an interrupted cleanup"
           ;;
         retained_incomplete)
-          echo "BOOTSTRAP_INFO: kept the captain call for $label open with its deliverable recorded after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
+          report_coverage_failure backlog-reconciliation "BOOTSTRAP_INFO: kept the captain call for $label open with its deliverable recorded after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
           ;;
         answered)
           echo "BOOTSTRAP_INFO: finished the interrupted cleanup for $label; the captain had already answered its call"
           ;;
       esac
     else
-      echo "BACKLOG_RECONCILE: $label: recorded backlog close could not be replayed: $FM_BACKLOG_TRANSITION_ERROR"
+      report_coverage_failure backlog-reconciliation "BACKLOG_RECONCILE: $label: recorded backlog close could not be replayed: $FM_BACKLOG_TRANSITION_ERROR"
     fi
     fm_lock_release "$meta_lock"
     fm_lock_release "$control_lock"
@@ -1389,7 +1397,7 @@ backlog_record_reconcile() {
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || [ -L "$meta" ] || continue
     if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
-      echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
+      report_coverage_failure backlog-reconciliation "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
       return 2
     fi
     has_record=1
@@ -1399,7 +1407,7 @@ backlog_record_reconcile() {
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || [ -L "$meta" ] || continue
     if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
-      echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
+      report_coverage_failure backlog-reconciliation "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
       return 2
     fi
     id=$(basename "$meta" .meta)
@@ -1410,7 +1418,7 @@ backlog_record_reconcile() {
       continue
     fi
     if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
-      echo "BACKLOG_RECONCILE: $id: post-lock worker record check refused: $FM_BACKLOG_TRANSITION_ERROR"
+      report_coverage_failure backlog-reconciliation "BACKLOG_RECONCILE: $id: post-lock worker record check refused: $FM_BACKLOG_TRANSITION_ERROR"
       fm_lock_release "$meta_lock"
       return 2
     fi
@@ -1420,7 +1428,7 @@ backlog_record_reconcile() {
       if fm_backlog_row_probe "$DATA" "$id"; then
         row=$FM_BACKLOG_ROW_STATE
       elif [ "$FM_BACKLOG_ROW_RESULT" != not_found ]; then
-        echo "BACKLOG_RECONCILE: $id: worker record exists but its backlog item could not be read: $FM_BACKLOG_ROW_ERROR"
+        report_coverage_failure backlog-reconciliation "BACKLOG_RECONCILE: $id: worker record exists but its backlog item could not be read: $FM_BACKLOG_ROW_ERROR"
       fi
       # Heal only the unambiguous case: a queued row for a record this home
       # already owns. A held row is the captain's to move, and a closed row is a
@@ -1429,7 +1437,7 @@ backlog_record_reconcile() {
         if fm_backlog_start "$DATA" "$id"; then
           echo "BOOTSTRAP_INFO: marked $id in flight to match the worker this home already owns"
         else
-          echo "BACKLOG_RECONCILE: $id: worker record exists but its backlog item could not be moved to In flight: $FM_BACKLOG_TRANSITION_ERROR"
+          report_coverage_failure backlog-reconciliation "BACKLOG_RECONCILE: $id: worker record exists but its backlog item could not be moved to In flight: $FM_BACKLOG_TRANSITION_ERROR"
         fi
       fi
     fi
@@ -1445,7 +1453,7 @@ startup_memory_budget_setup() {
     return 0
   fi
   if ! fm_startup_memory_budget_materialize "$CONFIG"; then
-    echo "STARTUP_MEMORY_BUDGET: invalid config/$FM_STARTUP_MEMORY_BUDGET_FILE - $FM_STARTUP_MEMORY_BUDGET_ERROR"
+    report_coverage_failure startup-memory "STARTUP_MEMORY_BUDGET: invalid config/$FM_STARTUP_MEMORY_BUDGET_FILE - $FM_STARTUP_MEMORY_BUDGET_ERROR"
   fi
 }
 
@@ -1535,7 +1543,7 @@ fi
 # leaves this machine, so it stays on the session-start critical path.
 detect_local_tools() {
   if [ "$BACKEND_VALID" -eq 0 ]; then
-    echo "BACKEND_INVALID: $BACKEND (known: $FM_BACKEND_KNOWN)"
+    report_coverage_failure runtime-backend "BACKEND_INVALID: $BACKEND (known: $FM_BACKEND_KNOWN)"
   fi
   for t in $BACKEND_TOOLS; do
     fm_backend_required_tool_available "$BACKEND" "$t" \
@@ -1551,27 +1559,27 @@ detect_local_tools() {
   if fm_backend_list_contains "$TOOLS" treehouse \
     && command -v treehouse >/dev/null 2>&1; then
     if ! tool_version_at_least treehouse "$TREEHOUSE_MIN"; then
-      echo "OUTDATED: treehouse (installed: $(tool_version treehouse); requires $TREEHOUSE_MIN; upgrade: $(upgrade_cmd treehouse))"
+      report_coverage_failure local-tools "OUTDATED: treehouse (installed: $(tool_version treehouse); requires $TREEHOUSE_MIN; upgrade: $(upgrade_cmd treehouse))"
     elif ! treehouse_supports_required_flags; then
-      echo "OUTDATED: treehouse (installed: $(tool_version treehouse); requires --lease and --root support; upgrade: $(upgrade_cmd treehouse))"
+      report_coverage_failure local-tools "OUTDATED: treehouse (installed: $(tool_version treehouse); requires --lease and --root support; upgrade: $(upgrade_cmd treehouse))"
     fi
   fi
   if command -v no-mistakes >/dev/null 2>&1 && ! tool_version_at_least no-mistakes "$NO_MISTAKES_MIN"; then
-    echo "OUTDATED: no-mistakes (installed: $(tool_version no-mistakes); requires $NO_MISTAKES_MIN; upgrade: $(upgrade_cmd no-mistakes))"
+    report_coverage_failure local-tools "OUTDATED: no-mistakes (installed: $(tool_version no-mistakes); requires $NO_MISTAKES_MIN; upgrade: $(upgrade_cmd no-mistakes))"
   fi
   if command -v gh-axi >/dev/null 2>&1 && ! tool_version_at_least gh-axi "$GH_AXI_MIN"; then
-    echo "OUTDATED: gh-axi (installed: $(tool_version gh-axi); requires $GH_AXI_MIN; upgrade: $(upgrade_cmd gh-axi))"
+    report_coverage_failure local-tools "OUTDATED: gh-axi (installed: $(tool_version gh-axi); requires $GH_AXI_MIN; upgrade: $(upgrade_cmd gh-axi))"
   fi
   if ! tool_version_at_least lavish-axi "$LAVISH_AXI_BOARD_MIN"; then
-    echo "PRESENTATION_UNAVAILABLE: lavish-axi (requires >=$LAVISH_AXI_BOARD_MIN; install: $(install_cmd lavish-axi)) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish"
+    report_coverage_failure presentation "PRESENTATION_UNAVAILABLE: lavish-axi (requires >=$LAVISH_AXI_BOARD_MIN; install: $(install_cmd lavish-axi)) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish"
   elif ! tool_version_at_least lavish-axi "$LAVISH_AXI_MIN"; then
     echo "BOOTSTRAP_INFO: lavish-axi >=$LAVISH_AXI_MIN enables confirmed board replies; this older compatible version retains the legacy reply path, but upgrade to prevent handing back a board before its reply is accepted"
   fi
   if command -v quota-axi >/dev/null 2>&1 && ! fm_quota_axi_compatible; then
-    echo "OUTDATED: quota-axi (installed: $(tool_version quota-axi); requires $FM_QUOTA_AXI_MIN; upgrade: $(upgrade_cmd quota-axi))"
+    report_coverage_failure local-tools "OUTDATED: quota-axi (installed: $(tool_version quota-axi); requires $FM_QUOTA_AXI_MIN; upgrade: $(upgrade_cmd quota-axi))"
   fi
   if command -v tasks-axi >/dev/null 2>&1 && ! fm_tasks_axi_compatible; then
-    echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires $(tasks_axi_requirement); upgrade: $(upgrade_cmd tasks-axi))"
+    report_coverage_failure local-tools "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires $(tasks_axi_requirement); upgrade: $(upgrade_cmd tasks-axi))"
   fi
 }
 
@@ -1696,7 +1704,7 @@ detect_local_config() {
   # some unrelated executable named `agent` on PATH is still reported missing
   # instead of failing at the first spawn.
   if [ "$crew" = cursor ] && ! fm_cursor_resolve_binary >/dev/null 2>&1; then
-    echo "MISSING_MANUAL: cursor-agent (instructions: $(manual_install_url cursor-agent))"
+    report_coverage_failure local-tools "MISSING_MANUAL: cursor-agent (instructions: $(manual_install_url cursor-agent))"
   fi
   crew_dispatch_validate
   if [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" = 1 ] \
@@ -1720,7 +1728,7 @@ detect_code_root_backlog_fork() {
     root_copy="$FM_ROOT/data/$name"
     [ -e "$root_copy" ] || [ -L "$root_copy" ] || continue
     [ "$root_copy" -ef "$DATA/$name" ] && continue
-    echo "BACKLOG_RECONCILE: code-root $root_copy is not this home's $DATA/$name; tasks-axi wrote the code root instead of this home, so rows in it may be missing here - merge it into this home's copy and move it aside"
+    report_coverage_failure backlog-reconciliation "BACKLOG_RECONCILE: code-root $root_copy is not this home's $DATA/$name; tasks-axi wrote the code root instead of this home, so rows in it may be missing here - merge it into this home's copy and move it aside"
   done
 }
 
@@ -1768,9 +1776,9 @@ detect_home_summary_publication() {
   [ "$failures" -ge "$threshold" ] || return 0
   last=$(printf '%s' "$last" | cut -c1-200)
   if [ -z "$since" ]; then
-    echo "HOME_SUMMARY: this home has never published state/home-summary.json; $failures failed attempt(s) recorded in state/.home-summary-refresh.log, last: $last"
+    report_coverage_failure home-summary "HOME_SUMMARY: this home has never published state/home-summary.json; $failures failed attempt(s) recorded in state/.home-summary-refresh.log, last: $last"
   else
-    echo "HOME_SUMMARY: state/home-summary.json has not been republished since $since; $failures failed attempt(s) recorded in state/.home-summary-refresh.log, last: $last"
+    report_coverage_failure home-summary "HOME_SUMMARY: state/home-summary.json has not been republished since $since; $failures failed attempt(s) recorded in state/.home-summary-refresh.log, last: $last"
   fi
 }
 
@@ -1787,14 +1795,6 @@ detect_home_summary_publication() {
 # The stamp variable is named for the library rather than `start` on purpose:
 # fleet_sync and others assign plain names like `start` without `local`, and
 # bash's dynamic scoping would let them overwrite a stamp held by a caller.
-report_coverage_failure() {
-  if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
-    printf 'BOOTSTRAP_COVERAGE_FAILED: %s\n' "$1"
-  else
-    printf '%s\n' "$2"
-  fi
-}
-
 local_phase && detect_local_tools
 if network_phase; then
   __fm_timing_stamp=$(fm_timing_now_ms)
@@ -1802,7 +1802,15 @@ if network_phase; then
   fm_timing_record phase gh-auth "$__fm_timing_stamp"
 fi
 local_phase && detect_local_config
-local_phase && [ -e "$CONFIG/record-hygiene" ] && record_hygiene_report
+if local_phase && [ -e "$CONFIG/record-hygiene" ]; then
+  if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+    if record_hygiene_report 2>&1 | awk '/^RECORD_HYGIENE:/ { found=1 } END { exit !found }'; then
+      report_coverage_failure record-hygiene ''
+    fi
+  else
+    record_hygiene_report
+  fi
+fi
 
 if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
   # secondmate_sync consumes SECONDMATE_RESPAWNED_IDS from the liveness sweep, so

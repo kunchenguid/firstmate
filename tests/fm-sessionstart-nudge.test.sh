@@ -1646,6 +1646,30 @@ try {
         coverageRefresh.stdout.includes("could not be armed") || coverageRefresh.stdout.includes("Bootstrap failed during")) {
       throw new Error(`compact lost the zero-exit coverage failure: ${ordinaryBootstrap.status} ${ordinaryBootstrap.stdout} / ${coverageRefresh.stdout.slice(0, 1800)}`);
     }
+    const relayEnv = `${home}/.env`;
+    writeFileSync(relayEnv, "FMX_PAIRING_TOKEN=fixture-relay-token\n");
+    try {
+      for (const artifact of ["state/x-watch.check.sh", "config/x-mode.env"]) {
+        const blockedPath = `${home}/${artifact}`;
+        await fs.mkdir(blockedPath);
+        try {
+          const ordinaryRelay = spawnSync(bootstrap, [], {
+            encoding: "utf8", env: { ...process.env, FM_BOOTSTRAP_NETWORK: "skip" },
+          });
+          const compactRelay = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
+          if (ordinaryRelay.status !== 0 || !ordinaryRelay.stdout.includes("failed to arm relay poll shim or 30s cadence") ||
+              ordinaryRelay.stdout.includes("BOOTSTRAP_COVERAGE_FAILED") || compactRelay.status !== 0 ||
+              !compactRelay.stdout.includes("Relay poll setup or cleanup failed.") ||
+              compactRelay.stdout.includes("failed to arm relay poll shim") || compactRelay.stdout.includes("Bootstrap failed during")) {
+            throw new Error(`compact lost the Relay coverage failure for ${artifact}: ${ordinaryRelay.status} ${ordinaryRelay.stdout} / ${compactRelay.stdout.slice(0, 1800)}`);
+          }
+        } finally {
+          await fs.rmdir(blockedPath);
+        }
+      }
+    } finally {
+      unlinkSync(relayEnv);
+    }
   } finally {
     unlinkSync(backlogConfig);
     unlinkSync(prFlag);
