@@ -443,6 +443,7 @@ Create the empty, home-local `config/supervision-handoff-ack` file to enable ack
 The flag is off when absent, is not inherited, and has no effect on other primaries or the host-off Stop path.
 The host reads its presence at each hand-back, so enabling it needs no session restart.
 Removing it stops further retries and leaves the current watcher for the ordinary next park.
+If the host cannot verify the successor, its diagnostic points to the latest failed owner's startup output in `state/.supervision-handoff-start.log`.
 [Supervision host](supervision-host.md#acknowledged-hand-back) owns the acknowledgement, retry transport, and limits.
 
 ## Codex native Stop park (config/codex-stop-park)

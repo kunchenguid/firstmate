@@ -110,7 +110,8 @@
 # verifies a detached bin/fm-supervision-handoff.sh owner. That owner keeps
 # replacing closed arms until main acknowledges the check, and leaves its
 # verified arm for the next park to take over. Its header owns retry delivery
-# and limits. Without the flag all hand-back paths below are unchanged.
+# and limits. If verification fails, the host saves the last 16 KiB of owner
+# output in .supervision-handoff-start.log, replacing the previous failure.
 #
 # THE LATCH. An opted-in host persists engine health across short-lived
 # parks; docs/supervision-host.md "The broken-session latch" owns the policy.
@@ -766,8 +767,16 @@ acknowledged_handback() {  # [extra output lines]; returns only when disabled
     sleep 0.2
   done
   kill -TERM "$pid" 2>/dev/null || true
+  local failure_log="$STATE/.supervision-handoff-start.log" detail
+  if tmp=$(mktemp "$out.XXXXXX") && tail -c 16384 "$out" > "$tmp" \
+    && [ ! -d "$failure_log" ] && mv -f "$tmp" "$failure_log"; then
+    detail="owner output: $failure_log"
+  else
+    [ -z "$tmp" ] || rm -f "$tmp"
+    detail="could not save owner output to $failure_log"
+  fi
   rm -f "$out"
-  emit "$@" 'supervision-host: the acknowledged hand-back successor could not be verified'
+  emit "$@" "supervision-host: the acknowledged hand-back successor could not be verified; $detail"
   exit 1
 }
 
