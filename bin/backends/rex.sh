@@ -337,9 +337,11 @@ fm_backend_rex_launcher_refusal() {  # <reason>
 #   - REX_SESSION unset: the single session in the live inventory whose view
 #     holds REX_BLOCK; zero or several matches refuse.
 #   - Only when that inventory cannot be read, the legacy `session.view`
-#     call with the block id as its target, which early Rex 0.1.0 previews
-#     accepted and later builds reject, still subject to the same
-#     exactly-once check.
+#     call with the block id as its target, still subject to the same
+#     exactly-once check. Rex build 1758 (commit d018d2d) rejects a block
+#     id as a session.view target and exports REX_SESSION; build 2181
+#     (0.1.0-preview.25, commit b070aae) accepts block targets again and
+#     does not export REX_SESSION.
 fm_backend_rex_launcher_session() {
   local view sid matches rc=0
   [ "${TERM_PROGRAM:-}" = rex ] && [ -n "${REX_BLOCK:-}" ] || return 2
