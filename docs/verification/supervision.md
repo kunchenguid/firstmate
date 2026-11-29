@@ -140,11 +140,11 @@ Codex exec exposes only startup and context-preserving resume through tracked re
 
 ### Model-budgeted Pi compaction refresh
 
-The credential-free context-limit regression last ran on 2026-10-27, passing against Pi 1.4.0 and Pi 0.85.1.
+The historical transcript below records credential-free context-limit runs on 2026-10-27 that passed against Pi 1.4.0 and Pi 0.85.1.
 The Pi 1.4.0 run put an isolated `npm install` of `@earendil-works/pi-coding-agent@1.4.0` first on `PATH`, while the Pi 0.85.1 run used the host's global install.
 Pi 1.4.0 serializes a split turn's prefix for summarization under a `# Conversation` heading rather than the `<conversation>` block of earlier versions, so the local provider classifies a request as a summary on any one of those markers or the summarizer's system prompt.
 It used the real Pi TUI, the real Firstmate primary extension, isolated Pi and Firstmate homes, and a local OpenAI-compatible provider that both advertised and enforced a 65,536-token context window.
-The large-digest cases emitted 250,000 characters, while the control emitted 50,000 characters and the enforced-overflow case emitted 300,000 characters.
+The large-digest cases emitted 250,000 characters. The bounded control emitted 50,000 characters, and the hard-limit rejection control emitted 300,000 characters.
 The automatic case reported one compaction episode and made no non-summary provider request until the test supplied the next prompt.
 The manual case submitted `/compact` once, observed `Compacted from`, made no refresh-only provider request, and completed the next prompt below the hard limit.
 Both large-digest next prompts carried `AGENTS_MARKER=current` plus the model-readable truncation marker, while the bounded control carried the current marker without truncation.
@@ -164,6 +164,8 @@ bin/fm-test-run.sh tests/fm-pi-compaction-context.test.sh
 # ok - local provider hard-limit control rejects an oversized real Pi request
 # fm-pi-compaction-context.test.sh: all assertions passed
 ```
+
+The current suite also exercises automatic overflow retry. That separate case uses a 250,000-character refresh and checks that Pi recovers after a provider rejection with one bounded refresh. Its result is outside the scope of this historical transcript.
 
 Launch and hook inspection in [the spawn templates](../../bin/fm-spawn.sh) and [supervision instructions](../../bin/fm-supervision-instructions.sh) establishes scope for this Pi extension change.
 Plain Pi and pi-signed share the launch template and tracked `.pi/extensions/fm-primary-turnend-guard.ts`. The local-provider fixture exercises plain Pi under tmux.
