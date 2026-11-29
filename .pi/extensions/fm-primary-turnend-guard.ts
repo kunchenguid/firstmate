@@ -665,22 +665,20 @@ function serializedBytes(value: unknown): number {
   }
 }
 
-const contextMetadataKeys = new Set([
-  "role", "type", "cache_control", "cachePoint", "timestamp", "id", "status", "thoughtSignature",
-  "encrypted_content", "tool_call_id", "call_id", "signature", "customType", "display",
+const piMessageMetadataKeys = new Set([
+  "details", "usage", "nestedCalls", "timestamp", "durationMs", "api", "provider", "model",
+  "responseModel", "responseId", "providerThinkingLevel", "thinkingLevel", "diagnostics",
+  "stopReason", "deferred", "errorMessage", "rawStopReason", "endTurn", "customType", "display",
 ]);
-const contextDataKeys = new Set(["arguments", "args", "input", "response", "json"]);
 
-function contextBytes(value: unknown, definition = false, depth = 0): number {
+function contextBytes(value: unknown, excludedKeys?: ReadonlySet<string>, depth = 0): number {
   if (typeof value === "string") return utf8Bytes(value);
   if (value == null) return 0;
   if (depth >= 64) return Infinity;
-  if (Array.isArray(value)) return value.reduce((sum, item) => sum + contextBytes(item, definition, depth + 1), 0);
+  if (Array.isArray(value)) return value.reduce((sum, item) => sum + contextBytes(item, undefined, depth + 1), 0);
   if (typeof value !== "object") return utf8Bytes(String(value));
-  return Object.entries(value).reduce((sum, [key, item]) => {
-    if (!definition && contextMetadataKeys.has(key)) return sum;
-    return sum + (definition ? utf8Bytes(key) : 0) + contextBytes(item, definition || contextDataKeys.has(key), depth + 1);
-  }, 0);
+  return Object.entries(value).reduce((sum, [key, item]) =>
+    excludedKeys?.has(key) || item === undefined ? sum : sum + utf8Bytes(key) + contextBytes(item, undefined, depth + 1), 0);
 }
 
 const unmeasurableContentTypes = new Set([
@@ -699,8 +697,8 @@ function hasUnmeasurableContext(item: unknown, depth = 0): boolean {
     .some((value) => hasUnmeasurableContext(value, depth + 1));
 }
 
-type ProviderTextBlock = { type?: string; text?: string; cache_control?: unknown; cachePoint?: unknown; tool?: unknown };
-type ProviderMessage = { role?: string; content?: string | ProviderTextBlock[]; parts?: ProviderTextBlock[]; toolsAdded?: unknown };
+type ProviderTextBlock = { type?: string; text?: string; cache_control?: unknown; cachePoint?: unknown };
+type ProviderMessage = { role?: string; content?: string | ProviderTextBlock[]; parts?: ProviderTextBlock[] };
 const refreshProviderApis = new Set(["openai-completions", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages", "google-generative-ai", "google-vertex", "mistral-conversations", "bedrock-converse-stream", "pi-messages"]);
 
 async function refreshDestination(model: ExtensionContext["model"]): Promise<string | undefined> {
@@ -1268,23 +1266,14 @@ export default function (pi: ExtensionAPI) {
     };
     const cleaned = payload ? scrub(found || displaced ? withMessages(payload, rewritten) : payload) as typeof payload : undefined;
     if (!compactRefresh) return cleaned;
-    const piMessages = ctx.model?.api === "pi-messages";
-    const anthropic = ctx.model?.api === "anthropic-messages";
-    const messageBytes = typeof rewritten === "string" ? contextBytes(scrub(rewritten)) : rewritten.reduce((sum, message) => {
-      if (piMessages || wrapped) {
-        return sum + contextBytes(scrub(message.content)) +
-          (piMessages && message.role === "system" ? contextBytes(scrub(message.toolsAdded), true) : 0);
-      }
-      if (anthropic && Array.isArray(message.content)) {
-        const { content, ...envelope } = message;
-        return sum + contextBytes(scrub(envelope)) + content.reduce((bytes, block) =>
-          bytes + (block?.type === "tool_addition" ? contextBytes(scrub(block.tool), true) : contextBytes(scrub(block))), 0);
-      }
-      return sum + contextBytes(scrub(message));
-    }, 0);
-    const baseTokens = messageBytes +
+    const excludedFields = wrapped || ctx.model?.api === "pi-messages" ? piMessageMetadataKeys : undefined;
+    const messagesForBudget = found ? rewrite(input, "x").rewritten : rewritten;
+    const messageBytes = typeof messagesForBudget === "string"
+      ? contextBytes(scrub(messagesForBudget))
+      : messagesForBudget.reduce((sum, message) => sum + contextBytes(scrub(message), excludedFields), 0);
+    const baseTokens = messageBytes - (found ? 1 : 0) +
       contextBytes([cleaned?.system, cleaned?.systemPrompt, cleaned?.instructions, cleaned?.context?.systemPrompt, cleaned?.config?.systemInstruction]) +
-      contextBytes([cleaned?.tools, cleaned?.functions, cleaned?.context?.tools, cleaned?.config?.tools, cleaned?.toolConfig?.tools], true);
+      contextBytes([cleaned?.tools, cleaned?.functions, cleaned?.context?.tools, cleaned?.config?.tools, cleaned?.toolConfig?.tools]);
     if (!found || !payload) {
       warn(ctx, `Firstmate SUPPRESSED its post-compaction refresh because its staged content was unavailable ` +
         `(measured base ${baseTokens} bytes, window ${ctx.model?.contextWindow ?? "unavailable"}, headroom unavailable). ${readInstructions}`);

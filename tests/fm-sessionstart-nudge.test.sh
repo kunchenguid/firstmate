@@ -1294,6 +1294,33 @@ for (const api of ["pi-messages", "anthropic-messages"]) {
     throw new Error(`${api} did not count embedded declaration keys and each transmitted occurrence: ${sizes}`);
   }
 }
+const verifyProjectedField = async (api, systemFields, deniedFields = {}) => {
+  const ctx = { ...contextCtx, model: { ...contextCtx.model, api } };
+  const request = async fields => {
+    const staged = await first.handlers.get("context")(contextEvent, ctx);
+    const messages = [{ role: "system", content: "", ...fields },
+      { role: "user", content: staged.messages.at(-1).content }];
+    const payload = { model: ctx.model.id, ...(api === "pi-messages" ? { context: { messages } } : { messages }) };
+    const result = await first.handlers.get("before_provider_request")({ payload }, ctx);
+    return (result.context?.messages ?? result.messages)[1]?.content;
+  };
+  const control = await request(deniedFields);
+  const charged = await request({ ...deniedFields, ...systemFields });
+  if (!control?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+      !charged?.includes("COMPACT_REFRESH_CURRENT_INSTRUCTIONS") ||
+      Buffer.byteLength(control) - Buffer.byteLength(charged) < 30000) {
+    throw new Error(`${api} did not charge provider-visible fields while excluding local metadata`);
+  }
+};
+const largeField = "X".repeat(34000);
+const localFields = Object.fromEntries([
+  "details", "usage", "nestedCalls", "timestamp", "durationMs", "api", "provider", "model", "responseModel",
+  "responseId", "providerThinkingLevel", "thinkingLevel", "diagnostics", "stopReason", "deferred", "errorMessage",
+  "rawStopReason", "endTurn", "customType", "display",
+].map(key => [key, largeField]));
+await verifyProjectedField("pi-messages", { sections: { instructions: largeField } }, localFields);
+await verifyProjectedField("openai-completions", { tools: [{ type: "function", function: embeddedTool }] });
+await verifyProjectedField("pi-messages", { futureProviderField: largeField }, localFields);
 const ownedGuidance = "Fleet lock ownership verified for this session.";
 const instructionFixture = `${process.env.FM_HOME}/AGENTS.md`;
 const originalInstructions = readFileSync(instructionFixture);
@@ -1586,7 +1613,8 @@ const pointerPayload = {
   messages: [{ role: "system", content: "S".repeat(4000) },
     ...contextEvent.messages, { role: "user", content: tight }],
 };
-const rawMessageBytes = messages => messages.reduce((sum, message) => sum + Buffer.byteLength(message.content), 0);
+const rawMessageBytes = messages => messages.reduce((sum, { role, content }) =>
+  sum + Buffer.byteLength("role" + role + "content" + content), 0);
 const tightLimit = rawMessageBytes(pointerPayload.messages) + 1024;
 const exact = { ...contextCtx, model: { ...contextCtx.model, contextWindow: tightLimit } };
 try {
@@ -1821,7 +1849,7 @@ fm_backlog_close_marker_replay() {
           pointer = await providerRequest(restored, pointerContext);
           if (pointer) {
             const notices = [];
-            const window = Math.max(saved.data.reserveTokens, 16384) + 4000 + rawMessageBytes(contextEvent.messages) + Buffer.byteLength(pointer) - 1;
+            const window = Math.max(saved.data.reserveTokens, 16384) + rawMessageBytes([...pointerPayload.messages.slice(0, 1), ...contextEvent.messages, { role: "user", content: pointer }]) - 1;
             const below = { ...pointerContext, model: { ...pointerContext.model, contextWindow: window },
               hasUI: true, ui: { notify: notice => notices.push(notice) } };
             if (await providerRequest(restored, below) || !notices.some(notice => notice.includes("SUPPRESSED") && notice.includes(detail))) {
