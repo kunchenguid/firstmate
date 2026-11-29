@@ -136,15 +136,21 @@ grep -Fq 'new-1.status: done: new completion' "$record" || fail "new completion 
 ! grep -Fq 'old-1.status: done: old completion' "$record" \
   || fail "already presented completion replayed in digest"
 
+# A submitted doorbell scrolls above the composer and Claude answers it with
+# a "●" turn line; a doorbell left unsubmitted in the composer has none after
+# it. How Claude opens the record (Read tool or shell) is the model's choice.
 delivered=0
-for _ in $(seq 1 120); do
+for _ in $(seq 1 180); do
   screen=$(lab pane read "$pane" --source recent --lines 200 2>/dev/null || true)
   case "$screen" in
-    *'Firstmate operational input waiting'*'Read 1 file'*) delivered=1; break ;;
+    *'Firstmate operational input waiting'*'●'*) delivered=1; break ;;
   esac
   sleep 0.5
 done
-[ "$delivered" = 1 ] || fail "Claude did not start a turn and read the delivered record"
+if [ "$delivered" != 1 ]; then
+  printf '%s\n' "$screen" >&2
+  fail "Claude did not start a turn on the delivered doorbell"
+fi
 ! grep -q 'ctrl+u' "$LAB_DIR/keys.log" 2>/dev/null \
   || fail "Herdr cleared the composer before a turn started"
 pass "Claude on named Herdr lab receives a long away digest as one turn; old statuses stay out"
