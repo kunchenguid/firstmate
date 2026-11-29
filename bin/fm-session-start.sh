@@ -807,7 +807,7 @@ FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 
   || printf 'fm-role: unknown (bin/fm-role.sh report failed)\n'
 
 if [ "$READ_ONLY" -eq 0 ]; then
-  if [ "$REEMIT" -eq 0 ]; then
+  if [ "$REEMIT" -eq 0 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
     rm -f "$COMPLETION_FILE" 2>/dev/null || true
   fi
   fm_trace_context_session_start "$CONFIG" "$STATE/.trace-context-effective"
@@ -1141,19 +1141,7 @@ fi
 if fm_pf_relay_active "$FM_HOME" \
   && { fm_pf_has_registrations "$STATE" || fm_pf_has_events "$STATE"; }; then
   if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
-    while IFS= read -r id; do
-      fm_pf_slug_valid "$id" || continue
-      loop_state=$(fm_pf_registry_loop_state "$STATE" "$id")
-      request_id=$(fm_pf_registry_get "$STATE" "$id" request_id)
-      request_json=null
-      if fm_pf_slug_valid "$request_id"; then
-        request_json=\"$request_id\"
-      fi
-      printf 'PUBLIC_FOLLOWUP: {"state":"%s","id":"%s","requestId":%s}\n' "$loop_state" "$id" "$request_json"
-    done < <(fm_pf_registry_ids "$STATE")
-    if fm_pf_has_events "$STATE"; then
-      printf 'PUBLIC_FOLLOWUP: {"terminalResultsPending":true}\n'
-    fi
+    "$SCRIPT_DIR/fm-public-followup.sh" pending --facts 2>/dev/null || true
   else
     PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || PUBLIC_FOLLOWUP=
     if [ -n "$PUBLIC_FOLLOWUP" ]; then
@@ -1252,17 +1240,10 @@ section near the top of it governs what may still be read from disk.
 EOF
 fi
 
-if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
+if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ] && [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 0 ]; then
   COMPLETION_RECORDED=0
-  if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
-    COMPLETION_PID=
-    if fm_session_lock_owned_by_self "$STATE" "$lock_owner"; then
-      COMPLETION_PID=$lock_owner
-    fi
-  else
-    COMPLETION_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
-    fm_session_pid_valid "$COMPLETION_PID" || COMPLETION_PID=
-  fi
+  COMPLETION_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
+  fm_session_pid_valid "$COMPLETION_PID" || COMPLETION_PID=
   COMPLETION_TMP=$(mktemp "$STATE/.session-start-complete.XXXXXX" 2>/dev/null || true)
   if [ -n "$COMPLETION_PID" ] && [ -n "$COMPLETION_TMP" ] \
     && printf '%s\n' "$COMPLETION_PID" > "$COMPLETION_TMP" 2>/dev/null \

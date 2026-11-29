@@ -1053,12 +1053,16 @@ test_pi_compact_refresh_is_nontriggering_bounded_and_restorable() {
   printf '%s\n' "AGENTS_REVISION=A" > "$fixture/AGENTS.md"
   cp "$ROOT"/bin/*-lib.sh "$ROOT"/bin/{fm-operational-input,fm-sessionstart-run,fm-session-start,fm-lock,fm-backend,fm-wake-drain,fm-afk-contract}.sh "$fixture/bin/"
   cp "$ROOT/bin/fm-startup-network.sh" "$fixture/bin/fm-startup-network.real"
+  cp "$ROOT/bin/fm-public-followup.sh" "$fixture/bin/"
   cp "$ROOT/bin/fm-guard.sh" "$fixture/bin/fm-guard.real"
   cp "$ROOT/bin/fm-supervision-instructions.sh" "$fixture/bin/fm-supervision-instructions.real"
   mv "$fixture/bin/fm-session-start.sh" "$fixture/bin/fm-session-start.real"
   ln -s /bin/bash "$fixture/bin/codex"
   cat > "$fixture/bin/fm-startup-network.sh" <<'SH'
 #!/usr/bin/env bash
+if [ "$1" = start ]; then
+  printf '%s %s\n' "$2" "$3" >> "$FM_HOME/state/network-starts"
+fi
 if [ "$1" = start ] && [ -f "$FM_HOME/state/detach-network" ]; then
   sleep 30 </dev/null >/dev/null 2>&1 &
   printf '%s\n' "$!" > "$FM_HOME/state/network-pid"
@@ -1570,6 +1574,27 @@ unlinkSync(syntheticLock);
 renameSync(`${home}/bin/fm-session-start.real`, `${home}/bin/fm-session-start.sh`);
 process.env.FM_SESSION_START_TIMEOUT = "20";
 process.env.FM_TASKS_AXI_COMPATIBLE = "0";
+const initialRunner = `${home}/bin/fm-sessionstart-run.sh`;
+const initialCompletion = `${home}/state/.session-start-complete`;
+const networkStarts = `${home}/state/network-starts`;
+const compactBeforeStartup = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
+if (compactBeforeStartup.status !== 0 || existsSync(initialCompletion) || existsSync(networkStarts)) {
+  throw new Error("compact before startup marked ordinary work complete");
+}
+const clear = spawnSync(initialRunner, ["--source", "clear", "--pi-prerequisite"], { encoding: "utf8" });
+if (clear.status !== 0 || !clear.stdout.includes("SESSION START - ") ||
+    !existsSync(initialCompletion) || readFileSync(networkStarts, "utf8") !== "--locked 1\n") {
+  throw new Error(`clear after compact skipped initial locked network sweeps: ${clear.status} ${clear.stderr}`);
+}
+const beforeCompactStat = await fs.stat(initialCompletion);
+const beforeCompactMarker = readFileSync(initialCompletion);
+const compactAfterStartup = spawnSync(initialRunner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
+const afterCompactStat = await fs.stat(initialCompletion);
+if (compactAfterStartup.status !== 0 || !readFileSync(initialCompletion).equals(beforeCompactMarker) ||
+    beforeCompactStat.ino !== afterCompactStat.ino || beforeCompactStat.mtimeMs !== afterCompactStat.mtimeMs ||
+    readFileSync(networkStarts, "utf8") !== "--locked 1\n") {
+  throw new Error("compact rewrote the ordinary startup completion marker");
+}
 const detachFlag = `${home}/state/detach-network`;
 const networkPid = `${home}/state/network-pid`;
 writeFileSync(detachFlag, "");
@@ -1721,8 +1746,8 @@ if (JSON.stringify(recovery) !== JSON.stringify([
   "fm-branch-outcome.sh seed-tail pending",
   "fm-lease.sh sweep pending",
   "fm-guard.sh check pending",
-]) || !existsSync(completion)) {
-  throw new Error(`full compact did not run recovery before publishing completion: ${recovery}`);
+]) || existsSync(completion)) {
+  throw new Error(`full compact did not recover locally without marking startup complete: ${recovery}`);
 }
 const ownedEntry = first.entries.at(-1);
 if (ownedEntry?.data.lockVerdict !== "owned" ||
@@ -1960,7 +1985,7 @@ if (existsSync(completion)) unlinkSync(completion);
 writeFileSync(lateInvalidLock, "");
 try {
   const lateFifo = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
-  if (lateFifo.status !== 0 || !lateFifo.stdout.includes("SESSION_START_COMPLETION: not recorded") ||
+  if (lateFifo.status !== 0 || lateFifo.stdout.includes("SESSION_START_COMPLETION:") ||
       existsSync(completion)) {
     throw new Error(`completion read blocked on or accepted a FIFO: ${lateFifo.status} ${lateFifo.stderr}`);
   }
@@ -2209,9 +2234,29 @@ if (process.argv[2] === "--probe-lock") {
   process.env.FMX_PAIRING_TOKEN = "fixture-relay-token";
   const relayRegistry = `${stateDir}/public-followup/registry`;
   if (spawnSync("mkdir", ["-p", relayRegistry]).status !== 0) throw new Error("could not create Relay fixture");
-  writeFileSync(`${relayRegistry}/commitment.v2`, "work_id=task1\nstate=open\nrequest_id=request.17\n");
-  writeFileSync(`${relayRegistry}/fulfilled.v2`, "work_id=task2\nstate=delivered\nrequest_id=request.23\n");
-  writeFileSync(`${home}/bin/fm-public-followup.sh`, "#!/bin/sh\nprintf '%s\n' 'unresolved commitment.v2'\n", { mode: 0o755 });
+  await fs.chmod(`${stateDir}/public-followup`, 0o700);
+  await fs.chmod(relayRegistry, 0o700);
+  const relayRows = [
+    ["commitment.v2", "pending-work", "open", "request.17"],
+    ["fulfilled.v2", "posted", "delivered", "request.23"],
+    ["waived.v2", "waived", "delivered", "request.29"],
+  ];
+  const relayListing = `${home}/relay-listing.json`;
+  const listingBytes = JSON.stringify({ public_followups: relayRows.map(([id, state, , request]) => ({
+    id, state: "active", public_followup: { delivery: { state }, request: { request_id: request } },
+  })) });
+  writeFileSync(relayListing, listingBytes);
+  const relayPath = process.env.PATH;
+  process.env.PATH = `${home}/bin:${relayPath}`;
+  writeFileSync(`${home}/bin/tasks-axi`, "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  writeFileSync(`${home}/bin/fm-tasks-axi.sh`, `#!/bin/sh
+[ "$*" = "public-followup list --json" ] || exit 99
+cat "${relayListing}"
+`, { mode: 0o755 });
+  const registration = (request) => `work_id=task1\nstate=open\nrequest_id=${request}\n`;
+  for (const [id, , , request] of relayRows) {
+    writeFileSync(`${relayRegistry}/${id}`, registration(request), { mode: 0o600 });
+  }
   writeFileSync(`${stateDir}/.afk-contract`, "version: 2\nentered: 2026-09-20T01:00:00Z\nmode: quiet\n");
   const forbiddenRaw = /lock acquired:|Lock ownership is re-verified|READ-ONLY SESSION|another live firstmate session holds the lock|git -C .*checkout|leave restore work|Restore the primary|wake-drain\.sh|before anything else|Queued wakes ARE still drained|do not drain them|WATCHER.*repair|fm-public-followup\.sh|\brechain\b|\bretire <id>|Load fmx-respond|ordinary attended authority|only an explicit \/quiet off|daemon owns the watcher/i;
   for (const [renderLock, renderVerdict, freshLock, required, forbidden] of [
@@ -2229,9 +2274,11 @@ if (process.argv[2] === "--probe-lock") {
     }
     const relayRecords = saved.data.raw.split("\n").filter((line) => line.startsWith("PUBLIC_FOLLOWUP: "))
       .map((line) => JSON.parse(line.slice("PUBLIC_FOLLOWUP: ".length)));
-    if (!relayRecords.some((row) => row.id === "commitment.v2" && row.state === "open" && row.requestId === "request.17") ||
-        !relayRecords.some((row) => row.id === "fulfilled.v2" && row.state === "delivered" && row.requestId === "request.23")) {
-      throw new Error("compact digest lost Relay commitment state or request correlation");
+    if (!relayRows.every(([id, , state, request]) =>
+      relayRecords.some((row) => row.id === id && row.state === state && row.requestId === request) &&
+      readFileSync(`${relayRegistry}/${id}`, "utf8") === registration(request)) ||
+      readFileSync(relayListing, "utf8") !== listingBytes) {
+      throw new Error("compact digest misclassified or mutated Relay records");
     }
     const legacy = { ...saved, data: { ...saved.data, version: 4,
       raw: saved.data.raw + "Legacy authority: git -C primary checkout main\n" } };
@@ -2263,11 +2310,19 @@ if (process.argv[2] === "--probe-lock") {
       writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
     }
   }
+  const pending = spawnSync(`${home}/bin/fm-public-followup.sh`, ["pending"], { encoding: "utf8" });
+  if (pending.status !== 0 || !relayRows.every(([id, , state]) =>
+    pending.stdout.includes(`${state === "open" ? "unresolved" : "open-loop"} ${id} `))) {
+    throw new Error(`ordinary pending disagreed with compact facts: ${pending.stdout} ${pending.stderr}`);
+  }
+  process.env.PATH = relayPath;
   unlinkSync(`${stateDir}/.afk-contract`);
   delete process.env.FMX_PAIRING_TOKEN;
   unlinkSync(queuePath);
   git("checkout", "main");
   writeFileSync(fleetLock, verifiedLock);
+  const completedClear = spawnSync(runner, ["--source", "clear", "--pi-prerequisite"], { encoding: "utf8" });
+  if (completedClear.status !== 0 || !existsSync(completion)) throw new Error("ordinary clear did not complete startup");
   const network = `${home}/bin/fm-startup-network.sh`;
   renameSync(`${home}/bin/fm-startup-network.real`, network);
   writeFileSync(`${home}/bin/fm-bootstrap.sh`, `#!/bin/sh
@@ -2297,10 +2352,11 @@ fi
       throw new Error("ordinary network worker did not publish a complete claimed failure");
     }
     const before = [statusPath, reportPath, claimPath].map((path) => readFileSync(path, "utf8"));
+    const queueBeforeCompact = existsSync(queuePath) ? readFileSync(queuePath, "utf8") : "";
     const nextCompact = compact();
     if (nextCompact.status !== 0 ||
         [statusPath, reportPath, claimPath].some((path, i) => readFileSync(path, "utf8") !== before[i]) ||
-        existsSync(deliveredPath) || existsSync(queuePath)) {
+        existsSync(deliveredPath) || (existsSync(queuePath) ? readFileSync(queuePath, "utf8") : "") !== queueBeforeCompact) {
       throw new Error("compact re-emit touched the existing network generation");
     }
     const workerPid = Number(/^pid=(\d+)$/m.exec(before[0])?.[1]);
@@ -2309,8 +2365,8 @@ fi
       try { process.kill(workerPid, 0); } catch { break; }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    const wakes = readFileSync(queuePath, "utf8").trim().split("\n");
-    if (wakes.length !== 1 || !wakes[0].includes("\tcheck\tstartup-network\t") ||
+    const wakes = readFileSync(queuePath, "utf8").split("\n").filter((row) => row.includes("\tcheck\tstartup-network\t"));
+    if (wakes.length !== 1 ||
         readFileSync(reportPath, "utf8") !== before[1] || existsSync(deliveredPath)) {
       throw new Error("ordinary network worker lost or duplicated the complete failed report");
     }
