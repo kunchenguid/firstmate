@@ -1135,7 +1135,7 @@ import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 delete process.env.NO_MISTAKES_GATE;
 process.env.FM_GATE_REFUSE_BYPASS = "0";
-import { existsSync, readFileSync, renameSync, symlinkSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, promises as fs, readFileSync, renameSync, symlinkSync, writeFileSync, unlinkSync } from "node:fs";
 
 function makePi() {
   const handlers = new Map();
@@ -1813,6 +1813,42 @@ try {
   renameSync(lockTarget, fleetLock);
 }
 
+const instructionBackup = agentsFile + ".saved";
+const expectInstructionPointer = async () => {
+  const content = await providerRequest(restored, contextCtx);
+  if (!content?.includes("POST-COMPACTION REFRESH OMITTED") ||
+      !content.includes("Verify this session owns the fleet lock") || content.includes("AGENTS_REVISION=B")) {
+    throw new Error("an uncertain instruction snapshot did not use the bounded pointer");
+  }
+};
+await navigate(ownedBranch);
+renameSync(agentsFile, instructionBackup);
+try {
+  if (spawnSync("mkfifo", [agentsFile]).status !== 0) throw new Error("could not create instruction FIFO");
+  await expectInstructionPointer();
+} finally {
+  if (existsSync(agentsFile)) unlinkSync(agentsFile);
+  renameSync(instructionBackup, agentsFile);
+}
+await navigate(ownedBranch);
+const openSnapshot = fs.open;
+let instructionReplaced = false;
+fs.open = async (path, ...args) => {
+  const file = await openSnapshot(path, ...args);
+  if (path === agentsFile) {
+    renameSync(agentsFile, instructionBackup);
+    writeFileSync(agentsFile, "AGENTS_REVISION=C\n");
+    instructionReplaced = true;
+  }
+  return file;
+};
+try {
+  await expectInstructionPointer();
+  if (!instructionReplaced) throw new Error("instruction replacement did not occur during the snapshot");
+} finally {
+  fs.open = openSnapshot;
+  if (instructionReplaced) renameSync(instructionBackup, agentsFile);
+}
 const raceFlag = `${stateDir}/agents-render-race`;
 writeFileSync(raceFlag, "");
 renameSync(lockScript, lockScript + ".real");

@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, promises as fs, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { findPackageJSON } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -635,11 +635,45 @@ function warnCompactRefresh(ctx: { hasUI: boolean; ui: { notify(message: string,
   else console.error(notice);
 }
 
-function currentAgentsFingerprint(): string | undefined {
+async function currentAgentsFingerprint(): Promise<string | undefined> {
+  const path = `${root}/AGENTS.md`;
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+  if (O_NOFOLLOW === undefined || O_NONBLOCK === undefined) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expired = false;
+  const timeout = new Promise<undefined>((resolveTimeout) => {
+    timer = setTimeout(() => {
+      expired = true;
+      resolveTimeout(undefined);
+    }, 1000);
+  });
+  const snapshot = async (): Promise<string | undefined> => {
+    try {
+      const before = await fs.lstat(path, { bigint: true });
+      if (expired || !before.isFile() || before.size > BigInt(sessionstartDeliveryBytes)) return undefined;
+      const file = await fs.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      try {
+        const sameSnapshot = (stat: typeof before) => stat.isFile() &&
+          stat.dev === before.dev && stat.ino === before.ino && stat.size === before.size &&
+          stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs;
+        if (expired || !sameSnapshot(await file.stat({ bigint: true }))) return undefined;
+        const bytes = Buffer.alloc(Number(before.size) + 1);
+        const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+        if (expired || BigInt(bytesRead) !== before.size ||
+            !sameSnapshot(await file.stat({ bigint: true })) ||
+            !sameSnapshot(await fs.lstat(path, { bigint: true }))) return undefined;
+        return "sha256:" + createHash("sha256").update(bytes.subarray(0, bytesRead)).digest("hex");
+      } finally {
+        await file.close();
+      }
+    } catch {
+      return undefined;
+    }
+  };
   try {
-    return "sha256:" + createHash("sha256").update(readFileSync(`${root}/AGENTS.md`)).digest("hex");
-  } catch {
-    return undefined;
+    return await Promise.race([snapshot(), timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -669,7 +703,6 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
       const verdict: unknown = data.lockVerdict;
       compactRefresh = {
         ...data as CompactRefreshState,
-        raw: data.agentsFingerprint && data.agentsFingerprint === currentAgentsFingerprint() ? data.raw : "",
         lockVerdict: verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
@@ -971,7 +1004,7 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  const measureRefresh = (baseTokens: number, ctx: ExtensionContext, outputTokens: number, windowCeiling: number, requestBytes: (content: string) => number) => {
+  const measureRefresh = async (baseTokens: number, ctx: ExtensionContext, outputTokens: number, windowCeiling: number, requestBytes: (content: string) => number) => {
     if (!compactRefresh) return;
     if (compactRefreshPrefix === undefined) {
       try {
@@ -983,12 +1016,16 @@ export default function (pi: ExtensionAPI) {
         return undefined;
       }
     }
+    if (compactRefresh.raw) {
+      const refresh = compactRefresh;
+      const fingerprint = refresh.agentsFingerprint ? await currentAgentsFingerprint() : undefined;
+      if (compactRefresh !== refresh) return undefined;
+      if (!fingerprint || refresh.agentsFingerprint !== fingerprint) {
+        compactRefresh = { ...refresh, raw: "" };
+      }
+    }
     if (compactRefresh.lockVerdict === "owned" && lockOwnership() !== "owned") {
       compactRefresh = { ...compactRefresh, lockVerdict: "unavailable" };
-    }
-    if (compactRefresh.raw && (!compactRefresh.agentsFingerprint ||
-        compactRefresh.agentsFingerprint !== currentAgentsFingerprint())) {
-      compactRefresh = { ...compactRefresh, raw: "" };
     }
     const header = compactRefreshPrefix + compactLockInstruction(compactRefresh.lockVerdict);
     const pointer = header + compactRefreshPointerBody;
@@ -1195,7 +1232,7 @@ export default function (pi: ExtensionAPI) {
       return withMessages(cleaned ?? payload, scrub(rewritten) as typeof rewritten);
     };
     const requestBytes = (content: string) => providerPayloadBytes(render(content));
-    const content = measureRefresh(requestBytes("x") - 1, ctx, outputTokens, windowCeiling, requestBytes);
+    const content = await measureRefresh(requestBytes("x") - 1, ctx, outputTokens, windowCeiling, requestBytes);
     return content ? render(content) : cleaned;
   });
   pi.on("model_select", () => {
