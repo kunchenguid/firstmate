@@ -655,7 +655,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("initial-dead-ready-arm", {}, undefined, undefined, {});
-for (let i = 0; i < 500 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 let failure = "";
@@ -737,7 +737,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("initial-held-pipe-arm", {}, undefined, undefined, {});
-for (let i = 0; i < 500 && armRows().length < 3; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); armRows().length < 3 && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 let failure = "";
@@ -819,7 +819,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("initial-delayed-drain-arm", {}, undefined, undefined, {});
-for (let i = 0; i < 100 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 let failure = "";
@@ -4242,7 +4242,7 @@ const rows = () => existsSync(process.env.FM_ARM_LOG) ? readFileSync(process.env
 const arms = () => rows().filter((row) => row.startsWith("arm="));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 async function waitFor(predicate, label) {
-  for (let i = 0; i < 500; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -4392,7 +4392,7 @@ const rejections = () => rows().filter((row) => row.startsWith("rejected-dead"))
 const supersessions = () => rows().filter((row) => row.startsWith("superseded generation="));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 async function waitFor(predicate, label) {
-  for (let i = 0; i < 1000; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
