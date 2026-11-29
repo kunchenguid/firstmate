@@ -686,6 +686,17 @@ The real pane renders this inside a bordered box, omitted here for readability; 
 That capture demonstrated why each signature function matches the FULL captured tail rather than the Grok/Rovo/AGY busy-footer convention of the last 12 non-blank lines: a bordered dialog box renders many short lines of pure border and padding (`│  ...  │`) that are NOT whitespace-only, so the 12-line reduction pushed this exact heading text out of the window and silently defeated the match on the first attempt.
 None of these three runs ever answered its dialog (Escape only, never Enter), so no credential store was written to and no model tokens were spent.
 
+Pi's separate credential-less initial-prompt rejection is classified as `unknown launch-auth` only while the record is still the untouched `fm-spawn` seed.
+The signature requires both Pi's credential error (`Error: No API key found for ...` or `Authentication failed for ...`) and its `/login` guidance, so an error rendered during a real turn does not change the semantic hook verdict.
+The portable regression covers both `pi` and `pi-signed`; the live guard submits only an offline, credential-less local-provider prompt and checks that no session is recorded.
+
+Verified 2026-11-27 on Pi 1.6.0:
+
+```text
+ok - pi 1.6.0: a real rejected first prompt never records a session or reads busy
+# pi-signed not installed - launch-auth signature not checked
+```
+
 ## Worker account pin sign-in check
 
 `bin/fm-worker-account-lib.sh` decides whether a pinned or declared account is signed in from vendor output: the exit status of `claude auth status` and `codex login status`, the JSON of `pi auth check`, and the provider column of `pi --list-models`.
