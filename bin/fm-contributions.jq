@@ -30,6 +30,8 @@ def valid_record:
       and all(.checks[]; (.name | type == "string" and length > 0)
         and (.status | type == "string") and (.conclusion == null or (.conclusion | type == "string")))
       and (if $kind == "pr" then (.head | sha) and (.draft | type == "boolean")
+        and ((.readiness // null) == null or (.readiness | IN("bound","refused","unverified")))
+        and ((.body_head_sha // null) == null or (.body_head_sha | sha))
         and (.mergeable | IN("mergeable","conflicting","unknown")) and (.can_merge | type == "boolean")
         and (.review_decision | IN("","APPROVED","CHANGES_REQUESTED","REVIEW_REQUIRED"))
         else (.ready | type == "boolean") end))))) catch false;
@@ -93,6 +95,11 @@ def projected($input; $saved; $now; $max_age):
     | [$checks[] | select(.status == "completed" and .conclusion != null
         and .conclusion != "" and (.conclusion | IN("success","skipped","neutral") | not))] as $failed
     | (($record.verdict != null) and $observed_head != null and ($record.verdict.head != $observed_head)) as $stale
+    # A pipeline record that attests some other head than the one this
+    # observation holds can never pass the repository's own check there, so the
+    # row says unbound instead of reporting the delivery as merely awaiting the
+    # maintainer. The verdict was computed by bin/fm-dod-lib.sh during the read.
+    | (($o.readiness // null) == "refused" and $observed_head != null) as $unbound
     | (if $record.verdict == null then null
        else $record.verdict + {freshness:(if $stale then "STALE" elif $fresh then "current" else "unverified" end)} end) as $verdict
     | ([$o.reviews[]? | select(.state != "COMMENTED")] | group_by(.user.login)
@@ -112,6 +119,9 @@ def projected($input; $saved; $now; $max_age):
          if $o.ready then {actor:"fleet",reason:"filed issue is ready-for-pr"}
          else {actor:"maintainer",reason:"awaiting issue triage"} end
        elif $o.draft then {actor:"fleet",reason:"draft delivery"}
+       elif $unbound then
+         {actor:"fleet",reason:("readiness unbound: the pipeline record attests "
+           + ($o.body_head_sha[0:12]) + " but the pull request head is " + ($observed_head[0:12]))}
        elif $o.mergeable != "mergeable" then {actor:"fleet",reason:("mergeability " + ($o.mergeable // "unknown"))}
        elif ($failed | length) > 0 then {actor:"fleet",reason:"checks failed"}
        elif ($no_verdict | length) > 0 or (($o.absent_checks // []) | length) > 0 then

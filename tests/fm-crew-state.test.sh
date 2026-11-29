@@ -168,7 +168,12 @@ case "${1:-} ${2:-}" in
     eval "state=\${FM_FAKE_PR_${number}_STATE:-\$state}"
     eval "merged=\${FM_FAKE_PR_${number}_MERGED:-\$merged}"
     [ "${FM_FAKE_PR_READ_FAIL:-0}" = 1 ] && exit 1
-    printf 'state=%s\nmerged=%s\n' "$state" "$merged"
+    # The live head defaults to the run's own head, so a fixture that says
+    # nothing about it reads as a forge holding the head the run validated; the
+    # body attests that same head unless a case writes its own pipeline record.
+    pr_head=${FM_FAKE_PR_HEAD:-${FM_FAKE_RUN_HEAD:-abc1234}}
+    printf 'state=%s\nmerged=%s\nhead=%s\nbody=\n' "$state" "$merged" "$pr_head"
+    printf '%s\n' "${FM_FAKE_PR_BODY:-<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$pr_head\",\"steps\":[]} -->}"
     exit 0 ;;
 esac
 exit 1
@@ -192,7 +197,11 @@ case "${1:-} ${2:-}" in
   "mr view")
     [ -z "${FM_FAKE_GLAB_READ_LOG:-}" ] || printf '%s|%s\n' "${GITLAB_HOST:-}" "$*" >> "$FM_FAKE_GLAB_READ_LOG"
     [ "${FM_FAKE_GLAB_READ_FAIL:-0}" = 1 ] && exit 1
-    printf '{"state":"%s"}\n' "${FM_FAKE_GLAB_STATE:-merged}"
+    # A body attesting the head the merge request holds, as a no-mistakes MR
+    # description carries; FM_FAKE_GLAB_HEAD moves the head for a stale case.
+    glab_head=${FM_FAKE_GLAB_HEAD:-${FM_FAKE_RUN_HEAD:-abc1234}}
+    printf '{"state":"%s","sha":"%s","description":"<!-- no-mistakes-pipeline-attestation:v1 {\\"head_sha\\":\\"%s\\",\\"steps\\":[]} -->"}\n' \
+      "${FM_FAKE_GLAB_STATE:-merged}" "$glab_head" "$glab_head"
     exit 0 ;;
 esac
 exit 1
@@ -213,8 +222,9 @@ if [ "${FM_FAKE_TEA_READ_FAIL:-0}" = 1 ]; then
   printf '{"message":"not found"}\n'
   exit 0
 fi
-printf '{"state":"%s","merged":%s,"head":{"sha":"abc"}}\n' \
-  "${FM_FAKE_TEA_STATE:-closed}" "${FM_FAKE_TEA_MERGED:-true}"
+tea_head=${FM_FAKE_TEA_HEAD:-${FM_FAKE_RUN_HEAD:-abc1234}}
+printf '{"state":"%s","merged":%s,"head":{"sha":"%s"},"body":"<!-- no-mistakes-pipeline-attestation:v1 {\\"head_sha\\":\\"%s\\",\\"steps\\":[]} -->"}\n' \
+  "${FM_FAKE_TEA_STATE:-closed}" "${FM_FAKE_TEA_MERGED:-true}" "$tea_head" "$tea_head"
 SH
   cat > "$fb/gerrit-axi" <<'SH'
 #!/usr/bin/env bash
@@ -382,6 +392,8 @@ reset_fakes() {
   FM_FAKE_PR_READ_FAIL=0
   FM_FAKE_PR_READ_LOG=
   FM_FAKE_PR_STATE_AXI=merged
+  FM_FAKE_PR_HEAD=
+  FM_FAKE_PR_BODY=
   FM_FAKE_GLAB_STATE=merged
   FM_FAKE_GLAB_READ_FAIL=0
   FM_FAKE_GLAB_READ_LOG=
@@ -405,7 +417,7 @@ reset_fakes() {
   export FM_FAKE_DAEMON_OUTPUT
   export FM_FAKE_AXI_HOME_ERROR FM_FAKE_AXI_STATUS_RUN_ERROR FM_FAKE_AXI_STATUS_ERROR
   export FM_FAKE_AXI_STATUS_RUN_01OLD FM_FAKE_AXI_STATUS_RUN_01NEW
-  export FM_FAKE_PR_STATE FM_FAKE_PR_MERGED FM_FAKE_PR_READ_FAIL FM_FAKE_PR_READ_LOG FM_FAKE_PR_STATE_AXI
+  export FM_FAKE_PR_STATE FM_FAKE_PR_MERGED FM_FAKE_PR_READ_FAIL FM_FAKE_PR_READ_LOG FM_FAKE_PR_STATE_AXI FM_FAKE_PR_HEAD FM_FAKE_PR_BODY
   export FM_FAKE_GLAB_STATE FM_FAKE_GLAB_READ_FAIL FM_FAKE_GLAB_READ_LOG
   export FM_FAKE_TEA_STATE FM_FAKE_TEA_MERGED FM_FAKE_TEA_READ_FAIL FM_FAKE_TEA_READ_LOG
   export FM_FAKE_GERRIT_STATUS FM_FAKE_GERRIT_CHANGE FM_FAKE_GERRIT_URL_JSON
@@ -1275,7 +1287,7 @@ EOF
   local out; out=$(run_crew_state "$d" feat-cigreen)
   assert_contains "$out" "state: done" "green ci-monitor run -> done"
   assert_contains "$out" "source: run-step" "green ci-monitor -> run-step source"
-  assert_contains "$out" "checks green" "green ci-monitor detail mentions checks green"
+  assert_contains "$out" "the pull request's head is unbound" "a green ci-monitor log must not claim a head it never compared"
   assert_not_contains "$out" "state: working" "green ci-monitor must not read as still validating"
   pass "ci-monitoring run with checks already green surfaces done"
 }
@@ -1291,7 +1303,7 @@ test_top_level_ci_checks_green_surfaces_done() {
   local out; out=$(run_crew_state "$d" feat-topcigreen)
   assert_contains "$out" "state: done" "top-level ci with green log -> done"
   assert_contains "$out" "source: run-step" "top-level ci green -> run-step source"
-  assert_contains "$out" "checks green" "top-level ci green detail mentions checks green"
+  assert_contains "$out" "the pull request's head is unbound" "a top-level green ci log must not claim a head it never compared"
   assert_not_contains "$out" "state: working" "top-level ci green must not stay working"
   pass "top-level ci status uses ci log green marker"
 }
@@ -1348,7 +1360,8 @@ EOF
   local out; out=$(run_crew_state "$d" feat-cirearm)
   assert_contains "$out" "state: done" "a base-advance re-arm after green keeps the PR green"
   assert_contains "$out" "source: run-step" "re-armed green monitoring stays run-step sourced"
-  assert_contains "$out" "checks green: PR ready for review" "re-armed green monitoring reads held for merge"
+  assert_contains "$out" "the pull request's head is unbound (still monitoring for merge/close)" \
+    "re-armed green monitoring names the head it could not compare"
   assert_contains "$out" "https://github.com/o/r/pull/2" "the held-for-merge reading names the run's PR"
   assert_not_contains "$out" "state: working" "a re-arm line must not read as checks not ready"
   pass "base-advance re-arm after green stays checks green"
@@ -1375,7 +1388,8 @@ test_ci_monitoring_green_before_log_tail_stays_green() {
   local out; out=$(run_crew_state "$d" feat-citail)
   assert_contains "$out" "state: done" "a green marker older than the log tail still reads green"
   assert_contains "$out" "source: run-step" "the full-log green reading stays run-step sourced"
-  assert_contains "$out" "checks green: PR ready for review" "the full-log reading is held for merge"
+  assert_contains "$out" "the pull request's head is unbound (still monitoring for merge/close)" \
+    "the full-log reading names the head it could not compare"
   assert_contains "$out" "https://github.com/o/r/pull/2" "the full-log reading names the run's PR"
   assert_not_contains "$out" "state: working" "a truncated ci log must not hide a green PR"
   pass "a green marker before the ci log tail still surfaces done"
@@ -5087,7 +5101,7 @@ EOF
   assert_not_contains "$out" 'state: unknown' 'a green PR in merge monitoring is never unknown'
   assert_contains "$out" 'state: done' 'a green PR in merge monitoring reads done'
   assert_contains "$out" 'source: run-step' 'the green reading comes from the selected run'
-  assert_contains "$out" 'checks green: PR ready for review' 'the reading is held for the merge decision'
+  assert_contains "$out" "the pull request's head is unbound" 'the reading names the head it could not compare'
   assert_contains "$out" 'https://github.com/o/r/pull/2' 'the reading names the PR to ask about'
   pass 'a linked worktree green PR in merge monitoring reads held for merge'
 }
@@ -6828,7 +6842,83 @@ test_terminal_passed_with_skips
 test_terminal_passed_uses_matching_retirement_receipt_without_forge
 test_terminal_passed_no_forge_switch_skips_read_but_keeps_receipt
 test_terminal_passed_with_open_pr_does_not_claim_merged
+# The incident this guard exists for, from the current-state side: the pipeline
+# passed at one head and the pull request later moved to another, while the body
+# still attests the run's head. The repository's own check refuses that body, so
+# "checks green" would be a claim about a head the pipeline never validated.
+test_passed_run_at_a_moved_head_never_reads_checks_green() {
+  reset_fakes
+  local d out run_head live_head
+  d=$(new_case passed-moved-head)
+  make_repo_on_branch "$d/wt" fm/feat-moved
+  run_head=$FM_FAKE_RUN_HEAD
+  live_head=2222222222222222222222222222222222222222
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-moved.meta" "window=fm:fm-feat-moved" \
+    "worktree=$d/wt" "kind=ship" "pr=https://github.com/o/r/pull/1"
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
+  FM_FAKE_PR_HEAD=$live_head
+  FM_FAKE_PR_BODY="<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$run_head\",\"steps\":[]} -->"
+  FM_FAKE_AXI_STATUS="$(run_passed fm/feat-moved)"
+  out=$(run_crew_state "$d" feat-moved)
+  assert_contains "$out" "state: done" "a passed run stays done when the pull request moved"
+  assert_contains "$out" "this head is unvalidated" "a moved head reads as unvalidated"
+  assert_contains "$out" "$run_head" "a moved head names the commit the body attests"
+  assert_contains "$out" "$live_head" "a moved head names the head the pull request holds"
+  assert_not_contains "$out" "checks green" "a moved head must never read checks green"
+  pass "a passed run whose body attests a head the pull request has left never reads checks green"
+}
+
+test_passed_run_at_its_own_head_keeps_the_green_reading() {
+  reset_fakes
+  local d out
+  d=$(new_case passed-same-head)
+  make_repo_on_branch "$d/wt" fm/feat-samehead
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-samehead.meta" "window=fm:fm-feat-samehead" \
+    "worktree=$d/wt" "kind=ship" "pr=https://github.com/o/r/pull/1"
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
+  FM_FAKE_PR_HEAD=$FM_FAKE_RUN_HEAD
+  FM_FAKE_AXI_STATUS="$(run_passed fm/feat-samehead)"
+  out=$(run_crew_state "$d" feat-samehead)
+  assert_contains "$out" "run passed: PR open" "an agreeing head keeps the plain disposition"
+  assert_not_contains "$out" "unvalidated" "an agreeing head is not called unvalidated"
+  assert_not_contains "$out" "unbound" "an agreeing head is not called unbound"
+  pass "a passed run whose body attests the head the pull request still holds keeps its green reading"
+}
+
+# The orphaned-monitor reclassification ends the monitor green, which is not a
+# green claim about a head the pull request moved to afterwards.
+test_reclassified_monitor_green_at_a_moved_head_names_both_commits() {
+  reset_fakes
+  local d out run_head live_head
+  d=$(new_case reclassified-moved-head)
+  make_repo_on_branch "$d/wt" fm/feat-reclass
+  run_head=$FM_FAKE_RUN_HEAD
+  live_head=3333333333333333333333333333333333333333
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-reclass.meta" "window=fm:fm-feat-reclass" \
+    "worktree=$d/wt" "kind=ship" "pr=https://github.com/o/r/pull/1"
+  FM_FAKE_AXI_STATUS="$(run_failed_ci_orphan fm/feat-reclass)"
+  FM_FAKE_CI_LOGS="all CI checks passed - still monitoring until merged or closed"
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
+  FM_FAKE_PR_HEAD=$live_head
+  FM_FAKE_PR_BODY="<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$run_head\",\"steps\":[]} -->"
+  out=$(FM_HOME="$d" run_crew_state "$d" feat-reclass)
+  assert_contains "$out" "state: done" "an orphaned green monitor is still delivered work"
+  assert_contains "$out" "this head is unvalidated" "the reclassified reading calls the moved head unvalidated"
+  assert_contains "$out" "$run_head" "the reclassified reading names the attested commit"
+  assert_not_contains "$out" "checks green" "a reclassified monitor must not claim the moved head"
+  pass "an orphaned green monitor at a moved head names the commits instead of claiming green"
+}
+
 test_terminal_passed_run_pr_overrides_stale_metadata
+test_reclassified_monitor_green_at_a_moved_head_names_both_commits
+test_passed_run_at_its_own_head_keeps_the_green_reading
+test_passed_run_at_a_moved_head_never_reads_checks_green
 test_terminal_passed_without_readable_pr_identity_reports_unknown
 test_terminal_passed_with_open_gitlab_mr_does_not_claim_merged
 test_terminal_passed_with_forgejo_pull_reports_its_state

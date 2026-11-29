@@ -353,11 +353,18 @@ fi
 # same reason, and treats a recorded value that disagrees as stale rather than
 # authoritative.
 WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
+# The live head and the live body are read together, in one forge read: the
+# attestation guard below decides whether the body names the head the pull
+# request holds right now, and a recorded head can itself be stale.
 PR_HEAD=
+PR_BODY=
 if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/dev/null 2>&1; then
-  if REMOTE_HEAD=$(cd "$WT" && gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) \
-    && fm_pr_head_valid "$REMOTE_HEAD"; then
-    PR_HEAD=$REMOTE_HEAD
+  if LIVE_VIEW=$(cd "$WT" && gh pr view "$URL" --json headRefOid,body -q '.headRefOid, .body' 2>/dev/null); then
+    REMOTE_HEAD=$(printf '%s\n' "$LIVE_VIEW" | head -1)
+    if fm_pr_head_valid "$REMOTE_HEAD"; then
+      PR_HEAD=$REMOTE_HEAD
+      PR_BODY=$(printf '%s\n' "$LIVE_VIEW" | tail -n +2)
+    fi
   fi
 fi
 
@@ -370,6 +377,41 @@ case "$PROVIDER:$MODE" in
   *:no-mistakes|*:) DONE_LINE="done: PR $URL checks green" ;;
   *) DONE_LINE="done: PR $URL" ;;
 esac
+# A no-mistakes pull request is reported ready only when its live body's pipeline
+# attestation names the live head, because the repository's own required check
+# refuses a body stamped for any other head and can never pass at a moved one.
+# Registration is one of that guard's call sites (bin/fm-dod-lib.sh owns it): a
+# refused body is refused here exactly as the named-head gate refuses, and an
+# unbound reading is its own distinct refusal, never a ready line. The scan
+# retries a refused registration on later sweeps, so a body the pipeline
+# re-stamps is recorded without help. It applies to mode=no-mistakes only: that
+# is the mode whose pull request runs the pipeline, and every ship spawn records
+# its mode, so a lane that never ran the pipeline is not newly blocked here.
+if [ "$PROVIDER" = github ] && [ "$MODE" = no-mistakes ]; then
+  ATTESTATION_RC=0
+  fm_dod_nm_attestation_binds "$PR_HEAD" "$PR_BODY" || ATTESTATION_RC=$?
+  case "$ATTESTATION_RC" in
+    0) ;;
+    1)
+      echo "error: the pipeline record in the body of $URL does not attest the head it holds ($PR_HEAD), so this pull request cannot pass its repository's own check: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
+      exit 1
+      ;;
+    2)
+      # FM_PR_CHECK_ATTENDED_OVERRIDE is set by bin/fm-pr-merge.sh only when the
+      # captain's own instruction for this concrete merge is its authority, the
+      # same single waiver that merge's preflight honours. An unbound readiness
+      # is still recorded here, never reported ready, and still refused on every
+      # unattended sweep.
+      if [ "${FM_PR_CHECK_ATTENDED_OVERRIDE:-0}" = 1 ]; then
+        echo "note: recording $URL for an attended merge although its readiness is unbound: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
+      else
+        echo "error: the body of $URL does not bind head $PR_HEAD to a passed pipeline run, so this pull request is not reported ready: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
+
 FM_DOD_REFRESH_REMOTES=1
 if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
   && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META"); then

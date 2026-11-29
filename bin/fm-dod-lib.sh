@@ -1040,6 +1040,84 @@ fm_dod_nm_custody_returned() {  # <worktree>
   return 0
 }
 
+# A no-mistakes run stamps the pull request body with one HTML comment naming
+# the head it validated:
+#   <!-- no-mistakes-pipeline-attestation:v1 {"head_sha":"<commit>",...} -->
+# Whether that record's signature and steps are complete is the forge's own
+# required-check workflow's business; the one thing this home decides is whether
+# the record still speaks about the head the pull request holds, because a commit
+# pushed after a passed run leaves the stamp naming an older head that the
+# repository's own check can never accept there. That decision is one string
+# comparison over the two values a caller just read, so it needs no network and
+# no interpreter, and a transient outage can never refuse a sound pull request.
+#
+# Print the head <body>'s attestation names, or nothing when it names none. A
+# body without the marker comment names no head, however many bare head_sha
+# fields it happens to hold. Both commit-id widths a repository can hold are
+# accepted: a SHA-1 head is 40 hex digits and a SHA-256 head is 64.
+fm_dod_nm_attestation_head() {  # <body>
+  local body=$1
+  printf '%s\n' "$body" | grep -q 'no-mistakes-pipeline-attestation:v1' || return 0
+  printf '%s\n' "$body" \
+    | sed -n -e 's/.*"head_sha"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{40\}\)".*/\1/p' \
+             -e 's/.*"head_sha"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{64\}\)".*/\1/p' \
+    | head -1
+}
+
+# The verdict of the last fm_dod_nm_attestation_binds call; see that function.
+FM_DOD_NM_ATTESTATION=
+FM_DOD_NM_ATTESTATION_HEAD=
+FM_DOD_NM_ATTESTATION_DETAIL=
+
+# One owner of "does this pull request's live body attest a passed no-mistakes
+# pipeline at this live head". <head> and <body> must be the LIVE forge read the
+# caller just made, never a recorded pr_head=, which can itself be stale.
+# Sets FM_DOD_NM_ATTESTATION to exactly one of:
+#   bound      - the body's attestation names this live head
+#   refused    - a head is attested and differs from the live head
+#   unverified - no attestation, no readable head, or an empty body
+# and FM_DOD_NM_ATTESTATION_HEAD to the attested head when there was one, and
+# FM_DOD_NM_ATTESTATION_DETAIL to one line in every case. Returns 0 (bound),
+# 1 (refused), or 2 (unverified). This is early warning, not a substitute for
+# the forge's own required check, which stays the only verdict anyone else
+# believes. No caller may read unverified as green.
+# The GitHub merge preflight and registration, the crew-state view, and the
+# contributions board are its call sites; none of them may reimplement the
+# comparison, because two spellings of it would eventually disagree.
+# shellcheck disable=SC2034  # Output globals read by sourcing callers.
+fm_dod_nm_attestation_binds() {  # <head> <body>
+  local head=$1 body=$2 attested
+  FM_DOD_NM_ATTESTATION=unverified
+  FM_DOD_NM_ATTESTATION_HEAD=
+  FM_DOD_NM_ATTESTATION_DETAIL=
+  if ! fm_pr_head_valid "$head"; then
+    if [ -z "$head" ]; then
+      FM_DOD_NM_ATTESTATION_DETAIL="the pull request head could not be read, so no pipeline record can be bound to it"
+    else
+      FM_DOD_NM_ATTESTATION_DETAIL="the pull request head \"$head\" is not one commit id, so no pipeline record can be bound to it"
+    fi
+    return 2
+  fi
+  if [ -z "$body" ]; then
+    FM_DOD_NM_ATTESTATION_DETAIL="the pull request body could not be read at head $head, so its pipeline record cannot be bound"
+    return 2
+  fi
+  attested=$(fm_dod_nm_attestation_head "$body")
+  if [ -z "$attested" ]; then
+    FM_DOD_NM_ATTESTATION_DETAIL="the pull request body carries no pipeline attestation head, so head $head is unbound"
+    return 2
+  fi
+  FM_DOD_NM_ATTESTATION_HEAD=$attested
+  if [ "$attested" = "$head" ]; then
+    FM_DOD_NM_ATTESTATION=bound
+    FM_DOD_NM_ATTESTATION_DETAIL="the pipeline record in this pull request body attests head $head"
+    return 0
+  fi
+  FM_DOD_NM_ATTESTATION=refused
+  FM_DOD_NM_ATTESTATION_DETAIL="the pipeline record attests $attested, not the pull request head $head"
+  return 1
+}
+
 # Refreshes <repo>'s remote-tracking refs from every remote except the local
 # no-mistakes gate, which is a validation copy on this machine: fetching it
 # would count work that no real remote holds. When <project> is given, its
