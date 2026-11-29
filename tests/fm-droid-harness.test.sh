@@ -241,6 +241,27 @@ fi
 assert_contains "$afk_out" 'not yet live-verified' 'Herdr Droid away-daemon refusal omitted reason'
 pass 'Herdr away-daemon launch fails closed for a Droid primary until live-verified'
 
+# The native entries refuse the same combination: start-native, and the
+# fm-afk-start.sh run a Droid primary's tracked background tool would make.
+# FM_AFK_STATE_PREPARED=1 with no state/.afk keeps a regression from exec'ing
+# the real daemon: it would fail on the missing state with a different reason.
+native_home="$TMP_ROOT/afk-herdr-native"
+mkdir -p "$native_home/state" "$native_home/config" "$native_home/data"
+FM_HOME="$native_home" "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null || fail 'could not enter afk posture for native entry'
+if afk_out=$(FM_HOME="$native_home" FM_SUPERVISION_ACTOR=branch FM_SUPERVISION_PRIMARY_HARNESS=droid \
+  FM_SUPERVISOR_BACKEND=herdr bash "$ROOT/bin/fm-afk-launch.sh" start-native 2>&1); then
+  fail 'fm-afk-launch start-native allowed unverified Herdr away delivery for Droid primary'
+fi
+assert_contains "$afk_out" 'not yet live-verified' 'Herdr Droid start-native refusal omitted reason'
+[ ! -e "$native_home/state/.afk" ] && [ ! -e "$native_home/state/.afk-daemon-terminal" ] ||
+  fail 'refused Herdr Droid start-native still prepared daemon state'
+if afk_out=$(FM_HOME="$native_home" FM_SUPERVISION_ACTOR=branch FM_SUPERVISION_PRIMARY_HARNESS=droid \
+  FM_SUPERVISOR_BACKEND=herdr FM_AFK_STATE_PREPARED=1 bash "$ROOT/bin/fm-afk-start.sh" 2>&1); then
+  fail 'fm-afk-start allowed unverified Herdr away delivery for Droid primary'
+fi
+assert_contains "$afk_out" 'not yet live-verified' 'Herdr Droid fm-afk-start refusal omitted reason'
+pass 'Herdr away delivery fails closed for a Droid primary on the native entries too'
+
 fm_git_worktree "$TMP_ROOT/project" "$TMP_ROOT/task" droid-trust
 mkdir -p "$TMP_ROOT/user/.factory"
 store="$TMP_ROOT/user/.factory/settings.json"

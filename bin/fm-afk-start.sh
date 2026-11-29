@@ -41,6 +41,8 @@ FM_AFK_DAEMON="$FM_AFK_START_DIR/fm-supervise-daemon.sh"
 
 # shellcheck source=bin/fm-wake-lib.sh
 . "$FM_AFK_START_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-supervisor-target-lib.sh
+. "$FM_AFK_START_DIR/fm-supervisor-target-lib.sh"
 
 fm_afk_start_usage() {
   sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -62,6 +64,14 @@ fm_afk_clear_stale_artifacts() {  # <state-dir>
         "$state"/.subsuper-dialog-* \
         "$state"/.subsuper-paused-* \
         "$state"/.subsuper-pause-until-due-* 2>/dev/null
+}
+
+# Away delivery to a Droid primary on herdr is not yet live-verified, so every
+# daemon entry refuses it: bin/fm-afk-launch.sh start and start-native, and
+# this script when a harness's tracked background tool runs it directly.
+fm_afk_droid_herdr_refused() {  # <primary-harness> <captain-backend>
+  [ "$1" = droid ] && [ "$2" = herdr ] || return 1
+  echo "afk: away-daemon escalation delivery for a droid primary on herdr is not yet live-verified; use tmux or run attended supervision" >&2
 }
 
 daemon_lock_owner() {
@@ -146,6 +156,12 @@ fm_afk_start_main() {
     -h|--help) fm_afk_start_usage; return 0 ;;
     * ) echo "usage: $(basename "${BASH_SOURCE[1]:-fm-afk-start.sh}")" >&2; return 2 ;;
   esac
+
+  if fm_afk_droid_herdr_refused \
+    "${FM_DAEMON_PRIMARY_HARNESS:-$("$FM_AFK_START_DIR/fm-harness.sh" 2>/dev/null || true)}" \
+    "$(discover_supervisor_backend 2>/dev/null || true)"; then
+    return 1
+  fi
 
   mkdir -p "$FM_AFK_STATE"
   if [ "${FM_AFK_STATE_PREPARED:-0}" = 1 ]; then
