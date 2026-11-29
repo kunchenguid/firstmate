@@ -2160,7 +2160,7 @@ The wrapper is also passed `--env` for `COMPACT_ADVISER_DISABLE`, `FM_TASK_INBOX
 
 A profile that resolves is always enforced: the spawn refuses, before any endpoint, worktree, or record exists, and never launches the worker raw, when
 
-- `config/sandbox` names no wrapper, the wrapper is not installed, or its `--dry-run` rejects the profile or `--host-helper`,
+- `config/sandbox` names no wrapper, the wrapper is not installed, or its `--dry-run` rejects the profile or any of `--ro`, `--rw`, `--rw-create`, `--env` and `--host-helper`,
 - the harness is not `omp`, because the busy relay below is omp-specific,
 - the launch is a raw command, or
 - the backend is `t3code`, which starts the agent itself rather than in a pane Firstmate launches.

@@ -181,8 +181,9 @@ EOF
 
 # fm_sandbox_wrapper_ready <profile> <probe-worktree>
 # Prints the absolute path of the config/sandbox wrapper when it accepts this
-# profile and --host-helper, else prints a one-line reason on stderr and fails.
-# The probe is the wrapper's own --dry-run: it mints and binds nothing. A bare
+# profile and every flag the launch passes, else prints a one-line reason on
+# stderr and fails. The probe is the wrapper's own --dry-run: it mints and binds
+# nothing, so the placeholder bind paths are never touched. A bare
 # wrapper name is resolved on PATH here, so the launch text carries the absolute
 # path and does not depend on the pane's PATH.
 fm_sandbox_wrapper_ready() {
@@ -205,8 +206,9 @@ fm_sandbox_wrapper_ready() {
     return 1
   fi
   true_bin=$(type -P true 2>/dev/null) || true_bin=/bin/true
-  "$bin" --profile "$profile" --worktree "$worktree" --host-helper "$true_bin" --dry-run -- true >/dev/null 2>&1 || {
-    echo "the sandbox wrapper '$bin' does not accept --profile $profile with --host-helper (profile unknown or wrapper too old)" >&2
+  "$bin" --profile "$profile" --worktree "$worktree" --ro "$worktree" --rw "$worktree" \
+    --rw-create "$worktree/.fm-probe" --env PATH --host-helper "$true_bin" --dry-run -- true >/dev/null 2>&1 || {
+    echo "the sandbox wrapper '$bin' does not accept --profile $profile with --ro, --rw, --rw-create, --env and --host-helper (profile unknown or wrapper too old)" >&2
     return 1
   }
   printf '%s' "$bin"
