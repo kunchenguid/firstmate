@@ -332,24 +332,24 @@ while [ "$#" -gt 0 ]; do
       echo "error: --attended-override takes no value" >&2
       exit 2
       ;;
-    --allow-red)
-      [ -n "${2:-}" ] || { echo "error: --allow-red requires a check name" >&2; exit 2; }
-      ! name_in_list "$2" ${ALLOW_RED[@]+"${ALLOW_RED[@]}"} ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} || { echo "error: --allow-red '$2' is given more than once" >&2; exit 2; }
-      ALLOW_RED+=("$2")
+    --allow-red|--allow-missing)
+      [ -n "${2:-}" ] || { echo "error: $1 requires a check name" >&2; exit 2; }
+      if [ "$PROVIDER" = github ]; then
+        if ! waiver_roundtrip=$(jq -nr --args '$ARGS.positional[0] + "."' -- "$2" 2>/dev/null); then
+          echo "error: validating a $1 check name requires working jq on PATH" >&2
+          exit 1
+        fi
+        [ "$waiver_roundtrip" = "$2." ] || { echo "error: $1 requires a valid UTF-8 check name" >&2; exit 2; }
+      fi
+      ! name_in_list "$2" ${ALLOW_RED[@]+"${ALLOW_RED[@]}"} ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} || { echo "error: $1 '$2' is given more than once" >&2; exit 2; }
+      case "$1" in
+        --allow-red) ALLOW_RED+=("$2") ;;
+        --allow-missing) ALLOW_MISSING+=("$2") ;;
+      esac
       shift 2
       ;;
-    --allow-red=*)
-      echo "error: --allow-red requires a separate check name argument" >&2
-      exit 2
-      ;;
-    --allow-missing)
-      [ -n "${2:-}" ] || { echo "error: --allow-missing requires a check name" >&2; exit 2; }
-      ! name_in_list "$2" ${ALLOW_RED[@]+"${ALLOW_RED[@]}"} ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} || { echo "error: --allow-missing '$2' is given more than once" >&2; exit 2; }
-      ALLOW_MISSING+=("$2")
-      shift 2
-      ;;
-    --allow-missing=*)
-      echo "error: --allow-missing requires a separate check name argument" >&2
+    --allow-red=*|--allow-missing=*)
+      echo "error: ${1%%=*} requires a separate check name argument" >&2
       exit 2
       ;;
     --allow-no-pipeline)

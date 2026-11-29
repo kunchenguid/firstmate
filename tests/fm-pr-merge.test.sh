@@ -4587,6 +4587,29 @@ test_allow_red_requires_separate_distinct_names() {
   pass "fm-pr-merge accepts only separately given, distinct waiver names"
 }
 
+test_waivers_reject_non_utf8_names() {
+  local case_dir head flag
+  head=afafafafafafafafafafafafafafafafafafafaf
+  for flag in --allow-red --allow-missing; do
+    case_dir=$(make_case "github-non-utf8-${flag#--}")
+    add_gh_mocks "$case_dir" "$head"
+    if [ "$flag" = --allow-red ]; then
+      write_github_red_json "$case_dir" "$head" 'caf\ufffd\n'
+    else
+      write_github_required "$case_dir" 'ruleset:caf\ufffd\n'
+    fi
+    run_required_case "$case_dir" 88 "$flag" $'caf\xe9\n'
+    expect_code 2 "$RC" "$flag: malformed UTF-8 must be refused"
+    assert_grep "$flag requires a valid UTF-8 check name" "$case_dir/stderr" \
+      "$flag: refusal did not explain the encoding requirement"
+    [ ! -s "$case_dir/gh.log" ] || fail "$flag: gh ran despite an invalid name"
+    run_required_case "$case_dir" 88 "$flag" $'caf\xef\xbf\xbd\n'
+    expect_code 0 "$RC" "$flag: the exact UTF-8 name, including its trailing newline, should merge"
+    assert_logged_gh_merge "$case_dir" 88 example/repo --squash
+  done
+  pass "fm-pr-merge rejects lossy waiver names and accepts exact UTF-8 names"
+}
+
 test_away_record_permits_any_green_merge_under_away_authority() {
   local case_dir rc url head
   head=acacacacacacacacacacacacacacacacacacacac
@@ -5647,6 +5670,7 @@ test_allow_red_still_waives_only_the_current_failure
 test_allow_red_is_refused_while_away
 test_quiet_record_keeps_merges_attended
 test_allow_red_requires_separate_distinct_names
+test_waivers_reject_non_utf8_names
 test_away_record_permits_any_green_merge_under_away_authority
 test_away_branch_actor_merges_green_under_the_record
 test_away_branch_refuses_when_record_archived_during_preflight
