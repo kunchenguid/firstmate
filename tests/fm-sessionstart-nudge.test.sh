@@ -1136,6 +1136,7 @@ import { spawn, spawnSync } from "node:child_process";
 delete process.env.NO_MISTAKES_GATE;
 process.env.FM_GATE_REFUSE_BYPASS = "0";
 import { syncBuiltinESMExports } from "node:module";
+import { createHash } from "node:crypto";
 import nativeFs, { existsSync, promises as fs, readFileSync, renameSync, symlinkSync, writeFileSync, unlinkSync } from "node:fs";
 
 function makePi() {
@@ -1744,6 +1745,26 @@ if (ordinaryDrain.status !== 0 || unexpectedDrainStderr || !["check: wake retain
     "task1 note: captain approved the REST endpoint", "OPEN DECISIONS", "choose response format"]
     .every((record) => ordinaryDrain.stdout.includes(record))) {
   throw new Error(`ordinary drain lost pending records: ${ordinaryDrain.error ?? ordinaryDrain.stderr}\n${ordinaryDrain.stdout}`);
+}
+const roomyCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 1000000 } };
+const revisionBRefresh = await providerRequest(first, roomyCtx);
+if (!revisionBRefresh?.includes("AGENTS_REVISION=B")) throw new Error("revision B never reached the model");
+contextEvent.messages.push({ role: "assistant", content: "The current instructions say AGENTS_REVISION=B." });
+writeFileSync(agentsFile, "AGENTS_REVISION=A\n");
+try {
+  await restored.handlers.get("session_compact")({}, sessionCtx);
+  const reverted = restored.entries.at(-1)?.data;
+  const delivered = await providerRequest(restored, roomyCtx);
+  const instructions = delivered?.split("Apply it as the current Firstmate instruction contract.\n\n")[1];
+  const revisionA = "AGENTS_REVISION=A\n";
+  if (!instructions?.startsWith(revisionA) || delivered.includes("AGENTS_REVISION=B") ||
+      reverted?.agentsFingerprint !== "sha256:" + createHash("sha256")
+        .update(instructions.slice(0, revisionA.length)).digest("hex")) {
+    throw new Error("compaction attested startup revision A without delivering its instruction bytes");
+  }
+} finally {
+  contextEvent.messages.pop();
+  writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
 }
 const escapeUnit = ('"' + String.fromCharCode(92)).repeat(32) + "🚀";
 const escapeDigest = escapeUnit.repeat(1000);

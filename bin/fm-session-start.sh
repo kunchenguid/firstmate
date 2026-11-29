@@ -660,26 +660,27 @@ agents_refresh_required() {  # <rebuilding-session-pid>
 print_agents_refresh_if_required() {  # <rebuilding-session-pid>
   local lock_pid=$1
   if [ "$PI_COMPACT_PREREQUISITE" -eq 1 ] && [ "$SESSION_SOURCE" = compact ]; then
-    local baseline_hash=
-    if [ -f "$AGENTS_BASELINE_FILE" ] && [ ! -L "$AGENTS_BASELINE_FILE" ] &&
-      [ "$(sed -n '1p' "$AGENTS_BASELINE_FILE" 2>/dev/null)" = "$lock_pid" ]; then
-      baseline_hash=$(sed -n '2p' "$AGENTS_BASELINE_FILE" 2>/dev/null || true)
-    fi
-    node -e '
+    if ! node -e '
       const fs = require("node:fs");
       const { createHash } = require("node:crypto");
       const bytes = fs.readFileSync(process.argv[1]);
-      const fingerprint = "sha256:" + createHash("sha256").update(bytes).digest("hex");
-      if (fingerprint !== process.argv[2]) {
-        process.stdout.write("\n================================================================================\n" +
-          "CURRENT AGENTS.md - INSTRUCTION REFRESH\n" +
-          "================================================================================\n" +
-          "The complete on-disk AGENTS.md below supersedes the instruction copy this session\n" +
-          "started with. Apply it as the current Firstmate instruction contract.\n\n");
-        process.stdout.write(bytes);
-      }
-      try { fs.writeSync(4, "agents " + fingerprint + "\n"); } catch {}
-    ' "$FM_ROOT/AGENTS.md" "$baseline_hash" 2>/dev/null || true
+      if (!bytes.length) process.exit(1);
+      process.stdout.write("\n================================================================================\n" +
+        "CURRENT AGENTS.md - INSTRUCTION REFRESH\n" +
+        "================================================================================\n" +
+        "The complete on-disk AGENTS.md below supersedes the instruction copy this session\n" +
+        "started with. Apply it as the current Firstmate instruction contract.\n\n");
+      process.stdout.write(bytes, (error) => {
+        if (error) {
+          process.exitCode = 1;
+          return;
+        }
+        const fingerprint = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+        try { fs.writeSync(4, "agents " + fingerprint + "\n"); } catch {}
+      });
+    ' "$FM_ROOT/AGENTS.md" 2>/dev/null; then
+      printf 'Read %s/AGENTS.md completely before applying retained Firstmate instructions.\n' "$FM_ROOT"
+    fi
     return
   fi
   agents_refresh_required "$lock_pid" || return 0
