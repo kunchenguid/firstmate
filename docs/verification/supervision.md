@@ -149,8 +149,8 @@ The automatic case reported one compaction episode and made no non-summary provi
 The manual case submitted `/compact` once, observed `Compacted from`, made no refresh-only provider request, and completed the next prompt below the hard limit.
 Both large-digest next prompts carried `AGENTS_MARKER=current` plus the model-readable truncation marker, while the bounded control carried the current marker without truncation.
 The adversarial case selected a model that reports and enforces one token per UTF-8 byte rather than the representative chars/4 approximation the other cases use; its first post-compaction prompt succeeds below the hard limit against the single UTF-8 byte estimate that base context and the refresh budget always use.
-A second post-compaction prompt proves the first request's ephemeral refresh never accumulates into the second request's base context, since that base context is rebuilt from persisted session entries and the refresh itself is never persisted, so it too succeeds below the hard limit while still receiving a bounded refresh.
-This is the deliberate conservative over-reservation described in `docs/sessionstart-nudge.md`, not an authoritative token measurement, since neither Pi 0.84.3 nor Pi 1.4.0 exposes a per-entry token count.
+The second post-compaction prompt also completed below the hard limit with one bounded refresh.
+The operator reference owns the [Pi refresh budget and delivery contract](../sessionstart-nudge.md#pi-compaction-delivery).
 The 300,000-character control received the provider's `maximum context length is 65536 tokens` rejection, proving the successful cases did not use a permissive endpoint.
 The fixture guard returned healthy and the watcher extension was absent throughout, so neither supervision path is a precondition for the result.
 
@@ -165,7 +165,9 @@ bin/fm-test-run.sh tests/fm-pi-compaction-context.test.sh
 # fm-pi-compaction-context.test.sh: all assertions passed
 ```
 
-The current suite also exercises automatic overflow retry. That separate case uses a 250,000-character refresh and checks that Pi recovers after a provider rejection with one bounded refresh. Its result is outside the scope of this historical transcript.
+The current suite also exercises automatic overflow retry with a 250,000-character refresh and checks that Pi recovers after a provider rejection with one bounded refresh.
+The suite checks the byte-limit provider with two requests that differ only by an oversized inline tool schema.
+Both cases are outside the scope of this historical transcript.
 
 Launch and hook inspection in [the spawn templates](../../bin/fm-spawn.sh) and [supervision instructions](../../bin/fm-supervision-instructions.sh) establishes scope for this Pi extension change.
 Plain Pi and pi-signed share the launch template and tracked `.pi/extensions/fm-primary-turnend-guard.ts`. The local-provider fixture exercises plain Pi under tmux.
