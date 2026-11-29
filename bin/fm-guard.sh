@@ -257,15 +257,15 @@ elif [ "$watcher_healthy" = false ]; then
       else
         printf '●  X-mode relay polling needs supervision, but %s.\n' "$watcher_cause"
       fi
-      if [ "$READ_ONLY" -eq 1 ]; then
-        if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" != 1 ]; then
+      if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" != 1 ]; then
+        if [ "$READ_ONLY" -eq 1 ]; then
           printf '●  This read-only session should report the lapse, not repair it.\n'
+        else
+          printf '●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.\n'
         fi
-      else
-        printf '●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.\n'
+        printf '●  %s\n' "$CONTINUE_LINE"
+        printf '●  %s\n' "$fix"
       fi
-      printf '●  %s\n' "$CONTINUE_LINE"
-      printf '●  %s\n' "$fix"
       printf '●%s\n' "$rule"
     } >&2
   else
@@ -287,7 +287,13 @@ fi
 # still pending", which is what made it re-run a previous acknowledgement in a
 # loop. The branch can act on nothing outside its grant anyway, so for that
 # actor the guard stays silent about queued rows.
-if "$queue_pending"; then
+if [ "${FM_SESSIONSTART_COMPACT_LOCK_METADATA:-0}" = 1 ]; then
+  if "$queue_pending"; then
+    printf 'Pending main-session wake rows existed at digest render time.\n' >&2
+  elif "$queue_branch_held"; then
+    printf 'Branch-reserved wake rows existed at digest render time.\n' >&2
+  fi
+elif "$queue_pending"; then
   if [ "$READ_ONLY" -eq 1 ]; then
     echo "WARNING: queued wakes pending - left untouched because this session lacks verified fleet-lock ownership." >&2
   elif [ "$GUARD_ACTOR" != branch ]; then

@@ -105,7 +105,7 @@ if (isMain && process.argv[2] === "--probe-lock") {
       : ["ignore", "pipe", "ignore"],
   });
   child.stdio[4]?.on("data", (chunk) => {
-    lockStatus = (lockStatus + chunk.toString()).slice(0, 128);
+    lockStatus = (lockStatus + chunk.toString()).slice(0, 192);
   });
   child.stdout.on("data", (chunk) => {
     outputBytes += chunk.length;

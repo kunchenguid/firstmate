@@ -14,8 +14,9 @@ import {
 let guardFollowupActive = false;
 
 type LockOwnership = "owned" | "missing" | "other";
-type CompactRefreshState = {
-  version: 4;
+type CompactDigestFacts = { tanglePresent: boolean; queuedWork: boolean };
+type CompactRefreshState = CompactDigestFacts & {
+  version: 5;
   raw: string;
   agentsFingerprint?: string;
   agentsBlock?: boolean;
@@ -191,8 +192,8 @@ const sessionstartRetireTimeoutMs = 1000;
 // lets only the matching session id claim one persistent provider prerequisite.
 type SessionstartSource = "startup" | "clear" | "resume" | "fork" | "compact";
 type SessionstartResult =
-  | { kind: "ready"; raw: string; agentsFingerprint?: string; agentsBlock?: boolean; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict }
-  | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: CompactLockVerdict }
+  | { kind: "ready"; raw: string; agentsFingerprint?: string; agentsBlock?: boolean; observedBytes: number; hardTruncated: boolean; lockVerdict?: CompactLockVerdict; facts?: CompactDigestFacts }
+  | { kind: "empty" | "failed"; observedBytes: number; lockVerdict?: CompactLockVerdict; facts?: CompactDigestFacts }
   | { kind: "ineligible" | "cancelled" };
 type SessionstartMessage = {
   customType: "firstmate-sessionstart-nudge";
@@ -463,17 +464,21 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         return;
       }
       const raw = retainedDigest();
-      const [verdictLine, fingerprintLine] = lockStatus.split("\n");
+      const [verdictLine, ...metadata] = lockStatus.split("\n");
+      const factLine = metadata.find((line) => line.startsWith("facts "));
+      const parsedFacts = /^facts tangle=([01]) queued=([01])$/.exec(factLine ?? "");
+      const facts = { tanglePresent: parsedFacts?.[1] === "1", queuedWork: parsedFacts?.[2] === "1" };
+      const fingerprintLine = metadata.find((line) => line.startsWith("agents ")) ?? "";
       const verdict = verdictLine + "\n";
       const lockVerdict = compactLockVerdict(verdict);
       const agentsMetadata = /^agents (sha256:[0-9a-f]{64})( block)?$/.exec(fingerprintLine);
       const agentsFingerprint = agentsMetadata?.[1];
       if (code !== 0) {
-        settle({ kind: "failed", observedBytes, lockVerdict });
+        settle({ kind: "failed", observedBytes, lockVerdict, facts });
         return;
       }
       if (!raw) {
-        settle({ kind: "empty", observedBytes, lockVerdict });
+        settle({ kind: "empty", observedBytes, lockVerdict, facts });
         return;
       }
       settle({
@@ -481,6 +486,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
         raw: truncated ? `${raw}${sessionstartTruncatedMarker}` : raw,
         observedBytes,
         lockVerdict,
+        facts,
         agentsFingerprint,
         agentsBlock: Boolean(agentsMetadata?.[2]),
         hardTruncated: truncated,
@@ -507,7 +513,7 @@ function runSessionstartHook(generation: SessionstartGeneration): Promise<Sessio
     });
     if (!supervised) {
       child.stdio[4]?.on("data", (chunk: Buffer) => {
-        lockStatus = (lockStatus + chunk.toString()).slice(0, 128);
+        lockStatus = (lockStatus + chunk.toString()).slice(0, 192);
       });
     }
     if (supervised) {
@@ -704,15 +710,17 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
     if (entry?.type !== "custom" || entry.customType !== compactRefreshStateType) continue;
     const data = entry.data as (Partial<Omit<CompactRefreshState, "version">> & { version?: unknown }) | undefined;
     if (
-      (data?.version === 1 || data?.version === 2 || data?.version === 3 || data?.version === 4) && typeof data.raw === "string" &&
+      (data?.version === 1 || data?.version === 2 || data?.version === 3 || data?.version === 4 || data?.version === 5) && typeof data.raw === "string" &&
       Number.isFinite(data.observedBytes) && typeof data.hardTruncated === "boolean" &&
       Number.isFinite(data.reserveTokens) && Number.isFinite(data.keepRecentTokens)
     ) {
       const verdict: unknown = data.lockVerdict;
       compactRefresh = {
         ...data as CompactRefreshState,
-        version: 4,
-        raw: data.version === 4 && data.agentsBlock === true ? data.raw : "",
+        version: 5,
+        tanglePresent: data.version === 5 && data.tanglePresent === true,
+        queuedWork: data.version === 5 && data.queuedWork === true,
+        raw: data.version === 5 && data.agentsBlock === true ? data.raw : "",
         lockVerdict: verdict === "owned" ? "owned" : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
@@ -962,7 +970,9 @@ export default function (pi: ExtensionAPI) {
     const agentsFingerprint = result.kind === "ready" ? result.agentsFingerprint : undefined;
     const raw = result.kind === "ready" && agentsFingerprint ? result.raw : "";
     const refresh: CompactRefreshState = {
-      version: 4,
+      version: 5,
+      tanglePresent: result.facts?.tanglePresent ?? false,
+      queuedWork: result.facts?.queuedWork ?? false,
       raw,
       agentsFingerprint: raw ? agentsFingerprint : undefined,
       agentsBlock: result.kind === "ready" && result.agentsBlock,
@@ -1029,9 +1039,9 @@ export default function (pi: ExtensionAPI) {
     const verdict = await probeCompactLock();
     if (rendered !== compactRefresh) return undefined;
     let instructionEnd = 0;
-    if (compactRefresh.raw) {
-      const refresh = compactRefresh;
-      const bytes = refresh.version === 4 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
+    let refresh = rendered;
+    if (refresh.raw) {
+      const bytes = refresh.version === 5 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
       if (compactRefresh !== refresh) return undefined;
       const fingerprint = bytes && "sha256:" + createHash("sha256").update(bytes).digest("hex");
       const marker = "Apply it as the current Firstmate instruction contract.\n\n";
@@ -1043,16 +1053,17 @@ export default function (pi: ExtensionAPI) {
       }
       if (!fingerprint || refresh.agentsFingerprint !== fingerprint ||
           instructionEnd === 0) {
-        compactRefresh = { ...refresh, raw: "" };
+        refresh = { ...refresh, raw: "" };
         instructionEnd = 0;
       }
     }
-    const refresh = compactRefresh;
-    const tangle = /^TANGLE: At digest render time the primary checkout was on feature branch /m.test(rendered.raw);
-    const tangleGuidance = !tangle ? "" : verdict === "owned"
+    const tangleGuidance = !rendered.tanglePresent ? "" : verdict === "owned"
       ? "Recheck the primary checkout and obtain current guarded repair guidance if the tangle persists.\n\n"
       : "Do not mutate the primary checkout. Leave worktree repair to a verified fleet-lock holder.\n\n";
-    const header = compactRefreshPrefix + compactLockInstruction(verdict) + tangleGuidance;
+    const queueGuidance = !rendered.queuedWork ? "" : verdict === "owned"
+      ? "Recheck pending main-session wakes and present current rows with bin/fm-wake-drain.sh.\n\n"
+      : "Do not drain or acknowledge wakes. Leave pending wake work to a verified fleet-lock holder.\n\n";
+    const header = compactRefreshPrefix + compactLockInstruction(verdict) + tangleGuidance + queueGuidance;
     const pointer = header + compactRefreshPointerBody;
     const full = fullCompactRefresh(refresh, header);
     const fullRequestBytes = full === undefined ? Infinity : requestBytes(full);

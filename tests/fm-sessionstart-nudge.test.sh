@@ -1700,7 +1700,7 @@ writeFileSync(watcherTask, "window=firstmate:fm-task\nkind=ship\n");
 writeFileSync(lateTimeout, "");
 const late = spawnSync(runner, ["--source", "compact", "--pi-prerequisite"], { encoding: "utf8" });
 unlinkSync(lateTimeout);
-if (late.status !== 124 || !late.stdout.includes("late timeout reached") ||
+if (late.status !== 124 || !late.stdout.includes("CURRENT AGENTS.md") ||
     !late.stdout.includes("SESSION START - ")) {
   throw new Error(`full Pi compact digest did not time out after the wake stage: ${late.status} ${late.stderr} ${late.stdout.slice(-2400)}`);
 }
@@ -1727,7 +1727,8 @@ const ownedEntry = first.entries.at(-1);
 if (ownedEntry?.data.lockVerdict !== "owned" ||
     !ownedEntry.data.raw.includes("SESSION START - ") || !ownedEntry.data.raw.includes("AGENTS_REVISION=B") ||
     !ownedEntry.data.raw.includes("ROLE_REPORT_FIXTURE") || ownedEntry.data.raw.includes("READ-ONLY SESSION") ||
-    await providerRequest(first, exact) !== tight) {
+    !ownedEntry.data.queuedWork ||
+    !(await providerRequest(first, contextCtx))?.includes("present current rows with bin/fm-wake-drain.sh")) {
   throw new Error("successful owned refresh inferred a refusal from quoted digest prose");
 }
 assertWakesPending();
@@ -1757,6 +1758,7 @@ if (ordinaryDrain.status !== 0 || unexpectedDrainStderr || !["check: wake retain
     .every((record) => ordinaryDrain.stdout.includes(record))) {
   throw new Error(`ordinary drain lost pending records: ${ordinaryDrain.error ?? ordinaryDrain.stderr}\n${ordinaryDrain.stdout}`);
 }
+unlinkSync(`${stateDir}/.wake-queue`);
 const roomyCtx = { ...contextCtx, model: { ...contextCtx.model, contextWindow: 1000000 } };
 const revisionBRefresh = await providerRequest(first, roomyCtx);
 if (!revisionBRefresh?.includes("AGENTS_REVISION=B")) throw new Error("revision B never reached the model");
@@ -2195,36 +2197,50 @@ if (process.argv[2] === "--probe-lock") {
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture");
   git("branch", "-M", "main");
   git("checkout", "-b", "tangle-fixture");
-  const renderTangle = (lock, readOnly) => {
-    writeFileSync(fleetLock, lock);
-    const rendered = spawnSync(`${home}/bin/fm-guard.real`, [], {
-      encoding: "utf8", env: { ...process.env, FM_GUARD_READ_ONLY: readOnly,
-        FM_SUPERVISION_MODEL: "persistent", FM_SESSIONSTART_COMPACT_LOCK_METADATA: "1" },
-    });
-    const diagnostic = rendered.stderr.split("\n").find((line) => line.startsWith("TANGLE:"));
-    if (!diagnostic?.includes("Its current state requires rechecking.") ||
-        /git -C .*checkout|leave restore work|Restore the primary/.test(rendered.stderr)) {
-      throw new Error(`compact guard produced historical authority: ${rendered.stderr}`);
-    }
-    return diagnostic;
-  };
+  const queuePath = `${stateDir}/.wake-queue`;
+  const pendingRow = "100\t8\tcheck\tcompact-work\tcheck: work remains pending\n";
+  writeFileSync(queuePath, pendingRow);
   const foreignLock = `${competitor.pid}\n`;
-  const owningDiagnostic = renderTangle(verifiedLock, "0");
-  const refusedDiagnostic = renderTangle(foreignLock, "1");
-  if (owningDiagnostic !== refusedDiagnostic) throw new Error("tangle diagnostic depends on historical ownership");
-  for (const [diagnostic, lock, expected, forbidden] of [
-    [owningDiagnostic, foreignLock, "Leave worktree repair to a verified fleet-lock holder.", "obtain current guarded repair guidance"],
-    [refusedDiagnostic, verifiedLock, "obtain current guarded repair guidance", "Leave worktree repair to a verified fleet-lock holder."],
+  const ownedRepair = "obtain current guarded repair guidance";
+  const refusedRepair = "Leave worktree repair to a verified fleet-lock holder.";
+  const ownedWake = "present current rows with bin/fm-wake-drain.sh";
+  const refusedWake = "Do not drain or acknowledge wakes.";
+  const forbiddenRaw = /lock acquired:|Lock ownership is re-verified|READ-ONLY SESSION|another live firstmate session holds the lock|git -C .*checkout|leave restore work|Restore the primary|wake-drain\.sh|before anything else|Queued wakes ARE still drained|do not drain them|WATCHER.*repair/i;
+  for (const [renderLock, renderVerdict, freshLock, required, forbidden] of [
+    [verifiedLock, "owned", foreignLock, [refusedRepair, refusedWake], [ownedRepair, ownedWake]],
+    [foreignLock, "read-only", verifiedLock, [ownedRepair, ownedWake], [refusedRepair, refusedWake]],
   ]) {
-    const saved = { ...ownedEntry, data: { ...ownedEntry.data, raw: `${currentInstructionBlock()}${diagnostic}\n`, hardTruncated: false } };
+    writeFileSync(fleetLock, renderLock);
+    await first.handlers.get("session_compact")({}, sessionCtx);
+    const saved = first.entries.at(-1);
+    if (saved?.data.lockVerdict !== renderVerdict || !saved.data.tanglePresent || !saved.data.queuedWork ||
+        !saved.data.raw.includes("TANGLE: At digest render time") || forbiddenRaw.test(saved.data.raw) ||
+        readFileSync(queuePath, "utf8") !== pendingRow) {
+      throw new Error(`compact prerequisite lost neutral durable facts: ${saved?.data.raw.slice(0, 1800)}`);
+    }
     await navigate(() => [...branch, { type: "compaction" }, saved]);
-    writeFileSync(fleetLock, lock);
-    const delivered = await providerRequest(restored, staleFullCtx);
-    if (!delivered?.includes(diagnostic) || !delivered.includes(expected) ||
-        delivered.includes(forbidden) || delivered.includes("git -C")) {
-      throw new Error(`restored tangle contradicted fresh ownership: ${delivered}`);
+    writeFileSync(fleetLock, freshLock);
+    const assertGuidance = (delivered) => {
+      if (!required.every((text) => delivered?.includes(text)) ||
+          forbidden.some((text) => delivered?.includes(text))) {
+        throw new Error(`restored digest contradicted fresh ownership: ${delivered}`);
+      }
+    };
+    assertGuidance(await providerRequest(restored, staleFullCtx));
+    writeFileSync(agentsFile, "AGENTS_REVISION=C\n");
+    try {
+      for (let turn = 0; turn < 2; turn += 1) {
+        const pointer = await providerRequest(restored, staleFullCtx);
+        assertGuidance(pointer);
+        if (!pointer?.includes("POST-COMPACTION REFRESH OMITTED") || pointer.includes("AGENTS_REVISION=B")) {
+          throw new Error("stale instruction refresh did not use the pointer");
+        }
+      }
+    } finally {
+      writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
     }
   }
+  unlinkSync(queuePath);
   git("checkout", "main");
   writeFileSync(fleetLock, foreignLock);
 } finally {
