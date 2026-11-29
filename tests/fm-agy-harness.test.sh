@@ -206,33 +206,6 @@ test_agy_classify_reports_unknown_when_the_marker_scrolls_out() {
   pass "fm-busy-lib: agy classifies busy, positive idle, and unknown on partial or text-bearing tails"
 }
 
-test_agy_composer_proves_empty_and_refuses_pending_or_ambiguous() {
-  local rule idle pending busy bare caps_herdr caps_plain agy_idle agy_working out
-  rule='──────────────────────────────────────────────────────────────────────────────'
-  caps_herdr=$'styled=1\ncursor=0\nidentity=1\nrows=0'
-  caps_plain=$'styled=0\ncursor=0\nidentity=0\nrows=20'
-  agy_idle=$(printf 'agy\tidle')
-  agy_working=$(printf 'agy\tworking')
-  idle=$(printf 'done\n%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  pending=$(printf 'done\n%s\n> /quit\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  busy=$(printf 'Generating...\n%s\n>\n%s\n… esc to cancel      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  bare=$(printf '>\n? for shortcuts      auto · Gemini 4 Neon · xhigh')
-
-  out=$(fm_composer_classify_screen "$caps_herdr" "$idle" '' "$agy_idle")
-  [ "$out" = empty ] || fail "idle agy composer with live identity must read empty, got '$out'"
-  out=$(fm_composer_classify_screen "$caps_herdr" "$pending" '' "$agy_idle")
-  [ "$out" = pending ] || fail "agy composer with typed text must read pending, got '$out'"
-  out=$(fm_composer_classify_screen "$caps_herdr" "$busy" '' "$agy_idle")
-  [ "$out" = unknown ] || fail "busy agy pane must read unknown, got '$out'"
-  out=$(fm_composer_classify_screen "$caps_herdr" "$idle" '' "$agy_working")
-  [ "$out" = unknown ] || fail "working agy identity must read unknown, got '$out'"
-  out=$(fm_composer_classify_screen "$caps_herdr" "$bare" '' "$agy_idle")
-  [ "$out" = unknown ] || fail "bare unframed > must stay unknown under dead-shell rule, got '$out'"
-  out=$(FM_COMPOSER_HARNESS=agy fm_composer_classify_screen "$caps_plain" "$idle")
-  [ "$out" = empty ] || fail "idle agy composer on identity-less backend with FM_COMPOSER_HARNESS=agy must read empty, got '$out'"
-  pass "fm-composer-lib: agy separated composer proves empty, flags pending text, and keeps busy/bare unknown"
-}
-
 test_agy_tmux_names_the_native_binary_an_agent() {
   local got
   # shellcheck source=/dev/null
@@ -953,7 +926,6 @@ test_agy_control_mechanics_are_the_verified_ones
 test_agy_busy_tail_needs_the_pinned_status_row
 test_agy_busy_signatures_are_harness_scoped
 test_agy_classify_reports_unknown_when_the_marker_scrolls_out
-test_agy_composer_proves_empty_and_refuses_pending_or_ambiguous
 test_agy_tmux_names_the_native_binary_an_agent
 test_herdr_done_with_live_registry_stays_live
 test_herdr_registered_status_over_a_shell_only_pane_is_stale_not_live

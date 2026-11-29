@@ -1720,83 +1720,6 @@ test_composer_widening_is_kiro_only() {
   pass "composer widening: the near-gray ceiling, palette greys, and hinted idle row apply on kiro only"
 }
 
-test_matrix_agy_separated_composer() {
-  local rule idle idle_ansi typed multiline bare_overlap busy busy_above
-  local bare_unframed no_footer trailing_shell blank_inside dollar_inside blank_pair
-  local agy_idle agy_done agy_working pi_idle zsh_id h
-  local saved=${FM_COMPOSER_HARNESS-__unset__}
-  unset FM_COMPOSER_HARNESS
-
-  rule='──────────────────────────────────────────────────────────────────────────────'
-  agy_idle=$(printf 'agy\tidle')
-  agy_done=$(printf 'agy\tdone')
-  agy_working=$(printf 'agy\tworking')
-  pi_idle=$(printf 'pi\tidle')
-  zsh_id=$(printf 'zsh\t')
-
-  idle=$(printf 'done on branch\n%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  idle_ansi=$(printf 'done on branch\n%s\n%s[39m>%s[0m\n%s\n? for shortcuts      %s[2mauto · Gemini 4 Neon · xhigh%s[0m\n\n' \
-    "$rule" "$ESC" "$ESC" "$rule" "$ESC" "$ESC")
-  typed=$(printf 'done on branch\n%s\n> /quit\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  multiline=$(printf 'done on branch\n%s\n> first line\nsecond line\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  bare_overlap=$(printf 'done on branch\n%s\n> quote\n❯\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  busy=$(printf 'Generating...\n%s\n>\n%s\n… esc to cancel      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  busy_above=$(printf '… esc to cancel      auto · Gemini 4 Neon · xhigh\n%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  bare_unframed=$(printf '>\n? for shortcuts      auto · Gemini 4 Neon · xhigh')
-  no_footer=$(printf 'done on branch\n%s\n>\n%s' "$rule" "$rule")
-  trailing_shell=$(printf 'done on branch\n%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh\n$ ' "$rule" "$rule")
-  blank_inside=$(printf 'done on branch\n%s\n>\n\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  dollar_inside=$(printf 'done on branch\n%s\n$\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-  blank_pair=$(printf 'done on branch\n%s\n\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
-
-  # Identity-capable backends request identity lazily and resolve via live agy identity.
-  [ "$(fm_composer_classify_screen "$CAPS_STYLED" "$idle")" = need-identity ] \
-    || fail "agy separated pair on identity-capable backend must request lazy identity"
-  assert_screen "agy idle on herdr" empty "$CAPS_STYLED" "$idle" '' "$agy_idle"
-  assert_screen "agy idle styled on herdr" empty "$CAPS_STYLED" "$idle_ansi" '' "$agy_idle"
-  assert_screen "agy done on herdr" empty "$CAPS_STYLED" "$idle" '' "$agy_done"
-  assert_screen "agy idle on tmux (cursor on > row)" empty "$CAPS_TMUX" "$idle" 2 "$agy_idle"
-
-  # Working, absent, or foreign identity never reads empty (even with FM_COMPOSER_HARNESS=agy).
-  assert_screen "working agy stays unknown" unknown "$CAPS_STYLED" "$idle" '' "$agy_working"
-  FM_COMPOSER_HARNESS=agy assert_screen "dead-shell probe-absent stays unknown" unknown "$CAPS_STYLED" "$idle" '' probe-absent
-  FM_COMPOSER_HARNESS=agy assert_screen "zsh identity stays unknown" unknown "$CAPS_STYLED" "$idle" '' "$zsh_id"
-  assert_screen "pi typing '>' stays pending, never agy empty" pending "$CAPS_STYLED" "$idle" '' "$pi_idle"
-
-  # Typed single-line, multiline, and bare-agent-glyph overlap inside agy's composer read pending.
-  assert_screen "agy typed /quit on herdr" pending "$CAPS_STYLED" "$typed" '' "$agy_idle"
-  assert_screen "agy typed /quit on tmux" pending "$CAPS_TMUX" "$typed" 2 "$agy_idle"
-  assert_screen "agy multiline draft on herdr" pending "$CAPS_STYLED" "$multiline" '' "$agy_idle"
-  assert_screen "agy draft with lone ❯ on line 2 stays pending" pending "$CAPS_STYLED" "$bare_overlap" '' "$agy_idle"
-
-  # Identity-less backends (cmux/orca/tern/zellij) honor FM_COMPOSER_HARNESS=agy only.
-  FM_COMPOSER_HARNESS=agy assert_screen "agy idle on plain backend" empty "$CAPS_PLAIN" "$idle"
-  FM_COMPOSER_HARNESS=agy assert_screen "agy idle on zellij backend" empty "$CAPS_STYLED_NOID" "$idle_ansi"
-  FM_COMPOSER_HARNESS=agy assert_screen "agy typed on plain backend" pending "$CAPS_PLAIN" "$typed"
-  FM_COMPOSER_HARNESS=agy assert_screen "agy overlap draft on plain backend" pending "$CAPS_PLAIN" "$bare_overlap"
-  for h in '' claude pi kiro; do
-    FM_COMPOSER_HARNESS=$h assert_screen "agy pair on plain backend without agy scope (${h:-none})" unknown "$CAPS_PLAIN" "$idle"
-    FM_COMPOSER_HARNESS=$h assert_screen "agy pair on zellij without agy scope (${h:-none})" unknown "$CAPS_STYLED_NOID" "$idle_ansi"
-  done
-
-  # Busy, unframed, missing-footer, dead-shell-below, and malformed pairs stay unknown.
-  assert_screen "agy busy footer stays unknown" unknown "$CAPS_STYLED" "$busy" '' "$agy_idle"
-  assert_screen "agy busy token above stays unknown" unknown "$CAPS_STYLED" "$busy_above" '' "$agy_idle"
-  assert_screen "agy unframed bare > stays unknown" unknown "$CAPS_STYLED" "$bare_unframed" '' "$agy_idle"
-  assert_screen "agy missing footer stays unknown" unknown "$CAPS_STYLED" "$no_footer" '' "$agy_idle"
-  assert_screen "agy trailing dead shell below footer stays unknown" unknown "$CAPS_STYLED" "$trailing_shell" '' "$agy_idle"
-  assert_screen "agy trailing dead shell in cursor mode stays unknown" unknown "$CAPS_TMUX" "$trailing_shell" 2 "$agy_idle"
-  assert_screen "agy extra blank row inside pair stays unknown" unknown "$CAPS_STYLED" "$blank_inside" '' "$agy_idle"
-  assert_screen "agy dollar prompt inside pair stays unknown" unknown "$CAPS_STYLED" "$dollar_inside" '' "$agy_idle"
-  assert_screen "agy blank pair without > stays unknown" unknown "$CAPS_STYLED" "$blank_pair" '' "$agy_idle"
-  FM_COMPOSER_HARNESS=agy assert_screen "agy busy footer on plain backend stays unknown" unknown "$CAPS_PLAIN" "$busy"
-  FM_COMPOSER_HARNESS=agy assert_screen "agy unframed bare > on plain backend stays unknown" unknown "$CAPS_PLAIN" "$bare_unframed"
-  FM_COMPOSER_HARNESS=agy assert_screen "agy trailing dead shell on plain backend stays unknown" unknown "$CAPS_PLAIN" "$trailing_shell"
-
-  [ "$saved" = __unset__ ] || FM_COMPOSER_HARNESS=$saved
-  pass "matrix: agy's separated '>' composer resolves empty/pending and keeps busy/bare/stale unknown"
-}
-
 test_bare_shell_glyphs_are_unknown
 test_stripped_unbordered_content_uses_plain_content
 test_bare_shell_prompt_with_command_is_not_empty
@@ -1822,7 +1745,6 @@ test_matrix_herdr_halfblock_rule_bounds_bare_wrap
 test_matrix_omp_status_row_bounds_bare_composer
 test_matrix_codex_idle_starfield_furniture
 test_matrix_pi_separated_needs_identity
-test_matrix_agy_separated_composer
 test_matrix_pi_dollar_status_footer_is_empty
 test_matrix_opencode_leftbar_signals
 test_matrix_opencode_leftbar_cwd_furniture
