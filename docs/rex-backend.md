@@ -46,6 +46,7 @@ Otherwise, and always for a secondmate's own home, the tab opens in one session 
 Firstmate records that session's id in `state/.home-rex-session` when it creates or adopts it.
 Later spawns use the recorded session while it is live, whatever its label, because Rex's startup hook can lead a worker to rename it.
 A recorded session that is gone counts as no session, so the next spawn creates one and records the new id.
+That holds even when an older session with the home label is still live: the new session is created anyway, and the older one is not retired.
 A home with no record yet, such as one that predates the record, falls back to the label lookup once and records the session it finds or creates.
 Firstmate places a new local secondmate session immediately after the resolved launcher session.
 It moves a respawned secondmate tab in an adopted session to the first position ahead of its crews.

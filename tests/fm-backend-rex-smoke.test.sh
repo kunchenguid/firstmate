@@ -117,6 +117,28 @@ fm_backend_rex_create_task_in_session "session:00000000-0000-7000-8000-000000000
 [ "$?" = 2 ] || fail "create_task_in_session on a session that does not exist must return 2"
 pass "real rex: relaunch reclaim opens a tab in the exact session, and a gone session returns 2 creating nothing"
 
+# --- the per-home session survives a rename ------------------------------------
+
+SAVED_HOME_LABEL=$(declare -f fm_backend_rex_home_label)
+fm_backend_rex_home_label() { printf 'fm-test-home-%s' "$$"; }
+HOME_LABEL=$(fm_backend_rex_home_label)
+RECORD="$STATE/.home-rex-session"
+HOME_TRIPLE=$(fm_backend_rex_create_task fm-test-home-one "$WORK") || fail "per-home create_task failed"
+read -r HOME_SID _ <<<"$HOME_TRIPLE"
+[ "$HOME_SID" != "$SMOKE_SID" ] || fail "outside a launcher the task must open in a per-home session, not the test's own"
+[ "$(cat "$RECORD" 2>/dev/null)" = "$HOME_SID" ] || fail "the per-home session id must be recorded, got '$(cat "$RECORD" 2>/dev/null)'"
+RENAMED_LABEL="fm-test-renamed-$$"
+rex_test_cli session rename "$HOME_SID" "$RENAMED_LABEL" >/dev/null || fail "could not rename the per-home session"
+[ "$(fm_backend_rex_session_view "$HOME_SID" | jq -r '.label')" = "$RENAMED_LABEL" ] || fail "the rename did not take effect"
+HOME_TRIPLE2=$(fm_backend_rex_create_task fm-test-home-two "$WORK") || fail "create_task after the rename failed"
+read -r HOME_SID2 _ <<<"$HOME_TRIPLE2"
+[ "$HOME_SID2" = "$HOME_SID" ] || fail "the second task must open in the renamed per-home session $HOME_SID, got $HOME_SID2"
+[ "$(rex_test_cli ls --json | jq --arg a "$HOME_LABEL" --arg b "$RENAMED_LABEL" '[.sessions[] | select(.label == $a or .label == $b)] | length')" = 1 ] \
+  || fail "exactly one per-home session must exist after the second spawn"
+[ "$(fm_backend_rex_session_view "$HOME_SID" | jq '.windows | length')" = 2 ] || fail "the renamed session must hold both task tabs"
+eval "$SAVED_HOME_LABEL"
+pass "real rex: a renamed per-home session is found by its recorded id and reused by the next spawn"
+
 rex_test_assert_isolated
 
 # --- server stop, passive recovery, and reclaim after session loss -------------
