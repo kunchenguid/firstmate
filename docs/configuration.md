@@ -854,6 +854,14 @@ Following a PR grants no ownership or authority to change it.
 Removing a follow stops only its direct notifications, not any task's existing monitoring.
 Removing the flag stops follow observation without deleting requests.
 
+### Session-local PR readiness watch
+
+When asked to report whether a PR or a task's PR becomes ready or merged, start [`fm-pr-follow.sh watch`](../bin/fm-pr-follow.sh) in the requesting session's managed background-job facility and arrange delivery on `WATCH` output.
+This path works in a read-only session without enabling persistent follows or using the fleet wake queue.
+Use the exact PR URL if known, or supply the task and its repository and branch if its records may be cleaned up.
+Keep the job alive in the requesting session until the requested outcome, and report that delivery ends if the session or job stops.
+The command's `watch --help` owns the readiness definition, lookup order, outputs, and flags.
+
 ## PR health monitor (config/pr-health-monitor)
 
 The optional local, gitignored `config/pr-health-monitor` presence flag opts this home into a mechanical monitor of the pull requests it owns.

@@ -22,7 +22,7 @@
 # watcher wakes on a drop only after it saw the car on the train.
 # --snapshot uses the same validated GitHub/GitLab reads for explicit follows
 # (bin/fm-pr-follow.sh), returning forge JSON instead of a task wake line.
-# It requires config/pr-follow and returns 3 when the read is unavailable.
+# The read-only snapshot writes nothing and returns 3 when the read is unavailable.
 set -u
 LC_ALL=C
 export LC_ALL
@@ -37,7 +37,6 @@ poll_home=${FM_HOME:-${FM_ROOT_OVERRIDE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/..
 snapshot=0
 if [ "$#" -eq 6 ] && { [ "$1" = --validated ] || [ "$1" = --baseline ] || [ "$1" = --snapshot ]; }; then
   if [ "$1" = --snapshot ]; then
-    [ -e "${FM_CONFIG_OVERRIDE:-$poll_home/config}/pr-follow" ] || exit 3
     snapshot=1
     unknown=3
   fi
@@ -101,7 +100,7 @@ case "$provider" in
     esac
     [ "$url" = "https://$host/$owner/$repo/pull/$number" ] || exit 0
     if [ "$snapshot" = 1 ]; then
-      GH_HOST=$host gh pr view "$url" --json state,headRefOid,statusCheckRollup,reviewDecision 2>/dev/null || exit 3
+      GH_HOST=$host gh pr view "$url" --json state,isDraft,headRefOid,statusCheckRollup,reviewDecision,mergedAt,mergeCommit 2>/dev/null || exit 3
       exit 0
     fi
     if [ "$degraded_enabled" != 1 ]; then

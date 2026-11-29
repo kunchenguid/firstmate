@@ -1,7 +1,7 @@
 ---
 name: process-event-sources
 description: >-
-  Load before arming a long-polling source firstmate owns, before registering a deterministic condition->action watch, on any `procevent <adapter> <source-id> <sequence>` check wake, and on any `process-event source stranded` or `process-event source failed to start` check wake.
+  Load before arming a long-polling source firstmate owns, before registering a deterministic condition->action watch, for requests to report PR readiness or merge, on any `procevent <adapter> <source-id> <sequence>` check wake, and on any `process-event source stranded` or `process-event source failed to start` check wake.
 user-invocable: false
 metadata:
   internal: true
@@ -15,6 +15,8 @@ The runner exists so a blocking external process never holds firstmate's convers
 Firstmate registers a source, keeps working, and is woken when that process completes.
 
 ## Arming a source
+
+For an explicit request to report PR readiness or merge, use the [session-local PR readiness watch](../../../docs/configuration.md#session-local-pr-readiness-watch) instead of registering a fleet process source.
 
 Use the adapter, not the generic runner, for a real source.
 Before either Lavish arm form below, open the artifact with `lavish-axi` so its saved session can route the listener; the [operating contract](../../../docs/configuration.md#process-to-event-sources-stateprocevent) owns the prerequisite and refusal boundary.

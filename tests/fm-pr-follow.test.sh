@@ -229,3 +229,151 @@ rm "$home/data/pr-follows.json"
 ln -s "$TMP_ROOT/safe.json" "$home/data/pr-follows.json"
 if follow add "$url" --requested 'Follow this' > "$TMP_ROOT/out" 2>&1; then fail 'symlinked follow store accepted'; fi
 pass 'enrollment requires explicit request, canonical URL, and a safe durable record'
+
+# The session-local watch must work even with persistent following disabled,
+# and never write to a home the session does not own.
+watch_home="$TMP_ROOT/read-only-home"
+mkdir -p "$watch_home/state" "$watch_home/data" "$watch_home/config"
+printf 'other-owner\n' > "$watch_home/state/.lock"
+export FM_WATCH_FIXTURES="$TMP_ROOT/watch-fixtures" FM_WATCH_STEP="$TMP_ROOT/watch-step"
+mkdir "$FM_WATCH_FIXTURES"
+cat > "$TMP_ROOT/tools/gh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+step=$(< "$FM_WATCH_STEP")
+case "$1 $2" in
+  'pr list')
+    [ "$*" = 'pr list --repo github.com/example/project --head fixes/retired --state all --limit 100 --json url,headRefName' ] || exit 2
+    printf '[{"url":"https://github.com/example/project/pull/17","headRefName":"fixes/retired"}]\n'
+    ;;
+  'pr view')
+    [ "$3" = "https://github.com/example/project/pull/17" ] || exit 2
+    cat "$FM_WATCH_FIXTURES/$step.json"
+    ;;
+  *) exit 2 ;;
+esac
+SH
+cat > "$TMP_ROOT/tools/sleep" <<'SH'
+#!/usr/bin/env bash
+set -eu
+step=$(< "$FM_WATCH_STEP")
+next=$((step + 1))
+[ "$next" -lt "$FM_WATCH_MAX_STEPS" ] || exit 42
+if [ "$step" = 0 ] && [ "${FM_WATCH_APPEND:-0}" = 1 ]; then
+  printf '%s\n' 'blocked [at=1]: dependency unavailable' 'working: resumed' \
+    'needs-decision [key=route]: pick a route' 'failed: worker exited' \
+    'paused: parked on review' >> "$FM_HOME/state/ship.status"
+fi
+printf '%s\n' "$next" > "$FM_WATCH_STEP"
+SH
+chmod +x "$TMP_ROOT/tools/sleep"
+watch() {
+  printf '0\n' > "$FM_WATCH_STEP"
+  FM_HOME="$watch_home" FM_STATE_OVERRIDE="$watch_home/state" FM_CONFIG_OVERRIDE="$watch_home/config" \
+    FM_DATA_OVERRIDE="$watch_home/data" FM_WATCH_MAX_STEPS=10 follow watch --interval 1 --error-after 2 "$@"
+}
+watch_fixture() {
+  jq -n --arg state "$2" --argjson draft "$3" --argjson checks "$4" \
+    '{state:$state,isDraft:$draft,statusCheckRollup:$checks,
+      headRefOid:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      mergedAt:"2026-01-01T00:00:00Z",mergeCommit:{oid:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}' \
+    > "$FM_WATCH_FIXTURES/$1.json"
+}
+watched=https://github.com/example/project/pull/17
+ready='[{"name":"build","status":"COMPLETED","conclusion":"SUCCESS"},{"context":"lint","state":"SUCCESS"}]'
+merged="WATCH MERGED $watched at=2026-01-01T00:00:00Z commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+green="WATCH READY $watched head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+watch_fixture 0 MERGED false '[]'
+assert_equals "$merged" "$(watch "$watched")" 'already merged on first poll'
+assert_equals 0 "$(< "$FM_WATCH_STEP")" 'already merged watch slept'
+watch_fixture 0 OPEN false "$ready"
+watch_fixture 1 OPEN false "$ready"
+watch_fixture 2 MERGED false '[]'
+assert_equals "$green"$'\n'"$merged" "$(watch "$watched")" 'already ready or repeated reports'
+pass 'watch reports already-merged and already-ready immediately, and does not repeat ready'
+
+watch_fixture 0 OPEN true "$ready"
+watch_fixture 1 OPEN false '[]'
+watch_fixture 2 OPEN false '[{"context":"lint","state":"PENDING"}]'
+watch_fixture 3 OPEN false '[{"name":"build","status":"COMPLETED","conclusion":"ACTION_REQUIRED"},{"context":"lint","state":"PENDING"}]'
+watch_fixture 4 OPEN false "$ready"
+watch_fixture 5 CLOSED false '[]'
+red="WATCH CHECK-FAILED $watched head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa build:ACTION_REQUIRED"
+assert_equals "$red"$'\n'"$green"$'\n'"WATCH CLOSED $watched" "$(watch "$watched")" 'draft, zero checks, pending, failed, ready and closed'
+pass 'watch waits for all checks, reports failure separately, and terminates on unmerged closure'
+
+watch_fixture 0 MERGED false '[]'
+assert_equals "$merged" "$(watch --task retired --repo https://github.com/example/project --branch fixes/retired)" 'deleted task records hide its merged PR'
+printf 'done: PR %s checks green\npaused: parked on review\n' "$watched" > "$watch_home/state/ship.status"
+watch_fixture 0 OPEN false "$ready"
+watch_fixture 1 MERGED false '[]'
+task_results=$green$'\nWATCH TASK blocked [at=1]: dependency unavailable\nWATCH TASK needs-decision [key=route]: pick a route\nWATCH TASK failed: worker exited\n'$merged
+assert_equals "$task_results" "$(FM_WATCH_APPEND=1 watch --task ship)" 'quiet wait masked the PR or intervening actionable status'
+pass 'watch resolves an archived task by branch and reads task events past a later pause'
+
+watch_fixture 0 OPEN false "$ready"
+for step in 1 2 3 5 6; do printf 'unreadable\n' > "$FM_WATCH_FIXTURES/$step.json"; done
+watch_fixture 4 OPEN false "$ready"
+watch_fixture 7 MERGED false '[]'
+outage="WATCH ERROR cannot read $watched from github for 2 consecutive polls"
+assert_equals "$green"$'\n'"$outage"$'\n'"$outage"$'\n'"$merged" "$(watch "$watched")" 'forge outage should alert once per streak and preserve observation'
+assert_equals other-owner "$(< "$watch_home/state/.lock")" 'watch changed the fleet lock'
+[ -z "$(find "$watch_home/data" "$watch_home/config" -type f)" ] || fail 'read-only watch created fleet records'
+[ "$(find "$watch_home/state" -type f | wc -l | tr -d ' ')" = 2 ] || fail 'read-only watch wrote a status or notification record'
+pass 'watch reports a bounded forge outage without writing fleet state'
+
+cat > "$TMP_ROOT/tools/glab" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[ "$GITLAB_HOST" = gitlab.example ] || exit 2
+[ "$*" = 'mr view 2 -R https://gitlab.example/group/sub/project -F json' ] || exit 2
+cat "$FM_WATCH_FIXTURES/$(< "$FM_WATCH_STEP").json"
+SH
+mr=https://gitlab.example/group/sub/project/-/merge_requests/2
+cat > "$FM_WATCH_FIXTURES/0.json" <<'JSON'
+{"state":"opened","draft":false,"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_pipeline":{"status":"success","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+JSON
+jq '.head_pipeline.sha = .sha' "$FM_WATCH_FIXTURES/0.json" > "$FM_WATCH_FIXTURES/1.json"
+jq '.state = "merged" | .merged_at = "2026-01-01T00:00:00Z" | .merge_commit_sha = .head_pipeline.sha' \
+  "$FM_WATCH_FIXTURES/0.json" > "$FM_WATCH_FIXTURES/2.json"
+assert_equals "WATCH READY $mr head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"$'\n'"WATCH MERGED $mr at=2026-01-01T00:00:00Z commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" \
+  "$(watch "$mr")" 'GitLab must ignore the pipeline for an old head'
+pass 'GitLab readiness uses the current head pipeline and reports authoritative merge details'
+
+cat > "$TMP_ROOT/tools/tea" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  'login list --output json')
+    printf '[{"name":"lab","url":"https://forge.example"}]\n'
+    ;;
+  'api --login lab --repo example/project /repos/{owner}/{repo}/pulls/17')
+    cat "$FM_WATCH_FIXTURES/$(< "$FM_WATCH_STEP").json"
+    ;;
+  'api --login lab --repo example/project /repos/{owner}/{repo}/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?limit=50&page=1')
+    printf '{"state":"success","statuses":[{"context":"build","status":"success"}]}\n'
+    ;;
+  'api --login lab --repo example/project /repos/{owner}/{repo}/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?limit=50&page=2')
+    if [ "$(< "$FM_WATCH_STEP")" = 0 ]; then
+      printf '{"state":"failure","statuses":[{"context":"lint","status":"failure"}]}\n'
+    else
+      printf '{"state":"pending","statuses":[]}\n'
+    fi
+    ;;
+  'api --login lab --repo example/project /repos/{owner}/{repo}/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status?limit=50&page=3')
+    printf '{"state":"pending","statuses":[]}\n'
+    ;;
+  *) exit 2 ;;
+esac
+SH
+chmod +x "$TMP_ROOT/tools/tea"
+forge_pr=https://forge.example/example/project/pulls/17
+cat > "$FM_WATCH_FIXTURES/0.json" <<'JSON'
+{"state":"open","draft":false,"merged":false,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+JSON
+cp "$FM_WATCH_FIXTURES/0.json" "$FM_WATCH_FIXTURES/1.json"
+jq '.state = "closed"' "$FM_WATCH_FIXTURES/0.json" > "$FM_WATCH_FIXTURES/2.json"
+assert_equals "WATCH CHECK-FAILED $forge_pr head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa lint:failure"$'\n'"WATCH READY $forge_pr head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"$'\n'"WATCH CLOSED $forge_pr" \
+  "$(watch "$forge_pr")" 'Forgejo must inspect every page of statuses'
+pass 'Forgejo checks every combined-status page before reporting green'

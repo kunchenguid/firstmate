@@ -2,6 +2,14 @@
 # Follow only PRs/MRs the captain explicitly asks about, without inventing a task.
 # Usage: fm-pr-follow.sh add <url> --requested <captain-words>
 #        fm-pr-follow.sh remove <url> | list | arm | poll
+#        fm-pr-follow.sh watch <url> [--interval <seconds>] [--error-after <polls>]
+#        fm-pr-follow.sh watch --task <id> [--repo <https-repository-url>]
+#          [--forge github|gitlab|forgejo] [--branch <head>] [watch options]
+#
+# watch is a session-local, read-only stream, independent of config/pr-follow,
+# the fleet lock, and the durable add/remove path below. Start it as a managed
+# background job and notify on '^WATCH '. See `watch --help` for its contract.
+#
 # config/pr-follow is opt-in, absent by default. add requires a live model-free
 # outcome surface. Pi/pi-signed and Claude's activated Calm mod publish the
 # private state/.pr-follow-surface JSON heartbeat {surface,owner,epoch}: owner
@@ -164,6 +172,7 @@ cmd=${1:-}
 shift 2>/dev/null || true
 case "$cmd" in
   -h|--help) usage; exit 0 ;;
+  watch) exec bash "$SCRIPT_DIR/fm-pr-follow-watch.sh" "$@" ;;
   poll)
     [ -e "$CONFIG/pr-follow" ] && [ -e "$STORE" ] || exit 0
     [ "$#" = 0 ] || fail 'poll takes no arguments'
