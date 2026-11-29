@@ -87,7 +87,7 @@ The bare `gemini-3.8-flash` id from this home's previous config is not listed; o
 The listing is a remote fetch (`Fetching available models...`), so the probe runs with stdin detached under the shared hard bound from `bin/fm-timeout-lib.sh` (15 seconds by default, `FM_AGY_MODELS_TIMEOUT`; a non-positive or non-numeric value clamps back to that default); a stalled fetch or a sign-in prompt is cut off and falls through to the unvalidated launch instead of blocking the spawn before any pane exists.
 Print mode (`agy -p "Reply with exactly: AGY_PRINT_PROBE_OK" --model gemini-3.8-flash-low`) returned the exact reply with exit 0 in about 8 seconds, proving the credential path without a pane.
 
-## Busy state: the pinned status row, unknown on absence
+## Busy state: the pinned status row, positive idle, unknown on ambiguity
 
 Mid-turn the pane rendered the status row and a spinner line at once:
 
@@ -109,8 +109,9 @@ The completed turn showed the reply, then the idle composer:
 `fm_busy_agy_tail_busy` and the delivery guard in `bin/fm-composer-lib.sh` match the `esc to cancel` token alone: the TUI pins that status row to the bottom of the pane for the whole turn, and the idle row replaces it with `? for shortcuts`.
 The `Generating...` spinner word is deliberately not a signal: it is a free-floating output line, so ordinary worker output such as `Generating report...` would otherwise classify an idle worker as busy or acknowledge a submit that did not land.
 No busy phase without the status row was observed live; every captured mid-turn frame carried it.
-`fm_busy_classify` reports `unknown agy-regex` when the token is absent, because a long turn can scroll the marker out of the captured tail.
-The signature is hardcoded with no environment override, so a stray variable can never change worker-state classification.
+When `esc to cancel` is absent, `fm_busy_agy_tail_idle` reports `idle agy-regex` only on a positive idle reading: an empty `>` row between two solid `─` rules directly above a final status row containing `? for shortcuts`, with no `esc to cancel` in the tail window (the shape captured under Composer below and on `agy 1.5.20`'s `? for shortcuts      auto · Gemini 4 Neon · xhigh` footer).
+Any ambiguous, text-bearing, scrolled, or partial tail still reports `unknown agy-regex`.
+Both signatures are hardcoded with no environment override, so a stray variable can never change worker-state classification.
 Herdr's own registry agreed throughout: `agent get` reported `agent_status=working` mid-turn and `idle` after, so on Herdr the native verdict carries busy with no new code.
 
 ## Interrupt and exit
@@ -135,14 +136,14 @@ Herdr tracks agy natively (`antigravity-cli` integration, detected as `agent=agy
 The tmux adapter classifies the anchored process name `agy` as `agent` through the shared name vocabulary in `bin/fm-agent-process-lib.sh`, the muse/omp precedent for short bare-word names.
 agy is included in the session-lock name vocabulary in `bin/fm-session-lock-lib.sh` (`FM_HARNESS_RE` and `FM_HARNESS_NAMES`), recognizing an agy ancestor process as a verified session-lock holder.
 
-## Composer: unknown by design
+## Composer: separated `>` rule pair with idle footer
 
 Byte-level capture of the idle pane shows a bare unstyled `>` between two full-width `─` rules, with an unstyled `? for shortcuts` cell and a dim (`SGR 2`) model cell in the status row below.
-The shared classifier reads that bare `>` as `unknown` under the dead-shell rule, never `empty`.
-Steering still confirms delivery: the Herdr submit core leads with the native `idle`-to-`working` transition, which agy performs, and the delivery footer regex covers the tmux path.
+The shared classifier reads that complete separated `>` pair directly above the final `? for shortcuts` row (with no `esc to cancel` in the tail) as `empty` when the prompt holds only `>` and `pending` when it holds typed text, gated on live `agy` identity on identity-capable backends (`herdr`, `tmux`, `rex`) or `FM_COMPOSER_HARNESS=agy` on identity-less backends so `fm-control.sh exit` can prove an idle composer empty.
+An unframed bare `>` row without the enclosing `─` rules and `? for shortcuts` footer still reads `unknown` under the dead-shell rule, and a busy or exited pane stays `unknown`.
+For unframed or mid-turn panes, steering still confirms delivery through Herdr's native `idle`-to-`working` transition and the delivery footer regex on tmux.
 agy renders the busy footer late for that confirm loop - about 1.5 s after Enter for a short steer and 4-5 s for a realistic longer brief, measured live on `agy 1.2.1` (2026-09-12) against the shared budget's 3 x 0.4 s - so `bin/fm-send.sh` gives agy typed targets a longer default submit-confirm budget (20 retries, about 8 s at the default cadence); an explicit `FM_SEND_RETRIES` still wins and every other harness keeps the shared 3-retry default.
 `tests/fm-send-agy-confirm.test.sh` pins the raised default and `tests/fm-agy-harness.test.sh` pins the Herdr transition path.
-This is the cursor precedent, not a gap to patch in shared code.
 
 ## Supervised task: spawn, steer, relaunch, and exit through the new path
 

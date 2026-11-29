@@ -10,7 +10,7 @@ Verified as a full Firstmate harness (Primary, Secondmate, and Crewmate/Scout).
 |---|---|
 | Binary | Absolute `agy` from `PATH`, refused if absent; a Go-compiled single binary, so the live process name is exactly `agy` with `argv[0]=agy`. |
 | Launch | `agy --prompt-interactive "<brief>" --model <id> --effort <level> --dangerously-skip-permissions`, with the resolved absolute binary; the brief auto-submits with no extra Enter. The spawn pre-registers the worktree in agy's trust store first, then waits for a busy turn (answering the folder-trust dialog if it renders anyway) before reporting success. |
-| Busy state | No hook or plugin writer, so nothing is armed and no record is seeded; on Herdr the native `working` status classifies busy, and everywhere else the `agy-regex` rendered-tail fallback in `../../../../../bin/fm-busy-lib.sh` does. |
+| Busy state | No hook or plugin writer, so nothing is armed and no record is seeded; on Herdr the native `working` status classifies busy, and everywhere else (including Herdr when native state is not `working`) the `agy-regex` rendered-tail fallback in `../../../../../bin/fm-busy-lib.sh` classifies busy, positive idle, or unknown. |
 | Rendered tail | Busy status row carries `esc to cancel` on the left; the idle row shows `? for shortcuts` instead. The `Generating...` word beside the braille spinner is free-floating output and is not a signal. |
 | Turn end | No turn-end hook or notification touch exists; completion arrives through the worker status protocol and, on Herdr, the native return to `idle`. |
 | Exit | `/quit`, one Enter; the process exits. |
@@ -21,7 +21,7 @@ Verified as a full Firstmate harness (Primary, Secondmate, and Crewmate/Scout).
 | Resume | `--continue` and `--conversation` exist but carry no verified pane-resume contract; use deterministic relaunch. |
 | Model | `--model <id>` with the bare catalog id from `agy models` (for example `gemini-3.8-flash-high`); `bin/fm-spawn.sh` refuses a requested id a reachable listing omits. The listing is a remote fetch, so the probe runs stdin-detached under the shared hard bound and an unreachable or hung listing launches unvalidated with a notice. |
 | Effort | `--effort low\|medium\|high`; `xhigh` and `max` stay in task metadata under the record-and-omit contract. |
-| Composer | Borderless bare `>` row, which the shared classifier reads as `unknown` under the dead-shell rule, never `empty`; steering confirms delivery through native agent-state and the delivery footer instead, the cursor precedent. |
+| Composer | Separated `>` prompt row between two solid `─` rules directly above the pinned `? for shortcuts` status row, classified as `empty` (single bare `>` with no trailing non-blank output and no `esc to cancel`), `pending` (typed text inside the pair), or `unknown` (busy, ambiguous, scrolled, or dead shell) under live `agy` identity on identity-capable backends (`herdr`, `tmux`, `rex`) or `FM_COMPOSER_HARNESS=agy` on identity-less backends; an unframed bare `>` row still reads `unknown` under the dead-shell rule. |
 
 ## Trust, and where the decision persists
 
@@ -45,7 +45,9 @@ agy is included in the session-lock name vocabulary in `../../../../../bin/fm-se
 ## Worker busy state and turn end
 
 `../../../../../bin/fm-spawn.sh` arms no busy generation for agy and writes no sidecar, exactly because no writer could ever clear a seeded record.
-`fm_busy_agy_tail_busy` matches the pinned `esc to cancel` status row alone, hardcoded with no environment override, and `fm_busy_classify` reports `unknown agy-regex` rather than idle when it is absent, because a long turn can scroll the marker out of the captured tail.
+`fm_busy_agy_tail_busy` matches the pinned `esc to cancel` status row alone, hardcoded with no environment override.
+When `esc to cancel` is absent, `fm_busy_agy_tail_idle` classifies `idle agy-regex` only on a positive idle reading: an empty `>` row between two solid `─` rules directly above a final status row containing `? for shortcuts`, with no `esc to cancel` in the tail window.
+Any ambiguous, busy, text-bearing, scrolled, or partial tail still reports `unknown agy-regex`.
 Teardown removes nothing agy-specific because the spawn leaves nothing behind.
 
 ## Primary and secondmate integration

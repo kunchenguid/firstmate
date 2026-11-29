@@ -80,12 +80,17 @@
 #   left-bar   - opencode: rows prefixed by a heavy left bar `┃` with no
 #                closing border, holding the idle hint, blank rows, and a
 #                mode/model footer line.
-#   separated  - pi: content rows between two solid horizontal `─` rules, no
-#                glyph and no side border. Provable only with a live agent
-#                identity reporting an idle/done pi (herdr `agent
-#                get`; the tmux foreground-process probe), because a blank
-#                region between two transcript rules is otherwise exactly the
-#                strict rule's unidentifiable blank row.
+#   separated  - pi and polytoken: content rows between two solid horizontal `─`
+#                rules, no glyph and no side border. Provable only with a live
+#                agent identity reporting an idle/done pi or polytoken (herdr
+#                `agent get`; the tmux/rex foreground-process probe), because a
+#                blank region between two transcript rules is otherwise exactly
+#                the strict rule's unidentifiable blank row.
+#                agy uses the same solid `─` rule pair around a `>` prompt row
+#                directly above its pinned `? for shortcuts` status row (no
+#                trailing non-blank rows and no `esc to cancel` in the tail),
+#                proven by live `agy` identity on identity-capable backends or
+#                by `FM_COMPOSER_HARNESS=agy` on identity-less backends.
 #                A separated pair that closes over a bare AGENT-GLYPH row is a
 #                different, self-proving thing: real claude 2.x draws exactly
 #                that (`─` rule, `❯`+NBSP, `─` rule), so the glyph inside the
@@ -255,6 +260,17 @@ fm_composer_normalize_trim_var() {  # <varname>
 # read exactly as it was before kiro existed.
 fm_composer_kiro_scope() {
   [ "${FM_COMPOSER_HARNESS:-}" = kiro ]
+}
+
+# fm_composer_agy_scope: 0 when the caller has named the pane's harness as agy
+# through FM_COMPOSER_HARNESS. On backends without a live identity probe
+# (identity=0: cmux, orca, tern, zellij, paseo, hc), this scopes agy's separated
+# `>` + `? for shortcuts` composer proof so unrelated harnesses keep their
+# exact prior verdicts. On identity-capable backends (herdr, tmux, rex), live
+# process/agent identity owns the agy check instead so a dead shell can never
+# read empty from stale scrollback.
+fm_composer_agy_scope() {
+  [ "${FM_COMPOSER_HARNESS:-}" = agy ]
 }
 
 # fm_composer_strip_ghost: the ONE fleet-wide ANSI-aware extractor of "real typed
@@ -482,8 +498,8 @@ fm_composer_strip_ghost() {
 # submit could never be acknowledged, because cursor parks its terminal cursor
 # outside its composer and the composer verdict is therefore always `unknown`.
 # agy's `esc to cancel` is part of the union for the same reason: an explicit
-# tmux agy endpoint reaches the submit core with no recorded harness, and its
-# bare `>` composer verdict is `unknown`, so the busy footer is the only
+# tmux agy endpoint reaches the submit core with no recorded harness, and a
+# mid-turn or unframed `>` pane classifies `unknown`, so the busy footer is the
 # turn-started acknowledgement that path can read. kiro's `Kiro is working` is
 # in the union for two reasons of its own: the footer renders ON the composer
 # row, so a mid-turn composer read is `pending` and only a busy read lets
@@ -541,7 +557,7 @@ FM_DELIVERY_CURSOR_BUSY_REGEX_DEFAULT='ctrl\+c to stop'
 # `Generating...` spinner word beside it is a free-floating output line and is
 # deliberately not matched, so echoed worker output cannot fake an
 # acknowledgement. Delivery guard only; recorded worker state comes from the
-# agy-regex fold in bin/fm-busy-lib.sh.
+# agy-regex busy and positive-idle fold in bin/fm-busy-lib.sh.
 FM_DELIVERY_AGY_BUSY_REGEX_DEFAULT='esc[[:space:]]+to[[:space:]]+cancel'
 # polytoken renders a live elapsed row above its composer separators while a
 # turn runs - ` Running for 11.12s`, with a leading space and an unanchored
@@ -2395,7 +2411,7 @@ EOF
       if [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
          && [ "$cy" -gt "$FM_COMPOSER_SCAN_PI_OPEN" ] \
          && [ "$cy" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; then
-        _fm_composer_classify_bare_pi_overlap "$screen" "$styled" "$has_identity" "$identity" "$cy"
+        _fm_composer_classify_bare_pi_overlap "$plain" "$screen" "$styled" "$has_identity" "$identity" "$cy"
       else
         _fm_composer_classify_bare_row "$screen" "$styled" "$cy"
       fi
@@ -2416,7 +2432,7 @@ EOF
     if [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
        && [ "$cy" -gt "$FM_COMPOSER_SCAN_PI_OPEN" ] \
        && [ "$cy" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; then
-      _fm_composer_pi_verdict "$screen" "$styled" "$has_identity" "$identity"
+      _fm_composer_pi_verdict "$plain" "$screen" "$styled" "$has_identity" "$identity"
       return 0
     fi
     if [ "$FM_COMPOSER_SCAN_CURSOR_EDGE" = 1 ]; then
@@ -2437,7 +2453,7 @@ EOF
   fi
   case "$FM_COMPOSER_SELECTED_KIND" in
     pi)
-      _fm_composer_pi_verdict "$screen" "$styled" "$has_identity" "$identity"
+      _fm_composer_pi_verdict "$plain" "$screen" "$styled" "$has_identity" "$identity"
       ;;
     box)
       _fm_composer_classify_rows "$screen" "$styled" "$FM_COMPOSER_SELECTED_AMBIG" \
@@ -2450,7 +2466,7 @@ EOF
       elif [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
          && [ "$FM_COMPOSER_SELECTED_FIRST" -gt "$FM_COMPOSER_SCAN_PI_OPEN" ] \
          && [ "$FM_COMPOSER_SELECTED_FIRST" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; then
-        _fm_composer_classify_bare_pi_overlap "$screen" "$styled" "$has_identity" "$identity" \
+        _fm_composer_classify_bare_pi_overlap "$plain" "$screen" "$styled" "$has_identity" "$identity" \
           "$FM_COMPOSER_SELECTED_FIRST"
       else
         _fm_composer_classify_bare_row "$screen" "$styled" "$FM_COMPOSER_SELECTED_FIRST"
@@ -2531,9 +2547,109 @@ _fm_composer_classify_pi_rows() {  # <screen> <styled>
   printf 'empty'
 }
 
-_fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <identity> <bare-row>
-  local screen=$1 styled=$2 has_identity=$3 identity=$4 row=$5 agent
+# _fm_composer_agy_footer_ok: 0 when the plain screen's row directly below the
+# closing `─` rule is AGY's pinned idle status row (`? for shortcuts`), no
+# non-blank rows follow it (excluding stale scrollback above a dead shell or
+# later output), and no `esc to cancel` busy token appears in the last 12
+# non-blank rows.
+_fm_composer_agy_footer_ok() {  # <plain-screen>
+  local plain=$1
+  [ "$FM_COMPOSER_SCAN_PI_CLOSE" -ge 0 ] || return 1
+  fm_composer_normalize_spaces_var plain
+  printf '%s\n' "$plain" | LC_ALL=C awk -v footer_nr="$((FM_COMPOSER_SCAN_PI_CLOSE + 2))" '
+    function trim(s) {
+      gsub(/^[ \t\r]+|[ \t\r]+$/, "", s)
+      return s
+    }
+    {
+      t = trim($0)
+      if (t != "") nb[++nb_n] = t
+      if (NR == footer_nr) footer = t
+      if (NR > footer_nr && t != "") trailing = 1
+    }
+    END {
+      if (trailing || footer == "") exit 1
+      if (tolower(footer) !~ /\?[ \t]+for[ \t]+shortcuts/) exit 1
+      start = (nb_n > 12) ? (nb_n - 11) : 1
+      for (i = start; i <= nb_n; i++) {
+        if (tolower(nb[i]) ~ /esc[ \t]+to[ \t]+cancel/) exit 1
+      }
+      exit 0
+    }
+  '
+}
+
+# _fm_composer_classify_agy_rows: classify AGY's separated composer rows
+# between FM_COMPOSER_SCAN_PI_OPEN and FM_COMPOSER_SCAN_PI_CLOSE.
+# AGY renders a bare `>` with no idle placeholder text, so the first row must
+# open with `>`, a lone `>` row with no sibling rows proves `empty`, any text
+# after `>` or on a subsequent row inside the pair proves `pending`, and an
+# extra blank row or missing `>` stays `unknown`.
+_fm_composer_classify_agy_rows() {  # <screen>
+  local screen=$1 first last row raw plain rest
+  first=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
+  last=$((FM_COMPOSER_SCAN_PI_CLOSE - 1))
+  [ "$first" -le "$last" ] || { printf 'unknown'; return 0; }
+  raw=$(_fm_composer_screen_row "$first" "$screen")
+  plain=$(_fm_composer_row_content "$raw" 0)
+  case "$plain" in
+    '>'*) ;;
+    *) printf 'unknown'; return 0 ;;
+  esac
+  rest=${plain#'>'}
+  fm_composer_normalize_trim_var rest
+  if [ -n "$rest" ]; then
+    printf 'pending'
+    return 0
+  fi
+  if [ "$first" -eq "$last" ]; then
+    printf 'empty'
+    return 0
+  fi
+  row=$((first + 1))
+  while [ "$row" -le "$last" ]; do
+    raw=$(_fm_composer_screen_row "$row" "$screen")
+    plain=$(_fm_composer_row_content "$raw" 0)
+    if [ -n "$plain" ]; then
+      printf 'pending'
+      return 0
+    fi
+    row=$((row + 1))
+  done
+  printf 'unknown'
+}
+
+# _fm_composer_agy_verdict: AGY's separated-composer verdict - requires the
+# valid `─` rule pair, the pinned `? for shortcuts` idle status row with no
+# trailing non-blank output or `esc to cancel`, and AGY's `>` composer row.
+# Typed text stays `pending`; an empty `>` proves `empty` only when the live
+# agent status is idle/done (or on identity-less backends scoped by
+# FM_COMPOSER_HARNESS=agy).
+_fm_composer_agy_verdict() {  # <plain-screen> <screen> <agent-status>
+  local plain=$1 screen=$2 agent_status=$3 state
+  [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || { printf 'unknown'; return 0; }
+  _fm_composer_agy_footer_ok "$plain" || { printf 'unknown'; return 0; }
+  state=$(_fm_composer_classify_agy_rows "$screen")
+  case "$state" in
+    pending) printf 'pending' ;;
+    empty)
+      case "$agent_status" in
+        idle|done) printf 'empty' ;;
+        *) printf 'unknown' ;;
+      esac
+      ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
+_fm_composer_classify_bare_pi_overlap() {  # <plain-screen> <screen> <styled> <has-identity> <identity> <bare-row>
+  local plain=$1 screen=$2 styled=$3 has_identity=$4 identity=$5 row=$6 agent
   if [ "$has_identity" != 1 ]; then
+    if fm_composer_agy_scope && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] \
+       && _fm_composer_agy_footer_ok "$plain"; then
+      _fm_composer_agy_verdict "$plain" "$screen" idle
+      return 0
+    fi
     _fm_composer_classify_bare_row "$screen" "$styled" "$row"
     return 0
   fi
@@ -2546,25 +2662,32 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
     return 0
   fi
   agent=${identity%%$'\t'*}
-  if [ "$agent" = pi ]; then
-    _fm_composer_pi_verdict "$screen" "$styled" "$has_identity" "$identity"
+  if [ "$agent" = pi ] || [ "$agent" = agy ]; then
+    _fm_composer_pi_verdict "$plain" "$screen" "$styled" "$has_identity" "$identity"
   else
     _fm_composer_classify_bare_row "$screen" "$styled" "$row"
   fi
 }
 
-# The pi separated-shape verdict: identity + structure conjunction (herdr's
-# rule, now fleet-wide). A missing identity capability keeps the shape
-# unknown; an unfetched identity on an identity-capable backend asks the
-# adapter to probe (lazily) and re-call. Proven input remains pending for every
-# live pi state, while only an idle/done pi proves an empty composer. A blocked
-# pi is parked on an interactive prompt waiting for a human keystroke: its menu
-# is drawn above the separator pair, so the composer region looks free while the
-# keys would answer the prompt instead of composing (issue #2797). Structure
-# cannot disprove that, so a blocked pi defers rather than claiming empty.
-_fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
-  local screen=$1 styled=$2 has_identity=$3 identity=$4 agent agent_status state
+# The separated-shape verdict (pi, polytoken, and agy): identity + structure
+# conjunction (herdr's rule, now fleet-wide). A missing identity capability
+# keeps pi/polytoken unknown, while agy's `>` + `? for shortcuts` pair is also
+# provable on identity-less backends when scoped by FM_COMPOSER_HARNESS=agy.
+# An unfetched identity on an identity-capable backend asks the adapter to
+# probe (lazily) and re-call. Proven input remains pending for every live
+# state, while only an idle/done agent proves an empty composer. A blocked pi
+# is parked on an interactive prompt waiting for a human keystroke: its menu
+# is drawn above the separator pair, so the composer region looks free while
+# the keys would answer the prompt instead of composing (issue #2797).
+# Structure cannot disprove that, so a blocked pi defers rather than claiming
+# empty.
+_fm_composer_pi_verdict() {  # <plain-screen> <screen> <styled> <has_identity> <identity>
+  local plain=$1 screen=$2 styled=$3 has_identity=$4 identity=$5 agent agent_status state
   if [ "$has_identity" != 1 ]; then
+    if fm_composer_agy_scope; then
+      _fm_composer_agy_verdict "$plain" "$screen" idle
+      return 0
+    fi
     printf 'unknown'
     return 0
   fi
@@ -2578,6 +2701,10 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   fi
   agent=${identity%%$'\t'*}
   agent_status=${identity#*$'\t'}
+  if [ "$agent" = agy ]; then
+    _fm_composer_agy_verdict "$plain" "$screen" "$agent_status"
+    return 0
+  fi
   # polytoken is the second verified owner of the separated shape (verified
   # live, 0.8.19: a full-width separator pair over one blank or pending
   # content row with a footer below), so its identity passes the same

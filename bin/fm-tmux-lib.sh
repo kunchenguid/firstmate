@@ -115,7 +115,7 @@ fm_tmux_composer_caps() {
 # an interpreter, so it is matched by foreground argv through
 # bin/fm-hermes-process-lib.sh rather than by process name.
 # Prints "<owner><TAB>idle" or "<owner><TAB>working" for owner pi,
-# polytoken, commandcode, or hermes; exits 1 when the pane is not a live
+# polytoken, commandcode, agy, or hermes; exits 1 when the pane is not a live
 # shape owner.
 fm_tmux_composer_identity() {  # <target>
   local target=$1 tty pid pgid tpgid comm args owner='' status
@@ -129,6 +129,7 @@ fm_tmux_composer_identity() {  # <target>
           pi|pi-signed|pi-launcher|Pi) owner=pi ;;
           polytoken) owner=polytoken ;;
           command-code) owner=commandcode ;;
+          agy) owner=agy ;;
         esac
         if [ -z "$owner" ]; then
           args=$(LC_ALL=C ps -p "$pid" -o args= 2>/dev/null) || args=
@@ -145,6 +146,7 @@ EOF
     case "${comm##*/}" in
       pi|pi-signed|pi-launcher) owner=pi ;;
       polytoken) owner=polytoken ;;
+      agy) owner=agy ;;
     esac
   fi
   [ -n "$owner" ] || return 1
@@ -212,12 +214,16 @@ fm_tmux_composer_state() {  # <target> -> empty|pending|pending-unproven|unknown
   fi
   # Command Code parks its terminal cursor below its footer too, drawing its
   # own reverse-video cursor cell in the composer (verified live, Command Code
-  # 1.74.1), so it takes the same cursorless reclassification, gated on its own
-  # process identity and read with that identity.
-  if [ "$verdict" = unknown ] && identity=$(fm_tmux_composer_identity "$target") \
-     && [ "${identity%%$'\t'*}" = commandcode ]; then
-    verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$pane" '' "$identity")
-    [ "$verdict" != need-identity ] || verdict=unknown
+  # 1.74.1), and agy can park its cursor outside its `─` rule pair; both take
+  # the same cursorless reclassification, gated on their own foreground process
+  # identity and read with that identity.
+  if [ "$verdict" = unknown ] && identity=$(fm_tmux_composer_identity "$target"); then
+    case "${identity%%$'\t'*}" in
+      commandcode|agy)
+        verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$pane" '' "$identity")
+        [ "$verdict" != need-identity ] || verdict=unknown
+        ;;
+    esac
   fi
   printf '%s' "$verdict"
 }

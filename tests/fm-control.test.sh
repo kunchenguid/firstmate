@@ -309,6 +309,55 @@ test_exit_types_each_harness_verified_command() {
   pass "fm-control exit: every verified harness gets its own verified exit command"
 }
 
+test_agy_exit_on_idle_pane_and_refusal_on_pending_or_ambiguous() {
+  local dir out rc rule
+  rule='──────────────────────────────────────────────────────────────────────────────'
+
+  # Captured idle agy pane with cursor on the `>` row: exit proves empty and types /quit.
+  dir=$(new_case exit-agy-idle)
+  add_task "$dir" t1 agy
+  alive_as "$dir" agy
+  printf '%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh\n' "$rule" "$rule" > "$dir/fake/pane"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "exit on an idle agy pane should succeed"$'\n'"$out"
+  [ "$(literals "$dir")" = /quit ] \
+    || fail "agy exit should type /quit, got: $(literals "$dir")"
+  assert_contains "$out" "stopped t1 harness=agy" "agy exit should report stopped"
+
+  # Captured idle agy pane with transcript lines above so cursor_y=1 sits outside the rule pair:
+  # tmux reclassifies cursorless under the foreground agy identity and exit still succeeds.
+  dir=$(new_case exit-agy-cursor-outside)
+  add_task "$dir" t1 agy
+  alive_as "$dir" agy
+  printf 'line 0\nline 1\nline 2\n%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh\n' "$rule" "$rule" > "$dir/fake/pane"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "exit on an idle agy pane with cursor outside composer should succeed"$'\n'"$out"
+  [ "$(literals "$dir")" = /quit ] \
+    || fail "agy exit (cursor outside) should type /quit, got: $(literals "$dir")"
+
+  # Draft text inside agy's composer must refuse without typing /quit.
+  dir=$(new_case exit-agy-pending)
+  add_task "$dir" t1 agy
+  alive_as "$dir" agy
+  printf '%s\n> unsent draft\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh\n' "$rule" "$rule" > "$dir/fake/pane"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  [ "$rc" -ne 0 ] || fail "agy exit with pending draft must refuse"
+  assert_contains "$out" "visibly holds pending text" "pending refusal should name pending text"$'\n'"$out"
+  [ -z "$(literals "$dir")" ] || fail "pending agy composer must not receive /quit, got: $(literals "$dir")"
+
+  # Unframed bare `>` without rules stays unknown and refuses exit.
+  dir=$(new_case exit-agy-unframed)
+  add_task "$dir" t1 agy
+  alive_as "$dir" agy
+  printf '>\n? for shortcuts      auto · Gemini 4 Neon · xhigh\n' > "$dir/fake/pane"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  [ "$rc" -ne 0 ] || fail "agy exit on unframed bare > must refuse"
+  assert_contains "$out" "not proven empty" "unframed refusal should report not proven empty"$'\n'"$out"
+  [ -z "$(literals "$dir")" ] || fail "unframed agy pane must not receive /quit, got: $(literals "$dir")"
+
+  pass "fm-control exit: idle agy pane proves empty and exits; pending draft and unframed '>' refuse"
+}
+
 # OpenCode's composer exit key changed between major lines: 1.x exits on the
 # typed /exit, 2.x on a raw Ctrl-C. Spawn records the detected major in meta;
 # fm-control must send the key the recorded version's TUI understands. The
@@ -1324,6 +1373,7 @@ EOF
 }
 
 test_exit_types_each_harness_verified_command
+test_agy_exit_on_idle_pane_and_refusal_on_pending_or_ambiguous
 test_opencode_exit_matches_recorded_major
 test_opencode2_exit_retries_ctrl_c_once
 test_interrupt_sends_each_harness_verified_key

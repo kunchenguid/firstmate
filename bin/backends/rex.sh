@@ -882,7 +882,7 @@ fm_backend_rex_rendered_busy_state() {  # <target> [harness]
 }
 
 # fm_backend_rex_composer_identity: the identity probe behind the separated
-# (pi, polytoken) composer shape and Command Code's placeholder ceiling.
+# (pi, polytoken, agy) composer shape and Command Code's placeholder ceiling.
 # Prints "<owner>\t<status>" when the foreground process is one of those
 # owners; status is the trusted native state, else the owner's own rendered
 # busy footer.
@@ -896,6 +896,7 @@ fm_backend_rex_composer_identity() {  # <target>
         pi|pi-signed|pi-launcher|Pi) owner=pi ;;
         polytoken) owner=polytoken ;;
         command-code) owner=commandcode ;;
+        agy) owner=agy ;;
       esac
       [ -z "$owner" ] || break
     done
