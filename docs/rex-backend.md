@@ -43,7 +43,7 @@ Rex's hierarchy is server > session > window (a tab) > block (a pane), and each 
 When Firstmate runs directly inside Rex, it asks the server for the session that holds `REX_BLOCK` and opens task tabs there.
 Firstmate refuses the launch if the block ID is invalid or the server cannot resolve it.
 Otherwise, and always for a secondmate's own home, the tab opens in one session per home labeled with the home tag (`firstmate-<hash>` or `2ndmate-<id>-<hash>`), adopted when exactly one session carries that label, created once when none does, and refused when several do.
-Firstmate records that session's id in `state/.home-rex-session` when it creates or adopts it.
+Firstmate records that session's id in `state/.home-rex-session` when it creates or adopts it, or when a reclaim finds it is the only session carrying the home label and the home has no record.
 Later spawns use the recorded session while it is live, whatever its label, because Rex's startup hook can lead a worker to rename it.
 A recorded session that is gone counts as no session, so the next spawn creates one and records the new id.
 That holds even when an older session with the home label is still live: the new session is created anyway, and the older one is not retired.
