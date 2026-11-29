@@ -3440,6 +3440,36 @@ test_scout_skips_run_lookup() {
   pass "scout skips the run lookup"
 }
 
+test_pi_launch_auth_is_not_working() {
+  reset_fakes
+  local h d id gen out
+  local auth_tail=$'Error: No API key found for lab-oauth.\n\nUse /login to log into a provider via OAuth or API key.'
+  local trust_tail=$'Trust project folder?\nDo not trust'
+  for h in pi pi-signed; do
+    id="launch-auth-$h"
+    d=$(new_case "$id")
+    mkdir "$d/wt"
+    make_fakebin "$d" >/dev/null
+    fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" kind=scout harness="$h"
+    gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" "$id")
+    FM_FAKE_BUSY=1
+    FM_FAKE_BUSY_TEXT="$auth_tail"
+    out=$(run_crew_state "$d" "$id")
+    assert_contains "$out" 'state: unknown' "$h credential rejection is not active work"
+    assert_contains "$out" 'launch-auth' "$h credential rejection names its launch state"
+    FM_FAKE_BUSY_TEXT="$trust_tail"
+    out=$(run_crew_state "$d" "$id")
+    assert_contains "$out" 'launch-prompt' "$h trust dialog keeps its launch-prompt verdict"
+    FM_FAKE_BUSY_TEXT="$auth_tail"
+    "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" \
+      --source pi-ext --event agent-start
+    out=$(run_crew_state "$d" "$id")
+    assert_contains "$out" 'state: working' "$h active turn remains working"
+    assert_not_contains "$out" 'launch-auth' "$h active turn does not use launch-auth"
+  done
+  pass 'Pi and pi-signed credential rejection is unknown only for the untouched launch seed'
+}
+
 # (j) torn-down worktree and missing meta are graceful (unknown/none, exit 0)
 test_torn_down_worktree() {
   reset_fakes
@@ -6852,6 +6882,7 @@ test_dead_window_still_reports_terminal_run_step
 test_dead_window_still_reports_active_run_step
 test_no_timeout_uses_perl_bound
 test_scout_skips_run_lookup
+test_pi_launch_auth_is_not_working
 test_torn_down_worktree
 test_remote_alive_with_log_uses_status_log
 test_remote_alive_idle_is_healthy_not_gone
