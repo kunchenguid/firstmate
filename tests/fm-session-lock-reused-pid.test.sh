@@ -46,9 +46,15 @@ start_standin() {
 
 # Run one library expression with the wake library's start-time reader, as
 # bin/fm-inbox.sh ready and bin/fm-lock.sh have it, in a scrubbed environment.
+# NO_PROC=1 points every /proc reader at an empty tree, as on a host where
+# /proc is unreadable to both the recorder and the checker, so fm_pid_start_time
+# falls back to ps lstart.
+NO_PROC=
 lib_eval() {  # <home> <expression>
-  local home=$1 expr=$2
+  local home=$1 expr=$2 proc_root=
+  [ -z "$NO_PROC" ] || { proc_root="$TMP_ROOT/no-proc"; mkdir -p "$proc_root"; }
   env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" STATE="$home/state" \
+    ${proc_root:+FM_PROC_ROOT_OVERRIDE="$proc_root"} \
     FM_ROOT_OVERRIDE="$home" bash -c "
     . \"\$0/bin/fm-wake-lib.sh\"
     . \"\$0/bin/fm-session-lock-lib.sh\"
@@ -66,17 +72,25 @@ start_time_of() {  # <home> <pid>
   lib_eval "$1" "fm_pid_start_time $2"
 }
 
-# A start time in the live format of pid $2 that is not its own, as the previous
-# boot's owner of a reused pid would have recorded on this host.
+# A proc-starttime value for pid $2 that is not its own, as the previous boot's
+# owner of a reused pid would have recorded. Fails where this host reads no
+# proc-starttime for pid $2: only that form is compared, so a reused pid cannot
+# be told from its owner there.
 earlier_start_time_of() {  # <home> <pid>
   local live
   live=$(start_time_of "$1" "$2") || return 1
   case "$live" in
     proc-starttime=1) printf '%s\n' 'proc-starttime=2' ;;
-    proc-starttime=*) printf '%s\n' 'proc-starttime=1' ;;
-    'Thu Jan  1 00:00:01 1970') printf '%s\n' 'Thu Jan  1 00:00:02 1970' ;;
-    *) printf '%s\n' 'Thu Jan  1 00:00:01 1970' ;;
+    proc-starttime=?*) printf '%s\n' 'proc-starttime=1' ;;
+    *) return 1 ;;
   esac
+}
+
+# True when this host reads a proc-starttime for a live process; the cases that
+# need a reused pid to be detected run only there.
+host_has_proc_start_time() {
+  case "$(start_time_of "$TMP_ROOT" "$$")" in proc-starttime=?*) return 0 ;; esac
+  return 1
 }
 
 inspect() {  # <home> -> "<state> <live-harness>"
@@ -113,6 +127,10 @@ test_the_owner_with_its_own_start_time_holds_the_lock() {
 
 test_a_reused_pid_reads_as_stale_and_is_reclaimable() {
   local home pid earlier
+  if ! host_has_proc_start_time; then
+    pass "session-lock: a reused pid reads as stale (skipped where /proc gives no start time)"
+    return 0
+  fi
   home=$(new_home reused)
   start_standin; pid=$STANDIN
   earlier=$(earlier_start_time_of "$home" "$pid") || fail "reused: cannot read the stand-in's start time"
@@ -135,26 +153,49 @@ test_a_start_time_for_another_pid_is_ignored() {
   pass "session-lock: a start time recorded for another pid says nothing of this one"
 }
 
-# fm_pid_start_time reads /proc when it can and ps lstart otherwise, so a
-# recorder and a checker with different views of /proc can hold the same live
-# owner's start time in two formats. A mixed pair is not compared: the pid alone
+# Without a readable /proc, fm_pid_start_time falls back to ps lstart, a
+# wall-clock date that a clock adjustment can change for the same live process.
+# Two different lstart values for one pid are not compared: the pid alone
 # decides, and the live owner keeps its lock.
-test_a_start_time_in_the_other_format_is_not_compared() {
+test_two_lstart_values_for_one_pid_are_not_compared() {
   local home pid live other
+  home=$(new_home lstart-pair)
+  start_standin; pid=$STANDIN
+  NO_PROC=1
+  live=$(start_time_of "$home" "$pid") || fail "lstart-pair: cannot read the stand-in's start time"
+  case "$live" in
+    proc-starttime=*) fail "lstart-pair: an empty /proc still gave '$live'" ;;
+    'Thu Jan  1 00:00:01 1970') other='Thu Jan  1 00:00:02 1970' ;;
+    *) other='Thu Jan  1 00:00:01 1970' ;;
+  esac
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  # The owner recorded its own lstart; the clock has since moved it.
+  printf '%s %s\n' "$pid" "$other" > "$home/state/.lock-start"
+  [ "$(inspect "$home")" = "held true" ] || fail "lstart-pair: inspect said $(inspect "$home")"
+  [ "$(blocks "$home" "$pid" state)" = yes ] || fail "lstart-pair: a live owner read as a reused pid"
+  NO_PROC=
+  pass "session-lock: two lstart values for one pid are not compared, so the pid alone decides"
+}
+
+# A recorder and a checker with different views of /proc (hidepid, another
+# user) can hold the same live owner's start time in two forms. A mixed pair is
+# not compared either.
+test_a_start_time_in_the_other_format_is_not_compared() {
+  local home pid
   home=$(new_home mixed-format)
   start_standin; pid=$STANDIN
-  live=$(start_time_of "$home" "$pid") || fail "mixed-format: cannot read the stand-in's start time"
-  case "$live" in
-    proc-starttime=*) other='Thu Jan  1 00:00:01 1970' ;;
-    *) other='proc-starttime=1' ;;
-  esac
-  if [ "${live%%=*}" = "${other%%=*}" ] || [ "$live" = "$other" ]; then
-    fail "mixed-format: '$live' and '$other' are not a mixed pair"
-  fi
   printf '%s\n' "$pid" > "$home/state/.lock"
-  printf '%s %s\n' "$pid" "$other" > "$home/state/.lock-start"
-  [ "$(inspect "$home")" = "held true" ] || fail "mixed-format: inspect said $(inspect "$home")"
-  [ "$(blocks "$home" "$pid" state)" = yes ] || fail "mixed-format: a live owner read as a reused pid"
+  if host_has_proc_start_time; then
+    printf '%s %s\n' "$pid" 'Thu Jan  1 00:00:01 1970' > "$home/state/.lock-start"
+    [ "$(inspect "$home")" = "held true" ] || fail "mixed-format: inspect said $(inspect "$home") for an lstart record"
+    [ "$(blocks "$home" "$pid" state)" = yes ] || fail "mixed-format: a live owner with an lstart record read as reused"
+  fi
+  # A proc-starttime record checked where the live value is an lstart date.
+  printf '%s %s\n' "$pid" 'proc-starttime=1' > "$home/state/.lock-start"
+  NO_PROC=1
+  [ "$(inspect "$home")" = "held true" ] || fail "mixed-format: inspect said $(inspect "$home") without /proc"
+  [ "$(blocks "$home" "$pid" state)" = yes ] || fail "mixed-format: a live owner read as reused without /proc"
+  NO_PROC=
   pass "session-lock: a start time in the other format is not compared, so the pid alone decides"
 }
 
@@ -163,6 +204,10 @@ test_a_start_time_in_the_other_format_is_not_compared() {
 # fm-lock.sh takes the lock over it and records its own start time.
 test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start() {
   local home pid out rc session_pid earlier
+  if ! host_has_proc_start_time; then
+    pass "fm-lock: takes the lock over a reused pid (skipped where /proc gives no start time)"
+    return 0
+  fi
   home=$(new_home fm-lock)
   start_standin; pid=$STANDIN
   printf '%s\n' "$pid" > "$home/state/.lock"
@@ -200,6 +245,10 @@ CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bi
 # dir is that failure.
 test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock() {
   local home pid out rc record earlier
+  if ! host_has_proc_start_time; then
+    pass "fm-lock: a failed write keeps the previous start time (skipped where /proc gives no start time)"
+    return 0
+  fi
   home=$(new_home write-fails)
   if [ "$(id -u)" = 0 ]; then
     pass "fm-lock: a failed write keeps the previous start time (skipped as root)"
@@ -237,6 +286,10 @@ test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock() {
 # a reused pid that acquisition would reclaim is reported stale, not held.
 test_fm_lock_status_reports_a_reused_pid_as_stale() {
   local home pid start out earlier
+  if ! host_has_proc_start_time; then
+    pass "fm-lock status: reports a reused pid as stale (skipped where /proc gives no start time)"
+    return 0
+  fi
   home=$(new_home status-reused)
   start_standin; pid=$STANDIN
   printf '%s\n' "$pid" > "$home/state/.lock"
@@ -260,6 +313,7 @@ fm_test_run \
   test_the_owner_with_its_own_start_time_holds_the_lock \
   test_a_reused_pid_reads_as_stale_and_is_reclaimable \
   test_a_start_time_for_another_pid_is_ignored \
+  test_two_lstart_values_for_one_pid_are_not_compared \
   test_a_start_time_in_the_other_format_is_not_compared \
   test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start \
   test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock \

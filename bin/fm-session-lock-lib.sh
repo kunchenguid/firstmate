@@ -796,28 +796,26 @@ fm_session_pid_identity() {  # <value>
 # "<pid> <start-time>". A live pid whose start time differs is another process:
 # the recorded owner is gone. No sidecar, a sidecar for another pid, or a start
 # time that cannot be read leaves the verdict to the pid alone, exactly as before.
-# fm_pid_start_time has two formats, proc-starttime=<ticks> from a readable
-# /proc and ps lstart otherwise, and which one a reader gets depends on its view
-# of /proc (hidepid, another user), so a recorder and a checker can differ for
-# the same live owner. Only same-format values are compared; a mixed pair also
-# leaves the verdict to the pid alone.
+# Only the proc-starttime=<ticks> form of fm_pid_start_time is compared: it
+# counts from boot, so it is stable for a process's whole life. Its ps lstart
+# fallback (no readable /proc: macOS, hidepid, another user) is a wall-clock date
+# that can change for the same live process after a clock adjustment, which
+# would make a live owner's lock reclaimable. When either side is not the
+# proc-starttime form, the verdict is left to the pid alone, as with no record.
 
 # True when state dir $1's lock recorded pid $2 with a start time that the live
 # process now holding pid $2 does not have.
 fm_session_lock_pid_reused() {  # <state> <pid>
-  local state=$1 pid=$2 rec rec_pid rec_start now rec_format
+  local state=$1 pid=$2 rec rec_pid rec_start now
   command -v fm_pid_start_time >/dev/null 2>&1 || return 1
   [ -f "$state/.lock-start" ] && [ ! -L "$state/.lock-start" ] || return 1
   IFS= read -r rec < "$state/.lock-start" 2>/dev/null || [ -n "${rec:-}" ] || return 1
   rec_pid=${rec%% *}
   rec_start=${rec#* }
   [ -n "$rec_pid" ] && [ "$rec_pid" = "$pid" ] && [ "$rec_start" != "$rec" ] && [ -n "$rec_start" ] || return 1
+  case "$rec_start" in proc-starttime=?*) ;; *) return 1 ;; esac
   now=$(fm_pid_start_time "$pid") || return 1
-  case "$rec_start" in proc-starttime=*) rec_format='proc' ;; *) rec_format='ps' ;; esac
-  case "$now" in
-    proc-starttime=*) [ "$rec_format" = proc ] || return 1 ;;
-    *) [ "$rec_format" = ps ] || return 1 ;;
-  esac
+  case "$now" in proc-starttime=?*) ;; *) return 1 ;; esac
   [ "$now" != "$rec_start" ]
 }
 
