@@ -16,7 +16,7 @@ let guardFollowupActive = false;
 type LockOwnership = "owned" | "missing" | "other";
 type CompactDigestFacts = { tanglePresent: boolean; queuedWork: boolean };
 type CompactRefreshState = CompactDigestFacts & {
-  version: 6;
+  version: 7;
   raw: string;
   agentsFingerprint?: string;
   agentsBlock?: boolean;
@@ -710,19 +710,19 @@ function restoreCompactRefresh(ctx: SessionStartContext): void {
     if (entry?.type !== "custom" || entry.customType !== compactRefreshStateType) continue;
     const data = entry.data as (Partial<Omit<CompactRefreshState, "version">> & { version?: unknown }) | undefined;
     if (
-      (data?.version === 1 || data?.version === 2 || data?.version === 3 || data?.version === 4 || data?.version === 5 || data?.version === 6) && typeof data.raw === "string" &&
+      (data?.version === 1 || data?.version === 2 || data?.version === 3 || data?.version === 4 || data?.version === 5 || data?.version === 6 || data?.version === 7) && typeof data.raw === "string" &&
       Number.isFinite(data.observedBytes) && typeof data.hardTruncated === "boolean" &&
       Number.isFinite(data.reserveTokens) && Number.isFinite(data.keepRecentTokens)
     ) {
       const verdict: unknown = data.lockVerdict;
       compactRefresh = {
         ...data as CompactRefreshState,
-        version: 6,
+        version: 7,
         tanglePresent: data.version === 4
           ? /^TANGLE: At digest render time the primary checkout was on feature branch .+ \(expected .+\)\. Its current state requires rechecking\.$/m.test(data.raw)
-          : (data.version === 5 || data.version === 6) && data.tanglePresent === true,
-        queuedWork: (data.version === 5 || data.version === 6) && data.queuedWork === true,
-        raw: data.version === 6 && data.agentsBlock === true ? data.raw : "",
+          : (data.version === 5 || data.version === 6 || data.version === 7) && data.tanglePresent === true,
+        queuedWork: (data.version === 5 || data.version === 6 || data.version === 7) && data.queuedWork === true,
+        raw: data.version === 7 && data.agentsBlock === true ? data.raw : "",
         lockVerdict: verdict === "owned" ? "owned" : verdict === "read-only" || verdict === readOnlySessionVerdict ? "read-only" : "unavailable",
       };
     }
@@ -972,7 +972,7 @@ export default function (pi: ExtensionAPI) {
     const agentsFingerprint = result.kind === "ready" ? result.agentsFingerprint : undefined;
     const raw = result.kind === "ready" && agentsFingerprint ? result.raw : "";
     const refresh: CompactRefreshState = {
-      version: 6,
+      version: 7,
       tanglePresent: result.facts?.tanglePresent ?? false,
       queuedWork: result.facts?.queuedWork ?? false,
       raw,
@@ -1043,7 +1043,7 @@ export default function (pi: ExtensionAPI) {
     let instructionEnd = 0;
     let refresh = rendered;
     if (refresh.raw) {
-      const bytes = refresh.version === 6 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
+      const bytes = refresh.version === 7 && refresh.agentsBlock === true && refresh.agentsFingerprint ? await currentInstructionSnapshot() : undefined;
       if (compactRefresh !== refresh) return undefined;
       const fingerprint = bytes && "sha256:" + createHash("sha256").update(bytes).digest("hex");
       const marker = "Apply it as the current Firstmate instruction contract.\n\n";

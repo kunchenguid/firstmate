@@ -125,6 +125,7 @@ STATUS_FILE="$STATE/.startup-network.status"
 REPORT_FILE="$STATE/.startup-network.report"
 CLAIM_FILE="$STATE/.startup-network.claim"
 DELIVERED_FILE="$STATE/.startup-network.delivered"
+WAKE_GENERATION_FILE="$STATE/.startup-network.wake-generation"
 TIMINGS_FILE="$STATE/.startup-network.timings"
 PUBLISH_LOCK="$STATE/.startup-network.lock"
 
@@ -261,6 +262,10 @@ cmd_start() {  # <locked> <harvest-pid>
     return 0
   fi
 
+  if ! handoff_previous_result; then
+    fm_lock_release "$PUBLISH_LOCK"
+    return 1
+  fi
   generation="$(now).$$.$harvest_pid"
   started=$(now)
   phases=probe
@@ -358,10 +363,33 @@ report_requires_wake() {  # <state>
     "$REPORT_FILE" 2>/dev/null
 }
 
-queue_result_wake() {  # <state>
-  fm_wake_append check startup-network \
-    "check: startup-network: deferred startup network checks finished ($1); read them with $FM_ROOT/bin/fm-startup-network.sh report" \
-    || true
+network_wake_not_handed_off() {
+  local generation=$1
+  [ "$(status_get generation)" = "$generation" ] &&
+    [ "$(cat "$WAKE_GENERATION_FILE" 2>/dev/null || true)" != "$generation" ] &&
+    ! awk -F '\t' -v marker="generation $generation)" '$3 == "check" && $4 == "startup-network" && index($5, marker) { found=1; exit } END { exit !found }' "$FM_WAKE_QUEUE" 2>/dev/null
+}
+
+queue_result_wake() {  # <state> <generation>
+  local state=$1 generation=$2 result
+  [ "$(cat "$WAKE_GENERATION_FILE" 2>/dev/null || true)" != "$generation" ] || return 0
+  result=$(awk '/[^[:space:]]/ && !/^BOOTSTRAP_INFO:/ { print substr($0, 1, 500); exit }' "$REPORT_FILE" 2>/dev/null || true)
+  fm_wake_append_guarded network_wake_not_handed_off check startup-network \
+    "check: startup-network: deferred startup network checks finished ($state, generation $generation)${result:+: $result}; current report: $FM_ROOT/bin/fm-startup-network.sh report" "$generation" || {
+    network_wake_not_handed_off "$generation" && return 1
+  }
+  [ "$(status_get generation)" = "$generation" ] || return 0
+  write_atomic "$WAKE_GENERATION_FILE" <<< "$generation"
+}
+
+handoff_previous_result() {
+  local state generation
+  state=$(status_get state)
+  case "$state" in done|timeout|failed) ;; *) return 0 ;; esac
+  [ ! -f "$DELIVERED_FILE" ] || return 0
+  generation=$(status_get generation)
+  [ -n "$generation" ] || return 0
+  ! report_requires_wake "$state" || queue_result_wake "$state" "$generation"
 }
 
 # Bounded by DELIVERY_DEADLINE, which publish() sets from the delivery budget.
@@ -375,7 +403,7 @@ await_delivery() {  # <generation> <state>
       # A live holder outlived the whole delivery budget, so the claim cannot be
       # judged under the lock. A possible duplicate of an inline print is
       # cheaper than an actionable result nobody is woken for.
-      ! report_requires_wake "$state" || queue_result_wake "$state"
+      ! report_requires_wake "$state" || queue_result_wake "$state" "$generation"
       return 1
     fi
     if [ "$(status_get generation)" != "$generation" ]; then
@@ -400,7 +428,7 @@ EOF
       [ "$claim_live" -eq 1 ] || rm -f "$CLAIM_FILE" 2>/dev/null || true
     fi
     if [ "$claim_live" -eq 0 ]; then
-      ! report_requires_wake "$state" || queue_result_wake "$state"
+      ! report_requires_wake "$state" || queue_result_wake "$state" "$generation"
       fm_lock_release "$PUBLISH_LOCK"
       return 0
     fi
@@ -476,7 +504,7 @@ publish_lock_held() {  # <generation> <phases> <locked> <started> <lockdir> <out
     return 1
   fi
   record_result "$generation" failed "$phases" "$locked" "$started" 124 "$out" "$timings" >/dev/null
-  queue_result_wake failed
+  queue_result_wake failed "$generation"
 }
 
 cmd_run() {  # <locked> <lock-pid> <generation>
@@ -530,6 +558,11 @@ cmd_run() {  # <locked> <lock-pid> <generation>
       return 1
     fi
     if [ "$(status_get state)" = running ] && worker_alive; then
+      fm_lock_release "$PUBLISH_LOCK"
+      run_cleanup "$out" "$timings"
+      return 1
+    fi
+    if ! handoff_previous_result; then
       fm_lock_release "$PUBLISH_LOCK"
       run_cleanup "$out" "$timings"
       return 1

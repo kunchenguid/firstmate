@@ -2208,9 +2208,10 @@ if (process.argv[2] === "--probe-lock") {
   process.env.FMX_PAIRING_TOKEN = "fixture-relay-token";
   const relayRegistry = `${stateDir}/public-followup/registry`;
   if (spawnSync("mkdir", ["-p", relayRegistry]).status !== 0) throw new Error("could not create Relay fixture");
-  writeFileSync(`${relayRegistry}/commitment-123`, "work_id=task1\n");
-  writeFileSync(`${home}/bin/fm-public-followup.sh`, "#!/bin/sh\nprintf '%s\n' 'unresolved commitment-123'\n", { mode: 0o755 });
-  const forbiddenRaw = /lock acquired:|Lock ownership is re-verified|READ-ONLY SESSION|another live firstmate session holds the lock|git -C .*checkout|leave restore work|Restore the primary|wake-drain\.sh|before anything else|Queued wakes ARE still drained|do not drain them|WATCHER.*repair|fm-public-followup\.sh|\brechain\b|\bretire <id>|Load fmx-respond/i;
+  writeFileSync(`${relayRegistry}/commitment.v2`, "work_id=task1\n");
+  writeFileSync(`${home}/bin/fm-public-followup.sh`, "#!/bin/sh\nprintf '%s\n' 'unresolved commitment.v2'\n", { mode: 0o755 });
+  writeFileSync(`${stateDir}/.afk-contract`, "version: 2\nentered: 2026-09-20T01:00:00Z\nmode: quiet\n");
+  const forbiddenRaw = /lock acquired:|Lock ownership is re-verified|READ-ONLY SESSION|another live firstmate session holds the lock|git -C .*checkout|leave restore work|Restore the primary|wake-drain\.sh|before anything else|Queued wakes ARE still drained|do not drain them|WATCHER.*repair|fm-public-followup\.sh|\brechain\b|\bretire <id>|Load fmx-respond|ordinary attended authority|only an explicit \/quiet off|daemon owns the watcher/i;
   for (const [renderLock, renderVerdict, freshLock, required, forbidden] of [
     [verifiedLock, "owned", foreignLock, [refusedRepair, refusedWake], [ownedRepair, ownedWake]],
     [foreignLock, "read-only", verifiedLock, [ownedRepair, ownedWake], [refusedRepair, refusedWake]],
@@ -2219,13 +2220,14 @@ if (process.argv[2] === "--probe-lock") {
     await first.handlers.get("session_compact")({}, sessionCtx);
     const saved = first.entries.at(-1);
     if (saved?.data.lockVerdict !== renderVerdict || !saved.data.tanglePresent || !saved.data.queuedWork ||
-        !saved.data.raw.includes("TANGLE: At digest render time") || forbiddenRaw.test(saved.data.raw) ||
+        !saved.data.raw.includes("TANGLE: At digest render time") ||
+        !saved.data.raw.includes("Recorded posture: quiet; daemon marker: absent.") || forbiddenRaw.test(saved.data.raw) ||
         readFileSync(queuePath, "utf8") !== pendingRow) {
       throw new Error(`compact prerequisite lost neutral durable facts: ${saved?.data.raw.slice(0, 1800)}`);
     }
     const relayLine = saved.data.raw.split("\n").find((line) => line.startsWith("PUBLIC_FOLLOWUP: "));
     const relayRecord = JSON.parse(relayLine?.slice("PUBLIC_FOLLOWUP: ".length) ?? "null");
-    if (relayRecord?.state !== "registered" || relayRecord.id !== "commitment-123") {
+    if (relayRecord?.state !== "registered" || relayRecord.id !== "commitment.v2") {
       throw new Error("compact digest lost the Relay commitment correlation");
     }
     const legacy = { ...saved, data: { ...saved.data, version: 4,
@@ -2258,6 +2260,7 @@ if (process.argv[2] === "--probe-lock") {
       writeFileSync(agentsFile, "AGENTS_REVISION=B\n");
     }
   }
+  unlinkSync(`${stateDir}/.afk-contract`);
   delete process.env.FMX_PAIRING_TOKEN;
   unlinkSync(queuePath);
   git("checkout", "main");

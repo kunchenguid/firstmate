@@ -1092,7 +1092,19 @@ subsection "AFK"
 # still marks a running daemon on the harnesses that launch one.
 # A quiet record (bin/fm-afk-contract.sh mode) is a present captain: it holds
 # nothing for a return.
-if [ -f "$STATE/.afk-contract" ]; then
+if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
+  if [ -f "$STATE/.afk-contract" ] || [ -e "$STATE/.afk" ]; then
+    daemon_flag=absent
+    [ ! -e "$STATE/.afk" ] || daemon_flag=present
+    recorded_posture=$AFK_MODE
+    if [ -f "$STATE/.afk-contract" ]; then
+      recorded_posture=$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null || printf unknown)
+    fi
+    printf 'Recorded posture: %s; daemon marker: %s.\n' "$recorded_posture" "$daemon_flag"
+  else
+    printf 'absent\n'
+  fi
+elif [ -f "$STATE/.afk-contract" ]; then
   if [ "$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = quiet ]; then
     printf 'present - quiet mode recorded at %s (the captain is present and nothing is held for a return: requested actions proceed under ordinary attended authority; only an explicit /quiet off exits it)' \
       "$("$SCRIPT_DIR/fm-afk-contract.sh" field entered 2>/dev/null || printf unknown)"
@@ -1128,7 +1140,7 @@ if fm_pf_relay_active "$FM_HOME" \
   && { fm_pf_has_registrations "$STATE" || fm_pf_has_events "$STATE"; }; then
   if [ "$FM_SESSIONSTART_COMPACT_LOCK_METADATA" -eq 1 ]; then
     while IFS= read -r id; do
-      case "$id" in ''|*[!a-zA-Z0-9_-]*) continue ;; esac
+      fm_pf_slug_valid "$id" || continue
       printf 'PUBLIC_FOLLOWUP: {"state":"registered","id":"%s"}\n' "$id"
     done < <(fm_pf_registry_ids "$STATE")
     if fm_pf_has_events "$STATE"; then
