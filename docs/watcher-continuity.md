@@ -558,6 +558,7 @@ It checks that a newly appended keyed decision is classified without rereading e
 - A recycled background bridge keeping its live claim on the trusted session id pinned to the lock holder's recorded session-lock identity.
 - The Windows/Git Bash session-lock readers for the supervision-host key, claim read-back, and mid-turn health, plus untagged-value parity with the numeric helpers, in `tests/fm-session-lock-windows-consumers.test.sh`.
 - The ps-free identity route and its fail-closed refusals when the `ps` binary cannot execute, in `tests/fm-session-lock-ps-denied.test.sh`.
+- A recorded owner pid reused by another process reading as reclaimable through `state/.lock-start`, only when both start times are the proc-starttime form, in `tests/fm-session-lock-reused-pid.test.sh`.
 - Bounded failure retries.
 - Benign live-watcher cycle ends.
 - One-notice failure episodes.
