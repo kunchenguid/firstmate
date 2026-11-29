@@ -1188,6 +1188,11 @@ export default function (pi: ExtensionAPI) {
     const messages = wrapped ? payload?.context?.messages : payload?.[field];
     const withMessages = (body: NonNullable<typeof payload>, items: ProviderMessage[] | string) =>
       wrapped ? { ...body, context: { ...body.context, messages: items } } : { ...body, [field]: items };
+    const excludedFields = wrapped || ctx.model?.api === "pi-messages" ? piMessageMetadataKeys : undefined;
+    const hasOtherMessagePayload = (message: ProviderMessage) =>
+      Object.entries(message).some(([key, value]) =>
+        key !== blockField && key !== "role" && !excludedFields?.has(key) &&
+        !(key === "type" && value === "message") && value !== undefined);
     // Earlier third-party handlers can relocate the slot. Replacement stays at user priority.
     const rewrite = (items: ProviderMessage[] | string, replacement: string) => {
       let found = false;
@@ -1209,24 +1214,26 @@ export default function (pi: ExtensionAPI) {
         const original = message[blockField];
         if (typeof original === "string" && original.includes(refreshMarker)) {
           const content = rewriteText(original, message.role === "user" || (wrapped && message.role === "custom"));
-          return content ? [{ ...message, [blockField]: content }] : [];
+          return content || hasOtherMessagePayload(message) ? [{ ...message, [blockField]: content }] : [];
         }
         if (!Array.isArray(original) || !original.some((block) => block?.text?.includes(refreshMarker))) return [message];
         const content = original.flatMap((block) => {
           if (!block?.text?.includes(refreshMarker)) return [block];
           const text = rewriteText(block.text, message.role === "user" || (wrapped && message.role === "custom"));
-          if (text) return [{ ...block, text }];
+          if (text || Object.keys(block).some(key => !["text", "type", "cache_control"].includes(key))) {
+            return [{ ...block, text }];
+          }
           if (ctx.model?.api === "anthropic-messages" && message.role === "user") {
             removedCacheControl = block.cache_control ?? removedCacheControl;
           }
           return [];
         });
         if (!replacement && ctx.model?.api === "bedrock-converse-stream" && message.role === "user" &&
-            content.length && content.every((block) => block?.cachePoint != null)) {
+            content.length && !hasOtherMessagePayload(message) && content.every((block) => block?.cachePoint != null)) {
           removedCachePoints = content;
           return [];
         }
-        return content.length ? [{ ...message, [blockField]: content }] : [];
+        return content.length || hasOtherMessagePayload(message) ? [{ ...message, [blockField]: content }] : [];
       });
       const lastMessage = rewritten.at(-1);
       if (removedCacheControl !== undefined && (lastMessage?.role === "user" || lastMessage?.role === "system")) {
@@ -1266,7 +1273,6 @@ export default function (pi: ExtensionAPI) {
     };
     const cleaned = payload ? scrub(found || displaced ? withMessages(payload, rewritten) : payload) as typeof payload : undefined;
     if (!compactRefresh) return cleaned;
-    const excludedFields = wrapped || ctx.model?.api === "pi-messages" ? piMessageMetadataKeys : undefined;
     const messagesForBudget = found ? rewrite(input, "x").rewritten : rewritten;
     const messageBytes = typeof messagesForBudget === "string"
       ? contextBytes(scrub(messagesForBudget))

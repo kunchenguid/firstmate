@@ -1432,6 +1432,27 @@ if (originalDeploymentMap === undefined) delete process.env.AZURE_OPENAI_DEPLOYM
 else process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP = originalDeploymentMap;
 
 await first.handlers.get("context")(contextEvent, contextCtx);
+const toolCall = { id: "call_fixture", type: "function", function: { name: "fixture", arguments: "{}" } };
+const toolResult = { role: "tool", tool_call_id: toolCall.id, content: "fixture result" };
+const inlineTools = [{ type: "function", function: embeddedTool }];
+for (const content of [marker, [{ type: "text", text: marker }]]) {
+  await first.handlers.get("context")(contextEvent, contextCtx);
+  const projected = await providerHook({ payload: { model: contextCtx.model.id, messages: [
+    { role: "system", content, tools: inlineTools },
+    { role: "assistant", content, tool_calls: [toolCall] },
+    toolResult,
+  ] } }, contextCtx);
+  const empty = typeof content === "string" ? "" : [];
+  const expected = [
+    { role: "system", content: empty, tools: inlineTools },
+    { role: "assistant", content: empty, tool_calls: [toolCall] },
+    toolResult,
+  ];
+  if (JSON.stringify(projected.messages) !== JSON.stringify(expected)) {
+    throw new Error("removing a displaced marker changed the tool declaration or call/result pair");
+  }
+}
+await first.handlers.get("context")(contextEvent, contextCtx);
 const displacedRole = await providerHook({ payload: {
   model: contextCtx.model.id, messages: [{ role: "developer", content: `keep ${marker}` }],
 } }, contextCtx);
