@@ -153,6 +153,45 @@ CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bi
   pass "fm-lock: takes the lock over a reused pid and records its own start time"
 }
 
+# Acquisition removes the previous owner's start time before it writes line 1.
+# When that write fails and leaves .lock as it was, the removed record is put
+# back: without it the reused pid in line 1 would block every later acquisition,
+# even after the write is possible again. A read-only .lock in a writable state
+# dir is that failure.
+test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock() {
+  local home pid out rc record
+  home=$(new_home write-fails)
+  if [ "$(id -u)" = 0 ]; then
+    pass "fm-lock: a failed write keeps the previous start time (skipped as root)"
+    return 0
+  fi
+  start_standin; pid=$STANDIN
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  printf '%s\n' S-old > "$home/state/.lock-session"
+  record="$pid proc-starttime=1"
+  printf '%s\n' "$record" > "$home/state/.lock-start"
+  chmod 444 "$home/state/.lock"
+  out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$CLAUDE_BIN" -c 'CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bin/fm-lock.sh")
+  rc=$?
+  chmod 644 "$home/state/.lock"
+  [ "$rc" -eq 1 ] || fail "write-fails: wrote a read-only lock ($rc): $out"
+  case "$out" in *"cannot write session lock"*) ;; *) fail "write-fails: $out" ;; esac
+  [ "$(cat "$home/state/.lock")" = "$pid" ] || fail "write-fails: line 1 is $(cat "$home/state/.lock")"
+  [ "$(cat "$home/state/.lock-start" 2>/dev/null)" = "$record" ] \
+    || fail "write-fails: .lock-start is '$(cat "$home/state/.lock-start" 2>/dev/null)', not '$record'"
+  [ "$(cat "$home/state/.lock-session")" = S-old ] || fail "write-fails: sidecar is $(cat "$home/state/.lock-session")"
+  set -- "$home/state"/.lock-start.*
+  [ ! -e "$1" ] || fail "write-fails: left $*"
+
+  # With the write possible again, the reused pid is still reclaimable.
+  out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$CLAUDE_BIN" -c 'CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bin/fm-lock.sh")
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "write-fixed: refused the reused pid after the write failure ($rc): $out"
+  pass "fm-lock: a failed write keeps the previous start time, so the reused pid stays reclaimable"
+}
+
 # fm-lock.sh status reads the lock through the same verdict as acquisition, so
 # a reused pid that acquisition would reclaim is reported stale, not held.
 test_fm_lock_status_reports_a_reused_pid_as_stale() {
@@ -180,4 +219,5 @@ fm_test_run \
   test_a_reused_pid_reads_as_stale_and_is_reclaimable \
   test_a_start_time_for_another_pid_is_ignored \
   test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start \
+  test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock \
   test_fm_lock_status_reports_a_reused_pid_as_stale
