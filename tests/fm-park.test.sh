@@ -959,6 +959,51 @@ test_interrupted_release_resumes_in_a_new_copy() {
   pass "a release cut short after the return resumes in a newly leased copy, never the returned one"
 }
 
+test_a_release_whose_return_is_not_fully_recorded_reads_as_paused_and_resumes() {
+  local w head new later out state real_mktemp
+  later=$(date -u -v+1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
+  w=$(release_world release-unrecorded "$GH_URL")
+  head=$(cat "$w/head")
+  new=$(cat "$w/treehouse.next")
+  real_mktemp=$(command -v mktemp)
+  cat > "$w/fakebin/mktemp" <<SH
+#!/usr/bin/env bash
+case "\$*" in *.review-park.*)
+  if grep -q '^return ' "$w/treehouse.log" 2>/dev/null && [ ! -e "$w/mktemp.failed" ]; then : > "$w/mktemp.failed"; exit 1; fi ;;
+esac
+exec "$real_mktemp" "\$@"
+SH
+  chmod +x "$w/fakebin/mktemp"
+  gh_fixture "$w/gh.1.json"
+  run_park "$w" park lane >/dev/null 2>&1 || true
+  [ -e "$w/mktemp.failed" ] || fail "unrecorded: the first slot_released save did not fail"
+  grep -qx 'slot_releasing=1' "$w/state/lane.review-park" || fail "unrecorded: slot_releasing is gone"
+  ! grep -q '^slot_released=' "$w/state/lane.review-park" || fail "unrecorded: slot_released was written"
+  [ ! -d "$(fm_meta_get_test "$w" worktree)" ] || fail "unrecorded: the recorded copy exists"
+  state=$(crew_state "$w")
+  case "$state" in *"paused"*"review-park"*"return is in progress or not fully recorded"*"relaunches on review activity"*) ;; *) fail "unrecorded: crew state: $state" ;; esac
+  case "$state" in *"worktree gone"*|*"copy returned"*|*"in a new copy"*) fail "unrecorded: crew state claims too much: $state" ;; esac
+  gh_fixture "$w/gh.1.json" comments="[{\"author\":{\"login\":\"carol\",\"__typename\":\"User\"},\"createdAt\":\"$later\",\"updatedAt\":\"$later\"}]"
+  out=$(tick_and_report "$w" unrecorded)
+  case "$out" in "relaunched lane: PR $GH_URL - new comments from carol") ;; *) fail "unrecorded: tick output: $out" ;; esac
+  [ "$(fm_meta_get_test "$w" worktree)" = "$new" ] || fail "unrecorded: the task record names $(fm_meta_get_test "$w" worktree), not the new copy"
+  [ "$(git -C "$new" symbolic-ref --short HEAD)" = fm/lane ] && [ "$(git -C "$new" rev-parse HEAD)" = "$head" ] \
+    || fail "unrecorded: resume did not put fm/lane at the parked head in the new copy"
+  pass "a release whose return was not fully recorded reads as paused on review, never as a gone worktree, and resumes in a new copy"
+}
+
+test_a_lane_with_no_release_marker_and_no_copy_still_reads_worktree_gone() {
+  local w out
+  w=$(make_world park-no-marker "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  run_park "$w" park lane >/dev/null 2>&1 || fail "no-marker: park failed"
+  ! grep -q '^slot_release' "$w/state/lane.review-park" || fail "no-marker: the record has a release marker"
+  sed -i.bak "s|^worktree=.*|worktree=$w/no-such-copy|" "$w/state/lane.meta"
+  out=$(crew_state "$w")
+  case "$out" in *"unknown"*"worktree gone"*) ;; *) fail "no-marker: crew state: $out" ;; esac
+  pass "a parked lane with no release marker and no copy still reads as a gone worktree"
+}
+
 test_release_flag_off_keeps_the_copy() {
   local w head old out
   w=$(release_world release-off "$GH_URL")
@@ -1716,6 +1761,8 @@ fm_test_run \
   test_resume_in_a_secondmate_home_leases_from_the_spawn_pool \
   test_release_keeps_the_task_record_parseable_for_the_merge_poll \
   test_interrupted_release_resumes_in_a_new_copy \
+  test_a_release_whose_return_is_not_fully_recorded_reads_as_paused_and_resumes \
+  test_a_lane_with_no_release_marker_and_no_copy_still_reads_worktree_gone \
   test_release_flag_off_keeps_the_copy \
   test_release_keeps_the_copy_when_it_cannot_be_returned_safely \
   test_a_relaunch_since_the_park_cancels_the_release \

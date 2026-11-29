@@ -315,9 +315,10 @@ PARK_RECORD=$STATE/$ID.review-park
 # A torn-down (or never-created) worktree has no current state to read. A
 # remote secondmate's recorded worktree is a path on ITS host, so the local
 # probe proves nothing for it - the remote arm below reads the true source.
-# A parked lane whose copy went back to the pool has none on purpose.
+# A parked lane whose copy went back to the pool, or is on its way back, has none on purpose.
 if [ -z "$REMOTE_HOST" ] && { [ -z "$WT" ] || [ ! -d "$WT" ]; } \
-  && [ -z "$(fm_meta_get "$PARK_RECORD" slot_released 2>/dev/null)" ]; then
+  && [ -z "$(fm_meta_get "$PARK_RECORD" slot_released 2>/dev/null)" ] \
+  && [ -z "$(fm_meta_get "$PARK_RECORD" slot_releasing 2>/dev/null)" ]; then
   emit unknown none "worktree gone (torn down?)"
 fi
 
@@ -334,6 +335,9 @@ if [ -f "$PARK_RECORD" ]; then
   fi
   if [ -n "$(fm_meta_get "$PARK_RECORD" slot_released)" ]; then
     emit paused review-park "parked on review: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; agent stopped and copy returned to the pool, relaunches in a new copy on review activity"
+  fi
+  if [ -n "$(fm_meta_get "$PARK_RECORD" slot_releasing)" ]; then
+    emit paused review-park "parked on review: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; the copy's return is in progress or not fully recorded, agent stopped, relaunches on review activity"
   fi
   emit paused review-park "parked on review: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; agent stopped, relaunches on review activity"
 fi
