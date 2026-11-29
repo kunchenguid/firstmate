@@ -119,6 +119,29 @@ test_a_start_time_for_another_pid_is_ignored() {
   pass "session-lock: a start time recorded for another pid says nothing of this one"
 }
 
+# fm_pid_start_time reads /proc when it can and ps lstart otherwise, so a
+# recorder and a checker with different views of /proc can hold the same live
+# owner's start time in two formats. A mixed pair is not compared: the pid alone
+# decides, and the live owner keeps its lock.
+test_a_start_time_in_the_other_format_is_not_compared() {
+  local home pid live other
+  home=$(new_home mixed-format)
+  start_standin; pid=$STANDIN
+  live=$(start_time_of "$home" "$pid") || fail "mixed-format: cannot read the stand-in's start time"
+  case "$live" in
+    proc-starttime=*) other='Thu Jan  1 00:00:01 1970' ;;
+    *) other='proc-starttime=1' ;;
+  esac
+  if [ "${live%%=*}" = "${other%%=*}" ] || [ "$live" = "$other" ]; then
+    fail "mixed-format: '$live' and '$other' are not a mixed pair"
+  fi
+  printf '%s\n' "$pid" > "$home/state/.lock"
+  printf '%s %s\n' "$pid" "$other" > "$home/state/.lock-start"
+  [ "$(inspect "$home")" = "held true" ] || fail "mixed-format: inspect said $(inspect "$home")"
+  [ "$(blocks "$home" "$pid" state)" = yes ] || fail "mixed-format: a live owner read as a reused pid"
+  pass "session-lock: a start time in the other format is not compared, so the pid alone decides"
+}
+
 # The 2026-11-29 reboot: state/.lock still named the previous boot's owner, and
 # a live claude-named process had that pid in the new boot. A new session's
 # fm-lock.sh takes the lock over it and records its own start time.
@@ -218,6 +241,7 @@ fm_test_run \
   test_the_owner_with_its_own_start_time_holds_the_lock \
   test_a_reused_pid_reads_as_stale_and_is_reclaimable \
   test_a_start_time_for_another_pid_is_ignored \
+  test_a_start_time_in_the_other_format_is_not_compared \
   test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start \
   test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock \
   test_fm_lock_status_reports_a_reused_pid_as_stale
