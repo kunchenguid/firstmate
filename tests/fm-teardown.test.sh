@@ -143,6 +143,7 @@ case "$1" in
     ;;
   stop)
     printf '%s\n' "$*" >> "$FM_FAKE_DOCKER_LOG"
+    [ "${FM_FAKE_DOCKER_STOP_WRITE:-0}" != 1 ] || printf '%s\n' shutdown-write > "$FM_FAKE_DOCKER_DIR/tracked.txt"
     [ "${FM_FAKE_DOCKER_STOP_FAIL:-0}" != 1 ] || exit 1
     ;;
   *) exit 1 ;;
@@ -1041,6 +1042,32 @@ test_teardown_stops_only_worker_compose_containers() {
   grep -q 'REFUSED: Compose project worker-stack' "$case_dir/stderr" || fail "teardown did not explain the Compose refusal"
   [ ! -e "$case_dir/docker.log" ] || fail "teardown stopped a shared Compose container"
   pass "teardown refuses failed Docker cleanup and forced mixed Compose projects without losing task state"
+}
+
+test_teardown_refuses_compose_shutdown_worktree_write() {
+  local case_dir rc head
+  case_dir=$(make_case compose-shutdown-write)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" tracked.txt original
+  add_fork_with_pushed_branch "$case_dir"
+  touch "$case_dir/config/teardown-compose"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOP_WRITE=1 \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "Compose shutdown worktree write must refuse"
+  grep -q REFUSED "$case_dir/stderr" || fail "Compose shutdown worktree write did not refuse"
+  assert_refusal_retained_task_state "$case_dir" "Compose shutdown worktree write" "$head"
+  [ "$(cat "$case_dir/wt/tracked.txt")" = shutdown-write ] \
+    || fail "Compose shutdown worktree write was discarded"
+  [ "$(cat "$case_dir/docker.log")" = 'stop worker-container' ] \
+    || fail "Compose shutdown worktree write did not attempt Docker stop"
+  pass "teardown retains worktree writes made while stopping Compose containers"
 }
 
 # A merge-time cleanup request belongs to the detached cleanup that runs this
@@ -6861,6 +6888,7 @@ test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
 test_teardown_stops_only_worker_compose_containers
+test_teardown_refuses_compose_shutdown_worktree_write
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
 test_landed_on_other_origin_branch_with_stale_refs_allows
 test_refresh_failure_does_not_read_as_landed

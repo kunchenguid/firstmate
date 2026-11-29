@@ -4073,6 +4073,10 @@ if [ -f "$CONFIG/teardown-compose" ] && [ "$KIND" != secondmate ] && teardown_ow
   fi
 fi
 
+if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+  validate_worktree_teardown_safety || exit 1
+fi
+
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
 # Roll the accepted legacy incarnation's stamp back to the record's exact
 # pre-stamp bytes. Uses perl - already in the teardown lifecycle's curated PATH
