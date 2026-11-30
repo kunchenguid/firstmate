@@ -1404,13 +1404,15 @@ test_pending_park_record_still_rechecks_an_overdue_declared_wait() {
   local dir state
   dir=$(paused_until_fixture until-pending-park "$(( $(date +%s) - 30 ))" 60); state="$dir/state"
   printf 'window=%s\nkind=ship\n' test:fm-until > "$state/until.meta"
-  printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=1\npending=1\n' > "$state/until.review-park"
+  printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=%s\npending=1\n' "$(date +%s)" > "$state/until.review-park"
   printf '%s' "$(hash_text 'idle, waiting for the reset')" > "$state/.stale-$(watch_window_key test:fm-until)"
+  touch "$state/.last-check"
   UNTIL_CREW_STATE='state: paused · source: review-park · parked on review' UNTIL_AGENT_CMD=claude until_watch "$dir" 999
   wait_for_exit "$UNTIL_PID" 100 || { reap "$UNTIL_PID"; fail "a pending park record hid an overdue declared wait"; }
   grep -F 'stale: test:fm-until' "$dir/watch.out" >/dev/null || fail "the overdue recheck did not print a stale wake: $(cat "$dir/watch.out")"
   grep -F 'declared clearing time has passed' "$dir/watch.out" >/dev/null \
     || fail "the overdue recheck gave the wrong reason: $(cat "$dir/watch.out")"
+  grep -qx 'pending=1' "$state/until.review-park" || fail "the pending park record did not survive the watcher"
   pass "a pending park record still lets an overdue declared wait reach the supervisor"
 }
 
@@ -1419,6 +1421,7 @@ test_confirmed_park_record_keeps_an_overdue_declared_wait_quiet() {
   dir=$(paused_until_fixture until-confirmed-park "$(( $(date +%s) - 30 ))" 60); state="$dir/state"
   printf 'window=%s\nkind=ship\n' test:fm-until > "$state/until.meta"
   printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=1\n' > "$state/until.review-park"
+  touch "$state/.last-check"
   UNTIL_CREW_STATE='state: paused · source: review-park · parked on review' UNTIL_AGENT_CMD=zsh until_watch "$dir" 999
   if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
     reap "$UNTIL_PID"; fail "a confirmed park record did not keep the watcher polling: $(cat "$dir/watch.out")"
