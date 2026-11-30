@@ -1155,6 +1155,9 @@ EOF
 # omp merges queued follow-ups into one prompt or one text part joined by a
 # blank line. Replayed wakes it consumed that way must each leave the handoff;
 # text that does not carry a wake's full content must leave it untouched.
+# A replay coalesces identical messages first (see the content-dedupe test
+# above), so a scenario whose seed repeats one message replays it once and one
+# consumption retires the single record the handoff kept for it.
 test_watch_extension_consumes_wakes_merged_into_one_message() {
   local scenario repo home out status
   for scenario in merged-prompt merged-part single partial identical-once identical-both duplicate-events no-match; do
@@ -1184,7 +1187,7 @@ const scenarios = {
   "merged-part": { seed: ["a", "b", "c"], events: [["message_start", all]], left: [] },
   single: { seed: ["a", "b", "c"], events: [["before_agent_start", (r) => r[1].m]], left: ["a", "c"] },
   partial: { seed: ["a", "b", "c"], events: [["message_start", (r) => `${r[2].m}\n\n${r[0].m}`]], left: ["b"] },
-  "identical-once": { seed: ["a", "a"], events: [["before_agent_start", (r) => r[0].m]], left: ["a"] },
+  "identical-once": { seed: ["a", "a"], events: [["before_agent_start", (r) => r[0].m]], left: [] },
   "identical-both": { seed: ["a", "a"], events: [["before_agent_start", all]], left: [] },
   "duplicate-events": { seed: ["a", "b"], events: [["before_agent_start", all], ["message_start", all]], left: [] },
   "no-match": {
@@ -1200,6 +1203,7 @@ const scenarios = {
 };
 const scenario = scenarios[process.env.SCENARIO];
 const seeded = scenario.seed.map((id, i) => ({ version: 1, token: `1-1-${i + 1}`, message: `signal: omp-merge-${id}`, predecessorArmPid: "" }));
+const sends = new Set(scenario.seed).size;
 mkdirSync(dir, { recursive: true });
 writeFileSync(handoff, `${JSON.stringify({ version: 2, pending: seeded })}\n`);
 const handlers = new Map(); const sent = [];
@@ -1212,8 +1216,8 @@ const pi = {
 const mod = await import(pathToFileURL(process.env.EXT).href);
 mod.default(pi);
 await handlers.get("session_start")({ type: "session_start" }, {});
-for (let i = 0; i < 60 && sent.length < seeded.length; i += 1) await new Promise((r) => setTimeout(r, 100));
-if (sent.length !== seeded.length) throw new Error(`expected ${seeded.length} replays, saw ${sent.length}: ${JSON.stringify(sent)}`);
+for (let i = 0; i < 60 && sent.length < sends; i += 1) await new Promise((r) => setTimeout(r, 100));
+if (sent.length !== sends) throw new Error(`expected ${sends} replays, saw ${sent.length}: ${JSON.stringify(sent)}`);
 for (const [event, build] of scenario.events) {
   const text = build(sent);
   const payload = event === "before_agent_start"
@@ -1222,7 +1226,7 @@ for (const [event, build] of scenario.events) {
   await handlers.get(event)(payload, {});
 }
 await handlers.get("session_shutdown")({}, {});
-if (sent.length !== seeded.length) throw new Error(`consumption must not send more follow-ups: ${JSON.stringify(sent.slice(seeded.length))}`);
+if (sent.length !== sends) throw new Error(`consumption must not send more follow-ups: ${JSON.stringify(sent.slice(sends))}`);
 const left = existsSync(handoff) ? JSON.parse(readFileSync(handoff, "utf8")).pending.map((p) => p.message.replace("signal: omp-merge-", "")) : [];
 if (left.join(",") !== scenario.left.join(",")) throw new Error(`${process.env.SCENARIO}: handoff kept [${left}], expected [${scenario.left}]`);
 process.exit(0);
