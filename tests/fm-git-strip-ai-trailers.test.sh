@@ -197,6 +197,21 @@ test_inherited_hookspath_env_does_not_decide_the_chain() {
   pass "an inherited GIT_CONFIG hooksPath does not become the chained previous hooks"
 }
 
+test_another_spelling_of_the_worker_hookspath_still_chains() {
+  local repo hooks out
+  repo="$TMP_ROOT/hooks-path-spelling"
+  make_repo "$repo"
+  write_marker_hook "$repo/.git/hooks/pre-commit" project-pre-commit
+  hooks="$TMP_ROOT/worker-hooks-path-spelling"
+  "$STRIP" install "$hooks" "$repo" || fail "install should succeed"
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  out=$(with_hooks_env "$hooks/." fm_run_timed 10 git -C "$repo" hook run pre-commit 2>&1) ||
+    fail "worker hook did not finish successfully through an equivalent path: $out"
+  [ -f "$repo/project-pre-commit.ran" ] || fail "the equivalent hooksPath skipped the repository hook"
+  pass "a different spelling of the same worker hooks directory still chains to the project hook"
+}
+
 test_project_hook_generated_after_install_still_runs() {
   local repo hooks
   repo="$TMP_ROOT/late-husky"
@@ -528,6 +543,7 @@ test_reinstall_replaces_a_read_only_install
 test_previous_commit_msg_hook_still_runs
 test_relative_project_hookspath_still_runs
 test_inherited_hookspath_env_does_not_decide_the_chain
+test_another_spelling_of_the_worker_hookspath_still_chains
 test_project_hook_generated_after_install_still_runs
 test_pane_hookspath_does_not_reroute_another_repository
 test_empty_project_hookspath_runs_no_repository_hook
