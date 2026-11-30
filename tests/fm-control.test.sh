@@ -72,6 +72,8 @@ verified_adapter_contract() {  # <harness> -> exit command, interrupt key, repea
 #   pane     optional capture-pane override, for an adapter whose busy verdict
 #            is read from the rendered tail.
 #   key-times  every named key with its wall-clock send time.
+#   on-escape, on-capture  optional executables run on each Escape key and each
+#            capture-pane, for an event that must land at that exact moment.
 #   devin    optional Devin screen model, which capture-pane renders as the
 #            rows devin 3000.11.1 draws: `running`, `armed`, `cancelled`,
 #            `idle`, `primed`, or `picker`. Escape moves running->armed (the
@@ -139,6 +141,7 @@ case "${1:-}" in
     else
       printf '%s\n' "$payload" >> "$D/keys"
       printf '%s %s\n' "$(perl -MTime::HiRes=time -e 'printf "%.3f", time')" "$payload" >> "$D/key-times"
+      if [ "$payload" = Escape ] && [ -x "$D/on-escape" ]; then "$D/on-escape"; fi
       if [ "$payload" = Escape ] && [ -f "$D/devin" ]; then
         case "$(cat "$D/devin")" in
           running) printf armed > "$D/devin" ;;
@@ -184,6 +187,7 @@ case "${1:-}" in
     done
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
+    if [ -x "$D/on-capture" ]; then "$D/on-capture"; fi
     if [ -f "$D/after-enter" ] && [ -f "$D/keys" ] && grep -qx Enter "$D/keys"; then
       # after-enter-late holds how many captures after Enter still show the
       # ordinary pane, for a screen that renders after the submit has read it.
@@ -459,6 +463,42 @@ test_abacusai_interrupt_settles_busy_from_pinned_screen() {
   assert_contains "$out" 'screen=unverified-version' 'an unverified abacusai version trusted the screen'
   assert_grep 'state=unknown source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'an unverified abacusai version closed the record idle'
   pass "fm-control abacusai interrupt: one Escape, idle only from the pinned screen read, unknown otherwise"
+}
+
+test_abacusai_interrupt_keeps_newer_and_idle_records() {
+  local dir out before status_row='────────────── Example Model • /work/project'
+  # The turn's own Stop lands with the Escape: the screen read must not
+  # overwrite that newer vendor event.
+  dir=$(abacusai_case abacusai-race 2.10.23 '● done' "$status_row" '❯' '────')
+  printf '#!/bin/sh\nexec "%s" apply "%s" t1 idle --current-gen --source abacusai-hook --event stop --turn-ended\n' \
+    "$ROOT/bin/fm-busy-event.sh" "$dir/home/state" > "$dir/fake/on-escape"
+  chmod +x "$dir/fake/on-escape"
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=superseded' 'a hook that landed after the Escape was overwritten'
+  assert_grep 'state=idle source=abacusai-hook event=stop' "$dir/home/state/t1.busy-state" 'the newer Stop record was not kept'
+  # An Escape on a worker its own Stop already closed keeps that record when
+  # the screen proves nothing either way (here a typed draft).
+  dir=$(abacusai_case abacusai-kept 2.10.23 '● done' "$status_row" '❯ a draft the captain typed' '────')
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/home/state" t1 idle --current-gen --source abacusai-hook --event stop >/dev/null
+  before=$(cat "$dir/home/state/t1.busy-state")
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=unknown record=kept' 'an idle record was downgraded by an undecided screen'
+  [ "$(cat "$dir/home/state/t1.busy-state")" = "$before" ] || fail 'the kept idle record changed'
+  # A stray Escape that opens the Rewind picker is closed with one more Escape,
+  # never Enter, after the press gap.
+  dir=$(abacusai_case abacusai-rewind 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
+  printf '%s\n' '● Generation cancelled' ' Rewind to an earlier point' ' ↑/↓ select · Enter choose · Esc cancel' '❯ Run the command' > "$dir/fake/rewind"
+  cp "$dir/fake/pane" "$dir/fake/idle"
+  cat > "$dir/fake/on-escape" <<SH
+#!/bin/sh
+if [ -e "$dir/fake/escaped" ]; then cp "$dir/fake/idle" "$dir/fake/pane"; else : > "$dir/fake/escaped"; cp "$dir/fake/rewind" "$dir/fake/pane"; fi
+SH
+  chmod +x "$dir/fake/on-escape"
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'revert-picker=dismissed' 'the Rewind picker was not dismissed'
+  assert_contains "$out" 'screen=idle' 'the dismissed picker did not settle idle'
+  [ "$(keys_sent "$dir" | tr '\n' ' ')" = 'Escape Escape ' ] || fail "expected two Escapes and nothing else, got: $(keys_sent "$dir" | tr '\n' ' ')"
+  pass "fm-control abacusai interrupt: a newer hook wins, an idle record is kept, and the Rewind picker closes with Escape"
 }
 
 # The revert-picker hazard: on an idle Devin a fast double Escape opens the
@@ -1412,6 +1452,7 @@ test_opencode2_exit_retries_ctrl_c_once
 test_interrupt_sends_each_harness_verified_key
 test_devin_interrupt_invalidates_busy
 test_abacusai_interrupt_settles_busy_from_pinned_screen
+test_abacusai_interrupt_keeps_newer_and_idle_records
 test_devin_idle_interrupt_sends_one_press
 test_devin_exit_after_turn_ended_types_quit_once
 test_devin_interrupt_dismisses_revert_picker

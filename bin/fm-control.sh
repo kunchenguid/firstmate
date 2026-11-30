@@ -579,18 +579,23 @@ interrupt_cancel_claim() {
   printf 'unconfirmed'
 }
 
-# settle_abacusai_interrupt <gen> <seq>: after an abacusai interrupt, which
-# fires no hook, settle the busy record from the screen. Only on the recorded
-# verified version (abacusai_version= in the task record) is the reading
-# trusted: the viewport is polled for up to SETTLE_WAIT until
+# settle_abacusai_interrupt <gen> <seq> <prior-state>: after an abacusai
+# interrupt, which fires no hook, settle the busy record from the screen. Only
+# on the recorded verified version (abacusai_version= in the task record) is
+# the reading trusted: the viewport is polled for up to SETTLE_WAIT until
 # fm_abacusai_interrupt_screen_verdict reads idle, which closes the record
 # idle. Any other outcome, or an unverified version, invalidates the record to
-# unknown. Nothing is written when a hook advanced the record (<seq>) in the
-# meantime, because a newer vendor event outranks a screen reading. Prints
-# the outcome: idle, working, prompt, unknown, unverified-version, or
-# superseded.
-settle_abacusai_interrupt() {  # <gen> <seq>
-  local gen=$1 seq=$2 version verdict=unknown elapsed=0 screen rec state=unknown
+# unknown, except that a record already idle before the Escape (<prior-state>,
+# closed by the agent's own Stop) is kept unless the screen shows a running
+# turn or a prompt. The write carries --if-seq <seq>, so a hook that advanced
+# the record after the Escape, even between this read and the write, keeps
+# its newer event. Prints the outcome: idle, working, prompt, unknown,
+# unverified-version, or superseded, with ` record=kept` when nothing was
+# written for an already-idle record.
+settle_abacusai_interrupt() {  # <gen> <seq> <prior-state>
+  local gen=$1 seq=$2 prior=${3:-} version verdict=unknown elapsed=0 screen state=unknown rc=0
+  local -a if_seq=()
+  # shellcheck source=bin/fm-composer-lib.sh
   declare -F fm_busy_lines_match >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-composer-lib.sh"
   version=$(fm_meta_get "$META" abacusai_version)
   if [ "$version" != "$FM_ABACUSAI_SCREEN_VERSION" ]; then
@@ -606,13 +611,17 @@ settle_abacusai_interrupt() {  # <gen> <seq>
     done
   fi
   [ "$verdict" != idle ] || state=idle
-  rec=$(fm_busy_record_read "$STATE" "$ID" 2>/dev/null) || rec=
-  if [ -n "$seq" ] && [ "${rec##* }" != "$seq" ]; then
+  if [ "$prior" = idle ] && [ "$verdict" != working ] && [ "$verdict" != prompt ]; then
+    printf '%s record=kept' "$verdict"
+    return 0
+  fi
+  case "$seq" in ''|*[!0-9]*) ;; *) if_seq=(--if-seq "$seq") ;; esac
+  "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" "$state" \
+    --gen "$gen" --source abacusai-screen --event interrupt ${if_seq[@]+"${if_seq[@]}"} >/dev/null 2>&1 || rc=$?
+  if [ "$rc" = 3 ]; then
     printf 'superseded'
     return 0
   fi
-  "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" "$state" \
-    --gen "$gen" --source abacusai-screen --event interrupt >/dev/null 2>&1 || true
   printf '%s' "$verdict"
 }
 
@@ -627,7 +636,7 @@ settle_abacusai_interrupt() {  # <gen> <seq>
 # claim, and the busy close written here because a cancelled turn emits no
 # stop hook (verified live).
 deliver_interrupt() {
-  local cancel devin_gen='' abacusai_gen='' abacusai_seq='' rec port cred token
+  local cancel devin_gen='' abacusai_gen='' abacusai_seq='' abacusai_prior='' rec port cred token
   if [ "$(fm_control_interrupt_transport "$HARNESS")" = rest ]; then
     port=$(fm_meta_get "$META" polytoken_port)
     cred=$(fm_meta_get "$META" polytoken_credential)
@@ -657,6 +666,7 @@ deliver_interrupt() {
     abacusai_gen=$(fm_busy_current_gen "$STATE" "$ID" 2>/dev/null || true)
     rec=$(fm_busy_record_read "$STATE" "$ID" 2>/dev/null) || rec=
     abacusai_seq=${rec##* }
+    abacusai_prior=${rec%% *}
   fi
   # T3 Code has no keys: its native interrupt confirms the run's end itself.
   if [ "$BACKEND" = t3code ]; then
@@ -676,7 +686,7 @@ deliver_interrupt() {
         --gen "$devin_gen" --source fm-interrupt --event interrupt >/dev/null 2>&1 || true
     fi
     if [ "$HARNESS" = abacusai ] && [ -n "$abacusai_gen" ]; then
-      cancel="$cancel screen=$(settle_abacusai_interrupt "$abacusai_gen" "$abacusai_seq")"
+      cancel="$cancel screen=$(settle_abacusai_interrupt "$abacusai_gen" "$abacusai_seq" "$abacusai_prior")"
     fi
   fi
   [ "$INTERRUPT_HAZARD" = none ] || cancel="$cancel revert-picker=$INTERRUPT_HAZARD"

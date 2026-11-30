@@ -49,7 +49,8 @@
 #                    Stop, which also fires on an Escape interrupt, and
 #                    SessionEnd close)
 #   abacusai-hook    Abacus AI CLI per-task --settings hooks (UserPromptSubmit
-#                    opens; Stop, StopFailure, and SessionEnd close). An
+#                    and PostToolUse open; Stop, StopFailure, and SessionEnd
+#                    close). An
 #                    interrupt fires no hook, so after its own interrupt
 #                    fm-control writes:
 #   abacusai-screen  the idle close read from the version-pinned interrupt

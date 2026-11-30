@@ -16,8 +16,10 @@
 #   work instead of planning while a cheaper model implements, and
 #   ABACUS_AUTO_UPDATE=off, so the binary cannot change under a running worker
 #   and invalidate the version-pinned screen read (bin/fm-abacusai-lib.sh).
-# - Removes nothing else. Never run abacusai under `env -i` or any scrubbed
-#   environment: a stripped environment once deleted the saved login.
+# - Removes nothing else. abacusai is not verified safe under `env -i` or any
+#   scrubbed environment: it keeps its login in an encrypted keystore and has
+#   set an unreadable one aside before, which ends the login, so as a
+#   precaution nothing here scrubs (docs/verification/abacusai.md).
 # - Unsets ABACUS_TRUST_WORKSPACE, which trusts the workspace for the run, so
 #   an inherited value cannot answer the workspace-trust dialog: that dialog
 #   is an operator decision, and the spawn gate fails the launch when it

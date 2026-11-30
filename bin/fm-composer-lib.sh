@@ -502,11 +502,13 @@ FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT='esc twice to interrupt|^[[:space:]]*❭ Gu
 # footer. Independent delivery signals, never semantic worker-state evidence.
 FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT='\(esc to interrupt\)|Type to queue message\.\.\.|Type to queue next message'
 # Abacus AI CLI 2.10.23: the spinner row ends `(esc/ctrl+c to interrupt)` and
-# the working composer placeholder reads `enter to queue · ctrl+x ctrl+s to
-# steer`; across 29 sampled screens each appeared on exactly the working ones.
+# the working composer row reads `❯ enter to queue · ctrl+x ctrl+s to steer`
+# on tmux and `❯ enter to queue · ctrl+enter to steer` on Herdr, which offers
+# the ctrl+enter chord (docs/verification/abacusai.md). Each is anchored to
+# its own row, so echoed text quoting either string elsewhere does not match.
 # Independent delivery signals. bin/fm-abacusai-lib.sh's version-pinned
 # interrupt check reads these same two signals through fm_busy_lines_match.
-FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT='\(esc/ctrl\+c to interrupt\)|enter to queue · ctrl\+x ctrl\+s to steer'
+FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT='\(esc/ctrl\+c to interrupt\)[[:space:]]*$|^[[:space:]]*❯[[:space:]]+enter to queue · (ctrl\+x ctrl\+s|ctrl\+enter) to steer[[:space:]]*$'
 # Command Code 1.74.1 renders one status row while a turn runs, for example
 # ` ○ Contemplificating…  esc to interrupt • 2s • ↓ 41`: the `esc to interrupt`
 # token and the bullet-framed elapsed cell are independent delivery signals, and
@@ -992,11 +994,26 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
 # (issue #1988). Title text is ASCII-printable only, the same boundary
 # _fm_composer_titled_bottom_ok holds; any other glyph leaves residue, and the
 # verdict stays `unknown`, the safe direction.
+#
+# One non-ASCII title shape is known: the Abacus AI CLI 2.10.23 status line is
+# its composer's top rule, `──── <model> • <cwd>`, where a long cwd is cut
+# short with `…` (verified on Herdr, which has no cursor row to anchor the
+# composer instead). Only a title holding exactly one ` • ` maps that bullet
+# and any `…` to single ASCII columns; every other glyph still leaves residue.
 _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
-  local row=$1 expected=$2 spaces
+  local row=$1 expected=$2 spaces title
   case "$row" in
     ────────*) ;;
     *) return 1 ;;
+  esac
+  title=${row##*─}
+  case "$title" in
+    ' '[!' ']*' • '[!' ']*)
+      if [ "${title#*•}" = "${title##*•}" ]; then
+        row=${row/ • / . }
+        row=${row//…/.}
+      fi
+      ;;
   esac
   spaces=${row//─/ }
   spaces=$(printf '%s' "$spaces" | LC_ALL=C sed 's/[!-~]/ /g')
