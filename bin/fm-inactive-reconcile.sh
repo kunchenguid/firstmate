@@ -42,9 +42,9 @@
 # The cadence-gated scan below then evaluates at most once per
 # FM_INACTIVE_RECONCILE_SECS (default 900, valid 60..1800) per home, except
 # that --startup performs the same scan immediately in the locked session
-# start's deferred worker. Each scan uses an aggregate
-# FM_INACTIVE_RECONCILE_BUDGET_SECS deadline (default 10, valid 1..30) and
-# resumes after its last visited child on the next scan.
+# start's deferred worker. The ledger pass and cadence scan each get a separate
+# FM_INACTIVE_RECONCILE_BUDGET_SECS bound (default 10, valid 1..30).
+# The cadence scan resumes after its last visited child on the next scan.
 # The scan enforces that budget itself through a whole-second deadline, and the
 # first due child of every scan is always visited with at least a one-second
 # state-read bound: whole-second arithmetic can otherwise round a small budget
@@ -820,9 +820,8 @@ case "$mode" in
       *) printf 'usage: fm-inactive-reconcile.sh scan [--startup]\n' >&2; exit 2 ;;
     esac
     if home_secondmate_id >/dev/null; then
-      mkdir -p "$STATE" "$OUTCOME_DIR" || exit 1
-      [ ! -L "$OUTCOME_DIR" ] || exit 1
-      ledger_pass
+      fm_run_timed "$FM_INACTIVE_RECONCILE_BUDGET_SECS" "$0" _ledger-locked \
+        || fm_timed_out "$?" || exit 1
     fi
     # The scan's own whole-second deadline enforces the budget; this outer
     # process-group kill is only the backstop for a scan wedged outside every
@@ -833,6 +832,15 @@ case "$mode" in
     elif [ "$?" -ne 124 ]; then
       exit 1
     fi
+    ;;
+  _ledger-locked)
+    [ "$#" -eq 1 ] || exit 2
+    home_secondmate_id >/dev/null || exit 1
+    mkdir -p "$STATE" "$OUTCOME_DIR" || exit 1
+    [ ! -L "$OUTCOME_DIR" ] || exit 1
+    fm_lock_acquire_wait "$SCAN_LOCK" || exit 1
+    trap 'fm_lock_release "$SCAN_LOCK"' EXIT
+    ledger_pass
     ;;
   _scan-locked)
     [ "$#" -eq 2 ] || exit 2

@@ -508,7 +508,7 @@ test_busy_child_does_not_starve_later_ledger_outcomes() {
   pass "busy child locks do not starve later ledger outcomes"
 }
 
-test_stalled_base_reads_allow_ledger_and_cadence_progress() {
+test_stalled_base_reads_respect_ledger_budget() {
   local id number=0 started
   make_world several-stalled-bases; bind_secondmate local
   write_child "$MATE" 0-dead 'working: stopped before writing an outcome'
@@ -520,7 +520,11 @@ test_stalled_base_reads_allow_ledger_and_cadence_progress() {
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${FM_FORGE_LOG:?}"
 case "${3:-}" in
-  https://github.com/owner/repo/pull/1|https://github.com/owner/repo/pull/2) exec sleep 30 ;;
+  https://github.com/owner/repo/pull/1|https://github.com/owner/repo/pull/2)
+    if [ "$FM_TEST_STALLED_PR" = all ] || [ "$FM_TEST_STALLED_PR" = "${3##*/}" ]; then
+      exec sleep 30
+    fi
+    exit 1 ;;
   https://github.com/owner/repo/pull/3) printf 'main\n' ;;
   *) exit 97 ;;
 esac
@@ -528,12 +532,28 @@ SH
   chmod +x "$WORLD/fakebin/gh"
 
   started=$SECONDS
-  FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed run_reconcile "$MATE"
-  [ "$((SECONDS - started))" -lt 25 ] || fail 'the poll waited for a stalled destination read to finish'
+  FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=all \
+    run_reconcile "$MATE" || fail 'a timed-out ledger pass failed the scan'
+  [ "$((SECONDS - started))" -le 5 ] || fail 'ledger and due cadence exceeded their scan bounds'
   grep -Fq 'inactive-outcome-mate-0-dead-failed' "$MAIN/state/mate.status" 2>/dev/null \
     || fail 'hung ledger reads starved the due inactive outcome'
+  grep -Fq 'pr view https://github.com/owner/repo/pull/1 --json baseRefName' "$WORLD/forge.log" \
+    || fail 'the first poll never reached the stalled forge read'
+
+  : > "$WORLD/forge.log"
+  started=$SECONDS
+  FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=2 \
+    run_reconcile "$MATE" || fail 'a timed-out ledger pass failed the ledger-only poll'
+  [ "$((SECONDS - started))" -le 3 ] || fail 'the ledger-only poll exceeded its two-second budget'
+  grep -Fq 'pr view https://github.com/owner/repo/pull/2 --json baseRefName' "$WORLD/forge.log" \
+    || fail 'the second poll never reached the stalled forge read'
+  [ "$(outcome_count "$MATE" reported)" = 1 ] || fail 'a stalled poll reported an unproved ledger child'
+  [ "$(outcome_count "$MATE" pending)" = 0 ] || fail 'a stalled poll recorded an unproved ledger child'
+
+  FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=none \
+    run_reconcile "$MATE" || fail 'ledger delivery failed after the stalls ended'
   grep -Fq 'child-outcome-z-ready-done' "$MAIN/state/mate.status" 2>/dev/null \
-    || fail 'hung destination reads starved the healthy child in the same poll'
+    || fail 'the healthy child was not delivered after the stalls ended'
   for id in a-hung b-hung; do
     ! grep -Fq "child-outcome-$id-done" "$MAIN/state/mate.status" \
       || fail "a timed-out child was reported ready: $id"
@@ -544,11 +564,7 @@ SH
     || fail 'timed-out destination reads acquired readiness receipts'
   [ "$(outcome_count "$MATE" pending)" = 0 ] \
     || fail 'timed-out destination reads acquired pending receipts'
-  for number in 1 2; do
-    grep -Fq "pr view https://github.com/owner/repo/pull/$number --json baseRefName" "$WORLD/forge.log" \
-      || fail "the regression never reached hung destination $number"
-  done
-  pass 'hung destinations refuse readiness while inactive and ledger outcomes both progress'
+  pass 'the ledger budget caps stalled reads, and cadence and later ledger reports progress'
 }
 
 test_deadline_truncated_run_read_has_no_verdict() {
@@ -1630,7 +1646,7 @@ test_secondmate_multiline_terminal_outcome_is_delivered_once
 test_secondmate_unterminated_prose_reports_run_outcome
 test_inactive_receipt_ignores_later_status_prose
 test_busy_child_does_not_starve_later_ledger_outcomes
-test_stalled_base_reads_allow_ledger_and_cadence_progress
+test_stalled_base_reads_respect_ledger_budget
 test_deadline_truncated_run_read_has_no_verdict
 test_secondmate_ledger_delivery_carries_report_and_failure
 test_pr_field_requires_recorded_pr_or_ready_signal_line

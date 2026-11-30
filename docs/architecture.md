@@ -123,8 +123,8 @@ In a home that armed the default-off `config/pause-ceiling` flag, a pause past i
 Its initial normal-mode status signal still surfaces through the no-verb path, while a daemon-backed away posture self-handles that routine signal and owns later external-wait rechecks.
 Fresh stale panes use the same current-state read before trusting the status log, so an active run or a proven busy worker outranks an old captain-relevant status-log line left behind before validation.
 No-change heartbeats are also benign.
-Separately from heartbeat backoff and wedge handling, the watcher poll runs `bin/fm-inactive-reconcile.sh` on its own bounded cadence, while locked session start sends the same bounded scan through `bin/fm-startup-network.sh`'s deferred worker so current-state reads never block the digest.
-In each home the scan considers only that home's long-inactive direct ordinary crewmates, excludes captain-held work, and accepts only `done` or `failed` from `bin/fm-crew-state.sh`.
+The watcher calls `bin/fm-inactive-reconcile.sh` on each poll, and locked session start runs it through `bin/fm-startup-network.sh`'s deferred worker so current-state reads never block the digest.
+The cadence scan considers only that home's long-inactive direct ordinary crewmates, excludes captain-held work, and accepts only `done` or `failed` from `bin/fm-crew-state.sh`.
 It withholds that verdict while the task's endpoint carries a live busy agent or a newer incarnation than the last status line (the script header owns the exact rule).
 The scan applies [`bin/fm-inactive-reconcile.sh`](../bin/fm-inactive-reconcile.sh)'s corroboration and PR-identity contract before publishing a terminal outcome.
 Either way its pull-request identity comes from the same record as the state rather than from a separately recorded task PR, and a scout, which delivers no pull request, carries none on either path.
