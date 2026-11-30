@@ -166,6 +166,7 @@ BEGIN {
       unsafe = 1
   }
   gsub(/\/+/, "/", text)
+  split("", walked)
   remainder = text
   while (match(remainder, /\/[^][<>"\047`|(){}*]+/)) {
     start = RSTART
@@ -196,9 +197,16 @@ BEGIN {
       char = substr(text, end, 1)
       if (char == "") break
       if (char == "/") {
-        if (!live && substr(text, end - 1, 1) !~ /[[:alnum:].\/~-]/) break
+        if (!live && substr(text, end - 1, 1) !~ /[[:alnum:].\/~-]/) {
+          # Only a following .. can return a walk past punctuation to a root.
+          for (after = end + 1; substr(text, after, 2) == "./"; after += 2) {}
+          if (substr(text, after, 2) != ".." || !ends_reference(text, after + 2)) break
+        }
         base = add_component(base, partial)
         partial = ""
+        # The rest of a walk depends only on its position and base.
+        if ((end, base) in walked) break
+        walked[end, base] = 1
         live = root_prefix(base "/")
         continue
       }

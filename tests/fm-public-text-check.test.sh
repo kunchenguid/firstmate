@@ -416,8 +416,20 @@ for name in 'operator (work)' "operator's work" 'operator [work]' 'operator {wor
 done
 pass "complete configured roots match directory punctuation without tokenizing it"
 
+for reference in '/srv/unused(work)/../h/data/report.md' "/srv/a,b/x'y'/../../h/state/log" \
+  '/srv/unused(work)/./../h/config/x'; do
+  printf 'Benchmark report: %s\n' "$reference" > "$TMP_ROOT/input"
+  if FM_HOME=/srv/h "$CHECK" "$TMP_ROOT/input" > "$TMP_ROOT/out" 2> "$TMP_ROOT/err"; then
+    fail 'accepted punctuated dot-component spelling of a private root'
+  fi
+done
+printf 'Benchmark report: /srv/unused(work)/../other/data/report.md\n' > "$TMP_ROOT/input"
+FM_HOME=/srv/h "$CHECK" "$TMP_ROOT/input" || fail 'rejected punctuated path outside the configured roots'
+pass "dot components recover private roots after punctuated directory names"
+
 line=$(printf 'see /usr/lib/a (work) word %.0s' $(seq 1500))
-printf '%s%s\n' "$line" "$(printf '/a,/a(/a_/a+%.0s' $(seq 1500))" > "$TMP_ROOT/long-public"
+printf '%s%s%s\n' "$line" "$(printf '/a,/a(/a_/a+%.0s' $(seq 1500))" \
+  "$(printf '/x,/../x(/./%.0s' $(seq 1500))" > "$TMP_ROOT/long-public"
 printf '%sBenchmark report: /srv/operator home/./data/report.md\n' "$line" > "$TMP_ROOT/long-private"
 started=$SECONDS
 FM_HOME='/srv/operator home' "$CHECK" "$TMP_ROOT/long-public" || fail 'long public line was rejected'
