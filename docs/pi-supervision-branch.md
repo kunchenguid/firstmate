@@ -50,10 +50,7 @@ The away posture, recorded by `state/.afk-contract`, hands eligible wakes to the
 
 ### How outcomes reach main
 
-While attended, captain-relevant branch outcomes persist as exact, sequence-keyed visible transcript entries.
-They then open one sequence-keyed processing turn on main, which stays open until main acknowledges that sequence.
-While away, captain entries persist but their processing waits until the record is archived.
-Firstmate-owned decisions use a separate durable main wake in either posture.
+See [outcome delivery](#two-stage-noise-filter) for the transcript and acknowledgement rules for each verdict.
 
 ### Design source
 
@@ -578,7 +575,7 @@ A leftover `state/.afk` flag declines nothing.
   - A wake the branch declines or cannot take (a broken branch inside its cooldown, an unresolvable or corrupt scan) falls back to main exactly as attended.
   - A structured `firstmate` outcome queues a durable `firstmate-outcome` check for MAIN through `bin/fm-branch-outcome.sh handoff`.
     An unread handoff keeps the close on MAIN even when branch-eligible rows share the queue.
-    A handled host turn also hands back immediately with `supervision-host: firstmate-outcome: ...` in either posture, subject to the [mid-turn return path](supervision-host.md#a-captain-who-returns-during-a-turn).
+    The [supervision host](supervision-host.md#where-a-handled-wakes-outcome-goes) also uses an immediate handback.
     MAIN runs `bin/fm-wake-drain.sh`, checks current task state, decides still-open Firstmate-owned work under its existing standing authority in that turn, including entries under OPEN DECISIONS, and acknowledges the wake through the ordinary drain.
     This is automatic supervision, not the captain's return: captain-only acts stay held, and this path never advances their processed marker or grants new authority.
 

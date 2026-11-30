@@ -127,9 +127,10 @@ It also passes the close through unchanged, with no added line, when any of thes
 
 A close the engine takes is handled as in [One wake](#one-wake), with the dialog mirror at the head of the wake message.
 A handled wake with only routine outcomes never reaches main.
-A handled wake that recorded a captain outcome while the captain is still attended exits with one `supervision-host: branch-outcome:` line naming its store rows, without the close it handled; see [Captain outcomes](#captain-outcomes).
+A handled wake with a captain outcome hands back to main while the captain is still attended under [Captain outcomes](#captain-outcomes).
 A turn that fails hands its close to main with one `supervision-host:` line, as away.
-Main-only rows that share the queue with the branch's rows stay queued for main.
+Ordinary main-only rows that share the queue with branch-eligible rows stay queued for main.
+An unread [Firstmate handoff](pi-supervision-branch.md#while-the-record-exists) keeps the entire close on main.
 The [handling-successor recovery contract](watcher-continuity.md#durable-queue-and-turn-end-backstop) guarantees that a main-only row appended after the predecessor closes, including before the successor initializes or while the host is parked, reaches main as a pass-through.
 The engine turn runs beside a captain who is present, so its guarded actions take the task leases that keep it and main off the same task.
 
@@ -171,7 +172,8 @@ On each actionable close the engine takes, the host runs these steps:
 3. It runs one bounded engine turn with the branch prompt and the wake message carrying, attended, the dialog mirror and, away, the record's read-back.
    The engine drains, handles, reports through `bin/fm-branch-report.sh`, and acknowledges, exactly as the Pi branch does.
 4. It releases the branch's leases and grant, whether or not the wake was handled.
-5. For a handled wake, it settles the handling-successor recovery transition and then parks on that successor.
+5. For a handled wake, the host hands control to main if the [outcome requires a handback](#where-a-handled-wakes-outcome-goes).
+   Otherwise it settles the handling-successor recovery transition and parks on the successor.
    If settlement fails, it logs `handling-settle-failed` and still parks, leaving a later main-only pass-through to restore the handoff or deliver the restore failure to main.
    A main-only pass-through is not a park: the host exits after leaving that cycle running, as [Attended](#attended) describes.
 
@@ -183,10 +185,10 @@ The host counts the wake handled only when all three hold:
 
 ### Where a handled wake's outcome goes
 
-Away, a handled wake with only routine and captain outcomes stays off main.
-An unresolved Firstmate-owned decision uses the durable main handoff described in [Pi supervision branch](pi-supervision-branch.md#while-the-record-exists).
-Captain outcomes wait in the outcome store, and after the return the drain's `BRANCH OUTCOMES` section presents them; the return brief (`bin/fm-afk-return.sh`) counts them and points there.
-Attended, see [Captain outcomes](#captain-outcomes).
+A handled wake with a Firstmate outcome exits to main immediately in either posture with `supervision-host: firstmate-outcome:` and the store sequence numbers for the [durable checks](pi-supervision-branch.md#while-the-record-exists).
+While attended, the same handback includes a `supervision-host: branch-outcome:` line if the turn also recorded captain outcomes.
+While away, captain outcomes wait in the store for the return drain's [BRANCH OUTCOMES section](#captain-outcomes).
+If the captain returns during an away turn, the [mid-turn return path](#a-captain-who-returns-during-a-turn) takes precedence.
 
 ### A captain who returns during a turn
 
@@ -206,6 +208,7 @@ A Cursor park can lose the handback when the return turn ends and stops the host
 ## Captain outcomes
 
 A captain outcome the attended engine records while the captain remains attended wakes main once, through the owner's ordinary wake path, with one `supervision-host: branch-outcome:` line naming its store rows.
+The host omits the original close from this handback once it has handled the wake.
 Main drains, and `bin/fm-wake-drain.sh` presents it in its `BRANCH OUTCOMES` section with the exact `bin/fm-branch-outcome.sh mark-processed --through <seq>` acknowledgement.
 That presentation is what the Pi branch's visible entry is, so it advances the store's read cursor through the rows it presents.
 Every later drain, including the session-start digest, presents unprocessed captain outcomes again until main acknowledges them, so an ignored outcome costs no extra turn and is never lost.
@@ -214,7 +217,8 @@ The drain's header owns the section's bounds; these rules keep it bounded and in
 - Captain outcomes come first and never wait behind routine ones.
 - Repeated captain outcomes for one task collapse to that task's newest, naming how many it carries, and one acknowledgement covers them.
 - The byte cap shows only the oldest contiguous run of captain outcomes, so the printed acknowledgement covers exactly the rows shown, and it counts the newer ones it holds back, which follow once the run is acknowledged.
-- Routine outcomes never open a main turn: the next drain lists the newest visible one once, for awareness and with nothing to acknowledge, and collapses older visible routine notes into a count; silent routine outcomes never appear.
+- The next drain lists the newest visible routine outcomes that fit the byte cap once for awareness and counts the older visible outcomes.
+- Silent routine outcomes stay in the store, and routine outcomes require no acknowledgement.
 
 The section runs only for main on a home that runs the host and whose primary is not Pi, and never while the away record exists.
 The drain is the only presenter of these outcomes and the only owner of their read cursor, the away window's included: the return brief counts the window's outcomes and points at the section instead of listing them.
@@ -222,7 +226,6 @@ Firstmate-owned decisions reach main through their queued checks, without a seco
 The [outcome store header](../bin/fm-branch-outcome.sh) owns handoff recovery and its checkpoint.
 The drain runs recovery before its queue snapshot in either posture and again before advancing past unread Firstmate rows.
 On a Claude Code primary the Calm mod separately shows bounded, display-only supervision notes to the captain ([`calm.md`](calm.md#supervision-notes-on-claude-code)); it moves no outcome marker and adds nothing to main's context.
-Each task's captain outcomes collapse to one line, subject to the captain byte cap, and visible routine notes past the section's limit collapse into a count.
 After main acknowledges the window's captain outcomes, the `BRANCH OUTCOMES` section stops showing outcomes from that window.
 A drain that cannot read or project the store (jq missing included), recover a Firstmate handoff, print the section, or advance its read cursor says so and exits nonzero, so the return keeps its catch-up gated until a check drains again and records the presentation, rather than clearing over outcomes a later drain would present again.
 The section's budgets count bytes in any locale, so a multibyte summary is cut on a whole UTF-8 character boundary to fit them.

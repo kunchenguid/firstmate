@@ -283,14 +283,7 @@ The [operational home layout](../.agents/skills/operational-home-layout/SKILL.md
 
 ### Outcome delivery and acknowledgement
 
-While attended, a captain-facing branch outcome (verdict `captain`) is saved as one exact visible transcript entry keyed by sequence.
-It then opens one processing turn on main for that sequence.
-The turn stays open until main acknowledges the sequence through its `fm_branch_processed` tool.
-While away, the entry is saved, but processing waits until the away-posture record is archived.
-The branch prompt's "Verdict owner" section owns the distinction between Firstmate-owned, captain-facing, unsolicited routine, and unchanged-review outcomes.
-
-The generated [Pi supervision protocol](supervision-protocols/pi.md) owns main's event ownership, acknowledgement duty, and conversational treatment for merged outcomes, while the persisted entry itself owns captain visibility.
-A task-level routine no-change outcome or a no-change heartbeat explicitly reported with `silent=true` is delivered without a rendered note; the branch prompt owns task-level eligibility, and every other routine outcome still appends a rendered, sailboat-prefixed note.
+See [outcome delivery](pi-supervision-branch.md#two-stage-noise-filter) for which outcomes appear in the transcript, which wake main in each posture, and how main acknowledges them.
 
 ## Pi supervision branch model and effort (config/supervision-branch-model, config/supervision-branch-effort)
 
