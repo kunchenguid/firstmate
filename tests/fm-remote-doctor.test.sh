@@ -1232,6 +1232,25 @@ assert_contains "$DOCTOR_OUT" 'fix required-treehouse=failed:' \
 pass "--fix creates only owned version-manager wrappers and never clobbers an operator file"
 
 new_case Linux with-herdr no-gui
+FNM_DIR="$CASE_HOME/.local/share/fnm"
+FNM_DEFAULT="$FNM_DIR/node-versions/v22.0.0/installation"
+FNM_OTHER_BIN="$FNM_DIR/node-versions/v20.0.0/installation/bin"
+mkdir -p "$FNM_DEFAULT/bin" "$FNM_OTHER_BIN" "$FNM_DIR/aliases"
+ln -s "$FNM_DEFAULT" "$FNM_DIR/aliases/default"
+mv "$CASE_BIN/tasks-axi" "$FNM_OTHER_BIN/tasks-axi"
+doctor
+expect_code 1 "$DOCTOR_RC" "a tool only in a non-default fnm version was reported ready"
+assert_contains "$DOCTOR_OUT" 'required tasks-axi=MISSING' "the tool outside fnm's default version was not reported missing"
+doctor --fix
+expect_code 0 "$DOCTOR_RC" "--fix did not wrap the tool found in a non-default fnm version"
+assert_contains "$DOCTOR_OUT" 'fix required-tasks-axi=applied:' "--fix did not report the fnm wrapper"
+assert_grep "$FNM_OTHER_BIN/tasks-axi" "$CASE_HOME/.local/bin/tasks-axi" \
+  "the generated wrapper does not execute the fnm-managed target"
+[ "$("$CASE_HOME/.local/bin/tasks-axi" --version)" = 0.2.6 ] \
+  || fail "executing the generated wrapper did not run the fnm-managed tool"
+pass "--fix wraps a tool from a non-default fnm version and the wrapper runs it"
+
+new_case Linux with-herdr no-gui
 CASE_REMOTE_JOB_ACTIVE=
 CASE_PLATFORM_OVERRIDE=Linux
 rm -f "$CASE_BIN/sleep" "$CASE_BIN/uname"
