@@ -949,6 +949,9 @@ The optional local, gitignored `config/park-on-review` presence flag opts this h
 Either flag enables [teardown's merged-PR proof](../bin/fm-teardown.sh) for GitLab merge requests, including squash and merge-train merges.
 With neither flag, teardown does not read GitLab merge requests.
 Both flags are home-local and not inherited by secondmate homes.
+Parking never stops a worker whose newest declared wait is `paused [wait=job]` (the tag counts before the first colon or at the start of the note), the tag the generated instructions tell a worker to put on a wait for its own background job; a `paused:` line without the tag, and a `done: PR <url>` line, stay parkable.
+A worker started with instructions from before the tag writes no tag, so its own-job wait can still park.
+While a park record is still pending, the watcher applies the usual declared-wait rechecks to the lane; a confirmed park stays quiet.
 The full behavior contract and command details are owned by [`bin/fm-park.sh`](../bin/fm-park.sh); the watcher calls its `tick` command on each check sweep.
 
 ## PR registration scan (config/pr-register-scan)
