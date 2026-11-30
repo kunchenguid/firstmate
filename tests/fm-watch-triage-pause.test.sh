@@ -1306,7 +1306,7 @@ until_watch() {  # <dir> <cadence> -> pid in UNTIL_PID
   local dir=$1
   PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW=test:fm-until FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
     FM_FAKE_CREW_STATE=${UNTIL_CREW_STATE:-'state: unknown · source: none · no current-state source available'} \
-    FM_FAKE_TMUX_CURRENT_COMMAND=${UNTIL_AGENT_CMD:-} \
+    FM_FAKE_TMUX_CURRENT_COMMAND=${UNTIL_AGENT_CMD:-${FM_FAKE_TMUX_CURRENT_COMMAND:-}} \
     FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
     FM_PAUSE_RESURFACE_SECS="$2" FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$dir/watch.out" 2>&1 &
