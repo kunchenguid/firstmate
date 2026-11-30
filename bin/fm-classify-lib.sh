@@ -684,7 +684,7 @@ status_event_recorded() {  # <status-file> <new-status-line>
 #   resolved       corr=<16 hex> [key=texte-du-mur]: <how it was decided>
 # and a recovery turn can leave two such tokens on one line. All of those must
 # read as the bare verb, in BOTH directions: a verb parse that keeps the token
-# glued on matches no arm of _fm_decision_fold_line, so the opener never opens
+# glued on matches no arm of _fm_decision_fold_action, so the opener never opens
 # and the closer never closes, and a captain decision goes silently missing.
 # Recognition starts only AFTER the retained leading verb: a token-first line
 # keeps that token, so its following word cannot impersonate a transition and
@@ -797,8 +797,18 @@ _fm_decision_slug_ok() {  # <slug>
 # Like status_line_verb, an <out-var> receives the note without forking a
 # command substitution, and must not be named like one of these locals.
 status_line_note() {  # <status-line> [<out-var>] -> text after the first colon, trimmed
-  local __fm_note_text __fm_note_key __fm_note_unstamped
+  local __fm_note_unstamped
   _fm_status_unstamped "$1" __fm_note_unstamped
+  if [ "$#" -gt 1 ]; then
+    _fm_note_of_unstamped "$__fm_note_unstamped" "$2"
+  else
+    _fm_note_of_unstamped "$__fm_note_unstamped"
+  fi
+}
+# The note and key readers' bodies over a line already passed through
+# _fm_status_unstamped, so a per-line fold strips the stamp once, not per reader.
+_fm_note_of_unstamped() {  # <unstamped-line> [<out-var>]
+  local __fm_note_text __fm_note_key __fm_note_unstamped=$1
   case "$__fm_note_unstamped" in
     *:*)
       __fm_note_text=${__fm_note_unstamped#*:}
@@ -818,8 +828,13 @@ status_line_note() {  # <status-line> [<out-var>] -> text after the first colon,
   if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$__fm_note_text"; else printf '%s' "$__fm_note_text"; fi
 }
 _fm_decision_key() {  # <status-line> [<keyless>] [<out-var>] -> key slug, or <keyless> (default "default") when no token
-  local __fm_key_slug __fm_key_unstamped
-  _fm_status_unstamped "$1" __fm_key_unstamped
+  local __fm_dkey_unstamped
+  _fm_status_unstamped "$1" __fm_dkey_unstamped
+  shift
+  _fm_key_of_unstamped "$__fm_dkey_unstamped" "$@"
+}
+_fm_key_of_unstamped() {  # <unstamped-line> [<keyless>] [<out-var>]
+  local __fm_key_slug __fm_key_unstamped=$1
   if _fm_key_before_colon "$__fm_key_unstamped"; then
     __fm_key_slug=${__fm_key_unstamped%%:*}
     __fm_key_slug=${__fm_key_slug#*\[key=}
@@ -849,13 +864,6 @@ $1
 EOF
   if [ "$#" -gt 2 ]; then printf -v "$3" '%s' "${__fm_drop_out%$'\n'}"; else printf '%s' "$__fm_drop_out"; fi
 }
-# Fold ONE status line into an existing "<key>\t<verb>\t<note>\n"-per-line open
-# set, applying the same needs-decision/blocked-opens, resolved/captain-held-closes
-# rule status_open_decisions documents above. Pure text transform, no file I/O.
-# This is the ONE place the per-line open/resolved rule is written; both the
-# whole-file fold (status_open_decisions) and the incremental cursor-backed fold
-# (status_open_decisions_incremental) below call this instead of re-deriving the
-# rule, so the two consumption strategies can never drift apart on semantics.
 # Reserved decision-key namespaces, and the rule that makes them mean something.
 #
 # A key like `pending-reply-<id>` names a decision that one library raises and is
@@ -926,12 +934,22 @@ _fm_decision_fold_emit() {  # <value> [<out-var>]
   printf -v "$2" '%s' "$__fm_emit_value"
 }
 
-# An optional <out-var> receives the folded set without forking, so a whole-file
-# fold costs no process per status line; it must not be named like a local here.
-# A caller that wants the out-var without the timed view passes '' as [timed].
-_fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed] [<out-var>]
-  local open=$1 line=$2 resolve=$3 held=$4 kind=$5 timed=${6:-} out=${7-}
-  local verb key note unstamped epoch stated until old_key old_verb old_epoch old_note
+# Classify what ONE status line does to an open set, without reading or
+# rewriting the set: _FM_FOLD_ACTION becomes none, clear (drop every record),
+# open (replace _FM_FOLD_KEY's record with one appended last), or close (drop
+# _FM_FOLD_KEY's record); an open or close also sets _FM_FOLD_KEY,
+# _FM_FOLD_VERB and _FM_FOLD_NOTE. Callers declare those four names local.
+# Every read is fork-free. _fm_decision_fold_line below applies the action to
+# the text set (the incremental cursor-backed fold and other per-line callers
+# use that) and status_open_decisions applies it to an in-memory one, so this
+# stays the one statement of the open/close rule and no two consumption
+# strategies can drift apart on semantics.
+_fm_decision_fold_action() {  # <status-line> <resolve-verb> <held-verb> <kind>
+  local __fm_fa_unstamped
+  _FM_FOLD_ACTION=none
+  _FM_FOLD_KEY=
+  _FM_FOLD_VERB=
+  _FM_FOLD_NOTE=
   # Both colon tests below ask where the head ends, the same question the note
   # and key readers ask, so they read the same unstamped copy those readers do.
   # A worker-written time tag must never decide whether a decision opens or
@@ -939,7 +957,7 @@ _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb
   # prose look like a transition, or make a keyless line open a phantom
   # decision no later line could close. The stored and surfaced bytes stay the
   # caller's own.
-  _fm_status_unstamped "$line" unstamped
+  _fm_status_unstamped "$1" __fm_fa_unstamped
   # Declaration guard. A transition's verb ends at a colon, or - in the colonless
   # form _fm_decision_key still accepts below - at a complete "[key=...]" token.
   # A line holding neither is continuation prose, a bare word, or blank, and can
@@ -947,24 +965,44 @@ _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb
   # equivalent parameter expansion costs tens of milliseconds per line under bash
   # 3.2's global bracket-class substitution, which is the whole per-line cost of
   # both folds on a status log of ordinary width. Same verdict, bounded cost.
-  case "$unstamped" in
+  case "$__fm_fa_unstamped" in
     *:*|*\[key=*\]*) ;;
-    *) _fm_decision_fold_emit "$open" "$out"; return 0 ;;
+    *) return 0 ;;
   esac
-  status_line_verb "$line" verb
-  case "$unstamped" in
-    *:*) case "$verb:$kind" in done:ship|done:scout|failed:ship|failed:scout) _fm_decision_fold_emit '' "$out"; return 0 ;; esac ;;
+  status_line_verb "$1" _FM_FOLD_VERB
+  case "$__fm_fa_unstamped" in
+    *:*)
+      case "$_FM_FOLD_VERB:$4" in
+        done:ship|done:scout|failed:ship|failed:scout) _FM_FOLD_ACTION=clear; return 0 ;;
+      esac
+      ;;
   esac
-  case "$verb" in
-    needs-decision|blocked|"$resolve"|"$held") ;;
-    *) _fm_decision_fold_emit "$open" "$out"; return 0 ;;
+  case "$_FM_FOLD_VERB" in
+    needs-decision|blocked|"$2"|"$3") ;;
+    *) return 0 ;;
   esac
-  _fm_decision_key "$line" default key || { _fm_decision_fold_emit "$open" "$out"; return 0; }
-  status_line_note "$line" note
-  _fm_decision_key_transition_allowed "$key" "$note" \
-    || { _fm_decision_fold_emit "$open" "$out"; return 0; }
-  case "$verb" in
-    needs-decision|blocked)
+  _fm_key_of_unstamped "$__fm_fa_unstamped" default _FM_FOLD_KEY || { _FM_FOLD_KEY=; return 0; }
+  _fm_note_of_unstamped "$__fm_fa_unstamped" _FM_FOLD_NOTE
+  _fm_decision_key_transition_allowed "$_FM_FOLD_KEY" "$_FM_FOLD_NOTE" \
+    || { _FM_FOLD_KEY=; _FM_FOLD_NOTE=; return 0; }
+  case "$_FM_FOLD_VERB" in
+    needs-decision|blocked) _FM_FOLD_ACTION=open ;;
+    *) _FM_FOLD_ACTION=close ;;
+  esac
+}
+
+# An optional <out-var> receives the folded set without forking, so a whole-file
+# fold costs no process per status line; it must not be named like a local here.
+# A caller that wants the out-var without the timed view passes '' as [timed].
+_fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed] [<out-var>]
+  local open=$1 line=$2 timed=${6:-} out=${7-}
+  local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE
+  local verb key note epoch stated until old_key old_verb old_epoch old_note
+  _fm_decision_fold_action "$line" "$3" "$4" "$5"
+  key=$_FM_FOLD_KEY verb=$_FM_FOLD_VERB note=$_FM_FOLD_NOTE
+  case "$_FM_FOLD_ACTION" in
+    clear) _fm_decision_fold_emit '' "$out"; return 0 ;;
+    open)
       if [ "$timed" = timed ]; then
         # The timed view adds emission-time and deferral-date columns, without
         # changing any open/closed rule. Keyless or unstamped events have
@@ -996,7 +1034,7 @@ EOF
       [ -n "$open" ] && open="${open}"$'\n'
       open="${open}${key}"$'\t'"${verb}"$'\t'"${note}"$'\n'
       ;;
-    "$resolve"|"$held")
+    close)
       _fm_decision_drop "$open" "$key" open
       [ -n "$open" ] && open="${open}"$'\n'
       ;;
@@ -1019,7 +1057,13 @@ EOF
 # subprocess read, which exists for that function's much narrower payload-driven
 # path resolution rather than this directory-local glob.
 status_open_decisions() {  # <status-file> [<kind>]
-  local f=$1 kind=${2:-} line resolve held open='' folded verb
+  local f=$1 kind=${2:-} line resolve held verb i n=0 open=''
+  local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE
+  # The open set lives in two parallel arrays indexed in opening order, so each
+  # transition costs one in-memory key scan instead of rewriting the text set.
+  # The names are the lib's own so ShellCheck, which follows this sourced file,
+  # does not retype a same-named string in a caller.
+  local -a __fm_sod_keys=() __fm_sod_recs=()
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   kind=$(_fm_status_kind "$f" "$kind")
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
@@ -1027,12 +1071,29 @@ status_open_decisions() {  # <status-file> [<kind>]
   while IFS= read -r line || [ -n "$line" ]; do
     status_line_verb "$line" verb
     case "$verb" in
-      needs-decision|blocked|done|failed|"$resolve"|"$held")
-        _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" '' folded
-        open=$folded
+      needs-decision|blocked|done|failed|"$resolve"|"$held") ;;
+      *) continue ;;
+    esac
+    _fm_decision_fold_action "$line" "$resolve" "$held" "$kind"
+    case "$_FM_FOLD_ACTION" in
+      clear) __fm_sod_keys=(); __fm_sod_recs=() ;;
+      open|close)
+        for i in ${__fm_sod_keys[@]+"${!__fm_sod_keys[@]}"}; do
+          [ "${__fm_sod_keys[i]}" = "$_FM_FOLD_KEY" ] || continue
+          unset "__fm_sod_keys[i]" "__fm_sod_recs[i]"
+          break
+        done
+        if [ "$_FM_FOLD_ACTION" = open ]; then
+          __fm_sod_keys[n]=$_FM_FOLD_KEY
+          __fm_sod_recs[n]="$_FM_FOLD_KEY"$'\t'"$_FM_FOLD_VERB"$'\t'"$_FM_FOLD_NOTE"
+          n=$((n + 1))
+        fi
         ;;
     esac
   done < "$f"
+  for i in ${__fm_sod_recs[@]+"${!__fm_sod_recs[@]}"}; do
+    open=${open:+$open$'\n'}${__fm_sod_recs[i]}
+  done
   printf '%s' "$open"
 }
 
@@ -1163,9 +1224,10 @@ EOF
 # the question is settled outright, so a structured row still open behind it is a
 # contradiction between the two records - see fm-captain-hold.sh's `diverged`.
 #
-# Semantics are not re-derived here: every candidate line goes through the same
-# _fm_decision_fold_line rule the two folds use, and the reported verb is read
-# off the transitions that rule produces.
+# Semantics are not re-derived here: every candidate line goes through
+# _fm_decision_fold_line, which applies the same _fm_decision_fold_action rule
+# the two folds use, and the reported verb is read off the transitions that rule
+# produces.
 #
 # One `grep` pre-selects those candidates so the bash fold below costs the log's
 # TRANSITIONS rather than its whole lifetime length - status files are only ever
@@ -1275,7 +1337,7 @@ EOF
 # below are the bounded-cost siblings used for that per-drain path: each call
 # reads only the bytes appended to a status file since its own last call (a
 # persisted per-file byte cursor) and folds just those new lines into a
-# persisted running open-set, via the exact same _fm_decision_fold_line rule
+# persisted running open-set, via the exact same _fm_decision_fold_action rule
 # status_open_decisions uses - so the two strategies can never disagree on what
 # is open. Cost is bounded by NEW appends since the last drain, not by the
 # status file's total lifetime size.
@@ -1291,7 +1353,7 @@ EOF
 # The optional timed view uses a separate `.timed` cursor and adds `:timed3`
 # to the version; status_open_decisions_incremental owns its row format.
 # FM_OPEN_DECISIONS_FOLD_VERSION must be bumped whenever
-# _fm_decision_fold_line semantics change, so persisted state from an older
+# _fm_decision_fold_action semantics change, so persisted state from an older
 # interpretation is discarded and rebuilt from byte 0; the kind suffix does the
 # same when a task kind changes, because kind changes the fold below.
 #
@@ -2361,7 +2423,7 @@ _fm_status_open_activities_stream() {
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   pause=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
-    # Blank-line guard; see _fm_decision_fold_line for why this is a glob.
+    # Blank-line guard; see _fm_decision_fold_action for why this is a glob.
     case "$line" in
       *[![:space:]]*) ;;
       *) continue ;;
