@@ -166,6 +166,67 @@ out=$(pe "$H" handled when-fire 1)
 assert_contains "$out" "handled: when-fire 1" "the outcome acknowledges through the generic channel"
 pass "a stable true fires the action exactly once and wakes with the outcome"
 
+# assert_arm_refused <home> <name> <label>: a further arm of <name> exits
+# nonzero with the leftover-state refusal and keeps the earlier watch's spec.
+assert_arm_refused() {
+  local err="$TMP_ROOT/refused-$2.err"
+  if when "$1" arm "$2" --condition true --action "$ACT" "$TMP_ROOT/refused-act" 2>"$err"; then
+    fail "$3: the arm must be refused"
+  fi
+  assert_grep 'watch already exists or left state behind: ' "$err" \
+    "$3: the refusal names the leftover state"
+  assert_grep '(retire it first)' "$err" "$3: the refusal names the remedy"
+  assert_present "$1/state/when/when-$2.spec" "$3: the refused arm keeps the earlier spec"
+}
+
+wait_unregistered() {  # <home> <source-id>
+  for _ in $(seq 1 100); do
+    [ ! -e "$1/state/procevent/$2.source" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# --- a fired and handled watch is armed again in one command -----------------
+# Same home: when-fire fired above, dropped its registration, and outcome 1 is handled.
+TRIG2="$TMP_ROOT/fire-trigger-2"
+out=$(when "$H" arm fire --interval 0.1 --stable 1 \
+  --condition "$COND" "$TRIG2" "$TMP_ROOT/fire-count-2" \
+  --action "$ACT" "$ACTLOG" 2>&1) || fail "arming a fired and handled watch again must not need a retire: $out"
+assert_contains "$out" "armed: when-fire" "the second arm registers the finished name again"
+pe "$H" reconcile >/dev/null
+: > "$TRIG2"
+wait_for_file "$H/state/procevent-inbox/when-fire.2.result" \
+  || fail "the re-armed watch captured no second outcome"
+assert_contains "$(count_lines "$ACTLOG")" 2 "the re-armed watch fires its action once more"
+pass "a fired and handled watch is armed again in one command"
+
+# --- a fired watch with an unhandled outcome is still refused ----------------
+wait_unregistered "$H" when-fire || fail "the second fire did not retire its registration"
+assert_arm_refused "$H" fire "unhandled outcome"
+pass "a fired watch whose outcome is not yet handled is still refused"
+
+# --- a watch that is still registered is still refused -----------------------
+pe "$H" handled when-fire 2 >/dev/null
+when "$H" arm fire --interval 0.1 --condition false --action "$ACT" "$ACTLOG" >/dev/null \
+  || fail "arming after the second handled fire must succeed"
+# Registered and not yet started, with a fired marker and only handled outcomes.
+date +%s > "$H/state/when/when-fire.fired"
+assert_arm_refused "$H" fire "still registered"
+assert_present "$H/state/procevent/when-fire.source" "the refused arm keeps the registration"
+when "$H" retire fire >/dev/null
+pass "a watch that is still registered is still refused"
+
+# --- a fired watch whose outcome was never captured is still refused ---------
+H="$TMP_ROOT/h-uncaptured"; new_home "$H"
+when "$H" arm uncaptured --interval 0.1 --condition false --action "$ACT" "$TMP_ROOT/uncaptured-act" >/dev/null
+# The fire was claimed, then the registration was dropped before any capture.
+date +%s > "$H/state/when/when-uncaptured.fired"
+pe "$H" retire when-uncaptured >/dev/null
+assert_arm_refused "$H" uncaptured "uncaptured outcome"
+assert_present "$H/state/when/when-uncaptured.fired" "the refused arm keeps the fired marker"
+pass "a fired watch whose outcome was never captured is still refused"
+
 # --- a flapping condition never fires ----------------------------------------
 H="$TMP_ROOT/h-flap"; new_home "$H"
 FLAPLOG="$TMP_ROOT/flap-act"
@@ -243,6 +304,12 @@ RESULT=$(first_result "$H" when-deadline)
 assert_grep 'status: never-true' "$RESULT" "the outcome records the expired deadline"
 assert_absent "$DEADLOG" "the action never ran"
 pass "an expired deadline wakes with never-true"
+
+# --- a handled watch that never fired is still refused -----------------------
+wait_unregistered "$H" when-deadline || fail "the expired watch did not retire its registration"
+pe "$H" handled when-deadline 1 >/dev/null
+assert_arm_refused "$H" deadline "never fired"
+pass "a handled watch that ended without firing still needs retire before re-arming"
 
 # --- a poll completing true after its deadline cannot fire -------------------
 H="$TMP_ROOT/h-late-true"; new_home "$H"

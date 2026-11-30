@@ -39,6 +39,13 @@
 #            flow; this primitive only automates the deterministic subset.
 #            The registered runner starts on the watcher's next cycle via
 #            `fm-procevent.sh reconcile`; arm never blocks on the condition.
+#            When the earlier watch of this name fired, is no longer
+#            registered, and has its captured outcomes all handled, arm first
+#            clears its spec, trust record, and fired marker, so the name arms
+#            again in one command. Any other leftover is refused as before: a
+#            watch still registered, an outcome never captured or not yet
+#            handled, or a watch that ended without firing, which still needs
+#            `retire`.
 # classify   Print the captured outcome class a handler should act on:
 #            fired, action-failed, condition-error, never-true, ambiguous,
 #            rejected, or unknown.
@@ -107,11 +114,14 @@ WHEN_DIR="$STATE/when"
 OUTPUT_TAIL_BYTES=${FM_WHEN_OUTPUT_TAIL_BYTES:-8192}
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
-usage() { sed -n '2,72p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,79p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
 
 spec_file()  { printf '%s/%s.spec\n' "$WHEN_DIR" "$1"; }
 trust_file() { printf '%s/%s.trust\n' "$WHEN_DIR" "$1"; }
 fired_file() { printf '%s/%s.fired\n' "$WHEN_DIR" "$1"; }
+# Remove a watch's private records. Retire and a re-arm of a finished watch
+# share it, so both always clear the same set.
+remove_watch_records() { rm -f -- "$(spec_file "$1")" "$(trust_file "$1")" "$(fired_file "$1")"; }
 
 when_name_valid() {
   local name=${1-}
@@ -151,6 +161,20 @@ action_executable() {  # <argv-zero>: print the executable's absolute path
 
 # --- arm ---------------------------------------------------------------------
 
+# when_finished_locked <source-id>: true only when the earlier watch fired, the
+# generic runner dropped its registration, at least one outcome was captured,
+# and every captured outcome is handled. The caller holds the source lock.
+when_finished_locked() {
+  local sid=$1 fired source pending
+  fired=$(fired_file "$sid")
+  source="$(fm_procevent_registry_dir "$STATE")/$sid.source"
+  [ -f "$fired" ] && [ ! -L "$fired" ] || return 1
+  [ ! -e "$source" ] && [ ! -L "$source" ] || return 1
+  compgen -G "$(fm_procevent_inbox_dir "$STATE")/$sid.*.result" >/dev/null || return 1
+  pending=$(fm_procevent_pending "$STATE" | grep -c "/$sid\." || true)
+  [ "$pending" -eq 0 ]
+}
+
 cmd_arm() {
   local name=${1-} sid interval=60 stable=2 deadline=604800
   local condition_timeout=60 action_timeout=1800 error_budget=3
@@ -188,6 +212,14 @@ cmd_arm() {
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || die "state directory is unavailable"
   fm_procevent_source_lock_acquire "$sid" || die "cannot lock the watch source"
   trap 'fm_procevent_source_lock_release "$sid"' EXIT
+  # A finished watch needs nothing more than its private records removed:
+  # nothing is running or registered, and its outcome is captured and handled.
+  # Clearing them here, under the source lock, arms the same name in one
+  # command. Any other leftover is still refused below, so a live watch or an
+  # outcome nobody captured or handled is never discarded by a new arm.
+  if when_finished_locked "$sid"; then
+    remove_watch_records "$sid" || die "cannot clear the finished watch: $sid"
+  fi
   local leftover
   for leftover in "$(spec_file "$sid")" "$(trust_file "$sid")" "$(fired_file "$sid")" \
     "$(fm_procevent_registry_dir "$STATE")/$sid.source"; do
@@ -621,7 +653,7 @@ cmd_retire() {
     fi
   fi
   "$SCRIPT_DIR/fm-procevent.sh" retire "$sid" || die "cannot retire the watch source: $sid"
-  rm -f -- "$(spec_file "$sid")" "$(trust_file "$sid")" "$(fired_file "$sid")"
+  remove_watch_records "$sid"
   printf 'retired: %s\n' "$sid"
 }
 
