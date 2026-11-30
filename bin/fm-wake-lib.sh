@@ -2614,11 +2614,11 @@ _fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] 
     rm -f "$tmp" 2>/dev/null || true
     return 1
   fi
+  # Like the handoff, the commit record is a receipt: once the ledger holds the
+  # rewake, failing to write it never cancels the handling turn.
   if [ "$outcome" = rewake ] && [ -f "$state/.captain-input" ]; then
-    if ! mkdir -p "$state/.input-commit" \
-      || ! printf '%s\t%s\n' "$session" "$recovery" > "$state/.input-commit/$gen"; then
-      return 2
-    fi
+    { mkdir -p "$state/.input-commit" \
+      && printf '%s\t%s\n' "$session" "$recovery" > "$state/.input-commit/$gen"; } 2>/dev/null || true
   fi
   marker_content=
   [ -z "$marker_identity" ] || printf -v marker_content 'session_identity=%s\nsession_id=%s\n' "$marker_identity" "$marker_session"
