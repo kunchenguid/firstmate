@@ -334,6 +334,15 @@ status_is_captain_relevant() {
   _fm_classify_matches "$unstamped" "${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT}"
 }
 
+# 0 when a paused line carries the structured "[wait=job]" tag before its first
+# colon: the worker declared a wait for its own running background job, so
+# nothing may stop its agent (bin/fm-park.sh refuses). Only the bracketed tag is
+# read; note prose never decides it, and an untagged line is a plain declared wait.
+status_is_job_wait() {  # <status-line>
+  status_is_paused "$1" || return 1
+  case "${1%%:*}" in *\[wait=job\]*) return 0 ;; *) return 1 ;; esac
+}
+
 # 0 if a status line's leading verb is the pause verb (paused: <reason>). A pure
 # read of the line itself, so the daemon's classify_stale can reuse the last line
 # it already read without a fm-crew-state.sh call. Matches only the verb before the
@@ -437,15 +446,6 @@ _fm_status_declared_wait_scan() {  # <resolve-verb> <legacy-captain-re>
 # the flat cadence; returns 1 when the line is not a pause or declares no time,
 # or the time is malformed, so a bad token falls back to the cadence rather than
 # silencing the wait.
-# 0 when a paused line carries the structured "[wait=job]" tag before its first
-# colon: the worker declared a wait for its own running background job, so
-# nothing may stop its agent (bin/fm-park.sh refuses). Only the bracketed tag is
-# read; note prose never decides it, and an untagged line is a plain declared wait.
-status_is_job_wait() {  # <status-line>
-  status_is_paused "$1" || return 1
-  case "${1%%:*}" in *\[wait=job\]*) return 0 ;; *) return 1 ;; esac
-}
-
 # Age the pause from its own [at=] stamp, so later lines in the file do not
 # postpone the ceiling. An unstamped legacy pause keeps the file's age.
 status_pause_age() {  # <status-line> <file-age-seconds> <now-epoch>

@@ -486,6 +486,14 @@ SH
   [ ! -e "$w/control.log" ] || fail "steered-busy: the agent was stopped: $(cat "$w/control.log")"
   [ ! -e "$w/state/lane.review-park" ] || fail "steered-busy: a park record was left behind"
   ! grep -q "parked on review" "$w/state/lane.status" || fail "steered: a parked line was appended"
+
+  w=$(make_world park-steered-job "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  printf 'printf "paused [wait=job] [at=1]: own job\\n" >> "%s/state/lane.status"\n' "$w" > "$w/gh.2.sh"
+  rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+  case "$rc:$out" in 1:*"declared a wait for its own running job"*) ;; *) fail "steered-job: $rc $out" ;; esac
+  [ ! -e "$w/control.log" ] || fail "steered-job: the agent was stopped: $(cat "$w/control.log")"
+  [ ! -e "$w/state/lane.review-park" ] || fail "steered-job: a park record was left behind"
   pass "an instruction or a new turn arriving after the preflight refuses the park before the agent is stopped"
 }
 

@@ -59,7 +59,7 @@
 # endpoint shell dies; bin/fm-teardown.sh's treehouse return releases it),
 # evaluates the gate again with --expect-head immediately before the stop,
 # acquires the same inbox-delivery lock as fm-send, checks once more that the
-# agent is idle and the inbox empty, writes
+# agent is idle, the inbox empty and no job wait declared, writes
 # state/<id>.review-park marked pending=1, stops the agent with
 # bin/fm-control.sh exit (endpoint, branch, PR, task record, brief, and copy all
 # stay), rewrites the record without pending once the stop is confirmed, and
@@ -255,9 +255,12 @@ agent_idle() {  # <id>
   case "$verdict" in idle\ *) return 0 ;; *) return 1 ;; esac
 }
 
-# An idle agent with no instruction waiting for it; prints the refusal and
-# returns 1 otherwise.
+# An idle agent with no instruction waiting for it and no declared wait for its
+# own running job; prints the refusal and returns 1 otherwise.
 agent_quiet() {  # <id>
+  if status_is_job_wait "$(status_declared_wait_line "$STATE/$1.status")"; then
+    echo "the worker declared a wait for its own running job (paused [wait=job])"; return 1
+  fi
   if find "$STATE/$1.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .; then
     echo "an instruction is waiting in the steering inbox"; return 1
   fi
@@ -570,9 +573,6 @@ park_preflight() {  # <id>
     'state: done '*|'state: paused '*) ;;
     *) echo "the worker has not finished at a ready report (${crew:-crew state unreadable})"; return 1 ;;
   esac
-  if status_is_job_wait "$(status_declared_wait_line "$STATE/$id.status")"; then
-    echo "the worker declared a wait for its own running job (paused [wait=job])"; return 1
-  fi
 }
 
 # Durable Treehouse lease for a pool slot; prints yes when taken, no when the
