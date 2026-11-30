@@ -413,6 +413,76 @@ test_outcome_startup_replay_stops_at_captain_barrier() {
   pass "startup replay cannot advance the cursor across an unrendered captain outcome"
 }
 
+test_firstmate_handoff_survives_startup_without_acknowledging_captain_rows() {
+  local home replay unread out rc queued
+  home="$TMP_ROOT/store-firstmate-home"
+  mkdir -p "$home/state"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task task-1 --verdict firstmate \
+    --summary 'arrange the approved closure review' >/dev/null || fail "firstmate append failed"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task task-2 --verdict captain \
+    --summary 'red merge needs captain' >/dev/null || fail "captain append failed"
+  replay=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" startup-replay) || fail "firstmate replay failed"
+  [ -z "$replay" ] || fail "startup replay crossed a firstmate handoff"
+  unread=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" unread) || fail "firstmate unread failed"
+  assert_contains "$unread" '"seq":1' "startup lost the unqueued firstmate row"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" recover-handoffs || fail "firstmate recovery failed"
+  assert_grep 'firstmate-outcome:1' "$home/state/.wake-queue" "handoff did not queue MAIN's check"
+  assert_grep 'arrange the approved closure review' "$home/state/.wake-queue" "handoff lost the decision"
+  queued=$(wc -l < "$home/state/.wake-queue")
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" recover-handoffs || fail "repeated recovery failed"
+  [ "$(wc -l < "$home/state/.wake-queue")" -eq "$queued" ] || fail "recovery requeued an already recovered handoff"
+  assert_absent "$home/state/.branch-outcomes-cursor" "recovery silently read the held captain row"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task task-3 --verdict firstmate \
+    --summary 'release the approved run behind the held captain row' >/dev/null || fail "later firstmate append failed"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" recover-handoffs || fail "recovery behind a held captain failed"
+  assert_grep 'firstmate-outcome:3' "$home/state/.wake-queue" "held captain hid a later Firstmate decision"
+  queued=$(wc -l < "$home/state/.wake-queue")
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" recover-handoffs || fail "repeated mixed recovery failed"
+  [ "$(wc -l < "$home/state/.wake-queue")" -eq "$queued" ] || fail "held captain caused repeated Firstmate wakes"
+  assert_no_grep 'firstmate-outcome:2' "$home/state/.wake-queue" "recovery queued the captain control"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" handoff --seq 2 2>&1); rc=$?
+  expect_code 2 "$rc" "a captain verdict cannot become a firstmate handoff"
+  assert_contains "$out" 'only a firstmate outcome' "captain handoff refusal lost diagnostic"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task task-3 --verdict firstmate \
+    --summary 'cannot hide a decision' --silent true 2>&1); rc=$?
+  expect_code 2 "$rc" "firstmate outcomes cannot be silent"
+  # Upstream's direct notices share the store but have their own receipt.
+  # Neither reading a notice nor recovering a handoff may consume the other.
+  mkdir -p "$home/config"
+  : > "$home/config/pr-follow"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task fleet --verdict notice \
+    --summary 'followed PR merged' --wake 'pr-follow:merged:1' >/dev/null || fail "notice append failed beside handoffs"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" notices) || fail "notice read failed beside handoffs"
+  assert_contains "$out" '"seq":4' "notice was lost beside Firstmate and captain rows"
+  assert_contains "$out" '"verdict":"notice"' "notice changed verdict"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" mark-notices --through 4 || fail "notice acknowledgement failed"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" recover-handoffs || fail "notice disrupted handoff recovery"
+  [ "$(wc -l < "$home/state/.wake-queue")" -eq "$queued" ] || fail "notice recovery queued another MAIN decision"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" handoff --seq 4 2>&1); rc=$?
+  expect_code 2 "$rc" "a direct notice cannot become a Firstmate handoff"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" present) || fail "mixed outcome presentation failed"
+  assert_contains "$out" '"verdict":"firstmate"' "notice acknowledgement consumed a Firstmate handoff"
+  assert_contains "$out" '"verdict":"captain"' "notice acknowledgement consumed a held captain decision"
+  case "$out" in *'"verdict":"notice"'*) fail "direct notice leaked into model presentation" ;; esac
+  assert_absent "$home/state/.branch-outcomes-cursor" "notice acknowledgement advanced the model cursor"
+  assert_absent "$home/state/.branch-outcomes-processed" "handoff acknowledged a held captain decision"
+  home="$TMP_ROOT/store-firstmate-recovery-failure"
+  mkdir -p "$home/state/.wake-queue"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task task-1 --verdict firstmate \
+    --summary 'queue failure must remain retryable' >/dev/null || fail "failure fixture append failed"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" recover-handoffs 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "recovery accepted an unwritable queue"
+  assert_absent "$home/state/.branch-handoffs-recovered" "failed queue was checkpointed as delivered"
+  assert_absent "$home/state/.branch-outcomes-cursor" "failed queue advanced the read cursor"
+  rmdir "$home/state/.wake-queue"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" recover-handoffs || fail "queue failure did not recover"
+  assert_grep 'queue failure must remain retryable' "$home/state/.wake-queue" "retry lost the decision"
+  printf 'malformed\n' > "$home/state/.branch-handoffs-recovered"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" recover-handoffs 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "malformed recovery state was accepted"
+  pass "firstmate handoffs survive startup and cannot release or silence captain decisions"
+}
+
 test_outcome_cursor_corruption_fails_closed() {
   local home store snapshot out status
   home="$TMP_ROOT/store-corrupt-cursor-home"
@@ -1665,6 +1735,7 @@ test_outcome_seed_tail_creates_only_an_absent_display_tail
 test_outcome_seed_tail_only_reads_bounded_suffix
 test_outcome_startup_replay_preserves_silence
 test_outcome_startup_replay_stops_at_captain_barrier
+test_firstmate_handoff_survives_startup_without_acknowledging_captain_rows
 test_outcome_cursor_corruption_fails_closed
 test_cursor_advancement_refuses_ahead_processed_marker
 test_outcome_sequence_conflicts_fail_closed

@@ -36,7 +36,7 @@ Once a Pi primary session owns this home's fleet lock, the branch handles two ki
   A row is one queued wake entry.
 - Heartbeat scans that the cheap bash-level scan flags as possibly captain-relevant.
 
-The branch then merges each outcome back into the captain conversation's transcript.
+The branch delivers each outcome through the [verdict-specific path](#two-stage-noise-filter).
 
 Some wakes stay on main:
 
@@ -46,13 +46,11 @@ Some wakes stay on main:
 - Every watcher-failure alarm also stays on main.
 
 All of that describes the attended posture.
-The away posture, recorded by `state/.afk-contract`, hands every row to the branch and parks main (see "Postures" below).
+The away posture, recorded by `state/.afk-contract`, hands eligible wakes to the branch and parks main between [MAIN handbacks](#while-the-record-exists).
 
 ### How outcomes reach main
 
-While attended, captain-relevant branch outcomes persist as exact, sequence-keyed visible transcript entries.
-They then open one sequence-keyed processing turn on main, which stays open until main acknowledges that sequence.
-While away, the entries persist but processing waits until the record is archived.
+See [outcome delivery](#two-stage-noise-filter) for the transcript and acknowledgement rules for each verdict.
 
 ### Design source
 
@@ -101,7 +99,7 @@ What is never offered, or falls back to main:
 - When a triggering close has no acceptor (extension absent, branch broken), it keeps today's wake-to-main path.
 - Watcher-failure alarms always go to main, because only main can repair the watcher cycle.
 
-Under the away-posture record, the check-kind and decision-owned exclusions lift and every actionable row is offered ("Postures" below).
+Under the away-posture record, the check-kind and decision-owned exclusions lift except for [Firstmate-owned handoffs](#while-the-record-exists).
 The no-acceptor fallback and the alarms still reach main in that posture.
 
 #### Decision-owned rows
@@ -143,8 +141,9 @@ The wake message itself retains its existing shape, so other harness-arm scripts
 
 Heartbeat handling remains independent.
 A fleet-wide heartbeat keeps its own all-or-nothing rule (see "Heartbeat routing" below): it takes every branch-ownable unread row or none of them.
-A co-present main-owned check row no longer defers that review to main.
-That row is not fleet context the branch is missing, and main is woken for it on its own triggering close.
+An ordinary co-present main-owned check row no longer defers that review to main.
+[Firstmate-owned handoffs](#while-the-record-exists) always do.
+An ordinary check row is not fleet context the branch is missing, and main is woken for it on its own triggering close.
 
 ### The branch itself
 
@@ -228,10 +227,9 @@ The outcome store is `bin/fm-branch-outcome.sh`.
 Its header owns the append-only format, read cursor, and bounded per-task status-coverage indexes.
 
 Outcomes are written to the store before delivery to Pi.
-A captain row advances the cursor only after its matching visible session entry exists.
-Locked session-start replay stops before the first captain row, so it cannot acknowledge that outcome through prose alone.
+The [store header](../bin/fm-branch-outcome.sh) owns the delivery prerequisites for advancing the read cursor and the session-start replay barrier.
 
-A routine note has no such sequence-keyed record.
+A routine note has no sequence-keyed visible session entry.
 If its cursor write fails after the note was delivered, the next reconciliation sends that note once more.
 That asymmetry is a known limitation of the routine delivery representation rather than of the ordering above.
 It predates delivery moving off Pi's render thread.
@@ -265,7 +263,7 @@ Local-only landing and second-mate retirement never do ("Postures" below).
 Supervision is default-on for every task once a Pi primary session owns the fleet lock (docs/configuration.md "Pi supervision branch").
 No captain grant file is required.
 
-A fleet-wide heartbeat is separately eligible only when every row other than a check or decision-owned signal/stale row is a heartbeat row or a resolvable task-local row (see "Heartbeat routing" below).
+A fleet-wide heartbeat is separately eligible under [Heartbeat routing](#heartbeat-routing), subject to the [Firstmate-owned handoff veto](#while-the-record-exists).
 Every other fleet-wide or unresolvable wake, and every watcher-failure alarm, stays on main.
 
 #### Pre-drain recheck
@@ -273,9 +271,10 @@ Every other fleet-wide or unresolvable wake, and every watcher-failure alarm, st
 The branch recomputes eligibility immediately before prompting the branch to drain.
 It publishes the exact eligible row set to `state/.branch-eligible-rows` through `writeEligibleRowsSnapshot`.
 
-After an independently eligible wake has already been offered, a newly-arrived main-owned row observed at that pre-drain recheck does not revoke the offer.
+After an independently eligible wake has already been offered, a newly-arrived ordinary main-owned row observed at that pre-drain recheck does not revoke the offer.
 Instead, that row is excluded from the eligible set.
 Whatever else is currently eligible still reaches the branch, and the main-owned row stays queued for main's own drain.
+An unread [Firstmate-owned handoff](#while-the-record-exists) instead returns the wake to main in either posture, including at this recheck.
 [`watcher-continuity.md`](watcher-continuity.md#per-actor-acknowledgement) owns the consume-side guarantee that neither actor can present or acknowledge the other's claim.
 
 Heartbeat keeps its own all-or-nothing recheck over the rows it can claim: it takes every branch-ownable unread row or none of them.
@@ -390,6 +389,7 @@ Stage two is the branch's verdict on each handled event, reported through its `f
 | Verdict | Delivery |
 | --- | --- |
 | `routine` | A non-silent outcome uses the custom-message path; a silent outcome is stored without a rendered note. Neither opens a follow-up turn. |
+| `firstmate` | Uses the durable [MAIN handback](#while-the-record-exists) in either posture. |
 | `captain` | Appends a versioned `fm-branch-visible-outcome` custom session entry. |
 
 ### The visible captain entry
@@ -458,7 +458,7 @@ A home with no processed marker, including an upgrade or switch from the supervi
 The generated [Pi supervision protocol](supervision-protocols/pi.md) owns event ownership for merged outcomes and main's acknowledgement duty.
 Deterministic entry delivery owns captain visibility.
 
-The branch prompt's "Verdict: routine or captain" section owns the classification criteria, including task-level silence eligibility and the rule to escalate doubt.
+The branch prompt's "Verdict owner" section owns the classification criteria, including task-level silence eligibility and ownership assessment.
 
 Its "PR identity: copy or abstain" section owns where a PR URL in a summary or tool argument may come from:
 
@@ -479,11 +479,11 @@ The branch accepts it without a project only when every branch-ownable row obser
 
 ### Co-present main-owned rows
 
-A heartbeat is never vetoed or ridden into main by a co-present check row or decision-owned signal/stale row.
+Except for the [Firstmate-owned handoff veto](#while-the-record-exists), a co-present check row or decision-owned signal/stale row does not send a heartbeat to main.
 Those rows are main-owned while attended.
 They are excluded from what the branch may claim and left queued for main.
 Main is woken for each on its own watcher cycle, so nothing starves by being left behind.
-Under the away-posture record the branch claims them too ("Postures" below).
+[Postures](#while-the-record-exists) owns which co-present rows the branch may claim while away.
 
 Deferring the fleet review to main merely because some unrelated merge poll or Relay mention happened to be sitting unread put a routine review in the captain's chat for a reason that had nothing to do with the fleet.
 That coupling is gone.
@@ -567,27 +567,30 @@ A leftover `state/.afk` flag declines nothing.
 
 ### While the record exists
 
-- Every actionable row is branch-eligible.
-  Check rows, decision-owned signal and stale rows, and heartbeat rows are claimed by the branch on whatever wake finds them unread.
-  The trigger class no longer forces a batch to main.
+- An eligible wake lets the branch claim ordinary check rows, decision-owned signal and stale rows, and heartbeat rows together.
   The fail-closed scope checks in [Decision-owned rows](#decision-owned-rows), including ambiguous metadata ownership, still apply, as does structural queue validation.
   A prompt that claims a check row is not scoped by task, so the branch may report it as `fleet`.
 - Main is parked, and reachable only for the classes only main can act on:
   - A watcher-failure alarm is delivered to main as always, because `fm_watch_arm_pi` lives there.
   - A wake the branch declines or cannot take (a broken branch inside its cooldown, an unresolvable or corrupt scan) falls back to main exactly as attended.
+  - A structured `firstmate` outcome queues a durable `firstmate-outcome` check for MAIN through `bin/fm-branch-outcome.sh handoff`.
+    An unread handoff keeps the close on MAIN even when branch-eligible rows share the queue.
+    The [supervision host](supervision-host.md#where-a-handled-wakes-outcome-goes) also uses an immediate handback.
+    MAIN runs `bin/fm-wake-drain.sh`, checks current task state, decides still-open Firstmate-owned work under its existing standing authority in that turn, including entries under OPEN DECISIONS, and acknowledges the wake through the ordinary drain.
+    This is automatic supervision, not the captain's return: captain-only acts stay held, and this path never advances their processed marker or grants new authority.
 
   Parking is a cost and chat-cleanliness measure.
   Supervision continuity is the safety property, and the return brief's health section reads any gap.
 - The wake message ends with a fixed `POSTURE: AWAY` tail plus the record's read-back verbatim (`bin/fm-afk-contract.sh readback`).
   The branch therefore has the captain's away words, the spend cap, the expected return, and the reach line in front of it at execution time, without any prefix change.
 - Captain-verdict outcomes accumulate unprocessed in the outcome store.
-  Their visible entries still persist, but no processing turn opens on the parked main.
+  Pi still saves their visible entries and defers their processing turns until the record is archived.
   The request is re-checked against the record immediately before it would open and at every run boundary, so a request pending when the record appears is cancelled rather than delivered.
   If the record appears after a dedicated processing run opens, the request-local context check aborts that run; a processing request joining a user or unrelated custom run does not authorize aborting it.
   While the record exists, processing messages are filtered from request-local context, including earlier stored copies, without deleting session history or acknowledging outcomes.
   The first run boundary after the record is archived, ordinarily the captain's return message, presents the accumulated rows with a fresh triggered budget exactly as after any other gap.
   `bin/fm-afk-return.sh` lists them under "waiting on you".
-- Main's standing authority relocates to the branch, and nothing more.
+- The branch uses main's standing authority through opted-in guarded scripts, while main retains it for handed-back work.
   [Authority relocation](#authority-relocation) below gives the details.
 - The branch prompt's fixed "Postures" section states these rules once per firstmate version, so the prefix stays byte-stable.
   The per-wake tail is the only dynamic content.
@@ -598,14 +601,14 @@ A leftover `state/.afk` flag declines nothing.
 It does so only while `bin/fm-afk-contract.sh validate` succeeds on a complete, readable, live away record (`mode` is not quiet).
 An archived, incomplete, invalid, or quiet record restores the attended refusal byte for byte.
 
-The captain's away words are the whole mandate:
+The captain's away words define the actions they explicitly requested:
 
 - The branch reads them at the tail.
 - It decides by its own judgment whether the event in front of it is the moment they name.
 - It acts on them only through the guarded scripts, never by analogy.
-- It holds with verdict captain on doubt.
+- It holds the action on doubt and routes the decision under the branch prompt's "Verdict owner" policy.
 
-`bin/fm-branch-prompt.sh` "Postures" owns those execution rules.
+The branch prompt's [Postures and Verdict owner sections](../bin/fm-branch-prompt.sh) govern execution of the away words and decisions already within standing authority.
 It requires every action taken under the words to open its outcome summary with "per your away instructions:".
 
 Each relocated script keeps its own gate, enforcing exactly what a script can check without reading words:
@@ -647,7 +650,7 @@ The generated prompt includes the [scout-completion](../.agents/skills/scout-com
 - Requested-versus-unsolicited delivery, exact visible entry content, and no unkeyed model turn.
 - The sequence-keyed processing request and its acknowledgement.
 - Suppression of empty or exact-repeat retry finals with differing replies preserved, preserved tool calls and user responses, the triggered-then-next-turn pacing, and session-start re-presentation.
-- Routine outcomes staying turn-free, task-level no-change notes staying hidden, absent-marker re-presentation, and malformed-age reporting without acknowledgement.
+- Routine outcomes staying turn-free, Firstmate handoffs leaving captain processing parked, task-level no-change notes staying hidden, absent-marker re-presentation, and malformed-age reporting without acknowledgement.
 - Idle and busy main state, and incident-shaped compaction and unrelated-assistant context.
 - Cold-start post-lock recovery, crash-before-cursor reload recovery, and repeated-reload idempotency.
 - Mirroring.
@@ -661,7 +664,7 @@ The generated prompt includes the [scout-completion](../.agents/skills/scout-com
 
 - Prompt stability, including the landed-work cleanup instruction and the second-mate relay, signal-span, and stale-liveness rules.
 - The emitted completed-scout cleanup instructions and verbatim completion policies, including incomplete-work boundaries and refusal reporting; these assertions verify prompt delivery, not a model's adherence.
-- Store append-only behavior, the captain cursor barrier, processed-marker sequence bounds and absent-marker safety, and captain-only recorded ages.
+- Store append-only behavior, startup replay stopping before a Firstmate handoff or captain entry, Firstmate handoffs preserving held captain rows and refusing silence, processed-marker sequence bounds and absent-marker safety, and captain-only recorded ages.
 - Leases, guards, and non-branch-home invariance.
 - The away relocation: only under a valid live record, never for local-only landing, queued-only branch dispatch rather than orphaned in-flight recovery, the spend cap for both actors and its lock-held recheck, and the attended guarded-action behavior restored by archive or an invalid record.
 
@@ -680,7 +683,7 @@ The generated prompt includes the [scout-completion](../.agents/skills/scout-com
 For the away posture:
 
 - `tests/fm-pi-watch-extension.test.sh` covers the away eligibility collapse (check-kind and decision-owned triggers offered) with the broken-queue vetoes and the watcher-failure alarm still reaching main.
-- `tests/fm-pi-branch-extension.test.sh` covers the posture tail with the verbatim read-back, the unscoped claim of check and heartbeat rows, no processing turn under the record, cancellation of a request pending when the record appears, and the re-presentation at the first run boundary after archive.
+- `tests/fm-pi-branch-extension.test.sh` covers the posture tail with the verbatim read-back, the unscoped claim of eligible check and heartbeat rows, no captain-processing turn under the record, cancellation of a request pending when the record appears, and the re-presentation at the first run boundary after archive.
 
 `tests/fm-wake-drain-outcome-backstop.test.sh` covers keyless resurfacing, causal suppression, same-second ordering, one-shot presentation, first-drain index self-healing under the outcome lock, store-fault fail-closed behavior, bounded history cost and output, and the oversized-line limit.
 
