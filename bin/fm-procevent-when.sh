@@ -40,12 +40,12 @@
 #            The registered runner starts on the watcher's next cycle via
 #            `fm-procevent.sh reconcile`; arm never blocks on the condition.
 #            When the earlier watch of this name fired, is no longer
-#            registered, and has its captured outcomes all handled, arm first
-#            clears its spec, trust record, and fired marker, so the name arms
-#            again in one command. Any other leftover is refused as before: a
-#            watch still registered, an outcome never captured or not yet
-#            handled, or a watch that ended without firing, which still needs
-#            `retire`.
+#            registered, has that fire's outcome captured, and has nothing
+#            unhandled, arm first clears its spec, trust record, and fired
+#            marker, so the name arms again in one command. Any other leftover
+#            is refused as before: a watch still registered, a fire whose
+#            outcome was never captured, an unhandled outcome, or a watch that
+#            ended without a fired marker, which still needs `retire`.
 # classify   Print the captured outcome class a handler should act on:
 #            fired, action-failed, condition-error, never-true, ambiguous,
 #            rejected, or unknown.
@@ -161,18 +161,28 @@ action_executable() {  # <argv-zero>: print the executable's absolute path
 
 # --- arm ---------------------------------------------------------------------
 
-# when_finished_locked <source-id>: true only when the earlier watch fired, the
-# generic runner dropped its registration, at least one outcome was captured,
-# and every captured outcome is handled. The caller holds the source lock.
+# when_finished_locked <source-id> <unhandled-count>: true only when the earlier
+# watch fired, the generic runner dropped its registration, nothing is
+# unhandled, and an outcome of this exact source id was captured no earlier
+# than the current fired marker. An older result belongs to an earlier fire and
+# another watch's result belongs to another name, so neither proves this fire
+# was captured. The caller holds the source lock.
 when_finished_locked() {
-  local sid=$1 fired source pending
+  local sid=$1 pending=$2 fired source result seq
   fired=$(fired_file "$sid")
   source="$(fm_procevent_registry_dir "$STATE")/$sid.source"
   [ -f "$fired" ] && [ ! -L "$fired" ] || return 1
   [ ! -e "$source" ] && [ ! -L "$source" ] || return 1
-  compgen -G "$(fm_procevent_inbox_dir "$STATE")/$sid.*.result" >/dev/null || return 1
-  pending=$(fm_procevent_pending "$STATE" | grep -c "/$sid\." || true)
-  [ "$pending" -eq 0 ]
+  [ "$pending" -eq 0 ] || return 1
+  for result in "$(fm_procevent_inbox_dir "$STATE")/$sid".*.result; do
+    [ -f "$result" ] && [ ! -L "$result" ] || continue
+    [ "$(fm_procevent_result_source_id "$result")" = "$sid" ] || continue
+    seq=${result%.result}
+    seq=${seq##*.}
+    case "$seq" in ''|*[!0-9]*) continue ;; esac
+    [ "$fired" -nt "$result" ] || return 0
+  done
+  return 1
 }
 
 cmd_arm() {
@@ -212,12 +222,11 @@ cmd_arm() {
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || die "state directory is unavailable"
   fm_procevent_source_lock_acquire "$sid" || die "cannot lock the watch source"
   trap 'fm_procevent_source_lock_release "$sid"' EXIT
-  # A finished watch needs nothing more than its private records removed:
-  # nothing is running or registered, and its outcome is captured and handled.
-  # Clearing them here, under the source lock, arms the same name in one
-  # command. Any other leftover is still refused below, so a live watch or an
-  # outcome nobody captured or handled is never discarded by a new arm.
-  if when_finished_locked "$sid"; then
+  local pending
+  pending=$(fm_procevent_pending "$STATE" | grep -c "/$sid\." || true)
+  # Clear a finished watch so the name arms again; any other leftover is refused below.
+  if when_finished_locked "$sid" "$pending"; then
+    action_executable "${act[0]}" >/dev/null || die "action executable is unavailable: ${act[0]}"
     remove_watch_records "$sid" || die "cannot clear the finished watch: $sid"
   fi
   local leftover
@@ -227,8 +236,6 @@ cmd_arm() {
       die "watch already exists or left state behind: $leftover (retire it first)"
     fi
   done
-  local pending
-  pending=$(fm_procevent_pending "$STATE" | grep -c "/$sid\." || true)
   [ "$pending" -eq 0 ] || die "an unhandled captured result exists for $sid; handle it before re-arming"
 
   (umask 077; mkdir -p "$WHEN_DIR") || die "cannot create the watch directory"

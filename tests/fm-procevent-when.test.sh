@@ -217,6 +217,20 @@ assert_present "$H/state/procevent/when-fire.source" "the refused arm keeps the 
 when "$H" retire fire >/dev/null
 pass "a watch that is still registered is still refused"
 
+# --- a later fire whose outcome was never captured is still refused ----------
+# Same home: outcomes 1 and 2 of when-fire are captured and handled. Backdate
+# them so they are strictly older than the new fire, even within one second.
+when "$H" arm fire --interval 0.1 --condition false --action "$ACT" "$ACTLOG" >/dev/null \
+  || fail "arming after a retire must succeed"
+touch -t 202001010000 "$H/state/procevent-inbox/when-fire.1.result" \
+  "$H/state/procevent-inbox/when-fire.2.result"
+# The fire was claimed, then the registration was dropped before any capture.
+date +%s > "$H/state/when/when-fire.fired"
+pe "$H" retire when-fire >/dev/null
+assert_arm_refused "$H" fire "uncaptured later fire"
+assert_present "$H/state/when/when-fire.fired" "the refused arm keeps the later fired marker"
+pass "an earlier fire's handled outcome does not stand in for a later uncaptured fire"
+
 # --- a fired watch whose outcome was never captured is still refused ---------
 H="$TMP_ROOT/h-uncaptured"; new_home "$H"
 when "$H" arm uncaptured --interval 0.1 --condition false --action "$ACT" "$TMP_ROOT/uncaptured-act" >/dev/null
@@ -226,6 +240,23 @@ pe "$H" retire when-uncaptured >/dev/null
 assert_arm_refused "$H" uncaptured "uncaptured outcome"
 assert_present "$H/state/when/when-uncaptured.fired" "the refused arm keeps the fired marker"
 pass "a fired watch whose outcome was never captured is still refused"
+
+# --- another watch's outcome does not stand in for this watch's --------------
+H="$TMP_ROOT/h-sibling"; new_home "$H"
+# when-sib.other shares the when-sib. prefix; it fires and its outcome is handled.
+when "$H" arm sib.other --interval 0.1 --stable 1 --condition true --action "$ACT" "$TMP_ROOT/sib-act" >/dev/null
+pe "$H" reconcile >/dev/null
+wait_for_file "$H/state/procevent-inbox/when-sib.other.1.result" \
+  || fail "the sibling watch captured no outcome"
+wait_unregistered "$H" when-sib.other || fail "the sibling watch did not retire its registration"
+pe "$H" handled when-sib.other 1 >/dev/null
+when "$H" arm sib --interval 0.1 --condition false --action "$ACT" "$TMP_ROOT/sib-act" >/dev/null
+# when-sib claimed a fire and lost its registration before any capture.
+date +%s > "$H/state/when/when-sib.fired"
+pe "$H" retire when-sib >/dev/null
+assert_arm_refused "$H" sib "another watch's outcome"
+assert_present "$H/state/when/when-sib.fired" "the refused arm keeps the fired marker"
+pass "another watch's handled outcome does not stand in for an uncaptured fire"
 
 # --- a flapping condition never fires ----------------------------------------
 H="$TMP_ROOT/h-flap"; new_home "$H"
