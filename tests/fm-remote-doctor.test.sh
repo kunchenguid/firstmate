@@ -1127,8 +1127,24 @@ doctor --fix
 expect_code 0 "$DOCTOR_RC" "a linux server that herdr saved machines refuse failed readiness"
 assert_contains "$DOCTOR_OUT" "check herdr-detached=note: session fm-remote's server does not lead its own session (detached_server_daemon=false)" \
   "a linux server reporting detached_server_daemon=false was not noted"
-assert_contains "$DOCTOR_OUT" "touch '$CASE_STATE/firstmate-server-replacing' && herdr --session fm-remote server live-handoff; rm -f '$CASE_STATE/firstmate-server-replacing'" \
+assert_contains "$DOCTOR_OUT" "(set -C; : > '$CASE_STATE/firstmate-server-replacing') && { herdr --session fm-remote server live-handoff; rm -f '$CASE_STATE/firstmate-server-replacing'; }" \
   "the linux note's action is not the marker-guarded live handoff"
+# Run the printed action against a recording herdr: it hands off and removes
+# only its own marker, and refuses while another replacement holds the marker.
+handoff_action=$(printf '%s\n' "$DOCTOR_OUT" | sed -n "s/^action: herdr-detached: .*: \((set -C; .*\)$/\1/p")
+[ -n "$handoff_action" ] || fail "the linux note printed no runnable handoff action"
+handoff_bin="$CASE_STATE/handoff-bin"
+mkdir -p "$handoff_bin"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\n' "$CASE_STATE/handoff.log" > "$handoff_bin/herdr"
+chmod +x "$handoff_bin/herdr"
+PATH="$handoff_bin:$PATH" bash -c "$handoff_action" || fail "the handoff action failed with no marker present"
+[ "$(cat "$CASE_STATE/handoff.log")" = "--session fm-remote server live-handoff" ] || fail "the handoff action did not hand off exactly once"
+[ ! -e "$CASE_STATE/firstmate-server-replacing" ] || fail "the handoff action left its own marker behind"
+printf 'held\n' > "$CASE_STATE/firstmate-server-replacing"
+if PATH="$handoff_bin:$PATH" bash -c "$handoff_action" 2>/dev/null; then fail "the handoff action ran while another replacement held the marker"; fi
+[ "$(cat "$CASE_STATE/firstmate-server-replacing")" = held ] || fail "the handoff action removed a marker another replacement holds"
+[ "$(wc -l < "$CASE_STATE/handoff.log" | tr -d ' ')" = 1 ] || fail "the handoff action handed off while another replacement held the marker"
+rm -f "$CASE_STATE/firstmate-server-replacing" "$CASE_STATE/handoff.log"
 assert_not_contains "$DOCTOR_OUT" 'server stop' "the linux note offered a stop"
 assert_not_contains "$DOCTOR_OUT" 'fix herdr-detached=' "--fix acted on a note"
 assert_not_contains "$DOCTOR_OUT" 'fix herdr-server=' "--fix restarted a running server over a note"

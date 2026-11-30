@@ -967,7 +967,7 @@ check_launch_agent_loaded() { # <resolved-login-shell>
 # agent's job owns the server, and launchd keeps its jobs in launchd's own
 # session, so no Firstmate repair applies there.
 check_herdr_detached() {
-  local status detached socket marker
+  local status detached socket marker quoted_marker
   status=$(herdr_server_status_json) || return 0
   detached=$(printf '%s' "$status" | jq -r '.server.capabilities.detached_server_daemon | if type == "boolean" then tostring else empty end' 2>/dev/null) || return 0
   [ "$detached" = false ] || return 0
@@ -982,8 +982,9 @@ check_herdr_detached() {
   else
     marker="<session directory>/$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
   fi
+  quoted_marker=$(launch_agent_shell_quote "$marker")
   record herdr-detached "note: session $HERDR_SESSION_NAME's server does not lead its own session (detached_server_daemon=false), so herdr machine add refuses this host as a saved SSH machine; second-mate readiness is unaffected" \
-    "only to save this host in herdr, replace the server by live handoff, which keeps every pane but briefly interrupts herdr clients and is experimental in herdr, never by a stop: touch '$marker' && herdr --session $HERDR_SESSION_NAME server live-handoff; rm -f '$marker'"
+    "only to save this host in herdr, replace the server by live handoff, which keeps every pane but briefly interrupts herdr clients and is experimental in herdr, never by a stop, creating the replacement marker exclusively so a replacement already in progress is refused and only this command's own marker is removed: (set -C; : > $quoted_marker) && { herdr --session $HERDR_SESSION_NAME server live-handoff; rm -f $quoted_marker; }"
 }
 
 check_herdr_server() {
