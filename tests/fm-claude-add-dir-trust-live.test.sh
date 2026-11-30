@@ -108,7 +108,12 @@ try:
                    stdout=subprocess.DEVNULL)
     launch("registered", False)
 except Exception as error:
-    raise SystemExit(f"FAIL: claude {version}: {error}; PTY logs: {root}") from error
+    for label in ("unregistered", "registered"):
+        log = root / (label + ".log")
+        if log.is_file():
+            print(f"--- {label} PTY log ---", file=sys.stderr)
+            print(log.read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
+    raise SystemExit(f"FAIL: claude {version}: {error}") from error
 baseline = "unregistered channel prompts" if needs_gate else "predates added-directory gate"
 print(f"ok - claude {version}: {baseline}; registered channels reach composer")
 PY
