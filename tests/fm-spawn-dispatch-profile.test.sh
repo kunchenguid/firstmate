@@ -2317,6 +2317,26 @@ test_claude_crewmate_launch_carries_the_attribution_policy() {
   pass "a claude crewmate launch carries the attribution-off policy in its own settings"
 }
 
+# A mode=no-mistakes ship in a keep-ai-trailers home still selects the read-only
+# push-guard wrappers, whose commit-msg only chains (docs/configuration.md
+# "Commit attribution"). Running the emitted pane Git prefix proves the pane uses
+# that hooks directory and that a typed AI trailer survives a real commit.
+assert_pane_keeps_ai_trailers() {  # <launch> <worktree> <hooks-dir> <what>
+  local launch=$1 wt=$2 hooks=$3 what=$4 prefix out rc trailer
+  trailer='Co-Authored-By: Claude <noreply@anthropic.com>'
+  prefix=$(fm_test_launch_git_prefix "$launch") || fail "$what launch lacks its Git environment"
+  out=$(eval "$prefix"
+    git -C "$wt" config --get core.hooksPath 2>&1); rc=$?
+  expect_code 0 "$rc" "$what pane has no hooksPath: $out"
+  [ -d "$hooks" ] && [ "$out" = "$(cd "$hooks" && pwd -P)" ] \
+    || fail "$what pane hooksPath is $out, not $hooks"
+  out=$(eval "$prefix"
+    git -C "$wt" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
+      commit -q --allow-empty -m 'keep trailers' -m "$trailer" 2>&1); rc=$?
+  expect_code 0 "$rc" "$what commit through the pane hooks failed: $out"
+  assert_contains "$(git -C "$wt" log -1 --format=%B)" "$trailer" "$what pane hooks stripped an AI trailer"
+}
+
 test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks() {
   local rec id out status launch
   id=profile-claude-keep-attribution-z25
@@ -2329,11 +2349,8 @@ test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks() {
   expect_code 0 "$status" "claude spawn with keep-ai-trailers should succeed"$'\n'"$out"
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_attribution_policy_absent "$launch" "opted-in claude"
-  assert_not_contains "$launch" 'fm-git-strip-ai-trailers.sh' \
-    "opted-in launch still overrides the repository hooksPath"
-  [ ! -e "$HOME_DIR/state/$id.git-hooks" ] \
-    || fail "opted-in launch installed AI trailer strip hooks"
-  pass "keep-ai-trailers omits Claude attribution settings and the pane strip hooks"
+  assert_pane_keeps_ai_trailers "$launch" "$WT_DIR" "$HOME_DIR/state/$id.git-hooks" "opted-in claude"
+  pass "keep-ai-trailers omits Claude attribution settings and a gated ship's hooks keep AI trailers"
 }
 
 test_keep_ai_trailers_reaches_secondmate_crew_launches() {
@@ -2359,10 +2376,7 @@ test_keep_ai_trailers_reaches_secondmate_crew_launches() {
   expect_code 0 "$status" "secondmate crew spawn should succeed"$'\n'"$out"
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_attribution_policy_absent "$launch" "secondmate crew claude"
-  assert_not_contains "$launch" 'fm-git-strip-ai-trailers.sh' \
-    "secondmate crew launch still overrides the repository hooksPath"
-  [ ! -e "$HOME_DIR/state/$crew_id.git-hooks" ] \
-    || fail "secondmate crew launch installed AI trailer strip hooks"
+  assert_pane_keeps_ai_trailers "$launch" "$WT_DIR" "$HOME_DIR/state/$crew_id.git-hooks" "secondmate crew claude"
   pass "keep-ai-trailers is inherited so a secondmate's crew launch keeps AI trailers"
 }
 
