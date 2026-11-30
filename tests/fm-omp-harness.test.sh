@@ -867,6 +867,78 @@ EOF
   pass ".omp watch extension: a lock-owning session re-arms after a session_shutdown it keeps running past; a lost lock or replaced binding stays refused"
 }
 
+# A wake still unconsumed at an in-place session_shutdown rides the persisted
+# handoff; the next turn, with no session_start, replays it exactly once and
+# consuming the replay clears the handoff.
+test_watch_extension_replays_a_pending_wake_after_an_in_place_shutdown() {
+  local repo home out status
+  repo="$TMP_ROOT/watch-inplace-wake/repo"; home="$TMP_ROOT/watch-inplace-wake/home"
+  install_omp_extension_fixture "$repo"
+  mkdir -p "$home/state"
+  # The first arm child closes with one actionable reason; every successor
+  # stays up, so exactly one wake exists to replay.
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = --handling-delivered ] && exit 0
+printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+if [ ! -e "${FM_HOME:?}/state/.inplace-fired" ]; then
+  : > "$FM_HOME/state/.inplace-fired"
+  sleep 1
+  printf 'signal: omp-inplace done\n'
+  exit 0
+fi
+sleep 30
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_OMP_ARM_READY_TIMEOUT_MS=3000 FM_WATCH_REARM_RETRY_LIMIT=1 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 \
+    EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { writeFileSync, readFileSync, existsSync } from "node:fs";
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const handoff = `${process.env.FM_HOME}/state/extensions/omp-primary-watch/session-replacement-actionable.json`;
+const signal = "signal: omp-inplace done";
+const handlers = new Map(); let tool = null; const sent = [];
+const pi = {
+  on(e, h) { handlers.set(e, h); },
+  registerCommand() {},
+  registerTool(t) { tool = t; },
+  sendUserMessage(m, o) { sent.push({ m, o }); return undefined; },
+};
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default(pi);
+await tool.execute();
+for (let i = 0; i < 60 && sent.length < 1; i += 1) await new Promise((r) => setTimeout(r, 100));
+if (sent.length !== 1 || !sent[0].m.includes(signal)) throw new Error(`expected one wake before shutdown: ${JSON.stringify(sent)}`);
+// omp shuts the session down before consuming the wake and keeps it running.
+await handlers.get("session_shutdown")({}, {});
+const stored = JSON.parse(readFileSync(handoff, "utf8"));
+if (stored.pending.length !== 1 || !stored.pending[0].message.includes(signal)) {
+  throw new Error(`the unconsumed wake did not ride the handoff: ${JSON.stringify(stored)}`);
+}
+// The next turn arrives with no session_start.
+await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: "next" }, {});
+for (let i = 0; i < 60 && sent.length < 2; i += 1) await new Promise((r) => setTimeout(r, 100));
+await new Promise((r) => setTimeout(r, 500));
+const replays = sent.slice(1);
+if (replays.length !== 1 || !replays[0].m.includes(signal) || replays[0].m.includes("watcher: FAILED")) {
+  throw new Error(`the saved wake must be replayed exactly once: ${JSON.stringify(replays)}`);
+}
+if (replays[0].o?.deliverAs !== "followUp") throw new Error("the replayed wake must be delivered as a follow-up");
+if (!existsSync(handoff)) throw new Error("the handoff must stay until the replayed wake is consumed");
+await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: replays[0].m }, {});
+if (existsSync(handoff)) throw new Error("consuming the replayed wake must clear the handoff");
+await handlers.get("session_shutdown")({}, {});
+if (existsSync(handoff)) throw new Error("a consumed replay must not ride the handoff again");
+if (sent.length !== 2) throw new Error(`the saved wake was delivered more than once: ${JSON.stringify(sent)}`);
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp watch extension in-place shutdown replay: $out"
+  [ -z "$out" ] || fail "omp watch extension in-place shutdown replay test printed output: $out"
+  pass ".omp watch extension: a wake pending at an in-place session_shutdown replays once on the next turn and its handoff clears on consumption"
+}
+
 # An opted-in home spawns the supervision host in the arm's place; its streamed
 # status line drives readiness and the handling handoff, and a handed-back
 # wake is delivered with every host line and the away note.
@@ -1249,6 +1321,7 @@ test_ownership_proof_is_omp_keyed
 test_turnend_guard_extension_compels_one_continuation
 test_watch_extension_arms_and_delivers
 test_watch_extension_rearms_after_an_in_place_shutdown
+test_watch_extension_replays_a_pending_wake_after_an_in_place_shutdown
 test_watch_extension_runs_the_supervision_host
 test_watch_extension_runs_the_supervision_host quiet
 test_watch_extension_keeps_the_arm_without_the_file_or_with_off
