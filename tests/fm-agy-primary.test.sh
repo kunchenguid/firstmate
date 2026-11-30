@@ -589,7 +589,7 @@ SH
   sleep 30 &
   other=$!
   printf '%s\n' "$other" > "$dir/state/.lock"
-  identity=$(. "$ROOT/bin/fm-wake-lib.sh"; fm_pid_identity "$other")
+  identity=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2"' _ "$ROOT" "$other")
   : > "$dir/state/release-arm"
   out=$(FM_AGY_SESSION_OWNER_PID=$other FM_AGY_SESSION_OWNER_IDENTITY=$identity FM_HOME="$dir" \
     FM_SUPERVISION_HOST_PRIMARY=agy "$dir/bin/fm-supervision-host.sh" </dev/null)
