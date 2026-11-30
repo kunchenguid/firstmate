@@ -144,7 +144,69 @@ printf '%s\n' "$rewind" | grep -Eq "$(fm_control_interrupt_hazard_signal abacusa
 printf '%s\n' "$working" | fm_busy_lines_match abacusai || fail 'delivery busy signal lost'
 ! printf '%s\n' "$interrupted" | fm_busy_lines_match abacusai || fail 'idle screen read busy for delivery'
 ! printf 'esc to interrupt\n' | fm_busy_lines_match abacusai || fail 'borrowed another harness signal'
-pass "interrupt screen read: independent working signals, prompts, and a status-line-backed idle"
+# Idle needs its own positive row: the bare composer under the status line.
+# A narrow pane cuts both working signals short; that, a typed draft, or the
+# working placeholder cut off must read unknown, never idle.
+narrow=$(printf '%s\n' \
+  '● Running 1 command… (ctrl+o to expand)' \
+  ' ↑ Scripting... 9s (esc/ctrl+c to int' \
+  "$(rule 20) $MODEL • /w…" \
+  '❯ enter to queue · ctrl+x ctr' \
+  "$(rule 40)")
+truncated=$(printf '%s\n' "$working" | sed -e 's/(esc\/ctrl+c to interrupt)/(esc\/ctrl+c to…/' -e 's/ctrl+x ctrl+s to steer/ctrl+x ctrl…/')
+[ "$truncated" != "$working" ] || fail 'truncated fixture did not diverge'
+! printf '%s\n' "$narrow" | fm_busy_lines_match abacusai || fail 'narrow fixture still shows a whole working signal'
+! printf '%s\n' "$truncated" | fm_busy_lines_match abacusai || fail 'truncated fixture still shows a whole working signal'
+[ "$(fm_abacusai_interrupt_screen_verdict "$narrow")" = unknown ] || fail 'a narrow pane hiding both signals read idle'
+[ "$(fm_abacusai_interrupt_screen_verdict "$truncated")" = unknown ] || fail 'truncated working rows read idle'
+draft=$(printf '%s\n' "$interrupted" | sed 's/^❯$/❯ fix the greeting/')
+[ "$draft" != "$interrupted" ] || fail 'draft fixture did not diverge'
+[ "$(fm_abacusai_interrupt_screen_verdict "$draft")" = unknown ] || fail 'a typed draft read idle'
+# Both signals are anchored to their own rows: text quoting them is not busy.
+! printf '%s\n' 'the spinner shows (esc/ctrl+c to interrupt) while it works' \
+  '  # placeholder: ❯ enter to queue · ctrl+x ctrl+s to steer' | fm_busy_lines_match abacusai \
+  || fail 'quoted signal text read as busy'
+pass "interrupt screen read: independent anchored working signals, prompts, and idle only from the bare composer"
+
+# --- Herdr screens -------------------------------------------------------------------
+# On Herdr abacusai offers the ctrl+enter chord, so its working placeholder
+# reads differently; it stays an independent working signal on its own.
+herdr_working=${working//ctrl+x ctrl+s to steer/ctrl+enter to steer}
+herdr_placeholder_only=$(printf '%s\n' "$herdr_working" | grep -v 'esc/ctrl+c to interrupt')
+[ "$herdr_placeholder_only" != "$herdr_working" ] || fail 'Herdr placeholder fixture did not diverge'
+case "$herdr_placeholder_only" in *'ctrl+enter to steer'*) ;; *) fail 'Herdr placeholder fixture lost its placeholder' ;; esac
+[ "$(fm_abacusai_interrupt_screen_verdict "$herdr_placeholder_only")" = working ] \
+  || fail 'the Herdr working placeholder alone lost the working verdict'
+printf '%s\n' "$herdr_placeholder_only" | fm_busy_lines_match abacusai || fail 'Herdr delivery busy signal lost'
+! printf '❯ enter to queue · shift+enter to steer\n' | fm_busy_lines_match abacusai \
+  || fail 'an unverified steer chord read busy'
+
+# Herdr has no cursor row, so the shared classifier finds the composer from its
+# shape: the status line is its titled top rule (`──── <model> • <cwd>`, a long
+# cwd cut short with `…`), then the `❯` row, then the closing rule. The rows
+# are Herdr's styled capture (SGR 2 is its dim placeholder and furniture).
+esc=$(printf '\033')
+dim="${esc}[2m"
+off="${esc}[0m"
+herdr_title=" $MODEL${off}${dim} •${off} /work/pro…ject${off}"
+herdr_top="${off}${dim}$(rule 69)${off}${herdr_title}"
+herdr_close="${off}${dim}$(rule 100)${off}"
+herdr_footer="${off}⚠ unsupervised mode${off}${dim} (shift+tab to cycle)${off}"
+herdr_screen() {  # <composer-row> [top-row]
+  printf '%s\n' '● Read 1 file (ctrl+o to expand)' '' '● done' '' "${2:-$herdr_top}" "$1" "$herdr_close" "$herdr_footer"
+}
+herdr_caps=$(printf 'styled=1\ncursor=0\nidentity=1\ncortex=ask')
+herdr_verdict() { fm_composer_classify_screen "$herdr_caps" "$(herdr_screen "$@")"; }
+[ "$(herdr_verdict '❯  ')" = empty ] || fail "Herdr idle composer: $(herdr_verdict '❯  ')"
+[ "$(herdr_verdict '❯ draft text not submitted ')" = pending ] || fail 'Herdr typed draft not read pending'
+[ "$(herdr_verdict "❯ ${off}${dim}enter to queue · ctrl+enter to steer${off}")" = empty ] \
+  || fail 'Herdr running composer: its dim placeholder read as typed text'
+# Only that one title shape maps its glyphs: another glyph, a second bullet, or
+# a title at a different width keeps the composer unproven.
+[ "$(herdr_verdict '❯  ' "${herdr_top//•/▸}")" = unknown ] || fail 'an unknown title glyph proved the composer'
+[ "$(herdr_verdict '❯  ' "${herdr_top// \/work/ • \/work}")" = unknown ] || fail 'a two-bullet title proved the composer'
+[ "$(herdr_verdict '❯  ' "${off}${dim}$(rule 70)${off}${herdr_title}")" = unknown ] || fail 'a mis-sized title rule proved the composer'
+pass "Herdr: the ctrl+enter placeholder is a working signal and the cursorless composer reads idle, draft, and running"
 
 # --- per-task hook settings -------------------------------------------------------
 state="$TMP_ROOT/hook state"
@@ -152,7 +214,7 @@ mkdir -p "$state"
 gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" worker)
 fm_abacusai_write_settings "$ROOT/bin" "$state" worker "$gen" || fail 'settings writer failed'
 settings=$(fm_abacusai_settings_path "$state" worker)
-for event in SessionStart UserPromptSubmit Stop StopFailure SessionEnd; do
+for event in SessionStart UserPromptSubmit PostToolUse Stop StopFailure SessionEnd; do
   jq -e --arg e "$event" '.hooks[$e][0].hooks[0].type == "command"' "$settings" >/dev/null \
     || fail "$event hook missing"
 done
@@ -165,6 +227,14 @@ run_hook UserPromptSubmit
 run_hook Stop
 [ "$(fm_busy_classify tmux fake:w abacusai worker "$state")" = 'idle abacusai-hook' ] || fail 'Stop did not settle'
 assert_present "$state/worker.turn-ended" 'Stop notification absent'
+rm "$state/worker.turn-ended"
+# A turn abacusai resumes on its own when a background task finishes fires no
+# UserPromptSubmit; its tools' PostToolUse marks it busy and its Stop closes it.
+run_hook PostToolUse
+[ "$(fm_busy_classify tmux fake:w abacusai worker "$state")" = 'busy abacusai-hook' ] || fail 'a resumed turn did not read busy'
+run_hook Stop
+[ "$(fm_busy_classify tmux fake:w abacusai worker "$state")" = 'idle abacusai-hook' ] || fail 'a resumed turn did not settle'
+assert_present "$state/worker.turn-ended" 'resumed-turn Stop notification absent'
 rm "$state/worker.turn-ended"
 run_hook UserPromptSubmit
 run_hook StopFailure
@@ -199,6 +269,7 @@ run_hook UserPromptSubmit
 [ ! -s "$TMP_ROOT/herdr.calls" ] || fail 'a non-Herdr launch called herdr'
 export HERDR_ENV=1 HERDR_PANE_ID=w9:p9 HERDR_BIN_PATH="$fakeherdr/herdr"
 run_hook UserPromptSubmit
+run_hook PostToolUse
 run_hook Stop
 run_hook SessionStart
 run_hook SessionEnd
@@ -206,7 +277,8 @@ unset HERDR_ENV HERDR_PANE_ID HERDR_BIN_PATH
 assert_grep 'pane report-agent w9:p9 --source firstmate:abacusai --agent abacusai --state working' "$TMP_ROOT/herdr.calls" 'working report missing'
 assert_grep 'pane report-agent w9:p9 --source firstmate:abacusai --agent abacusai --state idle' "$TMP_ROOT/herdr.calls" 'idle report missing'
 assert_grep 'pane release-agent w9:p9 --source firstmate:abacusai --agent abacusai' "$TMP_ROOT/herdr.calls" 'release missing'
-[ "$(grep -c . "$TMP_ROOT/herdr.calls")" = 4 ] || fail 'wrong Herdr report count'
+[ "$(grep -c . "$TMP_ROOT/herdr.calls")" = 5 ] || fail 'wrong Herdr report count'
+[ "$(grep -c -- '--state working' "$TMP_ROOT/herdr.calls")" = 2 ] || fail 'a tool use did not report working'
 pass "Herdr self-registration reports through the pane CLI and is a no-op elsewhere"
 
 # --- spawn ------------------------------------------------------------------------
@@ -219,8 +291,12 @@ mv "$fakebin/tmux" "$fakebin/tmux.base"
 cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 d=$FM_FAKE_ABACUS_DIR
+case "$*" in
+  # <case>/dead models the agent gone back to its shell, as a relaunch needs.
+  *'#{pane_current_command}'*) if [ -f "$d/dead" ]; then printf 'zsh\n'; exit 0; fi ;;
+esac
 case "${1:-}" in
-  send-keys) : > "$d/launched" ;;
+  send-keys) : > "$d/launched"; rm -f "$d/dead" ;;
   capture-pane)
     if [ -f "$d/launched" ]; then
       if [ -f "$d/submit" ] && [ -f "$d/settings" ] && [ ! -f "$d/submitted" ]; then
@@ -231,7 +307,10 @@ case "${1:-}" in
     fi
     exit 0
     ;;
-  kill-window) : > "$d/killed" ;;
+  kill-window)
+    : > "$d/killed"
+    [ ! -f "$d/unkillable" ] || exit 1
+    ;;
 esac
 exec "$(dirname "$0")/tmux.base" "$@"
 SH
@@ -270,6 +349,10 @@ assert_contains "$launch" "'$ROOT/bin/fm-abacusai-exec.sh' '$fakebin/abacusai' -
 assert_contains "$launch" "--settings '$home/state/ab-ok.abacusai-settings.json'" 'private settings missing'
 assert_contains "$launch" "--add-dir '$home/state/ab-ok.inbox'" 'steering inbox grant missing'
 assert_contains "$launch" "--add-dir '$home/data/ab-ok'" 'task data grant missing'
+# The doorbell points at the operational inbox and the brief names shared
+# skills, so both stay readable without a permission prompt.
+assert_contains "$launch" "--add-dir '$home/state/operational-inbox'" 'operational inbox grant missing'
+assert_contains "$launch" "--add-dir '$(cd "$ROOT" && pwd -P)/.agents/skills'" 'skills grant missing'
 assert_contains "$launch" "--model 'Example Model'" 'model lost'
 assert_contains "$launch" 'Firstmate operational input waiting: read' 'positional brief doorbell lost'
 case "$launch" in *--effort*|*ABACUS_TRUST_WORKSPACE*|*'env -i'*) fail "launch carries a forbidden flag: $launch" ;; esac
@@ -303,7 +386,74 @@ assert_present "$case_dir/ab-mismatch.pane/killed" 'mismatched worker left runni
 if ! out=$(abacusai_spawn ab-default "$fallback" 1 2>&1); then
   fail "an unpinned launch on the default router was refused: $out"
 fi
+# Unpinned, the doorbell follows the settings file directly, with no --model.
+launch=$(fm_test_launch_unframe "$(cat "$case_dir/ab-default.launch")")
+case "$launch" in
+  *"--settings '$home/state/ab-default.abacusai-settings.json' "*'Firstmate operational input waiting: read'*) ;;
+  *) fail "unpinned launch shape changed: $launch" ;;
+esac
+case "$launch" in *--model*) fail "an unpinned launch carried --model: $launch" ;; esac
 pass "a silently different model refuses the spawn and closes the pane; an unpinned launch runs on the default"
+
+# A gate failure whose pane cannot be closed keeps the task record, so the
+# worker that may still be running unsupervised stays reachable.
+mkdir -p "$case_dir/ab-stuck.pane"
+: > "$case_dir/ab-stuck.pane/unkillable"
+if out=$(abacusai_spawn ab-stuck "$fallback" 1 --model no-such-model 2>&1); then
+  fail 'a router fallback launch was accepted'
+fi
+assert_contains "$out" 'could not close endpoint' "the unclosed pane was not reported: $out"
+assert_present "$home/state/ab-stuck.meta" 'the record of a worker left running was rolled back'
+assert_absent "$home/state/ab-fallback.meta" 'a closed refused launch kept its record'
+pass "a gate failure that cannot close its pane keeps the record and warns"
+
+# A version other than the verified one launches with a warning, and its
+# recorded version keeps fm-control from trusting the screen read.
+printf '#!/bin/sh\nprintf "Abacus.AI CLI version 2.11.0\\n"\n' > "$fakebin/abacusai"
+if ! out=$(abacusai_spawn ab-newer "$working" 1 --model "$MODEL" 2>&1); then
+  fail "a newer abacusai was refused: $out"
+fi
+printf '#!/bin/sh\nprintf "Abacus.AI CLI version 2.10.23\\n"\n' > "$fakebin/abacusai"
+assert_contains "$out" 'abacusai 2.11.0 is not the verified 2.10.23' "no unverified-version warning: $out"
+assert_grep 'abacusai_version=2.11.0' "$home/state/ab-newer.meta" 'the unverified version was not recorded'
+pass "an unverified abacusai version warns and is recorded"
+
+# Relaunch: the replacement gets a fresh busy generation, the brief doorbell
+# again, and the recorded version; its own UserPromptSubmit is required, so the
+# first incarnation's hook record cannot satisfy the gate.
+relaunch() {  # <id> <submit:0|1>
+  local pane="$case_dir/$1.pane"
+  # The spawn stub remembers only the last window it opened.
+  printf 'fm-%s\n' "$1" > "$fakebin/.spawn-window"
+  : > "$pane/dead"
+  rm -f "$pane/submitted" "$pane/submit" "$pane/launched"
+  [ "$2" = 0 ] || : > "$pane/submit"
+  FM_FAKE_ABACUS_DIR="$pane" FM_FAKE_LAUNCH_LOG="$case_dir/$1.relaunch" FM_FAKE_ENTER_LOG="$pane/relaunch-enters" \
+    FM_ABACUSAI_READY_POLLS=4 FM_ABACUSAI_POLL_INTERVAL=0 \
+    fm_test_run_spawn "$home" "$case_dir/wt-$1" "$fakebin" "$1" --relaunch
+}
+gen_before=$(sed -n 's/^busy_gen=//p' "$home/state/ab-ok.meta")
+if ! out=$(relaunch ab-ok 1 2>&1); then fail "abacusai relaunch failed: $out"; fi
+gen_after=$(sed -n 's/^busy_gen=//p' "$home/state/ab-ok.meta")
+[ -n "$gen_after" ] && [ "$gen_after" != "$gen_before" ] || fail "relaunch did not arm a fresh generation ($gen_before -> $gen_after)"
+assert_grep 'abacusai_version=2.10.23' "$home/state/ab-ok.meta" 'relaunch lost the recorded version'
+assert_contains "$(fm_test_launch_unframe "$(cat "$case_dir/ab-ok.relaunch")")" 'Firstmate operational input waiting: read' 'relaunch lost the brief doorbell'
+[ "$(fm_busy_classify tmux fake:w abacusai ab-ok "$home/state")" = 'busy abacusai-hook' ] || fail 'relaunch readiness did not come from the new turn'
+if out=$(relaunch ab-ok 0 2>&1); then fail 'a relaunch whose brief never fired its hook was accepted'; fi
+assert_contains "$out" 'never submitted its positional brief' "wrong relaunch readiness refusal: $out"
+pass "relaunch: fresh generation, doorbell, recorded version, and its own readiness hook"
+
+# Teardown retires the private settings file with the task.
+[ -f "$home/state/ab-default.abacusai-settings.json" ] || fail 'settings file missing before teardown'
+: > "$case_dir/ab-default.pane/dead"
+if ! out=$(HOME="$home/user-home" FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+  FM_DATA_OVERRIDE="$home/data" FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+  FM_FAKE_ABACUS_DIR="$case_dir/ab-default.pane" TMUX=fake,1,0 PATH="$fakebin:$PATH" \
+  "$ROOT/bin/fm-teardown.sh" ab-default --force 2>&1); then
+  fail "teardown failed: $out"
+fi
+assert_absent "$home/state/ab-default.abacusai-settings.json" 'teardown left the settings file'
+pass "teardown removes the private settings file"
 
 if out=$(abacusai_spawn ab-trust "$trust" 0 --model "$MODEL" 2>&1); then
   fail 'a launch parked on the trust dialog was accepted'

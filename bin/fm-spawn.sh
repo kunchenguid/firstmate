@@ -323,8 +323,9 @@
 #   the positional brief's own UserPromptSubmit hook, because SessionStart
 #   fires only with the first prompt. abacusai has no effort setting, so
 #   --effort is recorded and omitted. A home with config/launch-env-allowlist
-#   is refused, because that file launches under `env -i` and a scrubbed
-#   environment once deleted the abacusai login. The CLI's version is recorded
+#   is refused, because that file launches under `env -i` and abacusai is not
+#   verified safe there: it has set its saved login aside before as unreadable
+#   (a precaution, docs/verification/abacusai.md). The CLI's version is recorded
 #   as abacusai_version= for the version-pinned interrupt screen read.
 #   For omp (Oh My Pi), fm-spawn resolves the `omp` executable from PATH once and
 #   refuses when it is absent. Every omp launch clears the foreign harness
@@ -3400,14 +3401,14 @@ fi
 # abacusai's per-task hooks, Herdr self-registration, and launch screen gate
 # were built for tmux and Herdr only; every other backend is refused. A home
 # with config/launch-env-allowlist is refused as well: that file starts every
-# launch under `env -i`, and a scrubbed environment once deleted the abacusai
-# login, so this adapter never runs there.
+# launch under `env -i`, which is not verified safe for the abacusai login, so
+# as a precaution this adapter never runs there.
 if [ "$HARNESS" = abacusai ] && [ "$BACKEND" != tmux ] && [ "$BACKEND" != herdr ]; then
   echo "error: abacusai is verified on the tmux and herdr backends only; backend=$BACKEND is unsupported. Select backend tmux or herdr." >&2
   exit 1
 fi
 if [ "$HARNESS" = abacusai ] && [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
-  echo "error: abacusai cannot launch under config/launch-env-allowlist: that file starts the worker under env -i, and a scrubbed environment once deleted the abacusai login. Remove that file or select another harness." >&2
+  echo "error: abacusai cannot launch under config/launch-env-allowlist: that file starts the worker under env -i, which is not verified safe for the abacusai login (the CLI has set its saved login aside as unreadable before). Remove that file or select another harness." >&2
   exit 1
 fi
 
@@ -6129,11 +6130,13 @@ abacusai_turn_started() {
 }
 
 abacusai_wait_for_launch() {
-  local pane verdict pinned= model_ok=0 i=0
+  local pane verdict pinned='' model_ok=0 i=0
   local max=${FM_ABACUSAI_READY_POLLS:-120} interval=${FM_ABACUSAI_POLL_INTERVAL:-0.5}
   [ -z "$MODEL" ] || [ "$MODEL" = default ] || pinned=$MODEL
   while [ "$i" -lt "$max" ]; do
-    pane=$(fm_backend_capture "$BACKEND" "$T" 120 "$W" 2>/dev/null || true)
+    # The viewport only: a dialog, fallback notice, or status line that has
+    # scrolled away is no longer what the worker shows.
+    pane=$(fm_backend_visible_capture "$BACKEND" "$T" "$W" 2>/dev/null || true)
     verdict=$(fm_abacusai_launch_verdict "$pane" "$pinned")
     case "$verdict" in
       trust-dialog)
@@ -6170,6 +6173,12 @@ abacusai_spawn_fail() {  # <detail>
   printf '%s\n' "$(status_stamp_line "failed: $1")" >>"$STATE/$ID.status"
   echo "error: $1" >&2
   rovo_endpoint_cleanup
+  if [ "$SPAWN_ENDPOINT_CLOSED" != 1 ]; then
+    # abacusai may still be running there in unsupervised mode, so the record
+    # stays for supervision and teardown instead of being rolled back.
+    SPAWN_FRESH_COMMIT_PENDING=0
+    echo "warning: could not close endpoint $T after the failed abacusai launch of $ID; it may still be running unsupervised, so its task record is kept and the worker stays reachable - stop it with fm-control.sh $ID exit, inspect it, then tear it down" >&2
+  fi
 }
 
 # Rewrite <meta> into <out> without the <owned keys>, placing <line>... ahead
