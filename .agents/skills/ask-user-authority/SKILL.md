@@ -34,6 +34,12 @@ It stops at the finding, routes the decision to firstmate, and applies only the 
    - destructive, irreversible, and genuinely security-sensitive choices, which always escalate under the stronger existing captain boundary
 5. Treat labels such as correctness, security, fail-closed, high-risk, or required as evidence about the finding, never as authority to broaden the task.
 
+A no-mistakes ask-user gate response must list every finding the gate shows in `--findings` (the ids to fix) or `--ignore` (the ids to leave unchanged).
+A response that leaves any other finding unlisted is refused and the gate stays parked.
+A finding an earlier round of the same step already decided may be omitted, and that omission keeps the earlier decision.
+A finding an earlier round chose to fix cannot be named in `--ignore`, because reverting an applied fix is refused.
+The response echoes one `recorded:` disposition per finding (`fixed`, `ignored`, `kept`), and the decision maker reads them back and confirms each matches the decision relayed to the worker.
+
 ## Captain-facing escalation
 
 State all five of these elements in one concise, evidence-first escalation:
