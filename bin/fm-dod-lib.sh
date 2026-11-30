@@ -508,6 +508,8 @@ Two firstmate-specific rules layer on top of that guidance:
   Firstmate applies \`ask-user-authority\` and obtains any required captain decision.
   When the decision comes back, submit it to the gate with \`no-mistakes axi respond --action fix\`: send the ids decided "fix" in \`--findings <ids>\` and the ids decided "do not change" in \`--ignore <ids>\`.
   Every finding the gate shows must appear in \`--findings\` or \`--ignore\`, or the response is refused and the gate stays parked.
+  The decision firstmate returns covers only the ask-user findings it was shown.
+  Any other finding the same gate shows, such as an \`auto-fix\` one, is decided by you and combined with firstmate's two lists before submitting, so the combined response still places every finding the gate shows in \`--findings\` or \`--ignore\`.
   A finding an earlier round of the same step already decided may be omitted, and that omission keeps the earlier decision.
   Never name a finding an earlier round chose to fix in \`--ignore\`: reverting an applied fix is refused.
   Read back the \`recorded:\` dispositions the response echoes (\`fixed\`, \`ignored\`, \`kept\`) and confirm each matches the decision you relayed before moving on.

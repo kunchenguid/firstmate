@@ -686,6 +686,12 @@ test_dod_ask_user_response_accounts_for_every_finding() {
   # shellcheck disable=SC2016
   assert_grep 'send the ids decided "fix" in `--findings <ids>` and the ids decided "do not change" in `--ignore <ids>`' "$out" \
     "no-mistakes DoD must route fix ids and decline ids to their own flags"
+  # shellcheck disable=SC2016
+  assert_grep 'The decision firstmate returns covers only the ask-user findings it was shown.' "$out" \
+    "no-mistakes DoD must scope the returned decision to ask-user findings"
+  # shellcheck disable=SC2016
+  assert_grep 'is decided by you and combined with firstmate' "$out" \
+    "no-mistakes DoD must require the worker to combine its own decisions for non-ask-user findings before submitting"
   pass "no-mistakes DoD requires every shown finding in --findings or --ignore"
 }
 
