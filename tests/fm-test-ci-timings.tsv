@@ -305,7 +305,6 @@ tests/fm-t3-mcp.test.sh	29857
 tests/fm-tangle-guard.test.sh	10929
 tests/fm-task-delivery.test.sh	74108
 tests/fm-task-inbox.test.sh	92900
-tests/fm-task-scratch-live.test.sh	3870
 tests/fm-tasks-axi.test.sh	2962
 tests/fm-teardown-endpoint-safety.test.sh	64960
 tests/fm-teardown.test.sh	538585

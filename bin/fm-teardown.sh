@@ -415,6 +415,7 @@ for _teardown_source in \
   fm-dod-lib.sh \
   fm-wake-lib.sh \
   fm-path-lib.sh \
+  fm-task-scratch-lib.sh \
   fm-lease-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
@@ -569,6 +570,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 }
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-task-scratch-lib.sh
+. "$SCRIPT_DIR/fm-task-scratch-lib.sh"
 # Supervision lease guard: post-landing cleanup is overlap territory between
 # the two Pi supervision actors; refuse while the OTHER actor holds this
 # task's live lease (contract: bin/fm-lease-lib.sh; no-op in homes without
@@ -4240,36 +4243,29 @@ remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # Retire worker scratch under the header's scratch contract.
 teardown_remove_task_scratch() {  # <directory>
-  local dir=$1 parent_private=${2:-0} physical out line path reason='' removed=0
+  local dir=$1 physical out line path reason=''
   [ -n "$dir" ] || return 0
   [ -e "$dir" ] || [ -L "$dir" ] || return 0
-  if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ] ||
-    { [ "$parent_private" != 1 ] &&
-      [ -n "$(find "$dir" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ]; }; then
+  if ! physical=$(fm_task_scratch_path "$dir" "$PROJ" "$WT"); then
+    reason="unsafe scratch boundary"
+  elif [ ! -d "$physical" ] || [ ! -O "$physical" ] ||
+    [ -n "$(find "$physical" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ]; then
     reason="unsafe directory or ownership"
+  elif ! command -v lsof >/dev/null 2>&1 || ! out=$(lsof -nP -Fpn 2>/dev/null); then
+    reason="cannot prove unused (lsof unavailable or failed)"
   else
-    physical=$(cd "$dir" && pwd -P) || physical=
-    case "$physical" in
-      ''|/|/tmp|/work|"$FM_HOME"|"$STATE"|"$DATA"|"$DATA"/*|"$CONFIG"|"$CONFIG"/*|"$WT"|"$WT"/*|"$PROJ"|"$PROJ"/*) reason="unsafe scratch boundary" ;;
-    esac
-    if [ -z "$reason" ]; then
-      if ! command -v lsof >/dev/null 2>&1 || ! out=$(lsof -nP -Fpn 2>/dev/null); then
-        reason="cannot prove unused (lsof unavailable or failed)"
-      else
-        while IFS= read -r line; do
-          case "$line" in
-            n*)
-              path=${line#n}
-              case "$path" in
-                "$physical"|"$physical"/*) reason="in use by a process"; break ;;
-              esac
-              ;;
+    while IFS= read -r line; do
+      case "$line" in
+        n*)
+          path=${line#n}
+          case "$path" in
+            "$physical"|"$physical"/*) reason="in use by a process"; break ;;
           esac
-        done <<EOF
+          ;;
+      esac
+    done <<EOF
 $out
 EOF
-      fi
-    fi
   fi
   mkdir -p "$DATA/$ID" || return 1
   if [ -n "$reason" ]; then
@@ -4280,10 +4276,7 @@ EOF
   # Record intent first so a failed record write cannot produce an unrecorded
   # deletion. Completion is a separate durable entry after rm succeeds.
   printf '%s removing %s\n' "$(date +%s)" "$dir" >>"$DATA/$ID/scratch-cleanup.log" || return 1
-  if rm -rf -- "$dir"; then
-    removed=1
-  fi
-  if [ "$removed" = 1 ]; then
+  if rm -rf -- "$physical"; then
     printf '%s removed %s\n' "$(date +%s)" "$dir" >>"$DATA/$ID/scratch-cleanup.log" || return 1
     echo "teardown: removed scratch $dir" >&2
   else
@@ -4291,36 +4284,17 @@ EOF
     return 1
   fi
 }
-SCRATCH_HARNESS=$(fm_meta_get "$META" harness)
 # Persistent secondmate-home scratch policy is outside worker retirement.
-if [ "$KIND" = secondmate ]; then
-  [ -z "$TASK_TMP" ] || rm -rf -- "$TASK_TMP"
-fi
-teardown_retire_worker_scratch() {
-if [ "$KIND" != secondmate ]; then
-  # Claude's legacy per-copy directory is not a general /tmp sweep. A
-  # relocated runtime directory is already covered by tasktmp retirement.
-  if [ "$SCRATCH_HARNESS" = claude ] && [ -n "$WT" ]; then
-    CLAUDE_SCRATCH_SLUG=$(printf '%s' "$WT" | LC_ALL=C tr -c 'a-zA-Z0-9' '-')
-    CLAUDE_SCRATCH_PARENT="/tmp/claude-$(id -u)"
-    if [ -L "$CLAUDE_SCRATCH_PARENT" ] || { [ -e "$CLAUDE_SCRATCH_PARENT" ] &&
-      { [ ! -d "$CLAUDE_SCRATCH_PARENT" ] || [ ! -O "$CLAUDE_SCRATCH_PARENT" ] ||
-        [ -n "$(find "$CLAUDE_SCRATCH_PARENT" -prune ! -perm 0700 -print 2>/dev/null)" ]; }; }; then
-      mkdir -p "$DATA/$ID" || return 1
-      echo "teardown: keeping Claude scratch: unsafe parent $CLAUDE_SCRATCH_PARENT" >&2
-      printf '%s kept %s/%s: unsafe parent\n' "$(date +%s)" "$CLAUDE_SCRATCH_PARENT" "$CLAUDE_SCRATCH_SLUG" >>"$DATA/$ID/scratch-cleanup.log" || return 1
-    else
-      teardown_remove_task_scratch "$CLAUDE_SCRATCH_PARENT/$CLAUDE_SCRATCH_SLUG" 1 || return 1
-    fi
+if [ "$KIND" = secondmate ] && [ -n "$TASK_TMP" ]; then
+  if SECOND_MATE_SCRATCH=$(fm_task_scratch_path "$TASK_TMP" "$PROJ" "$WT"); then
+    rm -rf -- "$SECOND_MATE_SCRATCH"
   fi
-  teardown_remove_task_scratch "$TASK_TMP" || return 1
 fi
-}
 # Retire only this Firstmate home's launch namespace. Its never-reused per-spawn
 # files leave the equal task-id namespace of every other home untouched.
 teardown_launch_home_token() {
   local home=$1 root hash
-  root=$(cd "$home" 2>/dev/null && pwd -P) || root=$home
+  root=$(CDPATH='' cd -P -- "$home" 2>/dev/null && pwd -P) || root=$home
   if command -v shasum >/dev/null 2>&1; then
     hash=$(printf '%s' "$root" | shasum -a 256 | awk '{print $1}')
   elif command -v sha256sum >/dev/null 2>&1; then
@@ -4422,6 +4396,11 @@ else
     exit 1
   fi
 fi
+backlog_refresh_reminder
+if [ "$TEARDOWN_POOL_SLOT_LOST" = 0 ] && [ "$KIND" != secondmate ] &&
+  ! teardown_remove_task_scratch "$TASK_TMP"; then
+  echo "warning: scratch retirement for $ID did not finish; preserving teardown's successful verdict (see $DATA/$ID/scratch-cleanup.log)" >&2
+fi
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
@@ -4441,10 +4420,5 @@ elif teardown_owns_worktree; then
 else
   echo "teardown $ID complete (window ${T:-none}; pool slot $WT left to task $TEARDOWN_SLOT_REASSIGNED_TO${TEARDOWN_SLOT_REASSIGNED_HOME:+ (home $TEARDOWN_SLOT_REASSIGNED_HOME)}, which it was reassigned to)"
 fi
-backlog_refresh_reminder
 [ "$TEARDOWN_POOL_SLOT_LOST" = 0 ] || exit "$TEARDOWN_LOST_SLOT_EXIT"
-
-if ! teardown_retire_worker_scratch; then
-  echo "warning: scratch retirement for $ID did not finish; preserving teardown's successful verdict (see $DATA/$ID/scratch-cleanup.log)" >&2
-fi
 exit 0

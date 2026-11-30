@@ -2,7 +2,8 @@
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
 # Worker scratch: config/task-scratch-root is an absolute parent directory,
-# defaulting to <home>/state/scratch; each task owns its <id>/ child (0700).
+# defaulting to <home>/state/scratch; each task owns a private child (0700),
+# named <id> by default or <id>+<home identity> in an override.
 # TMPDIR, TMP and TEMP point there and GOTMPDIR points at its gotmp/ child on
 # every worker backend. tasktmp= freezes the path for teardown, including old
 # /tmp/fm-<id> records; relaunch reuses its recorded path. Secondmate homes
@@ -971,6 +972,8 @@ fi
 . "$SCRIPT_DIR/fm-ff-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-task-scratch-lib.sh
+. "$SCRIPT_DIR/fm-task-scratch-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 fm_backlog_directory_present "$STATE" "state directory" || {
@@ -2010,7 +2013,10 @@ spawn_abort_cleanup() {
           fi
           if [ "$SPAWN_TASK_TMP_CREATED" = 1 ] && [ -n "${TASK_TMP:-}" ]; then
             SPAWN_TASK_TMP_CREATED=0
-            rm -rf -- "$TASK_TMP" 2>/dev/null || true
+            local scratch_path
+            if scratch_path=$(fm_task_scratch_path "$TASK_TMP" "$PROJ_ABS" "$WT"); then
+              rm -rf -- "$scratch_path" 2>/dev/null || true
+            fi
           fi
           if [ -n "$SPAWN_STAGED_LAUNCH_FILE" ] && [ "${ORCA_LAUNCH_ENV_ENABLED:-0}" != 1 ]; then
             rm -f -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null || true
@@ -6317,6 +6323,26 @@ agy)
   ;;
 esac
 
+spawn_launch_home_token() {
+  local home=$1 root hash
+  root=$(CDPATH='' cd -P -- "$home" 2>/dev/null && pwd -P) || root=$home
+  if command -v shasum >/dev/null 2>&1; then
+    hash=$(printf '%s' "$root" | shasum -a 256 | awk '{print $1}')
+  elif command -v sha256sum >/dev/null 2>&1; then
+    hash=$(printf '%s' "$root" | sha256sum | awk '{print $1}')
+  else
+    return 1
+  fi
+  case "$hash" in
+    *[!0-9a-fA-F]*|'') return 1 ;;
+  esac
+  printf '%s' "$hash"
+}
+if ! LAUNCH_HOME_TOKEN=$(spawn_launch_home_token "$FM_HOME"); then
+  echo "error: could not derive a home identity for the staged launch file" >&2
+  exit 1
+fi
+
 # Establish worker scratch under the header's scratch contract.
 spawn_private_scratch_dir() {
   local dir=$1
@@ -6330,6 +6356,12 @@ spawn_private_scratch_dir() {
     return 1
   fi
 }
+spawn_scratch_path() {
+  fm_task_scratch_path "$1" "$PROJ_ABS" "$WT" || {
+    echo "error: unsafe task temp root $1; worker scratch must use a dedicated directory outside task data and project copies" >&2
+    return 1
+  }
+}
 TASK_TMP="/tmp/fm-$ID"
 RELAUNCH_TASK_TMP=
 if [ "$RELAUNCH" -eq 1 ]; then
@@ -6339,6 +6371,7 @@ if [ -n "$RELAUNCH_TASK_TMP" ]; then
   TASK_TMP=$RELAUNCH_TASK_TMP
 elif [ "$KIND" != secondmate ]; then
   TASK_SCRATCH_ROOT="$STATE/scratch"
+  TASK_SCRATCH_CHILD=$ID
   if [ -e "$CONFIG/task-scratch-root" ] || [ -L "$CONFIG/task-scratch-root" ]; then
     if [ ! -f "$CONFIG/task-scratch-root" ] || [ ! -r "$CONFIG/task-scratch-root" ]; then
       echo "error: config/task-scratch-root must be a readable file containing one absolute directory" >&2
@@ -6353,22 +6386,13 @@ elif [ "$KIND" != secondmate ]; then
       /|*$'\n'*|*/../*|*/..|*/./*|*/.)
         echo "error: config/task-scratch-root must name a dedicated absolute directory without dot components" >&2; exit 1 ;;
     esac
+    TASK_SCRATCH_CHILD="$ID+$LAUNCH_HOME_TOKEN"
   fi
-  case "$TASK_SCRATCH_ROOT" in
-    "$FM_HOME"|"$STATE"|"$DATA"|"$DATA"/*|"$CONFIG"|"$CONFIG"/*|"$PROJ_ABS"|"$PROJ_ABS"/*|"$WT"|"$WT"/*)
-      echo "error: worker scratch must use a dedicated directory outside task data and project copies" >&2; exit 1 ;;
-  esac
-  # The parent must already exist for an override; never mkdir -p through an
-  # unvalidated chain of caller-selected ancestors.
-  mkdir -p "$STATE"
+  TASK_SCRATCH_ROOT=$(spawn_scratch_path "$TASK_SCRATCH_ROOT") || exit 1
   spawn_private_scratch_dir "$TASK_SCRATCH_ROOT" || exit 1
-  TASK_SCRATCH_ROOT=$(cd "$TASK_SCRATCH_ROOT" && pwd -P)
-  case "$TASK_SCRATCH_ROOT" in
-    "$FM_HOME"|"$STATE"|"$DATA"|"$DATA"/*|"$CONFIG"|"$CONFIG"/*|"$PROJ_ABS"|"$PROJ_ABS"/*|"$WT"|"$WT"/*)
-      echo "error: worker scratch must use a dedicated directory outside task data and project copies" >&2; exit 1 ;;
-  esac
-  TASK_TMP="$TASK_SCRATCH_ROOT/$ID"
+  TASK_TMP="$TASK_SCRATCH_ROOT/$TASK_SCRATCH_CHILD"
 fi
+spawn_scratch_path "$TASK_TMP" >/dev/null || exit 1
 if [ ! -e "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
   spawn_private_scratch_dir "$TASK_TMP" || exit 1
   [ "$HARNESS" != polytoken ] || SPAWN_TASK_TMP_CREATED=1
@@ -6377,12 +6401,13 @@ else
 fi
 # Older spawns used the process umask for gotmp. Its now-private parent
 # prevents foreign access, so tighten an owned real child before reusing it.
+spawn_scratch_path "$TASK_TMP/gotmp" >/dev/null || exit 1
 if [ "$KIND" = secondmate ]; then
   mkdir -p "$TASK_TMP/gotmp"
-elif [ -d "$TASK_TMP/gotmp" ] && [ ! -L "$TASK_TMP/gotmp" ] && [ -O "$TASK_TMP/gotmp" ]; then
-  chmod 700 "$TASK_TMP/gotmp" || exit 1
-fi
-if [ "$KIND" != secondmate ]; then
+else
+  if [ -d "$TASK_TMP/gotmp" ] && [ -O "$TASK_TMP/gotmp" ]; then
+    chmod 700 "$TASK_TMP/gotmp" || exit 1
+  fi
   spawn_private_scratch_dir "$TASK_TMP/gotmp" || exit 1
 fi
 
@@ -7851,29 +7876,6 @@ if [ "$KIND" = secondmate ]; then
 else
   # A ship or scout works for the active home itself.
   LAUNCH="export FM_HOME=$(shell_quote "$FM_HOME"); $LAUNCH"
-fi
-# Implement the launch-delivery contract in this script's header. The full
-# home-identity hash isolates equal task ids across homes, and the spawn token in
-# the final filename keeps a buffered source line bound to this incarnation.
-spawn_launch_home_token() {
-  local home=$1 root hash
-  root=$(cd "$home" 2>/dev/null && pwd -P) || root=$home
-  if command -v shasum >/dev/null 2>&1; then
-    hash=$(printf '%s' "$root" | shasum -a 256 | awk '{print $1}')
-  elif command -v sha256sum >/dev/null 2>&1; then
-    hash=$(printf '%s' "$root" | sha256sum | awk '{print $1}')
-  else
-    return 1
-  fi
-  case "$hash" in
-    *[!0-9a-fA-F]*|'') return 1 ;;
-  esac
-  printf '%s' "$hash"
-}
-LAUNCH_HOME_TOKEN=$(spawn_launch_home_token "$FM_HOME") || LAUNCH_HOME_TOKEN=
-if [ -z "$LAUNCH_HOME_TOKEN" ]; then
-  echo "error: could not derive a home identity for the staged launch file" >&2
-  exit 1
 fi
 case "$SPAWN_GEN" in
   *[!A-Za-z0-9.]*|'') echo "error: spawn incarnation token is not a usable launch-file nonce" >&2; exit 1 ;;

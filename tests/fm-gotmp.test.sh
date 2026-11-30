@@ -79,6 +79,7 @@ SH
   ln -s "$ROOT/bin/fm-timeout-lib.sh" "$fake/bin/fm-timeout-lib.sh"
   ln -s "$ROOT/bin/fm-wake-lib.sh" "$fake/bin/fm-wake-lib.sh"
   ln -s "$ROOT/bin/fm-path-lib.sh" "$fake/bin/fm-path-lib.sh"
+  ln -s "$ROOT/bin/fm-task-scratch-lib.sh" "$fake/bin/fm-task-scratch-lib.sh"
   # fm-gate-refuse-lib.sh: teardown sources it before any fleet mutation.
   ln -s "$ROOT/bin/fm-gate-refuse-lib.sh" "$fake/bin/fm-gate-refuse-lib.sh"
   # fm-pr-lib.sh: teardown uses its canonical task-ID validator for poll cleanup.
@@ -193,6 +194,7 @@ SH
   ln -s "$ROOT/bin/fm-timeout-lib.sh" "$fake/bin/fm-timeout-lib.sh"
   ln -s "$ROOT/bin/fm-wake-lib.sh" "$fake/bin/fm-wake-lib.sh"
   ln -s "$ROOT/bin/fm-path-lib.sh" "$fake/bin/fm-path-lib.sh"
+  ln -s "$ROOT/bin/fm-task-scratch-lib.sh" "$fake/bin/fm-task-scratch-lib.sh"
   # fm-gate-refuse-lib.sh: teardown sources it before any fleet mutation.
   ln -s "$ROOT/bin/fm-gate-refuse-lib.sh" "$fake/bin/fm-gate-refuse-lib.sh"
   # fm-pr-lib.sh: teardown uses its canonical task-ID validator for poll cleanup.
@@ -291,24 +293,58 @@ test_teardown_keeps_busy_scratch() {
   pass "scratch with a live $mode holder is kept and reported"
 }
 
-test_teardown_legacy_and_claude_scratch() {
-  local id fake task_tmp runtime wt slug
+test_teardown_legacy_scratch() {
+  local id fake task_tmp
   id="td-legacy-$$"
   task_tmp="/tmp/fm-$id"
   mkdir -m 700 "$task_tmp"
   fake=$(make_fake_root "$id" "$task_tmp")
-  wt="$TMP_ROOT/nonexistent-worktree-$id"
-  slug=$(printf '%s' "$wt" | LC_ALL=C tr -c 'a-zA-Z0-9' '-')
-  runtime="/tmp/claude-$(id -u)/$slug"
-  mkdir -m 700 "/tmp/claude-$(id -u)" 2>/dev/null || true
-  mkdir -p "$runtime"
-  # Claude creates its copy child with the process umask under a private parent.
-  chmod 775 "$runtime"
   FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "legacy cleanup failed"
-  [ ! -e "$task_tmp" ] && [ ! -e "$runtime" ] || fail "legacy or Claude scratch survived"
+  [ ! -e "$task_tmp" ] || fail "legacy scratch survived"
   grep -q "removed $task_tmp" "$fake/data/$id/scratch-cleanup.log" || fail "legacy removal not recorded"
-  grep -q "removed $runtime" "$fake/data/$id/scratch-cleanup.log" || fail "runtime removal not recorded"
-  pass "legacy /tmp task and Claude per-copy scratch are retired and recorded"
+  pass "legacy recorded /tmp task scratch is retired"
+}
+
+test_teardown_keeps_protected_scratch() {
+  local protected=$1 id fake alias
+  id="td-protected-${protected%%/*}"
+  fake="$TMP_ROOT/$id"
+  alias="$fake-alias"
+  fake=$(make_fake_root "$id" "$alias/$protected")
+  ln -s "$fake" "$alias"
+  mkdir -p -m 700 "$fake/$protected"
+  printf 'keep\n' >"$fake/$protected/evidence"
+  FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "protected scratch teardown failed"
+  [ -f "$fake/$protected/evidence" ] || fail "teardown removed protected $protected"
+  grep -q 'kept .*unsafe scratch boundary' "$fake/data/$id/scratch-cleanup.log" || fail "protected scratch preservation not recorded"
+  pass "teardown preserves recorded scratch aliases into $protected"
+}
+
+test_retirement_keeps_metadata_lock() {
+  local id=td-retirement-lock fake task_tmp
+  task_tmp="$TMP_ROOT/$id-scratch"
+  mkdir -m 700 "$task_tmp"
+  fake=$(make_fake_root "$id" "$task_tmp")
+  mkdir "$fake/fakebin"
+  cat >"$fake/fakebin/lsof" <<'SH'
+#!/usr/bin/env bash
+if [ "$*" = "-nP -Fpn" ]; then
+  meta="$FM_HOME/state/$FM_TEST_TASK.meta"
+  [ ! -e "$meta" ] || exit 1
+  . "$FM_HOME/bin/fm-wake-lib.sh"
+  lock=$(fm_meta_lock_path "$meta") || exit 1
+  if fm_lock_try_acquire "$lock"; then
+    fm_lock_release "$lock"
+    exit 1
+  fi
+  printf 'p%s\nn%s\n' "$$" "$FM_HOME"
+fi
+SH
+  chmod +x "$fake/fakebin/lsof"
+  PATH="$fake/fakebin:$PATH" FM_HOME="$fake" FM_TEST_TASK="$id" \
+    bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "retirement lock teardown failed"
+  [ ! -d "$task_tmp" ] || fail "replacement could acquire the metadata lock during scratch retirement: $(cat "$fake/out")"
+  pass "teardown keeps the metadata lock through scratch retirement"
 }
 
 test_teardown_keeps_unsafe_scratch() {
@@ -354,7 +390,7 @@ done
 exec "$FM_REAL_RM" "$@"
 SH
   chmod +x "$fake/fakebin/rm"
-  PATH="$fake/fakebin:$PATH" FM_FAIL_SCRATCH="$task_tmp" FM_REAL_RM="$real_rm" \
+  PATH="$fake/fakebin:$PATH" FM_FAIL_SCRATCH="$(cd "$task_tmp" && pwd -P)" FM_REAL_RM="$real_rm" \
     FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "scratch error replaced teardown success"
   [ -d "$task_tmp" ] || fail "failed removal unexpectedly removed scratch"
   [ ! -e "$fake/state/$id.meta" ] || fail "scratch error retained a completed task record"
@@ -369,7 +405,10 @@ test_teardown_skips_gracefully_when_dir_missing
 
 test_teardown_keeps_busy_scratch cwd
 test_teardown_keeps_busy_scratch descriptor
-test_teardown_legacy_and_claude_scratch
+test_teardown_legacy_scratch
+test_teardown_keeps_protected_scratch projects/sibling/src
+test_teardown_keeps_protected_scratch data/task
+test_retirement_keeps_metadata_lock
 test_teardown_keeps_unsafe_scratch
 
 test_teardown_keeps_uninspectable_scratch

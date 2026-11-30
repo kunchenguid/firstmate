@@ -19,22 +19,8 @@ The common pane export site serves tmux, Herdr, Zellij, cmux, Paseo, Rex, Tern, 
 `tests/fm-kimi-harness.test.sh`, `tests/fm-backend-orca.test.sh`, and `tests/fm-backend-t3code.test.sh` exercise those shared delivery boundaries without changing live backend sessions.
 Other harnesses use the common pane environment without a vendor-specific scratch override.
 Persistent secondmate homes retain their prior policy.
-`tests/fm-gotmp.test.sh` exercises real process holders and retirement through the teardown executable, including legacy task and Claude scratch paths.
+`tests/fm-gotmp.test.sh` exercises real process holders and retirement through the teardown executable, including legacy recorded task scratch.
 The teardown suite also verifies that an unverified pool return keeps scratch and retains exit 4; scratch retirement errors preserve an otherwise successful exit.
-
-Refresh the vendor-specific Claude scratch-path proof with:
-
-```sh
-FM_TASK_SCRATCH_LIVE=1 bash bin/fm-test-run.sh tests/fm-task-scratch-live.test.sh
-```
-
-The 2026-11-14 run printed:
-
-```text
-ok - claude 2.1.325 (Claude Code): Bash inherits relocated scratch and the per-copy scratch slug matches teardown
-```
-
-This prompt-submitting guard is opt-in, uses the installed CLI, and fails with its version if Bash does not inherit the scratch path or the runtime's copy slug no longer matches teardown.
 
 ## Polytoken worker lifecycle
 

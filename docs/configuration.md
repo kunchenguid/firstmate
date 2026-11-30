@@ -154,7 +154,8 @@ While tasks are in flight, dispatch shared-repo edits to a crewmate.
 ## Worker scratch (config/task-scratch-root)
 
 Worker scratch lives under `state/scratch/<task>/` by default.
-An optional `config/task-scratch-root` file contains one absolute parent directory; its parent must already exist.
+An optional `config/task-scratch-root` file contains one absolute parent directory whose own parent must already exist.
+Firstmate names task directories under this override with the task ID and the home's identity, so homes can share the configured parent.
 Scratch must stay outside task data and project copies.
 The selected directory and task children must be owned by the launching user, must not be symlinks, and must not be writable by other users.
 The spawn script tightens them to mode 0700.

@@ -390,7 +390,7 @@ test_kimi_launch_then_send_is_verified() {
 }
 
 test_worker_scratch_override_and_safety() {
-  local shape=$1 id rec out rc root task_tmp
+  local shape=$1 id rec out rc root task_tmp second_task_tmp launch_dir
   id="kimi-scratch-$shape-$$"
   rec=$(make_spawn_case "scratch-$shape" "$id")
   read_spawn_record "$rec"
@@ -398,10 +398,17 @@ test_worker_scratch_override_and_safety() {
   mkdir -m 700 "$root"
   mkdir -p "$HOME_DIR/config"
   printf '%s\n' "$root" >"$HOME_DIR/config/task-scratch-root"
-  task_tmp="$root/$id"
+  launch_dir=$(kimi_launch_dir "$id" "$HOME_DIR")
+  task_tmp="$root/$id+${launch_dir##*+}"
   case "$shape" in
     override) ;;
     durable-data) printf '%s\n' "$HOME_DIR/data" >"$HOME_DIR/config/task-scratch-root" ;;
+    project-clone)
+      git clone -q "$PROJ_DIR" "$HOME_DIR/projects/$id" || fail "could not create sibling clone"
+      chmod 755 "$HOME_DIR/projects"
+      ln -s "$HOME_DIR" "$CASE_DIR/home-alias"
+      printf '%s\n' "$CASE_DIR/home-alias/projects" >"$HOME_DIR/config/task-scratch-root"
+      ;;
     relative) printf 'relative/path\n' >"$HOME_DIR/config/task-scratch-root" ;;
     multiline) printf '%s\nextra\n' "$root" >"$HOME_DIR/config/task-scratch-root" ;;
     root-link) mv "$root" "$root-target"; ln -s "$root-target" "$root" ;;
@@ -415,9 +422,22 @@ test_worker_scratch_override_and_safety() {
     [ "$(path_mode "$task_tmp")" = 700 ] || fail "override task root is not private"
     assert_grep "tasktmp=$task_tmp" "$HOME_DIR/state/$id.meta" "override not recorded"
     assert_grep "export TMPDIR='$task_tmp' TMP='$task_tmp' TEMP='$task_tmp'" "$CASE_DIR/tmux-calls.log" "override was not quoted for shell delivery"
+    rec=$(make_spawn_case "scratch-other-home" "$id")
+    read_spawn_record "$rec"
+    printf '%s\n' "$root" >"$HOME_DIR/config/task-scratch-root"
+    out=$(run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+    expect_code 0 "$rc" "shared override failed in a second home: $out"
+    second_task_tmp=$(sed -n 's/^tasktmp=//p' "$HOME_DIR/state/$id.meta")
+    [ "$second_task_tmp" != "$task_tmp" ] || fail "two homes reused the same task scratch"
+    [ -d "$task_tmp/gotmp" ] && [ -d "$second_task_tmp/gotmp" ] || fail "one home's scratch is missing"
+    [ "${second_task_tmp%/*}" = "$root" ] || fail "second home did not use the shared override parent"
   else
     [ "$rc" -ne 0 ] || fail "scratch $shape was accepted"
     [ ! -s "$CASE_DIR/launch.log" ] || fail "scratch $shape launched a worker"
+    if [ "$shape" = project-clone ]; then
+      [ "$(path_mode "$HOME_DIR/projects")" = 755 ] || fail "spawn tightened the project directory"
+      [ ! -e "$HOME_DIR/projects/$id/gotmp" ] || fail "spawn adopted a sibling project clone"
+    fi
   fi
   pass "worker scratch $shape is enforced through real spawn"
 }
@@ -1331,6 +1351,6 @@ test_kimi_230_prompt_announcing_a_kimi_code_mcp_json_server_receives_no_key
 test_kimi_230_prompt_in_a_terminal_too_small_to_confirm_receives_no_key
 test_kimi_230_prompt_that_pages_its_disclosure_receives_no_key
 
-for scratch_shape in override relative multiline root-link task-link gotmp-link durable-data; do
+for scratch_shape in override relative multiline root-link task-link gotmp-link durable-data project-clone; do
   test_worker_scratch_override_and_safety "$scratch_shape"
 done
