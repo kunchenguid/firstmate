@@ -58,7 +58,7 @@ SH
 #!/usr/bin/env bash
 printf '%s %s\n' "$(basename "$0")" "$*" >> "${FM_FORGE_LOG:?}"
 if [ "$(basename "$0")" = glab ] && [ "${1:-} ${2:-}" = 'mr view' ]; then
-  printf '%s\n' '{"target_branch":"main"}'
+  printf '{"target_branch":"%s"}\n' "${FM_FAKE_GITLAB_BASE-main}"
   exit 0
 fi
 if [ "$(basename "$0")" = gh ] && [ "${GH_HOST:-}" = example.test ]; then
@@ -874,8 +874,9 @@ test_secondmate_remote_route_ledger_delivery() {
 # line instead of re-testing a copy that no longer exists.
 test_pending_ledger_done_is_delivered_after_worktree_removal() {
   local recorded=https://example.test/owner/repo/pull/1
+  local claimed=https://example.test/owner/repo/pull/2
   make_world pending-retry; bind_secondmate local
-  write_child "$MATE" child 'done: PR https://example.test/owner/repo/pull/2 checks green'
+  write_child "$MATE" child "done: PR $claimed checks green"
   cp "$MATE/.fm-secondmate-parent" "$WORLD/parent-binding"
   printf 'schema=fm-secondmate-parent.v1\nroute=invalid\n' > "$MATE/.fm-secondmate-parent"
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
@@ -887,10 +888,40 @@ test_pending_ledger_done_is_delivered_after_worktree_removal() {
   FM_FAKE_RETARGETED_PR="$recorded" run_report "$MATE" child || fail "report failed during a retarget"
   [ ! -s "$MAIN/state/mate.status" ] || fail "report delivered a pending outcome after its PR was retargeted"
   [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "report lost the pending delivery during a retarget"
+  FM_FAKE_RETARGETED_PR="$claimed" run_report "$MATE" child || fail "report failed during a note PR retarget"
+  [ ! -s "$MAIN/state/mate.status" ] || fail "report delivered a pending outcome after the PR in its note was retargeted"
+  [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "report lost the pending delivery during a note PR retarget"
   run_report "$MATE" child || fail "report refused the pending delivery"
-  assert_child_report child "child child done: PR https://example.test/owner/repo/pull/2 checks green pr=$recorded mode=no-mistakes yolo=off" \
+  assert_child_report child "child child done: PR $claimed checks green pr=$recorded mode=no-mistakes yolo=off" \
     "report did not deliver the saved PR after its base was restored and the worktree was removed"
   pass "report rechecks the saved PR and can deliver it after the worktree was removed"
+}
+
+test_pending_ledger_done_rechecks_note_without_attachment() {
+  local claimed=https://gitlab.example/group/sub/project/-/merge_requests/9 record
+  make_world pending-note-retry; bind_secondmate local
+  write_child "$MATE" child "done: PR $claimed checks green"
+  awk '$0 !~ /^pr=/' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
+  mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
+  cp "$MATE/.fm-secondmate-parent" "$WORLD/parent-binding"
+  printf 'schema=fm-secondmate-parent.v1\nroute=invalid\n' > "$MATE/.fm-secondmate-parent"
+  if run_report "$MATE" child >/dev/null; then
+    fail "report did not try to deliver the GitLab ready note"
+  fi
+  [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "failed parent write did not leave a pending delivery"
+  record=$(find "$MATE/state/terminal-outcomes" -type f -name '*.pending')
+  grep -Fxq 'pr=' "$record" || fail "pending GitLab outcome unexpectedly carried an attachment"
+  mv "$MATE/projects/child" "$WORLD/retired-child"
+  cp "$WORLD/parent-binding" "$MATE/.fm-secondmate-parent"
+  FM_FAKE_GITLAB_BASE=release run_reconcile "$MATE" || fail "scan failed during a retarget"
+  [ ! -s "$MAIN/state/mate.status" ] || fail "scan delivered a pending GitLab note after its PR was retargeted"
+  FM_FAKE_GITLAB_BASE=release run_report "$MATE" child || fail "report failed during a retarget"
+  [ ! -s "$MAIN/state/mate.status" ] || fail "report delivered a pending GitLab note after its PR was retargeted"
+  [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "retargeting lost the pending GitLab outcome"
+  run_report "$MATE" child || fail "report refused the pending GitLab outcome"
+  assert_child_report child "child child done: PR $claimed checks green mode=no-mistakes yolo=off" \
+    "report did not deliver the GitLab outcome after its base was restored and the worktree was removed"
+  pass "scan and report recheck a pending ready note without a PR attachment"
 }
 
 # `report <child>` is the teardown-side delivery: it delivers or says nothing
@@ -1678,6 +1709,7 @@ test_ledger_requires_destination_of_parent_pr() {
   pass "scan and report require the destination of the PR attached to the parent outcome"
 }
 
+test_pending_ledger_done_rechecks_note_without_attachment
 test_ledger_requires_destination_of_parent_pr
 test_legacy_ledger_withholds_readiness_without_destination
 test_main_direct_terminal_presentation_receipt

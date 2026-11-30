@@ -545,7 +545,7 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
   local id=$1 meta=$2 status last previous state note pr mode kind yolo data incarnation fingerprint predecessor_head outcome_key line
-  local pending checked_pr=
+  local pending note_pr= retry=0
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
@@ -556,20 +556,21 @@ report_child_ledger_locked() { # <id> <meta>
   kind=$(meta_field "$meta" kind)
   mode=$(meta_field "$meta" mode)
   if [ -f "$pending" ] && [ ! -L "$pending" ]; then
+    retry=1
     pr=$(record_value "$pending" pr)
   else
     pr=$(pr_for_task "$meta" "$last" "$status")
-    if [ "$state" = "done" ]; then
+  fi
+  if fm_dod_should_gate_ship_done "$kind" "$mode" "$last"; then
+    note_pr=$(fm_dod_pr_url_from_done_note "$(status_line_note "$last")") || note_pr=
+    if [ "$retry" = 1 ]; then
+      fm_dod_claim_destination "$kind" "$mode" "$meta" "$note_pr" >/dev/null || return 0
+    else
       fm_dod_accept_ship_done "$kind" "$mode" "$(meta_field "$meta" worktree)" \
         "$(meta_field "$meta" project)" "$last" "$STATE" "$id" "$meta" meta-locked >/dev/null || return 0
-      if fm_dod_should_gate_ship_done "$kind" "$mode" "$last"; then
-        checked_pr=$(fm_dod_pr_url_from_done_note "$(status_line_note "$last")") || checked_pr=
-      fi
     fi
   fi
-  # The readiness gate checks the note's URL. A different attachment or a
-  # saved attachment awaiting delivery needs its own destination check.
-  if [ "$state" = "done" ] && [ -n "$pr" ] && [ "$pr" != "$checked_pr" ]; then
+  if [ "$state" = "done" ] && [ -n "$pr" ] && [ "$pr" != "$note_pr" ]; then
     fm_dod_claim_destination "$kind" "$mode" "$meta" "$pr" >/dev/null || return 0
   fi
   outcome_key="child-outcome-$id-$state-${fingerprint:0:8}"
