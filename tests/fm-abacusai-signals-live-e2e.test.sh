@@ -4,7 +4,7 @@
 # line shows. Runs the real fm-spawn launch, including its launch gate, in a
 # private tmux server: the spawn's own endpoint calls go to a fixture that
 # starts the staged launch in that server and reads its screen back. The
-# interrupt uses the real Firstmate control plane. The run uses the caller's
+# interrupt and exit use the real Firstmate control plane. The run uses the caller's
 # own abacusai login and spends a few small prompts; the caller's environment,
 # HOME included, is kept for every abacusai process, because a scrubbed
 # environment once deleted the abacusai login. ~/.abacusai/trusted-workspaces.json
@@ -69,6 +69,10 @@ esac
 exec "\$(dirname "\$0")/tmux.base" "\$@"
 SH
 chmod +x "$fakebin/tmux"
+# The spawn helper gives fm-spawn a throwaway HOME; the abacusai it resolves
+# (and probes with --version) keeps the caller's HOME, where the login lives.
+printf '#!/bin/sh\nHOME=%s\nexport HOME\nexec %s "$@"\n' "'$REAL_HOME'" "'$(command -v abacusai)'" > "$fakebin/abacusai"
+chmod +x "$fakebin/abacusai"
 
 live_spawn() {  # <id> <worktree> <project> <model> <brief>
   local id=$1 wt=$2 proj=$3 model=$4 brief=$5
@@ -93,7 +97,7 @@ PROJ="$LAB/project"
 fm_git_worktree "$PROJ" "$WT" ab-live
 live_spawn "$ID" "$WT" "$PROJ" "$FM_ABACUSAI_MODEL" "Runtime verification only. Run '$ROOT/bin/fm-harness.sh' and write its output to harness.txt. Then run exactly this shell command in the foreground and wait for it to finish: until [ -f '$LAB/release' ]; do sleep 1; done. Then write the word finished to answer.txt. Do no other work and do not delegate." \
   > "$LAB/spawn.log" 2>&1 || fail "fm-spawn failed: $(cat "$LAB/spawn.log")"
-grep -q "^abacusai_version=" "$H/state/$ID.meta" || fail 'version not recorded'
+grep -q "^abacusai_version=${VERSION##* }$" "$H/state/$ID.meta" || fail "version not recorded: $(grep abacusai_version "$H/state/$ID.meta")"
 wait_file "$WT/harness.txt"
 [ "$(tr -d '[:space:]' < "$WT/harness.txt")" = abacusai ] || fail 'tool ancestry did not identify abacusai'
 seen=0
@@ -120,19 +124,14 @@ screen_text "$ID" | grep -q 'Interrupted by user' || fail 'one Escape did not ca
 [ ! -e "$WT/answer.txt" ] || fail 'the interrupted turn kept working'
 pass "$VERSION: one Escape cancels the turn and the pinned screen read closes the record"
 
-# 3. /exit closes the record through SessionEnd.
-# fm-control exit refuses until the shared composer classifier can prove the
-# abacusai composer empty (docs/verification/abacusai.md), so the guard types
-# the vendor exit command itself.
-"$REAL_TMUX" -S "$SOCKET" send-keys -t "firstmate:fm-$ID" -l /exit
-sleep 1.2
-"$REAL_TMUX" -S "$SOCKET" send-keys -t "firstmate:fm-$ID" Enter
-for _ in $(seq 1 40); do
-  grep -q 'event=session-end' "$H/state/$ID.busy-state" && break
-  sleep 0.5
-done
-grep -q 'state=idle source=abacusai-hook event=session-end' "$H/state/$ID.busy-state" || fail '/exit did not close the record'
-pass "$VERSION: /exit closes the busy record through SessionEnd"
+# 3. fm-control exit types /exit into the proven-empty composer, proves the
+#    agent gone, and retires the incarnation's busy wiring.
+[ "$(fm_backend_composer_state tmux "firstmate:fm-$ID")" = empty ] || fail 'the idle composer was not proven empty'
+"$ROOT/bin/fm-control.sh" "$ID" exit > "$LAB/exit.log" 2>&1 || fail "exit failed: $(cat "$LAB/exit.log")"
+[ "$(fm_backend_agent_state tmux "firstmate:fm-$ID")" = dead ] || fail '/exit did not return to the shell'
+screen_text "$ID" | grep -q 'abacusai --resume ' || fail 'the exit summary did not print a resume command'
+[ ! -e "$H/state/$ID.busy-state" ] || fail "exit left the busy record: $(cat "$H/state/$ID.busy-state")"
+pass "$VERSION: fm-control exit stops the agent and retires its busy record"
 
 # 4. An unknown model name falls back silently in abacusai; the gate refuses.
 WT2="$LAB/wt2"
@@ -145,10 +144,15 @@ pass "$VERSION: an unknown model name refuses the spawn"
 # 5. A repository whose own abacusai config asks for trust: never answered.
 WT3="$LAB/wt3"
 fm_git_worktree "$LAB/project3" "$WT3" ab-trust
-mkdir -p "$WT3/.abacusai"
-printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch %s"}]}]}}\n' "$LAB/project-hook-ran" > "$WT3/.abacusai/config.json"
-git -C "$WT3" add .abacusai/config.json
-git -C "$WT3" -c user.name=guard -c user.email=guard@example.invalid commit -q -m 'project config asking for trust'
+# The spawn resets the task copy to the project's base, so the config lands on
+# that base (and its origin), not only in the task copy.
+mkdir -p "$LAB/project3/.abacusai"
+printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch %s"}]}]}}\n' "$LAB/project-hook-ran" > "$LAB/project3/.abacusai/config.json"
+git -C "$LAB/project3" add .abacusai/config.json
+git -C "$LAB/project3" -c user.name=guard -c user.email=guard@example.invalid commit -q -m 'project config asking for trust'
+git -C "$LAB/project3" push -q origin HEAD
+git -C "$WT3" reset -q --hard "$(git -C "$LAB/project3" rev-parse HEAD)"
+[ -f "$WT3/.abacusai/config.json" ] || fail 'the trust fixture did not reach the task copy'
 if live_spawn ab-trust "$WT3" "$LAB/project3" "$FM_ABACUSAI_MODEL" 'Runtime verification only. Reply with the single word ok.' > "$LAB/trust.log" 2>&1
 then fail 'a launch parked on the trust dialog was accepted'; fi
 grep -q 'workspace-trust dialog' "$LAB/trust.log" || fail "wrong trust refusal: $(cat "$LAB/trust.log")"
