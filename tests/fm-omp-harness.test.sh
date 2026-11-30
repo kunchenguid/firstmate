@@ -776,12 +776,13 @@ EOF
 # identical message is delivered once, and one replay is capped at eight
 # distinct wakes.
 test_watch_extension_coalesces_replayed_pending_by_content() {
-  local repo home cap_home out status
+  local repo home cap_home accepted_home out status
   repo="$TMP_ROOT/watch-coalesce/repo"
   home="$TMP_ROOT/watch-coalesce/home"
   cap_home="$TMP_ROOT/watch-coalesce/cap-home"
+  accepted_home="$TMP_ROOT/watch-coalesce/accepted-home"
   install_omp_extension_fixture "$repo"
-  mkdir -p "$home/state" "$cap_home/state"
+  mkdir -p "$home/state" "$cap_home/state" "$accepted_home/state"
   cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
 #!/usr/bin/env bash
 [ "${1:-}" = --handling-delivered ] && exit 0
@@ -868,7 +869,72 @@ EOF
   status=$?
   expect_code 0 "$status" "omp watch extension replay cap: $out"
   [ -z "$out" ] || fail "omp watch extension replay cap printed output: $out"
-  pass ".omp watch extension: a replay delivers identical pending records once and caps itself at eight distinct wakes"
+
+  out=$(FM_HOME="$accepted_home" FM_ROOT_OVERRIDE="$repo" FM_OMP_ARM_READY_TIMEOUT_MS=3000 \
+    FM_WATCH_REARM_RETRY_LIMIT=1 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 \
+    EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const handoff = `${process.env.FM_HOME}/state/extensions/omp-primary-watch/session-replacement-actionable.json`;
+mkdirSync(`${process.env.FM_HOME}/state/extensions/omp-primary-watch`, { recursive: true });
+const messages = Array.from({ length: 10 }, (_, index) => `check: accepted-replay ${index + 1}`);
+const successors = Array.from({ length: 10 }, (_, index) => `check: accepted-cap ${index + 1}`);
+const seed = (pending) => writeFileSync(handoff, `${JSON.stringify({ version: 2, pending })}\n`);
+seed(messages.map((message, index) => ({ version: 1, token: `1000-${index + 21}-1`, message, predecessorArmPid: "4242" })));
+const handlers = new Map(); let tool = null; const sent = [];
+const isFailed = (m) => m.includes("watcher: FAILED");
+const realWakes = () => sent.filter((item) => !isFailed(item.m));
+let wakeBudget = 1;
+const pi = {
+  on(e, h) { handlers.set(e, h); },
+  registerCommand() {},
+  registerTool(t) { tool = t; },
+  sendUserMessage(m, o) {
+    if (!isFailed(m)) {
+      if (realWakes().length >= wakeBudget) throw new Error("fixture: wake budget exhausted");
+    }
+    sent.push({ m, o });
+    return undefined;
+  },
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default(pi);
+await tool.execute();
+for (let i = 0; i < 100 && sent.length < 2; i += 1) await sleep(100);
+await sleep(300);
+if (sent.length !== 2) throw new Error(`the first generation must deliver exactly one accepted wake plus its surfaced delivery failure, saw ${sent.length}: ${JSON.stringify(sent.map((item) => item.m))}`);
+if (!sent[0].m.includes(messages[2])) throw new Error(`the capped replay must deliver the oldest kept wake first: ${JSON.stringify(sent.map((item) => item.m))}`);
+await handlers.get("session_shutdown")({}, {});
+const persisted = JSON.parse(readFileSync(handoff, "utf8"));
+if (persisted.pending.length !== 8) throw new Error(`the capped generation must persist its eight kept records, got ${persisted.pending.length}`);
+if (persisted.pending[0].token !== "1000-23-1" || persisted.pending[0].accepted !== true) {
+  throw new Error(`the accepted-but-unconsumed wake must persist an accepted marker, got ${JSON.stringify(persisted.pending[0])}`);
+}
+if (persisted.pending.some((item, index) => index > 0 && item.accepted)) throw new Error(`only the accepted wake may carry the marker: ${JSON.stringify(persisted.pending.map((item) => [item.token, item.accepted]))}`);
+seed(successors.map((message, index) => ({ version: 1, token: `1000-${index + 41}-1`, message, predecessorArmPid: "4242", ...(index === 0 ? { accepted: true } : {}) })));
+wakeBudget = 10;
+await handlers.get("session_start")({}, {});
+for (let i = 0; i < 200 && realWakes().length < 10; i += 1) await sleep(100);
+await sleep(300);
+const labels = realWakes().map((item) => (item.m.match(/WATCHER WAKE: ([^\n]+)/) || [])[1]);
+if (sent.some((item) => item.m.includes(successors[1]))) throw new Error(`the capped successor wake must not be delivered: ${JSON.stringify(labels)}`);
+if (labels.length !== 10 || labels[1] !== successors[0]) {
+  throw new Error(`the successor must replay the accepted wake on top of the capped eight, saw ${labels.length}: ${JSON.stringify(labels)}`);
+}
+if (labels.slice(2).join("|") !== successors.slice(2).join("|")) throw new Error(`the cap must keep the most recent eight successor wakes, got ${JSON.stringify(labels)}`);
+if (sent.some((item) => item.m.includes(messages[0]) || item.m.includes(messages[1]))) throw new Error(`wakes capped out of the first generation must never be delivered: ${JSON.stringify(labels)}`);
+for (const item of realWakes()) await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: item.m }, {});
+await handlers.get("session_shutdown")({}, {});
+if (existsSync(handoff)) throw new Error("consuming the replayed and capped wakes must empty the replacement handoff");
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp watch extension accepted replay across replacement: $out"
+  [ -z "$out" ] || fail "omp watch extension accepted replay printed output: $out"
+  pass ".omp watch extension: a replay delivers identical pending records once, caps itself at eight distinct wakes, and an accepted-but-unconsumed wake survives replacement"
 }
 
 # An opted-in home spawns the supervision host in the arm's place; its streamed

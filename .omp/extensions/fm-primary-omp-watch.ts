@@ -98,6 +98,10 @@ type PendingActionableClose = {
   message: string;
   predecessorArmPid: string;
   delivered?: true;
+  // omp accepted this wake's send but the generation was replaced before
+  // consumption: the successor must replay it, never drop it (not even under
+  // the replay cap).
+  accepted?: true;
 };
 
 type ReplacementActionableHandoff = {
@@ -344,7 +348,9 @@ function validatePendingActionable(value: unknown): PendingActionableClose {
     typeof (value as { predecessorArmPid?: unknown }).predecessorArmPid !== "string" ||
     !/^[0-9]*$/.test((value as { predecessorArmPid: string }).predecessorArmPid) ||
     ((value as { delivered?: unknown }).delivered !== undefined &&
-      (value as { delivered?: unknown }).delivered !== true)
+      (value as { delivered?: unknown }).delivered !== true) ||
+    ((value as { accepted?: unknown }).accepted !== undefined &&
+      (value as { accepted?: unknown }).accepted !== true)
   ) {
     throw new Error(`invalid omp replacement actionable handoff at ${actionableHandoff}`);
   }
@@ -531,6 +537,9 @@ async function stopSessionGeneration(generation: SessionGeneration, replacement:
   let persistedTokens = "";
   try {
     if (replacement && generation.pendingActionables.length > 0) {
+      for (const pending of generation.pendingActionables) {
+        if (generation.unconsumedWakes.has(pending.token)) pending.accepted = true;
+      }
       persistReplacementHandoff(generation.pendingActionables);
       persistedTokens = generation.pendingActionables.map((pending) => pending.token).join("\n");
     }
@@ -752,6 +761,7 @@ export default function (pi: ExtensionAPI) {
     );
     for (const pending of owner.pendingActionables.slice()) {
       if (keep.has(pending.token)) continue;
+      if (pending.accepted) continue;
       if (owner.unconsumedWakes.has(pending.token)) continue;
       if (replacementCoordinator.deliveries.has(pending.token)) continue;
       try {
