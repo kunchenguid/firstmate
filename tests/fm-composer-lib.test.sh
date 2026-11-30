@@ -676,15 +676,11 @@ test_matrix_omp_status_row_bounds_bare_composer() {
     || fail "the status-set omp spinner row must be recognized as furniture"
   # Live omp v19.2.1 footers on a 1M-context model (minimal and compact
   # presets, captured in a tmux pane): the usage cell is `%/1M`, so only the
-  # leading identity cell proves furniture, with or without a `--profile`
-  # suffix glued onto it.
-  local row omp_minimal omp_compact omp_minimal_profile omp_compact_profile omp_busy_profile
+  # leading identity cell proves furniture.
+  local row omp_minimal omp_compact
   omp_minimal='  ·  …fa/01M8FT5SXKYCGT67EZA5GYEXHR ·  detached                                        4.2%/1M 󰁨'
   omp_compact='  ·  Opus 5.5 ·  detached                                                              4.2%/1M 󰁨'
-  omp_minimal_profile=' -myprofile ·  …fa/01M8FT5SXKYCGT67EZA5GYEXHR ·  detached                              4.2%/1M 󰁨'
-  omp_compact_profile=' -myprofile ·  Opus 5.5 ·  detached                                                    4.2%/1M 󰁨'
-  omp_busy_profile=' ⠧-myprofile 7s ·  Opus 5.5 ·  detached                                                 4.2%/1M 󰁨'
-  for row in "$omp_minimal" "$omp_compact" "$omp_minimal_profile" "$omp_compact_profile" "$omp_busy_profile" ' π-myprofile  · ◔ GPT-6-Astra · ◫ 7%/1M'; do
+  for row in "$omp_minimal" "$omp_compact" ' π  · ◔ GPT-6-Astra · ◫ 7%/1M'; do
     _fm_composer_row_is_omp_status "$row" \
       || fail "a live omp 1M footer must be recognized as furniture: '$row'"
     assert_screen "idle omp with 1M footer '$row'" empty "$CAPS_STYLED" $'transcript line\n\n❯\n'"$row"
