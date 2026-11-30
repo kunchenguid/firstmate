@@ -62,7 +62,8 @@
 # Classifier-only sources (never written into a record):
 #   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
 #   cursor-transcript, missing, malformed, gen-mismatch, source-mismatch,
-#   kimi-unverified, codex-unverified, capture-failed, no-target, launch-prompt
+#   kimi-unverified, codex-unverified, capture-failed, no-target,
+#   launch-prompt, launch-auth
 #
 # Classification (fm_busy_classify): busy | idle | unknown | dead, always
 # with the producing source as the second token. Precedence:
@@ -79,11 +80,10 @@
 #      dialog, sign-in screen, or first-run menu - fm_busy_launch_prompt_parked
 #      owns the per-harness table). That combination classifies unknown
 #      launch-prompt instead: the launch never actually started the brief, so
-#      it must not read as proof of an active turn. A record that has
-#      advanced past fm-spawn (any real hook event) is NEVER reclassified
-#      this way, however its rendered tail looks, so a genuinely working turn
-#      keeps its ordinary busy verdict and the general BUSY_TURN_MAX_SECS
-#      bound is unchanged.
+#      it must not read as proof of an active turn. A Pi credential rejection
+#      before agent_start likewise reads unknown launch-auth. Neither rule
+#      changes a real hook verdict: a record that has advanced past fm-spawn
+#      is never reclassified this way, however its rendered tail looks.
 #   5. no record at all: a native busy verdict from herdr, rex, or tern is trusted as busy
 #      (generation state is sufficient for busy, not for idle), then the
 #      muse session-log and cursor transcript pull sources, then the
@@ -390,11 +390,11 @@ fm_busy_record_read() {  # <state-dir> <id>
   }
   # `read -a` rather than `set --`: it never glob-expands a field and never
   # touches the caller's positional parameters or shell options.
-  local -a fields
-  IFS=' ' read -r -a fields <<< "$line"
-  ver=${fields[0]:-}
+  local -a busy_fields
+  IFS=' ' read -r -a busy_fields <<< "$line"
+  ver=${busy_fields[0]:-}
   [ "$ver" = "$FM_BUSY_LIB_VERSION" ] || { printf 'malformed'; return 1; }
-  for f in "${fields[@]:1}"; do
+  for f in "${busy_fields[@]:1}"; do
     case "$f" in
       gen=*) r_gen=${f#gen=} ;;
       seq=*) r_seq=${f#seq=} ;;
@@ -1069,6 +1069,16 @@ fm_busy_pi_launch_prompt_tail() {
     && printf '%s' "$buf" | grep -qiE 'Do not trust'
 }
 
+# Pi prints a credential error and /login advice when it rejects the first
+# prompt before starting an agent run. Require both lines and consult this
+# only for the untouched fm-spawn seed, so active-turn errors stay unchanged.
+fm_busy_pi_launch_auth_tail() {  # <tail40>
+  local buf
+  buf=$(printf '%s\n' "$1" | awk 'NF' | tail -18)
+  printf '%s\n' "$buf" | grep -qE '^[[:space:]]*Error: (No API key found for |Authentication failed for )' \
+    && printf '%s\n' "$buf" | grep -qE "^[[:space:]]*(Use /login to log into a provider|Run '/login )"
+}
+
 # fm_busy_gemini_launch_prompt_tail: Gemini's workspace-trust dialog ("Do you
 # trust the files in this folder?"), its first-run auth-method picker ("How
 # would you like to authenticate for this project?"), and the credential
@@ -1184,6 +1194,9 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
       if [ "$r_state" = busy ] && [ "$r_source" = fm-spawn ] && [ -n "$tail40" ] \
         && printf '%s' "$tail40" | fm_busy_launch_prompt_parked "$harness"; then
         printf 'unknown launch-prompt'
+      elif [ "$r_state" = busy ] && [ "$r_source" = fm-spawn ] && [ -n "$tail40" ] \
+        && case "$harness" in pi|pi-signed) fm_busy_pi_launch_auth_tail "$tail40" ;; *) false ;; esac; then
+        printf 'unknown launch-auth'
       else
         printf '%s %s' "$r_state" "$r_source"
       fi
