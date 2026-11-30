@@ -8,6 +8,8 @@
 # reduced watch-triage/captain-hold parents are proportional splits of those
 # parent measurements, pending a refresh from green CI.
 path	duration_ms
+tests/fm-abacusai-harness.test.sh	46979
+tests/fm-abacusai-signals-live-e2e.test.sh	345
 tests/fm-afk-contract.test.sh	13161
 tests/fm-afk-inject-e2e.test.sh	41468
 tests/fm-afk-inject-herdr-e2e.test.sh	60223

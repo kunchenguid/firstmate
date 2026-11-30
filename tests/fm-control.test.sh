@@ -35,7 +35,7 @@ mkdir -p "$TMP_ROOT"
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd)
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-VERIFIED_HARNESSES="claude codex opencode pi pi-signed grok kimi cursor muse omp devin commandcode cortex"
+VERIFIED_HARNESSES="claude codex opencode pi pi-signed grok kimi cursor muse omp devin commandcode cortex abacusai"
 
 # The expectation table, written out independently of the implementation so a
 # silent change to either side shows up here. The fourth field is the composer
@@ -44,6 +44,7 @@ VERIFIED_HARNESSES="claude codex opencode pi pi-signed grok kimi cursor muse omp
 verified_adapter_contract() {  # <harness> -> exit command, interrupt key, repeat, clear key
   case "$1" in
     claude) printf '/exit\tEscape\t1\t\n' ;;
+    abacusai) printf '/exit\tEscape\t1\t\n' ;;
     codex) printf '/quit\tEscape\t1\t\n' ;;
     opencode) printf '/exit\tEscape\t2\t\n' ;;
     pi) printf '/quit\tEscape\t1\t\n' ;;
@@ -422,6 +423,42 @@ test_devin_interrupt_invalidates_busy() {
   awk -v g="$gap" 'BEGIN{exit !(g >= 0.5)}' \
     || fail "Devin's second Escape came ${gap}s after the first; under 0.5s a turn ending between them pairs into the revert picker"
   pass "fm-control Devin interrupt: second press only after the armed hint, then busy invalidated without fabricating idle"
+}
+
+# abacusai fires no hook on an interrupt, so fm-control settles its busy record
+# from the version-pinned screen read: idle only when the screen proves no turn
+# runs on the recorded verified version, unknown otherwise, and never fabricated
+# over a newer vendor event.
+abacusai_case() {  # <name> <version> <screen-rows...>
+  local dir name=$1 version=$2
+  shift 2
+  dir=$(new_case "$name")
+  add_task "$dir" t1 abacusai
+  printf 'abacusai_version=%s\n' "$version" >> "$dir/home/state/t1.meta"
+  alive_as "$dir" abacusai
+  printf '%s\n' "$@" > "$dir/fake/pane"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" t1)
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/home/state" t1 busy --gen "$gen" \
+    --source abacusai-hook --event user-prompt-submit >/dev/null
+  printf '%s\n' "$dir"
+}
+
+test_abacusai_interrupt_settles_busy_from_pinned_screen() {
+  local dir out gen status_row='────────────── Example Model • /work/project'
+  dir=$(abacusai_case abacusai-idle 2.10.23 '◌ 1 abandoned (ctrl+o to expand)' '● Interrupted by user' "$status_row" '❯' '────')
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'cancel=unconfirmed screen=idle' 'abacusai interrupt did not report the screen read'
+  assert_grep 'state=idle source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'interrupted abacusai turn stayed busy'
+  [ "$(keys_sent "$dir")" = Escape ] || fail "abacusai interrupt should send one Escape, got: $(keys_sent "$dir")"
+  dir=$(abacusai_case abacusai-working 2.10.23 ' ↑ Scripting... 9s (esc/ctrl+c to interrupt)' "$status_row" '❯ enter to queue · ctrl+x ctrl+s to steer' '────')
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=working' 'a still-running abacusai turn was not reported'
+  assert_grep 'state=unknown source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'a still-running abacusai turn was not invalidated'
+  dir=$(abacusai_case abacusai-unpinned 2.11.0 '● Interrupted by user' "$status_row" '❯' '────')
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=unverified-version' 'an unverified abacusai version trusted the screen'
+  assert_grep 'state=unknown source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'an unverified abacusai version closed the record idle'
+  pass "fm-control abacusai interrupt: one Escape, idle only from the pinned screen read, unknown otherwise"
 }
 
 # The revert-picker hazard: on an idle Devin a fast double Escape opens the
@@ -1328,6 +1365,7 @@ test_opencode_exit_matches_recorded_major
 test_opencode2_exit_retries_ctrl_c_once
 test_interrupt_sends_each_harness_verified_key
 test_devin_interrupt_invalidates_busy
+test_abacusai_interrupt_settles_busy_from_pinned_screen
 test_devin_idle_interrupt_sends_one_press
 test_devin_exit_after_turn_ended_types_quit_once
 test_devin_interrupt_dismisses_revert_picker
