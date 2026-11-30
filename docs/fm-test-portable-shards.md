@@ -23,6 +23,8 @@ A timed-out shard may upload no artifact, so a complete green run is what keeps 
 The 2026-11-13 `tests/fm-pi-bash-timeout.test.sh` serial hint is a provisional local measurement of 1486 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-pi-bash-timeout.test.sh` samples (1288-1486 ms) on a macOS arm64 host, collected separately from coverage and lint checks.
 Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; this is not whole-shard CI timing evidence.
 
+The 2026-11-30 `tests/fm-spawn-browser-relay.test.sh` (51006 ms) and `tests/fm-spawn-browser-relay-live-e2e.test.sh` (167 ms, opt-in gate skipped) hints are provisional single local `bin/fm-test-run.sh` samples on a macOS arm64 host; replace them at the next CI refresh.
+
 ## Parallel lanes
 
 The two parallel lanes use longest-processing-time assignment over the committed hints.
