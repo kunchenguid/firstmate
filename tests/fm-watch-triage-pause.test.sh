@@ -1402,6 +1402,7 @@ test_pause_ceiling_dated_overdue_pause_opens_one_decision() {
 test_pending_park_record_still_rechecks_an_overdue_declared_wait() {
   local dir state
   dir=$(paused_until_fixture until-pending-park "$(( $(date +%s) - 30 ))" 60); state="$dir/state"
+  printf 'window=%s\nkind=ship\n' test:fm-until > "$state/until.meta"
   printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=1\npending=1\n' > "$state/until.review-park"
   until_watch "$dir" 999
   wait_for_exit "$UNTIL_PID" 100 || { reap "$UNTIL_PID"; fail "a pending park record hid an overdue declared wait"; }
@@ -1414,6 +1415,7 @@ test_pending_park_record_still_rechecks_an_overdue_declared_wait() {
 test_confirmed_park_record_keeps_an_overdue_declared_wait_quiet() {
   local dir state
   dir=$(paused_until_fixture until-confirmed-park "$(( $(date +%s) - 30 ))" 60); state="$dir/state"
+  printf 'window=%s\nkind=ship\n' test:fm-until > "$state/until.meta"
   printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=1\n' > "$state/until.review-park"
   until_watch "$dir" 999
   if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then

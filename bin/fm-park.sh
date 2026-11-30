@@ -255,10 +255,34 @@ agent_idle() {  # <id>
   case "$verdict" in idle\ *) return 0 ;; *) return 1 ;; esac
 }
 
+# 0 when the worker's newest own declaration is a [wait=job] pause. The overdue
+# alert the supervisor writes for the lane, its answer, and captain-held lines
+# are not the worker's declarations and are read past.
+job_wait_declared() {  # <id>
+  local id=$1 f tmp line verb key rc=1
+  f=$STATE/$id.status
+  [ -f "$f" ] || return 1
+  tmp=$(mktemp "$STATE/.job-wait.XXXXXX") || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    status_line_verb "$line" verb
+    case "$verb" in
+      "$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT") continue ;;
+      blocked|"$FM_CLASSIFY_RESOLVE_VERB_DEFAULT")
+        key=$(_fm_decision_key "$line" "") || key=
+        [ "$key" != "paused-overdue-$id" ] || continue
+        ;;
+    esac
+    printf '%s\n' "$line"
+  done < "$f" > "$tmp"
+  if status_is_job_wait "$(status_declared_wait_line "$tmp")"; then rc=0; fi
+  rm -f "$tmp"
+  return "$rc"
+}
+
 # An idle agent with no instruction waiting for it and no declared wait for its
 # own running job; prints the refusal and returns 1 otherwise.
 agent_quiet() {  # <id>
-  if status_is_job_wait "$(status_declared_wait_line "$STATE/$1.status")"; then
+  if job_wait_declared "$1"; then
     echo "the worker declared a wait for its own running job (paused [wait=job])"; return 1
   fi
   if find "$STATE/$1.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .; then

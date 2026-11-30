@@ -680,6 +680,51 @@ test_park_refuses_a_declared_wait_for_the_workers_own_job() {
   pass "park refuses a lane whose newest status declares a wait for the worker's own job, and never stops its agent"
 }
 
+test_park_refuses_a_job_wait_behind_supervisor_lines() {
+  local w out rc variant
+  for variant in overdue resolved held; do
+    w=$(make_world "park-job-$variant" "$GH_URL")
+    gh_fixture "$w/gh.1.json"
+    printf 'state: done · source: run-step · pipeline done\n' > "$w/crew-state"
+    {
+      printf 'paused [wait=job] [at=1]: own job\n'
+      case "$variant" in
+        overdue) printf 'blocked [key=paused-overdue-lane]: paused 90000s, wait overdue - decide or release\n' ;;
+        resolved) printf 'blocked [key=paused-overdue-lane]: wait overdue\nresolved [key=paused-overdue-lane]: keep waiting\n' ;;
+        held) printf 'captain-held [key=other]: transferred\n' ;;
+      esac
+    } > "$w/state/lane.status"
+    rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+    case "$rc:$out" in 1:*"declared a wait for its own running job"*) ;; *) fail "job-$variant: $rc $out" ;; esac
+    [ ! -e "$w/control.log" ] || fail "job-$variant: the agent was stopped"
+    [ ! -e "$w/state/lane.review-park" ] || fail "job-$variant: a park record was written"
+  done
+  for variant in done own-resolved other-blocked; do
+    w=$(make_world "park-job-end-$variant" "$GH_URL")
+    gh_fixture "$w/gh.1.json"
+    printf 'state: done · source: run-step · pipeline done\n' > "$w/crew-state"
+    case "$variant" in
+      done) printf 'paused [wait=job] [at=1]: own job\ndone [at=2]: PR %s\n' "$GH_URL" ;;
+      own-resolved) printf 'paused [wait=job] [at=1]: own job\nresolved: finished\n' ;;
+      other-blocked) printf 'paused [wait=job] [at=1]: own job\nblocked [key=x]: stuck\ndone [at=2]: PR %s\n' "$GH_URL" ;;
+    esac > "$w/state/lane.status"
+    rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+    [ "$rc" = 0 ] || fail "job-end-$variant: exit $rc: $out"
+  done
+  pass "park reads past supervisor lines to a job wait, and a later worker line ends it"
+}
+
+test_job_wait_tag_positions() {
+  local line
+  for line in 'paused [wait=job] [at=1]: x' 'paused [at=1] [wait=job]: x' 'paused [at=10:30] [wait=job]: x' 'paused: [wait=job] [at=1] x' 'paused [wait=job]'; do
+    ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_job_wait "$line" ) || fail "job tag not read in: $line"
+  done
+  for line in 'paused: waiting, [wait=job] later' 'paused: [wait=jo' 'paused [wait=jobs]: x' 'paused: plain' 'done: [wait=job]'; do
+    ! ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_job_wait "$line" ) || fail "job tag wrongly read in: $line"
+  done
+  pass "the job-wait tag counts before the colon or at the note head, never later"
+}
+
 test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait() {
   local w out rc=0
   w=$(make_world park-review-waits "$GH_URL")
@@ -1256,6 +1301,8 @@ fm_test_run \
   test_failed_park_record_write_leaves_the_agent_running \
   test_park_preflight_refusals_leave_the_agent_running \
   test_park_refuses_a_declared_wait_for_the_workers_own_job \
+  test_park_refuses_a_job_wait_behind_supervisor_lines \
+  test_job_wait_tag_positions \
   test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait \
   test_repark_reuses_its_own_lease_and_refuses_a_foreign_one \
   test_each_relaunch_trigger_relaunches_a_fresh_worker \
