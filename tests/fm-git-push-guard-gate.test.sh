@@ -168,12 +168,40 @@ test_gate_pushes_are_accepted() {
   git -C "$FX_GATE" config receive.advertisePushOptions true
   run_in "$FX_WT" git push -o no-mistakes.intent=x no-mistakes "HEAD:refs/heads/$FX_BRANCH"
   accepted "a gate push with options" "$FX_GATE" "refs/heads/$FX_BRANCH"
-  git -C "$FX_WT" commit -q --allow-empty -m 'third change'
-  run_in "$TMP_ROOT" git -C "$FX_WT" push "file://$FX_GATE" "HEAD:refs/heads/$FX_BRANCH"
-  accepted "a push to the gate by file:// URL" "$FX_GATE" "refs/heads/$FX_BRANCH"
   run_in "$FX_DIR" git -C wt push ../nm-home/repos/abc123.git HEAD:refs/heads/relative
   accepted "a relative gate path" "$FX_GATE" refs/heads/relative
-  pass "gate guard: pushes to the stamped gate pass by name, with options, by URL and by path"
+  pass "gate guard: pushes to the stamped gate pass by name, with options and by path"
+}
+
+test_a_file_url_to_the_gate_is_refused() {
+  fixture gate-url
+  # Git percent-decodes every URL before opening it, so only the gate's
+  # remote name or plain path is trusted, even when the URL names the gate.
+  run_in "$TMP_ROOT" git -C "$FX_WT" push "file://$FX_GATE" HEAD:refs/heads/by-file-url
+  refused "a push to the gate by file:// URL" "$FX_GATE" refs/heads/by-file-url
+  pass "gate guard: a file:// URL is refused even when it names the gate"
+}
+
+test_a_percent_encoded_alias_cannot_reach_an_unstamped_twin() {
+  fixture encoded
+  # The URL spells a stamped directory literally named gate%41.git; git decodes
+  # %41 to A and would write to the unstamped gateA.git instead.
+  make_gate "$FX_DIR/gate%41.git"
+  git init -q --bare "$FX_DIR/gateA.git"
+  run_in "$FX_WT" git push "file://$FX_DIR/gate%41.git" "HEAD:refs/heads/$FX_BRANCH"
+  refused "a percent-encoded file:// alias of a stamped directory" "$FX_DIR/gateA.git" "refs/heads/$FX_BRANCH"
+  pass "gate guard: a percent-encoded alias cannot land in an unstamped twin"
+}
+
+test_a_nested_git_dir_inside_a_stamped_gate_is_refused() {
+  fixture nested
+  # Git opens <path>/.git before <path>, so a stamped gate holding an
+  # unstamped repository at .git would receive the push in that inner one.
+  make_gate "$FX_DIR/S.git"
+  git init -q --bare "$FX_DIR/S.git/.git"
+  run_in "$FX_WT" git push "$FX_DIR/S.git" "HEAD:refs/heads/$FX_BRANCH"
+  refused "a stamped gate holding an unstamped .git" "$FX_DIR/S.git/.git" "refs/heads/$FX_BRANCH"
+  pass "gate guard: an unstamped .git nested in a stamped gate cannot receive the push"
 }
 
 test_a_stamped_sibling_does_not_authorize_the_destination() {
@@ -391,6 +419,9 @@ fm_test_run \
   test_scratch_clone_named_fork_remote_is_refused \
   test_command_spellings_a_parser_missed_are_refused \
   test_gate_pushes_are_accepted \
+  test_a_file_url_to_the_gate_is_refused \
+  test_a_percent_encoded_alias_cannot_reach_an_unstamped_twin \
+  test_a_nested_git_dir_inside_a_stamped_gate_is_refused \
   test_a_stamped_sibling_does_not_authorize_the_destination \
   test_gate_publication_passes \
   test_repository_pre_push_still_chains \

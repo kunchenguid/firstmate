@@ -24,7 +24,11 @@
 #
 # GATE RULE (fm-git-push-guard-gate-v1). A push is allowed only when:
 #   (g1) its resolved destination is a local directory carrying no-mistakes'
-#        `no-mistakes-gate-config` stamp, by remote name, path, or file:// URL;
+#        `no-mistakes-gate-config` stamp, by remote name or plain path. Every
+#        URL form, file:// included, is refused: git percent-decodes a URL
+#        before opening it, so the URL string can name a different directory
+#        than the one git writes to. A path whose `.git` child exists is
+#        refused too, because git opens `<path>/.git` before `<path>`;
 #   (g2) the pushing repository's common git directory carries that stamp,
 #        allowing a gate daemon that inherited a pane's environment to publish.
 # Every other destination is refused, including origin, a fork, and network
@@ -101,12 +105,13 @@ guard_gate_push() {  # <remote-url>
     return 0
   fi
   # Git passes the resolved destination, not just a configured remote name.
+  # Only a plain path reaches git's repository lookup byte for byte; any URL
+  # (file:// included) is decoded first, so it is never checked here.
   dest=$url
   case "$dest" in
-    file://*) dest=${dest#file://} ;;
     *:*) dest= ;;
   esac
-  if [ -n "$dest" ]; then
+  if [ -n "$dest" ] && [ ! -e "$dest/.git" ]; then
     resolved=$(git rev-parse --resolve-git-dir "$dest" 2>/dev/null) \
       || resolved=
     if is_gate_dir "$resolved"; then
