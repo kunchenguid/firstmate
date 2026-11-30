@@ -45,7 +45,7 @@ Same-session hook receipt established delivery, but the bounded viewport did not
 The original response probes did not independently establish hook-output context for both SessionStart and UserPromptSubmit; corrected distinct hook-only nonce assertions still require a live refresh.
 The five-second marker-retirement wait has portable coverage but was not rerun in that historical refresh.
 The 2026-09-09 AskUser refresh established denial, independent progress, and return without automatic approval under the historical integration.
-Because current builds have not refreshed Herdr away-daemon delivery with a disposable `FACTORY_API_KEY` inside an authorized `--herdr-lab` session, `bin/fm-afk-launch.sh` refuses Herdr away-daemon launch when the primary harness is `droid`.
+Because current builds have not refreshed Herdr away-daemon delivery with a disposable `FACTORY_API_KEY` inside an authorized `--herdr-lab` session, every away-daemon entry refuses Herdr away-daemon launch when the primary harness is `droid`: `bin/fm-afk-launch.sh` `start` and `start-native`, and `bin/fm-afk-start.sh` when a tracked background tool runs it directly, all through `fm_afk_droid_herdr_refused`.
 
 ## Portable verification
 
@@ -70,5 +70,6 @@ The second covers real spawn trust and runtime model accounting, project hooks, 
 Both credentialed tmux guards were refreshed on 2026-11-26 UTC on macOS arm64 with Droid 1.21.1, tmux 3.7b, and Fish 4.9.3.
 [Runtime backend verification](runtime-backends.md#droid) records dated current results and the installed versions.
 
-Remote SSH secondmate operation (`bin/fm-remote-secondmate-control.sh`) and Herdr away-daemon escalation delivery (`bin/fm-afk-launch.sh`) remain refused until authenticated remote and Herdr lab runs refresh them.
+Remote SSH secondmate operation (`bin/fm-remote-secondmate-control.sh`) and Herdr away-daemon escalation delivery (`bin/fm-afk-start.sh`) remain refused until authenticated remote and Herdr lab runs refresh them.
+`bin/fm-secondmate-restart.sh` reports a remote secondmate pinned to `droid` as unreached without contacting its host, and directs the captain to change its secondmate harness pin.
 Rendered viewport retention after away-mode submission and direct live AskUser parity with another harness remain unproven.
