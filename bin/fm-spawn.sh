@@ -6268,6 +6268,12 @@ claude*)
   spawn_channel_trust=0
   if [ -f "$CONFIG/claude-channel-trust" ] && [ "$(cat "$CONFIG/claude-channel-trust")" = on ]; then
     spawn_channel_trust=1
+    # Directory preparation creates handled/ inside the task inbox, so reject
+    # an inbox symlink before that write. The trust helper checks all channels.
+    if [ -L "$STATE/$ID.inbox" ]; then
+      echo "error: task channel '$STATE/$ID.inbox' resolves outside its declared path; refusing to prepare Claude channel trust for $ID" >&2
+      exit 1
+    fi
     CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
       echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
       exit 1

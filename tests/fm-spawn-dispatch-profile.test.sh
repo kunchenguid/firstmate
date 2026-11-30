@@ -258,19 +258,24 @@ test_claude_secondmate_launch_brief_publishes_into_its_own_home() {
 
 # A claude worker given a typed envelope would see it with the marker stripped,
 # so an unusable launch-brief channel stops the spawn before any launch is
-# sent. Channel trust preparation now detects this before record publication.
+# sent. With channel trust enabled, directory preparation detects it earlier.
 test_claude_spawn_refuses_when_the_brief_record_cannot_publish() {
-  local rec id out status
-  id="brief-doorbell-refused-z3"
-  rec=$(make_spawn_case brief-doorbell-refused claude "$id")
+  local rec id out status channel_trust=$1 expected
+  id="brief-doorbell-refused-$channel_trust-z3"
+  rec=$(make_spawn_case "brief-doorbell-refused-$channel_trust" claude "$id")
   read_case_record "$rec"
   mkdir -p "$HOME_DIR/state"
   : > "$HOME_DIR/state/operational-inbox"
+  expected="could not publish the launch brief for $id"
+  if [ "$channel_trust" = on ]; then
+    printf 'on\n' > "$HOME_DIR/config/claude-channel-trust"
+    expected="could not resolve the task-channel directories for $id"
+  fi
 
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
   status=$?
   [ "$status" -ne 0 ] || fail "a claude spawn whose launch-brief record cannot publish succeeded"$'\n'"$out"
-  assert_contains "$out" "could not resolve the task-channel directories for $id" \
+  assert_contains "$out" "$expected" \
     "the refused spawn did not name the unusable brief channel"
   [ ! -s "$LAUNCH_LOG" ] || fail "a launch was sent despite the unpublished brief record: $(cat "$LAUNCH_LOG")"
   pass "a claude spawn whose launch-brief record cannot publish stops with a clear error and sends no launch"
@@ -3023,7 +3028,8 @@ test_worker_launch_delivers_role_scope
 test_no_profile_keeps_claude_profile_defaults
 test_claude_launch_brief_publishes_record_doorbell
 test_claude_secondmate_launch_brief_publishes_into_its_own_home
-test_claude_spawn_refuses_when_the_brief_record_cannot_publish
+test_claude_spawn_refuses_when_the_brief_record_cannot_publish off
+test_claude_spawn_refuses_when_the_brief_record_cannot_publish on
 test_non_cursor_launch_clears_inherited_cursor_markers
 test_relative_home_overrides_launch_with_absolute_cross_process_paths
 test_home_defaults_preserve_absolute_or_resolve_relative_paths

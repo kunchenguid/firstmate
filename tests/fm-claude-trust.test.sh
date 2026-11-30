@@ -669,6 +669,34 @@ test_refused_spawn_leaves_no_task_state() {
   pass "fm-spawn.sh: a trust-refused claude spawn leaves no task state behind"
 }
 
+test_opted_in_spawn_does_not_prepare_a_redirected_inbox() {
+  local case_dir home proj wt config target fakebin out id
+  case_dir="$TMP_ROOT/redirected-inbox"
+  home="$case_dir/home"
+  proj="$case_dir/project"
+  wt="$case_dir/wt"
+  config="$case_dir/claude-config"
+  target="$case_dir/outside-state"
+  id="trust-redirect-$$"
+  mkdir -p "$config" "$target"
+  printf '{}\n' > "$config/.claude.json"
+  fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
+  fm_test_spawn_home "$home" claude
+  printf 'on\n' > "$home/config/claude-channel-trust"
+  fm_git_worktree "$proj" "$wt" wt-redirected
+  fm_test_spawn_brief "$home" "$id"
+  ln -s "$target" "$home/state/$id.inbox"
+
+  out=$(FM_TEST_CLAUDE_CONFIG_DIR="$config" FM_FAKE_LAUNCH_LOG="$case_dir/launch.log" \
+    fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" claude \
+    --mode no-mistakes --yolo off)
+  expect_code 1 $? "a spawn with a redirected inbox must fail: $out"
+  [ ! -e "$target/handled" ] || fail "directory preparation wrote through the inbox symlink"
+  [ "$(cat "$config/.claude.json")" = '{}' ] || fail "the trust store changed"
+  [ ! -s "$case_dir/launch.log" ] || fail "Claude launched with the redirected inbox"
+  pass "fm-spawn.sh: opted-in channel preparation refuses a redirected inbox before writing"
+}
+
 # Resolve the final prompt argument using the same shell argument splitting the
 # pane sees after the leading export statements.
 claude_launch_doorbell() {  # <launch command>
@@ -927,6 +955,7 @@ test_scope_refusal_stays_fail_closed_without_node
 test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief off
 test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief on
 test_refused_spawn_leaves_no_task_state
+test_opted_in_spawn_does_not_prepare_a_redirected_inbox
 test_secondmate_standalone_clone_home_is_trusted off
 test_secondmate_standalone_clone_home_is_trusted on
 test_secondmate_leased_worktree_home_is_trusted
