@@ -1681,7 +1681,7 @@ Cortex loads Claude-compatible hook files with no switch to disable the import, 
 [Cortex verification](verification/cortex.md) owns the live evidence, the Herdr pane-claim behavior, and the unverified items.
 
 abacusai (the Abacus AI CLI) is verified for crewmate and scout launches only; a secondmate is refused because it has no verified primary supervision protocol.
-It runs only on the tmux and Herdr backends, and a home with `config/launch-env-allowlist` is refused, because that file starts the worker under `env -i` and a scrubbed environment once deleted the abacusai login.
+It runs only on the tmux and Herdr backends, and a home with `config/launch-env-allowlist` is refused as a precaution, because that file starts the worker under `env -i`, which is not verified safe for the abacusai login.
 Its busy-state and turn-end hooks reach the worker through a private per-task settings file passed with `--settings`, so no user or project abacusai config is edited, and the launch clears `CLAUDECODE` and every `CLAUDE_CODE_*` variable in the pane.
 It launches untrusted: Firstmate never answers abacusai's workspace-trust dialog, and the spawn fails and closes the pane when that dialog renders.
 `--model` takes the display name abacusai shows on its status line, and the spawn is refused when the status line names any other model, because abacusai silently runs an unknown model name on its default router; abacusai has no effort setting, so `--effort` is recorded and omitted.
