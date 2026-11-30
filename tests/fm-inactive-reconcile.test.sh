@@ -513,7 +513,7 @@ test_busy_child_does_not_starve_later_ledger_outcomes() {
 }
 
 test_stalled_base_reads_respect_ledger_budget() {
-  local id number=0 started
+  local id number=0 started output stalled_pid stalled_state
   make_world several-stalled-bases; bind_secondmate local
   write_child "$MATE" 0-dead 'working: stopped before writing an outcome'
   for id in a-hung b-hung z-ready; do
@@ -528,6 +528,7 @@ printf '%s\n' "$*" >> "${FM_FORGE_LOG:?}"
 case "${3:-}" in
   https://github.com/owner/repo/pull/1|https://github.com/owner/repo/pull/2)
     if [ "$FM_TEST_STALLED_PR" = all ] || [ "$FM_TEST_STALLED_PR" = "${3##*/}" ]; then
+      printf '%s\n' "$$" > "${FM_FORGE_LOG}.pid"
       exec sleep 30
     fi
     exit 1 ;;
@@ -548,16 +549,25 @@ SH
 
   : > "$WORLD/forge.log"
   started=$SECONDS
-  FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=2 \
-    run_reconcile "$MATE" || fail 'a timed-out ledger pass failed the ledger-only poll'
+  # Match the watcher's stdout capture and verify the deadline stops the read
+  # even when it happens inside another bounded command.
+  output=$(FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=2 \
+    run_reconcile "$MATE" 2>/dev/null) || fail 'a timed-out ledger pass failed the ledger-only poll'
   [ "$((SECONDS - started))" -le 3 ] || fail 'the ledger-only poll exceeded its two-second budget'
+  [ -z "$output" ] || fail 'a timed-out ledger pass printed a watcher notice'
   grep -Fq 'pr view https://github.com/owner/repo/pull/2 --json baseRefName' "$WORLD/forge.log" \
     || fail 'the second poll never reached the stalled forge read'
   [ "$(outcome_count "$MATE" reported)" = 1 ] || fail 'a stalled poll reported an unproved ledger child'
   [ "$(outcome_count "$MATE" pending)" = 0 ] || fail 'a stalled poll recorded an unproved ledger child'
+  read -r stalled_pid < "$WORLD/forge.log.pid" || fail 'the stalled forge read did not record its pid'
+  stalled_state=$(ps -o stat= -p "$stalled_pid" 2>/dev/null || true)
+  case "$stalled_state" in ''|Z*) ;; *) fail 'the forge read survived the ledger-only poll' ;; esac
+  [ ! -e "$MATE/state/.meta-b-hung.lock" ] && [ ! -L "$MATE/state/.meta-b-hung.lock" ] \
+    || fail 'the stalled poll stranded its child lock'
 
-  FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=none \
-    run_reconcile "$MATE" || fail 'ledger delivery failed after the stalls ended'
+  output=$(FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=none \
+    run_reconcile "$MATE" 2>/dev/null) || fail 'ledger delivery failed after the stalls ended'
+  [ -z "$output" ] || fail 'successful ledger recovery printed a watcher notice'
   grep -Fq 'child-outcome-z-ready-done' "$MAIN/state/mate.status" 2>/dev/null \
     || fail 'the healthy child was not delivered after the stalls ended'
   for id in a-hung b-hung; do

@@ -85,6 +85,8 @@
 # foreground process group; the perl fallback does it explicitly with setpgid
 # plus a negative pid, and the bash fallback uses monitor mode to give the
 # bounded child its own process group before signaling its negative pid.
+# A runner interrupted by an enclosing bound's TERM also reaps its own
+# process group, so nested bounds do not leave detached commands behind.
 set -u
 
 # Print the PATH path of timeout, else gtimeout, when that path is executable.
@@ -143,7 +145,13 @@ fm_bash_timeout_child() {
   exit "$command_rc"
 }
 
-fm_run_bash_timeout() {
+fm_timeout_cancel_group() { # <pid>
+  local pid=$1
+  kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+fm_run_bash_timeout() (
   local seconds=$1 command_status deadline_status child_pid watchdog_pid command_rc recorded_rc monitor_was_on=0
   shift
   command_status=$(mktemp "${TMPDIR:-/tmp}/fm-bash-timeout-command.XXXXXX" 2>/dev/null) || return 124
@@ -164,6 +172,8 @@ fm_run_bash_timeout() {
   watchdog_pid=$!
   [ "$monitor_was_on" -eq 1 ] || set +m
 
+  trap 'fm_timeout_cancel_group "$child_pid"; fm_timeout_cancel_group "$watchdog_pid"
+    rm -f "$command_status" "$deadline_status"; exit 143' TERM
   if wait "$child_pid" 2>/dev/null; then
     command_rc=0
   else
@@ -180,9 +190,9 @@ fm_run_bash_timeout() {
   fi
   rm -f "$command_status" "$deadline_status" 2>/dev/null || true
   return "$command_rc"
-}
+)
 
-fm_run_external_timeout() {
+fm_run_external_timeout() (
   local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc
   shift 2
   status_file=$(mktemp "${TMPDIR:-/tmp}/fm-timeout-status.XXXXXX" 2>/dev/null) || return 124
@@ -198,12 +208,16 @@ fm_run_external_timeout() {
   fm_timeout_background "$runner" -k 1 "$seconds" bash -c '
     status_file=$1
     shift
+    # The command gets the same group TERM. Let it finish its signal cleanup
+    # before this wrapper exits and the caller reaps the remaining group.
+    trap "exit 143" TERM
     "$@"
     command_rc=$?
     printf "%s\n" "$command_rc" > "$status_file"
     exit "$command_rc"
   ' _ "$status_file" "$@"
   runner_pid=$!
+  trap 'fm_timeout_cancel_group "$runner_pid"; rm -f "$status_file"; exit 143' TERM
   if wait "$runner_pid"; then
     runner_rc=0
   else
@@ -229,7 +243,7 @@ fm_run_external_timeout() {
       ;;
     *) return "$runner_rc" ;;
   esac
-}
+)
 
 fm_run_timed() {  # <seconds> <command...>
   local seconds=$1 timeout_path

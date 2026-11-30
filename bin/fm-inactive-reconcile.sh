@@ -607,22 +607,26 @@ report_child_ledger_locked() { # <id> <meta>
 # record may also need live destination proof. A delivery failure is queued as a
 # notice and never fails the scan.
 ledger_pass() {
-  local meta id lock
+  local meta id
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
     id=$(basename "$meta" .meta)
     valid_id "$id" || continue
     [ "$(meta_field "$meta" kind)" != secondmate ] || continue
-    lock=$(fm_meta_lock_path "$meta") || continue
-    fm_lock_try_acquire "$lock" || continue
-    if [ ! -f "$meta" ] || [ -L "$meta" ] \
-      || [ "$(meta_field "$meta" kind)" = secondmate ]; then
-      fm_lock_release "$lock"
-      continue
+    ledger_child_lock=$(fm_meta_lock_path "$meta") || continue
+    fm_lock_try_acquire "$ledger_child_lock" || continue
+    if [ -f "$meta" ] && [ ! -L "$meta" ] \
+      && [ "$(meta_field "$meta" kind)" != secondmate ]; then
+      report_child_ledger_locked "$id" "$meta" || true
     fi
-    report_child_ledger_locked "$id" "$meta" || true
-    fm_lock_release "$lock"
+    fm_lock_release "$ledger_child_lock"
+    ledger_child_lock=
   done
+}
+
+release_ledger_locks() {
+  [ -z "$ledger_child_lock" ] || fm_lock_release "$ledger_child_lock"
+  fm_lock_release "$SCAN_LOCK"
 }
 
 # The `report <task-id>` entry point: the caller holds the child's meta lock.
@@ -774,14 +778,16 @@ scan_pass() { # <cursor> <after|through> <deadline> <secondmate-id-or-empty>
   done
 }
 
+cadence_is_due() { # <startup>
+  [ "$1" = 1 ] || [ "$(scan_marker_age)" -ge "$FM_INACTIVE_RECONCILE_SECS" ]
+}
+
 scan() {
   local startup=${1:-0} self='' cursor deadline rc=0 marker_rc=0
   mkdir -p "$STATE" "$OUTCOME_DIR" || return 1
   [ ! -L "$OUTCOME_DIR" ] || return 1
   self=$(home_secondmate_id) || marker_rc=$?
-  if [ "$startup" != 1 ] && [ "$(scan_marker_age)" -lt "$FM_INACTIVE_RECONCILE_SECS" ]; then
-    return 0
-  fi
+  cadence_is_due "$startup" || return 0
   cursor=$(scan_marker_cursor)
   valid_id "$cursor" || cursor=''
   write_scan_marker "$cursor" || return 1
@@ -836,6 +842,9 @@ case "$mode" in
     if home_secondmate_id >/dev/null; then
       fm_run_timed "$FM_INACTIVE_RECONCILE_BUDGET_SECS" "$0" _ledger-locked \
         || fm_timed_out "$?" || exit 1
+      # A ledger-only poll can skip starting the cadence worker. It still
+      # rechecks the marker under the scan lock when cadence is due.
+      cadence_is_due "$startup" || exit 0
     fi
     # The scan's own whole-second deadline enforces the budget; this outer
     # process-group kill is only the backstop for a scan wedged outside every
@@ -852,8 +861,11 @@ case "$mode" in
     home_secondmate_id >/dev/null || exit 1
     mkdir -p "$STATE" "$OUTCOME_DIR" || exit 1
     [ ! -L "$OUTCOME_DIR" ] || exit 1
+    # The deadline can interrupt the live read while both locks are held.
+    ledger_child_lock=
+    trap release_ledger_locks EXIT
+    trap 'exit 143' TERM
     fm_lock_acquire_wait "$SCAN_LOCK" || exit 1
-    trap 'fm_lock_release "$SCAN_LOCK"' EXIT
     ledger_pass
     ;;
   _scan-locked)
