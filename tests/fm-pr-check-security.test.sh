@@ -380,15 +380,15 @@ SH
   printf '%s\n' "$dir"
 }
 
-write_task_meta() {
-  local dir=$1 id=${2:-task-a}
+write_task_meta() {  # <dir> [<id>] [<mode>]
+  local dir=$1 id=${2:-task-a} mode=${3:-no-mistakes}
   fm_write_meta "$dir/home/state/$id.meta" \
     "window=firstmate:fm-$id" \
     "endpoint_task_id=$id" \
     "worktree=$dir/wt" \
     "project=$dir/project" \
     "kind=ship" \
-    "mode=no-mistakes"
+    "mode=$mode"
 }
 
 # Gives the case's copy the remotes origin and backup, both served by
@@ -845,11 +845,15 @@ test_secondmate_record_refuses_a_pr_watch() {
 }
 
 # With no forge-reported head (gh cannot supply one), the named head is the
-# worker copy's HEAD, and a HEAD that exists only there is refused.
+# worker copy's HEAD, and a HEAD that exists only there is refused. The record is
+# a direct-PR lane so the no-mistakes readiness guard does not answer first; that
+# guard's own unreadable-read refusal is covered separately below.
 test_unpushed_named_head_refuses_registration() {
   local dir sha
   dir=$(make_case unpushed-named-head)
-  write_task_meta "$dir"
+  fm_write_meta "$dir/home/state/task-a.meta" \
+    "window=firstmate:fm-task-a" "endpoint_task_id=task-a" "worktree=$dir/wt" \
+    "project=$dir/project" "kind=ship" "mode=direct-PR"
   git -C "$dir/wt" commit -q --allow-empty -m 'only in the copy'
   sha=$(git -C "$dir/wt" rev-parse HEAD)
   FM_TEST_GH_HEAD=unavailable run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
@@ -859,6 +863,26 @@ test_unpushed_named_head_refuses_registration() {
   ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "unpushed PR head still recorded pr="
   [ ! -e "$dir/home/state/task-a.check.sh" ] || fail "unpushed PR head still armed a poll"
   pass "fm-pr-check refuses to register a PR whose named head is only in the worker copy"
+}
+
+# A no-mistakes lane whose live head or body cannot be read counts as unverified
+# and refuses registration, matching the merge preflight's fail-closed read. The
+# decision never falls back to a recorded pr_head= that could itself be stale.
+test_no_mistakes_unreadable_live_read_refuses_registration() {
+  local dir
+  dir=$(make_case unreadable-live-read)
+  write_task_meta "$dir"
+  printf 'pr=https://github.com/o/r/pull/4\npr_head=0123456789abcdef0123456789abcdef01234567\n' \
+    >> "$dir/home/state/task-a.meta"
+  FM_TEST_GH_HEAD=unavailable run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "an unreadable live read was registered"
+  grep -Fq 'does not bind head' "$dir/stderr" \
+    || fail "the refusal did not report an unbound readiness: $(cat "$dir/stderr")"
+  grep -Fq 'could not be read' "$dir/stderr" \
+    || fail "the refusal did not name the unreadable live read: $(cat "$dir/stderr")"
+  [ ! -e "$dir/home/state/task-a.check.sh" ] \
+    || fail "an unreadable live read still armed a poll from the recorded head"
+  pass "fm-pr-check refuses registration when a no-mistakes lane's live read is unreadable"
 }
 
 # A direct-PR worker pushes from its own copy: the forge still reports the
@@ -1035,8 +1059,8 @@ test_scan_bounds_the_remote_refresh_by_its_budget() {
   local dir state sha out
   dir=$(make_case scan-refresh-hang)
   state="$dir/home/state"
-  write_task_meta "$dir" task-a
-  write_task_meta "$dir" task-b
+  write_task_meta "$dir" task-a direct-PR
+  write_task_meta "$dir" task-b direct-PR
   add_probe_remotes "$dir"
   sha=$(git -C "$dir/wt" rev-parse HEAD)
   printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/9 checks green' > "$state/task-a.status"
@@ -5766,6 +5790,7 @@ test_invalid_entrypoints_have_zero_side_effects
 test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
+test_no_mistakes_unreadable_live_read_refuses_registration
 test_direct_pr_unpushed_commit_refuses_registration
 test_merge_rerecord_refreshes_before_refusing
 test_scan_records_a_pr_reported_in_a_done_line

@@ -108,6 +108,9 @@ test_unbound_attestation_is_not_awaiting_the_maintainer() {
   local home out short_attested short_head
   home=$(new_home unbound-attestation)
   forge_home "$home"
+  # The lane's own record names the pull request, which is what carries its
+  # delivery posture into the contribution input.
+  printf 'pr=https://github.com/o/r/pull/8\n' >> "$home/state/delivery.meta"
   printf '<!-- no-mistakes-pipeline-attestation:v1 {"head_sha":"%s","steps":[]} -->\n' "$HEAD_B" \
     > "$home/forge/body"
   with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'poll failed on the unbound fixture'
@@ -133,6 +136,7 @@ test_an_unverified_body_never_reads_green_on_the_board() {
   local home out short_head
   home=$(new_home unverified-readiness)
   forge_home "$home"
+  printf 'pr=https://github.com/o/r/pull/8\n' >> "$home/state/delivery.meta"
   # The absence test removes the record first: this body carries no attestation
   # at all, which is the shape a pr=manual or hand-written delivery arrives in.
   printf 'A worker-written pull request body with no pipeline attestation.\n' > "$home/forge/body"
@@ -158,7 +162,9 @@ forge_home() {
   mkdir -p "$home/forge" "$home/root/bin" "$home/wt"
   printf '#!/bin/sh\nexit 0\n' > "$home/root/bin/fm-guard.sh"
   chmod +x "$home/root/bin/fm-guard.sh"
-  printf 'worktree=%s/wt\nkind=ship\n' "$home" > "$home/state/delivery.meta"
+  # A no-mistakes lane whose pipeline writes the pull request body: the only
+  # delivery whose readiness a missing or stale pipeline record can leave unbound.
+  printf 'worktree=%s/wt\nkind=ship\nmode=no-mistakes\n' "$home" > "$home/state/delivery.meta"
   chmod 600 "$home/state/delivery.meta"
   record "$home" delivery 8 open mergeable
   printf '%s\n' "$HEAD_A" > "$home/forge/head"
@@ -178,6 +184,11 @@ set -eu
 case "$*" in
   'pr view '*headRefOid,reviewDecision*)
     jq -n --arg head "$(cat "$FORGE/head")" '{headRefOid:$head,reviewDecision:"APPROVED"}' ;;
+  'pr view '*headRefOid,body*)
+    # Registration reads the live head and body together; the fixture body
+    # attests the head it reports unless a case writes its own.
+    cat "$FORGE/head"
+    cat "$FORGE/body" 2>/dev/null || true ;;
   'pr view '*headRefOid*) cat "$FORGE/head" ;;
   'pr view '*state*) printf 'OPEN\n' ;;
   'api repos/o/r/pulls/8'|'api repos/o/r/pulls/9'|'api repos/o/r/pulls/10')

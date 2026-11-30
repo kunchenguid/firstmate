@@ -369,10 +369,11 @@ if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/d
 fi
 
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
-# The worker-owned PR text binding. A [no-mistakes pr=manual] lane runs the
-# pipeline with --skip pr,ci by design and its worker writes the body, so no
-# pipeline stamp can ever exist there and the guard below must not refuse it.
-PR_TEXT=$(grep '^pr_text=' "$META" | tail -1 | cut -d= -f2- || true)
+# The worker-owned PR text binding, resolved from the record or the project's
+# registered posture. A [no-mistakes pr=manual] lane runs the pipeline with
+# --skip pr,ci by design and its worker writes the body, so no pipeline stamp can
+# ever exist there and the guard below must not refuse it.
+PR_TEXT=$(fm_pr_text_binding "$META")
 PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
 # The gate is asked about the ready report this task's worker was told to give;
 # on a Gerrit change both publishing modes report the same published line.
@@ -392,11 +393,11 @@ esac
 # is the mode whose pull request runs the pipeline, and every ship spawn records
 # its mode, so a lane that never ran the pipeline is not newly blocked here. A
 # pr=manual lane is exempt for the same reason: its pipeline never writes the
-# body, so an absent stamp says nothing about its head. A pull request whose live
-# head could not be read is left to the named-head gate below, which names the
-# unreachable commit rather than reporting an unattributable head here.
-if [ "$PROVIDER" = github ] && [ "$MODE" = no-mistakes ] && [ "$PR_TEXT" != manual ] \
-  && [ -n "$PR_HEAD" ]; then
+# body, so an absent stamp says nothing about its head. A live head or body this
+# home could not read counts as unverified and refuses here, matching the merge
+# preflight's fail-closed read: this decision never falls back to a recorded
+# pr_head= or the worker copy's HEAD, and the scan reads the body again later.
+if [ "$PROVIDER" = github ] && [ "$MODE" = no-mistakes ] && [ "$PR_TEXT" != manual ]; then
   ATTESTATION_RC=0
   fm_dod_nm_attestation_binds "$PR_HEAD" "$PR_BODY" || ATTESTATION_RC=$?
   case "$ATTESTATION_RC" in

@@ -348,6 +348,25 @@ fm_pr_url_parse() {
   FM_PR_NUMBER=${BASH_REMATCH[4]}
 }
 
+# The PR-text binding a task record carries, resolved in one place for every
+# consumer: the recorded pr_text= line, else the project's registered pr=
+# posture, so a record written before that field existed behaves exactly like a
+# new one. Prints "manual" only for a lane whose worker writes the pull request
+# text itself, and nothing otherwise. Deliberately not a pr= line on the record:
+# that prefix is the PR identity block this library parses.
+fm_pr_text_binding() {  # <meta>
+  local meta=$1 binding project
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
+  binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  if [ -z "$binding" ]; then
+    project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+    [ -n "$project" ] || return 0
+    binding=$("$_FM_PR_LIB_ROOT/bin/fm-project-mode.sh" --pr "$(basename "$project")" 2>/dev/null || true)
+  fi
+  [ "$binding" = manual ] || return 0
+  printf 'manual\n'
+}
+
 fm_pr_head_valid() {
   local head=${1-}
   local LC_ALL=C

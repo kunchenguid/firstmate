@@ -775,6 +775,10 @@ STUB
     || fail "promotion's delivery command did not run"
   grep -qx "Delivery contract: mode=no-mistakes pr=manual" "$payload" \
     || fail "the promoted worker did not receive pr=manual in its delivery contract"
+  # The binding is recorded on the promoted task record too, so the readiness and
+  # merge guards exempt this lane instead of refusing a body no pipeline writes.
+  grep -qxF 'pr_text=manual' "$meta" \
+    || fail "the promoted task record did not carry the PR-text binding: $(cat "$meta")"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'Pass `--skip pr,ci` on every `no-mistakes axi run` for this task' "$payload" \
     "the promoted worker was not told to skip the pr and ci steps"
