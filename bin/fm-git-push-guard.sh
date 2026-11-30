@@ -28,7 +28,10 @@
 #        URL form, file:// included, is refused: git percent-decodes a URL
 #        before opening it, so the URL string can name a different directory
 #        than the one git writes to. A path whose `.git` child exists is
-#        refused too, because git opens `<path>/.git` before `<path>`;
+#        refused too, because git opens `<path>/.git` before `<path>`. A
+#        drive-letter path such as `C:/Users/me/.no-mistakes/repos/x.git`
+#        counts as a plain path only under a Windows build of git, the one
+#        build that opens it locally; elsewhere git reads it as ssh;
 #   (g2) the pushing repository's common git directory carries that stamp,
 #        allowing a gate daemon that inherited a pane's environment to publish.
 # Every other destination is refused, including origin, a fork, and network
@@ -96,6 +99,15 @@ is_gate_dir() {  # <path>
   [ -n "$1" ] && [ -d "$1" ] && [ -f "$1/$GATE_STAMP" ]
 }
 
+# A Windows build of git reports its exec path with a drive letter, the same
+# build that treats a drive-letter destination as local rather than as ssh.
+is_windows_git() {
+  case "$(git --exec-path 2>/dev/null)" in
+    [A-Za-z]:/*|[A-Za-z]:\\*) return 0 ;;
+  esac
+  return 1
+}
+
 guard_gate_push() {  # <remote-url>
   local url=$1 common dest resolved
   # A gate may publish from its bare repository or a linked worktree.
@@ -106,9 +118,13 @@ guard_gate_push() {  # <remote-url>
   fi
   # Git passes the resolved destination, not just a configured remote name.
   # Only a plain path reaches git's repository lookup byte for byte; any URL
-  # (file:// included) is decoded first, so it is never checked here.
+  # (file:// included) is decoded first, so it is never checked here. A
+  # drive-letter path (C:/... or C:\...) is a plain path only to a Windows
+  # build of git; every other build reads it as the ssh form <host>:<path>.
   dest=$url
   case "$dest" in
+    [A-Za-z]://*) dest= ;;
+    [A-Za-z]:/*|[A-Za-z]:\\*) is_windows_git || dest= ;;
     *:*) dest= ;;
   esac
   if [ -n "$dest" ] && [ ! -e "$dest/.git" ]; then

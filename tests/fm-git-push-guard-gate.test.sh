@@ -278,6 +278,50 @@ test_direct_guard_calls() {
   pass "gate guard: https and ssh fork URLs are refused"
 }
 
+test_a_drive_letter_gate_path_is_local_only_to_windows_git() {
+  local guard dir stub real gate url
+  guard="$TMP_ROOT/drive-guard"
+  "$GUARD" write-gate "$guard" || fail "write-gate failed"
+  dir="$TMP_ROOT/drive"
+  gate='C:/Users/me/.no-mistakes/repos/project.git'
+  mkdir -p "$dir"
+  make_gate "$dir/$gate"
+  git init -q --bare "$dir/C:/Users/me/plain.git"
+  # A Windows build of git reports a drive-letter exec path; this stub stands
+  # in for that build and passes every other command to the real git.
+  real=$(command -v git)
+  stub="$TMP_ROOT/windows-git"
+  mkdir -p "$stub"
+  cat >"$stub/git" <<EOF
+#!/usr/bin/env bash
+if [ "\$#" -eq 1 ] && [ "\$1" = --exec-path ]; then
+  printf '%s\n' 'C:/Program Files/Git/mingw64/libexec/git-core'
+  exit 0
+fi
+exec "$real" "\$@"
+EOF
+  chmod +x "$stub/git"
+  drive_push() {  # <path-prefix> <url>: sets PUSH_OUT and PUSH_RC
+    PUSH_OUT=$(cd "$dir" && printf 'HEAD 1 refs/heads/fm/up-t1 0\n' \
+      | GIT_CEILING_DIRECTORIES="$TMP_ROOT" PATH="$1$PATH" "$GUARD" "$guard" "$2" "$2" 2>&1)
+    PUSH_RC=$?
+  }
+  drive_push "$stub:" "$gate"
+  [ "$PUSH_RC" -eq 0 ] || fail "Windows git: the stamped drive-letter gate was refused: $PUSH_OUT"
+  # Off Windows, git reads C:/... as ssh to a host named C, so it is no path.
+  drive_push "" "$gate"
+  [ "$PUSH_RC" -ne 0 ] || fail "non-Windows git: a drive-letter destination was accepted"
+  assert_contains "$PUSH_OUT" "not a no-mistakes gate" "non-Windows git: the drive-letter refusal did not name the gate rule"
+  for url in "file://$gate" "file:///$gate" "gatehost:$gate" "gatehost:/srv/project.git" \
+    "ssh://gatehost/$gate" "C://gatehost/project.git" "CC:/Users/me/.no-mistakes/repos/project.git" \
+    "C:Users/me/.no-mistakes/repos/project.git" "C:/Users/me/plain.git"; do
+    drive_push "$stub:" "$url"
+    [ "$PUSH_RC" -ne 0 ] || fail "Windows git: $url was accepted"
+    assert_contains "$PUSH_OUT" "not a no-mistakes gate" "Windows git: $url was refused without naming the gate rule"
+  done
+  pass "gate guard: a stamped drive-letter gate passes under Windows git only, and URL and host:path forms stay refused"
+}
+
 test_spawn_installs_only_the_selected_ship_policy() {
   local mode keep harness forge forge_words gated name dir home project pool fakebin id out rc log prefix
   for name in gated-codex gated-keep-codex gated-claude gated-forgejo gerrit gerrit-keep direct direct-keep local; do
@@ -426,5 +470,6 @@ fm_test_run \
   test_gate_publication_passes \
   test_repository_pre_push_still_chains \
   test_direct_guard_calls \
+  test_a_drive_letter_gate_path_is_local_only_to_windows_git \
   test_spawn_installs_only_the_selected_ship_policy \
   test_promotion_installs_the_gate_policy_or_refuses
