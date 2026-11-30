@@ -76,6 +76,7 @@ omp's replacement follows its own generation-owner contract in `.omp/extensions/
 
 - It retires the predecessor arm at replacement shutdown instead of retaining it across the handoff.
 - It reports no shutdown reason, so every shutdown with a pending actionable close persists the handoff for the next owning `session_start` to replay.
+- A `session_shutdown` that the same session keeps running past is renewed by the next turn or arm request while this process owns the fleet lock, rather than refused as shutting down.
 
 ### Cursor stop hook
 

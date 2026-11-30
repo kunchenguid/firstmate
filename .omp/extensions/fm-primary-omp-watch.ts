@@ -46,6 +46,13 @@
 // handoff carries actionable closes that were still pending delivery; its
 // durable state lives at state/extensions/omp-primary-watch/session-replacement-actionable.json.
 // Stale callbacks from a prior generation are no-ops against the active replacement.
+// A session_shutdown with no following session_start is not necessarily the
+// end: omp can keep the same session taking turns. While the stopped generation
+// is still the active one and this process owns the fleet lock, the next turn
+// or arm request (tool or command) renews it with a fresh generation and arms
+// it exactly as session_start does, replaying any persisted handoff. The
+// stopped generation itself never revives, so a genuine shutdown (a replaced
+// binding, a lost lock, process exit) cannot arm through it.
 //
 // Delivery versus consumption (stated once here):
 // A main follow-up is delivered once omp accepts it (sendUserMessage returns).
@@ -1106,8 +1113,29 @@ export default function (pi: ExtensionAPI) {
     return result;
   }
 
+  // omp reports no shutdown reason, so a session_shutdown with no following
+  // session_start can be an in-place transition after which this same session
+  // keeps taking turns. The stopped generation never revives, but while it is
+  // still the active one and this process owns the fleet lock, the next turn
+  // or arm request renews it like session_start would. A generation another
+  // binding already replaced, and a process that no longer owns the lock,
+  // stay refused.
+  function reviveAfterInPlaceShutdown(): boolean {
+    if (!generation.stopping || activeGeneration !== generation) return false;
+    if (lockOwnership() !== "owned") return false;
+    generation = createGeneration();
+    activateGeneration(generation);
+    return true;
+  }
+
+  function armFromRequest(): ArmResult {
+    reviveAfterInPlaceShutdown();
+    return activateOwnedWatch(generation);
+  }
+
   pi.on?.("before_agent_start", (event) => {
     consumeWake(generation, String((event as { prompt?: unknown })?.prompt ?? ""));
+    if (reviveAfterInPlaceShutdown()) activateOwnedWatch(generation);
   });
   pi.on?.("message_start", (event) => {
     const message = (event as { message?: { role?: unknown; content?: unknown } })?.message;
@@ -1133,7 +1161,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand?.("fm-watch-arm-omp", {
     description: "Arm firstmate watcher supervision through the omp extension instead of foreground bash.",
     handler: async (_args, ctx) => {
-      const result = activateOwnedWatch(generation);
+      const result = armFromRequest();
       ctx?.ui?.notify?.(result.message, result.ok ? "info" : "warning");
     },
   });
@@ -1148,7 +1176,7 @@ export default function (pi: ExtensionAPI) {
     ],
     parameters: Type.Object({}),
     execute: async () => {
-      const result = activateOwnedWatch(generation);
+      const result = armFromRequest();
       return {
         content: [{ type: "text", text: result.message }],
         details: result,
