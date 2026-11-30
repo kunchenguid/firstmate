@@ -212,6 +212,7 @@ when "$H" arm fire --interval 0.1 --condition false --action "$ACT" "$ACTLOG" >/
   || fail "arming after the second handled fire must succeed"
 # Registered and not yet started, with a fired marker and only handled outcomes.
 date +%s > "$H/state/when/when-fire.fired"
+touch -t 202001010000 "$H/state/when/when-fire.fired"
 assert_arm_refused "$H" fire "still registered"
 assert_present "$H/state/procevent/when-fire.source" "the refused arm keeps the registration"
 when "$H" retire fire >/dev/null
@@ -253,6 +254,7 @@ pe "$H" handled when-sib.other 1 >/dev/null
 when "$H" arm sib --interval 0.1 --condition false --action "$ACT" "$TMP_ROOT/sib-act" >/dev/null
 # when-sib claimed a fire and lost its registration before any capture.
 date +%s > "$H/state/when/when-sib.fired"
+touch -t 202001010000 "$H/state/when/when-sib.fired"
 pe "$H" retire when-sib >/dev/null
 assert_arm_refused "$H" sib "another watch's outcome"
 assert_present "$H/state/when/when-sib.fired" "the refused arm keeps the fired marker"
