@@ -706,7 +706,7 @@ test_park_refuses_a_job_wait_behind_supervisor_lines() {
     case "$variant" in
       done) printf 'paused [wait=job] [at=1]: own job\ndone [at=2]: PR %s\n' "$GH_URL" ;;
       own-resolved) printf 'paused [wait=job] [at=1]: own job\nresolved: finished\n' ;;
-      other-blocked) printf 'paused [wait=job] [at=1]: own job\nblocked [key=x]: stuck\ndone [at=2]: PR %s\n' "$GH_URL" ;;
+      other-blocked) printf 'paused [wait=job] [at=1]: own job\nblocked [key=x]: stuck\n' ;;
     esac > "$w/state/lane.status"
     rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
     [ "$rc" = 0 ] || fail "job-end-$variant: exit $rc: $out"

@@ -1305,7 +1305,8 @@ arm_pause_ceiling() {  # <home-dir>
 until_watch() {  # <dir> <cadence> -> pid in UNTIL_PID
   local dir=$1
   PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW=test:fm-until FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
-    FM_FAKE_CREW_STATE='state: unknown · source: none · no current-state source available' \
+    FM_FAKE_CREW_STATE=${UNTIL_CREW_STATE:-'state: unknown · source: none · no current-state source available'} \
+    FM_FAKE_TMUX_CURRENT_COMMAND=${UNTIL_AGENT_CMD:-} \
     FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
     FM_PAUSE_RESURFACE_SECS="$2" FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$dir/watch.out" 2>&1 &
@@ -1404,7 +1405,8 @@ test_pending_park_record_still_rechecks_an_overdue_declared_wait() {
   dir=$(paused_until_fixture until-pending-park "$(( $(date +%s) - 30 ))" 60); state="$dir/state"
   printf 'window=%s\nkind=ship\n' test:fm-until > "$state/until.meta"
   printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=1\npending=1\n' > "$state/until.review-park"
-  until_watch "$dir" 999
+  printf '%s' "$(hash_text 'idle, waiting for the reset')" > "$state/.stale-$(watch_window_key test:fm-until)"
+  UNTIL_CREW_STATE='state: paused · source: review-park · parked on review' UNTIL_AGENT_CMD=claude until_watch "$dir" 999
   wait_for_exit "$UNTIL_PID" 100 || { reap "$UNTIL_PID"; fail "a pending park record hid an overdue declared wait"; }
   grep -F 'stale: test:fm-until' "$dir/watch.out" >/dev/null || fail "the overdue recheck did not print a stale wake: $(cat "$dir/watch.out")"
   grep -F 'declared clearing time has passed' "$dir/watch.out" >/dev/null \
@@ -1417,7 +1419,7 @@ test_confirmed_park_record_keeps_an_overdue_declared_wait_quiet() {
   dir=$(paused_until_fixture until-confirmed-park "$(( $(date +%s) - 30 ))" 60); state="$dir/state"
   printf 'window=%s\nkind=ship\n' test:fm-until > "$state/until.meta"
   printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=1\n' > "$state/until.review-park"
-  until_watch "$dir" 999
+  UNTIL_CREW_STATE='state: paused · source: review-park · parked on review' UNTIL_AGENT_CMD=zsh until_watch "$dir" 999
   if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
     reap "$UNTIL_PID"; fail "a confirmed park record did not keep the watcher polling: $(cat "$dir/watch.out")"
   fi
