@@ -699,7 +699,7 @@ test_park_refuses_a_job_wait_behind_supervisor_lines() {
     [ ! -e "$w/control.log" ] || fail "job-$variant: the agent was stopped"
     [ ! -e "$w/state/lane.review-park" ] || fail "job-$variant: a park record was written"
   done
-  for variant in done own-resolved other-blocked; do
+  for variant in "done" own-resolved other-blocked; do
     w=$(make_world "park-job-end-$variant" "$GH_URL")
     gh_fixture "$w/gh.1.json"
     printf 'state: done · source: run-step · pipeline done\n' > "$w/crew-state"
