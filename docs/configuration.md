@@ -1083,7 +1083,7 @@ It is off by default: without the flag, `bin/fm-pr-check.sh` publishes the line 
 With the flag present and a `no-mistakes` task, registration still records the PR and arms the merge poll, but publishes the line only when the last `done` line in the child's status reports `PR <url> checks green` for that same PR, with any text around it.
 A registration made earlier publishes nothing, and registering again after the green report publishes the line.
 The `direct-PR` and `local-only` modes and Gerrit changes are unaffected.
-The child's own `done` line still reaches the parent through `bin/fm-inactive-reconcile.sh`.
+The child's own `done` line follows the separate [parent-channel ledger delivery rules](secondmate-parent-channel.md#the-design).
 The flag is a home-local preference and is not inherited by secondmate homes; [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) owns the mechanics.
 
 ## Task status archive (config/status-archive)
@@ -1320,7 +1320,8 @@ Without it, every fresh ship or scout worktree on a project with an origin remot
 
 With it present, a fresh local-only ship, or a scout spawned without `--base-branch`, starts from the primary checkout's `<default>` when that branch strictly contains origin's tip.
 A local-only project lands work there through `bin/fm-merge-local.sh` and never pushes, so `origin/<default>` stays at the last push, and a fresh task would otherwise start behind work already landed and load the project's instruction files from that stale tree.
-A no-mistakes or direct-PR ship and any task with a named base branch still start from origin's tip, because that work is delivered against origin.
+A no-mistakes or direct-PR ship and any task with a named base branch still start from origin's tip.
+For a PR-based task, see the [delivery destination rules](architecture.md#delivery-modes-are-explicit-per-task).
 When the primary checkout's `<default>` and origin's have diverged, the spawn prints a note and starts from origin's tip.
 A project without an origin remote is unaffected, and a relaunch never changes the base a task already has.
 

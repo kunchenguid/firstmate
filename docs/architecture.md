@@ -94,8 +94,11 @@ A remote route is probed read-only across its host-local boundary and is never r
 Each automatic relaunch surfaces as exactly one `check` wake plus a durable line in `state/.secondmate-relaunch-<id>`, and a mate that exceeds `FM_SECONDMATE_LIVENESS_MAX_ATTEMPTS` ledgered attempts inside `FM_SECONDMATE_LIVENESS_WINDOW_SECS` is parked behind a bound marker and escalated once until a live probe rearms it with a full attempt budget.
 `tests/fm-wake-queue.test.sh` pins the no-progress notification, drain-progress reset, declared-pause exclusion, active-turn deferral, proven-idle child-first ring, busy and unknown parent-alarm paths, genuine stall after a ring, idempotence, quiet-queue, and byte-for-byte foreign-row preservation guarantees.
 When a canonical validated task PR poll returns exactly `merged`, the watcher routes it through the shared merge-outcome emitter before retiring the poll.
-A repository template update or a control relaunch leaves an armed poll valid, and the watcher runs the current repository poll with that validated registration rather than state-file code; [`bin/fm-pr-lib.sh`](../bin/fm-pr-lib.sh)'s header owns the authentication mechanics.
-A legacy poll armed on a persistent `kind=secondmate` record is residue from a child's relayed PR: the watcher retires it without a merge outcome, notification marker, or wake, leaving the mate's lifecycle intact; `bin/fm-pr-check.sh` refuses new polls on such records.
+A repository template update or a control relaunch preserves the registration's identity, and the watcher runs the current repository poll with that registration rather than state-file code.
+[`bin/fm-pr-lib.sh`](../bin/fm-pr-lib.sh)'s header owns registration authentication, and task polling remains subject to the [destination contract](#delivery-modes-are-explicit-per-task).
+A legacy poll armed on a persistent `kind=secondmate` record is residue from a child's relayed PR.
+The watcher reads only merge state for that poll, needs no destination metadata, and retires it after merge without a merge outcome, notification marker, wake, or change to the mate's lifecycle.
+`bin/fm-pr-check.sh` refuses to arm a new poll on a persistent secondmate record.
 [`bin/fm-merge-outcome-lib.sh`](../bin/fm-merge-outcome-lib.sh)'s header owns role routing, PR-specific wake identity, marker-locked normal deduplication, and the at-least-once ordering that prefers a rare duplicate over silence.
 After successful outcome publication, the watcher immediately delivers the emitter's local actionable poll row and publishes a private retirement receipt bound to the poll's registration, bytes, file identities, metadata, provider, URL, and task ID.
 The retirement receipt makes poll cleanup safely retryable across restarts: fixed-path recovery revalidates the same evidence, removes the runnable check first, removes its registration and data sidecars, removes the receipt last, and preserves task metadata including `pr=` and `pr_head=`.
@@ -449,11 +452,10 @@ Relaunch preserves the pinned destination across default-branch changes and refu
 Registration, ship PR readiness, task merge polling, and teardown's merged-PR proof require a live forge destination that matches the task's pin.
 The merge helper rechecks the destination before submitting the merge request to the forge.
 These checks require valid destination proof in addition to the existing head and delivery checks.
-For legacy delivery tasks without destination proof, follow the recovery instructions emitted by `bin/fm-pr-check.sh` rather than inferring a base from the current PR or repository default.
+If the live base differs, retarget the PR to the authorized branch or register the correct PR.
+If the expected base is missing or invalid, follow the recovery instructions emitted by `bin/fm-pr-check.sh` and use only the original authorization recorded in the task's launch or brief evidence.
 An armed delivery poll can send one local recovery wake per registration for missing or invalid destination metadata, a valid live base that differs from the pin, or [missing `jq` on a GitLab watch](configuration.md#forge-selection-dataprojectsmd-forge-token).
 An unreadable initial PR record or an absent or invalid base in that record leaves the poll silent.
-Secondmates cannot arm new merge polls.
-A legacy poll on a persistent secondmate reads merge state only and retires silently after merge, without a task outcome, destination metadata, or changes to its lifecycle records.
 [`tests/fm-pr-check-security.test.sh`](../tests/fm-pr-check-security.test.sh) covers destination refusals and [`tests/fm-control-relaunch.test.sh`](../tests/fm-control-relaunch.test.sh) covers preservation and corrupt-state refusal on relaunch.
 A task's linked issue is likewise a per-task choice that firstmate states and never infers: `bin/fm-brief.sh --closes` records it as a `closes=<n>` token on the Delivery contract line, `bin/fm-spawn.sh --closes` must agree and records `closes=` in task meta for relaunch, and `bin/fm-promote.sh --closes` takes it for a promoted scout.
 Only a no-mistakes ship takes it: the generated brief then tells the worker to pass `--closes <n>` on every `no-mistakes axi run` that starts a run, and under `pr=manual`, where the `pr` step is skipped and the pipeline refuses `--closes`, to write only a plain `Closes #<n>` line into the PR body.

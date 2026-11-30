@@ -6,7 +6,7 @@
 # on GitLab (the readable trace of a merge train dropping the merge request) -
 # one wake per head/pipeline transition naming the failed jobs, the forge's
 # failure reasons, and the pipeline or check URL, so the worker can be steered
-# to fix it; the merged wake itself is unchanged.
+# to fix it. See bin/fm-pr-poll.sh for the destination requirement on wakes.
 # Refuses when bin/fm-dod-lib.sh will not accept the named head as reachable
 # outside the worker's disposable copy; in no-mistakes mode a forge-reported
 # head is that named head and is already stored on the forge. Registration is
@@ -625,10 +625,9 @@ fi
 # PR registered while its checks are pending or failing publishes no ready
 # line. The report is read with the same test bin/fm-crew-state.sh uses, so
 # text around `PR <url> checks green` does not withhold the line.
-# The child's later done line still reaches the parent through
-# bin/fm-inactive-reconcile.sh, and registering again after the report
-# publishes this line. Only the last done line counts, so a later done that
-# does not report green withdraws an earlier one.
+# bin/fm-inactive-reconcile.sh handles the child's later done report separately,
+# and registering again after the report publishes this line. Only the last
+# done line counts, so a later done without a green report withdraws it.
 fm_pr_check_ready_line_waits_for_green() {
   local note
   [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/ready-after-green" ] || return 1
@@ -648,8 +647,8 @@ fm_pr_check_ready_line_waits_for_green() {
 # reaches the parent whether or not the mate model appends anything
 # (bin/fm-parent-channel-lib.sh). A main home has no channel and this is a
 # silent no-op there. The poll is armed either way; a channel that cannot be
-# written is reported as actionable, and bin/fm-inactive-reconcile.sh still
-# delivers the child's own ready line on the next supervision poll.
+# written is reported as actionable; bin/fm-inactive-reconcile.sh handles
+# separate delivery of the child's own ready report.
 READY_LINE="done [key=child-pr-$ID]: child $ID PR ready: $URL"
 PR_MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 PR_YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)

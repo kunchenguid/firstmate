@@ -18,10 +18,11 @@
 # pointer, without consulting fm-crew-state.sh. The first ship done: report
 # requires bin/fm-dod-lib.sh to accept the claim. If the attached pr=
 # differs from the URL in that proof, the publisher checks its destination
-# separately. A pending ship readiness retry rechecks the saved destination
-# even after the worker copy is gone. The cadence path uses
-# fm-crew-state.sh, which applies the same gate: a no-mistakes
-# pre-validation `done: {summary}` still reads done (the pipeline handoff),
+# separately. A pending ship readiness retry rechecks the live destination of
+# the PR in the ready note even when pr= is empty, and of any different saved
+# attachment. It reuses the accepted head proof, so the worker copy may be
+# gone. The cadence path uses fm-crew-state.sh, which applies the same gate:
+# a no-mistakes pre-validation `done: {summary}` still reads done (the pipeline handoff),
 # while a CI-ready or direct-PR/local-only done whose head lives only in the
 # disposable copy reads blocked and is not a terminal inactive outcome.
 # Neither path refreshes remote-tracking refs before that gate: it runs under

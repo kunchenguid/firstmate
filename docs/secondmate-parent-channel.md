@@ -33,7 +33,7 @@ Every captain-facing outcome that leaves durable evidence in the mate home is pu
 | An outcome that exists only in the mate's reasoning | none | the charter and the `AGENTS.md` carve-outs only |
 
 Ledger delivery reads task files and invokes the [shared ship readiness gate](architecture.md#delivery-modes-are-explicit-per-task) before publishing ship PR readiness.
-The [ledger publisher](../bin/fm-inactive-reconcile.sh) owns how it proves the attached PR, including retries of a pending report.
+The [ledger publisher](../bin/fm-inactive-reconcile.sh) owns destination proof for the ready note and any separate PR attachment, including retries of a pending report.
 The ledger pass runs under its own scan budget before the cadence scan, and each live destination read also has a per-read bound.
 If a stalled read exhausts the ledger budget, the poll proceeds to the cadence scan and later ledger reports can wait for forge recovery.
 It calls no harness or current-state reader, so delivery is independent of the harness and runtime backend.
@@ -56,7 +56,8 @@ A missed-reply escalation includes the complete first sighting path and line num
 ## Regression coverage
 
 `tests/fm-inactive-reconcile.test.sh` covers the ledger delivery against real ledgers with no harness: immediate done and failed delivery with note, PR, mode, posture, and report pointer, once-only delivery across polls, a ship `done:` withheld while its named head exists only in the worker copy, a line still being appended, later routine status prose not minting a fresh parent event because the inactive receipt identity binds structured fields only, the remote route, the yield of the inactive path to a terminal ledger, and the real watcher poll driving it.
-The suite covers refusing a wrong-base PR attachment and retrying a pending report after worktree removal once the saved PR again targets the expected base.
+The suite covers refusing a wrong-base PR in the ready note or a separate attachment, including a pending GitLab report with no attachment.
+It also checks that delivery can resume after worktree removal once the destination matches again.
 It checks that stalled destination reads withhold readiness within the ledger budget, a due cadence scan still runs, and ledger delivery resumes after the stalls end.
 `tests/fm-captain-hold-lifecycle.test.sh` covers a mate home publishing a hold, its answer, and a distinct occurrence on re-hold, and a main home publishing nothing.
 `tests/fm-pr-merge.test.sh` covers the PR-ready line at registration and the merge outcome's upward report.
