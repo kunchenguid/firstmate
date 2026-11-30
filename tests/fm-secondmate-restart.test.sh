@@ -688,7 +688,7 @@ test_remote_droid_restart_is_refused_locally() {
   unset FM_FAKE_ANSWER_STATUS
 
   expect_code 3 "$rc" "a remote Droid restart must be refused, never claimed"$'\n'"$out"
-  assert_contains "$out" "unreached: sm2: a remote Droid secondmate restart is not yet live-verified" \
+  assert_contains "$out" "unreached: sm2: remote Droid secondmates are not supported yet" \
     "the refusal must name why the remote Droid mate was not restarted"
   assert_contains "$out" "summary: 0 of 1 restarted, 0 nudged, 1 unreached" \
     "a refused remote Droid mate must be counted as unreached"

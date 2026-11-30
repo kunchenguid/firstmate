@@ -287,7 +287,7 @@ while [ "$i" -lt "${#IDS[@]}" ]; do
     # The host's relaunch refuses Droid, and remote Droid recovery is not yet
     # live-verified, so refuse it here before any request crosses the transport.
     if [ "${HARNESS[i]}" = droid ]; then
-      report_unreached "$id" "a remote Droid secondmate restart is not yet live-verified, so its host was not contacted; restart it on its host by hand"
+      report_unreached "$id" "remote Droid secondmates are not supported yet, so its host was not contacted; change its secondmate harness pin to a supported harness"
       PLAN[i]="done"
       i=$((i + 1))
       continue
@@ -303,7 +303,7 @@ while [ "$i" -lt "${#IDS[@]}" ]; do
       continue
     fi
     case "${EFFORT[i]}" in
-      ''|low|medium|high|xhigh|max|ultra|dynamic) ;;
+      ''|low|medium|high|xhigh|max|ultra) ;;
       *) EFFORT[i]="" ;;
     esac
     if [ "${EFFORT[i]}" = ultra ] && ! "$SCRIPT_DIR/fm-harness.sh" validate-native-effort "${HARNESS[i]}" "${MODEL[i]}" "${EFFORT[i]}"; then
