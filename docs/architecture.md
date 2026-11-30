@@ -440,7 +440,8 @@ Firstmate passes the binding unchanged to `bin/fm-brief.sh --forge` and never in
 `bin/fm-project-mode.sh` remains the one registry parser for the mechanical consumers that have no task in hand: fleet sync's `local-only` skip and home seeding's refusal and no-mistakes initialization.
 The registry's optional `branch=<prefix>` annotation overrides a project's ship-branch prefix (default `fm/`) the same way: firstmate resolves it via `bin/fm-project-mode.sh --branch-prefix` at intake and passes it explicitly to `bin/fm-brief.sh --branch-prefix`, which never reads the registry itself; each script's own header owns its side of that contract.
 A task's base branch is a per-task choice with no registry entry: `bin/fm-brief.sh --base-branch` records it in the brief, a fresh spawn passed the same `--base-branch` resets the task's copy to `origin/<base>` and records `base_branch=` in task meta, and the worker's pull request targets that branch; review, cleanup, and promotion read the recorded value instead of the default branch.
-For publishing ships and scouts starting from origin, spawn pins the named base or refreshed origin default as the task's expected PR destination and includes it in the ship's launch brief.
+For publishing ships and scouts with a configured publication remote, spawn pins the named base or that remote's current default branch as the task's expected PR destination and includes it in the ship's launch brief.
+The [publication target rules](configuration.md#firstmate-role-configfirstmate-role) select that remote.
 Local-only and external-review tasks do not use this destination check.
 Relaunch preserves the pinned destination across default-branch changes and refuses corrupt `expected_base` metadata.
 [`bin/fm-pr-lib.sh`](../bin/fm-pr-lib.sh)'s `fm_pr_expected_base` owns destination metadata validation, including the legacy explicit `base_branch` fallback.
@@ -449,8 +450,7 @@ Missing, unreadable, invalid, or inconsistent destination proof prevents those c
 For legacy delivery tasks without destination proof, follow the recovery instructions emitted by `bin/fm-pr-check.sh` rather than inferring a base from the current PR or repository default.
 An armed delivery poll emits one local recovery wake if task-owned destination metadata is invalid, the live base differs from it, or a GitLab poll cannot prove the destination because `jq` is missing.
 For missing-`jq` recovery, follow the [GitLab watch recovery steps](gitlab-merge-watch.md#a-missing-cli-produces-no-wake-never-a-false-merge).
-A secondmate ledger delivery refused for unavailable task-owned destination metadata independently publishes one `blocked` parent notice.
-Successful re-registration resets both notices.
+Successful re-registration resets the local recovery notice.
 Secondmates cannot arm new merge polls.
 A legacy poll on a persistent secondmate reads merge state only and retires silently after merge, without a task outcome, destination metadata, or changes to its lifecycle records.
 [`tests/fm-pr-check-security.test.sh`](../tests/fm-pr-check-security.test.sh) covers destination refusals and [`tests/fm-control-relaunch.test.sh`](../tests/fm-control-relaunch.test.sh) covers preservation and corrupt-state refusal on relaunch.

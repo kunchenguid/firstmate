@@ -1032,7 +1032,6 @@ MODE_SET=0
 YOLO_SET=0
 BRANCH_PREFIX_SET=0
 BASE_BRANCH=
-SPAWN_EXPECTED_BASE=
 BASE_BRANCH_SET=0
 UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
@@ -4889,7 +4888,6 @@ freshen_spawn_worktree_base() { # <worktree> <base-branch> <project> <mode>; 2 w
     echo "error: pooled worktree '$worktree' is at '${actual:-unknown}', not current '$target' ('$expected'); refusing to launch" >&2
     return 1
   fi
-  SPAWN_EXPECTED_BASE=$default
 }
 
 herdr_projection_meta_field_exact() { # <meta> <key>
@@ -7370,16 +7368,21 @@ fi
 META_WINDOW=$T
 [ "$BACKEND" = orca ] && META_WINDOW=$W
 [ "$BACKEND" = t3code ] && META_WINDOW=$W
-# Pin the destination from the same refreshed origin HEAD used to plant this
-# task, never from its later PR. Relaunch preserves it across default changes.
 EXPECTED_BASE=
 if { [ "$KIND" = ship ] || [ "$KIND" = scout ]; } && [ "$MODE" != local-only ] && [ "$EXTERNAL_REVIEW" = 0 ]; then
   if [ "$RELAUNCH" -eq 1 ]; then
     EXPECTED_BASE=$(fm_pr_expected_base "$RELAUNCH_META" 2>/dev/null || true)
   elif [ -n "$BASE_BRANCH" ]; then
     EXPECTED_BASE=$BASE_BRANCH
-  else
-    EXPECTED_BASE=$SPAWN_EXPECTED_BASE
+  elif publication_remote=$(fm_role_publication_remote "$PROJ_ABS"); then
+    if ! publication_head=$(fm_run_timed 10 git -C "$PROJ_ABS" ls-remote --symref -- "$publication_remote" HEAD </dev/null) \
+      || ! EXPECTED_BASE=$(printf '%s\n' "$publication_head" | awk -F '\t' '
+        $2 == "HEAD" && /^ref: refs\/heads\// { base=substr($1,17); n++ }
+        END { if (n == 1 && base != "") print base; else exit 1 }') \
+      || ! git check-ref-format "refs/heads/$EXPECTED_BASE" >/dev/null 2>&1; then
+      echo "error: could not determine the default branch of publication remote '$publication_remote' for $ID" >&2
+      exit 1
+    fi
   fi
   if [ -n "$EXPECTED_BASE" ] && [ "$KIND" = ship ]; then
     git check-ref-format "refs/heads/$EXPECTED_BASE" >/dev/null 2>&1 || exit 1

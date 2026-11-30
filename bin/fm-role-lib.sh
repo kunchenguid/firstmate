@@ -221,30 +221,32 @@ fm_role_git_common_dir() {
   (CDPATH='' cd -- "$common" 2>/dev/null && pwd -P) || printf '%s\n' "$common"
 }
 
-# fm_role_publication_target <git-dir> - the repository a default publication
-# (gh pr/issue, a no-mistakes PR) would reach: the first remote whose
-# remote.<name>.gh-resolved is base, otherwise the first configured upstream,
-# github, or origin, normalized to host/owner/repo or path:<abs>. Empty when
-# the selected remote is unreadable or the repo has no such remote. Resolution
-# is entirely offline.
-fm_role_publication_target() {
-  local dir=$1 remote remotes url=
-  remotes=$(git -C "$dir" remote 2>/dev/null) || return 0
+# fm_role_publication_remote <git-dir> - select the default publication remote offline.
+fm_role_publication_remote() {
+  local dir=$1 remote remotes url
+  remotes=$(git -C "$dir" remote 2>/dev/null) || return 1
   while IFS= read -r remote; do
     [ -n "$remote" ] || continue
     if [ "$(git -C "$dir" config --get "remote.$remote.gh-resolved" 2>/dev/null)" = base ]; then
-      url=$(git -C "$dir" remote get-url "$remote" 2>/dev/null) || return 0
-      fm_role_remote_identity "$url" "$dir"
+      printf '%s\n' "$remote"
       return
     fi
   done <<< "$remotes"
   for remote in upstream github origin; do
     if url=$(git -C "$dir" remote get-url "$remote" 2>/dev/null) && [ -n "$url" ]; then
-      break
+      printf '%s\n' "$remote"
+      return
     fi
-    url=
   done
-  [ -n "$url" ] || return 0
+  return 1
+}
+
+# fm_role_publication_target <git-dir> - normalize the configured publication
+# remote to host/owner/repo or path:<abs>, or return empty if unreadable.
+fm_role_publication_target() {
+  local dir=$1 remote url
+  remote=$(fm_role_publication_remote "$dir") || return 0
+  url=$(git -C "$dir" remote get-url "$remote" 2>/dev/null) || return 0
   fm_role_remote_identity "$url" "$dir"
 }
 

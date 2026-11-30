@@ -39,26 +39,20 @@
 # does before it removes the child's record; it exits 0 when the line is
 # delivered or nothing is owed, and non-zero when the parent channel could not
 # be written, so teardown refuses instead of discarding an undelivered outcome.
-# Ledger delivery keeps its own durable cursor, independent of the cadence
-# marker, so a scan interrupted by several stalled readiness reads resumes
-# after its last visited child on the next poll.
 # The cadence-gated scan below then evaluates at most once per
 # FM_INACTIVE_RECONCILE_SECS (default 900, valid 60..1800) per home, except
 # that --startup performs the same scan immediately in the locked session
-# start's deferred worker. Ledger delivery and the cadence scan share one
-# FM_INACTIVE_RECONCILE_BUDGET_SECS deadline (default 10, valid 1..30).
-# When the cadence scan is due, ledger delivery reserves time before that
-# deadline for reader startup and the cadence scan's first visit.
-# Each pass resumes after its own last visited child on its next invocation.
-# The scan enforces that budget itself through a millisecond deadline, and the
-# first due child of every scan gets at least one full second starting when its
-# state reader starts its reads, after its own initialization.
-# Later visits retain the shared scan deadline. A process-group
+# start's deferred worker. Each scan uses an aggregate
+# FM_INACTIVE_RECONCILE_BUDGET_SECS deadline (default 10, valid 1..30) and
+# resumes after its last visited child on the next scan.
+# The scan enforces that budget itself through a whole-second deadline, and the
+# first due child of every scan is always visited with at least a one-second
+# state-read bound: whole-second arithmetic can otherwise round a small budget
+# to zero mid-scan, and an invocation that exits having visited nothing would
+# advance the durable cursor past a child it never examined. A process-group
 # kill one second after the budget remains as a backstop for a scan wedged in
 # an unbounded wait (for example a live-held wake-queue lock), so the clean
 # deadline path is not racing its own backstop.
-# The state-reader watchdog uses half of that existing cleanup reserve after
-# its read deadline, leaving the other half for scan and metadata-lock cleanup.
 #
 # It considers only a direct ordinary crewmate whose newest meta, status, or
 # turn-ended mtime is older than that interval and whose last status is not
@@ -88,7 +82,7 @@
 # through fm_busy_classify_meta (bin/fm-busy-lib.sh); an unreadable or unknown
 # answer is never read as proof the agent is gone or idle and leaves the
 # verdict unchanged. Both reads share the scan budget left after the state
-# read, and hitting that
+# read (at least one second, like the first visit above), and hitting that
 # bound ends the visit like a state-read timeout.
 # Working, paused, parked, blocked, unknown, persistent secondmates, and
 # captain-held work retain their existing supervision semantics.
@@ -124,8 +118,8 @@
 #
 # The cadence path reads durable local state, fm-crew-state.sh, and one endpoint
 # liveness and busy read per terminal candidate, bounded by the scan budget left
-# after the crew-state read. Both paths can make live forge reads through
-# bin/fm-dod-lib.sh's shared ship readiness gate.
+# after the crew-state read. The separate ledger pass runs before cadence and
+# bounds each live destination read through bin/fm-dod-lib.sh.
 # Neither path runs fm-pr-check.sh, a forge poll, or a state *.check.sh.
 set -u
 export LC_ALL=C
@@ -137,7 +131,6 @@ OUTCOME_DIR="$STATE/terminal-outcomes"
 SCAN_MARKER="$STATE/.inactive-outcome-reconcile"
 SCAN_LOCK="$STATE/.inactive-outcome-reconcile.lock"
 CREW_STATE_BIN="${FM_INACTIVE_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}"
-SCAN_CLEANUP_RESERVE_MS=1000
 
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -281,16 +274,16 @@ mark_reported() { # <record>
   mv -f "$record" "$reported"
 }
 
-queue_key_exists() { # <key>
-  local key=$1 queued
-  queued=$(fm_wake_queued_keys check 2>/dev/null || true)
-  printf '%s\n' "$queued" | grep -Fx -- "$key" >/dev/null 2>&1
-}
-
 publish_actionable() { # <key> <payload>
-  local key=$1 payload=$2
-  queue_key_exists "$key" && return 1
-  fm_wake_append check "$key" "$payload" || return 2
+  local key=$1 payload=$2 rc=0
+  fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$FM_INACTIVE_RECONCILE_BUDGET_SECS" || return 2
+  if fm_wake_queued_keys_locked check | grep -Fxq -- "$key"; then
+    rc=1
+  elif ! fm_wake_append_locked check "$key" "$payload"; then
+    rc=2
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  [ "$rc" -eq 0 ] || return "$rc"
   printf 'actionable: %s\n' "$payload"
 }
 
@@ -332,21 +325,20 @@ scan_marker_age() {
   if [ "$now" -lt "$m" ]; then printf '0\n'; else printf '%s\n' $((now - m)); fi
 }
 
-scan_marker_cursor() { # [<marker>]
-  local marker=${1:-$SCAN_MARKER}
-  [ -f "$marker" ] && [ ! -L "$marker" ] || return 0
-  grep '^cursor=' "$marker" 2>/dev/null | tail -1 | cut -d= -f2- || true
+scan_marker_cursor() {
+  [ -f "$SCAN_MARKER" ] && [ ! -L "$SCAN_MARKER" ] || return 0
+  grep '^cursor=' "$SCAN_MARKER" 2>/dev/null | tail -1 | cut -d= -f2- || true
 }
 
-write_scan_marker() { # <cursor> [<marker>]
-  local cursor=$1 marker=${2:-$SCAN_MARKER} marker_tmp
+write_scan_marker() { # <cursor>
+  local cursor=$1 marker_tmp
   marker_tmp=$(mktemp "$STATE/.inactive-outcome-reconcile.XXXXXX") || return 1
   {
     printf 'epoch=%s\n' "$(reconcile_now)"
     printf 'cursor=%s\n' "$cursor"
   } > "$marker_tmp" || { rm -f "$marker_tmp"; return 1; }
   chmod 600 "$marker_tmp" 2>/dev/null || true
-  mv -f "$marker_tmp" "$marker" || { rm -f "$marker_tmp"; return 1; }
+  mv -f "$marker_tmp" "$SCAN_MARKER" || { rm -f "$marker_tmp"; return 1; }
 }
 
 meta_field() {
@@ -550,7 +542,7 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # delivered, or nothing is owed, and 1 when it is owed but the parent channel
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
-  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line notice_token
+  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
@@ -562,20 +554,6 @@ report_child_ledger_locked() { # <id> <meta>
     && ! fm_dod_accept_ship_done "$(meta_field "$meta" kind)" "$(meta_field "$meta" mode)" \
       "$(meta_field "$meta" worktree)" "$(meta_field "$meta" project)" "$last" \
       "$STATE" "$id" "$meta" meta-locked >/dev/null; then
-    if [ "$(meta_field "$meta" mode)" != local-only ] \
-      && [ "$(meta_field "$meta" forge)" != external ] \
-      && ! fm_pr_expected_base "$meta" >/dev/null 2>&1; then
-      note=$("$SCRIPT_DIR/fm-pr-poll.sh" --base-unavailable "$meta") || return 1
-      if [ -n "$note" ]; then
-        # Parent delivery can succeed before the local receipt is written.
-        # Bind retries to this ledger event so the parent deduplicates them.
-        notice_token=$fingerprint
-        outcome_key="child-pr-base-$id-$notice_token"
-        fm_parent_channel_report "$FM_HOME" "$STATE" "blocked [key=$outcome_key]: $note" || return 1
-        (umask 077; set -C; printf '%s\n' "$notice_token" \
-          > "${meta%.meta}.pr-base-parent-notified") || return 1
-      fi
-    fi
     return 0
   fi
   outcome_key="child-outcome-$id-$state-${fingerprint:0:8}"
@@ -612,45 +590,24 @@ report_child_ledger_locked() { # <id> <meta>
 }
 
 # Every direct child's ledger, under its meta lock. A ship done: with no delivery
-# record also needs local head reachability and bounded live destination proof.
-# Persist the visit before that read: even the scan's aggregate backstop must
-# not make every poll start again at the same stalled children.
+# record may also need live destination proof. A delivery failure is queued as a
+# notice and never fails the scan.
 ledger_pass() {
-  local deadline=$1 meta id lock cursor range remaining marker="$STATE/.terminal-outcome-ledger-scan"
-  local FM_READ_DEADLINE=$deadline
-  cursor=$(scan_marker_cursor "$marker")
-  valid_id "$cursor" || cursor=''
-  for range in after through; do
-    [ "$range" != through ] || [ -n "$cursor" ] || break
-    for meta in "$STATE"/*.meta; do
-      [ -f "$meta" ] || continue
-      id=$(basename "$meta" .meta)
-      valid_id "$id" || continue
-      case "$range" in
-        after) [ -z "$cursor" ] || [[ "$id" > "$cursor" ]] || continue ;;
-        through) [[ "$id" > "$cursor" ]] && continue ;;
-      esac
-      [ "$(fm_nm_now_ms)" -lt "$deadline" ] || return 0
-      [ "$(meta_field "$meta" kind)" != secondmate ] || continue
-      lock=$(fm_meta_lock_path "$meta") || continue
-      fm_lock_try_acquire "$lock" || continue
-      if [ ! -f "$meta" ] || [ -L "$meta" ] \
-        || [ "$(meta_field "$meta" kind)" = secondmate ]; then
-        fm_lock_release "$lock"
-        continue
-      fi
-      remaining=$((deadline - $(fm_nm_now_ms)))
-      if [ "$remaining" -le 0 ]; then
-        fm_lock_release "$lock"
-        return 0
-      fi
-      if ! write_scan_marker "$id" "$marker"; then
-        fm_lock_release "$lock"
-        return 1
-      fi
-      report_child_ledger_locked "$id" "$meta" || true
+  local meta id lock
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] || continue
+    id=$(basename "$meta" .meta)
+    valid_id "$id" || continue
+    [ "$(meta_field "$meta" kind)" != secondmate ] || continue
+    lock=$(fm_meta_lock_path "$meta") || continue
+    fm_lock_try_acquire "$lock" || continue
+    if [ ! -f "$meta" ] || [ -L "$meta" ] \
+      || [ "$(meta_field "$meta" kind)" = secondmate ]; then
       fm_lock_release "$lock"
-    done
+      continue
+    fi
+    report_child_ledger_locked "$id" "$meta" || true
+    fm_lock_release "$lock"
   done
 }
 
@@ -666,13 +623,13 @@ report_child() { # <id>
   report_child_ledger_locked "$id" "$meta"
 }
 
-task_holds_live_work() { # <id> <meta> <deadline> <last-status-line>; 0 when the verdict must be withheld, 3 on timeout
-  local id=$1 meta=$2 deadline=$3 last=$4 backend target verdict rc=0 spawn_epoch status_epoch
+task_holds_live_work() { # <id> <meta> <timeout> <last-status-line>; 0 when the verdict must be withheld, 3 on timeout
+  local id=$1 meta=$2 timeout=$3 last=$4 backend target verdict rc=0 spawn_epoch status_epoch
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || return 1
   # shellcheck disable=SC2016
-  verdict=$(fm_run_until "$deadline" fm_nm_now_ms bash -c '
+  verdict=$(fm_run_timed "$timeout" bash -c '
     . "$1"; . "$2"
     [ "$(fm_backend_agent_state "$3" "$4" 2>/dev/null)" = alive ] || exit 0
     printf "alive "
@@ -693,9 +650,8 @@ task_holds_live_work() { # <id> <meta> <deadline> <last-status-line>; 0 when the
   esac
 }
 
-reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <deadline> <first>
-  local id=$1 meta=$2 self=${3:-} deadline=$4 first=$5 status turn last age state_line state pr incarnation fingerprint outcome_key payload kind state_rc=0 started left floor_ms='' budget_line read_deadline reported_watchdog reported_parent reported_reserve extra
-  local publication_deadline=$SCAN_PUBLICATION_DEADLINE
+reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <timeout>
+  local id=$1 meta=$2 self=${3:-} timeout=$4 status turn last age state_line state pr incarnation fingerprint outcome_key payload kind state_rc=0 started left
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
   kind=$(meta_field "$meta" kind)
   [ "$kind" = secondmate ] && return 0
@@ -710,41 +666,10 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <deadli
   fi
   age=$(last_activity_age "$meta" "$status" "$turn")
   [ "$age" -ge "$FM_INACTIVE_RECONCILE_SECS" ] || return 0
-  started=$(fm_nm_now_ms) || return 3
-  left=$((deadline - started))
-  if [ "$first" -eq 1 ]; then
-    floor_ms=1000
-    [ "$left" -ge "$floor_ms" ] || left=$floor_ms
-  fi
-  [ "$left" -gt 0 ] || return 3
-  # Child reads and their completed promises never replace the parent's own
-  # corroboration/publication window. Liveness is a sibling under that window.
-  local FM_READ_DEADLINE=$publication_deadline
-  state_line=$(fm_run_until "$SCAN_READER_WATCHDOG_DEADLINE" fm_nm_now_ms env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CREW_STATE_NO_FORGE=1 \
-    FM_READ_DEADLINE="$deadline" FM_READ_BUDGET_MS="$floor_ms" FM_READ_BUDGET_REPORT=1 \
-    FM_READ_PARENT_DEADLINE="$SCAN_OUTER_DEADLINE" FM_READ_WATCHDOG_DEADLINE="$SCAN_READER_WATCHDOG_DEADLINE" \
-    FM_READ_CLEANUP_RESERVE_MS="$SCAN_CHILD_CLEANUP_RESERVE_MS" \
+  started=$(date +%s)
+  state_line=$(fm_run_timed "$timeout" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CREW_STATE_NO_FORGE=1 \
     "$CREW_STATE_BIN" "$id" 2>/dev/null) || state_rc=$?
   [ "$state_rc" -ne 124 ] || return 3
-  case "$state_line" in
-    'read-budget: '*)
-      budget_line=${state_line%%$'\n'*}
-      read -r started read_deadline reported_watchdog reported_parent reported_reserve extra <<< "${budget_line#read-budget: }"
-      [ -n "$started" ] && [ -n "$read_deadline" ] && [ -z "$extra" ] || return 3
-      case "$started$read_deadline" in *[!0-9]*) return 3 ;; esac
-      [ "${#started}" -le 18 ] && [ "${#read_deadline}" -le 18 ] || return 3
-      [ "$read_deadline" -ge "$started" ] || return 3
-      [ "$reported_watchdog" = "$SCAN_READER_WATCHDOG_DEADLINE" ] \
-        && [ "$reported_parent" = "$SCAN_OUTER_DEADLINE" ] \
-        && [ "$reported_reserve" = "$SCAN_CHILD_CLEANUP_RESERVE_MS" ] || return 3
-      [ "$read_deadline" -lt "$((reported_watchdog - reported_reserve))" ] || return 3
-      case "$state_line" in
-        *$'\n'*) state_line=${state_line#*$'\n'} ;;
-        *) state_line='' ;;
-      esac
-      ;;
-  esac
-  fm_nm_read_timeout 1 >/dev/null || return 3
   last=$(last_status_line "$status")
   if [ -n "$self" ]; then
     child_terminal_ledger_line "$status" >/dev/null
@@ -755,9 +680,10 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <deadli
     'state: failed '*) state='failed' ;;
     *) return 0 ;;
   esac
-  task_holds_live_work "$id" "$meta" "$publication_deadline" "$last" && return 0
+  left=$((timeout - ($(date +%s) - started)))
+  [ "$left" -ge 1 ] || left=1
+  task_holds_live_work "$id" "$meta" "$left" "$last" && return 0
   [ "$?" -ne 3 ] || return 3
-  fm_nm_read_timeout 1 >/dev/null || return 3
   terminal_outcome_corroborated "$state" "$last" "$state_line" || return 0
   pr=$(terminal_outcome_pr "$state_line" "$kind")
   incarnation=$(meta_incarnation "$meta")
@@ -773,7 +699,6 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <deadli
   fi
   ensure_record "$fingerprint" "$id" "$incarnation" "$state" "$outcome_key" direct "upstream" "$pr" "$(sha256_text "$last")" || return 1
   [ -n "$RECORD_PENDING" ] || return 0
-  fm_nm_read_timeout 1 >/dev/null || return 3
   if [ -n "$self" ]; then
     if report_to_parent "$id" "$state" "$outcome_key" "$fingerprint" "$pr"; then
       mark_reported "$RECORD_PENDING" || return 1
@@ -789,17 +714,22 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <deadli
   queue_presentation "$RECORD_PENDING" "$fingerprint" "$payload" || true
 }
 
-reconcile_direct_child() { # <id> <meta> <secondmate-id-or-empty> <deadline> <first>
-  local id=$1 meta=$2 self=${3:-} deadline=$4 first=$5 lock rc=0
+reconcile_direct_child() { # <id> <meta> <secondmate-id-or-empty> <timeout>
+  local id=$1 meta=$2 self=${3:-} timeout=$4 lock rc=0
   lock=$(fm_meta_lock_path "$meta") || return 1
   fm_lock_acquire_wait "$lock" || return 1
-  reconcile_direct_child_locked "$id" "$meta" "$self" "$deadline" "$first" || rc=$?
+  reconcile_direct_child_locked "$id" "$meta" "$self" "$timeout" || rc=$?
   fm_lock_release "$lock"
   return "$rc"
 }
 
+# SCAN_FIRST_VISIT_PENDING is armed by scan() before its passes. The deadline
+# below is whole-second arithmetic, so a small budget can quantize to zero
+# between the deadline computation and these checks; without the guaranteed
+# first visit, such a scan would return 3 having examined no child at all while
+# write_scan_marker had already advanced the cursor past the skipped child.
 scan_pass() { # <cursor> <after|through> <deadline> <secondmate-id-or-empty>
-  local cursor=$1 range=$2 deadline=$3 self=${4:-} meta id rc first
+  local cursor=$1 range=$2 deadline=$3 self=${4:-} meta id remaining rc first
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
     id=$(basename "$meta" .meta)
@@ -814,10 +744,15 @@ scan_pass() { # <cursor> <after|through> <deadline> <secondmate-id-or-empty>
       SCAN_FIRST_VISIT_PENDING=0
     fi
     if [ "$first" -eq 0 ]; then
-      [ "$(fm_nm_now_ms)" -lt "$deadline" ] || return 3
+      [ "$(date +%s)" -lt "$deadline" ] || return 3
     fi
     write_scan_marker "$id" || return 1
-    reconcile_direct_child "$id" "$meta" "$self" "$deadline" "$first" || {
+    remaining=$((deadline - $(date +%s)))
+    if [ "$first" -eq 1 ] && [ "$remaining" -lt 1 ]; then
+      remaining=1
+    fi
+    [ "$remaining" -gt 0 ] || return 3
+    reconcile_direct_child "$id" "$meta" "$self" "$remaining" || {
       rc=$?
       [ "$rc" -eq 3 ] && return 3
       return "$rc"
@@ -826,32 +761,11 @@ scan_pass() { # <cursor> <after|through> <deadline> <secondmate-id-or-empty>
 }
 
 scan() {
-  local startup=${1:-0} self='' cursor deadline ledger_deadline due=1 rc=0 marker_rc=0
-  local SCAN_OUTER_DEADLINE=$2
-  local SCAN_CHILD_CLEANUP_RESERVE_MS=$((SCAN_CLEANUP_RESERVE_MS / 2))
-  local SCAN_PUBLICATION_DEADLINE=$((SCAN_OUTER_DEADLINE - SCAN_CHILD_CLEANUP_RESERVE_MS - 1))
-  local SCAN_READER_WATCHDOG_DEADLINE=$SCAN_PUBLICATION_DEADLINE
-  local FM_READ_DEADLINE
+  local startup=${1:-0} self='' cursor deadline rc=0 marker_rc=0
   mkdir -p "$STATE" "$OUTCOME_DIR" || return 1
   [ ! -L "$OUTCOME_DIR" ] || return 1
-  deadline=$((SCAN_READER_WATCHDOG_DEADLINE - SCAN_CHILD_CLEANUP_RESERVE_MS - 1))
-  export FM_READ_DEADLINE=$deadline
-  ledger_deadline=$deadline
+  self=$(home_secondmate_id) || marker_rc=$?
   if [ "$startup" != 1 ] && [ "$(scan_marker_age)" -lt "$FM_INACTIVE_RECONCILE_SECS" ]; then
-    due=0
-  else
-    # Reserve startup and the 1000-ms floor before ledger work. The remaining
-    # read-to-parent slot serves completed-child publication or timeout cleanup.
-    ledger_deadline=$((deadline - 1000 - SCAN_CLEANUP_RESERVE_MS))
-  fi
-  if self=$(home_secondmate_id); then
-    # The ledger-first delivery is per poll, not per cadence.
-    ledger_pass "$ledger_deadline"
-  else
-    marker_rc=$?
-    self=''
-  fi
-  if [ "$due" -eq 0 ]; then
     return 0
   fi
   cursor=$(scan_marker_cursor)
@@ -862,6 +776,7 @@ scan() {
       "inactive terminal outcomes remain unreconciled: invalid .fm-secondmate-home marker" || true
     return 0
   fi
+  deadline=$(( $(date +%s) + FM_INACTIVE_RECONCILE_BUDGET_SECS ))
   SCAN_FIRST_VISIT_PENDING=1
   scan_pass "$cursor" after "$deadline" "$self" || rc=$?
   if [ "$rc" -eq 0 ] && [ -n "$cursor" ]; then
@@ -904,22 +819,26 @@ case "$mode" in
       --startup) startup=1 ;;
       *) printf 'usage: fm-inactive-reconcile.sh scan [--startup]\n' >&2; exit 2 ;;
     esac
-    # Stamp the shared deadline before starting the watchdog: child startup and
-    # lock acquisition must not create a later budget than their enclosing timer.
-    scan_outer_deadline=$(( $(fm_nm_now_ms) + FM_INACTIVE_RECONCILE_BUDGET_SECS * 1000 + SCAN_CLEANUP_RESERVE_MS ))
-    if fm_run_until "$scan_outer_deadline" fm_nm_now_ms "$0" _scan-locked "$startup" "$scan_outer_deadline"; then
+    if home_secondmate_id >/dev/null; then
+      mkdir -p "$STATE" "$OUTCOME_DIR" || exit 1
+      [ ! -L "$OUTCOME_DIR" ] || exit 1
+      ledger_pass
+    fi
+    # The scan's own whole-second deadline enforces the budget; this outer
+    # process-group kill is only the backstop for a scan wedged outside every
+    # bounded section (an unbounded lock wait), so it fires one second after
+    # the deadline instead of racing the clean bounded exit it exists to guard.
+    if fm_run_timed $((FM_INACTIVE_RECONCILE_BUDGET_SECS + 1)) "$0" _scan-locked "$startup"; then
       :
     elif [ "$?" -ne 124 ]; then
       exit 1
     fi
     ;;
   _scan-locked)
-    [ "$#" -eq 3 ] || exit 2
-    case "$3" in ''|0*|*[!0-9]*) exit 2 ;; esac
-    [ "${#3}" -le 18 ] || exit 2
+    [ "$#" -eq 2 ] || exit 2
     fm_lock_acquire_wait "$SCAN_LOCK" || exit 1
     trap 'fm_lock_release "$SCAN_LOCK"' EXIT
-    scan "$2" "$3"
+    scan "$2"
     ;;
   report)
     if [ "$#" -ne 2 ] || ! valid_id "$2"; then

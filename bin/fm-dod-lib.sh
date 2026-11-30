@@ -979,18 +979,10 @@ fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url>
         "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; } )
 }
 
-fm_dod_read_timeout() {
-  fm_nm_read_timeout "$1" || {
-    printf '%s\n' 'PR destination deadline expired or invalid' >&2
-    return 1
-  }
-}
-
 # One destination predicate for status-log readiness, run-step readiness and
-# inactive terminal presentation. All live reads share the
-# caller's remaining scan deadline, including timeout cleanup.
+# inactive terminal presentation.
 fm_dod_claim_destination() {  # <kind> <mode> <meta> <claim-pr-url> [<destination-proof>]
-  local kind=${1:-ship} mode=$2 meta=$3 url=$4 read_timeout reason expected proof_key
+  local kind=${1:-ship} mode=$2 meta=$3 url=$4 reason expected proof_key
   [ "$kind" = ship ] || return 0
   [ "$mode" != local-only ] || return 0
   [ "$(fm_dod_meta_value "$meta" forge)" != external ] || return 0
@@ -1007,13 +999,8 @@ fm_dod_claim_destination() {  # <kind> <mode> <meta> <claim-pr-url> [<destinatio
     && [ "$proof_key" = "$5" ]; then
     return 0
   fi
-  if ! read_timeout=$(fm_dod_read_timeout 5 2>&1); then
-    expected=$(fm_pr_expected_base "$meta") || expected=unavailable
-    printf 'expected PR base %s, actual base unavailable: %s\n' "$expected" "$read_timeout"
-    return 1
-  fi
   # shellcheck disable=SC2016  # Positional arguments expand in the bounded child.
-  if ! reason=$(fm_run_timed "$read_timeout" bash -c '
+  if ! reason=$(fm_run_timed 5 bash -c '
     . "$1"
     shift
     fm_pr_require_base "$@"
@@ -1026,11 +1013,6 @@ fm_dod_claim_destination() {  # <kind> <mode> <meta> <claim-pr-url> [<destinatio
     printf '%s\n' "${reason:-expected PR base $expected, actual base unavailable}"
     return 1
   fi
-  if ! fm_dod_read_timeout 5 >/dev/null 2>&1; then
-    expected=$(fm_pr_expected_base "$meta") || expected=unavailable
-    printf 'expected PR base %s, actual base unavailable: scan deadline expired\n' "$expected"
-    return 1
-  fi
 }
 
 # 0 when <url> names a Gerrit change whose current patch set carries the tree of
@@ -1039,13 +1021,12 @@ fm_dod_claim_destination() {  # <kind> <mode> <meta> <claim-pr-url> [<destinatio
 # in the worktree - the publish that made it ran there - so a patch set pushed
 # from elsewhere matches only once this copy holds it.
 fm_dod_gerrit_change_carries_head() {  # <worktree> <url>
-  local wt=$1 url=$2 revision head_tree revision_tree lib read_timeout
+  local wt=$1 url=$2 revision head_tree revision_tree lib
   fm_pr_url_parse "$url" || return 1
   [ "$FM_PR_PROVIDER" = gerrit ] || return 1
   lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-pr-lib.sh"
-  read_timeout=$(fm_dod_read_timeout 10) || return 1
   # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
-  revision=$(fm_run_timed "$read_timeout" bash -c '
+  revision=$(fm_run_timed 10 bash -c '
     . "$1"
     fm_pr_gerrit_read_revision "$2" "$3" || exit 1
     printf "%s\n" "$FM_PR_RECORD_REVISION"
@@ -1053,8 +1034,7 @@ fm_dod_gerrit_change_carries_head() {  # <worktree> <url>
   fm_pr_head_valid "$revision" || return 1
   head_tree=$(git -C "$wt" rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null) || return 1
   revision_tree=$(git -C "$wt" rev-parse --verify --quiet "$revision^{tree}" 2>/dev/null) || return 1
-  [ -n "$head_tree" ] && [ "$head_tree" = "$revision_tree" ] \
-    && fm_dod_read_timeout 10 >/dev/null
+  [ -n "$head_tree" ] && [ "$head_tree" = "$revision_tree" ]
 }
 
 # 0 when the worker copy holds the result of its own passed no-mistakes run:
@@ -1069,12 +1049,8 @@ fm_dod_gerrit_change_carries_head() {  # <worktree> <url>
 # rewrites the branch's messages. An unreadable status refuses, as an unreadable
 # change does. 1 when refused; stdout then holds a one-line reason.
 fm_dod_nm_custody_returned() {  # <worktree>
-  local wt=$1 out outcome code pipeline_head head_tree pipeline_tree read_timeout
-  if ! read_timeout=$(fm_dod_read_timeout 15 2>&1); then
-    printf '%s\n' "$read_timeout"
-    return 1
-  fi
-  if ! out=$(fm_nm_run_checked "$wt" "$read_timeout" axi status) || ! printf '%s\n' "$out" | grep -q '^run:'; then
+  local wt=$1 out outcome code pipeline_head head_tree pipeline_tree
+  if ! out=$(fm_nm_run_checked "$wt" 15 axi status) || ! printf '%s\n' "$out" | grep -q '^run:'; then
     printf '%s\n' "the no-mistakes run for this copy could not be read, so its fixes cannot be proven recovered"
     return 1
   fi
@@ -1100,10 +1076,6 @@ fm_dod_nm_custody_returned() {  # <worktree>
   fi
   if [ -z "$head_tree" ] || [ -z "$pipeline_tree" ] || [ "$head_tree" != "$pipeline_tree" ]; then
     printf '%s\n' "this copy's HEAD does not carry the no-mistakes run's result ${pipeline_head:-(unknown head)}, so the pipeline's fixes are not in the published work"
-    return 1
-  fi
-  if ! read_timeout=$(fm_dod_read_timeout 15 2>&1); then
-    printf '%s\n' "$read_timeout"
     return 1
   fi
   return 0
@@ -1231,7 +1203,6 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # output. <state> <id> <meta> supply pr=,
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
-# The inherited FM_READ_DEADLINE caps readiness reads at the scan budget remaining.
 fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [meta-locked [<destination-proof>]]]
   local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url note sha gerrit captured='' recorded=0
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0

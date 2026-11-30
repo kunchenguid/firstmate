@@ -253,9 +253,6 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 ID=${1:-}
 [ -n "$ID" ] || { echo "usage: fm-crew-state.sh <id>" >&2; exit 2; }
 
-# Startup is complete. The reader, not its launcher, starts any requested floor.
-fm_nm_read_budget_start || exit 124
-
 # Fleet snapshot composition supplies its captured metadata path here so every
 # state read resolves the same task generation selected by that snapshot.
 # An override is honoured only when its basename is this task's own file name.
@@ -283,12 +280,8 @@ FM_CREW_STATE_RUNS_LIMIT=${FM_CREW_STATE_RUNS_LIMIT:-200}
 case "$FM_CREW_STATE_RUNS_LIMIT" in ''|*[!0-9]*) FM_CREW_STATE_RUNS_LIMIT=200 ;; esac
 SEP=' · '
 
-# Emit the one canonical line. Detail is optional.
+# Emit the one canonical line and exit 0. Detail is optional.
 emit() {  # <state> <source> [detail]
-  if ! fm_nm_read_timeout 1 >/dev/null; then
-    printf 'state: unknown%ssource: none%sscan read deadline expired\n' "$SEP" "$SEP"
-    exit 124
-  fi
   local line="state: $1${SEP}source: $2"
   [ -n "${3:-}" ] && line="$line${SEP}$3"
   printf '%s\n' "$line"

@@ -225,6 +225,39 @@ test_non_main_default_branch_refreshes_before_branching() {
   pass "a stale pooled worktree resolves and refreshes a non-main default branch"
 }
 
+test_default_destination_uses_publication_remote() {
+  local rec id out status selected expected
+  for selected in upstream publishing; do
+    id="pool-base-$selected"
+    rec=$(make_case "base-$selected" "$id" master)
+    read_case_record "$rec"
+    git clone -q --bare "$PROJECT_DIR" "$CASE_DIR/upstream.git" || fail 'could not seed upstream'
+    git -C "$CASE_DIR/upstream.git" branch main master
+    git -C "$CASE_DIR/upstream.git" symbolic-ref HEAD refs/heads/main
+    git -C "$PROJECT_DIR" remote add upstream "file://$CASE_DIR/upstream.git"
+    expected=main
+    if [ "$selected" = publishing ]; then
+      git clone -q --bare "$CASE_DIR/upstream.git" "$CASE_DIR/publishing.git" || fail 'could not seed publication remote'
+      git -C "$CASE_DIR/publishing.git" branch integration main
+      git -C "$CASE_DIR/publishing.git" symbolic-ref HEAD refs/heads/integration
+      git -C "$PROJECT_DIR" remote add publishing "file://$CASE_DIR/publishing.git"
+      git -C "$PROJECT_DIR" config remote.publishing.gh-resolved base
+      expected=integration
+    fi
+
+    out=$(run_spawn "$id" --mode no-mistakes --yolo off)
+    status=$?
+    expect_code 0 "$status" "spawn should launch with publication remote $selected: $out"
+    assert_equals "origin/master" "$(git -C "$POOL_DIR" symbolic-ref --short refs/remotes/origin/HEAD)" \
+      'the fork fixture did not keep master as its default'
+    assert_equals "$expected" "$(sed -n 's/^expected_base=//p' "$HOME_DIR/state/$id.meta")" \
+      'the recorded destination must come from the selected publication remote'
+    assert_grep "Expected PR base: $expected" "$HOME_DIR/data/$id/launch-brief.md" \
+      'the launch brief must name the same publication destination'
+  done
+  pass 'spawn pins the publication remote default when the fork uses another branch'
+}
+
 make_originless_case() {  # <name> <id>
   local name=$1 id=$2 case_dir home project pool fakebin initial
   case_dir="$TMP_ROOT/$name"
@@ -1399,6 +1432,7 @@ test_base_branch_must_agree_with_the_brief
 test_prose_base_branch_line_is_ignored
 test_scout_base_branch_refused_on_gerrit_forge
 test_non_main_default_branch_refreshes_before_branching
+test_default_destination_uses_publication_remote
 test_direct_pr_and_scout_refresh_before_launch
 test_dirty_pool_refuses_without_discarding_work
 test_unresolved_remote_default_refuses_pool

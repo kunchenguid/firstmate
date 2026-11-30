@@ -6121,7 +6121,6 @@ SH
   fi
   assert_no_grep 'task task-a merge/readiness refused' "$state/.wake-queue" 'failed delivery queued a recovery notice'
   assert_absent "$state/task-a.pr-base-notified" "$failure suppressed the undelivered notice"
-  assert_absent "$state/task-a.pr-base-parent-notified" 'local failure changed parent suppression'
   assert_present "$state/task-a.pr-poll" 'failed delivery retired the poll'
   for attempt in 1 2; do
     run_watcher_bounded "$dir/home" "$dir/fakebin" \
@@ -6191,124 +6190,6 @@ test_legacy_poll_notices_once_until_rearmed() {
   pass 'legacy polls wake once without merge proof and reset their notice on re-arm'
 }
 
-test_legacy_parent_notice_retries_after_delivery() {
-  local dir state replies route rc
-  for route in local remote; do
-    dir=$(make_case "legacy-parent-crash-$route")
-    state="$dir/home/state"
-    seed_secondmate_home "$dir" "$route"
-    replies="$state/parent-replies.status"
-    if [ "$route" = local ]; then
-      mkdir -p "$dir/parent/state"
-      printf 'parent_home=%s\n' "$dir/parent" >> "$dir/home/.fm-secondmate-parent"
-      replies="$dir/parent/state/mate-x.status"
-    fi
-    FM_TEST_META_EXPECTED_BASE='' fm_write_meta "$state/task-a.meta" \
-      "worktree=$dir/wt" 'kind=ship' 'mode=direct-PR' 'pr=https://github.com/o/r/pull/1'
-    printf 'done: PR https://github.com/o/r/pull/1\n' > "$state/task-a.status"
-    # Interrupt immediately after the observable parent append, before its
-    # delivery receipt. The retry must converge to one parent blocker.
-    cat > "$dir/stop-after-append.sh" <<'SH'
-printf() {
-  builtin printf "$@" || return
-  if [ -s "$FM_TEST_PARENT_REPLIES" ]; then
-    : > "$FM_TEST_PARENT_STOPPED"
-    kill -TERM "$$"
-    exit 143
-  fi
-}
-SH
-    rc=0
-    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" PATH="$dir/fakebin:$BASE_PATH" \
-      BASH_ENV="$dir/stop-after-append.sh" FM_TEST_PARENT_REPLIES="$replies" \
-      FM_TEST_PARENT_STOPPED="$dir/stopped" \
-      bash "$ROOT/bin/fm-inactive-reconcile.sh" report task-a \
-      > "$dir/interrupted.out" 2> "$dir/interrupted.err" || rc=$?
-    [ "$rc" -ne 0 ] || fail 'parent delivery interruption did not stop reporting'
-    assert_present "$dir/stopped" 'report never reached the parent append'
-    [ "$(grep -c 'task task-a merge/readiness refused' "$replies")" = 1 ] \
-      || fail 'interrupted report did not publish exactly one blocker'
-    assert_absent "$state/task-a.pr-base-parent-notified" 'interrupted report wrote a delivery receipt'
-    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" PATH="$dir/fakebin:$BASE_PATH" \
-      bash "$ROOT/bin/fm-inactive-reconcile.sh" report task-a \
-      > "$dir/retry.out" 2> "$dir/retry.err" || fail 'parent delivery retry failed'
-    [ "$(grep -c 'task task-a merge/readiness refused' "$replies")" = 1 ] \
-      || fail 'parent delivery retry duplicated its blocker'
-    assert_present "$state/task-a.pr-base-parent-notified" 'retry did not record successful delivery'
-  done
-  pass 'parent delivery retries reuse one blocker after an append-before-receipt crash'
-}
-
-test_legacy_notice_audiences_are_independent() {
-  local dir state replies route order cycle note
-  for route in local remote; do
-    for order in ledger-first watcher-first; do
-      dir=$(make_case "legacy-audiences-$route-$order")
-      state="$dir/home/state"
-      seed_secondmate_home "$dir" "$route"
-      replies="$state/parent-replies.status"
-      if [ "$route" = local ]; then
-        mkdir -p "$dir/parent/state"
-        printf 'parent_home=%s\n' "$dir/parent" >> "$dir/home/.fm-secondmate-parent"
-        replies="$dir/parent/state/mate-x.status"
-      fi
-      FM_TEST_META_EXPECTED_BASE='' fm_write_meta "$state/task-a.meta" \
-        "worktree=$dir/wt" 'kind=ship' 'mode=direct-PR' 'pr=https://github.com/o/r/pull/1'
-      seed_canonical_poll "$dir" task-a https://github.com/o/r/pull/1
-      add_stop_custom_check "$dir"
-      if [ "$order" = ledger-first ]; then
-        note='PR #1'
-        printf 'done: %s\n' "$note" > "$state/task-a.status"
-      else
-        note='opened https://github.com/o/r/pull/1'
-        printf 'working: implementing\n' > "$state/task-a.status"
-      fi
-      FM_TEST_GH_STATE=MERGED run_watcher_bounded "$dir/home" "$dir/fakebin" \
-        > "$dir/first.out" 2> "$dir/first.err" || fail "$route $order first watcher failed"
-      assert_grep 'task task-a merge/readiness refused' "$dir/first.out" 'parent report suppressed the local wake'
-      assert_no_grep 'task-a.check.sh: merged' "$dir/first.out" 'legacy task claimed a merge'
-      [ "$(grep -c 'task task-a merge/readiness refused' "$state/.wake-queue")" = 1 ] \
-        || fail 'local audience did not receive exactly one recovery wake'
-      if [ "$order" = watcher-first ]; then
-        assert_absent "$replies" 'working child unexpectedly produced a parent outcome'
-        printf 'done: %s\n' "$note" > "$state/task-a.status"
-        mv "$dir/home/.fm-secondmate-parent" "$dir/home/.fm-secondmate-parent.saved"
-        if FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" PATH="$dir/fakebin:$BASE_PATH" \
-          "$ROOT/bin/fm-inactive-reconcile.sh" report task-a > "$dir/refused.out" 2> "$dir/refused.err"; then
-          fail 'unavailable parent route accepted the refusal report'
-        fi
-        assert_present "$state/task-a.pr-base-notified" 'parent failure cleared local suppression'
-        assert_absent "$state/task-a.pr-base-parent-notified" 'parent failure suppressed its retry'
-        mv "$dir/home/.fm-secondmate-parent.saved" "$dir/home/.fm-secondmate-parent"
-      fi
-      ack_watcher_cycle "$state" || fail 'could not acknowledge the local recovery wake'
-      for cycle in second third; do
-        FM_TEST_GH_STATE=MERGED run_watcher_bounded "$dir/home" "$dir/fakebin" \
-          > "$dir/$cycle.out" 2> "$dir/$cycle.err" || fail "$route $order $cycle watcher failed"
-        assert_grep 'z-stop.check.sh' "$dir/$cycle.out" 'repeat watcher never reached its control check'
-        assert_no_grep 'merge/readiness refused' "$dir/$cycle.out" 'local notice repeated'
-        assert_no_grep 'task-a.check.sh: merged' "$dir/$cycle.out" 'repeat watcher claimed a merge'
-        [ "$(grep -c 'task task-a merge/readiness refused' "$state/.wake-queue")" = 0 ] \
-          || fail 'local recovery wake repeated after acknowledgement'
-        [ "$(grep -c 'task task-a merge/readiness refused' "$replies")" = 1 ] \
-          || fail 'local wake suppressed or duplicated the parent notice'
-        grep -Eq '^blocked( \[[^]]*\])*: .*task task-a merge/readiness refused' "$replies" \
-          || fail 'parent refusal was not a blocked event'
-        assert_no_regex '^done' "$replies" 'legacy task claimed readiness'
-        ack_watcher_cycle "$state" || fail 'could not acknowledge the control wake'
-      done
-      [ ! -s "$dir/gh.log" ] || fail 'missing destination caused a forge read'
-      assert_present "$state/task-a.pr-poll" 'refusal retired the poll'
-      write_task_meta "$dir"
-      run_check_entry "$dir" task-a https://github.com/o/r/pull/1 >/dev/null \
-        || fail 'recovery could not re-arm the task'
-      assert_absent "$state/task-a.pr-base-notified" 're-arm retained local suppression'
-      assert_absent "$state/task-a.pr-base-parent-notified" 're-arm retained parent suppression'
-    done
-  done
-  pass 'legacy watcher and parent notices are independent in either order and reset on re-arm'
-}
-
 test_rearm_serializes_base_notice_delivery() {
   local enabled dir state real_rm real_mktemp i rc
   real_rm=$(command -v rm)
@@ -6321,7 +6202,6 @@ test_rearm_serializes_base_notice_delivery() {
     run_check_entry "$dir" task-a https://github.com/o/r/pull/1 >/dev/null \
       || fail 'could not arm the original base-notice poll'
     retire_contributions_observer "$dir"
-    printf 'old-parent-receipt\n' > "$state/task-a.pr-base-parent-notified"
     cat > "$dir/fakebin/mktemp" <<'SH'
 #!/usr/bin/env bash
 for file in "$@"; do
@@ -6382,7 +6262,6 @@ SH
     [ "$(cat "$dir/rearm-exit")" = 0 ] || fail "concurrent re-arm failed: $(cat "$dir/rearm.err")"
     assert_grep 'expected base main, actual base other' "$state/.wake-queue" 'old poll did not deliver its refusal'
     assert_absent "$state/task-a.pr-base-notified" 'old poll left a stale receipt on the new registration'
-    assert_absent "$state/task-a.pr-base-parent-notified" 're-arm retained the old parent receipt'
     assert_absent "$state/.control-task-a.lock" 're-arm left the task control lock held'
     fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail 're-arm lost poll provenance'
     if [ "$enabled" = off ]; then
@@ -6402,8 +6281,6 @@ SH
 test_rearm_serializes_base_notice_delivery
 test_legacy_notice_retries_failed_delivery queue-failure
 test_legacy_notice_retries_failed_delivery interrupted
-test_legacy_parent_notice_retries_after_delivery
-test_legacy_notice_audiences_are_independent
 test_legacy_poll_notices_once_until_rearmed
 test_expected_destination_refuses_registration
 test_destination_proof_is_scoped_to_claim

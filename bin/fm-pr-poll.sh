@@ -21,7 +21,6 @@
 # merge request; the watcher wakes on a drop only after it saw the car.
 # Usage: fm-pr-poll.sh --validated|--baseline <provider> <url> <host> <path> <number> <expected-base> [<task-meta>]
 #        fm-pr-poll.sh --snapshot <provider> <url> <host> <path> <number>
-#        fm-pr-poll.sh --base-unavailable <task-meta>
 # Internal watcher cleanup: --retire-secondmate <provider> <url> <host> <path> <number> <task-meta>.
 # This requires kind=secondmate and reads merge state only. Its result may retire
 # a leftover poll, never publish a task outcome or readiness claim.
@@ -37,7 +36,7 @@ LC_ALL=C
 export LC_ALL
 
 base_refusal_notice() {
-  local meta=${1:-} suffix=$2 reason=$3 id marker state
+  local meta=$1 reason=$2 id marker state
   case "$meta" in *.meta) ;; *) return 1 ;; esac
   id=${meta##*/}
   id=${id%.meta}
@@ -45,13 +44,9 @@ base_refusal_notice() {
   state=${meta%/*}
   [ "$state" != "$meta" ] || state=.
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
-  marker=${meta%.meta}.$suffix
+  marker=${meta%.meta}.pr-base-notified
   [ ! -e "$marker" ] && [ ! -L "$marker" ] || return 0
   printf 'task %s merge/readiness refused: %s. Follow bin/fm-pr-check.sh recovery steps.\n' "$id" "$reason"
-}
-
-base_unavailable_notice() {
-  base_refusal_notice "${1:-}" "${2:-pr-base-notified}" 'expected PR base unavailable'
 }
 
 matching_destination() { # <base-and-state TSV record>
@@ -62,7 +57,7 @@ matching_destination() { # <base-and-state TSV record>
   case "$actual" in ''|-*|*$'\n'*) return 1 ;; esac
   git check-ref-format "refs/heads/$actual" >/dev/null 2>&1 || return 1
   [ "$actual" = "$expected_base" ] && return 0
-  [ -z "$meta" ] || base_refusal_notice "$meta" pr-base-notified \
+  [ -z "$meta" ] || base_refusal_notice "$meta" \
     "expected base $expected_base, actual base $actual"
   return 1
 }
@@ -77,10 +72,7 @@ degraded_enabled=0
 poll_home=${FM_HOME:-${FM_ROOT_OVERRIDE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}}
 [ -e "${FM_CONFIG_OVERRIDE:-$poll_home/config}/pr-degraded-watch" ] && degraded_enabled=1
 snapshot=0
-if [ "$#" -eq 2 ] && [ "$1" = --base-unavailable ]; then
-  base_unavailable_notice "$2" pr-base-parent-notified
-  exit "$?"
-elif [ "$#" -eq 6 ] && [ "$1" = --snapshot ]; then
+if [ "$#" -eq 6 ] && [ "$1" = --snapshot ]; then
   [ -e "${FM_CONFIG_OVERRIDE:-$poll_home/config}/pr-follow" ] || exit 3
   snapshot=1
   unknown=3
@@ -152,7 +144,7 @@ fi
 
 case "$expected_base" in ''|-*|*$'\n'*) expected_base= ;; esac
 if [ "$snapshot" -eq 0 ] && [ "$retirement_only" -eq 0 ] && { [ -z "$expected_base" ] || ! git check-ref-format "refs/heads/$expected_base" >/dev/null 2>&1; }; then
-  [ -z "$meta" ] || base_unavailable_notice "$meta"
+  [ -z "$meta" ] || base_refusal_notice "$meta" 'expected PR base unavailable'
   exit "$destination_refused"
 fi
 
@@ -292,7 +284,7 @@ case "$provider" in
     fi
     if ! command -v jq >/dev/null 2>&1; then
       if [ "$retirement_only" -eq 0 ] && [ -n "$meta" ]; then
-        base_refusal_notice "$meta" pr-base-notified \
+        base_refusal_notice "$meta" \
           'GitLab destination proof unavailable without jq; install jq, then re-arm the watch'
       fi
       exit "$unknown"

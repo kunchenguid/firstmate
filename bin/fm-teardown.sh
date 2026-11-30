@@ -1611,7 +1611,7 @@ validate_pr_poll_cleanup() {
   fm_task_id_path_safe "$id" || return 0
   for artifact in "$state_dir/$id.check.sh" "$state_dir/$id.pr-poll" \
     "$state_dir/$id.pr-poll-registration" "$state_dir/$id.pr-poll-retirement" \
-    "$state_dir/$id.pr-base-notified" "$state_dir/$id.pr-base-parent-notified" \
+    "$state_dir/$id.pr-base-notified" \
     "$state_dir/$id.pr-poll-merge-notified" "$state_dir/$id.pr-poll-degraded" \
     "$state_dir/$id.pr-poll-train" "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust"; do
     [ -e "$artifact" ] || [ -L "$artifact" ] || continue
@@ -1651,7 +1651,7 @@ remove_pr_poll_artifacts() {
   fm_pr_poll_degraded_remove "$state_dir" "$id" || return 1
   rm -f "$state_dir/$id.check.sh" "$state_dir/$id.pr-poll" \
     "$state_dir/$id.pr-poll-registration" "$state_dir/$id.pr-poll-retirement" \
-    "$state_dir/$id.pr-base-notified" "$state_dir/$id.pr-base-parent-notified" \
+    "$state_dir/$id.pr-base-notified" \
     "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" || return 1
 }
 
@@ -1734,14 +1734,14 @@ EOF
 
 # Is the worktree's PR merged for local work contained in that PR? Resolves the
 # PR from the recorded pr= URL first, then from the branch name, and asks the
-# forge for both the PR state and head: a recorded Forgejo URL is read through
+# forge for the PR state, destination, and head: a recorded Forgejo URL is read through
 # tea (fm_pr_forgejo_read_record), a recorded GitLab merge request through glab
 # (fm_pr_gitlab_read_record, whose head is the MR's own head rather than the
 # squash or merge-train commit main received) when gitlab_mr_landing_opted_in,
 # and everything else through GitHub. Returns
 # non-zero when the PR is not merged, the current work is not contained in the
-# PR head, no PR is found, or any forge read error occurs - the caller then
-# falls back to the content check.
+# PR head, the destination is unproved, no PR is found, or a forge read errors.
+# The caller falls back to the content check.
 # The GitLab merged-MR read is opt-in with the park-on-review flags
 # (bin/fm-park.sh, docs/configuration.md "Park on review"); without either a
 # GitLab MR goes through the GitHub read like any other target.
@@ -1750,7 +1750,8 @@ gitlab_mr_landing_opted_in() {
 }
 
 pr_is_merged() {
-  local branch=$1 target view state remainder head resolved_url current landed=0
+  local branch=$1 target view state remainder head base resolved_url current landed=0
+  fm_pr_expected_base "$META" >/dev/null || return 1
   if [ -n "$PR_URL" ]; then
     target=$PR_URL
   else
@@ -1761,27 +1762,34 @@ pr_is_merged() {
     fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 1
     [ "$FM_PR_RECORD_MERGED" = true ] || return 1
     head=$FM_PR_RECORD_HEAD
+    base=$FM_PR_RECORD_BASE
     fm_pr_head_valid "$head" || return 1
     resolved_url=$FM_PR_URL
   elif gitlab_mr_landing_opted_in && fm_pr_url_parse "$target" && [ "$FM_PR_PROVIDER" = gitlab ]; then
     fm_pr_gitlab_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 1
     [ "$FM_PR_RECORD_MERGED" = true ] || return 1
     head=$FM_PR_RECORD_HEAD
+    base=$FM_PR_RECORD_BASE
     fm_pr_head_valid "$head" || return 1
     resolved_url=$FM_PR_URL
   else
-    view=$(cd "$WT" && gh pr view "$target" --json state,headRefOid,url -q '.state + "\t" + .headRefOid + "\t" + .url' 2>/dev/null) || return 1
+    view=$(cd "$WT" && gh pr view "$target" --json state,headRefOid,url,baseRefName \
+      -q '[.state, .headRefOid, .url, .baseRefName] | @tsv' 2>/dev/null) || return 1
     state=${view%%$'\t'*}
     remainder=${view#*$'\t'}
     [ "$state" != "$view" ] || return 1
     head=${remainder%%$'\t'*}
-    resolved_url=${remainder#*$'\t'}
     [ "$head" != "$remainder" ] || return 1
+    remainder=${remainder#*$'\t'}
+    resolved_url=${remainder%%$'\t'*}
+    [ "$resolved_url" != "$remainder" ] || return 1
+    base=${remainder#*$'\t'}
     case "$state" in
       MERGED|merged) ;;
       *) return 1 ;;
     esac
   fi
+  fm_pr_require_base "$META" --observed "$base" 2>/dev/null || return 1
   [ -n "$head" ] || return 1
   ensure_commit_object "$target" "$head" || return 1
   current=$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null) || return 1

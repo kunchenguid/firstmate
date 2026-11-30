@@ -286,7 +286,7 @@ land_on_origin_main() {
 
 # Override GitHub lookups to report PR 7 as merged with the supplied head.
 add_gh_pr_merged_for_head() {
-  local case_dir=$1 head=$2
+  local case_dir=$1 head=$2 base=${3-main}
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 case "${1:-} ${2:-}" in
@@ -302,7 +302,8 @@ SH
 case "\${1:-} \${2:-}" in
   "pr view")
     case " \$* " in
-      *"baseRefName"*) printf 'main\n' ; exit 0 ;;
+      *"state,headRefOid,url,baseRefName"*) printf '%s\t%s\t%s\t%s\n' 'MERGED' '$head' 'https://github.com/example/repo/pull/7' '$base' ; exit 0 ;;
+      *"baseRefName"*) printf '%s\n' '$base' ; exit 0 ;;
       *"state,headRefOid,url"*) printf '%s\t%s\t%s\n' 'MERGED' '$head' 'https://github.com/example/repo/pull/7' ; exit 0 ;;
       *"headRefOid"*) printf '%s\n' '$head' ; exit 0 ;;
     esac
@@ -1444,7 +1445,7 @@ test_squash_merged_rebased_branch_allows() {
 # Override tea to answer one login for git.example.org and a pull request
 # read through "tea api" with the supplied merged flag and head.
 add_tea_pull_for_head() {
-  local case_dir=$1 merged=$2 head=$3
+  local case_dir=$1 merged=$2 head=$3 base=${4-main}
   cat > "$case_dir/fakebin/tea" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$case_dir/tea.log"
@@ -1453,7 +1454,7 @@ if [ "\${1:-} \${2:-}" = "login list" ]; then
   exit 0
 fi
 [ "\${1:-}" = api ] || exit 1
-printf '{"state":"closed","merged":%s,"head":{"sha":"%s"}}\n' '$merged' '$head'
+printf '{"state":"closed","merged":%s,"head":{"sha":"%s"},"base":{"ref":"%s"}}\n' '$merged' '$head' '$base'
 SH
   chmod +x "$case_dir/fakebin/tea"
 }
@@ -1496,12 +1497,12 @@ test_squash_merged_forgejo_pr_allows_when_main_moved_on() {
 }
 
 add_glab_mr_for_head() {
-  local case_dir=$1 state=$2 head=$3
+  local case_dir=$1 state=$2 head=$3 base=${4-main}
   cat > "$case_dir/fakebin/glab" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$case_dir/glab.log"
 [ "\${1:-} \${2:-}" = "mr view" ] || exit 1
-printf '{"state":"%s","sha":"%s","squash_commit_sha":"%s"}\n' '$state' '$head' 0000000000000000000000000000000000000001
+printf '{"state":"%s","sha":"%s","squash_commit_sha":"%s","target_branch":"%s"}\n' '$state' '$head' 0000000000000000000000000000000000000001 '$base'
 SH
   chmod +x "$case_dir/fakebin/glab"
 }
@@ -1570,6 +1571,46 @@ test_squash_merged_gitlab_mr_allows_when_main_moved_on() {
     fi
   done
   pass "teardown proves a squash- or train-merged GitLab MR landed from the MR head only with an opt-in flag, and refuses an open one"
+}
+
+test_merged_record_requires_destination_for_teardown() {
+  local case_dir provider verdict base url head rc
+  for verdict in github:mismatch github-discovered:mismatch forgejo:mismatch gitlab:mismatch github:unavailable github:legacy; do
+    provider=${verdict%%:*}
+    case_dir=$(make_case "merged-base-$provider-${verdict#*:}")
+    write_meta "$case_dir" no-mistakes ship
+    case "${verdict#*:}" in
+      mismatch) base=release ;;
+      unavailable) base= ;;
+      legacy)
+        base=main
+        sed '/^expected_base=/d' "$case_dir/state/task-x1.meta" > "$case_dir/task.meta"
+        mv "$case_dir/task.meta" "$case_dir/state/task-x1.meta" ;;
+    esac
+    wt_commit_file "$case_dir" feature.txt hello
+    head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    case "$provider" in
+      github|github-discovered)
+        url=https://github.com/example/repo/pull/7
+        add_gh_pr_merged_for_head "$case_dir" "$head" "$base" ;;
+      forgejo)
+        url=https://git.example.org/team/repo/pulls/7
+        add_tea_pull_for_head "$case_dir" true "$head" "$base" ;;
+      gitlab)
+        url=https://gitlab.example.com/team/sub/repo/-/merge_requests/7
+        : > "$case_dir/config/park-on-review"
+        add_glab_mr_for_head "$case_dir" merged "$head" "$base" ;;
+    esac
+    [ "$provider" = github-discovered ] || printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
+    rc=0
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "teardown accepted merge with unproved destination: $verdict"
+    assert_refusal_retained_task_state "$case_dir" "$verdict" "$head"
+  done
+  land_on_origin_main "$case_dir" feature.txt hello
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail 'teardown refused independently landed content with legacy destination metadata'
+  pass 'teardown requires destination proof for each forge merge and retains the content fallback'
 }
 
 test_squash_merged_same_file_different_content_refuses() {
@@ -4532,7 +4573,6 @@ seed_watcher_markers() {  # <case-dir> <task-id>
   printf '0:0\n' > "$state/.seen-${id}_turn-ended"
   printf '0\n' > "$state/.hb-surfaced-$id"
   : > "$state/$id.pr-base-notified"
-  : > "$state/$id.pr-base-parent-notified"
 }
 
 test_teardown_retires_task_watcher_markers_and_orphan_journal() {
@@ -4554,13 +4594,13 @@ test_teardown_retires_task_watcher_markers_and_orphan_journal() {
     run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "retire-watcher-markers: teardown failed: $(cat "$case_dir/stderr")"
   for marker in .seen-task-x1_status .seen-task-x1_turn-ended .hb-surfaced-task-x1 task-x1.herdr-presentation \
-    task-x1.pr-base-notified task-x1.pr-base-parent-notified; do
+    task-x1.pr-base-notified; do
     assert_absent "$case_dir/state/$marker" "teardown left the torn-down task's $marker behind"
   done
   for marker in .seen-task-y2_status .seen-task-y2_turn-ended .hb-surfaced-task-y2 task-y2.herdr-presentation \
-    task-y2.pr-base-notified task-y2.pr-base-parent-notified \
+    task-y2.pr-base-notified \
     .seen-task-x1_extra_status .seen-task-x1_extra_turn-ended .hb-surfaced-task-x1_extra \
-    task-x1_extra.pr-base-notified task-x1_extra.pr-base-parent-notified; do
+    task-x1_extra.pr-base-notified; do
     assert_present "$case_dir/state/$marker" "teardown removed another task's $marker"
   done
   pass "teardown retires the task's own watcher markers and orphaned presentation journal, leaving other tasks' markers alone"
@@ -6790,6 +6830,7 @@ test_merged_pr_with_later_local_commit_refuses
 test_squash_merged_rebased_branch_allows
 test_squash_merged_forgejo_pr_allows_when_main_moved_on
 test_squash_merged_gitlab_mr_allows_when_main_moved_on
+test_merged_record_requires_destination_for_teardown
 test_squash_merged_same_file_different_content_refuses
 test_squash_merged_rebased_local_with_unlanded_commit_refuses
 test_squash_merged_stale_local_refuses_when_forge_unreachable

@@ -33,7 +33,7 @@ Every captain-facing outcome that leaves durable evidence in the mate home is pu
 | An outcome that exists only in the mate's reasoning | none | the charter and the `AGENTS.md` carve-outs only |
 
 Ledger delivery reads task files and invokes the [shared ship readiness gate](architecture.md#delivery-modes-are-explicit-per-task) before publishing a ship `done:` claim.
-[`bin/fm-inactive-reconcile.sh`](../bin/fm-inactive-reconcile.sh)'s header owns the shared scan budget and cursor rules that can defer delivery to later polls.
+Ledger delivery runs before the cadence scan and bounds each live destination read separately.
 It calls no harness or current-state reader, so delivery is independent of the harness and runtime backend.
 Each delivery is keyed with the first eight hexadecimal characters of its receipt fingerprint and uses the shared append contract above, and the ledger path reuses the inactive scan's per-fingerprint receipts, so a replayed poll or restart cannot deliver an event twice while a genuinely new terminal event is delivered again.
 A duplicate line is harmless and a missed one is not, so the mate may still append its own judgement about a delivered outcome, and the parent reads the script's line as the fact and the mate's line as commentary.

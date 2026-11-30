@@ -407,7 +407,7 @@ fm_pr_base_proof_key() {  # <meta> <expected-base> <provider> <url> <host> <path
   done
 }
 
-fm_pr_require_base() {  # <meta> <provider> <url> <host> <path> <number> [<proof-variable>]
+fm_pr_require_base() {  # <meta> --observed <base> | <meta> <provider> <url> <host> <path> <number> [<proof-variable>]
   local meta=$1 expected actual proof_var=${7:-} proof_key='' current_key=''
   shift
   if [ -n "$proof_var" ]; then
@@ -421,8 +421,12 @@ fm_pr_require_base() {  # <meta> <provider> <url> <host> <path> <number> [<proof
   if [ -n "$proof_var" ]; then
     proof_key=$(fm_pr_base_proof_key "$meta" "$expected" "${@:1:5}") || return 1
   fi
-  if ! actual=$(fm_pr_read_base "${@:1:5}" 2>/dev/null) \
-    || [ -z "$actual" ] || ! git check-ref-format "refs/heads/$actual" >/dev/null 2>&1; then
+  if [ "$#" -eq 2 ] && [ "$1" = --observed ]; then
+    actual=$2
+  else
+    actual=$(fm_pr_read_base "${@:1:5}" 2>/dev/null) || actual=
+  fi
+  if [ -z "$actual" ] || ! git check-ref-format "refs/heads/$actual" >/dev/null 2>&1; then
     printf 'error: expected PR base %s, actual base unavailable\n' "$expected" >&2
     return 1
   fi
@@ -841,8 +845,7 @@ fm_pr_poll_publish_prepared() {
     fm_pr_poll_revoke_final || true
     return 1
   fi
-  rm -f -- "${FM_PR_POLL_DATA_DEST%.pr-poll}.pr-base-notified" \
-    "${FM_PR_POLL_DATA_DEST%.pr-poll}.pr-base-parent-notified"
+  rm -f -- "${FM_PR_POLL_DATA_DEST%.pr-poll}.pr-base-notified"
 }
 
 fm_pr_poll_artifacts_valid() {
@@ -1342,10 +1345,11 @@ github_read_required_producers() {  # <head>
 # prove a squash-merged or merge-train-merged copy landed).
 fm_pr_gitlab_read_record() {  # <host> <path> <number>
   local host=$1 path=$2 number=$3 project_url json fields line
-  local total=0 named=0 state='' merged='' head=''
+  local total=0 named=0 state='' merged='' head='' base=''
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
   FM_PR_RECORD_HEAD=
+  FM_PR_RECORD_BASE=
   command -v glab >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
   project_url="https://$host/$path"
@@ -1358,7 +1362,8 @@ fm_pr_gitlab_read_record() {  # <host> <path> <number>
       if type == "object" and (.state | type == "string") and .state != "" then
         "state=" + .state,
         "merged=" + (if .state == "merged" then "true" else "false" end),
-        "head=" + (if (.sha | type) == "string" then .sha else "" end)
+        "head=" + (if (.sha | type) == "string" then .sha else "" end),
+        "base=" + ((.target_branch | strings | select(test("[\r\n]") | not)) // "")
       else
         error("invalid merge request state")
       end' 2>/dev/null); then
@@ -1370,13 +1375,14 @@ fm_pr_gitlab_read_record() {  # <host> <path> <number>
       state=*) state=${line#state=} ;;
       merged=*) merged=${line#merged=} ;;
       head=*) head=${line#head=} ;;
+      base=*) base=${line#base=} ;;
       *) continue ;;
     esac
     named=$((named + 1))
   done <<FIELDS
 $fields
 FIELDS
-  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
+  if [ "$named" -ne 4 ] || [ "$total" -ne 4 ] || [ -z "$state" ] \
     || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
     return 1
   fi
@@ -1390,6 +1396,8 @@ FIELDS
   # Consumed by bin/fm-teardown.sh pr_is_merged; empty when the forge omitted it.
   # shellcheck disable=SC2034
   FM_PR_RECORD_HEAD=$head
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_BASE=$base
 }
 
 # tea addresses a repo by slug only and takes the host from a named login, so
@@ -1430,10 +1438,11 @@ fm_pr_forgejo_login() {  # <host>
 # types is accepted; anything else returns 1 for an honest unknown.
 fm_pr_forgejo_read_record() {  # <host> <path> <number>
   local host=$1 path=$2 number=$3 login json fields line
-  local total=0 named=0 state='' merged='' head=''
+  local total=0 named=0 state='' merged='' head='' base=''
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
   FM_PR_RECORD_HEAD=
+  FM_PR_RECORD_BASE=
   command -v jq >/dev/null 2>&1 || return 1
   case "$number" in
     ''|*[!0-9]*) return 1 ;;
@@ -1450,7 +1459,8 @@ fm_pr_forgejo_read_record() {  # <host> <path> <number>
       then
         "state=" + .state,
         "merged=" + (.merged | tostring),
-        "head=" + .head.sha
+        "head=" + .head.sha,
+        "base=" + ((.base | objects | .ref | strings | select(test("[\r\n]") | not)) // "")
       else
         error("invalid pull request record")
       end' 2>/dev/null); then
@@ -1462,13 +1472,14 @@ fm_pr_forgejo_read_record() {  # <host> <path> <number>
       state=*) state=${line#state=} ;;
       merged=*) merged=${line#merged=} ;;
       head=*) head=${line#head=} ;;
+      base=*) base=${line#base=} ;;
       *) continue ;;
     esac
     named=$((named + 1))
   done <<FIELDS
 $fields
 FIELDS
-  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
+  if [ "$named" -ne 4 ] || [ "$total" -ne 4 ] || [ -z "$state" ] \
     || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
     return 1
   fi
@@ -1482,6 +1493,8 @@ FIELDS
   # Consumed by bin/fm-teardown.sh pr_is_merged.
   # shellcheck disable=SC2034
   FM_PR_RECORD_HEAD=$head
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_BASE=$base
 }
 
 # gerrit-axi resolves its server from the current directory's origin remote
