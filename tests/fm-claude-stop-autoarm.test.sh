@@ -2657,6 +2657,30 @@ assert_absent "$dir/state/.input-handoff-pending" "a successful replay clears th
 assert_equals "" "$(cat "$dir/state/.wake-queue")" "acknowledgement retires the later row"
 pass "a failed handoff write does not cancel the rewake or wedge acknowledgement and is recorded after repair"
 
+# The generation commit receipt is best effort too: once the ledger commits
+# the rewake, neither an uncreatable receipt directory nor a failed
+# per-generation write may cancel the native rewake.
+for receipt_failure in directory generation; do
+  dir=$(make_primary_dir "$TMP_ROOT/subscribed-input-commit-$receipt_failure")
+  printf 'v1\n' > "$dir/state/.captain-input"
+  printf '1\t1\tcheck\tinbox:commit-1\tcheck: captain inbox note commit-1\n' > "$dir/state/.wake-queue"
+  if [ "$receipt_failure" = directory ]; then
+    : > "$dir/state/.input-commit"
+  else
+    mkdir -p "$dir/state/.input-commit"
+    chmod 500 "$dir/state/.input-commit"
+  fi
+  write_arm_fixture "$dir" actionable
+  status=0
+  output=$(run_autoarm "$dir") || status=$?
+  [ "$receipt_failure" = directory ] || chmod 700 "$dir/state/.input-commit"
+  expect_code 2 "$status" "a failed $receipt_failure commit receipt must not cancel the subscribed rewake"
+  assert_contains "$output" "firstmate watcher wake" "failed $receipt_failure commit receipt must still present the native wake"
+  assert_contains "$(cat "$dir/state/.claude-autoarm-epoch")" "outcome=rewake" "failed $receipt_failure commit receipt must keep the committed rewake"
+  assert_present "$dir/state/.input-handoff/commit-1" "failed $receipt_failure commit receipt still records the handoff"
+done
+pass "a failed generation commit receipt does not cancel the rewake"
+
 TMP_ROOT="$TMP_ROOT/input-matrix"
 mkdir -p "$TMP_ROOT"
 INPUT_MATRIX=1
