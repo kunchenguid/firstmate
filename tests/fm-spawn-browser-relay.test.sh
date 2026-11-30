@@ -23,6 +23,9 @@ TMP_ROOT=$(fm_test_tmproot fm-spawn-browser-relay)
 # fm-spawn stages each task's launch under /tmp/fm-<id>, outside the fixture
 # roots fm_test_cleanup removes, so every id spawned here is removed on exit.
 SPAWNED_IDS=()
+# Run-specific id token: concurrent runs from other worktrees never share a
+# /tmp/fm-<id> directory, so this cleanup removes only what this run staged.
+RUN_TOKEN="r$$"
 cleanup_task_tmp() {
   local id
   for id in "${SPAWNED_IDS[@]:-}"; do
@@ -116,7 +119,7 @@ test_ship_and_scout_launches_deny_the_relay() {
     for harness in omp codex; do
       for setting in absent allowlisted; do
         name="$kind-$harness-$setting"
-        id="$name-a1"
+        id="$name-$RUN_TOKEN-a1"
         SPAWNED_IDS+=("$id")
         rec=$(make_case "$name" "$harness" "$id")
         read_case "$rec"
@@ -142,7 +145,7 @@ test_ship_and_scout_launches_deny_the_relay() {
 test_secondmate_keeps_the_operator_relay() {
   local setting id rec out status seen
   for setting in absent allowlisted; do
-    id="sm-$setting"
+    id="sm-$setting-$RUN_TOKEN"
     SPAWNED_IDS+=("$id")
     rec=$(make_case "secondmate-$setting" omp "$id")
     read_case "$rec"
@@ -228,7 +231,7 @@ SH
 test_relaunch_rebuilds_the_denial() {
   local setting dir home proj wt id out status seen launch preamble
   for setting in absent allowlisted; do
-    id="relaunch-$setting-a1"
+    id="relaunch-$setting-$RUN_TOKEN-a1"
     SPAWNED_IDS+=("$id")
     dir="$TMP_ROOT/relaunch-$setting"
     home="$dir/home"
@@ -286,14 +289,14 @@ $launch") \
 # compound launch such as `cd <dir> && <probe>` must still start the probe with
 # the relay denied.
 test_raw_compound_launch_denies_the_relay() {
-  local rec out status seen launch probe_dir
-  SPAWNED_IDS+=(raw-compound-a1)
-  rec=$(make_case raw-compound codex raw-compound-a1)
+  local rec out status seen launch probe_dir RAW_ID="raw-compound-$RUN_TOKEN-a1"
+  SPAWNED_IDS+=("$RAW_ID")
+  rec=$(make_case raw-compound codex "$RAW_ID")
   read_case "$rec"
   probe_dir="$CASE_DIR/agent-cwd"
   mkdir -p "$probe_dir"
   install_relay_probe "$probe_dir" probe
-  out=$(run_case_spawn raw-compound-a1 "$PROJ_DIR" --mode no-mistakes --yolo off \
+  out=$(run_case_spawn "$RAW_ID" "$PROJ_DIR" --mode no-mistakes --yolo off \
     "cd $probe_dir && ./probe")
   status=$?
   expect_code 0 "$status" "raw compound launch spawn should succeed: $out"
