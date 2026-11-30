@@ -486,6 +486,14 @@ SH
   [ ! -e "$w/control.log" ] || fail "steered-busy: the agent was stopped: $(cat "$w/control.log")"
   [ ! -e "$w/state/lane.review-park" ] || fail "steered-busy: a park record was left behind"
   ! grep -q "parked on review" "$w/state/lane.status" || fail "steered: a parked line was appended"
+
+  w=$(make_world park-steered-job "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  printf 'printf "paused [wait=job] [at=1]: own job\\n" >> "%s/state/lane.status"\n' "$w" > "$w/gh.2.sh"
+  rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+  case "$rc:$out" in 1:*"declared a wait for its own running job"*) ;; *) fail "steered-job: $rc $out" ;; esac
+  [ ! -e "$w/control.log" ] || fail "steered-job: the agent was stopped: $(cat "$w/control.log")"
+  [ ! -e "$w/state/lane.review-park" ] || fail "steered-job: a park record was left behind"
   pass "an instruction or a new turn arriving after the preflight refuses the park before the agent is stopped"
 }
 
@@ -657,6 +665,82 @@ test_park_preflight_refusals_leave_the_agent_running() {
 
   ! grep -q "parked on review" "$w/state/lane.status" || fail "preflight: a parked line was appended"
   pass "park refuses a busy or unfinished worker, a waiting instruction, a dirty or lagging copy, an unarmed merge poll, an unleasable slot, and a failed stop"
+}
+
+test_park_refuses_a_declared_wait_for_the_workers_own_job() {
+  local w out rc=0
+  w=$(make_world park-own-job "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  printf 'state: paused · source: status-log · own background checks\n' > "$w/crew-state"
+  printf 'paused [wait=job] [at=1]: own background checks; resume when /tmp/end exists\n' > "$w/state/lane.status"
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  case "$rc:$out" in 1:*"declared a wait for its own running job"*) ;; *) fail "own-job wait: $rc $out" ;; esac
+  [ ! -e "$w/control.log" ] || fail "own-job wait: the agent was stopped: $(cat "$w/control.log")"
+  [ ! -e "$w/state/lane.review-park" ] || fail "own-job wait: a park record was written"
+  pass "park refuses a lane whose newest status declares a wait for the worker's own job, and never stops its agent"
+}
+
+test_park_refuses_a_job_wait_behind_supervisor_lines() {
+  local w out rc variant
+  for variant in overdue resolved held; do
+    w=$(make_world "park-job-$variant" "$GH_URL")
+    gh_fixture "$w/gh.1.json"
+    printf 'state: done · source: run-step · pipeline done\n' > "$w/crew-state"
+    {
+      printf 'paused [wait=job] [at=1]: own job\n'
+      case "$variant" in
+        overdue) printf 'blocked [key=paused-overdue-lane]: paused 90000s, wait overdue - decide or release\n' ;;
+        resolved) printf 'blocked [key=paused-overdue-lane]: wait overdue\nresolved [key=paused-overdue-lane]: keep waiting\n' ;;
+        held) printf 'captain-held [key=other]: transferred\n' ;;
+      esac
+    } > "$w/state/lane.status"
+    rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+    case "$rc:$out" in 1:*"declared a wait for its own running job"*) ;; *) fail "job-$variant: $rc $out" ;; esac
+    [ ! -e "$w/control.log" ] || fail "job-$variant: the agent was stopped"
+    [ ! -e "$w/state/lane.review-park" ] || fail "job-$variant: a park record was written"
+  done
+  for variant in "done" own-resolved other-blocked; do
+    w=$(make_world "park-job-end-$variant" "$GH_URL")
+    gh_fixture "$w/gh.1.json"
+    printf 'state: done · source: run-step · pipeline done\n' > "$w/crew-state"
+    case "$variant" in
+      done) printf 'paused [wait=job] [at=1]: own job\ndone [at=2]: PR %s\n' "$GH_URL" ;;
+      own-resolved) printf 'paused [wait=job] [at=1]: own job\nresolved: finished\n' ;;
+      other-blocked) printf 'paused [wait=job] [at=1]: own job\nblocked [key=x]: stuck\n' ;;
+    esac > "$w/state/lane.status"
+    rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+    [ "$rc" = 0 ] || fail "job-end-$variant: exit $rc: $out"
+  done
+  pass "park reads past supervisor lines to a job wait, and a later worker line ends it"
+}
+
+test_job_wait_tag_positions() {
+  local jl
+  for jl in 'paused [wait=job] [at=1]: x' 'paused [at=1] [wait=job]: x' 'paused [at=10:30] [wait=job]: x' 'paused: [wait=job] [at=1] x' 'paused [wait=job]'; do
+    ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_job_wait "$jl" ) || fail "job tag not read in: $jl"
+  done
+  for jl in 'paused: waiting, [wait=job] later' 'paused: [wait=jo' 'paused [wait=jobs]: x' 'paused: plain' 'done: [wait=job]'; do
+    ! ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_job_wait "$jl" ) || fail "job tag wrongly read in: $jl"
+  done
+  pass "the job-wait tag counts before the colon or at the note head, never later"
+}
+
+test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait() {
+  local w out rc=0
+  w=$(make_world park-review-waits "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  printf 'done [at=1]: PR %s\n' "$GH_URL" > "$w/state/lane.status"
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "done PR: exit $rc: $out"
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "done PR lane was not stopped: $(cat "$w/control.log" 2>/dev/null)"
+  w=$(make_world park-paused-review "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  printf 'state: paused · source: status-log · awaiting review\n' > "$w/crew-state"
+  printf 'paused [at=1]: PR %s awaits review\n' "$GH_URL" > "$w/state/lane.status"
+  rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "paused review wait: exit $rc: $out"
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "paused review wait was not stopped"
+  pass "park still stops a done PR lane and an untagged paused review wait"
 }
 
 test_repark_reuses_its_own_lease_and_refuses_a_foreign_one() {
@@ -1216,6 +1300,10 @@ fm_test_run \
   test_hung_pending_check_ends_within_the_tick \
   test_failed_park_record_write_leaves_the_agent_running \
   test_park_preflight_refusals_leave_the_agent_running \
+  test_park_refuses_a_declared_wait_for_the_workers_own_job \
+  test_park_refuses_a_job_wait_behind_supervisor_lines \
+  test_job_wait_tag_positions \
+  test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait \
   test_repark_reuses_its_own_lease_and_refuses_a_foreign_one \
   test_each_relaunch_trigger_relaunches_a_fresh_worker \
   test_edited_comment_beyond_first_hundred_triggers_relaunch \
