@@ -6726,6 +6726,31 @@ test_empty_worker_scratch_is_removed() {
   pass 'teardown removes an unused empty worker scratch root'
 }
 
+test_unignored_worker_scratch_uses_normal_cleanup() {
+  local kind case_dir rc
+  for kind in scout ship; do
+    case_dir=$(make_case "unignored-worker-scratch-$kind")
+    write_meta "$case_dir" local-only "$kind"
+    set --
+    if [ "$kind" = scout ]; then
+      prepare_scout_teardown "$case_dir"
+      printf '/.fm-scratch/\n' >> "$(git -C "$case_dir/wt" rev-parse --git-path info/exclude)"
+      printf '!/.fm-scratch/\n' > "$case_dir/wt/.gitignore"
+    else
+      set -- --force
+    fi
+    mkdir "$case_dir/wt/.fm-scratch"
+    printf 'scratch\n' > "$case_dir/wt/.fm-scratch/output"
+
+    rc=0
+    run_teardown "$case_dir" "$@" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 0 "$rc" "$kind teardown failed with unignored scratch: $(cat "$case_dir/stderr")"
+    assert_absent "$case_dir/wt/.fm-scratch" "$kind teardown left unignored scratch behind"
+    assert_absent "$case_dir/state/task-x1.meta" "$kind teardown retained the task record"
+  done
+  pass 'scout and forced teardown discard unignored worker scratch'
+}
+
 test_unreadable_git_worker_scratch_reaches_removal() {
   local backend kind case_dir rc
   for backend in tmux orca; do
@@ -6776,6 +6801,7 @@ SH
 }
 
 test_empty_worker_scratch_is_removed
+test_unignored_worker_scratch_uses_normal_cleanup
 test_unreadable_git_worker_scratch_reaches_removal
 test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary

@@ -2145,6 +2145,13 @@ teardown_clean_worker_scratch() {
   # Older tasks may belong to a project already tracking this path. It was
   # never ours to reserve, and remains subject to the normal landed-work test.
   [ -z "$tracked" ] || return 0
+  # Git reports a visible path with status 1. Leave it to normal teardown.
+  git -C "$wt" check-ignore -q -- .fm-scratch || {
+    if [ "$?" -eq 1 ]; then
+      return 0
+    fi
+    return 1
+  }
   git -C "$wt" clean -ffdqX -- .fm-scratch || return 1
   if [ -e "$wt/.fm-scratch" ] || [ -L "$wt/.fm-scratch" ]; then
     echo "error: could not remove ignored worker scratch in $wt; teardown aborted" >&2
