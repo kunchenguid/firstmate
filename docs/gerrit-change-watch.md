@@ -122,7 +122,7 @@ The server permitting self-approval is what makes this a policy boundary rather 
 - The canonical change URL parses into the provider-tagged identity with its whole nested project path, and an adversarial URL matrix is refused.
 - Only an exact `MERGED` status wakes the watch, and a fully submittable open change does not.
 - A record naming another change never wakes the watch, and neither does a doctored sidecar.
-- A merged record whose `url` is null, absent, or on an alias host still wakes the watch, because the change number is the whole match.
+- A matching change number identifies the record even when its `url` is null, absent, or on an alias host.
 - A merged spelling inside a change's free-text subject cannot forge a status.
 - An absent `gerrit-axi` or `jq` produces no wake, and arming reports the missing tool instead.
 - Arming records no `pr_head`: a Gerrit revision names one patch set, and `bin/fm-review-diff.sh` has no Gerrit path to resolve a current head with, so a recorded revision would quietly become the reviewed content after the next amend.

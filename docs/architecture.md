@@ -126,8 +126,7 @@ No-change heartbeats are also benign.
 The watcher calls `bin/fm-inactive-reconcile.sh` on each poll, and locked session start runs it through `bin/fm-startup-network.sh`'s deferred worker so current-state reads never block the digest.
 The cadence scan considers only that home's long-inactive direct ordinary crewmates, excludes captain-held work, and accepts only `done` or `failed` from `bin/fm-crew-state.sh`.
 It withholds that verdict while the task's endpoint carries a live busy agent or a newer incarnation than the last status line (the script header owns the exact rule).
-The scan applies [`bin/fm-inactive-reconcile.sh`](../bin/fm-inactive-reconcile.sh)'s corroboration and PR-identity contract before publishing a terminal outcome.
-Either way its pull-request identity comes from the same record as the state rather than from a separately recorded task PR, and a scout, which delivers no pull request, carries none on either path.
+The cadence scan applies [`bin/fm-inactive-reconcile.sh`](../bin/fm-inactive-reconcile.sh)'s corroboration and PR-identity contract before publishing a terminal outcome.
 A secondmate retains a durable receipt for its idempotent report through the established parent route, and main-home captain presentation retains a separate receipt.
 A secondmate home's terminal child ledger lines, PR registrations, captain holds, and merges are published on that same parent route by the scripts that record them, so no captain-facing outcome depends on the mate model appending it ([secondmate-parent-channel.md](secondmate-parent-channel.md)).
 Absorbed wakes advance their suppression markers, log to `state/.watch-triage.log`, and keep the watcher blocking without a queue record or LLM turn.
@@ -440,17 +439,19 @@ Firstmate passes the binding unchanged to `bin/fm-brief.sh --forge` and never in
 `bin/fm-project-mode.sh` remains the one registry parser for the mechanical consumers that have no task in hand: fleet sync's `local-only` skip and home seeding's refusal and no-mistakes initialization.
 The registry's optional `branch=<prefix>` annotation overrides a project's ship-branch prefix (default `fm/`) the same way: firstmate resolves it via `bin/fm-project-mode.sh --branch-prefix` at intake and passes it explicitly to `bin/fm-brief.sh --branch-prefix`, which never reads the registry itself; each script's own header owns its side of that contract.
 A task's base branch is a per-task choice with no registry entry: `bin/fm-brief.sh --base-branch` records it in the brief, a fresh spawn passed the same `--base-branch` resets the task's copy to `origin/<base>` and records `base_branch=` in task meta, and the worker's pull request targets that branch; review, cleanup, and promotion read the recorded value instead of the default branch.
-For publishing ships and scouts with a configured publication remote, spawn pins the named base or that remote's current default branch as the task's expected PR destination and includes it in the ship's launch brief.
-The [publication target rules](configuration.md#firstmate-role-configfirstmate-role) select that remote.
+For PR-based work, spawn pins the named base when one is set.
+Otherwise it reads the current default branch from the remote selected by the [publication target rules](configuration.md#firstmate-role-configfirstmate-role) and refuses launch if that remote is configured but its default is unreadable.
+With neither a named base nor a publication remote, the task has no pinned destination.
+The ship's launch brief includes the pinned branch, and scout promotion carries the pin into the ship brief when available.
 Local-only and external-review tasks do not use this destination check.
 Relaunch preserves the pinned destination across default-branch changes and refuses corrupt `expected_base` metadata.
 [`bin/fm-pr-lib.sh`](../bin/fm-pr-lib.sh)'s `fm_pr_expected_base` owns destination metadata validation, including the legacy explicit `base_branch` fallback.
-Registration, ship readiness, and merge observations for delivered work require the live forge destination to match that task-owned destination, and merge checks it again before calling the forge.
-Missing, unreadable, invalid, or inconsistent destination proof prevents those claims or actions without replacing the existing head and delivery checks.
+Registration, ship PR readiness, task merge polling, and teardown's merged-PR proof require a live forge destination that matches the task's pin.
+The merge helper rechecks the destination before submitting the merge request to the forge.
+These checks require valid destination proof in addition to the existing head and delivery checks.
 For legacy delivery tasks without destination proof, follow the recovery instructions emitted by `bin/fm-pr-check.sh` rather than inferring a base from the current PR or repository default.
-An armed delivery poll emits one local recovery wake if task-owned destination metadata is invalid, the live base differs from it, or a GitLab poll cannot prove the destination because `jq` is missing.
-For missing-`jq` recovery, follow the [GitLab watch recovery steps](gitlab-merge-watch.md#a-missing-cli-produces-no-wake-never-a-false-merge).
-Successful re-registration resets the local recovery notice.
+An armed delivery poll can send one local recovery wake per registration for missing or invalid destination metadata, a valid live base that differs from the pin, or [missing `jq` on a GitLab watch](configuration.md#forge-selection-dataprojectsmd-forge-token).
+An unreadable initial PR record or an absent or invalid base in that record leaves the poll silent.
 Secondmates cannot arm new merge polls.
 A legacy poll on a persistent secondmate reads merge state only and retires silently after merge, without a task outcome, destination metadata, or changes to its lifecycle records.
 [`tests/fm-pr-check-security.test.sh`](../tests/fm-pr-check-security.test.sh) covers destination refusals and [`tests/fm-control-relaunch.test.sh`](../tests/fm-control-relaunch.test.sh) covers preservation and corrupt-state refusal on relaunch.
@@ -476,7 +477,8 @@ A GitHub queue-rule or PR-base change after the queue-free preflight can still e
 These are accepted limitations, not oversights; durable authority, landing re-verification, and child-lock handoff are outside this boundary.
 `bin/fm-afk-contract.sh` owns the lock contract, while `tests/fm-afk-contract.test.sh` and `tests/fm-pr-merge.test.sh` pin the serialization and fail-closed merge behavior.
 A `https://<host>/<path>/-/merge_requests/<n>` URL (see [docs/gitlab-merge-watch.md](gitlab-merge-watch.md)) invokes `glab mr merge <n> -R https://<host>/<path>`, so the instance comes from the URL, and adds no merge-method flag because the project's own merge method applies.
-That path merges only after one live read of the merge request confirms it is open, mergeable, conflict-free, with blocking discussions resolved and a successful pipeline at the current head, and it binds the merge to that verified head; recorded metadata is never the authority for those conditions because a rebase leaves it stale.
+The GitLab mergeability read checks that the merge request is open, mergeable, and conflict-free, with blocking discussions resolved and a successful pipeline at the current head unless the allowed no-pipeline waiver applies.
+The merge binds to that verified head because a rebase can leave recorded metadata stale.
 A `https://<host>/c/<project>/+/<n>` Gerrit change URL (see [docs/gerrit-change-watch.md](gerrit-change-watch.md)) is recorded, watched, and read back like any other, but never merged: firstmate never submits a Gerrit change, so `bin/fm-pr-merge.sh` refuses such a URL non-zero before any metadata read, forge read, or recorded state.
 Submitting a change means first recording a Code-Review+2, a positive attributed claim that a named human approved it; the server permitting self-approval is what makes that a policy boundary rather than a capability limit, so the refusal is stated in the code rather than left as an absent provider branch.
 A `https://<host>/<owner>/<repo>/pulls/<n>` URL (see [docs/forgejo-tea-integration.md](forgejo-tea-integration.md)) addresses the repository through a `tea login` resolved fresh from the host on every run, because `tea` takes a repository slug rather than a URL; the merge itself calls Forgejo/Gitea's REST API directly (`tea api ... pulls/<n>/merge` with `head_commit_id`) rather than `tea pulls merge`, which exposes no head-binding flag, and that call's own exit status is never trusted because it reports an HTTP-level failure as success, so a follow-up read of `merged` is the only accepted evidence of a landed merge.

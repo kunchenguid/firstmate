@@ -5,7 +5,7 @@ The arming, poll, and missing-`glab` evidence through the GitHub-unaffected case
 Every output is reproduced exactly.
 
 The transcripts predate the [task-owned destination checks](architecture.md#delivery-modes-are-explicit-per-task) and the JSON-based poll.
-Their historical poll invocations do not include the expected-base argument now required by `bin/fm-pr-poll.sh`, whose header owns the current invocation contract.
+See the [poll script header](../bin/fm-pr-poll.sh) for the current invocation and its destination metadata requirements.
 The focused PR/check and merge suites verify destination checks without a live server.
 
 ## Versions
@@ -139,7 +139,7 @@ group/subgroup/project
 70:957244
 ```
 
-Running each published poll the way the watcher does, where an empty result means the poll stayed silent and produced no wake:
+The watcher used the following invocation for each published poll at the time of this run:
 
 ```
 $ fm-pr-poll.sh --validated $(tr '\n' ' ' < state/e1.pr-poll)
@@ -151,14 +151,14 @@ $ fm-pr-poll.sh --validated $(tr '\n' ' ' < state/e3.pr-poll)
 The merged fixture merge request produces exactly one `merged` line.
 The open one produces nothing, and the unreachable placeholder host produces nothing rather than a false merge.
 
-The same bytes work in the watcher's sidecar-driven mode, where the published check locates its own record:
+The published check also located its own sidecar when run directly:
 
 ```
 $ state/e1x.check.sh
 merged
 ```
 
-## A missing CLI produces no wake, never a false merge
+## A missing glab produces no merge wake
 
 The poll is silent on failed forge reads by design, so a missing `glab` would otherwise be indistinguishable from a merge request that is never merged.
 With `glab` removed from `PATH`, the poll stays silent even for the merge request that is genuinely merged:
@@ -212,12 +212,9 @@ $ echo $?
 Neither refusal armed a poll or recorded a `pr=`, so a missing tool leaves no half-prepared merge behind.
 
 The merge path reads `detailed_merge_status`, `has_conflicts`, `blocking_discussions_resolved`, and the head pipeline from glab's JSON.
-Registration and merging report missing tools before recording anything.
-An already armed poll with task metadata emits a one-time `merge/readiness refused` recovery notice when `jq` is missing, withholding merge/readiness claims until destination proof is available.
-Install `jq`, then re-arm the watch through `bin/fm-pr-check.sh` to reset the registration's notice receipt.
-Other record-read failures stay silent.
+See the [GitLab tool requirements and recovery steps](configuration.md#forge-selection-dataprojectsmd-forge-token) for a watch missing `jq`.
 A car-endpoint 404 is confirmed with one bounded read of the project's active merge-train list; only a readable list omitting the merge request triggers one bounded MR-state re-read, while list errors stay silent.
-An `opened` or `locked` re-read reports the drop; `closed` stays silent, `merged` reports the merge only with matching destination proof, and an unreadable re-read reports the confirmed drop with `mr_state=unconfirmed`.
+The [poll script](../bin/fm-pr-poll.sh) owns how the re-read classifies a merge, a drop, or an unreadable response under the current destination checks.
 The watcher emits a drop only after it has recorded the merge request on the train.
 
 The merged half of the fixture is refused, and every failing condition is listed rather than just the first:
