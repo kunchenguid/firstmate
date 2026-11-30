@@ -879,7 +879,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const handoff = `${process.env.FM_HOME}/state/extensions/omp-primary-watch/session-replacement-actionable.json`;
 mkdirSync(`${process.env.FM_HOME}/state/extensions/omp-primary-watch`, { recursive: true });
 const messages = Array.from({ length: 10 }, (_, index) => `check: accepted-replay ${index + 1}`);
-const successors = Array.from({ length: 10 }, (_, index) => `check: accepted-cap ${index + 1}`);
+const successors = Array.from({ length: 8 }, (_, index) => `check: accepted-cap ${index + 1}`);
 const seed = (pending) => writeFileSync(handoff, `${JSON.stringify({ version: 2, pending })}\n`);
 seed(messages.map((message, index) => ({ version: 1, token: `1000-${index + 21}-1`, message, predecessorArmPid: "4242" })));
 const handlers = new Map(); let tool = null; const sent = [];
@@ -913,18 +913,21 @@ if (persisted.pending[0].token !== "1000-23-1" || persisted.pending[0].accepted 
   throw new Error(`the accepted-but-unconsumed wake must persist an accepted marker, got ${JSON.stringify(persisted.pending[0])}`);
 }
 if (persisted.pending.some((item, index) => index > 0 && item.accepted)) throw new Error(`only the accepted wake may carry the marker: ${JSON.stringify(persisted.pending.map((item) => [item.token, item.accepted]))}`);
-seed(successors.map((message, index) => ({ version: 1, token: `1000-${index + 41}-1`, message, predecessorArmPid: "4242", ...(index === 0 ? { accepted: true } : {}) })));
+// The successor inherits the real persisted handoff, not a synthetic marker:
+// its accepted-but-unconsumed wake rides on top of a fresh backlog that pushes
+// the batch past the cap, and the cap may drop the seven stale records around
+// it but never the accepted one.
+seed([...persisted.pending, ...successors.map((message, index) => ({ version: 1, token: `1000-${index + 41}-1`, message, predecessorArmPid: "4242" }))]);
 wakeBudget = 10;
 await handlers.get("session_start")({}, {});
 for (let i = 0; i < 200 && realWakes().length < 10; i += 1) await sleep(100);
 await sleep(300);
 const labels = realWakes().map((item) => (item.m.match(/WATCHER WAKE: ([^\n]+)/) || [])[1]);
-if (sent.some((item) => item.m.includes(successors[1]))) throw new Error(`the capped successor wake must not be delivered: ${JSON.stringify(labels)}`);
-if (labels.length !== 10 || labels[1] !== successors[0]) {
-  throw new Error(`the successor must replay the accepted wake on top of the capped eight, saw ${labels.length}: ${JSON.stringify(labels)}`);
+if (labels.length !== 10 || labels[1] !== messages[2]) {
+  throw new Error(`the successor must replay the persisted accepted wake ahead of the fresh backlog, saw ${labels.length}: ${JSON.stringify(labels)}`);
 }
-if (labels.slice(2).join("|") !== successors.slice(2).join("|")) throw new Error(`the cap must keep the most recent eight successor wakes, got ${JSON.stringify(labels)}`);
-if (sent.some((item) => item.m.includes(messages[0]) || item.m.includes(messages[1]))) throw new Error(`wakes capped out of the first generation must never be delivered: ${JSON.stringify(labels)}`);
+if (labels.slice(2).join("|") !== successors.join("|")) throw new Error(`the cap must keep the fresh eight wakes after the accepted replay, got ${JSON.stringify(labels)}`);
+if (sent.some((item) => [messages[0], messages[1], ...messages.slice(3)].some((message) => item.m.includes(message)))) throw new Error(`wakes capped out of an earlier generation must never be delivered: ${JSON.stringify(labels)}`);
 for (const item of realWakes()) await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: item.m }, {});
 await handlers.get("session_shutdown")({}, {});
 if (existsSync(handoff)) throw new Error("consuming the replayed and capped wakes must empty the replacement handoff");
