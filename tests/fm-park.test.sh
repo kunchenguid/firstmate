@@ -659,6 +659,37 @@ test_park_preflight_refusals_leave_the_agent_running() {
   pass "park refuses a busy or unfinished worker, a waiting instruction, a dirty or lagging copy, an unarmed merge poll, an unleasable slot, and a failed stop"
 }
 
+test_park_refuses_a_declared_wait_for_the_workers_own_job() {
+  local w out rc=0
+  w=$(make_world park-own-job "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  printf 'state: paused · source: status-log · own background checks\n' > "$w/crew-state"
+  printf 'paused [wait=job] [at=1]: own background checks; resume when /tmp/end exists\n' > "$w/state/lane.status"
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  case "$rc:$out" in 1:*"declared a wait for its own running job"*) ;; *) fail "own-job wait: $rc $out" ;; esac
+  [ ! -e "$w/control.log" ] || fail "own-job wait: the agent was stopped: $(cat "$w/control.log")"
+  [ ! -e "$w/state/lane.review-park" ] || fail "own-job wait: a park record was written"
+  pass "park refuses a lane whose newest status declares a wait for the worker's own job, and never stops its agent"
+}
+
+test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait() {
+  local w out rc=0
+  w=$(make_world park-review-waits "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  printf 'done [at=1]: PR %s\n' "$GH_URL" > "$w/state/lane.status"
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "done PR: exit $rc: $out"
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "done PR lane was not stopped: $(cat "$w/control.log" 2>/dev/null)"
+  w=$(make_world park-paused-review "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  printf 'state: paused · source: status-log · awaiting review\n' > "$w/crew-state"
+  printf 'paused [at=1]: PR %s awaits review\n' "$GH_URL" > "$w/state/lane.status"
+  rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "paused review wait: exit $rc: $out"
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "paused review wait was not stopped"
+  pass "park still stops a done PR lane and an untagged paused review wait"
+}
+
 test_repark_reuses_its_own_lease_and_refuses_a_foreign_one() {
   local w wt out rc=0
   w=$(make_world repark-lease "$GH_URL")
@@ -1216,6 +1247,8 @@ fm_test_run \
   test_hung_pending_check_ends_within_the_tick \
   test_failed_park_record_write_leaves_the_agent_running \
   test_park_preflight_refusals_leave_the_agent_running \
+  test_park_refuses_a_declared_wait_for_the_workers_own_job \
+  test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait \
   test_repark_reuses_its_own_lease_and_refuses_a_foreign_one \
   test_each_relaunch_trigger_relaunches_a_fresh_worker \
   test_edited_comment_beyond_first_hundred_triggers_relaunch \

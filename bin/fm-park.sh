@@ -51,7 +51,8 @@
 # refuses unless: the task is a ship with pr= and an armed merge poll
 # (state/<id>.check.sh); its backend can prove a stop and launch a replacement;
 # its local copy is clean with HEAD equal to the forge
-# head; bin/fm-crew-state.sh reads done or paused; the agent is idle; the
+# head; bin/fm-crew-state.sh reads done or paused and the declared wait is not a
+# paused [wait=job] line (the worker's own running job); the agent is idle; the
 # steering inbox holds no unhandled message; and the gate is clean. It then
 # durably leases a Treehouse slot to the task (treehouse lease, state-only, so a
 # later get never hands the copy out and prune never removes it even if the
@@ -569,6 +570,9 @@ park_preflight() {  # <id>
     'state: done '*|'state: paused '*) ;;
     *) echo "the worker has not finished at a ready report (${crew:-crew state unreadable})"; return 1 ;;
   esac
+  if status_is_job_wait "$(status_declared_wait_line "$STATE/$id.status")"; then
+    echo "the worker declared a wait for its own running job (paused [wait=job])"; return 1
+  fi
 }
 
 # Durable Treehouse lease for a pool slot; prints yes when taken, no when the
