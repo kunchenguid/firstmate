@@ -542,19 +542,33 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # delivered, or nothing is owed, and 1 when it is owed but the parent channel
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
-  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line
+  local id=$1 meta=$2 status last previous state note pr mode kind yolo data incarnation fingerprint predecessor_head outcome_key line
+  local pending checked_pr=
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
-  pr=$(pr_for_task "$meta" "$last" "$status")
   incarnation=$(meta_incarnation "$meta")
   fingerprint=$(sha256_text "$incarnation|$id|$state|ledger|$last")
-  if [ "$state" = "done" ] && [ ! -f "$(record_path "$fingerprint" reported)" ] \
-    && [ ! -f "$(record_path "$fingerprint" pending)" ] \
-    && ! fm_dod_accept_ship_done "$(meta_field "$meta" kind)" "$(meta_field "$meta" mode)" \
-      "$(meta_field "$meta" worktree)" "$(meta_field "$meta" project)" "$last" \
-      "$STATE" "$id" "$meta" meta-locked >/dev/null; then
-    return 0
+  [ ! -f "$(record_path "$fingerprint" reported)" ] || return 0
+  pending=$(record_path "$fingerprint" pending)
+  kind=$(meta_field "$meta" kind)
+  mode=$(meta_field "$meta" mode)
+  if [ -f "$pending" ] && [ ! -L "$pending" ]; then
+    pr=$(record_value "$pending" pr)
+  else
+    pr=$(pr_for_task "$meta" "$last" "$status")
+    if [ "$state" = "done" ]; then
+      fm_dod_accept_ship_done "$kind" "$mode" "$(meta_field "$meta" worktree)" \
+        "$(meta_field "$meta" project)" "$last" "$STATE" "$id" "$meta" meta-locked >/dev/null || return 0
+      if fm_dod_should_gate_ship_done "$kind" "$mode" "$last"; then
+        checked_pr=$(fm_dod_pr_url_from_done_note "$(status_line_note "$last")") || checked_pr=
+      fi
+    fi
+  fi
+  # The readiness gate checks the note's URL. A different attachment or a
+  # saved attachment awaiting delivery needs its own destination check.
+  if [ "$state" = "done" ] && [ -n "$pr" ] && [ "$pr" != "$checked_pr" ]; then
+    fm_dod_claim_destination "$kind" "$mode" "$meta" "$pr" >/dev/null || return 0
   fi
   outcome_key="child-outcome-$id-$state-${fingerprint:0:8}"
   ensure_record "$fingerprint" "$id" "$incarnation" "$state" "$outcome_key" direct upstream "$pr" || return 1
@@ -570,7 +584,7 @@ report_child_ledger_locked() { # <id> <meta>
     return 1
   fi
   note=$(clean_field "$(status_line_note "$last")")
-  mode=$(clean_field "$(meta_field "$meta" mode)")
+  mode=$(clean_field "$mode")
   yolo=$(clean_field "$(meta_field "$meta" yolo)")
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
   line="$state [key=$outcome_key]: child $id $state: $note"

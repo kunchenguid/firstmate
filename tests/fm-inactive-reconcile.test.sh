@@ -65,6 +65,10 @@ if [ "$(basename "$0")" = gh ] && [ "${GH_HOST:-}" = example.test ]; then
   case " $* " in
     *' --json baseRefName '*)
       [ "${FM_FAKE_BASE_FAIL:-0}" = 0 ] || exit 1
+      if [ "${3:-}" = "${FM_FAKE_RETARGETED_PR:-}" ]; then
+        printf '%s\n' release
+        exit 0
+      fi
       printf '%s\n' "${FM_FAKE_PR_BASE-main}"; exit 0 ;;
   esac
 fi
@@ -515,6 +519,8 @@ test_stalled_base_reads_respect_ledger_budget() {
   for id in a-hung b-hung z-ready; do
     number=$((number + 1))
     write_child "$MATE" "$id" "done: PR https://github.com/owner/repo/pull/$number checks green"
+    awk '$0 !~ /^pr=/' "$MATE/state/$id.meta" > "$MATE/state/$id.meta.tmp"
+    mv "$MATE/state/$id.meta.tmp" "$MATE/state/$id.meta"
   done
   cat > "$WORLD/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
@@ -857,7 +863,7 @@ test_secondmate_remote_route_ledger_delivery() {
 # Teardown removes the worktree before `report`, so the retry delivers that
 # line instead of re-testing a copy that no longer exists.
 test_pending_ledger_done_is_delivered_after_worktree_removal() {
-  local key
+  local recorded=https://example.test/owner/repo/pull/1
   make_world pending-retry; bind_secondmate local
   write_child "$MATE" child 'done: PR https://example.test/owner/repo/pull/2 checks green'
   cp "$MATE/.fm-secondmate-parent" "$WORLD/parent-binding"
@@ -866,11 +872,15 @@ test_pending_ledger_done_is_delivered_after_worktree_removal() {
   [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "failed parent write did not leave a pending delivery"
   rm -rf "$MATE/projects/child"
   cp "$WORLD/parent-binding" "$MATE/.fm-secondmate-parent"
+  sed 's|^pr=.*|pr=https://example.test/owner/repo/pull/3|' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
+  mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
+  FM_FAKE_RETARGETED_PR="$recorded" run_report "$MATE" child || fail "report failed during a retarget"
+  [ ! -s "$MAIN/state/mate.status" ] || fail "report delivered a pending outcome after its PR was retargeted"
+  [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "report lost the pending delivery during a retarget"
   run_report "$MATE" child || fail "report refused the pending delivery"
-  key=$(reported_outcome_key "$MATE" child 'done') || fail "pending delivery was dropped instead of reported"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$key]: child child done: PR https://example.test/owner/repo/pull/2 checks green" \
-    || fail "report did not deliver the pending done after the worktree was removed"
-  pass "a pending ship done: is delivered by report after teardown removed the worktree"
+  assert_child_report child "child child done: PR https://example.test/owner/repo/pull/2 checks green pr=$recorded mode=no-mistakes yolo=off" \
+    "report did not deliver the saved PR after its base was restored and the worktree was removed"
+  pass "report rechecks the saved PR and can deliver it after the worktree was removed"
 }
 
 # `report <child>` is the teardown-side delivery: it delivers or says nothing
@@ -1629,7 +1639,36 @@ test_legacy_ledger_withholds_readiness_without_destination() {
   pass 'legacy terminal ledgers withhold readiness on either parent route'
 }
 
+test_ledger_requires_destination_of_parent_pr() {
+  local entry recorded=https://example.test/owner/repo/pull/1
+  local claimed=https://example.test/owner/repo/pull/2 failed=0
+  for entry in scan report; do
+    make_world "ledger-parent-pr-$entry"; bind_secondmate local
+    write_child "$MATE" child "done: PR $claimed checks green"
+    if [ "$entry" = scan ]; then
+      FM_FAKE_RETARGETED_PR="$recorded" run_reconcile "$MATE" || fail "scan failed"
+    else
+      FM_FAKE_RETARGETED_PR="$recorded" run_report "$MATE" child || fail "report failed"
+    fi
+    if [ -s "$MAIN/state/mate.status" ]; then
+      printf 'not ok - %s published a wrong-base PR: %s\n' "$entry" "$(cat "$MAIN/state/mate.status")" >&2
+      failed=1
+      continue
+    fi
+    [ "$(outcome_count "$MATE" pending)" = 0 ] || fail "$entry queued a wrong-base PR for delivery"
+    if [ "$entry" = scan ]; then
+      run_reconcile "$MATE" || fail "scan retry failed"
+    else
+      run_report "$MATE" child || fail "report retry failed"
+    fi
+    assert_child_report child "child child done: PR $claimed checks green pr=$recorded mode=no-mistakes yolo=off" \
+      "$entry did not deliver the recorded PR after its base was restored"
+  done
+  [ "$failed" = 0 ] || exit 1
+  pass "scan and report require the destination of the PR attached to the parent outcome"
+}
 
+test_ledger_requires_destination_of_parent_pr
 test_legacy_ledger_withholds_readiness_without_destination
 test_main_direct_terminal_presentation_receipt
 test_busy_agent_withholds_terminal_outcome
