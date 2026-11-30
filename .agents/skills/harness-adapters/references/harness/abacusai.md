@@ -1,6 +1,6 @@
 # Abacus AI CLI
 
-Verified on 2026-11-30 with the Abacus AI CLI 2.10.23 (`abacusai`, installed from its npm package) on macOS, driven on a pseudo-terminal.
+Verified on 2026-11-30 with the Abacus AI CLI 2.10.23 (`abacusai`, installed from its npm package) on macOS, on a pseudo-terminal and through the real spawn, steering, control, and teardown scripts on tmux 3.8; Herdr is not verified.
 The router owns the crewmate/scout-only boundary; primary and secondmate integration is unsupported.
 [Verification evidence](../../../../../docs/verification/abacusai.md) records what was and was not verified, including the standing screen-reading debt.
 
@@ -21,7 +21,7 @@ The router owns the crewmate/scout-only boundary; primary and secondmate integra
 | Marker | None; anchored `abacusai` ancestry identifies the adapter, and the launch boundary clears inherited `CLAUDECODE` and `CLAUDE_CODE_*`, which abacusai otherwise passes through. |
 | Trust dialogs | A repository whose own abacusai config widens permissions or redirects requests shows `Trust the files in this folder?` with `No, exit` selected, even under `--permission-mode unsupervised`; the spawn fails and closes the pane without answering it. |
 | Imported config | Claude Code settings are not read; a start banner offers `/import`, which is never typed. |
-| Commit attribution | Not checked. |
+| Commit attribution | A worker commit carried no trailer, with the spawn-owned commit-msg strip installed as usual. |
 
 ## Worker lifecycle limits
 
@@ -33,7 +33,7 @@ Server-side tools on Abacus models (web search, fetch, subagent starts) fire no 
 
 ## Composer and steering
 
-The shared composer classifier reads the abacusai composer (`❯` between a model-titled rule and a plain rule) as `unknown`, so typed steering through `fm-send` is not verified.
+On tmux's styled capture the shared composer classifier reads the abacusai composer (`❯` between a model-titled rule and a plain rule) as `empty` at idle, `pending` with a typed draft, and `unknown` while a turn runs; `fm-send` delivered a doorbell that started a turn, and `fm-control exit` typed `/exit` into the proven-empty composer.
 `../../../../../bin/fm-composer-lib.sh` registers the delivery busy signals `(esc/ctrl+c to interrupt)` and `enter to queue · ctrl+x ctrl+s to steer`.
 A typed message is text then a carriage return, and multi-line text needs bracketed paste.
 
