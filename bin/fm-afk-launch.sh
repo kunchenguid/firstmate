@@ -785,6 +785,9 @@ fm_afk_launch_start() {
     fm_afk_launch_log "backend t3code hosts no terminal to launch the daemon in; use 'fm-afk-launch.sh start-native' and run bin/fm-afk-start.sh through the harness's tracked background tool"
     return 1
   fi
+  if fm_afk_droid_herdr_refused "$(fm_afk_launch_primary_harness)" "$captain_backend"; then
+    return 1
+  fi
 
   mkdir -p "$FM_AFK_LAUNCH_STATE"
 
@@ -851,6 +854,9 @@ fm_afk_launch_start_native() {
   fm_afk_launch_catchup_pending && return 1
   fm_afk_launch_daemon_allowed || return 1
   fm_afk_launch_record_require || return 1
+  if fm_afk_droid_herdr_refused "$(fm_afk_launch_primary_harness)" "$(discover_supervisor_backend 2>/dev/null || true)"; then
+    return 1
+  fi
   if daemon_lock_held_by_live_daemon; then
     fm_afk_launch_record_validate_if_present || return 1
     fm_afk_launch_flag_write || return 1

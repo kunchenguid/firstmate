@@ -677,6 +677,26 @@ test_native_ultra_restart_keeps_local_and_remote_profiles() {
   pass "native Ultra survives local restart and the remote restart transport"
 }
 
+test_remote_droid_restart_is_refused_locally() {
+  local dir out rc
+  dir=$(new_case droid-remote)
+  setup_remote_case "$dir" sm2 ok
+  export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm2.status"
+  printf 'droid custom-model dynamic\n' > "$dir/home/config/secondmate-harness"
+
+  out=$(run_restart "$dir" sm2); rc=$?
+  unset FM_FAKE_ANSWER_STATUS
+
+  expect_code 3 "$rc" "a remote Droid restart must be refused, never claimed"$'\n'"$out"
+  assert_contains "$out" "unreached: sm2: remote Droid secondmates are not supported yet" \
+    "the refusal must name why the remote Droid mate was not restarted"
+  assert_contains "$out" "summary: 0 of 1 restarted, 0 nudged, 1 unreached" \
+    "a refused remote Droid mate must be counted as unreached"
+  [ ! -s "$dir/ssh.log" ] \
+    || fail "a refused remote Droid restart contacted the host:"$'\n'"$(cat "$dir/ssh.log")"
+  pass "a remote Droid restart is refused locally before any transport call"
+}
+
 # --- T9: an unrelated concurrent reply cannot release the persist gate -------
 test_concurrent_reply_cannot_release_persist_gate() {
   local dir out rc state corr rec
@@ -996,6 +1016,7 @@ test_unknown_mate_is_accounted_for
 test_refused_restart_falls_back_without_claiming_a_reload
 test_local_restart_uses_the_home_pin_and_reports_what_ran
 test_native_ultra_restart_keeps_local_and_remote_profiles
+test_remote_droid_restart_is_refused_locally
 test_remote_mate_restarts_over_the_transport_hop
 test_remote_restart_lands_on_the_per_mate_pin
 test_remote_restart_uses_the_default_for_an_unpinned_mate
