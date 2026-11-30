@@ -446,6 +446,25 @@ test_firstmate_handoff_survives_startup_without_acknowledging_captain_rows() {
   out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task task-3 --verdict firstmate \
     --summary 'cannot hide a decision' --silent true 2>&1); rc=$?
   expect_code 2 "$rc" "firstmate outcomes cannot be silent"
+  # Upstream's direct notices share the store but have their own receipt.
+  # Neither reading a notice nor recovering a handoff may consume the other.
+  mkdir -p "$home/config"
+  : > "$home/config/pr-follow"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task fleet --verdict notice \
+    --summary 'followed PR merged' --wake 'pr-follow:merged:1' >/dev/null || fail "notice append failed beside handoffs"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" notices) || fail "notice read failed beside handoffs"
+  assert_contains "$out" '"seq":4' "notice was lost beside Firstmate and captain rows"
+  assert_contains "$out" '"verdict":"notice"' "notice changed verdict"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" mark-notices --through 4 || fail "notice acknowledgement failed"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" recover-handoffs || fail "notice disrupted handoff recovery"
+  [ "$(wc -l < "$home/state/.wake-queue")" -eq "$queued" ] || fail "notice recovery queued another MAIN decision"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" handoff --seq 4 2>&1); rc=$?
+  expect_code 2 "$rc" "a direct notice cannot become a Firstmate handoff"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" present) || fail "mixed outcome presentation failed"
+  assert_contains "$out" '"verdict":"firstmate"' "notice acknowledgement consumed a Firstmate handoff"
+  assert_contains "$out" '"verdict":"captain"' "notice acknowledgement consumed a held captain decision"
+  case "$out" in *'"verdict":"notice"'*) fail "direct notice leaked into model presentation" ;; esac
+  assert_absent "$home/state/.branch-outcomes-cursor" "notice acknowledgement advanced the model cursor"
   assert_absent "$home/state/.branch-outcomes-processed" "handoff acknowledged a held captain decision"
   home="$TMP_ROOT/store-firstmate-recovery-failure"
   mkdir -p "$home/state/.wake-queue"

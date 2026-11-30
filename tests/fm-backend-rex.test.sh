@@ -151,13 +151,83 @@ test_create_task_per_home_session_create_then_adopt() {
   pass "fm_backend_rex_create_task: one per-home session created once then adopted, one tab per task, scoped block label, 200x50"
 }
 
+# shellcheck disable=SC2016
+test_launcher_session_resolution() {
+  local dir cap capsid capbid other othersid out err rc
+  dir=$(new_case launcher-resolve)
+  cap=$(fake_rex "$dir" new captain --window main --cwd /tmp --json)
+  capsid=$(printf '%s' "$cap" | jq -r .session_id)
+  capbid=$(printf '%s' "$cap" | jq -r '.initial_windows[0].block_ids[0]')
+  other=$(fake_rex "$dir" new other --window other-main --cwd /tmp --json)
+  othersid=$(printf '%s' "$other" | jq -r .session_id)
+  err="$dir/resolve.err"
+  resolve() {  # [VAR=value...] -> prints the session, sets rc
+    rc=0
+    : >"$dir/fake/log"
+    out=$(rex_env "$dir" TERM_PROGRAM=rex "$@" 'fm_backend_rex_launcher_session' 2>"$err") || rc=$?
+  }
+
+  resolve "REX_SESSION=$capsid" "REX_BLOCK=$capbid"
+  assert_equals "0 $capsid" "$rc $out" "REX_SESSION holding the block must resolve to it"
+  assert_no_regex "^rex --autostart=false ls " "$dir/fake/log" "a confirmed REX_SESSION needs no inventory walk"
+
+  touch "$dir/fake/block-target-ok"
+  resolve "REX_SESSION=$othersid" "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "REX_SESSION without the block must refuse"
+  assert_no_regex "^rex --autostart=false ls " "$dir/fake/log" "a refused REX_SESSION must not fall through to the walk"
+  assert_no_grep "-s $capbid session.view" "$dir/fake/log" "a refused REX_SESSION must not fall through to the block-target call"
+  assert_grep "unset TERM_PROGRAM" "$err" "the refusal must say what to do next"
+  resolve "REX_SESSION=captain" "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "a REX_SESSION that is not a session id must refuse"
+  rm -f "$dir/fake/block-target-ok"
+
+  resolve "REX_BLOCK=$capbid"
+  assert_equals "0 $capsid" "$rc $out" "without REX_SESSION the one session holding the block must resolve"
+  assert_no_grep "api call -s $capbid session.view" "$dir/fake/log" "the walk must not need the block-target call"
+
+  touch "$dir/fake/view-no-session-id"
+  resolve "REX_SESSION=$capsid" "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "a REX_SESSION view that names no session_id must refuse"
+  resolve "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "a walked view that names no session_id must not match"
+  assert_grep "a live session's view could not be read" "$err" "a walked view without session_id is unreadable, not a non-match"
+  rm -f "$dir/fake/view-no-session-id"
+
+  printf '%s' "$othersid" >"$dir/fake/view-garbled"
+  resolve "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "a walked view that exits 0 with unreadable JSON must refuse, not be skipped"
+  assert_grep "a live session's view could not be read" "$err" "the unreadable-view refusal must name its reason"
+  rm -f "$dir/fake/view-garbled"
+
+  resolve "REX_BLOCK=block:00000000-0000-7000-8000-0000000000ff"
+  assert_equals "1 " "$rc $out" "a block no session holds must refuse"
+  assert_grep "no live session holds it" "$err" "the zero-match refusal must name its reason"
+  jq --arg b "$capbid" --arg s "$othersid" \
+    '(.sessions[] | select(.session_id == $s) | .windows[0].blocks) += [{block_id: $b, label: "shell"}]' \
+    "$dir/fake/state.json" >"$dir/fake/state.tmp" && mv "$dir/fake/state.tmp" "$dir/fake/state.json"
+  resolve "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "a block several sessions claim must refuse"
+  assert_grep "several live sessions claim it" "$err" "the ambiguous refusal must name its reason"
+  jq --arg b "$capbid" --arg s "$othersid" \
+    '(.sessions[] | select(.session_id == $s) | .windows[0].blocks) |= map(select(.block_id != $b))' \
+    "$dir/fake/state.json" >"$dir/fake/state.tmp" && mv "$dir/fake/state.tmp" "$dir/fake/state.json"
+
+  touch "$dir/fake/ls-fail"
+  resolve "REX_BLOCK=$capbid"
+  assert_equals "1 " "$rc $out" "an unreadable inventory on a build that rejects block targets must refuse"
+  touch "$dir/fake/block-target-ok"
+  resolve "REX_BLOCK=$capbid"
+  assert_equals "0 $capsid" "$rc $out" "a build that accepts a block target must resolve through the legacy fallback"
+  pass "fm_backend_rex_launcher_session: REX_SESSION is confirmed or refused without a walk; otherwise exactly one walked match resolves; the legacy block target is only a fallback"
+}
+
 test_create_task_uses_confirmed_launcher_session() {
   local dir cap capsid capbid out sid
   dir=$(new_case launcher)
   cap=$(fake_rex "$dir" new captain --window main --cwd /tmp --json)
   capsid=$(printf '%s' "$cap" | jq -r .session_id)
   capbid=$(printf '%s' "$cap" | jq -r '.initial_windows[0].block_ids[0]')
-  out=$(rex_env "$dir" TERM_PROGRAM=rex "REX_SESSION=$capsid" "REX_BLOCK=$capbid" \
+  out=$(rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$capbid" \
     'fm_backend_rex_create_task fm-alpha /tmp') || fail "create_task in the launcher session failed"
   read -r sid _ _ <<<"$out"
   assert_equals "$capsid" "$sid" "a Rex-hosted launcher must place the tab in its own session"
@@ -165,22 +235,78 @@ test_create_task_uses_confirmed_launcher_session() {
   assert_equals main "$(state_json "$dir" '.sessions[0].windows[0].label')" "the captain's tab must be untouched"
   assert_grep "--focus=false" "$dir/fake/log" "the tab must not steal focus"
 
-  rex_env "$dir" TERM_PROGRAM=rex "REX_SESSION=$capsid" "REX_BLOCK=block:00000000-0000-7000-8000-0000000000ff" \
+  rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=block:00000000-0000-7000-8000-0000000000ff" \
     'fm_backend_rex_create_task fm-beta /tmp' 2>/dev/null && fail "a launcher claim the server cannot confirm must be refused"
+  rex_env "$dir" TERM_PROGRAM=rex REX_BLOCK=main \
+    'fm_backend_rex_create_task fm-beta /tmp' 2>/dev/null && fail "a block label must be refused as an id"
+  assert_no_grep 'api call -s main session.view' "$dir/fake/log" "a block label must not be sent as a session selector"
   assert_equals 2 "$(state_json "$dir" '.sessions[0].windows | length')" "a refused claim must open no tab"
+  assert_equals 1 "$(state_json "$dir" '.sessions | length')" "a refused claim must open no per-home session"
 
-  out=$(rex_env "$dir" TERM_PROGRAM=tmux "REX_SESSION=$capsid" "REX_BLOCK=$capbid" \
+  out=$(rex_env "$dir" TERM_PROGRAM=tmux "REX_BLOCK=$capbid" \
     'fm_backend_rex_create_task fm-gamma /tmp') || fail "create_task from tmux nested in Rex failed"
   read -r sid _ _ <<<"$out"
   assert_not_equals "$capsid" "$sid" "tmux nested in a Rex block must use the per-home session"
 
-  out=$(rex_env "$dir" TERM_PROGRAM=rex "REX_SESSION=$capsid" "REX_BLOCK=$capbid" \
+  out=$(rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$capbid" \
     'fm_backend_rex_create_task fm-delta /tmp other-home') || fail "other-home create_task failed"
   read -r sid _ _ <<<"$out"
   assert_not_equals "$capsid" "$sid" "a secondmate home must use its own per-home session"
   assert_equals 2 "$(state_json "$dir" "[.sessions[] | select(.session_id == \"$capsid\") | .windows[]] | length")" \
     "the captain's session must hold only its own tab and the launcher-home task tab"
   pass "fm_backend_rex_create_task: confirmed launcher session gets the tab focus-safe; unconfirmed claims refuse; nested tmux and other-home use the per-home session"
+}
+
+test_create_secondmate_orders_new_session_after_launcher() {
+  local dir out
+  dir=$(new_case secondmate-order)
+  fake_rex "$dir" new launcher --window launcher-main --cwd /tmp --json >/dev/null
+  fake_rex "$dir" new unrelated --window unrelated-main --cwd /tmp --json >/dev/null
+  rex_env "$dir" TERM_PROGRAM=rex REX_BLOCK=block:00000003-0000-7000-8000-000000000003 \
+    'fm_backend_rex_create_task fm-mate /tmp other-home' >/dev/null || fail "secondmate create_task failed"
+  out=$(state_json "$dir" '[.sessions[].windows[0].label] | join(" ")')
+  assert_equals "launcher-main fm-mate unrelated-main" "$out" "the new secondmate session must follow the launcher"
+  pass "Rex orders a new secondmate session after its resolved launcher session"
+}
+
+test_create_secondmate_warns_when_launcher_unresolved() {
+  local dir out err rc=0
+  dir=$(new_case secondmate-unresolved)
+  fake_rex "$dir" new launcher --window launcher-main --cwd /tmp --json >/dev/null
+  out=$(rex_env "$dir" TERM_PROGRAM=rex REX_BLOCK=block:00000000-0000-7000-8000-0000000000ff \
+    'fm_backend_rex_create_task fm-mate /tmp other-home' 2>"$dir/err") || rc=$?
+  err=$(cat "$dir/err")
+  expect_code 0 "$rc" "an unresolved launcher must not block the secondmate session: $err"
+  [ -n "$out" ] || fail "the secondmate tab triple must still be printed"
+  assert_equals "launcher-main fm-mate" "$(state_json "$dir" '[.sessions[].windows[0].label] | join(" ")')" \
+    "the secondmate session must still be created"
+  assert_contains "$err" "could not place Rex secondmate session" "an unresolved launcher must report the skipped placement"
+  case "$err" in
+    *"could not resolve Rex block"*) fail "the launcher refusal text must stay suppressed on the other-home path: $err" ;;
+  esac
+  assert_no_grep 'session move' "$dir/fake/log" "no move may be attempted without a resolved launcher"
+  pass "Rex warns, without the launcher refusal, when a new secondmate session cannot be placed after an unresolved launcher"
+}
+
+# shellcheck disable=SC2016
+test_discover_rex_supervisor() {
+  local dir out
+  dir=$(new_case supervisor)
+  fake_rex "$dir" new primary --window main --cwd /tmp --json >/dev/null
+  out=$(rex_env "$dir" TERM_PROGRAM=rex REX_BLOCK=block:00000003-0000-7000-8000-000000000003 \
+    TMUX_PANE= HERDR_ENV= FM_SUPERVISOR_BACKEND= FM_SUPERVISOR_TARGET= \
+    '. "$0/bin/fm-supervisor-target-lib.sh"; discover_supervisor_backend && printf " " && discover_supervisor_target') \
+    || fail "a Rex-hosted supervisor must resolve from its block"
+  assert_equals "rex 00000001-0000-7000-8000-000000000001:00000003-0000-7000-8000-000000000003" "$out" \
+    "the supervisor target must combine the resolved session and caller block ids"
+
+  if out=$(rex_env "$dir" TERM_PROGRAM=rex REX_BLOCK=block:00000000-0000-7000-8000-0000000000ff \
+    TMUX_PANE= HERDR_ENV= FM_SUPERVISOR_TARGET= \
+    '. "$0/bin/fm-supervisor-target-lib.sh"; discover_supervisor_target' 2>/dev/null); then
+    fail "an unresolvable supervisor block must be refused"
+  fi
+  assert_equals "" "$out" "an unresolvable Rex supervisor block must produce no target"
+  pass "Rex supervisor discovery resolves the block on the server and refuses a missing block"
 }
 
 test_create_task_refusals() {
@@ -636,12 +762,43 @@ test_kill_never_retires_a_foreign_session() {
   cap=$(fake_rex "$dir" new captain --window main --cwd /tmp --json)
   capsid=$(printf '%s' "$cap" | jq -r .session_id)
   capbid=$(printf '%s' "$cap" | jq -r '.initial_windows[0].block_ids[0]')
-  out=$(rex_env "$dir" TERM_PROGRAM=rex "REX_SESSION=$capsid" "REX_BLOCK=$capbid" 'fm_backend_rex_create_task fm-alpha /tmp')
+  out=$(rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$capbid" 'fm_backend_rex_create_task fm-alpha /tmp')
   read -r sid _ bid <<<"$out"
   fake_rex "$dir" block close -s "$capsid" "$capbid"
   rex_env "$dir" "fm_backend_kill rex '${sid#session:}:${bid#block:}'" || fail "kill in a foreign session must succeed"
   assert_equals 1 "$(state_json "$dir" '.sessions | length')" "a session not labeled for this home must never be killed, even empty"
   pass "fm_backend_kill rex: never kills a session this home does not own, even when it is empty"
+}
+
+test_retire_from_a_rex_terminal() {
+  local dir cap capsid capbid home out sid bid err
+  dir=$(new_case retire-launcher)
+  cap=$(fake_rex "$dir" new captain --window main --cwd /tmp --json)
+  capsid=$(printf '%s' "$cap" | jq -r .session_id)
+  capbid=$(printf '%s' "$cap" | jq -r '.initial_windows[0].block_ids[0]')
+  home=$(home_label "$dir")
+  out=$(fake_rex "$dir" new "$home" --window fm-alpha --cwd /tmp --json)
+  sid=$(printf '%s' "$out" | jq -r .session_id)
+  bid=$(printf '%s' "$out" | jq -r '.initial_windows[0].block_ids[0]')
+  fake_rex "$dir" block close -s "$sid" "$bid"
+  err="$dir/retire.err"
+
+  rex_env "$dir" TERM_PROGRAM=rex "REX_SESSION=$sid" "REX_BLOCK=$capbid" \
+    "fm_backend_rex_retire_session '$sid'" 2>"$err"
+  assert_equals 1 "$(state_json "$dir" "[.sessions[] | select(.session_id == \"$sid\")] | length")" \
+    "an unresolved launcher claim must skip the per-home cleanup"
+  assert_grep "unset TERM_PROGRAM" "$err" "a skipped cleanup must say what to do next"
+
+  : >"$dir/fake/log"
+  rex_env "$dir" TERM_PROGRAM=rex "REX_SESSION=$capsid" "REX_BLOCK=$capbid" \
+    "fm_backend_rex_retire_session '$capsid'" || fail "retiring the launcher session must be a no-op success"
+  assert_equals 1 "$(grep -cF -- "api call -s $capsid session.view" "$dir/fake/log")" \
+    "the launcher session must be excluded before retirement reads its view"
+  rex_env "$dir" TERM_PROGRAM=rex "REX_SESSION=$capsid" "REX_BLOCK=$capbid" \
+    "fm_backend_rex_retire_session '$sid'" || fail "retirement from a Rex terminal must succeed"
+  assert_equals "$capsid" "$(state_json "$dir" '[.sessions[].session_id] | join(" ")')" \
+    "the emptied per-home session must be retired and the launcher session kept"
+  pass "Rex retirement from a Rex terminal resolves the launcher, retires an emptied per-home session, and skips on an unresolved claim"
 }
 
 test_kill_refuses_without_proof() {
@@ -1032,7 +1189,11 @@ test_rex_spawn_refuses_unproven_remote_endpoint
 test_version_check_gates_api_revision
 test_parse_target_restores_prefixes
 test_create_task_per_home_session_create_then_adopt
+test_launcher_session_resolution
 test_create_task_uses_confirmed_launcher_session
+test_create_secondmate_orders_new_session_after_launcher
+test_create_secondmate_warns_when_launcher_unresolved
+test_discover_rex_supervisor
 test_create_task_refusals
 test_reclaim_replaces_a_husk_and_refuses_a_live_one
 test_reclaim_fallback_placement_replaces_a_husk
@@ -1045,6 +1206,7 @@ test_current_path_follows_foreground
 test_send_literal_and_keys
 test_kill_closes_and_retires_per_home_session
 test_kill_never_retires_a_foreign_session
+test_retire_from_a_rex_terminal
 test_kill_refuses_without_proof
 test_teardown_retires_the_secondmate_session
 test_absence_recheck
