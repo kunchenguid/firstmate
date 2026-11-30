@@ -570,9 +570,7 @@ A leftover `state/.afk` flag declines nothing.
 
 ### While the record exists
 
-- Every actionable row except a Firstmate-owned outcome handoff is branch-eligible.
-  Check rows, decision-owned signal and stale rows, and heartbeat rows are claimed by the branch on whatever wake finds them unread.
-  The trigger class no longer forces a batch to main.
+- An eligible wake lets the branch claim ordinary check rows, decision-owned signal and stale rows, and heartbeat rows together.
   The fail-closed scope checks in [Decision-owned rows](#decision-owned-rows), including ambiguous metadata ownership, still apply, as does structural queue validation.
   A prompt that claims a check row is not scoped by task, so the branch may report it as `fleet`.
 - Main is parked, and reachable only for the classes only main can act on:
@@ -589,7 +587,7 @@ A leftover `state/.afk` flag declines nothing.
 - The wake message ends with a fixed `POSTURE: AWAY` tail plus the record's read-back verbatim (`bin/fm-afk-contract.sh readback`).
   The branch therefore has the captain's away words, the spend cap, the expected return, and the reach line in front of it at execution time, without any prefix change.
 - Captain-verdict outcomes accumulate unprocessed in the outcome store.
-  Their visible entries still persist, but no processing turn opens on the parked main.
+  Pi still saves their visible entries and defers their processing turns until the record is archived.
   The request is re-checked against the record immediately before it would open and at every run boundary, so a request pending when the record appears is cancelled rather than delivered.
   If the record appears after a dedicated processing run opens, the request-local context check aborts that run; a processing request joining a user or unrelated custom run does not authorize aborting it.
   While the record exists, processing messages are filtered from request-local context, including earlier stored copies, without deleting session history or acknowledging outcomes.
@@ -606,14 +604,14 @@ A leftover `state/.afk` flag declines nothing.
 It does so only while `bin/fm-afk-contract.sh validate` succeeds on a complete, readable, live away record (`mode` is not quiet).
 An archived, incomplete, invalid, or quiet record restores the attended refusal byte for byte.
 
-The captain's away words are the whole mandate:
+The captain's away words define the actions they explicitly requested:
 
 - The branch reads them at the tail.
 - It decides by its own judgment whether the event in front of it is the moment they name.
 - It acts on them only through the guarded scripts, never by analogy.
 - It holds the action on doubt and routes the decision under the branch prompt's "Verdict owner" policy.
 
-`bin/fm-branch-prompt.sh` "Postures" owns those execution rules.
+The branch prompt's [Postures and Verdict owner sections](../bin/fm-branch-prompt.sh) govern execution of the away words and decisions already within standing authority.
 It requires every action taken under the words to open its outcome summary with "per your away instructions:".
 
 Each relocated script keeps its own gate, enforcing exactly what a script can check without reading words:
