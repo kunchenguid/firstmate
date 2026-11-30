@@ -194,6 +194,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/harness-adapters/references/harness/abacusai.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/harness-adapters/references/harness/agy.md",
       "audience": "agent-runtime"
     },
@@ -556,6 +560,10 @@
     {
       "path": "docs/usage-warner.md",
       "audience": "operator-current"
+    },
+    {
+      "path": "docs/verification/abacusai.md",
+      "audience": "maintainer-verification"
     },
     {
       "path": "docs/verification/agy.md",
