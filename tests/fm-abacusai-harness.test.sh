@@ -356,6 +356,7 @@ assert_contains "$launch" "--add-dir '$(cd "$ROOT" && pwd -P)/.agents/skills'" '
 assert_contains "$launch" "--model 'Example Model'" 'model lost'
 assert_contains "$launch" 'Firstmate operational input waiting: read' 'positional brief doorbell lost'
 case "$launch" in *--effort*|*ABACUS_TRUST_WORKSPACE*|*'env -i'*) fail "launch carries a forbidden flag: $launch" ;; esac
+case "$out" in *'is not the verified'*) fail "the verified version warned: $out" ;; esac
 assert_grep 'effort=high' "$home/state/ab-ok.meta" 'effort not recorded'
 assert_grep 'abacusai_version=2.10.23' "$home/state/ab-ok.meta" 'version not recorded'
 [ "$(fm_busy_classify tmux fake:w abacusai ab-ok "$home/state")" = 'busy abacusai-hook' ] || fail 'launch readiness did not come from the brief turn'
@@ -476,6 +477,19 @@ for backend in zellij cmux; do
   assert_absent "$case_dir/ab-$backend.launch" "abacusai launched on $backend"
   assert_absent "$home/state/ab-$backend.meta" "refused $backend spawn left a task record"
 done
+# No abacusai on PATH refuses before anything is typed or recorded.
+no_abacus_path=
+IFS=: read -r -a path_dirs <<< "$PATH"
+for d in "${path_dirs[@]}"; do [ -e "$d/abacusai" ] || no_abacus_path="$no_abacus_path${no_abacus_path:+:}$d"; done
+mv "$fakebin/abacusai" "$case_dir/abacusai.stub"
+fm_test_spawn_brief "$home" ab-nobin
+if out=$(PATH="$no_abacus_path" FM_FAKE_LAUNCH_LOG="$case_dir/ab-nobin.launch" fm_test_run_spawn "$home" "$case_dir/wt-ab-ok" "$fakebin" ab-nobin "$case_dir/project-ab-ok" \
+  --scout --harness abacusai 2>&1)
+then fail 'a spawn with no abacusai executable was accepted'; fi
+mv "$case_dir/abacusai.stub" "$fakebin/abacusai"
+assert_contains "$out" 'abacusai executable not found on PATH' "wrong missing-binary refusal: $out"
+assert_absent "$case_dir/ab-nobin.launch" 'a launch was typed without an abacusai executable'
+assert_absent "$home/state/ab-nobin.meta" 'a refused spawn left a task record'
 printf 'HOME\nPATH\n' > "$home/config/launch-env-allowlist"
 fm_test_spawn_brief "$home" ab-envi
 if out=$(FM_FAKE_LAUNCH_LOG="$case_dir/ab-envi.launch" fm_test_run_spawn "$home" "$case_dir/wt-ab-ok" "$fakebin" ab-envi "$case_dir/project-ab-ok" \
