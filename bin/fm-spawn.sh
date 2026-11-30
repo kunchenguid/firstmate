@@ -6252,10 +6252,8 @@ fi
 spawn_enter_recorded_worktree
 spawn_assert_agent_worktree
 
-# Prepare Claude's launch directory and task-channel trust before arming hooks.
-# Trust prompts can block project settings and the brief before either takes
-# effect. Channel preparation may create directories here, so keep refusals
-# ahead of temporary launch wiring, relaunch retirement, and the busy record.
+# Prepare Claude workspace trust before arming hooks. When channel trust is
+# enabled, prepare those directories here too, before any relaunch retirement.
 # bin/fm-claude-trust.sh owns the structural scope checks.
 # agy gates a fresh worktree or secondmate home behind its own folder-trust
 # dialog and honours a trustedWorkspaces entry written ahead of launch
@@ -6267,16 +6265,20 @@ spawn_assert_agent_worktree
 AGY_TRUST_PREREGISTERED=0
 case "$HARNESS" in
 claude*)
-  # Resolve/create the channels before trust registration so the trust store
-  # and launch flags describe the same paths, including on a relaunch.
-  CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
-    echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
-    exit 1
-  }
+  spawn_channel_trust=0
+  if [ -f "$CONFIG/claude-channel-trust" ] && [ "$(cat "$CONFIG/claude-channel-trust")" = on ]; then
+    spawn_channel_trust=1
+    CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+      echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
+      exit 1
+    }
+  fi
   if [ "$KIND" = secondmate ]; then
-    spawn_trust_args=(--secondmate-home "$PROJ_ABS" "$ID" --inbox-state "$STATE")
+    spawn_trust_args=(--secondmate-home "$PROJ_ABS" "$ID")
+    [ "$spawn_channel_trust" -eq 0 ] || spawn_trust_args+=(--inbox-state "$STATE")
   else
-    spawn_trust_args=("$WT" "$PROJ_ABS" --task-channels "$STATE" "$DATA" "$FM_ROOT" "$ID")
+    spawn_trust_args=("$WT" "$PROJ_ABS")
+    [ "$spawn_channel_trust" -eq 0 ] || spawn_trust_args+=(--task-channels "$STATE" "$DATA" "$FM_ROOT" "$ID")
   fi
   if ! "$FM_ROOT/bin/fm-claude-trust.sh" "${spawn_trust_args[@]}" >/dev/null; then
     echo "error: could not pre-register Claude workspace trust for $WT; refusing to launch a claude worker that would wedge on the trust dialog; $(spawn_endpoint_hint)" >&2
@@ -7717,6 +7719,12 @@ case "$LAUNCH" in
 esac
 case "$LAUNCH" in
 *__CLAUDEADDDIRS__*)
+  if [ "${spawn_channel_trust:-0}" -eq 0 ]; then
+    CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+      echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
+      exit 1
+    }
+  fi
   LAUNCH=${LAUNCH//__CLAUDEADDDIRS__/$CLAUDE_ADD_DIRS}
   ;;
 esac
