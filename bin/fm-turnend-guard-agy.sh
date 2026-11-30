@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Antigravity (agy) Stop-parked primary supervision hook (.agents/hooks.json).
+# Antigravity (agy) Stop hook for primary supervision (.agents/hooks.json).
 #
 # Antigravity evaluates project-local .agents/hooks.json (Stop event) at the
-# end of every agent turn and awaits the hook synchronously. Like Cursor,
-# Antigravity does not expose an asynchronous background rewake channel on
-# Stop, so this hook parks the turn boundary on a tracked child, modeled on
-# bin/fm-turnend-guard-cursor.sh:
+# end of every agent turn and awaits the hook synchronously. Normally the hook
+# hands the cycle to bin/fm-agy-rewake.sh and ends the turn with {}. If the
+# conversation needs channel registration, the hook requests it with a bounded
+# [supervision-register] follow-up.
+#
+# Fall back to a synchronous park when async supervision is disabled or cannot
+# start. See docs/configuration.md for the opt-out. The park tracks a child:
 #   - bin/fm-watch-arm.sh, or bin/fm-supervision-host.sh park when the home
 #     runs the supervision host (fm_supervision_host_enabled ... agy).
 #   - The child is polled every FM_AGY_PARK_POLL seconds (default 2) and the
@@ -23,7 +26,7 @@
 #   - When the park cannot establish supervision after bounded attempts, the
 #     shared bin/fm-turnend-guard.sh --agy owns the bounded repair nag.
 #
-# Guard rails before parking:
+# Shared turn-end guards:
 #   - Stand down in crewmate/scout linked worktrees (fm_primary_scope_matches).
 #   - Pass through non-normal terminationReason values (anything non-empty
 #     other than NO_TOOL_CALL) with {} without parking.
@@ -111,6 +114,38 @@ if ! fm_supervision_needed "$STATE" "$GRACE"; then
 fi
 
 mkdir -p "$STATE" 2>/dev/null || true
+
+# Asynchronous supervision (bin/fm-agy-rewake.sh): end the turn now and let a
+# detached rewaker own the watcher cycle, delivering an actionable close back
+# into this conversation, so the CLI is idle and captain messages are never
+# queued behind a park. Antigravity hands the send channel only to tool
+# commands, so a missing or stale channel costs one short registration turn.
+# Opting out (config/agy-park or FM_AGY_SUPERVISION=park), an unregistrable
+# channel, or a rewaker that cannot start falls through to the synchronous park.
+if [ "${FM_AGY_SUPERVISION:-async}" != park ] && [ ! -e "$CONFIG/agy-park" ]; then
+  CONV_ID=$(printf '%s' "$PAYLOAD" | jq -r '.conversationId // empty' 2>/dev/null || true)
+  if [ -n "$CONV_ID" ]; then
+    # Supersede any older synchronous park still waiting in this home.
+    printf 'async:%s\n' "$$" > "$STATE/.agy-park-owner" 2>/dev/null || true
+    ENSURE_RC=0
+    "$SCRIPT_DIR/fm-agy-rewake.sh" ensure "$CONV_ID" || ENSURE_RC=$?
+    if [ "$ENSURE_RC" -eq 0 ]; then
+      rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
+      allow_stop
+    fi
+    if [ "$ENSURE_RC" -eq 3 ]; then
+      ASKED_FILE="$STATE/.agy-rewake-asked"
+      ASKED=$(awk -v c="$CONV_ID" '$1 == c { print $2; exit }' "$ASKED_FILE" 2>/dev/null || true)
+      case "$ASKED" in ''|*[!0-9]*) ASKED=0 ;; esac
+      if [ "$ASKED" -lt 1 ]; then
+        printf '%s 1\n' "$CONV_ID" > "$ASKED_FILE" 2>/dev/null || true
+        continue_turn "[supervision-register] Firstmate housekeeping, not a captain request: run exactly this one command, then end your turn with a one-line reply such as \"Captain, background supervision is on.\": bin/fm-agy-rewake.sh register
+It records this conversation's local wake channel so firstmate supervision runs in the background while this session stays idle. Do not run bin/fm-watch-arm.sh."
+      fi
+    fi
+  fi
+fi
+
 PARK_OWNER_FILE="$STATE/.agy-park-owner"
 PARK_OWNER="$$:$(date +%s):${RANDOM:-0}"
 printf '%s\n' "$PARK_OWNER" > "$PARK_OWNER_FILE"

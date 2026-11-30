@@ -455,6 +455,72 @@ test_turnend_guard_agy_supersession() {
   pass "fm-turnend-guard-agy: superseded park owner returns {}"
 }
 
+test_turnend_guard_agy_async_rewake() {
+  local dir out1 out2 sent mode
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async")
+  cp "$ROOT/bin/fm-agy-rewake.sh" "$dir/bin/fm-agy-rewake.sh"
+  chmod +x "$dir/bin/fm-agy-rewake.sh"
+  : > "$dir/state/task1.meta"
+  cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+i=0
+while [ ! -e "$FM_HOME/state/release-arm" ] && [ "$i" -lt 100 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+[ -e "$FM_HOME/state/release-arm" ] || exit 1
+printf 'signal: state/task1.status\n'
+SH
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  cat > "$dir/fake-agentapi" <<SH
+#!/usr/bin/env bash
+[ "\$ANTIGRAVITY_LS_ADDRESS" = localhost:1 ] && [ "\$ANTIGRAVITY_CSRF_TOKEN" = tok ] || exit 1
+printf '%s\n' "\$*" >> "$dir/state/sent"
+SH
+  chmod +x "$dir/fake-agentapi"
+  AGY_CHILD_CMD='
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    payload="{\"conversationId\":\"c-async\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+    ANTIGRAVITY_CONVERSATION_ID=c-async ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out2"
+    [ ! -s "$FM_HOME/state/sent" ] || exit 1
+    : > "$FM_HOME/state/release-arm"
+    i=0
+    while [ ! -s "$FM_HOME/state/sent" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0
+    while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+  '
+  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 2>/dev/null </dev/null || fail "the wake arrived before the Stop hook returned"
+  out1=$(cat "$dir/state/out1" 2>/dev/null || true)
+  out2=$(cat "$dir/state/out2" 2>/dev/null || true)
+  assert_equals "continue" "$(printf '%s' "$out1" | jq -r '.decision // empty')" "an unregistered conversation must continue once to register"
+  assert_contains "$(printf '%s' "$out1" | jq -r '.reason // empty')" "bin/fm-agy-rewake.sh register" "the registration turn must name the register command"
+  mode=$(stat -f '%Lp' "$dir/state/.agy-rewake-channel" 2>/dev/null || stat -c '%a' "$dir/state/.agy-rewake-channel" 2>/dev/null)
+  assert_equals "600" "$mode" "the wake channel must be private"
+  assert_equals "{}" "$out2" "a registered conversation must end the turn at once"
+  sent=$(cat "$dir/state/sent" 2>/dev/null || true)
+  assert_contains "$sent" "agentapi send-message" "the rewaker must deliver through the registered channel"
+  assert_contains "$sent" "c-async firstmate watcher wake" "the wake must target the registered conversation"
+  assert_contains "$sent" "signal: state/task1.status" "the delivered wake must carry the watcher reason"
+  [ ! -e "$dir/state/.agy-rewake.pid" ] || fail "the rewaker must exit after one delivered wake"
+
+  rm -f "$dir/state/sent" "$dir/state/out1" "$dir/state/out2"
+  : > "$dir/config/agy-park"
+  AGY_CHILD_CMD='
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    payload="{\"conversationId\":\"c-async\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+  '
+  run_under_agy FM_HOME="$dir" FM_AGY_PARK_POLL=1 2>/dev/null </dev/null
+  out1=$(cat "$dir/state/out1" 2>/dev/null || true)
+  assert_equals "continue" "$(printf '%s' "$out1" | jq -r '.decision // empty')" "an opted-out home must keep the synchronous park"
+  assert_contains "$(printf '%s' "$out1" | jq -r '.reason // empty')" "signal: state/task1.status" "the park must still deliver the wake as a follow-up turn"
+  [ ! -s "$dir/state/sent" ] || fail "an opted-out home must not use the async channel"
+  pass "fm-turnend-guard-agy: async rewake registers once, ends turns at once, delivers wakes, and honors the park opt-out"
+}
+
 test_turnend_guard_agy_bounded_repair_nag() {
   local dir payload out decision i
   dir=$(make_primary_dir "$TMP_ROOT/stop-nag")
@@ -608,8 +674,8 @@ test_session_lock_agy_ancestry_and_supervision_model() {
     "fm-supervision-instructions.sh --harness agy must reference bin/fm-turnend-guard-agy.sh"
 
   repair=$("$ROOT/bin/fm-supervision-instructions.sh" --harness agy --repair-line 2>/dev/null || true)
-  assert_contains "$repair" "Stop-hook park" \
-    "fm-supervision-instructions.sh --harness agy --repair-line must mention Stop-hook park"
+  assert_contains "$repair" "Stop hook" \
+    "fm-supervision-instructions.sh --harness agy --repair-line must mention the Stop hook"
 
   pass "session-lock & supervision model: agy ancestry, autoarm model, and supervision instructions verified"
 }
@@ -624,6 +690,7 @@ fm_test_run \
   test_turnend_guard_agy_non_normal_termination_reasons \
   test_turnend_guard_agy_loop_ceiling \
   test_turnend_guard_agy_supersession \
+  test_turnend_guard_agy_async_rewake \
   test_turnend_guard_agy_bounded_repair_nag \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \

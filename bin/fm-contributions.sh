@@ -168,6 +168,8 @@
 #
 # arm registers the existing authenticated custom-check path. Startup and PR
 # registration call it; when filing a linked upstream issue, call arm as well.
+# Startup's --if-owned skips empty ownership and unregisters the check when
+# every owned contribution has a successful merged or closed observation.
 # jq_lib receives literal jq programs, not shell expressions.
 # shellcheck disable=SC2016
 set -eu
@@ -747,14 +749,24 @@ poll() {
 }
 
 arm() {
-  local device staged
+  local device staged ownership
   local -a shim
   acquire
   if [ "${1:-}" = --if-owned ]; then
     get_input; read_saved
-    if [ "$ERRORS" -eq 0 ] && ! jq_lib -ne --slurpfile input "$TMP/input.json" \
-      --slurpfile saved "$TMP/saved.json" 'known($input[0];$saved[0]) | length > 0' >/dev/null; then
-      return 0
+    if [ "$ERRORS" -eq 0 ]; then
+      ownership=$(jq_lib -nr --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" '
+        known($input[0];$saved[0]) as $known
+        | [$saved[0][] | .task as $task | .records[]
+          | select(.error == null and (.observation.state | IN("merged","closed")))
+          | {task:$task,url}] as $final
+        | if ($known | length) == 0 then "empty"
+          elif all($known[]; IN($final[])) then "final"
+          else "unsettled" end') || fail 'could not determine contribution ownership'
+      case "$ownership" in
+        empty) return 0 ;;
+        final) "$SCRIPT_DIR/fm-check-unregister.sh" contributions; return $? ;;
+      esac
     fi
   fi
   device=$(fm_pr_file_device "$STATE")
