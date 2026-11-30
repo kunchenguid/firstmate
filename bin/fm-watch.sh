@@ -2576,8 +2576,9 @@ handle_paused_stale() {  # <window> <task> <hash>
   min_age=$PAUSE_RESURFACE_SECS
   declaration="declared:$(fm_wake_signal_sig "$statusf" || true)"
   # A lane parked on review stopped its agent on purpose; bin/fm-park.sh's tick
-  # watches its PR and owns every wake for it.
-  if [ -f "$STATE/$task.review-park" ]; then
+  # watches its PR and owns every wake for it. A pending record has not
+  # confirmed that stop, so the declared wait below still applies to it.
+  if [ -f "$STATE/$task.review-park" ] && [ "$(fm_meta_get "$STATE/$task.review-park" pending)" != 1 ]; then
     triage_log "absorbed stale (parked on review, watched by fm-park.sh tick): $win"
     return 0
   fi
