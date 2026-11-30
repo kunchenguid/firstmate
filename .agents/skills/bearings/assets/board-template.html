@@ -283,6 +283,22 @@ a { color: inherit; text-decoration: none; }
 @media (max-width: 900px) {
   .bb-cols { grid-template-columns: 1fr; }
 }
+
+/* Narrow phones: no chrome label may force the page wider than the viewport,
+   so every nowrap label wraps instead of pushing content off-screen. */
+@media (max-width: 640px) {
+  .bb-nav__inner { padding: 0 14px; }
+  .bb-main { padding: 16px 14px 56px; }
+  .bb-brand__wm, .fm-sign, .fm-badge, .fm-btn, .bb-meta-mono,
+  .bb-decision__repo, .bb-decision__link, .bb-row__id, .bb-row__pr,
+  .bb-row__main, .bb-row__sub { white-space: normal; }
+  .fm-sign, .fm-badge, .fm-btn, .bb-meta-mono, .bb-decision__link,
+  .bb-row__main, .bb-row__sub { overflow-wrap: anywhere; }
+  .fm-btn, .fm-badge { max-width: 100%; }
+  .bb-foot { flex-wrap: wrap; justify-content: flex-start; }
+  .bb-dispatch { flex-wrap: wrap; }
+  .bb-dispatch__count { flex-basis: 100%; }
+ }
 </style>
 </head>
 <body>
