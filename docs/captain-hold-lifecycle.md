@@ -108,6 +108,9 @@ It then works in this order:
 If the close is interrupted, the still-held task therefore keeps its original age basis.
 A matching retry also completes any resolution-first normalization left unfinished after the close itself succeeded.
 
+In a secondmate home, the matching parent-channel `resolved` line carries the source from the verified stored record.
+Replaying a legacy resolution with no stored source leaves that parent event source-free.
+
 ### Answer retries and tasks closed elsewhere
 
 - An unfinished close keeps its hold occurrence and requires the saved answer, source, and close mode on retry.
@@ -255,15 +258,15 @@ Two channels feed that one intake today, and both are ordinary callers rather th
 `bin/fm-send.sh --resolve-key` is the chat channel:
 
 - For a key the status log still owns, that script's header owns the status-log close.
-- A key the status log no longer owns is resolved to a still-open captain-held task and fed as one keyed line.
+- A key the status log no longer owns is resolved to a still-open captain-held task and fed as one keyed line with the send's declared source.
   The script tries the key as a task id first, then the legacy derived identity.
+  If delivery succeeds but the hold close fails, the reported recovery command retries the intake with the original source and delivery task.
 
 `bin/fm-procevent.sh` is the captured-result channel:
 
 - After capture, the runner passes a bound built-in source's result to `bin/fm-procevent-<adapter>.sh answers <result-file>`.
-- The runner pipes whatever that prints into the intake.
-  It declares a user source referencing the captured result and sequence, with the immutable result's receipt time rather than the replay clock.
-  That timestamp does not authenticate authorship.
+- The runner pipes the adapter's output into the intake with a user source referencing the captured result and sequence.
+  It uses the result file's modification time in UTC as the receipt time on every replay.
 - Any built-in adapter with an `answers` command therefore works.
 - The runner names no adapter, parses no result, and carries no decision rule.
 
@@ -347,7 +350,7 @@ Board-requested reconciliation remains separate from the opt-in forge path below
 [PR hold settlement](configuration.md#pr-hold-settlement-confighold-pr-settle) connects the contribution observer to the hold lifecycle without changing cleanup or the merge poll.
 `bin/fm-captain-hold.sh --help` owns the declaration schema, supported events, and settlement commands.
 The observer invokes settlement for both fresh and retained terminal observations.
-It records evidence before applying the declared task transition, under the task's control lock.
+Under the task's control lock, it records evidence with a mechanical source identifying the settlement command, PR URL, and forge observation time before applying the declared transition.
 A retry uses that evidence to finish an interrupted transition without writing a second resolution.
 The existing parent channel receives the resolution before the declaration is retired.
 A `release` declaration follows the attended-only rule of [Answering a call](#answering-a-call-answer): while the home is away or the away-posture record is locked the hold stays unchanged, and a later poll applies the declaration after the captain returns.
@@ -532,7 +535,7 @@ A markdown home keeps its legacy rows verbatim, so its resolution is unchanged.
 ### The `fm-decision-hold.sh` shim
 
 `bin/fm-decision-hold.sh` itself remains for one release as a thin command-mapping shim over `bin/fm-captain-hold.sh`.
-In-flight work briefed before the collapse therefore keeps working, and the shim's header owns the exact mapping.
+The [shim's header](../bin/fm-decision-hold.sh) owns the exact mapping and points to the current source requirements for answer and resolve commands.
 The shim recognizes an exact replay of a pre-collapse routed resolution by its historical answer digest and routed ids.
 It then finishes any still-recorded dependency-edge cleanup without rewriting the old decision text.
 
