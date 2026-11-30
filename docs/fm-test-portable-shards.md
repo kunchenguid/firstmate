@@ -20,6 +20,9 @@ Measure that script through the focused Git Bash runner rather than a portable s
 
 A timed-out shard may upload no artifact, so a complete green run is what keeps the slowest scripts measured in the shard that needs them most.
 
+The `tests/fm-public-text-check.test.sh` serial hint is provisionally 3277 ms, the maximum of three successful local macOS runs of `bash bin/fm-test-run.sh --json <timing.json> tests/fm-public-text-check.test.sh` on 2026-11-21 (3249-3277 ms, no gate skips).
+Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; it is not whole-shard CI timing evidence.
+
 The 2026-11-13 `tests/fm-pi-bash-timeout.test.sh` serial hint is a provisional local measurement of 1486 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-pi-bash-timeout.test.sh` samples (1288-1486 ms) on a macOS arm64 host, collected separately from coverage and lint checks.
 Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; this is not whole-shard CI timing evidence.
 
