@@ -715,12 +715,12 @@ test_park_refuses_a_job_wait_behind_supervisor_lines() {
 }
 
 test_job_wait_tag_positions() {
-  local line
-  for line in 'paused [wait=job] [at=1]: x' 'paused [at=1] [wait=job]: x' 'paused [at=10:30] [wait=job]: x' 'paused: [wait=job] [at=1] x' 'paused [wait=job]'; do
-    ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_job_wait "$line" ) || fail "job tag not read in: $line"
+  local jl
+  for jl in 'paused [wait=job] [at=1]: x' 'paused [at=1] [wait=job]: x' 'paused [at=10:30] [wait=job]: x' 'paused: [wait=job] [at=1] x' 'paused [wait=job]'; do
+    ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_job_wait "$jl" ) || fail "job tag not read in: $jl"
   done
-  for line in 'paused: waiting, [wait=job] later' 'paused: [wait=jo' 'paused [wait=jobs]: x' 'paused: plain' 'done: [wait=job]'; do
-    ! ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_job_wait "$line" ) || fail "job tag wrongly read in: $line"
+  for jl in 'paused: waiting, [wait=job] later' 'paused: [wait=jo' 'paused [wait=jobs]: x' 'paused: plain' 'done: [wait=job]'; do
+    ! ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_job_wait "$jl" ) || fail "job tag wrongly read in: $jl"
   done
   pass "the job-wait tag counts before the colon or at the note head, never later"
 }
