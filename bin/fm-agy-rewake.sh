@@ -29,10 +29,12 @@
 # The rewaker stands down, stopping only its own tracked arm child, as soon as
 # the recorded lock owner changes or dies, away mode starts, the supervision
 # need vanishes, the channel moves to another conversation, or a newer rewaker
-# claims state/.agy-rewake.pid. After one delivered wake it exits; the handling
-# turn's Stop starts the next cycle, exactly like the parked design.
-# Opt out per home with config/agy-park (or FM_AGY_SUPERVISION=park) to keep
-# the synchronous park.
+# claims state/.agy-rewake.pid. It releases that pidfile before delivering its
+# one wake and then exits, so the handling turn's Stop starts the next cycle,
+# exactly like the parked design. In host mode the supervision host receives
+# the verified lock owner (fm_session_lock_agy_delegate), because this detached
+# rewaker runs outside agy's process ancestry.
+# Opt out per home with config/agy-park to keep the synchronous park.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -163,26 +165,34 @@ RUN_CONV=
 ARM_PID=
 ARM_OUT=
 
-still_ours() {
-  local pid
-  read -r pid _ _ <"$PIDFILE" 2>/dev/null || return 1
-  [ "$pid" = "$$" ] || return 1
+session_still_ours() {
   [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ] || return 1
   fm_session_pid_alive "$RUN_LOCK_PID" || return 1
   [ "$(fm_session_pid_identity "$RUN_LOCK_PID" 2>/dev/null)" = "$RUN_LOCK_IDENTITY" ] || return 1
   [ ! -e "$STATE/.afk" ] || return 1
-  [ "${FM_AGY_SUPERVISION:-async}" != park ] && [ ! -e "$CONFIG/agy-park" ] || return 1
+  [ ! -e "$CONFIG/agy-park" ] || return 1
   [ "$(channel_get conversation 2>/dev/null)" = "$RUN_CONV" ] || return 1
   fm_supervision_needed "$STATE" "$GRACE" || return 1
 }
 
-run_cleanup() {
+still_ours() {
   local pid
+  read -r pid _ _ <"$PIDFILE" 2>/dev/null || return 1
+  [ "$pid" = "$$" ] || return 1
+  session_still_ours
+}
+
+release_pidfile() {
+  local pid
+  read -r pid _ _ <"$PIDFILE" 2>/dev/null || return 0
+  [ "$pid" != "$$" ] || rm -f "$PIDFILE" 2>/dev/null
+  :
+}
+
+run_cleanup() {
   [ -n "$ARM_PID" ] && kill "$ARM_PID" 2>/dev/null
   [ -n "$ARM_OUT" ] && rm -f "$ARM_OUT" 2>/dev/null
-  read -r pid _ _ <"$PIDFILE" 2>/dev/null || pid=
-  [ "$pid" = "$$" ] && rm -f "$PIDFILE" 2>/dev/null
-  :
+  release_pidfile
 }
 
 deliver() {  # <text>
@@ -191,6 +201,7 @@ deliver() {  # <text>
   token=$(channel_get token) || return 1
   exe=$(channel_get exe) || return 1
   still_ours || return 1
+  release_pidfile
   ANTIGRAVITY_LS_ADDRESS=$addr ANTIGRAVITY_CSRF_TOKEN=$token ANTIGRAVITY_CONVERSATION_ID=$RUN_CONV \
     fm_run_timed 15 "$exe" agentapi send-message --title="firstmate watcher wake" "$RUN_CONV" "$1" >/dev/null 2>&1
 }
@@ -219,7 +230,9 @@ cmd_run() {
   while still_ours; do
     ARM_OUT=$(mktemp "$STATE/.agy-rewake-output.XXXXXX") || exit 1
     if [ "$host_mode" -eq 1 ]; then
-      FM_SUPERVISION_HOST_PRIMARY=agy "$SCRIPT_DIR/fm-supervision-host.sh" park >"$ARM_OUT" 2>&1 &
+      FM_SUPERVISION_HOST_PRIMARY=agy FM_AGY_SESSION_OWNER_PID="$RUN_LOCK_PID" \
+        FM_AGY_SESSION_OWNER_IDENTITY="$RUN_LOCK_IDENTITY" \
+        "$SCRIPT_DIR/fm-supervision-host.sh" park >"$ARM_OUT" 2>&1 &
     else
       "$SCRIPT_DIR/fm-watch-arm.sh" >"$ARM_OUT" 2>&1 &
     fi
@@ -255,7 +268,7 @@ Run bin/fm-wake-drain.sh first, handle the wake, then run its exact WAKE_ACK_REQ
         # The wake stays durable in the queue; force re-registration so the
         # next turn end rebuilds a working channel.
         log "run: wake delivery failed pid=$$; channel cleared"
-        if still_ours; then rm -f "$CHANNEL" 2>/dev/null; fi
+        if session_still_ours; then rm -f "$CHANNEL" 2>/dev/null; fi
       fi
       exit 0
     fi

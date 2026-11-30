@@ -120,9 +120,9 @@ mkdir -p "$STATE" 2>/dev/null || true
 # into this conversation, so the CLI is idle and captain messages are never
 # queued behind a park. Antigravity hands the send channel only to tool
 # commands, so a missing or stale channel costs one short registration turn.
-# Opting out (config/agy-park or FM_AGY_SUPERVISION=park), an unregistrable
+# Opting out (config/agy-park), an unregistrable
 # channel, or a rewaker that cannot start falls through to the synchronous park.
-if [ "${FM_AGY_SUPERVISION:-async}" != park ] && [ ! -e "$CONFIG/agy-park" ]; then
+if [ ! -e "$CONFIG/agy-park" ]; then
   CONV_ID=$(printf '%s' "$PAYLOAD" | jq -r '.conversationId // empty' 2>/dev/null || true)
   if [ -n "$CONV_ID" ]; then
     # Supersede any older synchronous park still waiting in this home.

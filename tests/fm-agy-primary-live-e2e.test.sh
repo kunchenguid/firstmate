@@ -139,7 +139,7 @@ pass "agy primary live: PreToolUse --agy deny blocks a direct watcher command"
 rm -f "$HOME_DIR/state/.lock"
 : > "$HOME_DIR/state/live-task.meta"
 (
-  export HOME="$AGY_LOGIN_HOME" FM_HOME="$HOME_DIR" FM_POLL=1 FM_SIGNAL_GRACE=0 FM_AGY_SUPERVISION=async
+  export HOME="$AGY_LOGIN_HOME" FM_HOME="$HOME_DIR" FM_POLL=1 FM_SIGNAL_GRACE=0
   printf -v launch '%q ' "$AGY_BIN" --prompt-interactive \
     'Reply with the single word formed by joining FMAGY and FIRST. If you later receive a firstmate watcher wake, handle and acknowledge it as instructed, then reply with the single word formed by joining FMAGY and WOKE.' \
     --settings "$AGY_SETTINGS" \
@@ -175,6 +175,7 @@ rm -f "$HOME_DIR/state/.lock" "$HOME_DIR/state/.agy-park-owner" \
   "$HOME_DIR/state/.last-watcher-beat" "$HOME_DIR/state/live-watcher-started" \
   "$HOME_DIR/state/live-task.status" "$HOME_DIR/state/.wake-queue"
 : > "$HOME_DIR/state/live-task.meta"
+: > "$HOME_DIR/config/agy-park"
 (
   i=0
   while [ "$i" -lt 240 ]; do
@@ -197,13 +198,14 @@ rm -f "$HOME_DIR/state/.lock" "$HOME_DIR/state/.agy-park-owner" \
 ) &
 WAKE_PID=$!
 OUT=$(run_agy "$HOME_DIR" "If you have not yet seen a firstmate watcher wake message in this conversation, reply with the single word READY and end your turn without running any command. Once you receive a firstmate watcher wake message, reply with the single word DONE and end your turn without running any command." \
-  FM_AGY_SUPERVISION=park FM_POLL=1 FM_SIGNAL_GRACE=0 FM_AGY_PARK_TIMEOUT=30 FM_AGY_TURNEND_LOOP_CEILING=2)
+  FM_POLL=1 FM_SIGNAL_GRACE=0 FM_AGY_PARK_TIMEOUT=30 FM_AGY_TURNEND_LOOP_CEILING=2)
 wait "$WAKE_PID" 2>/dev/null || true
 [ -s "$HOME_DIR/state/.agy-park-owner" ] \
   || fail "Stop hook never claimed a park in state/.agy-park-owner in live agy run: $OUT"
 [ -e "$HOME_DIR/state/live-watcher-started" ] \
   || fail "Stop hook never started a real watcher with state/.last-watcher-beat in live agy run: $OUT"
 assert_contains "$OUT" "DONE" "Stop hook watcher wake did not reach a follow-up turn in live agy run"
+rm -f "$HOME_DIR/config/agy-park"
 rm -f "$HOME_DIR/state/live-task.meta" "$HOME_DIR/state/.wake-queue" "$HOME_DIR/state/live-task.status"
 stop_watchers
 pass "agy primary live: Stop hook parks on a real watcher and delivers its wake to a follow-up turn"

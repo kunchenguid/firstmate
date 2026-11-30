@@ -912,6 +912,21 @@ fm_session_lock_anchor_pid() {
   _fm_harness_outermost_pid "$pids"
 }
 
+# An agy primary's detached rewaker (bin/fm-agy-rewake.sh) runs the supervision
+# host outside agy's process ancestry, so it hands the host the lock owner its
+# Stop hook verified: FM_AGY_SESSION_OWNER_PID and FM_AGY_SESSION_OWNER_IDENTITY.
+# True only when lock pid $1 is exactly that pid, it is still a live process
+# named agy, and its identity (fm_session_pid_identity) is unchanged, so a dead,
+# reused, or replaced owner fails closed. Without both values this is false and
+# ownership is the ancestry test below.
+fm_session_lock_agy_delegate() {  # <lock-pid>
+  local pid=${FM_AGY_SESSION_OWNER_PID:-} identity=${FM_AGY_SESSION_OWNER_IDENTITY:-}
+  [ -n "$pid" ] && [ -n "$identity" ] && [ "$pid" = "$1" ] || return 1
+  fm_harness_pid_alive "$pid" || return 1
+  [ "$(basename -- "$FM_PROC_COMM")" = agy ] || return 1
+  [ "$(fm_session_pid_identity "$pid" 2>/dev/null)" = "$identity" ]
+}
+
 # True when state dir $1 holds a session lock that this process's session owns:
 # the recorded pid is ANY harness ancestor of the current process, or the lock
 # was recorded by this same trusted Claude session and its recorded pid is still
@@ -928,6 +943,7 @@ fm_session_lock_owned_by_self() {
   local state=$1 lock_pid pids
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
+  fm_session_lock_agy_delegate "$lock_pid" && return 0
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0
   fm_session_lock_same_session "$state" "$pids" || return 1

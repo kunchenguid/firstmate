@@ -567,6 +567,8 @@ Antigravity runs Stop hooks synchronously.
 `bin/fm-agy-rewake.sh` owns that handoff and sends a wake to the same conversation through Antigravity's local agent API.
 Because only tool commands receive the API credentials, channel registration requires one tool command in the lock-owning conversation.
 The channel file under `state/` is mode 0600.
+The rewaker gives up `state/.agy-rewake.pid` before it sends a wake, so the handling turn's Stop hook always starts the next cycle.
+In a home that runs the supervision host, the detached host has no agy process ancestry, so the rewaker hands it the lock owner pid and identity the Stop hook verified; `fm_session_lock_agy_delegate` in `bin/fm-session-lock-lib.sh` accepts only that exact live agy owner.
 The Stop hook's header owns its lock checks, turn bounds, and synchronous fallback.
 See the [Antigravity supervision protocol](supervision-protocols/agy.md) for handling the next turn.
 

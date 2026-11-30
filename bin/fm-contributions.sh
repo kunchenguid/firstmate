@@ -169,7 +169,9 @@
 # arm registers the existing authenticated custom-check path. Startup and PR
 # registration call it; when filing a linked upstream issue, call arm as well.
 # Startup's --if-owned skips empty ownership and unregisters the check when
-# every owned contribution has a successful merged or closed observation.
+# every owned contribution has a successful merged or closed observation and,
+# under config/hold-pr-settle, no owning task still has a declared hold PR
+# policy or an unreported closure owed to an open captain hold.
 # jq_lib receives literal jq programs, not shell expressions.
 # shellcheck disable=SC2016
 set -eu
@@ -748,6 +750,22 @@ poll() {
   done < "$TMP/known.tsv"
 }
 
+# True when poll still owes a retained final observation hold settlement: the
+# same declared-policy and unreported-closure rows poll hands terminal_hold_event.
+hold_settlement_owed() {
+  local task
+  [ -f "$CONFIG/hold-pr-settle" ] || return 1
+  while IFS= read -r task; do
+    [ -n "$task" ] && [ -f "$DATA/$task/hold-pr-policy.json" ] && return 0
+  done < <(jq_lib -nr --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" \
+    'known($input[0];$saved[0]) | map(.task) | unique | .[]')
+  jq -ne --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" '
+    [$input[0].backlog.records[]? | select(.structured == true and .hold_bucket != null) | .id] as $held
+    | any($saved[0][] | .task as $task | select($held | index($task) != null) | .records[];
+        .kind == "pr" and .error == null and .retired == null
+        and .observation.state == "closed" and (.seen | index("closed")) == null)' >/dev/null
+}
+
 arm() {
   local device staged ownership
   local -a shim
@@ -763,6 +781,9 @@ arm() {
         | if ($known | length) == 0 then "empty"
           elif all($known[]; IN($final[])) then "final"
           else "unsettled" end') || fail 'could not determine contribution ownership'
+      if [ "$ownership" = final ] && hold_settlement_owed; then
+        ownership=unsettled
+      fi
       case "$ownership" in
         empty) return 0 ;;
         final) "$SCRIPT_DIR/fm-check-unregister.sh" contributions; return $? ;;

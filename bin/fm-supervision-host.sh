@@ -253,6 +253,9 @@ PRIMARY=${FM_SUPERVISION_HOST_PRIMARY:-}
 OWNER_PREDECESSOR=${FM_WATCH_PREDECESSOR_ARM_PID:-}
 case "$OWNER_PREDECESSOR" in *[!0-9]*) OWNER_PREDECESSOR= ;; esac
 unset FM_WATCH_PREDECESSOR_ARM_PID FM_SUPERVISION_ACTOR FM_BRANCH_REPORT_TURN
+# The agy rewaker's verified lock owner reaches this host and its handoff
+# owner only, never the arms or the engine session it starts.
+export -n FM_AGY_SESSION_OWNER_PID FM_AGY_SESSION_OWNER_IDENTITY 2>/dev/null || true
 
 HOST_RECORD="$STATE/.supervision-host"
 ENGINE_RECORD="$STATE/.supervision-host-engine"
@@ -748,6 +751,7 @@ acknowledged_handback() {  # [extra output lines]; returns only when disabled
   out=$(mktemp "$STATE/.supervision-handoff-start.XXXXXX") || exit 1
   set -m
   FM_SUPERVISION_HOST_READY_TIMEOUT="$READY_TIMEOUT" \
+    FM_AGY_SESSION_OWNER_PID="${FM_AGY_SESSION_OWNER_PID:-}" FM_AGY_SESSION_OWNER_IDENTITY="${FM_AGY_SESSION_OWNER_IDENTITY:-}" \
     nohup "$SCRIPT_DIR/fm-supervision-handoff.sh" "$GEN" "$predecessor" > "$out" 2>&1 </dev/null &
   pid=$!
   set +m
