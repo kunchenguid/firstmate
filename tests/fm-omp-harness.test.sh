@@ -784,6 +784,7 @@ test_watch_extension_coalesces_replayed_pending_by_content() {
   mkdir -p "$home/state" "$cap_home/state"
   cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" = --handling-delivered ] && exit 0
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=gen-1\n' "$$"
 sleep 30
 SH

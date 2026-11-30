@@ -716,11 +716,12 @@ export default function (pi: ExtensionAPI) {
   function surfaceCleanupFailure(
     owner: SessionGeneration,
     error: unknown,
+    phase: "delivered" | "replayed" = "delivered",
   ): void {
     const detail = error instanceof Error ? error.message : String(error);
     if (owner.cleanupFailure === detail) return;
     owner.cleanupFailure = detail;
-    surfaceFailure(owner, `watcher: FAILED - omp extension could not clear a delivered replacement-session actionable wake\n${detail}`);
+    surfaceFailure(owner, `watcher: FAILED - omp extension could not clear a ${phase} replacement-session actionable wake\n${detail}`);
   }
 
   function schedulePendingCleanup(owner: SessionGeneration): void {
@@ -751,18 +752,14 @@ export default function (pi: ExtensionAPI) {
     );
     for (const pending of owner.pendingActionables.slice()) {
       if (keep.has(pending.token)) continue;
+      if (owner.unconsumedWakes.has(pending.token)) continue;
+      if (replacementCoordinator.deliveries.has(pending.token)) continue;
       try {
         finishPendingActionable(owner, pending);
       } catch (error) {
         // Keep the record rather than drop a wake: a replay may deliver it
         // twice, but losing it is worse.
-        const detail = error instanceof Error ? error.message : String(error);
-        if (owner.cleanupFailure === detail) continue;
-        owner.cleanupFailure = detail;
-        surfaceFailure(
-          owner,
-          `watcher: FAILED - omp extension could not clear a replayed replacement-session actionable wake\n${detail}`,
-        );
+        surfaceCleanupFailure(owner, error, "replayed");
       }
     }
   }
