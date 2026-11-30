@@ -20,6 +20,7 @@
 # car, and a degraded train=dropped line once the car is gone from a still-open
 # merge request; the watcher wakes on a drop only after it saw the car.
 # Usage: fm-pr-poll.sh --validated|--baseline <provider> <url> <host> <path> <number> <expected-base> [<task-meta>]
+#        fm-pr-poll.sh --snapshot <provider> <url> <host> <path> <number>
 #        fm-pr-poll.sh --base-unavailable <task-meta>
 # Internal watcher cleanup: --retire-secondmate <provider> <url> <host> <path> <number> <task-meta>.
 # This requires kind=secondmate and reads merge state only. Its result may retire
@@ -28,6 +29,9 @@
 # identity and task-owned expected_base from .meta (legacy base_branch is accepted).
 # This standalone copy sources nothing, so its metadata parser mirrors
 # fm_pr_expected_base in bin/fm-pr-lib.sh and refuses unavailable destination proof.
+# --snapshot uses the same validated GitHub/GitLab reads for explicit follows
+# (bin/fm-pr-follow.sh), returning forge JSON instead of a task wake line.
+# It requires config/pr-follow and returns 3 when the read is unavailable.
 set -uo pipefail
 LC_ALL=C
 export LC_ALL
@@ -72,9 +76,20 @@ destination_refused=0
 degraded_enabled=0
 poll_home=${FM_HOME:-${FM_ROOT_OVERRIDE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}}
 [ -e "${FM_CONFIG_OVERRIDE:-$poll_home/config}/pr-degraded-watch" ] && degraded_enabled=1
+snapshot=0
 if [ "$#" -eq 2 ] && [ "$1" = --base-unavailable ]; then
   base_unavailable_notice "$2" pr-base-parent-notified
   exit "$?"
+elif [ "$#" -eq 6 ] && [ "$1" = --snapshot ]; then
+  [ -e "${FM_CONFIG_OVERRIDE:-$poll_home/config}/pr-follow" ] || exit 3
+  snapshot=1
+  unknown=3
+  provider=$2
+  url=$3
+  host=$4
+  path=$5
+  number=$6
+  expected_base=
 elif { [ "$#" -eq 7 ] || [ "$#" -eq 8 ]; } && { [ "$1" = --validated ] || [ "$1" = --baseline ]; }; then
   if [ "$1" = --baseline ]; then
     unknown=3
@@ -136,7 +151,7 @@ else
 fi
 
 case "$expected_base" in ''|-*|*$'\n'*) expected_base= ;; esac
-if [ "$retirement_only" -eq 0 ] && { [ -z "$expected_base" ] || ! git check-ref-format "refs/heads/$expected_base" >/dev/null 2>&1; }; then
+if [ "$snapshot" -eq 0 ] && [ "$retirement_only" -eq 0 ] && { [ -z "$expected_base" ] || ! git check-ref-format "refs/heads/$expected_base" >/dev/null 2>&1; }; then
   [ -z "$meta" ] || base_unavailable_notice "$meta"
   exit "$destination_refused"
 fi
@@ -173,6 +188,10 @@ case "$provider" in
       .|..|*[!A-Za-z0-9._-]*) exit 0 ;;
     esac
     [ "$url" = "https://$host/$owner/$repo/pull/$number" ] || exit 0
+    if [ "$snapshot" = 1 ]; then
+      GH_HOST=$host gh pr view "$url" --json state,headRefOid,statusCheckRollup,reviewDecision 2>/dev/null || exit 3
+      exit 0
+    fi
     if [ "$degraded_enabled" != 1 ] || [ "$retirement_only" -eq 1 ]; then
       record=$(GH_HOST=$host gh pr view "$url" --json state,baseRefName \
         -q '[.baseRefName, .state] | @tsv' 2>/dev/null) || exit $unknown
@@ -267,6 +286,10 @@ case "$provider" in
     done
     [ "$segments" -ge 2 ] || exit 0
     [ "$url" = "https://$host/$path/-/merge_requests/$number" ] || exit 0
+    if [ "$snapshot" = 1 ]; then
+      GITLAB_HOST=$host glab mr view "$number" -R "https://$host/$path" -F json 2>/dev/null || exit 3
+      exit 0
+    fi
     if ! command -v jq >/dev/null 2>&1; then
       if [ "$retirement_only" -eq 0 ] && [ -n "$meta" ]; then
         base_refusal_notice "$meta" pr-base-notified \
