@@ -147,13 +147,13 @@ META
 # --- fm-teardown side (real subprocess) ---
 
 test_teardown_removes_tasktmp_dir() {
-  local id=td-rm-z2
-  local task_tmp="$TMP_ROOT/fm-$id"
+  local id=td-rm-z2 task_tmp fake
+  task_tmp="$TMP_ROOT/$id/state/scratch/$id"
   mkdir -p "$task_tmp/gotmp"
   chmod 700 "$task_tmp"
   printf 'leftover\n' > "$task_tmp/gotmp/build-artifact"
-  local fake
   fake=$(make_fake_root "$id" "$task_tmp")
+  git init -q "$fake" || fail "could not initialize the Firstmate home checkout"
   # Sanity: dir + contents exist before teardown.
   [ -d "$task_tmp/gotmp" ] || fail "precondition: gotmp missing before teardown"
   # Run the REAL teardown against the fake root.
@@ -269,9 +269,15 @@ test_teardown_skips_gracefully_when_dir_missing() {
 # Real descriptor/cwd holders must survive scratch retirement; the test owns
 # their lifetime and cleans them itself after checking both the folder and log.
 test_teardown_keeps_busy_scratch() {
-  local mode=$1 id fake task_tmp holder out rc
-  id="td-busy-$mode"
-  task_tmp="$TMP_ROOT/$id-scratch"
+  local mode=$1 encoding=${2:-plain} id fake task_tmp holder out rc reason='in use'
+  local parent=$TMP_ROOT
+  id="td-busy-$mode-$encoding"
+  if [ "$encoding" = escaped ]; then
+    parent="$TMP_ROOT/"$'\303\251quipe'
+    mkdir -p "$parent"
+    reason='cannot prove unused'
+  fi
+  task_tmp="$parent/$id-scratch"
   mkdir -m 700 "$task_tmp"
   printf 'keep\n' >"$task_tmp/evidence"
   fake=$(make_fake_root "$id" "$task_tmp")
@@ -283,14 +289,14 @@ test_teardown_keeps_busy_scratch() {
   holder=$!
   sleep 0.2
   rc=0
-  out=$(FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" 2>&1) || rc=$?
+  out=$(LC_ALL=C FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" 2>&1) || rc=$?
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
   [ "$rc" = 0 ] || fail "busy $mode: teardown failed: $out"
   [ -f "$task_tmp/evidence" ] || fail "busy $mode: scratch was removed"
-  case "$out" in *"keeping scratch"*"in use"*) ;; *) fail "busy $mode: missing keep report: $out" ;; esac
-  grep -q 'kept .*in use' "$fake/data/$id/scratch-cleanup.log" || fail "busy $mode: keep not recorded"
-  pass "scratch with a live $mode holder is kept and reported"
+  case "$out" in *"keeping scratch"*"$reason"*) ;; *) fail "busy $mode: missing keep report: $out" ;; esac
+  grep -q "kept .*$reason" "$fake/data/$id/scratch-cleanup.log" || fail "busy $mode: keep not recorded"
+  pass "scratch with a live $mode holder is kept and reported ($encoding path)"
 }
 
 test_teardown_legacy_scratch() {
@@ -313,6 +319,9 @@ test_teardown_keeps_protected_scratch() {
   fake=$(make_fake_root "$id" "$alias/$protected")
   ln -s "$fake" "$alias"
   mkdir -p -m 700 "$fake/$protected"
+  if [ "$protected" = sibling/fixtures ]; then
+    git init -q "$fake/sibling" || fail "could not initialize sibling checkout"
+  fi
   printf 'keep\n' >"$fake/$protected/evidence"
   FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "protected scratch teardown failed"
   [ -f "$fake/$protected/evidence" ] || fail "teardown removed protected $protected"
@@ -328,22 +337,25 @@ test_retirement_keeps_metadata_lock() {
   mkdir "$fake/fakebin"
   cat >"$fake/fakebin/lsof" <<'SH'
 #!/usr/bin/env bash
-if [ "$*" = "-nP -Fpn" ]; then
-  meta="$FM_HOME/state/$FM_TEST_TASK.meta"
-  [ ! -e "$meta" ] || exit 1
-  . "$FM_HOME/bin/fm-wake-lib.sh"
-  lock=$(fm_meta_lock_path "$meta") || exit 1
-  if fm_lock_try_acquire "$lock"; then
-    fm_lock_release "$lock"
-    exit 1
-  fi
-  printf 'p%s\nn%s\n' "$$" "$FM_HOME"
+meta="$FM_HOME/state/$FM_TEST_TASK.meta"
+[ ! -e "$meta" ] && [ ! -L "$meta" ] || exit 1
+. "$FM_HOME/bin/fm-wake-lib.sh"
+lock=$(fm_meta_lock_path "$meta") || exit 1
+printf 'attempted\n' >"$FM_HOME/lock-probe" || exit 1
+if fm_lock_try_acquire "$lock"; then
+  fm_lock_release "$lock"
+  exit 1
 fi
+fm_lock_holder_alive "$lock" "$FM_LOCK_HELD_PID" || exit 1
+printf 'refused\n' >>"$FM_HOME/lock-probe" || exit 1
+printf 'p%s\nn%s\n' "$$" "$FM_HOME"
 SH
   chmod +x "$fake/fakebin/lsof"
   PATH="$fake/fakebin:$PATH" FM_HOME="$fake" FM_TEST_TASK="$id" \
     bash "$fake/bin/fm-teardown.sh" "$id" >"$fake/out" 2>&1 || fail "retirement lock teardown failed"
-  [ ! -d "$task_tmp" ] || fail "replacement could acquire the metadata lock during scratch retirement: $(cat "$fake/out")"
+  [ -f "$fake/lock-probe" ] && [ "$(cat "$fake/lock-probe")" = $'attempted\nrefused' ] \
+    || fail "a replacement did not attempt and get refused the metadata lock during scratch retirement: $(cat "$fake/out")"
+  [ ! -d "$task_tmp" ] || fail "scratch was not retired after the competing attempt"
   pass "teardown keeps the metadata lock through scratch retirement"
 }
 
@@ -405,9 +417,12 @@ test_teardown_skips_gracefully_when_dir_missing
 
 test_teardown_keeps_busy_scratch cwd
 test_teardown_keeps_busy_scratch descriptor
+test_teardown_keeps_busy_scratch cwd escaped
+test_teardown_keeps_busy_scratch descriptor escaped
 test_teardown_legacy_scratch
 test_teardown_keeps_protected_scratch projects/sibling/src
 test_teardown_keeps_protected_scratch data/task
+test_teardown_keeps_protected_scratch sibling/fixtures
 test_retirement_keeps_metadata_lock
 test_teardown_keeps_unsafe_scratch
 

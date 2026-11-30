@@ -155,8 +155,8 @@ While tasks are in flight, dispatch shared-repo edits to a crewmate.
 
 Worker scratch lives under `state/scratch/<task>/` by default.
 An optional `config/task-scratch-root` file contains one absolute parent directory whose own parent must already exist.
-Firstmate names task directories under this override with the task ID and the home's identity, so homes can share the configured parent.
-Scratch must stay outside task data and project copies.
+Firstmate names task directories under this override with the task ID and a short home identifier, so homes can share the configured parent and leave room for tool-generated socket names.
+Scratch must stay outside task data and Git checkouts, except for the dedicated `state/scratch/` directory within the Firstmate home itself.
 The selected directory and task children must be owned by the launching user, must not be symlinks, and must not be writable by other users.
 The spawn script tightens them to mode 0700.
 Ships and scouts receive `TMPDIR`, `TMP`, and `TEMP` at the task root, and `GOTMPDIR` at its `gotmp/` child.

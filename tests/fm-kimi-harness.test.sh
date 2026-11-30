@@ -330,6 +330,7 @@ test_kimi_launch_then_send_is_verified() {
   id="kimi-success-z1-$$"
   rec=$(make_spawn_case success "$id")
   read_spawn_record "$rec"
+  git init -q "$HOME_DIR" || fail "could not initialize the Firstmate home checkout"
   task_tmp="$HOME_DIR/state/scratch/$id"
   KIMI_RUNTIME_TASK_TMP=$task_tmp
   launch_dir=$(kimi_launch_dir "$id" "$HOME_DIR")
@@ -390,19 +391,31 @@ test_kimi_launch_then_send_is_verified() {
 }
 
 test_worker_scratch_override_and_safety() {
-  local shape=$1 id rec out rc root task_tmp second_task_tmp launch_dir
+  local LC_ALL=C shape=$1 id rec out rc root task_tmp second_task_tmp socket_path protected=
   id="kimi-scratch-$shape-$$"
+  [ "$shape" != override ] || id=fm-upstream-worker-scratch
   rec=$(make_spawn_case "scratch-$shape" "$id")
   read_spawn_record "$rec"
   root="$CASE_DIR/private scratch"
   mkdir -m 700 "$root"
   mkdir -p "$HOME_DIR/config"
   printf '%s\n' "$root" >"$HOME_DIR/config/task-scratch-root"
-  launch_dir=$(kimi_launch_dir "$id" "$HOME_DIR")
-  task_tmp="$root/$id+${launch_dir##*+}"
+  task_tmp="$HOME_DIR/state/scratch/$id"
   case "$shape" in
     override) ;;
-    durable-data) printf '%s\n' "$HOME_DIR/data" >"$HOME_DIR/config/task-scratch-root" ;;
+    durable-data) protected="$HOME_DIR/data" ;;
+    durable-data-alias)
+      if [ ! "$HOME_DIR/Data" -ef "$HOME_DIR/data" ]; then
+        pass "case-alias scratch check requires a case-insensitive filesystem (skipped)"
+        return
+      fi
+      protected="$HOME_DIR/Data"
+      ;;
+    checkout-subdir)
+      git clone -q "$PROJ_DIR" "$CASE_DIR/sibling" || fail "could not create sibling checkout"
+      protected="$CASE_DIR/sibling/fixtures"
+      mkdir "$protected"
+      ;;
     project-clone)
       git clone -q "$PROJ_DIR" "$HOME_DIR/projects/$id" || fail "could not create sibling clone"
       chmod 755 "$HOME_DIR/projects"
@@ -412,16 +425,31 @@ test_worker_scratch_override_and_safety() {
     relative) printf 'relative/path\n' >"$HOME_DIR/config/task-scratch-root" ;;
     multiline) printf '%s\nextra\n' "$root" >"$HOME_DIR/config/task-scratch-root" ;;
     root-link) mv "$root" "$root-target"; ln -s "$root-target" "$root" ;;
-    task-link) ln -s "$root" "$task_tmp" ;;
-    gotmp-link) mkdir -m 700 "$task_tmp"; ln -s "$root" "$task_tmp/gotmp" ;;
+    task-link|gotmp-link)
+      rm "$HOME_DIR/config/task-scratch-root"
+      mkdir -m 700 "${task_tmp%/*}"
+      if [ "$shape" = task-link ]; then
+        ln -s "$root" "$task_tmp"
+      else
+        mkdir -m 700 "$task_tmp"
+        ln -s "$root" "$task_tmp/gotmp"
+      fi
+      ;;
   esac
+  if [ -n "$protected" ]; then
+    chmod 755 "$protected"
+    printf '%s\n' "$protected" >"$HOME_DIR/config/task-scratch-root"
+  fi
   rc=0
   out=$(run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
   if [ "$shape" = override ]; then
     expect_code 0 "$rc" "scratch override failed: $out"
+    task_tmp=$(sed -n 's/^tasktmp=//p' "$HOME_DIR/state/$id.meta")
+    [ "${task_tmp%/*}" = "$root" ] || fail "first home did not use the shared override parent"
     [ "$(path_mode "$task_tmp")" = 700 ] || fail "override task root is not private"
-    assert_grep "tasktmp=$task_tmp" "$HOME_DIR/state/$id.meta" "override not recorded"
     assert_grep "export TMPDIR='$task_tmp' TMP='$task_tmp' TEMP='$task_tmp'" "$CASE_DIR/tmux-calls.log" "override was not quoted for shell delivery"
+    socket_path="/var/tmp/fm-scratch/${task_tmp##*/}/org.chromium.Chromium.ABCDEF/SingletonSocket"
+    [ "${#socket_path}" -le 107 ] || fail "override leaves too little room for Chromium's Linux socket path: $socket_path"
     rec=$(make_spawn_case "scratch-other-home" "$id")
     read_spawn_record "$rec"
     printf '%s\n' "$root" >"$HOME_DIR/config/task-scratch-root"
@@ -434,6 +462,9 @@ test_worker_scratch_override_and_safety() {
   else
     [ "$rc" -ne 0 ] || fail "scratch $shape was accepted"
     [ ! -s "$CASE_DIR/launch.log" ] || fail "scratch $shape launched a worker"
+    if [ -n "$protected" ]; then
+      [ "$(path_mode "$protected")" = 755 ] || fail "spawn tightened protected $protected"
+    fi
     if [ "$shape" = project-clone ]; then
       [ "$(path_mode "$HOME_DIR/projects")" = 755 ] || fail "spawn tightened the project directory"
       [ ! -e "$HOME_DIR/projects/$id/gotmp" ] || fail "spawn adopted a sibling project clone"
@@ -1351,6 +1382,6 @@ test_kimi_230_prompt_announcing_a_kimi_code_mcp_json_server_receives_no_key
 test_kimi_230_prompt_in_a_terminal_too_small_to_confirm_receives_no_key
 test_kimi_230_prompt_that_pages_its_disclosure_receives_no_key
 
-for scratch_shape in override relative multiline root-link task-link gotmp-link durable-data project-clone; do
+for scratch_shape in override relative multiline root-link task-link gotmp-link durable-data durable-data-alias project-clone checkout-subdir; do
   test_worker_scratch_override_and_safety "$scratch_shape"
 done

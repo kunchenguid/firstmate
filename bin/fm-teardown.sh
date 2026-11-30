@@ -4243,7 +4243,7 @@ remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # Retire worker scratch under the header's scratch contract.
 teardown_remove_task_scratch() {  # <directory>
-  local dir=$1 physical out line path reason=''
+  local LC_ALL=C dir=$1 physical out line path reason=''
   [ -n "$dir" ] || return 0
   [ -e "$dir" ] || [ -L "$dir" ] || return 0
   if ! physical=$(fm_task_scratch_path "$dir" "$PROJ" "$WT"); then
@@ -4251,7 +4251,10 @@ teardown_remove_task_scratch() {  # <directory>
   elif [ ! -d "$physical" ] || [ ! -O "$physical" ] ||
     [ -n "$(find "$physical" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ]; then
     reason="unsafe directory or ownership"
-  elif ! command -v lsof >/dev/null 2>&1 || ! out=$(lsof -nP -Fpn 2>/dev/null); then
+  elif [[ "$physical" == *[![:print:]]* || "$physical" == *\\* ]]; then
+    reason="cannot prove unused (scratch path may be escaped by lsof)"
+  elif ! command -v lsof >/dev/null 2>&1 ||
+    ! out=$(LC_ALL="$LC_ALL" lsof -nP -Fpn 2>/dev/null) || [ -z "$out" ]; then
     reason="cannot prove unused (lsof unavailable or failed)"
   else
     while IFS= read -r line; do

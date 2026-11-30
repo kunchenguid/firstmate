@@ -6386,7 +6386,7 @@ elif [ "$KIND" != secondmate ]; then
       /|*$'\n'*|*/../*|*/..|*/./*|*/.)
         echo "error: config/task-scratch-root must name a dedicated absolute directory without dot components" >&2; exit 1 ;;
     esac
-    TASK_SCRATCH_CHILD="$ID+$LAUNCH_HOME_TOKEN"
+    TASK_SCRATCH_CHILD="$ID+${LAUNCH_HOME_TOKEN:0:12}"
   fi
   TASK_SCRATCH_ROOT=$(spawn_scratch_path "$TASK_SCRATCH_ROOT") || exit 1
   spawn_private_scratch_dir "$TASK_SCRATCH_ROOT" || exit 1
