@@ -739,9 +739,10 @@ fi
 
 # The no-mistakes readiness guard applies only to the mode that runs the
 # pipeline: its body attestation is what a no-mistakes pull request carries.
-# A pr=manual lane's pipeline skips the pr step, so its body never carries one.
+# A pr=manual lane's pipeline skips the pr step, so its body never carries one;
+# bin/fm-pr-lib.sh resolves that binding from the record or the registry.
 MERGE_MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
-MERGE_PR_TEXT=$(grep '^pr_text=' "$META" | tail -1 | cut -d= -f2- || true)
+MERGE_PR_TEXT=$(fm_pr_text_binding "$META")
 
 # Pre-merge conditions for a GitLab merge request, read from one live view of
 # the merge request. Sets FM_PR_MERGE_HEAD to the verified head on success and

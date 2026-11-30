@@ -78,6 +78,15 @@ def projected($input; $saved; $now; $max_age):
          | select(.hold_bucket == "live")] | first) as $hold
     | ([$input.tasks[]? | select(.id == $k.task and .pr.url == $k.url)
        | {head:(.pr.head | select(. != null and . != "")), merge_authority:(.merge_authority // "unknown")}] | first) as $task
+    # The lane's own delivery posture, read apart from $task: a lane whose
+    # recorded head is empty leaves $task empty, and its posture must still be
+    # known. Only a no-mistakes lane whose pipeline writes the pull request body
+    # carries a pipeline attestation, so only that lane's readiness can be
+    # unbound; a direct-PR or pr=manual delivery keeps its previous reading, and
+    # a record saved before the posture was carried here reads as before too.
+    | ([$input.tasks[]? | select(.id == $k.task and .pr.url == $k.url) | .mode // ""] | first // "") as $lane_mode
+    | ([$input.tasks[]? | select(.id == $k.task and .pr.url == $k.url) | .pr_text // ""] | first // "") as $lane_pr_text
+    | ($lane_mode == "no-mistakes" and $lane_pr_text != "manual") as $pipeline_managed
     | ($task.head // null) as $recorded_head
     | ($task.merge_authority // "unknown") as $merge_authority
     | ($record.observation // {}) as $o
@@ -103,8 +112,8 @@ def projected($input; $saved; $now; $max_age):
     # The verdict was computed by bin/fm-dod-lib.sh during the read; the board
     # cannot know a lane's delivery mode, so it reports the state rather than
     # assuming which rows are pipeline-managed.
-    | (($o.readiness // null) == "refused" and $observed_head != null) as $unbound_refused
-    | (($o.readiness // null) == "unverified" and $observed_head != null) as $unbound_unverified
+    | ($pipeline_managed and ($o.readiness // null) == "refused" and $observed_head != null) as $unbound_refused
+    | ($pipeline_managed and ($o.readiness // null) == "unverified" and $observed_head != null) as $unbound_unverified
     | (if $record.verdict == null then null
        else $record.verdict + {freshness:(if $stale then "STALE" elif $fresh then "current" else "unverified" end)} end) as $verdict
     | ([$o.reviews[]? | select(.state != "COMMENTED")] | group_by(.user.login)
