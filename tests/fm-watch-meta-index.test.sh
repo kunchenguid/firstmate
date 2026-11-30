@@ -190,7 +190,28 @@ test_index_yields_to_earlier_changed_meta() {
   pass "an earlier meta created after the build wins over the cached hit"
 }
 
+# A wake-and-rearm cycle builds the index, so the watcher's exit must drop the
+# stamp it created or every wake leaves one fm-meta-index.* file in TMPDIR.
+test_watcher_exit_removes_index_stamp() {
+  local dir pid left
+  dir=$(make_case stamp-cleanup)
+  mkdir -p "$dir/tmp"
+  fm_write_meta "$dir/state/alpha.meta" window=sess:w1:p1 kind=ship
+  append_wake "$dir/state" check stamp 'check: wake before the cycle ends' \
+    || fail "could not append the wake"
+  PATH="$dir/fakebin:$PATH" TMPDIR="$dir/tmp" FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$ROOT/bin/fm-watch.sh" > "$dir/watch.out" 2>&1 &
+  pid=$!
+  wait_for_exit "$pid" 150 || true
+  left=$(find "$dir/tmp" -name 'fm-meta-index.*' 2>/dev/null)
+  [ -z "$left" ] || fail "the watcher left its index stamp behind: $left"
+  pass "a watcher exit leaves no index stamp in TMPDIR"
+}
+
 test_index_matches_scan
 test_index_yields_to_earlier_changed_meta
 test_index_falls_back_when_home_changes
 test_index_hit_reads_no_other_meta
+test_watcher_exit_removes_index_stamp
