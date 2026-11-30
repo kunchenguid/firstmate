@@ -578,9 +578,9 @@ A leftover `state/.afk` flag declines nothing.
 - Main is parked, and reachable only for the classes only main can act on:
   - A watcher-failure alarm is delivered to main as always, because `fm_watch_arm_pi` lives there.
   - A wake the branch declines or cannot take (a broken branch inside its cooldown, an unresolvable or corrupt scan) falls back to main exactly as attended.
-  - A structured `firstmate` outcome queues a durable main-owned check through `bin/fm-branch-outcome.sh handoff`.
-    MAIN receives that `check: firstmate-outcome: ...` or the host's `supervision-host: firstmate-outcome: ...` handback in either posture.
-    An unread handoff keeps the close on MAIN even when branch-eligible rows share the queue, and the supervision host hands back immediately after its turn reports one.
+  - A structured `firstmate` outcome queues a durable `firstmate-outcome` check for MAIN through `bin/fm-branch-outcome.sh handoff`.
+    An unread handoff keeps the close on MAIN even when branch-eligible rows share the queue.
+    A handled host turn also hands back immediately with `supervision-host: firstmate-outcome: ...` in either posture, subject to the [mid-turn return path](supervision-host.md#a-captain-who-returns-during-a-turn).
     MAIN runs `bin/fm-wake-drain.sh`, checks current task state, decides still-open Firstmate-owned work under its existing standing authority in that turn, including entries under OPEN DECISIONS, and acknowledges the wake through the ordinary drain.
     This is automatic supervision, not the captain's return: captain-only acts stay held, and this path never advances their processed marker or grants new authority.
 

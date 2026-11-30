@@ -85,8 +85,7 @@ The other owners read the file at every arm.
 ### The report surface
 
 `bin/fm-branch-report.sh` appends to the outcome store (`bin/fm-branch-outcome.sh`) plus a per-turn receipt the host requires.
-A non-silent row an away turn records after the captain returned is also queued for main as a durable check wake.
-Silent outcomes remain in the store but are not queued or relayed as notes.
+An away turn that reports after the record is archived follows the [mid-turn return path](#a-captain-who-returns-during-a-turn).
 An attended turn's captain rows reach main through the host's `branch-outcome` exit and the drain, and its routine rows stay in the store.
 Firstmate-owned outcomes use the main handoff in [Pi supervision branch](pi-supervision-branch.md#while-the-record-exists) in both postures.
 
@@ -193,17 +192,16 @@ Attended, see [Captain outcomes](#captain-outcomes).
 
 A captain who returns while an away turn is still running also needs a handback.
 The return brief may have been rendered before that turn's visible outcomes existed.
-So the host hands the close to main with any visible outcomes for main to relay, whether or not the turn handled its wake.
+The host hands the close to main with a line for each non-silent report from that turn, including `firstmate` reports, even if the turn failed to handle its wake.
 
-That handoff is only the prompt delivery.
-Each visible outcome recorded after the return is available to main in the return brief or a queued `check` wake, for two reasons:
+These delivery paths still apply if the host handback is lost.
 
-- The return owner archives the record before it reads the store, so an outcome recorded before that read is included in the brief.
-- The report surface queues a non-silent row it records once the record is gone.
+- Firstmate-owned decisions use the [ordinary MAIN handback](pi-supervision-branch.md#while-the-record-exists).
+- A visible routine or captain outcome can be included in the return brief because the return owner archives the record before reading the store.
+  The report command queues a return-relay check when it sees the record has been archived.
+- Silent routine outcomes stay in the store without a relay line or check.
 
-So a visible outcome remains available to main even when the handoff is lost.
-Silent outcomes remain in the store but are neither queued nor relayed as notes.
-One example is a Cursor park superseded by the return turn's own end, which stops its host as the engine turn finishes.
+A Cursor park can lose the handback when the return turn ends and stops the host as its engine turn finishes.
 
 ## Captain outcomes
 
@@ -224,7 +222,8 @@ Firstmate-owned decisions reach main through their queued checks, without a seco
 The [outcome store header](../bin/fm-branch-outcome.sh) owns handoff recovery and its checkpoint.
 The drain runs recovery before its queue snapshot in either posture and again before advancing past unread Firstmate rows.
 On a Claude Code primary the Calm mod separately shows bounded, display-only supervision notes to the captain ([`calm.md`](calm.md#supervision-notes-on-claude-code)); it moves no outcome marker and adds nothing to main's context.
-A long away window no longer requires a drain per outcome: each task's captain outcomes collapse to one line, subject to the captain byte cap, and visible routine notes past the section's limit collapse into a count; after main acknowledges all captain outcomes no later drain shows anything from the window again.
+Each task's captain outcomes collapse to one line, subject to the captain byte cap, and visible routine notes past the section's limit collapse into a count.
+After main acknowledges the window's captain outcomes, the `BRANCH OUTCOMES` section stops showing outcomes from that window.
 A drain that cannot read or project the store (jq missing included), recover a Firstmate handoff, print the section, or advance its read cursor says so and exits nonzero, so the return keeps its catch-up gated until a check drains again and records the presentation, rather than clearing over outcomes a later drain would present again.
 The section's budgets count bytes in any locale, so a multibyte summary is cut on a whole UTF-8 character boundary to fit them.
 An unprocessed captain outcome is never adopted as processed, including across an index repair or a switch to Pi; the absent-marker rule is owned by `bin/fm-branch-outcome.sh`.

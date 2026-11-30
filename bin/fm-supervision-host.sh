@@ -82,10 +82,10 @@
 # queue. Before parking after a handled turn, it settles the successor handoff;
 # docs/watcher-continuity.md "Durable queue and turn-end backstop" owns how
 # that transition makes rows still queued for main recoverable. A handled wake
-# with only routine outcomes never wakes main. A firstmate outcome exits with
-# a "supervision-host: firstmate-outcome:" line in either posture; its durable
-# check is already queued by bin/fm-branch-report.sh. Away captain outcomes
-# wait in the store for the return drain's BRANCH OUTCOMES section. A handled
+# with only routine outcomes never wakes main. Firstmate outcomes use the MAIN
+# handback in docs/pi-supervision-branch.md "While the record exists".
+# Away captain outcomes wait in the store for the return drain's
+# BRANCH OUTCOMES section. A handled
 # attended wake that recorded a captain outcome exits with one "supervision-host: branch-outcome:"
 # line naming its store rows, without the close it handled; main drains, where
 # the BRANCH OUTCOMES section (bin/fm-wake-drain.sh) presents every
@@ -94,18 +94,12 @@
 # Every other outcome exits with the close's own reason line plus one
 # "supervision-host:" line saying why main has this wake, after stopping the
 # successor cycle so main's next turn end starts from the same state as
-# without the host. Whenever the captain returned during an away engine turn
-# that recorded visible outcomes, handled or not, the return brief was rendered
-# before they existed, so the host exits with the close, one "supervision-host:"
-# line naming them, and one line per visible outcome, for main to relay. The
-# default host injects nothing and has no delivery path of its own; the owner's
+# without the host. For an away turn that outlasts the captain's return, see
+# docs/supervision-host.md "A captain who returns during a turn".
+# The default host injects nothing and has no delivery path of its own; the owner's
 # existing wake path delivers it, unless ACKNOWLEDGED HAND-BACK below adds
 # retries through its detached owner. The default fallback is
-# always to exit with the close's own reason line. That handoff is only a
-# prompt: each non-silent outcome recorded after the return is already a
-# durable queued wake
-# (bin/fm-branch-report.sh), so it still reaches main when the host dies at the
-# turn's end or its owner drops the handoff, as a superseded Cursor park does.
+# always to exit with the close's own reason line.
 #
 # ACKNOWLEDGED HAND-BACK (Claude only, config/supervision-handoff-ack).
 # With that opt-in, every main hand-back first queues a token-bound check and
