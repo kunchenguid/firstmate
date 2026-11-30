@@ -46,9 +46,9 @@ Provisioning checks any available supported backend; launch checks the selected 
 `fm-on.sh` adds its own protections:
 
 - On every call, it also disables agent forwarding, forwarding setup, and configured `SendEnv` patterns.
-- It arms bounded SSH dead-peer detection, so a vanished host (a reboot, a dropped link) fails within a bounded window instead of hanging indefinitely.
+- It arms a bounded SSH connect timeout and dead-peer detection, so an unreachable or vanished host fails within a bounded window instead of hanging indefinitely.
 
-Its [script header](../bin/fm-on.sh) owns the keepalive defaults and environment overrides.
+Its [script header](../bin/fm-on.sh) owns the connect timeout and keepalive defaults and environment overrides.
 
 ### Remote clone and entrypoint
 
@@ -253,6 +253,7 @@ Each gap carries one of two tags:
 
 Every gap is followed by an `action:` line naming the exact step.
 Any remaining gap exits non-zero.
+A `note:` line, such as a Herdr server that herdr's saved SSH machines would refuse, also carries an `action:` line but is not a gap and never fails readiness.
 The script's own header owns the full line protocol.
 
 ### Repair with --fix
