@@ -32,8 +32,7 @@
 # draft state does not refuse, matching how the head read below is optional.
 # bin/fm-pr-merge.sh records through this script with FM_PR_CHECK_MERGE=1 and
 # skips this refusal, because its own merge-time draft refusal is authoritative.
-# That merge-time re-record skips the degraded baseline read below and carries
-# its destination proof into the named-head gate rather than reading it twice.
+# That merge-time re-record skips the degraded baseline read below.
 # The recorded pr= also frees the task's place in a declared project capacity
 # (bin/fm-project-capacity-lib.sh).
 #
@@ -333,8 +332,7 @@ if [ "$PROVIDER" = github ] && [ "${FM_PR_CHECK_MERGE:-}" != 1 ] && command -v g
   fi
 fi
 
-PR_DESTINATION_PROOF=
-fm_pr_require_base "$META" "$PROVIDER" "$URL" "$HOST" "$PROJECT_PATH" "$NUMBER" PR_DESTINATION_PROOF || exit 1
+fm_pr_require_base "$META" "$PROVIDER" "$URL" "$HOST" "$PROJECT_PATH" "$NUMBER" || exit 1
 EXPECTED_BASE=$(fm_pr_expected_base "$META") || exit 1
 
 "$FM_ROOT/bin/fm-guard.sh" || true
@@ -375,7 +373,7 @@ case "$PROVIDER:$MODE" in
 esac
 FM_DOD_REFRESH_REMOTES=1
 if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
-  && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META" '' "$PR_DESTINATION_PROOF"); then
+  && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META"); then
   echo "error: $GATE_REASON" >&2
   exit 1
 fi

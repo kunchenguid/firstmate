@@ -2175,8 +2175,8 @@ test_degraded_watch_opt_in_absent_preserves_merged_only_behavior() {
     run_check_entry "$dir" task-a https://gitlab.example/group/subgroup/project/-/merge_requests/7 \
       > "$dir/register.out" 2> "$dir/register.err" \
     || fail "flag-absent GitLab registration failed: $(cat "$dir/register.err")"
-  [ "$(wc -l < "$dir/glab.log" | tr -d ' ')" = 1 ] \
-    || fail "flag-absent registration performed a read beyond destination proof"
+  [ "$(wc -l < "$dir/glab.log" | tr -d ' ')" = 2 ] \
+    || fail "flag-absent registration did not make exactly the two destination reads"
   [ -e "$dir/home/state/task-a.check.sh" ] || fail "flag-absent registration did not preserve the merged poll"
   pass "degraded wake reads are opt-in; absent flag keeps GitHub and GitLab polls merged-only, silent, and baseline-free"
 }
@@ -2677,8 +2677,8 @@ test_arming_baselines_an_already_degraded_change() {
   FM_PR_CHECK_MERGE=1 FM_TEST_GLAB_RAW='{"target_branch":"main","state":"opened","head_pipeline":false}' \
     run_check_entry "$dir" task-a "$url" >/dev/null 2>"$dir/merge-record.err" \
     || fail "the merge-time re-record failed on an unreadable forge: $(cat "$dir/merge-record.err")"
-  [ "$(wc -l < "$dir/glab.log" | tr -d ' ')" = 1 ] \
-    || fail "the merge-time re-record read beyond destination proof: $(cat "$dir/glab.log")"
+  [ "$(wc -l < "$dir/glab.log" | tr -d ' ')" = 2 ] \
+    || fail "the merge-time re-record did not make exactly the two destination reads: $(cat "$dir/glab.log")"
   cmp -s "$dir/marker.before" "$state/task-a.pr-poll-degraded" \
     || fail "the merge-time re-record changed the watch's degraded marker"
   fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "the merge-time re-record did not republish a valid poll"
@@ -5972,40 +5972,6 @@ SH
   pass "device re-record publication waits without rewriting its registration"
 }
 
-test_destination_proof_is_scoped_to_claim() {
-  local dir scenario out rc reads url=https://github.com/o/r/pull/1
-  for scenario in missing other-pr changed-meta; do
-    dir=$(make_case "destination-proof-$scenario")
-    write_task_meta "$dir"
-    rc=0
-    out=$(FM_TEST_GH_LOG="$dir/gh.log" PATH="$dir/fakebin:$BASE_PATH" \
-      bash -c '
-        . "$1/bin/fm-wake-lib.sh"
-        . "$1/bin/fm-dod-lib.sh"
-        meta=$2/home/state/task-a.meta
-        url=$4
-        proof=
-        if [ "$3" != missing ]; then
-          fm_pr_require_base "$meta" github "$url" github.com o/r 1 proof || exit 2
-        fi
-        case "$3" in
-          other-pr) url=https://github.com/o/r/pull/2 ;;
-          changed-meta) printf "proof_revision=changed\n" >> "$meta" ;;
-        esac
-        export FM_TEST_BASE=other
-        fm_dod_accept_ship_done ship no-mistakes "$2/wt" "$2/project" \
-          "done: PR $url checks green" "$2/home/state" task-a "$meta" "" "$proof"
-      ' _ "$ROOT" "$dir" "$scenario" "$url" 2>&1) || rc=$?
-    [ "$rc" = 1 ] || fail "$scenario destination proof bypassed the claim gate: $out"
-    assert_contains "$out" 'actual base other' "$scenario proof skipped live destination verification"
-    reads=2
-    [ "$scenario" != missing ] || reads=1
-    [ "$(grep -c -- '--json baseRefName ' "$dir/gh.log")" = "$reads" ] \
-      || fail "$scenario proof did not perform the required live read"
-  done
-  pass 'missing, foreign-PR and changed-metadata proofs retain live destination checks'
-}
-
 test_expected_destination_fail_closed_and_retarget() {
   local dir state out value rc
   dir=$(make_case destination-retarget)
@@ -6283,7 +6249,6 @@ test_legacy_notice_retries_failed_delivery queue-failure
 test_legacy_notice_retries_failed_delivery interrupted
 test_legacy_poll_notices_once_until_rearmed
 test_expected_destination_refuses_registration
-test_destination_proof_is_scoped_to_claim
 test_expected_destination_fail_closed_and_retarget
 test_parser_matrix
 test_github_enterprise_config_resolution

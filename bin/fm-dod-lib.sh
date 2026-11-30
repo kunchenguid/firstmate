@@ -981,8 +981,8 @@ fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url>
 
 # One destination predicate for status-log readiness, run-step readiness and
 # inactive terminal presentation.
-fm_dod_claim_destination() {  # <kind> <mode> <meta> <claim-pr-url> [<destination-proof>]
-  local kind=${1:-ship} mode=$2 meta=$3 url=$4 reason expected proof_key
+fm_dod_claim_destination() {  # <kind> <mode> <meta> <claim-pr-url>
+  local kind=${1:-ship} mode=$2 meta=$3 url=$4 reason expected
   [ "$kind" = ship ] || return 0
   [ "$mode" != local-only ] || return 0
   [ "$(fm_dod_meta_value "$meta" forge)" != external ] || return 0
@@ -990,14 +990,6 @@ fm_dod_claim_destination() {  # <kind> <mode> <meta> <claim-pr-url> [<destinatio
     expected=$(fm_pr_expected_base "$meta") || expected=unavailable
     printf 'expected PR base %s, actual base unavailable: no canonical PR identity\n' "$expected"
     return 1
-  fi
-  # Registration may carry fm_pr_require_base's proof from this invocation.
-  # A changed task snapshot or PR identity falls back to live verification.
-  if [ -n "${5:-}" ] && expected=$(fm_pr_expected_base "$meta") \
-    && proof_key=$(fm_pr_base_proof_key "$meta" "$expected" "$FM_PR_PROVIDER" "$url" \
-      "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER") \
-    && [ "$proof_key" = "$5" ]; then
-    return 0
   fi
   # shellcheck disable=SC2016  # Positional arguments expand in the bounded child.
   if ! reason=$(fm_run_timed 5 bash -c '
@@ -1203,7 +1195,7 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # output. <state> <id> <meta> supply pr=,
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
-fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [meta-locked [<destination-proof>]]]
+fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [meta-locked]]
   local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url note sha gerrit captured='' recorded=0
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
@@ -1252,7 +1244,7 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     fi
   fi
   if [ "$mode" != local-only ]; then
-    fm_dod_claim_destination "$kind" "$mode" "$meta" "$url" "${10:-}" || return 1
+    fm_dod_claim_destination "$kind" "$mode" "$meta" "$url" || return 1
   fi
   [ "$recorded" = 0 ] || return 0
   if [ "$gerrit" = 1 ]; then

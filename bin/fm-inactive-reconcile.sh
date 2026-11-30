@@ -274,16 +274,16 @@ mark_reported() { # <record>
   mv -f "$record" "$reported"
 }
 
+queue_key_exists() { # <key>
+  local key=$1 queued
+  queued=$(fm_wake_queued_keys check 2>/dev/null || true)
+  printf '%s\n' "$queued" | grep -Fx -- "$key" >/dev/null 2>&1
+}
+
 publish_actionable() { # <key> <payload>
-  local key=$1 payload=$2 rc=0
-  fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$FM_INACTIVE_RECONCILE_BUDGET_SECS" || return 2
-  if fm_wake_queued_keys_locked check | grep -Fxq -- "$key"; then
-    rc=1
-  elif ! fm_wake_append_locked check "$key" "$payload"; then
-    rc=2
-  fi
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-  [ "$rc" -eq 0 ] || return "$rc"
+  local key=$1 payload=$2
+  queue_key_exists "$key" && return 1
+  fm_wake_append check "$key" "$payload" || return 2
   printf 'actionable: %s\n' "$payload"
 }
 
