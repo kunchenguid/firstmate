@@ -213,7 +213,7 @@ BEGIN {
       text ~ /(^|[^[:alnum:].-])\/root\// ||
       text ~ /(^|[^[:alnum:].-])\/(private\/)?var\/folders\// ||
       text ~ /(^|[^[:alnum:].-])\/(private\/)?tmp\/claude-[[:alnum:]_-]+([[:space:][:punct:]]|$)/ ||
-      text ~ /(^|[^[:alnum:].-])\/[^[:space:]<>]*firstmate\/(data|state|config|projects)\// ||
+      text ~ /(^|[^[:alnum:].-])\/[^[:space:]<>]*firstmate\/(data|state)\// ||
       text ~ /(^|[^[:alnum:].-])[a-z]:[\\\/]users[\\\/][^\\\/[:space:]<>$]+([[:space:][:punct:]]|$)/ ||
       text ~ /\\\\[[:alnum:]_.-]+\\/ ||
       text ~ /(^|[^[:alnum:].-])(\.no-mistakes|\.treehouse)\// ||

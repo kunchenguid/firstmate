@@ -200,7 +200,9 @@ pass "private references are rejected without disclosure or mutation"
 # Evidence citations stay refused even when spelled with ~ or a <user> placeholder,
 # and the refusal does not steer the writer toward that ineffective rewrite.
 for text in 'Benchmark report: ~/firstmate/data/<task>/report.md' \
-  'Benchmark report: /Users/<user>/firstmate/data/<task>/report.md'; do
+  'Benchmark report: /Users/<user>/firstmate/data/<task>/report.md' \
+  'Task status: ~/firstmate/state/<task>.status' \
+  'Task status: <home>/firstmate/state/<task>.status'; do
   printf '%s\n' "$text" > "$TMP_ROOT/input"
   if "$CHECK" "$TMP_ROOT/input" > "$TMP_ROOT/out" 2> "$TMP_ROOT/err"; then
     fail 'accepted placeholder-spelled evidence citation'
@@ -208,8 +210,18 @@ for text in 'Benchmark report: ~/firstmate/data/<task>/report.md' \
   grep -Eq '~|placeholder|<user>|<session>' "$TMP_ROOT/err" && fail 'refusal suggested a placeholder rewrite'
 done
 "$CHECK" --help > "$TMP_ROOT/help"
-grep -Fq 'Write refused personal paths generically' "$TMP_ROOT/help" && fail 'help recommends placeholders for every refused path'
+assert_grep 'placeholder only to document a personal or generic path' "$TMP_ROOT/help" 'help does not limit placeholders to generic paths'
+assert_grep 'Remove a local evidence citation (Firstmate data/state' "$TMP_ROOT/help" 'help does not require removing evidence citations'
 pass "placeholder-spelled evidence citations stay refused without rewrite advice"
+
+for text in 'Enable it with touch ~/firstmate/config/ready-after-green' \
+  'Clone into ~/firstmate/projects/foo/' \
+  'Clone into <home>/firstmate/projects/foo/' \
+  'Settings live in /Users/<user>/firstmate/config/'; do
+  printf '%s\n' "$text" > "$TMP_ROOT/input"
+  "$CHECK" "$TMP_ROOT/input" > /dev/null 2> "$TMP_ROOT/err" || fail "refused generic Firstmate config/projects example"
+done
+pass "generic Firstmate config and projects examples remain valid"
 
 cat > "$TMP_ROOT/public" <<'EOF'
 Benchmarks passed 50 iterations with zero failed oracle comparisons.
