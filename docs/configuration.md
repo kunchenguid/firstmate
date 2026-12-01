@@ -17,6 +17,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
+| Standing merges of low-risk pull requests | [Low-risk merge classes](#low-risk-merge-classes-dataprojectsmd-low-risk-token) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
 ## FM_HOME
@@ -2707,6 +2708,22 @@ It applies to a `no-mistakes` ship on a project with no `forge=` binding only, s
 Firstmate passes it to `bin/fm-brief.sh --pr manual` at intake the same way it passes `--forge`, `bin/fm-spawn.sh` refuses a brief whose `pr=` disagrees with the registry, and `bin/fm-promote.sh` reads it from the registry.
 The generated brief then has the worker pass `--skip pr,ci` on every `no-mistakes axi run`, write the PR title and body itself, open or update the PR with `gh-axi`, and wait for the PR's checks; `bin/fm-dod-lib.sh` owns that text.
 The token is the thin registry form of no-mistakes' own keep-text option, [kunchenguid/no-mistakes#1648](https://github.com/kunchenguid/no-mistakes/issues/1648), and is meant to map onto it once that exists.
+
+## Low-risk merge classes (data/projects.md low-risk= token)
+
+A project's `+yolo` lets firstmate merge any green, in-scope pull request.
+The optional `low-risk=` token is a narrower second standing merge relaxation beside it: a green GitHub pull request whose entire diff falls inside one opted-in class may be merged without a fresh merge word.
+A project with no `low-risk=` token keeps today's behavior, and nothing ever enables a class except this registry entry.
+Name one or more classes comma-separated without spaces, such as `[no-mistakes low-risk=docs-only,test-only]`:
+
+- `test-only` changes only test files, by test directory or test file name.
+- `check-only` changes only lint or guard configuration data files, such as `.shellcheckrc` or `.markdownlint.yaml`; lint scripts and executable configurations are code and never qualify.
+- `docs-only` changes only prose files, never agent-instruction or skill files such as `AGENTS.md`, `CLAUDE.md`, or anything under `.agents/` or `skills/`.
+
+`bin/fm-project-mode.sh --low-risk <name>` reads the classes back and refuses an empty, unknown, or repeated class; its header owns the grammar.
+Firstmate merges under it only through `bin/fm-pr-merge.sh --low-risk`, which reads the complete changed-file list at the verified head and refuses unless one opted-in class covers every path; [`bin/fm-low-risk-lib.sh`](../bin/fm-low-risk-lib.sh) owns the conservative classification, and anything it cannot place with certainty is not low-risk.
+Every other merge gate still holds: the pull request must be green and current, a captain hold still blocks it, and a red, destructive, irreversible, or security-sensitive merge still escalates.
+Each such merge is recorded in the merge outcome ledger with the authority tag `low-risk:<class>`, which the captain-facing merge notification carries for after-the-fact review.
 
 ## GitHub Enterprise hosts (config/github-hosts)
 

@@ -20,7 +20,8 @@ A direct-PR worker pushes that commit to its PR branch, and a local-only worker 
 A no-mistakes worker re-validates it with /no-mistakes so the pipeline stays the one publisher; it never pushes from its copy.
 In no-mistakes mode the earlier `done [at=<epoch>]: {summary}` is the pipeline handoff and is not gated.
 Tell the captain the PR's full `https://...` URL copied from the worker's ready line, the resolved checks-green crew-state line, or the task's `pr=` metadata, a concise outcome summary, and the no-mistakes risk level when applicable.
-A captain instruction to merge is explicit authority; `yolo` is the only standing routine merge authority.
+A captain instruction to merge is explicit authority; `yolo` and a project's opt-in low-risk merge classes are the only standing merge authorities.
+When the project opts in a low-risk class (`bin/fm-project-mode.sh --low-risk <project>`) and a green PR may fit it, try `bin/fm-pr-merge.sh <id> <PR url> --low-risk`; on success tell the captain the merge landed under that class with the PR's full URL, and on refusal fall back to the ordinary merge ask.
 When that word covers a GitHub PR that `bin/fm-pr-merge.sh` refuses only because it is still re-testing, record the word with `bin/fm-merge-word.sh record <id> <PR url>` after `bin/fm-captain-hold.sh answer --release`, rather than waiting for a later turn or asking again.
 That record covers only that PR and arms a watch that lands it through `bin/fm-pr-merge.sh --merge-word` once it is green; the word lapses on a red result, a closed PR, a renewed hold, or content beyond a rebase, and the script's header owns the exact rules.
 On the watch's outcome notification, retire it with `bin/fm-merge-word.sh clear <id> --retire`, tell the captain the merge landed with the PR's full URL, or say the word lapsed and why, and ask again only then.

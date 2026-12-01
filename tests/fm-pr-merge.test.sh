@@ -4564,6 +4564,94 @@ test_allow_red_requires_one_separate_name() {
   pass "fm-pr-merge accepts only separately named, distinct red-check waivers"
 }
 
+test_low_risk_merges_only_an_opted_in_class() {
+  local case_dir rc url head
+  head=afafafafafafafafafafafafafafafafafafafaf
+  url=https://github.com/example/repo/pull/85
+
+  low_risk_case() {  # <name> <registry-token> <files-json>
+    case_dir=$(make_case "$1")
+    mkdir -p "$case_dir/wt" "$case_dir/home/data"
+    add_gh_mocks "$case_dir" "$head"
+    printf '\nproject=/projects/widget\n' >> "$case_dir/state/task-x1.meta"
+    printf -- '- widget [no-mistakes %s] - a project (added 2026-01-01)\n' "$2" > "$case_dir/home/data/projects.md"
+    printf '%s\n' "$3" > "$case_dir/github-files.json"
+  }
+
+  # A docs-only diff in a project opting in docs-only lands, tagged.
+  low_risk_case low-risk-docs low-risk=docs-only \
+    '[{"filename":"docs/guide.md","status":"modified"},{"filename":"README.md","status":"renamed","previous_filename":"OLD.md"}]'
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "low-risk-docs: a docs-only diff should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 85 example/repo --squash
+  assert_grep "merge landed: task-x1 $url low-risk:docs-only" "$case_dir/state/.wake-queue" \
+    "low-risk-docs: the merge notification did not carry the low-risk class"
+  [ "$(sed -n 6p "$case_dir/state/task-x1.merge-authority" 2>/dev/null || true)" = low-risk:docs-only ] \
+    || fail "low-risk-docs: the persisted merge authority is not low-risk:docs-only"
+
+  # One file outside the class makes the whole pull request not low-risk.
+  low_risk_case low-risk-mixed low-risk=docs-only,test-only \
+    '[{"filename":"docs/guide.md","status":"modified"},{"filename":"tests/a.test.sh","status":"added"}]'
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-mixed: a diff spanning two classes must be refused"
+  assert_grep 'not entirely inside an opted-in low-risk class' "$case_dir/stderr" "low-risk-mixed: refusal not explained"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-mixed: gh pr merge ran"
+
+  # Agent-instruction prose is never docs-only.
+  low_risk_case low-risk-agents low-risk=docs-only '[{"filename":"AGENTS.md","status":"modified"}]'
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-agents: an AGENTS.md change must not be docs-only"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-agents: gh pr merge ran"
+
+  # A class the project did not opt into is refused.
+  low_risk_case low-risk-not-opted low-risk=docs-only '[{"filename":"tests/a.test.sh","status":"modified"}]'
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-not-opted: a test-only diff must not ride a docs-only opt-in"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-not-opted: gh pr merge ran"
+
+  # No registered class keeps today's behavior: no standing low-risk merge.
+  low_risk_case low-risk-absent '' '[{"filename":"docs/guide.md","status":"modified"}]'
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-absent: a project with no class must refuse"
+  assert_grep 'opts in no low-risk class' "$case_dir/stderr" "low-risk-absent: refusal not explained"
+
+  # A red pull request is never low-risk, whatever its files.
+  low_risk_case low-risk-red low-risk=docs-only '[{"filename":"docs/guide.md","status":"modified"}]'
+  write_github_red_json "$case_dir" "$head" lint
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "low-risk-red: a red docs-only pull request merged"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-red: gh pr merge ran"
+
+  # The standing word never stacks with a waiver.
+  low_risk_case low-risk-waiver low-risk=docs-only '[{"filename":"docs/guide.md","status":"modified"}]'
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --low-risk --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "low-risk-waiver: --low-risk with --allow-red must be refused"
+  pass "fm-pr-merge --low-risk merges only a green diff wholly inside one opted-in class and tags it"
+}
+
 test_merge_word_lands_only_the_approved_head() {
   local case_dir rc url head other
   head=adadadadadadadadadadadadadadadadadadadad
@@ -5664,6 +5752,7 @@ test_quiet_record_keeps_merges_attended
 test_allow_red_requires_one_separate_name
 test_away_record_permits_any_green_merge_under_away_authority
 test_merge_word_lands_only_the_approved_head
+test_low_risk_merges_only_an_opted_in_class
 test_away_branch_actor_merges_green_under_the_record
 test_away_branch_refuses_when_record_archived_during_preflight
 test_away_posture_refuses_asynchronous_merge_paths

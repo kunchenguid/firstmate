@@ -16,7 +16,7 @@
 #   fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch]
 #     [--expected-head <full-sha>]
 #     [--allow-red <check>]... [--allow-missing <check>] [--allow-no-pipeline]
-#     [--merge-word]
+#     [--merge-word | --low-risk]
 #     [-- <forge merge flags>]
 #   fm-pr-merge.sh -h | --help
 #
@@ -198,6 +198,18 @@
 # merge is then persisted with merge authority merge-word, so the merge
 # notification names the word, and the record is removed once the merge lands.
 #
+# --low-risk merges under the project's opt-in low-risk standing word instead
+# of a fresh merge word: the task's project= is looked up with
+# bin/fm-project-mode.sh --low-risk, and under the merge locks, after the live
+# preflight, the pull request's complete changed-file list at the verified head
+# must fall entirely inside one opted-in class (bin/fm-low-risk-lib.sh owns the
+# conservative classification). It is GitHub-only and refused beside the
+# waivers, --attended-override, --update-branch, --expected-head, and
+# --merge-word, so only a green, current pull request qualifies. The merge is
+# persisted with merge authority low-risk:<class>, which the merge notification
+# carries for the captain's after-the-fact review. No class registered, or any
+# doubt, refuses with nothing merged.
+#
 # Before either forge merge, the task's existing per-task control lock
 # serializes the captain-hold check through the forge command. A still-held or
 # unreadable row refuses before that command, so a captain approval must be
@@ -238,7 +250,7 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
-# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>]... [--allow-missing <check-name>] [--allow-no-pipeline] [--merge-word] [-- <extra forge merge args>]
+# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>]... [--allow-missing <check-name>] [--allow-no-pipeline] [--merge-word|--low-risk] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
 # an auto-merge-queued or unconfirmed request leaves the poll armed and records
@@ -274,6 +286,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-low-risk-lib.sh
+. "$SCRIPT_DIR/fm-low-risk-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -319,6 +333,7 @@ ATTENDED_OVERRIDE=false
 UPDATE_BRANCH=false
 ALLOW_NO_PIPELINE=false
 MERGE_WORD=false
+LOW_RISK=false
 ALLOW_RED=()
 ALLOW_MISSING=()
 EXPECTED_HEAD=
@@ -388,6 +403,14 @@ while [ "$#" -gt 0 ]; do
       echo "error: --merge-word takes no value" >&2
       exit 2
       ;;
+    --low-risk)
+      LOW_RISK=true
+      shift
+      ;;
+    --low-risk=*)
+      echo "error: --low-risk takes no value" >&2
+      exit 2
+      ;;
     --expected-head)
       if [ -n "$EXPECTED_HEAD" ]; then
         echo "error: --expected-head may be specified only once" >&2
@@ -410,6 +433,18 @@ while [ "$#" -gt 0 ]; do
     *) break ;;
   esac
 done
+if [ "$LOW_RISK" = true ]; then
+  if [ "$PROVIDER" != github ]; then
+    echo "error: --low-risk applies only to GitHub" >&2
+    exit 2
+  fi
+  if [ "$MERGE_WORD" = true ] || [ "${#ALLOW_RED[@]}" -gt 0 ] || [ "${#ALLOW_MISSING[@]}" -gt 0 ] \
+    || [ "$ATTENDED_OVERRIDE" = true ] || [ "$UPDATE_BRANCH" = true ] \
+    || [ -n "$EXPECTED_HEAD" ]; then
+    echo "error: --low-risk merges only a green, current pull request; it cannot be combined with --merge-word, --allow-red, --allow-missing, --attended-override, --update-branch, or --expected-head" >&2
+    exit 2
+  fi
+fi
 if [ "$MERGE_WORD" = true ]; then
   if [ "$PROVIDER" != github ]; then
     echo "error: --merge-word applies only to GitHub" >&2
@@ -1566,6 +1601,35 @@ require_released_captain_hold() {
   esac
 }
 
+# Prints the low-risk class that covers the pull request at <head>, or refuses.
+low_risk_class_at() {  # <head>
+  local project='' line classes doc class rc=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in project=*) project=${line#project=} ;; esac
+  done < "$META"
+  project=${project%/}
+  if [ -z "$project" ]; then
+    echo "error: refusing a low-risk merge of $URL: task $ID records no project; nothing was merged" >&2
+    return 1
+  fi
+  classes=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-project-mode.sh" --low-risk "${project##*/}") || rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$classes" ] || [ "$classes" = none ]; then
+    echo "error: refusing a low-risk merge of $URL: project ${project##*/} opts in no low-risk class; nothing was merged" >&2
+    return 1
+  fi
+  doc=$(fm_pr_github_files_at_head "$PR_OWNER" "$PR_REPO" "$PR_NUMBER" "$1") || {
+    echo "error: refusing a low-risk merge of $URL: its changed files at head $1 could not be read; nothing was merged" >&2
+    return 1
+  }
+  # On success the classifier prints only the class; on refusal only the reason.
+  # shellcheck disable=SC2086 # The comma-split class list is closed and space-free.
+  class=$(fm_low_risk_classify "$doc" ${classes//,/ } 2>&1) || {
+    echo "error: refusing a low-risk merge of $URL at head $1: $class; nothing was merged" >&2
+    return 1
+  }
+  printf '%s\n' "$class"
+}
+
 FM_PR_MERGE_AUTHORITY=
 # The authority read. bin/fm-merge-authority-lib.sh owns what the away-posture
 # record's presence means; this function owns what a merge run may do about it,
@@ -1895,6 +1959,11 @@ case "$PROVIDER" in
         exit 1
       fi
       FM_PR_MERGE_AUTHORITY=merge-word
+    fi
+    if [ "$LOW_RISK" = true ]; then
+      LOW_RISK_CLASS=$(low_risk_class_at "$FM_PR_MERGE_HEAD") || exit 1
+      printf 'verified: every change at head %s is %s, an opted-in low-risk class\n' "$FM_PR_MERGE_HEAD" "$LOW_RISK_CLASS"
+      FM_PR_MERGE_AUTHORITY="low-risk:$LOW_RISK_CLASS"
     fi
     if [ "$FM_PR_GITHUB_BEHIND" = true ]; then
       if [ "$UPDATE_BRANCH" != true ]; then

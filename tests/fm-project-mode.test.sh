@@ -40,6 +40,12 @@ cat > "$DATA/projects.md" <<'EOF'
 - hand-forgejo [no-mistakes forge=forgejo pr=manual] - a bound forge (added 2026-01-01)
 - hand-empty [no-mistakes pr=] - an empty value (added 2026-01-01)
 - hand-auto [no-mistakes pr=auto] - auto is the absence of the token, not a value (added 2026-01-01)
+- calm [no-mistakes low-risk=docs-only,test-only +yolo] - two opted-in low-risk classes (added 2026-01-01)
+- calm-first [low-risk=check-only direct-PR] - low-risk token first, order must not matter (added 2026-01-01)
+- calm-empty [no-mistakes low-risk=] - an empty class list (added 2026-01-01)
+- calm-unknown [no-mistakes low-risk=docs-only,config-only] - an unknown class (added 2026-01-01)
+- calm-twice [no-mistakes low-risk=docs-only,docs-only] - a repeated class (added 2026-01-01)
+- calm-trailing [no-mistakes low-risk=docs-only,] - a trailing comma (added 2026-01-01)
 EOF
 
 run_mode() {
@@ -160,5 +166,27 @@ assert_contains "$err" "pr=manual" "the unknown pr value refusal did not name th
 err=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" --pr hand-direct 2>&1 >/dev/null)
 assert_contains "$err" "only a no-mistakes ship takes it" "the direct-PR refusal did not say why"
 pass "fm-project-mode: pr=manual refuses another mode, a bound forge, an empty value, and an unknown value, but leaves --forge answerable"
+
+run_low_risk() {
+  FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" --low-risk "$1" 2>/dev/null
+}
+[ "$(run_low_risk legacy)" = "none" ] || fail "an entry with no low-risk token must report none: $(run_low_risk legacy)"
+[ "$(run_low_risk not-registered)" = "none" ] || fail "an unregistered project must report no low-risk class"
+[ "$(run_low_risk calm)" = "docs-only,test-only" ] || fail "low-risk classes did not resolve: $(run_low_risk calm)"
+[ "$(run_mode calm)" = "no-mistakes on" ] || fail "the low-risk token displaced the mode or +yolo: $(run_mode calm)"
+[ "$(run_low_risk calm-first)" = "check-only" ] || fail "a low-risk token placed first did not resolve: $(run_low_risk calm-first)"
+[ "$(run_mode calm-first)" = "direct-PR off" ] || fail "a low-risk token placed first displaced the mode: $(run_mode calm-first)"
+pass "fm-project-mode: low-risk=<classes> binds in any token order and leaves mode and yolo alone"
+
+for name in calm-empty calm-unknown calm-twice calm-trailing; do
+  out=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" --low-risk "$name" 2>/dev/null)
+  status=$?
+  [ "$status" -eq 3 ] || fail "$name did not refuse under --low-risk (status $status, got '$out')"
+  [ -z "$out" ] || fail "a refused $name still handed the caller low-risk classes: '$out'"
+  [ "$(run_mode "$name")" = "no-mistakes off" ] || fail "a malformed low-risk token changed the default output of $name"
+done
+err=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" --low-risk calm-unknown 2>&1 >/dev/null)
+assert_contains "$err" 'unknown low-risk class "config-only"' "the unknown class refusal did not name the class"
+pass "fm-project-mode: a malformed low-risk binding refuses under --low-risk only"
 
 echo "# fm-project-mode.test.sh: all assertions passed"
