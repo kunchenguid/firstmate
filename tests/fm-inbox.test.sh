@@ -580,6 +580,17 @@ reply_body=$(run_inbox "$home" receipts --all-replies | python3 -c 'import json,
 print(json.load(sys.stdin)["replies"][0]["body"])')
 assert_equals "--help is the recorded answer" "$reply_body" "reply body with leading dashes is preserved"
 
+for leading_body in --help '--- Answer' -- -; do
+  note_leading=$(run_inbox "$home" note "note for leading delimiter") || fail "seed note failed"
+  nid_leading=${note_leading#queued }
+  nid_leading=${nid_leading%%$'\n'*}
+  run_inbox "$home" reply -- "$nid_leading" "$leading_body" </dev/null >/dev/null \
+    || fail "reply with leading -- failed for $leading_body"
+  recorded_body=$(run_inbox "$home" receipts --all-replies | python3 -c 'import json,sys
+print(next(r["body"] for r in json.load(sys.stdin)["replies"] if r["id"] == sys.argv[1]))' "$nid_leading")
+  assert_equals "$leading_body" "$recorded_body" "leading -- preserves literal reply text"
+done
+
 # stdin reply with leading dashes via -
 note_stdin=$(run_inbox "$home" note "note for stdin reply") || fail "second seed note failed"
 nid_stdin=${note_stdin#queued }
