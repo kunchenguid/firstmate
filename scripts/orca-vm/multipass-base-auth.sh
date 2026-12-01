@@ -3,10 +3,11 @@
 # the agent inside it, verify, and record the stopped auth template that every
 # per-workspace VM clones.
 #
-# `claude setup-token` mints a long-lived token but does not install it; the
-# token must be stored in the VM's Claude settings so the snapshot carries it.
-# This script cannot drive that interactive step, so it prints the exact
-# commands and exits 75 until `claude auth status` succeeds in the VM.
+# Claude signs in through its own supported interactive login inside the VM
+# (`claude auth login --claudeai`), which writes the credential into Claude's own
+# store. No token is copied or written by the user or by this script. This script
+# cannot drive that interactive step, so it prints the exact commands and exits
+# 75 until `claude auth status` succeeds in the VM.
 # shellcheck disable=SC2016 # Remote snippets are single-quoted so the VM expands them.
 set -euo pipefail
 
@@ -22,7 +23,7 @@ auth_source="$(orca_vm_json_value authSourceSnapshotId)"
 
 # Recorded state.snapshotId is the auth template once it exists; the base it was
 # cloned from stays in authSourceSnapshotId. Re-running this script re-verifies
-# the existing auth template, so an expired token can be replaced in place.
+# the existing auth template, so an expired login can be replaced in place.
 if [ "$source_name" = "$auth_name" ]; then
   template_base="$auth_source"
   [ -n "$template_base" ] || template_base="$base_name"
@@ -67,16 +68,12 @@ Claude is not authenticated in the auth template yet. Run this in your own termi
   1. Open a shell in the template:
      multipass shell $auth_name
 
-  2. Mint a long-lived token and finish the browser step on the host:
+  2. Sign in with Claude's interactive login and finish the browser or device
+     step on the host:
      export PATH="/usr/local/bin:\$HOME/.local/bin:\$PATH"
-     claude setup-token
-     (leave it running until it prints the token, then copy the token)
+     claude auth login --claudeai
 
-  3. Store the token for the agent (nothing is echoed or kept in history):
-     IFS= read -rsp 'Paste the Claude token: ' CLAUDE_CODE_OAUTH_TOKEN; echo
-     export CLAUDE_CODE_OAUTH_TOKEN
-     node -e 'const fs=require("fs"),path=require("path"),home=process.env.HOME,file=path.join(home,".claude","settings.json");fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});let settings={};try{settings=JSON.parse(fs.readFileSync(file,"utf8"));}catch{}settings.env=Object.assign({},settings.env,{CLAUDE_CODE_OAUTH_TOKEN:process.env.CLAUDE_CODE_OAUTH_TOKEN});fs.writeFileSync(file,JSON.stringify(settings,null,2)+"\n",{mode:0o600});fs.chmodSync(file,0o600);'
-     unset CLAUDE_CODE_OAUTH_TOKEN
+  3. Leave the shell:
      exit
 
   4. Rerun this script to verify, stop and record the template.
