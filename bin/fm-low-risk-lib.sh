@@ -15,12 +15,13 @@
 #               .github/, .greptile/, .cursor/, and every other dot-directory
 #               or dot-file), anything under skills/, and any file named
 #               AGENTS.md, CLAUDE.md, GEMINI.md, SKILL.md, or *_BOT.md.
-#   test-only   a file named *_test.*, *.test.*, *_spec.*, *.spec.*, or
-#               test_*.py; or, under a directory named test, tests, or
-#               __tests__, a file with a code extension (see
-#               FM_LOW_RISK_CODE_EXTS below). Under a directory named spec or
-#               specs only *_spec.* and *.spec.* qualify, since those
-#               directories also hold API, schema, and design specs.
+#   test-only   a file with a code extension (FM_LOW_RISK_CODE_EXTS below)
+#               that is named *_test.*, *.test.*, *_spec.*, *.spec.*, or
+#               test_*.py, or that sits under a directory named test, tests,
+#               or __tests__. Under a directory named spec or specs only a
+#               code file named *_spec.* or *.spec.* qualifies, since those
+#               directories also hold API, schema, and design specs; a
+#               non-code file (openapi.spec.yaml, user.spec.json) never does.
 #               Anything under .github/ never qualifies, since its files can
 #               change CI rather than tests.
 #   check-only  a lint or guard configuration data file named exactly one of the
@@ -56,6 +57,12 @@ fm_low_risk_path_class() {
     test-only)
       case "/$path" in
         /.github/*) return 1 ;;
+      esac
+      case "$base" in
+        *.*) case "$FM_LOW_RISK_CODE_EXTS" in *" ${base##*.} "*) ;; *) return 1 ;; esac ;;
+        *) return 1 ;;
+      esac
+      case "/$path" in
         */spec/*|*/specs/*)
           case "$base" in
             *_spec.*|*.spec.*) return 0 ;;
@@ -67,11 +74,7 @@ fm_low_risk_path_class() {
         *_test.*|*.test.*|*_spec.*|*.spec.*|test_*.py) return 0 ;;
       esac
       case "/$path" in
-        */test/*|*/tests/*|*/__tests__/*)
-          case "$base" in
-            *.*) case "$FM_LOW_RISK_CODE_EXTS" in *" ${base##*.} "*) return 0 ;; esac ;;
-          esac
-          ;;
+        */test/*|*/tests/*|*/__tests__/*) return 0 ;;
       esac
       return 1
       ;;

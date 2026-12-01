@@ -24,6 +24,9 @@ expect_class - '[{"filename":"bin/fm-x.sh","status":"modified"}]' -- test-only d
 expect_class - '[{"filename":".github/workflows/tests/ci.yml","status":"modified"}]' -- test-only
 expect_class - '[{"filename":"api/spec/openapi.yaml","status":"modified"}]' -- test-only
 expect_class - '[{"filename":"specs/protocol.json","status":"added"}]' -- test-only
+expect_class - '[{"filename":"api/openapi.spec.yaml","status":"modified"}]' -- test-only
+expect_class - '[{"filename":"spec/openapi.spec.json","status":"modified"}]' -- test-only
+expect_class - '[{"filename":"schemas/user.spec.json","status":"modified"}]' -- test-only
 expect_class - '[{"filename":"spec/support/helpers.rb","status":"modified"}]' -- test-only
 expect_class test-only '[{"filename":"src/__tests__/a.tsx","status":"added"},{"filename":"test/helpers.sh","status":"modified"},{"filename":"web/specs/b.spec.ts","status":"added"}]' -- test-only
 expect_class - '[{"filename":"test/deploy/fixture.yaml","status":"modified"}]' -- test-only

@@ -2716,7 +2716,7 @@ The optional `low-risk=` token is a narrower second standing merge relaxation be
 A project with no `low-risk=` token keeps today's behavior, and nothing ever enables a class except this registry entry.
 Name one or more classes comma-separated without spaces, such as `[no-mistakes low-risk=docs-only,test-only]`:
 
-- `test-only` changes only test files: a test file name (`*_test.*`, `*.test.*`, `*_spec.*`, `*.spec.*`, `test_*.py`) anywhere, or a code file under a `test/`, `tests/`, or `__tests__/` directory; under a `spec/` or `specs/` directory only `*_spec.*` and `*.spec.*` count, so an API or schema spec such as `api/spec/openapi.yaml` is not low-risk.
+- `test-only` changes only test code: a file with a code extension that is named `*_test.*`, `*.test.*`, `*_spec.*`, `*.spec.*`, or `test_*.py`, or that sits under a `test/`, `tests/`, or `__tests__/` directory; under a `spec/` or `specs/` directory only a code file named `*_spec.*` or `*.spec.*` counts, so an API or schema spec such as `api/spec/openapi.yaml` or `schemas/user.spec.json` is not low-risk.
 - `check-only` changes only lint or guard configuration data files, such as `.shellcheckrc` or `.markdownlint.yaml`; lint scripts and executable configurations are code and never qualify.
 - `docs-only` changes only prose files (`.md`, `.markdown`, `.mdx`, `.rst`, `.adoc`), never agent, bot, or skill instruction files: no path with a component that starts with a dot (any dot-directory such as `.agents/`, `.claude/`, `.github/`, `.greptile/`, or `.cursor/`), nothing under `skills/`, and no file named `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, or `*_BOT.md`.
 
