@@ -39,7 +39,9 @@
 # would wait for an event that cannot occur while nobody is asked to act.
 # Mark the pull request ready for review, then arm again; a lane that keeps a
 # draft on purpose declares a wait instead of reporting done. An unreadable
-# draft state does not refuse, matching how the head read below is optional.
+# draft state does not refuse, and the live head read below is optional for
+# every lane the no-mistakes readiness guard does not cover; that guard refuses
+# a pipeline-managed no-mistakes lane whose live head or body could not be read.
 # bin/fm-pr-merge.sh records through this script with FM_PR_CHECK_MERGE=1 and
 # skips this refusal, because its own merge-time draft refusal is authoritative.
 # That merge-time re-record also skips the degraded baseline read below, so it
@@ -394,14 +396,15 @@ esac
 # refused body is refused here exactly as the named-head gate refuses, and an
 # unbound reading is its own distinct refusal, never a ready line. The scan
 # retries a refused registration on later sweeps, so a body the pipeline
-# re-stamps is recorded without help. It applies to mode=no-mistakes only: that
-# is the mode whose pull request runs the pipeline, and every ship spawn records
-# its mode, so a lane that never ran the pipeline is not newly blocked here. A
-# pr=manual lane is exempt for the same reason: its pipeline never writes the
-# body, so an absent stamp says nothing about its head. A live head or body this
-# home could not read counts as unverified and refuses here, matching the merge
-# preflight's fail-closed read: this decision never falls back to a recorded
-# pr_head= or the worker copy's HEAD, and the scan reads the body again later.
+# re-stamps is recorded without help. It applies to a no-mistakes lane only,
+# including a legacy record with no mode= line, which the unregistered-project
+# default resolves to that same mode: a direct-PR or local-only lane whose pull
+# request never ran the pipeline is not newly blocked here. A pr=manual lane is
+# exempt for the same reason: its pipeline never writes the body, so an absent
+# stamp says nothing about its head. A live head or body this home could not
+# read counts as unverified and refuses here, matching the merge preflight's
+# fail-closed read: this decision never falls back to a recorded pr_head= or the
+# worker copy's HEAD, and the scan reads the body again later.
 # Set when the attended waiver below records a readiness this home cannot bind;
 # the ready line stays withheld for it, because an unbound readiness is never
 # reported ready even when the merge it serves is authorized.

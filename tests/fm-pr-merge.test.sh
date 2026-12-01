@@ -5952,10 +5952,63 @@ test_a_record_without_the_binding_falls_back_to_the_registry() {
   pass "a record with no PR-text binding falls back to the project's registered pr=manual"
 }
 
+# An absent mode= line is no-mistakes, the unregistered-project default, so a
+# record written before the field existed is guarded like a new lane: the stale
+# stamp refuses its merge, and the same record whose body attests its live head
+# merges as before.
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
+  local case_dir rc url live stale
+  url=https://github.com/example/repo/pull/43
+  live=1111111111111111111111111111111111111111
+  stale=2222222222222222222222222222222222222222
+  case_dir=$(make_case github-mode-legacy-bound)
+  add_gh_mocks "$case_dir" "$live"
+  # The legacy lane: kind=ship with no mode= line anywhere.
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship"
+  ! grep -q '^mode=' "$case_dir/state/task-x1.meta" \
+    || fail "github-mode-legacy-bound: the fixture must not record a mode"
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-mode-legacy-bound: a legacy lane whose body attests its live head must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-mode-legacy-bound: the merge never reached the forge"
+
+  case_dir=$(make_case github-mode-legacy-stale)
+  add_gh_mocks "$case_dir" "$live"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\",\"steps\":[]} -->" \
+    > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-mode-legacy-stale: a legacy lane whose body attests another head must refuse the merge"
+  assert_grep 'does not attest' "$case_dir/stderr" \
+    "github-mode-legacy-stale: the refusal did not report the unbound body"
+  assert_grep "$stale" "$case_dir/stderr" \
+    "github-mode-legacy-stale: the refusal never named the head the record attests"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-mode-legacy-stale: the merge ran on a body stamped for another head"
+  pass "a record with no mode= line is guarded by its body attestation like a new lane"
+}
+
 test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head
 test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_authority
 test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
 test_a_record_without_the_binding_falls_back_to_the_registry
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 
 # Args: case_dir title body. Writes the PR title and body gh reports.
 write_github_text() {

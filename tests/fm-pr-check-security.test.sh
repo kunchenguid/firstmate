@@ -224,7 +224,11 @@ case " $* " in
     # and the attestation still names the commit that line 1 reports.
     head=${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}
     sha=${head%%$'\n'*}
-    printf '%s\n' "$head" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$sha\",\"steps\":[]} -->"
+    if [ -n "${FM_TEST_GH_BODY:-}" ]; then
+      printf '%s\n' "$head" "$FM_TEST_GH_BODY"
+    else
+      printf '%s\n' "$head" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$sha\",\"steps\":[]} -->"
+    fi
     ;;
   *" headRefOid "*) printf '%s\n' "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}" ;;
   *" state "*)
@@ -883,6 +887,46 @@ test_no_mistakes_unreadable_live_read_refuses_registration() {
   [ ! -e "$dir/home/state/task-a.check.sh" ] \
     || fail "an unreadable live read still armed a poll from the recorded head"
   pass "fm-pr-check refuses registration when a no-mistakes lane's live read is unreadable"
+}
+
+# An absent mode= line is no-mistakes, the unregistered-project default this tree
+# resolves it to everywhere, so a record written before the field existed is
+# guarded exactly like a new lane: a body stamped for an earlier head refuses
+# registration, and the same record whose body attests its live head registers
+# ready.
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
+  local dir head stale rc
+  dir=$(make_case legacy-mode-attestation)
+  head=0123456789abcdef0123456789abcdef01234567
+  stale=fedcba9876543210fedcba9876543210fedcba98
+  fm_write_meta "$dir/home/state/task-a.meta" \
+    "window=firstmate:fm-task-a" \
+    "endpoint_task_id=task-a" \
+    "worktree=$dir/wt" \
+    "project=$dir/project" \
+    "kind=ship"
+  ! grep -q '^mode=' "$dir/home/state/task-a.meta" \
+    || fail "legacy-mode-attestation: the fixture must not record a mode"
+
+  set +e
+  FM_TEST_GH_HEAD=$head \
+    FM_TEST_GH_BODY="<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\",\"steps\":[]} -->" \
+    run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr"; rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a legacy lane whose body attests another head was registered"
+  grep -Fq "does not attest the head it holds" "$dir/stderr" \
+    || fail "the refusal did not report the stale record: $(cat "$dir/stderr")"
+  ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "a refused legacy lane still recorded pr="
+  [ ! -e "$dir/home/state/task-a.check.sh" ] || fail "a refused legacy lane still armed a poll"
+
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" \
+    || fail "a legacy lane whose body attests its live head was not registered: $(cat "$dir/stderr")"
+  grep -qxF 'pr=https://github.com/o/r/pull/4' "$dir/home/state/task-a.meta" \
+    || fail "a bound legacy lane did not record its pull request"
+  [ -f "$dir/home/state/task-a.check.sh" ] || fail "a bound legacy lane did not arm a poll"
+  pass "a record with no mode= line is guarded by its body attestation like a new lane"
 }
 
 # The attended waiver records a pull request whose readiness this home cannot
@@ -5819,6 +5863,7 @@ test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_no_mistakes_unreadable_live_read_refuses_registration
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 test_an_attended_unverified_registration_publishes_no_ready_line
 test_direct_pr_unpushed_commit_refuses_registration
 test_merge_rerecord_refreshes_before_refusing

@@ -83,10 +83,12 @@ def projected($input; $saved; $now; $max_age):
     # known. Only a no-mistakes lane whose pipeline writes the pull request body
     # carries a pipeline attestation, so only that lane's readiness can be
     # unbound; a direct-PR or pr=manual delivery keeps its previous reading, and
-    # a record saved before the posture was carried here reads as before too.
+    # a record saved before the posture was carried here reads as before too. An
+    # absent mode is no-mistakes, the unregistered-project default the shell
+    # guard (bin/fm-pr-lib.sh fm_pr_nm_attestation_applies) also resolves.
     | ([$input.tasks[]? | select(.id == $k.task and .pr.url == $k.url) | .mode // ""] | first // "") as $lane_mode
     | ([$input.tasks[]? | select(.id == $k.task and .pr.url == $k.url) | .pr_text // ""] | first // "") as $lane_pr_text
-    | ($lane_mode == "no-mistakes" and $lane_pr_text != "manual") as $pipeline_managed
+    | (($lane_mode | IN("no-mistakes", "")) and $lane_pr_text != "manual") as $pipeline_managed
     | ($task.head // null) as $recorded_head
     | ($task.merge_authority // "unknown") as $merge_authority
     | ($record.observation // {}) as $o
