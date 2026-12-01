@@ -34,6 +34,15 @@
 #     loud ceiling notice; past the ceiling, pass through with {}.
 #   - Record a unique claim in state/.agy-park-owner before parking and yield
 #     cleanly with {} if a newer Stop hook superseded this park while waiting.
+#   - Yield cleanly with {} when the captain submits a prompt while Stop is
+#     parked. Unlike Cursor, Antigravity queues mid-park user input behind the
+#     running synchronous Stop hook without firing a concurrent turn or
+#     overwriting state/.agy-park-owner, and holds transcript flushes until
+#     Stop exits; while parked, poll both the running agy process's CLI log
+#     (three independent conversationId-scoped user-message markers verified on
+#     agy 1.5.20) and transcriptPath (new USER_INPUT lines for future builds)
+#     from byte offsets snapshotted before arm launch so any queued captain
+#     input stops the park child and yields within FM_AGY_PARK_POLL seconds.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -85,6 +94,10 @@ if [ -n "$TERM_REASON" ] && [ "$TERM_REASON" != "NO_TOOL_CALL" ]; then
 fi
 
 EXEC_NUM=$(printf '%s' "$PAYLOAD" | jq -r 'if (.executionNum | type) == "number" then (.executionNum | floor | tostring) else "" end' 2>/dev/null || true)
+CONVERSATION_ID=$(printf '%s' "$PAYLOAD" | jq -r '.conversationId // empty' 2>/dev/null || true)
+case "$CONVERSATION_ID" in ''|*[!A-Za-z0-9._-]*) CONVERSATION_ID= ;; esac
+TRANSCRIPT_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.transcriptPath // empty' 2>/dev/null || true)
+ARTIFACT_DIR=$(printf '%s' "$PAYLOAD" | jq -r '.artifactDirectoryPath // empty' 2>/dev/null || true)
 
 if ! fm_session_lock_owned_by_self "$STATE"; then
   LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
@@ -119,6 +132,140 @@ park_still_ours() {
   [ "$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)" = "$PARK_OWNER" ]
 }
 
+file_byte_size() {  # <path>
+  local sz
+  [ -n "$1" ] && [ -f "$1" ] && [ -r "$1" ] || { printf '0\n'; return 0; }
+  sz=$(wc -c < "$1" 2>/dev/null || printf '0')
+  sz=${sz//[[:space:]]/}
+  case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+  printf '%s\n' "$sz"
+}
+
+resolve_agy_app_data_dir() {
+  local d
+  if [ -n "$ARTIFACT_DIR" ]; then
+    d=$(dirname "$ARTIFACT_DIR")
+    if [ "$(basename "$d")" = "brain" ]; then
+      dirname "$d"
+      return 0
+    fi
+  fi
+  if [ -n "$TRANSCRIPT_PATH" ]; then
+    case "$TRANSCRIPT_PATH" in
+      */brain/*/.system_generated/logs/*)
+        printf '%s\n' "${TRANSCRIPT_PATH%%/brain/*}"
+        return 0
+        ;;
+    esac
+  fi
+  return 1
+}
+
+resolve_agy_log_file() {
+  local agy_pid='' pid comm fd target best f
+  # Use the innermost agy ancestor (first matching pid from fm_harness_ancestry_pids),
+  # not fm_harness_ancestry_pid (which returns the outermost harness when nested).
+  while IFS= read -r pid; do
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    comm=$(fm_ps_comm "$pid" 2>/dev/null || true)
+    comm=${comm##*/}
+    comm=${comm%.exe}
+    if [ "$comm" = "agy" ]; then
+      agy_pid=$pid
+      break
+    fi
+  done < <(fm_harness_ancestry_pids 2>/dev/null || true)
+  if [ -n "$agy_pid" ]; then
+    for fd in 2 1; do
+      if [ -L "/proc/$agy_pid/fd/$fd" ]; then
+        target=$(readlink "/proc/$agy_pid/fd/$fd" 2>/dev/null || true)
+        case "$target" in
+          *.log)
+            if [ -f "$target" ] && [ -r "$target" ]; then
+              printf '%s\n' "$target"
+              return 0
+            fi
+            ;;
+        esac
+      fi
+    done
+    if [ ! -d "/proc/$agy_pid/fd" ] && command -v lsof >/dev/null 2>&1; then
+      while IFS= read -r target; do
+        case "$target" in
+          *.log)
+            if [ -f "$target" ] && [ -r "$target" ]; then
+              printf '%s\n' "$target"
+              return 0
+            fi
+            ;;
+        esac
+      done < <(lsof -a -p "$agy_pid" -d 1,2 -Fn 2>/dev/null | sed -n 's/^n//p')
+    fi
+  fi
+  [ -n "$APP_DATA_DIR" ] || return 1
+  if [ -n "$CONVERSATION_ID" ] && [ -d "$APP_DATA_DIR/log" ]; then
+    best=
+    for f in "$APP_DATA_DIR"/log/cli-*.log; do
+      [ -f "$f" ] && [ -r "$f" ] || continue
+      grep -Fq -- "$CONVERSATION_ID" "$f" 2>/dev/null || continue
+      if [ -z "$best" ] || [ "$f" -nt "$best" ]; then
+        best=$f
+      fi
+    done
+    if [ -n "$best" ]; then
+      printf '%s\n' "$best"
+      return 0
+    fi
+  fi
+  if [ -f "$APP_DATA_DIR/cli.log" ] && [ -r "$APP_DATA_DIR/cli.log" ]; then
+    printf '%s\n' "$APP_DATA_DIR/cli.log"
+    return 0
+  fi
+  return 1
+}
+
+APP_DATA_DIR=$(resolve_agy_app_data_dir 2>/dev/null || true)
+AGY_LOG_FILE=$(resolve_agy_log_file 2>/dev/null || true)
+AGY_LOG_OFFSET=$(file_byte_size "$AGY_LOG_FILE")
+TRANSCRIPT_OFFSET=$(file_byte_size "$TRANSCRIPT_PATH")
+
+captain_input_queued() {
+  local cur delta tcur tdelta
+  # Signal 1: agy CLI log (verified live on agy 1.5.20). A prompt submitted
+  # while Stop is parked logs three independent conversationId-scoped lines
+  # immediately before Stop exits; any one of them triggers a clean yield.
+  if [ -n "$CONVERSATION_ID" ] && [ -n "$AGY_LOG_FILE" ] && [ -f "$AGY_LOG_FILE" ] && [ -r "$AGY_LOG_FILE" ]; then
+    cur=$(file_byte_size "$AGY_LOG_FILE")
+    if [ "$cur" -lt "$AGY_LOG_OFFSET" ]; then
+      AGY_LOG_OFFSET=0
+    fi
+    if [ "$cur" -gt "$AGY_LOG_OFFSET" ]; then
+      delta=$(tail -c "+$((AGY_LOG_OFFSET + 1))" "$AGY_LOG_FILE" 2>/dev/null || true)
+      AGY_LOG_OFFSET=$cur
+      if printf '%s\n' "$delta" | grep -F -- "$CONVERSATION_ID" 2>/dev/null \
+        | grep -Eq 'Forwarding mid-turn user message|Sending user message to conversation |SEND_USER_CASCADE_MESSAGE_LATENCY'; then
+        return 0
+      fi
+    fi
+  fi
+  # Signal 2: structural transcript signal for builds that flush queued
+  # USER_INPUT records to transcriptPath while Stop is still running.
+  if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ] && [ -r "$TRANSCRIPT_PATH" ]; then
+    tcur=$(file_byte_size "$TRANSCRIPT_PATH")
+    if [ "$tcur" -lt "$TRANSCRIPT_OFFSET" ]; then
+      TRANSCRIPT_OFFSET=0
+    fi
+    if [ "$tcur" -gt "$TRANSCRIPT_OFFSET" ]; then
+      tdelta=$(tail -c "+$((TRANSCRIPT_OFFSET + 1))" "$TRANSCRIPT_PATH" 2>/dev/null || true)
+      TRANSCRIPT_OFFSET=$tcur
+      if printf '%s\n' "$tdelta" | jq -R -s -e 'split("\n") | any(fromjson? | type == "object" and .type == "USER_INPUT")' >/dev/null 2>&1; then
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
 ARM_OUT=
 ARM_PID=
 ACTIONABLE=0
@@ -130,8 +277,23 @@ if fm_supervision_host_enabled "$CONFIG" agy; then
   ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)'
 fi
 
+# shellcheck disable=SC2317,SC2329 # Invoked by EXIT trap and yield paths.
+stop_arm_child() {
+  local i=0
+  [ -n "$ARM_PID" ] || return 0
+  kill "$ARM_PID" 2>/dev/null || true
+  while kill -0 "$ARM_PID" 2>/dev/null && [ "$i" -lt 20 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if ! kill -0 "$ARM_PID" 2>/dev/null; then
+    wait "$ARM_PID" 2>/dev/null || true
+  fi
+  ARM_PID=
+}
+
 # Never leave a park child or its capture file behind, on any exit path.
-trap '[ -n "$ARM_PID" ] && kill "$ARM_PID" 2>/dev/null; [ -n "$ARM_OUT" ] && rm -f "$ARM_OUT" 2>/dev/null; :' EXIT
+trap 'stop_arm_child; [ -n "$ARM_OUT" ] && rm -f "$ARM_OUT" 2>/dev/null; :' EXIT
 
 waited=0
 attempt=0
@@ -147,13 +309,13 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   ARM_PID=$!
   while kill -0 "$ARM_PID" 2>/dev/null; do
     # Stand down when a newer Stop claimed the baton, the session lock moved,
-    # or away mode started and its daemon now owns the watcher.
-    if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ]; then
+    # away mode started, or the captain queued a prompt behind this Stop hook.
+    if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ] || captain_input_queued; then
+      stop_arm_child
       allow_stop
     fi
     if [ "$PARK_TIMEOUT" -gt 0 ] && [ "$waited" -ge "$PARK_TIMEOUT" ]; then
-      kill "$ARM_PID" 2>/dev/null
-      ARM_PID=
+      stop_arm_child
       continue_turn "[supervision-park] No actionable wake arrived within ${PARK_TIMEOUT}s while supervision is still needed. End your turn briefly so the Antigravity Stop hook can re-park on the next turn boundary."
     fi
     sleep "$POLL"
@@ -165,6 +327,7 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
 
   park_still_ours || allow_stop
   [ -e "$STATE/.afk" ] && allow_stop
+  captain_input_queued && allow_stop
 
   if grep -Eq "$ACTIONABLE_RE" "$ARM_OUT" 2>/dev/null; then
     ACTIONABLE=1
@@ -194,12 +357,6 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   ARM_OUT=
 done
 
-# The need may have vanished while parked: nothing left to supervise.
-if ! fm_supervision_needed "$STATE" "$GRACE"; then
-  rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
-  allow_stop
-fi
-
 if [ "$ACTIONABLE" -eq 1 ]; then
   if [ "$HOST_MODE" -eq 1 ]; then
     WAKE=$(awk '/^supervision-host:/ { print; next } /^(signal:|stale:|check:|heartbeat)/ && shown++ < 8' "$ARM_OUT" 2>/dev/null)
@@ -211,6 +368,12 @@ if [ "$ACTIONABLE" -eq 1 ]; then
 $WAKE
 
 Run bin/fm-wake-drain.sh first, handle the wake, then run its exact WAKE_ACK_REQUIRED --ack-through command. Until that post-handling acknowledgement, interruption leaves the wake durable for idempotent re-handling. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle parks automatically - do NOT run bin/fm-watch-arm.sh after an ordinary wake."
+fi
+
+# The need may have vanished while parked: nothing left to supervise.
+if ! fm_supervision_needed "$STATE" "$GRACE"; then
+  rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
+  allow_stop
 fi
 
 if [ "$HEALTHY" -eq 1 ]; then

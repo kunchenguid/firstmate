@@ -160,6 +160,9 @@ Session-open digest injection is implemented by `bin/fm-sessionstart-agy.sh` on 
 PreToolUse seatbelts enforce execution safety through `bin/fm-arm-pretool-check.sh --agy`, `bin/fm-cd-pretool-check.sh --agy`, and `bin/fm-subagent-pretool-check.sh --agy`.
 In primary and secondmate homes, watcher commands are classified by the shared arm-command policy, `cd` commands are denied in favor of absolute paths or `cwd`, and subagent invocations (`invoke_subagent`, `define_subagent`) are denied while inspection tools (`manage_subagents`, `manage_task`) remain permitted.
 Supervision continuity uses synchronous Stop-hook parking via `bin/fm-turnend-guard-agy.sh`, running `bin/fm-watch-arm.sh` (or the supervision host) which waits under the 28800s hook timeout until woken by an incoming event (bounded only when the optional `FM_AGY_PARK_TIMEOUT` is set) and falls back to bounded repair nagging via `bin/fm-turnend-guard.sh --agy`.
+Live verification on `agy 1.5.20` (2026-12-01) established that a captain prompt typed while `Stop` is parked does not start a concurrent turn or flush `transcript_full.jsonl` until `Stop` returns, but immediately emits three `conversationId`-scoped user-message log lines (`Forwarding mid-turn user message`, `Sending user message to conversation `, and `SEND_USER_CASCADE_MESSAGE_LATENCY`) to the running `agy` process's open `.log` file descriptor.
+`bin/fm-turnend-guard-agy.sh` therefore polls both that process log (resolved from the innermost `agy` ancestor's open `.log` descriptor when available, falling back to `$APP_DATA_DIR/log/cli-*.log` or `$APP_DATA_DIR/cli.log`) and newly appended `USER_INPUT` lines in `transcriptPath` from byte offsets snapshotted before arm launch, stopping the arm child and returning `{}` within `FM_AGY_PARK_POLL` seconds so the queued prompt runs promptly.
+Running `FM_AGY_PRIMARY_LIVE=1 bin/fm-test-run.sh tests/fm-agy-primary-live-e2e.test.sh` against `agy 1.5.20` on 2026-12-01 passed all five live checks (`ok - agy primary live: mid-park captain prompt yielded the Stop hook and reached the model in 9s` against a 120s park timeout).
 Session lock verification recognizes `agy` process ancestry via `bin/fm-session-lock-lib.sh`.
 
 ## What is still unproven
@@ -173,6 +176,7 @@ No slash-skill invocation form was verified, so skill invocation stays natural l
 Run the portable suite and the live guard after any agy upgrade, because the process name, marker set, trust dialog text, and rendered busy/interrupt text are all vendor-controlled surfaces that the spawn gate and the busy fallback match verbatim:
 
 ```
-bin/fm-test-run.sh tests/fm-agy-harness.test.sh
+bin/fm-test-run.sh tests/fm-agy-harness.test.sh tests/fm-agy-primary.test.sh
 FM_AGY_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-agy-signals-live-e2e.test.sh
+FM_AGY_PRIMARY_LIVE=1 bin/fm-test-run.sh tests/fm-agy-primary-live-e2e.test.sh
 ```

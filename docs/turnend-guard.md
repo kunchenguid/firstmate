@@ -574,6 +574,9 @@ It polls the child every `FM_AGY_PARK_POLL` seconds (default 2) and waits on it 
 Before parking, the hook stands down with `{}` in crewmate or scout linked worktrees, passes through non-normal termination reasons, and verifies session-lock ownership so a foreign session never steals supervision.
 When `executionNum` reaches the loop ceiling (`FM_AGY_TURNEND_LOOP_CEILING`, default 180) while supervision is still needed, it returns one ceiling notice instead of parking; past the ceiling it emits `{}`.
 Each invocation publishes a unique claim in `state/.agy-park-owner` and yields cleanly with `{}` if a newer Stop hook supersedes this park while waiting.
+Unlike Cursor, Antigravity queues a captain prompt typed while Stop is parked behind the running synchronous Stop hook rather than starting a concurrent turn, and holds `transcriptPath` flushes until Stop returns (verified on `agy 1.5.20`).
+On every `FM_AGY_PARK_POLL` tick, `bin/fm-turnend-guard-agy.sh` therefore checks two independent surfaces from byte offsets snapshotted before arm launch: the running `agy` process's CLI log (resolved from the ancestor process's open `.log` descriptor when available, falling back to `$APP_DATA_DIR/log/cli-*.log` matching `conversationId` or `$APP_DATA_DIR/cli.log`, matching three independent `conversationId`-scoped user-message markers) and newly appended `USER_INPUT` lines in `transcriptPath` for builds that flush early.
+When either signal fires, the hook stops its arm child cleanly and returns `{}` so the queued captain turn runs promptly while any watcher event remains durable in `state/.wake-queue`.
 
 ### Adapter failures in the pull guard
 
