@@ -1791,7 +1791,8 @@ test_the_unbound_note_stays_github_only() {
     "worktree=$d/wt" "kind=ship" "mode=no-mistakes" \
     "pr=https://git.example.com/group/subgroup/repo/-/merge_requests/9"
   FM_FAKE_GLAB_STATE=opened
-  FM_FAKE_GLAB_NO_RECORD=1
+  # Read by the generated glab mock, so it is exported rather than only set.
+  export FM_FAKE_GLAB_NO_RECORD=1
   FM_FAKE_AXI_STATUS="$(run_passed_with_pr fm/feat-other-forges https://git.example.com/group/subgroup/repo/-/merge_requests/9)"
   out=$(run_crew_state "$d" feat-other-forges)
   assert_contains "$out" "run passed: PR open" "an open GitLab MR keeps its plain disposition"
