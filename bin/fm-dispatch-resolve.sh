@@ -65,9 +65,10 @@
 #   credit-kind windows, but reports a dollar balance (Venice: credits.venice
 #   usd + diem + bundledUsd + earnedUsd; otherwise its usd balance), ranks from
 #   that whole balance: above its credit_floor_usd (profile, else top-level,
-#   else 5) it wins ahead of every spendPriority candidate, first in declared
-#   order among credit pools; at or below the floor it is not eligible. A
-#   provider with no dollar balance stays eligible but unranked as before.
+#   else 5) it ranks behind any candidate with positive spendPriority and ahead
+#   of the remaining spendPriority candidates, first in declared order among
+#   credit pools; at or below the floor it is not eligible. A provider with no
+#   dollar balance stays eligible but unranked as before.
 #   The model never sees quota, catalogs, approvals, preferred_provider,
 #   confidence floors, `why`, or `use`. With no rules, it returns a non-clear
 #   result so firstmate keeps using the existing intake.
@@ -104,7 +105,7 @@
 #     reason: <why the status is not clear>
 #     preferred_provider: <family and preference or fallback decision, when applied>
 #     candidate: <harness>:<model> provider=.. scope=.. remaining=..% spendPriority=.. runway=.. -> eligible | eligible, unranked: <reason> | not eligible: <reason>
-#        (a credit pool: <harness>:<model> provider=.. pool=$<usd> (<n> credits) credit_floor=$<usd> -> eligible, credit pool above floor: ranks ahead of subscription candidates | not eligible: <reason>)
+#        (a credit pool: <harness>:<model> provider=.. pool=$<usd> [(<n> credits), Venice only] credit_floor=$<usd> -> eligible, credit pool above floor: ranks after positive spendPriority | not eligible: <reason>)
 #        (with the shared-quota opt-out: <harness>:<model> provider=.. -> eligible (quota ranking off: home declares a single shared quota))
 #     profile: --harness <h> [--model <m>] [--effort <e>]     (status clear only)
 #   Task record: for <data>/<id>/brief.md, where <data> is FM_DATA_OVERRIDE,
@@ -727,7 +728,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
       elif $c.floor == null and $c.quota_scope == null and $usd != null then
         ($c.credit_floor_usd // $cfg.credit_floor_usd // 5) as $credit_floor |
         {profile: $c, provider: $p, credit: true, pool_usd: $usd, credit_floor_usd: $credit_floor,
-         pool_text: "pool=$\($usd | money) (\($usd * 100 | round) credits)  credit_floor=$\($credit_floor | money)"}
+         pool_text: "pool=$\($usd | money)\(if $p == "venice" then " (\($usd * 100 | round) credits)" else "" end)  credit_floor=$\($credit_floor | money)"}
         + (if $usd > $credit_floor then {eligible: true, reason: "ok"}
            else {eligible: false, reason: "credit pool $\($usd | money) at or below floor $\($credit_floor | money)"} end)
       elif (measured($p; $lane) | not) then
@@ -824,11 +825,13 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
         (if ($preferred | length) > 0 then " in preferred provider \($cfg.preferred_provider); uncertainty does not authorize fallback" else "" end)),
       note: $sel.note, candidates: $cands}
     else
-      # A credit pool above its floor ranks ahead of every spendPriority
-      # candidate; several credit pools keep their declared order.
       ([$elig[] | select(.credit // false)]) as $credit |
-      (if $sq then ($elig | first) elif ($credit | length) > 0 then ($credit | first) else ($elig | max_by(.spendPriority)) end) as $best |
-      (if $sq or ($credit | length) > 0 then 1 else ([$elig[] | select(.spendPriority == $best.spendPriority)] | length) end) as $ties |
+      ([$elig[] | select((.spendPriority | type) == "number" and .spendPriority > 0)]) as $unused |
+      (if $sq then ($elig | first)
+       elif ($unused | length) > 0 then ($unused | max_by(.spendPriority))
+       elif ($credit | length) > 0 then ($credit | first)
+       else ($elig | max_by(.spendPriority)) end) as $best |
+      (if $sq or ($best.credit // false) then 1 else ([$elig[] | select(.spendPriority == $best.spendPriority)] | length) end) as $ties |
       if $ties > 1 then $ev + {status: "escalate", reason: "genuine spendPriority tie", note: $sel.note, candidates: $cands}
       else $ev + {status: "clear", note: $sel.note, candidates: $cands, chosen: $best}
         + (if ($unranked | length) > 0 then
@@ -857,7 +860,7 @@ TEXT=$(jq -r '
       + (if .scope then "  scope=\(.scope | flat)  remaining=\(show(.pct))%  spendPriority=\(show(.spendPriority))  runway=\(show(.runway))" else "" end)
       + (if (.bounds // [] | length) > 1 then "  bounds=" + ([.bounds[] | "\(.scope | flat):\(show(.pct))%/\((.runway // .status) | flat)"] | join(",")) else "" end)
       + (if .credit then "  \(.pool_text | flat)" else "" end)
-      + "  -> " + (if .unranked then "eligible, unranked: \(.reason | flat): disclosed uncertainty" elif .sq then "eligible (quota ranking off: home declares a single shared quota)" elif .credit and .eligible then "eligible, credit pool above floor: ranks ahead of subscription candidates" elif .eligible then "eligible" else "not eligible: \(.reason | flat)" end)),
+      + "  -> " + (if .unranked then "eligible, unranked: \(.reason | flat): disclosed uncertainty" elif .sq then "eligible (quota ranking off: home declares a single shared quota)" elif .credit and .eligible then "eligible, credit pool above floor: ranks after positive spendPriority" elif .eligible then "eligible" else "not eligible: \(.reason | flat)" end)),
   (if .chosen then "  profile: --harness \(.chosen.profile.harness | shell_arg)"
       + (if .chosen.profile.model then " --model \(.chosen.profile.model | shell_arg)" else "" end)
       + (if .chosen.profile.effort then " --effort \(.chosen.profile.effort | shell_arg)" else "" end) else empty end)' <<<"$RESULT") || emit_error "output rendering failed"

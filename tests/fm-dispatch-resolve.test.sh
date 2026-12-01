@@ -285,10 +285,13 @@ KEY='test-key-9f1c2d3e-never-on-argv'
 code='' out='' err=''
 
 # --- credit pools: a balance-only provider ranks from its whole pool ---------
-# rule_4's spendPriority winner is cursor (0.7597). Venice reports no quota rows
-# and only a DIEM credits window, but a dollar pool: 2 usd + 1 diem + 3.25
-# bundled + 2 earned = 8.25. The second provider starts without a balance.
-jq '.providers += [
+# rule_4's spendPriority leader is cursor, set here to exactly 0 (no allowance
+# going unused), so a credit pool above its floor ranks ahead of it. Venice
+# reports no quota rows and only a DIEM credits window, but a dollar pool:
+# 2 usd + 1 diem + 3.25 bundled + 2 earned = 8.25. The second provider starts
+# without a balance.
+jq '(.providers[] | select(.provider == "cursor").quotaSemantics.effectiveAvailability[0].selection.spendPriority) = 0
+  | .providers += [
   { provider: "venice", windows: [{ id: "diem", kind: "credits", remainingCredits: 1, creditUnit: "DIEM" }],
     credits: { remaining: 2, unit: "usd",
       venice: { scope: "key", usd: 2, diem: 1, bundledUsd: 3.25, earnedUsd: 2 },
@@ -313,10 +316,20 @@ write_response "$RESPONSE" rule_4 0.9
 credit_run '.rules[3].use += [$venice]'
 expect_code 0 "$code" "credit pool above floor exits 0"
 assert_contains "$out" '  status: clear' "credit pool above floor resolves clear"
-assert_contains "$out" "$VENICE_CHOICE" "a credit pool above its floor wins over a ranked subscription candidate"
-assert_contains "$out" 'candidate: opencode:venice/sample-model  provider=venice  pool=$8.25 (825 credits)  credit_floor=$5.00  -> eligible, credit pool above floor: ranks ahead of subscription candidates' "the pool is the whole Venice balance, not the day's DIEM"
-assert_contains "$out" 'candidate: cursor:cursor-grok-4.6-medium  provider=cursor  scope=all_models  remaining=91%  spendPriority=0.7597' "subscription evidence still prints beside the credit pool"
-pass "credit pool: Venice above the floor wins over the spendPriority leader"
+assert_contains "$out" "$VENICE_CHOICE" "a credit pool above its floor wins over a subscription at exactly zero spendPriority"
+assert_contains "$out" 'candidate: opencode:venice/sample-model  provider=venice  pool=$8.25 (825 credits)  credit_floor=$5.00  -> eligible, credit pool above floor: ranks after positive spendPriority' "the pool is the whole Venice balance, not the day's DIEM"
+assert_contains "$out" 'candidate: cursor:cursor-grok-4.6-medium  provider=cursor  scope=all_models  remaining=91%  spendPriority=0' "subscription evidence still prints beside the credit pool"
+credit_run '.rules[3].use += [$venice]' '(.providers[] | select(.provider == "cursor").quotaSemantics.effectiveAvailability[0].selection.spendPriority) = -0.2'
+assert_contains "$out" "$VENICE_CHOICE" "a credit pool above its floor wins over an overdrawn subscription"
+pass "credit pool: Venice above the floor wins when no subscription allowance would go unused"
+
+credit_run '.rules[3].use += [$venice]' '(.providers[] | select(.provider == "cursor").quotaSemantics.effectiveAvailability[0].selection.spendPriority) = 0.7597'
+assert_contains "$out" '  status: clear' "positive spendPriority beside a credit pool resolves clear"
+assert_contains "$out" "$CURSOR_CHOICE" "a subscription with positive spendPriority wins over a credit pool above its floor"
+assert_contains "$out" 'pool=$8.25 (825 credits)  credit_floor=$5.00  -> eligible, credit pool above floor' "the credit pool stays eligible behind the subscription"
+credit_run '.rules[3].use += [$venice]' '(.providers[] | select(.provider == "cursor").quotaSemantics.effectiveAvailability[0].selection.spendPriority) = 0.001'
+assert_contains "$out" "$CURSOR_CHOICE" "any positive spendPriority ranks ahead of a credit pool"
+pass "credit pool: a subscription whose allowance would go unused ranks first"
 
 credit_run '.rules[3].use += [$venice]' '(.providers[] | select(.provider == "venice").credits.venice) |= (.usd = 2 | .diem = 1.5 | .bundledUsd = 1 | .earnedUsd = 0)'
 assert_contains "$out" '  status: clear' "credit pool below floor still resolves among the rest"
@@ -345,14 +358,14 @@ pass "credit pool: no usd balance, or a non-credit window, stays unranked as bef
 
 credit_run '.rules[3].use += [$deepseek, $venice]' '(.providers[] | select(.provider == "deepseek")) |= (.credits = {remaining: 12, unit: "usd"})'
 assert_contains "$out" "  profile: --harness 'opencode' --model 'deepseek/sample-model'" "several credit pools above the floor keep declared order"
-assert_contains "$out" 'candidate: opencode:deepseek/sample-model  provider=deepseek  pool=$12.00 (1200 credits)' "a usd wallet is the pool for a non-Venice provider"
+assert_contains "$out" 'candidate: opencode:deepseek/sample-model  provider=deepseek  pool=$12.00  credit_floor=$5.00  -> eligible' "a usd wallet is the pool for a non-Venice provider, shown in dollars only"
 credit_run '.rules[3].use += [$venice, $deepseek]' '(.providers[] | select(.provider == "deepseek")) |= (.credits = {remaining: 12, unit: "usd"})'
 assert_contains "$out" "$VENICE_CHOICE" "declared order, not pool size, picks among credit pools"
 pass "credit pool: several pools above the floor resolve in declared order"
 
 credit_run '.rules[3].use += [$deepseek]' '(.providers[] | select(.provider == "deepseek")).credits =
   {remaining: 2, unit: "usd", balances: [{unit:"usd", remaining:2}, {unit:"usd", remaining:4}, {unit:"cny", remaining:20}]}'
-assert_contains "$out" 'pool=$6.00 (600 credits)' "USD entries are summed without counting the primary wallet twice"
+assert_contains "$out" 'pool=$6.00  credit_floor' "USD entries are summed without counting the primary wallet twice"
 assert_contains "$out" "  profile: --harness 'opencode' --model 'deepseek/sample-model'" "separate USD balances together clear the floor"
 
 for scope in '{quota_scope: "weekly"}' '{floor: {scope: "weekly", min_percent: 10}}'; do

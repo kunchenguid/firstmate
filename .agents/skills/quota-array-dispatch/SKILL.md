@@ -141,7 +141,8 @@ With the field absent, keep the existing candidate set unchanged.
 Print the preferred-family decision, including the reason for any fallback.
 
 Apply the [credit-pool floor](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson) during eligibility, before narrowing to the preferred provider.
-Within the resulting candidate set, choose the first eligible credit pool in declared order.
+Within the resulting candidate set, pick the highest known positive `spendPriority` first, because that subscription allowance would otherwise reach reset unused.
+When no candidate has positive `spendPriority`, choose the first eligible credit pool in declared order.
 Otherwise, pick the highest known `spendPriority`.
 A higher known scalar is better: positive means paid allowance is on track to reach reset unused, `0` is exact utilization, and negative means overdrawn against the reset clock.
 Rank only from comparable known scalars.
