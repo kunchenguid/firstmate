@@ -20,10 +20,8 @@
 # registered only when the live body's pipeline attestation names the live head
 # read with it, because a stamp from an earlier head can never pass the
 # repository's own required check there and would otherwise read green while it
-# cannot land. A
-# refused record refuses registration, and an unbound one does too except under
-# bin/fm-pr-merge.sh's attended waiver, which records the PR without reporting
-# it ready; bin/fm-dod-lib.sh owns that comparison and the full attestation
+# cannot land. A refused or unbound record refuses registration, with no runtime
+# override; bin/fm-dod-lib.sh owns that comparison and the full attestation
 # stays the forge workflow's business. A pr=manual lane is exempt because its
 # pipeline writes no body to attest.
 # The published check is a byte-for-byte copy of bin/fm-pr-poll.sh bound by its
@@ -406,10 +404,6 @@ esac
 # read counts as unverified and refuses here, matching the merge preflight's
 # fail-closed read: this decision never falls back to a recorded pr_head= or the
 # worker copy's HEAD, and the scan reads the body again later.
-# Set when the attended waiver below records a readiness this home cannot bind;
-# the ready line stays withheld for it, because an unbound readiness is never
-# reported ready even when the merge it serves is authorized.
-ATTENDED_UNVERIFIED=0
 # Readiness registration is GitHub-only by design: only GitHub has the required
 # check this home mirrors, and the GitLab and Forgejo merge preflights stay
 # refused-only.
@@ -423,20 +417,8 @@ if [ "$PROVIDER" = github ] && fm_pr_nm_attestation_applies "$META"; then
       exit 1
       ;;
     2)
-      # FM_PR_CHECK_ATTENDED_OVERRIDE is set by bin/fm-pr-merge.sh only when the
-      # captain's own instruction for this concrete merge is its authority, the
-      # same single waiver that merge's preflight honours; it is attended-only
-      # and refused while the away-posture record exists. Unverified is
-      # otherwise never green and never merged, so an unbound readiness is
-      # recorded here only under that instruction, never reported ready, and
-      # still refused on every unattended sweep.
-      if [ "${FM_PR_CHECK_ATTENDED_OVERRIDE:-0}" = 1 ]; then
-        ATTENDED_UNVERIFIED=1
-        echo "note: recording $URL for an attended merge although its readiness is unbound: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
-      else
-        echo "error: the body of $URL does not bind head $PR_HEAD to a passed pipeline run, so this pull request is not reported ready: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
-        exit 1
-      fi
+      echo "error: the body of $URL does not bind head $PR_HEAD to a passed pipeline run, so this pull request is not reported ready: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
+      exit 1
       ;;
   esac
 fi
@@ -722,12 +704,7 @@ PR_YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)
 [ -z "$PR_MODE" ] || READY_LINE="$READY_LINE mode=$(fm_parent_channel_clean_note "$PR_MODE")"
 [ -z "$PR_YOLO" ] || READY_LINE="$READY_LINE yolo=$(fm_parent_channel_clean_note "$PR_YOLO")"
 READY_RC=0
-# A registration that recorded an unbound readiness under the attended waiver
-# publishes no ready line: the PR is recorded for the merge that instruction
-# authorizes, but its readiness is not a green claim this home can make.
-if [ "$ATTENDED_UNVERIFIED" = 1 ]; then
-  :
-elif ! fm_pr_check_ready_line_waits_for_green; then
+if ! fm_pr_check_ready_line_waits_for_green; then
   fm_parent_channel_report "$FM_HOME" "$STATE" "$READY_LINE" || READY_RC=$?
 fi
 case "$READY_RC" in
