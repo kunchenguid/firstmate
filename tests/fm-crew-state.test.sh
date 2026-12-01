@@ -200,8 +200,13 @@ case "${1:-} ${2:-}" in
     # A body attesting the head the merge request holds, as a no-mistakes MR
     # description carries; FM_FAKE_GLAB_HEAD moves the head for a stale case.
     glab_head=${FM_FAKE_GLAB_HEAD:-${FM_FAKE_RUN_HEAD:-abc1234}}
-    printf '{"state":"%s","sha":"%s","description":"<!-- no-mistakes-pipeline-attestation:v1 {\\"head_sha\\":\\"%s\\",\\"steps\\":[]} -->"}\n' \
-      "${FM_FAKE_GLAB_STATE:-merged}" "$glab_head" "$glab_head"
+    glab_description="<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$glab_head\",\"steps\":[]} -->"
+    [ -z "${FM_FAKE_GLAB_NO_RECORD:-}" ] || glab_description="A merge request description with no pipeline record."
+    # jq builds the payload so the description's quotes are escaped by jq rather
+    # than by a printf format a future edit could get wrong.
+    jq -n --arg state "${FM_FAKE_GLAB_STATE:-merged}" --arg sha "$glab_head" \
+      --arg description "$glab_description" \
+      '{state:$state,sha:$sha,description:$description}'
     exit 0 ;;
 esac
 exit 1
@@ -223,8 +228,11 @@ if [ "${FM_FAKE_TEA_READ_FAIL:-0}" = 1 ]; then
   exit 0
 fi
 tea_head=${FM_FAKE_TEA_HEAD:-${FM_FAKE_RUN_HEAD:-abc1234}}
-printf '{"state":"%s","merged":%s,"head":{"sha":"%s"},"body":"<!-- no-mistakes-pipeline-attestation:v1 {\\"head_sha\\":\\"%s\\",\\"steps\\":[]} -->"}\n' \
-  "${FM_FAKE_TEA_STATE:-closed}" "${FM_FAKE_TEA_MERGED:-true}" "$tea_head" "$tea_head"
+tea_body="<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$tea_head\",\"steps\":[]} -->"
+[ -z "${FM_FAKE_TEA_NO_RECORD:-}" ] || tea_body="A pull request description with no pipeline record."
+jq -n --arg state "${FM_FAKE_TEA_STATE:-closed}" \
+  --argjson merged "${FM_FAKE_TEA_MERGED:-true}" --arg sha "$tea_head" --arg body "$tea_body" \
+  '{state:$state,merged:$merged,head:{sha:$sha},body:$body}'
 SH
   cat > "$fb/gerrit-axi" <<'SH'
 #!/usr/bin/env bash
@@ -1768,6 +1776,28 @@ test_terminal_passed_with_open_gitlab_mr_does_not_claim_merged() {
   assert_grep 'git.example.com|mr view 9 -R https://git.example.com/group/subgroup/repo -F json' "$read_log" \
     "GitLab MR read uses the parsed host and project URL"
   pass "terminal passed run reads open GitLab MR state"
+}
+
+# This view mirrors GitHub's required check, so it never calls a GitLab or
+# Forgejo description unbound: an absent record there proves nothing, which is
+# what those merge preflights already say by disclosing rather than refusing.
+test_the_unbound_note_stays_github_only() {
+  reset_fakes
+  local d out
+  d=$(new_case passed-unbound-other-forges)
+  make_repo_on_branch "$d/wt" fm/feat-other-forges
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-other-forges.meta" "window=fm:fm-feat-other-forges" \
+    "worktree=$d/wt" "kind=ship" "mode=no-mistakes" \
+    "pr=https://git.example.com/group/subgroup/repo/-/merge_requests/9"
+  FM_FAKE_GLAB_STATE=opened
+  FM_FAKE_GLAB_NO_RECORD=1
+  FM_FAKE_AXI_STATUS="$(run_passed_with_pr fm/feat-other-forges https://git.example.com/group/subgroup/repo/-/merge_requests/9)"
+  out=$(run_crew_state "$d" feat-other-forges)
+  assert_contains "$out" "run passed: PR open" "an open GitLab MR keeps its plain disposition"
+  assert_not_contains "$out" "unbound" "a GitLab description with no record was called unbound"
+  assert_not_contains "$out" "unvalidated" "a GitLab description with no record was called unvalidated"
+  pass "the unbound note stays GitHub-only, where the required check it mirrors lives"
 }
 
 test_terminal_passed_with_merged_gitlab_mr_reports_merged() {
@@ -7017,6 +7047,7 @@ test_checks_passed_reading_names_a_moved_head_and_an_unbound_body
 test_passed_run_at_a_moved_head_never_reads_checks_green
 test_terminal_passed_without_readable_pr_identity_reports_unknown
 test_terminal_passed_with_open_gitlab_mr_does_not_claim_merged
+test_the_unbound_note_stays_github_only
 test_terminal_passed_with_forgejo_pull_reports_its_state
 test_terminal_passed_with_merged_gitlab_mr_reports_merged
 test_terminal_passed_with_failed_gitlab_read_reports_unknown

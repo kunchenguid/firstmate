@@ -1652,10 +1652,7 @@ METHODS
 record_pr_metadata() {
   # An attended merge carries its own single waiver into the recording step, so
   # a readiness state that step cannot bind is recorded rather than refused
-  # here. bin/fm-pr-check.sh owns that path. The waiver is attended-only and
-  # refused while the away-posture record exists, so it is passed only when that
-  # merge's preflight would honour it too; otherwise the recording step refuses
-  # exactly as the preflight does.
+  # here. bin/fm-pr-check.sh owns that path and publishes no ready line for it.
   # The waiver travels with the recording step only as far as bin/fm-pr-check.sh,
   # which records the PR without reporting it ready (see its ATTENDED_UNVERIFIED
   # path). The merge preflight below still refuses an unverified readiness while

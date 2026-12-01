@@ -570,6 +570,11 @@ FM_PASSED_PR_HEAD_NOTE=
 passed_pr_attestation_note() {  # <verdict> <attested>
   local verdict=${1:-unverified} attested=${2:-}
   FM_PASSED_PR_HEAD_NOTE=
+  # This view is GitHub-only, because only GitHub has the required check this
+  # home mirrors (bin/fm-dod-lib.sh owns the forge scope). On the other forges a
+  # merge preflight reads the description refused-only, and an absent record
+  # there proves nothing, so this view never calls it unbound.
+  [ "$FM_PASSED_PR_PROVIDER" = github ] || return 0
   # Only a lane whose pipeline writes its pull request body can be unbound by a
   # missing or stale record: a direct-PR, local-only, or pr=manual delivery has
   # a worker-written body that carries no record at all, so reading its absence
@@ -582,7 +587,12 @@ passed_pr_attestation_note() {  # <verdict> <attested>
       FM_PASSED_PR_HEAD_NOTE="; the pull request body's pipeline record attests ${attested:-(an unreadable commit)} while its head is ${FM_PR_RECORD_HEAD:-(unread)}, so this head is unvalidated"
       ;;
     *)
-      FM_PASSED_PR_HEAD_NOTE="; the pull request's head is unbound by any pipeline record"
+      # An unreadable head or body is not the same fact as a body with no record,
+      # and this note may not claim the absence it did not observe.
+      case "${FM_PR_RECORD_HEAD:-}" in
+        '') FM_PASSED_PR_HEAD_NOTE="; the pipeline record in this pull request could not be read, so this head is unvalidated" ;;
+        *) FM_PASSED_PR_HEAD_NOTE="; the pull request's head is unbound by any pipeline record" ;;
+      esac
       ;;
   esac
 }
@@ -598,6 +608,9 @@ passed_pr_detail() {  # [<pr-url>]
   local provider url host path number owner repo raw_pr state_lc
   FM_PASSED_PR_DETAIL=
   FM_PASSED_PR_HEAD_NOTE=
+  # The provider this reading resolved, read by passed_pr_attestation_note to
+  # keep the note to the one forge whose required check it mirrors.
+  FM_PASSED_PR_PROVIDER=
   # A run's own record names the pull request it opened, which is what a
   # checks-passed or still-monitoring reading must consult: the task's pr= may
   # not be registered yet, and reading a binding fact from no record at all is
@@ -605,12 +618,14 @@ passed_pr_detail() {  # [<pr-url>]
   raw_pr=${1:-$(strip_quotes "$(nm_field pr)")}
   if fm_pr_url_parse "$raw_pr"; then
     provider=$FM_PR_PROVIDER
+    FM_PASSED_PR_PROVIDER=$provider
     url=$FM_PR_URL
     host=$FM_PR_HOST
     path=$FM_PR_PATH
     number=$FM_PR_NUMBER
   elif fm_pr_metadata_identity_parse "$META"; then
     provider=$FM_PR_META_PROVIDER
+    FM_PASSED_PR_PROVIDER=$provider
     url=$FM_PR_META_URL
     host=$FM_PR_META_HOST
     path=$FM_PR_META_PATH

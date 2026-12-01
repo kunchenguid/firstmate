@@ -144,6 +144,13 @@ test_a_bare_head_outside_the_record_never_binds() {
 
 $(attestation_body "$STALE")")
   expect_outcome refused "$result" "a bare head_sha equal to the live head bound the body"
+  # Text after the comment closed is outside the slice the verifier reads, so a
+  # hand-pushed fix quoting its own head_sha cannot override the record - and a
+  # second record on the same line cannot either.
+  result=$(run_guard "$HEAD" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$STALE\"} --> hand-pushed fix \"head_sha\":\"$HEAD\"")
+  expect_outcome refused "$result" "text after the record's close was read as its head"
+  result=$(run_guard "$HEAD" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$STALE\"} --> <!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$HEAD\"} -->")
+  expect_outcome refused "$result" "a second record on the same line overrode the first"
   # An unterminated comment is not a record the verifier could read either.
   result=$(run_guard "$HEAD" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$HEAD\"")
   expect_outcome unverified "$result" "an unterminated record was trusted"

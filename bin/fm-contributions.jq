@@ -109,9 +109,9 @@ def projected($input; $saved; $now; $max_age):
     # can never pass the repository's own check there, and a body that binds no
     # record at all proves nothing about this head. Both say so instead of
     # reporting the delivery as merely awaiting the maintainer or as mergeable.
-    # The verdict was computed by bin/fm-dod-lib.sh during the read; the board
-    # cannot know a lane's delivery mode, so it reports the state rather than
-    # assuming which rows are pipeline-managed.
+    # The verdict was computed by bin/fm-dod-lib.sh during the read, and the
+    # lane's own carried posture decides which rows can be unbound at all: only
+    # a pipeline-managed no-mistakes lane has a body its pipeline wrote.
     | ($pipeline_managed and ($o.readiness // null) == "refused" and $observed_head != null) as $unbound_refused
     | ($pipeline_managed and ($o.readiness // null) == "unverified" and $observed_head != null) as $unbound_unverified
     | (if $record.verdict == null then null

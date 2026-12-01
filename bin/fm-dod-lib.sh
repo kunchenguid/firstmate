@@ -1094,10 +1094,15 @@ $body
 EOF
   # An unterminated comment is not a record the verifier could read either.
   [ "$closed" = 1 ] || return 0
+  # Cut at the first " -->" so text after the comment closed - a hand-pushed fix
+  # quoting its own head_sha, or a second record on the same line - is outside
+  # the slice the verifier reads. The first head_sha inside that slice wins, so a
+  # record cannot be overridden by a later field in the same comment.
+  slice=${slice%% -->*}
   printf '%s' "$slice" \
-    | sed -n -e 's/.*"head_sha"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{40\}\)".*/\1/p' \
-             -e 's/.*"head_sha"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{64\}\)".*/\1/p' \
-    | head -1
+    | grep -o '"head_sha"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]\{40,64\}"' 2>/dev/null \
+    | head -1 \
+    | sed -e 's/^"[^"]*"[[:space:]]*:[[:space:]]*"//' -e 's/"$//'
 }
 
 # The verdict of the last fm_dod_nm_attestation_binds call; see that function.
