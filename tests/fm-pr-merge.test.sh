@@ -184,6 +184,26 @@ printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
 case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
+      *headRefOid,body*)
+        # bin/fm-pr-check.sh reads the head and the body in one call, and a
+        # no-mistakes task's fixture record attests the head its pull request
+        # holds unless a case writes the body itself.
+        view_json=$FM_TEST_GH_VIEW_JSON
+        if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
+          view_json=$FM_TEST_GH_UPDATE_VIEW
+        fi
+        view_head=$(jq -r '.headRefOid // ""' "$view_json" 2>/dev/null)
+        [ -n "$view_head" ] || view_head=$(cat "$FM_TEST_GH_HEAD")
+        printf '%s\n' "$view_head"
+        body_file=$(dirname "$FM_TEST_GH_VIEW_JSON")/github-body
+        if [ -f "$body_file" ]; then
+          cat "$body_file"
+        else
+          attested_head=$(jq -r '.headRefOid // ""' "$FM_TEST_GH_VIEW_JSON" 2>/dev/null)
+          printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$attested_head\"} -->"
+        fi
+        exit 0
+        ;;
       *statusCheckRollup*)
         view_json=$FM_TEST_GH_VIEW_JSON
         if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
@@ -201,11 +221,11 @@ case "${1:-} ${2:-}" in
           if [ -f "$view_dir/github-head-by-call" ]; then
             call_h=$(sed -n "${call_n}p" "$view_dir/github-head-by-call")
           fi
-          jq -c --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" \
+          view_out=$(jq -c --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" \
             '.mergeable = $m | if $h != "" then .headRefOid = $h else . end | if $c != "" then .statusCheckRollup[0].conclusion = $c else . end' \
-            "$view_json"
+            "$view_json")
         else
-          cat "$view_json"
+          view_out=$(cat "$view_json")
         fi
         if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ] \
           && [ -f "${FM_TEST_GH_UPDATE_FINAL_VIEW:-}" ]; then
@@ -222,6 +242,18 @@ case "${1:-} ${2:-}" in
         if [ -f "$view_dir/github-head-after-view" ]; then
           cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
           rm -f "$view_dir/github-head-after-view"
+        fi
+        # Every fixture pull request carries a pipeline record that attests the
+        # head it reports, which is what a no-mistakes task's merge may rely on.
+        # A case that wants an unbound record rewrites this body itself.
+        body_file=$view_dir/github-body
+        if [ -f "$body_file" ]; then
+          printf '%s\n' "$view_out" | jq -c --rawfile b "$body_file" '. + {body: $b}' \
+            || printf '%s\n' "$view_out"
+        else
+          printf '%s\n' "$view_out" | jq -c '
+            . + {body: (.body // ("<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"" + ((.headRefOid // "") | tostring) + "\"} -->"))}' \
+            || printf '%s\n' "$view_out"
         fi
         exit 0
         ;;
@@ -359,6 +391,11 @@ SH
   chmod +x "$case_dir/fakebin/gh-axi" "$case_dir/fakebin/gh"
 }
 
+# A manual-text lane may update its branch while a pipeline-managed lane refuses.
+allow_branch_update() {
+  printf 'pr_text=manual\n' >> "$1/state/task-x1.meta"
+}
+
 # gh mock that fails the merge call but succeeds live verify, so a real merge
 # failure is distinguishable from the recording step.
 add_gh_mocks_merge_fails() {
@@ -464,7 +501,7 @@ write_mr_json() {
   local file=$1 kv key value
   local state=opened detail=mergeable conflicts=false discussions=true
   local head=$MR_HEAD pipeline_sha=$MR_HEAD pipeline_status=success pipeline=present
-  local merge_when_pipeline_succeeds=false merge_after=null
+  local merge_when_pipeline_succeeds=false merge_after=null description=
   shift
   for kv in "$@"; do
     key=${kv%%=*}
@@ -480,6 +517,7 @@ write_mr_json() {
       pipeline) pipeline=$value ;;
       merge_when_pipeline_succeeds) merge_when_pipeline_succeeds=$value ;;
       merge_after) merge_after=$value ;;
+      description) description=$value ;;
       *) fail "write_mr_json: unknown field '$key'" ;;
     esac
   done
@@ -492,6 +530,12 @@ write_mr_json() {
     "$discussions" "$head" "$pipeline" >> "$file"
   printf '"merge_when_pipeline_succeeds":%s,"merge_after":%s}\n' \
     "$merge_when_pipeline_succeeds" "$merge_after" >> "$file"
+  # The description is a multi-line free-text field, so it is added through jq
+  # rather than string interpolation into the payload above.
+  if [ -n "$description" ]; then
+    jq --arg d "$description" '.description = $d' "$file" > "$file.tmp"
+    mv "$file.tmp" "$file"
+  fi
 }
 
 # tea mock recording every invocation, so a test can prove the login and
@@ -608,7 +652,7 @@ SH
 # with named fields overridden so one case drives exactly one condition.
 write_forgejo_pr_json() {
   local file=$1 kv key value
-  local state=open mergeable=true merged=false draft=false head=$FJ_HEAD
+  local state=open mergeable=true merged=false draft=false head=$FJ_HEAD description=
   shift
   for kv in "$@"; do
     key=${kv%%=*}
@@ -619,11 +663,18 @@ write_forgejo_pr_json() {
       merged) merged=$value ;;
       draft) draft=$value ;;
       head) head=$value ;;
+      description) description=$value ;;
       *) fail "write_forgejo_pr_json: unknown field '$key'" ;;
     esac
   done
   printf '{"state":"%s","mergeable":%s,"merged":%s,"draft":%s,"head":{"sha":"%s"}}\n' \
     "$state" "$mergeable" "$merged" "$draft" "$head" > "$file"
+  # Forgejo reports the free-text field as body, and it can hold newlines, so it
+  # is added through jq rather than interpolated above.
+  if [ -n "$description" ]; then
+    jq --arg d "$description" '.body = $d' "$file" > "$file.tmp"
+    mv "$file.tmp" "$file"
+  fi
 }
 
 # write_forgejo_status_json <file> [state=<value>] [total_count=<n>]
@@ -2071,6 +2122,153 @@ test_gitlab_url_resolves_and_merges() {
   pass "fm-pr-merge merges a GitLab merge request through glab instead of refusing it"
 }
 
+# GitLab and Forgejo are refused-only at their merge preflights: a description
+# whose pipeline record names another head refuses the merge and names both
+# heads, while an absent, unreadable, or malformed record is disclosed and left
+# to the forge's own check rather than newly blocking a sound merge.
+test_gitlab_description_naming_another_head_refuses() {
+  local case_dir rc stale
+  stale=1111111111111111111111111111111111111111
+  case_dir=$(make_gitlab_case gitlab-description-stale \
+    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->")
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "gitlab-description-stale: a record naming another head must refuse"
+  assert_grep "$stale" "$case_dir/stderr" "gitlab-description-stale: the refusal did not name the attested head"
+  assert_grep "$MR_HEAD" "$case_dir/stderr" "gitlab-description-stale: the refusal did not name the live head"
+  [ -z "$(glab_merge_line "$case_dir/glab.log")" ] \
+    || fail "gitlab-description-stale: the merge ran despite a contradictory record"
+  pass "a GitLab description whose record names another head refuses and names both heads"
+}
+
+test_gitlab_without_a_record_merges_and_discloses() {
+  local case_dir rc
+  case_dir=$(make_gitlab_case gitlab-description-absent \
+    "description=An ordinary merge request description with no pipeline record.")
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "gitlab-description-absent: an absent record must not refuse a sound merge"
+  assert_grep 'cannot bind the head' "$case_dir/stderr" \
+    "gitlab-description-absent: the unbound reading was not disclosed"
+  [ -n "$(glab_merge_line "$case_dir/glab.log")" ] \
+    || fail "gitlab-description-absent: the merge never ran"
+  pass "a GitLab description with no record merges and discloses that this home cannot bind it"
+}
+
+test_gitlab_record_at_the_live_head_passes_silently() {
+  local case_dir rc
+  case_dir=$(make_gitlab_case gitlab-description-bound \
+    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$MR_HEAD\"} -->")
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "gitlab-description-bound: a record naming the live head must merge"
+  assert_no_grep 'cannot bind the head' "$case_dir/stderr" \
+    "gitlab-description-bound: a bound record still disclosed an unbound reading"
+  [ -n "$(glab_merge_line "$case_dir/glab.log")" ] || fail "gitlab-description-bound: the merge never ran"
+  pass "a GitLab record naming the live head merges silently"
+}
+
+test_gitlab_malformed_record_is_disclosed_and_allowed() {
+  local case_dir rc
+  case_dir=$(make_gitlab_case gitlab-description-malformed \
+    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"steps\":[]} -->")
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "gitlab-description-malformed: a malformed record must not refuse a sound merge"
+  assert_grep 'cannot bind the head' "$case_dir/stderr" \
+    "gitlab-description-malformed: the unreadable record was not disclosed"
+  [ -n "$(glab_merge_line "$case_dir/glab.log")" ] \
+    || fail "gitlab-description-malformed: the merge never ran"
+  pass "a malformed GitLab record is unverified, disclosed, and still merged"
+}
+
+test_forgejo_description_naming_another_head_refuses() {
+  local case_dir rc stale
+  stale=1111111111111111111111111111111111111111
+  case_dir=$(make_forgejo_case forgejo-description-stale \
+    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->")
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "forgejo-description-stale: a record naming another head must refuse"
+  assert_grep "$stale" "$case_dir/stderr" "forgejo-description-stale: the refusal did not name the attested head"
+  assert_grep "$FJ_HEAD" "$case_dir/stderr" "forgejo-description-stale: the refusal did not name the live head"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] \
+    || fail "forgejo-description-stale: the merge ran despite a contradictory record"
+  pass "a Forgejo description whose record names another head refuses and names both heads"
+}
+
+test_forgejo_without_a_record_merges_and_discloses() {
+  local case_dir rc
+  case_dir=$(make_forgejo_case forgejo-description-absent \
+    "description=An ordinary pull request description with no pipeline record.")
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "forgejo-description-absent: an absent record must not refuse a sound merge"
+  assert_grep 'cannot bind the head' "$case_dir/stderr" \
+    "forgejo-description-absent: the unbound reading was not disclosed"
+  [ -n "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-description-absent: the merge never ran"
+  pass "a Forgejo description with no record merges and discloses that this home cannot bind it"
+}
+
+test_forgejo_record_at_the_live_head_passes_silently() {
+  local case_dir rc
+  case_dir=$(make_forgejo_case forgejo-description-bound \
+    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$FJ_HEAD\"} -->")
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "forgejo-description-bound: a record naming the live head must merge"
+  assert_no_grep 'cannot bind the head' "$case_dir/stderr" \
+    "forgejo-description-bound: a bound record still disclosed an unbound reading"
+  [ -n "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-description-bound: the merge never ran"
+  pass "a Forgejo record naming the live head merges silently"
+}
+
+test_forgejo_malformed_record_is_disclosed_and_allowed() {
+  local case_dir rc
+  case_dir=$(make_forgejo_case forgejo-description-malformed \
+    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"steps\":[]} -->")
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "forgejo-description-malformed: a malformed record must not refuse a sound merge"
+  assert_grep 'cannot bind the head' "$case_dir/stderr" \
+    "forgejo-description-malformed: the unreadable record was not disclosed"
+  [ -n "$(tea_merge_line "$case_dir/tea.log")" ] \
+    || fail "forgejo-description-malformed: the merge never ran"
+  pass "a malformed Forgejo record is unverified, disclosed, and still merged"
+}
+
 test_gitlab_host_comes_from_the_url() {
   local case_dir rc host path project_url url
   host=gl.self-hosted.example
@@ -3458,6 +3656,7 @@ test_github_behind_update_refuses_concurrent_head_change() {
   for scenario in no-pin expected-pin; do
     case_dir=$(make_case "github-behind-concurrent-$scenario")
     add_gh_mocks "$case_dir" "$old_head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     jq --arg head "$updated_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
@@ -3489,6 +3688,29 @@ test_github_behind_update_refuses_concurrent_head_change() {
   pass "fm-pr-merge refuses a concurrent source-head change before updating, with or without --expected-head"
 }
 
+test_a_pipeline_managed_lane_refuses_the_branch_update_before_touching_it() {
+  local case_dir rc
+  case_dir=$(make_case github-behind-pipeline-managed)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
+  mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6191 --update-branch \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "the pipeline-managed lane must refuse the branch update"
+  assert_grep 'refusing to update the source branch' "$case_dir/stderr" \
+    "the refusal did not explain why the pipeline-managed lane may not update"
+  assert_no_grep '/update-branch' "$case_dir/gh.log" \
+    "the refused update still changed the source branch"
+  assert_absent "$case_dir/github-update-done" \
+    "the refused update left an update marker"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "the refused update still reached the merge"
+  pass "a pipeline-managed lane refuses the branch update before touching the branch"
+}
+
 test_github_updated_head_other_refusals_stop_waiting() {
   local case_dir rc blocker waiting visibility visible_head reason reads advice violations=''
   local old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -3500,6 +3722,7 @@ test_github_updated_head_other_refusals_stop_waiting() {
       for waiting in pending missing; do
         case_dir=$(make_case "github-behind-blocker-$visibility-$blocker-$waiting")
         add_gh_mocks "$case_dir" "$old_head"
+        allow_branch_update "$case_dir"
         write_github_required "$case_dir" ruleset:ci
         jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
         mv "$case_dir/view.tmp" "$case_dir/github-view.json"
@@ -3552,6 +3775,7 @@ test_github_updated_head_other_refusals_stop_waiting() {
 
 test_github_updated_head_other_refusals_stop_waiting
 test_github_behind_update_refuses_concurrent_head_change
+test_a_pipeline_managed_lane_refuses_the_branch_update_before_touching_it
 test_github_zero_exit_queue_required_refuses_with_exact_retry
 test_github_closed_unqueued_outcome_omits_retry_flags
 test_github_agreeing_queue_rules_keep_retry_guidance
@@ -3597,6 +3821,14 @@ test_method_equals_merge_method_not_overridden
 test_parses_pr_url_for_gh_axi
 test_github_still_forwards_sha_arg
 test_gitlab_url_resolves_and_merges
+test_gitlab_description_naming_another_head_refuses
+test_gitlab_without_a_record_merges_and_discloses
+test_gitlab_record_at_the_live_head_passes_silently
+test_gitlab_malformed_record_is_disclosed_and_allowed
+test_forgejo_description_naming_another_head_refuses
+test_forgejo_without_a_record_merges_and_discloses
+test_forgejo_record_at_the_live_head_passes_silently
+test_forgejo_malformed_record_is_disclosed_and_allowed
 test_gitlab_host_comes_from_the_url
 test_gitlab_imposes_no_merge_method
 test_gitlab_extra_args_forwarded
@@ -3799,6 +4031,7 @@ test_github_behind_update_requires_opt_in_and_passing_guards() {
   for scenario in no-consent red draft unreadable-authority away-queue; do
     case_dir=$(make_case "github-behind-guard-$scenario")
     add_gh_mocks "$case_dir" "$head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     case "$scenario" in
@@ -3849,6 +4082,7 @@ test_github_behind_update_keeps_expected_head_pin() {
   for scenario in initial-mismatch updated-mismatch; do
     case_dir=$(make_case "github-behind-expected-$scenario")
     add_gh_mocks "$case_dir" "$old_head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
@@ -3889,6 +4123,7 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
   for kind in check-run status-context; do
     case_dir=$(make_case "github-behind-failed-and-pending-$kind")
     add_gh_mocks "$case_dir" "$old_head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     jq --arg head "$new_head" --arg kind "$kind" '
@@ -3926,6 +4161,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
   new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   case_dir=$(make_case github-behind-green)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -3944,6 +4180,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-delayed-head)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
   mv "$case_dir/view.tmp" "$case_dir/github-view.json"
@@ -3964,6 +4201,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-pending-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -3979,6 +4217,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-red-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4002,6 +4241,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
     || fail "github-behind-red-after-update: the updated head was not recorded"
   case_dir=$(make_case github-behind-default-squash)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4017,6 +4257,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unknown-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4032,6 +4273,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unknown-after-waived-red)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
   jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .mergeable = "UNKNOWN" | .statusCheckRollup[0].conclusion = "FAILURE"' \
@@ -4046,6 +4288,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unreadable-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
   printf '[]\n' > "$case_dir/github-view-after-update.json"
@@ -4066,6 +4309,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-pending-cap)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -5562,6 +5806,209 @@ test_expected_head_keeps_existing_refusals
 SQUASH_TITLE='fix: wake once when a ready PR degrades'
 SQUASH_BODY=$'## Intent\n\nraw operator brief with ~/private/paths\n\n## What Changed\n\n- Wake the merge poll once when a ready PR degrades.\n- Add shared PR polling helpers.\n\n  Indented detail line.\n### Notes\n- A subheading stays in the section.\n\n## Risk Assessment\n\nlow\n\n## Pipeline\n\n<!-- no-mistakes-pipeline-attestation:v1 {} -->\n'
 SQUASH_SECTION=$'- Wake the merge poll once when a ready PR degrades.\n- Add shared PR polling helpers.\n\n  Indented detail line.\n### Notes\n- A subheading stays in the section.'
+
+test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/8769
+  case_dir=$(make_case github-readiness-stale-stamp)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  # The exact incident: the pipeline stamped 42b4927e but the pull request's
+  # live head is 1547a29f, so the repository's own required check can never
+  # pass at the head the merge would land.
+  printf '%s\n' '<!-- no-mistakes-pipeline-attestation:v1 {"head_sha":"42b4927e00000000000000000000000000000000"} -->' \
+    > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-readiness-stale-stamp: a record stamped for another head must refuse the merge"
+  assert_grep '42b4927e' "$case_dir/stderr" \
+    "github-readiness-stale-stamp: the refusal never named the head the record attests"
+  assert_grep 'aaaaaaaa' "$case_dir/stderr" \
+    "github-readiness-stale-stamp: the refusal never named the head the pull request holds"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-stale-stamp: the merge ran on a record bound to another head"
+  assert_no_grep 'checks green' "$case_dir/stdout" \
+    "github-readiness-stale-stamp: an unbound record was reported ready"
+  pass "fm-pr-merge refuses a pipeline record stamped for a head the pull request has left"
+}
+
+test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_authority() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/31
+  case_dir=$(make_case github-readiness-unverified)
+  add_gh_mocks "$case_dir" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  # The body carries no pipeline attestation, so whether a passed run binds this
+  # head is unanswerable offline: unverified must never read as green.
+  printf '%s\n' 'A pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-readiness-unverified: a readiness that cannot be bound must refuse the merge"
+  assert_grep 'does not bind' "$case_dir/stderr" \
+    "github-readiness-unverified: the refusal did not say the readiness could not be bound"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified: the merge ran on an unverified readiness state"
+
+  # The captain's own instruction for this concrete merge is the one waiver.
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --attended-override \
+    > "$case_dir/stdout2" 2> "$case_dir/stderr2"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-readiness-unverified: an attended instruction should still land the merge: $(cat "$case_dir/stderr2")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified: an attended merge never reached the forge"
+
+  # That waiver is attended-only: while the away-posture record exists the same
+  # unverified readiness is refused, because away authority is not the captain's
+  # concrete instruction for this merge.
+  case_dir=$(make_case github-readiness-unverified-away)
+  add_gh_mocks "$case_dir" cccccccccccccccccccccccccccccccccccccccc
+  printf '%s\n' 'A pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  write_away_record "$case_dir" --words 'merge it when green'
+  : > "$case_dir/gh.log"
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --attended-override \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-readiness-unverified-away: the attended waiver must be refused while away"
+  assert_grep 'away-posture' "$case_dir/stderr" \
+    "github-readiness-unverified-away: the refusal did not name the away posture"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified-away: an unverified readiness merged under away authority"
+  pass "unverified is never green and never merged unless the captain's own attended instruction is the authority"
+}
+
+# A [no-mistakes pr=manual] lane runs the pipeline with --skip pr,ci by design,
+# so its worker writes the body and no pipeline attestation can exist. The guard
+# must not refuse that documented delivery mode.
+test_a_pr_manual_lane_is_exempt_from_the_readiness_guard() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/41
+  case_dir=$(make_case github-pr-manual)
+  add_gh_mocks "$case_dir" dddddddddddddddddddddddddddddddddddddddd
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  printf 'pr_text=manual\n' >> "$case_dir/state/task-x1.meta"
+  : > "$case_dir/gh.log"
+
+  # Registration reports the lane ready: its body carries no attestation because
+  # its pipeline skips the pr step, and that absence says nothing about its head.
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-manual: registration must report a pr=manual lane ready: $(cat "$case_dir/check-stderr")"
+  [ -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-manual: registration did not arm the merge poll for a ready lane"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-manual: a pr=manual lane must merge on an unverified body: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-manual: the merge never reached the forge"
+  assert_grep "pr=https://github.com/example/repo/pull/41" "$case_dir/state/task-x1.meta" \
+    "github-pr-manual: the recorded pull request identity was not written"
+  pass "a pr=manual lane with an unverified body is still reported ready and merges"
+}
+
+# A lane recorded before the pr_text field existed carries no binding line. The
+# guards resolve the project's registered posture instead, so an in-flight
+# pr=manual lane is exempt like a new one rather than refused forever.
+test_a_record_without_the_binding_falls_back_to_the_registry() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/42
+  case_dir=$(make_case github-pr-manual-legacy)
+  add_gh_mocks "$case_dir" eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  # No pr_text= line anywhere: only the project registry knows this lane's text
+  # is worker-owned.
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  ! grep -q '^pr_text=' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-manual-legacy: the fixture must not record the binding"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "github-pr-manual-legacy: a legacy pr=manual record must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-manual-legacy: the merge never reached the forge"
+  pass "a record with no PR-text binding falls back to the project's registered pr=manual"
+}
+
+# An absent mode= line is no-mistakes, the unregistered-project default, so a
+# record written before the field existed is guarded like a new lane: the stale
+# stamp refuses its merge, and the same record whose body attests its live head
+# merges as before.
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
+  local case_dir rc url live stale
+  url=https://github.com/example/repo/pull/43
+  live=1111111111111111111111111111111111111111
+  stale=2222222222222222222222222222222222222222
+  case_dir=$(make_case github-mode-legacy-bound)
+  add_gh_mocks "$case_dir" "$live"
+  # The legacy lane: kind=ship with no mode= line anywhere.
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship"
+  ! grep -q '^mode=' "$case_dir/state/task-x1.meta" \
+    || fail "github-mode-legacy-bound: the fixture must not record a mode"
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-mode-legacy-bound: a legacy lane whose body attests its live head must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-mode-legacy-bound: the merge never reached the forge"
+
+  case_dir=$(make_case github-mode-legacy-stale)
+  add_gh_mocks "$case_dir" "$live"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\",\"steps\":[]} -->" \
+    > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-mode-legacy-stale: a legacy lane whose body attests another head must refuse the merge"
+  assert_grep 'does not attest' "$case_dir/stderr" \
+    "github-mode-legacy-stale: the refusal did not report the unbound body"
+  assert_grep "$stale" "$case_dir/stderr" \
+    "github-mode-legacy-stale: the refusal never named the head the record attests"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-mode-legacy-stale: the merge ran on a body stamped for another head"
+  pass "a record with no mode= line is guarded by its body attestation like a new lane"
+}
+
+test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head
+test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_authority
+test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
+test_a_record_without_the_binding_falls_back_to_the_registry
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 
 # Args: case_dir title body. Writes the PR title and body gh reports.
 write_github_text() {

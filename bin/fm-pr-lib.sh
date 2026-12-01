@@ -105,6 +105,13 @@ FM_PR_RETIRE_RECEIPT_HASH=
 FM_PR_RETIRE_RECEIPT_IDENTITY=
 FM_PR_RECORD_STATE=
 FM_PR_RECORD_MERGED=
+# The live head and body the forge's record read supplied. Consumed by the
+# readiness registration and merge preflight (bin/fm-pr-check.sh,
+# bin/fm-pr-merge.sh), which bind the body's pipeline attestation to that head
+# rather than to a recorded pr_head= that can itself be stale. Empty means the
+# read neither supplied nor could supply them.
+FM_PR_RECORD_HEAD=
+FM_PR_RECORD_BODY=
 FM_PR_POLL_RETIREMENT_REJECTED=
 
 fm_task_id_path_safe() {
@@ -340,6 +347,46 @@ fm_pr_url_parse() {
   # shellcheck disable=SC2034
   FM_PR_REPO=${BASH_REMATCH[3]}
   FM_PR_NUMBER=${BASH_REMATCH[4]}
+}
+
+# The PR-text binding a task record carries, resolved in one place for every
+# consumer: the recorded pr_text= line, else the project's registered pr=
+# posture, so a record written before that field existed behaves exactly like a
+# new one. Prints "manual" only for a lane whose worker writes the pull request
+# text itself, and nothing otherwise. Deliberately not a pr= line on the record:
+# that prefix is the PR identity block this library parses.
+fm_pr_text_binding() {  # <meta>
+  local meta=$1 binding project
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
+  binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  if [ -z "$binding" ]; then
+    project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+    [ -n "$project" ] || return 0
+    binding=$("$_FM_PR_LIB_ROOT/bin/fm-project-mode.sh" --pr "$(basename "$project")" 2>/dev/null || true)
+  fi
+  [ "$binding" = manual ] || return 0
+  printf 'manual\n'
+}
+
+# Whether this lane's pipeline owns its pull request body, and so whether the
+# body's attestation decides its readiness at all. True only for a no-mistakes
+# lane whose text the pipeline writes: a direct-PR, local-only, or pr=manual
+# delivery never has a pipeline-written body, so an absent stamp says nothing
+# about its head. A record with no mode= line is no-mistakes too, the
+# unregistered-project default the rest of this tree resolves an absent mode to
+# (bin/fm-dod-lib.sh fm_dod_forge_head_is_named_head), so a legacy record whose
+# head moved after its run is guarded like a new one. One owner for both shell
+# call sites (bin/fm-pr-check.sh, bin/fm-pr-merge.sh) so their gates cannot
+# drift apart. Returns 0 when it applies and 1 when the lane is exempt.
+fm_pr_nm_attestation_applies() {  # <meta>
+  local meta=$1 mode
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  mode=$(grep '^mode=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  case "$mode" in
+    no-mistakes|'') ;;
+    *) return 1 ;;
+  esac
+  [ "$(fm_pr_text_binding "$meta")" != manual ]
 }
 
 fm_pr_head_valid() {
@@ -1014,48 +1061,70 @@ fm_pr_poll_retirement_receipt_valid() {
   FM_PR_RETIRE_RECEIPT_IDENTITY=$(fm_pr_file_identity "$receipt") || return 1
 }
 
-fm_pr_github_read_record_with_gh() {  # <host> <owner> <repo> <number>
-  local host=$1 owner=$2 repo=$3 number=$4 fields line total=0 named=0
-  local state='' merged=''
+# Parse one forge record read into the FM_PR_RECORD_* globals. The reader's jq
+# filter emits its scalar fields line by line and the pull request body last, so
+# every line after `body=` belongs to the body rather than to another field.
+# Returns non-zero unless the read carried every field in the shape its callers
+# require, so a malformed record reads as an honest unknown.
+fm_pr_record_fields_parse() {  # <lines>
+  local lines=$1 line in_body=0 seen_state=0 seen_merged=0 seen_head=0 seen_body=0
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
+  FM_PR_RECORD_HEAD=
+  FM_PR_RECORD_BODY=
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$in_body" = 1 ]; then
+      FM_PR_RECORD_BODY="$FM_PR_RECORD_BODY"$'\n'"$line"
+      continue
+    fi
+    case "$line" in
+      state=*) FM_PR_RECORD_STATE=${line#state=}; seen_state=1 ;;
+      merged=*) FM_PR_RECORD_MERGED=${line#merged=}; seen_merged=1 ;;
+      head=*) FM_PR_RECORD_HEAD=${line#head=}; seen_head=1 ;;
+      body=*) in_body=1; seen_body=1; FM_PR_RECORD_BODY=${line#body=} ;;
+      *) return 1 ;;
+    esac
+  done < <(printf '%s\n' "$lines")
+  [ "$seen_state" -eq 1 ] && [ "$seen_merged" -eq 1 ] && [ "$seen_head" -eq 1 ] \
+    && [ "$seen_body" -eq 1 ] && [ -n "$FM_PR_RECORD_STATE" ] || return 1
+  case "$FM_PR_RECORD_MERGED" in
+    true|false) ;;
+    *) return 1 ;;
+  esac
+}
 
+fm_pr_github_read_record_with_gh() {  # <host> <owner> <repo> <number>
+  local host=$1 owner=$2 repo=$3 number=$4 fields
+
+  # The live head and body are read in the same query as the state, because
+  # readiness registration and the merge preflight decide whether the body's
+  # pipeline attestation still names the head the pull request holds, and a
+  # recorded pr_head= can itself be stale.
   # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
   if ! fields=$(GH_HOST=$host gh api graphql \
-    -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged}}}' \
+    -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged headRefOid body}}}' \
     -F "owner=$owner" -F "repo=$repo" -F "number=$number" \
-    --jq '.data.repository.pullRequest | "state=" + (.state // ""), "merged=" + (.merged | tostring)' \
+    --jq '.data.repository.pullRequest | "state=" + (.state // ""), "merged=" + (.merged | tostring), "head=" + (.headRefOid // ""), ("body=" + (.body // ""))' \
     2>/dev/null) || [ -z "$fields" ]; then
     return 1
   fi
-  while IFS= read -r line; do
-    total=$((total + 1))
-    case "$line" in
-      state=*) state=${line#state=} ;;
-      merged=*) merged=${line#merged=} ;;
-      *) continue ;;
-    esac
-    named=$((named + 1))
-  done <<FIELDS
-$fields
-FIELDS
-  if [ "$named" -ne 2 ] || [ "$total" -ne 2 ] || [ -z "$state" ] \
-    || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
-    return 1
-  fi
-
-  # Consumed by bin/fm-crew-state.sh passed_pr_detail.
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_STATE=$state
-  # Consumed by bin/fm-crew-state.sh passed_pr_detail.
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_MERGED=$merged
+  # The parser also stores the head and body the readiness and merge guards
+  # bind: a passed pipeline record is never claimed at a head the body disagrees
+  # with, and an empty head or body reads as unbound rather than as agreement.
+  fm_pr_record_fields_parse "$fields"
 }
 
 fm_pr_github_read_record_with_gh_axi() {  # <host> <owner> <repo> <number>
   local host=$1 owner=$2 repo=$3 number=$4 output state
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
+  # The gh-axi view is a rendered record without a head or body field, so this
+  # read leaves both empty; its consumer reports that absence as unbound rather
+  # than claiming a green reading.
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_HEAD=
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_BODY=
   if ! output=$(GH_HOST=$host gh-axi pr view "$number" --repo "$owner/$repo" 2>/dev/null); then
     return 1
   fi
@@ -1247,11 +1316,7 @@ github_read_required_producers() {  # <head>
 # a merge, squash, or merge-train commit, which is what lets bin/fm-teardown.sh
 # prove a squash-merged or merge-train-merged copy landed).
 fm_pr_gitlab_read_record() {  # <host> <path> <number>
-  local host=$1 path=$2 number=$3 project_url json fields line
-  local total=0 named=0 state='' merged='' head=''
-  FM_PR_RECORD_STATE=
-  FM_PR_RECORD_MERGED=
-  FM_PR_RECORD_HEAD=
+  local host=$1 path=$2 number=$3 project_url json fields
   command -v glab >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
   project_url="https://$host/$path"
@@ -1264,38 +1329,15 @@ fm_pr_gitlab_read_record() {  # <host> <path> <number>
       if type == "object" and (.state | type == "string") and .state != "" then
         "state=" + .state,
         "merged=" + (if .state == "merged" then "true" else "false" end),
-        "head=" + (if (.sha | type) == "string" then .sha else "" end)
+        "head=" + (if (.sha | type) == "string" then .sha else "" end),
+        "body=" + (if (.description | type) == "string" then .description else "" end)
       else
         error("invalid merge request state")
       end' 2>/dev/null); then
     return 1
   fi
-  while IFS= read -r line; do
-    total=$((total + 1))
-    case "$line" in
-      state=*) state=${line#state=} ;;
-      merged=*) merged=${line#merged=} ;;
-      head=*) head=${line#head=} ;;
-      *) continue ;;
-    esac
-    named=$((named + 1))
-  done <<FIELDS
-$fields
-FIELDS
-  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
-    || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
-    return 1
-  fi
-
-  # Consumed by bin/fm-crew-state.sh passed_pr_detail.
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_STATE=$state
   # Consumed by bin/fm-crew-state.sh passed_pr_detail and bin/fm-teardown.sh.
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_MERGED=$merged
-  # Consumed by bin/fm-teardown.sh pr_is_merged; empty when the forge omitted it.
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_HEAD=$head
+  fm_pr_record_fields_parse "$fields"
 }
 
 # tea addresses a repo by slug only and takes the host from a named login, so
@@ -1335,11 +1377,7 @@ fm_pr_forgejo_login() {  # <host>
 # only a record whose state, merged, and head.sha fields all have the expected
 # types is accepted; anything else returns 1 for an honest unknown.
 fm_pr_forgejo_read_record() {  # <host> <path> <number>
-  local host=$1 path=$2 number=$3 login json fields line
-  local total=0 named=0 state='' merged='' head=''
-  FM_PR_RECORD_STATE=
-  FM_PR_RECORD_MERGED=
-  FM_PR_RECORD_HEAD=
+  local host=$1 path=$2 number=$3 login json fields
   command -v jq >/dev/null 2>&1 || return 1
   case "$number" in
     ''|*[!0-9]*) return 1 ;;
@@ -1356,38 +1394,15 @@ fm_pr_forgejo_read_record() {  # <host> <path> <number>
       then
         "state=" + .state,
         "merged=" + (.merged | tostring),
-        "head=" + .head.sha
+        "head=" + .head.sha,
+        "body=" + (if (.body | type) == "string" then .body else "" end)
       else
         error("invalid pull request record")
       end' 2>/dev/null); then
     return 1
   fi
-  while IFS= read -r line; do
-    total=$((total + 1))
-    case "$line" in
-      state=*) state=${line#state=} ;;
-      merged=*) merged=${line#merged=} ;;
-      head=*) head=${line#head=} ;;
-      *) continue ;;
-    esac
-    named=$((named + 1))
-  done <<FIELDS
-$fields
-FIELDS
-  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
-    || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
-    return 1
-  fi
-
-  # Consumed by bin/fm-crew-state.sh passed_pr_detail.
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_STATE=$state
   # Consumed by bin/fm-crew-state.sh passed_pr_detail and bin/fm-teardown.sh.
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_MERGED=$merged
-  # Consumed by bin/fm-teardown.sh pr_is_merged.
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_HEAD=$head
+  fm_pr_record_fields_parse "$fields"
 }
 
 # gerrit-axi resolves its server from the current directory's origin remote
