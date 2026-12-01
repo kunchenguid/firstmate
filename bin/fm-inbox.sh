@@ -588,37 +588,39 @@ next_reply_seq() {
 }
 
 cmd_reply() {
-  local json=0 id="" body path staging seq from_stdin=0
+  local json=0 id="" body path staging seq from_stdin=0 literal=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
       -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
-      --) shift; break ;;
+      --) literal=1; shift; break ;;
       --*) die "unknown option for reply: $1" ;;
       *) break ;;
     esac
   done
   id=${1:-}
   [ -n "$id" ] || die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)"
-  case "$id" in
-    -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
-    --*) die "unknown option for reply: $id" ;;
-  esac
+  if [ "$literal" -eq 0 ]; then
+    case "$id" in
+      -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
+      --*) die "unknown option for reply: $id" ;;
+    esac
+  fi
   shift
   if [ "$#" -eq 0 ]; then
     die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)"
   fi
-  case "$1" in
-    -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
-  esac
-  if [ "$1" = "-" ]; then
-    [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--json] <id> -"
-    from_stdin=1
-  elif [ "$1" = "--" ]; then
-    shift
-    [ "$#" -gt 0 ] || die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)"
-  else
+  if [ "$literal" -eq 0 ]; then
     case "$1" in
+      -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
+      -)
+        [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--json] <id> -"
+        from_stdin=1
+        ;;
+      --)
+        shift
+        [ "$#" -gt 0 ] || die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)"
+        ;;
       --*) die "unknown option for reply: $1" ;;
     esac
   fi
