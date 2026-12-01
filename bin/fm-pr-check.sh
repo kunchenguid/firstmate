@@ -389,9 +389,10 @@ case "$PROVIDER:$MODE" in
   *:no-mistakes|*:) DONE_LINE="done: PR $URL checks green" ;;
   *) DONE_LINE="done: PR $URL" ;;
 esac
-# A no-mistakes pull request is reported ready only when its live body's pipeline
-# attestation names the live head, because the repository's own required check
-# refuses a body stamped for any other head and can never pass at a moved one.
+# A GitHub no-mistakes pull request is reported ready only when its live body's
+# pipeline attestation names the live head, because the repository's own required
+# check refuses a body stamped for any other head and can never pass at a moved
+# one.
 # Registration is one of that guard's call sites (bin/fm-dod-lib.sh owns it): a
 # refused body is refused here exactly as the named-head gate refuses, and an
 # unbound reading is its own distinct refusal, never a ready line. The scan
@@ -409,6 +410,9 @@ esac
 # the ready line stays withheld for it, because an unbound readiness is never
 # reported ready even when the merge it serves is authorized.
 ATTENDED_UNVERIFIED=0
+# Readiness registration is GitHub-only by design: only GitHub has the required
+# check this home mirrors, and the GitLab and Forgejo merge preflights stay
+# refused-only.
 if [ "$PROVIDER" = github ] && fm_pr_nm_attestation_applies "$META"; then
   ATTESTATION_RC=0
   fm_dod_nm_attestation_binds "$PR_HEAD" "$PR_BODY" || ATTESTATION_RC=$?
