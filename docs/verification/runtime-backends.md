@@ -3956,6 +3956,21 @@ ok - hc liveness: grok grok 1.0.41 (4220f3b224a6) [stable] classifies alive in h
 
 Teardown swept the session's serve/hold daemons plus the harness processes they held, and the fleet-state tripwire confirmed the recorded real-core file metadata inventory unchanged.
 
+### Relaunch
+
+On 2026-12-01, the real-core smoke ran on Linux aarch64 with hc 0.1.14 and a stand-in worker in a private lab.
+
+```sh
+bin/fm-install-hc.sh "$scratch/bin"
+FM_HC_BIN="$scratch/bin/herdr-core" bin/fm-test-run.sh tests/fm-backend-hc-smoke.test.sh
+```
+
+```text
+ok - hc smoke: relaunch input executes with stale TUI keyboard modes
+ok - hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place
+ok - hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout
+```
+
 ### Runtime auto-detection (Herdr app signals)
 
 Measured on 2026-11-01 inside a `bin/fm-hc-lab.sh` session (`fm-hclab-s3det-*`, hc 0.1.14) and against herdr-app 0.1.11 source plus its release binary, never against a running user app or core:

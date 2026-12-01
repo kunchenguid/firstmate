@@ -106,10 +106,23 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
 
+## Relaunch
+
+Run `bin/fm-control.sh <task-id> relaunch --note <progress>` after the old worker has stopped.
+Both that command and `bin/fm-spawn.sh <task-id> --relaunch` require Python 3 and check the recorded core's socket, terminal labels, and local process table.
+An idle shell keeps its terminal address.
+A finished terminal gets a new address in the same core.
+Both paths reuse the recorded worktree and preserve its branch, commits, and uncommitted changes.
+
+A surviving process in the terminal's session or carrying the worker's launch identity blocks relaunch.
+An unavailable core, a missing terminal record, or an unreadable process check also blocks relaunch.
+Relaunch sends no stop command.
+It clears the idle shell's input line immediately before submitting the staged launch script as raw bytes, so leftover terminal keyboard modes cannot corrupt the command.
+
 ## Limits
 
 - `hc send` always presses Enter, so hc cannot type without submitting.
-  `bin/fm-spawn.sh` pastes and submits the spawn launch line with `hc send` and consumes the Enter that follows it.
+  A fresh spawn submits its launch line with `hc send` and consumes the Enter that follows it.
 - Submitting a message uses one bounded `hc send --wait`.
   A started turn or a still-working wait confirms it natively; otherwise the adapter falls back to the composer screen, with Enter retries only for a proven pending composer.
   A blocked terminal (exit 9) returns `unknown` without typing or retrying and is never forced.

@@ -41,6 +41,21 @@ export FM_HC_BIN=$HC_BIN
 . "$ROOT/tests/hc-test-safety.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-backend-hc-smoke)
+mkdir -p "$TMP_ROOT/fakebin" "$TMP_ROOT/agent"
+STANDIN=$(fm_agent_standin "$TMP_ROOT/standin") || fail "no agent stand-in survives a foreign name here"
+cp "$STANDIN" "$TMP_ROOT/agent/codex"
+cat > "$TMP_ROOT/fakebin/codex" <<EOF
+#!/bin/sh
+case "\${1:-}" in
+  --version) echo 'codex-cli 0.155.1'; exit 0 ;;
+  --help) echo '--disable'; exit 0 ;;
+esac
+[ -n "\${FM_TASK_ID:-}" ] && [ -n "\${FM_TASK_INBOX:-}" ] || exit 42
+printf '%s\n' "\$FM_TASK_ID" "\$HC_TERMINAL_ID" "\$PWD" > "\$PWD/launch-proof"
+exec '$TMP_ROOT/agent/codex' 60
+EOF
+chmod +x "$TMP_ROOT/fakebin/codex"
+export PATH="$TMP_ROOT/fakebin:$PATH"
 
 HC_TEST_SES=$("$ROOT/bin/fm-hc-lab.sh" name smoke)
 
@@ -76,7 +91,7 @@ FM_HOME_DIR=$TMP_ROOT/home
 WORK_DIR=$TMP_ROOT/work
 mkdir -p "$FM_HOME_DIR" "$WORK_DIR"
 WORK_DIR=$(cd "$WORK_DIR" && pwd -P)
-export FM_HOME=$FM_HOME_DIR FM_ROOT_OVERRIDE=$FM_HOME_DIR
+export FM_HOME=$FM_HOME_DIR FM_ROOT_OVERRIDE=$ROOT
 
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-backend.sh"
@@ -123,16 +138,125 @@ wait_for 10 sub_captured || fail "send_text_submit's text never reached the term
 pass "hc smoke: send_text_submit delivers through send --wait (verdict $verdict)"
 
 assert_equals "$(fm_backend_agent_state hc "$T")" dead "an idle shell is dead"
-STANDIN=$(fm_agent_standin "$TMP_ROOT/standin") || fail "no agent stand-in survives a foreign name here"
+assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")" idle \
+  "relaunch proves the idle shell through the recorded core and local process table"
+assert_equals "$(fm_backend_hc_relaunch_probe "$T" wrong-task "$FM_HOME_DIR")" foreign \
+  "matching process evidence cannot authorize another task's terminal"
+
+# Retain TUI keyboard modes in hc, and try the raw relaunch line in the shell.
+fm_backend_hc_send_text_line "$T" "printf '\\033[?2004h\\033[>1u'" "$LABEL" || fail "could not set TUI modes"
+# shellcheck disable=SC2016 # The lab shell expands the variable.
+assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR" 'printf "%s\n" "Raw-Line-$HC_TERMINAL_ID"')" submitted \
+  "relaunch submits literal bytes without paste wrappers or CSI-u Enter"
+raw_captured() { fm_backend_capture hc "$T" 50 "$LABEL" | grep -qx "Raw-Line-$ADDR"; }
+wait_for 10 raw_captured || fail "the staged input did not run in the lab terminal"
+pass "hc smoke: relaunch input executes with stale TUI keyboard modes"
+
+# A process in another session can still carry this task's identity.
+FM_TASK_ID=smoke1 sleep 30 &
+survivor=$!
+proof=$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")
+kill "$survivor" 2>/dev/null || true
+wait "$survivor" 2>/dev/null || true
+assert_equals "$proof" occupied "a process carrying the task identity prevents relaunch"
+assert_equals "$(FM_HC_SOCKET=/nonexistent/core.sock fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")" unreadable \
+  "an unavailable core cannot authorize relaunch"
+
 mkdir -p "$TMP_ROOT/bin/claude"
 cp "$STANDIN" "$TMP_ROOT/bin/claude/claude"
-fm_backend_hc_send_text_line "$T" "exec $TMP_ROOT/bin/claude/claude 600" "$LABEL" || fail "agent launch send failed"
+assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR" "exec $TMP_ROOT/bin/claude/claude 600")" submitted \
+  "raw relaunch input starts the harness"
 is_alive() { [ "$(fm_backend_agent_state hc "$T")" = alive ]; }
 wait_for 10 is_alive || fail "agent_state did not report the agent-named foreground (got $(fm_backend_agent_state hc "$T"))"
+assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")" occupied \
+  "the running harness prevents relaunch"
 pass "hc smoke: agent_state reads dead for a shell and alive for an agent-named foreground"
 
 fm_backend_kill hc "$T" || fail "kill failed"
 assert_equals "$(fm_backend_agent_state hc "$T")" missing "a closed terminal is missing"
 fm_backend_kill hc "$T" || fail "closing an already-closed terminal must be a silent success"
 pass "hc smoke: kill closes and removes the terminal"
+
+relaunch_fixture() {  # <id> <program...>
+  ID=$1; shift
+  PROJECT="$TMP_ROOT/project-$ID"
+  WT="$TMP_ROOT/work-$ID"
+  BRIEF="$FM_HOME_DIR/data/$ID/brief.md"
+  META="$FM_HOME_DIR/state/$ID.meta"
+  mkdir -p "${BRIEF%/*}" "${META%/*}" "$FM_HOME_DIR/projects" "$TMP_ROOT/user-home"
+  fm_git_init_commit "$PROJECT"
+  git clone --quiet "$PROJECT" "$WT" || fail "could not create fixture checkout"
+  WT=$(cd "$WT" && pwd -P)
+  git -C "$WT" checkout -qb "task-$ID" || fail "could not create fixture branch"
+  fm_git_identity
+  git -C "$WT" commit --allow-empty -qm 'Local unpublished work' || fail "could not create fixture commit"
+  HEAD_BEFORE=$(git -C "$WT" rev-parse HEAD)
+  printf 'preserved local edits\n' >> "$WT/README.md"
+  printf '# Task\n\nContinue existing work.\n' > "$BRIEF"
+  ADDR=$(fm_backend_hc_cli "$SES" run --bg --json --no-parent --no-notify --cwd "$WT" \
+    --label "firstmate.task=fm-$ID" --label "firstmate.home=$(fm_backend_hometag)" -- "$@" | jq -er .address) \
+    || fail "could not start the relaunch fixture"
+  T="$SES:$ADDR"
+  fm_write_meta "$META" "window=$T" "endpoint_task_id=$ID" "worktree=$WT" "project=$PROJECT" \
+    harness=codex kind=ship mode=local-only yolo=off "branch=task-$ID" backend=hc \
+    "hc_session=$SES" "hc_terminal=$ADDR"
+}
+
+run_relaunch() {  # <fm-control.sh|fm-spawn.sh> <args...>
+  local script=$1; shift
+  env -u FM_ROOT_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_DATA_OVERRIDE \
+    -u FM_PROJECTS_OVERRIDE FM_HOME="$FM_HOME_DIR" HOME="$TMP_ROOT/user-home" FM_SPAWN_NO_GUARD=1 \
+    FM_CONTROL_POLL=0.1 FM_CONTROL_LAUNCH_WAIT=10 "$ROOT/bin/$script" "$ID" "$@"
+}
+
+refuses_relaunch() {  # <unreadable|occupied>
+  local verdict=$1 out before
+  before=$(cat "$META")
+  if out=$(run_relaunch fm-control.sh relaunch --note 'Preserve working tree' 2>&1); then
+    fail "fm-control accepted an hc terminal with state $verdict"
+  fi
+  assert_contains "$out" "terminal reads '$verdict'" "fm-control names the refused state"
+  if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
+    fail "fm-spawn accepted an hc terminal with state $verdict"
+  fi
+  assert_contains "$out" "terminal reads '$verdict'" "fm-spawn names the refused state"
+  assert_equals "$(cat "$META")" "$before" "a refusal preserves the task record"
+  [ ! -e "$WT/launch-proof" ] || fail "a refusal launched a new worker"
+}
+
+prove_replacement() {
+  local endpoint=${1:-$ADDR}
+  launch_exists() { [ -s "$WT/launch-proof" ]; }
+  wait_for 10 launch_exists || fail "the replacement did not execute with its task environment"
+  assert_equals "$(cat "$WT/launch-proof")" "$ID"$'\n'"$endpoint"$'\n'"$WT" "replacement identity and cwd"
+  assert_equals "$(git -C "$WT" rev-parse HEAD)" "$HEAD_BEFORE" "relaunch keeps the unpublished commit"
+  assert_contains "$(cat "$WT/README.md")" 'preserved local edits' 'relaunch keeps uncommitted work'
+  assert_equals "$(fm_meta_get "$META" hc_terminal)" "$endpoint" "task record follows the replacement endpoint"
+}
+
+relaunch_fixture "hcidle-$$" /bin/sh
+idle_shell() { [ "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" = idle ]; }
+wait_for 10 idle_shell || fail "plain sh never became an idle relaunch target"
+FM_HC_SOCKET=/nonexistent/core.sock refuses_relaunch unreadable
+FM_TASK_ID=$ID sleep 30 &
+survivor=$!
+refuses_relaunch occupied
+kill -0 "$survivor" || fail "relaunch stopped the surviving worker process"
+kill "$survivor" && wait "$survivor" 2>/dev/null || true
+fm_backend_hc_send_text_line "$T" "printf '\\033[?2004h\\033[>1u'" "fm-$ID" || fail "could not seed stale TUI modes"
+out=$(run_relaunch fm-control.sh relaunch --note 'Continue from the local commit' 2>&1) || fail "$out"
+assert_contains "$out" "relaunched $ID" "fm-control verified the running replacement"
+prove_replacement
+pass "hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place"
+
+relaunch_fixture "hcfinished-$$" /bin/sh -c 'exit 0'
+terminal_finished() { [ "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" = finished ]; }
+wait_for 10 terminal_finished || fail "the terminal did not prove it was finished"
+out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
+replacement=$(fm_meta_get "$META" hc_terminal)
+[ "$replacement" != "$ADDR" ] || fail "a finished terminal should be rebound"
+prove_replacement "$replacement"
+assert_equals "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" occupied \
+  "finished terminal proof still sees surviving worker identity after rebinding"
+pass "hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout"
 echo FM_TEST_COMPLETE

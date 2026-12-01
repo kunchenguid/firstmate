@@ -199,6 +199,23 @@ fm_backend_hc_get() {  # <target>
   fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" get --json "$FM_BACKEND_HC_ADDRESS" 2>/dev/null
 }
 
+# Passive liveness is too weak to authorize relaunch. This check binds the
+# exact terminal and home and proves process absence before any launch input.
+fm_backend_hc_relaunch_probe() {  # <target> <task-id> <state-dir> [shell-line]
+  local sock state operation=probe
+  fm_backend_hc_parse_target "$1" || { printf 'unreadable\n'; return 0; }
+  state=$(cd "$3" && pwd -P) || { printf 'unreadable\n'; return 0; }
+  sock=$(HC_SESSION="$FM_BACKEND_HC_SESSION" fm_backend_detect_hc_core_sock)
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo 'error: hc relaunch needs python3 to verify the old worker and reach the shell without terminal key encoding' >&2
+    printf 'unreadable\n'
+    return 0
+  fi
+  [ "$#" -lt 4 ] || operation=submit
+  printf '%s' "${4-}" | python3 "$FM_BACKEND_LIB_DIR/fm-hc-relaunch.py" \
+    "$sock" "$FM_BACKEND_HC_ADDRESS" "$(fm_backend_hometag)" "$2" "$state/$2.inbox" "$operation"
+}
+
 # fm_backend_hc_endpoint_state: classify <target> against a fresh `hc get`.
 # Prints exactly one of: ready, finished, absent, foreign, unreadable. A
 # terminal is `foreign` when [expected-label] is given and its labels do not
@@ -283,13 +300,15 @@ fm_backend_hc_windows_host() {
 
 # fm_backend_hc_create_task: start a login shell terminal in <cwd> for
 # <window-label>, refusing a live duplicate in this home. Prints the address.
+# A finished-terminal relaunch passes its state directory so an idle shell
+# left by a previous attempt can be reused without closing it.
 # --no-parent and --outlive-parent keep the terminal independent of whichever
 # hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
 # into any parent. fm-spawn types bash into the terminal, so on a Windows host
 # the program is the host's /usr/bin/bash (Git Bash under Git for Windows) as a
 # login shell; elsewhere hc's default shell runs.
-fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
-  local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path
+fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [relaunch-state-dir]
+  local session=$1 label=$2 cwd=$3 relaunch_state=${4:-} home scoped dup out address bash_path
   local -a program=()
   if fm_backend_hc_windows_host; then
     bash_path=$(cygpath -w /usr/bin/bash 2>/dev/null) || bash_path=""
@@ -303,7 +322,13 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
   scoped=$(fm_backend_hc_scoped_label "$label")
   dup=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.task=$label" --label "firstmate.home=$home" 2>/dev/null) \
     || { echo "error: 'hc ls' failed for session '$session'; cannot create $label" >&2; return 1; }
-  if [ -n "$(printf '%s' "$dup" | jq -r '.terminals[]?.address' 2>/dev/null)" ]; then
+  dup=$(printf '%s' "$dup" | jq -r '.terminals[]?.address' 2>/dev/null) || return 1
+  if [ -n "$dup" ]; then
+    if [ -n "$relaunch_state" ] && fm_backend_hc_address_valid "$dup" &&
+      [ "$(fm_backend_hc_relaunch_probe "$session:$dup" "${label#fm-}" "$relaunch_state")" = idle ]; then
+      printf '%s\n' "$dup"
+      return 0
+    fi
     echo "error: hc terminal for $label already exists in session '$session'" >&2
     return 1
   fi

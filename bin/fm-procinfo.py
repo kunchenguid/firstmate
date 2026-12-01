@@ -110,13 +110,13 @@ def ppid_of(pid, offsets_verified):
     return struct.unpack_from("<i", buf, E_PPID_OFF)[0]
 
 
-def _procargs(pid):
-    """Return this pid's full argv via KERN_PROCARGS2, or None.
+def procargs_and_env(pid):
+    """Return (executable, argv, environment) via KERN_PROCARGS2, or None.
 
     Layout: int32 argc, exec path (NUL), NUL padding, argc NUL-terminated
     argv strings (argv[0] is the invoked name - the same fact
-    `ps -o comm=` reports), then NUL padding, then env strings we do not
-    need. Strings are collected positionally: an empty argv element is
+    `ps -o comm=` reports), then NUL padding and env strings. Strings are
+    collected positionally: an empty argv element is
     data, not padding, so the only skips allowed are the padding runs
     before argv[0]. Anything that stops short of exactly argc strings is
     an incomplete identity and returns None rather than a shifted or
@@ -128,19 +128,21 @@ def _procargs(pid):
     argc = struct.unpack_from("<i", buf, 0)[0]
     if argc <= 0 or argc > 4096:
         return None
-    strings = buf[4:].split(b"\0")
+    if not buf.endswith(b"\0"):
+        return None
+    strings = buf[4:-1].split(b"\0")
     if not strings or not strings[0]:
         return None
     argv = []
     collecting = False
-    for raw in strings[1:]:
+    for index, raw in enumerate(strings[1:], 1):
         if not collecting:
             if not raw:
                 continue  # padding between the exec path and argv[0]
             collecting = True
         argv.append(raw)
         if len(argv) == argc:
-            return argv
+            return strings[0], argv, strings[index + 1:]
     return None
 
 
@@ -166,7 +168,8 @@ def main():
     ppid = ppid_of(pid, verified)
     if ppid is None:
         return 1
-    argv = _procargs(pid)
+    procargs = procargs_and_env(pid)
+    argv = procargs[1] if procargs is not None else None
     if not argv or not argv[0]:
         # No argv means no identity. ps gets its comm/args from this
         # same region, so a process unreadable here is unreadable

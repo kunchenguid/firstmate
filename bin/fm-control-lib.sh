@@ -363,8 +363,8 @@ fm_control_backend_supports_key() {  # <backend> <key>
 # Whether <backend> has a recovery-grade agent-state classifier (its
 # state-verified answer). tmux, herdr, rex, and t3code implement
 # fm_backend_agent_state; zellij, orca, cmux, and paseo report `unverified`,
-# and tern's `tern process` and hc's `hc get` classifiers answer for display
-# but are not promoted, so no reading of theirs can prove an agent stopped.
+# and tern's `tern process` and hc's `hc get` classifiers answer for display.
+# The hc adapter owns its separate, read-only relaunch proof.
 # The control plane refuses a stop-proving verb there instead of reporting an
 # unprovable transition as success.
 fm_control_backend_state_verified() {  # <backend>
