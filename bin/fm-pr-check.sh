@@ -405,8 +405,8 @@ esac
 # fail-closed read: this decision never falls back to a recorded pr_head= or the
 # worker copy's HEAD, and the scan reads the body again later.
 # Readiness registration is GitHub-only by design: only GitHub has the required
-# check this home mirrors, and the GitLab and Forgejo merge preflights stay
-# refused-only.
+# check this home mirrors, and the GitLab and Forgejo merge preflights are
+# unchanged.
 if [ "$PROVIDER" = github ] && fm_pr_nm_attestation_applies "$META"; then
   ATTESTATION_RC=0
   fm_dod_nm_attestation_binds "$PR_HEAD" "$PR_BODY" || ATTESTATION_RC=$?

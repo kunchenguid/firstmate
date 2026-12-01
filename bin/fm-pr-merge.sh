@@ -101,7 +101,8 @@
 # A pipeline-managed no-mistakes lane refuses the update before touching the
 # branch: its body can attest only the head the pipeline pushed, and a forge-side
 # update moves the head without re-stamping it, so only a fresh
-# "git push no-mistakes" on the new head can make that lane ready again.
+# "git push no-mistakes" on the new head can make that lane ready again. A
+# pr=manual lane writes its own body and remains allowed to update.
 # A supplied --expected-head remains pinned through the update: the source
 # branch may advance under explicit consent, but merging that new head needs
 # a new authorized request naming it as the expected head.
@@ -149,11 +150,8 @@
 # live at merge time rather than taken from recorded metadata: the merge request
 # is open, detailed_merge_status is mergeable, has_conflicts is false,
 # blocking_discussions_resolved is true, and the head pipeline succeeded at the
-# exact current head commit. For a lane whose pipeline writes the merge request
-# description, a record that names another head refuses as well; an absent or
-# unreadable one is disclosed and left to the forge's own check, which
-# bin/fm-dod-lib.sh's comparison never replaces. Every failing condition is
-# reported, not just the first. An attended --allow-no-pipeline, for a repository that deliberately
+# exact current head commit. Every failing condition is reported, not just the
+# first. An attended --allow-no-pipeline, for a repository that deliberately
 # runs no merge request pipeline, waives only the pipeline condition and only
 # when GitLab reports head_pipeline as present and null: a failed, running,
 # canceled, or stale pipeline still refuses, every other condition still
@@ -171,10 +169,8 @@
 # true, and the combined commit status at the exact current head, read across
 # every status page, is success (an unconfigured status, reported as "none",
 # refuses rather than being treated as nothing to check, the same reading
-# GitLab's null head_pipeline gets above). For a lane whose pipeline writes the
-# pull request description, a record that names another head refuses as well;
-# an absent or unreadable one is disclosed and left to the forge's own check.
-# Every failing condition is reported, not just the first. tea exposes no head-
+# GitLab's null head_pipeline gets above). Every
+# failing condition is reported, not just the first. tea exposes no head-
 # binding flag on its own merge subcommand, so the verified head is instead
 # passed as head_commit_id to a direct call against Forgejo/Gitea's REST API
 # (through "tea api"), which rejects a mismatched value with "head out of
@@ -233,7 +229,7 @@
 # --remove-source-branch) are refused by default; --attended-override, parsed
 # before the optional -- separator, re-enables those forge flags for an
 # explicit captain instruction and never skips the live green check, the
-# head-binding guard, the away-record read, or a captain hold.
+# GitHub head-binding guard, the away-record read, or a captain hold.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
@@ -773,7 +769,7 @@ note_expected_head() {
 }
 
 gitlab_verify_mergeable() {
-  local json fields line pipeline_waived gitlab_description attestation_rc
+  local json fields line pipeline_waived
   local total=0 named=0 refusals=''
   local state='' detail='' conflicts='' discussions=''
   local live_head='' pipeline_sha='' pipeline_status='' pipeline_absent='' async_configured=''
@@ -870,29 +866,6 @@ FIELDS
 "
   fi
 
-  # The description's pipeline record is refused-only on this forge: a record
-  # naming another head refuses the merge, while an absent, unreadable, or
-  # malformed one changes nothing and is disclosed, because the forge's own
-  # check - not this home - is what enforces a record there. The description is
-  # read on its own, never through the counted field list above, whose
-  # every-field-once rule a multi-line description would break.
-  if fm_pr_nm_attestation_applies "$META"; then
-    gitlab_description=$(printf '%s' "$json" \
-      | jq -r 'if type == "object" then ((.description // "") | tostring) else "" end' 2>/dev/null || true)
-    attestation_rc=0
-    fm_dod_nm_attestation_binds "$live_head" "$gitlab_description" || attestation_rc=$?
-    case "$attestation_rc" in
-      1)
-        refusals="$refusals  - the pipeline record in this merge request description attests $FM_DOD_NM_ATTESTATION_HEAD, not the live head $live_head
-"
-        ;;
-      2)
-        printf 'notice: this home cannot bind the head of %s to a pipeline record (%s), so only the forge'"'"'s own check enforces it\n' \
-          "$URL" "$FM_DOD_NM_ATTESTATION_DETAIL" >&2
-        ;;
-    esac
-  fi
-
   note_expected_head "$live_head"
   if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
     refusals="$refusals$FM_PR_EXPECTED_HEAD_REFUSAL
@@ -927,7 +900,7 @@ FIELDS
 # GitHub and GitLab this never sets an async/queued signal: every accepted
 # Forgejo merge here is immediate. Shares FM_PR_MERGE_HEAD, declared above.
 forgejo_verify_mergeable() {
-  local pr_json status_json fields line forgejo_description attestation_rc
+  local pr_json status_json fields line
   local total=0 named=0 refusals=''
   local state='' mergeable='' draft='' live_head='' ci_state='' page_state='' page_count='' page=1
 
@@ -1034,27 +1007,6 @@ FIELDS
   [ "$ci_state" = success ] \
     || refusals="$refusals  - the combined commit status is \"$ci_state\", not success
 "
-
-  # Same refused-only reading as the GitLab path: a record naming another head
-  # refuses, and anything else is disclosed rather than enforced here. The
-  # description is extracted on its own so the counted field list above keeps
-  # its every-field-once contract.
-  if fm_pr_nm_attestation_applies "$META"; then
-    forgejo_description=$(printf '%s' "$pr_json" \
-      | jq -r 'if type == "object" then ((.body // "") | tostring) else "" end' 2>/dev/null || true)
-    attestation_rc=0
-    fm_dod_nm_attestation_binds "$live_head" "$forgejo_description" || attestation_rc=$?
-    case "$attestation_rc" in
-      1)
-        refusals="$refusals  - the pipeline record in this pull request description attests $FM_DOD_NM_ATTESTATION_HEAD, not the live head $live_head
-"
-        ;;
-      2)
-        printf 'notice: this home cannot bind the head of %s to a pipeline record (%s), so only the forge'"'"'s own check enforces it\n' \
-          "$URL" "$FM_DOD_NM_ATTESTATION_DETAIL" >&2
-        ;;
-    esac
-  fi
 
   note_expected_head "$live_head"
   if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
