@@ -37,12 +37,12 @@ It says nothing about whether the resulting brief, project, or delivery mode is 
 ## Shipped mechanism
 
 `bin/fm-subagent-pretool-check.sh` is the shipped layer.
-It classifies the tool NAME by shape rather than against a fixed list.
+It classifies the tool NAME by shape, with an exact read-only subtype exception for Claude's `Agent` tool.
 The tracked Claude PreToolUse matcher is `.*`, so every Claude tool name reaches the script and the script is the single owner of classification.
 A stem-enumerating matcher would reintroduce the fail-open-by-enumeration problem this guard exists to solve, because any future tool name outside the matcher would be silently missed before the script could inspect it.
 A tool is delegation-shaped when its normalized lowercase name contains a stem listed in `DELEGATION_STEMS` in `bin/fm-subagent-pretool-check.sh`, the authoritative classification owner.
 
-Three exclusions keep the shape test from producing false positives.
+Four exclusions keep the shape test from producing false positives.
 
 - A name beginning `mcp__` is never classified.
   An MCP server chooses its own tool names, a task or agent noun there is common, and it has no bearing on fleet dispatch.
@@ -55,11 +55,13 @@ Three exclusions keep the shape test from producing false positives.
   That list has no executor: it spawns no agent, allocates no worktree, registers no schedule, and starts nothing that could outlive the session or escape a firstmate guard.
   So it is not the "work, agent, schedule, or isolated workspace that firstmate would not know about" the guard exists to stop, and the stem match on `task` is a false positive rather than a policy.
   The cost of the false positive was concrete: the primary could not track its own plan, and the deny text told it to run `bin/fm-brief.sh` and `bin/fm-spawn.sh` to create a todo entry.
+- In `--claude` mode, a stdin call to `Agent` may use two read-only helpers. `Explore` searches project files and `web-fetch` reads web pages.
+  The hook matches `tool_input.subagent_type` exactly, including case. Other types (including `general-purpose`), missing types, and name-only `--tool Agent` calls are denied in a primary home.
 
-Both exclusion lists match the whole normalized name, never a substring, so neither can widen by accident: `TaskCreateAgent` and `RemoteTaskCreate` stay denied.
+The observe-only and plan-only lists match the whole normalized tool name. `TaskCreateAgent` and `RemoteTaskCreate` stay denied.
 Folding the two lists together would be the drift risk, because the observe-or-stop rationale is not true of a tool that writes.
 
-The shipped guard fires on every delegation-shaped name that reaches it, including future names that no deny list knows about yet.
+Outside these exclusions, the shipped guard fires on every delegation-shaped name that reaches it, including future names that no deny list knows about yet.
 That future-name behavior is the reason the tracked matcher must match all tools and let the script filter.
 
 ## Recommended Local Claude Deny List
@@ -70,8 +72,6 @@ Claude primaries should add this deny list in untracked per-home local settings,
 {
   "permissions": {
     "deny": [
-      "Task",
-      "Agent",
       "Workflow",
       "RemoteTrigger",
       "Monitor",
@@ -95,7 +95,7 @@ A denied name is removed from the model's schema entirely.
 The model is never offered the tool, so there is no call to intercept, no matcher to get wrong, no fail-open path, and no dependence on the model's cooperation.
 This is removal, not interception, and it is strictly stronger than any hook.
 
-This list is recommended local hardening because it closes the known Claude surface before the hook is needed.
+The list leaves `Agent` available so the hook can classify calls by subtype.
 It is not tracked for two reasons.
 
 - It is Claude-only, so it can never be the harness-agnostic shipped fix.
@@ -123,8 +123,7 @@ That is not what this machine shows.
 A five-way A/B with a control, each run in its own directory to rule out settings caching, found that `Task` and `Agent` each independently remove the tool, and that a nonsense name leaves it present.
 The full evidence is in the validation record below.
 
-Pinning both names in the recommended local deny list is correct regardless of which build is running.
-It costs one line and removes the failure mode where a rename or a rollback silently reopens the surface.
+To use the read-only helpers with an existing local deny list, remove both `Task` and `Agent` from that list. Either entry hides the tool before the hook sees it.
 
 ## Scope
 
@@ -300,7 +299,7 @@ This distinction matters when reading the next result: a tool absent from a plai
 ### Local deny-list hardening
 
 Run in a scratch firstmate-shaped project containing `AGENTS.md`, `state/`, a full copy of `bin/`, and a Claude settings file containing the local deny list exactly as recommended on that date, which was the 18-name form that still included `TaskCreate` and `TaskUpdate`.
-The result validates that local deny list rather than tracked repo state, and the recommendation above has since dropped those two session-local todo tools.
+The recommendation above has since dropped the two session-local todo tools and both deny keys for `Agent`.
 Asking for deferred entries explicitly returned:
 
 ```text
@@ -359,6 +358,7 @@ The live consequence is confirmed by the shipped-guard result above: Claude hono
 
 `tests/fm-subagent-pretool-check.test.sh` owns the acceptance matrix and is registered in the `pure-contract-unit` family in `bin/fm-test-run.sh`.
 It covers the tracked Claude settings boundary that forbids a `permissions` key; the match-all Claude hook registration; denial of every work-creating delegation tool by shape; denial of hypothetical future tool names that appear on no list; the observe-or-stop, plan-only, and MCP exclusions; the exactness of the plan-only exclusion against six near-miss names a substring or shorter-stem widening would release; the scout-present and scout-absent message variants; the escape hatch including its fail-closed values; inertness in a linked task worktree and in a non-firstmate repo; in-scope enforcement for a marked secondmate home; both stdin transports; the empty-stdout requirement; fail-open transport behavior; and the preserved `Bash` seatbelts and `Stop` guard.
+It also covers the read-only Claude Agent subtype exception, including exact matching and continued denial of other types, missing types, and other delegation tools.
 
 Run:
 
