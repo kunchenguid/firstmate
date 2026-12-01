@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restore an opted-in Linux home's Claude primary in an explicit Herdr session.
 # Usage: fm-primary-boot.sh <absolute-home> <herdr-session>
-# Internal pane entry: fm-primary-boot.sh --pane <absolute-home> <herdr-session>
+# Internal pane entry: fm-primary-boot.sh --pane <absolute-home>
 # Install a private copy under <home>/config/monitoring-autostart/launch.sh.
 # Run from a user oneshot service with KillMode=process and TimeoutStartSec=360.
 # A live primary is an immediate successful stand-down, before any Herdr call.
@@ -14,26 +14,36 @@
 # with a fresh beat. Registered checks remain owned by that normal watcher.
 set -eu
 
+[ "$#" -eq 2 ] || {
+  printf 'usage: %s <absolute-home> <herdr-session>\n       %s --pane <absolute-home>\n' "$0" "$0" >&2
+  exit 2
+}
 pane_mode=0
-if [ "${1:-}" = --pane ]; then pane_mode=1; shift; fi
-[ "$#" -eq 2 ] || { echo "usage: $0 [--pane] <absolute-home> <herdr-session>" >&2; exit 2; }
+if [ "$1" = --pane ]; then
+  pane_mode=1
+  shift
+else
+  session=$2
+  [[ "$session" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || { echo 'invalid Herdr session' >&2; exit 2; }
+fi
 case "$1" in /*) ;; *) echo 'home must be absolute' >&2; exit 2 ;; esac
-[[ "$2" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || { echo 'invalid Herdr session' >&2; exit 2; }
-export FM_HOME="$1"
-session=$2
+FM_HOME=$(cd -P -- "$1" && pwd -P)
+export FM_HOME
 FM_ROOT=$FM_HOME
 STATE="$FM_HOME/state"
 private="$FM_HOME/config/monitoring-autostart"
 self="$private/launch.sh"
 unset FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE
-unset FM_TASK_ID FM_TASK_INBOX
+unset FM_TASK_ID FM_TASK_INBOX FM_BACKEND
 if [ "$pane_mode" = 0 ]; then
   unset HERDR_SOCKET_PATH HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID
 fi
 # shellcheck source=bin/fm-primary-scope-lib.sh
 . "$FM_HOME/bin/fm-primary-scope-lib.sh"
 fm_primary_scope_matches "$FM_HOME" "$STATE" || { echo 'not a primary home' >&2; exit 1; }
-[ "$(cat "$FM_HOME/config/backend")" = herdr ] || { echo 'home backend must be herdr' >&2; exit 1; }
+# shellcheck source=bin/fm-backend.sh
+. "$FM_HOME/bin/fm-backend.sh"
+[ "$(fm_backend_explicit_name)" = herdr ] || { echo 'home backend must be herdr' >&2; exit 1; }
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$FM_HOME/bin/fm-session-lock-lib.sh"
 
@@ -56,7 +66,14 @@ fi
 
 mkdir -p "$private"
 exec 9>"$private/activation.lock"
-flock -n 9 || { echo 'stand-down: boot activation already running'; exit 0; }
+flock -n -E 75 9 || {
+  status=$?
+  if [ "$status" -eq 75 ]; then
+    echo 'stand-down: boot activation already running'
+    exit 0
+  fi
+  exit "$status"
+}
 stand_down_or_refuse
 boot_id=$(cat /proc/sys/kernel/random/boot_id)
 if [ -f "$private/attempt" ] && [ "$(head -n 1 "$private/attempt")" = "$boot_id" ]; then
@@ -74,7 +91,7 @@ created=$(fm_backend_herdr_cli "$session" workspace create --cwd "$FM_HOME" \
   --label firstmate-boot --env "FM_HOME=$FM_HOME" --no-focus)
 pane=$(printf '%s' "$created" | jq -er '.result.root_pane.pane_id')
 printf 'pane=%s\n' "$pane" >> "$private/attempt"
-printf -v launch '%q --pane %q %q' "$self" "$FM_HOME" "$session"
+printf -v launch '%q --pane %q' "$self" "$FM_HOME"
 fm_backend_herdr_cli "$session" pane run "$pane" "$launch" >/dev/null
 
 # shellcheck source=bin/fm-wake-lib.sh
@@ -82,7 +99,7 @@ fm_backend_herdr_cli "$session" pane run "$pane" "$launch" >/dev/null
 for _ in $(seq 1 300); do
   fm_session_lock_inspect "$STATE"
   if [ "$FM_LOCK_INSPECT_STATE" = held ] && \
-    fm_watcher_healthy "$STATE" "$FM_HOME/bin/fm-watch.sh" 60 "$FM_HOME"; then
+    fm_watcher_healthy "$STATE" "${FM_HOME%/}/bin/fm-watch.sh" 60 "$FM_HOME"; then
     beat=$(stat -c %Y "$STATE/.last-watcher-beat")
     printf 'primary=%s\nwatcher=%s\nfirst_observed_beat_epoch=%s\nready_at=%s\n' \
       "$FM_LOCK_INSPECT_PID" "$FM_WATCHER_HEALTHY_PID" "$beat" "$(date -Is)" >> "$private/attempt"

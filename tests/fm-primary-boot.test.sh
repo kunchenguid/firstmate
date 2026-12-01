@@ -31,7 +31,7 @@ cleanup() {
   fm_test_cleanup
 }
 trap cleanup EXIT
-run_boot() { bash "$ROOT/bin/fm-primary-boot.sh" "$FIXTURE" isolated-test; }
+run_boot() { bash "$ROOT/bin/fm-primary-boot.sh" "${1:-$FIXTURE}" isolated-test; }
 
 printf 'malformed\n' > "$FIXTURE/state/.lock"
 if run_boot > "$TMP_ROOT/out" 2>&1; then fail 'malformed lock accepted'; fi
@@ -55,8 +55,9 @@ mkfifo "$TMP_ROOT/hold"
 "$TMP_ROOT/bin/claude" -c 'read -r _ < "$1"' _ "$TMP_ROOT/hold" &
 holder=$!
 printf '%s\n' "$holder" > "$FIXTURE/state/.lock"
-run_boot > "$TMP_ROOT/out"
-assert_contains "$(cat "$TMP_ROOT/out")" "stand-down: primary pid=$holder"
+printf '\n \t herdr \t\n tmux\n' > "$FIXTURE/config/backend"
+FM_BACKEND=tmux run_boot "$FIXTURE///" > "$TMP_ROOT/out"
+assert_equals "$(cat "$TMP_ROOT/out")" "stand-down: primary pid=$holder already owns $FIXTURE"
 assert_equals "$(cat "$FIXTURE/state/.lock")" "$holder"
 assert_absent "$BOOT_TEST_HERDR_CALLS"
 assert_absent "$FIXTURE/config/monitoring-autostart/attempt"
@@ -73,8 +74,40 @@ flock -u 8
 exec 8>&-
 pass 'concurrent activation stands down'
 
+printf '#!/usr/bin/env bash\nexit 71\n' > "$TMP_ROOT/bin/flock"
+chmod +x "$TMP_ROOT/bin/flock"
+if run_boot > "$TMP_ROOT/out" 2>&1; then
+  fail 'lock tool failure reported success'
+else
+  assert_equals "$?" 71
+fi
+assert_absent "$BOOT_TEST_HERDR_CALLS"
+assert_absent "$FIXTURE/config/monitoring-autostart/attempt"
+rm "$TMP_ROOT/bin/flock"
+pass 'activation lock tool failure propagates before launch'
+
 cat /proc/sys/kernel/random/boot_id > "$FIXTURE/config/monitoring-autostart/attempt"
 if run_boot > "$TMP_ROOT/out" 2>&1; then fail 'same-boot attempt repeated'; fi
 assert_contains "$(cat "$TMP_ROOT/out")" 'this boot already attempted'
 assert_absent "$BOOT_TEST_HERDR_CALLS"
 pass 'ambiguous same-boot attempt refuses another endpoint'
+
+rm "$TMP_ROOT/bin/claude"
+cat > "$TMP_ROOT/bin/claude" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$PWD" "$FM_HOME" "${FM_BACKEND-unset}"
+SH
+chmod +x "$TMP_ROOT/bin/claude"
+FM_BACKEND=tmux bash "$ROOT/bin/fm-primary-boot.sh" --pane "$FIXTURE///" > "$TMP_ROOT/out"
+assert_equals "$(cat "$TMP_ROOT/out")" "$(printf '%s\n' "$FIXTURE" "$FIXTURE" unset)"
+if bash "$ROOT/bin/fm-primary-boot.sh" --pane "$FIXTURE" isolated-test > "$TMP_ROOT/out" 2>&1; then
+  fail 'pane entry accepted a session argument'
+fi
+assert_absent "$BOOT_TEST_HERDR_CALLS"
+pass 'pane entry starts Claude with only the normalized home and its backend config'
+
+printf 'tmux\nherdr\n' > "$FIXTURE/config/backend"
+if FM_BACKEND=herdr run_boot > "$TMP_ROOT/out" 2>&1; then fail 'ambient Herdr backend overrode home config'; fi
+assert_contains "$(cat "$TMP_ROOT/out")" 'home backend must be herdr'
+assert_absent "$BOOT_TEST_HERDR_CALLS"
+pass 'home backend admission requires the first explicit config value'
