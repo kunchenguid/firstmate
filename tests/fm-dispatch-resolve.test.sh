@@ -284,6 +284,96 @@ run_on_path() {
 KEY='test-key-9f1c2d3e-never-on-argv'
 code='' out='' err=''
 
+# --- credit pools: a balance-only provider ranks from its whole pool ---------
+# rule_4's spendPriority winner is cursor (0.7597). Venice reports no quota rows
+# and only a DIEM credits window, but a dollar pool: 2 usd + 1 diem + 3.25
+# bundled + 2 earned = 8.25. The second provider starts without a balance.
+jq '.providers += [
+  { provider: "venice", windows: [{ id: "diem", kind: "credits", remainingCredits: 1, creditUnit: "DIEM" }],
+    credits: { remaining: 2, unit: "usd",
+      venice: { scope: "key", usd: 2, diem: 1, bundledUsd: 3.25, earnedUsd: 2 },
+      balances: [{ remaining: 2, unit: "usd" }, { remaining: 1, unit: "diem" }, { remaining: 100, unit: "credits" }] },
+    state: { status: "fresh" }, quotaSemantics: { status: "unknown", effectiveAvailability: [], unresolvedWindowIds: ["diem"] } },
+  { provider: "deepseek", windows: [], state: { status: "fresh" },
+    quotaSemantics: { status: "unknown", effectiveAvailability: [] } }]' "$QUOTA" > "$TMP_ROOT/credit-quota.json"
+VENICE_PROFILE='{"harness":"opencode","provider":"venice","model":"venice/sample-model"}'
+DEEPSEEK_PROFILE='{"harness":"opencode","provider":"deepseek","model":"deepseek/sample-model"}'
+VENICE_CHOICE="  profile: --harness 'opencode' --model 'venice/sample-model'"
+CURSOR_CHOICE="  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'"
+credit_run() {  # <rules jq filter> [<quota jq filter>]
+  jq --argjson venice "$VENICE_PROFILE" --argjson deepseek "$DEEPSEEK_PROFILE" "$1" "$BASE_RULES" > "$RULES"
+  jq "${2:-.}" "$TMP_ROOT/credit-quota.json" > "$TMP_ROOT/credit-case-quota.json"
+  reset_log
+  TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$TMP_ROOT/credit-case-quota.json" run code out err "$BRIEF" --project pager
+}
+write_response "$RESPONSE" rule_4 0.9
+
+# shellcheck disable=SC2016 # jq programs and literal dollar amounts, not shell expansion
+{
+credit_run '.rules[3].use += [$venice]'
+expect_code 0 "$code" "credit pool above floor exits 0"
+assert_contains "$out" '  status: clear' "credit pool above floor resolves clear"
+assert_contains "$out" "$VENICE_CHOICE" "a credit pool above its floor wins over a ranked subscription candidate"
+assert_contains "$out" 'candidate: opencode:venice/sample-model  provider=venice  pool=$8.25 (825 credits)  credit_floor=$5.00  -> eligible, credit pool above floor: ranks ahead of subscription candidates' "the pool is the whole Venice balance, not the day's DIEM"
+assert_contains "$out" 'candidate: cursor:cursor-grok-4.6-medium  provider=cursor  scope=all_models  remaining=91%  spendPriority=0.7597' "subscription evidence still prints beside the credit pool"
+pass "credit pool: Venice above the floor wins over the spendPriority leader"
+
+credit_run '.rules[3].use += [$venice]' '(.providers[] | select(.provider == "venice").credits.venice) |= (.usd = 2 | .diem = 1.5 | .bundledUsd = 1 | .earnedUsd = 0)'
+assert_contains "$out" '  status: clear' "credit pool below floor still resolves among the rest"
+assert_contains "$out" "$CURSOR_CHOICE" "a credit pool below its floor falls back to the spendPriority leader"
+assert_contains "$out" 'candidate: opencode:venice/sample-model  provider=venice  pool=$4.50 (450 credits)  credit_floor=$5.00  -> not eligible: credit pool $4.50 at or below floor $5.00' "a pool below the floor is ineligible with its reason"
+credit_run '.rules[3].use += [$venice]' '(.providers[] | select(.provider == "venice").credits.venice) |= (.usd = 3 | .diem = 1 | .bundledUsd = 1 | .earnedUsd = 0)'
+assert_contains "$out" 'not eligible: credit pool $5.00 at or below floor $5.00' "a pool exactly at the floor is ineligible"
+pass "credit pool: at or below the floor is not eligible"
+
+credit_run '.credit_floor_usd = 40 | .rules[3].use += [$venice]'
+assert_contains "$out" "$CURSOR_CHOICE" "a top-level credit_floor_usd above the pool keeps the subscription leader"
+assert_contains "$out" 'credit_floor=$40.00  -> not eligible: credit pool $8.25 at or below floor $40.00' "the top-level floor applies"
+credit_run '.credit_floor_usd = 40 | .rules[3].use += [$venice + {credit_floor_usd: 6}]'
+assert_contains "$out" "$VENICE_CHOICE" "a profile credit_floor_usd wins over the top-level floor"
+assert_contains "$out" 'credit_floor=$6.00  -> eligible, credit pool above floor' "the profile floor is shown"
+pass "credit pool: credit_floor_usd per profile, then top level, then 5"
+
+credit_run '.rules[3].use += [$deepseek]'
+assert_contains "$out" "$CURSOR_CHOICE" "a provider with no balance cannot win"
+assert_contains "$out" 'candidate: opencode:deepseek/sample-model  provider=deepseek  -> eligible, unranked: provider deepseek unmeasured (unknown): disclosed uncertainty' "a provider with no balance stays unranked as before"
+credit_run '.rules[3].use += [$deepseek]' '(.providers[] | select(.provider == "deepseek")) |= (.credits = {remaining: 80, unit: "cny"})'
+assert_contains "$out" 'candidate: opencode:deepseek/sample-model  provider=deepseek  -> eligible, unranked: provider deepseek unmeasured (unknown): disclosed uncertainty' "a balance with no usd wallet stays unranked"
+credit_run '.rules[3].use += [$venice]' '(.providers[] | select(.provider == "venice").windows) += [{id: "weekly", kind: "weekly", percentRemaining: 50}]'
+assert_contains "$out" "$CURSOR_CHOICE" "a provider with a non-credit window is not a credit pool"
+pass "credit pool: no usd balance, or a non-credit window, stays unranked as before"
+
+credit_run '.rules[3].use += [$deepseek, $venice]' '(.providers[] | select(.provider == "deepseek")) |= (.credits = {remaining: 12, unit: "usd"})'
+assert_contains "$out" "  profile: --harness 'opencode' --model 'deepseek/sample-model'" "several credit pools above the floor keep declared order"
+assert_contains "$out" 'candidate: opencode:deepseek/sample-model  provider=deepseek  pool=$12.00 (1200 credits)' "a usd wallet is the pool for a non-Venice provider"
+credit_run '.rules[3].use += [$venice, $deepseek]' '(.providers[] | select(.provider == "deepseek")) |= (.credits = {remaining: 12, unit: "usd"})'
+assert_contains "$out" "$VENICE_CHOICE" "declared order, not pool size, picks among credit pools"
+pass "credit pool: several pools above the floor resolve in declared order"
+
+credit_run '.rules[3].use += [$deepseek]' '(.providers[] | select(.provider == "deepseek")).credits =
+  {remaining: 2, unit: "usd", balances: [{unit:"usd", remaining:2}, {unit:"usd", remaining:4}, {unit:"cny", remaining:20}]}'
+assert_contains "$out" 'pool=$6.00 (600 credits)' "USD entries are summed without counting the primary wallet twice"
+assert_contains "$out" "  profile: --harness 'opencode' --model 'deepseek/sample-model'" "separate USD balances together clear the floor"
+
+for scope in '{quota_scope: "weekly"}' '{floor: {scope: "weekly", min_percent: 10}}'; do
+  credit_run ".rules[3].use += [\$venice + $scope]"
+  assert_contains "$out" "$CURSOR_CHOICE" "credit cannot bypass the declared quota constraint $scope"
+done
+credit_run '.preferred_provider = "cursor" | .rules[3].use += [$venice]'
+assert_contains "$out" "$CURSOR_CHOICE" "an eligible preferred family wins before the credit-pool ranking"
+pass "credit pool: USD wallets, quota constraints and provider preference"
+
+
+for bad in '.credit_floor_usd = "5"' '.credit_floor_usd = -1' '.rules[3].use += [$venice + {credit_floor_usd: null}]' '.default[0].credit_floor_usd = "x"'; do
+  credit_run "$bad"
+  expect_code 2 "$code" "malformed credit_floor_usd exits 2: $bad"
+  assert_contains "$err" 'credit_floor_usd must be a number of at least 0 when present' "malformed credit_floor_usd is named: $bad"
+done
+pass "credit pool: a malformed credit_floor_usd is a configuration error"
+}
+cp "$BASE_RULES" "$RULES"
+write_response "$RESPONSE" rule_4 0.9
+
 # --- preferred family: public resolution across accounts of one family -----
 test_preferred_provider() (
   local scenario=$1 expected="--harness 'pi' --model 'openai-codex/gpt-6-astra'"

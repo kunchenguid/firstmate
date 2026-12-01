@@ -2155,6 +2155,7 @@ This section is the single owner of the canonical schema and its per-field seman
 {
   "preferred_provider": "<optional quota-axi provider family to spend first>",
   "shared_quota": false,
+  "credit_floor_usd": 5,
   "rules": [
     {
       "when": "<natural-language condition describing a kind of task>",
@@ -2162,7 +2163,7 @@ This section is the single owner of the canonical schema and its per-field seman
       "min_confidence": 0.85,
       "floor": { "scope": "<quota-axi scope>", "min_percent": 20, "provider": "<quota-axi provider>" },
       "use": [
-        { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max|ultra, optional>", "provider": "<optional quota-axi provider>", "quota_scope": "<optional quota-axi scope>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 } }
+        { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max|ultra, optional>", "provider": "<optional quota-axi provider>", "quota_scope": "<optional quota-axi scope>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 }, "credit_floor_usd": 5 }
       ],
       "why": "<optional rationale that helps firstmate choose>"
     }
@@ -2184,6 +2185,7 @@ This section is the single owner of the canonical schema and its per-field seman
 | Profile `model` and `effort`; rule `why` | Optional. |
 | Top-level `preferred_provider` | Optional provider-family preference, applied after eligibility checks under `quota-array-dispatch`. |
 | Top-level `shared_quota` | Optional; see "Shared-quota opt-out" below. |
+| Top-level and profile `credit_floor_usd` | Optional; see "Credit-pool floor" below. |
 
 **Preferred provider**
 
@@ -2202,6 +2204,16 @@ With it set, typed dispatch resolution makes no `quota-axi` call, applies no quo
 Firstmate's own `quota-array-dispatch` intake honors the same declaration.
 Without the setting, or with `"shared_quota": false`, behavior is unchanged.
 The declared value must be a boolean; anything else is an actionable configuration error reported like any other malformed rule.
+
+**Credit-pool floor**
+
+A profile with no `floor` or `quota_scope` can use a credit pool when its matched account row has no effective quota rows, has only credit windows or no windows, and reports a dollar balance.
+For Venice, add the available `credits.venice` amounts in `usd`, `diem`, `bundledUsd`, and `earnedUsd`.
+For other providers, sum the USD entries in `credits.balances`, or use the top-level USD wallet in `credits.remaining` when no USD entries are present.
+Use each balance once.
+The optional `credit_floor_usd` is a nonnegative number in dollars, taken from the profile first, then the top level, and otherwise defaulting to 5.
+A balance at or below that floor makes the profile ineligible.
+The [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority) owns how eligible credit pools rank.
 
 **Fields applied only by typed resolution**
 
@@ -2354,7 +2366,7 @@ After the answer, code applies all remaining checks and ranking:
 - Each candidate's `provider`, `quota_scope`, and `floor`.
 - Every applicable account-wide and model/product row from one `quota-axi --json` snapshot.
 - The optional `preferred_provider` restriction under the [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority).
-- The numeric `spendPriority` argmax within that candidate pool, using each candidate's limiting row.
+- The first eligible credit pool within that family restriction, otherwise the highest numeric `spendPriority` using each candidate's limiting row.
 - With the home's `shared_quota: true` declaration ("Crew dispatch profiles"), the quota snapshot, floors, runway gates, and `spendPriority` argmax are skipped entirely; resolution is the matched rule's declared profile order (`preferred_provider` still narrows the pool; declared order then picks within it).
 
 The resolver prints its preferred-family decision while retaining evidence for every candidate.

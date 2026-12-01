@@ -61,6 +61,13 @@
 #   family restriction before spendPriority ranks the remaining candidates.
 #   An eligible but wholly unrankable preferred family escalates rather than
 #   authorizing another family.
+#   Credit pools: a candidate whose provider row has no quota rows and only
+#   credit-kind windows, but reports a dollar balance (Venice: credits.venice
+#   usd + diem + bundledUsd + earnedUsd; otherwise its usd balance), ranks from
+#   that whole balance: above its credit_floor_usd (profile, else top-level,
+#   else 5) it wins ahead of every spendPriority candidate, first in declared
+#   order among credit pools; at or below the floor it is not eligible. A
+#   provider with no dollar balance stays eligible but unranked as before.
 #   The model never sees quota, catalogs, approvals, preferred_provider,
 #   confidence floors, `why`, or `use`. With no rules, it returns a non-clear
 #   result so firstmate keeps using the existing intake.
@@ -97,6 +104,7 @@
 #     reason: <why the status is not clear>
 #     preferred_provider: <family and preference or fallback decision, when applied>
 #     candidate: <harness>:<model> provider=.. scope=.. remaining=..% spendPriority=.. runway=.. -> eligible | eligible, unranked: <reason> | not eligible: <reason>
+#        (a credit pool: <harness>:<model> provider=.. pool=$<usd> (<n> credits) credit_floor=$<usd> -> eligible, credit pool above floor: ranks ahead of subscription candidates | not eligible: <reason>)
 #        (with the shared-quota opt-out: <harness>:<model> provider=.. -> eligible (quota ranking off: home declares a single shared quota))
 #     profile: --harness <h> [--model <m>] [--effort <e>]     (status clear only)
 #   Task record: for <data>/<id>/brief.md, where <data> is FM_DATA_OVERRIDE,
@@ -395,6 +403,7 @@ rules_err=$(jq -r --argjson verified_harnesses "$VERIFIED_HARNESSES" --arg provi
         then (provider_id($f.provider) | not)
         else ($f | has("provider"))
         end);
+  def bad_credit_floor: type == "object" and has("credit_floor_usd") and ((.credit_floor_usd | type) != "number" or .credit_floor_usd < 0);
   def profile_bad($p):
     ($p | type) != "object"
     or (($p.harness | type) != "string") or (($p.harness | length) == 0)
@@ -417,6 +426,8 @@ rules_err=$(jq -r --argjson verified_harnesses "$VERIFIED_HARNESSES" --arg provi
   elif any((.rules // [])[]; has("select") and .select != "quota-balanced") then
     "unknown select: " + ([.rules[] | select(has("select") and .select != "quota-balanced") | .select] | unique | join(", "))
   elif has("shared_quota") and (.shared_quota | type) != "boolean" then "shared_quota must be true or false when present"
+  elif bad_credit_floor then "credit_floor_usd must be a number of at least 0 when present"
+  elif any(((.rules // [])[] | profiles(.use)[]), profiles(.default // null)[]; bad_credit_floor) then "each profile credit_floor_usd must be a number of at least 0 when present"
   elif any((.rules // [])[]; has("floor") and floor_bad(.floor; true)) then "rule floor needs scope, min_percent 0..100, and provider matching ^[a-z0-9]+(-[a-z0-9]+)*\\z"
   elif any((.rules // [])[] | profiles(.use)[]; type == "object" and has("quota_scope") and ((.quota_scope | type) != "string" or (.quota_scope | length) == 0)) then "each use profile quota_scope must be a non-empty string when present"
   elif any((.rules // [])[] | profiles(.use)[]; profile_bad(.)) then "each use profile needs harness; model, effort, and floor must be well formed, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\\z when present"
@@ -670,6 +681,22 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     end;
   def evidence($rows):
     $rows | map({scope, status, pct: (.effectivePercentRemaining // null), runway: (.runway.status // null), spendPriority: (.selection.spendPriority // null)});
+  # A credit pool: a provider with no quota rows and only credit-kind windows
+  # that reports a dollar balance. Venice is its whole pool (usd + diem +
+  # bundled + earned); any other provider is its usd wallet. null otherwise.
+  def credit_pool_usd($row):
+    $row.credits as $cr |
+    if ($cr | type) != "object" or ($row.quotaSemantics.effectiveAvailability | length) > 0
+        or any(($row.windows // [])[]?; .kind? != "credits") then null
+    elif $row.provider == "venice" and ($cr.venice | type) == "object" then
+      [$cr.venice | (.usd, .diem, .bundledUsd, .earnedUsd) | numbers] | add
+    else
+      ([$cr.balances[]? | select(.unit? == "usd") | .remaining | numbers] | add)
+      // (if $cr.unit == "usd" and ($cr.remaining | type) == "number" then $cr.remaining else null end)
+    end;
+  def money: (. * 100 | round) as $cents | ($cents | if . < 0 then -. else . end) as $abs |
+    (if $cents < 0 then "-" else "" end) + ($abs / 100 | floor | tostring) + "." +
+    (($abs % 100) | tostring | if length < 2 then "0" + . else . end);
   def evaluate($c):
     (provider_of($c)) as $p | (lane_of($c)) as $lane |
     if $sq then
@@ -683,6 +710,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     else
       (applicable($p; $lane; ($c.model // ""); ($c.quota_scope // null))) as $rows |
       (evidence($rows)) as $bounds |
+      credit_pool_usd(prov($p; $lane)) as $usd |
       (floor_state($c.floor; $p; $lane)) as $profile_floor_state |
       if any($rows[]; (.runway.status // "") == "exhausted_now") then
         ($rows | map(select((.runway.status // "") == "exhausted_now")) | first) as $bad |
@@ -696,6 +724,12 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
           .effectivePercentRemaining < $c.floor.min_percent
         )] | first) as $floor_row |
         {profile: $c, provider: $p, bounds: $bounds, scope: ($floor_row.scope // $c.floor.scope), pct: ($floor_row.effectivePercentRemaining // null), runway: ($floor_row.runway.status // null), eligible: false, reason: "profile floor \($c.floor.scope) below \($c.floor.min_percent)%"}
+      elif $c.floor == null and $c.quota_scope == null and $usd != null then
+        ($c.credit_floor_usd // $cfg.credit_floor_usd // 5) as $credit_floor |
+        {profile: $c, provider: $p, credit: true, pool_usd: $usd, credit_floor_usd: $credit_floor,
+         pool_text: "pool=$\($usd | money) (\($usd * 100 | round) credits)  credit_floor=$\($credit_floor | money)"}
+        + (if $usd > $credit_floor then {eligible: true, reason: "ok"}
+           else {eligible: false, reason: "credit pool $\($usd | money) at or below floor $\($credit_floor | money)"} end)
       elif (measured($p; $lane) | not) then
         ($rows | first) as $row |
         {profile: $c, provider: $p, bounds: $bounds, scope: ($row.scope // null), pct: ($row.effectivePercentRemaining // null), runway: ($row.runway.status // null), eligible: true, unranked: true, unknown: true, reason: "provider \($p) unmeasured (\(prov($p; $lane).quotaSemantics.status))"}
@@ -790,8 +824,11 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
         (if ($preferred | length) > 0 then " in preferred provider \($cfg.preferred_provider); uncertainty does not authorize fallback" else "" end)),
       note: $sel.note, candidates: $cands}
     else
-      (if $sq then ($elig | first) else ($elig | max_by(.spendPriority)) end) as $best |
-      (if $sq then 1 else ([$elig[] | select(.spendPriority == $best.spendPriority)] | length) end) as $ties |
+      # A credit pool above its floor ranks ahead of every spendPriority
+      # candidate; several credit pools keep their declared order.
+      ([$elig[] | select(.credit // false)]) as $credit |
+      (if $sq then ($elig | first) elif ($credit | length) > 0 then ($credit | first) else ($elig | max_by(.spendPriority)) end) as $best |
+      (if $sq or ($credit | length) > 0 then 1 else ([$elig[] | select(.spendPriority == $best.spendPriority)] | length) end) as $ties |
       if $ties > 1 then $ev + {status: "escalate", reason: "genuine spendPriority tie", note: $sel.note, candidates: $cands}
       else $ev + {status: "clear", note: $sel.note, candidates: $cands, chosen: $best}
         + (if ($unranked | length) > 0 then
@@ -819,7 +856,8 @@ TEXT=$(jq -r '
       + (if .provider then "  provider=\(.provider | flat)" else "" end)
       + (if .scope then "  scope=\(.scope | flat)  remaining=\(show(.pct))%  spendPriority=\(show(.spendPriority))  runway=\(show(.runway))" else "" end)
       + (if (.bounds // [] | length) > 1 then "  bounds=" + ([.bounds[] | "\(.scope | flat):\(show(.pct))%/\((.runway // .status) | flat)"] | join(",")) else "" end)
-      + "  -> " + (if .unranked then "eligible, unranked: \(.reason | flat): disclosed uncertainty" elif .sq then "eligible (quota ranking off: home declares a single shared quota)" elif .eligible then "eligible" else "not eligible: \(.reason | flat)" end)),
+      + (if .credit then "  \(.pool_text | flat)" else "" end)
+      + "  -> " + (if .unranked then "eligible, unranked: \(.reason | flat): disclosed uncertainty" elif .sq then "eligible (quota ranking off: home declares a single shared quota)" elif .credit and .eligible then "eligible, credit pool above floor: ranks ahead of subscription candidates" elif .eligible then "eligible" else "not eligible: \(.reason | flat)" end)),
   (if .chosen then "  profile: --harness \(.chosen.profile.harness | shell_arg)"
       + (if .chosen.profile.model then " --model \(.chosen.profile.model | shell_arg)" else "" end)
       + (if .chosen.profile.effort then " --effort \(.chosen.profile.effort | shell_arg)" else "" end) else empty end)' <<<"$RESULT") || emit_error "output rendering failed"

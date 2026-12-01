@@ -1629,6 +1629,8 @@ unsupported cursor effort is flagged^{"rules":[{"when":"cursor work","use":{"har
 array use with quota-balanced is accepted^{"rules":[{"when":"big feature","use":[{"harness":"claude","model":"claude-sonnet-5","effort":"high"},{"harness":"codex","model":"gpt-5.5","effort":"high"}],"select":"quota-balanced"}]}^empty^
 top-level shared_quota true is accepted^{"shared_quota":true,"rules":[{"when":"big feature","use":{"harness":"claude"}}]}^empty^
 top-level shared_quota false is accepted^{"shared_quota":false,"rules":[{"when":"big feature","use":{"harness":"claude"}}]}^empty^
+negative credit floor is flagged^{"credit_floor_usd":-1,"default":{"harness":"codex"}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - credit_floor_usd must be a number of at least 0 when present
+invalid profile credit floor is flagged^{"default":{"harness":"codex","credit_floor_usd":"5"}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - each profile credit_floor_usd must be a number of at least 0 when present
 non-boolean shared_quota is flagged^{"shared_quota":"yes","rules":[{"when":"big feature","use":{"harness":"claude"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - shared_quota must be true or false when present
 array use without select is accepted^{"rules":[{"when":"big feature","use":[{"harness":"claude"},{"harness":"codex"}]}]}^empty^
 one-element array use is accepted^{"rules":[{"when":"focused feature","use":[{"harness":"claude"}]}]}^empty^

@@ -1230,6 +1230,7 @@ crew_dispatch_validate() {
           then (provider_id($f.provider) | not)
           else ($f | has("provider"))
           end);
+    def bad_credit_floor: type == "object" and has("credit_floor_usd") and ((.credit_floor_usd | type) != "number" or .credit_floor_usd < 0);
     def malformed_profile_floors($items):
       ($items | any(has("floor") and floor_bad(.floor; false)));
     def malformed_quota_scopes($items):
@@ -1263,6 +1264,8 @@ crew_dispatch_validate() {
     elif [(.rules // [])[]? | select(has("select") and ((.select? | type) != "string" or (.select | length) == 0))] | length > 0 then "select must be a non-empty string"
     elif [(.rules // [])[]? | .select? // empty | select(. != "quota-balanced")] | length > 0 then
       "unknown select: " + ([ (.rules // [])[]? | .select? // empty | select(. != "quota-balanced") ] | unique | join(", "))
+    elif bad_credit_floor then "credit_floor_usd must be a number of at least 0 when present"
+    elif any(configured_profiles[]; bad_credit_floor) then "each profile credit_floor_usd must be a number of at least 0 when present"
     elif has("shared_quota") and (.shared_quota | type) != "boolean" then "shared_quota must be true or false when present"
     elif has("default") and ((.default | type) != "object" and (.default | type) != "array") then "default must be a profile object or non-empty profile array"
     elif has("default") and ((.default | type) == "array" and (.default | length) == 0) then "default needs at least one profile"
