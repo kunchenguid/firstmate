@@ -944,7 +944,7 @@ This never touches a secondmate home's own pool, a slot leased by another task, 
 
 ## Park on review
 
-The optional local, gitignored `config/park-on-review` presence flag opts this home into stopping the idle agent of a ship lane whose PR or merge request only awaits human review.
+The optional local, gitignored `config/park-on-review` presence flag opts this home into parking a ship lane whose PR or merge request only awaits human review, stopping its idle agent or accepting one positively proven stopped.
 `config/auto-land` opts into merge-time cleanup of unparked ship lanes.
 Either flag also lets `bin/fm-teardown.sh` accept a merged GitLab merge request, including a squash or merge-train merge, as landed work when the merge request's head contains the lane's work; with neither flag, teardown does not read GitLab merge requests.
 Both flags are home-local and not inherited by secondmate homes.
@@ -1258,6 +1258,17 @@ Captain-held transfers are not affected.
 With the flag absent, every recheck wakes as before.
 The flag is a home-local supervision-noise preference and is not inherited by secondmate homes.
 `bin/fm-watch.sh`'s `handle_paused_stale` owns the exact condition.
+
+## Silent done stale panes (config/done-stale-silent)
+
+The optional local, gitignored `config/done-stale-silent` presence flag opts this home into a default-off quiet form of the watcher's stale handling for finished workers.
+With it present, a stale pane queues no wake when the task's latest status event is `done:` and its steering inbox holds no unhandled message, so a finished worker idling while its PR waits on an outside reviewer, or a pane left as a bare shell by a machine restart, stops waking firstmate on every pane change.
+An unhandled steering message keeps the wake, and the steering-inbox doorbell and its own stale reasons are unchanged.
+The same condition suppresses away-mode stale hand-offs and retained wedge timers, including over-age busy panes.
+
+With the flag absent, this preference reads neither status nor inbox, and stale handling is unchanged.
+The flag is a home-local supervision-noise preference and is not inherited by secondmate homes.
+`bin/fm-watch.sh`'s `done_stale_silent` owns the exact condition.
 
 ## Open-decision reminders (config/open-decision-reminders)
 

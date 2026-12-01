@@ -497,6 +497,106 @@ SH
   pass "an instruction or a new turn arriving after the preflight refuses the park before the agent is stopped"
 }
 
+# A lane whose agent a machine restart killed: the window survives holding a
+# bare <foreground> process (zsh by default), no busy record is left, and crew
+# state reads unknown because it will not trust the log over a dead endpoint.
+make_stopped_world() {  # <name> [foreground]
+  local w ps_bin
+  ps_bin=$(command -v ps)
+  w=$(make_world "$1" "$GH_URL")
+  rm -f "$w/state/lane.busy-state"
+  : > "$w/agent.alive"
+  cat > "$w/fakebin/ps" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" -t ttysfake "*) echo "1 1 1 ${2:-zsh}"; exit 0 ;; esac
+exec "$ps_bin" "\$@"
+SH
+  chmod +x "$w/fakebin/ps"
+  printf 'state: unknown · source: pane · harness state unavailable (unknown missing)\n' > "$w/crew-state"
+  gh_fixture "$w/gh.1.json"
+  printf '%s\n' "$w"
+}
+
+test_park_accepts_an_agent_proven_stopped() {
+  local w head out rc=0
+  w=$(make_stopped_world park-stopped)
+  head=$(cat "$w/head")
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "stopped: exit $rc: $out"
+  case "$out" in "parked lane: PR $GH_URL clean at ${head:0:12}; agent stopped") ;; *) fail "stopped: output $out" ;; esac
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "stopped: expected exactly one control exit, got $(cat "$w/control.log")"
+  grep -qx "head=$head" "$w/state/lane.review-park" || fail "stopped: record lacks the parked head"
+  ! grep -q '^pending=' "$w/state/lane.review-park" || fail "stopped: record still pending"
+  tail -1 "$w/state/lane.status" | grep -q "^paused \[at=[0-9]*\]: parked on review: PR $GH_URL" \
+    || fail "stopped: no declared wait in the status log: $(tail -1 "$w/state/lane.status")"
+
+  # A busy record the restart left mid-turn does not outweigh the stop proof.
+  w=$(make_stopped_world park-stopped-stale-busy)
+  printf 'v1 gen=gen1 seq=9 state=busy source=claude-hook event=UserPromptSubmit ts=%s\n' "$(date +%s)" > "$w/state/lane.busy-state"
+  printf 'paused [at=2]: waiting on the code owner review\n' >> "$w/state/lane.status"
+  rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "stopped-stale-busy: exit $rc: $out"
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "stopped-stale-busy: expected one control exit, got $(cat "$w/control.log")"
+  pass "park accepts a finished worker whose agent is proven stopped, even over a stale busy record, and stops it through control exit"
+}
+
+expect_park_refused() {  # <world> <label> <reason-substring>
+  local out rc=0
+  rm -f "$1/gh.count"
+  out=$(run_park "$1" park lane 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "$2: park succeeded: $out"
+  case "$out" in *"$3"*) ;; *) fail "$2: refusal does not name '$3': $out" ;; esac
+  [ ! -e "$1/control.log" ] || fail "$2: the agent was stopped: $(cat "$1/control.log")"
+  [ ! -e "$1/state/lane.review-park" ] || fail "$2: a park record was left behind"
+}
+
+test_park_refuses_a_live_or_unproven_agent() {
+  local w
+  # A live agent mid-turn still refuses, naming both verdicts.
+  w=$(make_stopped_world park-live-busy claude)
+  printf 'v1 gen=gen1 seq=9 state=busy source=claude-hook event=UserPromptSubmit ts=%s\n' "$(date +%s)" > "$w/state/lane.busy-state"
+  expect_park_refused "$w" live-busy "the agent is not idle (busy claude-hook) and not proven stopped (alive)"
+
+  # A live agent with no busy record is not idle and not stopped.
+  w=$(make_stopped_world park-live-unknown claude)
+  expect_park_refused "$w" live-unknown "not proven stopped (alive)"
+
+  # An unattributable foreground process is ambiguous, never a stop.
+  w=$(make_stopped_world park-ambiguous vim)
+  expect_park_refused "$w" ambiguous "not proven stopped (unclassified)"
+
+  # A tmux window absent from this seat cannot be proven gone.
+  w=$(make_stopped_world park-unproven)
+  rm -f "$w/agent.alive"
+  expect_park_refused "$w" unproven "not proven stopped (unproven)"
+  pass "a live busy, live unrecorded, ambiguous, or unprovably absent agent still refuses to park without any lifecycle call"
+}
+
+test_park_refuses_a_stopped_agent_that_has_not_finished() {
+  local w
+  # The log's current declaration is not a ready report.
+  w=$(make_stopped_world park-stopped-working)
+  printf 'working [at=2]: addressing the review\n' >> "$w/state/lane.status"
+  expect_park_refused "$w" stopped-working "the worker has not finished at a ready report"
+
+  # A blocker raised after the done report is not a ready report either.
+  w=$(make_stopped_world park-stopped-blocked)
+  printf 'blocked [at=2]: the review asks for a design change\n' >> "$w/state/lane.status"
+  expect_park_refused "$w" stopped-blocked "the worker has not finished at a ready report"
+
+  # A run still working the branch outranks the log.
+  w=$(make_stopped_world park-stopped-run-working)
+  printf 'state: working · source: run-step · validating (fixing)\n' > "$w/crew-state"
+  expect_park_refused "$w" stopped-run-working "the worker has not finished at a ready report"
+
+  # An unread instruction refuses before the agent is even classified.
+  w=$(make_stopped_world park-stopped-inbox)
+  mkdir -p "$w/state/lane.inbox"
+  printf 'schema=fm-task-inbox.v1\n--\nanswer the review\n' > "$w/state/lane.inbox/001.msg"
+  expect_park_refused "$w" stopped-inbox "an instruction is waiting in the steering inbox"
+  pass "a stopped agent still refuses to park without a ready report, under a working run, or with an unread instruction"
+}
+
 # Starts a park whose stop hangs and kills it outright in the middle of it.
 kill_park_during_stop() {  # <world>
   local w=$1 pid
@@ -1294,6 +1394,9 @@ fm_test_run \
   test_park_refuses_unsupported_backend_before_side_effects \
   test_park_refuses_when_head_moves_after_the_verdict \
   test_park_refuses_when_the_lane_is_steered_before_the_stop \
+  test_park_accepts_an_agent_proven_stopped \
+  test_park_refuses_a_live_or_unproven_agent \
+  test_park_refuses_a_stopped_agent_that_has_not_finished \
   test_park_serializes_final_check_with_inbox_delivery \
   test_park_does_not_hold_metadata_lock_through_control_exit \
   test_interrupted_park_reads_as_parking_and_the_tick_settles_it \

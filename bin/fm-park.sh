@@ -52,20 +52,23 @@
 # (state/<id>.check.sh); its backend can prove a stop and launch a replacement;
 # its local copy is clean with HEAD equal to the forge
 # head; bin/fm-crew-state.sh reads done or paused and the declared wait is not a
-# paused [wait=job] line (the worker's own running job); the agent is idle; the
-# steering inbox holds no unhandled message; and the gate is clean. It then
+# paused [wait=job] line (the worker's own running job); the agent is idle or
+# positively proven stopped by fm_control_agent_stop_proof in bin/fm-control-lib.sh;
+# the steering inbox holds no unhandled message; and the gate is clean. When
+# crew state reads unknown for a stopped agent, the log's current declaration
+# must be done or paused. A live non-idle or unproven agent still refuses. It then
 # durably leases a Treehouse slot to the task (treehouse lease, state-only, so a
 # later get never hands the copy out and prune never removes it even if the
 # endpoint shell dies; bin/fm-teardown.sh's treehouse return releases it),
 # evaluates the gate again with --expect-head immediately before the stop,
 # acquires the same inbox-delivery lock as fm-send, checks once more that the
-# agent is idle, the inbox empty and no job wait declared, writes
+# agent is idle or proven stopped, the inbox empty and no job wait declared, writes
 # state/<id>.review-park marked pending=1, stops the agent with
-# bin/fm-control.sh exit (endpoint, branch, PR, task record, brief, and copy all
-# stay), rewrites the record without pending once the stop is confirmed, and
+# bin/fm-control.sh exit (any surviving endpoint, branch, PR, task record, brief,
+# and copy all stay), rewrites the record without pending once the stop is confirmed, and
 # appends a declared paused: line to the task's status log (reported upward in a
 # secondmate home). A refusal before the pending record leaves no record and the
-# agent running; a lease already taken stays until teardown, which is harmless.
+# agent untouched; a lease already taken stays until teardown, which is harmless.
 # A pending record is watched, relaunches on feedback only once its stop is
 # confirmed, because a relaunch replaces the agent, and crew state reads it as
 # parking. Each tick promotes a pending record to parked once its agent is
@@ -275,16 +278,40 @@ job_wait_declared() {  # <id>
   status_is_job_wait "$(status_declared_wait_line "$tmp")"
 }
 
-# An idle agent with no instruction waiting for it and no declared wait for its
-# own running job; prints the refusal and returns 1 otherwise.
+# An idle or positively proven stopped agent with no instruction waiting for
+# it and no declared wait for its own running job. Sets AGENT_QUIET to idle or
+# stopped; prints the refusal and returns 1 otherwise.
+AGENT_QUIET=
 agent_quiet() {  # <id>
+  local meta proof
+  AGENT_QUIET=
   if job_wait_declared "$1"; then
     echo "the worker declared a wait for its own running job (paused [wait=job])"; return 1
   fi
   if find "$STATE/$1.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .; then
     echo "an instruction is waiting in the steering inbox"; return 1
   fi
-  agent_idle "$1" || { echo "the agent is not idle ($(fm_busy_classify_meta "$STATE/$1.meta" "$1" "$STATE" 2>/dev/null || echo unknown))"; return 1; }
+  if agent_idle "$1"; then AGENT_QUIET=idle; return 0; fi
+  meta="$STATE/$1.meta"
+  proof=$(fm_control_agent_stop_proof "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")" "$meta" 2>/dev/null) \
+    || proof=
+  case "${proof%%$'\t'*}" in dead|gone) AGENT_QUIET=stopped; return 0 ;; esac
+  echo "the agent is not idle ($(fm_busy_classify_meta "$meta" "$1" "$STATE" 2>/dev/null || echo unknown)) and not proven stopped (${proof%%$'\t'*})"
+  return 1
+}
+
+# A stopped agent's crew state reads unknown - fm-crew-state.sh will not trust
+# a status log over a dead endpoint - so its finished report is read from the
+# log's current declaration instead: done, or a declared paused wait.
+stopped_at_ready_report() {  # <id> <crew-line>
+  case "$2" in 'state: unknown '*) ;; *) return 1 ;; esac
+  # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
+  bash -c '. "$1/fm-classify-lib.sh"
+    case "$(status_line_verb "$(status_current_line "$2" ship)")" in
+      done|"${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}") exit 0 ;;
+    esac
+    exit 1' \
+    _ "$SCRIPT_DIR" "$STATE/$1.status" 2>/dev/null
 }
 
 task_id_ok() { [ -n "$1" ] && fm_pr_task_id_valid "$1"; }
@@ -591,7 +618,9 @@ park_preflight() {  # <id>
   crew=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE fm_run_timed "$secs" "$CREW_STATE_BIN" "$id" 2>/dev/null | head -1 || true)
   case "$crew" in
     'state: done '*|'state: paused '*) ;;
-    *) echo "the worker has not finished at a ready report (${crew:-crew state unreadable})"; return 1 ;;
+    *)
+      if [ "$AGENT_QUIET" = stopped ] && stopped_at_ready_report "$id" "$crew"; then return 0; fi
+      echo "the worker has not finished at a ready report (${crew:-crew state unreadable})"; return 1 ;;
   esac
 }
 

@@ -2,7 +2,10 @@
 # Firstmate watcher.
 # Classifies supervision wakes in bash. In normal mode it absorbs benign wakes
 # and keeps blocking; it queues and exits only for actionable wakes.
-# The no-verb signal and stale path is absorb-only-on-positive-evidence: a wake
+# Stale panes first pass the optional silent-done filter documented in
+# docs/configuration.md "Silent done stale panes"; the stale contract below
+# applies only to panes that filter does not absorb.
+# The no-verb signal and remaining stale path is absorb-only-on-positive-evidence: a wake
 # is absorbed only when the crew shows it is still working through an actively
 # running no-mistakes step or a backend busy signal. A home that opts in with
 # config/turnend-churn-absorb lets a bare turn-end also use bounded pane churn
@@ -2535,6 +2538,20 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
   printf '%s' "$declaration" > "$marker"
 }
 
+# 0 when config/done-stale-silent says a finished worker's stale pane hash
+# needs no wake: the task's latest status event is done and its steering inbox
+# holds no unhandled record, fire-and-forget included. An unread instruction
+# keeps the wake, and inbox_steer_check still owns its own stale reasons.
+done_stale_silent() {  # <task>
+  local task=$1 done_verb rec
+  [ -e "$CONFIG/done-stale-silent" ] || return 1
+  status_line_verb "$(last_status_line "$STATE/$task.status")" done_verb
+  [ "$done_verb" = "done" ] || return 1
+  for rec in "$(fm_task_inbox_dir "$STATE" "$task")"/*.msg; do
+    [ ! -e "$rec" ] || return 1
+  done
+}
+
 # Absorb a stale pane under a declared external-wait pause (paused:) or a
 # dead-agent captain-held transfer. Non-overdue waits re-surface every
 # PAUSE_RESURFACE_SECS; an overdue pause opens a keyed blocked decision and stays
@@ -4736,7 +4753,14 @@ EOF
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
     if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
-    if [ "$h" = "$prev" ]; then
+    if done_stale_silent "$task"; then
+      printf '%s' "$h" > "$hf"
+      echo 0 > "$cf"
+      printf '%s' "$h" > "$sf"
+      wedge_episode_end "$key" 0 1
+      clear_write_tracking "$key"
+      triage_log "absorbed stale (done with no unread instruction, config/done-stale-silent): $w"
+    elif [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"
       if [ "$n" -ge 2 ] && [ "$busy_now" -ne 0 ]; then
