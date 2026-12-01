@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# fm-merge-word.sh - land a pull request on the captain's recorded merge word
+# as soon as it re-tests green, without waiting for a new supervision turn.
+#
+# A captain's explicit merge word for one pull request is recorded first through
+# bin/fm-captain-hold.sh `answer --release`, as bin/fm-pr-merge.sh already
+# requires. When that merge cannot land yet because the pull request is still
+# re-testing (a rebase, or a re-run after a sibling merge), `record` binds the
+# word to that one pull request and its approved head and arms a deterministic
+# condition->action watch (bin/fm-procevent-when.sh) whose condition is `ready`
+# and whose action is `land`. The watch fires the guarded merge on the first
+# stable green read, and its outcome wakes firstmate like any other `when`
+# watch, so the merge notification reaches the captain with the full URL. The
+# word is never standing authority: it covers exactly one pull request and
+# lapses for good on the first red result, a closed or merged pull request, a
+# renewed captain hold, or a head whose content is more than a rebase of the
+# approved head onto its base.
+#
+# Usage:
+#   fm-merge-word.sh record <task-id> <pr-url>
+#   fm-merge-word.sh ready <task-id>
+#   fm-merge-word.sh verify <task-id> <pr-url> <head-sha>
+#   fm-merge-word.sh land <task-id>
+#   fm-merge-word.sh clear <task-id> [--retire]
+#   fm-merge-word.sh -h | --help
+#
+# record  GitHub pull requests only. Requires the task's metadata to name this
+#         pull request (pr=), the task not to be held for the captain
+#         (bin/fm-captain-hold.sh open), and the pull request to be open with
+#         no settled failing check at its live head. Writes the private record
+#         state/<task-id>.merge-word (mode 0600, atomically):
+#           fm-merge-word-v1
+#           <canonical pr url>
+#           <approved head sha>
+#           <content fingerprint of the approved head, or ->
+#           <recorded-at epoch seconds>
+#         then (re-)arms the watch named merge-word-<task-id>. Recording again
+#         replaces the record and re-arms. Prints the approved head.
+# ready   The watch condition. Exit 0 when the pull request is open, not a
+#         draft, mergeable with a clean, unstable, or has-hooks merge state,
+#         every check green at the live head, and that head is the approved one
+#         or carries the same content fingerprint. Exit 1 while it is still
+#         waiting (checks pending, behind, blocked, a draft, or mergeability
+#         still computing). Exit 2 after it lapses the word: the record is
+#         removed and the reason printed when a check settled red, the pull
+#         request closed or merged, the task was held for the captain again, or
+#         the live head's content differs; a missing record also exits 2. Exit
+#         3 when the forge or backlog cannot be read, which leaves the record
+#         in place, so a transient failure never lapses or fires the word.
+# verify  The check bin/fm-pr-merge.sh --merge-word runs under its merge locks:
+#         exit 0 only when a valid record names this pull request and <head> is
+#         the approved head or carries its content fingerprint.
+# land    The watch action: bin/fm-pr-merge.sh <task-id> <url> --merge-word,
+#         whose own live gates decide the merge.
+# clear   Remove the record (idempotent). With --retire, also retire the watch;
+#         firstmate uses it to withdraw a word, and retires the watch itself
+#         after handling the watch's outcome wake.
+#
+# Content fingerprint: SHA-256 over the pull request's changed files as the
+# forge reports them against the merge base (name, status, previous name, and
+# patch text with each hunk header reduced to "@@"), read only while the head
+# stays the named head before and after the read. A rebase onto an advanced
+# base leaves it unchanged unless the rebase altered a hunk's own lines or
+# context; any file without patch text, or a file list shorter than the
+# reported changed-file count, gives no fingerprint ("-"), and the word then
+# survives only an unchanged head.
+set -eu
+
+usage() {
+  sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+esac
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+export FM_HOME
+
+# shellcheck source=bin/fm-pr-lib.sh
+. "$SCRIPT_DIR/fm-pr-lib.sh"
+
+RECORD_VERSION=fm-merge-word-v1
+
+die() { printf 'fm-merge-word: %s\n' "$1" >&2; exit "${2:-1}"; }
+
+command -v jq >/dev/null 2>&1 || die "jq is required" 3
+
+task_arg() {
+  fm_pr_task_id_valid "${1:-}" || die "invalid task id" 2
+  ID=$1
+  RECORD="$STATE/$ID.merge-word"
+  WATCH="merge-word-$ID"
+}
+
+github_url_arg() {
+  fm_pr_url_parse "${1:-}" || die "invalid pull request URL" 2
+  [ "$FM_PR_PROVIDER" = github ] || die "a merge word is recorded for GitHub pull requests only" 2
+  URL=$FM_PR_URL
+  fm_pr_github_host_export "$FM_PR_HOST"
+}
+
+# Reads the record into REC_URL, REC_HEAD, REC_FINGERPRINT. Returns 1 when it
+# is absent or malformed.
+read_record() {
+  local version extra
+  REC_URL='' REC_HEAD='' REC_FINGERPRINT=''
+  [ -f "$RECORD" ] && [ ! -L "$RECORD" ] || return 1
+  {
+    IFS= read -r version && IFS= read -r REC_URL && IFS= read -r REC_HEAD \
+      && IFS= read -r REC_FINGERPRINT && IFS= read -r _recorded_at
+  } < "$RECORD" || return 1
+  extra=$(sed -n '6p' "$RECORD")
+  [ -z "$extra" ] || return 1
+  [ "$version" = "$RECORD_VERSION" ] || return 1
+  fm_pr_head_valid "$REC_HEAD" || return 1
+  case "$REC_FINGERPRINT" in
+    -) ;;
+    *[!0-9a-f]*|'') return 1 ;;
+  esac
+  fm_pr_url_parse "$REC_URL" && [ "$FM_PR_PROVIDER" = github ] || return 1
+  [ "$FM_PR_URL" = "$REC_URL" ] || return 1
+  fm_pr_github_host_export "$FM_PR_HOST"
+}
+
+# The task's captain-hold predicate: 0 held, 1 not held, 3 absent, else unknown.
+hold_status() {
+  local rc=0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" --distinguish-absent >/dev/null 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+
+# fingerprint <head>: prints the content fingerprint, or "-" when the forge
+# gives no complete patch text. Returns 1 when the read fails or the head moved.
+fingerprint() {
+  local doc fp
+  doc=$(fm_pr_github_files_at_head "$FM_PR_OWNER" "$FM_PR_REPO" "$FM_PR_NUMBER" "$1") || return 1
+  fp=$(printf '%s' "$doc" | jq -r '
+    .files as $f
+    | if ($f | length) != .changed_files then "-"
+      elif any($f[]; (.patch | type) != "string") then "-"
+      else
+        [ $f[] | {
+            f: .filename,
+            s: .status,
+            p: (.previous_filename // ""),
+            d: (.patch | split("\n") | map(if startswith("@@") then "@@" else . end) | join("\n"))
+          } ]
+        | sort_by(.f) | tojson
+      end' 2>/dev/null) || return 1
+  if [ "$fp" = - ]; then
+    printf -- '-'
+    return 0
+  fi
+  printf '%s' "$fp" | sha256sum | cut -d' ' -f1
+}
+
+lapse() {  # <reason>
+  rm -f -- "$RECORD"
+  printf 'lapsed: the merge word for %s no longer applies: %s\n' "${REC_URL:-$ID}" "$1" >&2
+  exit 2
+}
+
+pr_view() {
+  gh pr view "$1" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,statusCheckRollup 2>/dev/null
+}
+
+cmd_record() {
+  local json state head failed fp tmp hold
+  task_arg "${1:-}"
+  github_url_arg "${2:-}"
+  [ "$#" -eq 2 ] || die "usage: fm-merge-word.sh record <task-id> <pr-url>" 2
+  [ -d "$STATE" ] || die "no state directory at $STATE"
+  fm_pr_metadata_identity_parse "$STATE/$ID.meta" && [ "$FM_PR_META_URL" = "$URL" ] \
+    || die "task $ID's metadata does not name $URL as its pull request"
+  fm_pr_url_parse "$URL"
+  hold=$(hold_status)
+  case "$hold" in
+    0) die "task $ID is still held for the captain; record the captain's merge word with fm-captain-hold.sh answer --release first" ;;
+    1|3) ;;
+    *) die "could not determine whether task $ID is held for the captain" 3 ;;
+  esac
+  json=$(pr_view "$URL") || die "could not read $URL" 3
+  state=$(printf '%s' "$json" | jq -r '.state // ""')
+  head=$(printf '%s' "$json" | jq -r '.headRefOid // ""')
+  [ "$state" = OPEN ] || die "$URL is $state, not open"
+  fm_pr_head_valid "$head" || die "could not read the head of $URL" 3
+  failed=$(github_checks_not_green "$json" true) || die "could not read the checks of $URL" 3
+  [ -z "$failed" ] || die "$URL has failing checks at head $head ($(printf '%s' "$failed" | paste -sd, -)); a red pull request needs a new merge word after its re-test"
+  fp=$(fingerprint "$head") || die "could not fingerprint $URL at head $head" 3
+  umask 077
+  tmp=$(mktemp "$STATE/.fm-merge-word.XXXXXX")
+  printf '%s\n%s\n%s\n%s\n%s\n' "$RECORD_VERSION" "$URL" "$head" "$fp" "$(date +%s)" > "$tmp"
+  chmod 0600 "$tmp"
+  mv -f -- "$tmp" "$RECORD"
+  "$SCRIPT_DIR/fm-procevent-when.sh" retire "$WATCH" >/dev/null 2>&1 || true
+  if ! "$SCRIPT_DIR/fm-procevent-when.sh" arm "$WATCH" --interval 60 --stable 2 \
+      --condition "$SCRIPT_DIR/fm-merge-word.sh" ready "$ID" \
+      --action "$SCRIPT_DIR/fm-merge-word.sh" land "$ID" >/dev/null; then
+    rm -f -- "$RECORD"
+    die "could not arm the merge watch for $URL; the word was not recorded"
+  fi
+  printf '%s\n' "$head"
+}
+
+cmd_ready() {
+  local json state draft mergeable merge_state head failed red fp hold
+  task_arg "${1:-}"
+  read_record || { printf 'lapsed: no valid merge word is recorded for task %s\n' "$ID" >&2; exit 2; }
+  hold=$(hold_status)
+  case "$hold" in
+    0) lapse "task $ID was held for the captain again" ;;
+    1|3) ;;
+    *) exit 3 ;;
+  esac
+  json=$(pr_view "$REC_URL") || exit 3
+  state=$(printf '%s' "$json" | jq -r '.state // ""') || exit 3
+  draft=$(fm_pr_json_draft_state "$json")
+  mergeable=$(printf '%s' "$json" | jq -r '.mergeable // ""') || exit 3
+  merge_state=$(printf '%s' "$json" | jq -r '.mergeStateStatus // ""') || exit 3
+  head=$(printf '%s' "$json" | jq -r '.headRefOid // ""') || exit 3
+  case "$state" in
+    OPEN) ;;
+    MERGED) lapse "the pull request is already merged" ;;
+    CLOSED) lapse "the pull request is closed" ;;
+    *) exit 3 ;;
+  esac
+  fm_pr_head_valid "$head" || exit 3
+  failed=$(github_checks_not_green "$json" true) || exit 3
+  [ -z "$failed" ] || lapse "check $(printf '%s' "$failed" | paste -sd, -) failed at head $head"
+  if [ "$head" != "$REC_HEAD" ]; then
+    [ "$REC_FINGERPRINT" != - ] || lapse "the head moved from $REC_HEAD to $head and the approved content has no fingerprint"
+    fp=$(fingerprint "$head") || exit 3
+    [ "$fp" = "$REC_FINGERPRINT" ] || lapse "head $head changes content beyond a rebase of approved head $REC_HEAD"
+  fi
+  [ "$draft" = false ] || exit 1
+  red=$(github_checks_not_green "$json") || exit 3
+  [ -z "$red" ] || exit 1
+  [ "$mergeable" = MERGEABLE ] || exit 1
+  case "$merge_state" in
+    CLEAN|UNSTABLE|HAS_HOOKS) exit 0 ;;
+    *) exit 1 ;;
+  esac
+}
+
+cmd_verify() {
+  local head fp
+  task_arg "${1:-}"
+  github_url_arg "${2:-}"
+  head=${3:-}
+  fm_pr_head_valid "$head" || die "invalid head sha" 2
+  read_record || die "no valid merge word is recorded for task $ID"
+  [ "$REC_URL" = "$URL" ] || die "the merge word recorded for task $ID names $REC_URL, not $URL"
+  [ "$head" = "$REC_HEAD" ] && return 0
+  [ "$REC_FINGERPRINT" != - ] || die "head $head is not the approved head $REC_HEAD, and the approved content has no fingerprint"
+  fp=$(fingerprint "$head") || die "could not fingerprint $URL at head $head" 3
+  [ "$fp" = "$REC_FINGERPRINT" ] || die "head $head changes content beyond a rebase of approved head $REC_HEAD"
+}
+
+cmd_land() {
+  task_arg "${1:-}"
+  read_record || die "no valid merge word is recorded for task $ID"
+  exec "$SCRIPT_DIR/fm-pr-merge.sh" "$ID" "$REC_URL" --merge-word
+}
+
+cmd_clear() {
+  task_arg "${1:-}"
+  rm -f -- "$RECORD"
+  case "${2:-}" in
+    '') ;;
+    --retire) "$SCRIPT_DIR/fm-procevent-when.sh" retire "$WATCH" ;;
+    *) die "usage: fm-merge-word.sh clear <task-id> [--retire]" 2 ;;
+  esac
+}
+
+sub=${1:-}
+[ "$#" -gt 0 ] && shift
+case "$sub" in
+  record) cmd_record "$@" ;;
+  ready) cmd_ready "$@" ;;
+  verify) cmd_verify "$@" ;;
+  land) cmd_land "$@" ;;
+  clear) cmd_clear "$@" ;;
+  *) usage >&2; exit 2 ;;
+esac

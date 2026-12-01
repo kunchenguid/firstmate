@@ -1651,6 +1651,10 @@ remove_pr_poll_artifacts() {
   rm -f "$state_dir/$id.check.sh" "$state_dir/$id.pr-poll" \
     "$state_dir/$id.pr-poll-registration" "$state_dir/$id.pr-poll-retirement" \
     "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" || return 1
+  # A merge word pending for the task's PR ends with the task, watch included.
+  if [ -e "$state_dir/$id.merge-word" ] || [ -e "$state_dir/when/when-merge-word-$id.spec" ]; then
+    FM_STATE_OVERRIDE="$state_dir" "$SCRIPT_DIR/fm-merge-word.sh" clear "$id" --retire >/dev/null || return 1
+  fi
 }
 
 pr_number_from_target() {

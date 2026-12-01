@@ -313,6 +313,18 @@ case "${1:-} ${2:-}" in
         printf '{"message":"Updating pull request branch."}\n'
         exit 0
         ;;
+      *" repos/"*"/pulls/"*"/files"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-files.json"
+        exit $?
+        ;;
+      *" repos/"*"/pulls/"*" --jq .head.sha "*)
+        cat "$FM_TEST_GH_HEAD"
+        exit $?
+        ;;
+      *" repos/"*"/pulls/"*" --jq .changed_files "*)
+        jq 'length' "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-files.json"
+        exit $?
+        ;;
       *" repos/"*"/commits/"*"/check-runs"*)
         case "$*" in
           *"/commits/$(cat "$FM_TEST_GH_HEAD")/check-runs"*) ;;
@@ -4552,6 +4564,64 @@ test_allow_red_requires_one_separate_name() {
   pass "fm-pr-merge accepts only separately named, distinct red-check waivers"
 }
 
+test_merge_word_lands_only_the_approved_head() {
+  local case_dir rc url head other
+  head=adadadadadadadadadadadadadadadadadadadad
+  other=aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae
+  url=https://github.com/example/repo/pull/84
+
+  # A recorded word whose approved head is the verified head lands under
+  # merge-word authority, tags the merge notification, and is spent.
+  case_dir=$(make_case merge-word-lands)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  printf 'fm-merge-word-v1\n%s\n%s\n-\n1\n' "$url" "$head" > "$case_dir/state/task-x1.merge-word"
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "merge-word-lands: the approved head should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 84 example/repo --squash
+  assert_grep "merge landed: task-x1 $url merge-word" "$case_dir/state/.wake-queue" \
+    "merge-word-lands: the merge notification did not name the merge word"
+  [ ! -e "$case_dir/state/task-x1.merge-word" ] || fail "merge-word-lands: the spent word was not removed"
+
+  # A head the word does not cover is refused before the forge merge.
+  case_dir=$(make_case merge-word-other-head)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  printf 'fm-merge-word-v1\n%s\n%s\n-\n1\n' "$url" "$other" > "$case_dir/state/task-x1.merge-word"
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-word-other-head: an uncovered head must be refused"
+  assert_grep 'does not cover head' "$case_dir/stderr" "merge-word-other-head: refusal not explained"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "merge-word-other-head: gh pr merge ran"
+
+  # No record means no word.
+  case_dir=$(make_case merge-word-absent)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-word-absent: a merge without a recorded word must be refused"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "merge-word-absent: gh pr merge ran"
+
+  # The word never stacks with a waiver.
+  case_dir=$(make_case merge-word-with-waiver)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --merge-word --allow-red lint \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "merge-word-with-waiver: --merge-word with --allow-red must be refused"
+  pass "fm-pr-merge --merge-word lands only a head the recorded word covers and spends the word"
+}
+
 test_away_record_permits_any_green_merge_under_away_authority() {
   local case_dir rc url head
   head=acacacacacacacacacacacacacacacacacacacac
@@ -5593,6 +5663,7 @@ test_allow_red_is_refused_while_away
 test_quiet_record_keeps_merges_attended
 test_allow_red_requires_one_separate_name
 test_away_record_permits_any_green_merge_under_away_authority
+test_merge_word_lands_only_the_approved_head
 test_away_branch_actor_merges_green_under_the_record
 test_away_branch_refuses_when_record_archived_during_preflight
 test_away_posture_refuses_asynchronous_merge_paths

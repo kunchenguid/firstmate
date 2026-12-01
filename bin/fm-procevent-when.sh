@@ -37,6 +37,9 @@
 #            needing judgment, and anything destructive, irreversible, or
 #            security-sensitive, keeps the ordinary wake-firstmate-and-decide
 #            flow; this primitive only automates the deterministic subset.
+#            The one exception is the merge watch bin/fm-merge-word.sh arms
+#            for a pull request that already carries the captain's recorded
+#            merge word; its action re-runs every bin/fm-pr-merge.sh gate.
 #            The registered runner starts on the watcher's next cycle via
 #            `fm-procevent.sh reconcile`; arm never blocks on the condition.
 # classify   Print the captured outcome class a handler should act on:

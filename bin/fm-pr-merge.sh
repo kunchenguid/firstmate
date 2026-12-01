@@ -16,6 +16,7 @@
 #   fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch]
 #     [--expected-head <full-sha>]
 #     [--allow-red <check>]... [--allow-missing <check>] [--allow-no-pipeline]
+#     [--merge-word]
 #     [-- <forge merge flags>]
 #   fm-pr-merge.sh -h | --help
 #
@@ -187,6 +188,16 @@
 # because there is no established translation from a gh/glab-style flag into
 # a Forgejo API field yet.
 #
+# --merge-word merges on the captain's word recorded for this one pull request
+# by bin/fm-merge-word.sh, which owns that record and the watch that invokes
+# this path as soon as the pull request re-tests green. It is GitHub-only and
+# refused beside --allow-red, --allow-missing, --attended-override,
+# --update-branch, and --expected-head, so every ordinary live gate still holds.
+# Under the merge locks, after the live preflight, bin/fm-merge-word.sh verify
+# must accept the verified head as the approved head or a rebase of it; the
+# merge is then persisted with merge authority merge-word, so the merge
+# notification names the word, and the record is removed once the merge lands.
+#
 # Before either forge merge, the task's existing per-task control lock
 # serializes the captain-hold check through the forge command. A still-held or
 # unreadable row refuses before that command, so a captain approval must be
@@ -227,7 +238,7 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
-# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>]... [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
+# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>]... [--allow-missing <check-name>] [--allow-no-pipeline] [--merge-word] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
 # an auto-merge-queued or unconfirmed request leaves the poll armed and records
@@ -307,6 +318,7 @@ shift 2
 ATTENDED_OVERRIDE=false
 UPDATE_BRANCH=false
 ALLOW_NO_PIPELINE=false
+MERGE_WORD=false
 ALLOW_RED=()
 ALLOW_MISSING=()
 EXPECTED_HEAD=
@@ -368,6 +380,14 @@ while [ "$#" -gt 0 ]; do
       echo "error: --allow-no-pipeline takes no value" >&2
       exit 2
       ;;
+    --merge-word)
+      MERGE_WORD=true
+      shift
+      ;;
+    --merge-word=*)
+      echo "error: --merge-word takes no value" >&2
+      exit 2
+      ;;
     --expected-head)
       if [ -n "$EXPECTED_HEAD" ]; then
         echo "error: --expected-head may be specified only once" >&2
@@ -390,6 +410,18 @@ while [ "$#" -gt 0 ]; do
     *) break ;;
   esac
 done
+if [ "$MERGE_WORD" = true ]; then
+  if [ "$PROVIDER" != github ]; then
+    echo "error: --merge-word applies only to GitHub" >&2
+    exit 2
+  fi
+  if [ "${#ALLOW_RED[@]}" -gt 0 ] || [ "${#ALLOW_MISSING[@]}" -gt 0 ] \
+    || [ "$ATTENDED_OVERRIDE" = true ] || [ "$UPDATE_BRANCH" = true ] \
+    || [ -n "$EXPECTED_HEAD" ]; then
+    echo "error: --merge-word merges only a green, current pull request; it cannot be combined with --allow-red, --allow-missing, --attended-override, --update-branch, or --expected-head" >&2
+    exit 2
+  fi
+fi
 if [ "$UPDATE_BRANCH" = true ] && [ "$PROVIDER" != github ]; then
   echo "error: --update-branch applies only to GitHub" >&2
   exit 2
@@ -1857,6 +1889,13 @@ case "$PROVIDER" in
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
     refuse_github_queue_while_away || exit 2
+    if [ "$MERGE_WORD" = true ]; then
+      if ! "$SCRIPT_DIR/fm-merge-word.sh" verify "$ID" "$URL" "$FM_PR_MERGE_HEAD"; then
+        echo "error: refusing to merge $URL: the captain's recorded merge word does not cover head $FM_PR_MERGE_HEAD; nothing was merged" >&2
+        exit 1
+      fi
+      FM_PR_MERGE_AUTHORITY=merge-word
+    fi
     if [ "$FM_PR_GITHUB_BEHIND" = true ]; then
       if [ "$UPDATE_BRANCH" != true ]; then
         echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging)" >&2
@@ -1896,6 +1935,10 @@ case "$PROVIDER" in
     if [ "$FM_PR_GITHUB_MERGED" = true ]; then
       printf 'verified: %s is merged (state=%s, merged=%s, isInMergeQueue=%s)\n' \
         "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED"
+      if [ "$MERGE_WORD" = true ]; then
+        "$SCRIPT_DIR/fm-merge-word.sh" clear "$ID" \
+          || printf 'actionable: merged %s but could not remove its merge-word record\n' "$URL" >&2
+      fi
     elif [ "$FM_PR_GITHUB_QUEUED" = true ]; then
       printf 'verified: %s is queued (state=%s, merged=%s, isInMergeQueue=%s)\n' \
         "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED"

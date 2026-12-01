@@ -363,6 +363,27 @@ fm_pr_number_from_branch() {  # <worktree> <branch> [open|closed|all]
   printf '%s' "$n"
 }
 
+# fm_pr_github_files_at_head <owner> <repo> <number> <head-sha>: print one
+# JSON document {"changed_files": <n>, "files": [...]} holding the pull
+# request's changed-file count and its complete changed-file list as the forge's
+# pulls/<n>/files endpoint reports it against the merge base (filename, status,
+# previous_filename, patch). The read counts only while the pull request's head
+# is <head-sha> both before and after it, so the list describes that head.
+# Returns 1, printing nothing, when a read fails or the head moved; a list
+# shorter than changed_files (the endpoint's cap) is the caller's to judge.
+fm_pr_github_files_at_head() {
+  local owner=$1 repo=$2 number=$3 head=$4 before after expected files
+  before=$(gh api "repos/$owner/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null) || return 1
+  [ "$before" = "$head" ] || return 1
+  expected=$(gh api "repos/$owner/$repo/pulls/$number" --jq '.changed_files' 2>/dev/null) || return 1
+  case "$expected" in ''|*[!0-9]*) return 1 ;; esac
+  files=$(gh api --paginate "repos/$owner/$repo/pulls/$number/files?per_page=100" 2>/dev/null) || return 1
+  after=$(gh api "repos/$owner/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null) || return 1
+  [ "$after" = "$head" ] || return 1
+  printf '%s' "$files" | jq -cs --argjson expected "$expected" \
+    '{changed_files: $expected, files: (map(if type == "array" then . else error("not a file list") end) | add // [])}' 2>/dev/null
+}
+
 # The one reading of a GitHub pull request's draft state. Prints "true" or
 # "false" for a boolean isDraft and nothing for anything else, so a caller can
 # tell a positive draft from an unreadable payload. bin/fm-pr-merge.sh refuses

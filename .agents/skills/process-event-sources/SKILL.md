@@ -72,6 +72,7 @@ bin/fm-procevent-when.sh arm <name> --condition <argv>... --action <argv>...
 Eligibility is a firstmate judgment made BEFORE arming, because the scripts cannot classify an argv: the action must be safe, reversible, and exact (for example `no-mistakes update --beta`, whose own guard refuses while a validation run is active).
 Never bind an action that is destructive, irreversible, or security-sensitive, an action needing captain approval or any gate decision, or an action whose right form depends on what the condition finds - those keep the existing check-fires-then-firstmate-decides flow, for which a plain custom check or another adapter stays correct.
 When in doubt, arm only the condition half as an ordinary check and keep the action as a wake-time decision.
+The one bound merge is the watch `bin/fm-merge-word.sh record` arms: the captain's word is already recorded for that one PR, and the action is `bin/fm-pr-merge.sh --merge-word`, whose live gates refuse anything the word does not cover; never arm a merge action by hand.
 
 `bin/fm-procevent.sh --help`, `bin/fm-procevent-lavish.sh --help`, `bin/fm-procevent-when.sh --help`, `bin/fm-procevent-quota.sh --help`, and `bin/fm-procevent-remote-reply.sh --help` own the exact commands and flags.
 
