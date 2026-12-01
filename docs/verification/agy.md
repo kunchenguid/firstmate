@@ -178,7 +178,8 @@ teardown <id> complete (remote <host>:<remote-home>)
 Pre-registration wrote `<remote-home>` into `~/.gemini/antigravity-cli/settings.json` ahead of launch so no folder-trust dialog blocked startup.
 Tracked `.agents/hooks.json` fired `SessionStart` (`bin/fm-sessionstart-agy.sh`), acquired `state/.lock` on the `agy` PID, and parked `Stop` (`bin/fm-turnend-guard-agy.sh`) on `bin/fm-watch-arm.sh` when supervision was needed.
 While parked synchronously inside `Stop`, `agy 1.5.20` queues typed input behind the running hook (`(alt+m to send immediately)`); yielding `{}` in `bin/fm-turnend-guard-agy.sh` whenever an unhandled `[0-9]*.msg` sits in `FM_TASK_INBOX` stopped the parked watcher and immediately dequeued routed parent doorbells, delivering correlated replies through `state/parent-replies.status` and resolving the parent pending-reply record.
-`tests/fm-remote-secondmate-relaunch.test.sh`, `tests/fm-remote-doctor.test.sh`, `tests/fm-composer-lib.test.sh`, and `tests/fm-agy-primary.test.sh` cover the remote gates, doctor harness check, native-identity separated composer, and Stop-hook inbox yield.
+Re-verified on 2026-12-01 against `agy 1.5.21` on the same Linux host with `herdr 0.9.5`: relaunching a dead wired-harness secondmate onto `agy` and launching `agy` over an orphaned `.busy-state` both retire the prior incarnation's busy record before `agy_wait_for_working` runs, so `fm_busy_classify` reaches `herdr-native` and `agy-regex` instead of failing on `unknown source-mismatch` or `unknown malformed`.
+`tests/fm-remote-secondmate-relaunch.test.sh`, `tests/fm-remote-doctor.test.sh`, `tests/fm-composer-lib.test.sh`, `tests/fm-agy-primary.test.sh`, `tests/fm-agy-harness.test.sh`, and `tests/fm-control.test.sh` cover the remote gates, doctor harness check, native-identity separated composer, Stop-hook inbox yield, and stale busy-state retirement.
 
 ## What is still unproven
 

@@ -1104,6 +1104,30 @@ test_exit_drops_meta_busy_gen_with_the_sidecar() {
   pass "fm-control exit: retiring a codex incarnation drops busy_gen with the sidecar"
 }
 
+test_already_stopped_exit_retires_stale_busy_incarnation() {
+  local dir out rc gen changed
+  dir=$(new_case dead-retire)
+  add_task "$dir" t1 claude
+  alive_as "$dir" zsh
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" t1)
+  printf 'busy_gen=%s\n' "$gen" >> "$dir/home/state/t1.meta"
+  grep -v '^busy_gen=' "$dir/home/state/t1.meta" > "$dir/expected.meta"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "exiting an already-stopped agent with stale busy state should succeed"$'\n'"$out"
+  assert_contains "$out" "already-stopped t1" "the outcome should say it was already stopped"
+  [ ! -e "$dir/home/state/t1.busy-gen" ] && [ ! -e "$dir/home/state/t1.busy-state" ] \
+    || fail "already-stopped exit should retire the dead incarnation's busy sidecar and record"
+  changed=$(diff "$dir/expected.meta" "$dir/home/state/t1.meta") \
+    || fail "already-stopped exit should drop only busy_gen from the task record:"$'\n'"$changed"
+
+  printf 'v1 gen=g1.1.1 seq=1 state=busy source=claude-hook event=x ts=1\n' > "$dir/home/state/t1.busy-state"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "exiting an already-stopped agent with an orphaned busy-state should succeed"$'\n'"$out"
+  [ ! -e "$dir/home/state/t1.busy-state" ] \
+    || fail "already-stopped exit should remove an orphaned busy-state record"
+  pass "fm-control exit: already-stopped exit retires stale busy-gen and orphaned busy-state"
+}
+
 test_interrupt_without_acknowledgement_preserves_busy_state() {
   local dir gen before after out rc
   dir=$(new_case unconfirmed)
@@ -1360,6 +1384,7 @@ test_ambiguous_endpoint_refuses
 test_busy_agent_is_interrupted_before_the_exit_command
 test_idle_agent_is_not_interrupted
 test_exit_drops_meta_busy_gen_with_the_sidecar
+test_already_stopped_exit_retires_stale_busy_incarnation
 test_exit_refuses_an_open_background_picker
 test_exit_refuses_the_confirming_enter
 test_exit_names_a_picker_that_renders_after_the_submit

@@ -6529,12 +6529,6 @@ if [ "$KIND" = secondmate ]; then
     case "$HARNESS" in
     claude* | pi | pi-signed | omp)
       WIRING_HARNESS=
-      if [ -e "$STATE_REAL/$ID.busy-gen" ]; then
-        "$FM_ROOT/bin/fm-busy-event.sh" retire "$STATE_REAL" "$ID" --current-gen || {
-          echo "error: failed to retire the earlier busy-state contract for $ID" >&2
-          exit 1
-        }
-      fi
       ;;
     esac
     case "$HARNESS" in
@@ -6583,6 +6577,18 @@ BUSY_GEN=
     fi
     ;;
   esac
+# An incarnation that arms no semantic busy-state contract (agy, codex, grok,
+# rovo, muse, cursor, kimi, or a raw launch that skips wiring) must retire any
+# leftover busy-gen or busy-state from an earlier incarnation. fm_busy_classify
+# evaluates stored records before backend-native or rendered-tail fallbacks, so
+# a stale record from an earlier wired harness would make every poll read
+# unknown source-mismatch (or malformed) and defeat agy_wait_for_working.
+if [ -z "$BUSY_GEN" ] && { [ -e "$STATE_REAL/$ID.busy-gen" ] || [ -e "$STATE_REAL/$ID.busy-state" ]; }; then
+  "$FM_ROOT/bin/fm-busy-event.sh" retire "$STATE_REAL" "$ID" --current-gen || {
+    echo "error: failed to retire the earlier busy-state contract for $ID" >&2
+    exit 1
+  }
+fi
   case "$WIRING_HARNESS" in
   claude*)
     # Semantic busy-state hooks (bin/fm-busy-lib.sh): UserPromptSubmit opens

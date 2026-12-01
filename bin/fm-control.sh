@@ -707,6 +707,8 @@ retire_busy_incarnation() {
       && "$SCRIPT_DIR/fm-busy-event.sh" retire "$STATE" "$ID" --gen "$gen" >/dev/null 2>&1; then
       clear_retired_meta_busy_gen "$gen" || true
     fi
+  elif [ -f "$STATE/$ID.busy-state" ]; then
+    "$SCRIPT_DIR/fm-busy-event.sh" retire "$STATE" "$ID" --current-gen >/dev/null 2>&1 || true
   fi
 }
 
@@ -720,6 +722,7 @@ do_exit() {
   state=$(agent_state)
   case "$state" in
     dead)
+      retire_busy_incarnation
       printf 'already-stopped'
       return 0
       ;;
@@ -740,6 +743,7 @@ do_exit() {
           # verb normally preserves did not survive. The worktree and every
           # uncommitted change are untouched, and `relaunch` re-creates the
           # endpoint from here.
+          retire_busy_incarnation
           printf 'endpoint-gone'
           return 0
           ;;
@@ -748,6 +752,7 @@ do_exit() {
           # no agent - a herdr pane whose session server was merely stopped is
           # the common case. Nothing is gone, so this is the ordinary
           # already-stopped outcome.
+          retire_busy_incarnation
           printf 'already-stopped'
           return 0
           ;;
