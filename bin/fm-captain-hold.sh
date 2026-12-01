@@ -86,10 +86,12 @@
 # line beside the digest, outside the captain's quoted words. `--release`
 # needs neither, because the held item itself continues as the work. The
 # keyed-answer intake (`answers`) and the legacy `fm-decision-hold.sh resolve`
-# shim reach this path through the internal `--intake keyed-answers` and
-# `--intake legacy-routed` flags and are not gated here; they are the only
-# callers that pass it. The flag is per call, so no inherited environment
-# exempts an ordinary direct answer.
+# shim pass `--intake keyed-answers` or `--intake legacy-routed` and are not
+# gated here. That exemption is advisory, not bound: the parser cannot tell who
+# called it, so any caller that passes the flag skips the work requirement. It
+# guards against an honest omission, not deliberate misuse; operators and
+# agents must not pass it. Because the flag is per call, no inherited
+# environment exempts an ordinary direct answer.
 # An exact retry also completes unfinished ordering normalization and
 # is idempotent when its close mode and recorded work match the newest record;
 # a changed decision or a mode mismatch is rejected.
