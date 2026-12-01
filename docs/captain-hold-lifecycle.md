@@ -112,6 +112,7 @@ A matching retry also completes any resolution-first normalization left unfinish
 ### Answer retries and tasks closed elsewhere
 
 - An exact retry must match the newest record's close mode and any recorded follow-up work, even after that work finishes.
+- A retry that declares work is refused when the matching closing record has none, and that record stays unchanged.
 - A drifted answer or a mode mismatch is rejected.
 - A re-held task accepts a new answer as a new record on top.
 
