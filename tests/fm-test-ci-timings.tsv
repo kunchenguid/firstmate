@@ -214,6 +214,7 @@ tests/fm-procevent-quota.test.sh	19558
 tests/fm-procevent-when.test.sh	29071
 tests/fm-procevent.test.sh	364214
 tests/fm-project-capacity.test.sh	83310
+tests/fm-project-env.test.sh	7679
 tests/fm-project-mode.test.sh	678
 tests/fm-project-origin.test.sh	312
 tests/fm-public-followup.test.sh	436520
