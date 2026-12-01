@@ -5861,7 +5861,7 @@ test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head() {
   pass "fm-pr-merge refuses a pipeline record stamped for a head the pull request has left"
 }
 
-test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_authority() {
+test_unverified_is_never_merged_attended_or_away() {
   local case_dir rc url
   url=https://github.com/example/repo/pull/31
   case_dir=$(make_case github-readiness-unverified)
@@ -5882,20 +5882,21 @@ test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-readiness-unverified: the merge ran on an unverified readiness state"
 
-  # The captain's own instruction for this concrete merge is the one waiver.
+  # An attended instruction is no runtime override for the binding: the same
+  # unverified readiness still refuses.
   : > "$case_dir/gh.log"
   set +e
   run_pr_merge "$case_dir" task-x1 "$url" --attended-override \
     > "$case_dir/stdout2" 2> "$case_dir/stderr2"
   rc=$?
   set -e
-  expect_code 0 "$rc" "github-readiness-unverified: an attended instruction should still land the merge: $(cat "$case_dir/stderr2")"
-  assert_grep 'pr merge' "$case_dir/gh.log" \
-    "github-readiness-unverified: an attended merge never reached the forge"
+  expect_code 1 "$rc" "github-readiness-unverified: an attended instruction must not land an unverified readiness"
+  assert_grep 'does not bind' "$case_dir/stderr2" \
+    "github-readiness-unverified: the attended refusal did not say the readiness could not be bound"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified: an attended merge ran on an unverified readiness state"
 
-  # That waiver is attended-only: while the away-posture record exists the same
-  # unverified readiness is refused, because away authority is not the captain's
-  # concrete instruction for this merge.
+  # The away-posture record changes nothing: unverified is refused there too.
   case_dir=$(make_case github-readiness-unverified-away)
   add_gh_mocks "$case_dir" cccccccccccccccccccccccccccccccccccccccc
   printf '%s\n' 'A pull request body with no pipeline attestation.' > "$case_dir/github-body"
@@ -5906,12 +5907,12 @@ test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_
     > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  expect_code 1 "$rc" "github-readiness-unverified-away: the attended waiver must be refused while away"
-  assert_grep 'away-posture' "$case_dir/stderr" \
-    "github-readiness-unverified-away: the refusal did not name the away posture"
+  expect_code 1 "$rc" "github-readiness-unverified-away: an unverified readiness must refuse while away"
+  assert_grep 'does not bind' "$case_dir/stderr" \
+    "github-readiness-unverified-away: the refusal did not say the readiness could not be bound"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-readiness-unverified-away: an unverified readiness merged under away authority"
-  pass "unverified is never green and never merged unless the captain's own attended instruction is the authority"
+  pass "unverified is never merged, attended or away"
 }
 
 # A [no-mistakes pr=manual] lane runs the pipeline with --skip pr,ci by design,
@@ -6030,7 +6031,7 @@ test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
 }
 
 test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head
-test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_authority
+test_unverified_is_never_merged_attended_or_away
 test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
 test_a_record_without_the_binding_falls_back_to_the_registry
 test_a_record_without_a_mode_line_is_guarded_like_a_new_lane

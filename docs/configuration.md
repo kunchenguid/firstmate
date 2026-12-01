@@ -1184,7 +1184,7 @@ It is off by default: without the flag, `bin/fm-pr-check.sh` publishes the line 
 With the flag present and a `no-mistakes` task, registration still records the PR and arms the merge poll, but publishes the line only when the last `done` line in the child's status reports `PR <url> checks green` for that same PR, with any text around it.
 A registration made earlier publishes nothing, and registering again after the green report publishes the line.
 The `direct-PR` and `local-only` modes and Gerrit changes are unaffected.
-Independently of this flag, a registration that records an unbound readiness under an attended merge instruction publishes no ready line, because that readiness is not a green claim this home can make.
+Independently of this flag, a GitHub no-mistakes registration whose live body carries no readable attestation at the live head is refused, so it never records the PR or publishes a ready line; the supported exemption is a lane whose pipeline writes no body, recorded as `pr_text=manual`, not a runtime override.
 The child's own `done` line still reaches the parent through `bin/fm-inactive-reconcile.sh`.
 The flag is a home-local preference and is not inherited by secondmate homes; [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) owns the mechanics.
 
@@ -2750,7 +2750,7 @@ A project whose outside maintainer reviews and merges, and whose hand-written PR
 It applies to a `no-mistakes` ship on a project with no `forge=` binding only, so the registry refuses it on `direct-PR`, which already leaves the PR text to the worker, on `local-only`, which opens no PR, and beside a forge.
 Firstmate passes it to `bin/fm-brief.sh --pr manual` at intake the same way it passes `--forge`, `bin/fm-spawn.sh` refuses a brief whose `pr=` disagrees with the registry, and `bin/fm-promote.sh` reads it from the registry.
 The generated brief then has the worker pass `--skip pr,ci` on every `no-mistakes axi run`, write the PR title and body itself, open or update the PR with `gh-axi`, and wait for the PR's checks; `bin/fm-dod-lib.sh` owns that text.
-Because the pipeline writes no body for a manual lane, readiness registration and the merge preflight do not require a body attestation from it; the lane's own reported checks remain its readiness evidence.
+Because the pipeline writes no body for a manual lane, readiness registration and the merge preflight do not require a body attestation from it; the lane is recorded as `pr_text=manual`, which is the supported exemption, and its own reported checks remain its readiness evidence.
 The token is the thin registry form of no-mistakes' own keep-text option, [kunchenguid/no-mistakes#1648](https://github.com/kunchenguid/no-mistakes/issues/1648), and is meant to map onto it once that exists.
 
 ## GitHub Enterprise hosts (config/github-hosts)

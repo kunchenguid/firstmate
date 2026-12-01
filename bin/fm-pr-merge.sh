@@ -34,9 +34,8 @@
 # every unwaived check the forge requires for the base branch has reported at
 # that head. For a lane whose pipeline writes the pull request text, the live
 # body's pipeline attestation must also name that live head: a record naming
-# another head refuses, and an absent or unreadable one refuses too unless the
-# captain's own attended --attended-override instruction authorizes this
-# concrete merge, which is refused while the away-posture record exists.
+# another head refuses, and so does an absent or unreadable one, with no runtime
+# override; a pr=manual lane is exempt because its pipeline writes no body.
 # bin/fm-dod-lib.sh owns that comparison and the forge's required check remains
 # its full verifier. When mergeable is the only failing condition and reads
 # UNKNOWN, meaning GitHub has not finished recomputing it, the caller re-reads and
@@ -234,9 +233,7 @@
 # --remove-source-branch) are refused by default; --attended-override, parsed
 # before the optional -- separator, re-enables those forge flags for an
 # explicit captain instruction and never skips the live green check, the
-# head-binding guard's refusal of a record naming another head, the
-# away-record read, or a captain hold. It accepts an unverified body attestation
-# only as that same explicit instruction and never while away.
+# head-binding guard, the away-record read, or a captain hold.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
@@ -1195,12 +1192,9 @@ FIELDS
   # judged, because a body stamped for an earlier head cannot pass the
   # repository's own required check at this one however green its reported checks
   # are. bin/fm-dod-lib.sh owns the guard, and its invariant is GitHub-only.
-  # Unverified is never green and never merged: a refused body refuses the merge
-  # outright, and so does an unbound readiness. The one exception is the
-  # captain's own concrete attended instruction for this merge, honoured through
-  # --attended-override alone, which is attended-only and refused while the
-  # away-posture record exists; --yes is never that instruction. A pr=manual
-  # lane is exempt because its pipeline never writes a body to attest.
+  # Unverified is never green and never merged: a refused or unbound body
+  # refuses the merge outright, with no runtime override. A pr=manual lane is
+  # exempt because its pipeline never writes a body to attest.
   if fm_pr_nm_attestation_applies "$META"; then
     attestation_rc=0
     fm_dod_nm_attestation_binds "$live_head" "$body" || attestation_rc=$?
@@ -1212,18 +1206,9 @@ FIELDS
 "
         ;;
       2)
-        if [ "$ATTENDED_OVERRIDE" = true ] && ! fm_afk_contract_away_present; then
-          printf "note: the no-mistakes readiness of %s is unbound at head %s, and the captain's attended --attended-override instruction accepts that state: %s\n" \
-            "$URL" "$live_head" "$FM_DOD_NM_ATTESTATION_DETAIL" >&2
-        elif [ "$ATTENDED_OVERRIDE" = true ]; then
-          FM_PR_GITHUB_OTHER_REFUSAL=true
-          refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, and --attended-override is refused while the away-posture record exists: $FM_DOD_NM_ATTESTATION_DETAIL
+        FM_PR_GITHUB_OTHER_REFUSAL=true
+        refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, so the merge is refused rather than taken on an unproven state: $FM_DOD_NM_ATTESTATION_DETAIL
 "
-        else
-          FM_PR_GITHUB_OTHER_REFUSAL=true
-          refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, so the merge is refused rather than taken on an unproven state: $FM_DOD_NM_ATTESTATION_DETAIL
-"
-        fi
         ;;
     esac
   fi
@@ -1588,17 +1573,7 @@ METHODS
 }
 
 record_pr_metadata() {
-  # An attended merge carries its own single waiver into the recording step, so
-  # a readiness state that step cannot bind is recorded rather than refused
-  # here. bin/fm-pr-check.sh owns that path and publishes no ready line for it.
-  # The waiver travels with the recording step only as far as bin/fm-pr-check.sh,
-  # which records the PR without reporting it ready (see its ATTENDED_UNVERIFIED
-  # path). The merge preflight below still refuses an unverified readiness while
-  # the away-posture record exists, so an away merge is never taken on it.
-  local attended=0
-  [ "$ATTENDED_OVERRIDE" != true ] || attended=1
-  if ! FM_PR_CHECK_MERGE=1 FM_PR_CHECK_ATTENDED_OVERRIDE="$attended" \
-    "$SCRIPT_DIR/fm-pr-check.sh" "$ID" "$URL"; then
+  if ! FM_PR_CHECK_MERGE=1 "$SCRIPT_DIR/fm-pr-check.sh" "$ID" "$URL"; then
     return 1
   fi
   grep -qxF "pr=$URL" "$META" || {

@@ -1071,8 +1071,8 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # no interpreter, and a transient outage can never refuse a sound pull request.
 #
 # Where the invariant bites differs by forge. GitHub is strict: readiness
-# registration and the merge preflight both read the body, and a refused record
-# refuses while an unbound one is never reported green. GitLab and Forgejo are
+# registration and the merge preflight both read the body, and a refused or
+# unbound record refuses, never reported green or merged. GitLab and Forgejo are
 # refused-only at their merge preflights, reading the merge request description:
 # a record naming another head refuses the merge, and an absent or unreadable one
 # is disclosed and left to the forge's own check. Readiness registration stays
@@ -1147,11 +1147,10 @@ FM_DOD_NM_ATTESTATION_DETAIL=
 # FM_DOD_NM_ATTESTATION_DETAIL to one line in every case. Returns 0 (bound),
 # 1 (refused), or 2 (unverified). This is early warning, not a substitute for
 # the forge's own required check, which stays the only verdict anyone else
-# believes. No caller may read unverified as green, and none may merge it: the
-# one exception is a captain's own concrete attended merge instruction, honoured
-# only through bin/fm-pr-merge.sh's single --attended-override flag, which is
-# attended-only and refused while the away-posture record exists. --yes is never
-# that instruction.
+# believes. No caller may read unverified as green, and none may merge it: a
+# refused or unverified record refuses at every call site, with no runtime
+# override, and the one exemption is a lane whose pipeline writes no body
+# (fm_pr_nm_attestation_applies, from pr_text=manual).
 # The GitHub readiness registration and merge preflight, and the GitLab and
 # Forgejo merge preflights, are its call sites; none of them may reimplement the
 # comparison, because two spellings of it would eventually disagree.
