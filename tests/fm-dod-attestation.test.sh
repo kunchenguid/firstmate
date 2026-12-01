@@ -147,6 +147,10 @@ $(attestation_body "$STALE")")
   # Text after the comment closed is outside the slice the verifier reads, so a
   # hand-pushed fix quoting its own head_sha cannot override the record - and a
   # second record on the same line cannot either.
+  # The slice starts at the marker, not at the start of its line, so a head
+  # quoted before the marker on that same line is outside it too.
+  result=$(run_guard "$HEAD" "See \"head_sha\":\"$HEAD\" <!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$STALE\",\"steps\":[]} -->")
+  expect_outcome refused "$result" "a head quoted before the marker on its line decided the binding"
   result=$(run_guard "$HEAD" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$STALE\"} --> hand-pushed fix \"head_sha\":\"$HEAD\"")
   expect_outcome refused "$result" "text after the record's close was read as its head"
   result=$(run_guard "$HEAD" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$STALE\"} --> <!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$HEAD\"} -->")

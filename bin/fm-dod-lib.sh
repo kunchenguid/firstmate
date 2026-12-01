@@ -1066,13 +1066,20 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # fields it happens to hold. Both commit-id widths a repository can hold are
 # accepted: a SHA-1 head is 40 hex digits and a SHA-256 head is 64.
 #
-# The forge's own verifier is the parse authority, so this reads exactly the
-# slice it reads: from the first literal "<!-- no-mistakes-pipeline-attestation:v1 "
-# to the first " -->" after it, and the head_sha inside that slice alone. Prose
+# The forge's own verifier is the parse authority, so this reads the slice it
+# reads: from the first literal "<!-- no-mistakes-pipeline-attestation:v1 " to
+# the first " -->" after it, and the head_sha inside that slice alone. Prose
 # that quotes a head before the comment therefore decides nothing, and a body
 # carrying two attestation comments binds whatever the first one names, which is
-# what the verifier does. Keeping the two parses identical is what stops this
-# view from reading green where the repository's check would refuse.
+# what the verifier does.
+#
+# One limit is stated rather than hidden: the verifier parses that slice as JSON,
+# so a record that nests head_sha under another object, or repeats the key twice,
+# is read by it and not by this string comparison. Such a record is not one a
+# pipeline writes, and the forge's own check remains the authority that refuses
+# it; this helper never invents a binding for a body the verifier would reject on
+# shape alone, and closing that residual would mean depending on a JSON parser,
+# which this path deliberately does not do.
 fm_dod_nm_attestation_head() {  # <body>
   local body=$1 marker='<!-- no-mistakes-pipeline-attestation:v1 '
   local line slice='' collecting=0 closed=0
@@ -1094,10 +1101,12 @@ $body
 EOF
   # An unterminated comment is not a record the verifier could read either.
   [ "$closed" = 1 ] || return 0
-  # Cut at the first " -->" so text after the comment closed - a hand-pushed fix
-  # quoting its own head_sha, or a second record on the same line - is outside
-  # the slice the verifier reads. The first head_sha inside that slice wins, so a
-  # record cannot be overridden by a later field in the same comment.
+  # The slice is the comment's own text: it starts at the marker, not at the
+  # start of the line, and ends at the first " -->". Text before the marker on
+  # that line, after the comment closed, or in a second record on the same line
+  # is therefore outside it, exactly as the verifier reads. The first head_sha
+  # inside that slice wins.
+  slice=${slice#*"$marker"}
   slice=${slice%% -->*}
   printf '%s' "$slice" \
     | grep -o '"head_sha"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]\{40,64\}"' 2>/dev/null \
