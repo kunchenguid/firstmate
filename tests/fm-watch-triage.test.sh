@@ -1228,7 +1228,7 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced() {
   # surfaced through its end.
   prime_status_seen "$state" "$state/termsurf.status"
   mark_status_surfaced "$state" termsurf
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(watch_window_key "$window")
   printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
 
@@ -1288,7 +1288,7 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task()
   printf 'working: setup\nneeds-decision [key=pick]: alpha or beta?\n' > "$state/a.b.status"
   prime_status_seen "$state" "$state/a.b.status"
   mark_status_surfaced "$state" a.b
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(watch_window_key "$window")
   printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
 
