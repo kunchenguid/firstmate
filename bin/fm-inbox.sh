@@ -1125,15 +1125,41 @@ cmd_drain() {
   if [ "${1:-}" = "--ack" ]; then
     shift
     [ "$#" -gt 0 ] || die "usage: fm-inbox.sh drain --ack <id>..."
-    local input_locked=0 id
-    if [ -f "$STATE/.captain-input" ]; then
+    local input_locked=0 need_owner=0 id f
+    local -a input_pending=()
+    if [ -f "$STATE/.captain-input" ] || [ -d "$STATE/.input-handoff" ] \
+      || [ -f "$STATE/.input-handoff-pending" ] \
+      || compgen -G "$STATE/.input-handoff-pending.*.rows" >/dev/null; then
       for id in "$@"; do valid_note_id "$id" || die "invalid note id"; done
-      # shellcheck source=bin/fm-session-lock-lib.sh
-      . "$SELF_DIR/fm-session-lock-lib.sh"
-      fm_session_lock_owned_by_self "$STATE" || die "only the owning session may handle subscribed input"
       load_wake_lib || return 1
       fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
       input_locked=1
+      _fm_input_handoff_replay_locked "$STATE" || true
+      # A note handed off while subscribed, or still waiting on a deferred
+      # handoff, stays owner-only after unsubscription.
+      [ ! -f "$STATE/.captain-input" ] || need_owner=1
+      for id in "$@"; do
+        [ ! -f "$STATE/.input-handoff/$id" ] || need_owner=1
+      done
+      for f in "$STATE/.input-handoff-pending" "$STATE"/.input-handoff-pending.*.rows; do
+        [ ! -f "$f" ] || input_pending+=("$f")
+      done
+      if [ "$need_owner" -eq 0 ] && [ "${#input_pending[@]}" -gt 0 ] \
+        && awk -F '\t' -v ids="$*" '
+          BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+          $2 in want { found = 1; exit }
+          END { exit !found }
+        ' "${input_pending[@]}"; then
+        need_owner=1
+      fi
+      if [ "$need_owner" -eq 1 ]; then
+        # shellcheck source=bin/fm-session-lock-lib.sh
+        . "$SELF_DIR/fm-session-lock-lib.sh"
+        if ! fm_session_lock_owned_by_self "$STATE"; then
+          fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+          die "only the owning session may handle subscribed input"
+        fi
+      fi
     fi
     mkdir -p "$INBOX/handled"
     for id in "$@"; do
