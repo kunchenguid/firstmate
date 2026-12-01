@@ -367,6 +367,22 @@ fm_pr_text_binding() {  # <meta>
   printf 'manual\n'
 }
 
+# Whether this lane's pipeline owns its pull request body, and so whether the
+# body's attestation decides its readiness at all. True only for a no-mistakes
+# lane whose text the pipeline writes: a direct-PR, local-only, or pr=manual
+# delivery never has a pipeline-written body, so an absent stamp says nothing
+# about its head. One owner for every shell call site (bin/fm-pr-check.sh,
+# bin/fm-pr-merge.sh, bin/fm-crew-state.sh) so their gates cannot drift apart;
+# bin/fm-contributions.jq keeps its field-based copy because it projects data,
+# not records. Returns 0 when it applies and 1 when the lane is exempt.
+fm_pr_nm_attestation_applies() {  # <meta>
+  local meta=$1 mode
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  mode=$(grep '^mode=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  [ "$mode" = no-mistakes ] || return 1
+  [ "$(fm_pr_text_binding "$meta")" != manual ]
+}
+
 fm_pr_head_valid() {
   local head=${1-}
   local LC_ALL=C

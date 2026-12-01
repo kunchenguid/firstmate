@@ -1051,22 +1051,50 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # comparison over the two values a caller just read, so it needs no network and
 # no interpreter, and a transient outage can never refuse a sound pull request.
 #
-# The invariant this helper owns is GitHub-only for now: the attestation is read
-# from a GitHub pull request body, and the guard is wired at the sites this
-# change covers (readiness registration, the GitHub merge preflight, the
-# crew-state view, and the contributions board). The GitLab and Forgejo merge
-# paths do not consult it, because neither has a required check that refuses a
-# body stamped for another head; lifting the invariant to those forges is
-# follow-up work, not something this helper may assume.
+# Where the invariant bites differs by forge. GitHub is strict: readiness
+# registration, the merge preflight, the crew-state view, and the contributions
+# board all read the body, and a refused record refuses while an unbound one is
+# never reported green. GitLab and Forgejo are refused-only at their merge
+# preflights, reading the merge request description: a record naming another
+# head refuses the merge, and an absent or unreadable one is disclosed and left
+# to the forge's own check. Readiness registration, the crew-state view, and the
+# contributions board stay GitHub-only, because only GitHub has the required
+# check this home is mirroring.
 #
 # Print the head <body>'s attestation names, or nothing when it names none. A
 # body without the marker comment names no head, however many bare head_sha
 # fields it happens to hold. Both commit-id widths a repository can hold are
 # accepted: a SHA-1 head is 40 hex digits and a SHA-256 head is 64.
+#
+# The forge's own verifier is the parse authority, so this reads exactly the
+# slice it reads: from the first literal "<!-- no-mistakes-pipeline-attestation:v1 "
+# to the first " -->" after it, and the head_sha inside that slice alone. Prose
+# that quotes a head before the comment therefore decides nothing, and a body
+# carrying two attestation comments binds whatever the first one names, which is
+# what the verifier does. Keeping the two parses identical is what stops this
+# view from reading green where the repository's check would refuse.
 fm_dod_nm_attestation_head() {  # <body>
-  local body=$1
-  printf '%s\n' "$body" | grep -q 'no-mistakes-pipeline-attestation:v1' || return 0
-  printf '%s\n' "$body" \
+  local body=$1 marker='<!-- no-mistakes-pipeline-attestation:v1 '
+  local line slice='' collecting=0 closed=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    if [ "$collecting" = 0 ]; then
+      case "$line" in
+        *"$marker"*) collecting=1 ;;
+        *) continue ;;
+      esac
+    fi
+    slice="$slice$line
+"
+    case "$line" in
+      *' -->'*) closed=1; break ;;
+    esac
+  done <<EOF
+$body
+EOF
+  # An unterminated comment is not a record the verifier could read either.
+  [ "$closed" = 1 ] || return 0
+  printf '%s' "$slice" \
     | sed -n -e 's/.*"head_sha"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{40\}\)".*/\1/p' \
              -e 's/.*"head_sha"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{64\}\)".*/\1/p' \
     | head -1

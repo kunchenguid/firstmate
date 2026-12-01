@@ -885,6 +885,34 @@ test_no_mistakes_unreadable_live_read_refuses_registration() {
   pass "fm-pr-check refuses registration when a no-mistakes lane's live read is unreadable"
 }
 
+# The attended waiver records a pull request whose readiness this home cannot
+# bind, but an unbound readiness is never reported ready: in a secondmate home
+# the child's PR-ready line is what reaches the parent, so it must not be sent
+# for a merge that is authorized on an unproven state.
+test_an_attended_unverified_registration_publishes_no_ready_line() {
+  local dir parent
+  dir=$(make_case attended-unverified-ready-line)
+  parent=$dir/parent
+  mkdir -p "$parent/state"
+  printf 'firstmate-home\n' > "$dir/home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$dir/home/.fm-secondmate-parent"
+  write_task_meta "$dir"
+
+  FM_PR_CHECK_ATTENDED_OVERRIDE=1 FM_TEST_GH_HEAD=unavailable \
+    run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" \
+    || fail "the attended waiver did not record the PR: $(cat "$dir/stderr")"
+  grep -q '^pr=https://github.com/o/r/pull/4' "$dir/home/state/task-a.meta" \
+    || fail "the attended waiver did not record the PR identity"
+  grep -Fq 'although its readiness is unbound' "$dir/stderr" \
+    || fail "the attended waiver was not disclosed: $(cat "$dir/stderr")"
+  [ ! -e "$parent/state/firstmate-home.status" ] \
+    || ! grep -Fq 'PR ready' "$parent/state/firstmate-home.status" \
+    || fail "an unbound readiness was reported ready to the parent channel"
+  pass "an attended registration of an unbound readiness records the PR but publishes no ready line"
+}
+
 # A direct-PR worker pushes from its own copy: the forge still reports the
 # head pushed when the PR opened, but a later fix committed only in the copy
 # is the named head, so registration is refused.
@@ -5791,6 +5819,7 @@ test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_no_mistakes_unreadable_live_read_refuses_registration
+test_an_attended_unverified_registration_publishes_no_ready_line
 test_direct_pr_unpushed_commit_refuses_registration
 test_merge_rerecord_refreshes_before_refusing
 test_scan_records_a_pr_reported_in_a_done_line

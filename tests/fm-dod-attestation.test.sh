@@ -111,6 +111,45 @@ test_a_missing_body_or_head_is_unverified() {
   pass "a missing or malformed body or head reads as unverified"
 }
 
+# The forge's own verifier reads head_sha only inside the attestation comment,
+# so prose quoting a head must never decide this view: a body that mentions the
+# live head before a stale record is exactly the reads-green-but-cannot-pass
+# case this guard exists to close.
+test_prose_quoting_a_head_never_decides_the_binding() {
+  local result
+  result=$(run_guard "$HEAD" "The pipeline validated $HEAD before the merge.
+
+$(attestation_body "$STALE")")
+  expect_outcome refused "$result" "prose quoting the live head overrode the record's own head"
+  assert_contains "$result" "$STALE" "the refusal did not name the commit the record binds"
+  pass "a head quoted in prose before the record decides nothing"
+}
+
+test_the_first_attestation_comment_decides() {
+  local result first_stale first_live
+  first_stale=$(attestation_body "$STALE")
+  first_live=$(attestation_body "$HEAD")
+  result=$(run_guard "$HEAD" "$first_live
+$first_stale")
+  expect_outcome bound "$result" "the first of two records did not decide the binding"
+  result=$(run_guard "$HEAD" "$first_stale
+$first_live")
+  expect_outcome refused "$result" "a later record naming the live head overrode the first"
+  pass "the first attestation comment decides, as the forge's verifier does"
+}
+
+test_a_bare_head_outside_the_record_never_binds() {
+  local result
+  result=$(run_guard "$HEAD" "head_sha: $HEAD
+
+$(attestation_body "$STALE")")
+  expect_outcome refused "$result" "a bare head_sha equal to the live head bound the body"
+  # An unterminated comment is not a record the verifier could read either.
+  result=$(run_guard "$HEAD" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$HEAD\"")
+  expect_outcome unverified "$result" "an unterminated record was trusted"
+  pass "a bare head outside the record never binds, and an unterminated record is unverified"
+}
+
 test_the_attested_head_is_exposed_for_callers() {
   local body head
   body=$(attestation_body "$STALE")
@@ -168,6 +207,9 @@ fm_test_run \
   test_no_attestation_is_unverified \
   test_an_attestation_without_a_readable_head_is_unverified \
   test_a_missing_body_or_head_is_unverified \
+  test_prose_quoting_a_head_never_decides_the_binding \
+  test_the_first_attestation_comment_decides \
+  test_a_bare_head_outside_the_record_never_binds \
   test_the_attested_head_is_exposed_for_callers \
   test_guard_never_reports_a_second_outcome \
   test_the_guard_needs_no_network_or_interpreter

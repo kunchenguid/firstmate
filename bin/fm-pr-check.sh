@@ -369,11 +369,6 @@ if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/d
 fi
 
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
-# The worker-owned PR text binding, resolved from the record or the project's
-# registered posture. A [no-mistakes pr=manual] lane runs the pipeline with
-# --skip pr,ci by design and its worker writes the body, so no pipeline stamp can
-# ever exist there and the guard below must not refuse it.
-PR_TEXT=$(fm_pr_text_binding "$META")
 PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
 # The gate is asked about the ready report this task's worker was told to give;
 # on a Gerrit change both publishing modes report the same published line.
@@ -397,7 +392,11 @@ esac
 # home could not read counts as unverified and refuses here, matching the merge
 # preflight's fail-closed read: this decision never falls back to a recorded
 # pr_head= or the worker copy's HEAD, and the scan reads the body again later.
-if [ "$PROVIDER" = github ] && [ "$MODE" = no-mistakes ] && [ "$PR_TEXT" != manual ]; then
+# Set when the attended waiver below records a readiness this home cannot bind;
+# the ready line stays withheld for it, because an unbound readiness is never
+# reported ready even when the merge it serves is authorized.
+ATTENDED_UNVERIFIED=0
+if [ "$PROVIDER" = github ] && fm_pr_nm_attestation_applies "$META"; then
   ATTESTATION_RC=0
   fm_dod_nm_attestation_binds "$PR_HEAD" "$PR_BODY" || ATTESTATION_RC=$?
   case "$ATTESTATION_RC" in
@@ -415,6 +414,7 @@ if [ "$PROVIDER" = github ] && [ "$MODE" = no-mistakes ] && [ "$PR_TEXT" != manu
       # recorded here only under that instruction, never reported ready, and
       # still refused on every unattended sweep.
       if [ "${FM_PR_CHECK_ATTENDED_OVERRIDE:-0}" = 1 ]; then
+        ATTENDED_UNVERIFIED=1
         echo "note: recording $URL for an attended merge although its readiness is unbound: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
       else
         echo "error: the body of $URL does not bind head $PR_HEAD to a passed pipeline run, so this pull request is not reported ready: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
@@ -705,7 +705,12 @@ PR_YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)
 [ -z "$PR_MODE" ] || READY_LINE="$READY_LINE mode=$(fm_parent_channel_clean_note "$PR_MODE")"
 [ -z "$PR_YOLO" ] || READY_LINE="$READY_LINE yolo=$(fm_parent_channel_clean_note "$PR_YOLO")"
 READY_RC=0
-if ! fm_pr_check_ready_line_waits_for_green; then
+# A registration that recorded an unbound readiness under the attended waiver
+# publishes no ready line: the PR is recorded for the merge that instruction
+# authorizes, but its readiness is not a green claim this home can make.
+if [ "$ATTENDED_UNVERIFIED" = 1 ]; then
+  :
+elif ! fm_pr_check_ready_line_waits_for_green; then
   fm_parent_channel_report "$FM_HOME" "$STATE" "$READY_LINE" || READY_RC=$?
 fi
 case "$READY_RC" in

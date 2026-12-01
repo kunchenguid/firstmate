@@ -6889,6 +6889,29 @@ test_passed_run_at_its_own_head_keeps_the_green_reading() {
   pass "a passed run whose body attests the head the pull request still holds keeps its green reading"
 }
 
+# A [no-mistakes pr=manual] lane runs the pipeline with --skip pr,ci by design and
+# its worker writes the body, so no pipeline attestation can exist there. Reading
+# that absence as an unbound head would misreport a finished manual delivery.
+test_a_pr_manual_lane_never_reads_unbound() {
+  reset_fakes
+  local d out
+  d=$(new_case passed-pr-manual)
+  make_repo_on_branch "$d/wt" fm/feat-manual
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-manual.meta" "window=fm:fm-feat-manual" \
+    "worktree=$d/wt" "kind=ship" "mode=no-mistakes" "pr_text=manual" \
+    "pr=https://github.com/o/r/pull/1"
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
+  FM_FAKE_PR_HEAD=$FM_FAKE_RUN_HEAD
+  FM_FAKE_PR_BODY="A worker-written pull request body with no pipeline attestation."
+  FM_FAKE_AXI_STATUS="$(run_passed fm/feat-manual)"
+  out=$(run_crew_state "$d" feat-manual)
+  assert_contains "$out" "run passed: PR open" "a manual lane keeps its plain disposition"
+  assert_not_contains "$out" "unbound" "a manual lane was reported as unbound by a pipeline record"
+  pass "a pr=manual lane is never reported unbound by a pipeline record"
+}
+
 # The orphaned-monitor reclassification ends the monitor green, which is not a
 # green claim about a head the pull request moved to afterwards.
 test_reclassified_monitor_green_at_a_moved_head_names_both_commits() {
@@ -6918,6 +6941,7 @@ test_reclassified_monitor_green_at_a_moved_head_names_both_commits() {
 test_terminal_passed_run_pr_overrides_stale_metadata
 test_reclassified_monitor_green_at_a_moved_head_names_both_commits
 test_passed_run_at_its_own_head_keeps_the_green_reading
+test_a_pr_manual_lane_never_reads_unbound
 test_passed_run_at_a_moved_head_never_reads_checks_green
 test_terminal_passed_without_readable_pr_identity_reports_unknown
 test_terminal_passed_with_open_gitlab_mr_does_not_claim_merged

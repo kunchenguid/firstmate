@@ -570,6 +570,14 @@ FM_PASSED_PR_HEAD_NOTE=
 passed_pr_attestation_note() {  # <verdict> <attested>
   local verdict=${1:-unverified} attested=${2:-}
   FM_PASSED_PR_HEAD_NOTE=
+  # Only a lane whose pipeline writes its pull request body can be unbound by a
+  # missing or stale record. A pr=manual lane deliberately runs with --skip pr
+  # and its worker writes the body, so no attestation can ever exist there and
+  # reading it as unbound would misreport a finished delivery; bin/fm-pr-lib.sh
+  # resolves that binding for this view and for both guards. A record written
+  # before the field existed resolves the project's registered posture, so it is
+  # exempt too, while every other record keeps the reading it already had.
+  [ "$(fm_pr_text_binding "$META")" != manual ] || return 0
   case "$verdict" in
     bound) return 0 ;;
     refused)
