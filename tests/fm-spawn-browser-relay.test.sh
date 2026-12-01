@@ -10,8 +10,12 @@
 # prints the value it was started with. What the probe prints is what a real
 # agent, and every omp process it starts, would have received.
 #
-# The T3 Code harness environment is covered in tests/fm-backend-t3code.test.sh,
-# and tests/fm-spawn-browser-relay-live-e2e.test.sh is the live guard.
+# The denial is one kind-gated export ahead of every launch shape, so the cases
+# pair kind, launch shape (omp template, compound raw command, and the codex
+# template on relaunch), and allowlist posture: each value of each is exercised
+# once, without paying a spawn for every combination. The T3 Code harness
+# environment is covered in tests/fm-backend-t3code.test.sh, and
+# tests/fm-spawn-browser-relay-live-e2e.test.sh is the live guard.
 set -u
 
 # shellcheck source=tests/fixtures.sh
@@ -52,6 +56,7 @@ make_case() {
   launchlog="$case_dir/launch.log"
   panelog="$case_dir/pane.log"
   fakebin=$(fm_test_make_spawn_fakebin "$case_dir/fake" omp)
+  fm_test_fake_sleep_noop "$fakebin"
   fm_test_spawn_home "$home" "$harness"
   fm_git_worktree "$proj" "$wt" "wt-$name"
   for id in "$@"; do
@@ -113,54 +118,61 @@ make_secondmate_home() {  # <dir> <id>
   git -C "$sm" init -q -b main
 }
 
+# A command-prefix assignment only covers the first simple command, so the
+# compound raw launch `cd <dir> && ./probe` must still start the probe with the
+# relay denied.
 test_ship_and_scout_launches_deny_the_relay() {
-  local kind harness setting name id rec out status seen
-  for kind in ship scout; do
-    for harness in omp codex; do
-      for setting in absent allowlisted; do
-        name="$kind-$harness-$setting"
-        id="$name-$RUN_TOKEN-a1"
-        SPAWNED_IDS+=("$id")
-        rec=$(make_case "$name" "$harness" "$id")
-        read_case "$rec"
-        [ "$setting" = absent ] || allowlist_grant "$HOME_DIR"
-        if [ "$kind" = ship ]; then
-          out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
-        else
-          out=$(run_case_spawn "$id" "$PROJ_DIR" --scout)
-        fi
-        status=$?
-        expect_code 0 "$status" "$name spawn should succeed: $out"
-        install_relay_probe "$FAKEBIN_DIR" "$harness"
-        seen=$(emitted_launch_relay "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
-          || fail "$name: the emitted launch failed to run"
-        assert_equals 0 "$seen" \
-          "a $kind $harness worker (allowlist $setting) must start with the operator's browser relay denied"
-      done
-    done
-  done
-  pass "ship and scout launches deny the browser relay for omp and non-omp workers, with and without an allowlisted grant"
-}
-
-test_secondmate_keeps_the_operator_relay() {
-  local setting id rec out status seen
-  for setting in absent allowlisted; do
-    id="sm-$setting-$RUN_TOKEN"
+  local spec kind shape setting name id rec out status seen
+  # <kind>:<launch shape>:<allowlist posture>; see the header for the pairing.
+  for spec in ship:omp:absent scout:raw-compound:allowlisted; do
+    IFS=: read -r kind shape setting <<EOF
+$spec
+EOF
+    name="$kind-$shape-$setting"
+    id="$name-$RUN_TOKEN-a1"
     SPAWNED_IDS+=("$id")
-    rec=$(make_case "secondmate-$setting" omp "$id")
+    rec=$(make_case "$name" omp "$id")
     read_case "$rec"
     [ "$setting" = absent ] || allowlist_grant "$HOME_DIR"
-    make_secondmate_home "$CASE_DIR/secondmate-home" "$id"
-    out=$(run_case_spawn "$id" "$CASE_DIR/secondmate-home" --secondmate)
+    set --
+    if [ "$shape" = raw-compound ]; then
+      mkdir -p "$CASE_DIR/agent-cwd"
+      install_relay_probe "$CASE_DIR/agent-cwd" probe
+      set -- "cd $CASE_DIR/agent-cwd && ./probe"
+    fi
+    if [ "$kind" = ship ]; then
+      out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off "$@")
+    else
+      out=$(run_case_spawn "$id" "$PROJ_DIR" --scout "$@")
+    fi
     status=$?
-    expect_code 0 "$status" "secondmate spawn with allowlist $setting should succeed: $out"
+    expect_code 0 "$status" "$name spawn should succeed: $out"
     install_relay_probe "$FAKEBIN_DIR" omp
     seen=$(emitted_launch_relay "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
-      || fail "secondmate, allowlist $setting: the emitted launch failed to run"
-    assert_equals "$GRANT" "$seen" \
-      "a secondmate (allowlist $setting) must keep the operator's relay choice"
+      || fail "$name: the emitted launch failed to run"
+    assert_equals 0 "$seen" \
+      "a $kind worker ($shape launch, allowlist $setting) must start with the operator's browser relay denied"
   done
-  pass "a secondmate launch keeps the operator's browser relay choice in both allowlist postures"
+  pass "ship and scout launches deny the browser relay through the omp template and a compound raw launch, with and without an allowlisted grant"
+}
+
+# The allowlisted grant is the posture that would carry the operator's relay
+# through the cleared launch environment, so the secondmate must still see it.
+test_secondmate_keeps_the_operator_relay() {
+  local id="sm-allowlisted-$RUN_TOKEN" rec out status seen
+  SPAWNED_IDS+=("$id")
+  rec=$(make_case secondmate-allowlisted omp "$id")
+  read_case "$rec"
+  allowlist_grant "$HOME_DIR"
+  make_secondmate_home "$CASE_DIR/secondmate-home" "$id"
+  out=$(run_case_spawn "$id" "$CASE_DIR/secondmate-home" --secondmate)
+  status=$?
+  expect_code 0 "$status" "secondmate spawn with an allowlisted grant should succeed: $out"
+  install_relay_probe "$FAKEBIN_DIR" omp
+  seen=$(emitted_launch_relay "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
+    || fail "secondmate: the emitted launch failed to run"
+  assert_equals "$GRANT" "$seen" "a secondmate must keep the operator's relay choice"
+  pass "a secondmate launch keeps the operator's browser relay choice"
 }
 
 # --- relaunch ---------------------------------------------------------------
@@ -228,89 +240,62 @@ SH
   chmod +x "$fb/sleep"
 }
 
+# The relaunch runs with the grant allowlisted: a rebuilt launch that lost the
+# export would forward the grant through the cleared environment.
 test_relaunch_rebuilds_the_denial() {
-  local setting dir home proj wt id out status seen launch preamble
-  for setting in absent allowlisted; do
-    id="relaunch-$setting-$RUN_TOKEN-a1"
-    SPAWNED_IDS+=("$id")
-    dir="$TMP_ROOT/relaunch-$setting"
-    home="$dir/home"
-    proj="$dir/proj"
-    wt="$dir/wt"
-    mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$dir/fake"
-    touch "$home/state/.last-watcher-beat"
-    [ "$setting" = absent ] || allowlist_grant "$home"
-    make_relaunch_stub "$dir"
-    fm_git_worktree "$proj" "$wt" "wt-relaunch-$setting"
-    fm_test_spawn_brief "$home" "$id"
-    : > "$dir/fake/literal"
-    : > "$dir/fake/keys"
-    printf 'codex' > "$dir/fake/command"
-    printf '%s\n' "fm-$id" > "$dir/fake/windows"
-    printf '%s' "$wt" > "$dir/fake/cwd"
-    {
-      echo "window=fmses:fm-$id"
-      echo "endpoint_task_id=$id"
-      echo "worktree=$wt"
-      echo "project=$proj"
-      echo "harness=codex"
-      echo "kind=ship"
-      echo "mode=no-mistakes"
-      echo "yolo=off"
-      echo "tasktmp=$dir/tasktmp"
-      echo "model=default"
-      echo "effort=default"
-    } > "$home/state/$id.meta"
+  local dir home proj wt id="relaunch-$RUN_TOKEN-a1" out status seen launch preamble
+  SPAWNED_IDS+=("$id")
+  dir="$TMP_ROOT/relaunch"
+  home="$dir/home"
+  proj="$dir/proj"
+  wt="$dir/wt"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$dir/fake"
+  touch "$home/state/.last-watcher-beat"
+  allowlist_grant "$home"
+  make_relaunch_stub "$dir"
+  fm_git_worktree "$proj" "$wt" wt-relaunch
+  fm_test_spawn_brief "$home" "$id"
+  : > "$dir/fake/literal"
+  : > "$dir/fake/keys"
+  printf 'codex' > "$dir/fake/command"
+  printf '%s\n' "fm-$id" > "$dir/fake/windows"
+  printf '%s' "$wt" > "$dir/fake/cwd"
+  {
+    echo "window=fmses:fm-$id"
+    echo "endpoint_task_id=$id"
+    echo "worktree=$wt"
+    echo "project=$proj"
+    echo "harness=codex"
+    echo "kind=ship"
+    echo "mode=no-mistakes"
+    echo "yolo=off"
+    echo "tasktmp=$dir/tasktmp"
+    echo "model=default"
+    echo "effort=default"
+  } > "$home/state/$id.meta"
 
-    mkdir -p "$dir/user-home"
-    out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" \
-      HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
-      FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
-      "$CONTROL" "$id" relaunch --note 'replacement continues the same task' 2>&1)
-    status=$?
-    expect_code 0 "$status" "relaunch with allowlist $setting should succeed: $out"
-
-    launch=$(cat "$dir/fake/launch" 2>/dev/null)
-    [ -n "$launch" ] || fail "relaunch with allowlist $setting sent no replacement launch command"
-    install_relay_probe "$dir/fakebin" codex
-    preamble=$(grep '^export ' "$dir/fake/keys")
-    seen=$(env -i HOME="$dir/user-home" PATH="$dir/fakebin:$PATH" TERM=xterm \
-      TMUX=synthetic-pane PI_BROWSER_RELAY="$GRANT" \
-      /bin/sh -c "$preamble
-$launch") \
-      || fail "relaunch with allowlist $setting: the replacement launch failed to run"
-    assert_equals 0 "$seen" \
-      "a relaunched worker (allowlist $setting) must start with the browser relay denied, exactly as a fresh spawn does"
-  done
-  pass "relaunch rebuilds the browser relay denial for the replacement worker in both allowlist postures"
-}
-
-# A command-prefix assignment only covers the first simple command, so a raw
-# compound launch such as `cd <dir> && <probe>` must still start the probe with
-# the relay denied.
-test_raw_compound_launch_denies_the_relay() {
-  local rec out status seen launch probe_dir RAW_ID="raw-compound-$RUN_TOKEN-a1"
-  SPAWNED_IDS+=("$RAW_ID")
-  rec=$(make_case raw-compound codex "$RAW_ID")
-  read_case "$rec"
-  probe_dir="$CASE_DIR/agent-cwd"
-  mkdir -p "$probe_dir"
-  install_relay_probe "$probe_dir" probe
-  out=$(run_case_spawn "$RAW_ID" "$PROJ_DIR" --mode no-mistakes --yolo off \
-    "cd $probe_dir && ./probe")
+  mkdir -p "$dir/user-home"
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" \
+    HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
+    FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
+    "$CONTROL" "$id" relaunch --note 'replacement continues the same task' 2>&1)
   status=$?
-  expect_code 0 "$status" "raw compound launch spawn should succeed: $out"
-  launch=$(cat "$LAUNCH_LOG")
-  [ -n "$launch" ] || fail "raw compound launch spawn sent no launch command"
-  seen=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm \
+  expect_code 0 "$status" "relaunch should succeed: $out"
+
+  launch=$(cat "$dir/fake/launch" 2>/dev/null)
+  [ -n "$launch" ] || fail "relaunch sent no replacement launch command"
+  install_relay_probe "$dir/fakebin" codex
+  preamble=$(grep '^export ' "$dir/fake/keys")
+  seen=$(env -i HOME="$dir/user-home" PATH="$dir/fakebin:$PATH" TERM=xterm \
     TMUX=synthetic-pane PI_BROWSER_RELAY="$GRANT" \
-    /bin/sh -c "$launch") \
-    || fail "raw compound launch: the emitted launch failed to run"
-  assert_equals 0 "$seen" "a raw compound launch must start its command with the browser relay denied, even after cd"
-  pass "a compound raw launch denies the browser relay"
+    /bin/sh -c "$preamble
+$launch") \
+    || fail "relaunch: the replacement launch failed to run"
+  assert_equals 0 "$seen" \
+    "a relaunched worker must start with the browser relay denied, exactly as a fresh spawn does"
+  pass "relaunch rebuilds the browser relay denial for the replacement worker"
 }
 
 test_ship_and_scout_launches_deny_the_relay
 test_secondmate_keeps_the_operator_relay
 test_relaunch_rebuilds_the_denial
-test_raw_compound_launch_denies_the_relay
