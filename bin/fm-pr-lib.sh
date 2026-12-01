@@ -105,13 +105,6 @@ FM_PR_RETIRE_RECEIPT_HASH=
 FM_PR_RETIRE_RECEIPT_IDENTITY=
 FM_PR_RECORD_STATE=
 FM_PR_RECORD_MERGED=
-# The live head and body the forge's record read supplied. Consumed by the
-# readiness registration and merge preflight (bin/fm-pr-check.sh,
-# bin/fm-pr-merge.sh), which bind the body's pipeline attestation to that head
-# rather than to a recorded pr_head= that can itself be stale. Empty means the
-# read neither supplied nor could supply them.
-FM_PR_RECORD_HEAD=
-FM_PR_RECORD_BODY=
 FM_PR_POLL_RETIREMENT_REJECTED=
 
 fm_task_id_path_safe() {
@@ -1061,32 +1054,24 @@ fm_pr_poll_retirement_receipt_valid() {
   FM_PR_RETIRE_RECEIPT_IDENTITY=$(fm_pr_file_identity "$receipt") || return 1
 }
 
-# Parse one forge record read into the FM_PR_RECORD_* globals. The reader's jq
-# filter emits its scalar fields line by line and the pull request body last, so
-# every line after `body=` belongs to the body rather than to another field.
-# Returns non-zero unless the read carried every field in the shape its callers
+# Parse one forge record read into the FM_PR_RECORD_* globals. A GitHub read
+# carries state and merged; a GitLab or Forgejo read adds the head. Returns
+# non-zero unless the read carried every required field in the shape its callers
 # require, so a malformed record reads as an honest unknown.
 fm_pr_record_fields_parse() {  # <lines>
-  local lines=$1 line in_body=0 seen_state=0 seen_merged=0 seen_head=0 seen_body=0
+  local lines=$1 line seen_state=0 seen_merged=0 seen_head=0
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
   FM_PR_RECORD_HEAD=
-  FM_PR_RECORD_BODY=
   while IFS= read -r line || [ -n "$line" ]; do
-    if [ "$in_body" = 1 ]; then
-      FM_PR_RECORD_BODY="$FM_PR_RECORD_BODY"$'\n'"$line"
-      continue
-    fi
     case "$line" in
-      state=*) FM_PR_RECORD_STATE=${line#state=}; seen_state=1 ;;
-      merged=*) FM_PR_RECORD_MERGED=${line#merged=}; seen_merged=1 ;;
-      head=*) FM_PR_RECORD_HEAD=${line#head=}; seen_head=1 ;;
-      body=*) in_body=1; seen_body=1; FM_PR_RECORD_BODY=${line#body=} ;;
+      state=*) [ "$seen_state" = 0 ] || return 1; FM_PR_RECORD_STATE=${line#state=}; seen_state=1 ;;
+      merged=*) [ "$seen_merged" = 0 ] || return 1; FM_PR_RECORD_MERGED=${line#merged=}; seen_merged=1 ;;
+      head=*) [ "$seen_head" = 0 ] || return 1; FM_PR_RECORD_HEAD=${line#head=}; seen_head=1 ;;
       *) return 1 ;;
     esac
   done < <(printf '%s\n' "$lines")
-  [ "$seen_state" -eq 1 ] && [ "$seen_merged" -eq 1 ] && [ "$seen_head" -eq 1 ] \
-    && [ "$seen_body" -eq 1 ] && [ -n "$FM_PR_RECORD_STATE" ] || return 1
+  [ "$seen_state" -eq 1 ] && [ "$seen_merged" -eq 1 ] && [ -n "$FM_PR_RECORD_STATE" ] || return 1
   case "$FM_PR_RECORD_MERGED" in
     true|false) ;;
     *) return 1 ;;
@@ -1096,21 +1081,14 @@ fm_pr_record_fields_parse() {  # <lines>
 fm_pr_github_read_record_with_gh() {  # <host> <owner> <repo> <number>
   local host=$1 owner=$2 repo=$3 number=$4 fields
 
-  # The live head and body are read in the same query as the state, because
-  # readiness registration and the merge preflight decide whether the body's
-  # pipeline attestation still names the head the pull request holds, and a
-  # recorded pr_head= can itself be stale.
   # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
   if ! fields=$(GH_HOST=$host gh api graphql \
-    -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged headRefOid body}}}' \
+    -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged}}}' \
     -F "owner=$owner" -F "repo=$repo" -F "number=$number" \
-    --jq '.data.repository.pullRequest | "state=" + (.state // ""), "merged=" + (.merged | tostring), "head=" + (.headRefOid // ""), ("body=" + (.body // ""))' \
+    --jq '.data.repository.pullRequest | "state=" + (.state // ""), "merged=" + (.merged | tostring)' \
     2>/dev/null) || [ -z "$fields" ]; then
     return 1
   fi
-  # The parser also stores the head and body the readiness and merge guards
-  # bind: a passed pipeline record is never claimed at a head the body disagrees
-  # with, and an empty head or body reads as unbound rather than as agreement.
   fm_pr_record_fields_parse "$fields"
 }
 
@@ -1118,13 +1096,6 @@ fm_pr_github_read_record_with_gh_axi() {  # <host> <owner> <repo> <number>
   local host=$1 owner=$2 repo=$3 number=$4 output state
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
-  # The gh-axi view is a rendered record without a head or body field, so this
-  # read leaves both empty; its consumer reports that absence as unbound rather
-  # than claiming a green reading.
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_HEAD=
-  # shellcheck disable=SC2034
-  FM_PR_RECORD_BODY=
   if ! output=$(GH_HOST=$host gh-axi pr view "$number" --repo "$owner/$repo" 2>/dev/null); then
     return 1
   fi
@@ -1329,8 +1300,7 @@ fm_pr_gitlab_read_record() {  # <host> <path> <number>
       if type == "object" and (.state | type == "string") and .state != "" then
         "state=" + .state,
         "merged=" + (if .state == "merged" then "true" else "false" end),
-        "head=" + (if (.sha | type) == "string" then .sha else "" end),
-        "body=" + (if (.description | type) == "string" then .description else "" end)
+        "head=" + (if (.sha | type) == "string" then .sha else "" end)
       else
         error("invalid merge request state")
       end' 2>/dev/null); then
@@ -1394,8 +1364,7 @@ fm_pr_forgejo_read_record() {  # <host> <path> <number>
       then
         "state=" + .state,
         "merged=" + (.merged | tostring),
-        "head=" + .head.sha,
-        "body=" + (if (.body | type) == "string" then .body else "" end)
+        "head=" + .head.sha
       else
         error("invalid pull request record")
       end' 2>/dev/null); then

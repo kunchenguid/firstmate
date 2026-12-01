@@ -125,6 +125,9 @@ set -eu
 case "$*" in
   'pr view '*headRefOid,reviewDecision*)
     jq -n --arg head "$(cat "$FORGE/head")" '{headRefOid:$head,reviewDecision:"APPROVED"}' ;;
+  'pr view '*headRefOid,body*)
+    head=$(cat "$FORGE/head")
+    printf '%s\n' "$head" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$head\",\"steps\":[]} -->" ;;
   'pr view '*headRefOid*) cat "$FORGE/head" ;;
   'pr view '*state*) printf 'OPEN\n' ;;
   'api repos/o/r/pulls/8'|'api repos/o/r/pulls/9'|'api repos/o/r/pulls/10')
