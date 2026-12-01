@@ -546,7 +546,7 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
   local id=$1 meta=$2 status last previous state note pr mode kind yolo data incarnation fingerprint predecessor_head outcome_key line
-  local pending note_pr= retry=0
+  local pending note_pr='' retry=0
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
