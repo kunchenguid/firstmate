@@ -31,9 +31,10 @@
 #     base branch requires has also reported on the head, read with
 #     bin/fm-pr-merge.sh's required-check reading (bin/fm-pr-lib.sh), because
 #     the rollup holds only checks that reported; an unreadable requirement
-#     is unclean. A fork may park before required jobs report when GitHub holds
-#     all pull request workflows on the head for maintainer approval and every
-#     other reported check has finished successfully;
+#     is unclean. A fork may park before the held workflows' required jobs
+#     report when GitHub holds all pull request workflows on the head for
+#     maintainer approval and every other check suite has finished
+#     successfully; a required check bound to another app must still report;
 #   - no changes requested (GitHub reviewDecision; GitLab requested_changes);
 #   - zero unresolved review threads, all of them read (a failed GitLab
 #     discussions read counts as not all read);
