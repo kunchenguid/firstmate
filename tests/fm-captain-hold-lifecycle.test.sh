@@ -847,6 +847,71 @@ test_closing_answer_names_the_work_it_starts() {
   pass "a closing answer names the work it starts or why none, and --release needs neither"
 }
 
+# A record written by the keyed-answer intake carries no work declaration; a
+# later direct retry that declares work must refuse rather than report success
+# without recording it, whether the close finished or was interrupted.
+test_work_declaring_retry_refuses_a_record_without_one() {
+  local home before flag
+  home=$(make_home retry-without-work-line)
+  tasks_in "$home" add sample-retry-build "Build after the pick" --kind ship --repo sample >/dev/null \
+    || fail "could not create the open work item"
+
+  run_captain "$home" hold sample-keyed-call \
+    --title "Pick the route" --reason "captain route pick pending" --repo sample >/dev/null \
+    || fail "could not hold the keyed call"
+  printf 'Take route north.\n' > "$home/north.txt"
+  FM_CAPTAIN_HOLD_INTAKE=keyed-answers run_captain "$home" answer sample-keyed-call \
+    --decision-file "$home/north.txt" >/dev/null \
+    || fail "the keyed-answer intake could not close the call"
+  before=$(tasks_in "$home" show sample-keyed-call --full)
+  assert_contains "$before" "state: done" "the keyed answer did not close the call"
+  for flag in "--starts sample-retry-build" "--no-work fixture"; do
+    # shellcheck disable=SC2086
+    if run_captain "$home" answer sample-keyed-call --decision-file "$home/north.txt" $flag \
+      > "$home/done-retry.out" 2> "$home/done-retry.err"; then
+      fail "a completed close retried with $flag reported success without recording it"
+    fi
+    assert_grep "sample-keyed-call records this answer without a work declaration" "$home/done-retry.err" \
+      "the completed-close refusal did not name the call and its missing work declaration"
+    [ "$before" = "$(tasks_in "$home" show sample-keyed-call --full)" ] \
+      || fail "a refused retry with $flag changed the completed record"
+  done
+
+  run_captain "$home" hold sample-cut-call \
+    --title "Pick the colour" --reason "captain colour pick pending" --repo sample >/dev/null \
+    || fail "could not hold the interrupted call"
+  cat > "$home/fakebin/tasks-axi" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = done ] && [ "${2:-}" = sample-cut-call ] \
+  && [ ! -e "$FM_HOME/close-failed-once" ]; then
+  : > "$FM_HOME/close-failed-once"
+  exit 92
+fi
+exec "$REAL_TASKS_AXI" "$@"
+EOF
+  chmod +x "$home/fakebin/tasks-axi"
+  printf 'Blue.\n' > "$home/blue.txt"
+  if FM_CAPTAIN_HOLD_INTAKE=keyed-answers run_captain "$home" answer sample-cut-call \
+    --decision-file "$home/blue.txt" > "$home/cut.out" 2> "$home/cut.err"; then
+    fail "the forced keyed close failure reported success"
+  fi
+  rm "$home/fakebin/tasks-axi"
+  before=$(tasks_in "$home" show sample-cut-call --full)
+  assert_contains "$before" "held: yes" "the interrupted close did not leave the call held"
+  for flag in "--starts sample-retry-build" "--no-work fixture"; do
+    # shellcheck disable=SC2086
+    if run_captain "$home" answer sample-cut-call --decision-file "$home/blue.txt" $flag \
+      > "$home/cut-retry.out" 2> "$home/cut-retry.err"; then
+      fail "an interrupted close retried with $flag reported success without recording it"
+    fi
+    assert_grep "sample-cut-call records this answer without a work declaration" "$home/cut-retry.err" \
+      "the interrupted-close refusal did not name the call and its missing work declaration"
+    [ "$before" = "$(tasks_in "$home" show sample-cut-call --full)" ] \
+      || fail "a refused retry with $flag changed the held call"
+  done
+  pass "a work-declaring retry refuses a matching record that lacks a work declaration"
+}
+
 # --release lifts the hold instead of closing, preserving the work item's own
 # body under the record; a re-held task later accepts a new answer.
 test_release_frees_held_work() {
@@ -2892,6 +2957,7 @@ test_completion_gate_attests_and_transfers
 test_answer_records_and_closes
 test_option_answers_keep_their_displayed_words
 test_closing_answer_names_the_work_it_starts
+test_work_declaring_retry_refuses_a_record_without_one
 test_release_frees_held_work
 test_release_is_attended_only
 test_release_rechecks_away_after_waiting_on_task_lock

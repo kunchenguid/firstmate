@@ -1458,13 +1458,15 @@ command_answer() {
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   if [ -n "$work_line" ]; then
-    recorded_work=''
     if body_has_resolution_record "$body" && [ "$(recorded_decision_digest "$body")" = "$DECISION_DIGEST" ]; then
       # Read only the newest header. The quoted answer may contain arbitrary lines.
       recorded_work=$(decode_shown_value "$body" | awk '/^Resolution mode: / { getline; if (/^(Starts|No work): /) print; exit }')
-    fi
-    if [ -n "$recorded_work" ]; then
-      [ "$recorded_work" = "$work_line" ] || fail "task $id records different follow-up work for this answer"
+      if [ -z "$recorded_work" ]; then
+        [ "$(recorded_resolution_mode "$body" || true)" = released ] \
+          || fail "task $id records this answer without a work declaration; its existing record stays unchanged"
+      else
+        [ "$recorded_work" = "$work_line" ] || fail "task $id records different follow-up work for this answer"
+      fi
     elif [ -n "$starts" ]; then
       check_answer_starts "$(show_field_value "$show" id)" "$starts"
     fi
