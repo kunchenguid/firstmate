@@ -15,10 +15,14 @@
 #               .github/, .greptile/, .cursor/, and every other dot-directory
 #               or dot-file), anything under skills/, and any file named
 #               AGENTS.md, CLAUDE.md, GEMINI.md, SKILL.md, or *_BOT.md.
-#   test-only   a path with a directory component named test, tests, spec,
-#               specs, or __tests__, or a file named *_test.*, *.test.*,
-#               *_spec.*, *.spec.*, or test_*.py, except anything under
-#               .github/, whose files can change CI rather than tests.
+#   test-only   a file named *_test.*, *.test.*, *_spec.*, *.spec.*, or
+#               test_*.py; or, under a directory named test, tests, or
+#               __tests__, a file with a code extension (see
+#               FM_LOW_RISK_CODE_EXTS below). Under a directory named spec or
+#               specs only *_spec.* and *.spec.* qualify, since those
+#               directories also hold API, schema, and design specs.
+#               Anything under .github/ never qualifies, since its files can
+#               change CI rather than tests.
 #   check-only  a lint or guard configuration data file named exactly one of the
 #               basenames in FM_LOW_RISK_CHECK_FILES below. Executable
 #               configurations (eslint.config.js and the like) and lint or
@@ -31,6 +35,8 @@
 # changed-file count, is never low-risk.
 
 FM_LOW_RISK_CHECK_FILES=" .shellcheckrc .editorconfig .eslintrc .eslintrc.json .eslintrc.yml .eslintrc.yaml .eslintignore .prettierrc .prettierrc.json .prettierrc.yml .prettierrc.yaml .prettierignore .stylelintrc .stylelintrc.json .stylelintrc.yml .stylelintrc.yaml .markdownlint.json .markdownlint.yml .markdownlint.yaml .markdownlint-cli2.yaml .markdownlintignore .yamllint .yamllint.yml .yamllint.yaml .rubocop.yml .rubocop_todo.yml .golangci.yml .golangci.yaml .hadolint.yaml .hadolint.yml .codespellrc .flake8 .pylintrc ruff.toml .ruff.toml .swiftlint.yml rustfmt.toml .rustfmt.toml clippy.toml .clang-format .clang-tidy .vale.ini biome.json biome.jsonc "
+
+FM_LOW_RISK_CODE_EXTS=" sh bash bats py rb js jsx mjs cjs ts tsx go rs java kt kts scala swift c h cc cpp hpp cs php ex exs erl clj lua pl r dart groovy "
 
 # fm_low_risk_path_class <class> <path>: 0 when <path> falls in <class>.
 fm_low_risk_path_class() {
@@ -50,10 +56,22 @@ fm_low_risk_path_class() {
     test-only)
       case "/$path" in
         /.github/*) return 1 ;;
-        */test/*|*/tests/*|*/spec/*|*/specs/*|*/__tests__/*) return 0 ;;
+        */spec/*|*/specs/*)
+          case "$base" in
+            *_spec.*|*.spec.*) return 0 ;;
+          esac
+          return 1
+          ;;
       esac
       case "$base" in
         *_test.*|*.test.*|*_spec.*|*.spec.*|test_*.py) return 0 ;;
+      esac
+      case "/$path" in
+        */test/*|*/tests/*|*/__tests__/*)
+          case "$base" in
+            *.*) case "$FM_LOW_RISK_CODE_EXTS" in *" ${base##*.} "*) return 0 ;; esac ;;
+          esac
+          ;;
       esac
       return 1
       ;;

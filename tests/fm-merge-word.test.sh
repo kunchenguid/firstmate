@@ -236,8 +236,51 @@ test_transient_read_failure_keeps_the_word() {
   pass "fm-merge-word keeps the word through a transient read failure and clears it on request"
 }
 
+test_behind_or_conflicting_wakes_and_rearm_keeps_the_word() {
+  local case_dir rc state
+  case_dir=$(make_case needs-update)
+  write_view "$case_dir" "$HEAD_A" OPEN '' IN_PROGRESS
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" new
+  word "$case_dir" record task-w1 "$URL" > /dev/null 2>&1 || fail "needs-update: record failed"
+  for state in BEHIND DIRTY; do
+    write_view "$case_dir" "$HEAD_A" OPEN SUCCESS COMPLETED "$state"
+    set +e
+    word "$case_dir" ready task-w1 2> "$case_dir/err"
+    rc=$?
+    set -e
+    expect_code 4 "$rc" "needs-update: a $state pull request must wake firstmate, not wait"
+    assert_grep 'needs update' "$case_dir/err" "needs-update: $state reason not named"
+    word "$case_dir" verify task-w1 "$URL" "$HEAD_A" 2> "$case_dir/err" \
+      || fail "needs-update: a $state pull request must keep the word: $(cat "$case_dir/err")"
+  done
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    "$ROOT/bin/fm-procevent-when.sh" retire merge-word-task-w1 > /dev/null 2>&1 || fail "needs-update: retire failed"
+  [ ! -e "$case_dir/state/when/when-merge-word-task-w1.spec" ] || fail "needs-update: the watch was not retired"
+  word "$case_dir" rearm task-w1 > "$case_dir/out" 2> "$case_dir/err" \
+    || fail "needs-update: rearm failed: $(cat "$case_dir/err")"
+  [ "$(cat "$case_dir/out")" = "$HEAD_A" ] || fail "needs-update: rearm changed the approved head"
+  [ -e "$case_dir/state/when/when-merge-word-task-w1.spec" ] || fail "needs-update: rearm did not arm the watch"
+  write_view "$case_dir" "$HEAD_B" OPEN SUCCESS
+  write_files "$case_dir" "@@ -5,1 +5,1 @@" new
+  word "$case_dir" ready task-w1 2> "$case_dir/err" \
+    || fail "needs-update: a rebase-only update should be ready: $(cat "$case_dir/err")"
+  write_files "$case_dir" "@@ -5,1 +5,1 @@" resolved
+  set +e
+  word "$case_dir" ready task-w1 2> "$case_dir/err"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "needs-update: an update that changes content must lapse the word"
+  set +e
+  word "$case_dir" rearm task-w1 > /dev/null 2>&1
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "needs-update: rearm must refuse a lapsed word"
+  pass "fm-merge-word wakes on a behind or conflicting pull request and keeps the word across a rebase-only update"
+}
+
 test_record_requires_a_green_or_pending_open_pull_request
 test_ready_waits_then_fires_across_a_rebase
 test_word_lapses_on_red_content_or_close
 test_cancelled_rerun_waits_instead_of_lapsing
 test_transient_read_failure_keeps_the_word
+test_behind_or_conflicting_wakes_and_rearm_keeps_the_word

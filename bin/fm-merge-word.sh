@@ -17,11 +17,16 @@
 # rebase of the approved head onto its base. A check that failed but has a
 # queued or in-progress re-run of the same name is being re-tested, not red:
 # the word may be recorded while it re-tests, lapses if the re-test settles
-# red, and lands only once every check is green.
+# red, and lands only once every check is green. A pull request that is behind
+# its base or conflicts cannot turn mergeable on its own, so the watch wakes
+# firstmate to update the branch instead of waiting silently; the word stays
+# recorded, survives a rebase-only update, and lapses on any other content
+# change.
 #
 # Usage:
 #   fm-merge-word.sh record <task-id> <pr-url>
 #   fm-merge-word.sh ready <task-id>
+#   fm-merge-word.sh rearm <task-id>
 #   fm-merge-word.sh verify <task-id> <pr-url> <head-sha>
 #   fm-merge-word.sh land <task-id>
 #   fm-merge-word.sh clear <task-id> [--retire]
@@ -45,9 +50,12 @@
 #         draft, mergeable with a clean, unstable, or has-hooks merge state,
 #         every check green at the live head, and that head is the approved one
 #         or carries the same content fingerprint. Exit 1 while it is still
-#         waiting (checks pending, behind, blocked, a draft, or mergeability
-#         still computing, or a red check name has a queued or in-progress
-#         re-run). Exit 2 after it lapses the word: the record is replaced by
+#         waiting (checks pending, blocked, a draft, or mergeability still
+#         computing, or a red check name has a queued or in-progress re-run).
+#         Exit 4, printing why, when the merge state is BEHIND or DIRTY or the
+#         pull request is CONFLICTING: neither clears without a branch update,
+#         so the watch ends with a condition-error outcome that wakes
+#         firstmate while the record stays in place. Exit 2 after it lapses the word: the record is replaced by
 #         its lapsed form and the reason printed when a check settled red, the
 #         pull request closed or merged, the task was held for the captain
 #         again, or the live head's content differs. The lapsed form
@@ -58,6 +66,9 @@
 #         exits 2. Exit
 #         3 when the forge or backlog cannot be read, which leaves the record
 #         in place, so a transient failure never lapses or fires the word.
+# rearm   Re-arm the watch for the task's existing valid record without
+#         changing its approved head or fingerprint; firstmate runs it after
+#         updating a branch that ready reported as needing an update.
 # verify  The check bin/fm-pr-merge.sh --merge-word runs under its merge locks:
 #         exit 0 only when a valid record names this pull request and <head> is
 #         the approved head or carries its content fingerprint.
@@ -233,14 +244,26 @@ cmd_record() {
   printf '%s\n%s\n%s\n%s\n%s\n' "$RECORD_VERSION" "$URL" "$head" "$fp" "$(date +%s)" > "$tmp"
   chmod 0600 "$tmp"
   mv -f -- "$tmp" "$RECORD"
-  "$SCRIPT_DIR/fm-procevent-when.sh" retire "$WATCH" >/dev/null 2>&1 || true
-  if ! "$SCRIPT_DIR/fm-procevent-when.sh" arm "$WATCH" --interval 60 --stable 2 \
-      --condition "$SCRIPT_DIR/fm-merge-word.sh" ready "$ID" \
-      --action "$SCRIPT_DIR/fm-merge-word.sh" land "$ID" >/dev/null; then
+  if ! arm_watch; then
     rm -f -- "$RECORD"
     die "could not arm the merge watch for $URL; the word was not recorded"
   fi
   printf '%s\n' "$head"
+}
+
+arm_watch() {
+  "$SCRIPT_DIR/fm-procevent-when.sh" retire "$WATCH" >/dev/null 2>&1 || true
+  "$SCRIPT_DIR/fm-procevent-when.sh" arm "$WATCH" --interval 60 --stable 2 \
+    --condition "$SCRIPT_DIR/fm-merge-word.sh" ready "$ID" \
+    --action "$SCRIPT_DIR/fm-merge-word.sh" land "$ID" >/dev/null
+}
+
+cmd_rearm() {
+  task_arg "${1:-}"
+  [ "$#" -eq 1 ] || die "usage: fm-merge-word.sh rearm <task-id>" 2
+  read_record || die "no valid merge word is recorded for task $ID"
+  arm_watch || die "could not arm the merge watch for $REC_URL"
+  printf '%s\n' "$REC_HEAD"
 }
 
 cmd_ready() {
@@ -276,6 +299,11 @@ cmd_ready() {
     [ "$REC_FINGERPRINT" != - ] || lapse "the head moved from $REC_HEAD to $head and the approved content has no fingerprint"
     fp=$(fingerprint "$head") || exit 3
     [ "$fp" = "$REC_FINGERPRINT" ] || lapse "head $head changes content beyond a rebase of approved head $REC_HEAD"
+  fi
+  if [ "$mergeable" = CONFLICTING ] || [ "$merge_state" = BEHIND ] || [ "$merge_state" = DIRTY ]; then
+    printf 'needs update: %s is %s (%s) at head %s; update the branch, then run fm-merge-word.sh rearm %s\n' \
+      "$REC_URL" "$merge_state" "$mergeable" "$head" "$ID" >&2
+    exit 4
   fi
   [ "$draft" = false ] || exit 1
   red=$(github_checks_not_green "$json") || exit 3
@@ -322,6 +350,7 @@ sub=${1:-}
 case "$sub" in
   record) cmd_record "$@" ;;
   ready) cmd_ready "$@" ;;
+  rearm) cmd_rearm "$@" ;;
   verify) cmd_verify "$@" ;;
   land) cmd_land "$@" ;;
   clear) cmd_clear "$@" ;;
