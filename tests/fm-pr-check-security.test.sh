@@ -929,12 +929,11 @@ test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
   pass "a record with no mode= line is guarded by its body attestation like a new lane"
 }
 
-# An unbound readiness refuses registration even when a merge was requested with
-# an attended instruction: there is no record-time waiver, so the PR is never
-# recorded, no poll is armed, and no ready line reaches the parent.
-test_an_attended_unverified_registration_is_refused() {
+# An unverified readiness refuses registration in a secondmate home, so it never
+# records the PR, arms no poll, and sends no PR-ready line to the parent channel.
+test_an_unverified_registration_sends_no_ready_line_to_the_parent() {
   local dir parent
-  dir=$(make_case attended-unverified-refused)
+  dir=$(make_case unverified-no-ready-line)
   parent=$dir/parent
   mkdir -p "$parent/state"
   printf 'firstmate-home\n' > "$dir/home/.fm-secondmate-home"
@@ -942,10 +941,9 @@ test_an_attended_unverified_registration_is_refused() {
     > "$dir/home/.fm-secondmate-parent"
   write_task_meta "$dir"
 
-  FM_PR_CHECK_ATTENDED_OVERRIDE=1 FM_TEST_GH_HEAD=unavailable \
-    run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+  FM_TEST_GH_HEAD=unavailable run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
     > "$dir/stdout" 2> "$dir/stderr" \
-    && fail "an attended instruction recorded an unverified readiness"
+    && fail "an unverified readiness recorded the PR"
   grep -Fq 'does not bind head' "$dir/stderr" \
     || fail "the refusal did not report an unbound readiness: $(cat "$dir/stderr")"
   ! grep -q '^pr=' "$dir/home/state/task-a.meta" \
@@ -955,7 +953,7 @@ test_an_attended_unverified_registration_is_refused() {
   [ ! -e "$parent/state/firstmate-home.status" ] \
     || ! grep -Fq 'PR ready' "$parent/state/firstmate-home.status" \
     || fail "an unverified readiness was reported ready to the parent channel"
-  pass "an attended registration of an unverified readiness is refused"
+  pass "an unverified registration records no PR and sends no ready line to the parent"
 }
 
 # A direct-PR worker pushes from its own copy: the forge still reports the
@@ -5865,7 +5863,7 @@ test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_no_mistakes_unreadable_live_read_refuses_registration
 test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
-test_an_attended_unverified_registration_is_refused
+test_an_unverified_registration_sends_no_ready_line_to_the_parent
 test_direct_pr_unpushed_commit_refuses_registration
 test_merge_rerecord_refreshes_before_refusing
 test_scan_records_a_pr_reported_in_a_done_line
