@@ -251,7 +251,8 @@ Claude caps one hook output string at 10,000 characters.
 Above the cap the model receives a preview of the first 2,000 characters plus the path of a saved file, and is not asked to read that file.
 Each hook is its own message, so each part is measured against the harness cap on its own.
 On a full session start, each part's header tells the model to read the saved file when only a preview arrived.
-A re-emit omits that cue, because it prints the captain and learnings files as one-line pointers and fits under the cap.
+A re-emit, after a clear or a compaction alike, prints data/captain-shared.md, data/captain.md, and data/learnings.md as one-line pointers, and its part headers say so.
+A re-emit part header carries no read-the-saved-output cue.
 
 ### Codex exec
 

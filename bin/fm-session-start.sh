@@ -436,7 +436,10 @@ part_header_lines() {
     printf 'SESSION START %s - %s part, budget %s bytes; withheld sections are named inline with a read-only command to retrieve each.\n' \
       "$FM_HOME" "$part" "$BUDGET_BYTES"
   fi
-  [ "$REEMIT" -eq 1 ] && return 0
+  if [ "$REEMIT" -eq 1 ]; then
+    printf '%s\n' 'In a context re-emit, the preferences and learnings parts print data/captain-shared.md, data/captain.md, and data/learnings.md as one-line pointers; read each before work it governs.'
+    return 0
+  fi
   printf '%s\n' 'If this message reached you as a truncated preview, read the full output file the harness named before any other action.'
 }
 
