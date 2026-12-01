@@ -87,8 +87,12 @@ SH
   chmod +x "$fakebin/gh"
   cat > "$fakebin/treehouse" <<'SH'
 #!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf '%s\n' "${FM_FAKE_TREEHOUSE_VERSION:-treehouse version v3.1.8 (fake)}"
+  exit 0
+fi
 if [ "${1:-}" = get ] && [ "${2:-}" = --help ]; then
-  printf '%s\n' 'Usage: treehouse get [--lease]'
+  printf '%s\n' 'Usage: treehouse get [--lease] [--root <dir>]'
   exit 0
 fi
 exit 0
@@ -769,6 +773,35 @@ write_omp_loaded_markers() {
 }
 
 # --- context digest: absent vs empty vs present -----------------------------
+
+test_pr_follow_guidance_is_opt_in() {
+  local rec root home fakebin holder_pid disabled enabled restored guidance
+  rec=$(new_world pr-follow-guidance)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  sleep 300 &
+  holder_pid=$!
+  printf '%s\n' "$holder_pid" > "$home/state/.lock"
+
+  disabled=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  touch "$home/config/pr-follow"
+  enabled=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  rm "$home/config/pr-follow"
+  restored=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  kill "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+
+  guidance="PR following is enabled: for follow or unfollow requests, read $root/docs/configuration.md (Explicit PR follows)."
+  assert_not_contains "$disabled" "$guidance" "an unconfigured home gained follow instructions"
+  assert_contains "$enabled" "$guidance" "an opted-in home cannot discover follow instructions"
+  [ "$(printf '%s\n' "$enabled" | grep -Fxc "$guidance")" = 1 ] || fail 'follow guidance was repeated'
+  [ "$(printf '%s\n' "$enabled" | grep -Fxv "$guidance")" = "$disabled" ] || fail 'opting in changed unrelated digest bytes'
+  [ "$restored" = "$disabled" ] || fail 'removing the opt-in did not restore the original digest bytes'
+  pass 'follow instructions add exactly one digest line only while the home opts in'
+}
 
 test_context_digest_absent_empty_present() {
   local rec root home fakebin out
@@ -2481,6 +2514,61 @@ SH
   pass "the harness is detected above the runtime bound, so a codex hook gets its budget"
 }
 
+# Codex publishes no harness marker, so its native process in the ancestry is the
+# only evidence the digest has for choosing Codex's supervision protocol. This
+# runs the tracked Codex SessionStart hook command itself, unmodified, under a
+# real process named codex, so the digest's harness probe sits as deep below that
+# process as it does in a live Codex session (the hook shell, the stop-park
+# wrapper, the session-start runner, and the digest's own bounded child). A walk
+# that falls short of that depth renders the generic unknown block, whose watcher
+# wait the Codex command policy denies, while the lock walker still names the
+# session. tests/fm-harness-precedence.test.sh measures and pins the walk's reach
+# directly; this case pins the composed startup path that depends on it.
+test_codex_sessionstart_hook_chain_selects_the_codex_protocol() {
+  local rec root home fakebin w codex hook profile_home out
+  command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (the Codex SessionStart hook stands down without it)"; return 0; }
+  rec=$(new_world codex-hook-chain)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  w=${root%/root}
+  make_fake_toolchain "$fakebin"
+  # The session-start runner takes the helm only for a primary-shaped root.
+  printf '# Firstmate\n' > "$root/AGENTS.md"
+  ln -s "$ROOT/bin" "$root/bin"
+  mkdir -p "$w/vendor"
+  cp "$(command -v bash)" "$w/vendor/codex"
+  codex="$w/vendor/codex"
+  hook=$(jq -er '.hooks.SessionStart[0].hooks[0].command' "$ROOT/.codex/hooks.json") \
+    || fail "the tracked Codex SessionStart hook command could not be read"
+  # The hook runs a login shell, which may reset PATH from the system profile;
+  # a test-owned HOME restores the fixture PATH and keeps the operator's own
+  # profile out of the run.
+  profile_home="$w/profile-home"
+  mkdir -p "$profile_home"
+  printf 'PATH=%q\nexport PATH\n' "$fakebin:$BASE_PATH" > "$profile_home/.bash_profile"
+
+  # The hook resolves the code under test from its working directory, exactly
+  # as a Codex session started in the home does. The subshell keeps the cd out
+  # of the suite's own shell.
+  # shellcheck disable=SC2016 # $FM_TEST_HOOK must expand in the codex-named shell, not here.
+  out=$(cd "$ROOT" && env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u FM_SUPERVISION_ACTOR -u FM_SUPERVISION_PRIMARY_HARNESS \
+    HOME="$profile_home" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+    FM_TEST_HOOK="$hook" "$codex" -c \
+    'printf "%s" "{\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}" | bash -c "$FM_TEST_HOOK"')
+
+  assert_contains "$out" "lock acquired: harness pid" \
+    "the Codex hook chain did not take the session lock, so the case never reached the digest"
+  assert_contains "$out" "primary harness: codex" \
+    "the digest under the real Codex SessionStart hook chain did not detect the Codex primary"
+  assert_contains "$out" "Mode: Codex foreground checkpoint." \
+    "the digest under the real Codex SessionStart hook chain did not render Codex's supervision protocol"
+  assert_not_contains "$out" "primary harness: unknown" \
+    "the digest under the real Codex SessionStart hook chain fell back to the unknown protocol"
+  pass "the real Codex SessionStart hook chain renders the Codex supervision protocol"
+}
+
 # --- context re-emit (--reemit) ----------------------------------------------
 
 test_reemit_cue_survives_the_hook_output_preview() {
@@ -2491,21 +2579,47 @@ $rec
 FIXTURE
   make_fake_toolchain "$fakebin"
   make_fake_ps_claude "$fakebin"
-  mkdir -p "$home/data"
   awk 'BEGIN { for (i = 0; i < 400; i++) printf "preference line %04d padding padding padding\n", i }' > "$home/data/captain.md"
+  awk 'BEGIN { for (i = 0; i < 400; i++) printf "learning line %04d padding padding padding\n", i }' > "$home/data/learnings.md"
+  awk 'BEGIN {
+    print "# Backlog\n\n## In flight\n"
+    for (i = 0; i < 150; i++) printf "- [ ] in-flight-%03d example task title with padding padding\n", i
+    print "\n## Queued\n"
+  }' > "$home/data/backlog.md"
+  for i in $(seq -w 1 20); do
+    printf 'kind=ship\nwindow=fm-task-0%s\n' "$i" > "$home/state/task-0$i.meta"
+    awk 'BEGIN { for (i = 0; i < 50; i++) printf "working [at=%d]: status event %03d padding padding padding\n", 1700000000 + i, i }' \
+      > "$home/state/task-0$i.status"
+  done
+  for i in $(seq -w 1 5); do
+    printf 'done: status event 001\n' > "$home/state/orphan-0$i.status"
+  done
+  append_wake "$home/state" signal task-001 "done: queued before the re-emit" || fail "seed wake failed"
 
   FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH" >/dev/null
 
   reemit=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
     env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
-    "$SESSION_START" --reemit)
-  [ "${#reemit}" -gt 10000 ] || fail "re-emit fixture did not exceed the hook output limit"
+    "$SESSION_START" --reemit --part core)
+  [ "${#reemit}" -lt 10000 ] || fail "the core re-emit is ${#reemit} characters, over the 10000-character hook output cap"
   head2k=$(printf '%s' "$reemit" | head -c 2000)
   assert_contains "$head2k" "SESSION START (CONTEXT RE-EMIT)" "the re-emit banner is not inside the first 2000 characters"
   assert_contains "$head2k" "If this message reached you as a truncated preview, read the full output file the harness named" \
     "the re-emit read cue is not inside the first 2000 characters"
 
-  pass "--reemit puts its read cue in the first 2000 characters"
+  assert_contains "$reemit" "lock acquired" "the re-emit dropped the lock result"
+  assert_contains "$reemit" "done: queued before the re-emit" "the re-emit dropped the queued wake"
+  assert_contains "$reemit" "WAKE_ACK_REQUIRED:" "the re-emit dropped the wake acknowledgement instruction"
+  for i in $(seq -w 1 20); do
+    assert_contains "$reemit" "task-0$i kind=ship" "the re-emit dropped the work-under-way row task-0$i"
+  done
+  assert_contains "$reemit" "Orphan status logs: 5" "the re-emit dropped the orphan status log count"
+  assert_not_contains "$reemit" "preference line 0000" "the core re-emit inlined captain preferences"
+  assert_not_contains "$reemit" "learning line 0000" "the core re-emit inlined learnings"
+  assert_not_contains "$reemit" "in-flight-000" "the core re-emit inlined the backlog listing"
+  assert_not_contains "$reemit" "status event 049" "the core re-emit inlined a status tail"
+
+  pass "--reemit keeps each part under the hook output cap with its read cue first and its safety lines inline"
 }
 
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain() {
@@ -3429,6 +3543,7 @@ EOF
   pass "a budgeted section that would push the closing text past the budget is withheld instead"
 }
 
+test_pr_follow_guidance_is_opt_in
 test_context_digest_absent_empty_present
 test_lock_refusal_read_only_path
 test_lock_write_failure_read_only_path
@@ -3495,6 +3610,7 @@ test_portable_timeout_escalates_term_resistant_process
 test_runtime_bound_leaves_a_healthy_digest_untouched
 test_runtime_bound_leaves_harness_ancestry_headroom
 test_harness_is_detected_above_the_runtime_bound
+test_codex_sessionstart_hook_chain_selects_the_codex_protocol
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain
 test_reemit_cue_survives_the_hook_output_preview
 test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact

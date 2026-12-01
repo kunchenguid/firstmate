@@ -59,7 +59,9 @@
 #                       before the budgeted sections, so it is never withheld.
 #   7. context        - the backlog summary, project names, and secondmate
 #                       names, each budgeted. Captain preferences and learnings
-#                       are separate --part messages.
+#                       are separate --part messages. With config/pr-follow
+#                       present, one line then points to the follow rules
+#                       in docs/configuration.md.
 #   8. closing reminder - points back at the supervision block and never arms
 #                       the watcher itself.
 #
@@ -1331,7 +1333,12 @@ next_text=$(
 next_text=${next_text%x}
 absence=$(print_core_absence_lines; printf x)
 absence=${absence%x}
-TAIL_RESERVE=$(printf '%s%s' "$absence" "$next_text" | wc -c | tr -d '[:space:]')
+follow_text=
+if [ -e "$CONFIG/pr-follow" ]; then
+  follow_text=$(printf 'PR following is enabled: for follow or unfollow requests, read %s/docs/configuration.md (Explicit PR follows).\n' "$FM_ROOT"; printf x)
+  follow_text=${follow_text%x}
+fi
+TAIL_RESERVE=$(printf '%s%s%s' "$follow_text" "$absence" "$next_text" | wc -c | tr -d '[:space:]')
 case "$TAIL_RESERVE" in ''|*[!0-9]*) TAIL_RESERVE=0 ;; esac
 if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
   TAIL_RESERVE=$((TAIL_RESERVE + 256))
@@ -1367,6 +1374,7 @@ esac
 
 print_registry_section "$DATA/projects.md" "data/projects.md" "projects"
 print_registry_section "$DATA/secondmates.md" "data/secondmates.md" "secondmates"
+emit "$follow_text"
 emit "$absence"
 
 stage next-step
