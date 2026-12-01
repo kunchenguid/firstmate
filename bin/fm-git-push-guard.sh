@@ -25,11 +25,11 @@
 # GATE RULE (fm-git-push-guard-gate-v1). A push is allowed only when:
 #   (g1) its resolved destination is a local directory carrying no-mistakes'
 #        `no-mistakes-gate-config` stamp, by remote name or plain path. Every
-#        URL form, file:// included, is refused: git percent-decodes a URL
-#        before opening it, so the URL string can name a different directory
-#        than the one git writes to. A path whose `.git` child exists is
+#        URL form is refused. Git percent-decodes file:// URLs before opening
+#        them, so the raw URL path can name a different directory from the
+#        one git writes to. A path whose `.git` child exists is
 #        refused too, because git opens `<path>/.git` before `<path>`. A
-#        drive-letter path such as `C:/Users/me/.no-mistakes/repos/x.git`
+#        drive-letter path starting with `C:/` or `C:\`
 #        counts as a plain path only under a Windows build of git, the one
 #        build that opens it locally; elsewhere git reads it as ssh;
 #   (g2) the pushing repository's common git directory carries that stamp,
@@ -38,6 +38,7 @@
 # URLs. Git supplies the resolved URL to pre-push regardless of command syntax
 # or the repository used in the pane. No command-line parsing is involved.
 # `no-mistakes axi run` skips client hooks for its push to the gate by design.
+# Regression coverage: tests/fm-git-push-guard-gate.test.sh.
 #
 # bin/fm-spawn.sh writes the guard file and passes it to
 # `bin/fm-git-strip-ai-trailers.sh install --push-guard`, whose pre-push wrapper
@@ -116,11 +117,6 @@ guard_gate_push() {  # <remote-url>
     cat >/dev/null
     return 0
   fi
-  # Git passes the resolved destination, not just a configured remote name.
-  # Only a plain path reaches git's repository lookup byte for byte; any URL
-  # (file:// included) is decoded first, so it is never checked here. A
-  # drive-letter path (C:/... or C:\...) is a plain path only to a Windows
-  # build of git; every other build reads it as the ssh form <host>:<path>.
   dest=$url
   case "$dest" in
     [A-Za-z]://*) dest= ;;

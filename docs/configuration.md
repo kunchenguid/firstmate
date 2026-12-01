@@ -2605,8 +2605,11 @@ A project with no `forge=` token is served by the GitHub tooling, `gh` and `gh-a
 A remote-backed project on a Forgejo or Gitea server is registered with `forge=forgejo`, one value of the same closed `forge=` binding that Gerrit uses; `bin/fm-project-mode.sh`'s header owns its grammar, values, and refusals, and `bin/fm-project-mode.sh --forge <name>` reads it back.
 Firstmate passes the binding to `bin/fm-brief.sh --forge` at intake the same way it passes `--mode`, and `bin/fm-spawn.sh` refuses a brief whose forge disagrees with the registry; on `forgejo` the generated ship brief names `tea` instead of `gh-axi`.
 The URL-driven provider dispatch in [`bin/fm-pr-lib.sh`](../bin/fm-pr-lib.sh) recognizes a GitHub, GitLab, Gerrit, or Forgejo PR/MR/change URL once one exists, regardless of this token.
-For no-mistakes ships, [`fm-spawn.sh`](../bin/fm-spawn.sh) selects whether gate push protection applies; [`fm-git-push-guard.sh`](../bin/fm-git-push-guard.sh)'s header owns the destination checks and hook-bypass limits.
-For scout promotion, [`fm-promote.sh`](../bin/fm-promote.sh)'s header owns guard installation and the refusal when the existing worker cannot receive it.
+For `no-mistakes` ships with no forge binding or with `forge=forgejo`, Firstmate's Git hook blocks direct pushes to the upstream or fork.
+Submit through `no-mistakes axi run` or push to the `no-mistakes` remote configured with the gate's local filesystem path.
+The [push guard's header](../bin/fm-git-push-guard.sh) owns the destination checks, including Windows drive paths, and the hook's limits.
+Gerrit keeps its [worker-side publication flow](gerrit-forge-integration.md#applying-mode-is-where-the-worker-stops).
+If [promotion](../bin/fm-promote.sh) is refused because the scout lacks Firstmate's per-task Git hooks, launch a fresh ship.
 
 A Forgejo (or Gitea) project needs `tea` on `PATH` plus a `tea login` registered for that project's host (`tea login add`); the login is matched to a PR's host automatically, never configured per project.
 A GitLab project needs no forge token, only `glab` on `PATH`, authenticated via `glab auth login`.
