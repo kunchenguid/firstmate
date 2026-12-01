@@ -172,44 +172,7 @@ orca_vm_delete() {
   state="$(orca_vm_state "$name")"
   if [ "$state" = "Deleted" ]; then return 0; fi
   multipass stop "$name" >/dev/null 2>&1 || true
-  multipass delete --force "$name" >&2
-  orca_vm_purge_owned_deleted
-}
-
-# `multipass purge` is global: it reclaims every instance in Deleted state. Only
-# run it when every such instance is ours (`orca-`); otherwise leave them alone
-# and say why, so an unrelated deleted VM is never destroyed.
-orca_vm_purge_owned_deleted() {
-  local listing unrelated
-  if ! listing="$(multipass list --format json 2>/dev/null)"; then
-    printf 'Not purging deleted Multipass instances: multipass list failed; deleted VMs were left in place.\n' >&2
-    return 0
-  fi
-  unrelated="$(printf '%s' "$listing" | node -e '
-    let raw = "";
-    try { raw = require("fs").readFileSync(0, "utf8"); } catch { raw = ""; }
-    let names = null;
-    try {
-      const list = JSON.parse(raw).list || [];
-      names = list
-        .filter((entry) => String(entry.state || "").toLowerCase() === "deleted")
-        .map((entry) => String(entry.name))
-        .filter((name) => !name.startsWith("orca-"));
-    } catch { names = null; }
-    process.stdout.write(names === null ? "__unparsable__" : names.join(" "));
-  ')"
-  case "$unrelated" in
-    "") ;;
-    __unparsable__)
-      printf 'Not purging deleted Multipass instances: could not read multipass list output; deleted VMs were left in place.\n' >&2
-      return 0
-      ;;
-    *)
-      printf 'Not purging deleted Multipass instances: unrelated deleted VM(s) present: %s. Delete them explicitly if they are safe to remove.\n' "$unrelated" >&2
-      return 0
-      ;;
-  esac
-  multipass purge >&2
+  multipass delete --purge "$name" >&2
 }
 
 # This recipe emits Orca schema version 1 (Orca owns the linked worktree). A
