@@ -1074,12 +1074,12 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # what the verifier does.
 #
 # One limit is stated rather than hidden: the verifier parses that slice as JSON,
-# so a record that nests head_sha under another object, or repeats the key twice,
-# is read by it and not by this string comparison. Such a record is not one a
-# pipeline writes, and the forge's own check remains the authority that refuses
-# it; this helper never invents a binding for a body the verifier would reject on
-# shape alone, and closing that residual would mean depending on a JSON parser,
-# which this path deliberately does not do.
+# so it reads only a top-level head_sha and keeps the last of a repeated key,
+# while this scan reads the first head_sha-shaped string anywhere in the slice,
+# nested or repeated. Such a record is not one a pipeline writes, and the forge's
+# own check remains the authority that refuses it, so this helper can agree with
+# a record that check would reject on shape alone; closing that residual would
+# mean depending on a JSON parser, which this path deliberately does not do.
 fm_dod_nm_attestation_head() {  # <body>
   local body=$1 marker='<!-- no-mistakes-pipeline-attestation:v1 '
   local line slice='' collecting=0 closed=0

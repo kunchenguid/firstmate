@@ -564,8 +564,9 @@ change_read_record_bounded() {  # <host> <number>
 # to the old commit and the repository's own required check can never pass at the
 # new one. <verdict> is the shared guard's outcome (bin/fm-dod-lib.sh owns it) and
 # <attested> is the head the body names.
-# Sets FM_PASSED_PR_HEAD_NOTE, empty only when the guard bound the two, so no
-# caller can read green over a head this home never checked.
+# Sets FM_PASSED_PR_HEAD_NOTE, empty when the guard bound the two and also when
+# the forge or lane is exempt below; otherwise it names what could not be bound,
+# so no caller reads green over a checked head this home could not bind.
 FM_PASSED_PR_HEAD_NOTE=
 passed_pr_attestation_note() {  # <verdict> <attested>
   local verdict=${1:-unverified} attested=${2:-}
@@ -598,11 +599,12 @@ passed_pr_attestation_note() {  # <verdict> <attested>
 }
 
 # Sets FM_PASSED_PR_DETAIL, the plain disposition of a passed run's pull
-# request, and FM_PASSED_PR_HEAD_NOTE, empty only when the body's pipeline record
-# was compared with the forge's live head and the two agree. They are globals
+# request, and FM_PASSED_PR_HEAD_NOTE, empty when the body's pipeline record was
+# compared with the forge's live head and the two agree, or when the reading is
+# exempt from that comparison (see passed_pr_attestation_note). They are globals
 # rather than printed output because a caller's `$(...)` would throw the note
 # away, and every caller must be able to see it: nothing here may read as green
-# over a head this home never checked.
+# over a checked head this home never bound.
 FM_PASSED_PR_DETAIL=
 passed_pr_detail() {  # [<pr-url>]
   local provider url host path number owner repo raw_pr state_lc

@@ -16,6 +16,16 @@
 # fetch also leaves the refs that the gate's other callers read. The
 # merge-time re-record (FM_PR_CHECK_MERGE=1) refreshes the same way, while
 # bin/fm-pr-merge.sh holds that one task's control lock.
+# A GitHub no-mistakes lane whose pipeline writes its pull request text is
+# registered only when the live body's pipeline attestation names the live head
+# read with it, because a stamp from an earlier head can never pass the
+# repository's own required check there and would otherwise read green while it
+# cannot land. A
+# refused record refuses registration, and an unbound one does too except under
+# bin/fm-pr-merge.sh's attended waiver, which records the PR without reporting
+# it ready; bin/fm-dod-lib.sh owns that comparison and the full attestation
+# stays the forge workflow's business. A pr=manual lane is exempt because its
+# pipeline writes no body to attest.
 # The published check is a byte-for-byte copy of bin/fm-pr-poll.sh bound by its
 # own registration, so a later repository update does not invalidate it; task and
 # PR data live only in a private sidecar and are never interpolated into shell

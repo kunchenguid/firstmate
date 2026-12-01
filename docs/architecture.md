@@ -166,7 +166,7 @@ Only when no matching run exists does it consult semantic busy state; exact busy
 Decision-only events such as `resolved` never become current state or leak their prose into the current-state detail.
 In that status-log fallback, a declared external wait reports the distinct `paused` state with its reason.
 The semantic branch reports working only on an exact busy verdict and names the source that produced it; an unknown verdict never becomes working, never permits the status-log fallback, and never becomes a silent idle.
-Published-contribution records, PR verdict freshness against the observed current head, actor classification, measured coverage, and incoming forge signals are owned by `bin/fm-contributions.sh` and verified by `tests/fm-contributions.test.sh`.
+Published-contribution records, PR verdict freshness against the observed current head, the pipeline-attestation readiness verdict, actor classification, measured coverage, and incoming forge signals are owned by `bin/fm-contributions.sh` and verified by `tests/fm-contributions.test.sh`.
 GitHub PRs and issues are observed; unsupported forges remain disclosed as unmeasured coverage rather than fleet work.
 The existing Bearings Captain's Call consumes that coverage, and its skill owns supervisor triage through existing captain holds and durable check wakes.
 
@@ -446,7 +446,8 @@ This repo uses that setting, and its own `.no-mistakes/` directory remains local
 PR-based task merges go through `bin/fm-pr-merge.sh`, which records `pr=` and any available `pr_head=` through `bin/fm-pr-check.sh` before calling the forge CLI.
 The helper requires a full canonical URL and rejects malformed URLs or repo override flags before recording merge state.
 A `https://<host>/<owner>/<repo>/pull/<n>` URL ([accepted GitHub hosts](configuration.md#github-enterprise-hosts-configgithub-hosts)) requires `gh` and `jq`, and is merged only after live reads confirm the pull request is open, not a draft, mergeable, conflict-free, every unwaived check is green at the current head, and every unwaived check the base branch requires has reported at that head, then `gh pr merge` binds that verified head with `--match-head-commit`.
-[`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh)'s header owns reviewed-head pinning and explicit consent for updating a behind GitHub source branch.
+For a lane whose pipeline writes the pull request text, that head must also be the one the live body's pipeline attestation names, or readiness registration and the merge are refused outside the captain's attended merge instruction; `bin/fm-dod-lib.sh` owns that comparison, while GitLab and Forgejo refuse only a description naming another head.
+[`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh)'s header owns reviewed-head pinning, the no-mistakes body-attestation guard, and explicit consent for updating a behind GitHub source branch.
 A required check that never reported is absent from the checks list rather than red; [`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh)'s header owns required-context sources, producer identity, partial-read refusals, and attended check waivers.
 A check run is green when its current run is green, because GitHub leaves a cancelled run in the rollup beside the passing re-run it triggered when the base branch advanced; `bin/fm-pr-merge.sh`'s `github_checks_not_green` owns the rule, which uses `startedAt` to clear only an older completed check run that a passing run with the same name provably replaced, while unfinished check runs and non-green status contexts stay red.
 `--auto`, `--admin`, and branch-deletion flags are refused unless `--attended-override` is passed for an explicit captain instruction; that override never skips the live green check, the away-record read, or a captain hold.

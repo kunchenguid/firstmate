@@ -32,8 +32,14 @@
 # is green at the exact current head commit, where github_checks_not_green below
 # owns what makes a check green and judges each one by its current run, and
 # every unwaived check the forge requires for the base branch has reported at
-# that head. When mergeable is the only failing condition and reads UNKNOWN,
-# meaning GitHub has not finished recomputing it, the caller re-reads and
+# that head. For a lane whose pipeline writes the pull request text, the live
+# body's pipeline attestation must also name that live head: a record naming
+# another head refuses, and an absent or unreadable one refuses too unless the
+# captain's own attended --attended-override instruction authorizes this
+# concrete merge, which is refused while the away-posture record exists.
+# bin/fm-dod-lib.sh owns that comparison and the forge's required check remains
+# its full verifier. When mergeable is the only failing condition and reads
+# UNKNOWN, meaning GitHub has not finished recomputing it, the caller re-reads and
 # re-checks every condition after a short bounded wait instead of refusing;
 # once that bound is spent it reports mergeability still pending rather than
 # unmergeable, with the same nonzero exit as any other refusal.
@@ -144,8 +150,11 @@
 # live at merge time rather than taken from recorded metadata: the merge request
 # is open, detailed_merge_status is mergeable, has_conflicts is false,
 # blocking_discussions_resolved is true, and the head pipeline succeeded at the
-# exact current head commit. Every failing condition is reported, not just the
-# first. An attended --allow-no-pipeline, for a repository that deliberately
+# exact current head commit. For a lane whose pipeline writes the merge request
+# description, a record that names another head refuses as well; an absent or
+# unreadable one is disclosed and left to the forge's own check, which
+# bin/fm-dod-lib.sh's comparison never replaces. Every failing condition is
+# reported, not just the first. An attended --allow-no-pipeline, for a repository that deliberately
 # runs no merge request pipeline, waives only the pipeline condition and only
 # when GitLab reports head_pipeline as present and null: a failed, running,
 # canceled, or stale pipeline still refuses, every other condition still
@@ -163,8 +172,10 @@
 # true, and the combined commit status at the exact current head, read across
 # every status page, is success (an unconfigured status, reported as "none",
 # refuses rather than being treated as nothing to check, the same reading
-# GitLab's null head_pipeline gets above). Every
-# failing condition is reported, not just the first. tea exposes no head-
+# GitLab's null head_pipeline gets above). For a lane whose pipeline writes the
+# pull request description, a record that names another head refuses as well;
+# an absent or unreadable one is disclosed and left to the forge's own check.
+# Every failing condition is reported, not just the first. tea exposes no head-
 # binding flag on its own merge subcommand, so the verified head is instead
 # passed as head_commit_id to a direct call against Forgejo/Gitea's REST API
 # (through "tea api"), which rejects a mismatched value with "head out of
@@ -223,7 +234,9 @@
 # --remove-source-branch) are refused by default; --attended-override, parsed
 # before the optional -- separator, re-enables those forge flags for an
 # explicit captain instruction and never skips the live green check, the
-# away-record read, or a captain hold.
+# head-binding guard's refusal of a record naming another head, the
+# away-record read, or a captain hold. It accepts an unverified body attestation
+# only as that same explicit instruction and never while away.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
