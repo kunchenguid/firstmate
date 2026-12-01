@@ -204,7 +204,7 @@ The classifier does not infer a captain decision from comment prose, and a recor
 A merge-ready classification grants no merge authority and the ordinary exact-PR checks still govern any later approval.
 
 When filing work corresponding to an upstream ticket, put its canonical issue URL on the structured backlog row or use the observer's `enroll` operation for the owning task, then run `arm`.
-The observer wakes the owning home for replies from other accounts and transitions to ready-for-pr.
+The observer wakes the owning home for any other account's reply on an issue this home's GitHub account opened, for maintainer replies on a ticket someone else opened, and for transitions to ready-for-pr.
 Filing is local record-keeping; the work itself still publishes only under the destination's authority, so a task targeting firstmate's own repository remains gated by this home's role (`firstmate-self-repo`) and a user/operator home carries it as a local draft instead.
 After a signal's disposition is durable as filed work, a captain hold, or a recorded no-action decision in the task, acknowledge that exact event token through `ack`.
 Do not acknowledge merely because the signal was read.

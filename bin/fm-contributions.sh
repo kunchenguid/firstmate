@@ -9,7 +9,7 @@
 #   fm-contributions.sh ack <task> <url> <event-token>
 #   fm-contributions.sh retire <task> <url> captain <reason>
 #   fm-contributions.sh arm [--if-owned]
-#   fm-contributions.sh owned [--include-issues]
+#   fm-contributions.sh owned
 #   fm-contributions.sh enroll <task> <pr-or-issue-url>
 #
 # snapshot is read-only and never contacts a forge. Its input is the canonical
@@ -22,7 +22,7 @@
 # establishing ownership before a backlog link or pr= exists. It changes nothing when the
 # task already has a record for that URL and fails when that record is
 # retired, so a retirement is never undone by rediscovery.
-# owned prints the supported PR URLs (and issue URLs with --include-issues) as a JSON array of
+# owned prints the supported PR URLs this home owns as a JSON array of
 # {url,tasks,recorded,final}, where recorded names the tasks holding a durable
 # record for the URL and final means a saved observation is merged or closed.
 # It is read-only and never contacts a forge.
@@ -114,9 +114,10 @@
 # FM_CONTRIBUTIONS_READY_LABEL selects the equivalent triage label, default
 # ready-for-pr. Labels are matched case-insensitively and exactly.
 #
-# New maintainer comments/reviews on PRs (OWNER, MEMBER, COLLABORATOR, excluding
-# the PR author), issue comments from accounts other than the authenticated GitHub
-# account, and issue transitions to ready-for-pr persist as pending before any wake.
+# New maintainer comments/reviews (OWNER, MEMBER, COLLABORATOR, excluding the
+# contribution author), any other account's comments on an issue the authenticated
+# GitHub account opened, and issue transitions to ready-for-pr persist as pending
+# before any wake.
 # On a PR, comments, reviews and inline review comments whose
 # author login is listed in the effective config/contribution-review-bots (one
 # exact login per line; blank and # lines ignored) are admitted too, marked
@@ -535,7 +536,8 @@ observe() { # canonical GitHub URL -> normalized JSON
       $core[0] as $c | {state:$c.state,head:null,
         ready:any($c.labels[]; (.name | ascii_downcase) == ($label | ascii_downcase)),
         checks:[],reviews:[],events:($comments[0] | add // []
-          | map(select((.user.login | strings | ascii_downcase) != $viewer)
+          | map(select(.user.login != $c.user.login and (($c.user.login | strings | ascii_downcase) == $viewer
+              or (.author_association | IN("OWNER","MEMBER","COLLABORATOR"))))
             | {token:("comment:" + (.id|tostring) + ":" + (.updated_at // "")),type:"comment",source:.html_url,
                head:null,author:.user.login,body:(.body // "" | .[:500])})
           + [$timeline[0][] | .[] | select(.event == "labeled" and (.label.name | ascii_downcase) == ($label | ascii_downcase))
@@ -796,9 +798,9 @@ case "${1:-}" in
   owned)
     get_input; read_saved
     [ "$ERRORS" -eq 0 ] || fail "$ERRORS unreadable contribution record(s); ownership is unverified"
-    jq_lib -n --arg mode "${2:-}" --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" '
+    jq_lib -n --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" '
       [$saved[0][] | .records[] | select(.error == null and (.observation.state | IN("merged","closed"))) | .url] as $final
-      | known($input[0];$saved[0]) | map(select(.url | supported_url and ($mode == "--include-issues" or contribution_kind == "pr")))
+      | known($input[0];$saved[0]) | map(select(.url | supported_url and contribution_kind == "pr"))
       | group_by(.url) | map(.[0].url as $url | {url:$url,tasks:(map(.task) | unique),
         recorded:([$saved[0][] | select(any(.records[]; .url == $url)) | .task] | unique),final:($url | IN($final[]))})'
     ;;
