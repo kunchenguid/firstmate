@@ -3,10 +3,10 @@
 #
 # Line 1 of state/.lock is the owning session's anchor pid, resolved by
 # fm_session_lock_anchor_pid in bin/fm-session-lock-lib.sh: the harness (agent)
-# process found by walking the shell's ancestry, which lives as long as the
-# firstmate session - unlike the transient subshell PID of any one tool call,
-# which is dead moments after it is written. For a Claude session that proves a
-# trusted session id the anchor is CLAUDE_PID, the model-loop process, so a
+# process found by walking the shell's ancestry, rather than the transient
+# subshell PID of a tool call, which dies moments after it is written.
+# For a Claude session that proves a trusted session id, the anchor is
+# CLAUDE_PID, the model-loop process, so a
 # shared transient daemon or a front-end that outlives the session never keeps
 # a dead session's lock alive. A native Codex server pid is shared by every
 # thread it serves, so equality with line 1 never proves ownership here; the
