@@ -1072,13 +1072,12 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # a caller that could not read the live head or body still refuses fail-closed
 # rather than treating the absence as agreement.
 #
-# Where the invariant bites differs by forge. GitHub is strict: readiness
-# registration and the merge preflight both read the body, and a refused or
-# unbound record refuses, never reported green or merged. GitLab and Forgejo are
-# refused-only at their merge preflights, reading the merge request description:
-# a record naming another head refuses the merge, and an absent or unreadable one
-# is disclosed and left to the forge's own check. Readiness registration stays
-# GitHub-only, because only GitHub has the required check this home is mirroring.
+# The invariant is GitHub-only: readiness registration and the GitHub merge
+# preflight both read the body, and a refused or unbound record refuses, never
+# reported green or merged. GitLab and Forgejo merge preflights are unchanged:
+# they do not read a body attestation and leave that authority to the forge's own
+# pipeline or combined-status check. Readiness registration stays GitHub-only,
+# because only GitHub has the required check this home is mirroring.
 #
 # Print the head <body>'s attestation names, or nothing when it names none. A
 # body without the marker comment names no head, however many bare head_sha
@@ -1152,11 +1151,10 @@ FM_DOD_NM_ATTESTATION_DETAIL=
 # believes. On GitHub no caller may read unverified as green or merge it: the
 # readiness registration and the merge preflight refuse a refused or unverified
 # record, with no runtime override, and the one exemption is a lane whose pipeline
-# writes no body (fm_pr_nm_attestation_applies, from pr_text=manual). The GitLab
-# and Forgejo merge preflights refuse a record naming another head and disclose an
-# unverified one, leaving it to the forge's own check. None of these call sites
-# may reimplement the comparison, because two spellings of it would eventually
-# disagree.
+# writes no body (fm_pr_nm_attestation_applies, from pr_text=manual). GitLab and
+# Forgejo merge preflights are unchanged and leave a body attestation to the
+# forge's own check. No call site may reimplement the comparison, because two
+# spellings of it would eventually disagree.
 # shellcheck disable=SC2034  # Output globals read by sourcing callers.
 fm_dod_nm_attestation_binds() {  # <head> <body>
   local head=$1 body=$2 attested

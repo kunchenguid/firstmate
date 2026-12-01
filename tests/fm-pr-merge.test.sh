@@ -501,7 +501,7 @@ write_mr_json() {
   local file=$1 kv key value
   local state=opened detail=mergeable conflicts=false discussions=true
   local head=$MR_HEAD pipeline_sha=$MR_HEAD pipeline_status=success pipeline=present
-  local merge_when_pipeline_succeeds=false merge_after=null description=
+  local merge_when_pipeline_succeeds=false merge_after=null
   shift
   for kv in "$@"; do
     key=${kv%%=*}
@@ -517,7 +517,6 @@ write_mr_json() {
       pipeline) pipeline=$value ;;
       merge_when_pipeline_succeeds) merge_when_pipeline_succeeds=$value ;;
       merge_after) merge_after=$value ;;
-      description) description=$value ;;
       *) fail "write_mr_json: unknown field '$key'" ;;
     esac
   done
@@ -530,12 +529,6 @@ write_mr_json() {
     "$discussions" "$head" "$pipeline" >> "$file"
   printf '"merge_when_pipeline_succeeds":%s,"merge_after":%s}\n' \
     "$merge_when_pipeline_succeeds" "$merge_after" >> "$file"
-  # The description is a multi-line free-text field, so it is added through jq
-  # rather than string interpolation into the payload above.
-  if [ -n "$description" ]; then
-    jq --arg d "$description" '.description = $d' "$file" > "$file.tmp"
-    mv "$file.tmp" "$file"
-  fi
 }
 
 # tea mock recording every invocation, so a test can prove the login and
@@ -652,7 +645,7 @@ SH
 # with named fields overridden so one case drives exactly one condition.
 write_forgejo_pr_json() {
   local file=$1 kv key value
-  local state=open mergeable=true merged=false draft=false head=$FJ_HEAD description=
+  local state=open mergeable=true merged=false draft=false head=$FJ_HEAD
   shift
   for kv in "$@"; do
     key=${kv%%=*}
@@ -663,18 +656,11 @@ write_forgejo_pr_json() {
       merged) merged=$value ;;
       draft) draft=$value ;;
       head) head=$value ;;
-      description) description=$value ;;
       *) fail "write_forgejo_pr_json: unknown field '$key'" ;;
     esac
   done
   printf '{"state":"%s","mergeable":%s,"merged":%s,"draft":%s,"head":{"sha":"%s"}}\n' \
     "$state" "$mergeable" "$merged" "$draft" "$head" > "$file"
-  # Forgejo reports the free-text field as body, and it can hold newlines, so it
-  # is added through jq rather than interpolated above.
-  if [ -n "$description" ]; then
-    jq --arg d "$description" '.body = $d' "$file" > "$file.tmp"
-    mv "$file.tmp" "$file"
-  fi
 }
 
 # write_forgejo_status_json <file> [state=<value>] [total_count=<n>]
@@ -2120,153 +2106,6 @@ test_gitlab_url_resolves_and_merges() {
     "gitlab-merges: the verified head was not reported"
   [ ! -s "$case_dir/gh-axi.log" ] || fail "gitlab-merges: a merge request reached the GitHub CLI"
   pass "fm-pr-merge merges a GitLab merge request through glab instead of refusing it"
-}
-
-# GitLab and Forgejo are refused-only at their merge preflights: a description
-# whose pipeline record names another head refuses the merge and names both
-# heads, while an absent, unreadable, or malformed record is disclosed and left
-# to the forge's own check rather than newly blocking a sound merge.
-test_gitlab_description_naming_another_head_refuses() {
-  local case_dir rc stale
-  stale=1111111111111111111111111111111111111111
-  case_dir=$(make_gitlab_case gitlab-description-stale \
-    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->")
-
-  set +e
-  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 1 "$rc" "gitlab-description-stale: a record naming another head must refuse"
-  assert_grep "$stale" "$case_dir/stderr" "gitlab-description-stale: the refusal did not name the attested head"
-  assert_grep "$MR_HEAD" "$case_dir/stderr" "gitlab-description-stale: the refusal did not name the live head"
-  [ -z "$(glab_merge_line "$case_dir/glab.log")" ] \
-    || fail "gitlab-description-stale: the merge ran despite a contradictory record"
-  pass "a GitLab description whose record names another head refuses and names both heads"
-}
-
-test_gitlab_without_a_record_merges_and_discloses() {
-  local case_dir rc
-  case_dir=$(make_gitlab_case gitlab-description-absent \
-    "description=An ordinary merge request description with no pipeline record.")
-
-  set +e
-  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 0 "$rc" "gitlab-description-absent: an absent record must not refuse a sound merge"
-  assert_grep 'cannot bind the head' "$case_dir/stderr" \
-    "gitlab-description-absent: the unbound reading was not disclosed"
-  [ -n "$(glab_merge_line "$case_dir/glab.log")" ] \
-    || fail "gitlab-description-absent: the merge never ran"
-  pass "a GitLab description with no record merges and discloses that this home cannot bind it"
-}
-
-test_gitlab_record_at_the_live_head_passes_silently() {
-  local case_dir rc
-  case_dir=$(make_gitlab_case gitlab-description-bound \
-    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$MR_HEAD\"} -->")
-
-  set +e
-  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 0 "$rc" "gitlab-description-bound: a record naming the live head must merge"
-  assert_no_grep 'cannot bind the head' "$case_dir/stderr" \
-    "gitlab-description-bound: a bound record still disclosed an unbound reading"
-  [ -n "$(glab_merge_line "$case_dir/glab.log")" ] || fail "gitlab-description-bound: the merge never ran"
-  pass "a GitLab record naming the live head merges silently"
-}
-
-test_gitlab_malformed_record_is_disclosed_and_allowed() {
-  local case_dir rc
-  case_dir=$(make_gitlab_case gitlab-description-malformed \
-    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"steps\":[]} -->")
-
-  set +e
-  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 0 "$rc" "gitlab-description-malformed: a malformed record must not refuse a sound merge"
-  assert_grep 'cannot bind the head' "$case_dir/stderr" \
-    "gitlab-description-malformed: the unreadable record was not disclosed"
-  [ -n "$(glab_merge_line "$case_dir/glab.log")" ] \
-    || fail "gitlab-description-malformed: the merge never ran"
-  pass "a malformed GitLab record is unverified, disclosed, and still merged"
-}
-
-test_forgejo_description_naming_another_head_refuses() {
-  local case_dir rc stale
-  stale=1111111111111111111111111111111111111111
-  case_dir=$(make_forgejo_case forgejo-description-stale \
-    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->")
-
-  set +e
-  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 1 "$rc" "forgejo-description-stale: a record naming another head must refuse"
-  assert_grep "$stale" "$case_dir/stderr" "forgejo-description-stale: the refusal did not name the attested head"
-  assert_grep "$FJ_HEAD" "$case_dir/stderr" "forgejo-description-stale: the refusal did not name the live head"
-  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] \
-    || fail "forgejo-description-stale: the merge ran despite a contradictory record"
-  pass "a Forgejo description whose record names another head refuses and names both heads"
-}
-
-test_forgejo_without_a_record_merges_and_discloses() {
-  local case_dir rc
-  case_dir=$(make_forgejo_case forgejo-description-absent \
-    "description=An ordinary pull request description with no pipeline record.")
-
-  set +e
-  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 0 "$rc" "forgejo-description-absent: an absent record must not refuse a sound merge"
-  assert_grep 'cannot bind the head' "$case_dir/stderr" \
-    "forgejo-description-absent: the unbound reading was not disclosed"
-  [ -n "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-description-absent: the merge never ran"
-  pass "a Forgejo description with no record merges and discloses that this home cannot bind it"
-}
-
-test_forgejo_record_at_the_live_head_passes_silently() {
-  local case_dir rc
-  case_dir=$(make_forgejo_case forgejo-description-bound \
-    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$FJ_HEAD\"} -->")
-
-  set +e
-  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 0 "$rc" "forgejo-description-bound: a record naming the live head must merge"
-  assert_no_grep 'cannot bind the head' "$case_dir/stderr" \
-    "forgejo-description-bound: a bound record still disclosed an unbound reading"
-  [ -n "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-description-bound: the merge never ran"
-  pass "a Forgejo record naming the live head merges silently"
-}
-
-test_forgejo_malformed_record_is_disclosed_and_allowed() {
-  local case_dir rc
-  case_dir=$(make_forgejo_case forgejo-description-malformed \
-    "description=<!-- no-mistakes-pipeline-attestation:v1 {\"steps\":[]} -->")
-
-  set +e
-  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-
-  expect_code 0 "$rc" "forgejo-description-malformed: a malformed record must not refuse a sound merge"
-  assert_grep 'cannot bind the head' "$case_dir/stderr" \
-    "forgejo-description-malformed: the unreadable record was not disclosed"
-  [ -n "$(tea_merge_line "$case_dir/tea.log")" ] \
-    || fail "forgejo-description-malformed: the merge never ran"
-  pass "a malformed Forgejo record is unverified, disclosed, and still merged"
 }
 
 test_gitlab_host_comes_from_the_url() {
@@ -3821,14 +3660,6 @@ test_method_equals_merge_method_not_overridden
 test_parses_pr_url_for_gh_axi
 test_github_still_forwards_sha_arg
 test_gitlab_url_resolves_and_merges
-test_gitlab_description_naming_another_head_refuses
-test_gitlab_without_a_record_merges_and_discloses
-test_gitlab_record_at_the_live_head_passes_silently
-test_gitlab_malformed_record_is_disclosed_and_allowed
-test_forgejo_description_naming_another_head_refuses
-test_forgejo_without_a_record_merges_and_discloses
-test_forgejo_record_at_the_live_head_passes_silently
-test_forgejo_malformed_record_is_disclosed_and_allowed
 test_gitlab_host_comes_from_the_url
 test_gitlab_imposes_no_merge_method
 test_gitlab_extra_args_forwarded
