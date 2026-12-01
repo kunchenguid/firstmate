@@ -476,6 +476,15 @@ test_abacusai_interrupt_keeps_newer_and_idle_records() {
   out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
   assert_contains "$out" 'screen=superseded' 'a hook that landed after the Escape was overwritten'
   assert_grep 'state=idle source=abacusai-hook event=stop' "$dir/home/state/t1.busy-state" 'the newer Stop record was not kept'
+  # A PostToolUse busy event landing after the Escape is not a reason to leave
+  # the record busy over an idle screen: the idle close is retried once.
+  dir=$(abacusai_case abacusai-busy-race 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
+  printf '#!/bin/sh\nexec "%s" apply "%s" t1 busy --current-gen --source abacusai-hook --event post-tool-use\n' \
+    "$ROOT/bin/fm-busy-event.sh" "$dir/home/state" > "$dir/fake/on-escape"
+  chmod +x "$dir/fake/on-escape"
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=idle' 'a busy event landing after the Escape left the record superseded'
+  assert_grep 'state=idle source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'a busy event landing after the Escape stayed busy over an idle screen'
   # An Escape on a worker its own Stop already closed keeps that record when
   # the screen proves nothing either way (here a typed draft).
   dir=$(abacusai_case abacusai-kept 2.10.23 '● done' "$status_row" '❯ a draft the captain typed' '────')
@@ -498,7 +507,7 @@ SH
   assert_contains "$out" 'revert-picker=dismissed' 'the Rewind picker was not dismissed'
   assert_contains "$out" 'screen=idle' 'the dismissed picker did not settle idle'
   [ "$(keys_sent "$dir" | tr '\n' ' ')" = 'Escape Escape ' ] || fail "expected two Escapes and nothing else, got: $(keys_sent "$dir" | tr '\n' ' ')"
-  pass "fm-control abacusai interrupt: a newer hook wins, an idle record is kept, and the Rewind picker closes with Escape"
+  pass "fm-control abacusai interrupt: a newer non-busy hook wins, a newer busy event is closed idle, an idle record is kept, and the Rewind picker closes with Escape"
 }
 
 # The revert-picker hazard: on an idle Devin a fast double Escape opens the
