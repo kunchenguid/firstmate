@@ -249,7 +249,7 @@ test_claude_agent_read_only_types() {
   local subtype payload rc
   for subtype in web-fetch Explore; do
     rc=0
-    jq -cn --arg subtype "$subtype" '{tool_name:"Agent",tool_input:{subagent_type:$subtype}}' \
+    jq -cn --arg subtype "$subtype" '{tool_name:"Agent",tool_input:{subagent_type:$subtype,prompt:"find files"}}' \
       | FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" \
         "$CHECK" --claude > "$OUT" 2> "$ERR" || rc=$?
     [ "$rc" -eq 0 ] || fail "read-only Agent type $subtype must allow, got exit $rc"
@@ -266,6 +266,9 @@ test_claude_agent_read_only_types() {
     '{"tool_name":"Agent","tool_input":{"subagent_type":["Explore"]}}' \
     '{"tool_name":"Agent","tool_input":{"subagent_type":null}}' \
     '{"tool_name":"Agent","tool_input":"Explore"}' \
+    '{"tool_name":"Agent","tool_input":{"subagent_type":"Explore","isolation":"worktree"}}' \
+    '{"tool_name":"Agent","tool_input":{"subagent_type":"Explore","isolation":"remote"}}' \
+    '{"tool_name":"Agent","tool_input":{"subagent_type":"web-fetch","isolation":"remote"}}' \
     '{"tool_name":"Task","tool_input":{"subagent_type":"Explore"}}' \
     '{"tool_name":"AgentPool","tool_input":{"subagent_type":"Explore"}}' \
     '{"toolName":"Agent","tool_input":{"subagent_type":"Explore"}}' \

@@ -35,7 +35,8 @@
 #   bin/fm-subagent-pretool-check.sh --tool '<tool-name>'
 #
 # Stdin mode extracts .tool_name for Claude and Codex, or .toolName for Grok.
-# In --claude mode, Agent calls are also classified by .tool_input.subagent_type.
+# In --claude mode, Agent calls are also classified by .tool_input.subagent_type;
+# a call that sets .tool_input.isolation stays denied.
 # CLI mode is for adapters that already hold the tool name (OpenCode, Pi).
 #
 # Exit/output contract (identical shape to bin/fm-cd-pretool-check.sh):
@@ -93,7 +94,8 @@ Usage: fm-subagent-pretool-check.sh [--tool <tool-name>] [--claude|--agy]
 With no --tool, reads a PreToolUse-style JSON payload on stdin (Claude/Codex
 tool_name, Grok toolName, or Antigravity toolCall.name).
 Denies a delegation-SHAPED tool name in a genuine primary home.
-With --claude, an Agent stdin call may use the read-only web-fetch or Explore subtype.
+With --claude, an Agent stdin call may use the read-only web-fetch or Explore subtype
+when it sets no isolation.
 Claude primaries may also add an untracked per-home permissions.deny list that
 removes known delegation tools from the model schema before this hook is needed.
 Do not ship that Claude-only list in tracked project settings, because linked
@@ -151,7 +153,8 @@ if [ "$TOOL_SET" -eq 0 ]; then
   if [ "$CLAUDE_MODE" -eq 1 ] && [ "$TOOL" = Agent ]; then
     # Compare JSON strings directly to preserve case, type, and trailing whitespace.
     if printf '%s' "$PAYLOAD" | jq -e '.tool_name == "Agent" and
-        (.tool_input.subagent_type | . == "Explore" or . == "web-fetch")' >/dev/null 2>&1; then
+        (.tool_input.subagent_type | . == "Explore" or . == "web-fetch") and
+        .tool_input.isolation == null' >/dev/null 2>&1; then
       exit 0
     fi
   fi
