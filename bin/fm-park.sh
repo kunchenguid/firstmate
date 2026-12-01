@@ -304,7 +304,11 @@ agent_quiet() {  # <id>
 # a status log over a dead endpoint - so its finished report is read from the
 # log's current declaration instead: done, or a declared paused wait.
 stopped_at_ready_report() {  # <id> <crew-line>
-  case "$2" in 'state: unknown '*) ;; *) return 1 ;; esac
+  case "$2" in
+    'state: unknown · source: pane · harness state unavailable ('* | \
+      'state: unknown · source: none · backend target gone: '*) ;;
+    *) return 1 ;;
+  esac
   # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
   bash -c '. "$1/fm-classify-lib.sh"
     case "$(status_line_verb "$(status_current_line "$2" ship)")" in

@@ -540,6 +540,20 @@ test_park_accepts_an_agent_proven_stopped() {
   pass "park accepts a finished worker whose agent is proven stopped, even over a stale busy record, and stops it through control exit"
 }
 
+test_park_accepts_a_stopped_agent_with_a_gone_endpoint() {
+  local w out verb rc
+  for verb in done paused; do
+    w=$(make_stopped_world "park-stopped-gone-$verb")
+    printf '%s [at=2]: PR ready for review\n' "$verb" >> "$w/state/lane.status"
+    printf 'state: unknown · source: none · backend target gone: fm:fm-lane\n' > "$w/crew-state"
+    rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+    [ "$rc" = 0 ] || fail "stopped-gone-$verb: exit $rc: $out"
+    [ "$(cat "$w/control.log")" = "lane exit" ] || fail "stopped-gone-$verb: expected one control exit"
+    [ -s "$w/state/lane.review-park" ] || fail "stopped-gone-$verb: no park record"
+  done
+  pass "park accepts a ready stopped worker when crew state reports a gone endpoint"
+}
+
 expect_park_refused() {  # <world> <label> <reason-substring>
   local out rc=0
   rm -f "$1/gh.count"
@@ -570,6 +584,26 @@ test_park_refuses_a_live_or_unproven_agent() {
   rm -f "$w/agent.alive"
   expect_park_refused "$w" unproven "not proven stopped (unproven)"
   pass "a live busy, live unrecorded, ambiguous, or unprovably absent agent still refuses to park without any lifecycle call"
+}
+
+test_park_refuses_a_stopped_agent_with_unresolved_crew_state() {
+  local w verb source
+  for verb in done paused; do
+    for source in run-step unreachable no-source; do
+      w=$(make_stopped_world "park-stopped-unknown-$verb-$source")
+      printf '%s [at=2]: PR ready for review\n' "$verb" >> "$w/state/lane.status"
+      case "$source" in
+        run-step) printf 'state: unknown · source: run-step · run inventory unavailable; run id: validating-run\n' ;;
+        unreachable) printf 'state: unknown · source: none · backend unreachable (tmux endpoint state: unknown)\n' ;;
+        no-source) printf 'state: unknown · source: none · no current-state source available\n' ;;
+      esac > "$w/crew-state"
+      expect_park_refused "$w" "unknown-$verb-$source" "the worker has not finished at a ready report"
+      [ "$(tail -1 "$w/state/lane.status")" = "$verb [at=2]: PR ready for review" ] \
+        || fail "unknown-$verb-$source: the ready report was overwritten"
+      [ ! -e "$w/treehouse.log" ] || fail "unknown-$verb-$source: the lane was leased"
+    done
+  done
+  pass "park refuses unresolved run or endpoint state despite a stopped agent and an old ready report"
 }
 
 test_park_refuses_a_stopped_agent_that_has_not_finished() {
@@ -1395,7 +1429,9 @@ fm_test_run \
   test_park_refuses_when_head_moves_after_the_verdict \
   test_park_refuses_when_the_lane_is_steered_before_the_stop \
   test_park_accepts_an_agent_proven_stopped \
+  test_park_accepts_a_stopped_agent_with_a_gone_endpoint \
   test_park_refuses_a_live_or_unproven_agent \
+  test_park_refuses_a_stopped_agent_with_unresolved_crew_state \
   test_park_refuses_a_stopped_agent_that_has_not_finished \
   test_park_serializes_final_check_with_inbox_delivery \
   test_park_does_not_hold_metadata_lock_through_control_exit \
