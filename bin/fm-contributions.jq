@@ -111,7 +111,7 @@ def projected($input; $saved; $now; $max_age):
        elif $stale then {actor:"fleet",reason:"STALE maintainer verdict; reassess the current head"}
        elif ($record.pending | length) > 0 then {actor:"fleet",reason:(if all($record.pending[]; .review_bot == true)
          then "incoming review-bot finding needs triage"
-         elif $record.kind == "issue" and any($record.pending[]; .type == "comment") then "incoming issue reply needs triage"
+         elif any($record.pending[]; .outside_reply == true) then "incoming issue reply needs triage"
          else "incoming maintainer signal needs triage" end)}
        elif $record.kind == "issue" then
          if $o.ready then {actor:"fleet",reason:"filed issue is ready-for-pr"}

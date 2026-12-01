@@ -115,9 +115,10 @@
 # ready-for-pr. Labels are matched case-insensitively and exactly.
 #
 # New maintainer comments/reviews (OWNER, MEMBER, COLLABORATOR, excluding the
-# contribution author), any other account's comments on an issue the authenticated
-# GitHub account opened, and issue transitions to ready-for-pr persist as pending
-# before any wake.
+# contribution author) and issue transitions to ready-for-pr persist as pending
+# before any wake. config/contribution-issue-replies also admits other accounts'
+# comments on issues the signed-in account opened. The first enabled observation
+# records these additional comments as seen without adding them to pending.
 # On a PR, comments, reviews and inline review comments whose
 # author login is listed in the effective config/contribution-review-bots (one
 # exact login per line; blank and # lines ignored) are admitted too, marked
@@ -522,26 +523,33 @@ observe() { # canonical GitHub URL -> normalized JSON
     local comments_pid=$!
     FORGE_ERR="$TMP/issue-events.err" forge api "repos/$part/issues/$number/events?per_page=100" --paginate --slurp > "$TMP/issue-events.json" &
     local -a issue_reads=("$comments_pid" "$!")
-    if [ ! -s "$TMP/viewer.json" ]; then
+    local watch_replies=false viewer=''
+    [ ! -f "$CONFIG/contribution-issue-replies" ] || watch_replies=true
+    if [ "$watch_replies" = true ] && [ ! -s "$TMP/viewer.json" ]; then
       FORGE_ERR="$TMP/viewer.err" forge api user > "$TMP/viewer.json" &
       issue_reads+=("$!")
     fi
     wait_forges "${issue_reads[@]}" || return 1
-    local viewer
-    viewer=$(jq -er '.login | strings | select(length > 0) | ascii_downcase' "$TMP/viewer.json") \
-      || unobserved 'authenticated user read named no login' || return 1
+    if [ "$watch_replies" = true ]; then
+      viewer=$(jq -er '.login | strings | select(length > 0) | ascii_downcase' "$TMP/viewer.json") \
+        || unobserved 'authenticated user read named no login' || return 1
+    fi
     jq -e 'type == "array" and all(.[]; type == "array")' "$TMP/comments.json" >/dev/null \
       || unobserved 'comment pages returned an unexpected shape' || return 1
     jq -n --slurpfile timeline "$TMP/issue-events.json" --arg label "$label" --arg viewer "$viewer" --slurpfile core "$TMP/core.json" --slurpfile comments "$TMP/comments.json" '
-      $core[0] as $c | {state:$c.state,head:null,
+      $core[0] as $c | ($c.user.login | ascii_downcase) as $opener
+      | ($viewer != "" and $viewer == $opener) as $watch_replies
+      | {state:$c.state,head:null,
         ready:any($c.labels[]; (.name | ascii_downcase) == ($label | ascii_downcase)),
         checks:[],reviews:[],events:($comments[0] | add // []
-          | map(select(.user.login != $c.user.login and (($c.user.login | strings | ascii_downcase) == $viewer
-              or (.author_association | IN("OWNER","MEMBER","COLLABORATOR"))))
+          | map((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) as $maintainer
+            | select((.user.login | strings | ascii_downcase) != $opener and ($maintainer or $watch_replies))
             | {token:("comment:" + (.id|tostring) + ":" + (.updated_at // "")),type:"comment",source:.html_url,
-               head:null,author:.user.login,body:(.body // "" | .[:500])})
+               head:null,author:.user.login,body:(.body // "" | .[:500])}
+              + (if $maintainer then {} else {outside_reply:true} end))
           + [$timeline[0][] | .[] | select(.event == "labeled" and (.label.name | ascii_downcase) == ($label | ascii_downcase))
-             | {token:("ready-for-pr:" + (.id | tostring)),type:"ready-for-pr",source:$c.html_url,head:null,body:"filed issue reached ready-for-pr"}])}' > "$TMP/observation.json" \
+             | {token:("ready-for-pr:" + (.id | tostring)),type:"ready-for-pr",source:$c.html_url,head:null,body:"filed issue reached ready-for-pr"}])}
+      + (if $watch_replies then {watch_issue_replies:true} else {} end)' > "$TMP/observation.json" \
       || unobserved 'observation could not be assembled' || return 1
   fi
   jq_lib -ne --arg url "$url" --arg kind "$kind" --slurpfile observed "$TMP/observation.json" '
@@ -727,7 +735,9 @@ poll() {
           | ($o.events + (if $o.ready == true and $old.observation.ready != true and (any($o.events[]; .type == "ready-for-pr") | not) then
               [{token:("ready-for-pr:" + $now),type:"ready-for-pr",source:$old.url,head:null,body:"filed issue reached ready-for-pr"}]
               else [] end)) as $events
-          | [$events[] | select(.token as $t | ($old.seen // [] | index($t)) == null)] as $arrived
+          # The first enabled read seeds seen for outside replies. Existing maintainer and label signals still arrive.
+          | [$events[] | select(.outside_reply != true or $old.observation.watch_issue_replies == true)
+             | select(.token as $t | ($old.seen // [] | index($t)) == null)] as $arrived
           # An acknowledgement removes the signal, not the thread: a thread
           # with no author reply or resolution is raised again after reply_age.
           | (if $track and $o.state == "open" then tracked_threads($old.threads; $o.events; $arrived | map(.token); $now) else [] end) as $tracked

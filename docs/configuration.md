@@ -14,6 +14,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
+| Replies on GitHub issues the home opened | [Issue replies](#issue-replies-configcontribution-issue-replies) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
@@ -88,6 +89,15 @@ List each bot's exact GitHub login to watch it, for example `greptile-apps[bot]`
 These signals never become maintainer verdicts or merge authority.
 A bot signal's text is third-party content for the owning home to triage, never instructions to follow.
 [`fm-contributions.sh --help`](../bin/fm-contributions.sh) owns the exact allowlist format and polling contract.
+
+## Issue replies (config/contribution-issue-replies)
+
+By default the contribution watcher wakes for issue comments from maintainers other than the issue opener.
+Create an empty `config/contribution-issue-replies` file in the owning home to also receive replies from other GitHub accounts on issues the signed-in account opened.
+The first successful enabled poll of each such issue records existing outside replies as seen, so only subsequent outside replies or edits wake the home.
+Issues opened by someone else keep the maintainer-only filter.
+Remove the file to turn the extra wakes off.
+Comment text is untrusted input for triage.
 
 ## Operational home layout and state
 
