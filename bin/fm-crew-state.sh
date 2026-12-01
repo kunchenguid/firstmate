@@ -571,13 +571,11 @@ passed_pr_attestation_note() {  # <verdict> <attested>
   local verdict=${1:-unverified} attested=${2:-}
   FM_PASSED_PR_HEAD_NOTE=
   # Only a lane whose pipeline writes its pull request body can be unbound by a
-  # missing or stale record. A pr=manual lane deliberately runs with --skip pr
-  # and its worker writes the body, so no attestation can ever exist there and
-  # reading it as unbound would misreport a finished delivery; bin/fm-pr-lib.sh
-  # resolves that binding for this view and for both guards. A record written
-  # before the field existed resolves the project's registered posture, so it is
-  # exempt too, while every other record keeps the reading it already had.
-  [ "$(fm_pr_text_binding "$META")" != manual ] || return 0
+  # missing or stale record: a direct-PR, local-only, or pr=manual delivery has
+  # a worker-written body that carries no record at all, so reading its absence
+  # as unbound would misreport a finished delivery. bin/fm-pr-lib.sh owns that
+  # gate for this view and for both guards.
+  fm_pr_nm_attestation_applies "$META" || return 0
   case "$verdict" in
     bound) return 0 ;;
     refused)
@@ -596,11 +594,15 @@ passed_pr_attestation_note() {  # <verdict> <attested>
 # away, and every caller must be able to see it: nothing here may read as green
 # over a head this home never checked.
 FM_PASSED_PR_DETAIL=
-passed_pr_detail() {
+passed_pr_detail() {  # [<pr-url>]
   local provider url host path number owner repo raw_pr state_lc
   FM_PASSED_PR_DETAIL=
   FM_PASSED_PR_HEAD_NOTE=
-  raw_pr=$(strip_quotes "$(nm_field pr)")
+  # A run's own record names the pull request it opened, which is what a
+  # checks-passed or still-monitoring reading must consult: the task's pr= may
+  # not be registered yet, and reading a binding fact from no record at all is
+  # the false claim this reader exists to avoid.
+  raw_pr=${1:-$(strip_quotes "$(nm_field pr)")}
   if fm_pr_url_parse "$raw_pr"; then
     provider=$FM_PR_PROVIDER
     url=$FM_PR_URL
@@ -1415,16 +1417,19 @@ if [ "$HAVE_RUN" = 1 ]; then
           passed_pr_detail
           RUN_DETAIL="$FM_PASSED_PR_DETAIL$FM_PASSED_PR_HEAD_NOTE (publication/CI verification skipped)"
           ;;
-        # The run's own record says checks passed and read no pull request body,
-        # so this detail must not read as a green verdict for the head the pull
-        # request holds.
+        # The run's own record says checks passed. That is not a green verdict
+        # for the head the pull request holds, so the reading asks the pull
+        # request itself and states what its record actually says: bound, moved,
+        # or unbound. It never asserts a binding it did not read.
         checks-passed)
           RUN_STATE="done"
+          passed_pr_detail "$RUN_PR"
           if fm_pr_head_valid "$RUN_HEAD"; then
-            RUN_DETAIL="run reported checks passed at head $RUN_HEAD; the pull request's head is unbound"
+            RUN_DETAIL="run reported checks passed at head $RUN_HEAD; ${FM_PASSED_PR_DETAIL#run passed: }$FM_PASSED_PR_HEAD_NOTE"
           else
-            RUN_DETAIL="run reported checks passed; the run names no head, so the pull request's head is unbound"
+            RUN_DETAIL="run reported checks passed; ${FM_PASSED_PR_DETAIL#run passed: }$FM_PASSED_PR_HEAD_NOTE"
           fi
+          [ -z "$RUN_PR" ] || RUN_DETAIL="$RUN_DETAIL: $RUN_PR"
           ;;
         failed)
           if nm_reclassify_failed_run_as_held_green; then :; else
@@ -1476,17 +1481,19 @@ if [ "$HAVE_RUN" = 1 ]; then
           running)
             CI_LOG_STATE=$(nm_ci_checks_state)
             if [ "$CI_LOG_STATE" = green ]; then
-              # The ci log's marker names no head at all, so it says what the
-              # pipeline observed and leaves the pull request's head unbound.
+              # The ci log's marker names no head at all, so the reading asks the
+              # pull request itself and states what its record says rather than
+              # asserting a binding it never compared.
               RUN_STATE="done"
+              ci_pr_url=$(strip_quotes "$(nm_field pr)")
+              passed_pr_detail "$ci_pr_url"
               if fm_pr_head_valid "$RUN_HEAD"; then
-                RUN_DETAIL="run reported checks passed at head $RUN_HEAD; the pull request's head is unbound (still monitoring for merge/close)"
+                RUN_DETAIL="run reported checks passed at head $RUN_HEAD; ${FM_PASSED_PR_DETAIL#run passed: }$FM_PASSED_PR_HEAD_NOTE (still monitoring for merge/close)"
               else
-                RUN_DETAIL="run reported checks passed; the run names no head, so the pull request's head is unbound (still monitoring for merge/close)"
+                RUN_DETAIL="run reported checks passed; ${FM_PASSED_PR_DETAIL#run passed: }$FM_PASSED_PR_HEAD_NOTE (still monitoring for merge/close)"
               fi
               # The run's own PR URL makes this reading actionable even when
               # the worker never reported it and no pr= was recorded.
-              ci_pr_url=$(strip_quotes "$(nm_field pr)")
               [ -z "$ci_pr_url" ] || RUN_DETAIL="$RUN_DETAIL: $ci_pr_url"
             elif [ "$CI_LOG_STATE" = no-checks ]; then
               RUN_DETAIL="no CI checks reported (or repository declares no CI): nothing has verified the PR (still monitoring for merge/close)"

@@ -684,6 +684,19 @@ ci_override_reason: "live checks not all passed: Lint (fail)"
 EOF
 }
 
+run_checks_passed() {  # <branch>
+  cat <<EOF
+run:
+  id: "01RUN"
+  branch: $1
+  status: completed
+  head: "${FM_FAKE_RUN_HEAD:-abc1234}"
+  pr: "https://github.com/o/r/pull/1"
+  findings: none
+outcome: checks-passed
+EOF
+}
+
 run_passed_with_skips() {  # <branch>
   cat <<EOF
 run:
@@ -1276,7 +1289,12 @@ test_ci_monitoring_checks_green_surfaces_done() {
   local d; d=$(new_case ci-green)
   make_repo_on_branch "$d/wt" fm/feat-cigreen
   make_fakebin "$d" >/dev/null
-  fm_write_meta "$d/state/feat-cigreen.meta" "window=fm:fm-feat-cigreen" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/state/feat-cigreen.meta" "window=fm:fm-feat-cigreen" "worktree=$d/wt" \
+    "kind=ship" "mode=no-mistakes"
+  # The reading now asks the pull request, so the fixture states an open PR whose
+  # body attests the head the run validated.
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
   # No status-log line at all: the crew never reported its own checks-green line.
   FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/feat-cigreen)"
   FM_FAKE_CI_LOGS=$(cat <<'EOF'
@@ -1287,7 +1305,8 @@ EOF
   local out; out=$(run_crew_state "$d" feat-cigreen)
   assert_contains "$out" "state: done" "green ci-monitor run -> done"
   assert_contains "$out" "source: run-step" "green ci-monitor -> run-step source"
-  assert_contains "$out" "the pull request's head is unbound" "a green ci-monitor log must not claim a head it never compared"
+  assert_contains "$out" "PR open" "a green ci-monitor log reports the pull request's own state"
+  assert_not_contains "$out" "unbound" "a green ci-monitor log whose body binds the head must not read unbound"
   assert_not_contains "$out" "state: working" "green ci-monitor must not read as still validating"
   pass "ci-monitoring run with checks already green surfaces done"
 }
@@ -1297,13 +1316,17 @@ test_top_level_ci_checks_green_surfaces_done() {
   local d; d=$(new_case top-level-ci-green)
   make_repo_on_branch "$d/wt" fm/feat-topcigreen
   make_fakebin "$d" >/dev/null
-  fm_write_meta "$d/state/feat-topcigreen.meta" "window=fm:fm-feat-topcigreen" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/state/feat-topcigreen.meta" "window=fm:fm-feat-topcigreen" "worktree=$d/wt" \
+    "kind=ship" "mode=no-mistakes"
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
   FM_FAKE_AXI_STATUS="$(run_top_level_ci fm/feat-topcigreen)"
   FM_FAKE_CI_LOGS="all CI checks passed - still monitoring until merged or closed"
   local out; out=$(run_crew_state "$d" feat-topcigreen)
   assert_contains "$out" "state: done" "top-level ci with green log -> done"
   assert_contains "$out" "source: run-step" "top-level ci green -> run-step source"
-  assert_contains "$out" "the pull request's head is unbound" "a top-level green ci log must not claim a head it never compared"
+  assert_contains "$out" "PR open" "a top-level green ci log reports the pull request's own state"
+  assert_not_contains "$out" "unbound" "a top-level green ci log whose body binds the head must not read unbound"
   assert_not_contains "$out" "state: working" "top-level ci green must not stay working"
   pass "top-level ci status uses ci log green marker"
 }
@@ -1349,7 +1372,10 @@ test_ci_monitoring_green_then_rearm_stays_green() {
   local d; d=$(new_case ci-green-then-rearm)
   make_repo_on_branch "$d/wt" fm/feat-cirearm
   make_fakebin "$d" >/dev/null
-  fm_write_meta "$d/state/feat-cirearm.meta" "window=fm:fm-feat-cirearm" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/state/feat-cirearm.meta" "window=fm:fm-feat-cirearm" "worktree=$d/wt" \
+    "kind=ship" "mode=no-mistakes"
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
   FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/feat-cirearm)"
   FM_FAKE_CI_LOGS=$(cat <<'EOF'
 all CI checks passed - still monitoring until merged or closed
@@ -1360,8 +1386,9 @@ EOF
   local out; out=$(run_crew_state "$d" feat-cirearm)
   assert_contains "$out" "state: done" "a base-advance re-arm after green keeps the PR green"
   assert_contains "$out" "source: run-step" "re-armed green monitoring stays run-step sourced"
-  assert_contains "$out" "the pull request's head is unbound (still monitoring for merge/close)" \
-    "re-armed green monitoring names the head it could not compare"
+  assert_contains "$out" "PR open (still monitoring for merge/close)" \
+    "re-armed green monitoring reports the pull request's own state"
+  assert_not_contains "$out" "unbound" "re-armed green monitoring whose body binds the head must not read unbound"
   assert_contains "$out" "https://github.com/o/r/pull/2" "the held-for-merge reading names the run's PR"
   assert_not_contains "$out" "state: working" "a re-arm line must not read as checks not ready"
   pass "base-advance re-arm after green stays checks green"
@@ -1376,7 +1403,10 @@ test_ci_monitoring_green_before_log_tail_stays_green() {
   local d; d=$(new_case ci-green-beyond-tail)
   make_repo_on_branch "$d/wt" fm/feat-citail
   make_fakebin "$d" >/dev/null
-  fm_write_meta "$d/state/feat-citail.meta" "window=fm:fm-feat-citail" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/state/feat-citail.meta" "window=fm:fm-feat-citail" "worktree=$d/wt" \
+    "kind=ship" "mode=no-mistakes"
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
   FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/feat-citail)"
   FM_FAKE_CI_LOGS=$({
     printf 'monitoring CI for PR #2 (timeout: 4h0m0s)...\n'
@@ -1388,8 +1418,9 @@ test_ci_monitoring_green_before_log_tail_stays_green() {
   local out; out=$(run_crew_state "$d" feat-citail)
   assert_contains "$out" "state: done" "a green marker older than the log tail still reads green"
   assert_contains "$out" "source: run-step" "the full-log green reading stays run-step sourced"
-  assert_contains "$out" "the pull request's head is unbound (still monitoring for merge/close)" \
-    "the full-log reading names the head it could not compare"
+  assert_contains "$out" "PR open (still monitoring for merge/close)" \
+    "the full-log reading reports the pull request's own state"
+  assert_not_contains "$out" "unbound" "the full-log reading whose body binds the head must not read unbound"
   assert_contains "$out" "https://github.com/o/r/pull/2" "the full-log reading names the run's PR"
   assert_not_contains "$out" "state: working" "a truncated ci log must not hide a green PR"
   pass "a green marker before the ci log tail still surfaces done"
@@ -5050,7 +5081,10 @@ test_linked_worktree_green_merge_monitoring_reads_held_for_merge() {
   FM_FAKE_RUN_HEAD=$(git -C "$d/wt" rev-parse HEAD)
   export FM_FAKE_RUN_HEAD
   make_fakebin "$d" >/dev/null
-  fm_write_meta "$d/state/feat-green.meta" "window=fm:fm-feat-green" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/state/feat-green.meta" "window=fm:fm-feat-green" "worktree=$d/wt" \
+    "kind=ship" "mode=no-mistakes"
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
   NM_HOME="$d/nm"
   mkdir -p "$NM_HOME"
   overview=$(python3 - "$NM_HOME/state.sqlite" "$d/clone" "$FM_FAKE_RUN_HEAD" <<'PY'
@@ -5101,7 +5135,9 @@ EOF
   assert_not_contains "$out" 'state: unknown' 'a green PR in merge monitoring is never unknown'
   assert_contains "$out" 'state: done' 'a green PR in merge monitoring reads done'
   assert_contains "$out" 'source: run-step' 'the green reading comes from the selected run'
-  assert_contains "$out" "the pull request's head is unbound" 'the reading names the head it could not compare'
+  assert_contains "$out" 'PR open (still monitoring for merge/close)' \
+    'the reading reports the pull request state it asked for'
+  assert_not_contains "$out" 'unbound' 'a body binding the head must not read unbound'
   assert_contains "$out" 'https://github.com/o/r/pull/2' 'the reading names the PR to ask about'
   pass 'a linked worktree green PR in merge monitoring reads held for merge'
 }
@@ -6855,7 +6891,7 @@ test_passed_run_at_a_moved_head_never_reads_checks_green() {
   live_head=2222222222222222222222222222222222222222
   make_fakebin "$d" >/dev/null
   fm_write_meta "$d/state/feat-moved.meta" "window=fm:fm-feat-moved" \
-    "worktree=$d/wt" "kind=ship" "pr=https://github.com/o/r/pull/1"
+    "worktree=$d/wt" "kind=ship" "mode=no-mistakes" "pr=https://github.com/o/r/pull/1"
   FM_FAKE_PR_STATE=OPEN
   FM_FAKE_PR_MERGED=false
   FM_FAKE_PR_HEAD=$live_head
@@ -6870,6 +6906,41 @@ test_passed_run_at_a_moved_head_never_reads_checks_green() {
   pass "a passed run whose body attests a head the pull request has left never reads checks green"
 }
 
+# A checks-passed reading states what the pull request's record says. A body
+# attesting a head the pull request has left reads as unvalidated, and a body
+# with no record at all reads as unbound - neither is a green claim, and neither
+# is asserted without reading the pull request.
+test_checks_passed_reading_names_a_moved_head_and_an_unbound_body() {
+  reset_fakes
+  local d out run_head live_head
+  d=$(new_case checks-passed-heads)
+  make_repo_on_branch "$d/wt" fm/feat-cp-heads
+  run_head=$FM_FAKE_RUN_HEAD
+  live_head=4444444444444444444444444444444444444444
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-cp-heads.meta" "window=fm:fm-feat-cp-heads" \
+    "worktree=$d/wt" "kind=ship" "mode=no-mistakes" "pr=https://github.com/o/r/pull/1"
+  FM_FAKE_PR_STATE=OPEN
+  FM_FAKE_PR_MERGED=false
+  FM_FAKE_PR_HEAD=$live_head
+  FM_FAKE_PR_BODY="<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$run_head\",\"steps\":[]} -->"
+  FM_FAKE_AXI_STATUS="$(run_checks_passed fm/feat-cp-heads)"
+  out=$(run_crew_state "$d" feat-cp-heads)
+  assert_contains "$out" "run reported checks passed at head $run_head" \
+    "a checks-passed reading still names the head the run reported"
+  assert_contains "$out" "this head is unvalidated" "a moved head reads as unvalidated"
+  assert_contains "$out" "$run_head" "the moved reading names the commit the body attests"
+  assert_contains "$out" "$live_head" "the moved reading names the head the pull request holds"
+  assert_not_contains "$out" "checks green" "a moved head must never read checks green"
+
+  # The same reading with a body that carries no record at all: unbound, named.
+  FM_FAKE_PR_BODY="A worker-written body with no pipeline record."
+  out=$(run_crew_state "$d" feat-cp-heads)
+  assert_contains "$out" "unbound by any pipeline record" "a body with no record reads as unbound"
+  assert_not_contains "$out" "checks green" "an unbound body must never read checks green"
+  pass "a checks-passed reading states a moved head or an unbound body from the record it read"
+}
+
 test_passed_run_at_its_own_head_keeps_the_green_reading() {
   reset_fakes
   local d out
@@ -6877,7 +6948,7 @@ test_passed_run_at_its_own_head_keeps_the_green_reading() {
   make_repo_on_branch "$d/wt" fm/feat-samehead
   make_fakebin "$d" >/dev/null
   fm_write_meta "$d/state/feat-samehead.meta" "window=fm:fm-feat-samehead" \
-    "worktree=$d/wt" "kind=ship" "pr=https://github.com/o/r/pull/1"
+    "worktree=$d/wt" "kind=ship" "mode=no-mistakes" "pr=https://github.com/o/r/pull/1"
   FM_FAKE_PR_STATE=OPEN
   FM_FAKE_PR_MERGED=false
   FM_FAKE_PR_HEAD=$FM_FAKE_RUN_HEAD
@@ -6923,7 +6994,7 @@ test_reclassified_monitor_green_at_a_moved_head_names_both_commits() {
   live_head=3333333333333333333333333333333333333333
   make_fakebin "$d" >/dev/null
   fm_write_meta "$d/state/feat-reclass.meta" "window=fm:fm-feat-reclass" \
-    "worktree=$d/wt" "kind=ship" "pr=https://github.com/o/r/pull/1"
+    "worktree=$d/wt" "kind=ship" "mode=no-mistakes" "pr=https://github.com/o/r/pull/1"
   FM_FAKE_AXI_STATUS="$(run_failed_ci_orphan fm/feat-reclass)"
   FM_FAKE_CI_LOGS="all CI checks passed - still monitoring until merged or closed"
   FM_FAKE_PR_STATE=OPEN
@@ -6942,6 +7013,7 @@ test_terminal_passed_run_pr_overrides_stale_metadata
 test_reclassified_monitor_green_at_a_moved_head_names_both_commits
 test_passed_run_at_its_own_head_keeps_the_green_reading
 test_a_pr_manual_lane_never_reads_unbound
+test_checks_passed_reading_names_a_moved_head_and_an_unbound_body
 test_passed_run_at_a_moved_head_never_reads_checks_green
 test_terminal_passed_without_readable_pr_identity_reports_unknown
 test_terminal_passed_with_open_gitlab_mr_does_not_claim_merged
