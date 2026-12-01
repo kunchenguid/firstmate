@@ -104,7 +104,7 @@ The hook handles the session lock as follows:
   That library also owns the process-info fallback used when the `ps` binary cannot execute.
 - An absent lock keeps the competing hook inert: with no recorded owner there is nothing stale to recover.
 - A malformed, empty, or otherwise unusable record is not an identity, so it never reaches that verdict: the competing hook stays inert, and a later `bin/fm-lock.sh` acquisition replaces the record.
-- A non-interactive print-mode Claude session without an explicit Firstmate launch marker stays inert on both Stop and StopFailure before lock recovery, arming, or supervision-host parking, leaving a short stderr note; [`sessionstart-nudge.md`](sessionstart-nudge.md#foreign-print-mode-claude-sessions) owns the detection signals and launch markers.
+- A non-interactive print-mode Claude session without an explicit Firstmate launch marker stays inert on both Stop and StopFailure before lock recovery, arming, or supervision-host parking, leaving a short stderr note; [`sessionstart-nudge.md`](sessionstart-nudge.md#foreign-print-mode-claude-sessions) owns the detection signals and launch marker.
 
 Whether the session owns that lock is the shared `fm_session_lock_owned_by_self` verdict in `bin/fm-session-lock-lib.sh`.
 That verdict accepts either of two cases:

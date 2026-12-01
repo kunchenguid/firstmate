@@ -211,12 +211,12 @@ The print-mode signals behind `fm_claude_foreign_headless_session` (`bin/fm-sess
 - Interactive Claude started with inherited `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and `CLAUDE_CODE_SESSION_ATTENDED=0` retained `CLAUDE_CODE_ENTRYPOINT=sdk-cli` while overwriting `CLAUDE_CODE_SESSION_ATTENDED=1`, proving `CLAUDE_CODE_ENTRYPOINT=sdk-cli` alone is unsafe as a print-mode predicate.
 - Explicit `-p`, `--print`, combined `-pc`, and piped non-interactive `claude` each published `CLAUDE_PID` matching the Claude process and overwrote both `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and `CLAUDE_CODE_SESSION_ATTENDED=0`, even when inheriting `cli` and `1`.
 
-Against the updated tracked `.claude/settings.json` and `bin/` scripts in an isolated throwaway primary checkout on Claude Code 2.1.333:
+Re-measured on 2026-12-01 against the tracked `bin/` scripts in an isolated throwaway primary checkout on Claude Code 2.1.333, launched detached from any Claude ancestor with a scrubbed environment, the tracked SessionStart command wrapped only to record its exit code, output, and `state/.lock` before the hook, after the hook, and after Claude exited:
 
 ```text
-foreign claude -p              -> lock absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (argv)"
-foreign piped claude           -> lock absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (env)"
-FM_SUPERVISION_ACTOR=branch -p -> lock acquired, rc=0, full digest emitted (13312 bytes), stderr empty
+foreign claude -p              -> lock absent/absent/absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (argv)"
+foreign piped claude           -> lock absent/absent/absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (env)"
+FM_SUPERVISION_ACTOR=branch -p -> lock absent/present/present, rc=0, full digest emitted (13310 bytes), stderr empty
 ```
 
 Portable deterministic coverage lives in `tests/fm-session-lock-ancestry.test.sh`, `tests/fm-sessionstart-nudge.test.sh`, `tests/fm-claude-stop-autoarm.test.sh`, `tests/fm-turnend-guard.test.sh`, and `tests/fm-stow-guard.test.sh`.
