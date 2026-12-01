@@ -207,8 +207,6 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || allow_exit
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
-# A native Codex Stop proves its session through the payload session_id.
-fm_session_lock_codex_hook_identity "$PAYLOAD"
 
 BUDGET_FILE="$STATE/.turnend-claude-blocks"
 BUDGET_LOCK="$STATE/.turnend-claude-blocks.lock"
@@ -322,13 +320,18 @@ block_stop() {
 # stealing ownership, so blocking its Stop would create an impossible loop.
 # Report the ownership conflict as a diagnostic and let this turn end safely;
 # the owning session remains responsible for restoring the watcher.
-# A native Codex thread shares its server pid with the owner thread, so the
-# same read-only exit applies to it outside --claude mode.
-if { [ "$CLAUDE_MODE" -eq 1 ] || fm_session_lock_codex_native_ancestry; } \
-  && fm_session_lock_foreign_owner_live "$STATE"; then
-  printf '{"systemMessage":"FIRSTMATE SUPERVISION IS OWNED BY ANOTHER LIVE SESSION: this read-only session cannot and should not arm or repair the watcher (lock owner pid %s). Allowing this turn to end safely; the owning session must restore supervision."}\n' \
-    "$FM_SESSION_LOCK_FOREIGN_OWNER_PID"
-  exit 0
+# Only a published lock can have a foreign owner. Defer native ancestry and
+# hook identity checks until that case so a missing lock takes the fast path.
+if [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ]; then
+  # A native Codex thread can share the owner's server pid. Its Stop payload
+  # supplies the session_id for the same read-only exit outside --claude mode.
+  fm_session_lock_codex_hook_identity "$PAYLOAD"
+  if { [ "$CLAUDE_MODE" -eq 1 ] || fm_session_lock_codex_native_ancestry; } \
+    && fm_session_lock_foreign_owner_live "$STATE"; then
+    printf '{"systemMessage":"FIRSTMATE SUPERVISION IS OWNED BY ANOTHER LIVE SESSION: this read-only session cannot and should not arm or repair the watcher (lock owner pid %s). Allowing this turn to end safely; the owning session must restore supervision."}\n' \
+      "$FM_SESSION_LOCK_FOREIGN_OWNER_PID"
+    exit 0
+  fi
 fi
 
 if [ "$CLAUDE_MODE" -eq 0 ]; then
