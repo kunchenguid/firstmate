@@ -365,8 +365,7 @@ fm_control_backend_supports_key() {  # <backend> <key>
 # fm_backend_agent_state; zellij, orca, cmux, and paseo report `unverified`,
 # and tern's `tern process` and hc's `hc get` classifiers answer for display.
 # The hc adapter owns its separate, read-only relaunch proof.
-# The control plane refuses a stop-proving verb there instead of reporting an
-# unprovable transition as success.
+# A verb that depends on this classifier refuses when it is unavailable.
 fm_control_backend_state_verified() {  # <backend>
   fm_control_backend_capable "${1-}" state-verified
 }

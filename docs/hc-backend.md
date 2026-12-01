@@ -108,16 +108,22 @@ An input, capture, or close that carries the task label refuses a terminal whose
 
 ## Relaunch
 
-Run `bin/fm-control.sh <task-id> relaunch --note <progress>` after the old worker has stopped.
-Both that command and `bin/fm-spawn.sh <task-id> --relaunch` require Python 3 and check the recorded core's socket, terminal labels, and local process table.
-An idle shell keeps its terminal address.
-A finished terminal gets a new address in the same core.
-Both paths reuse the recorded worktree and preserve its branch, commits, and uncommitted changes.
+If the previous worker has stopped, run `bin/fm-control.sh <task-id> relaunch --note '<progress>'`.
+Both that command and `bin/fm-spawn.sh <task-id> --relaunch` require Python 3 on Linux or macOS.
+They check the recorded core's socket, the terminal's task and home labels, and the local process table before sending any input.
+The separate `exit` verb requires a recovery-grade classifier, so it refuses on hc.
 
-A surviving process in the terminal's session or carrying the worker's launch identity blocks relaunch.
-An unavailable core, a missing terminal record, or an unreadable process check also blocks relaunch.
-Relaunch sends no stop command.
-It clears the idle shell's input line immediately before submitting the staged launch script as raw bytes, so leftover terminal keyboard modes cannot corrupt the command.
+A proven idle shell in the recorded worktree keeps its terminal address.
+If the recorded terminal is finished, the task gets a replacement terminal in the same core and worktree.
+For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
+A retry can reuse an idle replacement terminal left by an earlier attempt.
+Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
+
+A surviving process in the old terminal's session or carrying the worker's launch identity blocks relaunch.
+An unavailable core, a missing terminal record, mismatched labels, or an unreadable process check also blocks relaunch.
+Relaunch leaves stopping the worker to the operator.
+It clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
+See the [real-core smoke results](verification/runtime-backends.md#relaunch) for coverage of refusal, idle-shell reuse, and replacement of finished terminals.
 
 ## Limits
 

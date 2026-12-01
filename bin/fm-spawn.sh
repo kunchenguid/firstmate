@@ -72,12 +72,10 @@
 #   secondmate's charter.
 #        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--account <entry>]
 #   --relaunch launches a replacement agent for an EXISTING task into that
-#   task's own recorded worktree, reusing its recorded endpoint when that
-#   endpoint still exists, instead of creating either from scratch. It is
-#   the launch half of the control plane (bin/fm-control.sh relaunch), which
-#   owns the checkpoint, the progress note, stopping the previous agent, and the
-#   transaction; call fm-control rather than this flag directly unless you are
-#   deliberately re-launching an already-stopped task. Every identity axis -
+#   task's recorded worktree. It keeps the endpoint if it is proven idle.
+#   bin/fm-control.sh relaunch owns the checkpoint, progress note, proof that
+#   the previous agent stopped, and transaction. Use this flag directly only
+#   to relaunch an already-stopped task. Every identity axis -
 #   backend, kind, project or home, worktree, endpoint - comes from the task's
 #   validated state/<id>.meta, so --backend, --scout, --secondmate, a project
 #   positional, and batch pairs are all refused alongside it; only harness,
@@ -93,8 +91,8 @@
 #   worktree and the republished record rebinds the task to it. That proof is
 #   its own step, because a backend's `missing` also covers an endpoint that is
 #   merely unreachable from here. Herdr and Rex can prove missing endpoints
-#   through fm_control_endpoint_absence_verdict. hc requires a finished record
-#   and no surviving processes, as described in docs/hc-backend.md.
+#   through fm_control_endpoint_absence_verdict. For hc's idle-shell and
+#   finished-terminal checks, see docs/hc-backend.md.
 #   A tmux `missing` always refuses: a task record carries no socket
 #   identity for its endpoint, so no read here can tell a destroyed window from
 #   one on a tmux server this process cannot address. An endpoint that turns out
@@ -102,9 +100,8 @@
 #   rebind is a recovery, never a teardown. Only a crewmate or scout rebinds: a
 #   secondmate whose endpoint is gone is respawned by its own owner
 #   (`--secondmate`, driven by the session-start liveness sweep).
-#   Every fresh ship/scout launch and replacement explicitly enters the recorded
-#   worktree immediately before trust setup and brief delivery, and a pre-launch
-#   cwd check refuses any endpoint that still reports another copy; a Herdr shell
+#   The pre-launch cwd check refuses an endpoint that reports another copy.
+#   hc relaunch requires the shell to already be in the worktree. A Herdr shell
 #   that has drifted out of the recorded worktree is told once to return, and
 #   only a shell that will not go refuses.
 #   --harness <name> is the explicit per-spawn harness/profile adapter. The old
@@ -2560,9 +2557,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
   #           with the reason stated rather than guessed past.
   # Every transient or self-contradicting read stays `unreadable`/`ambiguous`
   # and refuses as it always did (bin/fm-backend.sh's fm_backend_agent_state
-  # owns that vocabulary). The proof itself lives in one place for the whole
-  # control plane - fm_control_endpoint_absence_verdict - so `exit` and
-  # `relaunch` cannot reach two different answers about one endpoint.
+  # owns that vocabulary). `exit` and `relaunch` share the absence proof on
+  # Herdr and Rex through fm_control_endpoint_absence_verdict.
   if [ "$BACKEND" = hc ]; then
     RELAUNCH_STATE=$(fm_backend_hc_relaunch_probe "$RELAUNCH_TARGET" "$ID" "$STATE")
     case "$RELAUNCH_STATE" in
