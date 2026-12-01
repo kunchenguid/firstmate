@@ -629,6 +629,14 @@ id=$(run_inbox "$home" note --request-id late-1 --json 'handed off' | json_get i
 FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_input_handoff "$2/state" gen-1 1 rec-1' check "$ROOT" "$home" \
   || fail "input handoff failed"
 owned "$INBOX_BIN" unsubscribe
+# Unsubscription does not hand a handed-off note to another session.
+if run_inbox "$home" drain --ack "$id" >/dev/null 2>&1; then fail "non-owner must not handle a handed-off note after unsubscribe"; fi
+[ -f "$home/state/inbox/$id.note" ] || fail "refused handling must leave the handed-off note queued"
+[ ! -f "$home/state/inbox/handled/$id.note" ] || fail "refused handling must not mark the note handled"
+[ ! -e "$home/state/.wake-queue.lock" ] && [ ! -L "$home/state/.wake-queue.lock" ] || fail "refused handling must release the queue lock"
+# A note queued after unsubscription was never handed off and stays open to any session.
+post=$(run_inbox "$home" note --request-id post-1 --json 'after unsubscribe' | json_get id)
+assert_equals "acked $post" "$(run_inbox "$home" drain --ack "$post")" "non-owner handles a note queued after unsubscribe"
 owned "$ROOT/bin/fm-wake-drain.sh" > "$home/drain.out" 2> "$home/drain.err"
 seq=$(awk -F '\t' 'NF == 5 {print $2}' "$home/drain.out" | tail -1)
 gen=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation //p' "$home/drain.err")
@@ -638,6 +646,21 @@ owned "$ROOT/bin/fm-wake-drain.sh" --ack-through "$seq" --recovery-generation "$
 assert_equals 0 "$(count_wakes "$home")" "ack after unsubscribe retires the wake"
 assert_equals 1 "$(run_inbox "$home" input-receipts | json_get records | python3 -c 'import ast,sys; print(sum(1 for r in ast.literal_eval(sys.stdin.read()) if "ack" in r))')" "handed-off input keeps one receipt"
 pass "input handed off while subscribed keeps its receipt after unsubscription"
+
+# A handoff still deferred at unsubscription (its receipt write is failing)
+# keeps the note owner-only too.
+home=$(make_home deferred-then-off)
+owned "$INBOX_BIN" subscribe
+id=$(run_inbox "$home" note --request-id deferred-1 --json 'deferred' | json_get id)
+: > "$home/state/.input-handoff"
+FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '. "$1/bin/fm-wake-lib.sh"; _fm_input_handoff_defer "$2/state" gen-1 1 rec-1' check "$ROOT" "$home" \
+  || fail "deferring the input handoff failed"
+owned "$INBOX_BIN" unsubscribe
+if run_inbox "$home" drain --ack "$id" >/dev/null 2>&1; then fail "non-owner must not handle a note whose handoff is deferred"; fi
+[ -f "$home/state/inbox/$id.note" ] || fail "refused handling must leave the deferred note queued"
+[ ! -e "$home/state/.wake-queue.lock" ] && [ ! -L "$home/state/.wake-queue.lock" ] || fail "refused deferred handling must release the queue lock"
+assert_equals "acked $id" "$(owned "$INBOX_BIN" drain --ack "$id" 2>/dev/null)" "owner handles a deferred note after unsubscribe"
+pass "a deferred handoff keeps owner-only handling after unsubscription"
 
 # Real watcher, no fake fleet tasks: a thirty-second poll is interrupted by
 # input; simultaneous ordinary events stay durable for the same drain.
