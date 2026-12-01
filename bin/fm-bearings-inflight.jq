@@ -11,11 +11,6 @@ def recorded_options:
    | (.captures | map(.string)) as $o | {value:($o[0] | ascii_downcase),label:$o[1]}];
 def task_title:
   (.title // "") | if length == 0 then "Work awaiting a description" else . end;
-# Undated legacy holds can contain the explicit deferral in their reason.
-def parked:
-  .hold_kind == "captain" and .state != "done" and .hold_until == null and
-  (.hold_bucket == "aged" or
-    ((.hold_reason // "") | test("(^|[.:;]\\s*)(park(ed)?( it| this)?|table(d)?( it| this)?|do not re-ask)\\b"; "i")));
 # $merge_access maps "host/owner/repo" to the authenticated user's repository
 # permission (fm-bearings-board.sh owns the lookup). Only a recorded read-only
 # permission withholds the merge card; an unlisted repository keeps it.
@@ -93,7 +88,7 @@ def reachable($roots; $edges):
                else "" end)}] as $items
 # A live hold is the captain's decision only when its recorded question carries
 # at least two answer choices; any other live hold is Firstmate's own recheck.
-| [$records[] | select(.hold_bucket == "live" and (parked | not))
+| [$records[] | select(.hold_bucket == "live")
     | {id, title:(task_title | plain), question:((.hold_reason // "What should happen next?") | plain), until:(.hold_until // null),
        choices:((.hold_reason // "") | recorded_options | length)}] as $live
 | [$live[] | select(.choices >= 2) | del(.choices)] as $needs
@@ -102,16 +97,20 @@ def reachable($roots; $edges):
     | $by_id[$t.id] as $r
     | $t.paths.status_log as $log
     | select($t.kind == "ship" and $t.yolo != "on" and $r.state == "in_flight"
-             and ($r.hold_bucket == null or $r.hold_bucket == "live") and ($r | parked | not)
+             and $r.hold_bucket == "live"
              and $t.pr.source == "meta"
              and ($t.pr.url // "" | startswith("https://"))
+             and $t.current_state.state == "done"
              and $log.state_period.state == "done"
              and ($log.activity.note == ("PR " + $t.pr.url + " checks green")))
     | {id:$t.id,key:("merge." + $t.id),type:"merge",repo:$r.repo,title:($r | task_title | plain),
        question:"Merge this pull request?",detail:"Worker reported green checks",pr_url:$t.pr.url,
        since:$log.activity.at,options:[{value:"merge",label:"Merge now"},{value:"hold",label:"Hold for now"},
          {value:"tomorrow",label:"Not now, ask tomorrow"}]}]) as $green
-# A green PR only the repository owner can merge stays in Underway, never a card.
+# A merge card needs a live captain hold, which the merge ruling's
+# `answer --release` records, and a reconciled current state of done; an old
+# green report alone is history. A green PR only the repository owner can
+# merge stays in Underway, never a card.
 | [$green[] | select(.pr_url | owner_merge_only) | .id] as $owner_merges
 | [$green[] | select(.pr_url | owner_merge_only | not)] as $merges
 | ($merges + [$needs[] as $q | $by_id[$q.id] as $r
@@ -141,7 +140,6 @@ def reachable($roots; $edges):
       last_reported:($current == "unknown" and $reported != ""),
       doing:(if $owner_merge then "Checks green; waiting on the repository owner to merge"
              else ($log.activity.note // $log.last_event.note // "") | plain end),
-      awaiting_owner_merge:$owner_merge,
       at:($log.activity.at // null), promised:(if $state == "paused" then $log.promised else null end),
       answered:$log.answered,lines:($log.lines // []),
       pr_url:($t.pr.url | if type == "string" and startswith("https://") then . else null end)}] as $tiles
@@ -151,16 +149,22 @@ def reachable($roots; $edges):
        verb:$r.completion.verb,date:(($r.completion.date // "")[:10] | if length == 10 then . else null end),
        pr_url:($r.pr_url | if type == "string" and startswith("https://") then . else null end)}]
    | sort_by([(.date // ""), -.order]) | reverse | map(del(.order))) as $landed
-# Charted Next lists queued work that can start: not held, nothing unfinished before it.
-| [$records[] | select(.state == "queued" and .hold_kind == null
-      and ((.unresolved_blocker_ids // []) | length == 0))
-    | {id,repo:(.repo // null),title:(task_title | plain),reason:"",dispatchable:true,
+# Charted Next lists queued work that can start: not held, nothing unfinished
+# before it. Every other open queued or held row without an Underway worker
+# stays listed once, not dispatchable, with its recorded wait: unfinished
+# predecessors, a future hold date, an aged deferral, or the hold reason.
+| [$tiles[].id] as $tile_ids
+| [$records[] | .id as $id | select(.state != "done" and (.state == "queued" or .hold_kind != null)
+      and ($tile_ids | index($id) | not))
+    | ((.unresolved_blocker_ids // []) | length == 0) as $clear
+    | ($clear and .state == "queued" and .hold_kind == null) as $ready
+    | {id,repo:(.repo // null),title:(task_title | plain),dispatchable:$ready,
+       reason:(if $ready then ""
+               elif ($clear | not) then "Waiting on " + ([.unresolved_blocker_ids[] | ($by_id[.] // {title:"earlier work"}) | task_title | plain] | join(", "))
+               elif (.hold_until // "") > $today then "Until " + .hold_until + ((.hold_reason // "") | if . == "" then "" else ": " + plain end)
+               elif .hold_bucket == "aged" then "Parked: " + ((.hold_reason // "no reason recorded") | plain)
+               else (.hold_reason // "Held") | plain end),
        filed:(.since | if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") then . else null end)}] as $charted
-# Waiting on other work: open rows not underway with an unfinished predecessor.
-| [$records[] | select(.state == "queued" and ((.unresolved_blocker_ids // []) | length > 0)
-      and (parked | not) and ((.hold_until // "") > $today | not))
-    | {id,repo:(.repo // null),title:(task_title | plain),
-       waits_on:[.unresolved_blocker_ids[] | ($by_id[.] // {title:"earlier work"}) | task_title | plain]}] as $blocked
-| {generated:$snapshot.generated,today:$today,items:$items,blocked:$blocked,needs_you:$needs,rechecks:$rechecks,
+| {generated:$snapshot.generated,today:$today,items:$items,needs_you:$needs,rechecks:$rechecks,
    workers:$tiles,calls:$calls,landed:$landed,charted:$charted,
-   parked:[$records[] | select(parked) | {id,title:(task_title | plain),reason:(.hold_reason | plain)}]}
+   local_ids:([$records[].id] + [.tasks[]? | select(.kind != "secondmate") | .id] | unique)}

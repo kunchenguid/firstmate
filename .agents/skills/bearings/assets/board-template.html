@@ -515,32 +515,42 @@ __FM_BEARINGS_BOARD_DATA__
 
   /* One page, one source per section. A generated in-flight view fills every
      section from the home's own records; a composed payload without one
-     fills them from its own lists. Fresh composed cards and repair warnings
-     join the generated ones for a day. */
+     fills them from its own lists. For a day, fresh composed rows from other
+     homes and repair warnings join the generated ones; for a task this home
+     records, the generated view takes precedence. */
   var flight = data.inflight || null;
   var observed = Date.now() / 1000;
   var composedFresh = Date.now() - Date.parse(data.generated) <= 86400000;
   function isWarning(t) { return t && t.kind === "warning"; }
+  function composedUnderway(t) {
+    var tone = t.state === "working" ? "online" : "info";
+    return { badge: [tone, t.state], state: t.state, title: t.name, doing: t.doing,
+      meta: [t.kind, t.repo || t.id].join(" · "), pr_url: null, lines: [] };
+  }
+  function composedLanded(t) {
+    return { title: t.what, sub: (t.repo || t.id) + " · " + t.owner, pr_url: t.pr_url };
+  }
   var calls, underway, landed, charted, chartedMoreQueued = 0, chartedMoreWarnings = 0;
   if (flight) {
+    var localIds = flight.local_ids || [];
+    var liveHolds = flight.needs_you.concat(flight.rechecks || []).map(function (q) { return q.id; });
+    var remote = function (t) { return localIds.indexOf(t.id) < 0; };
     calls = (flight.calls || flight.needs_you.map(function (q) {
       return Object.assign({ key: q.id, type: "decision", options: [] }, q);
     })).map(function (q) { return Object.assign({ allow_freeform: true }, q); });
     if (composedFresh) {
       data.captains_call.forEach(function (item) {
         var index = calls.findIndex(function (q) { return q.key === item.key; });
-        if (index >= 0 && item.type === "decision") {
-          calls[index] = Object.assign({}, calls[index], item);
-          if (item.decide) calls[index].question = "";
-        } else if (index < 0 && !(flight.parked || []).some(function (q) { return q.id === item.key; }) &&
-                   !(flight.workers || []).some(function (w) {
-                     return w.awaiting_owner_merge && "merge." + w.id === item.key;
-                   }) &&
-                   !flight.items.some(function (t) {
-                     return (t.id === item.key || "merge." + t.id === item.key) && ["dated","dependent","finished"].includes(t.state);
-                   })) {
-          calls.push(item);
+        if (index >= 0) {
+          if (item.type === "decision") {
+            calls[index] = Object.assign({}, calls[index], item);
+            if (item.decide) calls[index].question = "";
+          }
+          return;
         }
+        /* A local merge choice comes only from the generated view. */
+        var task = item.type === "merge" ? item.key.replace(/^merge\./, "") : item.key;
+        if (localIds.indexOf(task) < 0 || (item.type !== "merge" && liveHolds.indexOf(task) >= 0)) calls.push(item);
       });
     }
     var workerBadge = {
@@ -560,25 +570,24 @@ __FM_BEARINGS_BOARD_DATA__
       return { badge: late ? ["danger", tone[1]] : tone, state: tone[1], title: w.title,
         doing: w.doing ? (w.last_reported ? "last reported: " : "") + w.doing : "has not reported yet",
         meta: meta.filter(Boolean).join(" · "), pr_url: w.pr_url, lines: lines };
-    });
+    }).concat(composedFresh ? data.underway.filter(remote).map(composedUnderway) : []);
     landed = (flight.landed || []).map(function (t) {
       var verb = { merged: "merged", reported: "report delivered", done: "done" }[t.verb] || "finished";
       return { title: t.title, sub: [t.repo, t.date ? verb + " " + shortDate(t.date) : verb].filter(Boolean).join(" · "), pr_url: t.pr_url };
+    }).concat(composedFresh ? data.landed.filter(remote).map(composedLanded) : []);
+    charted = (flight.charted || []).concat(composedFresh ? data.charted.filter(function (t) {
+      return isWarning(t) || remote(t);
+    }) : []).filter(function (t) {
+      /* A task with a card is listed once, as that card. */
+      return !calls.some(function (q) { return q.key === t.id; });
     });
-    charted = (flight.charted || []).concat(composedFresh ? data.charted.filter(isWarning) : []);
     chartedMoreWarnings = composedFresh ? data.charted_warning_more || 0 : 0;
     document.getElementById("bb-updated").textContent = "updated " +
       new Date(flight.generated).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   } else {
     calls = data.captains_call.slice();
-    underway = data.underway.map(function (t) {
-      var tone = t.state === "working" ? "online" : "info";
-      return { badge: [tone, t.state], state: t.state, title: t.name, doing: t.doing,
-        meta: [t.kind, t.repo || t.id].join(" · "), pr_url: null, lines: [] };
-    });
-    landed = data.landed.map(function (t) {
-      return { title: t.what, sub: (t.repo || t.id) + " · " + t.owner, pr_url: t.pr_url };
-    });
+    underway = data.underway.map(composedUnderway);
+    landed = data.landed.map(composedLanded);
     charted = data.charted.slice();
     chartedMoreQueued = data.charted_more || 0;
     chartedMoreWarnings = data.charted_warning_more || 0;

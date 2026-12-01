@@ -96,12 +96,18 @@
 # page goes stale between composed builds. `today` is the home's local date.
 # workers[] (Underway) carries recorded activity, model, PR, return time and
 # last answered time; landed[] (Recently Landed) is the backlog's kept Done
-# rows, newest first; charted[] (Charted Next) is queued work that can start,
-# in the composed Charted Next row shape. calls[] holds single-PR merge choices
-# and live captain holds whose recorded question carries two or more choices,
-# also listed in needs_you[]; a live hold with fewer choices is a recheck in
-# rechecks[], never a card. items[] supplies the dated returns, blocked[] the
-# work waiting on unfinished work, and parked[] the undated deferrals.
+# rows, newest first; charted[] (Charted Next), in the composed Charted Next
+# row shape, lists queued work that can start as dispatchable and every other
+# open queued or held task without a worker as not dispatchable, with its
+# recorded wait (unfinished predecessors, hold date, aged deferral, or hold
+# reason). calls[] holds single-PR merge choices and live captain holds whose
+# recorded question carries two or more choices, also listed in needs_you[]; a
+# live hold with fewer choices is a recheck in rechecks[], never a card. A
+# merge choice needs a live captain hold, which `answer --release` records, and
+# a reconciled current state of done; without them the green PR stays an
+# Underway row. A task with a card is not repeated in Charted Next.
+# local_ids[] names every task this home records; items[] is the dependency
+# chain of current work.
 # MERGE ACCESS. A generated merge card uses repository permission for the
 # PR. Before offering one for a github.com PR, the generated view looks up the
 # authenticated user's permission on the PR's base repository in one batched five-second
@@ -109,8 +115,11 @@
 # an Underway row waiting on the repository owner, and the template withholds a
 # composed merge card for that task; WRITE, MAINTAIN or ADMIN, an unreadable
 # permission, or another host keeps the card.
-# Fresh composed Captain's Call cards and Charted Next warning rows join the
-# generated ones for 24 hours after the composed build.
+# For 24 hours after the composed build, fresh composed rows from other homes
+# (ids absent from local_ids) join every section, and composed warning rows
+# join Charted Next. For a local task the generated view takes precedence:
+# a composed decision or credential card survives only for a live local hold,
+# and a composed local merge card never replaces the generated merge choice.
 # Event timestamps are UTC seconds or null when unrecorded. A worker row with
 # an unverified current state labels its last declaration as historical.
 #
@@ -243,8 +252,7 @@ validate_payload() {  # <data.json>
         and repo_marker and (.verb == null or (.verb | type == "string")) and (.date | nullable_date)
         and (.pr_url == null or optional_https_url("pr_url")))
       and optional_list("charted"; charted_item)
-      and optional_list("blocked"; type == "object" and (.id | nonempty_string) and (.title | nonempty_string)
-        and repo_marker and (.waits_on | type == "array" and all(.[]; type == "string")))
+      and optional_list("local_ids"; nonempty_string)
       and optional_list("rechecks"; type == "object" and (.id | nonempty_string) and (.title | nonempty_string)
         and (.reason | type == "string"))
       and (.items | type == "array") and ([.items[] | flight_item] | all)
@@ -257,8 +265,6 @@ validate_payload() {  # <data.json>
         and (.options | type == "array" and all(.[]; (.value | slug(128)) and (.label | nonempty_string))
           and all(.[]; .value != "reconcile"))) ))
       and ((has("workers") | not) or (.workers | type == "array" and all(.[]; worker_tile)))
-      and ((has("parked") | not) or (.parked | type == "array" and all(.[];
-        (.id | nonempty_string) and (.title | nonempty_string) and (.reason | type == "string"))))
       and (.needs_you | type == "array")
       and ([.needs_you[] | type == "object" and (.id | nonempty_string)
         and (.title | nonempty_string) and (.question | nonempty_string)

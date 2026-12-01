@@ -3569,8 +3569,48 @@ EOF
   pass "in-flight projection keeps dependencies, completions, choice-less rechecks and honest event time"
 }
 
+# Deferral follows the structured hold bucket, never the question's wording, and
+# every waiting task stays listed once in Charted Next with its recorded wait.
+test_inflight_waiting_work_and_structured_deferral() {
+  local home fb out
+  home=$(make_home inflight-waiting)
+  fb=$(make_fakebin "$home")
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+## Queued
+- [ ] ready-a - Start the ready work (repo: sample) (since 2026-11-10)
+- [ ] after-a - Follow the ready work blocked-by: ready-a (repo: sample)
+- [ ] live-park - Decide the release (repo: sample) (hold: Park it or ship it? A. Ship B. Park) (hold-kind: captain)
+  Captain hold set: 2026-11-10T10:00:00Z
+- [ ] dated-a - Revisit the vendor (repo: sample) (hold: Ask the vendor again) (hold-kind: captain) (hold-until: 2026-11-20)
+  Captain hold set: 2026-11-10T10:00:00Z
+- [ ] aged-a - Consider the redesign (repo: sample) (hold: Ship the redesign? A. Yes B. No) (hold-kind: captain)
+  Captain hold set: 2026-10-01T10:00:00Z
+- [ ] recheck-a - Confirm the mirror (repo: sample) (hold: Confirm the mirror is current) (hold-kind: captain)
+  Captain hold set: 2026-11-10T10:00:00Z
+## Done
+EOF
+  out=$(PATH="$fb:$PATH" NET_LOG="$home/network" FM_HOME="$home" TZ=UTC \
+    FM_BEARINGS_NOW=2026-11-11T20:00:00Z "$BEARINGS" --inflight) || fail "in-flight snapshot failed"
+  printf '%s' "$out" | jq -e '
+    def row($id): [.charted[] | select(.id == $id)];
+    ([.calls[] | .key] == ["live-park"])
+    and (.calls[0].options | map(.label) == ["Ship","Park"])
+    and (.calls | all(.id != "aged-a"))
+    and ([.charted[].id] | length == (unique | length))
+    and (row("ready-a") == [{id:"ready-a",repo:"sample",title:"Start the ready work",dispatchable:true,reason:"",filed:"2026-11-10"}])
+    and (row("after-a")[0] | .dispatchable == false and .reason == "Waiting on Start the ready work")
+    and (row("dated-a")[0] | .dispatchable == false and .reason == "Until 2026-11-20: Ask the vendor again")
+    and (row("aged-a")[0] | .dispatchable == false and .reason == "Parked: Ship the redesign? A. Yes B. No")
+    and (row("recheck-a")[0] | .dispatchable == false and .reason == "Confirm the mirror is current")
+    and (.local_ids | index("ready-a") != null and index("live-park") != null)
+  ' >/dev/null || fail "waiting work or deferral did not follow the recorded fields: $out"
+  pass "in-flight projection keeps waiting work once and defers only by the structured hold bucket"
+}
+
 fm_test_run \
   test_inflight_chains_decisions_and_event_time \
+  test_inflight_waiting_work_and_structured_deferral \
   test_full_captain_questions_survive_local_and_secondmate_projection \
   test_supplied_secondmate_questions_and_legacy_optional_fields \
   test_task_teardown_during_metadata_capture_does_not_abort_snapshot \

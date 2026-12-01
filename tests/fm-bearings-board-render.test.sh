@@ -306,19 +306,15 @@ STATUS
 }
 
 test_merge_choice_queues_one_key_and_deals_the_next_card() {
-  local home out
+  local home flight out
   home=$(make_home merge-click)
-  cat > "$home/data/backlog.md" <<'BACKLOG'
-## In flight
-- [ ] trial - Trial the service (repo: sample) (kind: ship)
-## Queued
-- [ ] region - Choose the region (repo: sample) (kind: captain) (hold: Where first? A. Start east B. Start west) (hold-kind: captain)
-- [ ] later - Future trial (hold: Park it until requested) (hold-kind: captain)
-## Done
-BACKLOG
-  fm_write_meta "$home/state/trial.meta" "kind=ship" "yolo=off" "worktree=$home/missing" "project=sample" "pr=https://example.org/sample/pull/42"
-  printf 'done [at=1794400000]: PR https://example.org/sample/pull/42 checks green\n' > "$home/state/trial.status"
-  out=$(render_home "$home" "Merge now") || fail "merge choice failed"
+  flight=$(jq -n '{calls:[
+    {id:"trial",key:"merge.trial",type:"merge",repo:"sample",title:"Trial the service",question:"Merge this pull request?",
+     detail:"Worker reported green checks",pr_url:"https://example.org/sample/pull/42",since:null,
+     options:[{value:"merge",label:"Merge now"},{value:"hold",label:"Hold for now"},{value:"tomorrow",label:"Not now, ask tomorrow"}]},
+    {id:"region",key:"region",type:"decision",repo:"sample",title:"Choose the region",question:"Where first? A. Start east B. Start west",
+     since:null,options:[{value:"a",label:"Start east"},{value:"b",label:"Start west"}],close:"done"}]}')
+  out=$(render_flight "$home" "$flight" '[]' "Merge now") || fail "merge choice failed"
   printf '%s' "$out" | jq -e '.error == ""
     and (.captains_call | length == 2)
     and (.captains_call[0] | contains("Worker reported green checks") and contains("Hold for now") and contains("Not now, ask tomorrow"))
@@ -326,11 +322,92 @@ BACKLOG
     and ([.stats[] | select(.label == "need you") | .n] == [2])
     and .queued[0].tag == "choice" and (.queued | length == 1)
     and .queued[0].data == {schema:"fm-bearings-answer.v1",question:"merge.trial",selection:"merge",note:""}' >/dev/null \
-    || fail "merge key, next card or parked hold wrong: $out"
-  out=$(render_home "$home" "Not now, ask tomorrow") || fail "deferral choice failed"
+    || fail "merge key or next card wrong: $out"
+  out=$(render_flight "$home" "$flight" '[]' "Not now, ask tomorrow") || fail "deferral choice failed"
   printf '%s' "$out" | jq -e '.queued[0].data.selection == "tomorrow" and .queued[0].data.question == "merge.trial"' >/dev/null \
     || fail "deferral became a merge: $out"
   pass "picking a merge choice and queueing it sends the exact merge answer; the next card waits"
+}
+
+# Waiting work stays on the board once, beside work that can start, with its
+# recorded wait; only the ready row can be picked. A live hold whose question
+# mentions parking stays an answerable card, while an aged hold does not.
+test_waiting_work_renders_beside_dispatchable_work() {
+  local home out
+  home=$(make_home waiting-rows)
+  cat > "$home/data/backlog.md" <<'BACKLOG'
+## In flight
+## Queued
+- [ ] ready-a - Start the ready work (repo: sample) (since 2026-11-10)
+- [ ] after-a - Follow the ready work blocked-by: ready-a (repo: sample)
+- [ ] live-park - Decide the release (repo: sample) (hold: Park it or ship it? A. Ship B. Park) (hold-kind: captain)
+  Captain hold set: 2026-11-10T10:00:00Z
+- [ ] dated-a - Revisit the vendor (repo: sample) (hold: Ask the vendor again) (hold-kind: captain) (hold-until: 2026-11-20)
+  Captain hold set: 2026-11-10T10:00:00Z
+- [ ] aged-a - Consider the redesign (repo: sample) (hold: Ship the redesign? A. Yes B. No) (hold-kind: captain)
+  Captain hold set: 2026-10-01T10:00:00Z
+- [ ] recheck-a - Confirm the mirror (repo: sample) (hold: Confirm the mirror is current) (hold-kind: captain)
+  Captain hold set: 2026-11-10T10:00:00Z
+## Done
+BACKLOG
+  out=$(TZ=UTC render_home "$home" "Park") || fail "the waiting-work board did not render"
+  printf '%s' "$out" | jq -e '
+    def row($t): [.charted[] | select(.title == $t)];
+    .error == ""
+    and (.captains_call | length == 1) and (.captains_call[0] | contains("Decide the release") and contains("Ship"))
+    and .queued[0].data.question == "live-park" and .queued[0].data.selection == "b"
+    and ([.charted[].title] | length == 5 and (unique | length) == 5 and (index("Decide the release") | not))
+    and ([.charted[] | select(.pickable) | .title] == ["Start the ready work"])
+    and (row("Follow the ready work")[0] | (.sub | startswith("Waiting on Start the ready work")) and [.badges[].text] == ["waiting"])
+    and (row("Revisit the vendor")[0].sub | startswith("Until 2026-11-20: Ask the vendor again"))
+    and (row("Consider the redesign")[0].sub | startswith("Parked: Ship the redesign?"))
+    and (row("Confirm the mirror")[0].sub | startswith("Confirm the mirror is current"))
+  ' >/dev/null || fail "waiting work vanished, repeated, became pickable, or hid a live card: $out"
+  pass "waiting work renders once with its wait beside pickable work, and a live parking question stays answerable"
+}
+
+# Rows another home composed join the generated ones; for a task this home
+# records, the generated row wins and a stale composed copy adds nothing.
+test_composed_rows_from_other_homes_join_generated_rows() {
+  local home out
+  home=$(make_home composed-homes)
+  cat > "$home/data/backlog.md" <<'BACKLOG'
+## In flight
+- [ ] local-a - Trial the local service (repo: sample) (kind: ship)
+## Queued
+- [ ] ready-a - Start the ready work (repo: sample) (since 2026-11-10)
+## Done
+- [x] local-done - Finished the local work (repo: sample) (done 2026-11-11)
+BACKLOG
+  fm_write_meta "$home/state/local-a.meta" "project=sample" "kind=ship" "harness=claude" "worktree=$home/missing" \
+    "pr=https://example.org/sample/pull/9"
+  printf 'done [at=1794400000]: PR https://example.org/sample/pull/9 checks green\n' > "$home/state/local-a.status"
+  jq -n '{schema:"fm-bearings-board.v1",home:"test",generated:"2026-11-11T20:00:00Z",prs_live:false,
+    captains_call:[
+      {key:"merge.local-a",type:"merge",repo:"sample",title:"Stale local merge",risk:"low",pr_url:"https://example.org/sample/pull/9",
+       options:[{value:"merge",label:"Merge now"}]},
+      {key:"merge.mate-fix",type:"merge",repo:"sample",title:"Secondmate merge",risk:"low",pr_url:"https://example.org/sample/pull/10",
+       options:[{value:"merge",label:"Merge now"}]}],
+    underway:[
+      {id:"mate/child",name:"Secondmate child work",state:"working",doing:"building",kind:"ship",repo:"sample"},
+      {id:"local-a",name:"Stale local copy",state:"working",doing:"old progress",kind:"ship",repo:"sample"}],
+    landed:[
+      {id:"mate-done",what:"Secondmate landed work",owner:"mate",repo:"sample"},
+      {id:"local-done",what:"Stale local landed copy",owner:"(main)",repo:"sample"}],
+    charted:[
+      {id:"mate-queued",repo:"sample",title:"Secondmate queued work",reason:"queued in the secondmate home",dispatchable:false},
+      {id:"ready-a",repo:"sample",title:"Stale local queued copy",reason:"",dispatchable:true}]}' > "$home/data.json"
+  FM_HOME="$home" FM_BEARINGS_NOW=2026-11-11T20:00:00Z "$BOARD" render "$home/data.json" "$home/page.html" >/dev/null \
+    || fail "the composed-homes board did not render"
+  out=$(node "$HARNESS" "$home/page.html") || fail "the composed-homes board could not be rendered"
+  printf '%s' "$out" | jq -e '
+    .error == ""
+    and (.captains_call | length == 1) and (.captains_call[0] | contains("Secondmate merge"))
+    and ([.underway[].title] == ["Trial the local service","Secondmate child work"])
+    and ([.landed[].title] == ["Finished the local work","Secondmate landed work"])
+    and ([.charted[].title] | sort == ["Secondmate queued work","Start the ready work"])
+  ' >/dev/null || fail "composed rows from other homes were lost or stale local copies were kept: $out"
+  pass "composed rows from other homes join the generated view and the generated row wins for a local task"
 }
 
 test_a_composed_merge_card_stays_off_a_pr_only_its_owner_can_merge() {
@@ -340,12 +417,13 @@ test_a_composed_merge_card_stays_off_a_pr_only_its_owner_can_merge() {
     def card($id): {key:("merge." + $id),type:"merge",repo:"sample",title:("Fix " + $id),
       pr_url:("https://github.com/acme/" + $id + "/pull/1"),risk:"low",
       options:[{value:"merge",label:"Merge now"},{value:"hold",label:"Hold for now"}]};
-    def tile($id; $owner): {id:$id,title:("Fix " + $id),state:"Waiting",repo:"sample",doing:"Checks green",
-      model:null,harness:"claude",pr_url:("https://github.com/acme/" + $id + "/pull/1"),
-      answered:null,at:null,promised:null,lines:[],awaiting_owner_merge:$owner};
+    def tile($id; $owner): {id:$id,title:("Fix " + $id),state:(if $owner then "Waiting" else "Needs you" end),repo:"sample",
+      doing:"Checks green",model:null,harness:"claude",pr_url:("https://github.com/acme/" + $id + "/pull/1"),
+      answered:null,at:null,promised:null,lines:[]};
     {schema:"fm-bearings-board.v1",home:"render-home",generated:$now,prs_live:false,
      captains_call:[card("upstream"),card("local")],underway:[],landed:[],charted:[],
-     inflight:{generated:$now,items:[],needs_you:[],calls:[],
+     inflight:{generated:$now,items:[],needs_you:[],local_ids:["local","upstream"],
+       calls:[card("local") | del(.risk) | . + {id:"local",question:"Merge this pull request?",since:null}],
        workers:[tile("upstream"; true),tile("local"; false)]}}' > "$home/owner.json"
   FM_HOME="$home" "$BOARD" render "$home/owner.json" "$home/owner.html" >/dev/null \
     || fail "the owner-merge board did not render"
@@ -359,6 +437,8 @@ test_a_composed_merge_card_stays_off_a_pr_only_its_owner_can_merge() {
 
 test_merge_choice_queues_one_key_and_deals_the_next_card
 test_a_composed_merge_card_stays_off_a_pr_only_its_owner_can_merge
+test_waiting_work_renders_beside_dispatchable_work
+test_composed_rows_from_other_homes_join_generated_rows
 test_underway_rows_use_captured_status_and_metadata
 test_full_snapshot_question_reaches_the_rendered_decision
 LONG_TITLE="Make the 'Already packed with serial' pack-screen warning readable on the smallest handheld scanner we support"
