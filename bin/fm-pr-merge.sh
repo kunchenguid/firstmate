@@ -32,8 +32,14 @@
 # is green at the exact current head commit, where github_checks_not_green in bin/fm-pr-lib.sh
 # owns what makes a check green and judges each one by its current run, and
 # every unwaived check the forge requires for the base branch has reported at
-# that head. When mergeable is the only failing condition and reads UNKNOWN,
-# meaning GitHub has not finished recomputing it, the caller re-reads and
+# that head. For a lane whose pipeline writes the pull request text, the live
+# body's pipeline attestation must also name that live head: a record naming
+# another head refuses, and an absent or unreadable one refuses too unless the
+# captain's own attended --attended-override instruction authorizes this
+# concrete merge, which is refused while the away-posture record exists.
+# bin/fm-dod-lib.sh owns that comparison and the forge's required check remains
+# its full verifier. When mergeable is the only failing condition and reads
+# UNKNOWN, meaning GitHub has not finished recomputing it, the caller re-reads and
 # re-checks every condition after a short bounded wait instead of refusing;
 # once that bound is spent it reports mergeability still pending rather than
 # unmergeable, with the same nonzero exit as any other refusal.
@@ -93,6 +99,10 @@
 # authorized merge request; without it, refusal leaves the source branch alone.
 # Consent includes retaining the update if checks on the new head later fail.
 # With that opt-in, any merge method may update the branch.
+# A pipeline-managed no-mistakes lane refuses the update before touching the
+# branch: its body can attest only the head the pipeline pushed, and a forge-side
+# update moves the head without re-stamping it, so only a fresh
+# "git push no-mistakes" on the new head can make that lane ready again.
 # A supplied --expected-head remains pinned through the update: the source
 # branch may advance under explicit consent, but merging that new head needs
 # a new authorized request naming it as the expected head.
@@ -140,8 +150,11 @@
 # live at merge time rather than taken from recorded metadata: the merge request
 # is open, detailed_merge_status is mergeable, has_conflicts is false,
 # blocking_discussions_resolved is true, and the head pipeline succeeded at the
-# exact current head commit. Every failing condition is reported, not just the
-# first. An attended --allow-no-pipeline, for a repository that deliberately
+# exact current head commit. For a lane whose pipeline writes the merge request
+# description, a record that names another head refuses as well; an absent or
+# unreadable one is disclosed and left to the forge's own check, which
+# bin/fm-dod-lib.sh's comparison never replaces. Every failing condition is
+# reported, not just the first. An attended --allow-no-pipeline, for a repository that deliberately
 # runs no merge request pipeline, waives only the pipeline condition and only
 # when GitLab reports head_pipeline as present and null: a failed, running,
 # canceled, or stale pipeline still refuses, every other condition still
@@ -159,8 +172,10 @@
 # true, and the combined commit status at the exact current head, read across
 # every status page, is success (an unconfigured status, reported as "none",
 # refuses rather than being treated as nothing to check, the same reading
-# GitLab's null head_pipeline gets above). Every
-# failing condition is reported, not just the first. tea exposes no head-
+# GitLab's null head_pipeline gets above). For a lane whose pipeline writes the
+# pull request description, a record that names another head refuses as well;
+# an absent or unreadable one is disclosed and left to the forge's own check.
+# Every failing condition is reported, not just the first. tea exposes no head-
 # binding flag on its own merge subcommand, so the verified head is instead
 # passed as head_commit_id to a direct call against Forgejo/Gitea's REST API
 # (through "tea api"), which rejects a mismatched value with "head out of
@@ -219,7 +234,9 @@
 # --remove-source-branch) are refused by default; --attended-override, parsed
 # before the optional -- separator, re-enables those forge flags for an
 # explicit captain instruction and never skips the live green check, the
-# away-record read, or a captain hold.
+# head-binding guard's refusal of a record naming another head, the
+# away-record read, or a captain hold. It accepts an unverified body attestation
+# only as that same explicit instruction and never while away.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
@@ -257,6 +274,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-dod-lib.sh
+. "$SCRIPT_DIR/fm-dod-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -741,6 +760,12 @@ if [ "$PROVIDER" = gitlab ] || [ "$PROVIDER" = forgejo ]; then
   RECORDED_HEAD=$(grep '^pr_head=' "$META" | tail -1 | cut -d= -f2- || true)
 fi
 
+# Whether the no-mistakes readiness guard applies to this lane at all is
+# bin/fm-pr-lib.sh's fm_pr_nm_attestation_applies, one owner shared with
+# bin/fm-pr-check.sh: only a no-mistakes lane whose
+# pipeline writes the pull request text carries a body attestation, and a
+# pr=manual lane's pipeline skips the pr step so its body never carries one.
+
 # Pre-merge conditions for a GitLab merge request, read from one live view of
 # the merge request. Sets FM_PR_MERGE_HEAD to the verified head on success and
 # returns non-zero after reporting every condition that failed.
@@ -757,7 +782,7 @@ note_expected_head() {
 }
 
 gitlab_verify_mergeable() {
-  local json fields line pipeline_waived
+  local json fields line pipeline_waived gitlab_description attestation_rc
   local total=0 named=0 refusals=''
   local state='' detail='' conflicts='' discussions=''
   local live_head='' pipeline_sha='' pipeline_status='' pipeline_absent='' async_configured=''
@@ -854,6 +879,29 @@ FIELDS
 "
   fi
 
+  # The description's pipeline record is refused-only on this forge: a record
+  # naming another head refuses the merge, while an absent, unreadable, or
+  # malformed one changes nothing and is disclosed, because the forge's own
+  # check - not this home - is what enforces a record there. The description is
+  # read on its own, never through the counted field list above, whose
+  # every-field-once rule a multi-line description would break.
+  if fm_pr_nm_attestation_applies "$META"; then
+    gitlab_description=$(printf '%s' "$json" \
+      | jq -r 'if type == "object" then ((.description // "") | tostring) else "" end' 2>/dev/null || true)
+    attestation_rc=0
+    fm_dod_nm_attestation_binds "$live_head" "$gitlab_description" || attestation_rc=$?
+    case "$attestation_rc" in
+      1)
+        refusals="$refusals  - the pipeline record in this merge request description attests $FM_DOD_NM_ATTESTATION_HEAD, not the live head $live_head
+"
+        ;;
+      2)
+        printf 'notice: this home cannot bind the head of %s to a pipeline record (%s), so only the forge'"'"'s own check enforces it\n' \
+          "$URL" "$FM_DOD_NM_ATTESTATION_DETAIL" >&2
+        ;;
+    esac
+  fi
+
   note_expected_head "$live_head"
   if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
     refusals="$refusals$FM_PR_EXPECTED_HEAD_REFUSAL
@@ -888,7 +936,7 @@ FIELDS
 # GitHub and GitLab this never sets an async/queued signal: every accepted
 # Forgejo merge here is immediate. Shares FM_PR_MERGE_HEAD, declared above.
 forgejo_verify_mergeable() {
-  local pr_json status_json fields line
+  local pr_json status_json fields line forgejo_description attestation_rc
   local total=0 named=0 refusals=''
   local state='' mergeable='' draft='' live_head='' ci_state='' page_state='' page_count='' page=1
 
@@ -996,6 +1044,27 @@ FIELDS
     || refusals="$refusals  - the combined commit status is \"$ci_state\", not success
 "
 
+  # Same refused-only reading as the GitLab path: a record naming another head
+  # refuses, and anything else is disclosed rather than enforced here. The
+  # description is extracted on its own so the counted field list above keeps
+  # its every-field-once contract.
+  if fm_pr_nm_attestation_applies "$META"; then
+    forgejo_description=$(printf '%s' "$pr_json" \
+      | jq -r 'if type == "object" then ((.body // "") | tostring) else "" end' 2>/dev/null || true)
+    attestation_rc=0
+    fm_dod_nm_attestation_binds "$live_head" "$forgejo_description" || attestation_rc=$?
+    case "$attestation_rc" in
+      1)
+        refusals="$refusals  - the pipeline record in this pull request description attests $FM_DOD_NM_ATTESTATION_HEAD, not the live head $live_head
+"
+        ;;
+      2)
+        printf 'notice: this home cannot bind the head of %s to a pipeline record (%s), so only the forge'"'"'s own check enforces it\n' \
+          "$URL" "$FM_DOD_NM_ATTESTATION_DETAIL" >&2
+        ;;
+    esac
+  fi
+
   note_expected_head "$live_head"
   if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
     refusals="$refusals$FM_PR_EXPECTED_HEAD_REFUSAL
@@ -1064,7 +1133,8 @@ forgejo_default_merge_style() {
 github_verify_mergeable() {
   local json fields line red failed name covered missing unreported producers pending
   local total=0 named=0 refusals='' mergeable_refusal=''
-  local state='' draft='' mergeable='' merge_state='' live_head='' base=''
+  local state='' draft='' mergeable='' merge_state='' live_head='' base='' body=''
+  local attestation_rc=0
   FM_PR_GITHUB_BEHIND=false
   FM_PR_GITHUB_CHECKS_PENDING=false
   FM_PR_GITHUB_CHECKS_FAILED=false
@@ -1072,8 +1142,14 @@ github_verify_mergeable() {
   FM_PR_GITHUB_UNREPORTED=false
   FM_PR_GITHUB_LIVE_HEAD=
 
-  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup 2>/dev/null) \
+  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup,body 2>/dev/null) \
     || [ -z "$json" ]; then
+    echo "error: could not read the GitHub pull request state before merging" >&2
+    return 1
+  fi
+  # The body is read apart from the five scalar fields, so its own newlines and
+  # any '=' inside it can never be mistaken for a field line.
+  if ! body=$(printf '%s' "$json" | jq -r '.body // "" | strings' 2>/dev/null); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
@@ -1115,6 +1191,42 @@ FIELDS
     return 1
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
+  # The body's pipeline record must attest this live head before any check is
+  # judged, because a body stamped for an earlier head cannot pass the
+  # repository's own required check at this one however green its reported checks
+  # are. bin/fm-dod-lib.sh owns the guard, and its invariant is GitHub-only.
+  # Unverified is never green and never merged: a refused body refuses the merge
+  # outright, and so does an unbound readiness. The one exception is the
+  # captain's own concrete attended instruction for this merge, honoured through
+  # --attended-override alone, which is attended-only and refused while the
+  # away-posture record exists; --yes is never that instruction. A pr=manual
+  # lane is exempt because its pipeline never writes a body to attest.
+  if fm_pr_nm_attestation_applies "$META"; then
+    attestation_rc=0
+    fm_dod_nm_attestation_binds "$live_head" "$body" || attestation_rc=$?
+    case "$attestation_rc" in
+      0) ;;
+      1)
+        FM_PR_GITHUB_OTHER_REFUSAL=true
+        refusals="$refusals  - the pipeline record in this pull request body does not attest its live head: $FM_DOD_NM_ATTESTATION_DETAIL
+"
+        ;;
+      2)
+        if [ "$ATTENDED_OVERRIDE" = true ] && ! fm_afk_contract_away_present; then
+          printf "note: the no-mistakes readiness of %s is unbound at head %s, and the captain's attended --attended-override instruction accepts that state: %s\n" \
+            "$URL" "$live_head" "$FM_DOD_NM_ATTESTATION_DETAIL" >&2
+        elif [ "$ATTENDED_OVERRIDE" = true ]; then
+          FM_PR_GITHUB_OTHER_REFUSAL=true
+          refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, and --attended-override is refused while the away-posture record exists: $FM_DOD_NM_ATTESTATION_DETAIL
+"
+        else
+          FM_PR_GITHUB_OTHER_REFUSAL=true
+          refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, so the merge is refused rather than taken on an unproven state: $FM_DOD_NM_ATTESTATION_DETAIL
+"
+        fi
+        ;;
+    esac
+  fi
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
   if ! red=$(github_checks_not_green "$json"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
@@ -1241,6 +1353,10 @@ EOF
 }
 
 github_update_behind_branch() {
+  if fm_pr_nm_attestation_applies "$META"; then
+    printf 'error: refusing to update the source branch of %s: this no-mistakes lane is ready only while the pipeline attestation in its pull request body names its head, and a branch update moves the head through the forge so the body can never attest the new head; run "git push no-mistakes" on the new head instead\n' "$URL" >&2
+    return 1
+  fi
   local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status
   local poll=${mergeable_retry_delay:-3} deadline
   deadline=$((SECONDS + poll * 5))
@@ -1472,7 +1588,17 @@ METHODS
 }
 
 record_pr_metadata() {
-  if ! FM_PR_CHECK_MERGE=1 "$SCRIPT_DIR/fm-pr-check.sh" "$ID" "$URL"; then
+  # An attended merge carries its own single waiver into the recording step, so
+  # a readiness state that step cannot bind is recorded rather than refused
+  # here. bin/fm-pr-check.sh owns that path and publishes no ready line for it.
+  # The waiver travels with the recording step only as far as bin/fm-pr-check.sh,
+  # which records the PR without reporting it ready (see its ATTENDED_UNVERIFIED
+  # path). The merge preflight below still refuses an unverified readiness while
+  # the away-posture record exists, so an away merge is never taken on it.
+  local attended=0
+  [ "$ATTENDED_OVERRIDE" != true ] || attended=1
+  if ! FM_PR_CHECK_MERGE=1 FM_PR_CHECK_ATTENDED_OVERRIDE="$attended" \
+    "$SCRIPT_DIR/fm-pr-check.sh" "$ID" "$URL"; then
     return 1
   fi
   grep -qxF "pr=$URL" "$META" || {

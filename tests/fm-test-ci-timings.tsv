@@ -7,6 +7,9 @@
 # refreshed: 2026-12-03
 # fm-mail-check carries its measured sample plus the budget timeouts its
 # new .env budget cases wait out, pending a refresh from green CI.
+# The 2026-12-01 tests/fm-dod-attestation.test.sh hint is a provisional local
+# measurement of about 340 ms, the slowest of three successful runs (333-338 ms),
+# collected separately from a green CI sample and pending refresh from CI.
 path	duration_ms
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
@@ -115,6 +118,7 @@ tests/fm-devin-harness.test.sh	3812
 tests/fm-devin-signals-live-e2e.test.sh	147
 tests/fm-dispatch-resolve.test.sh	26817
 tests/fm-documentation-audiences.test.sh	1966
+tests/fm-dod-attestation.test.sh	400
 tests/fm-dod-lib.test.sh	10805
 tests/fm-ensure-agents-md.test.sh	972
 tests/fm-extension-binding.test.sh	23853

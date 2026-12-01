@@ -414,11 +414,15 @@ fi
 BRIEF_REPLACEMENT=
 
 TMP="$STATE/.$ID.meta.promote.${BASHPID:-$$}"
-grep -v -e '^kind=' -e '^mode=' -e '^yolo=' -e '^branch=' -e '^upstream_consent=' -e '^closes=' "$META" > "$TMP"
+grep -v -e '^kind=' -e '^mode=' -e '^yolo=' -e '^pr_text=' -e '^branch=' -e '^upstream_consent=' -e '^closes=' "$META" > "$TMP"
 {
   echo "kind=ship"
   echo "mode=$MODE"
   echo "yolo=$YOLO"
+  # The worker-owned PR text binding resolved above, recorded so the readiness
+  # and merge guards exempt this lane. Deliberately not a `pr=` line: that
+  # prefix is the PR identity block bin/fm-pr-lib.sh parses.
+  [ "${PR_TEXT:-}" != manual ] || echo "pr_text=manual"
   echo "branch=$BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"

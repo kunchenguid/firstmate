@@ -167,7 +167,11 @@ case "${1:-} ${2:-}" in
               | "$FM_TEST_JQ" -r "${@: -1}"
             ;;
           *)
-            printf '%s\n' "{\"state\":\"OPEN\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]}"
+            # The merge preflight reads the live head and body in this same
+            # record, so the fixture body attests the head it reports.
+            head=${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}
+            body="<!-- no-mistakes-pipeline-attestation:v1 {\\\"head_sha\\\":\\\"$head\\\",\\\"steps\\\":[]} -->"
+            printf '%s\n' "{\"state\":\"OPEN\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"headRefOid\":\"$head\",\"body\":\"$body\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]}"
             ;;
         esac
         exit 0
@@ -211,6 +215,20 @@ case " $* " in
     ;;
   *" api repos/"*)
     printf '%s\n' '{"permissions":{"push":false}}'
+    ;;
+  # The registration read asks for the live head and the live body together, so
+  # the fixture answers with the head followed by a body that attests it.
+  *" headRefOid,body "*)
+    # The registration read takes the first line as the live head and the rest
+    # as the body, so a case may hand this fixture a head with a newline in it
+    # and the attestation still names the commit that line 1 reports.
+    head=${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}
+    sha=${head%%$'\n'*}
+    if [ -n "${FM_TEST_GH_BODY:-}" ]; then
+      printf '%s\n' "$head" "$FM_TEST_GH_BODY"
+    else
+      printf '%s\n' "$head" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$sha\",\"steps\":[]} -->"
+    fi
     ;;
   *" headRefOid "*) printf '%s\n' "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}" ;;
   *" state "*)
@@ -366,15 +384,15 @@ SH
   printf '%s\n' "$dir"
 }
 
-write_task_meta() {
-  local dir=$1 id=${2:-task-a}
+write_task_meta() {  # <dir> [<id>] [<mode>]
+  local dir=$1 id=${2:-task-a} mode=${3:-no-mistakes}
   fm_write_meta "$dir/home/state/$id.meta" \
     "window=firstmate:fm-$id" \
     "endpoint_task_id=$id" \
     "worktree=$dir/wt" \
     "project=$dir/project" \
     "kind=ship" \
-    "mode=no-mistakes"
+    "mode=$mode"
 }
 
 # Gives the case's copy the remotes origin and backup, both served by
@@ -831,11 +849,15 @@ test_secondmate_record_refuses_a_pr_watch() {
 }
 
 # With no forge-reported head (gh cannot supply one), the named head is the
-# worker copy's HEAD, and a HEAD that exists only there is refused.
+# worker copy's HEAD, and a HEAD that exists only there is refused. The record is
+# a direct-PR lane so the no-mistakes readiness guard does not answer first; that
+# guard's own unreadable-read refusal is covered separately below.
 test_unpushed_named_head_refuses_registration() {
   local dir sha
   dir=$(make_case unpushed-named-head)
-  write_task_meta "$dir"
+  fm_write_meta "$dir/home/state/task-a.meta" \
+    "window=firstmate:fm-task-a" "endpoint_task_id=task-a" "worktree=$dir/wt" \
+    "project=$dir/project" "kind=ship" "mode=direct-PR"
   git -C "$dir/wt" commit -q --allow-empty -m 'only in the copy'
   sha=$(git -C "$dir/wt" rev-parse HEAD)
   FM_TEST_GH_HEAD=unavailable run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
@@ -845,6 +867,94 @@ test_unpushed_named_head_refuses_registration() {
   ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "unpushed PR head still recorded pr="
   [ ! -e "$dir/home/state/task-a.check.sh" ] || fail "unpushed PR head still armed a poll"
   pass "fm-pr-check refuses to register a PR whose named head is only in the worker copy"
+}
+
+# A no-mistakes lane whose live head or body cannot be read counts as unverified
+# and refuses registration, matching the merge preflight's fail-closed read. The
+# decision never falls back to a recorded pr_head= that could itself be stale.
+test_no_mistakes_unreadable_live_read_refuses_registration() {
+  local dir
+  dir=$(make_case unreadable-live-read)
+  write_task_meta "$dir"
+  printf 'pr=https://github.com/o/r/pull/4\npr_head=0123456789abcdef0123456789abcdef01234567\n' \
+    >> "$dir/home/state/task-a.meta"
+  FM_TEST_GH_HEAD=unavailable run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "an unreadable live read was registered"
+  grep -Fq 'does not bind head' "$dir/stderr" \
+    || fail "the refusal did not report an unbound readiness: $(cat "$dir/stderr")"
+  grep -Fq 'could not be read' "$dir/stderr" \
+    || fail "the refusal did not name the unreadable live read: $(cat "$dir/stderr")"
+  [ ! -e "$dir/home/state/task-a.check.sh" ] \
+    || fail "an unreadable live read still armed a poll from the recorded head"
+  pass "fm-pr-check refuses registration when a no-mistakes lane's live read is unreadable"
+}
+
+# An absent mode= line is no-mistakes, the unregistered-project default this tree
+# resolves it to everywhere, so a record written before the field existed is
+# guarded exactly like a new lane: a body stamped for an earlier head refuses
+# registration, and the same record whose body attests its live head registers
+# ready.
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
+  local dir head stale rc
+  dir=$(make_case legacy-mode-attestation)
+  head=0123456789abcdef0123456789abcdef01234567
+  stale=fedcba9876543210fedcba9876543210fedcba98
+  fm_write_meta "$dir/home/state/task-a.meta" \
+    "window=firstmate:fm-task-a" \
+    "endpoint_task_id=task-a" \
+    "worktree=$dir/wt" \
+    "project=$dir/project" \
+    "kind=ship"
+  ! grep -q '^mode=' "$dir/home/state/task-a.meta" \
+    || fail "legacy-mode-attestation: the fixture must not record a mode"
+
+  set +e
+  FM_TEST_GH_HEAD=$head \
+    FM_TEST_GH_BODY="<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\",\"steps\":[]} -->" \
+    run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr"; rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a legacy lane whose body attests another head was registered"
+  grep -Fq "does not attest the head it holds" "$dir/stderr" \
+    || fail "the refusal did not report the stale record: $(cat "$dir/stderr")"
+  ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "a refused legacy lane still recorded pr="
+  [ ! -e "$dir/home/state/task-a.check.sh" ] || fail "a refused legacy lane still armed a poll"
+
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" \
+    || fail "a legacy lane whose body attests its live head was not registered: $(cat "$dir/stderr")"
+  grep -qxF 'pr=https://github.com/o/r/pull/4' "$dir/home/state/task-a.meta" \
+    || fail "a bound legacy lane did not record its pull request"
+  [ -f "$dir/home/state/task-a.check.sh" ] || fail "a bound legacy lane did not arm a poll"
+  pass "a record with no mode= line is guarded by its body attestation like a new lane"
+}
+
+# The attended waiver records a pull request whose readiness this home cannot
+# bind, but an unbound readiness is never reported ready: in a secondmate home
+# the child's PR-ready line is what reaches the parent, so it must not be sent
+# for a merge that is authorized on an unproven state.
+test_an_attended_unverified_registration_publishes_no_ready_line() {
+  local dir parent
+  dir=$(make_case attended-unverified-ready-line)
+  parent=$dir/parent
+  mkdir -p "$parent/state"
+  printf 'firstmate-home\n' > "$dir/home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$dir/home/.fm-secondmate-parent"
+  write_task_meta "$dir"
+
+  FM_PR_CHECK_ATTENDED_OVERRIDE=1 FM_TEST_GH_HEAD=unavailable \
+    run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" \
+    || fail "the attended waiver did not record the PR: $(cat "$dir/stderr")"
+  grep -q '^pr=https://github.com/o/r/pull/4' "$dir/home/state/task-a.meta" \
+    || fail "the attended waiver did not record the PR identity"
+  grep -Fq 'although its readiness is unbound' "$dir/stderr" \
+    || fail "the attended waiver was not disclosed: $(cat "$dir/stderr")"
+  [ ! -e "$parent/state/firstmate-home.status" ] \
+    || ! grep -Fq 'PR ready' "$parent/state/firstmate-home.status" \
+    || fail "an unbound readiness was reported ready to the parent channel"
+  pass "an attended registration of an unbound readiness records the PR but publishes no ready line"
 }
 
 # A direct-PR worker pushes from its own copy: the forge still reports the
@@ -1021,8 +1131,8 @@ test_scan_bounds_the_remote_refresh_by_its_budget() {
   local dir state sha out
   dir=$(make_case scan-refresh-hang)
   state="$dir/home/state"
-  write_task_meta "$dir" task-a
-  write_task_meta "$dir" task-b
+  write_task_meta "$dir" task-a direct-PR
+  write_task_meta "$dir" task-b direct-PR
   add_probe_remotes "$dir"
   sha=$(git -C "$dir/wt" rev-parse HEAD)
   printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/9 checks green' > "$state/task-a.status"
@@ -1675,8 +1785,14 @@ test_valid_recording_and_merge_derivation() {
   FM_TEST_GH_HEAD=$'0123456789abcdef0123456789abcdef01234567\nwindow=unexpected' \
     run_check_entry "$dir" task-a https://github.com/o/r/pull/2 >/dev/null 2>/dev/null \
     || fail "valid check with malformed remote head failed"
-  assert_no_grep 'pr_head=' "$dir/home/state/task-a.meta" "multiline PR head reached metadata"
+  # Registration reads the live head and body in one call: line 1 is the head and
+  # everything after it is the body. A head value carrying a newline therefore
+  # cannot smuggle a metadata key in, and the head that is recorded is exactly
+  # the commit line 1 reported.
   assert_no_grep 'window=unexpected' "$dir/home/state/task-a.meta" "newline metadata key was injected"
+  [ "$(grep '^pr_head=' "$dir/home/state/task-a.meta" | tail -1)" = \
+    'pr_head=0123456789abcdef0123456789abcdef01234567' ] \
+    || fail "the recorded PR head was not exactly the commit the read reported"
 
   dir=$(make_case lifecycle-compatible-id)
   write_task_meta "$dir" Task_A.1
@@ -5747,6 +5863,9 @@ test_invalid_entrypoints_have_zero_side_effects
 test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
+test_no_mistakes_unreadable_live_read_refuses_registration
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
+test_an_attended_unverified_registration_publishes_no_ready_line
 test_direct_pr_unpushed_commit_refuses_registration
 test_merge_rerecord_refreshes_before_refusing
 test_scan_records_a_pr_reported_in_a_done_line
