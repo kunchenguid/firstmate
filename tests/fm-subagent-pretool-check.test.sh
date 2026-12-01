@@ -245,13 +245,29 @@ test_stdin_transports_and_output_shapes() {
   pass "both stdin transports classify correctly and Claude's deny keeps stdout empty"
 }
 
+run_primary_payload() {
+  local payload=$1
+  shift
+  FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" \
+    "$CHECK" "$@" <<< "$payload" > "$OUT" 2> "$ERR"
+}
+
 test_claude_agent_read_only_types() {
-  local subtype payload rc
+  local subtype payload rc flag="$PRIMARY/config/allow-claude-readonly-agents"
+  for subtype in web-fetch Explore; do
+    payload=$(jq -cn --arg subtype "$subtype" '{tool_name:"Agent",tool_input:{subagent_type:$subtype}}')
+    rc=0
+    run_primary_payload "$payload" --claude || rc=$?
+    [ "$rc" -eq 2 ] && [ ! -s "$OUT" ] || fail "without the flag, $subtype must deny with Claude output"
+    jq -e '.hookSpecificOutput.permissionDecision == "deny"' "$ERR" >/dev/null || fail "missing deny decision"
+  done
+
+  mkdir -p "$PRIMARY/config"
+  touch "$flag"
   for subtype in web-fetch Explore; do
     rc=0
-    jq -cn --arg subtype "$subtype" '{tool_name:"Agent",tool_input:{subagent_type:$subtype,prompt:"find files"}}' \
-      | FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" \
-        "$CHECK" --claude > "$OUT" 2> "$ERR" || rc=$?
+    payload=$(jq -cn --arg subtype "$subtype" '{tool_name:"Agent",tool_input:{subagent_type:$subtype}}')
+    run_primary_payload "$payload" --claude || rc=$?
     [ "$rc" -eq 0 ] || fail "read-only Agent type $subtype must allow, got exit $rc"
     [ ! -s "$OUT" ] && [ ! -s "$ERR" ] || fail "read-only Agent allow wrote output"
   done
@@ -274,9 +290,7 @@ test_claude_agent_read_only_types() {
     '{"toolName":"Agent","tool_input":{"subagent_type":"Explore"}}' \
     '{"toolCall":{"name":"invoke_subagent"},"tool_input":{"subagent_type":"Explore"}}'; do
     rc=0
-    printf '%s' "$payload" \
-      | FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" \
-        "$CHECK" --claude > "$OUT" 2> "$ERR" || rc=$?
+    run_primary_payload "$payload" --claude || rc=$?
     [ "$rc" -eq 2 ] || fail "non-read-only or non-Claude Agent payload must deny, got $rc: $payload"
     [ ! -s "$OUT" ] || fail "Claude deny wrote stdout for $payload"
     jq -e '.hookSpecificOutput.permissionDecision == "deny"' "$ERR" >/dev/null 2>&1 \
@@ -284,11 +298,11 @@ test_claude_agent_read_only_types() {
   done
   # Other adapters can use the same tool_name envelope.
   rc=0
-  printf '%s' '{"tool_name":"Agent","tool_input":{"subagent_type":"Explore"}}' \
-    | FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" \
-      "$CHECK" > "$OUT" 2> "$ERR" || rc=$?
+  run_primary_payload '{"tool_name":"Agent","tool_input":{"subagent_type":"Explore"}}' || rc=$?
   [ "$rc" -eq 2 ] || fail "default stdin mode must deny Agent even with a read-only subtype"
-  pass "only exact Claude Agent read-only types allow; other types and delegation tools stay denied"
+  expect_deny "name-only call with flag enabled" Agent
+  rm "$flag"
+  pass "the home flag enables only the two exact non-isolated Claude Agent subtypes"
 }
 
 test_malformed_transport_fails_open() {
