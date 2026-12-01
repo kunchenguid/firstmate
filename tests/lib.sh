@@ -683,6 +683,7 @@ while [ "$#" -gt 0 ]; do
         case ${gnu:i:1} in
           Y) bsd+=%m ;; s) bsd+=%z ;;
           d) bsd+=%d ;; i) bsd+=%i ;;
+          u) bsd+=%u ;; a) bsd+=%Lp ;; h) bsd+=%l ;;
           *) printf 'unsupported stat specifier: %%%s\n' "${gnu:i:1}" >&2; exit 1 ;;
         esac
       else
