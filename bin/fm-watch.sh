@@ -3332,7 +3332,7 @@ stale_status_already_surfaced() {  # <task>
   size=${size//[[:space:]]/}
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
   [ "$size" -gt 0 ] || return 1
-  marker="$STATE/.hb-surfaced-$task"
+  marker=$(_hb_surfaced_path "$task")
   [ "$(hb_surfaced_offset "$task")" -eq "$size" ] || return 1
   [ "$(age_of "$marker")" -lt "$STALE_ESCALATE_SECS" ]
 }
