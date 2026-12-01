@@ -2747,7 +2747,7 @@ claude_worker_add_dirs() {  # <home> <id>
   state_real=$(cd "$1/state" && pwd -P)
   data_real=$(cd "$1/data" && pwd -P)
   root_real=$(cd "$ROOT" && pwd -P)
-  printf '%s ' "--add-dir '$state_real/operational-inbox' --add-dir '$state_real/$2.inbox' --add-dir '$data_real/$2' --add-dir '$root_real/.agents/skills'"
+  printf '%s ' "--add-dir '$state_real/operational-inbox' --add-dir '$state_real/$2.inbox' --add-dir '$data_real/$2' --add-dir '$root_real/.agents/skills' --add-dir '$state_real/scratch/$2'"
 }
 
 claude_expected_launch() {  # <launch> <home> <id> <permission-flag>
@@ -2830,21 +2830,21 @@ test_claude_permission_mode_auto_reaches_scout_launch() {
 # in data/<id>), and since Claude Code 2.1.257 the first file-tool read of
 # them under --permission-mode auto parks the pane on a one-time interactive
 # question; a "Block" answer on the machine then refuses the same reads even
-# under bypass. Drive the real emitted launch through a claude stub that
-# models that working-directory check: every channel path must resolve inside
-# the pane cwd or an --add-dir, under both permission modes, for ships and
-# scouts alike.
-test_claude_worker_launch_covers_task_channel_dirs() {
-  local mode kind rec id out status launch reqs eval_out eval_rc
+# under bypass. Drive the emitted launch through a claude stub that models
+# that check: both the channel paths and a fixture in the selected scratch
+# directory must be covered by the pane cwd or an --add-dir, for ships and
+# scouts in both modes.
+test_claude_worker_launch_covers_task_channel_and_scratch_dirs() {
+  local mode kind rec id out status launch reqs eval_out eval_rc scratch_root scratch fixture
   for mode in bypass auto; do
     for kind in ship scout; do
       id="adddir-$mode-$kind"
       rec=$(make_spawn_case "adddir-$mode-$kind" claude "$id")
       read_case_record "$rec"
       printf '%s\n' "$mode" > "$HOME_DIR/config/claude-permission-mode"
+      scratch_root="$CASE_DIR/worker scratch"
+      printf '%s\n' "$scratch_root" > "$HOME_DIR/config/task-scratch-root"
       fm_fake_claude_outside_read_gate "$FAKEBIN_DIR"
-      reqs="$CASE_DIR/channel-requirements.txt"
-      printf '%s\n' "$HOME_DIR/state/$id.inbox" "$HOME_DIR/data/$id" "$ROOT/.agents/skills" > "$reqs"
 
       if [ "$kind" = ship ]; then
         out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
@@ -2854,6 +2854,15 @@ test_claude_worker_launch_covers_task_channel_dirs() {
       status=$?
       expect_code 0 "$status" "claude $kind spawn under $mode should succeed"$'\n'"$out"
       launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+      scratch=$(sed -n 's/^tasktmp=//p' "$HOME_DIR/state/$id.meta")
+      case "$scratch" in
+        "$scratch_root/"*) ;;
+        *) fail "claude $kind spawn under $mode did not select scratch under $scratch_root: $scratch" ;;
+      esac
+      fixture="$scratch/fixture.txt"
+      printf 'scratch fixture\n' > "$fixture" || fail "could not create $fixture"
+      reqs="$CASE_DIR/read-requirements.txt"
+      printf '%s\n' "$HOME_DIR/state/$id.inbox" "$HOME_DIR/data/$id" "$ROOT/.agents/skills" "$fixture" > "$reqs"
 
       eval_out=$(fm_eval_launch "$launch" "$WT_DIR" "$FAKEBIN_DIR" "FM_FAKE_CLAUDE_REQUIREMENTS=$reqs" 2>&1)
       eval_rc=$?
@@ -2861,7 +2870,7 @@ test_claude_worker_launch_covers_task_channel_dirs() {
         || fail "claude $kind launch under $mode would hit the outside-read gate"$'\n'"$eval_out"
     done
   done
-  pass "claude worker launches cover the task-channel directories in bypass and auto modes"
+  pass "claude worker launches cover the task-channel directories and selected scratch in bypass and auto modes"
 }
 
 test_claude_permission_mode_invalid_refuses_before_endpoint_or_metadata() {
@@ -3102,7 +3111,7 @@ test_claude_permission_mode_absent_defaults_to_bypass
 test_claude_permission_mode_auto_opts_into_model_reviewed_launch
 test_claude_permission_mode_bypass_swaps_only_the_permission_flag
 test_claude_permission_mode_auto_reaches_scout_launch
-test_claude_worker_launch_covers_task_channel_dirs
+test_claude_worker_launch_covers_task_channel_and_scratch_dirs
 test_claude_permission_mode_invalid_refuses_before_endpoint_or_metadata
 test_non_claude_harness_ignores_claude_permission_mode
 test_non_claude_harness_ignores_config_dir

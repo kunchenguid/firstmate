@@ -552,8 +552,8 @@
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
-#     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
-#                  Firstmate channel directories (claude_add_dirs_flag below;
+#     __CLAUDEADDDIRS__ quoted --add-dir flags for this task's channel and
+#                  worker scratch directories (claude_add_dirs_flag below;
 #                  supplies its own trailing space, empty never used)
 #     __CLAUDESETTINGS__ the single claude --settings value: a quoted inline
 #                  JSON object for a crewmate or scout, or a quoted path to
@@ -2952,7 +2952,7 @@ launch_template() {
   # __CLAUDEPERMFLAG__ is the permission flag config/claude-permission-mode
   # selects (header above): --dangerously-skip-permissions by default, or
   # --permission-mode auto when configured.
-  # __CLAUDEADDDIRS__ is the task-channel directory grant
+  # __CLAUDEADDDIRS__ is the task directory grant
   # claude_add_dirs_flag below builds: Claude path-checks Read/Glob/Grep (and
   # an Edit's mandatory prior Read) against cwd plus --add-dir, and since
   # 2.1.257 the first outside read under --permission-mode auto parks the
@@ -4043,19 +4043,16 @@ rovo_config_override_flag() {
 # record, steers, and brief live in this home's state/operational-inbox,
 # state/<id>.inbox, and data/<id>, plus the code root's .agents/skills so the
 # worker can read the skill file the launch role names as the fallback for a
-# session where the skill name does not resolve - so every Claude launch,
-# fresh spawn and relaunch, in both permission modes, grants exactly those
-# task-channel directories. The skills grant is that directory, not the
-# checkout root, so the grant does not open the whole checkout. Paths resolve
-# the way rovo_config_override_flag resolves them
-# (real paths under the task's home). The state channel dirs are created
-# lazily by their first record, so they are made here: an --add-dir naming a
-# directory that does not exist at launch would leave the channel created
-# later outside the grant. The grant never covers the whole state/ (watcher
-# internals live there) or anything wider.
-claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
-  local kind=$1 state_dir=$2 data_dir=$3 code_root=$4 id=$5
-  local state_real data_real root_real out='' d
+# session where the skill name does not resolve. Ship and scout workers also
+# read fixtures from their selected scratch directory. The same grants apply
+# to fresh launches and relaunches in both permission modes. The skills grant
+# covers only .agents/skills. All grants use physical paths. Create the otherwise
+# lazy state channel directories here because --add-dir requires them to exist at
+# launch. The grant never covers the whole state/ (watcher internals live there)
+# or anything wider.
+claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id> <task-tmp>
+  local kind=$1 state_dir=$2 data_dir=$3 code_root=$4 id=$5 task_tmp=$6
+  local state_real data_real root_real scratch_real out='' d
   local dirs=()
   state_real=$(cd "$state_dir" && pwd -P) || return 1
   case "$kind" in
@@ -4066,9 +4063,10 @@ claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
   *)
     data_real=$(cd "$data_dir" && pwd -P) || return 1
     root_real=$(cd "$code_root" && pwd -P) || return 1
+    scratch_real=$(cd "$task_tmp" && pwd -P) || return 1
     [ -d "$root_real/.agents/skills" ] || return 1
     mkdir -p "$state_real/operational-inbox" "$state_real/$id.inbox/handled" "$data_real/$id" || return 1
-    dirs=("$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills")
+    dirs=("$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills" "$scratch_real")
     ;;
   esac
   for d in "${dirs[@]}"; do
@@ -7804,8 +7802,8 @@ case "$LAUNCH" in
 esac
 case "$LAUNCH" in
 *__CLAUDEADDDIRS__*)
-  CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
-    echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
+  CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID" "$TASK_TMP") || {
+    echo "error: could not resolve the task directories for $ID's claude --add-dir grant" >&2
     exit 1
   }
   LAUNCH=${LAUNCH//__CLAUDEADDDIRS__/$CLAUDE_ADD_DIRS}
