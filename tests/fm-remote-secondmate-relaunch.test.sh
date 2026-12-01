@@ -17,6 +17,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/remote-herdr-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/remote-herdr-fixture.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$ROOT/bin/fm-pr-lib.sh"
 
@@ -188,5 +190,140 @@ expect_code 0 "$RC" "a confirmed remote relaunch should succeed with an armed PR
 fm_pr_poll_artifacts_valid "$HOME_DIR/state" ios "$ROOT/bin/fm-pr-poll.sh" \
   || fail "a remote relaunch broke PR poll authentication by writing harness/model/effort after pr="
 pass "a remote relaunch keeps an already-armed PR poll authenticating"
+
+# --- agy remote secondmate launch, effort validation, relaunch, spawn, retire -
+
+reset_meta
+OUT=$(run_relaunch ios agy gemini-4-neon-medium low); RC=$?
+expect_code 0 "$RC" "a confirmed remote relaunch onto agy should succeed"$'\n'"$OUT"
+assert_grep 'harness=agy' "$HOME_DIR/state/ios.meta" \
+  "the parent record did not pick up the confirmed agy harness"
+assert_grep 'model=gemini-4-neon-medium' "$HOME_DIR/state/ios.meta" \
+  "the parent record did not pick up the confirmed agy model"
+assert_grep 'effort=low' "$HOME_DIR/state/ios.meta" \
+  "the parent record did not pick up the confirmed agy effort"
+pass "a remote relaunch onto agy republishes the parent's harness, model, and effort"
+
+if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+  AGY_TMP="$TMP/agy-remote"
+  AGY_FAKEBIN="$AGY_TMP/fakebin"
+  AGY_ACCOUNT_HOME="$AGY_TMP/account-home"
+  AGY_ID=sm-agy
+  AGY_HOME_DIR="$AGY_TMP/home-$AGY_ID"
+  mkdir -p "$AGY_FAKEBIN" "$AGY_ACCOUNT_HOME" "$AGY_HOME_DIR/bin" "$AGY_HOME_DIR/data"
+  install_remote_herdr_fixture "$AGY_FAKEBIN-root" "$AGY_TMP/herdr.state" "$AGY_TMP/herdr.log" \
+    "$AGY_TMP/herdr-send-fail" "$AGY_TMP/herdr.sock"
+  mv "$AGY_FAKEBIN-root/bin/herdr" "$AGY_FAKEBIN/herdr"
+  rmdir "$AGY_FAKEBIN-root/bin" "$AGY_FAKEBIN-root"
+  ln -sf "$(command -v git)" "$AGY_FAKEBIN/git"
+  ln -sf "$(command -v jq)" "$AGY_FAKEBIN/jq"
+  ln -sf "$(command -v node)" "$AGY_FAKEBIN/node"
+  cat > "$AGY_FAKEBIN/agy" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = models ]; then
+  printf 'Fetching available models...\n'
+  printf 'gemini-4-neon-medium\tGemini 4 Neon (Medium)\n'
+fi
+exit 0
+SH
+  chmod +x "$AGY_FAKEBIN/agy"
+  AGY_SSH_LOG="$AGY_TMP/ssh-hops.log"
+  cat > "$AGY_FAKEBIN/fake-ssh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$AGY_SSH_LOG"
+exit 255
+SH
+  chmod +x "$AGY_FAKEBIN/fake-ssh"
+
+  printf '# Firstmate\n' > "$AGY_HOME_DIR/AGENTS.md"
+  printf '%s\n' "$AGY_ID" > "$AGY_HOME_DIR/.fm-secondmate-home"
+  printf '# Charter\n\nStand by until steering arrives.\n' > "$AGY_HOME_DIR/data/charter.md"
+  git -C "$AGY_HOME_DIR" init -q
+
+  agy_ctl() {
+    PATH="$AGY_FAKEBIN:/usr/bin:/bin:/usr/sbin:/sbin" TMUX='' FM_GATE_REFUSE_BYPASS=1 FM_SPAWN_NO_GUARD=1 \
+      HOME="$AGY_ACCOUNT_HOME" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$AGY_HOME_DIR" \
+      "$ROOT/bin/fm-remote-secondmate-control.sh" "$@"
+  }
+
+  # Ultra effort is rejected before launch touches any endpoint.
+  if agy_ctl launch "$AGY_ID" agy gemini-4-neon-medium ultra herdr > "$AGY_TMP/ultra-launch.out" 2>&1; then
+    fail "remote agy launch should reject ultra effort"
+  fi
+  assert_grep 'ultra effort requires pi or pi-signed' "$AGY_TMP/ultra-launch.out" \
+    "remote agy launch did not report the native-effort refusal"
+
+  # Host-local launch accepts agy, pre-registers workspace trust, and records fm-remote metadata.
+  agy_ctl launch "$AGY_ID" agy gemini-4-neon-medium low herdr > "$AGY_TMP/launch.out" 2> "$AGY_TMP/launch.err"
+  expect_code 0 "$?" "host-local remote secondmate launch on agy failed"$'\n'"$(cat "$AGY_TMP/launch.err")"
+  assert_grep 'harness=agy' "$AGY_TMP/launch.out" "the printed route lost the agy harness"
+  assert_grep 'target=fm-remote:' "$AGY_TMP/launch.out" "the agy endpoint target is outside fm-remote"
+  AGY_META="$AGY_HOME_DIR/state/parent-route/$AGY_ID.meta"
+  assert_grep 'harness=agy' "$AGY_META" "endpoint metadata did not record the agy harness"
+  assert_grep 'model=gemini-4-neon-medium' "$AGY_META" "endpoint metadata lost the pinned agy model"
+  assert_grep 'effort=low' "$AGY_META" "endpoint metadata lost the pinned agy effort"
+  assert_grep 'herdr_session=fm-remote' "$AGY_META" "endpoint metadata did not record the fm-remote session"
+  AGY_HOME_REAL=$(cd "$AGY_HOME_DIR" && pwd -P)
+  jq -e --arg p "$AGY_HOME_REAL" '(.trustedWorkspaces // []) | index($p) != null' \
+    "$AGY_ACCOUNT_HOME/.gemini/antigravity-cli/settings.json" >/dev/null \
+    || fail "remote agy launch did not pre-register the secondmate home in agy's trust store"
+  [ "$(agy_ctl state "$AGY_ID")" = alive ] || fail "the agy endpoint did not read alive from its host-local route"
+  pass "host-local remote launch accepts agy, pre-registers workspace trust, and records the fm-remote endpoint"
+
+  # Host-local relaunch validates effort and passes the harness gate into fm-control.
+  if agy_ctl relaunch "$AGY_ID" agy gemini-4-neon-medium ultra > "$AGY_TMP/ultra-relaunch.out" 2>&1; then
+    fail "remote agy relaunch should reject ultra effort"
+  fi
+  assert_grep 'ultra effort requires pi or pi-signed' "$AGY_TMP/ultra-relaunch.out" \
+    "remote agy relaunch did not report the native-effort refusal"
+  cp "$AGY_META" "$AGY_TMP/meta-before-relaunch"
+  mkdir -p "$AGY_TMP/not-a-checkout"
+  sed "s|^worktree=.*|worktree=$AGY_TMP/not-a-checkout|" "$AGY_TMP/meta-before-relaunch" > "$AGY_META"
+  if agy_ctl relaunch "$AGY_ID" agy - - > "$AGY_TMP/relaunch.out" 2>&1; then
+    fail "relaunch with an unaccountable checkout should refuse in the control plane"
+  fi
+  assert_grep 'refusing to relaunch without a checkout whose unlanded work can be accounted for' \
+    "$AGY_TMP/relaunch.out" "an agy relaunch did not reach the control plane's own pre-stop checkpoint"
+  cp "$AGY_TMP/meta-before-relaunch" "$AGY_META"
+  pass "host-local remote relaunch validates agy effort and passes the harness gate into fm-control"
+
+  # Parent-side remote spawn accepts agy and proceeds to the remote transport hop.
+  AGY_PARENT="$AGY_TMP/parent"
+  mkdir -p "$AGY_PARENT/data" "$AGY_PARENT/state" "$AGY_PARENT/config" "$AGY_PARENT/projects"
+  cat > "$AGY_PARENT/data/secondmates.md" <<EOF
+- $AGY_ID - Remote agy mate (host: remote-host; root: $ROOT; home: $AGY_HOME_DIR; scope: remote agy verification; projects: none; added 2026-11-30)
+EOF
+  if PATH="$AGY_FAKEBIN:/usr/bin:/bin:/usr/sbin:/sbin" TMUX='' FM_GATE_REFUSE_BYPASS=1 FM_SPAWN_NO_GUARD=1 \
+    FM_HOME="$AGY_PARENT" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$AGY_PARENT/state" FM_DATA_OVERRIDE="$AGY_PARENT/data" \
+    FM_PROJECTS_OVERRIDE="$AGY_PARENT/projects" FM_CONFIG_OVERRIDE="$AGY_PARENT/config" \
+    FM_SSH_BIN="$AGY_FAKEBIN/fake-ssh" HOME="$AGY_TMP/parent-user-home" \
+    "$ROOT/bin/fm-spawn.sh" "$AGY_ID" --secondmate --harness agy --model gemini-4-neon-medium --effort ultra \
+    > "$AGY_TMP/spawn-ultra.out" 2> "$AGY_TMP/spawn-ultra.err"; then
+    fail "parent-side remote agy spawn should reject ultra effort"
+  fi
+  assert_grep 'ultra effort requires pi or pi-signed' "$AGY_TMP/spawn-ultra.err" \
+    "parent-side remote agy spawn did not report the native-effort refusal"
+  [ ! -s "$AGY_SSH_LOG" ] || fail "parent-side remote agy spawn with ultra effort should refuse before SSH"
+
+  PATH="$AGY_FAKEBIN:/usr/bin:/bin:/usr/sbin:/sbin" TMUX='' FM_GATE_REFUSE_BYPASS=1 FM_SPAWN_NO_GUARD=1 \
+    FM_HOME="$AGY_PARENT" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$AGY_PARENT/state" FM_DATA_OVERRIDE="$AGY_PARENT/data" \
+    FM_PROJECTS_OVERRIDE="$AGY_PARENT/projects" FM_CONFIG_OVERRIDE="$AGY_PARENT/config" \
+    FM_SSH_BIN="$AGY_FAKEBIN/fake-ssh" HOME="$AGY_TMP/parent-user-home" \
+    "$ROOT/bin/fm-spawn.sh" "$AGY_ID" --secondmate --harness agy --model gemini-4-neon-medium --effort low \
+    > "$AGY_TMP/spawn.out" 2> "$AGY_TMP/spawn.err" \
+    && fail "the parent-side agy spawn should surface the unreachable remote transport"
+  assert_grep 'readiness could not be confirmed; preserved route' "$AGY_TMP/spawn.err" \
+    "the agy remote spawn did not pass the harness gate to the transport hop"$'\n'"$(cat "$AGY_TMP/spawn.err")"
+  [ -s "$AGY_SSH_LOG" ] || fail "the agy remote spawn never reached the remote transport hop"
+  pass "parent-side remote spawn gate accepts agy and validates its effort"
+
+  # Host-local retirement cleans up the remote agy home cleanly.
+  agy_ctl retire "$AGY_ID" > "$AGY_TMP/retire.out" 2>&1
+  expect_code 0 "$?" "host-local retirement of an agy mate failed"$'\n'"$(cat "$AGY_TMP/retire.out")"
+  assert_absent "$AGY_HOME_DIR" "retirement left the agy mate's home behind"
+  pass "host-local retirement removes an agy mate's home cleanly"
+fi
 
 echo "ALL TESTS PASSED"

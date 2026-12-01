@@ -17,6 +17,7 @@ When this session owns supervision and away mode is not active:
    Only normal turn completions with `.terminationReason == "NO_TOOL_CALL"` trigger a park; other termination reasons pass through with `{}`.
 5. The captain keeps control while the hook is parked.
    A message sent while parked supersedes the older park through `state/.agy-park-owner`, making the older park stand down cleanly with `{}` without emitting duplicate wakes.
+   In a secondmate home, an unhandled `[0-9]*.msg` in `FM_TASK_INBOX` also makes the Stop hook yield `{}` so Antigravity immediately dequeues the routed parent doorbell instead of holding it behind the parked watcher.
 6. On a `turn-end-guard` follow-up, the park could not establish a live cycle.
    Inspect the watcher startup path rather than turning the notice into a repeating manual-arm loop; `bin/fm-turnend-guard.sh --agy` enforces a bounded 3-block repair nag before failing open with `{}`.
 7. Treat `watcher: started ...` and `watcher: attached ...` inside park output as proof that one live cycle exists.

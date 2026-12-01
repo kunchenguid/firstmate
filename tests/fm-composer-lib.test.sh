@@ -1948,6 +1948,40 @@ test_quoted_exit_picker_text_is_not_a_dialog() {
   pass "picker text quoted above a normal composer is not read as a live picker"
 }
 
+test_matrix_agy_separated_composer() {
+  local idle styled_idle pending styled_pending wrapped non_prompt
+  local agy_idle agy_done agy_working agy_blocked none
+  agy_idle=$(printf 'agy\tidle')
+  agy_done=$(printf 'agy\tdone')
+  agy_working=$(printf 'agy\tworking')
+  agy_blocked=$(printf 'agy\tblocked')
+  none=$(printf 'zsh\t')
+  idle=$'reply text\n────────────────────────\n>\n────────────────────────\n? for shortcuts   Gemini 4 Neon · medium'
+  styled_idle=$(printf 'reply text\n\033[0m\033[38;5;8m────────────────────────\033[0m\n\033[0m\033[38;5;12m>\033[0m\n\033[0m\033[38;5;8m────────────────────────\033[0m\n\033[0m\033[38;5;8m? for shortcuts   \033[0m\033[2mGemini 4 Neon · medium\033[0m')
+  pending=$'reply text\n────────────────────────\n> testdraft\n────────────────────────\n                  Gemini 4 Neon · medium'
+  styled_pending=$(printf 'reply text\n\033[0m\033[38;5;8m────────────────────────\033[0m\n\033[0m\033[38;5;12m> \033[0mtestdraft\n\033[0m\033[38;5;8m────────────────────────\033[0m\n                  \033[0m\033[2mGemini 4 Neon · medium\033[0m')
+  wrapped=$'reply text\n────────────────────────\n>\ncontinued line\n────────────────────────\n? for shortcuts   Gemini 4 Neon · medium'
+  non_prompt=$'reply text\n────────────────────────\nnot a prompt\n────────────────────────\n? for shortcuts   Gemini 4 Neon · medium'
+
+  [ "$(fm_composer_classify_screen "$CAPS_STYLED" "$styled_idle")" = need-identity ] \
+    || fail "agy separated composer should request the lazy identity probe"
+  assert_screen "agy idle plain with native identity" empty "$CAPS_STYLED" "$idle" '' "$agy_idle"
+  assert_screen "agy idle styled with native identity" empty "$CAPS_STYLED" "$styled_idle" '' "$agy_idle"
+  assert_screen "agy done with native identity" empty "$CAPS_STYLED" "$styled_idle" '' "$agy_done"
+  assert_screen "agy working defers" unknown "$CAPS_STYLED" "$styled_idle" '' "$agy_working"
+  assert_screen "agy blocked defers" unknown "$CAPS_STYLED" "$styled_idle" '' "$agy_blocked"
+  assert_screen "agy idle without identity capability stays unknown" unknown "$CAPS_PLAIN" "$idle"
+  assert_screen "agy idle on no-identity backend stays unknown" unknown "$CAPS_STYLED_NOID" "$styled_idle"
+  assert_screen "agy idle with non-agy identity stays unknown" unknown "$CAPS_STYLED" "$styled_idle" '' "$none"
+  assert_screen "agy idle with absent identity stays unknown" unknown "$CAPS_STYLED" "$styled_idle" '' probe-absent
+  assert_screen "agy pending plain with native identity" pending "$CAPS_STYLED" "$pending" '' "$agy_idle"
+  assert_screen "agy pending styled with native identity" pending "$CAPS_STYLED" "$styled_pending" '' "$agy_idle"
+  assert_screen "agy pending while working stays pending" pending "$CAPS_STYLED" "$styled_pending" '' "$agy_working"
+  assert_screen "agy wrapped continuation reads pending" pending "$CAPS_STYLED" "$wrapped" '' "$agy_idle"
+  assert_screen "agy non-prompt row stays unknown" unknown "$CAPS_STYLED" "$non_prompt" '' "$agy_idle"
+  pass "matrix: agy's separated composer proves empty/pending with native agy identity and stays unknown without it"
+}
+
 test_background_exit_picker_stays_pending_and_blocks_retry
 test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_note_skips_the_match_when_no_sink_is_set
@@ -1955,3 +1989,4 @@ test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
+test_matrix_agy_separated_composer

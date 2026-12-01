@@ -455,6 +455,56 @@ test_turnend_guard_agy_supersession() {
   pass "fm-turnend-guard-agy: superseded park owner returns {}"
 }
 
+test_turnend_guard_agy_yields_on_pending_task_inbox() {
+  local dir inbox payload out park_pid waited arm_pid
+  payload='{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+
+  # Pre-park: an already pending *.msg in FM_TASK_INBOX yields {} immediately without arming.
+  dir=$(make_primary_dir "$TMP_ROOT/stop-inbox-pre")
+  inbox="$dir/state/parent-route/sm1.inbox"
+  mkdir -p "$inbox/handled"
+  : > "$dir/state/task1.meta"
+  printf 'schema=fm-task-inbox.v1\n--\nhello\n' > "$inbox/001.msg"
+  write_arm_fixture "$dir" actionable
+  out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
+  assert_equals "{}" "$out" "a pending task-inbox record before parking must return {}"
+  [ ! -e "$dir/state/arm-ran" ] || fail "a pending task-inbox record before parking must not start an arm"
+
+  # Handled records and dot-files never suppress parking.
+  dir=$(make_primary_dir "$TMP_ROOT/stop-inbox-handled")
+  inbox="$dir/state/parent-route/sm1.inbox"
+  mkdir -p "$inbox/handled"
+  : > "$dir/state/task1.meta"
+  printf 'schema=fm-task-inbox.v1\n--\nold\n' > "$inbox/handled/001.msg"
+  : > "$inbox/.seq.lock"
+  write_arm_fixture "$dir" actionable
+  out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
+  assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" \
+    "handled records and dot-files must not suppress parking"
+
+  # Mid-park arrival: a *.msg landing while parked stops the arm child and yields {}.
+  dir=$(make_primary_dir "$TMP_ROOT/stop-inbox-mid")
+  inbox="$dir/state/parent-route/sm1.inbox"
+  mkdir -p "$inbox/handled"
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" slow
+  ( FM_TASK_INBOX="$inbox" FM_AGY_PARK_POLL=1 run_agy_stop "$dir" "$payload" > "$dir/state/park-out" ) &
+  park_pid=$!
+  waited=0
+  while [ ! -s "$dir/state/.agy-park-owner" ] || [ ! -s "$dir/state/arm-ran" ]; do
+    sleep 0.05
+    waited=$((waited + 1))
+    [ "$waited" -lt 100 ] || fail "park did not start before mid-park inbox test"
+  done
+  arm_pid=$(cat "$dir/state/arm-ran")
+  printf 'schema=fm-task-inbox.v1\n--\nsteer while parked\n' > "$inbox/002.msg"
+  wait "$park_pid" 2>/dev/null || true
+  out=$(cat "$dir/state/park-out" 2>/dev/null || true)
+  assert_equals "{}" "$out" "a task-inbox record arriving mid-park must yield {}"
+  ! kill -0 "$arm_pid" 2>/dev/null || fail "yielding for a task-inbox record must stop the arm child"
+  pass "fm-turnend-guard-agy: yields {} on pending FM_TASK_INBOX records before and during park"
+}
+
 test_turnend_guard_agy_bounded_repair_nag() {
   local dir payload out decision i
   dir=$(make_primary_dir "$TMP_ROOT/stop-nag")
@@ -624,6 +674,7 @@ fm_test_run \
   test_turnend_guard_agy_non_normal_termination_reasons \
   test_turnend_guard_agy_loop_ceiling \
   test_turnend_guard_agy_supersession \
+  test_turnend_guard_agy_yields_on_pending_task_inbox \
   test_turnend_guard_agy_bounded_repair_nag \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \

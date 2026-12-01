@@ -135,14 +135,14 @@ Herdr tracks agy natively (`antigravity-cli` integration, detected as `agent=agy
 The tmux adapter classifies the anchored process name `agy` as `agent` through the shared name vocabulary in `bin/fm-agent-process-lib.sh`, the muse/omp precedent for short bare-word names.
 agy is included in the session-lock name vocabulary in `bin/fm-session-lock-lib.sh` (`FM_HARNESS_RE` and `FM_HARNESS_NAMES`), recognizing an agy ancestor process as a verified session-lock holder.
 
-## Composer: unknown by design
+## Composer: separated rule pair with native identity
 
-Byte-level capture of the idle pane shows a bare unstyled `>` between two full-width `─` rules, with an unstyled `? for shortcuts` cell and a dim (`SGR 2`) model cell in the status row below.
-The shared classifier reads that bare `>` as `unknown` under the dead-shell rule, never `empty`.
+Byte-level capture of the idle pane shows a leading `>` between two full-width `─` rules, with `? for shortcuts` and a dim (`SGR 2`) model cell in the status row below (re-verified on `agy 1.5.20`, 2026-11-30: `\x1b[38;5;8m───...\x1b[0m`, `\x1b[38;5;12m>\x1b[0m`, `\x1b[38;5;8m───...\x1b[0m`; typed text renders as `\x1b[38;5;12m> \x1b[0m<text>`).
+Without native identity (for example on tmux) the classifier keeps that bare `>` as `unknown` under the dead-shell rule, never `empty`, and steering confirms through the delivery footer.
+With native `agy` identity (Herdr `agent get` returning `agy` plus `idle` or `done`), `_fm_composer_pi_verdict` in `bin/fm-composer-lib.sh` classifies a valid separator pair holding only the empty `>` row as `empty`, any trailing or wrapped text as `pending`, and a `working` or `blocked` pane as `unknown`; this satisfies `bin/fm-control.sh`'s proven-empty gate before `/quit` on exit and relaunch.
 Steering still confirms delivery: the Herdr submit core leads with the native `idle`-to-`working` transition, which agy performs, and the delivery footer regex covers the tmux path.
 agy renders the busy footer late for that confirm loop - about 1.5 s after Enter for a short steer and 4-5 s for a realistic longer brief, measured live on `agy 1.2.1` (2026-09-12) against the shared budget's 3 x 0.4 s - so `bin/fm-send.sh` gives agy typed targets a longer default submit-confirm budget (20 retries, about 8 s at the default cadence); an explicit `FM_SEND_RETRIES` still wins and every other harness keeps the shared 3-retry default.
-`tests/fm-send-agy-confirm.test.sh` pins the raised default and `tests/fm-agy-harness.test.sh` pins the Herdr transition path.
-This is the cursor precedent, not a gap to patch in shared code.
+`tests/fm-send-agy-confirm.test.sh`, `tests/fm-composer-lib.test.sh`, and `tests/fm-agy-harness.test.sh` pin the raised default, the native-identity separated composer matrix, and the Herdr transition path.
 
 ## Supervised task: spawn, steer, relaunch, and exit through the new path
 
@@ -161,6 +161,24 @@ PreToolUse seatbelts enforce execution safety through `bin/fm-arm-pretool-check.
 In primary and secondmate homes, watcher commands are classified by the shared arm-command policy, `cd` commands are denied in favor of absolute paths or `cwd`, and subagent invocations (`invoke_subagent`, `define_subagent`) are denied while inspection tools (`manage_subagents`, `manage_task`) remain permitted.
 Supervision continuity uses synchronous Stop-hook parking via `bin/fm-turnend-guard-agy.sh`, running `bin/fm-watch-arm.sh` (or the supervision host) which waits under the 28800s hook timeout until woken by an incoming event (bounded only when the optional `FM_AGY_PARK_TIMEOUT` is set) and falls back to bounded repair nagging via `bin/fm-turnend-guard.sh --agy`.
 Session lock verification recognizes `agy` process ancestry via `bin/fm-session-lock-lib.sh`.
+
+## Remote second mate on Linux
+
+Verified on 2026-11-30 against `agy 1.5.20` on Ubuntu 24.04 x86_64 with `herdr 0.9.5` (protocol 22), driven from a macOS primary through an isolated throwaway code root, job state root, Herdr session, and remote home:
+
+```text
+$ bin/fm-spawn.sh <id> --secondmate --harness agy --model gemini-4-neon-medium
+spawned <id> harness=agy kind=secondmate mode=secondmate yolo=off window=remote:<id> worktree=<remote-home> remote=<host> backend=herdr
+$ bin/fm-remote-secondmate-relaunch.sh <id> agy gemini-4-neon-medium low
+relaunched <id> harness=agy from=agy model=gemini-4-neon-medium effort=low backend=herdr endpoint=<session>:w1:p2 worktree=<remote-home>
+$ bin/fm-teardown.sh <id>
+teardown <id> complete (remote <host>:<remote-home>)
+```
+
+Pre-registration wrote `<remote-home>` into `~/.gemini/antigravity-cli/settings.json` ahead of launch so no folder-trust dialog blocked startup.
+Tracked `.agents/hooks.json` fired `SessionStart` (`bin/fm-sessionstart-agy.sh`), acquired `state/.lock` on the `agy` PID, and parked `Stop` (`bin/fm-turnend-guard-agy.sh`) on `bin/fm-watch-arm.sh` when supervision was needed.
+While parked synchronously inside `Stop`, `agy 1.5.20` queues typed input behind the running hook (`(alt+m to send immediately)`); yielding `{}` in `bin/fm-turnend-guard-agy.sh` whenever an unhandled `[0-9]*.msg` sits in `FM_TASK_INBOX` stopped the parked watcher and immediately dequeued routed parent doorbells, delivering correlated replies through `state/parent-replies.status` and resolving the parent pending-reply record.
+`tests/fm-remote-secondmate-relaunch.test.sh`, `tests/fm-remote-doctor.test.sh`, `tests/fm-composer-lib.test.sh`, and `tests/fm-agy-primary.test.sh` cover the remote gates, doctor harness check, native-identity separated composer, and Stop-hook inbox yield.
 
 ## What is still unproven
 
