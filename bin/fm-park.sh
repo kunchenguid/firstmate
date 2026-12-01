@@ -55,8 +55,11 @@
 # paused [wait=job] line (the worker's own running job); the agent is idle or
 # positively proven stopped by fm_control_agent_stop_proof in bin/fm-control-lib.sh;
 # the steering inbox holds no unhandled message; and the gate is clean. When
-# crew state reads unknown for a stopped agent, the log's current declaration
-# must be done or paused. A live non-idle or unproven agent still refuses. It then
+# crew state reads unknown specifically because harness state is unavailable at
+# the pane or the backend target is gone, the log's current declaration must be
+# done or paused. Unresolved run-step state and other unknown sources still
+# refuse, even with a stop proof and an old ready report. A live non-idle or
+# unproven agent still refuses. It then
 # durably leases a Treehouse slot to the task (treehouse lease, state-only, so a
 # later get never hands the copy out and prune never removes it even if the
 # endpoint shell dies; bin/fm-teardown.sh's treehouse return releases it),
@@ -110,7 +113,7 @@
 #     collected with this tick's close lines;
 #   - each parked lane gets one forge read; a trigger relaunches it, a merge is
 #     left to the merge poll, and a close without merge is reported once;
-#   - with config/auto-land or config/park-on-review, each other idle ship lane
+#   - with config/auto-land or config/park-on-review, each other ship lane
 #     with pr= and an armed merge poll gets one forge read:
 #     a close without merge is reported once (marker
 #     state/.review-park-closed-<id>), and with config/park-on-review a clean
@@ -300,9 +303,9 @@ agent_quiet() {  # <id>
   return 1
 }
 
-# A stopped agent's crew state reads unknown - fm-crew-state.sh will not trust
-# a status log over a dead endpoint - so its finished report is read from the
-# log's current declaration instead: done, or a declared paused wait.
+# Only endpoint-related unknown states may fall back to the current declaration;
+# a stop proof cannot settle an unresolved validation run or another unknown
+# current-state source.
 stopped_at_ready_report() {  # <id> <crew-line>
   case "$2" in
     'state: unknown · source: pane · harness state unavailable ('* | \
