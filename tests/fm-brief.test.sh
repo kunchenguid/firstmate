@@ -207,6 +207,11 @@ test_ship_modes_generate_clean_briefs() {
     brief="$home/data/$id/brief.md"
     assert_present "$brief" "$id: brief was not scaffolded"
     assert_grep "# Definition of done" "$brief" "$id: brief missing Definition of done section"
+    if [ "$mode" != local-only ]; then
+      assert_grep 'Never merge a PR yourself' "$brief" "$id: brief must prohibit worker merges"
+      assert_grep 'report done with the PR URL and note the merge request' "$brief" \
+        "$id: brief must relay merge instructions to firstmate"
+    fi
     grep -qx "Delivery contract: mode=$mode" "$brief" \
       || fail "$id: brief did not record its machine-readable delivery contract line"
     assert_grep "{TASK}" "$brief" "$id: brief missing the {TASK} placeholder"
