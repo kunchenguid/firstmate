@@ -7402,10 +7402,10 @@ preserve_relaunch_meta() {
   [ -z "$MODE" ] || echo "mode=$MODE"
   [ -z "$YOLO" ] || echo "yolo=$YOLO"
   # The worker-owned PR text binding this ship's brief validated above, recorded
-  # so bin/fm-pr-check.sh and bin/fm-pr-merge.sh can exempt a lane whose
-  # pipeline never writes the pull request body. Deliberately not a `pr=` line:
-  # that prefix is the PR identity block bin/fm-pr-lib.sh parses.
-  [ "${BRIEF_PR:-}" != manual ] || echo "pr_text=manual"
+  # for both postures so a later registry edit cannot change this lane's answer.
+  # Deliberately not a `pr=` line: that prefix is the PR identity block
+  # bin/fm-pr-lib.sh parses.
+  [ -z "${BRIEF_PR:-}" ] || echo "pr_text=$BRIEF_PR"
   [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
   echo "tasktmp=$TASK_TMP"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
