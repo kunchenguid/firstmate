@@ -225,7 +225,7 @@ The saved keystore's modification time and size were the same before and after.
 ### Saved login
 
 The CLI keeps its login in an encrypted keystore, `~/.abacusai/keystore.enc`.
-On this machine `~/.abacusai/keystore.enc.unreadable`, dated 2026-11-24, sits beside a newer `keystore.enc` from a later login, consistent with the reported loss of a login during an earlier scrubbed-environment run.
+An earlier scrubbed-environment run was reported to lose the saved login, and the test host kept a `keystore.enc.unreadable` beside a newer `keystore.enc` from a later login, consistent with that report.
 The cause was not reproduced, so the adapter treats `env -i` and any scrubbed environment as unsafe for the login, as a precaution.
 
 ### Portable regression
