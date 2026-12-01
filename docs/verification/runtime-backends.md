@@ -12,15 +12,13 @@ On 2026-11-14, direct CLI probes with `TMPDIR`, `TMP`, and `TEMP` set to private
 Codex locks remained under its user configuration directory; Claude's socket was under the user runtime directory and its locks under user configuration/state directories.
 The existing no-mistakes 1.106.1 daemon remained reachable at its user-home socket.
 Python 3.14.4 with pytest 9.2.0 placed temporary files and its test lock in the relocated scratch.
-Chrome could not launch because its executable was absent, so browser socket compatibility is unverified.
-Private runtime traces retain the complete probe evidence.
+The November 14 probes did not exercise browser sockets.
 
-The common pane export site serves tmux, Herdr, Zellij, cmux, Paseo, Rex, Tern, hc, and Orca; T3 Code delivers the same worker variables through Claude settings or Codex TOML.
-`tests/fm-kimi-harness.test.sh`, `tests/fm-backend-orca.test.sh`, and `tests/fm-backend-t3code.test.sh` exercise those shared delivery boundaries without changing live backend sessions.
-Other harnesses use the common pane environment without a vendor-specific scratch override.
-Persistent secondmate homes retain their prior policy.
-`tests/fm-gotmp.test.sh` exercises real process holders and retirement through the teardown executable, including legacy recorded task scratch.
-The teardown suite also verifies that an unverified pool return keeps scratch and retains exit 4; scratch retirement errors preserve an otherwise successful exit.
+[Worker scratch configuration](../configuration.md#worker-scratch-configtask-scratch-root) owns the current operator contract.
+[Kimi spawn](../../tests/fm-kimi-harness.test.sh) checks pane exports, protected paths, and the path length of a representative Linux Chromium socket under the override.
+[Orca spawn](../../tests/fm-backend-orca.test.sh) checks the terminal export, and [T3 Code spawn](../../tests/fm-backend-t3code.test.sh) checks the Claude settings and Codex TOML files against the fake server.
+[Scratch retirement](../../tests/fm-gotmp.test.sh) exercises real cwd and descriptor holders, paths that may be escaped by the scanner, legacy records, and the metadata lock after record removal.
+[Teardown](../../tests/fm-teardown.test.sh) covers retaining scratch on an unverified pool return.
 
 ## Polytoken worker lifecycle
 

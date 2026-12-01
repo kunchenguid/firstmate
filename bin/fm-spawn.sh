@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Worker scratch: config/task-scratch-root is an absolute parent directory,
-# defaulting to <home>/state/scratch; each task owns a private child (0700),
-# named <id> by default or <id>+<home identity> in an override.
-# TMPDIR, TMP and TEMP point there and GOTMPDIR points at its gotmp/ child on
-# every worker backend. tasktmp= freezes the path for teardown, including old
-# /tmp/fm-<id> records; relaunch reuses its recorded path. Secondmate homes
-# keep their existing Go-only temp policy.
-# Reuse only real, user-owned directories that nobody else can write, then
-# tighten permissions. Validate gotmp too, so a planted symlink cannot escape.
+# See docs/configuration.md, "Worker scratch", for settings and lifecycle.
+# tasktmp= binds teardown and relaunch to the allocated directory. An override
+# uses the first 12 hex digits of the canonical home hash in its task directory
+# name. The separate staged-launch namespace still uses the full hash.
 # Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
@@ -6343,7 +6338,7 @@ if ! LAUNCH_HOME_TOKEN=$(spawn_launch_home_token "$FM_HOME"); then
   exit 1
 fi
 
-# Establish worker scratch under the header's scratch contract.
+# Reject directories another user could have planted files in before adoption.
 spawn_private_scratch_dir() {
   local dir=$1
   if (umask 077 && mkdir "$dir") 2>/dev/null; then
@@ -6399,8 +6394,9 @@ if [ ! -e "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
 else
   spawn_private_scratch_dir "$TASK_TMP" || exit 1
 fi
-# Older spawns used the process umask for gotmp. Its now-private parent
-# prevents foreign access, so tighten an owned real child before reusing it.
+# Validate gotmp separately so a symlink cannot redirect the chmod. Older spawns
+# used the process umask for gotmp. Its now-private parent prevents foreign
+# access, so tighten an owned real child before reusing it.
 spawn_scratch_path "$TASK_TMP/gotmp" >/dev/null || exit 1
 if [ "$KIND" = secondmate ]; then
   mkdir -p "$TASK_TMP/gotmp"

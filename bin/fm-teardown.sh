@@ -5,14 +5,11 @@
 # scout tasks before reporting success (a secondmate teardown transitions none,
 # since secondmates are not backlog items), then refresh/prune the project's
 # clone for PR-based ship tasks.
-# Worker scratch retirement runs only after the final successful teardown
-# verdict; a refusal or exit 4 preserves scratch. Cleanup cannot change that
-# verdict. Never kill a
-# scratch holder: retain busy/unsafe/uninspectable folders and record the reason
-# in data/<id>/scratch-cleanup.log, which survives task metadata retirement.
-# One system-wide lsof scan covers cwd, descriptors and named sockets without a
-# recursive +D walk. A missing or failed scanner preserves scratch, even --force.
-# Legacy tasktmp=/tmp/fm-<id> records use the identical guard.
+# See docs/configuration.md, "Worker scratch", for the operator contract.
+# Keep the task metadata lock through scratch retirement, even after removing
+# the record, so a concurrent spawn cannot adopt a directory being removed.
+# Match absolute paths from one system-wide lsof scan to avoid a recursive +D
+# walk. Keep paths whose bytes lsof may escape instead of comparing them raw.
 # An endpoint whose close could not do its job REFUSES before any record naming
 # it is removed: those records are the only thing that names what survived, so
 # reporting such a close as a completed cleanup strands the endpoint instead of

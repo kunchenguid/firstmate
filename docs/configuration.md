@@ -10,6 +10,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Temporary files and validation workspaces | [Worker scratch](#worker-scratch-configtask-scratch-root) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -153,16 +154,26 @@ While tasks are in flight, dispatch shared-repo edits to a crewmate.
 
 ## Worker scratch (config/task-scratch-root)
 
-Worker scratch lives under `state/scratch/<task>/` by default.
-An optional `config/task-scratch-root` file contains one absolute parent directory whose own parent must already exist.
-Firstmate names task directories under this override with the task ID and a short home identifier, so homes can share the configured parent and leave room for tool-generated socket names.
-Scratch must stay outside task data and Git checkouts, except for the dedicated `state/scratch/` directory within the Firstmate home itself.
-The selected directory and task children must be owned by the launching user, must not be symlinks, and must not be writable by other users.
-The spawn script tightens them to mode 0700.
-Ships and scouts receive `TMPDIR`, `TMP`, and `TEMP` at the task root, and `GOTMPDIR` at its `gotmp/` child.
-Persistent secondmate homes retain their existing temporary-file policy.
-[`bin/fm-spawn.sh`](../bin/fm-spawn.sh) owns path validation and backend environment delivery; [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) owns cleanup after landed-work checks, busy-folder preservation, legacy paths, and the durable task cleanup log.
-`tests/fm-gotmp.test.sh`, `tests/fm-kimi-harness.test.sh`, and `tests/fm-backend-t3code.test.sh` exercise retirement safety and the pane and thread environment channels.
+Ship and scout scratch defaults to `$FM_HOME/state/scratch/<task>/`.
+Firstmate sets `TMPDIR`, `TMP`, and `TEMP` to the task directory and `GOTMPDIR` to its `gotmp/` child through the backend's launch environment.
+Persistent secondmate launches set only `GOTMPDIR` for temporary files.
+
+Use the optional per-home `config/task-scratch-root` when a tool requires scratch outside any checkout, when the default overlaps the project being worked on, or when a tool needs a shorter socket path.
+Put one dedicated absolute directory in the file, for example `/var/tmp/fm-scratch`, with no `.` or `..` components and with its parent already present.
+Firstmate creates each task directory there using the task ID and a short home identifier, allowing homes owned by the same user to share the configured parent.
+Use a location outside Git checkouts, project copies, and the home's `data/`, `config/`, and `projects/` trees.
+Only the dedicated `state/scratch/` tree may sit inside the Firstmate home checkout, and it still has to be outside the task's project and worktree.
+The scratch parent and task directory must be real directories owned by the launching user and writable only by that user.
+Firstmate creates or tightens them and the worker's `gotmp/` directory to mode 0700.
+
+Relaunches keep the recorded scratch path, including legacy `/tmp/fm-<id>` paths, even if the home's setting has since changed.
+After a successful worker teardown, Firstmate attempts to remove the recorded directory if the path passes its safety checks and a usable `lsof` scan finds no holder under it.
+A teardown refusal or unverified pool return (exit 4) preserves scratch.
+Scratch retirement leaves detected holders running and keeps the directory when it is unsafe or cannot be inspected, including with `--force`.
+Check `data/<task>/scratch-cleanup.log` for recorded removal attempts and retention reasons after the task metadata is retired.
+Scratch cleanup failures leave the teardown result intact.
+
+See [worker scratch verification](verification/runtime-backends.md#worker-scratch-environment-and-retirement) for regression entry points.
 
 ## Calm preference (config/calm)
 
