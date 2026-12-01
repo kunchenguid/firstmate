@@ -64,8 +64,8 @@
 #   Credit pools: a candidate whose provider row has no quota rows and only
 #   credit-kind windows, but reports a dollar balance (Venice: credits.venice
 #   usd + diem + bundledUsd + earnedUsd; otherwise its usd balance), ranks from
-#   that whole balance: above its credit_floor_usd (profile, else top-level,
-#   else 5) it ranks behind any candidate with positive spendPriority and ahead
+#   that whole balance only when credit_floor_usd is set on the profile or at
+#   the top level. Above that floor it ranks behind positive spendPriority and ahead
 #   of the remaining spendPriority candidates, first in declared order among
 #   credit pools; at or below the floor it is not eligible. A provider with no
 #   dollar balance stays eligible but unranked as before.
@@ -711,7 +711,9 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     else
       (applicable($p; $lane; ($c.model // ""); ($c.quota_scope // null))) as $rows |
       (evidence($rows)) as $bounds |
-      credit_pool_usd(prov($p; $lane)) as $usd |
+      ($c.credit_floor_usd // $cfg.credit_floor_usd) as $credit_floor |
+      (if $credit_floor != null and $c.floor == null and $c.quota_scope == null
+       then credit_pool_usd(prov($p; $lane)) else null end) as $usd |
       (floor_state($c.floor; $p; $lane)) as $profile_floor_state |
       if any($rows[]; (.runway.status // "") == "exhausted_now") then
         ($rows | map(select((.runway.status // "") == "exhausted_now")) | first) as $bad |
@@ -725,8 +727,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
           .effectivePercentRemaining < $c.floor.min_percent
         )] | first) as $floor_row |
         {profile: $c, provider: $p, bounds: $bounds, scope: ($floor_row.scope // $c.floor.scope), pct: ($floor_row.effectivePercentRemaining // null), runway: ($floor_row.runway.status // null), eligible: false, reason: "profile floor \($c.floor.scope) below \($c.floor.min_percent)%"}
-      elif $c.floor == null and $c.quota_scope == null and $usd != null then
-        ($c.credit_floor_usd // $cfg.credit_floor_usd // 5) as $credit_floor |
+      elif $usd != null then
         {profile: $c, provider: $p, credit: true, pool_usd: $usd, credit_floor_usd: $credit_floor,
          pool_text: "pool=$\($usd | money)\(if $p == "venice" then " (\($usd * 100 | round) credits)" else "" end)  credit_floor=$\($credit_floor | money)"}
         + (if $usd > $credit_floor then {eligible: true, reason: "ok"}

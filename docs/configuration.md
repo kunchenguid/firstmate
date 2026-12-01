@@ -2155,7 +2155,6 @@ This section is the single owner of the canonical schema and its per-field seman
 {
   "preferred_provider": "<optional quota-axi provider family to spend first>",
   "shared_quota": false,
-  "credit_floor_usd": 5,
   "rules": [
     {
       "when": "<natural-language condition describing a kind of task>",
@@ -2163,7 +2162,7 @@ This section is the single owner of the canonical schema and its per-field seman
       "min_confidence": 0.85,
       "floor": { "scope": "<quota-axi scope>", "min_percent": 20, "provider": "<quota-axi provider>" },
       "use": [
-        { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max|ultra, optional>", "provider": "<optional quota-axi provider>", "quota_scope": "<optional quota-axi scope>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 }, "credit_floor_usd": 5 }
+        { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max|ultra, optional>", "provider": "<optional quota-axi provider>", "quota_scope": "<optional quota-axi scope>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 } }
       ],
       "why": "<optional rationale that helps firstmate choose>"
     }
@@ -2211,8 +2210,11 @@ A profile with no `floor` or `quota_scope` can use a credit pool when its matche
 For Venice, add the available `credits.venice` amounts in `usd`, `diem`, `bundledUsd`, and `earnedUsd`.
 For other providers, sum the USD entries in `credits.balances`, or use the top-level USD wallet in `credits.remaining` when no USD entries are present; the resolver reports these in dollars only, and shows a credit count only for Venice.
 Use each balance once.
-The optional `credit_floor_usd` is a nonnegative number in dollars, taken from the profile first, then the top level, and otherwise defaulting to 5.
-A balance at or below that floor makes the profile ineligible.
+Set `credit_floor_usd` on a profile to opt it into credit-pool ranking, or at the top level to enable it for all applicable profiles.
+The value is a nonnegative number in dollars, and a profile's value overrides the top-level value.
+For example, `"credit_floor_usd": 0` allows a positive balance to rank.
+When neither value is set, the credit-only profile stays eligible and unranked regardless of its balance.
+A balance at or below a configured floor makes the profile ineligible.
 The [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority) owns how eligible credit pools rank.
 
 **Fields applied only by typed resolution**

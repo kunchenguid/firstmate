@@ -303,8 +303,9 @@ VENICE_PROFILE='{"harness":"opencode","provider":"venice","model":"venice/sample
 DEEPSEEK_PROFILE='{"harness":"opencode","provider":"deepseek","model":"deepseek/sample-model"}'
 VENICE_CHOICE="  profile: --harness 'opencode' --model 'venice/sample-model'"
 CURSOR_CHOICE="  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'"
+jq '.credit_floor_usd = 5' "$BASE_RULES" > "$TMP_ROOT/credit-rules.json"
 credit_run() {  # <rules jq filter> [<quota jq filter>]
-  jq --argjson venice "$VENICE_PROFILE" --argjson deepseek "$DEEPSEEK_PROFILE" "$1" "$BASE_RULES" > "$RULES"
+  jq --argjson venice "$VENICE_PROFILE" --argjson deepseek "$DEEPSEEK_PROFILE" "$1" "$TMP_ROOT/credit-rules.json" > "$RULES"
   jq "${2:-.}" "$TMP_ROOT/credit-quota.json" > "$TMP_ROOT/credit-case-quota.json"
   reset_log
   TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$TMP_ROOT/credit-case-quota.json" run code out err "$BRIEF" --project pager
@@ -313,6 +314,20 @@ write_response "$RESPONSE" rule_4 0.9
 
 # shellcheck disable=SC2016 # jq programs and literal dollar amounts, not shell expansion
 {
+venice_unranked='candidate: opencode:venice/sample-model  provider=venice  -> eligible, unranked'
+for balance in 0 12; do
+  credit_run 'del(.credit_floor_usd) | .rules[3].use += [$venice]' \
+    "(.providers[] | select(.provider == \"venice\").credits.venice) = {usd: $balance}"
+  assert_contains "$out" "$CURSOR_CHOICE" "an unconfigured credit balance of $balance keeps the existing subscription choice"
+  assert_contains "$out" "$venice_unranked" "without a floor, a credit-only profile stays eligible and unranked at $balance"
+done
+
+credit_run 'del(.credit_floor_usd) | .rules[3].use += [$venice, $deepseek + {credit_floor_usd: 0}]' \
+  '(.providers[] | select(.provider == "deepseek")).credits = {unit:"usd", remaining:1}'
+assert_contains "$out" "$venice_unranked" "a profile floor only opts in that profile"
+assert_contains "$out" "  profile: --harness 'opencode' --model 'deepseek/sample-model'" "an explicit zero floor ranks a funded profile"
+pass "credit pool: ranking and exclusion require a configured floor"
+
 credit_run '.rules[3].use += [$venice]'
 expect_code 0 "$code" "credit pool above floor exits 0"
 assert_contains "$out" '  status: clear' "credit pool above floor resolves clear"
@@ -345,7 +360,7 @@ assert_contains "$out" 'credit_floor=$40.00  -> not eligible: credit pool $8.25 
 credit_run '.credit_floor_usd = 40 | .rules[3].use += [$venice + {credit_floor_usd: 6}]'
 assert_contains "$out" "$VENICE_CHOICE" "a profile credit_floor_usd wins over the top-level floor"
 assert_contains "$out" 'credit_floor=$6.00  -> eligible, credit pool above floor' "the profile floor is shown"
-pass "credit pool: credit_floor_usd per profile, then top level, then 5"
+pass "credit pool: a profile credit_floor_usd overrides the top-level floor"
 
 credit_run '.rules[3].use += [$deepseek]'
 assert_contains "$out" "$CURSOR_CHOICE" "a provider with no balance cannot win"
