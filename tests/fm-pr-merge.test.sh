@@ -5890,6 +5890,41 @@ test_unverified_is_never_merged_attended_or_away() {
   pass "unverified is never merged, attended or away"
 }
 
+# The preflight reads the live head and body again, after registration. A push
+# that lands between those reads leaves the body attesting the head registration
+# saw, so the preflight must refuse rather than merge the new head.
+test_merge_preflight_refuses_a_body_that_stops_attesting_the_new_live_head() {
+  local case_dir rc url registered_head live_head
+  url=https://github.com/example/repo/pull/8770
+  registered_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  live_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-readiness-head-moved-after-registration)
+  add_gh_mocks "$case_dir" "$registered_head"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$registered_head\"} -->" \
+    > "$case_dir/github-body"
+  printf '%s\n' MERGEABLE > "$case_dir/mergeable-sequence"
+  printf '%s\n' "$live_head" "$live_head" > "$case_dir/github-head-by-call"
+  : > "$case_dir/gh.log"
+
+  set +e
+  FM_TEST_GH_MERGEABLE_SEQUENCE="$case_dir/mergeable-sequence" \
+  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-readiness-moved-head: the preflight must refuse a body attesting the old head"
+  assert_grep "$registered_head" "$case_dir/stderr" \
+    "github-readiness-moved-head: the refusal did not name the head the body attests"
+  assert_grep "$live_head" "$case_dir/stderr" \
+    "github-readiness-moved-head: the refusal did not name the live head"
+  assert_grep 'does not attest its live head' "$case_dir/stderr" \
+    "github-readiness-moved-head: the refusal did not come from the merge preflight guard"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-moved-head: the merge ran on a body attesting the old head"
+  pass "the merge preflight refuses a body that stops attesting the head after registration"
+}
+
 # A [no-mistakes pr=manual] lane runs the pipeline with --skip pr,ci by design,
 # so its worker writes the body and no pipeline attestation can exist. The guard
 # must not refuse that documented delivery mode.
@@ -6007,6 +6042,7 @@ test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
 
 test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head
 test_unverified_is_never_merged_attended_or_away
+test_merge_preflight_refuses_a_body_that_stops_attesting_the_new_live_head
 test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
 test_a_record_without_the_binding_falls_back_to_the_registry
 test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
