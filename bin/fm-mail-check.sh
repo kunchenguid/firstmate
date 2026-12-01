@@ -137,7 +137,11 @@ if [ "$BUDGET_SECS" -gt "$BUDGET_MAX" ]; then
 fi
 
 BUDGET_NOTE=
-[ -z "$BUDGET_BAD" ] || BUDGET_NOTE="FM_MAIL_CHECK_BUDGET=$BUDGET_RAW is not a whole number from 5 to 25; polling on the ${BUDGET_SECS}s budget"
+# The rejected value is quoted into the check's ONE line, so its own line
+# breaks are folded to spaces first: a multi-line report would be stored whole
+# but read back only to its first line, and the value would then re-wake the
+# agent on every later poll instead of once.
+[ -z "$BUDGET_BAD" ] || BUDGET_NOTE="FM_MAIL_CHECK_BUDGET=${BUDGET_RAW//[$'\n'$'\r']/ } is not a whole number from 5 to 25; polling on the ${BUDGET_SECS}s budget"
 
 # One poll summary, built only from the poll's own combined output. The
 # poll's own "fm-mail: ..." diagnostics name the missing setup value, the

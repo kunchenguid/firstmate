@@ -296,6 +296,21 @@ printf "43\\t2026-09-05T00:01:00Z\\tbob@example.com\\tHi\\n"'
   assert_contains "$(cat "$out")" "FM_MAIL_CHECK_BUDGET=30 is not a whole number from 5 to 25" "an out-of-range environment budget is named too"
   assert_contains "$(cat "$out")" "new mail: woke for 43" "the poll still runs under an out-of-range environment budget"
 
+  # A value with a line break inside it must stay one line: the record reads
+  # back only its first line, so a multi-line report would never match it and
+  # the same bad value would re-wake the agent on every quiet poll.
+  home=$(make_home budget-bad-newline)
+  write_env "$home"
+  enter_mailbox "$home" \
+    'printf "uidvalidity\\t20007\\n"'
+  out="$home/out.txt"
+  run_check "$home" "$out" "$CHECK" "FM_MAIL_CHECK_BUDGET=$(printf '25\nslow Gmail')"
+  assert_contains "$(cat "$out")" "FM_MAIL_CHECK_BUDGET=25 slow Gmail is not a whole number from 5 to 25" "a budget with a line break is named with the break folded away"
+  [ "$(wc -l < "$out" | tr -d '[:space:]')" = 1 ] || fail "a budget with a line break still reports exactly one line: $(cat "$out")"
+  out="$home/out2.txt"
+  run_check "$home" "$out" "$CHECK" "FM_MAIL_CHECK_BUDGET=$(printf '25\nslow Gmail')"
+  [ ! -s "$out" ] || fail "the same line-broken budget must not re-wake on a quiet poll: $(cat "$out")"
+
   # A long annotated value must not cost the poll its own finding: the line cap
   # cuts the configuration complaint that trails it instead.
   padding=$(printf '%*s' 200 '')
