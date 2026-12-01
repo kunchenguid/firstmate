@@ -914,6 +914,36 @@ test_agy_spawn_arms_no_busy_wiring() {
   pass "fm-spawn: agy arms no busy wiring and writes no sidecar"
 }
 
+test_agy_spawn_retires_stale_busy_contract_before_confirm() {
+  local id rec out rc statedir gen
+  id="agy-stalebusy-z8-$$"
+  rec=$(make_agy_spawn_case stalebusy "$id")
+  read_agy_spawn_record "$rec"
+  statedir="$HOME_DIR/state"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$statedir" "$id")
+  "$ROOT/bin/fm-busy-event.sh" apply "$statedir" "$id" idle --gen "$gen" --source claude-hook --event stop >/dev/null
+  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
+    --model gemini-3.8-flash-low)
+  rc=$?
+  expect_code 0 "$rc" "agy spawn should retire a stale prior busy-state contract instead of timing out on source-mismatch ($out)"
+  assert_contains "$out" "spawned $id harness=agy" "agy spawn did not report success after retiring stale busy-state"
+  [ ! -e "$statedir/$id.busy-gen" ] && [ ! -e "$statedir/$id.busy-state" ] \
+    || fail "agy spawn left the prior incarnation's busy-gen or busy-state on disk"
+
+  id="agy-orphanbusy-z9-$$"
+  rec=$(make_agy_spawn_case orphanbusy "$id")
+  read_agy_spawn_record "$rec"
+  statedir="$HOME_DIR/state"
+  printf 'v1 gen=g1.1.1 seq=1 state=busy source=claude-hook event=x ts=1\n' > "$statedir/$id.busy-state"
+  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
+    --model gemini-3.8-flash-low)
+  rc=$?
+  expect_code 0 "$rc" "agy spawn should retire an orphaned busy-state record instead of timing out on malformed ($out)"
+  assert_contains "$out" "spawned $id harness=agy" "agy spawn did not report success after retiring orphaned busy-state"
+  [ ! -e "$statedir/$id.busy-state" ] || fail "agy spawn left an orphaned busy-state on disk"
+  pass "fm-spawn: agy retires a prior incarnation's busy-gen/busy-state before busy confirmation"
+}
+
 test_agy_ancestry_detects_the_native_command_name
 test_agy_ancestry_rejects_unrelated_mentions
 test_agy_claims_no_inherited_launcher_marker
@@ -944,3 +974,4 @@ test_agy_pre_trusted_path_that_never_turns_busy_fails_the_spawn
 test_agy_missing_binary_refuses_before_pane_creation
 test_agy_secondmate_launch_pre_trusts_home_and_records_meta
 test_agy_spawn_arms_no_busy_wiring
+test_agy_spawn_retires_stale_busy_contract_before_confirm

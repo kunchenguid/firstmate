@@ -1432,7 +1432,7 @@ spawn_remote_secondmate() {
     harness=$("$FM_ROOT/bin/fm-harness.sh" secondmate "$id")
   fi
   case "$harness" in
-  claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | omp) ;;
+  claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | omp | agy) ;;
   *)
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
@@ -1509,6 +1509,12 @@ spawn_remote_secondmate() {
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
     echo "error: a remote secondmate runs only on the herdr or rex backend, not '$backend'" >&2
+    return 1
+  fi
+  if [ "$harness" = agy ] && [ "$backend" = rex ]; then
+    fm_lock_release "$registry_lock" || true
+    fm_lock_release "$SPAWN_TASK_LOCK" || true
+    echo "error: a remote agy secondmate requires the herdr backend, not rex" >&2
     return 1
   fi
   # Gate the host before anything is published or transferred, so a host that
@@ -6529,12 +6535,6 @@ if [ "$KIND" = secondmate ]; then
     case "$HARNESS" in
     claude* | pi | pi-signed | omp)
       WIRING_HARNESS=
-      if [ -e "$STATE_REAL/$ID.busy-gen" ]; then
-        "$FM_ROOT/bin/fm-busy-event.sh" retire "$STATE_REAL" "$ID" --current-gen || {
-          echo "error: failed to retire the earlier busy-state contract for $ID" >&2
-          exit 1
-        }
-      fi
       ;;
     esac
     case "$HARNESS" in
@@ -6583,6 +6583,18 @@ BUSY_GEN=
     fi
     ;;
   esac
+# An incarnation that arms no semantic busy-state contract (agy, codex, grok,
+# rovo, muse, cursor, kimi, or a raw launch that skips wiring) must retire any
+# leftover busy-gen or busy-state from an earlier incarnation. fm_busy_classify
+# evaluates stored records before backend-native or rendered-tail fallbacks, so
+# a stale record from an earlier wired harness would make every poll read
+# unknown source-mismatch (or malformed) and defeat agy_wait_for_working.
+if [ -z "$BUSY_GEN" ] && { [ -e "$STATE_REAL/$ID.busy-gen" ] || [ -e "$STATE_REAL/$ID.busy-state" ]; }; then
+  "$FM_ROOT/bin/fm-busy-event.sh" retire "$STATE_REAL" "$ID" --current-gen || {
+    echo "error: failed to retire the earlier busy-state contract for $ID" >&2
+    exit 1
+  }
+fi
   case "$WIRING_HARNESS" in
   claude*)
     # Semantic busy-state hooks (bin/fm-busy-lib.sh): UserPromptSubmit opens

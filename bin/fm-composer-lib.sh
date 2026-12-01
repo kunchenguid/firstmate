@@ -2531,6 +2531,46 @@ _fm_composer_classify_pi_rows() {  # <screen> <styled>
   printf 'empty'
 }
 
+_fm_composer_classify_agy_rows() {  # <screen> <styled>
+  local screen=$1 styled=$2 row raw content rest saw_prompt=0
+  row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
+  while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
+    raw=$(_fm_composer_screen_row "$row" "$screen")
+    content=$(_fm_composer_row_content "$raw" "$styled")
+    fm_composer_normalize_trim_var content
+    if [ "$saw_prompt" = 0 ]; then
+      if [ -z "$content" ]; then
+        row=$((row + 1))
+        continue
+      fi
+      case "$content" in
+        '>'*)
+          saw_prompt=1
+          rest=${content#'>'}
+          fm_composer_normalize_trim_var rest
+          if [ -n "$rest" ]; then
+            printf 'pending'
+            return 0
+          fi
+          ;;
+        *)
+          printf 'unknown'
+          return 0
+          ;;
+      esac
+    elif [ -n "$content" ]; then
+      printf 'pending'
+      return 0
+    fi
+    row=$((row + 1))
+  done
+  if [ "$saw_prompt" = 1 ]; then
+    printf 'empty'
+  else
+    printf 'unknown'
+  fi
+}
+
 _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <identity> <bare-row>
   local screen=$1 styled=$2 has_identity=$3 identity=$4 row=$5 agent
   if [ "$has_identity" != 1 ]; then
@@ -2578,6 +2618,31 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   fi
   agent=${identity%%$'\t'*}
   agent_status=${identity#*$'\t'}
+  # agy (Antigravity CLI) is the third verified owner of the separated shape
+  # (verified live, agy 1.5.20 on Herdr: a full-width separator pair enclosing
+  # a leading `>` prompt row with a `? for shortcuts` / model footer below).
+  # Without native identity the bare `>` stays unknown under the dead-shell
+  # rule; with native agy identity, an idle/done pane holding only `>` proves
+  # empty (unblocking fm-control exit/relaunch), any text after `>` or on a
+  # wrapped row proves pending, and a working/blocked pane stays unknown.
+  if [ "$agent" = agy ]; then
+    if [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" != 1 ]; then
+      printf 'unknown'
+      return 0
+    fi
+    state=$(_fm_composer_classify_agy_rows "$screen" "$styled")
+    case "$state" in
+      pending) printf 'pending'; return 0 ;;
+      empty)
+        case "$agent_status" in
+          idle|done) printf 'empty' ;;
+          *) printf 'unknown' ;;
+        esac
+        return 0
+        ;;
+      *) printf 'unknown'; return 0 ;;
+    esac
+  fi
   # polytoken is the second verified owner of the separated shape (verified
   # live, 0.8.19: a full-width separator pair over one blank or pending
   # content row with a footer below), so its identity passes the same
