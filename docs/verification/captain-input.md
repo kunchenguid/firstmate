@@ -36,7 +36,7 @@ The synthetic listener driver and its raw evidence are not tracked; the portable
 Run `bin/fm-lint.sh` and `bin/fm-doc-audience-check.sh`.
 Run `bin/fm-test-run.sh tests/fm-inbox.test.sh tests/fm-claude-stop-autoarm.test.sh tests/fm-wake-queue.test.sh tests/fm-watch-arm.test.sh tests/fm-watch-recovery-loop.test.sh`.
 
-The new cases cover idle demand without tasks, refusal by an unowned session, simultaneous ordinary input, shared queue acknowledgement, non-session daemon acknowledgement without a receipt, a handed-off note's receipt after unsubscribe, a deferred handoff recorded after a busy queue lock or failed write, concurrent note acknowledgement, a busy bounded check batch, attached-arm delivery, repeated Stop, interrupted arm and re-arm, supersession, and away/quiet ownership.
+The new cases cover idle demand without tasks, refusal by an unowned session, simultaneous ordinary input, shared queue acknowledgement, non-session daemon acknowledgement without a receipt, a handed-off note's receipt after unsubscribe, a deferred handoff recorded after a busy queue lock or failed write, a failed generation commit receipt that still rewakes, concurrent note acknowledgement, a busy bounded check batch, attached-arm delivery, repeated Stop, interrupted arm and re-arm, supersession, and away/quiet ownership.
 Default-off regression behavior remains covered by the existing suites.
 The arm suite has a timing-sensitive three-second teardown assertion that can fail under heavy concurrent load and pass alone, including the new input delivery bound.
 
@@ -45,6 +45,7 @@ The attached-arm optimization requires the exact watcher PID/identity delivery r
 The CLI and receipt fields do not claim exactly-once external actions or that a committed hook request reached the model.
 A process death between commit and exit retains the existing durable replay behavior.
 If the queue lock stays busy or the handoff write fails, the rewake still proceeds; the handoff receipt is kept as pending rows and written by the next queue acknowledgement or rewake that holds the queue lock, even after its queue row has retired.
+If the generation commit receipt cannot be written, the rewake still proceeds and `input-receipts` reports that generation as not committed.
 
 Input ownership checks apply to note handling and to input receipts written by the owning session's wake acknowledgement.
 A non-session drain actor, such as the away/quiet daemon, retires input rows exactly as before and writes no input receipt; ordinary event and branch drain authority is unchanged.
