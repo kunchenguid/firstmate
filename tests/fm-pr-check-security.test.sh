@@ -438,6 +438,9 @@ INVALID_URLS=(
   'https://gitlab.com/g/p/-/merge_requests/01'
   'https://GitLab.com/g/p/-/merge_requests/1'
   'https://gitlab.com:443/g/p/-/merge_requests/1'
+  'https://gitlab.com:65536/g/p/-/merge_requests/1'
+  'https://gitlab.com:0/g/p/-/merge_requests/1'
+  'https://gitlab.com:/g/p/-/merge_requests/1'
   'https://user@gitlab.com/g/p/-/merge_requests/1'
   'https://gitlab.com/g/p/-/merge_requests/1/'
   'https://gitlab.com/-/p/-/merge_requests/1'
@@ -610,6 +613,7 @@ https://gitlab.com/group/project/-/merge_requests/1|gitlab.com|group/project|1
 https://gitlab.com/group/sub/deep/project/-/merge_requests/42|gitlab.com|group/sub/deep/project|42
 https://gitlab.example.co.uk/g/p/-/merge_requests/7|gitlab.example.co.uk|g/p|7
 https://code.internal/team/tools/ci-runner/-/merge_requests/123456|code.internal|team/tools/ci-runner|123456
+https://git.example.org:8443/g/p/-/merge_requests/5|git.example.org:8443|g/p|5
 EOF
   # A Gerrit project is one nested name, so the whole path is the identity and
   # is never flattened into an owner/repository pair that cannot address it.
