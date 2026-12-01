@@ -1207,6 +1207,74 @@ test_unknown_alive_stale_without_progress_keeps_surfacing() {
   pass "an unknown-but-alive pane without progress evidence keeps surfacing every new hash"
 }
 
+# The pane-stale terminal branch re-reads the latest captain-relevant status and
+# has no idea the status-signal path may already have delivered it. A new pane
+# hash seconds later must not repeat that delivery; a genuinely new unsurfaced
+# line must still alarm.
+mark_status_surfaced() {  # <state> <task>
+  status_presentation_marker_commit "$1/.hb-surfaced-$2" "$1/$2.status" \
+    "$(size_of "$1/$2.status")" "$(_fm_open_decisions_file_ident "$1/$2.status")"
+}
+
+test_terminal_stale_absorbed_after_the_status_was_already_surfaced() {
+  local dir state fakebin out window capture key pid i
+  dir=$(make_case terminal-already-surfaced); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; window="test:fm-termsurf"; capture="$dir/pane.txt"
+  printf 'idle screen\n' > "$capture"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/termsurf.meta"
+  printf 'working: setup\nneeds-decision [key=pick]: alpha or beta?\n' > "$state/termsurf.status"
+  # The status-signal path already delivered this exact log: classified and
+  # surfaced through its end.
+  prime_status_seen "$state" "$state/termsurf.status"
+  mark_status_surfaced "$state" termsurf
+  key=$(printf '%s' "$window" | tr ':/.' '___')
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+
+  export FM_FAKE_CREW_STATE='state: blocked · source: status-log · needs-decision: pick alpha or beta'
+  export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture"
+  export FM_STALE_ESCALATE_SECS=5
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "watcher exited for an already-surfaced captain-relevant status: $(cat "$out")"; }
+  sleep 2
+  kill -0 "$pid" 2>/dev/null || fail "watcher exited after absorbing the duplicate stale"
+  [ ! -s "$out" ] || { reap "$pid"; fail "an already-surfaced captain-relevant status re-surfaced as stale: $(cat "$out")"; }
+  [ ! -s "$state/.wake-queue" ] || { reap "$pid"; fail "an already-surfaced status queued a duplicate stale wake"; }
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the absorbed duplicate stale cycle"
+
+  # Past the bounded window the same status is a reminder again, even without a
+  # new line: a stale pane is never muted permanently by one delivery.
+  set_mtime "$(( $(date +%s) - 20 ))" "$state/.hb-surfaced-termsurf"
+  printf 'idle screen, reminder viewport\n' > "$capture"
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a delivered status stayed muted past the bounded window"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the reminder stale changed its wake wording: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the reminder stale cycle"
+
+  # A genuinely new captain-relevant line, classified but never surfaced, must
+  # still produce the terminal stale alarm.
+  printf 'needs-decision [key=pick2]: gamma or delta?\n' >> "$state/termsurf.status"
+  prime_status_seen "$state" "$state/termsurf.status"
+  printf 'idle screen, later viewport\n' > "$capture"
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a new unsurfaced captain-relevant status did not surface"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the unsurfaced terminal stale changed its wake wording: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE FM_FAKE_TMUX_WINDOW FM_FAKE_TMUX_CAPTURE FM_STALE_ESCALATE_SECS
+  pass "a terminal stale repeats only when its captain-relevant status was never surfaced"
+}
+
 test_turn_ended_trailing_newline_prior_hash_surfaced() {
   local dir state fakebin out drain_out capture_file window key pid
   dir=$(make_case turn-ended-newline-hash); state="$dir/state"; fakebin="$dir/fakebin"
@@ -3601,6 +3669,7 @@ fm_test_run \
   test_turn_ended_malformed_prior_hash_surfaced \
   test_unknown_alive_stale_is_bounded_after_its_first_alarm \
   test_unknown_alive_stale_without_progress_keeps_surfacing \
+  test_terminal_stale_absorbed_after_the_status_was_already_surfaced \
   test_turn_ended_trailing_newline_prior_hash_surfaced \
   test_secondmate_turn_ended_churning_pane_surfaced \
   test_turn_ended_colliding_window_key_surfaced \

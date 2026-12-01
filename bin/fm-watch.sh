@@ -3314,6 +3314,29 @@ unknown_alive_progressing() {  # <task>
   return "$rc"
 }
 
+# 0 when the delivered-surface marker still covers the window task's whole
+# status log AND delivery is recent: the status-signal path presented its latest
+# captain-relevant event to firstmate, so a pane-stale alarm for the same log
+# would only repeat what was just delivered. The marker advances only when a
+# status was actually surfaced (mark_surfaced), while a benign absorb advances
+# the wake-scan position alone - that distinction is why this asks the surface
+# marker rather than the classified position. The age bound keeps this a
+# duplicate filter rather than a permanent mute: once the delivery is older than
+# the wedge threshold, a repeated pane alarm is the reminder again.
+stale_status_already_surfaced() {  # <task>
+  local task=$1 f size marker
+  [ -n "$task" ] || return 1
+  f="$STATE/$task.status"
+  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
+  size=$(_fm_status_file_size "$f") || return 1
+  size=${size//[[:space:]]/}
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$size" -gt 0 ] || return 1
+  marker="$STATE/.hb-surfaced-$task"
+  [ "$(hb_surfaced_offset "$task")" -eq "$size" ] || return 1
+  [ "$(age_of "$marker")" -lt "$STALE_ESCALATE_SECS" ]
+}
+
 # Check and heartbeat cadence must survive actionable exits and restarts: the
 # watcher may be relaunched before in-memory counters reach their threshold on a
 # busy fleet. Persist the schedule as file mtimes instead.
@@ -4799,6 +4822,17 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (open captain call already surfaced for this status): $w"
+            elif stale_status_already_surfaced "$task"; then
+              # The status-signal path already presented this exact log to
+              # firstmate, so a pane-stale alarm would only repeat it. The idle
+              # timer still starts, so a pane that stays quiet behind a
+              # delivered line escalates through the wedge ladder later.
+              printf '%s' "$h" > "$sf"
+              # Pre-cap shape kept the count here (keep-count contract).
+              wedge_episode_end "$key" 0 1
+              date +%s > "$ssf"
+              clear_write_tracking "$key"
+              triage_log "absorbed stale (captain-relevant status already surfaced): $w"
             else
               stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
