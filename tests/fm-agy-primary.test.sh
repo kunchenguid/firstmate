@@ -140,6 +140,16 @@ printf 'watcher: attached pid=%s (beacon 1s)\n' "$$"
 exit 0
 SH
       ;;
+    drop-meta-actionable)
+      cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$" >> "$FM_HOME/state/arm-ran"
+printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+rm -f "$FM_HOME/state/task1.meta"
+printf 'signal: state/task1.status\n'
+exit 0
+SH
+      ;;
     slow)
       cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
 #!/usr/bin/env bash
@@ -597,6 +607,99 @@ test_turnend_guard_agy_resolves_ancestor_fd_log() {
   pass "fm-turnend-guard-agy: resolves the running agy ancestor's open .log fd ahead of shared cli.log"
 }
 
+test_turnend_guard_agy_final_task_wake_still_delivered() {
+  local dir out
+  dir=$(make_primary_dir "$TMP_ROOT/stop-final-wake")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" drop-meta-actionable
+  out=$(run_agy_stop "$dir" '{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}')
+  assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" "a wake captured as the last task vanished must still continue"
+  assert_contains "$out" "signal: state/task1.status" "final wake must be delivered"
+  pass "fm-turnend-guard-agy: actionable wake is delivered even when supervision need vanished while parked"
+}
+
+# Starts a parked hook with a prior log/transcript line, for split-write tests.
+start_split_park() {  # <name> <cid>; sets SP_DIR SP_LOG SP_TP SP_HOOK SP_ARM
+  local app_dir art_dir payload
+  SP_DIR=$(make_primary_dir "$TMP_ROOT/$1")
+  : > "$SP_DIR/state/task1.meta"
+  write_arm_fixture "$SP_DIR" slow
+  app_dir="$SP_DIR/agy-data"
+  art_dir="$app_dir/brain/$2"
+  SP_TP="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  SP_LOG="$app_dir/cli.log"
+  mkdir -p "$art_dir/.system_generated/logs"
+  : > "$SP_LOG"
+  : > "$SP_TP"
+  payload=$(jq -cn --arg cid "$2" --arg art "$art_dir" --arg tp "$SP_TP" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  ( run_agy_stop "$SP_DIR" "$payload" > "$SP_DIR/state/hook-out" ) &
+  SP_HOOK=$!
+  wait_for_park_started "$SP_DIR"
+  SP_ARM=$(cat "$SP_DIR/state/arm-ran")
+}
+
+test_turnend_guard_agy_split_log_record_not_missed() {
+  local cid=conv-split-log out
+  start_split_park stop-split-log "$cid"
+  printf 'I1201 14:13:51.481341 1 server.go:1901] Sending user message to conv' >> "$SP_LOG"
+  sleep 2.3
+  kill -0 "$SP_HOOK" 2>/dev/null || fail "a partial log line must not end the agy park"
+  printf 'ersation %s (items=1, media=0)\n' "$cid" >> "$SP_LOG"
+  wait_for_pid_exit "$SP_HOOK" "parked agy hook (split log record)"
+  out=$(cat "$SP_DIR/state/hook-out" 2>/dev/null || true)
+  assert_equals "{}" "$out" "a log marker completed after a poll must yield {}"
+  ! kill -0 "$SP_ARM" 2>/dev/null || fail "split log marker must stop the arm child"
+  pass "fm-turnend-guard-agy: a log marker written in two parts across polls still yields"
+}
+
+test_turnend_guard_agy_split_transcript_record_not_missed() {
+  local cid=conv-split-tp out
+  start_split_park stop-split-tp "$cid"
+  printf '{"step_index":3,"type":"USER_INPUT",' >> "$SP_TP"
+  sleep 2.3
+  kill -0 "$SP_HOOK" 2>/dev/null || fail "a partial transcript record must not end the agy park"
+  printf '"content":"captain follow-up"}\n' >> "$SP_TP"
+  wait_for_pid_exit "$SP_HOOK" "parked agy hook (split transcript record)"
+  out=$(cat "$SP_DIR/state/hook-out" 2>/dev/null || true)
+  assert_equals "{}" "$out" "a USER_INPUT record completed after a poll must yield {}"
+  ! kill -0 "$SP_ARM" 2>/dev/null || fail "split transcript record must stop the arm child"
+  pass "fm-turnend-guard-agy: a transcript USER_INPUT record written in two parts across polls still yields"
+}
+
+test_turnend_guard_agy_yields_on_prompt_during_setup() {
+  local dir cid=conv-setup-1 app_dir art_dir tp payload out dead
+  dir=$(make_primary_dir "$TMP_ROOT/stop-setup-prompt")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" actionable
+  app_dir="$dir/agy-data"
+  art_dir="$app_dir/brain/$cid"
+  tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  mkdir -p "$art_dir/.system_generated/logs"
+  : > "$app_dir/cli.log"
+  : > "$tp"
+  # A stale lock forces fm-lock.sh to run during setup; the fixture lands the
+  # captain's prompt in the log mid-setup, then takes the lock for the harness.
+  cat > "$dir/bin/fm-lock.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'I1201 14:13:51.481341 1 server.go:1901] Sending user message to conversation conv-setup-1 (items=1, media=0)\n' >> "$FM_HOME/agy-data/cli.log"
+cp "$FM_HOME/state/harness-pid" "$FM_HOME/state/.lock"
+SH
+  chmod +x "$dir/bin/fm-lock.sh"
+  dead=$(bash -c 'sleep 0 & echo $!')
+  payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  AGY_CHILD_CMD='
+    printf "%s\n" "$$" > "$FM_HOME/state/harness-pid"
+    printf "%s\n" "'"$dead"'" > "$FM_HOME/state/.lock"
+    "$FM_HOME/bin/fm-turnend-guard-agy.sh"
+  '
+  out=$(printf '%s' "$payload" | run_under_agy FM_HOME="$dir" FM_AGY_PARK_POLL=1 2>/dev/null)
+  assert_equals "{}" "$out" "a prompt written during setup must yield {}"
+  [ ! -e "$dir/state/arm-ran" ] || fail "a prompt written during setup must not start the arm"
+  pass "fm-turnend-guard-agy: a prompt queued during setup yields {} without running the arm"
+}
+
 test_turnend_guard_agy_bounded_repair_nag() {
   local dir payload out decision i
   dir=$(make_primary_dir "$TMP_ROOT/stop-nag")
@@ -769,6 +872,10 @@ fm_test_run \
   test_turnend_guard_agy_yields_on_captain_log_signals \
   test_turnend_guard_agy_yields_on_transcript_user_input \
   test_turnend_guard_agy_resolves_ancestor_fd_log \
+  test_turnend_guard_agy_split_log_record_not_missed \
+  test_turnend_guard_agy_split_transcript_record_not_missed \
+  test_turnend_guard_agy_yields_on_prompt_during_setup \
+  test_turnend_guard_agy_final_task_wake_still_delivered \
   test_turnend_guard_agy_bounded_repair_nag \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \

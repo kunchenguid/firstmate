@@ -99,39 +99,9 @@ case "$CONVERSATION_ID" in ''|*[!A-Za-z0-9._-]*) CONVERSATION_ID= ;; esac
 TRANSCRIPT_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.transcriptPath // empty' 2>/dev/null || true)
 ARTIFACT_DIR=$(printf '%s' "$PAYLOAD" | jq -r '.artifactDirectoryPath // empty' 2>/dev/null || true)
 
-if ! fm_session_lock_owned_by_self "$STATE"; then
-  LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
-  fm_session_pid_valid "$LOCK_PID" || allow_stop
-  fm_harness_pid_alive "$LOCK_PID" && allow_stop
-  "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || allow_stop
-  fm_session_lock_owned_by_self "$STATE" || allow_stop
-fi
-
-# Away mode owns the watcher and its own triage; never park and never wake.
-[ -e "$STATE/.afk" ] && allow_stop
-
-# The ceiling bounds hook-driven turns. Reaching it while supervision is still
-# needed is told once, loudly, instead of supervision going quiet unannounced.
-if [ -n "$EXEC_NUM" ] && [ "$EXEC_NUM" -ge "$LOOP_CEILING" ]; then
-  [ "$EXEC_NUM" -eq "$LOOP_CEILING" ] || allow_stop
-  fm_supervision_needed "$STATE" "$GRACE" || allow_stop
-  continue_turn "FIRSTMATE SUPERVISION FOLLOW-UP CEILING REACHED - this session has taken $EXEC_NUM consecutive hook-driven turns, so automatic wake delivery stops here to bound the loop. Queued wakes stay durable: run bin/fm-wake-drain.sh, handle them, and run its exact WAKE_ACK_REQUIRED command. Supervision resumes automatically at the next turn end after the captain's next message."
-fi
-
-if ! fm_supervision_needed "$STATE" "$GRACE"; then
-  rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
-  allow_stop
-fi
-
-mkdir -p "$STATE" 2>/dev/null || true
-PARK_OWNER_FILE="$STATE/.agy-park-owner"
-PARK_OWNER="$$:$(date +%s):${RANDOM:-0}"
-printf '%s\n' "$PARK_OWNER" > "$PARK_OWNER_FILE"
-
-park_still_ours() {
-  [ "$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)" = "$PARK_OWNER" ]
-}
-
+# Snapshot the agy log and transcript offsets first, before any setup that can
+# take time (lock acquisition, supervision checks), so a captain prompt queued
+# while this Stop hook is still starting is not mistaken for old input.
 file_byte_size() {  # <path>
   local sz
   [ -n "$1" ] && [ -f "$1" ] && [ -r "$1" ] || { printf '0\n'; return 0; }
@@ -229,8 +199,23 @@ AGY_LOG_FILE=$(resolve_agy_log_file 2>/dev/null || true)
 AGY_LOG_OFFSET=$(file_byte_size "$AGY_LOG_FILE")
 TRANSCRIPT_OFFSET=$(file_byte_size "$TRANSCRIPT_PATH")
 
+# Read bytes appended to <file> since <offset>, keeping only complete lines: sets
+# NEW_LINES to the text through the last newline and NEW_OFFSET just past it, so
+# a record still being written is re-read whole on a later poll. The trailing
+# x keeps command substitution from stripping newlines before byte counting.
+read_new_lines() {  # <file> <offset>
+  local raw partial total
+  raw=$(tail -c "+$(($2 + 1))" "$1" 2>/dev/null; printf x)
+  raw=${raw%x}
+  partial=${raw##*$'\n'}
+  NEW_LINES=${raw%"$partial"}
+  total=$(printf '%s' "$NEW_LINES" | wc -c)
+  total=${total//[[:space:]]/}
+  NEW_OFFSET=$(($2 + total))
+}
+
 captain_input_queued() {
-  local cur delta tcur tdelta
+  local cur tcur
   # Signal 1: agy CLI log (verified live on agy 1.5.20). A prompt submitted
   # while Stop is parked logs three independent conversationId-scoped lines
   # immediately before Stop exits; any one of them triggers a clean yield.
@@ -240,9 +225,9 @@ captain_input_queued() {
       AGY_LOG_OFFSET=0
     fi
     if [ "$cur" -gt "$AGY_LOG_OFFSET" ]; then
-      delta=$(tail -c "+$((AGY_LOG_OFFSET + 1))" "$AGY_LOG_FILE" 2>/dev/null || true)
-      AGY_LOG_OFFSET=$cur
-      if printf '%s\n' "$delta" | grep -F -- "$CONVERSATION_ID" 2>/dev/null \
+      read_new_lines "$AGY_LOG_FILE" "$AGY_LOG_OFFSET"
+      AGY_LOG_OFFSET=$NEW_OFFSET
+      if printf '%s' "$NEW_LINES" | grep -F -- "$CONVERSATION_ID" 2>/dev/null \
         | grep -Eq 'Forwarding mid-turn user message|Sending user message to conversation |SEND_USER_CASCADE_MESSAGE_LATENCY'; then
         return 0
       fi
@@ -256,14 +241,47 @@ captain_input_queued() {
       TRANSCRIPT_OFFSET=0
     fi
     if [ "$tcur" -gt "$TRANSCRIPT_OFFSET" ]; then
-      tdelta=$(tail -c "+$((TRANSCRIPT_OFFSET + 1))" "$TRANSCRIPT_PATH" 2>/dev/null || true)
-      TRANSCRIPT_OFFSET=$tcur
-      if printf '%s\n' "$tdelta" | jq -R -s -e 'split("\n") | any(fromjson? | type == "object" and .type == "USER_INPUT")' >/dev/null 2>&1; then
+      read_new_lines "$TRANSCRIPT_PATH" "$TRANSCRIPT_OFFSET"
+      TRANSCRIPT_OFFSET=$NEW_OFFSET
+      if printf '%s' "$NEW_LINES" | jq -R -s -e 'split("\n") | any(fromjson? | type == "object" and .type == "USER_INPUT")' >/dev/null 2>&1; then
         return 0
       fi
     fi
   fi
   return 1
+}
+
+if ! fm_session_lock_owned_by_self "$STATE"; then
+  LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
+  fm_session_pid_valid "$LOCK_PID" || allow_stop
+  fm_harness_pid_alive "$LOCK_PID" && allow_stop
+  "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || allow_stop
+  fm_session_lock_owned_by_self "$STATE" || allow_stop
+fi
+
+# Away mode owns the watcher and its own triage; never park and never wake.
+[ -e "$STATE/.afk" ] && allow_stop
+
+# The ceiling bounds hook-driven turns. Reaching it while supervision is still
+# needed is told once, loudly, instead of supervision going quiet unannounced.
+if [ -n "$EXEC_NUM" ] && [ "$EXEC_NUM" -ge "$LOOP_CEILING" ]; then
+  [ "$EXEC_NUM" -eq "$LOOP_CEILING" ] || allow_stop
+  fm_supervision_needed "$STATE" "$GRACE" || allow_stop
+  continue_turn "FIRSTMATE SUPERVISION FOLLOW-UP CEILING REACHED - this session has taken $EXEC_NUM consecutive hook-driven turns, so automatic wake delivery stops here to bound the loop. Queued wakes stay durable: run bin/fm-wake-drain.sh, handle them, and run its exact WAKE_ACK_REQUIRED command. Supervision resumes automatically at the next turn end after the captain's next message."
+fi
+
+if ! fm_supervision_needed "$STATE" "$GRACE"; then
+  rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
+  allow_stop
+fi
+
+mkdir -p "$STATE" 2>/dev/null || true
+PARK_OWNER_FILE="$STATE/.agy-park-owner"
+PARK_OWNER="$$:$(date +%s):${RANDOM:-0}"
+printf '%s\n' "$PARK_OWNER" > "$PARK_OWNER_FILE"
+
+park_still_ours() {
+  [ "$(cat "$PARK_OWNER_FILE" 2>/dev/null || true)" = "$PARK_OWNER" ]
 }
 
 ARM_OUT=
@@ -300,6 +318,8 @@ attempt=0
 while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   [ "$PARK_TIMEOUT" -eq 0 ] || [ "$waited" -lt "$PARK_TIMEOUT" ] || break
   attempt=$((attempt + 1))
+  # A prompt queued during setup or a prior attempt yields before any arm starts.
+  captain_input_queued && allow_stop
   ARM_OUT=$(mktemp "$STATE/.agy-park-output.XXXXXX") || { ARM_OUT=; break; }
   if [ "$HOST_MODE" -eq 1 ]; then
     FM_SUPERVISION_HOST_PRIMARY=agy "$SCRIPT_DIR/fm-supervision-host.sh" park >"$ARM_OUT" 2>&1 &
