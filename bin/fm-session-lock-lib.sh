@@ -1058,9 +1058,9 @@ fm_session_lock_inspect() {  # <state>
 #      prompt-before-`-p` invocations, and Windows/Git Bash where `ps -W`
 #      omits argv.
 #
-# Firstmate's own headless launches opt in explicitly with `FM_HEADLESS_LAUNCH=1`
-# (stamped by `fm_supervision_engine_turn` in `bin/fm-supervision-engine-lib.sh`,
-# the single headless engine launch owner) or `FM_SUPERVISION_ACTOR=branch`.
+# Firstmate's own headless launches opt in explicitly with
+# `FM_SUPERVISION_ACTOR=branch`, which supervision-host branch and away turns
+# export; the engine itself runs `--safe-mode` and loads none of these hooks.
 
 # True when one already-identified Claude process's `(comm, args)` pair enables
 # print mode (`-p`, `--print`, `-cp`, or `-pc`) in its leading option prefix.
@@ -1134,10 +1134,9 @@ fm_claude_args_print_mode() {  # <comm> <args>
 }
 
 # True when this headless Claude run carries an explicit Firstmate launch
-# marker: `FM_HEADLESS_LAUNCH=1` (stamped at the single engine launch owner) or
-# `FM_SUPERVISION_ACTOR=branch`.
+# marker: `FM_SUPERVISION_ACTOR=branch`.
 fm_claude_headless_is_firstmate() {
-  [ "${FM_HEADLESS_LAUNCH:-}" = 1 ] || [ "${FM_SUPERVISION_ACTOR:-}" = branch ]
+  [ "${FM_SUPERVISION_ACTOR:-}" = branch ]
 }
 
 # True when the current process runs inside a non-interactive (print-mode)

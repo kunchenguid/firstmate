@@ -2424,7 +2424,7 @@ JS
     status=0
     out=$(printf '{"session_id":"foreign-1","hook_event_name":"%s"}\n' "$event" \
       | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-          -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+          -u FM_SUPERVISION_ACTOR \
           FM_TEST_BASH="$bash_bin" FM_HOME="$host_dir" \
           FM_TEST_CMD='"$FM_HOME/bin/fm-claude-stop-autoarm.sh"' \
           "$node_bin" "$claude_shim" -p --agent autoharness:reflector --dangerously-skip-permissions \
@@ -2437,6 +2437,7 @@ JS
     assert_absent "$host_dir/state/.claude-autoarm-epoch" "foreign claude -p $event wrote an auto-arm epoch"
     assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
       "foreign claude -p $event did not explain why it stayed inert on stderr: $(cat "$err_file")"
+    assert_not_contains "$(cat "$err_file")" "FM_" "inert print-mode stderr note named a launch marker"
   done
 
   # Dead stale lock + --print in plain-arm mode too: must NOT reclaim the dead lock.
@@ -2453,7 +2454,7 @@ JS
     status=0
     out=$(printf '{"session_id":"foreign-2","hook_event_name":"%s"}\n' "$event" \
       | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-          -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+          -u FM_SUPERVISION_ACTOR \
           FM_TEST_BASH="$bash_bin" FM_HOME="$dir" \
           FM_TEST_CMD='"$FM_HOME/bin/fm-claude-stop-autoarm.sh"' \
           "$node_bin" "$claude_shim" --print "reflect" \
@@ -2466,6 +2467,7 @@ JS
     assert_absent "$dir/state/.claude-autoarm-epoch" "foreign claude --print $event wrote an epoch"
     assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
       "foreign claude --print $event did not explain why it stayed inert on stderr: $(cat "$err_file")"
+    assert_not_contains "$(cat "$err_file")" "FM_" "inert print-mode stderr note named a launch marker"
   done
 
   # (2) A later interactive Claude session in that home acquires the lock and
@@ -2473,7 +2475,7 @@ JS
   status=0
   out=$(printf '%s\n' '{"session_id":"interactive-1","hook_event_name":"Stop"}' \
     | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-        -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+        -u FM_SUPERVISION_ACTOR \
         FM_HOME="$host_dir" "$FAKE_CLAUDE" -c '
           "$FM_HOME/bin/fm-lock.sh" >/dev/null || exit 9
           "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
@@ -2482,21 +2484,21 @@ JS
   assert_present "$host_dir/state/.lock" "later interactive Claude session did not acquire state/.lock"
   assert_present "$host_dir/state/host-ran" "later interactive Claude session did not park the supervision host"
 
-  # (3) A firstmate-launched headless Claude session with FM_HEADLESS_LAUNCH=1
-  # (and with FM_SUPERVISION_ACTOR=branch) reclaims the dead lock and arms normally.
+  # (3) A firstmate-launched headless Claude session marked FM_SUPERVISION_ACTOR=branch
+  # reclaims the dead lock and arms normally.
   status=0
   out=$(printf '%s\n' '{"session_id":"marked-1","hook_event_name":"Stop"}' \
     | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-        -u FM_SUPERVISION_ACTOR FM_HEADLESS_LAUNCH=1 \
+        FM_SUPERVISION_ACTOR=branch \
         FM_TEST_BASH="$bash_bin" FM_HOME="$dir" \
         FM_TEST_CMD='"$FM_HOME/bin/fm-claude-stop-autoarm.sh"' \
         "$node_bin" "$claude_shim" -p "firstmate headless" 2>&1) || status=$?
-  expect_code 2 "$status" "FM_HEADLESS_LAUNCH=1 claude -p must reclaim stale lock and rewake: $out"
-  assert_present "$dir/state/arm-ran" "FM_HEADLESS_LAUNCH=1 claude -p did not arm the watcher"
+  expect_code 2 "$status" "FM_SUPERVISION_ACTOR=branch claude -p must reclaim stale lock and rewake: $out"
+  assert_present "$dir/state/arm-ran" "FM_SUPERVISION_ACTOR=branch claude -p did not arm the watcher"
   [ "$(cat "$dir/state/.lock")" != "$dead_pid" ] \
-    || fail "FM_HEADLESS_LAUNCH=1 claude -p did not reclaim the dead lock"
+    || fail "FM_SUPERVISION_ACTOR=branch claude -p did not reclaim the dead lock"
 
-  # Also check FM_SUPERVISION_ACTOR=branch on a fresh dead-lock home.
+  # Also check a bash-wrapped FM_SUPERVISION_ACTOR=branch claude -p on a fresh dead-lock home.
   dir=$(make_primary_dir "$TMP_ROOT/branch-print-stale")
   : > "$dir/state/task.meta"
   write_arm_fixture "$dir" actionable
@@ -2504,7 +2506,7 @@ JS
   status=0
   out=$(printf '%s\n' '{"session_id":"branch-1","hook_event_name":"Stop"}' \
     | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-        -u FM_HEADLESS_LAUNCH FM_SUPERVISION_ACTOR=branch \
+        FM_SUPERVISION_ACTOR=branch \
         FM_HOME="$dir" "$FAKE_CLAUDE" -p -c '"$FM_HOME/bin/fm-claude-stop-autoarm.sh"; rc=$?; :; exit "$rc"' 2>&1) || status=$?
   expect_code 2 "$status" "FM_SUPERVISION_ACTOR=branch claude -p must arm and rewake: $out"
   assert_present "$dir/state/arm-ran" "FM_SUPERVISION_ACTOR=branch claude -p did not arm the watcher"

@@ -1476,7 +1476,7 @@ run_hook_claude() {
   # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
   printf '{"stop_hook_active":%s,"session_id":"sess-claude-mode"}' "$stop_active" \
     | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-        -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+        -u FM_SUPERVISION_ACTOR \
         CLAUDECODE=1 FM_HOME="$home" FM_TEST_GUARD="$dir/bin/fm-turnend-guard.sh" \
         "$CLAUDE_GUARD_HARNESS" -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' 2>&1
 }
@@ -1678,7 +1678,7 @@ SH
         FM_TERMINAL_RELEASE="$release" \
         FM_TERMINAL_ONCE="$once" \
         env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-          -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+          -u FM_SUPERVISION_ACTOR \
           CLAUDECODE=1 FM_HOME="$dir" FM_TEST_GUARD="$dir/bin/fm-turnend-guard.sh" \
           "$CLAUDE_GUARD_HARNESS" -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
           > "$guard_out" 2>&1
@@ -2434,7 +2434,7 @@ test_hook_claude_mode_foreign_print_mode_stays_inert() {
   # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
   out=$(printf '{"stop_hook_active":false,"session_id":"foreign-print"}' \
     | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-        -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+        -u FM_SUPERVISION_ACTOR \
         CLAUDECODE=1 FM_HOME="$dir" FM_TEST_GUARD="$dir/bin/fm-turnend-guard.sh" \
         "$CLAUDE_GUARD_HARNESS" -p -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
         2>"$err_file") || status=$?
@@ -2443,6 +2443,7 @@ test_hook_claude_mode_foreign_print_mode_stays_inert() {
   assert_absent "$dir/state/.turnend-claude-blocks" "foreign claude -p mutated the turnend block budget"
   assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
     "foreign claude -p Stop guard did not explain why it stayed inert on stderr: $(cat "$err_file")"
+  assert_not_contains "$(cat "$err_file")" "FM_" "inert print-mode stderr note named a launch marker"
 
   # In a marked secondmate home with .fm-busy-stop, a foreign claude -p must
   # NOT flip the parent home's busy state on exit.
@@ -2461,24 +2462,24 @@ SH
   # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
   out=$(printf '{"stop_hook_active":false,"session_id":"foreign-print-sm"}' \
     | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-        -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+        -u FM_SUPERVISION_ACTOR \
         CLAUDECODE=1 FM_HOME="$sm_dir" FM_TEST_GUARD="$sm_dir/bin/fm-turnend-guard.sh" \
         "$CLAUDE_GUARD_HARNESS" -p -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
         2>"$err_file") || status=$?
   expect_code 0 "$status" "foreign claude -p Stop guard in secondmate home must exit 0"
   assert_absent "$busy_log" "foreign claude -p flipped the parent home's .fm-busy-stop state"
 
-  # Firstmate-launched FM_HEADLESS_LAUNCH=1 claude -p keeps the ordinary guard behavior.
+  # Firstmate-launched FM_SUPERVISION_ACTOR=branch claude -p keeps the ordinary guard behavior.
   status=0
   # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
   out=$(printf '{"stop_hook_active":false,"session_id":"marked-print"}' \
     | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-        -u FM_SUPERVISION_ACTOR FM_HEADLESS_LAUNCH=1 \
+        FM_SUPERVISION_ACTOR=branch \
         CLAUDECODE=1 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 FM_HOME="$dir" FM_TEST_GUARD="$dir/bin/fm-turnend-guard.sh" \
         "$CLAUDE_GUARD_HARNESS" -p -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
         2>&1) || status=$?
-  expect_code 2 "$status" "FM_HEADLESS_LAUNCH=1 claude -p must keep blocking when unhealthy"
-  assert_contains "$out" "TURN WOULD END BLIND" "FM_HEADLESS_LAUNCH=1 claude -p lost its blind-turn banner"
+  expect_code 2 "$status" "FM_SUPERVISION_ACTOR=branch claude -p must keep blocking when unhealthy"
+  assert_contains "$out" "TURN WOULD END BLIND" "FM_SUPERVISION_ACTOR=branch claude -p lost its blind-turn banner"
 
   pass "fm-turnend-guard --claude: foreign print-mode Claude stays inert without flipping parent busy state, while marked headless runs keep blocking"
 }

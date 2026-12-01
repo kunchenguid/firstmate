@@ -3851,7 +3851,6 @@ FM_CRASH_NORMAL_SLEEP=5            # seconds to wait after an isolated watcher c
 FM_LOG_MAX_BYTES=1048576           # daemon log size that triggers trimming
 FM_LOG_KEEP_LINES=2000             # daemon log lines kept when trimming
 # supervision host (bin/fm-supervision-host.sh); read only in a home that runs it
-FM_HEADLESS_LAUNCH=1                     # stamped by fm_supervision_engine_turn on every Firstmate-owned headless engine turn so print-mode Claude hooks stay active rather than standing down as a foreign headless session (docs/sessionstart-nudge.md "Foreign print-mode Claude sessions")
 FM_SUPERVISION_HOST_PARK_SECONDS=27000   # the host ends its park with a cycle-boundary wake after this long, under the Stop hook's 28800 s timeout
 FM_SUPERVISION_HOST_TURN_TIMEOUT=1200    # bound on one engine turn; a turn that hits it hands its wake to main
 FM_SUPERVISION_HOST_ROTATE_TURNS=20      # the engine conversation starts fresh after this many turns (and at every main session start)

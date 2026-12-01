@@ -93,7 +93,7 @@ fm_root_is_secondmate_home "$FM_ROOT" && exit 0
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh" || exit 0
 if fm_claude_foreign_headless_session; then
-  printf 'fm-stow-guard: staying inert for non-interactive Claude print-mode session (%s); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs\n' \
+  printf 'fm-stow-guard: staying inert for non-interactive Claude print-mode session (%s)\n' \
     "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
   exit 0
 fi

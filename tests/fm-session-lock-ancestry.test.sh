@@ -48,11 +48,10 @@ lib_eval() {  # <fakebin> <expression>
   [ -z "${FM_TEST_CLAUDE_PID:-}" ] || session_env+=("CLAUDE_PID=$FM_TEST_CLAUDE_PID")
   [ -z "${FM_TEST_ENTRYPOINT:-}" ] || session_env+=("CLAUDE_CODE_ENTRYPOINT=$FM_TEST_ENTRYPOINT")
   [ -z "${FM_TEST_ATTENDED:-}" ] || session_env+=("CLAUDE_CODE_SESSION_ATTENDED=$FM_TEST_ATTENDED")
-  [ -z "${FM_TEST_HEADLESS_LAUNCH:-}" ] || session_env+=("FM_HEADLESS_LAUNCH=$FM_TEST_HEADLESS_LAUNCH")
   [ -z "${FM_TEST_SUPERVISION_ACTOR:-}" ] || session_env+=("FM_SUPERVISION_ACTOR=$FM_TEST_SUPERVISION_ACTOR")
   env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
     -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-    -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    -u FM_SUPERVISION_ACTOR \
     ${session_env[@]+"${session_env[@]}"} \
     PATH="$fakebin:$PATH" bash -c "
     . \"\$0\"
@@ -1921,23 +1920,20 @@ SH
     fail "Windows interactive Claude (ATTENDED=1) was misclassified as print mode"
   fi
 
-  # Explicit Firstmate markers: FM_HEADLESS_LAUNCH=1 and FM_SUPERVISION_ACTOR=branch clear both signals.
-  if FM_TEST_HEADLESS_LAUNCH=1 lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
-    fail "FM_HEADLESS_LAUNCH=1 was treated as a foreign headless session (argv)"
-  fi
+  # The explicit Firstmate marker FM_SUPERVISION_ACTOR=branch clears both signals.
   if FM_TEST_SUPERVISION_ACTOR=branch lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
     fail "FM_SUPERVISION_ACTOR=branch was treated as a foreign headless session (argv)"
   fi
   if FM_TEST_700_ARGS='claude' FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-cli FM_TEST_ATTENDED=0 \
-    FM_TEST_HEADLESS_LAUNCH=1 lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
-    fail "FM_HEADLESS_LAUNCH=1 was treated as a foreign headless session (env)"
+    FM_TEST_SUPERVISION_ACTOR=branch lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
+    fail "FM_SUPERVISION_ACTOR=branch was treated as a foreign headless session (env)"
   fi
-  # Non-matching values (0 / main) must NOT grant Firstmate launch authority.
-  FM_TEST_HEADLESS_LAUNCH=0 FM_TEST_SUPERVISION_ACTOR=main \
+  # A non-branch actor must NOT grant Firstmate launch authority.
+  FM_TEST_SUPERVISION_ACTOR=main \
     lib_eval "$fakebin" 'fm_claude_foreign_headless_session' \
-    || fail "FM_HEADLESS_LAUNCH=0 with FM_SUPERVISION_ACTOR=main falsely cleared foreign print mode"
+    || fail "FM_SUPERVISION_ACTOR=main falsely cleared foreign print mode"
 
-  pass "session-lock: foreign Claude print mode is detected from argv or trusted env pair and cleared only by explicit Firstmate markers"
+  pass "session-lock: foreign Claude print mode is detected from argv or trusted env pair and cleared only by the explicit Firstmate marker"
 }
 
 test_version_named_session_is_identified_on_both_platforms

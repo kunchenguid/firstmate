@@ -253,7 +253,7 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
 # --- foreign headless Claude: never lock, arm, or park ----------------------
 if fm_claude_foreign_headless_session; then
-  printf 'fm-claude-stop-autoarm: staying inert for non-interactive Claude print-mode session (%s); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs\n' \
+  printf 'fm-claude-stop-autoarm: staying inert for non-interactive Claude print-mode session (%s)\n' \
     "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
   exit 0
 fi

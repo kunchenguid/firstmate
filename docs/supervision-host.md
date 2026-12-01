@@ -94,7 +94,6 @@ An attended turn queues nothing: its captain rows reach main through the host's 
 
 The host's engine runs with these settings:
 
-- `FM_HEADLESS_LAUNCH=1` (stamped by `fm_supervision_engine_turn` for every headless engine turn, including warm-cache compaction).
 - `FM_SUPERVISION_ACTOR=branch`.
 - The session-lock holder as `FM_LEASE_HOLDER_PID`.
 - The primary's harness pin.

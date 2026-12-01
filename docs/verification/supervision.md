@@ -214,12 +214,12 @@ The print-mode signals behind `fm_claude_foreign_headless_session` (`bin/fm-sess
 Against the updated tracked `.claude/settings.json` and `bin/` scripts in an isolated throwaway primary checkout on Claude Code 2.1.333:
 
 ```text
-foreign claude -p       -> lock absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (argv); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs"
-foreign piped claude    -> lock absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (env); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs"
-FM_HEADLESS_LAUNCH=1 -p -> lock acquired, rc=0, full digest emitted (13312 bytes), stderr empty
+foreign claude -p              -> lock absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (argv)"
+foreign piped claude           -> lock absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (env)"
+FM_SUPERVISION_ACTOR=branch -p -> lock acquired, rc=0, full digest emitted (13312 bytes), stderr empty
 ```
 
-Portable deterministic coverage lives in `tests/fm-session-lock-ancestry.test.sh`, `tests/fm-sessionstart-nudge.test.sh`, `tests/fm-claude-stop-autoarm.test.sh`, `tests/fm-turnend-guard.test.sh`, `tests/fm-stow-guard.test.sh`, and `tests/fm-supervision-host.test.sh`.
+Portable deterministic coverage lives in `tests/fm-session-lock-ancestry.test.sh`, `tests/fm-sessionstart-nudge.test.sh`, `tests/fm-claude-stop-autoarm.test.sh`, `tests/fm-turnend-guard.test.sh`, and `tests/fm-stow-guard.test.sh`.
 
 ### Per-task endpoint reads cannot truncate the digest
 

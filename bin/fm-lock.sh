@@ -76,7 +76,7 @@ if [ "${1:-}" = "status" ]; then
 fi
 
 if fm_claude_foreign_headless_session; then
-  echo "error: refusing session lock for non-interactive Claude print-mode session ($FM_CLAUDE_PRINT_MODE_SIGNAL); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs; operate read-only" >&2
+  echo "error: refusing session lock for non-interactive Claude print-mode session ($FM_CLAUDE_PRINT_MODE_SIGNAL); operate read-only" >&2
   exit 1
 fi
 

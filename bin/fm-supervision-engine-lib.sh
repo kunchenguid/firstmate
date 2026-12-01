@@ -24,10 +24,7 @@
 # ONE ENGINE TURN (fm_supervision_engine_turn). One prompt to one engine
 # conversation, bounded, from the tracked code root, with the environment the
 # caller exported (the host exports the branch actor, the lease holder pid,
-# the primary-harness pin, and the report-turn id) plus FM_HEADLESS_LAUNCH=1
-# stamped inside the launch subshell so every Firstmate-owned headless engine
-# turn (supervision-host branch/away turns and warm-cache compaction) is
-# explicitly distinguished from foreign print-mode Claude processes. The runner returns the
+# the primary-harness pin, and the report-turn id). The runner returns the
 # process exit status; the host separately requires a complete successful
 # result, a durable report, and acknowledgement before counting a wake handled.
 # The turn is bounded by fm_exec_timed
@@ -380,7 +377,6 @@ fm_supervision_engine_turn() {
   esac
   ledger=$(mktemp "$STATE/.supervision-host-descendants.XXXXXX") || return 127
   (
-    export FM_HEADLESS_LAUNCH=1
     cd "$FM_ROOT" || exit 127
     fm_exec_timed "$timeout" "$grace" "$bin" "${args[@]}"
   ) </dev/null >"$result" 2>"$errors" &

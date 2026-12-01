@@ -259,7 +259,7 @@ Print mode is detected from two signals through the existing harness ancestry an
 Both environment values are required because an interactive Claude session that inherits `CLAUDE_CODE_ENTRYPOINT=sdk-cli` keeps that entrypoint while overwriting `CLAUDE_CODE_SESSION_ATTENDED=1`, whereas print-mode and piped non-interactive Claude overwrite both to `sdk-cli` and `0`, and Claude Agent SDK sessions set `sdk-ts`.
 That second signal covers piped non-interactive `claude` without `-p`, prompt-before-`-p` launches, and Windows/Git Bash where `ps -W` omits argv.
 
-Firstmate's own headless launches opt in explicitly with `FM_HEADLESS_LAUNCH=1` (stamped by `fm_supervision_engine_turn` in `bin/fm-supervision-engine-lib.sh`, the single headless engine launch owner for supervision-host turns and warm-cache compaction) or `FM_SUPERVISION_ACTOR=branch`.
+`FM_SUPERVISION_ACTOR=branch` is the single explicit Firstmate launch marker: supervision-host branch and away turns already export it, and `fm_supervision_engine_turn` runs `claude -p --safe-mode`, which loads none of the home's hooks.
 In a primary home, an unmarked print-mode Claude session prints a short stderr note naming why it stayed inert, exits 0 on hooks (refuses with exit 1 on direct `bin/fm-lock.sh`), leaves `state/` uncreated on a fresh clone and `state/.lock` absent or unreclaimed, and neither arms supervision nor parks a supervision host.
 In an unmarked linked worktree or no-mistakes gate checkout it stays completely silent, like any other ineligible open.
 
@@ -428,7 +428,7 @@ It also proves the nudge wrapper's exact U+2063 `FIRSTMATE_OP:`-prefixed, `sessi
 It separately proves the run wrapper's silence for the gate environment and an unmarked linked worktree, including the internal Pi prerequisite's explicit silent stand-down.
 It proves the run wrapper creates a missing state directory on a fresh primary and delivers the full digest, while an unmarked linked worktree gets none.
 It proves a fresh primary whose state directory cannot be created reports that on one stderr line and stands down without a digest.
-It proves a foreign print-mode Claude session (`-p` or `--print` without a Firstmate launch marker) leaves `state/` uncreated on a fresh primary and `state/.lock` absent or unreclaimed with a short stderr note, a later interactive Claude session then locks normally, and a Firstmate-launched headless run with `FM_HEADLESS_LAUNCH=1` or `FM_SUPERVISION_ACTOR=branch` behaves as before, while `tests/fm-session-lock-ancestry.test.sh` pins the argv parser, trusted env-pair gates, Windows bridge, and markers directly.
+It proves a foreign print-mode Claude session (`-p` or `--print` without a Firstmate launch marker) leaves `state/` uncreated on a fresh primary and `state/.lock` absent or unreclaimed with a short stderr note, a later interactive Claude session then locks normally, and a Firstmate-launched headless run with `FM_SUPERVISION_ACTOR=branch` behaves as before, while `tests/fm-session-lock-ancestry.test.sh` pins the argv parser, trusted env-pair gates, Windows bridge, and markers directly.
 
 It proves the run wrapper's source routing end to end against a real `fm-session-start.sh`, including:
 

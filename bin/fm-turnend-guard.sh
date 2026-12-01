@@ -212,7 +212,7 @@ if [ "$CLAUDE_MODE" -eq 1 ]; then
   . "$SCRIPT_DIR/fm-session-lock-lib.sh"
   if fm_claude_foreign_headless_session; then
     SKIP_PARENT_BUSY_STOP=1
-    printf 'fm-turnend-guard: staying inert for non-interactive Claude print-mode session (%s); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs\n' \
+    printf 'fm-turnend-guard: staying inert for non-interactive Claude print-mode session (%s)\n' \
       "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
     allow_exit
   fi

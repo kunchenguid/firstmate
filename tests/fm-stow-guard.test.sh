@@ -29,7 +29,7 @@ invoke_guard() {
   : > "$ERR"
   env -u GROK_AGENT -u GROK_HOOK_EVENT -u GROK_HOOK_NAME -u GROK_SESSION_ID \
     -u GROK_WORKSPACE_ROOT -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT \
-    -u CLAUDE_CODE_SESSION_ATTENDED -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    -u CLAUDE_CODE_SESSION_ATTENDED -u FM_SUPERVISION_ACTOR \
     PATH="$BLIND_BIN:$PATH" \
     FM_ROOT_OVERRIDE="$root" FM_HOME="$root" \
     FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" \
@@ -378,7 +378,7 @@ test_foreign_print_mode_claude_is_inert() {
   # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
   payload | env -u GROK_AGENT -u GROK_HOOK_EVENT -u GROK_HOOK_NAME -u GROK_SESSION_ID \
     -u GROK_WORKSPACE_ROOT -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT \
-    -u CLAUDE_CODE_SESSION_ATTENDED -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    -u CLAUDE_CODE_SESSION_ATTENDED -u FM_SUPERVISION_ACTOR \
     FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" \
     FM_STATE_OVERRIDE="$CASE_STATE" FM_CONFIG_OVERRIDE="$CASE_CONFIG" GUARD="$GUARD" \
     "$claude_bash" -p -c '"$GUARD"; rc=$?; :; exit "$rc"' >"$OUT" 2>"$ERR" || rc=$?
@@ -387,6 +387,7 @@ test_foreign_print_mode_claude_is_inert() {
   [ ! -e "$CASE_STATE/.stow-guard.json" ] || fail "foreign claude -p wrote state/.stow-guard.json"
   assert_contains "$(cat "$ERR")" "non-interactive Claude print-mode" \
     "foreign claude -p stow guard did not explain why it stayed inert on stderr: $(cat "$ERR")"
+  assert_not_contains "$(cat "$ERR")" "FM_" "inert print-mode stderr note named a launch marker"
 
   # Marked firstmate headless run keeps working unchanged.
   rc=0
@@ -395,7 +396,7 @@ test_foreign_print_mode_claude_is_inert() {
   # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
   payload | env -u GROK_AGENT -u GROK_HOOK_EVENT -u GROK_HOOK_NAME -u GROK_SESSION_ID \
     -u GROK_WORKSPACE_ROOT -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT \
-    -u CLAUDE_CODE_SESSION_ATTENDED -u FM_SUPERVISION_ACTOR FM_HEADLESS_LAUNCH=1 \
+    -u CLAUDE_CODE_SESSION_ATTENDED FM_SUPERVISION_ACTOR=branch \
     FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" \
     FM_STATE_OVERRIDE="$CASE_STATE" FM_CONFIG_OVERRIDE="$CASE_CONFIG" GUARD="$GUARD" \
     "$claude_bash" -p -c '"$GUARD"; rc=$?; :; exit "$rc"' >"$OUT" 2>"$ERR" || rc=$?

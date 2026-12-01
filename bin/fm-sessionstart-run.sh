@@ -95,7 +95,7 @@ stand_down() {
 fm_is_gate_agent "$FM_ROOT" && stand_down
 if fm_primary_root_matches "$FM_ROOT" && fm_claude_foreign_headless_session; then
   [ -t 0 ] || cat >/dev/null 2>&1 || true
-  printf 'fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (%s); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs\n' \
+  printf 'fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (%s)\n' \
     "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
   stand_down
 fi
