@@ -24,6 +24,8 @@ set -u
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 
+fm_git_identity
+
 SPAWN="$ROOT/bin/fm-spawn.sh"
 TMP_ROOT=$(fm_test_tmproot fm-spawn-worktree-settle)
 
@@ -309,7 +311,8 @@ test_worker_scratch_collisions_refuse_launch() {
         mkdir "$WT_DIR/.fm-scratch"
         printf 'project content\n' > "$WT_DIR/.fm-scratch/keep.txt"
         git -C "$WT_DIR" add .fm-scratch/keep.txt
-        git -C "$WT_DIR" commit -qm 'track project content'
+        git -C "$WT_DIR" commit -qm 'track project content' \
+          || fail 'could not commit tracked scratch collision fixture'
         # Fresh spawn resets to origin/main. Put the collision on that
         # fixture base, not on a side branch the reset intentionally drops.
         git -C "$PROJ_DIR.origin.git" fetch -q "$WT_DIR" HEAD:refs/heads/main
@@ -354,7 +357,8 @@ test_gate_worktree_scratch_uses_tracked_exclusion() {
   fm_git_init_commit "$primary"
   cp "$ROOT/.gitignore" "$primary/.gitignore"
   git -C "$primary" add .gitignore
-  git -C "$primary" commit -qm 'ignore reserved scratch'
+  git -C "$primary" commit -qm 'ignore reserved scratch' \
+    || fail 'could not commit gate scratch exclusion fixture'
   printf '/.worker-only/\n' >> "$primary/.git/info/exclude"
   git clone -q --bare "$primary" "$case_dir/gate.git"
   git --git-dir="$case_dir/gate.git" worktree add -q "$gate" -b gate
