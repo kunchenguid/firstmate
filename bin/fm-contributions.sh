@@ -9,8 +9,8 @@
 #   fm-contributions.sh ack <task> <url> <event-token>
 #   fm-contributions.sh retire <task> <url> captain <reason>
 #   fm-contributions.sh arm [--if-owned]
-#   fm-contributions.sh owned
-#   fm-contributions.sh enroll <task> <pr-url>
+#   fm-contributions.sh owned [--include-issues]
+#   fm-contributions.sh enroll <task> <pr-or-issue-url>
 #
 # snapshot is read-only and never contacts a forge. Its input is the canonical
 # fleet snapshot's backlog/tasks pair; --all adds rows for supervisor inspection.
@@ -18,11 +18,11 @@
 # by a structured backlog row or a task's pr= are owned.
 # Previously observed or enrolled URLs remain in data/<task>/contributions.json
 # after endpoint teardown. Repository-wide PR discovery never establishes ownership.
-# enroll records one task's supported PR URL as an unobserved record, so a PR
-# the task opened is owned before any pr= exists; it changes nothing when the
+# enroll records one task's supported PR or issue URL as an unobserved record,
+# establishing ownership before a backlog link or pr= exists. It changes nothing when the
 # task already has a record for that URL and fails when that record is
 # retired, so a retirement is never undone by rediscovery.
-# owned prints the supported PR URLs this home owns as a JSON array of
+# owned prints the supported PR URLs (and issue URLs with --include-issues) as a JSON array of
 # {url,tasks,recorded,final}, where recorded names the tasks holding a durable
 # record for the URL and final means a saved observation is merged or closed.
 # It is read-only and never contacts a forge.
@@ -114,9 +114,10 @@
 # FM_CONTRIBUTIONS_READY_LABEL selects the equivalent triage label, default
 # ready-for-pr. Labels are matched case-insensitively and exactly.
 #
-# New maintainer comments/reviews (OWNER, MEMBER, COLLABORATOR, excluding the
-# contribution author) and issue transitions to ready-for-pr persist as pending
-# before any wake. On a PR, comments, reviews and inline review comments whose
+# New maintainer comments/reviews on PRs (OWNER, MEMBER, COLLABORATOR, excluding
+# the PR author), issue comments from accounts other than the authenticated GitHub
+# account, and issue transitions to ready-for-pr persist as pending before any wake.
+# On a PR, comments, reviews and inline review comments whose
 # author login is listed in the effective config/contribution-review-bots (one
 # exact login per line; blank and # lines ignored) are admitted too, marked
 # review_bot:true. Review-bot watching is opt-in: an absent or empty file admits
@@ -519,15 +520,22 @@ observe() { # canonical GitHub URL -> normalized JSON
     FORGE_ERR="$TMP/comments.err" forge api "repos/$part/issues/$number/comments?per_page=100" --paginate --slurp > "$TMP/comments.json" &
     local comments_pid=$!
     FORGE_ERR="$TMP/issue-events.err" forge api "repos/$part/issues/$number/events?per_page=100" --paginate --slurp > "$TMP/issue-events.json" &
-    local events_pid=$!
-    wait_forges "$comments_pid" "$events_pid" || return 1
+    local -a issue_reads=("$comments_pid" "$!")
+    if [ ! -s "$TMP/viewer.json" ]; then
+      FORGE_ERR="$TMP/viewer.err" forge api user > "$TMP/viewer.json" &
+      issue_reads+=("$!")
+    fi
+    wait_forges "${issue_reads[@]}" || return 1
+    local viewer
+    viewer=$(jq -er '.login | strings | select(length > 0) | ascii_downcase' "$TMP/viewer.json") \
+      || unobserved 'authenticated user read named no login' || return 1
     jq -e 'type == "array" and all(.[]; type == "array")' "$TMP/comments.json" >/dev/null \
       || unobserved 'comment pages returned an unexpected shape' || return 1
-    jq -n --slurpfile timeline "$TMP/issue-events.json" --arg label "$label" --slurpfile core "$TMP/core.json" --slurpfile comments "$TMP/comments.json" '
+    jq -n --slurpfile timeline "$TMP/issue-events.json" --arg label "$label" --arg viewer "$viewer" --slurpfile core "$TMP/core.json" --slurpfile comments "$TMP/comments.json" '
       $core[0] as $c | {state:$c.state,head:null,
         ready:any($c.labels[]; (.name | ascii_downcase) == ($label | ascii_downcase)),
         checks:[],reviews:[],events:($comments[0] | add // []
-          | map(select(.user.login != $c.user.login and (.author_association | IN("OWNER","MEMBER","COLLABORATOR")))
+          | map(select((.user.login | strings | ascii_downcase) != $viewer)
             | {token:("comment:" + (.id|tostring) + ":" + (.updated_at // "")),type:"comment",source:.html_url,
                head:null,author:.user.login,body:(.body // "" | .[:500])})
           + [$timeline[0][] | .[] | select(.event == "labeled" and (.label.name | ascii_downcase) == ($label | ascii_downcase))
@@ -638,7 +646,7 @@ clear_unsupported_errors() {
 }
 
 poll() {
-  local task url old kind error observed why unreported=$'\n'
+  local task url old error observed why unreported=$'\n'
   local -a row
   acquire
   get_input
@@ -704,13 +712,12 @@ poll() {
         .error == null)' "${row[@]:1}" >/dev/null; then
       printf 'contributions: observation unavailable for %s - %s\n' "$url" "$why"
     fi
-    case "$url" in */issues/*) kind=issue ;; *) kind="pr" ;; esac
     for task in "${row[@]:1}"; do
       fm_pr_task_id_valid "$task" || { printf 'contributions: invalid durable task id\n'; continue; }
       old="$TMP/old.json"
-      jq -n --slurpfile saved "$TMP/saved.json" --arg task "$task" --arg url "$url" --arg kind "$kind" '
+      jq_lib -n --slurpfile saved "$TMP/saved.json" --arg task "$task" --arg url "$url" '
         ([$saved[0][] | select(.task == $task) | .records[] | select(.url == $url)] | first)
-        // {url:$url,kind:$kind,checked_at:null,observation:null,verdict:null,seen:[],pending:[],notified:[]}' > "$old"
+        // ($url | unobserved_record)' > "$old"
       if [ "$observed" -eq 0 ]; then
         jq_lib -n --arg now "$NOW" --argjson epoch "$EPOCH" --argjson reply_age "$REPLY_AGE" --argjson track "$TRACK_THREADS" \
           --slurpfile old "$old" --slurpfile observation "$TMP/observation.json" '
@@ -789,25 +796,25 @@ case "${1:-}" in
   owned)
     get_input; read_saved
     [ "$ERRORS" -eq 0 ] || fail "$ERRORS unreadable contribution record(s); ownership is unverified"
-    jq_lib -n --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" '
+    jq_lib -n --arg mode "${2:-}" --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" '
       [$saved[0][] | .records[] | select(.error == null and (.observation.state | IN("merged","closed"))) | .url] as $final
-      | known($input[0];$saved[0]) | map(select((.url | supported_url) and (.url | contains("/pull/"))))
+      | known($input[0];$saved[0]) | map(select(.url | supported_url and ($mode == "--include-issues" or contribution_kind == "pr")))
       | group_by(.url) | map(.[0].url as $url | {url:$url,tasks:(map(.task) | unique),
         recorded:([$saved[0][] | select(any(.records[]; .url == $url)) | .task] | unique),final:($url | IN($final[]))})'
     ;;
   enroll)
-    [ "$#" -eq 3 ] || fail 'enroll needs a task and a PR URL'
+    [ "$#" -eq 3 ] || fail 'enroll needs a task and a PR or issue URL'
     task=$2; url=$3
     fm_pr_task_id_valid "$task" || fail 'invalid contribution task'
-    jq_lib -ne --arg url "$url" '$url | supported_url and contains("/pull/")' >/dev/null \
-      || fail 'enroll needs a canonical github.com PR URL'
+    jq_lib -ne --arg url "$url" '$url | supported_url' >/dev/null \
+      || fail 'enroll needs a canonical github.com PR or issue URL'
     acquire; read_saved
     [ "$ERRORS" -eq 0 ] || fail "$ERRORS unreadable contribution record(s); enrollment is unverified"
     if jq -e --arg task "$task" --arg url "$url" 'any(.[] | select(.task == $task) | .records[]; .url == $url and .retired != null)' "$TMP/saved.json" >/dev/null; then
       fail 'contribution is retired for this task; enrollment refused'
     fi
     if ! jq -e --arg task "$task" --arg url "$url" 'any(.[] | select(.task == $task) | .records[]; .url == $url)' "$TMP/saved.json" >/dev/null; then
-      jq -n --arg url "$url" '{url:$url,kind:"pr",checked_at:null,error:null,observation:null,verdict:null,seen:[],pending:[],notified:[]}' > "$TMP/row.json"
+      jq_lib -n --arg url "$url" '$url | unobserved_record' > "$TMP/row.json"
       write_record "$task" "$TMP/row.json"
     fi
     ;;
