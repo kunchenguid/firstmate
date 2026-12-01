@@ -17,7 +17,8 @@
 #       language-server address and CSRF token only to tool commands (never to
 #       hooks), so this records them for this conversation in
 #       state/.agy-rewake-channel (mode 0600) after verifying that this session
-#       holds the home's session lock.
+#       holds the home's session lock, together with a fresh random
+#       delegate_secret that binds host-mode ownership to this registration.
 #   fm-agy-rewake.sh ensure <conversation-id>
 #       Called by the Stop hook. Exit 0 when a matching channel exists and one
 #       rewaker for this lock owner and conversation is running (starting it
@@ -40,9 +41,9 @@
 # appends a durable `check` wake (`agy-rewake-delivery`), writes a one-shot
 # notice in state/.agy-rewake-delivery-failed for the next Stop hook, and clears
 # the channel and ask marker so the next Stop prompts re-registration. In host
-# mode the supervision host receives the verified lock owner
-# (fm_session_lock_agy_delegate), because this detached rewaker runs outside
-# agy's process ancestry.
+# mode the supervision host receives the verified lock owner and, on file
+# descriptor 8, the channel's delegate_secret (fm_session_lock_agy_delegate),
+# because this detached rewaker runs outside agy's process ancestry.
 # Opt in per home with config/agy-async; without it the Stop hook keeps the
 # synchronous park.
 set -u
@@ -107,7 +108,7 @@ valid_id() {
 cmd_register() {
   local conv=${ANTIGRAVITY_CONVERSATION_ID:-} addr=${ANTIGRAVITY_LS_ADDRESS:-}
   local token=${ANTIGRAVITY_CSRF_TOKEN:-} exe=${ANTIGRAVITY_AGENTAPI_EXE:-}
-  local lock_pid tmp
+  local lock_pid tmp secret
   if [ -z "$conv" ] || [ -z "$addr" ] || [ -z "$token" ]; then
     echo "agy rewake: not registered - run this from an Antigravity tool command in the primary session" >&2
     return 1
@@ -121,6 +122,8 @@ cmd_register() {
     return 1
   fi
   lock_pid=$(lock_pid_now)
+  secret=$(LC_ALL=C od -An -v -tx1 -N 32 /dev/urandom 2>/dev/null | tr -d ' \n')
+  [ "${#secret}" -eq 64 ] || { echo "agy rewake: not registered - could not create a delegate secret" >&2; return 1; }
   tmp=$(umask 077; mktemp "$STATE/.agy-rewake-channel.XXXXXX") || return 1
   {
     printf 'conversation=%s\n' "$conv"
@@ -128,6 +131,7 @@ cmd_register() {
     printf 'address=%s\n' "$addr"
     printf 'token=%s\n' "$token"
     printf 'exe=%s\n' "$exe"
+    printf 'delegate_secret=%s\n' "$secret"
   } >"$tmp" || { rm -f "$tmp"; return 1; }
   chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$CHANNEL" || { rm -f "$tmp"; return 1; }
@@ -144,7 +148,8 @@ channel_matches() {  # <conversation-id>
   [ "$(channel_get lock_pid 2>/dev/null)" = "$(lock_pid_now)" ] || return 1
   exe=$(channel_get exe 2>/dev/null) || return 1
   [ -x "$exe" ] || return 1
-  [ -n "$(channel_get address 2>/dev/null)" ] && [ -n "$(channel_get token 2>/dev/null)" ]
+  [ -n "$(channel_get address 2>/dev/null)" ] && [ -n "$(channel_get token 2>/dev/null)" ] \
+    && [ -n "$(channel_get delegate_secret 2>/dev/null)" ]
 }
 
 rewaker_running() {  # <lock-pid> <conversation-id>
@@ -291,7 +296,7 @@ deliver() {  # <text>
 }
 
 cmd_run() {
-  local actionable_re out wake fails=0 host_mode=0 rc
+  local actionable_re out wake fails=0 host_mode=0 rc secret
   RUN_LOCK_PID=${1:-}
   RUN_CONV=${2:-}
   valid_id "$RUN_CONV" || exit 2
@@ -312,9 +317,10 @@ cmd_run() {
   while still_ours; do
     ARM_OUT=$(mktemp "$STATE/.agy-rewake-output.XXXXXX") || exit 1
     if [ "$host_mode" -eq 1 ]; then
+      secret=$(channel_get delegate_secret 2>/dev/null) || secret=
       FM_SUPERVISION_HOST_PRIMARY=agy FM_AGY_SESSION_OWNER_PID="$RUN_LOCK_PID" \
         FM_AGY_SESSION_OWNER_IDENTITY="$RUN_LOCK_IDENTITY" \
-        "$SCRIPT_DIR/fm-supervision-host.sh" park >"$ARM_OUT" 2>&1 &
+        "$SCRIPT_DIR/fm-supervision-host.sh" park 8<<<"$secret" >"$ARM_OUT" 2>&1 &
     else
       "$SCRIPT_DIR/fm-watch-arm.sh" >"$ARM_OUT" 2>&1 &
     fi

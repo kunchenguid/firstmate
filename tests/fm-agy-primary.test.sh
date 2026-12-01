@@ -666,6 +666,7 @@ test_turnend_guard_agy_async_rewake_host_mode() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
+fm_session_lock_agy_delegate_adopt
 [ "${FM_SUPERVISION_HOST_PRIMARY:-}" = agy ] || exit 1
 close=$("$SCRIPT_DIR/fm-watch-arm.sh")
 if ! fm_session_lock_owned_by_self "$FM_HOME/state"; then
@@ -693,6 +694,56 @@ SH
   assert_contains "$out" "stood down" "host mode: a live non-agy lock owner must not own supervision through the agy identity"
   [ ! -e "$dir/state/host-ran" ] || fail "host mode: a non-agy owner identity reached the watcher"
   pass "fm-turnend-guard-agy: host-mode async rewake keeps supervision with the verified agy owner"
+}
+
+# The host-mode delegate is reachable only in a config/agy-async home and only
+# with the registration's delegate secret on fd 8. The lock owner below is a
+# live process named agy whose pid and identity any local process can read, so
+# the positive control proves those values alone are what the refusals withhold.
+agy_delegate_owned() {  # <dir> <owner-pid> <identity> [env...]; fd 8 passes through
+  local dir=$1 owner=$2 identity=$3
+  shift 3
+  env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u CURSOR_AGENT -u CURSOR_INVOKED_AS \
+    -u GEMINI_CLI -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u PI_CODING_AGENT -u FM_PI_HARNESS \
+    -u FM_OMP_HARNESS -u GROK_AGENT -u FM_CONFIG_OVERRIDE -u FM_STATE_OVERRIDE \
+    FM_HOME="$dir" FM_AGY_SESSION_OWNER_PID="$owner" FM_AGY_SESSION_OWNER_IDENTITY="$identity" "$@" \
+    bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-session-lock-lib.sh"
+      fm_session_lock_agy_delegate_adopt
+      fm_session_lock_owned_by_self "$1/state"' _ "$dir"
+}
+
+test_session_lock_agy_delegate_requires_secret_and_opt_in() {
+  local dir owner identity secret=0123456789abcdef0123456789abcdef i
+  dir=$(make_primary_dir "$TMP_ROOT/agy-delegate")
+  "$FAKE_AGY" -c 'exec sleep 60' &
+  owner=$!
+  for i in $(seq 1 50); do
+    bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-session-lock-lib.sh"; fm_harness_pid_alive "$2"' _ "$ROOT" "$owner" && break
+    sleep 0.1
+  done
+  identity=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2"' _ "$ROOT" "$owner")
+  [ -n "$identity" ] || fail "agy delegate: could not read the fixture owner identity"
+  printf '%s\n' "$owner" > "$dir/state/.lock"
+  (umask 077; printf 'conversation=c-1\nlock_pid=%s\ndelegate_secret=%s\n' "$owner" "$secret" > "$dir/state/.agy-rewake-channel")
+  : > "$dir/config/agy-async"
+
+  agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"$secret" \
+    || fail "agy delegate: the registration secret on fd 8 must delegate ownership in a config/agy-async home"
+  if agy_delegate_owned "$dir" "$owner" "$identity" </dev/null; then
+    fail "agy delegate: the discoverable owner pid and identity without the secret must be refused"
+  fi
+  if agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"not-the-secret"; then
+    fail "agy delegate: a wrong secret must be refused"
+  fi
+  if agy_delegate_owned "$dir" "$owner" "$identity" FM_AGY_DELEGATE_SECRET="$secret" </dev/null; then
+    fail "agy delegate: a secret preset in the environment must be ignored"
+  fi
+  rm -f "$dir/config/agy-async"
+  if agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"$secret"; then
+    fail "agy delegate: without config/agy-async the delegation must not exist, even with the secret"
+  fi
+  kill "$owner" 2>/dev/null; wait "$owner" 2>/dev/null
+  pass "session-lock: agy host delegate requires config/agy-async and the registration secret, never the discoverable owner pid and identity alone"
 }
 
 test_turnend_guard_agy_bounded_repair_nag() {
@@ -873,6 +924,7 @@ fm_test_run \
   test_turnend_guard_agy_async_rewake \
   test_turnend_guard_agy_async_rewake_delivery_retry_and_exhaustion \
   test_turnend_guard_agy_async_rewake_host_mode \
+  test_session_lock_agy_delegate_requires_secret_and_opt_in \
   test_turnend_guard_agy_bounded_repair_nag \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \
