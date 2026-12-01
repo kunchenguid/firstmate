@@ -12,6 +12,9 @@ orca_vm_require_host
 orca_vm_assert_result_schema
 
 source_name="$(orca_vm_json_value snapshotId)"
+auth_source="$(orca_vm_json_value authSourceSnapshotId)"
+base_name="$(orca_vm_value ORCA_MULTIPASS_BASE_NAME baseName orca-firstmate-base)"
+auth_name="$(orca_vm_value ORCA_MULTIPASS_AUTH_NAME authName "${base_name}-auth")"
 push_url="$(orca_vm_value ORCA_MULTIPASS_REPO_URL repoUrl https://github.com/Lakescape/firstmate.git)"
 project_root="$(orca_vm_value ORCA_MULTIPASS_PROJECT_ROOT projectRoot /home/ubuntu/firstmate)"
 port="$(orca_vm_value ORCA_MULTIPASS_PORT port 7331)"
@@ -23,11 +26,11 @@ name="$(orca_vm_name "${ORCA_VM_INSTANCE_ID:-}")"
 repo_url="${ORCA_REPO_URL:-}"
 [ -n "$repo_url" ] || repo_url="$push_url"
 repo_ref="${ORCA_REPO_REF:-}"
-[ -n "$repo_ref" ] || repo_ref="$(orca_vm_json_value repoRef)"
+[ -n "$repo_ref" ] || repo_ref="$(orca_vm_value ORCA_MULTIPASS_REPO_REF repoRef)"
 repo_branch="${ORCA_REPO_BRANCH:-$repo_ref}"
 repo_head="${ORCA_REPO_REF_HEAD:-}"
 
-if [ -z "$source_name" ] || ! orca_vm_exists "$source_name"; then
+if [ -z "$source_name" ] || [ "$source_name" != "$auth_name" ] || [ -z "$auth_source" ] || ! orca_vm_exists "$source_name"; then
   printf 'No authenticated Multipass template exists; run scripts/orca-vm/multipass-base-snapshot.sh and then multipass-base-auth.sh.\n' >&2
   exit 1
 fi
@@ -101,6 +104,11 @@ orca_vm_with_git_askpass "$name" "$remote_command" "$token" >&2
 multipass transfer "$ROOT/scripts/setup.sh" "$name:/tmp/orca-setup.sh" >&2
 remote_setup="$(printf 'project_root=%q bash -c %q' "$project_root" 'chmod 755 /tmp/orca-setup.sh && exec bash /tmp/orca-setup.sh "$project_root"')"
 multipass exec "$name" -- bash -lc "$remote_setup" >&2
+
+if ! multipass exec "$name" -- bash -lc 'export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"; claude auth status >/dev/null 2>&1'; then
+  printf 'Claude is not authenticated in %s; re-run scripts/orca-vm/multipass-base-auth.sh.\n' "$name" >&2
+  exit 1
+fi
 
 orca_vm_start_server "$name" "$project_root" "$port" "$token"
 trap - EXIT
