@@ -505,6 +505,44 @@ test_turnend_guard_agy_yields_on_pending_task_inbox() {
   pass "fm-turnend-guard-agy: yields {} on pending FM_TASK_INBOX records before and during park"
 }
 
+test_turnend_guard_agy_inbox_yield_is_once_per_record() {
+  local dir inbox payload out
+  payload='{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+  dir=$(make_primary_dir "$TMP_ROOT/stop-inbox-once")
+  inbox="$dir/state/parent-route/sm1.inbox"
+  mkdir -p "$inbox/handled"
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" actionable
+
+  printf 'schema=fm-task-inbox.v1\n--\nunacknowledged\n' > "$inbox/001.msg"
+  out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
+  assert_equals "{}" "$out" "a new task-inbox record must yield {} once"
+  [ ! -e "$dir/state/arm-ran" ] || fail "the first yield for a record must not start an arm"
+
+  out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
+  assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" \
+    "an already-yielded unacknowledged record must not keep the hook from parking"
+  [ -e "$dir/state/arm-ran" ] || fail "the Stop after a yielded record must park on the arm"
+  rm -f "$dir/state/arm-ran"
+
+  printf 'schema=fm-task-inbox.v1\n--\nlater steer\n' > "$inbox/002.msg"
+  out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
+  assert_equals "{}" "$out" "a record arriving after an earlier yield must still yield {} once"
+  [ ! -e "$dir/state/arm-ran" ] || fail "the yield for a later record must not start an arm"
+
+  out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
+  assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" \
+    "every pending record already yielded for must park normally"
+  rm -f "$dir/state/arm-ran"
+
+  mv "$inbox/001.msg" "$inbox/002.msg" "$inbox/handled/"
+  out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
+  assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" \
+    "an empty inbox must park normally"
+  [ ! -e "$dir/state/.agy-inbox-yielded" ] || fail "handled records must be pruned from the yield marker"
+  pass "fm-turnend-guard-agy: each pending FM_TASK_INBOX record yields at most once"
+}
+
 test_turnend_guard_agy_bounded_repair_nag() {
   local dir payload out decision i
   dir=$(make_primary_dir "$TMP_ROOT/stop-nag")
@@ -675,6 +713,7 @@ fm_test_run \
   test_turnend_guard_agy_loop_ceiling \
   test_turnend_guard_agy_supersession \
   test_turnend_guard_agy_yields_on_pending_task_inbox \
+  test_turnend_guard_agy_inbox_yield_is_once_per_record \
   test_turnend_guard_agy_bounded_repair_nag \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \
