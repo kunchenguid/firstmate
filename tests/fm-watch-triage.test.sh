@@ -1232,9 +1232,11 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced() {
   printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
 
+  # A generous dedupe window: watcher startup plus the first poll must never
+  # outlive it on a slow runner, or correct code would queue a reminder here.
   export FM_FAKE_CREW_STATE='state: blocked · source: status-log · needs-decision: pick alpha or beta'
   export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture"
-  export FM_STALE_ESCALATE_SECS=5
+  export FM_STALE_ESCALATE_SECS=300
   watch_bg "$state" "$fakebin" "$out"
   pid=$!
   wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "watcher exited for an already-surfaced captain-relevant status: $(cat "$out")"; }
@@ -1247,7 +1249,7 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced() {
 
   # Past the bounded window the same status is a reminder again, even without a
   # new line: a stale pane is never muted permanently by one delivery.
-  set_mtime "$(( $(date +%s) - 20 ))" "$state/.hb-surfaced-termsurf"
+  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-surfaced-termsurf"
   printf 'idle screen, reminder viewport\n' > "$capture"
   printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1292,9 +1294,11 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task()
   printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
 
+  # A generous dedupe window: watcher startup plus the first poll must never
+  # outlive it on a slow runner, or correct code would queue a reminder here.
   export FM_FAKE_CREW_STATE='state: blocked · source: status-log · needs-decision: pick alpha or beta'
   export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture"
-  export FM_STALE_ESCALATE_SECS=5
+  export FM_STALE_ESCALATE_SECS=300
   watch_bg "$state" "$fakebin" "$out"
   pid=$!
   wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "watcher exited for an already-surfaced dotted-task status: $(cat "$out")"; }
@@ -1307,7 +1311,7 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task()
 
   # Past the bounded window the same delivery reminds again through the
   # normalized marker; a dotted task is never muted permanently either.
-  set_mtime "$(( $(date +%s) - 20 ))" "$state/.hb-surfaced-a_b"
+  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-surfaced-a_b"
   printf 'idle screen, reminder viewport\n' > "$capture"
   printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
