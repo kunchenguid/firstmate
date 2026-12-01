@@ -56,7 +56,8 @@ Four exclusions keep the shape test from producing false positives.
   So it is not the "work, agent, schedule, or isolated workspace that firstmate would not know about" the guard exists to stop, and the stem match on `task` is a false positive rather than a policy.
   The cost of the false positive was concrete: the primary could not track its own plan, and the deny text told it to run `bin/fm-brief.sh` and `bin/fm-spawn.sh` to create a todo entry.
 - In `--claude` mode, a stdin call to `Agent` may use two read-only helpers. `Explore` searches project files and `web-fetch` reads web pages.
-  The hook matches `tool_input.subagent_type` exactly, including case. Other types (including `general-purpose`), missing types, and name-only `--tool Agent` calls are denied in a primary home.
+  The hook matches the declared `tool_input.subagent_type` name exactly, including case; it does not inspect agent definitions.
+  A call that sets `tool_input.isolation` (such as `worktree` or `remote`) stays denied, because it would create a workspace or remote agent firstmate would not know about. Other types (including `general-purpose`), missing types, and name-only `--tool Agent` calls are denied in a primary home.
 
 The observe-only and plan-only lists match the whole normalized tool name. `TaskCreateAgent` and `RemoteTaskCreate` stay denied.
 Folding the two lists together would be the drift risk, because the observe-or-stop rationale is not true of a tool that writes.
@@ -360,7 +361,7 @@ The live consequence is confirmed by the shipped-guard result above: Claude hono
 
 `tests/fm-subagent-pretool-check.test.sh` owns the acceptance matrix and is registered in the `pure-contract-unit` family in `bin/fm-test-run.sh`.
 It covers the tracked Claude settings boundary that forbids a `permissions` key; the match-all Claude hook registration; denial of every work-creating delegation tool by shape; denial of hypothetical future tool names that appear on no list; the observe-or-stop, plan-only, and MCP exclusions; the exactness of the plan-only exclusion against six near-miss names a substring or shorter-stem widening would release; the scout-present and scout-absent message variants; the escape hatch including its fail-closed values; inertness in a linked task worktree and in a non-firstmate repo; in-scope enforcement for a marked secondmate home; both stdin transports; the raw stdin fast path and a generated-name equivalence check against a reference model; the empty-stdout requirement; fail-open transport behavior; and the preserved `Bash` seatbelts and `Stop` guard.
-It also covers the read-only Claude Agent subtype exception when the home opts in, including exact matching, continued denial of isolated calls and other types, and denial when the opt-in flag is absent.
+It also covers the read-only Claude Agent subtype exception when the home opts in, including exact matching, continued denial of isolated (`worktree` or `remote`) calls and other types, and denial when the opt-in flag is absent.
 
 Run:
 
