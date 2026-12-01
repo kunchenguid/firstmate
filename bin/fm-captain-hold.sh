@@ -22,7 +22,8 @@
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD]
-#   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
+#   fm-captain-hold.sh answer <task-id> --decision-file <path> (--starts <work-task-id> | --no-work <reason>)
+#   fm-captain-hold.sh answer <task-id> --decision-file <path> --release
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
@@ -75,8 +76,20 @@
 # before anything is written, so an unattended supervisor cannot free held work
 # with its own words and then steer it; the captain releases the hold in an
 # attended session. A closing answer without `--release` is not gated by
-# posture. An exact retry also completes unfinished ordering normalization and
-# is idempotent only when its requested close mode matches the newest record;
+# posture.
+# A closing answer (no `--release`) must name the work the answer starts:
+# exactly one of `--starts <work-task-id>` (an open, not-done item in this
+# home's backlog, other than the call being closed) or `--no-work <reason>`.
+# Without one it is refused before anything is written, so an approval can
+# never close its call while the work it approved is left unfiled. The choice
+# is recorded on the resolution as a `Starts: <id>` or `No work: <reason>`
+# line beside the digest, outside the captain's quoted words. `--release`
+# needs neither, because the held item itself continues as the work. The
+# keyed-answer intake (`answers`) and the legacy `fm-decision-hold.sh resolve`
+# shim reach this path through the internal FM_CAPTAIN_HOLD_INTAKE marker and
+# are not gated here; they are the only callers that may set it.
+# An exact retry also completes unfinished ordering normalization and
+# is idempotent when its close mode and recorded work match the newest record;
 # a changed decision or a mode mismatch is rejected.
 # A re-held task may record a new answer on top. On a task already closed outside this script,
 # `answer` records the missing resolution block (the old `repair` path) only
@@ -90,9 +103,8 @@
 # "A keyed answer resolves its matching captain-held task" is a single
 # capability, owned here and nowhere else. `answers` reads
 # `<task-id>\t<answer>\t<label>[\t<mode>]` lines on stdin and resolves each named
-# task through the very same `answer` path above, so every guard applies
-# identically no matter which channel the answer arrived on. The key IS the
-# task id - no identity arithmetic. With config/hold-answer-words present, an
+# task through the same answer path, with the keyed-input exception above.
+# The key is the task id. With config/hold-answer-words present, an
 # answer that is only an option selection (surrounding blanks ignored) needs
 # the label carrying the option words as the captain saw them; a missing or
 # blank label reports the row `skipped:` and
@@ -595,14 +607,15 @@ closed_answer_replay_mode_compatible() {  # <mode> <task-body>
 # The record's label is what keeps an evidence-backed reconciliation from
 # reading as the captain's own words. Reconciliation modes carry evidence;
 # answer modes carry what the captain said.
-resolution_block() {  # <mode>
-  local label='Captain decision:'
+resolution_block() {  # <mode> [work-line]
+  local label='Captain decision:' work=${2:-}
   local selected='' lines
   case "$1" in
     reconciled|forge-closed|forge-released) label='Reconciliation evidence:' ;;
   esac
-  printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n\n%s\n%s\n' \
-    "$DECISION_DIGEST" "$1" "$label" "$DECISION_TEXT"
+  printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n' "$DECISION_DIGEST" "$1"
+  [ -z "$work" ] || printf '%s\n' "$work"
+  printf '\n%s\n%s\n' "$label" "$DECISION_TEXT"
   [ -f "$CONFIG/hold-answer-words" ] || return 0
   case "$1" in
     reconciled|forge-closed|forge-released) return 0 ;;
@@ -1284,9 +1297,9 @@ command_hold() {
 # Record a resolution block beneath any leading active hold-set stamp,
 # preserving the previous body below it and archiving the pristine original.
 # Successful closure removes the stamp to restore resolution-first ordering.
-write_resolution_record() {  # <task-id> <mode> <shown-body>
+write_resolution_record() {  # <task-id> <mode> <shown-body> [work-line]
   local id=$1 mode=$2 body=$3 new_body tmp hold_set
-  new_body=$(resolution_block "$mode")
+  new_body=$(resolution_block "$mode" "${4:-}")
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
   hold_set=$(body_hold_set_timestamp "$body")
@@ -1387,19 +1400,48 @@ remove_interrupted_answer_stamp() {  # <task-id>
   rm -f -- "$tmp"
 }
 
+ANSWER_WORK_REQUIRED='a closing answer must name the work it starts: pass --starts <work-task-id> or --no-work <reason> (or --release when this held item is itself the work)'
+
+check_answer_starts() {  # <canonical answered-task-id> <starts-task-id>
+  local id=$1 starts=$2 show
+  task_show_or_fail "$starts" "--starts $starts names no work item in this home's configured backlog (data directory $DATA); file the work first"
+  [ "$(show_field_value "$show" id)" != "$id" ] \
+    || fail "--starts $starts names the call being closed; use --release when this held item is itself the work"
+  [ "$(show_field "$show" state)" != "done" ] \
+    || fail "--starts $starts is already done; name the open work this answer starts"
+}
+
 command_answer() {
   local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence
+  local starts='' reason work_line='' recorded_work
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --decision-file) shift; decision_file=${1:-} ;;
       --release) release=1 ;;
+      --starts|--no-work)
+        [ -z "$work_line" ] || fail "pass only one of --starts or --no-work"
+        if [ "$1" = --starts ]; then
+          starts=${2:-}
+          validate_slug starts "$starts"
+          work_line="Starts: $starts"
+        else
+          reason=$(printf '%s' "${2:-}" | tr '\n\r\t' '   ' | sed 's/^ *//; s/ *$//')
+          ! is_blank "$reason" || fail "--no-work needs a non-empty reason"
+          work_line="No work: $reason"
+        fi
+        shift ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
+  [ "$release" = 0 ] || [ -z "$work_line" ] || fail "--starts and --no-work apply only to closing answers"
+  case "${FM_CAPTAIN_HOLD_INTAKE:-}" in
+    keyed-answers|legacy-routed) ;;
+    *) [ "$release" = 1 ] || [ -n "$work_line" ] || fail "$ANSWER_WORK_REQUIRED" ;;
+  esac
   if [ "$release" = 1 ] && ! release_attended; then
     fail "task $id stays held: $RELEASE_AWAY_REASON"
   fi
@@ -1415,6 +1457,18 @@ command_answer() {
   state=$(show_field "$show" state)
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
+  if [ -n "$work_line" ]; then
+    recorded_work=''
+    if body_has_resolution_record "$body" && [ "$(recorded_decision_digest "$body")" = "$DECISION_DIGEST" ]; then
+      # Read only the newest header. The quoted answer may contain arbitrary lines.
+      recorded_work=$(decode_shown_value "$body" | awk '/^Resolution mode: / { getline; if (/^(Starts|No work): /) print; exit }')
+    fi
+    if [ -n "$recorded_work" ]; then
+      [ "$recorded_work" = "$work_line" ] || fail "task $id records different follow-up work for this answer"
+    elif [ -n "$starts" ]; then
+      check_answer_starts "$(show_field_value "$show" id)" "$starts"
+    fi
+  fi
   if [ "$release" = 1 ]; then outcome=released; else outcome=answered; fi
   # The occurrence the parent line names: the record about to be written is
   # one past those already in the body, and a retry names the newest one.
@@ -1445,7 +1499,7 @@ command_answer() {
     # this really was the captain's item rather than ordinary finished work.
     [ "$hold_kind" = captain ] \
       || fail "task $id was never held for the captain; nothing to record an answer on"
-    write_resolution_record "$id" repaired "$body"
+    write_resolution_record "$id" repaired "$body" "$work_line"
     remove_interrupted_answer_stamp "$id"
     task_show "$id" || fail "task $id disappeared while recording the answer"
     show=$TASK_SHOW_OUTPUT
@@ -1480,7 +1534,7 @@ command_answer() {
       printf '%s: %s\n' "$outcome" "$id"
       return 0
     fi
-    write_resolution_record "$id" "$outcome" "$body"
+    write_resolution_record "$id" "$outcome" "$body" "$work_line"
     if ! close_answered "$id" "$release"; then
       fail "could not close answered captain-held task $id"
     fi
@@ -1743,7 +1797,7 @@ command_answers() {
       continue
     fi
     # shellcheck disable=SC2086  # release_flag is empty or a single literal flag.
-    if "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
+    if FM_CAPTAIN_HOLD_INTAKE=keyed-answers "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
       # A parent-channel delivery problem is reported on stderr by the answer
       # path even when the close succeeded; keep it visible.
       [ ! -s "$err" ] || cat "$err" >&2

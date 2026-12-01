@@ -342,7 +342,7 @@ SH
   PATH="$fb:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" \
     FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-captain-hold.sh" answer "$id" --decision-file "$decision" >/dev/null \
+    "$ROOT/bin/fm-captain-hold.sh" answer "$id" --no-work fixture --decision-file "$decision" >/dev/null \
     || fail "answering on a beads-configured home failed without a markdown backlog"
   assert_grep "update $id --body-file" "$log" \
     "the captain answer never reached the configured backend"
@@ -543,28 +543,28 @@ test_answer_records_and_closes() {
     || fail "could not route work behind the captain-held task"
 
   printf '' > "$home/empty.txt"
-  if run_captain "$home" answer sample-guard-call --decision-file "$home/empty.txt" \
+  if run_captain "$home" answer sample-guard-call --no-work fixture --decision-file "$home/empty.txt" \
     > "$home/empty-answer.out" 2> "$home/empty-answer.err"; then
     fail "answer accepted an empty captain decision"
   fi
   for shape in A b 7 '(c)' 'D.' 'e)' 'A ' ' b'; do
     printf '%s\n' "$shape" > "$home/option-only.txt"
-    if run_captain "$home" answer sample-guard-call --decision-file "$home/option-only.txt" \
+    if run_captain "$home" answer sample-guard-call --no-work fixture --decision-file "$home/option-only.txt" \
       > "$home/option-answer.out" 2> "$home/option-answer.err"; then
       fail "answer accepted option $shape without its displayed meaning"
     fi
     assert_grep "include the displayed option words" "$home/option-answer.err" \
       "the refusal of option $shape did not ask for the displayed option words"
   done
-  if run_captain "$home" answer sample-guard-call > "$home/bare-answer.out" 2> "$home/bare-answer.err"; then
+  if run_captain "$home" answer sample-guard-call --no-work fixture > "$home/bare-answer.out" 2> "$home/bare-answer.err"; then
     fail "answer accepted a close with no captain decision file at all"
   fi
   printf 'An answer the captain never gave.\n' > "$home/invented.txt"
-  if run_captain "$home" answer sample-absent-call --decision-file "$home/invented.txt" \
+  if run_captain "$home" answer sample-absent-call --no-work fixture --decision-file "$home/invented.txt" \
     > "$home/absent-answer.out" 2> "$home/absent-answer.err"; then
     fail "answer invented a resolution for a task that does not exist"
   fi
-  if run_captain "$home" answer sample-guard-work --decision-file "$home/invented.txt" \
+  if run_captain "$home" answer sample-guard-work --no-work fixture --decision-file "$home/invented.txt" \
     > "$home/unheld-answer.out" 2> "$home/unheld-answer.err"; then
     fail "answer closed a task that is not held for the captain"
   fi
@@ -573,7 +573,7 @@ test_answer_records_and_closes() {
   assert_contains "$show" "held: yes" "a refused answer released the captain-held task"
 
   printf 'Captain chose the guard option.\n' > "$home/guard-decision.txt"
-  run_captain "$home" answer sample-guard-call --decision-file "$home/guard-decision.txt" >/dev/null \
+  run_captain "$home" answer sample-guard-call --no-work fixture --decision-file "$home/guard-decision.txt" >/dev/null \
     || fail "answer could not close the captain-held task"
   show=$(tasks_in "$home" show sample-guard-call --full)
   assert_contains "$show" "state: done" "an answered captain-held task did not close"
@@ -583,10 +583,10 @@ test_answer_records_and_closes() {
     "the answered task did not record the captain decision text"
   assert_contains "$show" "Selected answer: Captain chose the guard option." \
     "the answered task did not expose its deterministic selected-answer field"
-  run_captain "$home" answer sample-guard-call --decision-file "$home/guard-decision.txt" >/dev/null \
+  run_captain "$home" answer sample-guard-call --no-work fixture --decision-file "$home/guard-decision.txt" >/dev/null \
     || fail "identical answer retry was not idempotent"
   printf 'Captain chose something else entirely.\n' > "$home/drifted.txt"
-  if run_captain "$home" answer sample-guard-call --decision-file "$home/drifted.txt" \
+  if run_captain "$home" answer sample-guard-call --no-work fixture --decision-file "$home/drifted.txt" \
     > "$home/drifted-answer.out" 2> "$home/drifted-answer.err"; then
     fail "answer retry accepted a different captain decision"
   fi
@@ -624,7 +624,7 @@ test_answer_words_are_opt_in() {
             out=$(run_captain "$home" answer "sample-$path" --decision-file "$home/decision.txt" --release) \
               || fail "$settings release refused a bare option"
           else
-            out=$(run_captain "$home" answer "sample-$path" --decision-file "$home/decision.txt") \
+            out=$(run_captain "$home" answer "sample-$path" --no-work fixture --decision-file "$home/decision.txt") \
               || fail "$settings answer refused a bare option"
           fi
           ;;
@@ -728,7 +728,7 @@ test_option_answers_keep_their_displayed_words() {
   esac
 
   printf 'From chat:\nAnswer: Off until checks pass.\nBecause the gate is flaky.\n' > "$home/multi.txt"
-  run_captain "$home" answer sample-option-3 --decision-file "$home/multi.txt" >/dev/null \
+  run_captain "$home" answer sample-option-3 --no-work fixture --decision-file "$home/multi.txt" >/dev/null \
     || fail "answer refused a multi-line decision"
   show=$(tasks_in "$home" show sample-option-3 --full)
   case "$show" in
@@ -739,19 +739,112 @@ test_option_answers_keep_their_displayed_words() {
     "the multi-line decision did not expose its selected answer"
 
   printf 'Answer: Off until checks pass.\nBecause the gate is flaky.\n' > "$home/first-line.txt"
-  run_captain "$home" answer sample-option-4 --decision-file "$home/first-line.txt" >/dev/null \
+  run_captain "$home" answer sample-option-4 --no-work fixture --decision-file "$home/first-line.txt" >/dev/null \
     || fail "answer refused a decision whose first line is the answer marker"
   show=$(tasks_in "$home" show sample-option-4 --full)
   assert_contains "$show" "Selected answer: Off until checks pass." \
     "a first-line answer marker did not expose its selected answer"
 
   printf 'Answer as shown to the captain: Off until checks pass.\nAnswer: A\n' > "$home/first-line-label.txt"
-  run_captain "$home" answer sample-option-5 --decision-file "$home/first-line-label.txt" >/dev/null \
+  run_captain "$home" answer sample-option-5 --no-work fixture --decision-file "$home/first-line-label.txt" >/dev/null \
     || fail "answer refused a decision whose first line is the displayed-answer marker"
   show=$(tasks_in "$home" show sample-option-5 --full)
   assert_contains "$show" "Selected answer: Off until checks pass." \
     "a first-line displayed-answer marker lost priority to a later raw answer"
   pass "option answers keep their displayed words and expose one selected-answer line"
+}
+
+# A closing answer names the work it starts, or says it starts none, before it
+# records anything; --release needs neither because the held item is the work.
+test_closing_answer_names_the_work_it_starts() {
+  local home show before after
+  home=$(make_home answer-names-work)
+  run_captain "$home" hold sample-pick-call \
+    --title "Pick the sorting option" --reason "captain sorting pick pending" --repo sample >/dev/null \
+    || fail "could not hold the captain call"
+  printf 'Sure, build option B.\n' > "$home/pick.txt"
+
+  before=$(tasks_in "$home" show sample-pick-call --full)
+  if run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
+    > "$home/no-flag.out" 2> "$home/no-flag.err"; then
+    fail "a closing answer that named no work was recorded"
+  fi
+  assert_grep "--starts" "$home/no-flag.err" "the refusal did not name --starts"
+  assert_grep "--no-work" "$home/no-flag.err" "the refusal did not name --no-work"
+  after=$(tasks_in "$home" show sample-pick-call --full)
+  [ "$before" = "$after" ] || fail "a refused answer changed the held call"
+
+  if run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
+    --starts sample-missing-build > "$home/missing.out" 2> "$home/missing.err"; then
+    fail "--starts accepted a work item that does not exist"
+  fi
+  assert_grep "sample-missing-build" "$home/missing.err" "the missing-work refusal did not name the id"
+  if run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
+    --starts sample-pick-call > "$home/self.out" 2>&1; then
+    fail "--starts accepted the decision itself"
+  fi
+  if run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
+    --no-work explanation --starts sample-pick-call > "$home/both.out" 2>&1; then
+    fail "a closing answer accepted two work declarations"
+  fi
+  assert_grep "only one" "$home/both.out" "conflicting declarations were not diagnosed"
+  tasks_in "$home" add sample-old-build "Old build" --kind ship --repo sample >/dev/null \
+    || fail "could not create the finished work item"
+  tasks_in "$home" "done" sample-old-build >/dev/null || fail "could not finish the old work item"
+  if run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
+    --starts sample-old-build > "$home/done.out" 2> "$home/done.err"; then
+    fail "--starts accepted a work item that is already done"
+  fi
+  assert_grep "already done" "$home/done.err" "the done-work refusal did not say so"
+  if run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
+    --no-work "  " > "$home/blank.out" 2> "$home/blank.err"; then
+    fail "--no-work accepted a blank reason"
+  fi
+  after=$(tasks_in "$home" show sample-pick-call --full)
+  [ "$before" = "$after" ] || fail "a refused --starts or --no-work answer changed the held call"
+
+  tasks_in "$home" add sample-sorting-build "Build lead sorting option B" --kind ship --repo sample >/dev/null \
+    || fail "could not create the approved work item"
+  run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
+    --starts sample-sorting-build >/dev/null \
+    || fail "a closing answer naming open work was refused"
+  show=$(tasks_in "$home" show sample-pick-call --full)
+  assert_contains "$show" "state: done" "the named-work answer did not close the call"
+  assert_contains "$show" "Starts: sample-sorting-build" "the answer did not record the work it starts"
+  assert_contains "$show" "Sure, build option B." "the answer lost the captain's words"
+  tasks_in "$home" "done" sample-sorting-build >/dev/null || fail "could not finish the follow-up"
+  run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
+    --starts sample-sorting-build >/dev/null || fail "finishing the follow-up broke an exact replay"
+  if run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
+    --no-work "changed my mind" > "$home/drift.out" 2>&1; then
+    fail "a replay reported success for a different work declaration"
+  fi
+  [ "$show" = "$(tasks_in "$home" show sample-pick-call --full)" ] || fail "replay changed the resolution"
+
+  run_captain "$home" hold sample-info-call \
+    --title "Confirm the report" --reason "captain confirmation pending" --repo sample >/dev/null \
+    || fail "could not hold the informational call"
+  printf 'Looks right.\n' > "$home/info.txt"
+  run_captain "$home" answer sample-info-call --decision-file "$home/info.txt" \
+    --no-work "confirmation only" >/dev/null \
+    || fail "a closing answer with --no-work was refused"
+  show=$(tasks_in "$home" show sample-info-call --full)
+  assert_contains "$show" "state: done" "the no-work answer did not close the call"
+  assert_contains "$show" "No work: confirmation only" "the answer did not record why it starts no work"
+
+  tasks_in "$home" add sample-held-build "Build after the go" --kind ship --repo sample >/dev/null \
+    || fail "could not create the held work item"
+  run_captain "$home" hold sample-held-build --reason "captain go needed" >/dev/null \
+    || fail "could not hold the work item"
+  printf 'Go.\n' > "$home/go.txt"
+  run_captain "$home" answer sample-held-build --decision-file "$home/go.txt" --release >/dev/null \
+    || fail "answer --release needed a work flag"
+  show=$(tasks_in "$home" show sample-held-build --full)
+  assert_contains "$show" "held: no" "the release did not lift the hold"
+  case "$show" in
+    *"Starts: "*|*"No work: "*) fail "a release recorded a work line it was not given" ;;
+  esac
+  pass "a closing answer names the work it starts or why none, and --release needs neither"
 }
 
 # --release lifts the hold instead of closing, preserving the work item's own
@@ -784,7 +877,7 @@ EOF
     "hold stamping deleted matching user content outside the leading stamp"
   run_captain "$home" answer sample-widget --decision-file "$home/go.txt" --release >/dev/null \
     || fail "identical release retry was not idempotent"
-  if run_captain "$home" answer sample-widget --decision-file "$home/go.txt" \
+  if run_captain "$home" answer sample-widget --no-work fixture --decision-file "$home/go.txt" \
     > "$home/wrong-mode.out" 2> "$home/wrong-mode.err"; then
     fail "a released answer replay without --release reported completion"
   fi
@@ -831,7 +924,7 @@ EOF
 
   tasks_in "$home" "done" sample-widget >/dev/null \
     || fail "could not complete the released work item normally"
-  if run_captain "$home" answer sample-widget --decision-file "$home/price.txt" \
+  if run_captain "$home" answer sample-widget --no-work fixture --decision-file "$home/price.txt" \
     > "$home/closed-wrong-mode.out" 2> "$home/closed-wrong-mode.err"; then
     fail "a completed release replay without --release reported an answer"
   fi
@@ -878,7 +971,7 @@ test_release_is_attended_only() {
     --reason "captain must pick the colour" --repo sample >/dev/null \
     || fail "could not hold the question for the captain"
   printf 'Blue.\n' > "$home/blue.txt"
-  run_captain "$home" answer sample-question --decision-file "$home/blue.txt" >/dev/null \
+  run_captain "$home" answer sample-question --no-work fixture --decision-file "$home/blue.txt" >/dev/null \
     || fail "a closing answer was refused while away"
   show=$(tasks_in "$home" show sample-question --full)
   assert_contains "$show" "state: done" "a closing answer while away did not close the question"
@@ -1034,7 +1127,7 @@ exec "$REAL_TASKS_AXI" "$@"
 EOF
   chmod +x "$home/fakebin/tasks-axi"
 
-  if run_captain "$home" answer sample-interrupted-call \
+  if run_captain "$home" answer sample-interrupted-call --no-work fixture \
     --decision-file "$home/interrupted-answer.txt" > "$home/answer.out" 2> "$home/answer.err"; then
     fail "the forced answer close failure reported success"
   fi
@@ -1050,13 +1143,13 @@ EOF
       and .hold_bucket == "live"
   ' >/dev/null || fail "an interrupted answer lost the fresh hold age basis: $snap"
 
-  if run_captain "$home" answer sample-interrupted-call \
+  if run_captain "$home" answer sample-interrupted-call --no-work fixture \
     --decision-file "$home/interrupted-answer.txt" > "$home/normalize.out" 2> "$home/normalize.err"; then
     fail "the forced post-close normalization failure reported success"
   fi
   show=$(tasks_in "$home" show sample-interrupted-call --full)
   assert_contains "$show" "state: done" "the normalization failure undid the successful close"
-  run_captain "$home" answer sample-interrupted-call \
+  run_captain "$home" answer sample-interrupted-call --no-work fixture \
     --decision-file "$home/interrupted-answer.txt" >/dev/null \
     || fail "the closed answer could not normalize on retry"
   show=$(tasks_in "$home" show sample-interrupted-call --full)
@@ -1141,7 +1234,7 @@ EOF
   show=$(tasks_in "$home" show sample-later-call --full)
   assert_contains "$show" "hold_kind: captain" "the expired deferral lost its captain-hold annotations"
   printf 'Answered on the due date.\n' > "$home/due.txt"
-  run_captain "$home" answer sample-later-call --decision-file "$home/due.txt" >/dev/null \
+  run_captain "$home" answer sample-later-call --no-work fixture --decision-file "$home/due.txt" >/dev/null \
     || fail "an expired deferral was not answerable"
   pass "a deferred captain call leaves the live Captain's Call until its date and stays answerable"
 }
@@ -1176,7 +1269,7 @@ test_out_of_band_close_is_recordable() {
   assert_present "$home/state/$id.meta" "refused teardown removed investigation metadata"
 
   printf 'Declined: do not submit the sample full run upstream.\n' > "$home/submission.txt"
-  run_captain "$home" answer sample-submission-call --decision-file "$home/submission.txt" >/dev/null \
+  run_captain "$home" answer sample-submission-call --no-work fixture --decision-file "$home/submission.txt" >/dev/null \
     || fail "answer could not record the missing captain decision on the closed task"
   show=$(tasks_in "$home" show sample-submission-call --full)
   assert_contains "$show" "state: done" "recording the answer reopened the closed task"
@@ -1185,10 +1278,10 @@ test_out_of_band_close_is_recordable() {
     "the retroactive record lost the captain decision text"
   run_captain "$home" verify "$id" >/dev/null \
     || fail "the recorded answer did not satisfy the completion gate"
-  run_captain "$home" answer sample-submission-call --decision-file "$home/submission.txt" >/dev/null \
+  run_captain "$home" answer sample-submission-call --no-work fixture --decision-file "$home/submission.txt" >/dev/null \
     || fail "identical retroactive retry was not idempotent"
   printf 'A different answer entirely.\n' > "$home/drifted.txt"
-  if run_captain "$home" answer sample-submission-call --decision-file "$home/drifted.txt" \
+  if run_captain "$home" answer sample-submission-call --no-work fixture --decision-file "$home/drifted.txt" \
     > "$home/drifted.out" 2> "$home/drifted.err"; then
     fail "a drifted retry overwrote the recorded captain decision"
   fi
@@ -1200,7 +1293,7 @@ test_out_of_band_close_is_recordable() {
   tasks_in "$home" add sample-ordinary-work "Ordinary finished work" --kind ship --repo sample >/dev/null
   tasks_in "$home" "done" sample-ordinary-work >/dev/null
   printf 'An answer the captain never gave.\n' > "$home/invented.txt"
-  if run_captain "$home" answer sample-ordinary-work --decision-file "$home/invented.txt" \
+  if run_captain "$home" answer sample-ordinary-work --no-work fixture --decision-file "$home/invented.txt" \
     > "$home/never-held.out" 2> "$home/never-held.err"; then
     fail "an ordinary finished task was dressed up as an answered captain call"
   fi
@@ -1481,11 +1574,11 @@ EOF
   assert_grep 'needs-decision [key=captain-hold-mate-call-2]: captain hold mate-call: second release choice' \
     <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "a re-held task did not open a distinct parent decision"
   printf 'ship it\n' > "$decision"
-  run_captain "$mate" answer mate-call --decision-file "$decision" >/dev/null \
+  run_captain "$mate" answer mate-call --no-work fixture --decision-file "$decision" >/dev/null \
     || fail "mate close answer failed"
   assert_grep 'resolved [key=captain-hold-mate-call-2]: captain hold mate-call: answered' \
     <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "the closing answer did not close the second parent decision"
-  run_captain "$mate" answer mate-call --decision-file "$decision" >/dev/null \
+  run_captain "$mate" answer mate-call --no-work fixture --decision-file "$decision" >/dev/null \
     || fail "idempotent answer retry failed"
   [ "$(grep -c 'captain-hold-mate-call-2' "$channel")" = 2 ] \
     || fail "an answer retry duplicated a parent line: $(cat "$channel")"
@@ -1571,7 +1664,7 @@ test_secondmate_reconcile_publishes_before_request_retirement() {
   request="$mate/state/reconcile-requests/answer-channel-call.request"
   chmod 0500 "$mate/state/reconcile-requests"
   set +e
-  out=$(run_captain "$mate" answer answer-channel-call --decision-file "$mate/answer.txt" 2>&1)
+  out=$(run_captain "$mate" answer answer-channel-call --no-work fixture --decision-file "$mate/answer.txt" 2>&1)
   rc=$?
   set -e
   chmod 0700 "$mate/state/reconcile-requests"
@@ -1582,7 +1675,7 @@ test_secondmate_reconcile_publishes_before_request_retirement() {
   [ "$(grep -c 'resolved \[key=captain-hold-answer-channel-call-1\]: captain hold answer-channel-call: answered' \
     <(sed -E 's/ \[at=[0-9]+\]//' "$channel"))" -eq 1 ] \
     || fail "the normal answer did not publish before retirement failed: $(cat "$channel")"
-  run_captain "$mate" answer answer-channel-call --decision-file "$mate/answer.txt" >/dev/null \
+  run_captain "$mate" answer answer-channel-call --no-work fixture --decision-file "$mate/answer.txt" >/dev/null \
     || fail "the normal-answer retry could not finish request retirement"
   [ ! -e "$request" ] || fail "the normal-answer retry left its request pending"
   [ "$(grep -c 'resolved \[key=captain-hold-answer-channel-call-1\]: captain hold answer-channel-call: answered' \
@@ -1778,14 +1871,14 @@ SH
     "a key naming no task was not reported as skipped: $out"
 
   printf 'Captain answered the forged call directly.\n' > "$home/forged.txt"
-  run_captain "$home" answer sample-forged-call --decision-file "$home/forged.txt" >/dev/null \
+  run_captain "$home" answer sample-forged-call --no-work fixture --decision-file "$home/forged.txt" >/dev/null \
     || fail "could not close the untouched call through the answer path"
   printf 'Captain answered the invalid-close call directly.\n' > "$home/invalid-close.txt"
-  run_captain "$home" answer sample-invalid-close-call --decision-file "$home/invalid-close.txt" >/dev/null \
+  run_captain "$home" answer sample-invalid-close-call --no-work fixture --decision-file "$home/invalid-close.txt" >/dev/null \
     || fail "could not close the invalid-close call through the answer path"
-  run_captain "$home" answer sample-old-reconcile --decision-file "$home/invalid-close.txt" >/dev/null \
+  run_captain "$home" answer sample-old-reconcile --no-work fixture --decision-file "$home/invalid-close.txt" >/dev/null \
     || fail "could not deliberately close the bare legacy reconcile call"
-  run_captain "$home" answer sample-old-reconcile-note --decision-file "$home/invalid-close.txt" >/dev/null \
+  run_captain "$home" answer sample-old-reconcile-note --no-work fixture --decision-file "$home/invalid-close.txt" >/dev/null \
     || fail "could not deliberately close the annotated legacy reconcile call"
   run_captain "$home" verify "$id" >/dev/null \
     || fail "answered calls did not satisfy the completion gate"
@@ -1866,7 +1959,7 @@ test_normal_answers_retire_pending_reconcile_requests() {
 
   printf 'Captain said close.\n' > "$home/close.txt"
   printf 'Captain said release.\n' > "$home/release.txt"
-  run_captain "$home" answer sample-direct-close --decision-file "$home/close.txt" >/dev/null \
+  run_captain "$home" answer sample-direct-close --no-work fixture --decision-file "$home/close.txt" >/dev/null \
     || fail "a direct close answer failed"
   run_captain "$home" answer sample-direct-release --decision-file "$home/release.txt" --release >/dev/null \
     || fail "a direct release answer failed"
@@ -1877,7 +1970,7 @@ test_normal_answers_retire_pending_reconcile_requests() {
   assert_contains "$list" "reconcile-requests: 0" \
     "normal answers left stranded reconcile requests: $list"
 
-  run_captain "$home" answer sample-direct-close --decision-file "$home/close.txt" >/dev/null \
+  run_captain "$home" answer sample-direct-close --no-work fixture --decision-file "$home/close.txt" >/dev/null \
     || fail "a direct close replay failed"
   run_captain "$home" answer sample-direct-release --decision-file "$home/release.txt" --release >/dev/null \
     || fail "a direct release replay failed"
@@ -1930,7 +2023,7 @@ test_reconcile_closes_with_evidence_or_keeps_the_call_open() {
   assert_contains "$out" "evidence" "the refusal did not name the missing evidence: $out"
 
   cp "$home/state/reconcile-requests/sample-mode-call.request" "$home/mode-request.backup"
-  run_captain "$home" answer sample-mode-call --decision-file "$home/evidence.txt" >/dev/null \
+  run_captain "$home" answer sample-mode-call --no-work fixture --decision-file "$home/evidence.txt" >/dev/null \
     || fail "could not record the normal answer for the mode fixture"
   cp "$home/mode-request.backup" "$home/state/reconcile-requests/sample-mode-call.request"
   set +e
@@ -1940,7 +2033,7 @@ test_reconcile_closes_with_evidence_or_keeps_the_call_open() {
   [ "$rc" -ne 0 ] || fail "a normal captain answer replayed as a reconciliation"
   assert_contains "$out" "was not closed by reconciliation" \
     "the reconcile replay refusal did not identify the incompatible resolution mode: $out"
-  run_captain "$home" answer sample-mode-call --decision-file "$home/evidence.txt" >/dev/null \
+  run_captain "$home" answer sample-mode-call --no-work fixture --decision-file "$home/evidence.txt" >/dev/null \
     || fail "the normal answer replay did not retire its restored pending request"
 
   run_captain "$home" reconcile close sample-moot-call --evidence-file "$home/evidence.txt" >/dev/null \
@@ -1955,7 +2048,7 @@ test_reconcile_closes_with_evidence_or_keeps_the_call_open() {
     *"Selected answer:"*) fail "a reconciled close presented its evidence as the captain's selected answer" ;;
   esac
   set +e
-  out=$(run_captain "$home" answer sample-moot-call --decision-file "$home/evidence.txt" 2>&1)
+  out=$(run_captain "$home" answer sample-moot-call --no-work fixture --decision-file "$home/evidence.txt" 2>&1)
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || fail "a reconciled resolution replayed as a captain answer"
@@ -2088,7 +2181,7 @@ SH
 
   chmod 0500 "$home/state/reconcile-requests"
   set +e
-  out=$(run_captain "$home" answer sample-answer-retire \
+  out=$(run_captain "$home" answer sample-answer-retire --no-work fixture \
     --decision-file "$home/answer-retire.txt" 2>&1)
   rc=$?
   set -e
@@ -2098,7 +2191,7 @@ SH
   assert_contains "$show" "Captain answered despite retirement failure" \
     "retirement failure lost the durable captain answer"
   chmod 0700 "$home/state/reconcile-requests"
-  run_captain "$home" answer sample-answer-retire --decision-file "$home/answer-retire.txt" >/dev/null \
+  run_captain "$home" answer sample-answer-retire --no-work fixture --decision-file "$home/answer-retire.txt" >/dev/null \
     || fail "the answer replay could not finish request retirement"
 
   chmod 0500 "$home/state/reconcile-requests"
@@ -2245,7 +2338,7 @@ test_legacy_identities_keep_working() {
 
   # The shim decline path maps onto the same recorded answer.
   printf 'Declined: keep the current shape.\n' > "$home/decline.txt"
-  run_shim "$home" decline "$id" keep-two --decision-file "$home/decline.txt" >/dev/null \
+  run_shim "$home" decline "$id" keep-two --no-work fixture --decision-file "$home/decline.txt" >/dev/null \
     || fail "the shim decline path failed"
   run_captain "$home" verify "$id" >/dev/null \
     || fail "shim-closed rows did not satisfy the completion gate"
@@ -2447,7 +2540,7 @@ SH
     --evidence-file "$home/chat-reconcile.txt" >/dev/null 2>&1; then
     fail "a chat reconcile answer authorized evidence-backed closure"
   fi
-  run_captain "$home" answer sample-chat-reconcile --decision-file "$home/chat-reconcile.txt" >/dev/null \
+  run_captain "$home" answer sample-chat-reconcile --no-work fixture --decision-file "$home/chat-reconcile.txt" >/dev/null \
     || fail "could not close the chat reconcile fixture normally"
 
   if env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
@@ -2602,7 +2695,7 @@ test_legitimate_holds_produce_no_divergence_signal() {
     --repo sample >/dev/null || fail "could not register the answered call"
   answer="$home/answer.txt"
   printf 'Export as CSV.\n' > "$answer"
-  run_captain "$home" answer sample-answered-call --decision-file "$answer" >/dev/null \
+  run_captain "$home" answer sample-answered-call --no-work fixture --decision-file "$answer" >/dev/null \
     || fail "could not record the captain answer fixture"
   # (5) An ordinary in-flight work item that is not held for the captain.
   tasks_in "$home" add sample-plain-work "Ordinary sample work" --kind ship --repo sample --start >/dev/null \
@@ -2798,6 +2891,7 @@ test_uninventoried_report_decision_refuses_completion
 test_completion_gate_attests_and_transfers
 test_answer_records_and_closes
 test_option_answers_keep_their_displayed_words
+test_closing_answer_names_the_work_it_starts
 test_release_frees_held_work
 test_release_is_attended_only
 test_release_rechecks_away_after_waiting_on_task_lock
