@@ -233,6 +233,17 @@ The cause was not reproduced, so the adapter treats `env -i` and any scrubbed en
 `bash tests/fm-abacusai-harness.test.sh` passed every case on macOS with bash 3.2, using sanitized copies of the screens above: identity, the launch boundary, lifecycle capabilities, launch verdicts, the interrupt read (two anchored working signals driven apart, quoted signal text, a narrow pane, truncated rows, and a typed draft, none of which read idle), the Herdr placeholder and cursorless composer, the settings hooks (including a resumed turn through `PostToolUse`), Herdr self-registration, the scout launch shape with all four `--add-dir` grants, readiness from the positional brief, model refusal, the unpinned launch shape, a gate failure whose pane cannot be closed (record kept), the unverified-version warning (and none for 2.10.23), a missing executable refused before anything is typed, relaunch (fresh generation, doorbell, version, its own readiness hook), teardown removing the settings file, trust refusal, and the backend, secondmate, and `env -i` refusals.
 `tests/fm-control.test.sh` covers the control plane's screen settle: one Escape, `screen=idle` closing the record as `abacusai-screen`, `unknown` for a still-running screen or an unverified version, `screen=superseded` when a `Stop` lands with the Escape, `record=kept` for a record its own `Stop` already closed, and the Rewind picker closed by one more Escape.
 `tests/fm-busy-state.test.sh` covers `fm-busy-event.sh apply --if-seq`, which applies the screen reading only over the sequence it read, under the writer lock.
+On 2026-12-01 those four scripts also passed under bash 5.3 (control 51, abacusai 17, busy state 41, composer 56 cases).
+
+The full suite ran on 2026-12-01 on macOS arm64 under bash 3.2, `bash bin/fm-test-run.sh --all --per-script-timeout-secs 1500 --json <file>`: 350 scripts, 56 failed, 63 skipped by their opt-in gate.
+Every failing script was rerun, one at a time with `/bin/bash` and a 1500s bound, from a clean export of the branch's base, main `d03dcbc1`.
+45 fail there at the same first failing case, from this host's environment (no `shellcheck` on the suite's `PATH`, local trust and process probes, bash 3.2 parsing).
+10 pass on main and passed on this branch when rerun while the machine stayed awake; they had failed while it slept, which stretched several scripts past their bound.
+`tests/fm-test-run.test.sh` is the one script that differs: its shard coverage guard (`bash bin/fm-test-run.sh --check-coverage`) fails under bash 3.2 in the branch's git worktree with `portable serial shards share scripts: tests/fm-pr-check-security.test.sh`, while 21 runs from fresh exports of this branch passed and the same guard passes under bash 5.3.
+A `bash -x` trace shows the shared shard listing, which this branch does not change, dropping a script: `tests/fm-watch-beacon-progress.test.sh` appeared in only 17 of the 19 per-shard computations of one guard run, so one shard's packing shifted and `tests/fm-pr-check-security.test.sh` landed in two shards.
+This branch adds only the two abacusai tests and their timing hints to the runner.
+`tests/fm-control-relaunch.test.sh` under bash 5.3 fails its Herdr Pi relaunch case on this branch and on main alike.
+`bin/fm-lint.sh` with ShellCheck 0.11.0 and actionlint 1.7.12 reports only three info findings in `tests/fm-daemon.test.sh`, identical on main; `bin/fm-doc-audience-check.sh` passes.
 
 ## Not verified
 
