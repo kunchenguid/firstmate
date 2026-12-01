@@ -1068,7 +1068,9 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # pushed after a passed run leaves the stamp naming an older head that the
 # repository's own check can never accept there. That decision is one string
 # comparison over the two values a caller just read, so it needs no network and
-# no interpreter, and a transient outage can never refuse a sound pull request.
+# no interpreter, and the comparison alone can never fail on a transient outage;
+# a caller that could not read the live head or body still refuses fail-closed
+# rather than treating the absence as agreement.
 #
 # Where the invariant bites differs by forge. GitHub is strict: readiness
 # registration and the merge preflight both read the body, and a refused or
@@ -1147,13 +1149,14 @@ FM_DOD_NM_ATTESTATION_DETAIL=
 # FM_DOD_NM_ATTESTATION_DETAIL to one line in every case. Returns 0 (bound),
 # 1 (refused), or 2 (unverified). This is early warning, not a substitute for
 # the forge's own required check, which stays the only verdict anyone else
-# believes. No caller may read unverified as green, and none may merge it: a
-# refused or unverified record refuses at every call site, with no runtime
-# override, and the one exemption is a lane whose pipeline writes no body
-# (fm_pr_nm_attestation_applies, from pr_text=manual).
-# The GitHub readiness registration and merge preflight, and the GitLab and
-# Forgejo merge preflights, are its call sites; none of them may reimplement the
-# comparison, because two spellings of it would eventually disagree.
+# believes. On GitHub no caller may read unverified as green or merge it: the
+# readiness registration and the merge preflight refuse a refused or unverified
+# record, with no runtime override, and the one exemption is a lane whose pipeline
+# writes no body (fm_pr_nm_attestation_applies, from pr_text=manual). The GitLab
+# and Forgejo merge preflights refuse a record naming another head and disclose an
+# unverified one, leaving it to the forge's own check. None of these call sites
+# may reimplement the comparison, because two spellings of it would eventually
+# disagree.
 # shellcheck disable=SC2034  # Output globals read by sourcing callers.
 fm_dod_nm_attestation_binds() {  # <head> <body>
   local head=$1 body=$2 attested
