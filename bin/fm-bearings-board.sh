@@ -117,7 +117,6 @@
 # render writes only the requested HTML artifact (no session, binding, listener,
 # or home changes), for read-only proof against a live home. build keeps its
 # existing serve/bind/arm behavior. Both use the same renderer and validation.
-# A per-board lock serializes build/render.
 #
 # FM_BEARINGS_BOARD_TEMPLATE overrides the shipped template path (tests only).
 set -eu
@@ -126,8 +125,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-$FM_ROOT}"
 
-# shellcheck source=bin/fm-wake-lib.sh disable=SC1091
-. "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 
@@ -570,17 +567,6 @@ command_build() (
   fi
 )
 
-# All publications share the same lock.
-with_board_lock() {  # <output> <command> [args...]
-  local output=$1
-  shift
-  (umask 077; mkdir -p "$(dirname -- "$output")")
-  BOARD_LOCK="${output}.lock"
-  fm_lock_try_acquire "$BOARD_LOCK" || { printf 'fm-bearings-board: another board publication is in progress\n' >&2; return 1; }
-  trap 'fm_lock_release "$BOARD_LOCK"' EXIT
-  "$@"
-}
-
 command_render() {  # <payload> <output>
   [ "$#" -eq 2 ] || { usage >&2; return 2; }
   local output=$2
@@ -595,8 +581,8 @@ extract_payload() {  # <board>
 BOARD_RENDER_ONLY=0
 BOARD_OUTPUT=
 case "${1-}" in
-  build) shift; with_board_lock "$(board_path)" command_build "$@" ;;
-  render) shift; [ "$#" -eq 2 ] || { usage >&2; exit 2; }; with_board_lock "$2" command_render "$@" ;;
+  build) shift; command_build "$@" ;;
+  render) shift; command_render "$@" ;;
   path) board_path ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
