@@ -3210,6 +3210,36 @@ test_relaunch_reports_held_backlog_item() {
   pass "relaunch explains a held backlog item without clearing it"
 }
 
+test_relaunch_reports_captain_held_backlog_item() {
+  local dir out rc=0 before after reason
+  command -v tasks-axi >/dev/null 2>&1 && fm_tasks_axi_compatible || return 0
+  dir=$(new_case captain-held-relaunch rlcapheld)
+  add_ship_task "$dir" rlcapheld claude
+  seed_backlog "$dir" rlcapheld in_flight
+  reason=$'Approve "supplier"?\nWait for confirmation.'
+  FM_HOME="$dir/home" "$ROOT/bin/fm-captain-hold.sh" hold rlcapheld --reason "$reason" >/dev/null \
+    || fail "could not create the captain hold"
+  before=$(tasks-axi show rlcapheld --file "$dir/home/data/backlog.md")
+  assert_contains "$before" "fm-hold-v1:" "the fixture must store an encoded reason"
+  assert_contains "$before" "held: yes" "the fixture must have an active hold"
+  assert_contains "$before" "hold_kind: captain" "the fixture must have a captain hold"
+
+  out=$(run_control "$dir" rlcapheld relaunch --note "resume work") || rc=$?
+  expect_code 1 "$rc" "a captain-held item must refuse relaunch"$'\n'"$out"
+  assert_contains "$out" "held" "the refusal should identify the hold"
+  assert_contains "$out" "kind: captain" "the refusal should identify the captain hold"
+  # The CLI renders decoded multiline reasons as quoted strings with escapes.
+  assert_contains "$out" '"Approve \"supplier\"?\nWait for confirmation."' \
+    "the refusal should show the decoded quotes and line break"
+  assert_not_contains "$out" "fm-hold-v1:" "the refusal must not expose the encoded reason"
+  assert_contains "$out" "fm-captain-hold.sh answer rlcapheld --decision-file <path> --release" \
+    "the refusal should name the captain-specific release command"
+  assert_not_contains "$out" "fm-tasks-axi.sh unhold" "a captain hold must not suggest ordinary unhold"
+  after=$(tasks-axi show rlcapheld --file "$dir/home/data/backlog.md")
+  [ "$after" = "$before" ] || fail "the refusal changed the captain-held backlog item"
+  pass "relaunch decodes a captain hold and names its release command without changing it"
+}
+
 test_relaunch_moves_a_drifted_item_back_in_flight() {
   local dir out rc=0
   command -v tasks-axi >/dev/null 2>&1 || {
@@ -3410,5 +3440,6 @@ test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_reports_held_backlog_item
+test_relaunch_reports_captain_held_backlog_item
 test_relaunch_moves_a_drifted_item_back_in_flight
 test_away_branch_relaunch_accepts_existing_dispatchable_items
