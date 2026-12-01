@@ -250,7 +250,8 @@ Native stdout context injection is supported.
 Claude caps one hook output string at 10,000 characters.
 Above the cap the model receives a preview of the first 2,000 characters plus the path of a saved file, and is not asked to read that file.
 Each hook is its own message, so each part is measured against the harness cap on its own.
-Each part's header tells the model to read the saved file when only a preview arrived.
+On a full session start, each part's header tells the model to read the saved file when only a preview arrived.
+A re-emit omits that cue, because it prints the captain and learnings files as one-line pointers and fits under the cap.
 
 ### Codex exec
 

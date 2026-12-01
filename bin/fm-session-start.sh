@@ -195,9 +195,10 @@
 #             already treats a lock owned through shared ancestry or a trusted
 #             same-session Claude id as its own, so the re-emit proceeds, while
 #             a lock another live session took meanwhile still produces the
-#             ordinary read-only path. Like every core message, a re-emit
-#             opens with the part header, whose first lines tell the model to
-#             read the saved full output when a harness shows only a preview.
+#             ordinary read-only path. A re-emit prints data/captain-shared.md,
+#             data/captain.md, and data/learnings.md as one-line pointers, and
+#             its part headers omit the read-the-saved-output cue, so a
+#             compaction does not spend the room it just freed.
 #
 #   --source  The native session-open source, supplied only by
 #             fm-sessionstart-run.sh. A genuine `startup` that owns the active
@@ -385,7 +386,9 @@ print_file_or_absent() {
   local path=$1 label=$2
   subsection "$label"
   if [ -f "$path" ]; then
-    if [ -s "$path" ]; then
+    if [ -s "$path" ] && [ "$REEMIT" -eq 1 ]; then
+      printf 'not reprinted in a context re-emit; read %s before work it governs\n' "$path"
+    elif [ -s "$path" ]; then
       cat "$path"
     else
       printf '(present, empty)\n'
@@ -433,6 +436,7 @@ part_header_lines() {
     printf 'SESSION START %s - %s part, budget %s bytes; withheld sections are named inline with a read-only command to retrieve each.\n' \
       "$FM_HOME" "$part" "$BUDGET_BYTES"
   fi
+  [ "$REEMIT" -eq 1 ] && return 0
   printf '%s\n' 'If this message reached you as a truncated preview, read the full output file the harness named before any other action.'
 }
 

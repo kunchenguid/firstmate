@@ -2572,7 +2572,7 @@ EOF
 # --- context re-emit (--reemit) ----------------------------------------------
 
 test_reemit_cue_survives_the_hook_output_preview() {
-  local rec root home fakebin reemit head2k
+  local rec root home fakebin reemit head2k part out
   rec=$(new_world reemit-cue)
   IFS='|' read -r root home fakebin <<FIXTURE
 $rec
@@ -2604,8 +2604,8 @@ FIXTURE
   [ "${#reemit}" -lt 10000 ] || fail "the core re-emit is ${#reemit} characters, over the 10000-character hook output cap"
   head2k=$(printf '%s' "$reemit" | head -c 2000)
   assert_contains "$head2k" "SESSION START (CONTEXT RE-EMIT)" "the re-emit banner is not inside the first 2000 characters"
-  assert_contains "$head2k" "If this message reached you as a truncated preview, read the full output file the harness named" \
-    "the re-emit read cue is not inside the first 2000 characters"
+  assert_not_contains "$reemit" "read the full output file the harness named" \
+    "the core re-emit still asks for the whole saved output"
 
   assert_contains "$reemit" "lock acquired" "the re-emit dropped the lock result"
   assert_contains "$reemit" "done: queued before the re-emit" "the re-emit dropped the queued wake"
@@ -2619,7 +2619,37 @@ FIXTURE
   assert_not_contains "$reemit" "in-flight-000" "the core re-emit inlined the backlog listing"
   assert_not_contains "$reemit" "status event 049" "the core re-emit inlined a status tail"
 
-  pass "--reemit keeps each part under the hook output cap with its read cue first and its safety lines inline"
+  for part in preferences learnings all; do
+    out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+      env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+      "$SESSION_START" --reemit --part "$part")
+    [ "${#out}" -lt 10000 ] || fail "the $part re-emit is ${#out} characters, over the 10000-character hook output cap"
+    assert_not_contains "$out" "read the full output file the harness named" \
+      "the $part re-emit still asks for the whole saved output"
+    assert_not_contains "$out" "preference line 0000" "the $part re-emit inlined captain preferences"
+    assert_not_contains "$out" "learning line 0000" "the $part re-emit inlined learnings"
+  done
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --reemit --part preferences)
+  assert_contains "$out" "read $home/data/captain.md" "the preferences re-emit did not point to data/captain.md"
+  assert_contains "$out" "ABSENT" "the preferences re-emit stopped marking an absent data/captain-shared.md"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --reemit --part learnings)
+  assert_contains "$out" "read $home/data/learnings.md" "the learnings re-emit did not point to data/learnings.md"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --reemit --part all)
+  assert_contains "$out" "read $home/data/captain.md" "the all re-emit did not point to data/captain.md"
+  assert_contains "$out" "read $home/data/learnings.md" "the all re-emit did not point to data/learnings.md"
+
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --part preferences)
+  assert_contains "$out" "preference line 0399" "a full preferences part stopped printing data/captain.md in full"
+
+  pass "--reemit keeps each part under the hook output cap, points to the context files, and drops the saved-output cue"
 }
 
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain() {
