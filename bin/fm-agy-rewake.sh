@@ -30,11 +30,12 @@
 #
 # The rewaker stands down, stopping only its own tracked arm child, as soon as
 # the recorded lock owner changes or dies, away mode starts, config/agy-async is
-# removed, the supervision need vanishes, the channel moves to another
-# conversation, or a newer rewaker claims state/.agy-rewake.pid. It releases
-# that pidfile before each send attempt so a handling turn's Stop hook can start
-# the next cycle immediately on success. Failed or timed-out sends retry up to
-# FM_AGY_REWAKE_SEND_RETRIES times (default 3) with linear backoff
+# removed, the supervision need vanishes with state/.wake-queue empty, the
+# channel moves to another conversation, or a newer rewaker claims
+# state/.agy-rewake.pid. It releases that pidfile before each send attempt so a
+# handling turn's Stop hook can start the next cycle immediately on success.
+# Failed or timed-out sends retry up to FM_AGY_REWAKE_SEND_RETRIES times
+# (default 3) with linear backoff
 # (FM_AGY_REWAKE_SEND_BACKOFF * attempt seconds, default 2s; send timeout
 # FM_AGY_REWAKE_SEND_TIMEOUT, default 15s) while leaving state/.wake-queue
 # untouched. If retries are exhausted while the session is still owned, it
@@ -196,7 +197,9 @@ session_still_ours() {
   [ ! -e "$STATE/.afk" ] || return 1
   [ -e "$CONFIG/agy-async" ] || return 1
   [ "$(channel_get conversation 2>/dev/null)" = "$RUN_CONV" ] || return 1
-  fm_supervision_needed "$STATE" "$GRACE" || return 1
+  # A queued wake (e.g. the last process-event source's terminal result, whose
+  # .source registration is already gone) still needs this cycle to deliver it.
+  fm_supervision_needed "$STATE" "$GRACE" || [ -s "$STATE/.wake-queue" ] || return 1
 }
 
 claim_pidfile() {

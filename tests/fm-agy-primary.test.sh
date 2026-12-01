@@ -651,6 +651,59 @@ SH
   pass "fm-turnend-guard-agy: async rewake retries transient send failures and surfaces exhausted failures with re-register recovery"
 }
 
+# The home's only supervision need is one process-event source. While the
+# rewaker's watcher cycle runs, the source finishes the way bin/fm-procevent.sh
+# does: its terminal result is queued as a check wake and its .source
+# registration is removed. The watcher then surfaces that row a few rewaker
+# polls later. The rewaker must keep the cycle and deliver the result instead
+# of standing down because nothing is registered any more.
+test_turnend_guard_agy_async_rewake_delivers_last_procevent_result() {
+  local dir sent
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async-last-source")
+  write_async_fixtures "$dir"
+  rm -f "$dir/state/task1.meta"
+  mkdir -p "$dir/state/procevent"
+  : > "$dir/state/procevent/p1.source"
+  cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE="$FM_HOME/state"
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+i=0
+while [ ! -e "$STATE/release-arm" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+fm_wake_append check "procevent:p1:1" "check: p1 exited 0" || exit 1
+rm -f "$STATE/procevent/p1.source"
+sleep 3
+printf 'check: process-event result captured: procevent:p1:1\n'
+SH
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  cat > "$dir/fake-agentapi" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dir/state/sent"
+SH
+  chmod +x "$dir/fake-agentapi"
+  AGY_CHILD_CMD='
+    "$FM_HOME/bin/fm-lock.sh" > /dev/null
+    payload="{\"conversationId\":\"c-last\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+    ANTIGRAVITY_CONVERSATION_ID=c-last ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+    : > "$FM_HOME/state/release-arm"
+    i=0
+    while [ ! -s "$FM_HOME/state/sent" ] && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0
+    while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i + 1)); done
+  '
+  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 2>/dev/null </dev/null
+  assert_equals "{}" "$(cat "$dir/state/out1" 2>/dev/null)" "last source: a registered conversation must end the turn at once"
+  [ ! -e "$dir/state/procevent/p1.source" ] || fail "last source: the fixture must have removed the source registration"
+  sent=$(cat "$dir/state/sent" 2>/dev/null || true)
+  assert_contains "$sent" "process-event result captured: procevent:p1:1" \
+    "last source: the queued terminal result must still be delivered after the last source unregistered"
+  [ ! -e "$dir/state/.agy-rewake.pid" ] || fail "last source: the rewaker must exit after delivering the result"
+  pass "fm-turnend-guard-agy: async rewake delivers the last process-event source's queued result"
+}
+
 # Host mode: the detached rewaker runs the supervision host outside agy's
 # process ancestry. At each close the fixture host makes the host's own
 # ownership check, the real fm_session_lock_owned_by_self, and stands down
@@ -923,6 +976,7 @@ fm_test_run \
   test_turnend_guard_agy_supersession \
   test_turnend_guard_agy_async_rewake \
   test_turnend_guard_agy_async_rewake_delivery_retry_and_exhaustion \
+  test_turnend_guard_agy_async_rewake_delivers_last_procevent_result \
   test_turnend_guard_agy_async_rewake_host_mode \
   test_session_lock_agy_delegate_requires_secret_and_opt_in \
   test_turnend_guard_agy_bounded_repair_nag \
