@@ -343,11 +343,13 @@ fm_pr_url_parse() {
 }
 
 # The PR-text binding a task record carries, resolved in one place for every
-# consumer: the recorded pr_text= line, else the project's registered pr=
-# posture, so a record written before that field existed behaves exactly like a
-# new one. Prints "manual" only for a lane whose worker writes the pull request
-# text itself, and nothing otherwise. Deliberately not a pr= line on the record:
-# that prefix is the PR identity block this library parses.
+# consumer. A recorded pr_text= line is the lane's own binding and always wins,
+# including pr_text=auto over a project registry that has since said manual.
+# Only a record that predates the field has no line at all; the registry fallback
+# exists to migrate that legacy record, not to let a later registry edit reach
+# into a live lane. Prints "manual" only for a lane whose worker writes the pull
+# request text itself, and nothing otherwise. Deliberately not a pr= line on the
+# record: that prefix is the PR identity block this library parses.
 fm_pr_text_binding() {  # <meta>
   local meta=$1 binding project
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
@@ -1054,32 +1056,11 @@ fm_pr_poll_retirement_receipt_valid() {
   FM_PR_RETIRE_RECEIPT_IDENTITY=$(fm_pr_file_identity "$receipt") || return 1
 }
 
-# Parse one forge record read into the FM_PR_RECORD_* globals. A GitHub read
-# carries state and merged; a GitLab or Forgejo read adds the head. Returns
-# non-zero unless the read carried every required field in the shape its callers
-# require, so a malformed record reads as an honest unknown.
-fm_pr_record_fields_parse() {  # <lines>
-  local lines=$1 line seen_state=0 seen_merged=0 seen_head=0
+fm_pr_github_read_record_with_gh() {  # <host> <owner> <repo> <number>
+  local host=$1 owner=$2 repo=$3 number=$4 fields line total=0 named=0
+  local state='' merged=''
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
-  FM_PR_RECORD_HEAD=
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      state=*) [ "$seen_state" = 0 ] || return 1; FM_PR_RECORD_STATE=${line#state=}; seen_state=1 ;;
-      merged=*) [ "$seen_merged" = 0 ] || return 1; FM_PR_RECORD_MERGED=${line#merged=}; seen_merged=1 ;;
-      head=*) [ "$seen_head" = 0 ] || return 1; FM_PR_RECORD_HEAD=${line#head=}; seen_head=1 ;;
-      *) return 1 ;;
-    esac
-  done < <(printf '%s\n' "$lines")
-  [ "$seen_state" -eq 1 ] && [ "$seen_merged" -eq 1 ] && [ -n "$FM_PR_RECORD_STATE" ] || return 1
-  case "$FM_PR_RECORD_MERGED" in
-    true|false) ;;
-    *) return 1 ;;
-  esac
-}
-
-fm_pr_github_read_record_with_gh() {  # <host> <owner> <repo> <number>
-  local host=$1 owner=$2 repo=$3 number=$4 fields
 
   # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
   if ! fields=$(GH_HOST=$host gh api graphql \
@@ -1089,7 +1070,28 @@ fm_pr_github_read_record_with_gh() {  # <host> <owner> <repo> <number>
     2>/dev/null) || [ -z "$fields" ]; then
     return 1
   fi
-  fm_pr_record_fields_parse "$fields"
+  while IFS= read -r line; do
+    total=$((total + 1))
+    case "$line" in
+      state=*) state=${line#state=} ;;
+      merged=*) merged=${line#merged=} ;;
+      *) continue ;;
+    esac
+    named=$((named + 1))
+  done <<FIELDS
+$fields
+FIELDS
+  if [ "$named" -ne 2 ] || [ "$total" -ne 2 ] || [ -z "$state" ] \
+    || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
+    return 1
+  fi
+
+  # Consumed by bin/fm-crew-state.sh passed_pr_detail.
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_STATE=$state
+  # Consumed by bin/fm-crew-state.sh passed_pr_detail.
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_MERGED=$merged
 }
 
 fm_pr_github_read_record_with_gh_axi() {  # <host> <owner> <repo> <number>
@@ -1372,7 +1374,11 @@ github_read_required_producers() {  # <head>
 # a merge, squash, or merge-train commit, which is what lets bin/fm-teardown.sh
 # prove a squash-merged or merge-train-merged copy landed).
 fm_pr_gitlab_read_record() {  # <host> <path> <number>
-  local host=$1 path=$2 number=$3 project_url json fields
+  local host=$1 path=$2 number=$3 project_url json fields line
+  local total=0 named=0 state='' merged='' head=''
+  FM_PR_RECORD_STATE=
+  FM_PR_RECORD_MERGED=
+  FM_PR_RECORD_HEAD=
   command -v glab >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
   project_url="https://$host/$path"
@@ -1391,8 +1397,32 @@ fm_pr_gitlab_read_record() {  # <host> <path> <number>
       end' 2>/dev/null); then
     return 1
   fi
+  while IFS= read -r line; do
+    total=$((total + 1))
+    case "$line" in
+      state=*) state=${line#state=} ;;
+      merged=*) merged=${line#merged=} ;;
+      head=*) head=${line#head=} ;;
+      *) continue ;;
+    esac
+    named=$((named + 1))
+  done <<FIELDS
+$fields
+FIELDS
+  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
+    || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
+    return 1
+  fi
+
+  # Consumed by bin/fm-crew-state.sh passed_pr_detail.
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_STATE=$state
   # Consumed by bin/fm-crew-state.sh passed_pr_detail and bin/fm-teardown.sh.
-  fm_pr_record_fields_parse "$fields"
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_MERGED=$merged
+  # Consumed by bin/fm-teardown.sh pr_is_merged; empty when the forge omitted it.
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_HEAD=$head
 }
 
 # tea addresses a repo by slug only and takes the host from a named login, so
@@ -1432,7 +1462,11 @@ fm_pr_forgejo_login() {  # <host>
 # only a record whose state, merged, and head.sha fields all have the expected
 # types is accepted; anything else returns 1 for an honest unknown.
 fm_pr_forgejo_read_record() {  # <host> <path> <number>
-  local host=$1 path=$2 number=$3 login json fields
+  local host=$1 path=$2 number=$3 login json fields line
+  local total=0 named=0 state='' merged='' head=''
+  FM_PR_RECORD_STATE=
+  FM_PR_RECORD_MERGED=
+  FM_PR_RECORD_HEAD=
   command -v jq >/dev/null 2>&1 || return 1
   case "$number" in
     ''|*[!0-9]*) return 1 ;;
@@ -1455,8 +1489,32 @@ fm_pr_forgejo_read_record() {  # <host> <path> <number>
       end' 2>/dev/null); then
     return 1
   fi
+  while IFS= read -r line; do
+    total=$((total + 1))
+    case "$line" in
+      state=*) state=${line#state=} ;;
+      merged=*) merged=${line#merged=} ;;
+      head=*) head=${line#head=} ;;
+      *) continue ;;
+    esac
+    named=$((named + 1))
+  done <<FIELDS
+$fields
+FIELDS
+  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
+    || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
+    return 1
+  fi
+
+  # Consumed by bin/fm-crew-state.sh passed_pr_detail.
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_STATE=$state
   # Consumed by bin/fm-crew-state.sh passed_pr_detail and bin/fm-teardown.sh.
-  fm_pr_record_fields_parse "$fields"
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_MERGED=$merged
+  # Consumed by bin/fm-teardown.sh pr_is_merged.
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_HEAD=$head
 }
 
 # gerrit-axi resolves its server from the current directory's origin remote

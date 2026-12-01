@@ -861,6 +861,20 @@ STUB
   cmp -s "$TMP_ROOT/pr-manual-promote/brief-dod" "$TMP_ROOT/pr-manual-promote/delivered-dod" \
     || fail "promotion and ordinary brief generation delivered different pr=manual contracts"
 
+  # A pipeline-managed promotion records the other posture, so the lane's own
+  # record answers even if the project registry later changes.
+  printf '%s\n' '- proj [no-mistakes] - fixture (added 2026-01-01)' > "$home/data/projects.md"
+  id="pr-auto-p1"
+  meta="$home/state/$id.meta"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=%s\n' "$id" "$home/projects/proj" > "$meta"
+  FM_HOME="$home" "$BRIEF" "$id" proj --scout >/dev/null 2>&1 \
+    || fail "scout brief generation should succeed"
+  fill_brief_subsections "$home/data/$id/brief.md" "Fix it." "Carry over only the fix."
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode no-mistakes --yolo off 2>&1) \
+    || fail "promotion of a pipeline-managed lane should record pr_text=auto: $out"
+  grep -qxF 'pr_text=auto' "$meta" \
+    || fail "the promoted pipeline-managed task record did not carry pr_text=auto: $(cat "$meta")"
+
   # direct-PR already leaves the text to the worker, so a conditional-policy
   # project promoted to it takes no pr token.
   printf '%s\n' '- proj [no-mistakes-prod-only pr=manual] - fixture (added 2026-01-01)' > "$home/data/projects.md"
@@ -872,7 +886,7 @@ STUB
   fill_brief_subsections "$home/data/$id/brief.md" "Fix it." "Carry over only the fix."
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off >/dev/null 2>&1 \
     || fail "a prod-only pr=manual project should promote to direct-PR"
-  pass "fm-promote: a promoted no-mistakes worker receives the registered pr=manual contract "
+  pass "fm-promote records the lane's pr_text binding for manual and pipeline-managed lanes"
 }
 
 # Spawn and promotion refuse leftover Task-subsection placeholders through the

@@ -57,7 +57,8 @@ make_case() {
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
     "kind=ship" \
-    "mode=no-mistakes"
+    "mode=no-mistakes" \
+    "pr_text=auto"
   printf '%s\n' \
     'state=MERGED' \
     'merged=true' \
@@ -5825,6 +5826,13 @@ test_a_record_without_the_binding_falls_back_to_the_registry() {
   case_dir=$(make_case github-pr-manual-legacy)
   add_gh_mocks "$case_dir" eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
   printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  # The record predates the pr_text field, so no line exists to decide from.
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
   # No pr_text= line anywhere: only the project registry knows this lane's text
   # is worker-owned.
   printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
@@ -5844,6 +5852,48 @@ test_a_record_without_the_binding_falls_back_to_the_registry() {
   pass "a record with no PR-text binding falls back to the project's registered pr=manual"
 }
 
+# A lane's own pr_text=auto binding outranks a later project registry edit to
+# pr=manual: the lane stays guarded, so a stale stamp refuses registration and
+# merge rather than reading green through the registry.
+test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual() {
+  local case_dir rc url live stale
+  url=https://github.com/example/repo/pull/44
+  live=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  stale=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-pr-auto-registry-manual)
+  add_gh_mocks "$case_dir" "$live"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->" \
+    > "$case_dir/github-body"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  grep -qxF 'pr_text=auto' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-auto-registry-manual: the spawned lane must record pr_text=auto"
+  : > "$case_dir/gh.log"
+
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-auto-registry-manual: registration must refuse a stale stamp despite the manual registry"
+  assert_grep 'does not attest' "$case_dir/check-stderr" \
+    "github-pr-auto-registry-manual: registration did not come from the readiness guard"
+  [ ! -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-auto-registry-manual: registration armed a merge poll for a stale stamp"
+
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-auto-registry-manual: the merge must refuse a stale stamp despite the manual registry"
+  assert_grep 'does not attest' "$case_dir/stderr" \
+    "github-pr-auto-registry-manual: the merge did not come from the guard"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-auto-registry-manual: the merge ran on a stale stamp"
+  pass "a lane bound pr=auto stays guarded after its project is re-registered pr=manual"
+}
+
 # An absent mode= line is no-mistakes, the unregistered-project default, so a
 # record written before the field existed is guarded like a new lane: the stale
 # stamp refuses its merge, and the same record whose body attests its live head
@@ -5855,12 +5905,14 @@ test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
   stale=2222222222222222222222222222222222222222
   case_dir=$(make_case github-mode-legacy-bound)
   add_gh_mocks "$case_dir" "$live"
-  # The legacy lane: kind=ship with no mode= line anywhere.
+  # The legacy mode record: kind=ship with no mode= line, but its lane binding
+  # is recorded, so only the absent mode is under test.
   fm_write_meta "$case_dir/state/task-x1.meta" \
     "window=fm-task-x1" \
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
-    "kind=ship"
+    "kind=ship" \
+    "pr_text=auto"
   ! grep -q '^mode=' "$case_dir/state/task-x1.meta" \
     || fail "github-mode-legacy-bound: the fixture must not record a mode"
   : > "$case_dir/gh.log"
@@ -5878,7 +5930,8 @@ test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
     "window=fm-task-x1" \
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
-    "kind=ship"
+    "kind=ship" \
+    "pr_text=auto"
   printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\",\"steps\":[]} -->" \
     > "$case_dir/github-body"
   : > "$case_dir/gh.log"
@@ -5901,6 +5954,7 @@ test_unverified_is_never_merged_attended_or_away
 test_merge_preflight_refuses_a_body_that_stops_attesting_the_new_live_head
 test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
 test_a_record_without_the_binding_falls_back_to_the_registry
+test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual
 test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 
 # Args: case_dir title body. Writes the PR title and body gh reports.

@@ -53,9 +53,10 @@ test_spawn_launches_when_brief_and_registry_agree_on_pr_text() {
   make_case record "$id" "no-mistakes pr=manual" --pr manual
   out=$(run_spawn "$id" --mode no-mistakes --yolo off); status=$?
   expect_code 0 "$status" "a pr=manual no-mistakes spawn should launch"$'\n'"$out"
-  # The binding is recorded once, at spawn, so the readiness and merge guards can
-  # exempt this lane instead of each inferring it. Deliberately not a pr= line:
-  # that prefix is the pull request identity block bin/fm-pr-lib.sh parses.
+  # The binding is recorded once, at spawn, for both postures, so the readiness
+  # and merge guards decide from this lane rather than the project. Deliberately
+  # not a pr= line: that prefix is the pull request identity block
+  # bin/fm-pr-lib.sh parses.
   grep -qxF 'pr_text=manual' "$HOME_DIR/state/$id.meta" \
     || fail "the pr=manual spawn did not record the PR-text binding: $(cat "$HOME_DIR/state/$id.meta")"
 
@@ -63,9 +64,9 @@ test_spawn_launches_when_brief_and_registry_agree_on_pr_text() {
   make_case plain "$id" "no-mistakes"
   out=$(run_spawn "$id" --mode no-mistakes --yolo off); status=$?
   expect_code 0 "$status" "an ordinary no-mistakes spawn should launch"$'\n'"$out"
-  ! grep -q '^pr_text=' "$HOME_DIR/state/$id.meta" \
-    || fail "an ordinary no-mistakes spawn recorded a PR-text binding"
-  pass "fm-spawn: a brief and registry that agree on pr=manual or on no token both launch"
+  grep -qxF 'pr_text=auto' "$HOME_DIR/state/$id.meta" \
+    || fail "an ordinary no-mistakes spawn did not record pr_text=auto: $(cat "$HOME_DIR/state/$id.meta")"
+  pass "fm-spawn: a brief and registry that agree on pr=manual or pr=auto both launch"
 }
 
 test_spawn_refuses_a_pr_text_mismatch_before_launch() {

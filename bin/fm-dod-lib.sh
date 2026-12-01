@@ -1151,7 +1151,8 @@ FM_DOD_NM_ATTESTATION_DETAIL=
 # believes. On GitHub no caller may read unverified as green or merge it: the
 # readiness registration and the merge preflight refuse a refused or unverified
 # record, with no runtime override, and the one exemption is a lane whose pipeline
-# writes no body (fm_pr_nm_attestation_applies, from pr_text=manual). GitLab and
+# writes no body (fm_pr_nm_attestation_applies, from the lane's pr_text= binding,
+# with the registry consulted only for a legacy record). GitLab and
 # Forgejo merge preflights are unchanged and leave a body attestation to the
 # forge's own check. No call site may reimplement the comparison, because two
 # spellings of it would eventually disagree.
