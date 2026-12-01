@@ -116,8 +116,15 @@
 # composed merge card for that task; WRITE, MAINTAIN or ADMIN, an unreadable
 # permission, or another host keeps the card.
 # For 24 hours after the composed build, fresh composed rows from other homes
-# (ids absent from local_ids) join every section, and composed warning rows
-# join Charted Next. For a local task the generated view takes precedence:
+# join every section, and composed warning rows join Charted Next. The `owner`
+# of a composed landed row (required) or Charted Next row (optional) is the
+# snapshot's owning home: "(main)" for this home, otherwise the secondmate id.
+# Underway rows carry no owner; another home's ids are "<home>/<task>".
+# A row owned by another home is kept even when its id is in local_ids, shows
+# that home, and is never a dispatch pick; a row without an owner, as in older
+# payloads, is from another home only when its id is absent from local_ids.
+# For a local task the generated view takes precedence. Cards answer by key in
+# this home, so a composed card whose task is in local_ids is treated as local:
 # a composed decision or credential card survives only for a live local hold,
 # and a composed local merge card never replaces the generated merge choice.
 # Event timestamps are UTC seconds or null when unrecorded. A worker row with
@@ -226,6 +233,7 @@ validate_payload() {  # <data.json>
       type == "object" and repo_marker and (.id | slug(128))
       and (.title | nonempty_string) and (.reason | type == "string")
       and (.dispatchable | type == "boolean")
+      and optional_string("owner")
       and ((has("kind") | not) or (.kind == "queued" or .kind == "warning"))
       and optional_filed
       and (if .kind == "warning" then .dispatchable == false else true end);

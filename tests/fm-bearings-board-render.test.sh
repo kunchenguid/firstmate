@@ -410,6 +410,43 @@ BACKLOG
   pass "composed rows from other homes join the generated view and the generated row wins for a local task"
 }
 
+# Two homes record the same task ids. The secondmate's composed rows name
+# their home in `owner` and stay beside this home's generated rows; this
+# home's own stale composed copies, owned by "(main)", add nothing.
+test_another_homes_rows_survive_a_shared_task_id() {
+  local home out
+  home=$(make_home shared-ids)
+  cat > "$home/data/backlog.md" <<'BACKLOG'
+## Queued
+- [ ] twin-q - Start the local twin (repo: sample) (since 2026-11-10)
+## Done
+- [x] twin-done - Finished the local twin (repo: sample) (done 2026-11-11)
+BACKLOG
+  jq -n '{schema:"fm-bearings-board.v1",home:"test",generated:"2026-11-11T20:00:00Z",prs_live:false,
+    captains_call:[],underway:[],
+    landed:[
+      {id:"twin-done",what:"Secondmate finished its twin",owner:"mate",repo:"sample"},
+      {id:"twin-done",what:"Stale local landed copy",owner:"(main)",repo:"sample"}],
+    charted:[
+      {id:"twin-q",repo:"sample",title:"Secondmate queued its twin",reason:"queued in the secondmate home",dispatchable:true,owner:"mate"},
+      {id:"twin-q",repo:"sample",title:"Stale local queued copy",reason:"",dispatchable:true,owner:"(main)"}]}' > "$home/data.json"
+  FM_HOME="$home" FM_BEARINGS_NOW=2026-11-11T20:00:00Z "$BOARD" render "$home/data.json" "$home/page.html" >/dev/null \
+    || fail "the shared-id board did not render"
+  out=$(node "$HARNESS" "$home/page.html") || fail "the shared-id board could not be rendered"
+  printf '%s' "$out" | jq -e '
+    def one($rows; $t): [$rows[] | select(.title == $t)] | if length == 1 then .[0] else error("count") end;
+    .error == ""
+    and ([.landed[].title] == ["Finished the local twin","Secondmate finished its twin"])
+    and (one(.landed; "Secondmate finished its twin").sub == "sample · mate")
+    and ([.charted[].title] | sort == ["Secondmate queued its twin","Start the local twin"])
+    and (one(.charted; "Start the local twin") | .pickable and (.sub == "sample"))
+    and (one(.charted; "Secondmate queued its twin")
+      | (.pickable | not) and .sub == "queued in the secondmate home · sample · mate"
+        and [.badges[].text] == ["waiting"])
+  ' >/dev/null || fail "another home lost a row to a shared task id, or a stale local copy was kept: $out"
+  pass "another home keeps its rows when it shares a task id, and a stale local copy is not repeated"
+}
+
 test_a_composed_merge_card_stays_off_a_pr_only_its_owner_can_merge() {
   local home out
   home=$(make_home owner-merge)
@@ -437,6 +474,7 @@ test_a_composed_merge_card_stays_off_a_pr_only_its_owner_can_merge() {
 
 test_merge_choice_queues_one_key_and_deals_the_next_card
 test_a_composed_merge_card_stays_off_a_pr_only_its_owner_can_merge
+test_another_homes_rows_survive_a_shared_task_id
 test_waiting_work_renders_beside_dispatchable_work
 test_composed_rows_from_other_homes_join_generated_rows
 test_underway_rows_use_captured_status_and_metadata

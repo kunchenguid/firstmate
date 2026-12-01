@@ -517,11 +517,18 @@ __FM_BEARINGS_BOARD_DATA__
      section from the home's own records; a composed payload without one
      fills them from its own lists. For a day, fresh composed rows from other
      homes and repair warnings join the generated ones; for a task this home
-     records, the generated view takes precedence. */
+     records, the generated view takes precedence. A composed landed or charted
+     row's `owner` names its home ("(main)" is this home, as in the snapshot),
+     so a row from another home survives even when its id equals a local id; a
+     row without an owner (every Underway row, whose other-home ids are
+     "<home>/<task>", and older payloads) is local when its id is local. A card
+     answers by key in this home, so every kept card with a local key is local. */
   var flight = data.inflight || null;
   var observed = Date.now() / 1000;
   var composedFresh = Date.now() - Date.parse(data.generated) <= 86400000;
   function isWarning(t) { return t && t.kind === "warning"; }
+  /* The other home a composed row names, or "" for this home. */
+  function otherHome(t) { return t.owner != null && t.owner !== "(main)" ? t.owner : ""; }
   function composedUnderway(t) {
     var tone = t.state === "working" ? "online" : "info";
     return { badge: [tone, t.state], state: t.state, title: t.name, doing: t.doing,
@@ -534,7 +541,7 @@ __FM_BEARINGS_BOARD_DATA__
   if (flight) {
     var localIds = flight.local_ids || [];
     var liveHolds = flight.needs_you.concat(flight.rechecks || []).map(function (q) { return q.id; });
-    var remote = function (t) { return localIds.indexOf(t.id) < 0; };
+    var remote = function (t) { return t.owner != null ? !!otherHome(t) : localIds.indexOf(t.id) < 0; };
     calls = (flight.calls || flight.needs_you.map(function (q) {
       return Object.assign({ key: q.id, type: "decision", options: [] }, q);
     })).map(function (q) { return Object.assign({ allow_freeform: true }, q); });
@@ -578,7 +585,9 @@ __FM_BEARINGS_BOARD_DATA__
     charted = (flight.charted || []).concat(composedFresh ? data.charted.filter(function (t) {
       return isWarning(t) || remote(t);
     }) : []).filter(function (t) {
-      /* A task with a card is listed once, as that card. */
+      /* A task with a card is listed once, as that card; a card with a local
+         key is this home's, so another home's row with that id stays. */
+      if (otherHome(t) && localIds.indexOf(t.id) >= 0) return true;
       return !calls.some(function (q) { return q.key === t.id; });
     });
     chartedMoreWarnings = composedFresh ? data.charted_warning_more || 0 : 0;
@@ -819,7 +828,8 @@ __FM_BEARINGS_BOARD_DATA__
   }
   chartedOrder(charted).forEach(function (t) {
     var row = el("div", "bb-row bb-row--full");
-    if (t.dispatchable && !isWarning(t)) {
+    /* Dispatch starts work in this home only, so another home's row is never picked. */
+    if (t.dispatchable && !isWarning(t) && !otherHome(t)) {
       anyPickable = true;
       var pick = document.createElement("input");
       pick.type = "checkbox"; pick.className = "bb-pick"; pick.value = t.id;
@@ -839,7 +849,7 @@ __FM_BEARINGS_BOARD_DATA__
     var main = el("div", "bb-row__main");
     main.appendChild(el("div", "bb-row__title", t.title));
     /* second line keeps the title uncrowded in the half-width column */
-    var chSub = t.repo || t.id;
+    var chSub = [t.repo || t.id, otherHome(t)].filter(Boolean).join(" · ");
     main.appendChild(el("div", "bb-row__sub", t.reason ? t.reason + " · " + chSub : chSub));
     row.appendChild(main);
     if (isWarning(t)) row.appendChild(badge("danger", "needs repair"));

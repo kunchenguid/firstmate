@@ -118,6 +118,7 @@ The board builds Underway from captured worker activity and offers keyed answers
 Charted Next also lists every waiting queued or held task once, not dispatchable, with its recorded wait.
 A green pull request in a repository where the authenticated user has read-only access appears in Underway as waiting on the owner.
 For 24 hours, fresh composed rows from other homes and repair warnings supplement the generated view; for a task this home records, the generated view takes precedence.
+Copy the snapshot's owning home into each composed Recently Landed and Charted Next row's `owner` (`(main)` for this home, otherwise the secondmate id), so another home's work survives even when its task id matches a local one; Underway rows from another home already carry it in their `<home>/<task>` id.
 Run `build` once after composing the payload.
 Its serve-first sequence publishes the board, establishes and verifies its Lavish session with `lavish-axi`, reopens an ended session when necessary, and only then binds the answer source and proves a live polling listener; use the session URL it prints in the chat digest.
 Never bind or arm the board before its session is listed open.
