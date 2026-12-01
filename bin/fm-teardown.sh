@@ -84,9 +84,11 @@
 # for the common case where there is no remote at all.
 # Safety is proved again after task processes are reaped, before backlog-close
 # publication, branch deletion, or worktree return.
-# After that proof, the reserved ignored /.fm-scratch/ root is removed with
-# a path-limited Git clean, including nested lab repositories. Other ignored
-# files and the landed-work test are unchanged.
+# After that proof, teardown uses a path-limited Git clean to remove the
+# untracked, ignored /.fm-scratch/ root, including nested lab repositories.
+# Tracked or unignored paths and copies without readable Git metadata stay
+# subject to normal teardown. Failure to clean an ignored scratch root stops
+# teardown before worktree removal or return.
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared

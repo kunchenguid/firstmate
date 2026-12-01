@@ -933,8 +933,8 @@ The [captain-hold policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#poli
 
 ## Pool slot reclaim (config/reclaim-pool-slots)
 
-Before returning a Treehouse slot, Firstmate [cleans the reserved `.fm-scratch/` directory](../bin/fm-teardown.sh).
-Treehouse resets the slot's tracked Git state and leaves other ignored build artifacts, such as `node_modules`, `.next`, `dist`, and Electron builds, in place for reuse.
+Firstmate handles [cleanup of the reserved worker scratch directory](../bin/fm-teardown.sh) before handing the slot back to Treehouse.
+Treehouse resets the slot's tracked Git state and leaves ignored build artifacts, such as `node_modules`, `.next`, `dist`, and Electron builds, in place for reuse.
 Those artifacts can accumulate across tasks.
 The optional local, gitignored `config/reclaim-pool-slots` presence flag opts this home into reclaiming that disk: after a ship or scout task's own worktree slot is successfully returned, `bin/fm-teardown.sh` then runs `treehouse destroy <slot> --yes` on that same slot.
 Destroy is safe by default - it removes only a merged, clean, idle, unleased worktree and otherwise skips it - so teardown adds no extra landed-work check of its own, and a skip or failure only warns rather than failing an otherwise-successful teardown.
