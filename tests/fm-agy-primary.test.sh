@@ -686,7 +686,7 @@ printf 'I1201 14:13:51.481341 1 server.go:1901] Sending user message to conversa
 cp "$FM_HOME/state/harness-pid" "$FM_HOME/state/.lock"
 SH
   chmod +x "$dir/bin/fm-lock.sh"
-  dead=$(bash -c 'sleep 0 & echo $!')
+  dead=$(bash -c 'sleep 0 & p=$!; wait "$p"; echo "$p"')
   payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
     '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
   AGY_CHILD_CMD='
@@ -695,6 +695,7 @@ SH
     "$FM_HOME/bin/fm-turnend-guard-agy.sh"
   '
   out=$(printf '%s' "$payload" | run_under_agy FM_HOME="$dir" FM_AGY_PARK_POLL=1 2>/dev/null)
+  assert_equals "$(cat "$dir/state/harness-pid")" "$(cat "$dir/state/.lock")" "stale-lock setup must acquire ownership before prompt detection"
   assert_equals "{}" "$out" "a prompt written during setup must yield {}"
   [ ! -e "$dir/state/arm-ran" ] || fail "a prompt written during setup must not start the arm"
   pass "fm-turnend-guard-agy: a prompt queued during setup yields {} without running the arm"
@@ -704,7 +705,7 @@ test_turnend_guard_agy_prompt_after_final_response_before_start() {
   local dir cid=conv-anchor-1 app_dir art_dir tp payload out
   dir=$(make_primary_dir "$TMP_ROOT/stop-anchor-after")
   : > "$dir/state/task1.meta"
-  write_arm_fixture "$dir" slow
+  write_arm_fixture "$dir" actionable
   app_dir="$dir/agy-data"
   art_dir="$app_dir/brain/$cid"
   tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
@@ -717,7 +718,7 @@ test_turnend_guard_agy_prompt_after_final_response_before_start() {
   } > "$app_dir/cli.log"
   payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
     '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
-  out=$(printf '%s' "$payload" | FM_HOME="$dir" FM_AGY_PARK_POLL=1 "$dir/bin/fm-turnend-guard-agy.sh" 2>/dev/null)
+  out=$(run_agy_stop "$dir" "$payload")
   assert_equals "{}" "$out" "a prompt after the final model response must yield {} at startup"
   [ ! -e "$dir/state/arm-ran" ] || fail "a prompt after the final model response must not start the arm"
   pass "fm-turnend-guard-agy: a prompt written after the final response and before the hook started yields without the arm"
