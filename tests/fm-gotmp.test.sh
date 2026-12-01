@@ -318,7 +318,8 @@ test_teardown_keeps_protected_scratch() {
   alias="$fake-alias"
   fake=$(make_fake_root "$id" "$alias/$protected")
   ln -s "$fake" "$alias"
-  mkdir -p -m 700 "$fake/$protected"
+  mkdir -p "$fake/${protected%/*}"
+  mkdir -m 700 "$fake/$protected"
   if [ "$protected" = sibling/fixtures ]; then
     git init -q "$fake/sibling" || fail "could not initialize sibling checkout"
   fi
