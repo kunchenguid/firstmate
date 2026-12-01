@@ -3190,6 +3190,26 @@ test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it() {
   pass "relaunch re-reads the backlog item instead of blindly re-running the transition"
 }
 
+test_relaunch_reports_held_backlog_item() {
+  local dir out rc=0 show
+  command -v tasks-axi >/dev/null 2>&1 && fm_tasks_axi_compatible || return 0
+  dir=$(new_case held-relaunch rlheld)
+  add_ship_task "$dir" rlheld claude
+  seed_backlog "$dir" rlheld in_flight
+  tasks-axi hold rlheld --reason "waiting for supplier" --kind external --file "$dir/home/data/backlog.md" >/dev/null
+
+  out=$(run_control "$dir" rlheld relaunch --note "resume work") || rc=$?
+  printf 'held relaunch output: %s\n' "$out"
+  expect_code 1 "$rc" "a held item must refuse relaunch"
+  assert_contains "$out" "held" "the refusal should identify the hold"
+  assert_contains "$out" "external" "the refusal should identify the hold kind"
+  assert_contains "$out" "waiting for supplier" "the refusal should identify the hold reason"
+  assert_contains "$out" "fm-tasks-axi.sh unhold rlheld" "the refusal should name the unhold command"
+  show=$(tasks-axi show rlheld --file "$dir/home/data/backlog.md")
+  assert_contains "$show" "held: yes" "the refusal must preserve the hold"
+  pass "relaunch explains a held backlog item without clearing it"
+}
+
 test_relaunch_moves_a_drifted_item_back_in_flight() {
   local dir out rc=0
   command -v tasks-axi >/dev/null 2>&1 || {
@@ -3389,5 +3409,6 @@ test_herdr_reclaim_keeps_the_task_whole
 test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
+test_relaunch_reports_held_backlog_item
 test_relaunch_moves_a_drifted_item_back_in_flight
 test_away_branch_relaunch_accepts_existing_dispatchable_items

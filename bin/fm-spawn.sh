@@ -4991,7 +4991,8 @@ if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
       exit 1
     fi
   elif ! fm_backlog_row_dispatchable "$BACKLOG_ROW_STATE"; then
-    echo "error: this home's backlog item $ID is not dispatchable in state $BACKLOG_ROW_STATE; refusing before creating its endpoint or local copy" >&2
+    fm_backlog_dispatch_error "$ID" "$BACKLOG_ROW_STATE"
+    echo "error: this home's $FM_BACKLOG_TRANSITION_ERROR; refusing before creating its endpoint or local copy" >&2
     exit 1
   fi
 else
