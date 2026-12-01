@@ -32,7 +32,13 @@
 #                          human the wait is on. Only when neither absorb class
 #                          applies does the log's latest recognized status event decide:
 #                          terminal (captain-relevant) or non-terminal (no verb),
-#                          both surfaced at once. A provably-working stale past the
+#                          both surfaced at once, except that a new pane hash with
+#                          an unchanged terminal log is absorbed while an open
+#                          backlog captain call or an already-surfaced whole log
+#                          covers it (captain_call_stale_bound and
+#                          stale_status_already_surfaced own the two bounds; a
+#                          genuinely new unsurfaced line or either window's end
+#                          re-arms the alarm). A provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
 #                          count in the reason; at FM_WEDGE_DEMAND_INSPECT_COUNT
 #                          consecutive escalations on the SAME pane, the reason
