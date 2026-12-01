@@ -542,7 +542,7 @@ test_park_accepts_an_agent_proven_stopped() {
 
 test_park_accepts_a_stopped_agent_with_a_gone_endpoint() {
   local w out verb rc
-  for verb in done paused; do
+  for verb in "done" paused; do
     w=$(make_stopped_world "park-stopped-gone-$verb")
     printf '%s [at=2]: PR ready for review\n' "$verb" >> "$w/state/lane.status"
     printf 'state: unknown · source: none · backend target gone: fm:fm-lane\n' > "$w/crew-state"
@@ -588,7 +588,7 @@ test_park_refuses_a_live_or_unproven_agent() {
 
 test_park_refuses_a_stopped_agent_with_unresolved_crew_state() {
   local w verb source
-  for verb in done paused; do
+  for verb in "done" paused; do
     for source in run-step unreachable no-source; do
       w=$(make_stopped_world "park-stopped-unknown-$verb-$source")
       printf '%s [at=2]: PR ready for review\n' "$verb" >> "$w/state/lane.status"
