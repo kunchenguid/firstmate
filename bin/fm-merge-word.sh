@@ -12,9 +12,12 @@
 # stable green read, and its outcome wakes firstmate like any other `when`
 # watch, so the merge notification reaches the captain with the full URL. The
 # word is never standing authority: it covers exactly one pull request and
-# lapses for good on the first red result, a closed or merged pull request, a
-# renewed captain hold, or a head whose content is more than a rebase of the
-# approved head onto its base.
+# lapses for good on the first settled red result, a closed or merged pull
+# request, a renewed captain hold, or a head whose content is more than a
+# rebase of the approved head onto its base. A check that failed but has a
+# queued or in-progress re-run of the same name is being re-tested, not red:
+# the word may be recorded while it re-tests, lapses if the re-test settles
+# red, and lands only once every check is green.
 #
 # Usage:
 #   fm-merge-word.sh record <task-id> <pr-url>
@@ -27,9 +30,10 @@
 # record  GitHub pull requests only. Requires the task's metadata to name this
 #         pull request (pr=), the task not to be held for the captain
 #         (bin/fm-captain-hold.sh open), and the pull request to be open with
-#         no settled failing check at its live head (a check name with a
-#         queued or in-progress run is still re-testing, not failing). Writes the private record
-#         state/<task-id>.merge-word (mode 0600, atomically):
+#         no settled failing check at its live head. A failed check name
+#         with a queued or in-progress re-run is being re-tested and does not
+#         refuse; a settled red with no pending re-run does. Writes the private
+#         record state/<task-id>.merge-word (mode 0600, atomically):
 #           fm-merge-word-v1
 #           <canonical pr url>
 #           <approved head sha>
@@ -222,7 +226,7 @@ cmd_record() {
   [ "$state" = OPEN ] || die "$URL is $state, not open"
   fm_pr_head_valid "$head" || die "could not read the head of $URL" 3
   failed=$(settled_red "$json") || die "could not read the checks of $URL" 3
-  [ -z "$failed" ] || die "$URL has failing checks at head $head ($(printf '%s' "$failed" | paste -sd, -)); a red pull request needs a new merge word after its re-test"
+  [ -z "$failed" ] || die "$URL has failing checks at head $head ($(printf '%s' "$failed" | paste -sd, -)); a settled red with no pending re-run needs a new merge word after its re-test; record again once a re-run is queued"
   fp=$(fingerprint "$head") || die "could not fingerprint $URL at head $head" 3
   umask 077
   tmp=$(mktemp "$STATE/.fm-merge-word.XXXXXX")
