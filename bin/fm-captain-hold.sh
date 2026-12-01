@@ -1413,7 +1413,7 @@ check_answer_starts() {  # <canonical answered-task-id> <starts-task-id>
 
 command_answer() {
   local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence
-  local starts='' reason work_line='' recorded_work
+  local starts='' reason work_line='' recorded_work=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1461,12 +1461,10 @@ command_answer() {
     if body_has_resolution_record "$body" && [ "$(recorded_decision_digest "$body")" = "$DECISION_DIGEST" ]; then
       # Read only the newest header. The quoted answer may contain arbitrary lines.
       recorded_work=$(decode_shown_value "$body" | awk '/^Resolution mode: / { getline; if (/^(Starts|No work): /) print; exit }')
-      if [ -z "$recorded_work" ]; then
-        [ "$(recorded_resolution_mode "$body" || true)" = released ] \
-          || fail "task $id records this answer without a work declaration; its existing record stays unchanged"
-      else
-        [ "$recorded_work" = "$work_line" ] || fail "task $id records different follow-up work for this answer"
-      fi
+      # A missing work line is refused only once the replay branch below has
+      # accepted the record's mode, so other modes keep their own diagnostic.
+      [ -z "$recorded_work" ] || [ "$recorded_work" = "$work_line" ] \
+        || fail "task $id records different follow-up work for this answer"
     elif [ -n "$starts" ]; then
       check_answer_starts "$(show_field_value "$show" id)" "$starts"
     fi
@@ -1486,6 +1484,8 @@ command_answer() {
         || fail "task $id records this resolution with mode ${recorded_mode:-unknown}; it is not a captain-answer replay"
       [ "$release" = 0 ] \
         || fail "task $id records this answer with mode ${recorded_mode:-unknown}; --release cannot reopen a closed task"
+      [ -z "$work_line" ] || [ -n "$recorded_work" ] \
+        || fail "task $id records this answer without a work declaration; its existing record stays unchanged"
       remove_interrupted_answer_stamp "$id"
       if [ "$recorded_mode" = repaired ]; then
         publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "answered (repaired)"
@@ -1528,6 +1528,8 @@ command_answer() {
         answered|routed) [ "$release" = 0 ] || fail "task $id records this answer as a close; retry without --release" ;;
         *) fail "task $id records this resolution with mode ${recorded_mode:-unknown}; it is not a captain-answer replay" ;;
       esac
+      [ -z "$work_line" ] || [ -n "$recorded_work" ] \
+        || fail "task $id records this answer without a work declaration; its existing record stays unchanged"
       if ! close_answered "$id" "$release"; then
         fail "could not close answered captain-held task $id"
       fi
