@@ -98,8 +98,9 @@ A denied name is removed from the model's schema entirely.
 The model is never offered the tool, so there is no call to intercept, no matcher to get wrong, no fail-open path, and no dependence on the model's cooperation.
 This is removal, not interception, and it is strictly stronger than any hook.
 
-Homes opting in to read-only helpers should omit both `Task` and `Agent` from this list.
-It is not tracked for two reasons.
+This list is recommended local hardening because it closes the known Claude surface before the hook is needed.
+A home that [opts in to read-only Claude agents](configuration.md#read-only-claude-agents-configallow-claude-readonly-agents) omits both `Task` and `Agent`.
+The list is not tracked for two reasons.
 
 - It is Claude-only, so it can never be the harness-agnostic shipped fix.
 - A tracked `.claude/settings.json` propagates into linked worktrees and disarms legitimate crewmates.
@@ -126,7 +127,9 @@ That is not what this machine shows.
 A five-way A/B with a control, each run in its own directory to rule out settings caching, found that `Task` and `Agent` each independently remove the tool, and that a nonsense name leaves it present.
 The full evidence is in the validation record below.
 
-To use the read-only helpers with an existing local deny list, remove both `Task` and `Agent` from that list. Either entry hides the tool before the hook sees it.
+Pinning both names in the recommended local deny list is correct regardless of which build is running.
+It costs one line and removes the failure mode where a rename or a rollback silently reopens the surface.
+For the same reason, a home that opts in to read-only helpers must remove both, because either entry hides the tool before the hook sees it.
 
 ## Scope
 
