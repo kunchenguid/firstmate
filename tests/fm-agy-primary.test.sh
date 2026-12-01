@@ -62,7 +62,7 @@ install_scripts() {
            fm-session-lock-lib.sh fm-omp-process-lib.sh fm-cursor-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-operational-input.sh \
            fm-supervision-instructions.sh fm-harness.sh fm-lock.sh \
            fm-gate-refuse-lib.sh fm-afk-contract.sh fm-classify-lib.sh fm-timeout-lib.sh \
-           fm-supervision-engine-lib.sh fm-lease-lib.sh; do
+           fm-supervision-engine-lib.sh fm-lease-lib.sh fm-agy-log-adapter-lib.sh; do
     if [ -f "$ROOT/bin/$f" ]; then
       cp "$ROOT/bin/$f" "$dir/bin/$f"
       chmod +x "$dir/bin/$f"
@@ -700,6 +700,58 @@ SH
   pass "fm-turnend-guard-agy: a prompt queued during setup yields {} without running the arm"
 }
 
+test_turnend_guard_agy_prompt_after_final_response_before_start() {
+  local dir cid=conv-anchor-1 app_dir art_dir tp payload out
+  dir=$(make_primary_dir "$TMP_ROOT/stop-anchor-after")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" slow
+  app_dir="$dir/agy-data"
+  art_dir="$app_dir/brain/$cid"
+  tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  mkdir -p "$art_dir/.system_generated/logs"
+  : > "$tp"
+  {
+    printf 'I1201 14:10:00.000000 1 server.go:1901] Sending user message to conversation %s (items=1, media=0)\n' "$cid"
+    printf 'I1201 14:10:05.000000 1 http_helpers.go:787] URL: streamGenerateContent conversation=%s\n' "$cid"
+    printf 'I1201 14:10:06.000000 1 server.go:1901] Sending user message to conversation %s (items=1, media=0)\n' "$cid"
+  } > "$app_dir/cli.log"
+  payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  out=$(printf '%s' "$payload" | FM_HOME="$dir" FM_AGY_PARK_POLL=1 "$dir/bin/fm-turnend-guard-agy.sh" 2>/dev/null)
+  assert_equals "{}" "$out" "a prompt after the final model response must yield {} at startup"
+  [ ! -e "$dir/state/arm-ran" ] || fail "a prompt after the final model response must not start the arm"
+  pass "fm-turnend-guard-agy: a prompt written after the final response and before the hook started yields without the arm"
+}
+
+test_turnend_guard_agy_prompt_before_final_response_does_not_yield() {
+  local dir cid=conv-anchor-2 app_dir art_dir tp payload hook_pid arm_pid
+  dir=$(make_primary_dir "$TMP_ROOT/stop-anchor-before")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" slow
+  app_dir="$dir/agy-data"
+  art_dir="$app_dir/brain/$cid"
+  tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  mkdir -p "$art_dir/.system_generated/logs"
+  : > "$tp"
+  {
+    printf 'I1201 14:10:00.000000 1 server.go:1901] Sending user message to conversation %s (items=1, media=0)\n' "$cid"
+    printf 'I1201 14:10:05.000000 1 http_helpers.go:787] URL: streamGenerateContent conversation=%s\n' "$cid"
+  } > "$app_dir/cli.log"
+  payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  ( run_agy_stop "$dir" "$payload" > "$dir/state/hook-out" ) &
+  hook_pid=$!
+  wait_for_park_started "$dir"
+  arm_pid=$(cat "$dir/state/arm-ran")
+  sleep 2.3
+  kill -0 "$hook_pid" 2>/dev/null || fail "the prompt that started this turn must not end the park"
+  kill -0 "$arm_pid" 2>/dev/null || fail "the prompt that started this turn must not stop the arm"
+  kill "$hook_pid" 2>/dev/null || true
+  wait "$hook_pid" 2>/dev/null || true
+  kill "$arm_pid" 2>/dev/null || true
+  pass "fm-turnend-guard-agy: the turn-starting prompt before the final response is ignored and the hook parks"
+}
+
 test_turnend_guard_agy_bounded_repair_nag() {
   local dir payload out decision i
   dir=$(make_primary_dir "$TMP_ROOT/stop-nag")
@@ -876,6 +928,8 @@ fm_test_run \
   test_turnend_guard_agy_split_transcript_record_not_missed \
   test_turnend_guard_agy_yields_on_prompt_during_setup \
   test_turnend_guard_agy_final_task_wake_still_delivered \
+  test_turnend_guard_agy_prompt_after_final_response_before_start \
+  test_turnend_guard_agy_prompt_before_final_response_does_not_yield \
   test_turnend_guard_agy_bounded_repair_nag \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \

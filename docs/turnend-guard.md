@@ -576,6 +576,9 @@ When `executionNum` reaches the loop ceiling (`FM_AGY_TURNEND_LOOP_CEILING`, def
 Each invocation publishes a unique claim in `state/.agy-park-owner` and yields cleanly with `{}` if a newer Stop hook supersedes this park while waiting.
 Unlike Cursor, Antigravity queues a captain prompt typed while Stop is parked behind the running synchronous Stop hook rather than starting a concurrent turn, and holds `transcriptPath` flushes until Stop returns (verified on `agy 1.5.20`).
 On every `FM_AGY_PARK_POLL` tick, `bin/fm-turnend-guard-agy.sh` therefore checks two independent surfaces from byte offsets snapshotted before arm launch: the running `agy` process's CLI log (resolved from the ancestor process's open `.log` descriptor when available, falling back to `$APP_DATA_DIR/log/cli-*.log` matching `conversationId` or `$APP_DATA_DIR/cli.log`, matching three independent `conversationId`-scoped user-message markers) and newly appended `USER_INPUT` lines in `transcriptPath` for builds that flush early.
+The CLI log is read only through `bin/fm-agy-log-adapter-lib.sh`, which is pinned to agy 1.5.20.
+Reading agy's rendered CLI log is a standing debt that is expected to break on a future agy release, and the structural path stays the `USER_INPUT` records in `transcriptPath`.
+The hook snapshots the log size at entry, before sourcing its libraries, running git, or running jq, and anchors the starting offset just after the last completed `streamGenerateContent` line so a prompt that arrives while the hook is starting is not lost.
 When either signal fires, the hook stops its arm child cleanly and returns `{}` so the queued captain turn runs promptly while any watcher event remains durable in `state/.wake-queue`.
 
 ### Adapter failures in the pull guard

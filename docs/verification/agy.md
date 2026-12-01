@@ -163,6 +163,9 @@ Supervision continuity uses synchronous Stop-hook parking via `bin/fm-turnend-gu
 Live verification on `agy 1.5.20` (2026-12-01) established that a captain prompt typed while `Stop` is parked does not start a concurrent turn or flush `transcript_full.jsonl` until `Stop` returns, but immediately emits three `conversationId`-scoped user-message log lines (`Forwarding mid-turn user message`, `Sending user message to conversation `, and `SEND_USER_CASCADE_MESSAGE_LATENCY`) to the running `agy` process's open `.log` file descriptor.
 `bin/fm-turnend-guard-agy.sh` therefore polls both that process log (resolved from the innermost `agy` ancestor's open `.log` descriptor when available, falling back to `$APP_DATA_DIR/log/cli-*.log` or `$APP_DATA_DIR/cli.log`) and newly appended `USER_INPUT` lines in `transcriptPath` from byte offsets snapshotted before arm launch, stopping the arm child and returning `{}` within `FM_AGY_PARK_POLL` seconds so the queued prompt runs promptly.
 Running `FM_AGY_PRIMARY_LIVE=1 bin/fm-test-run.sh tests/fm-agy-primary-live-e2e.test.sh` against `agy 1.5.20` on 2026-12-01 passed all five live checks (`ok - agy primary live: mid-park captain prompt yielded the Stop hook and reached the model in 9s` against a 120s park timeout).
+`bin/fm-agy-log-adapter-lib.sh` quarantines the CLI log reader and is pinned to agy 1.5.20 (verified 2026-12-01).
+Reading agy's rendered CLI log is a standing debt that is expected to break on a future agy release.
+Its verification is `tests/fm-agy-primary.test.sh`, `tests/fm-agy-primary-live-e2e.test.sh`, and this document.
 Session lock verification recognizes `agy` process ancestry via `bin/fm-session-lock-lib.sh`.
 
 ## What is still unproven

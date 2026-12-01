@@ -17,6 +17,8 @@ When this session owns supervision and away mode is not active:
    Only normal turn completions with `.terminationReason == "NO_TOOL_CALL"` trigger a park; other termination reasons pass through with `{}`.
 5. The captain keeps control while the hook is parked.
    Because Antigravity queues mid-park prompts behind the running synchronous Stop hook, `bin/fm-turnend-guard-agy.sh` watches for queued input on this conversation and yields cleanly with `{}` within `FM_AGY_PARK_POLL` seconds so the captain's turn runs promptly, while `state/.agy-park-owner` still makes an older overlapping park stand down without duplicate wakes.
+   The CLI log is read only through `bin/fm-agy-log-adapter-lib.sh`, which is pinned to agy 1.5.20.
+   Reading agy's rendered CLI log is a standing debt that is expected to break on a future agy release, and the structural path stays the `USER_INPUT` records in `transcriptPath`.
 6. On a `turn-end-guard` follow-up, the park could not establish a live cycle.
    Inspect the watcher startup path rather than turning the notice into a repeating manual-arm loop; `bin/fm-turnend-guard.sh --agy` enforces a bounded 3-block repair nag before failing open with `{}`.
 7. Treat `watcher: started ...` and `watcher: attached ...` inside park output as proof that one live cycle exists.

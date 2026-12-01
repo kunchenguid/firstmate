@@ -45,7 +45,13 @@
 #     input stops the park child and yields within FM_AGY_PARK_POLL seconds.
 set -u
 
+# Snapshot the agy log before anything else (sourcing libraries, git, jq) so a
+# captain prompt queued while this Stop hook is starting is not mistaken for old
+# input. The log reader is the version-pinned adapter bin/fm-agy-log-adapter-lib.sh.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-agy-log-adapter-lib.sh
+. "$SCRIPT_DIR/fm-agy-log-adapter-lib.sh"
+fm_agy_log_snapshot_ancestor || true
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -86,30 +92,23 @@ PAYLOAD=$(cat 2>/dev/null || true)
 [ -n "$PAYLOAD" ] || allow_stop
 command -v jq >/dev/null 2>&1 || allow_stop
 
-fm_primary_scope_matches "$FM_ROOT" "$STATE" || allow_stop
-
-TERM_REASON=$(printf '%s' "$PAYLOAD" | jq -r '.terminationReason // empty' 2>/dev/null || true)
-if [ -n "$TERM_REASON" ] && [ "$TERM_REASON" != "NO_TOOL_CALL" ]; then
-  allow_stop
-fi
-
-EXEC_NUM=$(printf '%s' "$PAYLOAD" | jq -r 'if (.executionNum | type) == "number" then (.executionNum | floor | tostring) else "" end' 2>/dev/null || true)
-CONVERSATION_ID=$(printf '%s' "$PAYLOAD" | jq -r '.conversationId // empty' 2>/dev/null || true)
+TERM_REASON='' EXEC_NUM='' CONVERSATION_ID='' TRANSCRIPT_PATH='' ARTIFACT_DIR=''
+{
+  IFS= read -r TERM_REASON
+  IFS= read -r EXEC_NUM
+  IFS= read -r CONVERSATION_ID
+  IFS= read -r TRANSCRIPT_PATH
+  IFS= read -r ARTIFACT_DIR
+} <<EOF_FIELDS
+$(printf '%s' "$PAYLOAD" | jq -r '[
+  (.terminationReason // ""),
+  (if (.executionNum | type) == "number" then (.executionNum | floor | tostring) else "" end),
+  (.conversationId // ""),
+  (.transcriptPath // ""),
+  (.artifactDirectoryPath // "")
+] | .[]' 2>/dev/null || true)
+EOF_FIELDS
 case "$CONVERSATION_ID" in ''|*[!A-Za-z0-9._-]*) CONVERSATION_ID= ;; esac
-TRANSCRIPT_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.transcriptPath // empty' 2>/dev/null || true)
-ARTIFACT_DIR=$(printf '%s' "$PAYLOAD" | jq -r '.artifactDirectoryPath // empty' 2>/dev/null || true)
-
-# Snapshot the agy log and transcript offsets first, before any setup that can
-# take time (lock acquisition, supervision checks), so a captain prompt queued
-# while this Stop hook is still starting is not mistaken for old input.
-file_byte_size() {  # <path>
-  local sz
-  [ -n "$1" ] && [ -f "$1" ] && [ -r "$1" ] || { printf '0\n'; return 0; }
-  sz=$(wc -c < "$1" 2>/dev/null || printf '0')
-  sz=${sz//[[:space:]]/}
-  case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
-  printf '%s\n' "$sz"
-}
 
 resolve_agy_app_data_dir() {
   local d
@@ -131,73 +130,18 @@ resolve_agy_app_data_dir() {
   return 1
 }
 
-resolve_agy_log_file() {
-  local agy_pid='' pid comm fd target best f
-  # Use the innermost agy ancestor (first matching pid from fm_harness_ancestry_pids),
-  # not fm_harness_ancestry_pid (which returns the outermost harness when nested).
-  while IFS= read -r pid; do
-    case "$pid" in ''|*[!0-9]*) continue ;; esac
-    comm=$(fm_ps_comm "$pid" 2>/dev/null || true)
-    comm=${comm##*/}
-    comm=${comm%.exe}
-    if [ "$comm" = "agy" ]; then
-      agy_pid=$pid
-      break
-    fi
-  done < <(fm_harness_ancestry_pids 2>/dev/null || true)
-  if [ -n "$agy_pid" ]; then
-    for fd in 2 1; do
-      if [ -L "/proc/$agy_pid/fd/$fd" ]; then
-        target=$(readlink "/proc/$agy_pid/fd/$fd" 2>/dev/null || true)
-        case "$target" in
-          *.log)
-            if [ -f "$target" ] && [ -r "$target" ]; then
-              printf '%s\n' "$target"
-              return 0
-            fi
-            ;;
-        esac
-      fi
-    done
-    if [ ! -d "/proc/$agy_pid/fd" ] && command -v lsof >/dev/null 2>&1; then
-      while IFS= read -r target; do
-        case "$target" in
-          *.log)
-            if [ -f "$target" ] && [ -r "$target" ]; then
-              printf '%s\n' "$target"
-              return 0
-            fi
-            ;;
-        esac
-      done < <(lsof -a -p "$agy_pid" -d 1,2 -Fn 2>/dev/null | sed -n 's/^n//p')
-    fi
-  fi
-  [ -n "$APP_DATA_DIR" ] || return 1
-  if [ -n "$CONVERSATION_ID" ] && [ -d "$APP_DATA_DIR/log" ]; then
-    best=
-    for f in "$APP_DATA_DIR"/log/cli-*.log; do
-      [ -f "$f" ] && [ -r "$f" ] || continue
-      grep -Fq -- "$CONVERSATION_ID" "$f" 2>/dev/null || continue
-      if [ -z "$best" ] || [ "$f" -nt "$best" ]; then
-        best=$f
-      fi
-    done
-    if [ -n "$best" ]; then
-      printf '%s\n' "$best"
-      return 0
-    fi
-  fi
-  if [ -f "$APP_DATA_DIR/cli.log" ] && [ -r "$APP_DATA_DIR/cli.log" ]; then
-    printf '%s\n' "$APP_DATA_DIR/cli.log"
-    return 0
-  fi
-  return 1
-}
-
+# Offsets are fixed here, before the scope check and any lock or supervision
+# setup, so input queued during setup is still seen as new.
+TRANSCRIPT_OFFSET=$(fm_agy_file_size "$TRANSCRIPT_PATH")
 APP_DATA_DIR=$(resolve_agy_app_data_dir 2>/dev/null || true)
-AGY_LOG_FILE=$(resolve_agy_log_file 2>/dev/null || true)
-AGY_LOG_OFFSET=$(file_byte_size "$AGY_LOG_FILE")
-TRANSCRIPT_OFFSET=$(file_byte_size "$TRANSCRIPT_PATH")
+fm_agy_log_resolve_fallback "$APP_DATA_DIR" "$CONVERSATION_ID" || true
+
+fm_primary_scope_matches "$FM_ROOT" "$STATE" || allow_stop
+
+if [ -n "$TERM_REASON" ] && [ "$TERM_REASON" != "NO_TOOL_CALL" ]; then
+  allow_stop
+fi
+fm_agy_log_anchor_offset
 
 # Read bytes appended to <file> since <offset>, keeping only complete lines: sets
 # NEW_LINES to the text through the last newline and NEW_OFFSET just past it, so
@@ -220,15 +164,14 @@ captain_input_queued() {
   # while Stop is parked logs three independent conversationId-scoped lines
   # immediately before Stop exits; any one of them triggers a clean yield.
   if [ -n "$CONVERSATION_ID" ] && [ -n "$AGY_LOG_FILE" ] && [ -f "$AGY_LOG_FILE" ] && [ -r "$AGY_LOG_FILE" ]; then
-    cur=$(file_byte_size "$AGY_LOG_FILE")
+    cur=$(fm_agy_file_size "$AGY_LOG_FILE")
     if [ "$cur" -lt "$AGY_LOG_OFFSET" ]; then
       AGY_LOG_OFFSET=0
     fi
     if [ "$cur" -gt "$AGY_LOG_OFFSET" ]; then
       read_new_lines "$AGY_LOG_FILE" "$AGY_LOG_OFFSET"
       AGY_LOG_OFFSET=$NEW_OFFSET
-      if printf '%s' "$NEW_LINES" | grep -F -- "$CONVERSATION_ID" 2>/dev/null \
-        | grep -Eq 'Forwarding mid-turn user message|Sending user message to conversation |SEND_USER_CASCADE_MESSAGE_LATENCY'; then
+      if printf '%s' "$NEW_LINES" | fm_agy_log_has_user_message "$CONVERSATION_ID"; then
         return 0
       fi
     fi
@@ -236,7 +179,7 @@ captain_input_queued() {
   # Signal 2: structural transcript signal for builds that flush queued
   # USER_INPUT records to transcriptPath while Stop is still running.
   if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ] && [ -r "$TRANSCRIPT_PATH" ]; then
-    tcur=$(file_byte_size "$TRANSCRIPT_PATH")
+    tcur=$(fm_agy_file_size "$TRANSCRIPT_PATH")
     if [ "$tcur" -lt "$TRANSCRIPT_OFFSET" ]; then
       TRANSCRIPT_OFFSET=0
     fi
