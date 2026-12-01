@@ -591,9 +591,9 @@ interrupt_cancel_claim() {
 # the record after the Escape, even between this read and the write, keeps
 # its newer event, unless that event is still busy (a PostToolUse landing
 # before the Escape took effect) and the screen read idle: the idle close is
-# then retried once against the fresh seq. Prints the outcome: idle, working, prompt, unknown,
-# unverified-version, or superseded, with ` record=kept` when nothing was
-# written for an already-idle record.
+# then retried once against the fresh seq. Prints the outcome: idle, working,
+# prompt, unknown, unverified-version, or superseded, with ` record=kept` when
+# nothing was written for an already-idle record.
 settle_abacusai_interrupt() {  # <gen> <seq> <prior-state>
   local gen=$1 seq=$2 prior=${3:-} version verdict=unknown elapsed=0 screen state=unknown rc=0 rec
   local -a if_seq=()
