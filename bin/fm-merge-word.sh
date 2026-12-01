@@ -55,17 +55,18 @@
 #         Exit 4, printing why, when the merge state is BEHIND or DIRTY or the
 #         pull request is CONFLICTING: neither clears without a branch update,
 #         so the watch ends with a condition-error outcome that wakes
-#         firstmate while the record stays in place. Exit 2 after it lapses the word: the record is replaced by
-#         its lapsed form and the reason printed when a check settled red, the
-#         pull request closed or merged, the task was held for the captain
-#         again, or the live head's content differs. The lapsed form
+#         firstmate while the record stays in place. Exit 2 after it lapses
+#         the word: the record is replaced by its lapsed form and the reason
+#         printed when a check settled red, the pull request closed or merged,
+#         the task was held for the captain again, or the live head's content
+#         differs. The lapsed form
 #           fm-merge-word-lapsed-v1
 #           <reason>
 #         keeps that reason, so every later ready call re-prints it and exits
 #         2 until clear or a new record replaces it; a missing record also
-#         exits 2. Exit
-#         3 when the forge or backlog cannot be read, which leaves the record
-#         in place, so a transient failure never lapses or fires the word.
+#         exits 2. Exit 3 when the forge or backlog cannot be read, which
+#         leaves the record in place, so a transient failure never lapses or
+#         fires the word.
 # rearm   Re-arm the watch for the task's existing valid record without
 #         changing its approved head or fingerprint; firstmate runs it after
 #         updating a branch that ready reported as needing an update.
@@ -74,7 +75,8 @@
 #         the approved head or carries its content fingerprint.
 # land    The watch action: bin/fm-pr-merge.sh <task-id> <url> --merge-word,
 #         whose own live gates decide the merge.
-# clear   Remove the record or its lapsed form (idempotent). With --retire, also retire the watch;
+# clear   Remove the record or its lapsed form (idempotent). With --retire,
+#         also retire the watch;
 #         firstmate uses it to withdraw a word, and retires the watch itself
 #         after handling the watch's outcome wake.
 #
