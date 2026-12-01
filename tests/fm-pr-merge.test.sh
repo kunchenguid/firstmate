@@ -5711,9 +5711,38 @@ test_a_pr_manual_lane_is_exempt_from_the_readiness_guard() {
   pass "a pr=manual lane with an unverified body is still reported ready and merges"
 }
 
+# A lane recorded before the pr_text field existed carries no binding line. The
+# guards resolve the project's registered posture instead, so an in-flight
+# pr=manual lane is exempt like a new one rather than refused forever.
+test_a_record_without_the_binding_falls_back_to_the_registry() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/42
+  case_dir=$(make_case github-pr-manual-legacy)
+  add_gh_mocks "$case_dir" eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  # No pr_text= line anywhere: only the project registry knows this lane's text
+  # is worker-owned.
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  ! grep -q '^pr_text=' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-manual-legacy: the fixture must not record the binding"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "github-pr-manual-legacy: a legacy pr=manual record must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-manual-legacy: the merge never reached the forge"
+  pass "a record with no PR-text binding falls back to the project's registered pr=manual"
+}
+
 test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head
 test_unverified_is_never_merged_unless_the_captains_attended_instruction_is_the_authority
 test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
+test_a_record_without_the_binding_falls_back_to_the_registry
 
 # Args: case_dir title body. Writes the PR title and body gh reports.
 write_github_text() {
