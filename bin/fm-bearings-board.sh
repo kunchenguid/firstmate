@@ -10,7 +10,6 @@
 # Usage:
 #   fm-bearings-board.sh build <data.json>
 #   fm-bearings-board.sh render <data.json> <output.html>
-#   fm-bearings-board.sh refresh
 #   fm-bearings-board.sh path
 #
 # build      Validate the payload, drop the Captain's Call cards whose subject
@@ -106,8 +105,7 @@
 # MERGE ACCESS. A generated merge card uses repository permission for the
 # PR. Before offering one for a github.com PR, the generated view looks up the
 # authenticated user's permission on the PR's base repository in one batched five-second
-# query, cached for a day in $FM_HOME/.lavish/bearings-merge-access.json
-# (render reads but never writes it). READ, TRIAGE or NONE turns the card into
+# query. READ, TRIAGE or NONE turns the card into
 # an Underway row waiting on the repository owner, and the template withholds a
 # composed merge card for that task; WRITE, MAINTAIN or ADMIN, an unreadable
 # permission, or another host keeps the card.
@@ -119,11 +117,7 @@
 # render writes only the requested HTML artifact (no session, binding, listener,
 # or home changes), for read-only proof against a live home. build keeps its
 # existing serve/bind/arm behavior. Both use the same renderer and validation.
-# refresh regenerates only the in-flight projection in the existing board;
-# composed digest sections retain their original generation time. It never
-# opens/reopens a session, binds answers, or launches a browser. Lavish's stock
-# file watching updates the same page/URL. A per-board lock serializes
-# build/render/refresh.
+# A per-board lock serializes build/render.
 #
 # FM_BEARINGS_BOARD_TEMPLATE overrides the shipped template path (tests only).
 set -eu
@@ -446,49 +440,33 @@ await_source_owner() {  # <source-id>
   printf '%s\n' "${owner:-none}"
 }
 
-merge_access_cache() { printf '%s/.lavish/bearings-merge-access.json\n' "$FM_HOME"; }
-
 # The in-flight projection, with merge cards only for repositories the authenticated user can
-# merge (see MERGE ACCESS in the header). <persist> 1 records fresh lookups.
-inflight_view() {  # <persist>
-  local persist=$1 cache now known flight wanted query encoded fetched tmp
-  cache=$(merge_access_cache)
-  now=$(date +%s)
-  known=$(jq -c --argjson now "$now" \
-    'with_entries(select((.value.at | type) == "number" and $now - .value.at < 86400))' "$cache" 2>/dev/null) || known=''
-  [ -n "$known" ] || known='{}'
-  flight=$(FM_BEARINGS_MERGE_ACCESS=$(jq -c 'map_values(.permission)' <<< "$known") \
-    "$SCRIPT_DIR/fm-bearings-snapshot.sh" --inflight) || return 1
-  wanted=$(jq -c --argjson known "$known" '[.calls[]? | select(.type == "merge") | .pr_url
+# merge (see MERGE ACCESS in the header).
+inflight_view() {
+  local flight wanted query encoded fetched
+  flight=$("$SCRIPT_DIR/fm-bearings-snapshot.sh" --inflight) || return 1
+  wanted=$(jq -c '[.calls[]? | select(.type == "merge") | .pr_url
       | capture("^https://github\\.com/(?<o>[^/]+)/(?<r>[^/]+)/pull/[0-9]+")
-      | {key:("github.com/\(.o)/\(.r)" | ascii_downcase),o,r} | select($known[.key] == null)]
+      | {key:("github.com/\(.o)/\(.r)" | ascii_downcase),o,r}]
     | unique_by(.key)' <<< "$flight") || wanted='[]'
   if [ "$wanted" != '[]' ] && command -v gh-axi >/dev/null 2>&1; then
     query=$(jq -r 'to_entries | map("r\(.key):repository(owner:\(.value.o | @json),name:\(.value.r | @json)){viewerPermission}")
       | "query {" + join(" ") + "}"' <<< "$wanted") || query=''
-    encoded=$(fm_run_timed 5 gh-axi api POST graphql --hostname github.com --raw-field "query=$query" \
+    encoded=$(GH_HOST=github.com fm_run_timed 5 gh-axi api POST graphql --raw-field "query=$query" \
       --jq '.data | @base64' --full 2>/dev/null) || encoded=''
-    fetched=$(jq -c --arg encoded "$encoded" --argjson now "$now" '
+    fetched=$(jq -c --arg encoded "$encoded" '
       (try ($encoded | @base64d | fromjson) catch {}) as $data
-      | [to_entries[] | {key:.value.key,value:{permission:$data["r\(.key)"].viewerPermission?,at:$now}}
-         | select(.value.permission | type == "string")] | from_entries' <<< "$wanted") || fetched='{}'
-    if [ "$fetched" != '{}' ]; then
-      known=$(jq -c --argjson fetched "$fetched" '. + $fetched' <<< "$known")
-      if [ "$persist" = 1 ] && (umask 077; mkdir -p "${cache%/*}") \
-        && tmp=$(umask 077; mktemp "${cache%/*}/.merge-access.XXXXXX"); then
-        if ! { printf '%s\n' "$known" > "$tmp" && mv -f -- "$tmp" "$cache"; }; then rm -f -- "$tmp"; fi
-      fi
-      if jq -e 'any(.[]; .permission | IN("READ", "TRIAGE", "NONE"))' <<< "$fetched" >/dev/null; then
-        flight=$(FM_BEARINGS_MERGE_ACCESS=$(jq -c 'map_values(.permission)' <<< "$known") \
-          "$SCRIPT_DIR/fm-bearings-snapshot.sh" --inflight) || return 1
-      fi
+      | [to_entries[] | {key:.value.key,value:$data["r\(.key)"].viewerPermission?}
+         | select(.value | type == "string")] | from_entries' <<< "$wanted") || fetched='{}'
+    if jq -e 'any(.[]; IN("READ", "TRIAGE", "NONE"))' <<< "$fetched" >/dev/null; then
+      flight=$(FM_BEARINGS_MERGE_ACCESS=$fetched "$SCRIPT_DIR/fm-bearings-snapshot.sh" --inflight) || return 1
     fi
   fi
   printf '%s\n' "$flight"
 }
 
 command_build() (
-  local data=${1-} board tmp sid effective owner version pre_reopen_owner persist stage
+  local data=${1-} board tmp sid effective owner version pre_reopen_owner stage
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
   command -v jq >/dev/null 2>&1 || fail "jq is required"
   [ -f "$data" ] || fail "board data does not exist: $data"
@@ -501,9 +479,7 @@ command_build() (
   stage=$(mktemp -d "${TMPDIR:-/tmp}/fm-bearings-board.XXXXXX") || fail "cannot stage the board"
   trap 'rm -rf -- "$stage"' EXIT
   if ! jq -e 'has("inflight")' "$data" >/dev/null; then
-    persist=1
-    [ "${BOARD_RENDER_ONLY:-0}" != 1 ] || persist=0
-    if ! inflight_view "$persist" > "$stage/flight.json" \
+    if ! inflight_view > "$stage/flight.json" \
       || ! jq --slurpfile flight "$stage/flight.json" '.inflight = $flight[0]' "$data" > "$stage/combined.json" \
       || ! validate_payload "$stage/combined.json"; then
       fail "cannot generate the in-flight view"
@@ -594,7 +570,7 @@ command_build() (
   fi
 )
 
-# All publications share the same lock; refresh cannot replace a newer build.
+# All publications share the same lock.
 with_board_lock() {  # <output> <command> [args...]
   local output=$1
   shift
@@ -616,30 +592,11 @@ extract_payload() {  # <board>
   sed -n '/<script id="bearings-data" type="application\/json">/,/<\/script>/p' "$1" | sed '1d;$d'
 }
 
-command_refresh() {
-  local board scratch
-  board=$(board_path)
-  [ -f "$board" ] || return 0
-  scratch=$(mktemp -d "${TMPDIR:-/tmp}/fm-bearings-refresh.XXXXXX") || return 1
-  if ! extract_payload "$board" > "$scratch/old.json" \
-    || ! inflight_view 1 > "$scratch/flight.json" \
-    || ! jq --slurpfile fresh "$scratch/flight.json" '
-      .inflight = $fresh[0]
-      | .captains_call[].options |= map(select(.value != "reconcile"))
-    ' "$scratch/old.json" > "$scratch/payload.json" \
-    || ! BOARD_RENDER_ONLY=1 command_build "$scratch/payload.json" >/dev/null; then
-    rm -rf -- "$scratch"
-    return 1
-  fi
-  rm -rf -- "$scratch"
-}
-
 BOARD_RENDER_ONLY=0
 BOARD_OUTPUT=
 case "${1-}" in
   build) shift; with_board_lock "$(board_path)" command_build "$@" ;;
   render) shift; [ "$#" -eq 2 ] || { usage >&2; exit 2; }; with_board_lock "$2" command_render "$@" ;;
-  refresh) with_board_lock "$(board_path)" command_refresh ;;
   path) board_path ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
