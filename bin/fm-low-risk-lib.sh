@@ -9,10 +9,12 @@
 # request not low-risk. The classes:
 #
 #   docs-only   a prose file by extension (.md, .markdown, .mdx, .rst, .adoc),
-#               except agent-instruction and skill files (AGENTS.md,
-#               CLAUDE.md, GEMINI.md, SKILL.md, and anything under .agents/,
-#               .claude/, skills/, or .github/), which steer agents and
-#               automation rather than inform readers.
+#               except agent, bot, and skill instruction files, which steer
+#               agents and automation rather than inform readers: any path
+#               with a component that starts with a dot (.agents/, .claude/,
+#               .github/, .greptile/, .cursor/, and every other dot-directory
+#               or dot-file), anything under skills/, and any file named
+#               AGENTS.md, CLAUDE.md, GEMINI.md, SKILL.md, or *_BOT.md.
 #   test-only   a path with a directory component named test, tests, spec,
 #               specs, or __tests__, or a file named *_test.*, *.test.*,
 #               *_spec.*, *.spec.*, or test_*.py, except anything under
@@ -37,10 +39,10 @@ fm_low_risk_path_class() {
   case "$class" in
     docs-only)
       case "/$path" in
-        */.agents/*|*/.claude/*|*/skills/*|/.github/*) return 1 ;;
+        */.*|*/skills/*) return 1 ;;
       esac
       case "$base" in
-        AGENTS.md|CLAUDE.md|GEMINI.md|SKILL.md) return 1 ;;
+        AGENTS.md|CLAUDE.md|GEMINI.md|SKILL.md|*_BOT.md) return 1 ;;
         *.md|*.markdown|*.mdx|*.rst|*.adoc) return 0 ;;
       esac
       return 1

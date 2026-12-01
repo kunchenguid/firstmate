@@ -2718,7 +2718,7 @@ Name one or more classes comma-separated without spaces, such as `[no-mistakes l
 
 - `test-only` changes only test files, by test directory or test file name.
 - `check-only` changes only lint or guard configuration data files, such as `.shellcheckrc` or `.markdownlint.yaml`; lint scripts and executable configurations are code and never qualify.
-- `docs-only` changes only prose files, never agent-instruction or skill files such as `AGENTS.md`, `CLAUDE.md`, or anything under `.agents/` or `skills/`.
+- `docs-only` changes only prose files (`.md`, `.markdown`, `.mdx`, `.rst`, `.adoc`), never agent, bot, or skill instruction files: no path with a component that starts with a dot (any dot-directory such as `.agents/`, `.claude/`, `.github/`, `.greptile/`, or `.cursor/`), nothing under `skills/`, and no file named `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, or `*_BOT.md`.
 
 `bin/fm-project-mode.sh --low-risk <name>` reads the classes back and refuses an empty, unknown, or repeated class; its header owns the grammar.
 Firstmate merges under it only through `bin/fm-pr-merge.sh --low-risk`, which reads the complete changed-file list at the verified head and refuses unless one opted-in class covers every path; [`bin/fm-low-risk-lib.sh`](../bin/fm-low-risk-lib.sh) owns the conservative classification, and anything it cannot place with certainty is not low-risk.

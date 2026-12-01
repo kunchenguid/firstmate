@@ -27,6 +27,11 @@ expect_class - '[{"filename":"eslint.config.js","status":"modified"}]' -- check-
 expect_class docs-only '[{"filename":"docs/a.md","status":"modified"}]' -- test-only docs-only
 expect_class - '[{"filename":".agents/skills/x/notes.md","status":"modified"}]' -- docs-only
 expect_class - '[{"filename":"skills/x/README.md","status":"modified"}]' -- docs-only
+expect_class - '[{"filename":".greptile/rules.md","status":"modified"}]' -- docs-only
+expect_class - '[{"filename":"GROK_BOT.md","status":"modified"}]' -- docs-only
+expect_class - '[{"filename":"docs/GROK_BOT.md","status":"modified"}]' -- docs-only
+expect_class - '[{"filename":"pkg/.cursor/rules/x.md","status":"modified"}]' -- docs-only
+expect_class - '[{"filename":".github/PULL_REQUEST_TEMPLATE.md","status":"modified"}]' -- docs-only
 expect_class - '[{"filename":"docs/new.md","status":"renamed","previous_filename":"bin/old.sh"}]' -- docs-only
 expect_class - '[{"filename":"docs/a.md","status":"copied","previous_filename":"docs/b.md"}]' -- docs-only
 expect_class - '[{"filename":"docs/a.md","status":"modified"}]' 2 -- docs-only
