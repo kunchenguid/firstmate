@@ -95,7 +95,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Operation | hc command |
 | --- | --- |
 | Container ensure | `hc server status` plus the `hello` generation handshake over `hc connect` |
-| Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <project> --label ...`, plus `<git-bash> -l` on Windows |
+| Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <project> --label ...`, plus `<host-bash> -l` on Windows |
 | Capture | `hc read --lines <n>` |
 | Visible capture | `hc read --lines 0` |
 | Send a line and submit | `hc send` |

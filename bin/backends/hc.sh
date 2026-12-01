@@ -286,7 +286,8 @@ fm_backend_hc_windows_host() {
 # --no-parent and --outlive-parent keep the terminal independent of whichever
 # hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
 # into any parent. fm-spawn types bash into the terminal, so on a Windows host
-# the program is Git Bash as a login shell; elsewhere hc's default shell runs.
+# the program is the host's /usr/bin/bash (Git Bash under Git for Windows) as a
+# login shell; elsewhere hc's default shell runs.
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
   local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path
   local -a program=()
