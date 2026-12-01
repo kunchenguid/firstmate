@@ -464,6 +464,12 @@ The host reads its presence at each main-only pass-through, so enabling it needs
 Removing it, or turning the supervision host off, stops further cycle replacement and leaves the current watcher for the ordinary next park.
 [Supervision host](supervision-host.md#attended) owns the behavior.
 
+## Read-only Claude agents (config/allow-claude-readonly-agents)
+
+A Claude primary denies `Agent` calls by default. Create the empty file `config/allow-claude-readonly-agents` in the home to allow non-isolated `Explore` and `web-fetch` calls. Remove it to restore the default on the next call.
+If the home's Claude `permissions.deny` list hides `Agent` or its `Task` alias, remove both entries to make the tool available to the hook.
+The [delegation guard](subagent-guard.md#shipped-mechanism) documents the matching rules and their limits.
+
 ## Codex native Stop park (config/codex-stop-park)
 
 Create the empty, home-local `config/codex-stop-park` file to let a Codex primary wait for watcher wakes outside the model between turns.

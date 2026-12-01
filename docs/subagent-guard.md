@@ -37,7 +37,7 @@ It says nothing about whether the resulting brief, project, or delivery mode is 
 ## Shipped mechanism
 
 `bin/fm-subagent-pretool-check.sh` is the shipped layer.
-It classifies the tool NAME by shape, with an exact read-only subtype exception for Claude's `Agent` tool.
+It classifies the tool name by shape, with an optional read-only subtype exception for Claude's `Agent` tool.
 The tracked Claude PreToolUse matcher is `.*`, so every Claude tool name reaches the script and the script is the single owner of classification.
 A stem-enumerating matcher would reintroduce the fail-open-by-enumeration problem this guard exists to solve, because any future tool name outside the matcher would be silently missed before the script could inspect it.
 A tool is delegation-shaped when its normalized lowercase name contains a stem listed in `DELEGATION_STEMS` in `bin/fm-subagent-pretool-check.sh`, the authoritative classification owner.
@@ -55,7 +55,7 @@ Four exclusions keep the shape test from producing false positives.
   That list has no executor: it spawns no agent, allocates no worktree, registers no schedule, and starts nothing that could outlive the session or escape a firstmate guard.
   So it is not the "work, agent, schedule, or isolated workspace that firstmate would not know about" the guard exists to stop, and the stem match on `task` is a false positive rather than a policy.
   The cost of the false positive was concrete: the primary could not track its own plan, and the deny text told it to run `bin/fm-brief.sh` and `bin/fm-spawn.sh` to create a todo entry.
-- In `--claude` mode, a stdin call to `Agent` may use two read-only helpers. `Explore` searches project files and `web-fetch` reads web pages.
+- In `--claude` mode, a home that [opts in to read-only Claude agents](configuration.md#read-only-claude-agents-configallow-claude-readonly-agents) may use two helpers through an `Agent` stdin call. `Explore` searches project files and `web-fetch` reads web pages.
   The hook matches the declared `tool_input.subagent_type` name exactly, including case; it does not inspect agent definitions.
   A call that sets `tool_input.isolation` (such as `worktree` or `remote`) stays denied, because it would create a workspace or remote agent firstmate would not know about. Other types (including `general-purpose`), missing types, and name-only `--tool Agent` calls are denied in a primary home.
 
@@ -74,6 +74,8 @@ Claude primaries should add this deny list in untracked per-home local settings,
 {
   "permissions": {
     "deny": [
+      "Task",
+      "Agent",
       "Workflow",
       "RemoteTrigger",
       "Monitor",
@@ -97,7 +99,7 @@ A denied name is removed from the model's schema entirely.
 The model is never offered the tool, so there is no call to intercept, no matcher to get wrong, no fail-open path, and no dependence on the model's cooperation.
 This is removal, not interception, and it is strictly stronger than any hook.
 
-The list leaves `Agent` available so the hook can classify calls by subtype.
+Homes opting in to read-only helpers should omit both `Task` and `Agent` from this list.
 It is not tracked for two reasons.
 
 - It is Claude-only, so it can never be the harness-agnostic shipped fix.
@@ -248,6 +250,10 @@ The bounded follow-up for each is identical to the Codex procedure above.
 On a host with the binary installed, ask the harness to enumerate its tools, then wire the matcher and re-run the live matrix below.
 `bin/fm-subagent-pretool-check.sh` needs no change for any of them: it already accepts Grok's stdin shape and the `--tool` CLI form OpenCode and Pi use, and it already emits the Grok stdout decision object by default.
 
+## Read-only subtype verification
+
+Claude Code 2.1.333 reported `Explore` in its SDK initialization response with user and project settings disabled. With Claude's web-fetch agent enabled for the same probe, the response listed both `Explore` and `web-fetch`. This checked the registered names without executing a helper or fetching a page.
+
 ## Live validation record, 2026-07-22
 
 Harness version:
@@ -302,7 +308,7 @@ This distinction matters when reading the next result: a tool absent from a plai
 ### Local deny-list hardening
 
 Run in a scratch firstmate-shaped project containing `AGENTS.md`, `state/`, a full copy of `bin/`, and a Claude settings file containing the local deny list exactly as recommended on that date, which was the 18-name form that still included `TaskCreate` and `TaskUpdate`.
-The recommendation above has since dropped the two session-local todo tools and both deny keys for `Agent`.
+The default recommendation above has since dropped the two session-local todo tools.
 Asking for deferred entries explicitly returned:
 
 ```text
@@ -361,7 +367,7 @@ The live consequence is confirmed by the shipped-guard result above: Claude hono
 
 `tests/fm-subagent-pretool-check.test.sh` owns the acceptance matrix and is registered in the `pure-contract-unit` family in `bin/fm-test-run.sh`.
 It covers the tracked Claude settings boundary that forbids a `permissions` key; the match-all Claude hook registration; denial of every work-creating delegation tool by shape; denial of hypothetical future tool names that appear on no list; the observe-or-stop, plan-only, and MCP exclusions; the exactness of the plan-only exclusion against six near-miss names a substring or shorter-stem widening would release; the scout-present and scout-absent message variants; the escape hatch including its fail-closed values; inertness in a linked task worktree and in a non-firstmate repo; in-scope enforcement for a marked secondmate home; both stdin transports; the raw stdin fast path and a generated-name equivalence check against a reference model; the empty-stdout requirement; fail-open transport behavior; and the preserved `Bash` seatbelts and `Stop` guard.
-It also covers the read-only Claude Agent subtype exception when the home opts in, including exact matching, continued denial of isolated (`worktree` or `remote`) calls and other types, and denial when the opt-in flag is absent.
+It also covers default denial of both read-only subtypes without the home opt-in, exact matching with the home opt-in, and continued denial of other types, missing types, isolated (`worktree` or `remote`) calls, and other delegation tools.
 
 Run:
 
