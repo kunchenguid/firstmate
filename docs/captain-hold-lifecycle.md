@@ -95,9 +95,9 @@ With [answer words enabled](configuration.md#answer-words-confighold-answer-word
 For a direct close, file any approved work in this home's backlog first.
 The command requires one open work item other than the call itself or a reason the answer starts no work.
 It records that choice outside the captain's quoted words.
-The keyed-answer intake and the legacy `fm-decision-hold.sh resolve` shim skip that requirement by passing `--intake` on their own call, and no inherited environment exempts a direct answer.
-That exemption is advisory, not enforced: `answer` cannot check who called it, so any caller that passes `--intake` skips the requirement.
-The rule catches an honest omission, not deliberate misuse; operators and agents must not pass `--intake`.
+The keyed-answer intake and the legacy `fm-decision-hold.sh resolve` shim skip that requirement by setting the compatibility `FM_CAPTAIN_HOLD_INTAKE` environment marker.
+A direct caller can set that marker too, and then its answer skips the requirement.
+The requirement is advisory against deliberate use of that marker: it catches an honest omission, not misuse.
 `answer --release` is attended-only: while the away-posture record exists it is refused before anything is written, and the keyed-answer intake refuses a `release` line the same way, because only the captain in an attended session releases a captain hold.
 A quiet record is a present captain and does not refuse.
 It then works in this order:

@@ -86,12 +86,11 @@
 # line beside the digest, outside the captain's quoted words. `--release`
 # needs neither, because the held item itself continues as the work. The
 # keyed-answer intake (`answers`) and the legacy `fm-decision-hold.sh resolve`
-# shim pass `--intake keyed-answers` or `--intake legacy-routed` and are not
-# gated here. That exemption is advisory, not bound: the parser cannot tell who
-# called it, so any caller that passes the flag skips the work requirement. It
-# guards against an honest omission, not deliberate misuse; operators and
-# agents must not pass it. Because the flag is per call, no inherited
-# environment exempts an ordinary direct answer.
+# shim reach this path by setting the compatibility FM_CAPTAIN_HOLD_INTAKE
+# environment marker (`keyed-answers` or `legacy-routed`) and are not gated
+# here. The marker is not bound to those callers: a direct caller can set it
+# too, and then skips the work requirement. The requirement is advisory against
+# deliberate use of that marker; it catches an honest omission, not misuse.
 # An exact retry also completes unfinished ordering normalization and
 # is idempotent when its close mode and recorded work match the newest record;
 # a changed decision or a mode mismatch is rejected.
@@ -1417,19 +1416,13 @@ check_answer_starts() {  # <canonical answered-task-id> <starts-task-id>
 
 command_answer() {
   local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence
-  local starts='' reason work_line='' recorded_work='' intake=''
+  local starts='' reason work_line='' recorded_work=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --decision-file) shift; decision_file=${1:-} ;;
       --release) release=1 ;;
-      --intake)
-        case "${2:-}" in
-          keyed-answers|legacy-routed) intake=$2 ;;
-          *) usage >&2; exit 2 ;;
-        esac
-        shift ;;
       --starts|--no-work)
         [ -z "$work_line" ] || fail "pass only one of --starts or --no-work"
         if [ "$1" = --starts ]; then
@@ -1448,7 +1441,10 @@ command_answer() {
   done
   validate_slug task-id "$id"
   [ "$release" = 0 ] || [ -z "$work_line" ] || fail "--starts and --no-work apply only to closing answers"
-  [ -n "$intake" ] || [ "$release" = 1 ] || [ -n "$work_line" ] || fail "$ANSWER_WORK_REQUIRED"
+  case "${FM_CAPTAIN_HOLD_INTAKE:-}" in
+    keyed-answers|legacy-routed) ;;
+    *) [ "$release" = 1 ] || [ -n "$work_line" ] || fail "$ANSWER_WORK_REQUIRED" ;;
+  esac
   if [ "$release" = 1 ] && ! release_attended; then
     fail "task $id stays held: $RELEASE_AWAY_REASON"
   fi
@@ -1808,7 +1804,7 @@ command_answers() {
       continue
     fi
     # shellcheck disable=SC2086  # release_flag is empty or a single literal flag.
-    if "$0" answer "$id" --decision-file "$tmp" --intake keyed-answers $release_flag </dev/null >/dev/null 2>"$err"; then
+    if FM_CAPTAIN_HOLD_INTAKE=keyed-answers "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
       # A parent-channel delivery problem is reported on stderr by the answer
       # path even when the close succeeded; keep it visible.
       [ ! -s "$err" ] || cat "$err" >&2

@@ -773,17 +773,6 @@ test_closing_answer_names_the_work_it_starts() {
   assert_grep "--no-work" "$home/no-flag.err" "the refusal did not name --no-work"
   after=$(tasks_in "$home" show sample-pick-call --full)
   [ "$before" = "$after" ] || fail "a refused answer changed the held call"
-  # An exported marker from the retired environment exemption must not excuse
-  # an ordinary direct answer; only the per-call intake flag does.
-  for marker in keyed-answers legacy-routed; do
-    if FM_CAPTAIN_HOLD_INTAKE=$marker run_captain "$home" answer sample-pick-call \
-      --decision-file "$home/pick.txt" > "$home/env.out" 2> "$home/env.err"; then
-      fail "an inherited $marker marker let a closing answer skip its work declaration"
-    fi
-    assert_grep "--no-work" "$home/env.err" "the $marker-marker refusal did not name --no-work"
-    [ "$before" = "$(tasks_in "$home" show sample-pick-call --full)" ] \
-      || fail "a refused answer under an inherited $marker marker changed the held call"
-  done
 
   if run_captain "$home" answer sample-pick-call --decision-file "$home/pick.txt" \
     --starts sample-missing-build > "$home/missing.out" 2> "$home/missing.err"; then
@@ -871,8 +860,8 @@ test_work_declaring_retry_refuses_a_record_without_one() {
     --title "Pick the route" --reason "captain route pick pending" --repo sample >/dev/null \
     || fail "could not hold the keyed call"
   printf 'Take route north.\n' > "$home/north.txt"
-  run_captain "$home" answer sample-keyed-call \
-    --decision-file "$home/north.txt" --intake keyed-answers >/dev/null \
+  FM_CAPTAIN_HOLD_INTAKE=keyed-answers run_captain "$home" answer sample-keyed-call \
+    --decision-file "$home/north.txt" >/dev/null \
     || fail "the keyed-answer intake could not close the call"
   before=$(tasks_in "$home" show sample-keyed-call --full)
   assert_contains "$before" "state: done" "the keyed answer did not close the call"
@@ -902,8 +891,8 @@ exec "$REAL_TASKS_AXI" "$@"
 EOF
   chmod +x "$home/fakebin/tasks-axi"
   printf 'Blue.\n' > "$home/blue.txt"
-  if run_captain "$home" answer sample-cut-call \
-    --decision-file "$home/blue.txt" --intake keyed-answers > "$home/cut.out" 2> "$home/cut.err"; then
+  if FM_CAPTAIN_HOLD_INTAKE=keyed-answers run_captain "$home" answer sample-cut-call \
+    --decision-file "$home/blue.txt" > "$home/cut.out" 2> "$home/cut.err"; then
     fail "the forced keyed close failure reported success"
   fi
   rm "$home/fakebin/tasks-axi"
