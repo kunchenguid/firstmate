@@ -15,7 +15,7 @@
 # Usage:
 #   fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch]
 #     [--expected-head <full-sha>]
-#     [--allow-red <check>] [--allow-missing <check>] [--allow-no-pipeline]
+#     [--allow-red <check>]... [--allow-missing <check>] [--allow-no-pipeline]
 #     [-- <forge merge flags>]
 #   fm-pr-merge.sh -h | --help
 #
@@ -65,9 +65,15 @@
 # does not replace it with a newly read head. Omitting the flag keeps the
 # previous behavior: the live head read at verification is the matched value.
 # Reading that state needs gh and jq, and either one absent stops the merge before any
-# state is recorded. An attended --allow-red <check-name> may be passed once,
-# with the name as a separate argument; it waives only checks with that exact
-# name, still requires every other check green, and still binds the head. Its
+# state is recorded. An attended --allow-red <check-name> may be repeated, once
+# per check, with each name as a separate argument; each waives only checks with
+# that exact name, still requires every other check green, and still binds the
+# head. Every named check must be one of the checks that is not green at the
+# verified head (for a behind pull request updated with --update-branch, the
+# updated head), so a stale or mistyped waiver refuses instead of riding along,
+# and naming one check twice is refused. After an accepted merge each waived
+# check is appended to the task metadata as one merge_waived_red=<check> line
+# and named on the verified line. Its
 # twin, an attended --allow-missing <check-name>, follows the same rules for one
 # required check that has not reported: it waives only that exact name, still
 # requires every other required check to have reported and every check to be
@@ -221,7 +227,7 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
-# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
+# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>]... [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
 # an auto-merge-queued or unconfirmed request leaves the poll armed and records
@@ -304,6 +310,15 @@ ALLOW_NO_PIPELINE=false
 ALLOW_RED=()
 ALLOW_MISSING=()
 EXPECTED_HEAD=
+# Whether one of the --allow-red waivers names exactly this check.
+allow_red_names() {  # <check-name>
+  local check
+  [ "${#ALLOW_RED[@]}" -gt 0 ] || return 1
+  for check in "${ALLOW_RED[@]}"; do
+    [ "$check" = "$1" ] && return 0
+  done
+  return 1
+}
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --attended-override)
@@ -324,7 +339,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --allow-red)
       [ -n "${2:-}" ] || { echo "error: --allow-red requires a check name" >&2; exit 2; }
-      [ "${#ALLOW_RED[@]}" -eq 0 ] || { echo "error: --allow-red may be specified only once" >&2; exit 2; }
+      if allow_red_names "$2"; then
+        echo "error: --allow-red names check '$2' more than once" >&2
+        exit 2
+      fi
       ALLOW_RED+=("$2")
       shift 2
       ;;
@@ -380,7 +398,7 @@ if [ -n "$EXPECTED_HEAD" ] && ! fm_pr_head_valid "$EXPECTED_HEAD"; then
   echo "error: --expected-head requires a full lowercase commit sha" >&2
   exit 2
 fi
-# --allow-red names one check run to waive, which only GitHub's per-check
+# --allow-red names check runs to waive, which only GitHub's per-check
 # reading can match. GitLab and Forgejo each collapse their checks into a
 # single head verdict - a head pipeline status and a combined commit status -
 # so there is no per-check name to waive there; GitLab's only waiver is the
@@ -1062,7 +1080,7 @@ forgejo_default_merge_style() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name covered missing unreported producers pending
+  local json fields line red failed name covered check missing unreported producers pending
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
@@ -1127,7 +1145,7 @@ FIELDS
   fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    [ "${#ALLOW_RED[@]}" -eq 0 ] || [ "${ALLOW_RED[0]}" != "$name" ] || continue
+    allow_red_names "$name" && continue
     FM_PR_GITHUB_CHECKS_FAILED=true
   done <<EOF
 $failed
@@ -1165,13 +1183,7 @@ EOF
   uncovered=''
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    covered=0
-    if [ "${#ALLOW_RED[@]}" -gt 0 ]; then
-      for check in "${ALLOW_RED[@]}"; do
-        [ "$check" = "$name" ] && covered=1
-      done
-    fi
-    [ "$covered" -eq 1 ] || {
+    allow_red_names "$name" || {
       refusals="$refusals  - check '$name' is not green
 "
       uncovered="${uncovered:+$uncovered, }$name"
@@ -1179,6 +1191,26 @@ EOF
   done <<EOF
 $red
 EOF
+  # Every waiver must name a check that is actually not green at the head that
+  # merges; a waiver for a green, absent, or mistyped check is refused rather
+  # than kept. A behind pull request about to be updated with --update-branch is
+  # checked at its updated head instead, which this same verification re-reads.
+  if [ "${#ALLOW_RED[@]}" -gt 0 ] \
+    && ! { [ "$UPDATE_BRANCH" = true ] && [ "$FM_PR_GITHUB_BEHIND" = true ]; }; then
+    for check in "${ALLOW_RED[@]}"; do
+      covered=0
+      while IFS= read -r name; do
+        [ "$name" = "$check" ] && covered=1
+      done <<EOF
+$red
+EOF
+      [ "$covered" -eq 1 ] || {
+        FM_PR_GITHUB_OTHER_REFUSAL=true
+        refusals="$refusals  - --allow-red names check '$check', which is not a red check at head $live_head
+"
+      }
+    done
+  fi
 
   unreported=''
   if ! github_read_required_contexts "$base"; then
@@ -1236,6 +1268,10 @@ EOF
   fi
   printf 'verified: %s is open and mergeable, with every unwaived required check reported and every unwaived check green at head %s\n' \
     "$URL" "$live_head" >&2
+  if [ "${#ALLOW_RED[@]}" -gt 0 ]; then
+    printf 'verified: red checks waived by --allow-red at head %s: %s\n' \
+      "$live_head" "$(IFS=,; printf '%s' "${ALLOW_RED[*]}" | sed 's/,/, /g')" >&2
+  fi
   FM_PR_MERGE_HEAD=$live_head
   FM_PR_GITHUB_BASE=$base
 }
@@ -1563,6 +1599,9 @@ persist_accepted_merge_authority() {
   fm_merge_authority_persist "$STATE" "$ID" "$META" \
     "$PROVIDER" "$PR_HOST" "$PR_PATH" "$PR_NUMBER" "$FM_PR_MERGE_AUTHORITY" \
     || status=1
+  if [ "$status" -eq 0 ] && [ "${#ALLOW_RED[@]}" -gt 0 ]; then
+    printf 'merge_waived_red=%s\n' "${ALLOW_RED[@]}" >> "$META" || status=1
+  fi
   fm_lock_release "$MERGE_META_LOCK" || status=1
   MERGE_META_LOCK=
   if [ "$status" -eq 0 ]; then

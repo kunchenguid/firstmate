@@ -4392,6 +4392,70 @@ test_allow_red_still_waives_only_the_current_failure() {
   pass "fm-pr-merge keeps --allow-red scoped to its named check beside a superseded failure"
 }
 
+# --allow-red repeats once per check: two red checks both named merge, each
+# waiver is recorded in the task metadata, a waiver naming a check that is not
+# red at the head refuses.
+test_allow_red_repeats_once_per_red_check() {
+  local case_dir rc head
+  head=0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c
+  case_dir=$(make_case github-allow-red-two)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run e2e COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/97 \
+    --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "allow-red-two: one waiver must not cover a second red check"
+  assert_grep "check 'e2e' is not green" "$case_dir/stderr" \
+    "allow-red-two: the unwaived second red check was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "allow-red-two: gh pr merge ran with an unwaived red check"
+
+  case_dir=$(make_case github-allow-red-both)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run e2e COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/98 \
+    --allow-red lint --allow-red e2e > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "allow-red-both: two named waivers should merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 98 example/repo --squash
+  assert_grep 'red checks waived by --allow-red' "$case_dir/stderr" \
+    "allow-red-both: the waived checks were not named on the verified line"
+  if ! grep -qxF 'merge_waived_red=lint' "$case_dir/state/task-x1.meta" \
+    || ! grep -qxF 'merge_waived_red=e2e' "$case_dir/state/task-x1.meta"; then
+    fail "allow-red-both: each waived check must be recorded in the task metadata: $(cat "$case_dir/state/task-x1.meta")"
+  fi
+  bash -c '. "$1/bin/fm-pr-lib.sh" && fm_pr_metadata_identity_parse "$2"' _ "$ROOT" "$case_dir/state/task-x1.meta" \
+    || fail "allow-red-both: the recorded waivers must leave the PR identity readable for the merge poll"
+
+  case_dir=$(make_case github-allow-red-green-name)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/99 \
+    --allow-red lint --allow-red ci > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "allow-red-green-name: a waiver for a green check must refuse"
+  assert_grep "names check 'ci', which is not a red check" "$case_dir/stderr" \
+    "allow-red-green-name: the stale waiver was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "allow-red-green-name: gh pr merge ran with a stale waiver"
+
+  pass "fm-pr-merge accepts one --allow-red per red check, records each, and refuses a stale waiver"
+}
+
 test_allow_red_is_refused_while_away() {
   local case_dir rc head
   head=abababababababababababababababababababab
@@ -4477,13 +4541,15 @@ test_allow_red_requires_one_separate_name() {
   write_github_red_json "$case_dir" "$head" lint
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/88 \
-    --allow-red lint --allow-red unit > "$case_dir/stdout" 2> "$case_dir/stderr"
+    --allow-red lint --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  expect_code 2 "$rc" "github-allow-red-duplicate: duplicate waiver must be refused"
+  expect_code 2 "$rc" "github-allow-red-duplicate: naming one check twice must be refused"
+  assert_grep "names check 'lint' more than once" "$case_dir/stderr" \
+    "github-allow-red-duplicate: the duplicate was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-allow-red-duplicate: gh pr merge ran for duplicate waivers"
-  pass "fm-pr-merge accepts exactly one separately named red-check waiver"
+  pass "fm-pr-merge accepts only separately named, distinct red-check waivers"
 }
 
 test_away_record_permits_any_green_merge_under_away_authority() {
@@ -5512,6 +5578,7 @@ test_github_behind_update_keeps_expected_head_pin
 test_github_updated_head_failure_refuses_without_waiting_for_pending
 test_github_behind_updates_and_rechecks_before_merge
 test_github_red_checks_refuse_and_allow_red_waives_named
+test_allow_red_repeats_once_per_red_check
 test_github_draft_or_unreadable_draft_state_refuses
 test_superseded_failed_check_run_no_longer_refuses
 test_check_runs_never_supersede_status_contexts
