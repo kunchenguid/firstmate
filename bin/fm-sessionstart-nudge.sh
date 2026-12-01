@@ -21,11 +21,6 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 
 fm_is_gate_agent "$FM_ROOT" && exit 0
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
-if fm_claude_foreign_headless_session; then
-  printf 'fm-sessionstart-nudge: staying inert for non-interactive Claude print-mode session (%s)\n' \
-    "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
-  exit 0
-fi
 
 lock_is_in_ancestry() {
   local lock_pid pid=$$ _

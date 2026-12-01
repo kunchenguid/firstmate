@@ -249,7 +249,7 @@ A context re-emit therefore prints each bulky section as a pointer to its file, 
 #### Foreign print-mode Claude sessions
 
 A non-interactive (print-mode) Claude session that Firstmate did not launch stays inert in a Firstmate home.
-`fm_claude_foreign_headless_session` in `bin/fm-session-lock-lib.sh` is the single predicate shared across `bin/fm-sessionstart-run.sh`, `bin/fm-sessionstart-nudge.sh`, `bin/fm-lock.sh`, `bin/fm-claude-stop-autoarm.sh`, `bin/fm-turnend-guard.sh --claude`, and `bin/fm-stow-guard.sh`.
+`fm_claude_foreign_headless_session` in `bin/fm-session-lock-lib.sh` is the single predicate shared across `bin/fm-sessionstart-run.sh` (which stands down before delegating to the nudge wrapper), `bin/fm-lock.sh`, `bin/fm-claude-stop-autoarm.sh`, `bin/fm-turnend-guard.sh --claude`, and `bin/fm-stow-guard.sh`.
 
 Print mode is detected from two signals through the existing harness ancestry and process-info helpers, never from a plugin name or hook payload field (Claude Code hook JSON payloads carry no print-mode field):
 
@@ -258,6 +258,7 @@ Print mode is detected from two signals through the existing harness ancestry an
 
 Both environment values are required because an interactive Claude session that inherits `CLAUDE_CODE_ENTRYPOINT=sdk-cli` keeps that entrypoint while overwriting `CLAUDE_CODE_SESSION_ATTENDED=1`, whereas print-mode and piped non-interactive Claude overwrite both to `sdk-cli` and `0`, and Claude Agent SDK sessions set `sdk-ts`.
 That second signal covers piped non-interactive `claude` without `-p`, prompt-before-`-p` launches, and Windows/Git Bash where `ps -W` omits argv.
+A trusted `CLAUDE_PID` together with `CLAUDE_CODE_SESSION_ATTENDED=1` proves an interactive session and overrides the `argv` signal, because print mode always overwrites `CLAUDE_CODE_SESSION_ATTENDED` to `0` while the space-flattened argv can misread a one-word option value followed by `-p` (for example `--append-system-prompt "Avoid -p"`).
 
 `FM_SUPERVISION_ACTOR=branch` is the single explicit Firstmate launch marker: supervision-host branch and away turns already export it, and `fm_supervision_engine_turn` runs `claude -p --safe-mode`, which loads none of the home's hooks.
 In a primary home, an unmarked print-mode Claude session prints a short stderr note naming why it stayed inert, exits 0 on hooks (refuses with exit 1 on direct `bin/fm-lock.sh`), leaves `state/` uncreated on a fresh clone and `state/.lock` absent or unreclaimed, and neither arms supervision nor parks a supervision host.

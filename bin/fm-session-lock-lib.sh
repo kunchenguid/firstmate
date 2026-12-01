@@ -1058,6 +1058,11 @@ fm_session_lock_inspect() {  # <state>
 #      prompt-before-`-p` invocations, and Windows/Git Bash where `ps -W`
 #      omits argv.
 #
+# A trusted `CLAUDE_PID` with `CLAUDE_CODE_SESSION_ATTENDED=1` proves an
+# interactive session and overrides the argv signal: print mode always
+# overwrites ATTENDED to `0`, while flattened argv can misread a one-word
+# option value followed by `-p` (`--append-system-prompt "Avoid -p"`).
+#
 # Firstmate's own headless launches opt in explicitly with
 # `FM_SUPERVISION_ACTOR=branch`, which supervision-host branch and away turns
 # export; the engine itself runs `--safe-mode` and loads none of these hooks.
@@ -1144,7 +1149,7 @@ fm_claude_headless_is_firstmate() {
 # shellcheck disable=SC2034 # Output global, read by sourcing hook callers.
 FM_CLAUDE_PRINT_MODE_SIGNAL=
 fm_claude_session_is_print_mode() {  # [<ancestry-pids>]
-  local pids=${1:-} pid claude_pid=${CLAUDE_PID:-} trusted_claude_pid=0
+  local pids=${1:-} pid claude_pid=${CLAUDE_PID:-} trusted_claude_pid=0 argv_print=0
   # shellcheck disable=SC2034 # Output global, read by sourcing hook callers.
   FM_CLAUDE_PRINT_MODE_SIGNAL=
   case "$claude_pid" in ''|*[!0-9]*) claude_pid= ;; esac
@@ -1166,9 +1171,7 @@ fm_claude_session_is_print_mode() {  # [<ancestry-pids>]
         fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" || continue
         [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || continue
         if fm_claude_args_print_mode "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
-          # shellcheck disable=SC2034 # Output global, read by sourcing hook callers.
-          FM_CLAUDE_PRINT_MODE_SIGNAL=argv
-          return 0
+          argv_print=1
         fi
         if [ -n "$claude_pid" ] && [ "$pid" = "$claude_pid" ]; then
           trusted_claude_pid=1
@@ -1178,6 +1181,14 @@ fm_claude_session_is_print_mode() {  # [<ancestry-pids>]
   done <<EOF
 $pids
 EOF
+  if [ "$trusted_claude_pid" -eq 1 ] && [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = 1 ]; then
+    return 1
+  fi
+  if [ "$argv_print" -eq 1 ]; then
+    # shellcheck disable=SC2034 # Output global, read by sourcing hook callers.
+    FM_CLAUDE_PRINT_MODE_SIGNAL=argv
+    return 0
+  fi
   if [ "$trusted_claude_pid" -eq 1 ] \
     && [ "${CLAUDE_CODE_ENTRYPOINT:-}" = sdk-cli ] \
     && [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = 0 ]; then

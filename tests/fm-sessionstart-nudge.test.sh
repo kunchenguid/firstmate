@@ -1202,20 +1202,7 @@ JS
     "foreign claude --print did not leave a stderr note: $(cat "$err_file")"
   assert_not_contains "$(cat "$err_file")" "FM_" "inert print-mode stderr note named a launch marker"
 
-  # Nudge wrapper and direct fm-lock.sh also refuse a foreign print-mode session.
-  err_file="$TMP_ROOT/nudge-foreign-print.err"
-  status=0
-  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
-    -u FM_SUPERVISION_ACTOR \
-    FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$root" FM_HOME="$root" NUDGE="$NUDGE" \
-    "$claude_bash" -p -c '"$NUDGE"; rc=$?; :; exit "$rc"' \
-    2>"$err_file") || status=$?
-  expect_code 0 "$status" "foreign claude -p nudge wrapper must exit 0"
-  [ -z "$out" ] || fail "foreign claude -p nudge wrapper emitted stdout: $out"
-  assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
-    "foreign claude -p nudge wrapper did not leave a stderr note: $(cat "$err_file")"
-  assert_not_contains "$(cat "$err_file")" "FM_" "inert print-mode stderr note named a launch marker"
-
+  # Direct fm-lock.sh also refuses a foreign print-mode session.
   err_file="$TMP_ROOT/lock-foreign-print.err"
   status=0
   out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \

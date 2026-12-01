@@ -1864,11 +1864,27 @@ SH
     || fail "version-named claude --print was not detected from argv"
   [ "$sig" = argv ] || fail "expected argv signal for version-named --print, got '$sig'"
 
-  # Diverging signals: structural -p still wins even if ATTENDED=1 was inherited from a parent.
-  sig=$(FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=cli FM_TEST_ATTENDED=1 \
+  # Flattened argv misparse: interactive `claude --append-system-prompt "Avoid -p"` reads as
+  # `--append-system-prompt Avoid -p`. Claude publishes CLAUDE_PID and overwrites ATTENDED=1
+  # for an interactive session (docs/verification/supervision.md), so it stays interactive.
+  if FM_TEST_700_ARGS='claude --append-system-prompt Avoid -p' \
+    FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=cli FM_TEST_ATTENDED=1 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
+    fail "interactive claude with trusted CLAUDE_PID and ATTENDED=1 was misread as print mode from flattened argv"
+  fi
+  # Without that trusted interactive pair, the structural -p still wins.
+  sig=$(FM_TEST_700_ARGS='claude --append-system-prompt Avoid -p' FM_TEST_ATTENDED=1 \
     lib_eval "$fakebin" 'fm_claude_foreign_headless_session && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"') \
-    || fail "structural -p must still classify as foreign headless even when ATTENDED=1 is set"
-  [ "$sig" = argv ] || fail "expected argv signal on diverging env, got '$sig'"
+    || fail "structural -p with ATTENDED=1 but no CLAUDE_PID must classify as foreign headless"
+  [ "$sig" = argv ] || fail "expected argv signal without CLAUDE_PID, got '$sig'"
+  sig=$(FM_TEST_CLAUDE_PID=701 FM_TEST_ENTRYPOINT=cli FM_TEST_ATTENDED=1 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"') \
+    || fail "structural -p with ATTENDED=1 but untrusted CLAUDE_PID must classify as foreign headless"
+  [ "$sig" = argv ] || fail "expected argv signal with untrusted CLAUDE_PID, got '$sig'"
+  sig=$(FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-cli \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"') \
+    || fail "structural -p with trusted CLAUDE_PID but no ATTENDED must classify as foreign headless"
+  [ "$sig" = argv ] || fail "expected argv signal without ATTENDED, got '$sig'"
 
   # Signal 2: piped non-interactive claude (no -p in argv) proven by trusted CLAUDE_PID + sdk-cli + ATTENDED=0.
   sig=$(FM_TEST_700_ARGS='claude --no-session-persistence' \
