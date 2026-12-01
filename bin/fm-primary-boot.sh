@@ -100,7 +100,7 @@ for _ in $(seq 1 300); do
   fm_session_lock_inspect "$STATE"
   if [ "$FM_LOCK_INSPECT_STATE" = held ] && \
     fm_watcher_healthy "$STATE" "${FM_HOME%/}/bin/fm-watch.sh" 60 "$FM_HOME"; then
-    beat=$(stat -c %Y "$STATE/.last-watcher-beat")
+    beat=$FM_WATCHER_HEALTHY_BEAT_EPOCH
     printf 'primary=%s\nwatcher=%s\nfirst_observed_beat_epoch=%s\nready_at=%s\n' \
       "$FM_LOCK_INSPECT_PID" "$FM_WATCHER_HEALTHY_PID" "$beat" "$(date -Is)" >> "$private/attempt"
     echo "ready: primary=$FM_LOCK_INSPECT_PID watcher=$FM_WATCHER_HEALTHY_PID beat=$beat boot=$boot_id pane=$pane"
