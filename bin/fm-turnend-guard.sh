@@ -126,14 +126,15 @@ allow_exit() {
 # guard is then the only Stop writer of the parent home's busy record for that
 # gen: every exit records the Stop's outcome, busy when exit 2 blocks it into a
 # continuation and idle otherwise. Claude runs Stop hooks in parallel, so a
-# second Stop writer could land after this one and flip the verdict.
-SKIP_PARENT_BUSY_STOP=0
+# second Stop writer could land after this one and flip the verdict. A foreign
+# print-mode Claude session is not the secondmate's own session, so it never
+# records, whichever exit it takes.
 # shellcheck disable=SC2329 # Invoked by the EXIT trap below.
 record_parent_stop_state() {
   local status=$? pointer="$FM_ROOT/.fm-busy-stop" key value writer='' state='' id='' gen='' verdict=idle event=stop
   [ "$CLAUDE_MODE" -eq 1 ] || return 0
-  [ "${SKIP_PARENT_BUSY_STOP:-0}" -eq 0 ] || return 0
   [ -f "$pointer" ] && [ ! -L "$pointer" ] || return 0
+  ! fm_claude_foreign_headless_session || return 0
   while IFS='=' read -r key value; do
     case "$key" in
       writer) writer=$value ;;
@@ -157,6 +158,10 @@ trap record_parent_stop_state EXIT
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
 # shellcheck source=bin/fm-hook-host-lib.sh
 . "$SCRIPT_DIR/fm-hook-host-lib.sh"
+if [ "$CLAUDE_MODE" -eq 1 ]; then
+  # shellcheck source=bin/fm-session-lock-lib.sh
+  . "$SCRIPT_DIR/fm-session-lock-lib.sh"
+fi
 
 # Read the whole turn-end hook payload once; never block on unreadable/absent
 # stdin.
@@ -207,15 +212,10 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || allow_exit
 # --- the actual predicate ----------------------------------------------------
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
-if [ "$CLAUDE_MODE" -eq 1 ]; then
-  # shellcheck source=bin/fm-session-lock-lib.sh
-  . "$SCRIPT_DIR/fm-session-lock-lib.sh"
-  if fm_claude_foreign_headless_session; then
-    SKIP_PARENT_BUSY_STOP=1
-    printf 'fm-turnend-guard: staying inert for non-interactive Claude print-mode session (%s)\n' \
-      "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
-    allow_exit
-  fi
+if [ "$CLAUDE_MODE" -eq 1 ] && fm_claude_foreign_headless_session; then
+  printf 'fm-turnend-guard: staying inert for non-interactive Claude print-mode session (%s)\n' \
+    "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
+  allow_exit
 fi
 
 BUDGET_FILE="$STATE/.turnend-claude-blocks"

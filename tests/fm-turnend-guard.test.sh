@@ -2469,6 +2469,51 @@ SH
   expect_code 0 "$status" "foreign claude -p Stop guard in secondmate home must exit 0"
   assert_absent "$busy_log" "foreign claude -p flipped the parent home's .fm-busy-stop state"
 
+  # The guard's fail-open exits before payload parsing (empty stdin, missing
+  # jq) must not flip the parent home's busy state for a foreign claude -p.
+  status=0
+  # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
+  out=$(printf '' \
+    | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_SUPERVISION_ACTOR \
+        CLAUDECODE=1 FM_HOME="$sm_dir" FM_TEST_GUARD="$sm_dir/bin/fm-turnend-guard.sh" \
+        "$CLAUDE_GUARD_HARNESS" -p -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
+        2>&1) || status=$?
+  expect_code 0 "$status" "foreign claude -p Stop guard with empty payload must exit 0"
+  assert_absent "$busy_log" "foreign claude -p with empty payload flipped the parent home's .fm-busy-stop state"
+
+  local fakebin tool tool_path
+  fakebin=$(fm_fakebin "$TMP_ROOT/hook-claude-foreign-print-sm-nojq")
+  for tool in bash sh env git cat printf date uname stat mkdir dirname ps tr sed awk grep head tail cut basename; do
+    tool_path=$(command -v "$tool") || fail "test host must provide $tool"
+    ln -s "$tool_path" "$fakebin/$tool"
+  done
+  status=0
+  # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
+  out=$(printf '{"stop_hook_active":false,"session_id":"foreign-print-sm-nojq"}' \
+    | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_SUPERVISION_ACTOR \
+        PATH="$fakebin" CLAUDECODE=1 FM_HOME="$sm_dir" FM_TEST_GUARD="$sm_dir/bin/fm-turnend-guard.sh" \
+        "$CLAUDE_GUARD_HARNESS" -p -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
+        2>&1) || status=$?
+  expect_code 0 "$status" "foreign claude -p Stop guard without jq must exit 0"
+  assert_absent "$busy_log" "foreign claude -p without jq flipped the parent home's .fm-busy-stop state"
+
+  # Control: the real (interactive) secondmate session still records its Stop
+  # through the same fail-open exit, so the absence above is the foreign gate.
+  status=0
+  # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
+  out=$(printf '{"stop_hook_active":false,"session_id":"interactive-sm-nojq"}' \
+    | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_SUPERVISION_ACTOR \
+        PATH="$fakebin" CLAUDECODE=1 FM_HOME="$sm_dir" FM_TEST_GUARD="$sm_dir/bin/fm-turnend-guard.sh" \
+        "$CLAUDE_GUARD_HARNESS" -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
+        2>&1) || status=$?
+  expect_code 0 "$status" "interactive secondmate Stop guard without jq must exit 0"
+  assert_contains "$(cat "$busy_log" 2>/dev/null)" "apply $sm_dir/state sm-1 idle" \
+    "interactive secondmate Stop guard without jq did not record its idle Stop"
+  rm -f "$busy_log"
+
   # Firstmate-launched FM_SUPERVISION_ACTOR=branch claude -p keeps the ordinary guard behavior.
   status=0
   # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
