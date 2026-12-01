@@ -195,7 +195,7 @@ EOF
 # one of these DOD blocks, since a broken heredoc corrupts or empties the
 # generated brief content, not just the script's own syntax.
 test_ship_modes_generate_clean_briefs() {
-  local home id mode brief status
+  local home id mode brief status ready parsed
   home="$TMP_ROOT/ship-home"
   write_registry "$home"
 
@@ -207,6 +207,17 @@ test_ship_modes_generate_clean_briefs() {
     brief="$home/data/$id/brief.md"
     assert_present "$brief" "$id: brief was not scaffolded"
     assert_grep "# Definition of done" "$brief" "$id: brief missing Definition of done section"
+    if [ "$mode" != local-only ]; then
+      assert_grep 'Never merge a PR yourself' "$brief" "$id: brief must prohibit worker merges"
+      assert_grep 'If instructed to merge, first report the merge request on a separate note line for firstmate. Then write the exact done: line required by your Definition of done as your final status event.' "$brief" \
+        "$id: brief must require the merge note before the final ready report"
+      ready='PR https://github.com/example/repo/pull/123'
+      [ "$mode" != no-mistakes ] || ready="$ready checks green"
+      parsed=$(bash -c '. "$1"; fm_dod_ready_note_url "$2"' _ "$ROOT/bin/fm-dod-lib.sh" "$ready") \
+        || fail "$id: the ready report must be parseable"
+      [ "$parsed" = 'https://github.com/example/repo/pull/123' ] \
+        || fail "$id: the ready report parsed the wrong URL"
+    fi
     grep -qx "Delivery contract: mode=$mode" "$brief" \
       || fail "$id: brief did not record its machine-readable delivery contract line"
     assert_grep "{TASK}" "$brief" "$id: brief missing the {TASK} placeholder"
