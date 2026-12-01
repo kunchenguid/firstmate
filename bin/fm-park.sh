@@ -321,6 +321,20 @@ stopped_at_ready_report() {  # <id> <crew-line>
     _ "$SCRIPT_DIR" "$STATE/$1.status" 2>/dev/null
 }
 
+# Shared by automatic selection and both pre-stop readiness checks.
+agent_ready() {  # <id>
+  local id=$1 secs crew
+  agent_quiet "$id" || return 1
+  secs=$(step_secs 60) || { echo "the tick ran out of time"; return 1; }
+  crew=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE fm_run_timed "$secs" "$CREW_STATE_BIN" "$id" 2>/dev/null | head -1 || true)
+  case "$crew" in
+    'state: done '*|'state: paused '*) ;;
+    *)
+      if [ "$AGENT_QUIET" = stopped ] && stopped_at_ready_report "$id" "$crew"; then return 0; fi
+      echo "the worker has not finished at a ready report (${crew:-crew state unreadable})"; return 1 ;;
+  esac
+}
+
 task_id_ok() { [ -n "$1" ] && fm_pr_task_id_valid "$1"; }
 
 record_path() { printf '%s/%s.review-park' "$STATE" "$1"; }
@@ -599,7 +613,7 @@ cmd_gate() {
 # copy at the forge head, a worker that finished its turn and reported, and no
 # instruction waiting for it. Prints the first refusal and returns 1.
 park_preflight() {  # <id>
-  local id=$1 meta kind pr wt crew secs backend
+  local id=$1 meta kind pr wt backend
   meta="$STATE/$id.meta"
   [ -f "$meta" ] || { echo "no task record"; return 1; }
   backend=$(fm_backend_of_meta "$meta")
@@ -620,15 +634,7 @@ park_preflight() {  # <id>
   wt=$(fm_meta_get "$meta" worktree)
   [ -n "$wt" ] && [ -d "$wt" ] || { echo "the local copy is missing"; return 1; }
   [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || { echo "the local copy has uncommitted changes"; return 1; }
-  agent_quiet "$id" || return 1
-  secs=$(step_secs 60) || { echo "the tick ran out of time"; return 1; }
-  crew=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE fm_run_timed "$secs" "$CREW_STATE_BIN" "$id" 2>/dev/null | head -1 || true)
-  case "$crew" in
-    'state: done '*|'state: paused '*) ;;
-    *)
-      if [ "$AGENT_QUIET" = stopped ] && stopped_at_ready_report "$id" "$crew"; then return 0; fi
-      echo "the worker has not finished at a ready report (${crew:-crew state unreadable})"; return 1 ;;
-  esac
+  agent_ready "$id"
 }
 
 # Durable Treehouse lease for a pool slot; prints yes when taken, no when the
@@ -692,7 +698,7 @@ cmd_park() {
   LOCKS_HELD="$LOCKS_HELD $inbox_lock"
   # fm-send takes the same lock before writing, so no new instruction can
   # land between this inbox check and the stop.
-  if ! why=$(agent_quiet "$id"); then
+  if ! why=$(agent_ready "$id"); then
     die "refusing to park $id: $why"
   fi
   # Written before the stop and marked pending, so a park that dies after the
@@ -985,7 +991,7 @@ cmd_list() {
 }
 
 case "${1:-}" in
-  idle-check) shift; agent_idle "${1:?}" ;;
+  idle-check) shift; agent_ready "${1:?}" ;;
   -h|--help) usage ;;
   gate) shift; cmd_gate "$@" ;;
   park) shift; cmd_park "$@" ;;

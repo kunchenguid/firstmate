@@ -2370,8 +2370,8 @@ test_done_stale_silent_absorbs_a_finished_worker() {
   fi
   reap "$DONE_STALE_PID"
   [ ! -s "$state/.wake-queue" ] || fail "the silent done stale enqueued a wake: $(cat "$state/.wake-queue")"
-  [ "$(cat "$state/.stale-$key" 2>/dev/null || true)" = "$(cat "$state/.hash-$key")" ] \
-    || fail "the silent done stale did not advance the stale suppressor"
+  [ -e "$state/.done-stale-silent-$key" ] \
+    || fail "the silent done stale did not record its suppression"
   grep -F 'absorbed stale (done with no unread instruction, config/done-stale-silent): test:fm-done' "$state/.watch-triage.log" >/dev/null \
     || fail "the silent done stale was not logged"
   pass "with done-stale-silent on, a done worker with an empty steering inbox raises no stale wake"
@@ -2418,7 +2418,7 @@ done_stale_sibling_case() {
     fi
     reap "$DONE_STALE_PID"
     [ ! -s "$state/.wake-queue" ] || fail "$route done pane queued a wake"
-    [ "$(cat "$state/.stale-$key")" = "$(cat "$state/.hash-$key")" ] || fail "$route did not advance the stale suppressor"
+    [ -e "$state/.done-stale-silent-$key" ] || fail "$route did not record silent suppression"
     [ ! -e "$state/.stale-since-$key" ] || fail "$route retained its wedge timer"
     [ ! -e "$state/.wedge-permanent-$key" ] || fail "$route escalated to a permanent wedge"
     [ "$(cat "$state/.wedge-escalations-$key" 2>/dev/null || echo 0)" -le 2 ] || fail "$route escalated its wedge episode"
@@ -2447,6 +2447,52 @@ test_done_stale_silent_retained_timer() {
     done_stale_sibling_case retained "$mode"
   done
   pass "retained done timers cannot wedge-escalate unless the flag is off or inbox unread"
+}
+
+# Oracle: the opt-in contract stops suppressing stale wakes as soon as any
+# eligibility condition ends, even when the terminal bytes do not change.
+# Rejects a silent poll leaving the ordinary per-hash suppressor stuck.
+test_done_stale_silent_rearms_an_unchanged_pane() {
+  local route change dir state key original_hash
+  for route in foreground away retained; do
+    for change in inbox status flag; do
+      dir=$(done_stale_case "done-rearm-$route-$change" on 'done [at=1]: PR ready for review' empty)
+      state="$dir/state"
+      key=$(watch_window_key test:fm-done)
+      original_hash=$(hash_text "$(cat "$dir/pane.txt")")
+      case "$route" in
+        away) date +%s > "$state/.afk" ;;
+        retained)
+          cp "$state/.hash-$key" "$state/.stale-$key"
+          echo $(( $(date +%s) - 500 )) > "$state/.stale-since-$key"
+          ;;
+      esac
+      done_stale_watch "$dir"
+      if ! wait_poll_cycle "$state" "$DONE_STALE_PID" || ! wait_poll_cycle "$state" "$DONE_STALE_PID"; then
+        reap "$DONE_STALE_PID"; fail "$route $change woke before eligibility changed"
+      fi
+      [ ! -s "$state/.wake-queue" ] || { reap "$DONE_STALE_PID"; fail "$route $change queued a wake while silent"; }
+      case "$change" in
+        inbox)
+          mkdir -p "$state/done.inbox"
+          printf 'schema=fm-task-inbox.v1\n--\nanswer the review\n' > "$state/done.inbox/001.msg"
+          ;;
+        status)
+          printf 'blocked [at=2]: review needs a decision\n' >> "$state/done.status"
+          # Mark this event seen so only pane-stale, not status delivery, wakes.
+          printf '%s' "$(seen_sig "$state/done.status")" > "$state/.seen-done_status"
+          ;;
+        flag) rm -f "$dir/config/done-stale-silent" ;;
+      esac
+      wait_for_exit "$DONE_STALE_PID" 100 || { reap "$DONE_STALE_PID"; fail "$route $change left an unchanged pane suppressed"; }
+      grep -Fx 'stale: test:fm-done' "$dir/watch.out" >/dev/null || fail "$route $change did not emit a normal stale wake: $(cat "$dir/watch.out")"
+      [ -s "$state/.wake-queue" ] || fail "$route $change did not queue a stale wake"
+      [ ! -e "$state/.done-stale-silent-$key" ] || fail "$route $change retained its silent marker"
+      [ "$(hash_text "$(cat "$dir/pane.txt")")" = "$original_hash" ] || fail "$route $change changed the pane"
+      [ "$change" != inbox ] || [ -e "$state/done.inbox/001.msg" ] || fail "$route consumed the unread instruction"
+    done
+  done
+  pass "silent done panes re-arm foreground, away and retained stale handling when inbox, status or flag changes"
 }
 
 test_done_stale_silent_wakes_when_latest_status_is_not_done() {
@@ -3771,6 +3817,7 @@ fm_test_run \
   test_unreadable_status_reports_once_per_file_state \
   test_permission_recovery_surfaces_preserved_status \
   test_terminal_stale_surfaced \
+  test_done_stale_silent_rearms_an_unchanged_pane \
   test_done_stale_silent_absorbs_a_finished_worker \
   test_done_stale_silent_off_still_wakes \
   test_done_stale_silent_away_handoff \

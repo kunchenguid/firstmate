@@ -2752,6 +2752,7 @@ clear_stale_hash_tracking() {  # <window-key>
   clear_write_tracking "$key"
   wedge_episode_end "$key"
   rm -f "$STATE/.stale-$key" \
+    "$STATE/.done-stale-silent-$key" \
     "$STATE/.waiting-resurfaced-$key"
 }
 
@@ -4753,10 +4754,18 @@ EOF
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
     if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
+    done_silent=0
     if done_stale_silent "$task"; then
+      done_silent=1
+    elif [ -e "$STATE/.done-stale-silent-$key" ]; then
+      # Silence is not a stale classification. Re-arm even an unchanged pane
+      # when its status, inbox, or opt-in changes after a silent poll.
+      rm -f "$STATE/.done-stale-silent-$key" "$sf"
+    fi
+    if [ "$done_silent" = 1 ]; then
       printf '%s' "$h" > "$hf"
       echo 0 > "$cf"
-      printf '%s' "$h" > "$sf"
+      : > "$STATE/.done-stale-silent-$key"
       wedge_episode_end "$key" 0 1
       clear_write_tracking "$key"
       triage_log "absorbed stale (done with no unread instruction, config/done-stale-silent): $w"
