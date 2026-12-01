@@ -197,8 +197,10 @@
 #             a lock another live session took meanwhile still produces the
 #             ordinary read-only path. A re-emit prints data/captain-shared.md,
 #             data/captain.md, and data/learnings.md as one-line pointers, and
-#             its part headers omit the read-the-saved-output cue, so a
-#             compaction does not spend the room it just freed.
+#             its part headers omit the read-the-whole-saved-output cue, so a
+#             compaction does not spend the room it just freed; only the core
+#             re-emit header keeps a narrow cue to read a spilled file through
+#             its WAKE QUEUE section.
 #
 #   --source  The native session-open source, supplied only by
 #             fm-sessionstart-run.sh. A genuine `startup` that owns the active
