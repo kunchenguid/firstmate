@@ -62,7 +62,7 @@ install_scripts() {
            fm-session-lock-lib.sh fm-omp-process-lib.sh fm-cursor-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-operational-input.sh \
            fm-supervision-instructions.sh fm-harness.sh fm-lock.sh \
            fm-gate-refuse-lib.sh fm-afk-contract.sh fm-classify-lib.sh fm-timeout-lib.sh \
-           fm-supervision-engine-lib.sh fm-lease-lib.sh; do
+           fm-supervision-engine-lib.sh fm-lease-lib.sh fm-agy-log-adapter-lib.sh; do
     if [ -f "$ROOT/bin/$f" ]; then
       cp "$ROOT/bin/$f" "$dir/bin/$f"
       chmod +x "$dir/bin/$f"
@@ -137,6 +137,16 @@ SH
 #!/usr/bin/env bash
 printf '%s\n' "$$" >> "$FM_HOME/state/arm-ran"
 printf 'watcher: attached pid=%s (beacon 1s)\n' "$$"
+exit 0
+SH
+      ;;
+    drop-meta-actionable)
+      cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$" >> "$FM_HOME/state/arm-ran"
+printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+rm -f "$FM_HOME/state/task1.meta"
+printf 'signal: state/task1.status\n'
 exit 0
 SH
       ;;
@@ -455,6 +465,294 @@ test_turnend_guard_agy_supersession() {
   pass "fm-turnend-guard-agy: superseded park owner returns {}"
 }
 
+wait_for_park_started() {  # <dir>
+  local dir=$1 waited=0
+  while [ ! -s "$dir/state/.agy-park-owner" ] || [ ! -s "$dir/state/arm-ran" ]; do
+    sleep 0.05
+    waited=$((waited + 1))
+    [ "$waited" -lt 100 ] || fail "park never started in $dir"
+  done
+}
+
+wait_for_pid_exit() {  # <pid> <label>
+  local pid=$1 label=$2 waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 0.05
+    waited=$((waited + 1))
+    if [ "$waited" -ge 120 ]; then
+      kill "$pid" 2>/dev/null || true
+      fail "$label did not exit within 6s"
+    fi
+  done
+  wait "$pid" 2>/dev/null || true
+}
+
+test_turnend_guard_agy_yields_on_captain_log_signals() {
+  local idx dir app_dir art_dir tp log_file cid payload hook_pid arm_pid out signal_line
+  local signals=(
+    'I1201 14:13:51.481324 123172 send_user_message_manager.go:29] Forwarding mid-turn user message immediately to conversation conv-sig-1 (items=1, media=0)'
+    'I1201 14:13:51.481341 123172 server.go:1901] Sending user message to conversation conv-sig-2 (items=1, media=0)'
+    'I1201 14:13:51.484382 123172 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: map[cascade_id:conv-sig-3 status:OK]'
+  )
+  idx=0
+  for signal_line in "${signals[@]}"; do
+    idx=$((idx + 1))
+    cid="conv-sig-$idx"
+    dir=$(make_primary_dir "$TMP_ROOT/stop-captain-log-$idx")
+    : > "$dir/state/task1.meta"
+    write_arm_fixture "$dir" slow
+    app_dir="$dir/agy-data"
+    art_dir="$app_dir/brain/$cid"
+    tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
+    log_file="$app_dir/cli.log"
+    mkdir -p "$art_dir/.system_generated/logs"
+    # Pre-existing user message before park entry must be ignored via offset snapshot.
+    printf 'I1201 14:10:00.000000 1 server.go:1901] Sending user message to conversation %s (items=1, media=0)\n' "$cid" > "$log_file"
+    printf '{"step_index":0,"type":"USER_INPUT","content":"prior"}\n' > "$tp"
+
+    payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
+      '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+    ( run_agy_stop "$dir" "$payload" > "$dir/state/hook-out" ) &
+    hook_pid=$!
+    wait_for_park_started "$dir"
+    arm_pid=$(cat "$dir/state/arm-ran")
+
+    if [ "$idx" -eq 1 ]; then
+      # Negative controls on first pass: other conversationId, non-user log line,
+      # and non-USER_INPUT transcript record must keep the park running.
+      printf 'I1201 14:13:50.000000 1 server.go:1901] Sending user message to conversation other-conv (items=1, media=0)\n' >> "$log_file"
+      printf 'I1201 14:13:50.100000 1 http_helpers.go:787] URL: fetchAvailableModels conversation=%s\n' "$cid" >> "$log_file"
+      printf '{"step_index":1,"type":"PLANNER_RESPONSE","content":"still idle"}\n' >> "$tp"
+      sleep 1.3
+      kill -0 "$hook_pid" 2>/dev/null || fail "negative-control noise lines must not end the agy park"
+      kill -0 "$arm_pid" 2>/dev/null || fail "negative-control noise lines must not stop the arm child"
+    fi
+
+    # Emit ONLY this single independent signal (transcript untouched).
+    printf '%s\n' "$signal_line" >> "$log_file"
+    wait_for_pid_exit "$hook_pid" "parked agy hook (log signal $idx)"
+    out=$(cat "$dir/state/hook-out" 2>/dev/null || true)
+    assert_equals "{}" "$out" "log signal $idx must yield {} cleanly"
+    ! kill -0 "$arm_pid" 2>/dev/null || fail "log signal $idx must stop the arm child"
+  done
+  pass "fm-turnend-guard-agy: each independent conversationId log signal yields {} and stops the arm while ignoring prior/foreign noise"
+}
+
+test_turnend_guard_agy_yields_on_transcript_user_input() {
+  local dir app_dir art_dir tp cid payload hook_pid arm_pid out
+  cid="conv-transcript-1"
+  dir=$(make_primary_dir "$TMP_ROOT/stop-captain-transcript")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" slow
+  app_dir="$dir/agy-data"
+  art_dir="$app_dir/brain/$cid"
+  tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  mkdir -p "$art_dir/.system_generated/logs"
+  # No cli.log exists at all: drive the transcript signal independently.
+  printf '{"step_index":0,"type":"USER_INPUT","content":"initial"}\n{"step_index":1,"type":"PLANNER_RESPONSE","content":"ready"}\n' > "$tp"
+
+  payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  ( run_agy_stop "$dir" "$payload" > "$dir/state/hook-out" ) &
+  hook_pid=$!
+  wait_for_park_started "$dir"
+  arm_pid=$(cat "$dir/state/arm-ran")
+
+  printf '{"step_index":2,"type":"PLANNER_RESPONSE","content":"heartbeat"}\n' >> "$tp"
+  sleep 1.3
+  kill -0 "$hook_pid" 2>/dev/null || fail "non-USER_INPUT transcript append must not end the agy park"
+
+  printf '{"step_index":3,"type":"USER_INPUT","content":"captain follow-up"}\n' >> "$tp"
+  wait_for_pid_exit "$hook_pid" "parked agy hook (transcript USER_INPUT)"
+  out=$(cat "$dir/state/hook-out" 2>/dev/null || true)
+  assert_equals "{}" "$out" "new transcript USER_INPUT must yield {} cleanly"
+  ! kill -0 "$arm_pid" 2>/dev/null || fail "new transcript USER_INPUT must stop the arm child"
+  pass "fm-turnend-guard-agy: new transcriptPath USER_INPUT yields {} independently of CLI log signals"
+}
+
+test_turnend_guard_agy_resolves_ancestor_fd_log() {
+  local dir app_dir art_dir tp active_log stale_log cid payload hook_pid arm_pid out
+  cid="conv-fd-1"
+  dir=$(make_primary_dir "$TMP_ROOT/stop-captain-fd")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" slow
+  app_dir="$dir/agy-data"
+  art_dir="$app_dir/brain/$cid"
+  tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  active_log="$app_dir/log/cli-active.log"
+  stale_log="$app_dir/cli.log"
+  mkdir -p "$art_dir/.system_generated/logs" "$app_dir/log"
+  : > "$active_log"
+  : > "$stale_log"
+  : > "$tp"
+
+  payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  AGY_CHILD_CMD='
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    "$FM_HOME/bin/fm-turnend-guard-agy.sh"
+  '
+  # Attach the real ancestor fake-agy process's fd 2 to cli-active.log while a
+  # separate cli.log sits untouched, proving per-process fd selection over shared cli.log.
+  ( printf '%s' "$payload" | run_under_agy FM_HOME="$dir" FM_AGY_PARK_POLL=1 > "$dir/state/hook-out" 2>>"$active_log" ) &
+  hook_pid=$!
+  wait_for_park_started "$dir"
+  arm_pid=$(cat "$dir/state/arm-ran")
+
+  printf 'I1201 14:13:51.481341 1 server.go:1901] Sending user message to conversation %s (items=1, media=0)\n' "$cid" >> "$active_log"
+  wait_for_pid_exit "$hook_pid" "parked agy hook (ancestor fd log)"
+  out=$(cat "$dir/state/hook-out" 2>/dev/null || true)
+  assert_equals "{}" "$out" "ancestor open log fd must trigger {} yield even while shared cli.log is untouched"
+  ! kill -0 "$arm_pid" 2>/dev/null || fail "ancestor open log fd yield must stop the arm child"
+  pass "fm-turnend-guard-agy: resolves the running agy ancestor's open .log fd ahead of shared cli.log"
+}
+
+test_turnend_guard_agy_final_task_wake_still_delivered() {
+  local dir out
+  dir=$(make_primary_dir "$TMP_ROOT/stop-final-wake")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" drop-meta-actionable
+  out=$(run_agy_stop "$dir" '{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}')
+  assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" "a wake captured as the last task vanished must still continue"
+  assert_contains "$out" "signal: state/task1.status" "final wake must be delivered"
+  pass "fm-turnend-guard-agy: actionable wake is delivered even when supervision need vanished while parked"
+}
+
+# Starts a parked hook with a prior log/transcript line, for split-write tests.
+start_split_park() {  # <name> <cid>; sets SP_DIR SP_LOG SP_TP SP_HOOK SP_ARM
+  local app_dir art_dir payload
+  SP_DIR=$(make_primary_dir "$TMP_ROOT/$1")
+  : > "$SP_DIR/state/task1.meta"
+  write_arm_fixture "$SP_DIR" slow
+  app_dir="$SP_DIR/agy-data"
+  art_dir="$app_dir/brain/$2"
+  SP_TP="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  SP_LOG="$app_dir/cli.log"
+  mkdir -p "$art_dir/.system_generated/logs"
+  : > "$SP_LOG"
+  : > "$SP_TP"
+  payload=$(jq -cn --arg cid "$2" --arg art "$art_dir" --arg tp "$SP_TP" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  ( run_agy_stop "$SP_DIR" "$payload" > "$SP_DIR/state/hook-out" ) &
+  SP_HOOK=$!
+  wait_for_park_started "$SP_DIR"
+  SP_ARM=$(cat "$SP_DIR/state/arm-ran")
+}
+
+test_turnend_guard_agy_split_log_record_not_missed() {
+  local cid=conv-split-log out
+  start_split_park stop-split-log "$cid"
+  printf 'I1201 14:13:51.481341 1 server.go:1901] Sending user message to conv' >> "$SP_LOG"
+  sleep 2.3
+  kill -0 "$SP_HOOK" 2>/dev/null || fail "a partial log line must not end the agy park"
+  printf 'ersation %s (items=1, media=0)\n' "$cid" >> "$SP_LOG"
+  wait_for_pid_exit "$SP_HOOK" "parked agy hook (split log record)"
+  out=$(cat "$SP_DIR/state/hook-out" 2>/dev/null || true)
+  assert_equals "{}" "$out" "a log marker completed after a poll must yield {}"
+  ! kill -0 "$SP_ARM" 2>/dev/null || fail "split log marker must stop the arm child"
+  pass "fm-turnend-guard-agy: a log marker written in two parts across polls still yields"
+}
+
+test_turnend_guard_agy_split_transcript_record_not_missed() {
+  local cid=conv-split-tp out
+  start_split_park stop-split-tp "$cid"
+  printf '{"step_index":3,"type":"USER_INPUT",' >> "$SP_TP"
+  sleep 2.3
+  kill -0 "$SP_HOOK" 2>/dev/null || fail "a partial transcript record must not end the agy park"
+  printf '"content":"captain follow-up"}\n' >> "$SP_TP"
+  wait_for_pid_exit "$SP_HOOK" "parked agy hook (split transcript record)"
+  out=$(cat "$SP_DIR/state/hook-out" 2>/dev/null || true)
+  assert_equals "{}" "$out" "a USER_INPUT record completed after a poll must yield {}"
+  ! kill -0 "$SP_ARM" 2>/dev/null || fail "split transcript record must stop the arm child"
+  pass "fm-turnend-guard-agy: a transcript USER_INPUT record written in two parts across polls still yields"
+}
+
+test_turnend_guard_agy_yields_on_prompt_during_setup() {
+  local dir cid=conv-setup-1 app_dir art_dir tp payload out dead
+  dir=$(make_primary_dir "$TMP_ROOT/stop-setup-prompt")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" actionable
+  app_dir="$dir/agy-data"
+  art_dir="$app_dir/brain/$cid"
+  tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  mkdir -p "$art_dir/.system_generated/logs"
+  : > "$app_dir/cli.log"
+  : > "$tp"
+  # A stale lock forces fm-lock.sh to run during setup; the fixture lands the
+  # captain's prompt in the log mid-setup, then takes the lock for the harness.
+  cat > "$dir/bin/fm-lock.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'I1201 14:13:51.481341 1 server.go:1901] Sending user message to conversation conv-setup-1 (items=1, media=0)\n' >> "$FM_HOME/agy-data/cli.log"
+cp "$FM_HOME/state/harness-pid" "$FM_HOME/state/.lock"
+SH
+  chmod +x "$dir/bin/fm-lock.sh"
+  dead=$(bash -c 'sleep 0 & p=$!; wait "$p"; echo "$p"')
+  payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  AGY_CHILD_CMD='
+    printf "%s\n" "$$" > "$FM_HOME/state/harness-pid"
+    printf "%s\n" "'"$dead"'" > "$FM_HOME/state/.lock"
+    "$FM_HOME/bin/fm-turnend-guard-agy.sh"
+  '
+  out=$(printf '%s' "$payload" | run_under_agy FM_HOME="$dir" FM_AGY_PARK_POLL=1 2>/dev/null)
+  assert_equals "$(cat "$dir/state/harness-pid")" "$(cat "$dir/state/.lock")" "stale-lock setup must acquire ownership before prompt detection"
+  assert_equals "{}" "$out" "a prompt written during setup must yield {}"
+  [ ! -e "$dir/state/arm-ran" ] || fail "a prompt written during setup must not start the arm"
+  pass "fm-turnend-guard-agy: a prompt queued during setup yields {} without running the arm"
+}
+
+test_turnend_guard_agy_prompt_after_final_response_before_start() {
+  local dir cid=conv-anchor-1 app_dir art_dir tp payload out
+  dir=$(make_primary_dir "$TMP_ROOT/stop-anchor-after")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" actionable
+  app_dir="$dir/agy-data"
+  art_dir="$app_dir/brain/$cid"
+  tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  mkdir -p "$art_dir/.system_generated/logs"
+  : > "$tp"
+  {
+    printf 'I1201 14:10:00.000000 1 server.go:1901] Sending user message to conversation %s (items=1, media=0)\n' "$cid"
+    printf 'I1201 14:10:05.000000 1 http_helpers.go:787] URL: streamGenerateContent conversation=%s\n' "$cid"
+    printf 'I1201 14:10:06.000000 1 server.go:1901] Sending user message to conversation %s (items=1, media=0)\n' "$cid"
+  } > "$app_dir/cli.log"
+  payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  out=$(run_agy_stop "$dir" "$payload")
+  assert_equals "{}" "$out" "a prompt after the final model response must yield {} at startup"
+  [ ! -e "$dir/state/arm-ran" ] || fail "a prompt after the final model response must not start the arm"
+  pass "fm-turnend-guard-agy: a prompt written after the final response and before the hook started yields without the arm"
+}
+
+test_turnend_guard_agy_prompt_before_final_response_does_not_yield() {
+  local dir cid=conv-anchor-2 app_dir art_dir tp payload hook_pid arm_pid
+  dir=$(make_primary_dir "$TMP_ROOT/stop-anchor-before")
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" slow
+  app_dir="$dir/agy-data"
+  art_dir="$app_dir/brain/$cid"
+  tp="$art_dir/.system_generated/logs/transcript_full.jsonl"
+  mkdir -p "$art_dir/.system_generated/logs"
+  : > "$tp"
+  {
+    printf 'I1201 14:10:00.000000 1 server.go:1901] Sending user message to conversation %s (items=1, media=0)\n' "$cid"
+    printf 'I1201 14:10:05.000000 1 http_helpers.go:787] URL: streamGenerateContent conversation=%s\n' "$cid"
+  } > "$app_dir/cli.log"
+  payload=$(jq -cn --arg cid "$cid" --arg art "$art_dir" --arg tp "$tp" \
+    '{sessionId:"s-1",conversationId:$cid,artifactDirectoryPath:$art,transcriptPath:$tp,executionNum:1,terminationReason:"NO_TOOL_CALL"}')
+  ( run_agy_stop "$dir" "$payload" > "$dir/state/hook-out" ) &
+  hook_pid=$!
+  wait_for_park_started "$dir"
+  arm_pid=$(cat "$dir/state/arm-ran")
+  sleep 2.3
+  kill -0 "$hook_pid" 2>/dev/null || fail "the prompt that started this turn must not end the park"
+  kill -0 "$arm_pid" 2>/dev/null || fail "the prompt that started this turn must not stop the arm"
+  kill "$hook_pid" 2>/dev/null || true
+  wait "$hook_pid" 2>/dev/null || true
+  kill "$arm_pid" 2>/dev/null || true
+  pass "fm-turnend-guard-agy: the turn-starting prompt before the final response is ignored and the hook parks"
+}
+
 test_turnend_guard_agy_bounded_repair_nag() {
   local dir payload out decision i
   dir=$(make_primary_dir "$TMP_ROOT/stop-nag")
@@ -624,6 +922,15 @@ fm_test_run \
   test_turnend_guard_agy_non_normal_termination_reasons \
   test_turnend_guard_agy_loop_ceiling \
   test_turnend_guard_agy_supersession \
+  test_turnend_guard_agy_yields_on_captain_log_signals \
+  test_turnend_guard_agy_yields_on_transcript_user_input \
+  test_turnend_guard_agy_resolves_ancestor_fd_log \
+  test_turnend_guard_agy_split_log_record_not_missed \
+  test_turnend_guard_agy_split_transcript_record_not_missed \
+  test_turnend_guard_agy_yields_on_prompt_during_setup \
+  test_turnend_guard_agy_final_task_wake_still_delivered \
+  test_turnend_guard_agy_prompt_after_final_response_before_start \
+  test_turnend_guard_agy_prompt_before_final_response_does_not_yield \
   test_turnend_guard_agy_bounded_repair_nag \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \

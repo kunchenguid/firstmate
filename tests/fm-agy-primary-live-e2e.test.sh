@@ -38,6 +38,9 @@ stop_watchers() {
 }
 
 cleanup_all() {
+  if [ -n "${LIVE_TMUX_SOCK:-}" ]; then
+    tmux -S "$LIVE_TMUX_SOCK" kill-server >/dev/null 2>&1 || true
+  fi
   stop_watchers
   [ -n "${LAB:-}" ] && rm -rf -- "$LAB"
 }
@@ -135,6 +138,79 @@ assert_contains "$OUT" "DONE" "Stop hook watcher wake did not reach a follow-up 
 rm -f "$HOME_DIR/state/live-task.meta" "$HOME_DIR/state/.wake-queue" "$HOME_DIR/state/live-task.status"
 stop_watchers
 pass "agy primary live: Stop hook parks on a real watcher and delivers its wake to a follow-up turn"
+
+# --- Mid-park captain message yield -------------------------------------------
+# Prove live against the installed agy TUI that a captain prompt submitted while
+# Stop is parked on a real watcher yields the park promptly (well under a long
+# park timeout) and reaches the model without waiting for a watcher event.
+if command -v tmux >/dev/null 2>&1; then
+  rm -f "$HOME_DIR/state/.lock" "$HOME_DIR/state/.agy-park-owner" \
+    "$HOME_DIR/state/.last-watcher-beat" "$HOME_DIR/state/.wake-queue" \
+    "$HOME_DIR/state/live-task.status"
+  : > "$HOME_DIR/state/live-task.meta"
+  LIVE_TMUX_SOCK="$LAB/live-agy-yield.sock"
+  YIELD_TOKEN="FM_AGY_YIELD_OK_$$"
+  if [ -f "$HOME/.gemini/antigravity-cli/cache/onboarding.json" ]; then
+    mkdir -p "$AGY_USER_HOME/.gemini/antigravity-cli/cache"
+    cp "$HOME/.gemini/antigravity-cli/cache/onboarding.json" "$AGY_USER_HOME/.gemini/antigravity-cli/cache/onboarding.json"
+  fi
+  # Pre-register the throwaway primary lab path in the isolated agy settings.json
+  # so interactive agy launches straight into the turn instead of stopping at the
+  # folder-trust dialog (fm-agy-trust.sh intentionally scopes itself to worktrees).
+  SETTINGS_JSON="$AGY_USER_HOME/.gemini/antigravity-cli/settings.json"
+  [ -f "$SETTINGS_JSON" ] || printf '{}\n' > "$SETTINGS_JSON"
+  RESOLVED_HOME_DIR=$(cd "$HOME_DIR" && pwd -P)
+  jq --arg a "$HOME_DIR" --arg b "$RESOLVED_HOME_DIR" \
+    '.trustedWorkspaces = ((.trustedWorkspaces // []) + [$a, $b] | unique)' \
+    "$SETTINGS_JSON" > "$SETTINGS_JSON.tmp" && mv -f "$SETTINGS_JSON.tmp" "$SETTINGS_JSON"
+  YIELD_CMD=$(printf 'cd %q && env HOME=%q FM_HOME=%q FM_POLL=1 FM_AGY_PARK_POLL=1 FM_AGY_PARK_TIMEOUT=120 %q --prompt-interactive %q --effort low --dangerously-skip-permissions' \
+    "$HOME_DIR" "$AGY_USER_HOME" "$HOME_DIR" "$AGY_BIN" \
+    "Reply with ONLY the word READY and call no tools.")
+  if [ -n "${FM_AGY_LIVE_MODEL:-}" ]; then
+    YIELD_CMD="$YIELD_CMD $(printf -- '--model %q' "$FM_AGY_LIVE_MODEL")"
+  fi
+  tmux -S "$LIVE_TMUX_SOCK" new-session -d -x 120 -y 40 -s agy-yield "$YIELD_CMD" \
+    || fail "could not start isolated tmux session for agy mid-park yield guard"
+  waited=0
+  while [ "$waited" -lt 240 ]; do
+    if [ -s "$HOME_DIR/state/.agy-park-owner" ] && [ -e "$HOME_DIR/state/.last-watcher-beat" ]; then
+      break
+    fi
+    sleep 0.25
+    waited=$((waited + 1))
+  done
+  if [ ! -s "$HOME_DIR/state/.agy-park-owner" ] || [ ! -e "$HOME_DIR/state/.last-watcher-beat" ]; then
+    PANE_DUMP=$(tmux -S "$LIVE_TMUX_SOCK" capture-pane -p -t agy-yield 2>/dev/null || true)
+    fail "interactive agy never entered a live Stop-hook park for mid-park yield check: $PANE_DUMP"
+  fi
+  sleep 1
+  YIELD_SENT_AT=$(date +%s)
+  tmux -S "$LIVE_TMUX_SOCK" send-keys -t agy-yield -l "Reply with ONLY the exact token $YIELD_TOKEN and call no tools."
+  sleep 0.3
+  tmux -S "$LIVE_TMUX_SOCK" send-keys -t agy-yield Enter
+  yield_seen=0
+  waited=0
+  while [ "$waited" -lt 120 ]; do
+    if grep -REqs -- "\"type\"[[:space:]]*:[[:space:]]*\"PLANNER_RESPONSE\".*${YIELD_TOKEN}" "$AGY_USER_HOME/.gemini/antigravity-cli/brain" 2>/dev/null; then
+      yield_seen=1
+      break
+    fi
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+  YIELD_ELAPSED=$(( $(date +%s) - YIELD_SENT_AT ))
+  tmux -S "$LIVE_TMUX_SOCK" kill-server >/dev/null 2>&1 || true
+  LIVE_TMUX_SOCK=
+  rm -f "$HOME_DIR/state/live-task.meta" "$HOME_DIR/state/.wake-queue"
+  stop_watchers
+  [ "$yield_seen" -eq 1 ] \
+    || fail "captain prompt sent while agy Stop hook was parked did not reach a model reply within 60s (agy $(agy --version 2>/dev/null || echo unknown))"
+  [ "$YIELD_ELAPSED" -lt 45 ] \
+    || fail "captain prompt took ${YIELD_ELAPSED}s while parked (expected prompt yield well under the 120s park timeout)"
+  pass "agy primary live: mid-park captain prompt yielded the Stop hook and reached the model in ${YIELD_ELAPSED}s"
+else
+  fail "tmux is required for the live interactive agy mid-park captain-yield guard"
+fi
 
 # --- --secondmate agy trust pre-seeding and launch -----------------------------
 git -C "$HOME_DIR" worktree add -q -b "fm/$SM_ID" "$SM_HOME" >/dev/null 2>&1 \
