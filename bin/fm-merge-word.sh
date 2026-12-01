@@ -27,7 +27,8 @@
 # record  GitHub pull requests only. Requires the task's metadata to name this
 #         pull request (pr=), the task not to be held for the captain
 #         (bin/fm-captain-hold.sh open), and the pull request to be open with
-#         no settled failing check at its live head. Writes the private record
+#         no settled failing check at its live head (a check name with a
+#         queued or in-progress run is still re-testing, not failing). Writes the private record
 #         state/<task-id>.merge-word (mode 0600, atomically):
 #           fm-merge-word-v1
 #           <canonical pr url>
@@ -41,10 +42,16 @@
 #         every check green at the live head, and that head is the approved one
 #         or carries the same content fingerprint. Exit 1 while it is still
 #         waiting (checks pending, behind, blocked, a draft, or mergeability
-#         still computing). Exit 2 after it lapses the word: the record is
-#         removed and the reason printed when a check settled red, the pull
-#         request closed or merged, the task was held for the captain again, or
-#         the live head's content differs; a missing record also exits 2. Exit
+#         still computing, or a red check name has a queued or in-progress
+#         re-run). Exit 2 after it lapses the word: the record is replaced by
+#         its lapsed form and the reason printed when a check settled red, the
+#         pull request closed or merged, the task was held for the captain
+#         again, or the live head's content differs. The lapsed form
+#           fm-merge-word-lapsed-v1
+#           <reason>
+#         keeps that reason, so every later ready call re-prints it and exits
+#         2 until clear or a new record replaces it; a missing record also
+#         exits 2. Exit
 #         3 when the forge or backlog cannot be read, which leaves the record
 #         in place, so a transient failure never lapses or fires the word.
 # verify  The check bin/fm-pr-merge.sh --merge-word runs under its merge locks:
@@ -52,7 +59,7 @@
 #         the approved head or carries its content fingerprint.
 # land    The watch action: bin/fm-pr-merge.sh <task-id> <url> --merge-word,
 #         whose own live gates decide the merge.
-# clear   Remove the record (idempotent). With --retire, also retire the watch;
+# clear   Remove the record or its lapsed form (idempotent). With --retire, also retire the watch;
 #         firstmate uses it to withdraw a word, and retires the watch itself
 #         after handling the watch's outcome wake.
 #
@@ -84,6 +91,7 @@ export FM_HOME
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 
 RECORD_VERSION=fm-merge-word-v1
+LAPSED_VERSION=fm-merge-word-lapsed-v1
 
 die() { printf 'fm-merge-word: %s\n' "$1" >&2; exit "${2:-1}"; }
 
@@ -160,9 +168,33 @@ fingerprint() {
 }
 
 lapse() {  # <reason>
-  rm -f -- "$RECORD"
-  printf 'lapsed: the merge word for %s no longer applies: %s\n' "${REC_URL:-$ID}" "$1" >&2
+  local msg tmp
+  msg=$(printf 'the merge word for %s no longer applies: %s' "${REC_URL:-$ID}" "$1" | tr -d '\000-\037')
+  umask 077
+  if tmp=$(mktemp "$STATE/.fm-merge-word.XXXXXX") \
+    && printf '%s\n%s\n' "$LAPSED_VERSION" "$msg" > "$tmp" && mv -f -- "$tmp" "$RECORD"; then
+    :
+  else
+    rm -f -- "${tmp:-}" "$RECORD"
+  fi
+  printf 'lapsed: %s\n' "$msg" >&2
   exit 2
+}
+
+# settled_red <pull-request-json>: the settled failing check names, less any
+# name that still has a queued or in-progress run, which is re-testing.
+settled_red() {
+  local failed retesting
+  failed=$(github_checks_not_green "$1" true) || return 1
+  [ -n "$failed" ] || return 0
+  retesting=$(printf '%s' "$1" | jq -r '
+    .statusCheckRollup[]
+    | select(if .__typename == "CheckRun" then .status != "COMPLETED"
+             else .state == "PENDING" or .state == "EXPECTED" end)
+    | (.name // .context // "") | select(. != "")') || return 1
+  printf '%s\n' "$failed" | awk -v r="$retesting" '
+    BEGIN { n = split(r, a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+    !($0 in skip)'
 }
 
 pr_view() {
@@ -189,7 +221,7 @@ cmd_record() {
   head=$(printf '%s' "$json" | jq -r '.headRefOid // ""')
   [ "$state" = OPEN ] || die "$URL is $state, not open"
   fm_pr_head_valid "$head" || die "could not read the head of $URL" 3
-  failed=$(github_checks_not_green "$json" true) || die "could not read the checks of $URL" 3
+  failed=$(settled_red "$json") || die "could not read the checks of $URL" 3
   [ -z "$failed" ] || die "$URL has failing checks at head $head ($(printf '%s' "$failed" | paste -sd, -)); a red pull request needs a new merge word after its re-test"
   fp=$(fingerprint "$head") || die "could not fingerprint $URL at head $head" 3
   umask 077
@@ -210,6 +242,10 @@ cmd_record() {
 cmd_ready() {
   local json state draft mergeable merge_state head failed red fp hold
   task_arg "${1:-}"
+  if [ -f "$RECORD" ] && [ ! -L "$RECORD" ] && [ "$(sed -n 1p "$RECORD")" = "$LAPSED_VERSION" ]; then
+    printf 'lapsed: %s\n' "$(sed -n 2p "$RECORD")" >&2
+    exit 2
+  fi
   read_record || { printf 'lapsed: no valid merge word is recorded for task %s\n' "$ID" >&2; exit 2; }
   hold=$(hold_status)
   case "$hold" in
@@ -230,7 +266,7 @@ cmd_ready() {
     *) exit 3 ;;
   esac
   fm_pr_head_valid "$head" || exit 3
-  failed=$(github_checks_not_green "$json" true) || exit 3
+  failed=$(settled_red "$json") || exit 3
   [ -z "$failed" ] || lapse "check $(printf '%s' "$failed" | paste -sd, -) failed at head $head"
   if [ "$head" != "$REC_HEAD" ]; then
     [ "$REC_FINGERPRINT" != - ] || lapse "the head moved from $REC_HEAD to $head and the approved content has no fingerprint"

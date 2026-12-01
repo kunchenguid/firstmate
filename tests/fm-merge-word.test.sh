@@ -132,13 +132,23 @@ test_word_lapses_on_red_content_or_close() {
   rc=$?
   set -e
   expect_code 2 "$rc" "lapse-red: a red result must lapse the word"
-  [ ! -e "$case_dir/state/task-w1.merge-word" ] || fail "lapse-red: the record survived a red result"
-  write_view "$case_dir" "$HEAD_A" OPEN SUCCESS
+  assert_grep 'check ci failed' "$case_dir/err" "lapse-red: reason not named"
   set +e
-  word "$case_dir" ready task-w1 2> /dev/null
+  word "$case_dir" verify task-w1 "$URL" "$HEAD_A" 2> /dev/null
   rc=$?
   set -e
-  expect_code 2 "$rc" "lapse-red: a lapsed word must not come back green"
+  expect_code 1 "$rc" "lapse-red: verify must refuse a lapsed word"
+  write_view "$case_dir" "$HEAD_A" OPEN SUCCESS
+  for _ in 1 2; do
+    set +e
+    word "$case_dir" ready task-w1 2> "$case_dir/err"
+    rc=$?
+    set -e
+    expect_code 2 "$rc" "lapse-red: a lapsed word must not come back green"
+    assert_grep 'check ci failed' "$case_dir/err" "lapse-red: a later poll lost the lapse reason"
+  done
+  word "$case_dir" clear task-w1 > /dev/null 2>&1 || fail "lapse-red: clear failed"
+  [ ! -e "$case_dir/state/task-w1.merge-word" ] || fail "lapse-red: clear left the lapsed record"
 
   case_dir=$(make_case lapse-content)
   write_view "$case_dir" "$HEAD_A" OPEN '' IN_PROGRESS
@@ -168,8 +178,43 @@ test_word_lapses_on_red_content_or_close() {
   rc=$?
   set -e
   expect_code 2 "$rc" "lapse-closed: a closed pull request must lapse the word"
-  [ ! -e "$case_dir/state/task-w1.merge-word" ] || fail "lapse-closed: the record survived a close"
+  write_view "$case_dir" "$HEAD_A" OPEN SUCCESS
+  set +e
+  word "$case_dir" ready task-w1 2> "$case_dir/err"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "lapse-closed: a lapsed word must stay lapsed"
+  assert_grep 'pull request is closed' "$case_dir/err" "lapse-closed: a later poll lost the lapse reason"
   pass "fm-merge-word lapses for good on a red result, new content, or a closed pull request"
+}
+
+# A cancelled run beside a queued re-run of the same check is re-testing.
+write_cancelled_rerun_view() {
+  local case_dir=$1 head=$2
+  printf '%s\n' "$head" > "$case_dir/head"
+  cat > "$case_dir/view.json" <<JSON
+{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","headRefOid":"$head","statusCheckRollup":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"CANCELLED","startedAt":"2026-01-01T00:00:01Z"},{"__typename":"CheckRun","name":"ci","status":"QUEUED","conclusion":"","startedAt":null}]}
+JSON
+}
+
+test_cancelled_rerun_waits_instead_of_lapsing() {
+  local case_dir rc
+  case_dir=$(make_case cancelled-rerun)
+  write_cancelled_rerun_view "$case_dir" "$HEAD_A"
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" new
+  word "$case_dir" record task-w1 "$URL" > /dev/null 2> "$case_dir/err" \
+    || fail "cancelled-rerun: record should accept a re-testing check: $(cat "$case_dir/err")"
+  write_view "$case_dir" "$HEAD_A" OPEN SUCCESS
+  word "$case_dir" ready task-w1 2> /dev/null || fail "cancelled-rerun: the recorded word should be ready once green"
+  write_cancelled_rerun_view "$case_dir" "$HEAD_A"
+  set +e
+  word "$case_dir" ready task-w1 2> "$case_dir/err"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "cancelled-rerun: a cancelled run beside a queued re-run must wait"
+  word "$case_dir" verify task-w1 "$URL" "$HEAD_A" 2> "$case_dir/err" \
+    || fail "cancelled-rerun: the word must survive a re-run: $(cat "$case_dir/err")"
+  pass "fm-merge-word waits through a cancelled run that has a queued re-run"
 }
 
 test_transient_read_failure_keeps_the_word() {
@@ -194,4 +239,5 @@ test_transient_read_failure_keeps_the_word() {
 test_record_requires_a_green_or_pending_open_pull_request
 test_ready_waits_then_fires_across_a_rebase
 test_word_lapses_on_red_content_or_close
+test_cancelled_rerun_waits_instead_of_lapsing
 test_transient_read_failure_keeps_the_word
