@@ -110,6 +110,23 @@ if ! fm_supervision_needed "$STATE" "$GRACE"; then
   allow_stop
 fi
 
+# A secondmate (local or remote) receives routed parent steers through
+# FM_TASK_INBOX plus a terminal doorbell. While agy awaits this synchronous
+# Stop hook it treats the turn as still working and queues typed input behind
+# the hook, so yielding with {} whenever an unhandled *.msg sits in
+# FM_TASK_INBOX lets agy dequeue and handle the routed steer immediately
+# instead of holding it until a crewmate or check wakes the watcher.
+task_inbox_pending() {
+  local dir=${FM_TASK_INBOX:-} f
+  [ -n "$dir" ] && [ -d "$dir" ] || return 1
+  for f in "$dir"/[0-9]*.msg; do
+    [ -f "$f" ] && return 0
+  done
+  return 1
+}
+
+task_inbox_pending && allow_stop
+
 mkdir -p "$STATE" 2>/dev/null || true
 PARK_OWNER_FILE="$STATE/.agy-park-owner"
 PARK_OWNER="$$:$(date +%s):${RANDOM:-0}"
@@ -136,6 +153,7 @@ trap '[ -n "$ARM_PID" ] && kill "$ARM_PID" 2>/dev/null; [ -n "$ARM_OUT" ] && rm 
 waited=0
 attempt=0
 while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
+  task_inbox_pending && allow_stop
   [ "$PARK_TIMEOUT" -eq 0 ] || [ "$waited" -lt "$PARK_TIMEOUT" ] || break
   attempt=$((attempt + 1))
   ARM_OUT=$(mktemp "$STATE/.agy-park-output.XXXXXX") || { ARM_OUT=; break; }
@@ -147,8 +165,9 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   ARM_PID=$!
   while kill -0 "$ARM_PID" 2>/dev/null; do
     # Stand down when a newer Stop claimed the baton, the session lock moved,
-    # or away mode started and its daemon now owns the watcher.
-    if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ]; then
+    # away mode started and its daemon now owns the watcher, or a routed parent
+    # steer landed in this secondmate's task inbox.
+    if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ] || task_inbox_pending; then
       allow_stop
     fi
     if [ "$PARK_TIMEOUT" -gt 0 ] && [ "$waited" -ge "$PARK_TIMEOUT" ]; then
