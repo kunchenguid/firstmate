@@ -120,6 +120,12 @@
 #
 # --contribution-input prints only the canonical backlog/tasks ownership pair,
 # without worker observations or cross-home collection, for the home-local poll.
+# --local-json includes reconciled local workers and backlog, without reading
+# other homes or refreshing remote caches (used by the Bearings in-flight view),
+# plus `today`, the local date that gates hold-until dates.
+# status_log.state_period records the timestamp of the first declaration in the latest
+# contiguous state period; repeated progress and resolved notifications do not
+# reset it. It is history, used only when it agrees with reconciled current state.
 # Compatibility: JSON is the primary machine-readable surface.
 # Human views must render this output instead of parsing state files again.
 set -u
@@ -151,6 +157,11 @@ case "$SNAPSHOT_EPOCH" in ''|*[!0-9]*) SNAPSHOT_EPOCH=$(date +%s) ;; esac
 # the future keeps a captain hold out of captain_actionable until it is due
 # (tasks-axi's own contract: the hold is inactive on and after that date).
 SNAPSHOT_TODAY=${SNAPSHOT_NOW%%T*}
+if [ "${1:-}" = --local-json ]; then
+  # The board compares hold dates in the home's local calendar.
+  SNAPSHOT_TODAY=$(date -r "$SNAPSHOT_EPOCH" +%Y-%m-%d 2>/dev/null \
+    || date -d "@$SNAPSHOT_EPOCH" +%Y-%m-%d)
+fi
 case "$SNAPSHOT_TODAY" in
   [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) : ;;
   *) SNAPSHOT_TODAY=$(date -u +%Y-%m-%d) ;;
@@ -245,6 +256,7 @@ Print a structured snapshot of the firstmate fleet.
 JSON is the stable machine-readable output contract. The default snapshot
 refreshes only its parent-side remote-summary cache as an observational side effect.
 
+--local-json emits reconciled local workers and backlog without cross-home reads.
 --contribution-input emits the canonical local backlog/tasks ownership pair only,
 without worker observations or cross-home collection.
 
@@ -301,6 +313,7 @@ case "${1:---json}" in
   --json) ;;
   --secondmate-home-summary) OUTPUT_MODE=secondmate-home-summary ;;
   --contribution-input) OUTPUT_MODE=contribution-input ;;
+  --local-json) OUTPUT_MODE=local-json ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -365,9 +378,40 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
 }
 
 status_event_json() {  # <observed-status-log> [<contract-path>]
+  local activity='' activity_note='' activity_at=null promised=null answered=null recent='' extras='{}'
+  local period_state='' period_since=null event_line event_verb event_at
   local log=$1 path=${2:-$1} present=0 raw='' verb='' note='' epoch=null age=null
   if [ -f "$log" ]; then
     present=1
+    if [ "$OUTPUT_MODE" = local-json ]; then
+      while IFS= read -r event_line || [ -n "$event_line" ]; do
+        status_line_verb "$event_line" event_verb
+        case "$event_verb" in
+          working|paused|blocked|needs-decision|done|failed)
+            activity=$event_line
+            if [ "$event_verb" != "$period_state" ]; then
+              period_state=$event_verb
+              period_since=null
+              if _fm_status_at_epoch "$event_line" event_at && [ "$event_at" -le "$SNAPSHOT_EPOCH" ]; then
+                period_since=$event_at
+              fi
+            fi
+            ;;
+          resolved)
+            if [[ "$(status_line_note "$event_line")" == answered:* ]]; then
+              answered=$(status_line_at_epoch "$event_line") || answered=null
+            fi
+            ;;
+        esac
+      done < "$log"
+      activity_note=$(status_line_note "$activity")
+      activity_at=$(status_line_at_epoch "$activity") || activity_at=null
+      promised=$(status_paused_until "$(status_declared_wait_line "$log")") || promised=null
+      recent=$(tail -n 3 "$log")
+      extras=$(jq -n --arg note "$activity_note" --argjson at "$activity_at" --argjson promised "$promised" \
+        --arg period "$period_state" --argjson since "$period_since" --argjson answered "$answered" --arg lines "$recent" \
+        '{state_period:{state:$period,since:$since},activity:{note:$note,at:$at},promised:$promised,answered:$answered,lines:($lines | split("\n") | map(select(length > 0)))}')
+    fi
     raw=$(last_nonempty_line "$log" || true)
     verb=$(status_line_verb "$raw")
     note=$(status_line_note "$raw")
@@ -377,13 +421,13 @@ status_event_json() {  # <observed-status-log> [<contract-path>]
     fi
   fi
   jq -n \
-    --arg path "$path" \
+    --argjson extras "$extras" --arg path "$path" \
     --arg raw "$raw" \
     --arg verb "$verb" \
     --arg note "$note" \
     --argjson age "$age" \
     --argjson present "$(bool_json "$present")" \
-    '{path:$path,present:$present,kind:"event_history",last_event:{state:$verb,note:$note,raw:$raw,age_seconds:$age}}'
+    '{path:$path,present:$present,kind:"event_history",last_event:{state:$verb,note:$note,raw:$raw,age_seconds:$age}} + $extras'
 }
 
 first_pr_url_in_file() {  # <file>
@@ -886,6 +930,7 @@ task_json_row() {  # <captured-meta> <id>
     --arg remote_root "$remote_root" \
     --arg pr "$pr" \
     --arg pr_source "$pr_source" \
+    --arg model "$(meta_value "$meta" model)" \
     --arg pr_head "$(meta_value "$meta" pr_head)" \
     --arg agent_alive "$agent_alive" \
     --arg observed_at "$SNAPSHOT_NOW" \
@@ -905,6 +950,7 @@ task_json_row() {  # <captured-meta> <id>
       id:$id,
       kind:$kind,
       harness:($harness // ""),
+      model:($model | if . == "" then null else . end),
       mode:($mode // ""),
       yolo:($yolo // ""),
       branch:($branch | if . == "" then null else . end),
@@ -2044,6 +2090,13 @@ printf '%s\n' "$BACKLOG_JSON" > "$BACKLOG_JSON_FILE" \
   || { echo "fm-fleet-snapshot: temporary backlog file write failed" >&2; exit 1; }
 printf '%s\n' "$TASKS_JSON" > "$TASKS_JSON_FILE" \
   || { echo "fm-fleet-snapshot: temporary task file write failed" >&2; exit 1; }
+
+if [ "$OUTPUT_MODE" = local-json ]; then
+  jq -n --arg generated "$SNAPSHOT_NOW" --arg today "$SNAPSHOT_TODAY" --arg home "$FM_HOME" \
+    --slurpfile backlog "$BACKLOG_JSON_FILE" --slurpfile tasks "$TASKS_JSON_FILE" \
+    '{schema:"fm-fleet-snapshot.v1",generated:$generated,today:$today,fm_home:$home,backlog:$backlog[0],tasks:$tasks[0]}'
+  exit $?
+fi
 
 CONTRIBUTIONS_JSON_FILE="$JSON_TRANSPORT_DIR/contributions.json"
 CONTRIBUTION_TASKS_JSON=$(contribution_tasks_json) \

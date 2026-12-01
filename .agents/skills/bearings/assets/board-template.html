@@ -296,6 +296,20 @@ a { color: inherit; text-decoration: none; }
   .bb-dispatch { flex-wrap: wrap; }
   .bb-dispatch__count { flex-basis: 100%; }
  }
+/* Underway rows open to the worker's last lines */
+.bb-rows > details { border-top: 1px solid var(--border-soft); }
+.bb-rows > details:first-child { border-top: none; }
+.bb-row__sub--split { display: flex; gap: 12px; overflow: visible; }
+.bb-row__doing { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bb-row__meta { flex: none; color: var(--text-faint); }
+label.bb-row { cursor: pointer; }
+.bb-rowd > summary { list-style: none; cursor: pointer; }
+.bb-rowd > summary::-webkit-details-marker { display: none; }
+.bb-rowd > summary > .bb-morechip { margin: 0; }
+details.bb-rowd:not([open]) > :not(summary) { display: none; }
+.bb-lines { margin: 0; padding: 4px 18px 12px 18px; font-family: var(--font-mono); font-size: var(--fs-2xs);
+  color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+
 </style>
 </head>
 <body>
@@ -310,6 +324,7 @@ a { color: inherit; text-decoration: none; }
       </span>
       <span class="bb-brand__wm">bearings</span>
     </span>
+    <span class="bb-meta-mono" id="bb-updated"></span>
   </div>
 </header>
 
@@ -456,35 +471,143 @@ __FM_BEARINGS_BOARD_DATA__
     return n;
   }
   function badge(tone, text) { return el("span", "fm-badge fm-badge--" + tone, text); }
+  function utf8ByteLength(text) { return new TextEncoder().encode(text).length; }
+  function duration(seconds) {
+    if (seconds < 60) return "less than a minute";
+    if (seconds < 3600) return Math.floor(seconds / 60) + " min";
+    if (seconds < 86400) return Math.floor(seconds / 3600) + " hr";
+    var days = Math.floor(seconds / 86400);
+    return days + (days === 1 ? " day" : " days");
+  }
+  /* Backlog dates are local calendar days (YYYY-MM-DD), shown as "Nov 27". */
+  function shortDate(day) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(day || "");
+    if (!m) return "";
+    return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  }
+  function titled(cls, text) {
+    var n = el("div", cls, text);
+    n.title = text;
+    return n;
+  }
+  function prChip(url) {
+    var a = el("a", "bb-row__pr", "#" + url.split("/").pop());
+    a.href = url; a.title = url; a.target = "_blank"; a.rel = "noopener";
+    return a;
+  }
+  var CHECK_SVG = '<svg class="fm-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+  function queueChoice(item, form, selection, note, label, feedback) {
+    var answer = selection && note ? selection + " - " + note : selection || note;
+    if (utf8ByteLength(answer) > 512) {
+      feedback.textContent = "Answer is too long to queue (512 bytes maximum).";
+      return false;
+    }
+    if (!window.lavish || !window.lavish.queuePrompt) {
+      feedback.textContent = "Open this board in Lavish to queue your answer.";
+      return false;
+    }
+    var context = {schema:"fm-bearings-answer.v1", question:item.key, selection:selection, note:note};
+    if (item.close) context.close = item.close;
+    window.lavish.queuePrompt("Captain's Call answer - " + item.title + ": " + answer,
+      {tag:"choice", text:item.title + " -> " + label, element:form, data:context});
+    return true;
+  }
+
+  /* One page, one source per section. A generated in-flight view fills every
+     section from the home's own records; a composed payload without one
+     fills them from its own lists. Fresh composed cards and repair warnings
+     join the generated ones for a day. */
+  var flight = data.inflight || null;
+  var observed = Date.now() / 1000;
+  var composedFresh = Date.now() - Date.parse(data.generated) <= 86400000;
+  function isWarning(t) { return t && t.kind === "warning"; }
+  var calls, underway, landed, charted, chartedMoreQueued = 0, chartedMoreWarnings = 0;
+  if (flight) {
+    calls = (flight.calls || flight.needs_you.map(function (q) {
+      return Object.assign({ key: q.id, type: "decision", options: [] }, q);
+    })).map(function (q) { return Object.assign({ allow_freeform: true }, q); });
+    if (composedFresh) {
+      data.captains_call.forEach(function (item) {
+        var index = calls.findIndex(function (q) { return q.key === item.key; });
+        if (index >= 0 && item.type === "decision") {
+          calls[index] = Object.assign({}, calls[index], item);
+          if (item.decide) calls[index].question = "";
+        } else if (index < 0 && !(flight.parked || []).some(function (q) { return q.id === item.key; }) &&
+                   !(flight.workers || []).some(function (w) {
+                     return w.awaiting_owner_merge && "merge." + w.id === item.key;
+                   }) &&
+                   !flight.items.some(function (t) {
+                     return (t.id === item.key || "merge." + t.id === item.key) && ["dated","dependent","finished"].includes(t.state);
+                   })) {
+          calls.push(item);
+        }
+      });
+    }
+    var workerBadge = {
+      "Needs you": ["solid", "needs you"], "Working": ["online", "working"], "Paused": ["info", "paused"],
+      "Failed": ["danger", "failed"], "Waiting": ["warn", "waiting"], "Checking status": ["neutral", "checking"]
+    };
+    underway = (flight.workers || []).map(function (w) {
+      var tone = w.state === "Ready" ? (w.pr_url ? ["neutral", "PR open"] : ["online", "ready"])
+        : (workerBadge[w.state] || ["neutral", w.state]);
+      var late = w.promised != null && observed > w.promised;
+      var meta = [w.model || w.harness, w.repo];
+      if (w.at != null && observed >= w.at) meta.push(duration(observed - w.at));
+      if (w.promised != null) meta.push((late ? "past promised return " : "back by ") +
+        new Date(w.promised * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+      var lines = (w.lines || []).slice();
+      if (w.answered != null) lines.push("Firstmate answered its question at " + new Date(w.answered * 1000).toLocaleTimeString());
+      return { badge: late ? ["danger", tone[1]] : tone, state: tone[1], title: w.title,
+        doing: w.doing ? (w.last_reported ? "last reported: " : "") + w.doing : "has not reported yet",
+        meta: meta.filter(Boolean).join(" · "), pr_url: w.pr_url, lines: lines };
+    });
+    landed = (flight.landed || []).map(function (t) {
+      var verb = { merged: "merged", reported: "report delivered", done: "done" }[t.verb] || "finished";
+      return { title: t.title, sub: [t.repo, t.date ? verb + " " + shortDate(t.date) : verb].filter(Boolean).join(" · "), pr_url: t.pr_url };
+    });
+    charted = (flight.charted || []).concat(composedFresh ? data.charted.filter(isWarning) : []);
+    chartedMoreWarnings = composedFresh ? data.charted_warning_more || 0 : 0;
+    document.getElementById("bb-updated").textContent = "updated " +
+      new Date(flight.generated).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  } else {
+    calls = data.captains_call.slice();
+    underway = data.underway.map(function (t) {
+      var tone = t.state === "working" ? "online" : "info";
+      return { badge: [tone, t.state], state: t.state, title: t.name, doing: t.doing,
+        meta: [t.kind, t.repo || t.id].join(" · "), pr_url: null, lines: [] };
+    });
+    landed = data.landed.map(function (t) {
+      return { title: t.what, sub: (t.repo || t.id) + " · " + t.owner, pr_url: t.pr_url };
+    });
+    charted = data.charted.slice();
+    chartedMoreQueued = data.charted_more || 0;
+    chartedMoreWarnings = data.charted_warning_more || 0;
+    document.getElementById("bb-updated").textContent = "composed " + data.generated.slice(0, 10);
+  }
+  document.getElementById("bb-provenance").textContent = data.schema + " · " +
+    (flight ? flight.generated : data.generated);
+
   /* Warnings ride the charted feed for layout only; they are alarms, not work,
      so every count of queued work excludes them. */
-  function isWarning(t) { return t && t.kind === "warning"; }
-  function chartedQueued(rows) { return (rows || []).filter(function (t) { return !isWarning(t); }); }
-  /* Charted Next reads newest filed first, so the most recently filed upcoming
-     work is at the top. ISO filed dates compare as text; a row with no
-     comparable date keeps its payload order after every dated row. */
+  function chartedQueued(rows) { return rows.filter(function (t) { return !isWarning(t); }); }
+  /* Charted Next reads newest filed first. ISO filed dates compare as text; a
+     row with no comparable date keeps its order after every dated row. */
   function chartedOrder(rows) {
     var dated = [], undated = [];
-    (rows || []).forEach(function (t) {
+    rows.forEach(function (t) {
       if (t && typeof t.filed === "string" && t.filed) dated.push(t); else undated.push(t);
     });
     dated.sort(function (a, b) { return a.filed < b.filed ? 1 : (a.filed > b.filed ? -1 : 0); });
     return dated.concat(undated);
   }
-  var chartedMoreQueued = data.charted_more || 0;
-  var chartedMoreWarnings = data.charted_warning_more || 0;
-  function utf8ByteLength(text) { return new TextEncoder().encode(text).length; }
-  var CHECK_SVG = '<svg class="fm-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
-
-  document.getElementById("bb-provenance").textContent = data.schema + " · " + data.generated;
 
   /* stat strip */
-  var callTotal = data.captains_call.length;
+  var callTotal = calls.length;
   var stats = [
     { n: callTotal, l: "need you", call: true },
-    { n: data.underway.length, l: "underway" },
-    { n: data.landed.length, l: "landed recently" },
-    { n: chartedQueued(data.charted).length + chartedMoreQueued, l: "charted next" }
+    { n: underway.length, l: "underway" },
+    { n: landed.length, l: "landed recently" },
+    { n: chartedQueued(charted).length + chartedMoreQueued, l: "charted next" }
   ];
   var strip = document.getElementById("bb-stats");
   stats.forEach(function (s) {
@@ -505,14 +628,14 @@ __FM_BEARINGS_BOARD_DATA__
     return row;
   }
 
-  data.captains_call.forEach(function (item) {
+  calls.forEach(function (item) {
     var card = el("div", "fm-card fm-card--poster bb-decision");
     var pad = el("div", "bb-decision__pad");
 
     var top = el("div", "bb-decision__top");
     if (item.type === "merge") {
       top.appendChild(badge("online", "checks green"));
-      top.appendChild(badge(item.risk === "low" ? "neutral" : "warn", "risk " + item.risk));
+      if (item.risk) top.appendChild(badge(item.risk === "low" ? "neutral" : "warn", "risk " + item.risk));
     } else {
       top.appendChild(badge("solid", "decision"));
       top.appendChild(el("span", "bb-decision__repo", item.repo));
@@ -532,17 +655,19 @@ __FM_BEARINGS_BOARD_DATA__
       /* the rec marker on the option itself carries the recommendation */
       var ctx = el("div", "bb-ctx");
       if (item.about) ctx.appendChild(ctxRow("about", item.about));
-      if (item.decide) ctx.appendChild(ctxRow("decide", item.decide));
+      if (item.decide || item.question) ctx.appendChild(ctxRow("decide", item.decide || item.question));
       pad.appendChild(ctx);
     }
 
     var form = document.createElement("form");
     form.setAttribute("data-lavish-question", item.key);
     var opts = el("div", "bb-opts");
+    var radios = [];
     item.options.forEach(function (o) {
       var lab = el("label", "bb-opt");
       var input = document.createElement("input");
       input.type = "radio"; input.name = "answer"; input.value = o.value;
+      radios.push({input:input, label:o.label});
       lab.appendChild(input);
       var body = el("span", "bb-opt__body");
       body.appendChild(el("span", "bb-opt__label", o.label));
@@ -576,32 +701,15 @@ __FM_BEARINGS_BOARD_DATA__
 
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
-      answerLimit.classList.remove("is-visible");
-      var fd = new FormData(form);
-      var value = fd.get("answer");
-      var note = (fd.get("note") || "").trim();
-      var displayAnswer = value ? (note ? value + " - " + note : value) : note;
-      if (!displayAnswer) return;
-      if (utf8ByteLength(displayAnswer) > 512) {
-        answerLimit.textContent = "Answer is too long to queue (512 bytes maximum).";
-        answerLimit.classList.add("is-visible");
+      answerLimit.classList.toggle("is-visible", false);
+      var picked = radios.find(function (r) { return r.input.checked; });
+      var value = picked ? picked.input.value : "";
+      var note = ff ? String(ff.value || "").trim() : "";
+      var shown = value ? (note ? picked.label + " - " + note : picked.label) : note;
+      if (!shown) return;
+      if (!queueChoice(item, form, value, note, shown, answerLimit)) {
+        answerLimit.classList.toggle("is-visible", true);
         return;
-      }
-      if (window.lavish && window.lavish.queuePrompt) {
-        /* The versioned context keeps the selected option separate from its
-           note, while close carries the composer-declared completion mode. */
-        var ctxData = {
-          schema: "fm-bearings-answer.v1",
-          question: item.key,
-          selection: value || "",
-          note: note
-        };
-        if (item.close) ctxData.close = item.close;
-        window.lavish.queuePrompt(
-          "Captain's Call answer - " + item.title + ": " + displayAnswer,
-          { tag: "choice", text: item.title + " -> " + displayAnswer, element: form,
-            data: ctxData }
-        );
       }
       card.classList.add("is-queued");
       /* deal the next card once this one is answered */
@@ -642,41 +750,42 @@ __FM_BEARINGS_BOARD_DATA__
     stackNav.hidden = true;
   }
 
-  /* Underway */
+  /* Underway: one row per worker; a row with recorded lines opens to them. */
   var uw = document.getElementById("bb-underway");
-  if (!data.underway.length) uw.appendChild(el("div", "bb-empty", "Nothing is underway."));
-  data.underway.forEach(function (t) {
-    var row = el("div", "bb-row");
-    row.appendChild(badge(t.state === "working" ? "online" : "info", t.state));
+  if (!underway.length) uw.appendChild(el("div", "bb-empty", "Nothing is underway."));
+  underway.forEach(function (w) {
+    var row = el(w.lines.length ? "summary" : "div", "bb-row");
+    row.appendChild(badge(w.badge[0], w.badge[1]));
     var main = el("div", "bb-row__main");
-    /* the snapshot's durable name-or-id label leads the row so a scan says
-       WHICH task this is; the run status keeps its place on the second line */
-    main.appendChild(el("div", "bb-row__title", t.name));
-    /* captain-facing rows name the repo; the internal task id shows only when
-       no repo is known */
-    main.appendChild(el("div", "bb-row__sub",
-      t.doing + " · " + t.kind + " · " + (t.repo || t.id)));
+    main.appendChild(titled("bb-row__title", w.title));
+    var sub = el("div", "bb-row__sub bb-row__sub--split");
+    var doing = el("span", "bb-row__doing", w.doing);
+    doing.title = w.doing;
+    sub.appendChild(doing);
+    sub.appendChild(el("span", "bb-row__meta", w.meta));
+    main.appendChild(sub);
     row.appendChild(main);
-    uw.appendChild(row);
+    if (w.pr_url) row.appendChild(prChip(w.pr_url));
+    if (!w.lines.length) { uw.appendChild(row); return; }
+    var box = el("details", "bb-rowd");
+    box.appendChild(row);
+    box.appendChild(el("pre", "bb-lines", w.lines.join("\n")));
+    uw.appendChild(box);
   });
 
-  /* Landed */
+  /* Recently Landed */
   var ld = document.getElementById("bb-landed");
-  if (!data.landed.length) ld.appendChild(el("div", "bb-empty", "No recent completions are in the current baseline."));
-  data.landed.forEach(function (t) {
+  if (!landed.length) ld.appendChild(el("div", "bb-empty", "No recent completions are in the current baseline."));
+  landed.forEach(function (t) {
     var row = el("div", "bb-row");
     var chk = el("span", "bb-row__check");
-    chk.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+    chk.innerHTML = CHECK_SVG;
     row.appendChild(chk);
     var main = el("div", "bb-row__main");
-    main.appendChild(el("div", "bb-row__title", t.what));
-    main.appendChild(el("div", "bb-row__sub", (t.repo || t.id) + " · " + t.owner));
+    main.appendChild(titled("bb-row__title", t.title));
+    main.appendChild(el("div", "bb-row__sub", t.sub));
     row.appendChild(main);
-    if (t.pr_url) {
-      var a = el("a", "bb-row__pr", "#" + t.pr_url.split("/").pop());
-      a.href = t.pr_url; a.title = t.pr_url; a.target = "_blank"; a.rel = "noopener";
-      row.appendChild(a);
-    }
+    if (t.pr_url) row.appendChild(prChip(t.pr_url));
     ld.appendChild(row);
   });
 
@@ -696,10 +805,10 @@ __FM_BEARINGS_BOARD_DATA__
     barBtn.disabled = !n;
   }
 
-  if (!chartedQueued(data.charted).length && !chartedMoreQueued) {
+  if (!chartedQueued(charted).length && !chartedMoreQueued) {
     ch.appendChild(el("div", "bb-empty", "Nothing is queued."));
   }
-  chartedOrder(data.charted).forEach(function (t) {
+  chartedOrder(charted).forEach(function (t) {
     var row = el("div", "bb-row bb-row--full");
     if (t.dispatchable && !isWarning(t)) {
       anyPickable = true;
@@ -728,7 +837,7 @@ __FM_BEARINGS_BOARD_DATA__
     else if (t.reason) row.appendChild(badge("warn", "waiting"));
     ch.appendChild(row);
   });
-  var chartedShown = chartedQueued(data.charted).length;
+  var chartedShown = chartedQueued(charted).length;
   var chartedTotal = chartedShown + chartedMoreQueued;
   document.getElementById("bb-charted-sub").textContent =
     chartedMoreQueued ? "showing " + chartedShown + " of " + chartedTotal : "";

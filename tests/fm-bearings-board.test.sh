@@ -323,16 +323,16 @@ test_build_injects_binds_then_arms() {
   assert_contains "$out" "armed: " "the first build did not arm the board source: $out"
   assert_present "$board" "build reported success without a board"
 
-  # Round-trip: apart from the reconcile choice the build adds to every
-  # decision card, the payload extracted from the built page is the same JSON
+  # Round-trip: apart from the generated in-flight view and reconcile choice
+  # the build adds to every decision card, the payload extracted from the built page is the same JSON
   # document, and the escaped </script> string can no longer terminate the
   # data block.
   extract_payload "$board" | jq -S . > "$home/extracted.json" \
     || fail "the built board does not carry parseable payload JSON"
-  jq -S '.captains_call = [.captains_call[]
+  jq -S 'del(.inflight) | .captains_call = [.captains_call[]
       | .options = [.options[] | select(.value != "reconcile")]]' \
     "$home/extracted.json" > "$home/stripped.json"
-  jq -S '.captains_call = [.captains_call[]
+  jq -S 'del(.inflight) | .captains_call = [.captains_call[]
       | .options = [.options[] | select(.value != "reconcile")]]' \
     "$data" > "$home/expected.json"
   diff -u "$home/expected.json" "$home/stripped.json" >/dev/null \
@@ -769,6 +769,143 @@ test_build_refuses_a_nondecision_reconcile_value() {
   pass "build reserves reconcile across non-decision cards"
 }
 
+test_render_and_refresh_preserve_the_board() {
+  local home data board payload
+  home=$(make_home flight-refresh)
+  data="$home/payload.json"
+  board="$home/.lavish/bearings-board.html"
+  write_valid_payload "$data"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+## Queued
+- [ ] trial - Trial the service (repo: sample) (since 2026-11-11)
+## Done
+EOF
+  run_board "$home" render "$data" "$board" >/dev/null || fail "read-only board render failed"
+  assert_absent "$home/lavish-open" "render opened a Lavish session"
+  assert_absent "$home/state/procevent" "render armed an answer source"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+## Queued
+## Done
+- [x] trial - Trial the service (repo: sample) (done 2026-11-11)
+EOF
+  FM_BEARINGS_NOW=2026-11-11T20:00:00Z run_board "$home" refresh || fail "refresh failed"
+  extract_payload "$board" | jq -e '.inflight.items | any(.id == "trial" and .state == "finished")' >/dev/null \
+    || fail "same board did not gain the finished item"
+  printf '## In flight\n## Queued\n## Done\n' > "$home/data/backlog.md"
+  FM_BEARINGS_NOW=2026-11-11T23:00:00Z run_board "$home" refresh || fail "archive refresh failed"
+  payload=$(sed -n '/<script id="bearings-data" type="application\/json">/,/<\/script>/p' "$board" | sed '1d;$d')
+  # Recently Landed reads the backlog's kept Done rows, so a row that left the
+  # backlog leaves the board; the composed digest keeps its generation time.
+  printf '%s' "$payload" | jq -e '
+    (.inflight.landed | any(.id == "trial") | not)
+    and .generated == "2026-08-19T00:00Z"
+    and (.underway | length) == 0
+  ' >/dev/null || fail "refresh kept a completion the backlog no longer holds or changed the composed digest"
+  FM_BEARINGS_NOW=2026-11-12T20:00:00Z run_board "$home" refresh || fail "next-day refresh failed"
+  sed -n '/<script id="bearings-data" type="application\/json">/,/<\/script>/p' "$board" | sed '1d;$d' \
+    | jq -e '.inflight.items | all(.id != "trial")' >/dev/null || fail "yesterday’s archived item survived"
+  assert_absent "$home/lavish-open" "refresh opened a new session"
+  pass "render is artifact-only and refresh follows the records on the same board"
+}
+
+test_inflight_payload_validation() {
+  local home data invalid
+  home=$(make_home flight-validation)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  for invalid in \
+    '{"generated":"bad","items":[],"needs_you":[]}' \
+    '{"generated":"2026-11-11T20:00:00Z","items":[{"id":"x","title":"x","repo":null,"state":"invented","deps":[],"since":null,"until":null,"detail":""}],"needs_you":[]}' \
+    '{"generated":"2026-11-11T20:00:00Z","items":[],"needs_you":[{"id":"x","title":"x","question":"","until":null}]}'; do
+    jq --argjson flight "$invalid" '.inflight=$flight' "$data" > "$home/invalid.json"
+    if run_board "$home" render "$home/invalid.json" "$home/proof.html" >/dev/null 2>&1; then
+      fail "invalid in-flight payload accepted"
+    fi
+    assert_absent "$home/proof.html" "invalid payload replaced the board"
+  done
+  pass "in-flight payload validates dates, states and questions before publication"
+}
+
+# A gh-axi stub answering the batched repository-permission query: the repo
+# named "open" is writable, "locked" read-only, and any other repo absent from
+# the answer. A gh-fail marker makes the whole lookup fail. Each call is logged.
+write_permission_stub() {  # <home>
+  cat > "$1/fakebin/gh-axi" <<'SH'
+#!/usr/bin/env bash
+set -u
+home=${FM_HOME:?}
+echo "call $*" >> "$home/gh-calls"
+[ ! -e "$home/gh-fail" ] || exit 1
+query=''
+for arg in "$@"; do case "$arg" in query=*) query=${arg#query=} ;; esac; done
+printf '%s' "$query" | grep -oE 'r[0-9]+:repository\(owner:"[^"]*",name:"[^"]*"\)' \
+  | sed -E 's/^(r[0-9]+):repository\(owner:"[^"]*",name:"([^"]*)"\)$/\1 \2/' \
+  | jq -R -s -r '[split("\n")[] | select(length > 0) | split(" ") | {key:.[0],name:.[1]}
+      | if .name == "open" then {(.key):{viewerPermission:"WRITE"}}
+        elif .name == "locked" then {(.key):{viewerPermission:"READ"}} else {(.key):null} end]
+    | add // {} | @base64'
+SH
+  chmod +x "$1/fakebin/gh-axi"
+}
+
+test_merge_cards_follow_repository_permissions() {
+  local home data board payload id url
+  home=$(make_home merge-access)
+  data="$home/payload.json"
+  board="$home/.lavish/bearings-board.html"
+  write_valid_payload "$data"
+  write_permission_stub "$home"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] writable - Ship the writable fix (repo: open) (kind: ship)
+- [ ] readonly - Ship the upstream fix (repo: locked) (kind: ship)
+- [ ] unknown - Ship the unknown fix (repo: mystery) (kind: ship)
+## Done
+EOF
+  for id in writable readonly unknown; do
+    case "$id" in
+      writable) url=https://github.com/acme/open/pull/1 ;;
+      readonly) url=https://github.com/upstream/locked/pull/2 ;;
+      unknown) url=https://github.com/other/mystery/pull/3 ;;
+    esac
+    fm_write_meta "$home/state/$id.meta" "kind=ship" "yolo=off" "worktree=$home/missing" "project=sample" "pr=$url"
+    printf 'done [at=1794400000]: PR %s checks green\n' "$url" > "$home/state/$id.status"
+  done
+
+  run_board "$home" render "$data" "$board" >/dev/null || fail "merge-access render failed"
+  payload=$(extract_payload "$board")
+  printf '%s' "$payload" | jq -e '
+    ([.inflight.calls[] | select(.type == "merge") | .id] | sort) == ["unknown","writable"]
+    and (.inflight.workers[] | select(.id == "readonly")
+      | .state == "Waiting" and .awaiting_owner_merge == true
+        and (.doing | contains("waiting on the repository owner"))
+        and .pr_url == "https://github.com/upstream/locked/pull/2")
+    and (.inflight.workers[] | select(.id == "writable") | .state == "Needs you" and .awaiting_owner_merge == false)
+  ' >/dev/null || fail "merge cards did not follow repository access: $payload"
+  [ "$(grep -c viewerPermission "$home/gh-calls")" -eq 1 ] || fail "the permission lookup was not one batched call"
+  assert_absent "$home/.lavish/bearings-merge-access.json" "render recorded the merge-access lookup"
+
+  : > "$home/gh-fail"
+  run_board "$home" render "$data" "$board" >/dev/null || fail "render with an unreadable permission failed"
+  extract_payload "$board" | jq -e '([.inflight.calls[] | select(.type == "merge") | .id] | sort)
+    == ["readonly","unknown","writable"]' >/dev/null \
+    || fail "an unreadable permission hid a merge card"
+  rm -f "$home/gh-fail"
+
+  : > "$home/gh-calls"
+  run_board "$home" refresh || fail "merge-access refresh failed"
+  run_board "$home" refresh || fail "second merge-access refresh failed"
+  extract_payload "$board" | jq -e '([.inflight.calls[] | select(.type == "merge") | .id] | sort)
+    == ["unknown","writable"]' >/dev/null || fail "refresh offered a merge card for a read-only repository"
+  # The unknown repository has no recorded answer, so only it is asked again.
+  [ "$(grep -c viewerPermission "$home/gh-calls")" -eq 2 ] || fail "the recorded merge access was not reused"
+  jq -e '.["github.com/upstream/locked"].permission == "READ" and .["github.com/acme/open"].permission == "WRITE"' \
+    "$home/.lavish/bearings-merge-access.json" >/dev/null || fail "refresh did not record the merge access"
+  pass "merge cards appear for writable or unreadable repositories and a read-only one waits on its owner"
+}
+
 test_path_is_stable_and_home_scoped
 test_build_refuses_malformed_payloads_before_touching_the_board
 test_charted_kind_is_optional_and_accepts_both_values
@@ -787,3 +924,7 @@ test_build_fails_when_reconcile_cannot_establish_a_listener
 test_every_decision_card_carries_the_reconcile_choice
 test_build_refuses_a_payload_that_occupies_the_reconcile_value
 test_build_refuses_a_nondecision_reconcile_value
+
+test_render_and_refresh_preserve_the_board
+test_inflight_payload_validation
+test_merge_cards_follow_repository_permissions
