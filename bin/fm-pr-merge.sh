@@ -93,6 +93,10 @@
 # authorized merge request; without it, refusal leaves the source branch alone.
 # Consent includes retaining the update if checks on the new head later fail.
 # With that opt-in, any merge method may update the branch.
+# A pipeline-managed no-mistakes lane refuses the update before touching the
+# branch: its body can attest only the head the pipeline pushed, and a forge-side
+# update moves the head without re-stamping it, so only a fresh
+# "git push no-mistakes" on the new head can make that lane ready again.
 # A supplied --expected-head remains pinned through the update: the source
 # branch may advance under explicit consent, but merging that new head needs
 # a new authorized request naming it as the expected head.
@@ -1368,6 +1372,10 @@ EOF
 }
 
 github_update_behind_branch() {
+  if [ "$MERGE_MODE" = no-mistakes ] && [ "$MERGE_PR_TEXT" != manual ]; then
+    printf 'error: refusing to update the source branch of %s: this no-mistakes lane is ready only while the pipeline attestation in its pull request body names its head, and a branch update moves the head through the forge so the body can never attest the new head; run "git push no-mistakes" on the new head instead\n' "$URL" >&2
+    return 1
+  fi
   local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status
   local poll=${mergeable_retry_delay:-3} deadline
   deadline=$((SECONDS + poll * 5))

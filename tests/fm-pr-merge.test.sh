@@ -199,7 +199,8 @@ case "${1:-} ${2:-}" in
         if [ -f "$body_file" ]; then
           cat "$body_file"
         else
-          printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$view_head\"} -->"
+          attested_head=$(jq -r '.headRefOid // ""' "$FM_TEST_GH_VIEW_JSON" 2>/dev/null)
+          printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$attested_head\"} -->"
         fi
         exit 0
         ;;
@@ -388,6 +389,11 @@ esac
 exit 0
 SH
   chmod +x "$case_dir/fakebin/gh-axi" "$case_dir/fakebin/gh"
+}
+
+# A manual-text lane may update its branch while a pipeline-managed lane refuses.
+allow_branch_update() {
+  printf 'pr_text=manual\n' >> "$1/state/task-x1.meta"
 }
 
 # gh mock that fails the merge call but succeeds live verify, so a real merge
@@ -3489,6 +3495,7 @@ test_github_behind_update_refuses_concurrent_head_change() {
   for scenario in no-pin expected-pin; do
     case_dir=$(make_case "github-behind-concurrent-$scenario")
     add_gh_mocks "$case_dir" "$old_head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     jq --arg head "$updated_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
@@ -3520,6 +3527,29 @@ test_github_behind_update_refuses_concurrent_head_change() {
   pass "fm-pr-merge refuses a concurrent source-head change before updating, with or without --expected-head"
 }
 
+test_a_pipeline_managed_lane_refuses_the_branch_update_before_touching_it() {
+  local case_dir rc
+  case_dir=$(make_case github-behind-pipeline-managed)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
+  mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6191 --update-branch \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "the pipeline-managed lane must refuse the branch update"
+  assert_grep 'refusing to update the source branch' "$case_dir/stderr" \
+    "the refusal did not explain why the pipeline-managed lane may not update"
+  assert_no_grep '/update-branch' "$case_dir/gh.log" \
+    "the refused update still changed the source branch"
+  assert_absent "$case_dir/github-update-done" \
+    "the refused update left an update marker"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "the refused update still reached the merge"
+  pass "a pipeline-managed lane refuses the branch update before touching the branch"
+}
+
 test_github_updated_head_other_refusals_stop_waiting() {
   local case_dir rc blocker waiting visibility visible_head reason reads advice violations=''
   local old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -3531,6 +3561,7 @@ test_github_updated_head_other_refusals_stop_waiting() {
       for waiting in pending missing; do
         case_dir=$(make_case "github-behind-blocker-$visibility-$blocker-$waiting")
         add_gh_mocks "$case_dir" "$old_head"
+        allow_branch_update "$case_dir"
         write_github_required "$case_dir" ruleset:ci
         jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
         mv "$case_dir/view.tmp" "$case_dir/github-view.json"
@@ -3583,6 +3614,7 @@ test_github_updated_head_other_refusals_stop_waiting() {
 
 test_github_updated_head_other_refusals_stop_waiting
 test_github_behind_update_refuses_concurrent_head_change
+test_a_pipeline_managed_lane_refuses_the_branch_update_before_touching_it
 test_github_zero_exit_queue_required_refuses_with_exact_retry
 test_github_closed_unqueued_outcome_omits_retry_flags
 test_github_agreeing_queue_rules_keep_retry_guidance
@@ -3830,6 +3862,7 @@ test_github_behind_update_requires_opt_in_and_passing_guards() {
   for scenario in no-consent red draft unreadable-authority away-queue; do
     case_dir=$(make_case "github-behind-guard-$scenario")
     add_gh_mocks "$case_dir" "$head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     case "$scenario" in
@@ -3880,6 +3913,7 @@ test_github_behind_update_keeps_expected_head_pin() {
   for scenario in initial-mismatch updated-mismatch; do
     case_dir=$(make_case "github-behind-expected-$scenario")
     add_gh_mocks "$case_dir" "$old_head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
@@ -3920,6 +3954,7 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
   for kind in check-run status-context; do
     case_dir=$(make_case "github-behind-failed-and-pending-$kind")
     add_gh_mocks "$case_dir" "$old_head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     jq --arg head "$new_head" --arg kind "$kind" '
@@ -3957,6 +3992,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
   new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   case_dir=$(make_case github-behind-green)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -3975,6 +4011,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-delayed-head)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
   mv "$case_dir/view.tmp" "$case_dir/github-view.json"
@@ -3995,6 +4032,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-pending-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4010,6 +4048,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-red-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4033,6 +4072,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
     || fail "github-behind-red-after-update: the updated head was not recorded"
   case_dir=$(make_case github-behind-default-squash)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4048,6 +4088,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unknown-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4063,6 +4104,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unknown-after-waived-red)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
   jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .mergeable = "UNKNOWN" | .statusCheckRollup[0].conclusion = "FAILURE"' \
@@ -4077,6 +4119,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unreadable-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
   printf '[]\n' > "$case_dir/github-view-after-update.json"
@@ -4097,6 +4140,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-pending-cap)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
