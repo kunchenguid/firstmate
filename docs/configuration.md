@@ -514,6 +514,9 @@ Do not register a Beads `types.custom` `captain` type for this: captain is a hol
 When the automatic transition gate applies, dispatch and completion each move the work item in the same run that creates or removes its task record.
 The ordinary successful path therefore keeps the backlog and live task set in sync ([`bin/fm-backlog-transition-lib.sh`](../bin/fm-backlog-transition-lib.sh)).
 Under that gate, dispatch accepts only an unheld, unblocked Queued or In flight item in this home; a missing, Done, held, or dependency-blocked item is refused before any endpoint or local copy is created.
+The shared held-item refusal reports the hold kind, reason, and release command without clearing the hold, including on relaunch.
+For captain holds, the message names the answer-and-release path in [`bin/fm-captain-hold.sh`](../bin/fm-captain-hold.sh) for use after the captain decides.
+For other holds, it names the unhold command in [`bin/fm-tasks-axi.sh`](../bin/fm-tasks-axi.sh) for use once the hold is resolved.
 
 [`bin/fm-tasks-axi.sh`](../bin/fm-tasks-axi.sh) refuses `add --start` and its `create --start` alias.
 Either would place a row In flight without a task record, status file, or inbox, counting it as live work that nobody is doing.
