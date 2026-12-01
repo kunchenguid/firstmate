@@ -438,6 +438,10 @@ part_header_lines() {
   fi
   if [ "$REEMIT" -eq 1 ]; then
     printf '%s\n' 'In a context re-emit, the preferences and learnings parts print data/captain-shared.md, data/captain.md, and data/learnings.md as one-line pointers; read each before work it governs.'
+    # A large wake queue can still spill the core re-emit; the harness then
+    # shows only a short head, so this cue must sit in the header.
+    [ "$part" = core ] &&
+      printf '%s\n' 'If the harness still saved this output to a file, read that file through its WAKE QUEUE section first.'
     return 0
   fi
   printf '%s\n' 'If this message reached you as a truncated preview, read the full output file the harness named before any other action.'

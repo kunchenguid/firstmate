@@ -252,7 +252,8 @@ Above the cap the model receives a preview of the first 2,000 characters plus th
 Each hook is its own message, so each part is measured against the harness cap on its own.
 On a full session start, each part's header tells the model to read the saved file when only a preview arrived.
 A re-emit, after a clear or a compaction alike, prints data/captain-shared.md, data/captain.md, and data/learnings.md as one-line pointers, and its part headers say so.
-A re-emit part header carries no read-the-saved-output cue.
+A re-emit part header does not ask for the whole saved output.
+Only the core re-emit header has a narrow cue: if a large wake queue still made the harness save the output, read that file through its WAKE QUEUE section first.
 
 ### Codex exec
 

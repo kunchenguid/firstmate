@@ -2604,6 +2604,8 @@ FIXTURE
   [ "${#reemit}" -lt 10000 ] || fail "the core re-emit is ${#reemit} characters, over the 10000-character hook output cap"
   head2k=$(printf '%s' "$reemit" | head -c 2000)
   assert_contains "$head2k" "SESSION START (CONTEXT RE-EMIT)" "the re-emit banner is not inside the first 2000 characters"
+  assert_contains "$head2k" "read that file through its WAKE QUEUE section first" \
+    "the re-emit recovery cue for a spilled output is not inside the first 2000 characters"
   assert_not_contains "$reemit" "read the full output file the harness named" \
     "the core re-emit still asks for the whole saved output"
 
@@ -2649,7 +2651,7 @@ FIXTURE
     "$SESSION_START" --part preferences)
   assert_contains "$out" "preference line 0399" "a full preferences part stopped printing data/captain.md in full"
 
-  pass "--reemit keeps each part under the hook output cap, points to the context files, and drops the saved-output cue"
+  pass "--reemit keeps each part under the hook output cap, points to the context files, and cues a spilled core to its WAKE QUEUE"
 }
 
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain() {
