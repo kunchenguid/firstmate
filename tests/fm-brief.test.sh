@@ -195,7 +195,7 @@ EOF
 # one of these DOD blocks, since a broken heredoc corrupts or empties the
 # generated brief content, not just the script's own syntax.
 test_ship_modes_generate_clean_briefs() {
-  local home id mode brief status
+  local home id mode brief status ready parsed
   home="$TMP_ROOT/ship-home"
   write_registry "$home"
 
@@ -209,8 +209,16 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep "# Definition of done" "$brief" "$id: brief missing Definition of done section"
     if [ "$mode" != local-only ]; then
       assert_grep 'Never merge a PR yourself' "$brief" "$id: brief must prohibit worker merges"
-      assert_grep 'report done with the PR URL and note the merge request' "$brief" \
-        "$id: brief must relay merge instructions to firstmate"
+      assert_grep 'keep the exact done: line required by your Definition of done' "$brief" \
+        "$id: brief must preserve the ready report"
+      assert_grep 'Report the merge request on a separate note line' "$brief" \
+        "$id: brief must relay merge instructions separately"
+      ready='PR https://github.com/example/repo/pull/123'
+      [ "$mode" != no-mistakes ] || ready="$ready checks green"
+      parsed=$(bash -c '. "$1"; fm_dod_ready_note_url "$2"' _ "$ROOT/bin/fm-dod-lib.sh" "$ready") \
+        || fail "$id: the ready report must be parseable"
+      [ "$parsed" = 'https://github.com/example/repo/pull/123' ] \
+        || fail "$id: the ready report parsed the wrong URL"
     fi
     grep -qx "Delivery contract: mode=$mode" "$brief" \
       || fail "$id: brief did not record its machine-readable delivery contract line"
