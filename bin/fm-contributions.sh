@@ -129,6 +129,10 @@
 # poll appends ordinary durable check wakes through fm-wake-lib and emits only
 # newly durable signals for the authenticated check to surface.
 # ack removes only the named pending token.
+# Each URL is read under the project environment (bin/fm-project-env-lib.sh) of
+# its first owning task whose meta still names a project; one that does not
+# resolve records the URL as unobserved rather than reading with the default
+# account.
 # A crash after enqueue can duplicate a wake but cannot consume the pending signal.
 #
 # Re-raising unanswered review threads is opt-in. Unless
@@ -185,6 +189,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-path-lib.sh
 . "$SCRIPT_DIR/fm-path-lib.sh"
+# shellcheck source=bin/fm-project-env-lib.sh
+. "$SCRIPT_DIR/fm-project-env-lib.sh"
 
 fail() { printf 'fm-contributions: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0"; }
@@ -386,8 +392,12 @@ forge() {
       return "$FORGE_BOUND_RC"
     fi
     rc=0
-    fm_run_timed "$remaining" env GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
-      gh "$@" > "$out" 2> "$forge_err" || rc=$?
+    # The owning task's project environment (observe) is exported only into
+    # this read's own subshell, never onto a command line.
+    (
+      fm_project_env_export
+      fm_run_timed "$remaining" env GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 gh "$@"
+    ) > "$out" 2> "$forge_err" || rc=$?
     if [ "$rc" -eq 0 ]; then
       cat "$out"
       rm -f -- "$out"
@@ -431,13 +441,31 @@ wait_forges() { # background forge pids from one independent read wave
   return "$rc"
 }
 
-observe() { # canonical GitHub URL -> normalized JSON
+# The first owning task whose durable meta still names a project selects that
+# project's environment (bin/fm-project-env-lib.sh) for every read of the URL.
+# A task whose meta is gone, or whose project declares nothing, reads with the
+# ambient account as before.
+observe_project_env() { # owning task...
+  local task
+  FM_PROJECT_ENV=()
+  for task in "$@"; do
+    fm_pr_task_id_valid "$task" || continue
+    [ -f "$STATE/$task.meta" ] || continue
+    fm_project_env_load_task "$CONFIG" "$STATE" "$task" || return 1
+    return 0
+  done
+}
+
+observe() { # canonical GitHub URL, owning task... -> normalized JSON
   local url=$1 part number kind endpoint head after label
+  shift
   case "$url" in https://github.com/*) ;; *) return 1 ;; esac
   part=${url#https://github.com/}; number=${part##*/}; part=${part%/*}; kind=${part##*/}; part=${part%/*}
   case "$kind" in pull) endpoint="repos/$part/pulls/$number" ;; issues) endpoint="repos/$part/issues/$number" ;; *) return 1 ;; esac
   rm -f -- "$TMP/budget-exhausted" "$TMP/forge-unavailable" "$TMP/why"
   BUDGET_EXHAUSTED=0
+  observe_project_env "$@" 2>/dev/null \
+    || unobserved "the owning project's environment did not resolve (bin/fm-project-env.sh resolve)" || return 1
   FORGE_ERR="$TMP/core.err" forge api "$endpoint" > "$TMP/core.json" || return 1
   jq -e '(.state == "open" or .state == "closed") and (.user.login | type == "string")' "$TMP/core.json" >/dev/null \
     || unobserved 'core read returned an unexpected shape' || return 1
@@ -694,7 +722,7 @@ poll() {
     [ $((DEADLINE - $(date +%s))) -ge "$OBSERVATION_RESERVE" ] || break
     url=${row[0]}
     observed=0
-    observe "$url" || observed=$?
+    observe "$url" "${row[@]:1}" || observed=$?
     [ "$BUDGET_EXHAUSTED" -eq 0 ] || continue
     why='no failing step recorded'
     [ ! -s "$TMP/why" ] || IFS= read -r why < "$TMP/why"

@@ -74,6 +74,9 @@
 # time left to fetch it decides on the last-known refs.
 # Usage: fm-pr-check.sh <task-id> <pr-url>
 #        fm-pr-check.sh scan
+# Every forge read runs under the task's project environment
+# (bin/fm-project-env-lib.sh); a declaration that does not resolve refuses the
+# registration instead of reading with the default account.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -93,6 +96,8 @@ DEGRADED_WATCH_ENABLED=0
 . "$SCRIPT_DIR/fm-dod-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-project-env-lib.sh
+. "$SCRIPT_DIR/fm-project-env-lib.sh"
 
 pr_check_reported_url() (  # <status-file>
   local line url rest='' n wait word edge named words waits=()
@@ -239,6 +244,11 @@ PROVIDER=$FM_PR_PROVIDER
 HOST=$FM_PR_HOST
 PROJECT_PATH=$FM_PR_PATH
 NUMBER=$FM_PR_NUMBER
+# The task's project environment (bin/fm-project-env-lib.sh) is exported before
+# any forge read, so this registration, its baseline read, and the merge poll
+# it arms read the PR with the project's own account; a declaration that does
+# not resolve refuses the registration rather than reading with the default one.
+fm_project_env_apply_task "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$STATE" "$ID" || exit 1
 # gh and gh-axi address github.com unless told otherwise, so a GitHub Enterprise
 # host is exported once here and every forge read this run makes, including the
 # bin/fm-dod-lib.sh children, addresses the host the recorded identity names.

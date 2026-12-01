@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session), and a project's own login and git identity in its [project environment](#project-environment-configproject-env) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -2114,6 +2114,61 @@ When stripping is enabled, the hooks directory is read-only, so a hook manager r
 The flag is a home-wide attribution choice, so it is inherited into secondmate homes under the [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract and a secondmate's own workers keep AI trailers too.
 Per-machine Cursor `cli-config.json` attribution-off is not this contract: it does not travel with Firstmate, defaults back to on when unset, and only feeds the CLI's request to the server, so it suppresses the trailer rather than preventing it.
 
+## Project environment (config/project-env)
+
+The optional local, gitignored `config/project-env/<project>` file declares the login and git identity Firstmate uses for one registered project, so a project that belongs to another GitHub account works without a machine-wide `gh auth switch` that would break every other project.
+`<project>` is the registered project name, the clone directory's basename in `data/projects.md`.
+Without the file nothing changes: workers and forge operations use the ambient environment and the default `gh` account, as before.
+
+### Declaration format
+
+Each line is one entry; blank lines and `#` comments are ignored.
+
+| Line | Value used |
+| --- | --- |
+| `NAME=VALUE` | The literal rest of the line, with no quoting or expansion. |
+| `NAME from gh-account <host> <login>` | That stored `gh` login's token (`gh auth token --hostname <host> --user <login>`), read at use time; any ambient `GH_TOKEN` is ignored for the lookup. |
+| `NAME from direnv` | `NAME` as the project's own `.envrc` exports it (`direnv exec <project-clone> printenv NAME`), read at use time. |
+| `NAME from dotenv [<file>]` | `NAME`'s plain assignment in the project's own dotenv file, default `.env`, relative to the project clone; nothing in the file is executed or expanded. |
+
+For example, a project whose PRs and git identity belong to another account:
+
+```text
+GH_TOKEN from gh-account github.com example-bot
+GIT_AUTHOR_NAME=Example Bot
+GIT_AUTHOR_EMAIL=bot@example.com
+GIT_COMMITTER_NAME=Example Bot
+GIT_COMMITTER_EMAIL=bot@example.com
+```
+
+Prefer `from gh-account`, `from direnv`, or `from dotenv` over writing a token as a literal value, so the declaration holds no secret of its own.
+Reading the project's `.envrc` or `.env` is opt-in per variable: only a name the declaration lists is read, and `from direnv` runs the project's `.envrc` exactly as `direnv` would, so it needs `direnv allow` in the project clone first.
+Entries resolve in file order with the earlier ones already set, so a literal `GH_CONFIG_DIR` line selects the `gh` store a later `from gh-account` line reads.
+[`bin/fm-project-env-lib.sh`](../bin/fm-project-env-lib.sh)'s header owns the exact grammar, including the names a declaration may not set, such as `PATH`, `HOME`, and every `FM_*` or `GIT_CONFIG*` name.
+Check a declaration after editing it with `bin/fm-project-env.sh resolve <project>`, which resolves every entry and prints the names and sources, never a value.
+
+### Where it applies
+
+- Every ship and scout worker for the project, fresh or relaunched, starts with the declared variables, so its own `git push`, `gh`, and `gh-axi` use the project's account and its commits carry the declared identity.
+- Firstmate's own forge operations for the project's tasks read and act with it: PR registration and its merge watch (`bin/fm-pr-check.sh`), the merge (`bin/fm-pr-merge.sh`), the landed-work read during cleanup (`bin/fm-teardown.sh`), and the contributions observer (`bin/fm-contributions.sh`).
+- `bin/fm-project-env.sh exec <project> -- <command>` and `exec-task <task-id> -- <command>` run any other command, such as `bin/fm-pr-state.sh`, the same way.
+
+The shared no-mistakes daemon serves every project from one machine-wide environment and takes no per-repository or per-run environment, so it cannot open a PR or watch CI with a project's account.
+A `no-mistakes` ship for a project with a declaration must therefore be registered [`pr=manual`](#pr-text-selection-dataprojectsmd-pr-token): no-mistakes still validates and pushes the branch, and the worker, which runs with the project environment, opens the PR and watches its checks itself.
+A spawn refuses such a ship when the project is not registered `pr=manual`.
+The pipeline's push uses the daemon's own git transport, so the project's `origin` must be one that transport can push to, for example through an SSH host alias; `direct-PR` ships, where the worker pushes itself, have no such limit.
+
+### Failures and secrecy
+
+A present declaration that is not a readable regular file, a malformed line, or an entry that does not resolve (no stored `gh` login for that account, a blocked `.envrc`, a missing dotenv file, or an empty value) stops the spawn, PR registration, or merge with a message naming the file, line, and variable, rather than falling back to the default account.
+The merge watch stays silent on such a failure, like any other failed read, the cleanup read falls back to its content check, and the contributions observer records the URL as unobserved.
+
+Values are resolved when they are used and live only in the environments of the processes that need them.
+They are never written to task records, status lines, briefs, logs, or the worker's launch command, and never appear on a command line; the worker's shell resolves them itself as it starts.
+`backend=t3code` refuses a project with a declaration because T3 would need the values written into the worktree.
+The file is local to each home and not part of secondmate inherited configuration, so a secondmate home that serves the project declares it in its own `config/project-env/`.
+Regression coverage is in [`tests/fm-project-env.test.sh`](../tests/fm-project-env.test.sh).
+
 ## Project capacity (config/project-capacity)
 
 The optional local, gitignored `config/project-capacity` tells Firstmate how many workers a project can run at once on this machine, for a project whose machine-local resource - a heavy test suite, a local editor stack, a device - only serves a few workers at a time.
@@ -2626,6 +2681,7 @@ A project whose outside maintainer reviews and merges, and whose hand-written PR
 It applies to a `no-mistakes` ship on a project with no `forge=` binding only, so the registry refuses it on `direct-PR`, which already leaves the PR text to the worker, on `local-only`, which opens no PR, and beside a forge.
 Firstmate passes it to `bin/fm-brief.sh --pr manual` at intake the same way it passes `--forge`, `bin/fm-spawn.sh` refuses a brief whose `pr=` disagrees with the registry, and `bin/fm-promote.sh` reads it from the registry.
 The generated brief then has the worker pass `--skip pr,ci` on every `no-mistakes axi run`, write the PR title and body itself, open or update the PR with `gh-axi`, and wait for the PR's checks; `bin/fm-dod-lib.sh` owns that text.
+A `no-mistakes` project with a [project environment](#project-environment-configproject-env) must take it, because the shared daemon cannot publish with the project's account.
 The token is the thin registry form of no-mistakes' own keep-text option, [kunchenguid/no-mistakes#1648](https://github.com/kunchenguid/no-mistakes/issues/1648), and is meant to map onto it once that exists.
 
 ## GitHub Enterprise hosts (config/github-hosts)

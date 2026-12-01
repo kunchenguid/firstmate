@@ -4374,7 +4374,15 @@ while :; do
             triage_log "PR poll for $id changed before its validated check; skipping the stale snapshot"
             continue
           fi
-          run_check_capture "$SCRIPT_DIR/fm-pr-poll.sh" --validated \
+          # The read runs under the task's project environment
+          # (bin/fm-project-env.sh exec-task), so a project whose declaration
+          # selects another account is watched with that account; a
+          # declaration that does not resolve leaves the poll silent, the same
+          # as any other failed read, and bin/fm-pr-check.sh already refused
+          # to arm it loudly.
+          FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+            run_check_capture "$SCRIPT_DIR/fm-project-env.sh" exec-task "$id" -- \
+            bash "$SCRIPT_DIR/fm-pr-poll.sh" --validated \
             "$provider" "$url" "$host" "$path" "$number" || exit 1
           out=$FM_CHECK_RESULT
         elif fm_custom_check_snapshot_prepare "$STATE" "$id"; then

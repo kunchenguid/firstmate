@@ -458,6 +458,17 @@
 #   On backend=orca the destination is an Orca terminal whose environment comes
 #   from the Orca app and shell startup, not this home, so a nonempty allowlist
 #   without the source below prints a stderr warning and launches unchanged.
+# Project environment (config/project-env/<project>):
+#   bin/fm-project-env-lib.sh owns the grammar. For a ship or scout, fresh or
+#   relaunched, whose project declares one, every entry must resolve before any
+#   endpoint or worktree exists, and the launch command then resolves the values
+#   again in the worker's own shell through bin/fm-project-env.sh exports,
+#   inside the launch-env-allowlist wrapper, so no value reaches meta, the brief,
+#   the launch text, or a command line, and a failure there stops the launch
+#   before the agent starts. backend=t3code refuses such a project, and a
+#   no-mistakes ship on a project with no forge= binding must be registered
+#   pr=manual, because the shared daemon cannot open its PR with the project's
+#   account. Secondmates are not project workers and take none.
 # Orca environment source (config/launch-env-tmux-session):
 #   Optional local file containing one exact tmux session name (letters, digits,
 #   underscores or hyphens). Only fresh Orca spawns use it; other backends are
@@ -995,6 +1006,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-trace-context-lib.sh"
 # shellcheck source=bin/fm-remote-readiness-lib.sh
 . "$SCRIPT_DIR/fm-remote-readiness-lib.sh"
+# shellcheck source=bin/fm-project-env-lib.sh
+. "$SCRIPT_DIR/fm-project-env-lib.sh"
 # shellcheck source=bin/fm-remote-herdr-identity-lib.sh
 . "$SCRIPT_DIR/fm-remote-herdr-identity-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
@@ -4271,6 +4284,40 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
   echo "error: spawn refused: project $PROJ_ABS has no commit yet (unborn HEAD), so there is nothing to branch a worktree from; make one commit in the project, for example 'git -C $PROJ_ABS commit --allow-empty -m \"chore: initial commit\"', then spawn again" >&2
   exit 1
 fi
+# Project environment (config/project-env/<project>; bin/fm-project-env-lib.sh
+# owns the grammar). A ship or scout for a project that declares one is checked
+# here, fresh or relaunched, before any endpoint, worktree, or record exists:
+# every entry must resolve now, so a missing login or an unreadable declaration
+# refuses instead of launching a worker on the default account. The resolved
+# values are discarded with the subshell; the launch command resolves them
+# again in the worker's own shell (SPAWN_PROJECT_ENV below), so no value is
+# written to meta, state, the brief, a log, or the launch text.
+SPAWN_PROJECT_ENV=0
+SPAWN_PROJECT_ENV_CONFIG=
+if [ "$KIND" != secondmate ]; then
+  spawn_project_env_status=0
+  fm_project_env_declared "$CONFIG" "$(basename "$PROJ_ABS")" || spawn_project_env_status=$?
+  case "$spawn_project_env_status" in
+    0) SPAWN_PROJECT_ENV=1 ;;
+    1) ;;
+    *)
+      echo "error: spawn refused: the project environment declaration for $(basename "$PROJ_ABS") is unusable (see above); docs/configuration.md \"Project environment\"" >&2
+      exit 1
+      ;;
+  esac
+  if [ "$SPAWN_PROJECT_ENV" = 1 ]; then
+    # The worker's shell starts in its own worktree, so it gets an absolute path.
+    SPAWN_PROJECT_ENV_CONFIG=$(cd "$CONFIG" && pwd -P) || exit 1
+    if [ "$BACKEND" = t3code ]; then
+      echo "error: backend=t3code cannot apply the project environment for $(basename "$PROJ_ABS") because T3 starts the agent with its provider instance's environment and would need the values written into the worktree; choose another backend" >&2
+      exit 1
+    fi
+    if ! (fm_project_env_load "$CONFIG" "$(basename "$PROJ_ABS")" "$PROJ_ABS"); then
+      echo "error: spawn refused: $ID's project $(basename "$PROJ_ABS") declares a project environment that does not resolve; fix it (bin/fm-project-env.sh resolve $(basename "$PROJ_ABS")) and spawn again" >&2
+      exit 1
+    fi
+  fi
+fi
 # Project capacity admission (bin/fm-project-capacity-lib.sh owns the
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before
@@ -4541,6 +4588,17 @@ if [ "$KIND" = ship ]; then
     [ "$STANDING_FORGE" = none ] || pr_scaffold="$pr_scaffold --forge $STANDING_FORGE"
     [ "$STANDING_PR" = auto ] || pr_scaffold="$pr_scaffold --pr $STANDING_PR"
     echo "error: PR-text mismatch for $ID: $PROJ_NAME is registered pr=$STANDING_PR but $SOURCE_BRIEF records pr=$BRIEF_PR; keep the filled ## Captain's intent and ## Firstmate spec bodies, remove $SOURCE_BRIEF, re-scaffold it with $pr_scaffold, then re-fill those two subsections, so the worker owns the PR text exactly when the project says so" >&2
+    exit 1
+  fi
+  # The shared no-mistakes daemon opens pull requests and watches CI with its
+  # own machine-wide account and takes no per-repository or per-run
+  # environment, so it cannot publish for a project whose environment selects
+  # another account. Such a no-mistakes ship must be registered pr=manual: the
+  # pipeline still validates and pushes, and the worker, which runs with the
+  # project environment, opens the PR and watches its checks itself.
+  if [ "$SPAWN_PROJECT_ENV" = 1 ] && [ "$MODE" = no-mistakes ] && [ "$STANDING_FORGE" = none ] &&
+    [ "$STANDING_PR" != manual ]; then
+    echo "error: spawn refused: $PROJ_NAME declares a project environment (config/project-env/$PROJ_NAME), but the shared no-mistakes daemon would open its PR with the machine's default account; register the project [no-mistakes pr=manual] in data/projects.md so the worker opens the PR with the project's account, re-scaffold the brief with --pr manual, and spawn again" >&2
     exit 1
   fi
   # Merge authority on a Gerrit forge is refused rather than quietly dropped, on
@@ -7896,6 +7954,13 @@ fi
 # "$FM_TASK_INBOX" instead of a path that grows with the home's depth. Like the
 # kill switch below it is an export statement, so it survives a compound raw
 # launch and the launch-env-allowlist `env -i` wrapper.
+# A project environment resolves in the worker's own shell, inside the
+# launch-env-allowlist wrapper below, so its values are never part of the
+# launch text, meta, or the invoking process; a resolution failure stops the
+# launch before the agent starts rather than running it on the default account.
+if [ "$SPAWN_PROJECT_ENV" = 1 ]; then
+  LAUNCH="fm_project_env_exports=\$(FM_CONFIG_OVERRIDE=$(shell_quote "$SPAWN_PROJECT_ENV_CONFIG") $(shell_quote "$FM_ROOT/bin/fm-project-env.sh") exports $(shell_quote "$(basename "$PROJ_ABS")") --project-dir $(shell_quote "$PROJ_ABS")) || { echo 'error: the project environment did not resolve; refusing worker launch' >&2; return 1 2>/dev/null || exit 1; }; eval \"\$fm_project_env_exports\"; unset fm_project_env_exports; $LAUNCH"
+fi
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
 # When the live-harness gate has exported DISABLE_AUTOUPDATER into this spawn's
