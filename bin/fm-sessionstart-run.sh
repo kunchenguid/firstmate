@@ -87,9 +87,18 @@ stand_down() {
 
 # The same two eligibility owners the nudge wrapper uses, so a no-mistakes gate
 # agent and an unmarked task worktree can never run a session start for a home
-# they do not own. Pi's preflight-only status preserves that intentional silence
-# without mistaking it for a failed eligible attempt that needs the manual nudge.
+# they do not own. A non-interactive (print-mode) Claude session that Firstmate
+# did not launch also stays inert before creating state/ or taking state/.lock,
+# leaving a short stderr note explaining why. Pi's preflight-only status
+# preserves that intentional silence without mistaking it for a failed eligible
+# attempt that needs the manual nudge.
 fm_is_gate_agent "$FM_ROOT" && stand_down
+if fm_primary_root_matches "$FM_ROOT" && fm_claude_foreign_headless_session; then
+  [ -t 0 ] || cat >/dev/null 2>&1 || true
+  printf 'fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (%s); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs\n' \
+    "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
+  stand_down
+fi
 if [ ! -d "$STATE" ] && fm_primary_root_matches "$FM_ROOT"; then
   if ! MKDIR_ERR=$(mkdir -p "$STATE" 2>&1); then
     printf 'fm-sessionstart-run: startup could not create the state directory %s: %s\n' \

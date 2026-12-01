@@ -1119,6 +1119,172 @@ test_run_reports_a_failed_session_start_as_digest_text() {
   pass "run wrapper: a session start that cannot take the lock still opens the session and says so"
 }
 
+# shellcheck disable=SC2016 # Single-quoted child commands expand inside the fake Claude process.
+test_run_foreign_print_mode_claude_is_inert_and_later_interactive_locks() {
+  local claude_dir="$TMP_ROOT/claude-print-fixture" claude_shim claude_bash
+  local root fresh_root dead_root marked_root branch_root linked_base linked
+  local out err_file status lock_pid dead_pid bash_bin node_bin
+  command -v node >/dev/null 2>&1 || {
+    echo "skip: node not found for Claude print-mode sessionstart test"
+    return 0
+  }
+  bash_bin=$(command -v bash) || fail "bash not found"
+  node_bin=$(command -v node) || fail "node not found"
+  mkdir -p "$claude_dir"
+  claude_bash="$claude_dir/claude"
+  ln -s "$bash_bin" "$claude_bash"
+  claude_shim="$claude_dir/claude-node"
+  cat > "$claude_shim" <<'JS'
+const { spawnSync } = require("node:child_process");
+const res = spawnSync(process.env.FM_TEST_BASH, ["-c", process.env.FM_TEST_CMD], {
+  stdio: "inherit",
+});
+process.exit(res.status === null ? 1 : res.status);
+JS
+
+  # (1) Foreign claude -p without marker in a home with no lock leaves
+  # state/.lock absent, emits no stdout digest, and explains why on stderr.
+  root="$TMP_ROOT/run-foreign-print"
+  make_run_primary "$root"
+  err_file="$TMP_ROOT/run-foreign-print.err"
+  status=0
+  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    FM_TEST_BASH="$bash_bin" FM_TEST_TARGET_ROOT="$root" FM_TEST_RUN_PATH="$RUN_PATH" FM_TEST_RUN="$RUN" \
+    FM_TEST_CMD='FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$FM_TEST_TARGET_ROOT" FM_HOME="$FM_TEST_TARGET_ROOT" PATH="$FM_TEST_RUN_PATH" "$FM_TEST_RUN" --source startup </dev/null' \
+    "$node_bin" "$claude_shim" -p --agent autoharness:reflector --dangerously-skip-permissions \
+    2>"$err_file") || status=$?
+  expect_code 0 "$status" "foreign claude -p SessionStart must exit 0"
+  [ -z "$out" ] || fail "foreign claude -p SessionStart emitted stdout: $out"
+  assert_absent "$root/state/.lock" "foreign claude -p acquired state/.lock"
+  assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
+    "foreign claude -p SessionStart did not explain why it stayed inert on stderr: $(cat "$err_file")"
+
+  # Fresh primary with no state/ directory yet: foreign claude -p must not even create state/.
+  fresh_root="$TMP_ROOT/run-foreign-print-fresh"
+  make_run_primary "$fresh_root"
+  rmdir "$fresh_root/state"
+  err_file="$TMP_ROOT/run-foreign-print-fresh.err"
+  status=0
+  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$fresh_root" FM_HOME="$fresh_root" PATH="$RUN_PATH" RUN="$RUN" \
+    "$claude_bash" -p -c '"$RUN" --source startup </dev/null; rc=$?; :; exit "$rc"' \
+    2>"$err_file") || status=$?
+  expect_code 0 "$status" "foreign claude -p on fresh primary must exit 0"
+  [ -z "$out" ] || fail "foreign claude -p on fresh primary emitted stdout: $out"
+  assert_absent "$fresh_root/state" "foreign claude -p created state/ on a fresh primary"
+  assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
+    "foreign claude -p on fresh primary did not leave a stderr note: $(cat "$err_file")"
+
+  # Dead stale lock: foreign claude --print must neither reclaim it nor nudge or lock directly.
+  dead_root="$TMP_ROOT/run-foreign-print-deadlock"
+  make_run_primary "$dead_root"
+  sleep 0 &
+  dead_pid=$!
+  wait "$dead_pid"
+  printf '%s\n' "$dead_pid" > "$dead_root/state/.lock"
+  err_file="$TMP_ROOT/run-foreign-print-deadlock.err"
+  status=0
+  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    FM_TEST_BASH="$bash_bin" FM_TEST_TARGET_ROOT="$dead_root" FM_TEST_RUN_PATH="$RUN_PATH" FM_TEST_RUN="$RUN" \
+    FM_TEST_CMD='FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$FM_TEST_TARGET_ROOT" FM_HOME="$FM_TEST_TARGET_ROOT" PATH="$FM_TEST_RUN_PATH" "$FM_TEST_RUN" --source startup </dev/null' \
+    "$node_bin" "$claude_shim" --print "reflect" \
+    2>"$err_file") || status=$?
+  expect_code 0 "$status" "foreign claude --print with dead lock must exit 0"
+  [ -z "$out" ] || fail "foreign claude --print with dead lock emitted stdout: $out"
+  [ "$(cat "$dead_root/state/.lock")" = "$dead_pid" ] \
+    || fail "foreign claude --print reclaimed or altered the dead lock: $(cat "$dead_root/state/.lock")"
+  assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
+    "foreign claude --print did not leave a stderr note: $(cat "$err_file")"
+
+  # Nudge wrapper and direct fm-lock.sh also refuse a foreign print-mode session.
+  err_file="$TMP_ROOT/nudge-foreign-print.err"
+  status=0
+  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$root" FM_HOME="$root" NUDGE="$NUDGE" \
+    "$claude_bash" -p -c '"$NUDGE"; rc=$?; :; exit "$rc"' \
+    2>"$err_file") || status=$?
+  expect_code 0 "$status" "foreign claude -p nudge wrapper must exit 0"
+  [ -z "$out" ] || fail "foreign claude -p nudge wrapper emitted stdout: $out"
+  assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
+    "foreign claude -p nudge wrapper did not leave a stderr note: $(cat "$err_file")"
+
+  err_file="$TMP_ROOT/lock-foreign-print.err"
+  status=0
+  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    FM_HOME="$root" LOCK_BIN="$ROOT/bin/fm-lock.sh" \
+    "$claude_bash" -p -c '"$LOCK_BIN"; rc=$?; :; exit "$rc"' \
+    2>"$err_file") || status=$?
+  expect_code 1 "$status" "direct fm-lock.sh under foreign claude -p must refuse"
+  assert_absent "$root/state/.lock" "direct fm-lock.sh under foreign claude -p created state/.lock"
+  assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
+    "direct fm-lock.sh refusal did not name print mode: $(cat "$err_file")"
+
+  # (2) A later interactive Claude session in the same home acquires state/.lock normally.
+  status=0
+  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$root" FM_HOME="$root" PATH="$RUN_PATH" RUN="$RUN" \
+    "$claude_bash" -c 'printf "%s\n" "$$" > "$FM_HOME/interactive.pid"; "$RUN" --source startup </dev/null; rc=$?; :; exit "$rc"') || status=$?
+  expect_code 0 "$status" "interactive Claude SessionStart after foreign print-mode must exit 0"
+  assert_contains "$out" "$FULL_BANNER$root" "interactive Claude did not receive the full digest"
+  assert_contains "$out" "lock acquired: harness pid" "interactive Claude did not acquire the lock"
+  assert_present "$root/state/.lock" "interactive Claude did not write state/.lock"
+  lock_pid=$(tr -d '[:space:]' < "$root/state/.lock")
+  [ "$lock_pid" = "$(tr -d '[:space:]' < "$root/interactive.pid")" ] \
+    || fail "interactive Claude lock pid '$lock_pid' did not match interactive session pid '$(cat "$root/interactive.pid")'"
+
+  # (3) A firstmate-launched print-mode Claude session with FM_HEADLESS_LAUNCH=1
+  # (and with FM_SUPERVISION_ACTOR=branch) behaves as today.
+  marked_root="$TMP_ROOT/run-marked-print"
+  make_run_primary "$marked_root"
+  status=0
+  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_SUPERVISION_ACTOR FM_HEADLESS_LAUNCH=1 \
+    FM_TEST_BASH="$bash_bin" FM_TEST_TARGET_ROOT="$marked_root" FM_TEST_RUN_PATH="$RUN_PATH" FM_TEST_RUN="$RUN" \
+    FM_TEST_CMD='FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$FM_TEST_TARGET_ROOT" FM_HOME="$FM_TEST_TARGET_ROOT" PATH="$FM_TEST_RUN_PATH" "$FM_TEST_RUN" --source startup </dev/null' \
+    "$node_bin" "$claude_shim" -p "firstmate engine turn") || status=$?
+  expect_code 0 "$status" "FM_HEADLESS_LAUNCH=1 claude -p SessionStart must exit 0"
+  assert_contains "$out" "$FULL_BANNER$marked_root" "FM_HEADLESS_LAUNCH=1 claude -p did not get the full digest"
+  assert_contains "$out" "lock acquired: harness pid" "FM_HEADLESS_LAUNCH=1 claude -p did not acquire the lock"
+  assert_present "$marked_root/state/.lock" "FM_HEADLESS_LAUNCH=1 claude -p did not write state/.lock"
+
+  branch_root="$TMP_ROOT/run-branch-print"
+  make_run_primary "$branch_root"
+  status=0
+  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_HEADLESS_LAUNCH FM_SUPERVISION_ACTOR=branch \
+    FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$branch_root" FM_HOME="$branch_root" PATH="$RUN_PATH" RUN="$RUN" \
+    "$claude_bash" -p -c '"$RUN" --source startup </dev/null; rc=$?; :; exit "$rc"') || status=$?
+  expect_code 0 "$status" "FM_SUPERVISION_ACTOR=branch claude -p SessionStart must exit 0"
+  assert_contains "$out" "$FULL_BANNER$branch_root" "FM_SUPERVISION_ACTOR=branch claude -p did not get the full digest"
+  assert_contains "$out" "lock acquired: harness pid" "FM_SUPERVISION_ACTOR=branch claude -p did not acquire the lock"
+  assert_present "$branch_root/state/.lock" "FM_SUPERVISION_ACTOR=branch claude -p did not write state/.lock"
+
+  # Unmarked linked worktree stays completely silent even under foreign claude -p.
+  linked_base="$TMP_ROOT/run-foreign-linked-base"
+  linked="$TMP_ROOT/run-foreign-linked"
+  fm_git_worktree "$linked_base" "$linked" fm/foreign-print-linked
+  mkdir -p "$linked/bin" "$linked/state"
+  : > "$linked/AGENTS.md"
+  err_file="$TMP_ROOT/run-foreign-linked.err"
+  status=0
+  out=$(env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+    FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$linked" FM_HOME="$linked" PATH="$RUN_PATH" RUN="$RUN" \
+    "$claude_bash" -p -c '"$RUN" --source startup </dev/null; rc=$?; :; exit "$rc"' \
+    2>"$err_file") || status=$?
+  expect_code 0 "$status" "foreign claude -p in unmarked linked worktree must exit 0"
+  [ -z "$out" ] && [ ! -s "$err_file" ] \
+    || fail "foreign claude -p in unmarked linked worktree must be silent, got out='$out' err='$(cat "$err_file")'"
+
+  pass "run wrapper: foreign print-mode Claude stays inert with stderr note, later interactive Claude locks, and marked headless runs behave as today"
+}
+
 test_genuine_primary_nudges
 test_gate_env_is_silent
 test_gate_common_dir_is_silent
@@ -1141,6 +1307,7 @@ test_run_gate_and_scope_are_silent
 test_run_creates_missing_state_on_a_fresh_primary
 test_run_reports_a_state_dir_it_cannot_create
 test_run_reports_a_failed_session_start_as_digest_text
+test_run_foreign_print_mode_claude_is_inert_and_later_interactive_locks
 test_pi_startup_classifies_cli_continuations
 test_pi_sessionstart_generation_prerequisite
 test_pi_reload_releases_sessionstart_exit_listener

@@ -246,6 +246,23 @@ Claude caps one hook output string at 10,000 characters.
 Above the cap the model receives a preview of the first 2,000 characters plus the path of a saved file, and is not asked to read that file.
 A context re-emit therefore prints each bulky section as a pointer to its file, so it stays under the cap, and its short `RE-EMIT CUE` says to read a pointed file only when the turn needs it.
 
+#### Foreign print-mode Claude sessions
+
+A non-interactive (print-mode) Claude session that Firstmate did not launch stays inert in a Firstmate home.
+`fm_claude_foreign_headless_session` in `bin/fm-session-lock-lib.sh` is the single predicate shared across `bin/fm-sessionstart-run.sh`, `bin/fm-sessionstart-nudge.sh`, `bin/fm-lock.sh`, `bin/fm-claude-stop-autoarm.sh`, `bin/fm-turnend-guard.sh --claude`, and `bin/fm-stow-guard.sh`.
+
+Print mode is detected from two signals through the existing harness ancestry and process-info helpers, never from a plugin name or hook payload field (Claude Code hook JSON payloads carry no print-mode field):
+
+- Structural command line (`argv`): any Claude ancestor in `fm_harness_ancestry_pids` whose leading CLI option prefix carries `-p`, `--print`, `-cp`, or `-pc`, stopping at `--` or the first positional argument so prompt text, option values, and shell-script test fixtures do not trigger it.
+- Trusted environment pair (`env`): `CLAUDE_PID` is a verified Claude member of `fm_harness_ancestry_pids` (the same trust gate `fm_session_lock_trusted_session_id` uses) together with `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and `CLAUDE_CODE_SESSION_ATTENDED=0`.
+
+Both environment values are required because an interactive Claude session that inherits `CLAUDE_CODE_ENTRYPOINT=sdk-cli` keeps that entrypoint while overwriting `CLAUDE_CODE_SESSION_ATTENDED=1`, whereas print-mode and piped non-interactive Claude overwrite both to `sdk-cli` and `0`, and Claude Agent SDK sessions set `sdk-ts`.
+That second signal covers piped non-interactive `claude` without `-p`, prompt-before-`-p` launches, and Windows/Git Bash where `ps -W` omits argv.
+
+Firstmate's own headless launches opt in explicitly with `FM_HEADLESS_LAUNCH=1` (stamped by `fm_supervision_engine_turn` in `bin/fm-supervision-engine-lib.sh`, the single headless engine launch owner for supervision-host turns and warm-cache compaction) or `FM_SUPERVISION_ACTOR=branch`.
+In a primary home, an unmarked print-mode Claude session prints a short stderr note naming why it stayed inert, exits 0 on hooks (refuses with exit 1 on direct `bin/fm-lock.sh`), leaves `state/` uncreated on a fresh clone and `state/.lock` absent or unreclaimed, and neither arms supervision nor parks a supervision host.
+In an unmarked linked worktree or no-mistakes gate checkout it stays completely silent, like any other ineligible open.
+
 ### Codex exec
 
 Codex exec is a run-tier harness.
@@ -411,6 +428,7 @@ It also proves the nudge wrapper's exact U+2063 `FIRSTMATE_OP:`-prefixed, `sessi
 It separately proves the run wrapper's silence for the gate environment and an unmarked linked worktree, including the internal Pi prerequisite's explicit silent stand-down.
 It proves the run wrapper creates a missing state directory on a fresh primary and delivers the full digest, while an unmarked linked worktree gets none.
 It proves a fresh primary whose state directory cannot be created reports that on one stderr line and stands down without a digest.
+It proves a foreign print-mode Claude session (`-p` or `--print` without a Firstmate launch marker) leaves `state/` uncreated on a fresh primary and `state/.lock` absent or unreclaimed with a short stderr note, a later interactive Claude session then locks normally, and a Firstmate-launched headless run with `FM_HEADLESS_LAUNCH=1` or `FM_SUPERVISION_ACTOR=branch` behaves as before, while `tests/fm-session-lock-ancestry.test.sh` pins the argv parser, trusted env-pair gates, Windows bridge, and markers directly.
 
 It proves the run wrapper's source routing end to end against a real `fm-session-start.sh`, including:
 

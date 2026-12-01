@@ -15,6 +15,11 @@
 #   - Scope: only a genuine primary checkout (plain checkout or validly marked
 #     secondmate home) with AGENTS.md, bin/, and the effective state dir - the
 #     exact fm-turnend-guard.sh scope. Child crew/scout worktrees stay inert.
+#   - Foreign headless Claude: a non-interactive (print-mode) Claude session
+#     without an explicit Firstmate launch marker (fm_claude_foreign_headless_session
+#     in bin/fm-session-lock-lib.sh) stays inert on both Stop and StopFailure,
+#     never acquiring or reclaiming state/.lock, never arming, and never parking
+#     a supervision host, leaving a short stderr note explaining why.
 #   - Identity: only when THIS session holds state/.lock, as
 #     bin/fm-session-lock-lib.sh decides it: the recorded pid is a harness
 #     ancestor, or a live lock was recorded under this same trusted Claude
@@ -245,6 +250,13 @@ fi
 
 # --- scope: genuine primary checkout only -----------------------------------
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+
+# --- foreign headless Claude: never lock, arm, or park ----------------------
+if fm_claude_foreign_headless_session; then
+  printf 'fm-claude-stop-autoarm: staying inert for non-interactive Claude print-mode session (%s); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs\n' \
+    "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
+  exit 0
+fi
 
 # --- identity: only the lock-owning session's hooks may arm ------------------
 # A prior session may have died after leaving its harness identity in .lock.

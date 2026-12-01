@@ -2389,6 +2389,129 @@ test_fm_lock_status_still_works_with_shared_lib() {
   pass "fm-lock: shared session-lock lib preserves the status path"
 }
 
+test_foreign_print_mode_claude_stays_inert_on_stop_and_stopfailure() {
+  local dir host_dir claude_dir claude_shim bash_bin node_bin
+  local out err_file status event dead_pid
+  command -v node >/dev/null 2>&1 || {
+    echo "skip: node not found for Claude print-mode auto-arm test"
+    return 0
+  }
+  bash_bin=$(command -v bash) || fail "bash not found"
+  node_bin=$(command -v node) || fail "node not found"
+  claude_dir="$TMP_ROOT/foreign-print-claude"
+  mkdir -p "$claude_dir"
+  claude_shim="$claude_dir/claude"
+  cat > "$claude_shim" <<'JS'
+const { spawnSync } = require("node:child_process");
+const res = spawnSync(process.env.FM_TEST_BASH, ["-c", process.env.FM_TEST_CMD], {
+  stdio: "inherit",
+});
+process.exit(res.status === null ? 1 : res.status);
+JS
+
+  # (1) Foreign claude -p / --print without marker: never acquires or reclaims
+  # state/.lock, never arms a watcher, never parks a supervision host, on both
+  # Stop and StopFailure, leaving a short stderr note.
+  host_dir=$(make_primary_dir "$TMP_ROOT/foreign-print-host")
+  mkdir -p "$host_dir/config"
+  rm -f "$host_dir/config/supervision-host-off"
+  : > "$host_dir/state/task.meta"
+  write_arm_fixture "$host_dir" actionable
+  write_host_fixture "$host_dir" boundary
+
+  for event in Stop StopFailure; do
+    err_file="$TMP_ROOT/foreign-print-nolock-$event.err"
+    status=0
+    out=$(printf '{"session_id":"foreign-1","hook_event_name":"%s"}\n' "$event" \
+      | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+          -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+          FM_TEST_BASH="$bash_bin" FM_HOME="$host_dir" \
+          FM_TEST_CMD='"$FM_HOME/bin/fm-claude-stop-autoarm.sh"' \
+          "$node_bin" "$claude_shim" -p --agent autoharness:reflector --dangerously-skip-permissions \
+          2>"$err_file") || status=$?
+    expect_code 0 "$status" "foreign claude -p $event with no lock must exit 0"
+    [ -z "$out" ] || fail "foreign claude -p $event emitted stdout: $out"
+    assert_absent "$host_dir/state/.lock" "foreign claude -p $event created state/.lock"
+    assert_absent "$host_dir/state/host-ran" "foreign claude -p $event parked the supervision host"
+    assert_absent "$host_dir/state/arm-ran" "foreign claude -p $event armed the watcher"
+    assert_absent "$host_dir/state/.claude-autoarm-epoch" "foreign claude -p $event wrote an auto-arm epoch"
+    assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
+      "foreign claude -p $event did not explain why it stayed inert on stderr: $(cat "$err_file")"
+  done
+
+  # Dead stale lock + --print in plain-arm mode too: must NOT reclaim the dead lock.
+  dir=$(make_primary_dir "$TMP_ROOT/foreign-print-stale")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  sleep 0 &
+  dead_pid=$!
+  wait "$dead_pid"
+  printf '%s\n' "$dead_pid" > "$dir/state/.lock"
+
+  for event in Stop StopFailure; do
+    err_file="$TMP_ROOT/foreign-print-stale-$event.err"
+    status=0
+    out=$(printf '{"session_id":"foreign-2","hook_event_name":"%s"}\n' "$event" \
+      | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+          -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+          FM_TEST_BASH="$bash_bin" FM_HOME="$dir" \
+          FM_TEST_CMD='"$FM_HOME/bin/fm-claude-stop-autoarm.sh"' \
+          "$node_bin" "$claude_shim" --print "reflect" \
+          2>"$err_file") || status=$?
+    expect_code 0 "$status" "foreign claude --print $event with dead lock must exit 0"
+    [ -z "$out" ] || fail "foreign claude --print $event emitted stdout: $out"
+    [ "$(cat "$dir/state/.lock")" = "$dead_pid" ] \
+      || fail "foreign claude --print $event reclaimed the dead lock: $(cat "$dir/state/.lock")"
+    assert_absent "$dir/state/arm-ran" "foreign claude --print $event armed the watcher"
+    assert_absent "$dir/state/.claude-autoarm-epoch" "foreign claude --print $event wrote an epoch"
+    assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
+      "foreign claude --print $event did not explain why it stayed inert on stderr: $(cat "$err_file")"
+  done
+
+  # (2) A later interactive Claude session in that home acquires the lock and
+  # parks the supervision host normally.
+  status=0
+  out=$(printf '%s\n' '{"session_id":"interactive-1","hook_event_name":"Stop"}' \
+    | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+        FM_HOME="$host_dir" "$FAKE_CLAUDE" -c '
+          "$FM_HOME/bin/fm-lock.sh" >/dev/null || exit 9
+          "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
+        ' 2>&1) || status=$?
+  expect_code 2 "$status" "later interactive Claude session must rewake from the supervision host: $out"
+  assert_present "$host_dir/state/.lock" "later interactive Claude session did not acquire state/.lock"
+  assert_present "$host_dir/state/host-ran" "later interactive Claude session did not park the supervision host"
+
+  # (3) A firstmate-launched headless Claude session with FM_HEADLESS_LAUNCH=1
+  # (and with FM_SUPERVISION_ACTOR=branch) reclaims the dead lock and arms normally.
+  status=0
+  out=$(printf '%s\n' '{"session_id":"marked-1","hook_event_name":"Stop"}' \
+    | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_SUPERVISION_ACTOR FM_HEADLESS_LAUNCH=1 \
+        FM_TEST_BASH="$bash_bin" FM_HOME="$dir" \
+        FM_TEST_CMD='"$FM_HOME/bin/fm-claude-stop-autoarm.sh"' \
+        "$node_bin" "$claude_shim" -p "firstmate headless" 2>&1) || status=$?
+  expect_code 2 "$status" "FM_HEADLESS_LAUNCH=1 claude -p must reclaim stale lock and rewake: $out"
+  assert_present "$dir/state/arm-ran" "FM_HEADLESS_LAUNCH=1 claude -p did not arm the watcher"
+  [ "$(cat "$dir/state/.lock")" != "$dead_pid" ] \
+    || fail "FM_HEADLESS_LAUNCH=1 claude -p did not reclaim the dead lock"
+
+  # Also check FM_SUPERVISION_ACTOR=branch on a fresh dead-lock home.
+  dir=$(make_primary_dir "$TMP_ROOT/branch-print-stale")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  printf '%s\n' "$dead_pid" > "$dir/state/.lock"
+  status=0
+  out=$(printf '%s\n' '{"session_id":"branch-1","hook_event_name":"Stop"}' \
+    | env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_HEADLESS_LAUNCH FM_SUPERVISION_ACTOR=branch \
+        FM_HOME="$dir" "$FAKE_CLAUDE" -p -c '"$FM_HOME/bin/fm-claude-stop-autoarm.sh"; rc=$?; :; exit "$rc"' 2>&1) || status=$?
+  expect_code 2 "$status" "FM_SUPERVISION_ACTOR=branch claude -p must arm and rewake: $out"
+  assert_present "$dir/state/arm-ran" "FM_SUPERVISION_ACTOR=branch claude -p did not arm the watcher"
+
+  pass "auto-arm: foreign print-mode Claude stays inert on Stop and StopFailure, later interactive Claude parks normally, and marked headless Claude keeps working"
+}
+
 test_inert_in_child_worktree
 test_inert_without_session_lock
 test_reclaims_stale_session_lock_before_arming
@@ -2461,3 +2584,4 @@ test_host_crash_is_retried_then_reported
 test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib
 test_stands_down_only_on_pi_code_transcript_path
+test_foreign_print_mode_claude_stays_inert_on_stop_and_stopfailure

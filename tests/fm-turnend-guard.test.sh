@@ -1464,10 +1464,21 @@ EOF
 # cooperates with the Stop-owned auto-arm instead: allow on health, live owner
 # claim, or a fresh rewake epoch; bounded re-block only when none materialize.
 
+CLAUDE_FAKEBIN=$(fm_fakebin "$TMP_ROOT/claude-guard-fixture")
+ln -s "$(command -v bash)" "$CLAUDE_FAKEBIN/claude"
+CLAUDE_GUARD_HARNESS="$CLAUDE_FAKEBIN/claude"
+
 run_hook_claude() {
   local dir=$1 stop_active=$2 home
   home=$(cd "$dir" && pwd)
-  printf '{"stop_hook_active":%s,"session_id":"sess-claude-mode"}' "$stop_active" | CLAUDECODE=1 FM_HOME="$home" bash "$dir/bin/fm-turnend-guard.sh" --claude 2>&1
+  # Run inside an interactive fake Claude process with Claude print-mode env
+  # scrubbed so an enclosing claude -p test runner cannot alter the verdict.
+  # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
+  printf '{"stop_hook_active":%s,"session_id":"sess-claude-mode"}' "$stop_active" \
+    | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+        CLAUDECODE=1 FM_HOME="$home" FM_TEST_GUARD="$dir/bin/fm-turnend-guard.sh" \
+        "$CLAUDE_GUARD_HARNESS" -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' 2>&1
 }
 
 seed_claude_failure() {
@@ -1659,13 +1670,17 @@ exec /bin/cat "$@"
 SH
   chmod +x "$fakebin/cat"
   (
+    # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
     printf '{"stop_hook_active":true,"session_id":"sess-claude-mode"}' \
       | PATH="$fakebin:$PATH" \
         FM_TERMINAL_ROLE_PATH="$dir/state/.claude-autoarm.lock/role" \
         FM_TERMINAL_READY="$ready" \
         FM_TERMINAL_RELEASE="$release" \
         FM_TERMINAL_ONCE="$once" \
-        CLAUDECODE=1 FM_HOME="$dir" bash "$dir/bin/fm-turnend-guard.sh" --claude \
+        env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+          -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+          CLAUDECODE=1 FM_HOME="$dir" FM_TEST_GUARD="$dir/bin/fm-turnend-guard.sh" \
+          "$CLAUDE_GUARD_HARNESS" -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
           > "$guard_out" 2>&1
     printf '%s\n' "$?" > "$guard_status"
   ) &
@@ -2407,6 +2422,67 @@ test_hook_claude_mode_waits_for_late_claim() {
   pass "fm-turnend-guard --claude: bounded claim wait avoids a token-consuming forced continuation"
 }
 
+test_hook_claude_mode_foreign_print_mode_stays_inert() {
+  local dir sm_dir out err_file status busy_log writer
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-foreign-print")
+  : > "$dir/state/task1.meta"
+
+  # Foreign claude -p in an unhealthy primary home stays inert: exits 0, no
+  # blind-turn block, no budget file mutation, short stderr explanation.
+  err_file="$TMP_ROOT/hook-claude-foreign-print.err"
+  status=0
+  # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
+  out=$(printf '{"stop_hook_active":false,"session_id":"foreign-print"}' \
+    | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+        CLAUDECODE=1 FM_HOME="$dir" FM_TEST_GUARD="$dir/bin/fm-turnend-guard.sh" \
+        "$CLAUDE_GUARD_HARNESS" -p -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
+        2>"$err_file") || status=$?
+  expect_code 0 "$status" "foreign claude -p Stop guard must exit 0"
+  [ -z "$out" ] || fail "foreign claude -p Stop guard emitted stdout: $out"
+  assert_absent "$dir/state/.turnend-claude-blocks" "foreign claude -p mutated the turnend block budget"
+  assert_contains "$(cat "$err_file")" "non-interactive Claude print-mode" \
+    "foreign claude -p Stop guard did not explain why it stayed inert on stderr: $(cat "$err_file")"
+
+  # In a marked secondmate home with .fm-busy-stop, a foreign claude -p must
+  # NOT flip the parent home's busy state on exit.
+  sm_dir=$(make_secondmate_dir "$TMP_ROOT/hook-claude-foreign-print-sm")
+  : > "$sm_dir/state/task1.meta"
+  busy_log="$TMP_ROOT/hook-claude-foreign-print-sm.busy"
+  writer="$TMP_ROOT/fake-busy-writer.sh"
+  cat > "$writer" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$busy_log"
+SH
+  chmod +x "$writer"
+  printf 'writer=%s\nstate=%s\nid=sm-1\ngen=1\n' "$writer" "$sm_dir/state" > "$sm_dir/.fm-busy-stop"
+  err_file="$TMP_ROOT/hook-claude-foreign-print-sm.err"
+  status=0
+  # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
+  out=$(printf '{"stop_hook_active":false,"session_id":"foreign-print-sm"}' \
+    | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR \
+        CLAUDECODE=1 FM_HOME="$sm_dir" FM_TEST_GUARD="$sm_dir/bin/fm-turnend-guard.sh" \
+        "$CLAUDE_GUARD_HARNESS" -p -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
+        2>"$err_file") || status=$?
+  expect_code 0 "$status" "foreign claude -p Stop guard in secondmate home must exit 0"
+  assert_absent "$busy_log" "foreign claude -p flipped the parent home's .fm-busy-stop state"
+
+  # Firstmate-launched FM_HEADLESS_LAUNCH=1 claude -p keeps the ordinary guard behavior.
+  status=0
+  # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
+  out=$(printf '{"stop_hook_active":false,"session_id":"marked-print"}' \
+    | env -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+        -u FM_SUPERVISION_ACTOR FM_HEADLESS_LAUNCH=1 \
+        CLAUDECODE=1 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 FM_HOME="$dir" FM_TEST_GUARD="$dir/bin/fm-turnend-guard.sh" \
+        "$CLAUDE_GUARD_HARNESS" -p -c 'bash "$FM_TEST_GUARD" --claude; rc=$?; :; exit "$rc"' \
+        2>&1) || status=$?
+  expect_code 2 "$status" "FM_HEADLESS_LAUNCH=1 claude -p must keep blocking when unhealthy"
+  assert_contains "$out" "TURN WOULD END BLIND" "FM_HEADLESS_LAUNCH=1 claude -p lost its blind-turn banner"
+
+  pass "fm-turnend-guard --claude: foreign print-mode Claude stays inert without flipping parent busy state, while marked headless runs keep blocking"
+}
+
 test_hook_claude_mode_secondmate_reblocks_like_primary() {
   local dir pid out status
   dir=$(make_secondmate_dir "$TMP_ROOT/hook-claude-sm-reblock")
@@ -2746,6 +2822,7 @@ test_hook_claude_mode_fail_open_requires_notice_and_failure_epoch
 test_hook_claude_mode_away_mode_never_uses_stop_autoarm_fail_open
 test_hook_claude_mode_allow_resets_budget
 test_hook_claude_mode_waits_for_late_claim
+test_hook_claude_mode_foreign_print_mode_stays_inert
 test_hook_claude_mode_secondmate_reblocks_like_primary
 test_hook_away_daemon_allows_between_watcher_cycles
 test_hook_away_daemon_allows_over_dead_watcher_lock

@@ -916,6 +916,54 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
   pass "host: an engine turn whose result is incomplete hands its wake to main"
 }
 
+test_supervision_engine_turn_stamps_headless_launch_marker() {
+  local home prompt msg result errs probe_stub recorded rc=0
+  home=$(make_home engine-headless-marker away)
+  # Host-driven engine turn carries both FM_SUPERVISION_ACTOR=branch and FM_HEADLESS_LAUNCH=1.
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "headless-marker: the host never started a watcher cycle"
+  append_status "$home" 'verify headless marker'
+  wait_until 250 test -e "$home/engine-call.1" || fail "headless-marker: no engine turn ran"
+  stop_home_processes "$home"
+  assert_re '^actor=branch$' "$home/engine-call.1" "host engine turn lost FM_SUPERVISION_ACTOR=branch"
+  assert_re '^headless=1$' "$home/engine-call.1" "host engine turn did not receive FM_HEADLESS_LAUNCH=1"
+
+  # Direct fm_supervision_engine_turn (the path fm_warm_compact_engine uses
+  # without FM_SUPERVISION_ACTOR=branch) also stamps FM_HEADLESS_LAUNCH=1 for
+  # the engine child without leaking it into the caller.
+  probe_stub="$home/probe-engine"
+  recorded="$home/probe-env"
+  cat > "$probe_stub" <<'SH'
+#!/usr/bin/env bash
+printf 'headless=%s\nactor=%s\n' "${FM_HEADLESS_LAUNCH:-}" "${FM_SUPERVISION_ACTOR:-}" > "$FM_HOME/probe-env"
+printf '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}\n'
+SH
+  chmod +x "$probe_stub"
+  prompt="$home/probe-prompt"
+  msg="$home/probe-msg"
+  result="$home/probe-result"
+  errs="$home/probe-errs"
+  printf 'prompt\n' > "$prompt"
+  printf '/compact\n' > "$msg"
+  env -u FM_HEADLESS_LAUNCH -u FM_SUPERVISION_ACTOR -u FM_ROOT_OVERRIDE \
+    FM_TEST_REPO="$ROOT" FM_HOME="$home" STATE="$home/state" \
+    FM_SUPERVISION_ENGINE_CLAUDE_BIN="$probe_stub" \
+    bash -c '
+      FM_ROOT="$FM_TEST_REPO"
+      . "$FM_TEST_REPO/bin/fm-timeout-lib.sh"
+      . "$FM_TEST_REPO/bin/fm-wake-lib.sh"
+      . "$FM_TEST_REPO/bin/fm-supervision-engine-lib.sh"
+      fm_supervision_engine_turn claude claude-haiku-4-5 "$1" "$2" 00000000-0000-4000-8000-000000000001 resume 30 "$3" "$4"
+      rc=$?
+      [ -z "${FM_HEADLESS_LAUNCH:-}" ] || { printf "leaked FM_HEADLESS_LAUNCH\n" >&2; exit 9; }
+      exit "$rc"
+    ' _ "$prompt" "$msg" "$result" "$errs" || rc=$?
+  expect_code 0 "$rc" "direct fm_supervision_engine_turn failed: $(cat "$errs" 2>/dev/null)"
+  assert_re '^headless=1$' "$recorded" "direct fm_supervision_engine_turn did not export FM_HEADLESS_LAUNCH=1"
+  assert_re '^actor=$' "$recorded" "direct fm_supervision_engine_turn unexpectedly set FM_SUPERVISION_ACTOR"
+  pass "host: fm_supervision_engine_turn stamps FM_HEADLESS_LAUNCH=1 on every headless engine turn without leaking"
+}
+
 fm_test_run \
   test_park_exit_probe_uses_half_second_child_sleeps \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
@@ -945,4 +993,5 @@ fm_test_run \
   test_next_host_clears_a_turn_its_killed_predecessor_left \
   test_report_without_acknowledgement_hands_the_wake_to_main \
   test_return_during_a_failed_turn_still_hands_its_outcomes_to_main \
-  test_incomplete_engine_result_hands_the_wake_to_main
+  test_incomplete_engine_result_hands_the_wake_to_main \
+  test_supervision_engine_turn_stamps_headless_launch_marker

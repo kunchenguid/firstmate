@@ -104,6 +104,7 @@ The hook handles the session lock as follows:
   That library also owns the process-info fallback used when the `ps` binary cannot execute.
 - An absent lock keeps the competing hook inert: with no recorded owner there is nothing stale to recover.
 - A malformed, empty, or otherwise unusable record is not an identity, so it never reaches that verdict: the competing hook stays inert, and a later `bin/fm-lock.sh` acquisition replaces the record.
+- A non-interactive print-mode Claude session without an explicit Firstmate launch marker stays inert on both Stop and StopFailure before lock recovery, arming, or supervision-host parking, leaving a short stderr note; [`sessionstart-nudge.md`](sessionstart-nudge.md#foreign-print-mode-claude-sessions) owns the detection signals and launch markers.
 
 Whether the session owns that lock is the shared `fm_session_lock_owned_by_self` verdict in `bin/fm-session-lock-lib.sh`.
 That verdict accepts either of two cases:
@@ -559,6 +560,7 @@ It checks that a newly appended keyed decision is classified without rereading e
 - The handling successor an ended attached cycle starts with the closed arm as its predecessor and that outlives the rewake.
 - An unconfirmed successor reported in the banner without withholding the wake.
 - The [session-bound HUP/TERM/INT failure handoff](turnend-guard.md#failure-progression-and-block-budget) and replacement-session notice isolation.
+- Foreign print-mode Claude inertness on Stop and StopFailure (leaving missing and dead locks untouched, never arming or parking the host, and explaining why on stderr) alongside normal interactive and marked headless runs.
 
 It also covers generation-claim single-flight, stuck-claim and earlier-session supersession, superseded-owner silence, notice-marker refusal and retry, ownership-atomic episode reset, and the legacy upgrade shim.
 [`turnend-guard.md`](turnend-guard.md) owns those behavior contracts.

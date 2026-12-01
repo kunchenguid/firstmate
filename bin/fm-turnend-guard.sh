@@ -127,10 +127,12 @@ allow_exit() {
 # gen: every exit records the Stop's outcome, busy when exit 2 blocks it into a
 # continuation and idle otherwise. Claude runs Stop hooks in parallel, so a
 # second Stop writer could land after this one and flip the verdict.
+SKIP_PARENT_BUSY_STOP=0
 # shellcheck disable=SC2329 # Invoked by the EXIT trap below.
 record_parent_stop_state() {
   local status=$? pointer="$FM_ROOT/.fm-busy-stop" key value writer='' state='' id='' gen='' verdict=idle event=stop
   [ "$CLAUDE_MODE" -eq 1 ] || return 0
+  [ "${SKIP_PARENT_BUSY_STOP:-0}" -eq 0 ] || return 0
   [ -f "$pointer" ] && [ ! -L "$pointer" ] || return 0
   while IFS='=' read -r key value; do
     case "$key" in
@@ -208,6 +210,12 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || allow_exit
 if [ "$CLAUDE_MODE" -eq 1 ]; then
   # shellcheck source=bin/fm-session-lock-lib.sh
   . "$SCRIPT_DIR/fm-session-lock-lib.sh"
+  if fm_claude_foreign_headless_session; then
+    SKIP_PARENT_BUSY_STOP=1
+    printf 'fm-turnend-guard: staying inert for non-interactive Claude print-mode session (%s); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs\n' \
+      "$FM_CLAUDE_PRINT_MODE_SIGNAL" >&2
+    allow_exit
+  fi
 fi
 
 BUDGET_FILE="$STATE/.turnend-claude-blocks"

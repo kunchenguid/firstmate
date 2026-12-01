@@ -14,6 +14,10 @@
 # A second decision is owned here too: fm_session_lock_pid_blocks_reclaim
 # answers whether a recorded owner may be reclaimed, so recovery callers
 # delegate that question instead of re-deriving liveness from the fields.
+# A third decision is owned here too: fm_claude_foreign_headless_session
+# identifies a non-interactive (print-mode) Claude Code session that Firstmate
+# did not launch, so SessionStart, lock acquisition, Stop, and StopFailure
+# hooks stay inert rather than claiming the fleet lock or arming supervision.
 # This file is sourced by scripts and has no side effects on source.
 
 # Cursor process identity is NOT expressible as a command-name pattern and is
@@ -1026,4 +1030,168 @@ fm_session_lock_inspect() {  # <state>
       fi
       ;;
   esac
+}
+
+# --- foreign non-interactive (print-mode) Claude detection -------------------
+# A third-party plugin or script can run `claude -p` / `claude --print` (or
+# piped non-interactive `claude`) with its working directory inside a Firstmate
+# home. Without this gate, the tracked `.claude/settings.json` hooks would let
+# that headless child take `state/.lock`, park the supervision host, or block
+# its own Stop, locking out the real interactive session and delivering fleet
+# wakes where nobody is watching.
+#
+# Two signals prove print mode for a Claude process in `fm_harness_ancestry_pids`,
+# either one sufficient:
+#   1. argv: leading Claude CLI option prefix carries `-p`, `--print`, `-cp`,
+#      or `-pc` (parsed option-aware on the space-flattened `FM_PROC_ARGS`
+#      from `fm_proc_info`, stopping at `--` or the first positional token so
+#      prompt text, flag values, and test fixtures running fake `claude -c`
+#      shell scripts never false-positive).
+#   2. env: `CLAUDE_PID` is a proven Claude member of `fm_harness_ancestry_pids`
+#      (the same trust gate `fm_session_lock_trusted_session_id` uses), AND
+#      `CLAUDE_CODE_ENTRYPOINT=sdk-cli` AND `CLAUDE_CODE_SESSION_ATTENDED=0`.
+#      Empirically verified on Claude Code 2.1.333: print-mode and piped
+#      non-interactive Claude overwrite both to `sdk-cli` and `0`, whereas an
+#      interactive session overwrites `CLAUDE_CODE_SESSION_ATTENDED=1` even
+#      when it inherits `CLAUDE_CODE_ENTRYPOINT=sdk-cli`, and Claude Agent SDK
+#      sessions set `sdk-ts`. This covers piped `claude` (no `-p` in argv),
+#      prompt-before-`-p` invocations, and Windows/Git Bash where `ps -W`
+#      omits argv.
+#
+# Firstmate's own headless launches opt in explicitly with `FM_HEADLESS_LAUNCH=1`
+# (stamped by `fm_supervision_engine_turn` in `bin/fm-supervision-engine-lib.sh`,
+# the single headless engine launch owner) or `FM_SUPERVISION_ACTOR=branch`.
+
+# True when one already-identified Claude process's `(comm, args)` pair enables
+# print mode (`-p`, `--print`, `-cp`, or `-pc`) in its leading option prefix.
+fm_claude_args_print_mode() {  # <comm> <args>
+  local comm=$1 args=$2 rest token i=0 skip_script=0 opt
+  # Unique array name so ShellCheck --external-sources never trips SC2178/SC2128
+  # against scalar `tokens` variables in sourcing scripts such as fm-stow-guard.
+  local -a claude_argv_tokens=()
+  case " $args " in
+    *" -p "*|*" --print "*|*" -cp "*|*" -pc "*) ;;
+    *) return 1 ;;
+  esac
+  if [ -n "$comm" ] && [ "${args#"$comm "}" != "$args" ]; then
+    rest=${args#"$comm "}
+    IFS=' ' read -r -a claude_argv_tokens <<< "$rest"
+  else
+    IFS=' ' read -r -a claude_argv_tokens <<< "$args"
+    i=1
+  fi
+  case "$comm" in
+    *node*|*python*) skip_script=1 ;;
+  esac
+  if [ "$skip_script" -eq 1 ]; then
+    while [ "$i" -lt "${#claude_argv_tokens[@]}" ]; do
+      token=${claude_argv_tokens[$i]}
+      i=$((i + 1))
+      case "$token" in
+        *claude*) skip_script=0; break ;;
+      esac
+    done
+    [ "$skip_script" -eq 0 ] || return 1
+  fi
+  while [ "$i" -lt "${#claude_argv_tokens[@]}" ]; do
+    token=${claude_argv_tokens[$i]}
+    i=$((i + 1))
+    case "$token" in
+      --) return 1 ;;
+      -p|--print|-cp|-pc) return 0 ;;
+      -n|--name|--agent|--autocompact|--debug-file|--effort|--environment|\
+      --fallback-model|--input-format|--max-budget-usd|--model|--output-format|\
+      --permission-mode|--permission-prompts|--plugin-dir|--plugin-url|\
+      --remote-control-session-name-prefix|--session-id|--setting-sources|\
+      --system-prompt-snapshot|--append-system-prompt|--append-system-prompt-file|\
+      --system-prompt|--system-prompt-file|--agents|--settings|--json-schema)
+        i=$((i + 1))
+        ;;
+      --allowedTools|--allowed-tools|--disallowedTools|--disallowed-tools|\
+      --add-dir|--mcp-config|--betas|--tools|--file)
+        while [ "$i" -lt "${#claude_argv_tokens[@]}" ]; do
+          opt=${claude_argv_tokens[$i]}
+          case "$opt" in
+            -*) break ;;
+          esac
+          i=$((i + 1))
+        done
+        ;;
+      -d|--debug|-r|--resume|-w|--worktree|--cloud|--from-pr|\
+      --prompt-suggestions|--remote-control|--teleport)
+        if [ "$i" -lt "${#claude_argv_tokens[@]}" ]; then
+          case "${claude_argv_tokens[$i]}" in
+            -*) ;;
+            *) i=$((i + 1)) ;;
+          esac
+        fi
+        ;;
+      -*) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
+# True when this headless Claude run carries an explicit Firstmate launch
+# marker: `FM_HEADLESS_LAUNCH=1` (stamped at the single engine launch owner) or
+# `FM_SUPERVISION_ACTOR=branch`.
+fm_claude_headless_is_firstmate() {
+  [ "${FM_HEADLESS_LAUNCH:-}" = 1 ] || [ "${FM_SUPERVISION_ACTOR:-}" = branch ]
+}
+
+# True when the current process runs inside a non-interactive (print-mode)
+# Claude Code session. Sets FM_CLAUDE_PRINT_MODE_SIGNAL to "argv" or "env".
+# shellcheck disable=SC2034 # Output global, read by sourcing hook callers.
+FM_CLAUDE_PRINT_MODE_SIGNAL=
+fm_claude_session_is_print_mode() {  # [<ancestry-pids>]
+  local pids=${1:-} pid claude_pid=${CLAUDE_PID:-} trusted_claude_pid=0
+  # shellcheck disable=SC2034 # Output global, read by sourcing hook callers.
+  FM_CLAUDE_PRINT_MODE_SIGNAL=
+  case "$claude_pid" in ''|*[!0-9]*) claude_pid= ;; esac
+  if [ -z "$pids" ]; then
+    pids=$(fm_harness_ancestry_pids) || return 1
+  fi
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    case "$pid" in
+      "$FM_WIN_PID_PREFIX"*)
+        fm_harness_pid_alive "$pid" || continue
+        [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || continue
+        if [ -n "$claude_pid" ] && [ "$pid" = "$FM_WIN_PID_PREFIX$claude_pid" ]; then
+          trusted_claude_pid=1
+        fi
+        ;;
+      *)
+        fm_proc_info "$pid" || continue
+        fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" || continue
+        [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || continue
+        if fm_claude_args_print_mode "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+          # shellcheck disable=SC2034 # Output global, read by sourcing hook callers.
+          FM_CLAUDE_PRINT_MODE_SIGNAL=argv
+          return 0
+        fi
+        if [ -n "$claude_pid" ] && [ "$pid" = "$claude_pid" ]; then
+          trusted_claude_pid=1
+        fi
+        ;;
+    esac
+  done <<EOF
+$pids
+EOF
+  if [ "$trusted_claude_pid" -eq 1 ] \
+    && [ "${CLAUDE_CODE_ENTRYPOINT:-}" = sdk-cli ] \
+    && [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = 0 ]; then
+    # shellcheck disable=SC2034 # Output global, read by sourcing hook callers.
+    FM_CLAUDE_PRINT_MODE_SIGNAL='env'
+    return 0
+  fi
+  return 1
+}
+
+# True when the current process runs inside a non-interactive (print-mode)
+# Claude Code session that Firstmate did not launch.
+fm_claude_foreign_headless_session() {  # [<ancestry-pids>]
+  fm_claude_headless_is_firstmate && return 1
+  fm_claude_session_is_print_mode "${1:-}"
 }

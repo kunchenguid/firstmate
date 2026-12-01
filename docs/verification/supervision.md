@@ -202,6 +202,25 @@ The Ahoy first-message boundary was reverified on 2026-07-22 with Pi 0.81.1 and 
 Marked current operational input and the two exact legacy compatibility shapes selected Bearings, while genuine near-miss captain messages remained real boundaries.
 The detailed reconciliation and task chronology stay in the private audit report and PR evidence.
 
+### Foreign print-mode Claude inertness
+
+The print-mode signals behind `fm_claude_foreign_headless_session` (`bin/fm-session-lock-lib.sh`) were measured on 2026-12-01 against Claude Code 2.1.333 in isolated throwaway directories with `CLAUDE_CONFIG_DIR` redirected and a local unreachable `ANTHROPIC_BASE_URL` for zero-token hook probes.
+
+- Hook JSON payloads for `SessionStart` and `Stop` carried no print-mode field in `-p`, `--print`, or interactive launches.
+- Process ancestry (`ps -o args=`) carried `-p`, `--print`, or combined `-pc` for explicit print-mode launches, while piped non-interactive `claude` carried no print flag in argv.
+- Interactive Claude started with inherited `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and `CLAUDE_CODE_SESSION_ATTENDED=0` retained `CLAUDE_CODE_ENTRYPOINT=sdk-cli` while overwriting `CLAUDE_CODE_SESSION_ATTENDED=1`, proving `CLAUDE_CODE_ENTRYPOINT=sdk-cli` alone is unsafe as a print-mode predicate.
+- Explicit `-p`, `--print`, combined `-pc`, and piped non-interactive `claude` each published `CLAUDE_PID` matching the Claude process and overwrote both `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and `CLAUDE_CODE_SESSION_ATTENDED=0`, even when inheriting `cli` and `1`.
+
+Against the updated tracked `.claude/settings.json` and `bin/` scripts in an isolated throwaway primary checkout on Claude Code 2.1.333:
+
+```text
+foreign claude -p       -> lock absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (argv); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs"
+foreign piped claude    -> lock absent, rc=0, stdout=0 bytes, stderr="fm-sessionstart-run: staying inert for non-interactive Claude print-mode session (env); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs"
+FM_HEADLESS_LAUNCH=1 -p -> lock acquired, rc=0, full digest emitted (13312 bytes), stderr empty
+```
+
+Portable deterministic coverage lives in `tests/fm-session-lock-ancestry.test.sh`, `tests/fm-sessionstart-nudge.test.sh`, `tests/fm-claude-stop-autoarm.test.sh`, `tests/fm-turnend-guard.test.sh`, `tests/fm-stow-guard.test.sh`, and `tests/fm-supervision-host.test.sh`.
+
 ### Per-task endpoint reads cannot truncate the digest
 
 A per-task backend endpoint liveness read that dies mid-read inside the digest process takes every later stage with it, and a parent wrapper that banners only the runtime-bound exit stays silent about the missing sections.

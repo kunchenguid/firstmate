@@ -56,14 +56,11 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LOCK="$STATE/.lock"
 LOCK_SESSION="$STATE/.lock-session"
-mkdir -p "$STATE" 2>/dev/null || {
-  echo "error: cannot create session-lock state directory $STATE; operate read-only until resolved" >&2
-  exit 1
-}
 
 # Harness identity (FM_HARNESS_RE, ancestry walk, holder liveness, trusted
-# session id, anchor pid) is owned by the shared session-lock lib so the Claude
-# Stop auto-arm applies the exact same identity contract.
+# session id, anchor pid, foreign print-mode Claude guard) is owned by the
+# shared session-lock lib so the Claude Stop auto-arm applies the exact same
+# identity contract.
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 
@@ -77,6 +74,16 @@ if [ "${1:-}" = "status" ]; then
   esac
   exit 0
 fi
+
+if fm_claude_foreign_headless_session; then
+  echo "error: refusing session lock for non-interactive Claude print-mode session ($FM_CLAUDE_PRINT_MODE_SIGNAL); set FM_HEADLESS_LAUNCH=1 for firstmate-launched headless runs; operate read-only" >&2
+  exit 1
+fi
+
+mkdir -p "$STATE" 2>/dev/null || {
+  echo "error: cannot create session-lock state directory $STATE; operate read-only until resolved" >&2
+  exit 1
+}
 
 me=$(fm_session_lock_anchor_pid) || {
   if fm_win_boundary_applies; then
