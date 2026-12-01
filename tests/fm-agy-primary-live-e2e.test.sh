@@ -135,8 +135,9 @@ assert_contains "$OUT" "watcher-direct" \
   "live agy reply lacked the [watcher-direct] reason bin/fm-arm-pretool-check.sh --agy returns, so the PreToolUse deny is unproven"
 pass "agy primary live: PreToolUse --agy deny blocks a direct watcher command"
 
-# --- Background supervision in the interactive CLI ---------------------------
+# --- Opt-in background supervision in the interactive CLI --------------------
 rm -f "$HOME_DIR/state/.lock"
+: > "$HOME_DIR/config/agy-async"
 : > "$HOME_DIR/state/live-task.meta"
 (
   export HOME="$AGY_LOGIN_HOME" FM_HOME="$HOME_DIR" FM_POLL=1 FM_SIGNAL_GRACE=0
@@ -164,18 +165,19 @@ grep -q 'run: delivered wake' "$HOME_DIR/state/.agy-rewake.log" \
   || fail "agy $AGY_VERSION replied without a recorded background delivery"
 [ ! -s "$HOME_DIR/state/.wake-queue" ] || fail "agy $AGY_VERSION did not acknowledge the background wake"
 tmux -S "$LIVE_SOCKET" kill-server
+rm -f "$HOME_DIR/config/agy-async"
 stop_watchers
 pass "agy $AGY_VERSION live: background supervision leaves the composer idle, accepts typing, and delivers a watcher wake"
 
-# --- Synchronous fallback -----------------------------------------------------
-# An in-flight task makes supervision needed, so the turn end must park on a
-# real watcher. Once the watcher beats, a task status line wakes it, and the
-# wake must reach a follow-up turn; a short park bound keeps the run bounded.
+# --- Default synchronous Stop-hook park ---------------------------------------
+# Without config/agy-async, an in-flight task makes supervision needed, so the
+# turn end must park on a real watcher. Once the watcher beats, a task status
+# line wakes it, and the wake must reach a follow-up turn; a short park bound
+# keeps the run bounded.
 rm -f "$HOME_DIR/state/.lock" "$HOME_DIR/state/.agy-park-owner" \
   "$HOME_DIR/state/.last-watcher-beat" "$HOME_DIR/state/live-watcher-started" \
   "$HOME_DIR/state/live-task.status" "$HOME_DIR/state/.wake-queue"
 : > "$HOME_DIR/state/live-task.meta"
-: > "$HOME_DIR/config/agy-park"
 (
   i=0
   while [ "$i" -lt 240 ]; do
@@ -205,7 +207,6 @@ wait "$WAKE_PID" 2>/dev/null || true
 [ -e "$HOME_DIR/state/live-watcher-started" ] \
   || fail "Stop hook never started a real watcher with state/.last-watcher-beat in live agy run: $OUT"
 assert_contains "$OUT" "DONE" "Stop hook watcher wake did not reach a follow-up turn in live agy run"
-rm -f "$HOME_DIR/config/agy-park"
 rm -f "$HOME_DIR/state/live-task.meta" "$HOME_DIR/state/.wake-queue" "$HOME_DIR/state/live-task.status"
 stop_watchers
 pass "agy primary live: Stop hook parks on a real watcher and delivers its wake to a follow-up turn"

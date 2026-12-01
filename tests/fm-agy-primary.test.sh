@@ -463,6 +463,7 @@ write_async_fixtures() {  # <dir>
   local dir=$1
   cp "$ROOT/bin/fm-agy-rewake.sh" "$dir/bin/fm-agy-rewake.sh"
   chmod +x "$dir/bin/fm-agy-rewake.sh"
+  : > "$dir/config/agy-async"
   : > "$dir/state/task1.meta"
   cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
 #!/usr/bin/env bash
@@ -539,8 +540,7 @@ test_turnend_guard_agy_async_rewake() {
   run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 2>/dev/null </dev/null || fail "the wake arrived before the Stop hook returned"
   assert_two_async_wakes "$dir" "plain arm"
 
-  rm -f "$dir/state/sent" "$dir/state/out1" "$dir/state/release-arm"
-  : > "$dir/config/agy-park"
+  rm -f "$dir/state/sent" "$dir/state/out1" "$dir/state/release-arm" "$dir/config/agy-async"
   : > "$dir/state/release-arm"
   AGY_CHILD_CMD='
     printf "%s\n" "$$" > "$FM_HOME/state/.lock"
@@ -549,10 +549,106 @@ test_turnend_guard_agy_async_rewake() {
   '
   run_under_agy FM_HOME="$dir" FM_AGY_PARK_POLL=1 2>/dev/null </dev/null
   out1=$(cat "$dir/state/out1" 2>/dev/null || true)
-  assert_equals "continue" "$(printf '%s' "$out1" | jq -r '.decision // empty')" "an opted-out home must keep the synchronous park"
-  assert_contains "$(printf '%s' "$out1" | jq -r '.reason // empty')" "signal: state/task1.status" "the park must still deliver the wake as a follow-up turn"
-  [ ! -s "$dir/state/sent" ] || fail "an opted-out home must not use the async channel"
-  pass "fm-turnend-guard-agy: async rewake registers once, ends turns at once, delivers consecutive wakes, and honors the park opt-out"
+  assert_equals "continue" "$(printf '%s' "$out1" | jq -r '.decision // empty')" "without config/agy-async the default must keep the synchronous park"
+  assert_contains "$(printf '%s' "$out1" | jq -r '.reason // empty')" "signal: state/task1.status" "the default park must deliver the wake as a follow-up turn"
+  [ ! -s "$dir/state/sent" ] || fail "without config/agy-async the hook must not use the async channel"
+  pass "fm-turnend-guard-agy: async rewake opts in via config/agy-async, registers once, ends turns at once, and defaults to synchronous park"
+}
+
+test_turnend_guard_agy_async_rewake_delivery_retry_and_exhaustion() {
+  local dir sent attempts queue next_out decision reason
+
+  # Subcase A: transient send failures recover via bounded retries without
+  # losing the wake or invalidating the channel.
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async-retry")
+  write_async_fixtures "$dir"
+  cat > "$dir/fake-agentapi" <<SH
+#!/usr/bin/env bash
+count=\$(cat "$dir/state/send-attempts" 2>/dev/null || echo 0)
+count=\$((count + 1))
+printf '%s\n' "\$count" > "$dir/state/send-attempts"
+if [ "\$count" -lt 3 ]; then
+  exit 1
+fi
+printf '%s\n' "\$*" >> "$dir/state/sent"
+SH
+  chmod +x "$dir/fake-agentapi"
+  printf '1700000000\t1\tsignal\tstate/task1.status\tdone: retry-fixture\n' > "$dir/state/.wake-queue"
+  printf '1\n' > "$dir/state/.wake-queue.seq"
+  AGY_CHILD_CMD='
+    "$FM_HOME/bin/fm-lock.sh" > /dev/null
+    payload="{\"conversationId\":\"c-retry\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+    ANTIGRAVITY_CONVERSATION_ID=c-retry ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+    : > "$FM_HOME/state/release-arm"
+    i=0
+    while [ ! -s "$FM_HOME/state/sent" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0
+    while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+  '
+  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 FM_AGY_REWAKE_SEND_RETRIES=3 FM_AGY_REWAKE_SEND_BACKOFF=0 2>/dev/null </dev/null
+  attempts=$(cat "$dir/state/send-attempts" 2>/dev/null || echo 0)
+  assert_equals "3" "$attempts" "transient failure recovery must retry until the 3rd attempt succeeds"
+  sent=$(cat "$dir/state/sent" 2>/dev/null || true)
+  assert_contains "$sent" "firstmate watcher wake" "retried send must still deliver the watcher wake"
+  assert_contains "$sent" "signal: state/task1.status" "retried send must carry the original wake line"
+  [ -f "$dir/state/.agy-rewake-channel" ] || fail "transient recovery must keep the registered wake channel"
+  [ ! -e "$dir/state/.agy-rewake-delivery-failed" ] || fail "successful retry must not leave a delivery failure notice"
+  queue=$(cat "$dir/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "done: retry-fixture" "retried delivery must leave the durable wake queued for model drain/ack"
+
+  # Subcase B: persistent send failure exhausts retries, keeps the wake durable,
+  # appends a durable check wake, invalidates the channel, and surfaces the
+  # failure notice plus re-register path on the next Stop.
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async-exhaust")
+  write_async_fixtures "$dir"
+  cat > "$dir/fake-agentapi" <<SH
+#!/usr/bin/env bash
+count=\$(cat "$dir/state/send-attempts" 2>/dev/null || echo 0)
+count=\$((count + 1))
+printf '%s\n' "\$count" > "$dir/state/send-attempts"
+exit 1
+SH
+  chmod +x "$dir/fake-agentapi"
+  printf '1700000000\t1\tsignal\tstate/task1.status\tdone: exhaust-fixture\n' > "$dir/state/.wake-queue"
+  printf '1\n' > "$dir/state/.wake-queue.seq"
+  AGY_CHILD_CMD='
+    "$FM_HOME/bin/fm-lock.sh" > /dev/null
+    payload="{\"conversationId\":\"c-exhaust\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+    ANTIGRAVITY_CONVERSATION_ID=c-exhaust ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+    : > "$FM_HOME/state/release-arm"
+    i=0
+    while [ ! -e "$FM_HOME/state/.agy-rewake-delivery-failed" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0
+    while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+    [ ! -e "$FM_HOME/state/.agy-rewake-channel" ] || exit 21
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/next-stop"
+    ANTIGRAVITY_CONVERSATION_ID=c-exhaust ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+  '
+  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 FM_AGY_REWAKE_SEND_RETRIES=3 FM_AGY_REWAKE_SEND_BACKOFF=0 2>/dev/null </dev/null \
+    || fail "exhausted delivery did not invalidate state/.agy-rewake-channel"
+  attempts=$(cat "$dir/state/send-attempts" 2>/dev/null || echo 0)
+  assert_equals "3" "$attempts" "exhausted delivery must attempt all bounded retries"
+  [ ! -e "$dir/state/.agy-rewake.pid" ] || fail "exhausted rewaker must clean up its pidfile"
+  queue=$(cat "$dir/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "done: exhaust-fixture" "exhausted delivery must keep the original wake durable in state/.wake-queue"
+  assert_contains "$queue" "agy-rewake-delivery" "exhausted delivery must append a durable check wake so drain/restart surfaces it"
+  next_out=$(cat "$dir/state/next-stop" 2>/dev/null || true)
+  decision=$(printf '%s' "$next_out" | jq -r '.decision // empty' 2>/dev/null)
+  reason=$(printf '%s' "$next_out" | jq -r '.reason // empty' 2>/dev/null)
+  assert_equals "continue" "$decision" "next Stop after exhausted delivery must continue to re-register and surface the failure"
+  assert_contains "$reason" "[supervision-register]" "next Stop must request channel re-registration"
+  assert_contains "$reason" "background wake delivery failed" "next Stop must surface the delivery failure notice visibly"
+  assert_contains "$reason" "bin/fm-agy-rewake.sh register" "next Stop must name the re-register command"
+  assert_contains "$reason" "bin/fm-wake-drain.sh" "next Stop must direct draining the undelivered wake"
+  [ ! -e "$dir/state/.agy-rewake-delivery-failed" ] || fail "the one-shot delivery failure notice must clear once surfaced"
+  [ -f "$dir/state/.agy-rewake-channel" ] || fail "re-registration after exhausted delivery must recreate the channel"
+
+  pass "fm-turnend-guard-agy: async rewake retries transient send failures and surfaces exhausted failures with re-register recovery"
 }
 
 # Host mode: the detached rewaker runs the supervision host outside agy's
@@ -751,9 +847,15 @@ test_session_lock_agy_ancestry_and_supervision_model() {
   assert_contains "$block" "bin/fm-turnend-guard-agy.sh" \
     "fm-supervision-instructions.sh --harness agy must reference bin/fm-turnend-guard-agy.sh"
 
-  repair=$("$ROOT/bin/fm-supervision-instructions.sh" --harness agy --repair-line 2>/dev/null || true)
+  repair=$(FM_HOME="$dir" "$ROOT/bin/fm-supervision-instructions.sh" --harness agy --repair-line 2>/dev/null || true)
+  assert_contains "$repair" "Stop-hook park" \
+    "fm-supervision-instructions.sh --harness agy --repair-line must mention Stop-hook park by default"
+
+  : > "$dir/config/agy-async"
+  repair=$(FM_HOME="$dir" "$ROOT/bin/fm-supervision-instructions.sh" --harness agy --repair-line 2>/dev/null || true)
   assert_contains "$repair" "Stop hook" \
-    "fm-supervision-instructions.sh --harness agy --repair-line must mention the Stop hook"
+    "fm-supervision-instructions.sh --harness agy --repair-line must mention the Stop hook when config/agy-async is set"
+  rm -f "$dir/config/agy-async"
 
   pass "session-lock & supervision model: agy ancestry, autoarm model, and supervision instructions verified"
 }
@@ -769,6 +871,7 @@ fm_test_run \
   test_turnend_guard_agy_loop_ceiling \
   test_turnend_guard_agy_supersession \
   test_turnend_guard_agy_async_rewake \
+  test_turnend_guard_agy_async_rewake_delivery_retry_and_exhaustion \
   test_turnend_guard_agy_async_rewake_host_mode \
   test_turnend_guard_agy_bounded_repair_nag \
   test_arm_pretool_check_agy \

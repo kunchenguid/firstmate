@@ -24,7 +24,7 @@ Do not infer this guard's scope, loop safety, or compatibility tradeoffs for tho
 | How each harness blocks or follows up | [Harness integrations](#harness-integrations) |
 | Claude's Stop auto-arm cooperation, block budget, and fail-open | [Claude cooperative mode](#claude-cooperative-mode) |
 | Cursor's parked hook | [Cursor park](#cursor-park) |
-| Antigravity's background supervision | [Antigravity park](#antigravity-park) |
+| Antigravity's parked hook and opt-in background supervision | [Antigravity park](#antigravity-park) |
 | Known gaps | [Compatibility limits](#compatibility-limits) |
 | Tests and live evidence | [Regression coverage](#regression-coverage) |
 
@@ -270,7 +270,7 @@ Each enabled primary harness adapts its own turn-end mechanism to the shared gua
 | omp | `session_stop` in `.omp/extensions/fm-primary-turnend-guard.ts` | Blocking hook that compels one continuation |
 | Cursor | `stop` hook in `.cursor/hooks.json` | Cannot block, so it parks and returns at most one follow-up |
 | Grok | `Stop` hook in `.grok/hooks/fm-primary-turnend-guard.json` | Native blocking, or one legacy `grok --resume` fallback |
-| Antigravity | `Stop` hook in `.agents/hooks.json` | [Detached rewaker with a synchronous fallback](#antigravity-park) |
+| Antigravity | `Stop` hook in `.agents/hooks.json` | [Synchronous Stop-hook park by default, with an opt-in detached rewaker](#antigravity-park) |
 
 The registrations in detail:
 
@@ -563,13 +563,13 @@ Baton invalidation and the `preCompact` surface remain deferred.
 ### Antigravity park
 
 Antigravity runs Stop hooks synchronously.
-`bin/fm-turnend-guard-agy.sh` can therefore return promptly only by handing watcher ownership to a separate process.
-`bin/fm-agy-rewake.sh` owns that handoff and sends a wake to the same conversation through Antigravity's local agent API.
-Because only tool commands receive the API credentials, channel registration requires one tool command in the lock-owning conversation.
-The channel file under `state/` is mode 0600.
-The rewaker gives up `state/.agy-rewake.pid` before it sends a wake, so the handling turn's Stop hook always starts the next cycle.
+By default, `bin/fm-turnend-guard-agy.sh` parks the Stop hook on a tracked child (`bin/fm-watch-arm.sh`, or `bin/fm-supervision-host.sh park` on a home that runs the supervision host) under the 28800s hook timeout, following the [Cursor park](#cursor-park).
+When a home opts in with `config/agy-async` (see [`docs/configuration.md`](configuration.md#harness-restrictions-and-credentials)), `bin/fm-turnend-guard-agy.sh` returns promptly by handing watcher ownership to `bin/fm-agy-rewake.sh`, which delivers actionable wakes back into the same conversation through Antigravity's local agent API.
+Because only tool commands receive the API credentials, channel registration requires one tool command in the lock-owning conversation, stored under `state/` with mode 0600.
+The rewaker gives up `state/.agy-rewake.pid` before each send attempt so the handling turn's Stop hook starts the next cycle immediately on success.
+Failed or timed-out sends retry with bounded backoff while keeping the wake durable in `state/.wake-queue`; if retries are exhausted while the session is still owned, the rewaker queues a durable `agy-rewake-delivery` check wake, records a one-shot notice for the next Stop hook, and clears the channel and ask marker so the next turn end re-prompts registration with the failure visible.
 In a home that runs the supervision host, the detached host has no agy process ancestry, so the rewaker hands it the lock owner pid and identity the Stop hook verified; `fm_session_lock_agy_delegate` in `bin/fm-session-lock-lib.sh` accepts only that exact live agy owner.
-The Stop hook's header owns its lock checks, turn bounds, and synchronous fallback.
+The Stop hook's header owns its lock checks, turn bounds, and synchronous park behavior.
 See the [Antigravity supervision protocol](supervision-protocols/agy.md) for handling the next turn.
 
 ### Adapter failures in the pull guard

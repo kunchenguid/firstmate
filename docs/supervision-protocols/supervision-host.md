@@ -1,7 +1,7 @@
 Supervision host: on for this home (`config/supervision-host-off` turns it off; [`supervision-host.md`](../supervision-host.md) owns the design).
 {claude} The Stop hook runs the supervision host in the arm's place, and everything above still holds with these additions:
 {cursor} The `stop` hook park runs the supervision host in the arm's place, and everything above still holds with these additions:
-{agy} Background supervision runs the supervision host in the arm's place, and everything above still holds with these additions:
+{agy} The Stop hook runs the supervision host in the arm's place, and everything above still holds with these additions:
 {opencode} The OpenCode TUI plugin runs the supervision host in the arm's place, and everything above still holds with these additions:
 {omp} The omp watch extension runs the supervision host in the arm's place, and everything above still holds with these additions:
 {grok} Your tracked background arm above runs the supervision host (`bin/fm-supervision-host.sh park`) in the plain arm's place, and everything above still holds with these additions:

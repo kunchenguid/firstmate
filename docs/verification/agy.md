@@ -165,14 +165,14 @@ Session lock verification recognizes `agy` process ancestry via `bin/fm-session-
 ## Interactive background supervision
 
 On 2026-11-30, `agy --version` printed `1.5.20` on macOS.
-In tmux, `agy --dangerously-skip-permissions` ran against a throwaway home with one registered custom check and an empty fleet.
+In tmux, `agy --dangerously-skip-permissions` ran against a throwaway home opted in with `config/agy-async`, one registered custom check, and an empty fleet.
 Running `bin/fm-agy-rewake.sh register` in the registration turn enabled the wake channel, and the CLI returned to the `? for shortcuts` idle footer with the watcher still running.
 A new message received a reply in 4 seconds.
 A custom-check event woke the conversation, which ran `bin/fm-wake-drain.sh` and its generated acknowledgement before the next background cycle started.
 Closing agy stopped the rewaker and its watcher arm.
 A separate direct `agy agentapi send-message` probe without the tool-provided credential returned `rpc error: code = Unauthenticated desc = unauthenticated: missing CSRF token`.
 
-Refresh the interactive path, including the synchronous fallback, with this prompt-submitting guard:
+Refresh both the default synchronous park and the opt-in interactive background path with this prompt-submitting guard:
 
 ```sh
 FM_AGY_PRIMARY_LIVE_E2E=1 bin/fm-test-run.sh tests/fm-agy-primary-live-e2e.test.sh

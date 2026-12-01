@@ -55,4 +55,4 @@ agy 1.4.9 reads every top-level key as a named hook spec (firstmate ships one, `
 A PreToolUse handler that prints nothing allows the call, while a printed object without a `decision` denies it, so the seatbelts print only on deny.
 SessionStart executes `bin/fm-sessionstart-agy.sh` to inject the session-start digest into model context.
 PreToolUse invokes `bin/fm-arm-pretool-check.sh --agy`, `bin/fm-cd-pretool-check.sh --agy`, and `bin/fm-subagent-pretool-check.sh --agy`.
-Stop executes `bin/fm-turnend-guard-agy.sh`; see `../../../../../docs/supervision-protocols/agy.md` for the background wake channel and synchronous fallback.
+Stop executes `bin/fm-turnend-guard-agy.sh`; see `../../../../../docs/supervision-protocols/agy.md` for the default synchronous park and opt-in background wake channel.

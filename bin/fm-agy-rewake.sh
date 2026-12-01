@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Antigravity (agy) asynchronous supervision rewake for a primary session.
 #
-# Antigravity runs every hook synchronously, so the original Stop-parked design
+# Antigravity runs every hook synchronously, so the default Stop-parked design
 # (bin/fm-turnend-guard-agy.sh holding the turn boundary open on a watcher
 # cycle) keeps the CLI showing "Working" and queues every captain message until
-# the park ends. This helper moves the watcher cycle out of the turn instead,
-# the way Claude's asyncRewake hook does: the Stop hook returns at once, a
-# detached rewaker owns one home-scoped watcher cycle, and an actionable close
-# is delivered back into the same conversation through Antigravity's own
-# `agentapi send-message` channel, which wakes an idle session.
+# the park ends. When a home opts in with config/agy-async, this helper moves
+# the watcher cycle out of the turn instead, the way Claude's asyncRewake hook
+# does: the Stop hook returns at once, a detached rewaker owns one home-scoped
+# watcher cycle, and an actionable close is delivered back into the same
+# conversation through Antigravity's own `agentapi send-message` channel, which
+# wakes an idle session.
 #
 # Usage:
 #   fm-agy-rewake.sh register
@@ -27,14 +28,23 @@
 #       Internal: the detached rewaker loop started by ensure.
 #
 # The rewaker stands down, stopping only its own tracked arm child, as soon as
-# the recorded lock owner changes or dies, away mode starts, the supervision
-# need vanishes, the channel moves to another conversation, or a newer rewaker
-# claims state/.agy-rewake.pid. It releases that pidfile before delivering its
-# one wake and then exits, so the handling turn's Stop starts the next cycle,
-# exactly like the parked design. In host mode the supervision host receives
-# the verified lock owner (fm_session_lock_agy_delegate), because this detached
-# rewaker runs outside agy's process ancestry.
-# Opt out per home with config/agy-park to keep the synchronous park.
+# the recorded lock owner changes or dies, away mode starts, config/agy-async is
+# removed, the supervision need vanishes, the channel moves to another
+# conversation, or a newer rewaker claims state/.agy-rewake.pid. It releases
+# that pidfile before each send attempt so a handling turn's Stop hook can start
+# the next cycle immediately on success. Failed or timed-out sends retry up to
+# FM_AGY_REWAKE_SEND_RETRIES times (default 3) with linear backoff
+# (FM_AGY_REWAKE_SEND_BACKOFF * attempt seconds, default 2s; send timeout
+# FM_AGY_REWAKE_SEND_TIMEOUT, default 15s) while leaving state/.wake-queue
+# untouched. If retries are exhausted while the session is still owned, it
+# appends a durable `check` wake (`agy-rewake-delivery`), writes a one-shot
+# notice in state/.agy-rewake-delivery-failed for the next Stop hook, and clears
+# the channel and ask marker so the next Stop prompts re-registration. In host
+# mode the supervision host receives the verified lock owner
+# (fm_session_lock_agy_delegate), because this detached rewaker runs outside
+# agy's process ancestry.
+# Opt in per home with config/agy-async; without it the Stop hook keeps the
+# synchronous park.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,9 +56,16 @@ GRACE=${FM_GUARD_GRACE:-300}
 WATCH="$SCRIPT_DIR/fm-watch.sh"
 CHANNEL="$STATE/.agy-rewake-channel"
 PIDFILE="$STATE/.agy-rewake.pid"
+FAILED_NOTICE="$STATE/.agy-rewake-delivery-failed"
 LOG="$STATE/.agy-rewake.log"
 POLL=${FM_AGY_REWAKE_POLL:-2}
 case "$POLL" in ''|*[!0-9]*|0) POLL=2 ;; esac
+SEND_TIMEOUT=${FM_AGY_REWAKE_SEND_TIMEOUT:-15}
+case "$SEND_TIMEOUT" in ''|*[!0-9]*|0) SEND_TIMEOUT=15 ;; esac
+SEND_RETRIES=${FM_AGY_REWAKE_SEND_RETRIES:-3}
+case "$SEND_RETRIES" in ''|*[!0-9]*|0) SEND_RETRIES=3 ;; esac
+SEND_BACKOFF=${FM_AGY_REWAKE_SEND_BACKOFF:-2}
+case "$SEND_BACKOFF" in ''|*[!0-9]*) SEND_BACKOFF=2 ;; esac
 
 # shellcheck source=bin/fm-supervision-lib.sh
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
@@ -114,7 +131,7 @@ cmd_register() {
   } >"$tmp" || { rm -f "$tmp"; return 1; }
   chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$CHANNEL" || { rm -f "$tmp"; return 1; }
-  rm -f "$STATE/.agy-rewake-asked" 2>/dev/null || true
+  rm -f "$STATE/.agy-rewake-asked" "$FAILED_NOTICE" 2>/dev/null || true
   log "registered local wake channel"
   echo "agy rewake: registered - end your turn now; supervision continues in the background"
 }
@@ -133,10 +150,10 @@ channel_matches() {  # <conversation-id>
 rewaker_running() {  # <lock-pid> <conversation-id>
   local pid lpid conv
   [ -f "$PIDFILE" ] || return 1
-  read -r pid lpid conv <"$PIDFILE" 2>/dev/null || return 1
+  { read -r pid lpid conv <"$PIDFILE"; } 2>/dev/null || return 1
   [ "$lpid" = "$1" ] && [ "$conv" = "$2" ] || return 1
   fm_pid_alive "$pid" || return 1
-  ps -o command= -p "$pid" 2>/dev/null | grep -q 'fm-agy-rewake.sh run' || return 1
+  ps -o args= -p "$pid" 2>/dev/null | grep -q 'fm-agy-rewake.sh run' || return 1
 }
 
 cmd_ensure() {
@@ -164,27 +181,45 @@ RUN_LOCK_IDENTITY=
 RUN_CONV=
 ARM_PID=
 ARM_OUT=
+DELIVER_LAST_RC=0
+DELIVER_ATTEMPTS=0
 
 session_still_ours() {
   [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ] || return 1
   fm_session_pid_alive "$RUN_LOCK_PID" || return 1
   [ "$(fm_session_pid_identity "$RUN_LOCK_PID" 2>/dev/null)" = "$RUN_LOCK_IDENTITY" ] || return 1
   [ ! -e "$STATE/.afk" ] || return 1
-  [ ! -e "$CONFIG/agy-park" ] || return 1
+  [ -e "$CONFIG/agy-async" ] || return 1
   [ "$(channel_get conversation 2>/dev/null)" = "$RUN_CONV" ] || return 1
   fm_supervision_needed "$STATE" "$GRACE" || return 1
 }
 
+claim_pidfile() {
+  local tmp
+  tmp=$(umask 077; mktemp "$STATE/.agy-rewake.pid.XXXXXX") || return 1
+  printf '%s %s %s\n' "$$" "$RUN_LOCK_PID" "$RUN_CONV" >"$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
+  mv -f "$tmp" "$PIDFILE" || { rm -f "$tmp" 2>/dev/null; return 1; }
+}
+
+other_rewaker_running() {
+  local pid
+  [ -f "$PIDFILE" ] || return 1
+  { read -r pid _ _ <"$PIDFILE"; } 2>/dev/null || return 1
+  [ -n "$pid" ] && [ "$pid" != "$$" ] || return 1
+  fm_pid_alive "$pid" || return 1
+  ps -o args= -p "$pid" 2>/dev/null | grep -q 'fm-agy-rewake.sh run'
+}
+
 still_ours() {
   local pid
-  read -r pid _ _ <"$PIDFILE" 2>/dev/null || return 1
+  { read -r pid _ _ <"$PIDFILE"; } 2>/dev/null || return 1
   [ "$pid" = "$$" ] || return 1
   session_still_ours
 }
 
 release_pidfile() {
   local pid
-  read -r pid _ _ <"$PIDFILE" 2>/dev/null || return 0
+  { read -r pid _ _ <"$PIDFILE"; } 2>/dev/null || return 0
   [ "$pid" != "$$" ] || rm -f "$PIDFILE" 2>/dev/null
   :
 }
@@ -195,19 +230,68 @@ run_cleanup() {
   release_pidfile
 }
 
+record_delivery_failure() {  # <last-rc> <attempts>
+  local last_rc=$1 attempts=$2 notice tmp
+  session_still_ours || return 0
+  other_rewaker_running && return 0
+  notice="background wake delivery failed after $attempts attempts (last exit $last_rc); wake channel cleared so the next turn re-registers; see state/.agy-rewake.log"
+  log "run: wake delivery exhausted ($attempts attempts, last rc=$last_rc) pid=$$; channel cleared and failure recorded"
+  # Leave existing wake-queue rows untouched and append a durable check wake so
+  # bin/fm-wake-drain.sh (and session restart) always surface the delivery loss.
+  fm_wake_append check agy-rewake-delivery "$notice" >/dev/null 2>&1 || true
+  tmp=$(umask 077; mktemp "$STATE/.agy-rewake-delivery-failed.XXXXXX" 2>/dev/null) || tmp=
+  if [ -n "$tmp" ]; then
+    if printf '%s\n' "$notice" >"$tmp" 2>/dev/null; then
+      mv -f "$tmp" "$FAILED_NOTICE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+    else
+      rm -f "$tmp" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$CHANNEL" "$STATE/.agy-rewake-asked" 2>/dev/null || true
+}
+
 deliver() {  # <text>
-  local addr token exe
-  addr=$(channel_get address) || return 1
-  token=$(channel_get token) || return 1
-  exe=$(channel_get exe) || return 1
-  still_ours || return 1
-  release_pidfile
-  ANTIGRAVITY_LS_ADDRESS=$addr ANTIGRAVITY_CSRF_TOKEN=$token ANTIGRAVITY_CONVERSATION_ID=$RUN_CONV \
-    fm_run_timed 15 "$exe" agentapi send-message --title="firstmate watcher wake" "$RUN_CONV" "$1" >/dev/null 2>&1
+  local text=$1 addr token exe attempt=0 rc=0 delay
+  DELIVER_LAST_RC=0
+  DELIVER_ATTEMPTS=0
+  while [ "$attempt" -lt "$SEND_RETRIES" ]; do
+    attempt=$((attempt + 1))
+    DELIVER_ATTEMPTS=$attempt
+    if [ "$attempt" -eq 1 ]; then
+      still_ours || { DELIVER_LAST_RC=1; return 1; }
+    else
+      session_still_ours || { DELIVER_LAST_RC=1; return 1; }
+      other_rewaker_running && { DELIVER_LAST_RC=1; return 1; }
+    fi
+    addr=$(channel_get address 2>/dev/null) || { DELIVER_LAST_RC=1; return 1; }
+    token=$(channel_get token 2>/dev/null) || { DELIVER_LAST_RC=1; return 1; }
+    exe=$(channel_get exe 2>/dev/null) || { DELIVER_LAST_RC=1; return 1; }
+    [ -x "$exe" ] || { DELIVER_LAST_RC=1; return 1; }
+    release_pidfile
+    rc=0
+    ANTIGRAVITY_LS_ADDRESS=$addr ANTIGRAVITY_CSRF_TOKEN=$token ANTIGRAVITY_CONVERSATION_ID=$RUN_CONV \
+      fm_run_timed "$SEND_TIMEOUT" "$exe" agentapi send-message --title="firstmate watcher wake" "$RUN_CONV" "$text" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      rm -f "$FAILED_NOTICE" 2>/dev/null || true
+      return 0
+    fi
+    DELIVER_LAST_RC=$rc
+    log "run: wake delivery attempt $attempt/$SEND_RETRIES failed (rc=$rc) pid=$$"
+    if [ "$attempt" -lt "$SEND_RETRIES" ]; then
+      session_still_ours || return 1
+      other_rewaker_running && return 1
+      claim_pidfile || return 1
+      delay=$((SEND_BACKOFF * attempt))
+      if [ "$delay" -gt 0 ]; then
+        sleep "$delay"
+      fi
+    fi
+  done
+  return 1
 }
 
 cmd_run() {
-  local actionable_re out wake fails=0 host_mode=0 rc tmp
+  local actionable_re out wake fails=0 host_mode=0 rc
   RUN_LOCK_PID=${1:-}
   RUN_CONV=${2:-}
   valid_id "$RUN_CONV" || exit 2
@@ -216,9 +300,7 @@ cmd_run() {
   [ -n "$RUN_LOCK_IDENTITY" ] || exit 2
   trap run_cleanup EXIT
   trap 'exit 0' HUP INT TERM
-  tmp=$(umask 077; mktemp "$STATE/.agy-rewake.pid.XXXXXX") || exit 1
-  printf '%s %s %s\n' "$$" "$RUN_LOCK_PID" "$RUN_CONV" >"$tmp"
-  mv -f "$tmp" "$PIDFILE" || exit 1
+  claim_pidfile || exit 1
   log "run: started pid=$$ lock_pid=$RUN_LOCK_PID"
 
   actionable_re='^(signal:|stale:|check:|heartbeat($|:))'
@@ -265,10 +347,7 @@ $wake
 Run bin/fm-wake-drain.sh first, handle the wake, then run its exact WAKE_ACK_REQUIRED --ack-through command. Until that post-handling acknowledgement, interruption leaves the wake durable for idempotent re-handling. The Stop hook owns watcher continuity: when the handling turn ends, the next cycle starts automatically in the background - do NOT run bin/fm-watch-arm.sh after an ordinary wake."; then
         log "run: delivered wake pid=$$"
       else
-        # The wake stays durable in the queue; force re-registration so the
-        # next turn end rebuilds a working channel.
-        log "run: wake delivery failed pid=$$; channel cleared"
-        if session_still_ours; then rm -f "$CHANNEL" 2>/dev/null; fi
+        record_delivery_failure "$DELIVER_LAST_RC" "$DELIVER_ATTEMPTS"
       fi
       exit 0
     fi
@@ -284,7 +363,11 @@ Run bin/fm-wake-drain.sh first, handle the wake, then run its exact WAKE_ACK_REQ
     fails=$((fails + 1))
     log "run: arm closed without a wake (rc=$rc, failure $fails): $(printf '%s' "$out" | tail -1)"
     if [ "$fails" -ge 3 ]; then
-      deliver "firstmate turn-end-guard - background supervision could not establish a live watcher after 3 attempts (last: $(printf '%s' "$out" | tail -1)). Inspect the watcher startup path with bin/fm-watch-arm.sh output and docs/turnend-guard.md; the next turn end retries automatically." || true
+      if deliver "firstmate turn-end-guard - background supervision could not establish a live watcher after 3 attempts (last: $(printf '%s' "$out" | tail -1)). Inspect the watcher startup path with bin/fm-watch-arm.sh output and docs/turnend-guard.md; the next turn end retries automatically."; then
+        log "run: delivered arm-failure notice pid=$$"
+      else
+        record_delivery_failure "$DELIVER_LAST_RC" "$DELIVER_ATTEMPTS"
+      fi
       exit 0
     fi
     sleep 5
