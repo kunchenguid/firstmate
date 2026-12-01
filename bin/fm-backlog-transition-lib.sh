@@ -423,7 +423,7 @@ fm_backlog_row_list() {  # <resolved-data-dir> [flag...]
 }
 
 fm_backlog_row_probe() {  # <data-dir> <id>
-  local data authorized_data=$1 id=$2 out state held blocked hold_kind command_status source_status
+  local data authorized_data=$1 id=$2 out state held blocked hold_kind hold_reason command_status source_status
   if ! data=$(fm_backlog_data_absolute "$1"); then
     FM_BACKLOG_ROW_RESULT=error
     FM_BACKLOG_ROW_STATE=
@@ -433,6 +433,7 @@ fm_backlog_row_probe() {  # <data-dir> <id>
   FM_BACKLOG_ROW_RESULT=error
   FM_BACKLOG_ROW_STATE=
   FM_BACKLOG_ROW_HOLD_KIND=
+  FM_BACKLOG_ROW_HOLD_REASON=
   FM_BACKLOG_ROW_ERROR=
   fm_backlog_source_present "$data" "$authorized_data"
   source_status=$?
@@ -461,6 +462,16 @@ fm_backlog_row_probe() {  # <data-dir> <id>
   state=$(printf '%s\n' "$out" | sed -n 's/^  state: *//p' | head -1)
   held=$(printf '%s\n' "$out" | sed -n 's/^  held: *//p' | head -1)
   blocked=$(printf '%s\n' "$out" | sed -n 's/^  blocked: *//p' | head -1)
+  hold_reason=$(printf '%s\n' "$out" | sed -n 's/^  hold_reason: *//p' | head -1)
+  case "$hold_reason" in
+    *fm-hold-v1:*)
+      # Decode the same stored captain-hold representation as other readers.
+      # shellcheck source=bin/fm-hold-reason-lib.sh disable=SC1091
+      . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-hold-reason-lib.sh"
+      hold_reason=$(printf '%s\n' "$out" | fm_hold_reason_decode_stream toon | sed -n 's/^  hold_reason: *//p' | head -1)
+      ;;
+  esac
+  FM_BACKLOG_ROW_HOLD_REASON=$hold_reason
   hold_kind=$(printf '%s\n' "$out" | sed -n 's/^  hold_kind: *//p' | head -1)
   if [ -z "$state" ]; then
     FM_BACKLOG_ROW_ERROR="tasks-axi show $id returned no state"
@@ -806,6 +817,21 @@ fm_backlog_row_dispatchable() {
   esac
 }
 
+fm_backlog_dispatch_error() {  # <id> <row>
+  local id=$1 row=$2
+  case "$row" in
+    *\ yes\ *)
+      FM_BACKLOG_TRANSITION_ERROR="backlog item $id is held (kind: ${FM_BACKLOG_ROW_HOLD_KIND:-unknown}, reason: ${FM_BACKLOG_ROW_HOLD_REASON:-unknown})"
+      if [ "${FM_BACKLOG_ROW_HOLD_KIND:-}" = captain ]; then
+        FM_BACKLOG_TRANSITION_ERROR="$FM_BACKLOG_TRANSITION_ERROR; after the captain decides, run bin/fm-captain-hold.sh answer $id --decision-file <path> --release"
+      else
+        FM_BACKLOG_TRANSITION_ERROR="$FM_BACKLOG_TRANSITION_ERROR; when the hold is resolved, run bin/fm-tasks-axi.sh unhold $id"
+      fi
+      ;;
+    *) FM_BACKLOG_TRANSITION_ERROR="backlog item $id is not dispatchable in state $row" ;;
+  esac
+}
+
 fm_backlog_dispatch_transition() {
   local meta=$1 data=$2 id=$3 state=$4 row row_status
   fm_backlog_record_present "$meta" "task record" "$state" || return 1
@@ -821,7 +847,7 @@ fm_backlog_dispatch_transition() {
   fi
   row=$FM_BACKLOG_ROW_STATE
   if ! fm_backlog_row_dispatchable "$row"; then
-    FM_BACKLOG_TRANSITION_ERROR="backlog item $id is not dispatchable in state $row"
+    fm_backlog_dispatch_error "$id" "$row"
     return 1
   fi
   case "$row" in
