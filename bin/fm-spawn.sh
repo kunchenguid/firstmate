@@ -1511,6 +1511,12 @@ spawn_remote_secondmate() {
     echo "error: a remote secondmate runs only on the herdr or rex backend, not '$backend'" >&2
     return 1
   fi
+  if [ "$harness" = agy ] && [ "$backend" = rex ]; then
+    fm_lock_release "$registry_lock" || true
+    fm_lock_release "$SPAWN_TASK_LOCK" || true
+    echo "error: a remote agy secondmate requires the herdr backend, not rex" >&2
+    return 1
+  fi
   # Gate the host before anything is published or transferred, so a host that
   # cannot hold a durable endpoint refuses here rather than half-way
   # through a launch. This is also the readiness gate every liveness relaunch

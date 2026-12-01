@@ -264,6 +264,8 @@ cmd_launch() {
   # readiness owner for whichever backend the parent selected.
   fm_backend_capable "$selected_backend" remote-secondmate \
     || die "a remote secondmate runs only on the herdr or rex backend, not '$selected_backend'"
+  [ "$harness" != agy ] || [ "$selected_backend" != rex ] \
+    || die "a remote agy secondmate requires the herdr backend, not rex"
   mkdir -p "$CONTROL_STATE" "$CONTROL_DATA"
   meta=$(meta_path "$id")
   if [ -f "$meta" ]; then
@@ -350,6 +352,8 @@ cmd_relaunch() {
     "$SCRIPT_DIR/fm-harness.sh" validate-native-effort "$harness" "$model" "$effort" || return 1
   fi
   remote_endpoint_require "$id"
+  [ "$harness" != agy ] || [ "$REMOTE_ENDPOINT_BACKEND" != rex ] \
+    || die "a remote agy secondmate requires the herdr backend, not rex"
   [ "$model" != - ] || model=default
   [ "$effort" != - ] || effort=default
   control_args=("$id" relaunch --harness "$harness" --model "$model" --effort "$effort")

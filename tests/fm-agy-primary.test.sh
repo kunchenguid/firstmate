@@ -455,11 +455,20 @@ test_turnend_guard_agy_supersession() {
   pass "fm-turnend-guard-agy: superseded park owner returns {}"
 }
 
+# Asserts <out> is the Stop hook's continue form carrying the task-inbox
+# handling instruction for <inbox>.
+assert_inbox_continue() {  # <out> <inbox> <message>
+  printf '%s' "$1" | jq -e --arg inbox "$2" \
+    '.decision == "continue" and (.reason | startswith("firstmate task inbox") and contains($inbox) and contains("handled/"))' \
+    >/dev/null || fail "$3 (got: $1)"
+}
+
 test_turnend_guard_agy_yields_on_pending_task_inbox() {
   local dir inbox payload out park_pid waited arm_pid
   payload='{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
 
-  # Pre-park: an already pending *.msg in FM_TASK_INBOX yields {} immediately without arming.
+  # Pre-park: an already pending *.msg in FM_TASK_INBOX continues the turn with
+  # the inbox instruction immediately, without arming.
   dir=$(make_primary_dir "$TMP_ROOT/stop-inbox-pre")
   inbox="$dir/state/parent-route/sm1.inbox"
   mkdir -p "$inbox/handled"
@@ -467,7 +476,7 @@ test_turnend_guard_agy_yields_on_pending_task_inbox() {
   printf 'schema=fm-task-inbox.v1\n--\nhello\n' > "$inbox/001.msg"
   write_arm_fixture "$dir" actionable
   out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
-  assert_equals "{}" "$out" "a pending task-inbox record before parking must return {}"
+  assert_inbox_continue "$out" "$inbox" "a pending task-inbox record before parking must continue with the inbox instruction"
   [ ! -e "$dir/state/arm-ran" ] || fail "a pending task-inbox record before parking must not start an arm"
 
   # Handled records and dot-files never suppress parking.
@@ -482,7 +491,8 @@ test_turnend_guard_agy_yields_on_pending_task_inbox() {
   assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" \
     "handled records and dot-files must not suppress parking"
 
-  # Mid-park arrival: a *.msg landing while parked stops the arm child and yields {}.
+  # Mid-park arrival: a *.msg landing while parked stops the arm child and
+  # continues with the inbox instruction.
   dir=$(make_primary_dir "$TMP_ROOT/stop-inbox-mid")
   inbox="$dir/state/parent-route/sm1.inbox"
   mkdir -p "$inbox/handled"
@@ -500,9 +510,9 @@ test_turnend_guard_agy_yields_on_pending_task_inbox() {
   printf 'schema=fm-task-inbox.v1\n--\nsteer while parked\n' > "$inbox/002.msg"
   wait "$park_pid" 2>/dev/null || true
   out=$(cat "$dir/state/park-out" 2>/dev/null || true)
-  assert_equals "{}" "$out" "a task-inbox record arriving mid-park must yield {}"
+  assert_inbox_continue "$out" "$inbox" "a task-inbox record arriving mid-park must continue with the inbox instruction"
   ! kill -0 "$arm_pid" 2>/dev/null || fail "yielding for a task-inbox record must stop the arm child"
-  pass "fm-turnend-guard-agy: yields {} on pending FM_TASK_INBOX records before and during park"
+  pass "fm-turnend-guard-agy: continues with the inbox instruction on pending FM_TASK_INBOX records before and during park"
 }
 
 test_turnend_guard_agy_inbox_yield_is_once_per_record() {
@@ -516,7 +526,7 @@ test_turnend_guard_agy_inbox_yield_is_once_per_record() {
 
   printf 'schema=fm-task-inbox.v1\n--\nunacknowledged\n' > "$inbox/001.msg"
   out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
-  assert_equals "{}" "$out" "a new task-inbox record must yield {} once"
+  assert_inbox_continue "$out" "$inbox" "a new task-inbox record must continue with the inbox instruction once"
   [ ! -e "$dir/state/arm-ran" ] || fail "the first yield for a record must not start an arm"
 
   out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
@@ -527,7 +537,7 @@ test_turnend_guard_agy_inbox_yield_is_once_per_record() {
 
   printf 'schema=fm-task-inbox.v1\n--\nlater steer\n' > "$inbox/002.msg"
   out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
-  assert_equals "{}" "$out" "a record arriving after an earlier yield must still yield {} once"
+  assert_inbox_continue "$out" "$inbox" "a record arriving after an earlier yield must still continue once"
   [ ! -e "$dir/state/arm-ran" ] || fail "the yield for a later record must not start an arm"
 
   out=$(FM_TASK_INBOX="$inbox" run_agy_stop "$dir" "$payload")
@@ -540,7 +550,7 @@ test_turnend_guard_agy_inbox_yield_is_once_per_record() {
   assert_equals "continue" "$(printf '%s' "$out" | jq -r '.decision // empty')" \
     "an empty inbox must park normally"
   [ ! -e "$dir/state/.agy-inbox-yielded" ] || fail "handled records must be pruned from the yield marker"
-  pass "fm-turnend-guard-agy: each pending FM_TASK_INBOX record yields at most once"
+  pass "fm-turnend-guard-agy: each pending FM_TASK_INBOX record is surfaced at most once"
 }
 
 test_turnend_guard_agy_bounded_repair_nag() {

@@ -113,12 +113,18 @@ fi
 # A secondmate (local or remote) receives routed parent steers through
 # FM_TASK_INBOX plus a terminal doorbell. While agy awaits this synchronous
 # Stop hook it treats the turn as still working and queues typed input behind
-# the hook, so yielding with {} when a new unhandled *.msg lands in
-# FM_TASK_INBOX lets agy dequeue and handle the routed steer immediately
-# instead of holding it until a crewmate or check wakes the watcher. Each
-# record yields at most once: state/.agy-inbox-yielded lists the pending
-# records already yielded for, so a record left unacknowledged never keeps
-# the park from running.
+# the hook, so when a new unhandled *.msg lands in FM_TASK_INBOX the hook
+# stops its park and continues the turn with a handling instruction. That
+# turn handles the routed steer immediately even when the doorbell never
+# landed, and its next Stop parks again. Each record is surfaced at most
+# once: state/.agy-inbox-yielded lists the pending records already surfaced,
+# so a record left unacknowledged never keeps the park from running.
+ARM_PID=
+inbox_continue() {
+  [ -n "$ARM_PID" ] && kill "$ARM_PID" 2>/dev/null
+  ARM_PID=
+  continue_turn "firstmate task inbox - a Firstmate instruction is waiting in $FM_TASK_INBOX. Read its [0-9]*.msg records, act on them in numeric order, and acknowledge each by moving it into $FM_TASK_INBOX/handled/."
+}
 INBOX_YIELDED="$STATE/.agy-inbox-yielded"
 task_inbox_yield_due() {
   local dir=${FM_TASK_INBOX:-} f name pending='' recorded fresh=0
@@ -140,7 +146,7 @@ task_inbox_yield_due() {
   [ "$fresh" -eq 1 ]
 }
 
-task_inbox_yield_due && allow_stop
+task_inbox_yield_due && inbox_continue
 
 mkdir -p "$STATE" 2>/dev/null || true
 PARK_OWNER_FILE="$STATE/.agy-park-owner"
@@ -152,7 +158,6 @@ park_still_ours() {
 }
 
 ARM_OUT=
-ARM_PID=
 ACTIONABLE=0
 HEALTHY=0
 HOST_MODE=0
@@ -168,7 +173,7 @@ trap '[ -n "$ARM_PID" ] && kill "$ARM_PID" 2>/dev/null; [ -n "$ARM_OUT" ] && rm 
 waited=0
 attempt=0
 while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
-  task_inbox_yield_due && allow_stop
+  task_inbox_yield_due && inbox_continue
   [ "$PARK_TIMEOUT" -eq 0 ] || [ "$waited" -lt "$PARK_TIMEOUT" ] || break
   attempt=$((attempt + 1))
   ARM_OUT=$(mktemp "$STATE/.agy-park-output.XXXXXX") || { ARM_OUT=; break; }
@@ -182,9 +187,10 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
     # Stand down when a newer Stop claimed the baton, the session lock moved,
     # away mode started and its daemon now owns the watcher, or a new routed
     # parent steer landed in this secondmate's task inbox.
-    if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ] || task_inbox_yield_due; then
+    if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ]; then
       allow_stop
     fi
+    task_inbox_yield_due && inbox_continue
     if [ "$PARK_TIMEOUT" -gt 0 ] && [ "$waited" -ge "$PARK_TIMEOUT" ]; then
       kill "$ARM_PID" 2>/dev/null
       ARM_PID=

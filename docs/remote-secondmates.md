@@ -344,6 +344,8 @@ A file at `~/.local/bin/fm-remote-entrypoint.sh` that is not Firstmate's own sym
 | At least one of | `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, `omp`, or `agy` |
 | Additionally required on macOS | `lsof`, so the doctor and guard can prove which process owns the session socket |
 
+A remote `agy` second mate requires the Herdr backend; launch, relaunch, and spawn refuse `agy` on Rex.
+
 ## Provision a route
 
 1. Create and fill the normal secondmate charter first.
