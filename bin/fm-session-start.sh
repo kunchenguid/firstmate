@@ -98,7 +98,8 @@
 # section would pass the harness budget, prints a WITHHELD line in that
 # section's place. The line names a read-only command. Every budgeted section
 # prints after the never-cut ones except the closing text, whose size is
-# reserved before the budgeted sections are measured. Never-cut sections
+# reserved before the budgeted sections are measured, together with the
+# WITHHELD form of each budgeted section not yet decided. Never-cut sections
 # still print when they alone exceed the budget. Captain preferences and
 # learnings are not in the core budget; they are their own parts.
 # The LOCK/BOOTSTRAP/WAKE-QUEUE safety preamble keeps its order: it establishes
@@ -413,11 +414,15 @@ session_start_budget_bytes() {
   esac
 }
 
-note_bytes() {
+text_bytes() {
   local n
   n=$(printf '%s' "$1" | wc -c | tr -d '[:space:]')
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
-  COUNTED_BYTES=$((COUNTED_BYTES + n))
+  printf '%s\n' "$n"
+}
+
+note_bytes() {
+  COUNTED_BYTES=$((COUNTED_BYTES + $(text_bytes "$1")))
 }
 
 emit() {
@@ -450,10 +455,8 @@ part_header_lines() {
 }
 
 try_budgeted() {
-  local body=$1 withheld=$2 n
-  n=$(printf '%s' "$body" | wc -c | tr -d '[:space:]')
-  case "$n" in ''|*[!0-9]*) n=0 ;; esac
-  if [ $((COUNTED_BYTES + n + TAIL_RESERVE)) -le "$BUDGET_BYTES" ]; then
+  local body=$1 withheld=$2
+  if [ $((COUNTED_BYTES + $(text_bytes "$body") + TAIL_RESERVE)) -le "$BUDGET_BYTES" ]; then
     emit "$body"
   else
     emit "$withheld"
@@ -784,31 +787,32 @@ registry_names() {
   ' "$1"
 }
 
-print_registry_section() {
-  local path=$1 label=$2 what=$3 names body withheld cmd
+# prepare_registry_section <path> <label> <what>: sets REGISTRY_BODY and
+# REGISTRY_WITHHELD. An absent or empty file has one never-cut form for both.
+prepare_registry_section() {
+  local path=$1 label=$2 what=$3 names cmd
   if [ ! -f "$path" ]; then
-    body=$(subsection "$label"; printf 'ABSENT\n'; printf x)
-    body=${body%x}
-    emit "$body"
+    REGISTRY_BODY=$(subsection "$label"; printf 'ABSENT\n'; printf x)
+    REGISTRY_BODY=${REGISTRY_BODY%x}
+    REGISTRY_WITHHELD=$REGISTRY_BODY
     return 0
   fi
   if [ ! -s "$path" ]; then
-    body=$(subsection "$label"; printf '(present, empty)\n'; printf x)
-    body=${body%x}
-    emit "$body"
+    REGISTRY_BODY=$(subsection "$label"; printf '(present, empty)\n'; printf x)
+    REGISTRY_BODY=${REGISTRY_BODY%x}
+    REGISTRY_WITHHELD=$REGISTRY_BODY
     return 0
   fi
   names=$(registry_names "$path" | awk 'NF { printf "%s%s", (n ? " " : ""), $0; n = 1 }')
   [ -n "$names" ] || names='(no registry lines)'
   cmd="sed -n p $(shell_quote "$path")"
-  withheld=$(subsection "$label"; printf 'WITHHELD %s :: %s\n' "$what" "$cmd"; printf x)
-  withheld=${withheld%x}
-  body=$(subsection "$label"
+  REGISTRY_WITHHELD=$(subsection "$label"; printf 'WITHHELD %s :: %s\n' "$what" "$cmd"; printf x)
+  REGISTRY_WITHHELD=${REGISTRY_WITHHELD%x}
+  REGISTRY_BODY=$(subsection "$label"
     printf '%s: %s\n' "$what" "$names"
     printf 'WITHHELD %s lines :: %s\n' "$what" "$cmd"
     printf x)
-  body=${body%x}
-  try_budgeted "$body" "$withheld"
+  REGISTRY_BODY=${REGISTRY_BODY%x}
 }
 
 format_age() {  # <seconds>
@@ -940,23 +944,34 @@ print_public_commitments() {
   fi
 }
 
+# Each row is emitted as soon as its endpoint read finishes, so a slow later
+# read cannot hold back rows that already completed.
 print_fleet_block() {
-  local meta found=0 records=state
+  local meta found=0 records=state text
   _fm_wake_require_classify
-  section "FLEET STATE"
   [ "$STATE" = "$FM_HOME/state" ] || records=$STATE
-  printf 'One row per task. Records: %s/<id>.meta and %s/<id>.status (wake history, not current state).\n' "$records" "$records"
-  printf 'Current state: bin/fm-crew-state.sh <id>; whole fleet: bin/fm-fleet-view.sh.\n'
-  printf 'endpoint=ERROR means the read died or hit its %ss bound; NO-WINDOW means no window is recorded.\n' "$ENDPOINT_TIMEOUT"
+  text=$(
+    section "FLEET STATE"
+    printf 'One row per task. Records: %s/<id>.meta and %s/<id>.status (wake history, not current state).\n' "$records" "$records"
+    printf 'Current state: bin/fm-crew-state.sh <id>; whole fleet: bin/fm-fleet-view.sh.\n'
+    printf 'endpoint=ERROR means the read died or hit its %ss bound; NO-WINDOW means no window is recorded.\n' "$ENDPOINT_TIMEOUT"
+    printf x
+  )
+  emit "${text%x}"
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
     found=1
-    print_fleet_row "$meta"
+    text=$(print_fleet_row "$meta"; printf x)
+    emit "${text%x}"
   done
-  [ "$found" -eq 1 ] || printf '(none)\n'
-  print_orphan_count
-  print_afk_line
-  print_public_commitments
+  text=$(
+    [ "$found" -eq 1 ] || printf '(none)\n'
+    print_orphan_count
+    print_afk_line
+    print_public_commitments
+    printf x
+  )
+  emit "${text%x}"
 }
 
 print_harness_extension_lines() {
@@ -1098,8 +1113,8 @@ EOF
 
 BUDGET_BYTES=$(session_start_budget_bytes)
 COUNTED_BYTES=0
-# Bytes of the never-cut text that prints after the budgeted sections, so a
-# budgeted section is withheld rather than pushing that tail over the budget.
+# Bytes of the never-cut text that prints after the current budgeted section,
+# so that section is withheld rather than pushing that tail over the budget.
 TAIL_RESERVE=0
 case "$PART" in
   preferences)
@@ -1281,9 +1296,7 @@ sup_text=${sup_text%x}
 emit "$sup_text"
 
 stage fleet-state
-fleet_text=$(print_fleet_block; printf x)
-fleet_text=${fleet_text%x}
-emit "$fleet_text"
+print_fleet_block
 
 stage network-checks
 net_text=$(
@@ -1356,6 +1369,17 @@ case "$TAIL_RESERVE" in ''|*[!0-9]*) TAIL_RESERVE=0 ;; esac
 if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
   TAIL_RESERVE=$((TAIL_RESERVE + 256))
 fi
+# Each later budgeted section prints at least its withheld form, so that form
+# stays reserved until the section itself is decided.
+prepare_registry_section "$DATA/projects.md" "data/projects.md" "projects"
+projects_body=$REGISTRY_BODY
+projects_withheld=$REGISTRY_WITHHELD
+prepare_registry_section "$DATA/secondmates.md" "data/secondmates.md" "secondmates"
+secondmates_body=$REGISTRY_BODY
+secondmates_withheld=$REGISTRY_WITHHELD
+projects_reserve=$(text_bytes "$projects_withheld")
+secondmates_reserve=$(text_bytes "$secondmates_withheld")
+TAIL_RESERVE=$((TAIL_RESERVE + projects_reserve + secondmates_reserve))
 ctx_head=$(section "CONTEXT"; printf x)
 ctx_head=${ctx_head%x}
 emit "$ctx_head"
@@ -1385,8 +1409,10 @@ case "$BACKLOG_KIND" in
     ;;
 esac
 
-print_registry_section "$DATA/projects.md" "data/projects.md" "projects"
-print_registry_section "$DATA/secondmates.md" "data/secondmates.md" "secondmates"
+TAIL_RESERVE=$((TAIL_RESERVE - projects_reserve))
+try_budgeted "$projects_body" "$projects_withheld"
+TAIL_RESERVE=$((TAIL_RESERVE - secondmates_reserve))
+try_budgeted "$secondmates_body" "$secondmates_withheld"
 emit "$follow_text"
 emit "$absence"
 

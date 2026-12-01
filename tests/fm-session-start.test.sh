@@ -3380,6 +3380,97 @@ EOF
   pass "Pi keeps the full supervision block, and Codex uses the 7000 byte budget"
 }
 
+test_later_withheld_sections_stay_inside_the_budget() {
+  local rec root home fakebin out full lp ls budget bytes i
+  rec=$(new_world budget-later-sections)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf 'manual\n' > "$home/config/backlog-backend"
+  {
+    printf '%s\n' '# Backlog' '' '## Queued'
+    i=1
+    while [ "$i" -le 30 ]; do
+      printf -- '- [ ] ready-row-with-a-long-identifier-%s - Ready row %s (repo: firstmate) (kind: ship)\n' "$i" "$i"
+      i=$((i + 1))
+    done
+  } > "$home/data/backlog.md"
+  printf '%s\n' '- demo [no-mistakes] - a demo project (added 2026-07-01)' > "$home/data/projects.md"
+  printf '%s\n' '- sm-one - a secondmate (added 2026-07-01)' > "$home/data/secondmates.md"
+  out=$(FM_SESSION_START_BUDGET_BYTES=100000 run_named_harness_session_start claude "$home" "$root" "$fakebin:$BASE_PATH" --part core)
+  full=$(printf '%s\n' "$out" | LC_ALL=C wc -c | tr -d ' ')
+  lp=$(printf '%s\n' "$out" | grep '^projects: ' | LC_ALL=C wc -c | tr -d ' ')
+  ls=$(printf '%s\n' "$out" | grep '^secondmates: ' | LC_ALL=C wc -c | tr -d ' ')
+  [ "$lp" -gt 0 ] && [ "$ls" -gt 0 ] || fail "a large budget did not print both registry name lines: $out"
+  # Below the full core, so a budgeted section must give way. The cap must
+  # hold even though each later registry still prints its WITHHELD line.
+  budget=$((full - lp - ls - 1))
+  out=$(FM_SESSION_START_BUDGET_BYTES=$budget run_named_harness_session_start claude "$home" "$root" "$fakebin:$BASE_PATH" --part core)
+  bytes=$(printf '%s\n' "$out" | LC_ALL=C wc -c | tr -d ' ')
+  [ "$bytes" -le "$budget" ] || fail "the core grew to $bytes bytes past its $budget byte budget: $out"
+  assert_contains "$out" "NEXT STEP" "the closing text was dropped"
+
+  pass "the core stays inside its budget when later sections print their WITHHELD lines"
+}
+
+test_fleet_rows_print_before_a_slow_later_read_finishes() {
+  local rec root home fakebin outfile release pid i status=0 out
+  rec=$(new_world fleet-rows-stream)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  release="$home/release-slow-read"
+  cat > "$fakebin/herdr" <<SH
+#!/usr/bin/env bash
+set -u
+if [ "\${1:-}" = pane ] && [ "\${2:-}" = get ]; then
+  [ "\${3:-}" = p-live ] && exit 0
+  if [ "\${3:-}" = p-hold ]; then
+    n=0
+    while [ ! -e "$release" ] && [ "\$n" -lt 1200 ]; do sleep 0.1; n=\$((n + 1)); done
+    exit 0
+  fi
+  exit 1
+fi
+exit 1
+SH
+  chmod +x "$fakebin/herdr"
+  printf 'window=sess:p-live\nkind=ship\nbackend=herdr\n' > "$home/state/task-a-live.meta"
+  printf 'window=sess:p-hold\nkind=ship\nbackend=herdr\n' > "$home/state/task-b-hold.meta"
+
+  outfile="$home/session-start.out"
+  FM_HOME_SUMMARY_TIMEOUT=5 FM_SESSION_START_ENDPOINT_TIMEOUT=100 \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH" > "$outfile" 2>&1 &
+  pid=$!
+  i=0
+  while ! grep -q '^task-a-live kind=ship' "$outfile" 2>/dev/null && [ "$i" -lt 600 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if ! grep -q '^task-a-live kind=ship' "$outfile"; then
+    touch "$release"
+    wait "$pid" || true
+    fail "a completed fleet row did not print while a later endpoint read was still running: $(cat "$outfile")"
+  fi
+  if grep -q '^task-b-hold ' "$outfile"; then
+    touch "$release"
+    wait "$pid" || true
+    fail "the held endpoint read finished before its release"
+  fi
+  touch "$release"
+  wait "$pid" || status=$?
+  expect_code 0 "$status" "the digest failed after the slow read finished"
+  out=$(cat "$outfile")
+  assert_contains "$out" "task-b-hold kind=ship project=- endpoint=alive" "the slow task row was lost"
+  [ "$(grep -c '^task-a-live ' "$outfile")" -eq 1 ] || fail "the first fleet row did not print exactly once: $out"
+
+  pass "each fleet row prints as its endpoint read finishes, before a slow later read ends"
+}
+
 test_withheld_project_command_reads_the_file() {
   local rec root home fakebin out cmd shown status=0
   rec=$(new_world withheld-cmd)
@@ -3589,6 +3680,7 @@ test_withheld_project_command_reads_the_file
 test_core_budget_fits_a_small_home_and_keeps_a_large_fleet
 test_every_withheld_command_is_read_only
 test_budgeted_sections_leave_room_for_the_closing_text
+test_later_withheld_sections_stay_inside_the_budget
 test_herdr_backend_diagnostics_follow_real_session_start
 test_session_start_relaunches_missing_pi_secondmate
 test_deferred_relaunch_is_always_reported
@@ -3604,6 +3696,7 @@ test_session_start_relaunches_herdr_husk_secondmate
 test_status_tail_bounding
 test_fleet_row_status_fields_use_owner_grammar
 test_fleet_row_is_never_cut
+test_fleet_rows_print_before_a_slow_later_read_finishes
 test_orphan_status_logs_are_printed
 test_endpoint_liveness_tmux
 test_endpoint_liveness_herdr
