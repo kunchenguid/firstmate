@@ -40,7 +40,7 @@ install_command_hook_fixture() { # <root> <registration>
   for script in fm-sessionstart-run.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh \
     fm-subagent-pretool-check.sh fm-turnend-guard.sh fm-claude-stop-autoarm.sh \
     fm-sessionstart-cursor.sh fm-turnend-guard-cursor.sh fm-sessionstart-nudge.sh \
-    fm-turnend-guard-grok.sh; do
+    fm-turnend-guard-grok.sh fm-host-mirror.sh fm-stow-guard.sh fm-codex-stop-park.sh; do
     cat > "$root/bin/$script" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$(basename "$0")" >> "${FM_HOOK_CALLS:?}"
@@ -167,8 +167,8 @@ install_extension_fixture() { # <fixture>
     "$fixture/node_modules/@earendil-works/pi-coding-agent" \
     "$fixture/node_modules/@earendil-works/pi-tui" \
     "$fixture/node_modules/typebox"
-  cp -R "$ROOT/.pi/extensions" "$fixture/.pi/extensions"
-  cp -R "$ROOT/.omp/extensions" "$fixture/.omp/extensions"
+  cp -RL "$ROOT/.pi/extensions" "$fixture/.pi/extensions"
+  cp -RL "$ROOT/.omp/extensions" "$fixture/.omp/extensions"
   printf '{"type":"module"}\n' > "$fixture/package.json"
   printf '{"name":"@earendil-works/pi-ai","type":"module","exports":"./index.js"}\n' \
     > "$fixture/node_modules/@earendil-works/pi-ai/package.json"
@@ -187,7 +187,13 @@ class Component {
 }
 export class AssistantMessageComponent { updateContent() {} }
 export class UserMessageComponent { render() { return []; } }
-export class InteractiveMode { addMessageToChat() {} }
+export class InteractiveMode {
+  addMessageToChat() {}
+  getAllQueuedMessages() { return { steering: [], followUp: [] }; }
+  updatePendingMessagesDisplay() {}
+  clearAllQueues() { return { steering: [], followUp: [] }; }
+  restoreQueuedMessagesToEditor() { return 0; }
+}
 export class DefaultResourceLoader extends Component {}
 export class DynamicBorder extends Component {}
 export class ModelRuntime extends Component {}
@@ -211,6 +217,7 @@ export const createWriteToolDefinition = tool("write");
 export const getAgentDir = () => process.cwd();
 export const keyHint = () => "key";
 export const getMarkdownTheme = () => ({});
+export const VERSION = "0.99.0";
 JS
   printf '{"name":"@earendil-works/pi-tui","type":"module","exports":"./index.js"}\n' \
     > "$fixture/node_modules/@earendil-works/pi-tui/package.json"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Behavior tests for the generic SSH transport and fixed remote entrypoint.
 set -u
+unset FM_SSH_BIN
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -62,13 +63,14 @@ cat > "$REMOTE_ROOT/bin/tasks-axi" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\${FM_REMOTE_JOB_ACTIVE:-absent}" >> "$TOOL_PROBE_LOG"
 case "\${1:-}:\${2:-}" in
-  --version:*) printf '0.2.4\n' ;;
+  --version:*) printf '0.2.6\n' ;;
   update:--help) printf '%s\n' --archive-body ;;
   mv:--help) printf '%s\n' 'usage: tasks-axi mv <id> [<id>...]' ;;
 esac
 SH
 cp "$ROOT/bin/fm-remote-doctor.sh" "$ROOT/bin/fm-tasks-axi-lib.sh" \
-  "$ROOT/bin/fm-remote-herdr-owner-lib.sh" "$ROOT/bin/fm-backend.sh" "$REMOTE_ROOT/bin/"
+  "$ROOT/bin/fm-remote-herdr-owner-lib.sh" "$ROOT/bin/fm-remote-herdr-identity-lib.sh" \
+  "$ROOT/bin/fm-backend.sh" "$REMOTE_ROOT/bin/"
 mkdir -p "$REMOTE_ROOT/bin/backends"
 cp "$ROOT/bin/backends/herdr.sh" "$REMOTE_ROOT/bin/backends/herdr.sh"
 cat > "$REMOTE_ROOT/bin/fm-mutate.sh" <<'SH'
@@ -121,7 +123,7 @@ write_registry
 fm_on() {
   FM_HOME="$LOCAL_HOME" \
   FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
-  FM_SSH_BIN="$FAKEBIN/fake-ssh" \
+  FM_SSH_BIN="${FM_SSH_BIN:-$FAKEBIN/fake-ssh}" \
   FM_FAKE_SSH_COUNT="$SSH_COUNT" \
   FM_FAKE_SSH_LOG="$SSH_LOG" \
   FM_FAKE_REMOTE_ENTRYPOINT="$REMOTE_ROOT/bin/fm-remote-entrypoint.sh" \
@@ -175,37 +177,86 @@ pass "fm-on defaults the remote command's stdin to /dev/null"
 # this on the real ssh argv the FM_SSH_BIN process seam captured, never on
 # fm-on.sh source text.
 LAST_SSH_ARGV=$(tail -n 1 "$SSH_LOG")
+DEFAULT_CONNECT_TIMEOUT=$(printf '%s\n' "$LAST_SSH_ARGV" | grep -oE 'ConnectTimeout=[0-9]+' | cut -d= -f2)
 DEFAULT_INTERVAL=$(printf '%s\n' "$LAST_SSH_ARGV" | grep -oE 'ServerAliveInterval=[0-9]+' | cut -d= -f2)
 DEFAULT_COUNT=$(printf '%s\n' "$LAST_SSH_ARGV" | grep -oE 'ServerAliveCountMax=[0-9]+' | cut -d= -f2)
+[ -n "$DEFAULT_CONNECT_TIMEOUT" ] || fail "the ssh transport did not arm ConnectTimeout"
 [ -n "$DEFAULT_INTERVAL" ] || fail "the ssh transport did not arm ServerAliveInterval dead-peer detection"
 [ -n "$DEFAULT_COUNT" ] || fail "the ssh transport did not arm ServerAliveCountMax dead-peer detection"
+[ "$DEFAULT_CONNECT_TIMEOUT" -gt 0 ] || fail "ConnectTimeout was not a positive timeout (got $DEFAULT_CONNECT_TIMEOUT)"
 [ "$DEFAULT_INTERVAL" -gt 0 ] || fail "ServerAliveInterval was not a positive interval (got $DEFAULT_INTERVAL)"
 [ "$DEFAULT_COUNT" -gt 0 ] || fail "ServerAliveCountMax was not a positive count (got $DEFAULT_COUNT)"
+[ "$DEFAULT_CONNECT_TIMEOUT" -le 30 ] \
+  || fail "the default connect timeout is not bounded to a sane ceiling (got ${DEFAULT_CONNECT_TIMEOUT}s)"
 DEFAULT_WINDOW=$((DEFAULT_INTERVAL * DEFAULT_COUNT))
 [ "$DEFAULT_WINDOW" -le 120 ] \
   || fail "the default dead-peer detection window is not bounded to a sane ceiling (got ${DEFAULT_WINDOW}s = ${DEFAULT_INTERVAL}s x $DEFAULT_COUNT)"
-pass "fm-on arms a bounded SSH dead-peer detection window by default (${DEFAULT_INTERVAL}s x $DEFAULT_COUNT = ${DEFAULT_WINDOW}s)"
+pass "fm-on arms bounded SSH connect and dead-peer detection windows by default (connect=${DEFAULT_CONNECT_TIMEOUT}s, dead-peer=${DEFAULT_INTERVAL}s x $DEFAULT_COUNT = ${DEFAULT_WINDOW}s)"
 
 : > "$SSH_LOG"
-FM_SSH_ALIVE_INTERVAL=7 FM_SSH_ALIVE_COUNT_MAX=2 fm_on ios fm-probe-two.sh >/dev/null
+FM_SSH_CONNECT_TIMEOUT=5 FM_SSH_ALIVE_INTERVAL=7 FM_SSH_ALIVE_COUNT_MAX=2 fm_on ios fm-probe-two.sh >/dev/null
 OVERRIDE_ARGV=$(tail -n 1 "$SSH_LOG")
+assert_contains "$OVERRIDE_ARGV" 'ConnectTimeout=5' "FM_SSH_CONNECT_TIMEOUT override was not honored on the ssh transport"
 assert_contains "$OVERRIDE_ARGV" 'ServerAliveInterval=7' "FM_SSH_ALIVE_INTERVAL override was not honored on the ssh transport"
 assert_contains "$OVERRIDE_ARGV" 'ServerAliveCountMax=2' "FM_SSH_ALIVE_COUNT_MAX override was not honored on the ssh transport"
-pass "fm-on's dead-peer detection window is env-overridable"
+pass "fm-on's connect timeout and dead-peer detection windows are env-overridable"
 
 SSH_CALLS_BEFORE_INVALID=$(cat "$SSH_COUNT")
 set +e
+INVALID_TIMEOUT_OUT=$(FM_SSH_CONNECT_TIMEOUT=0 fm_on ios fm-probe-two.sh 2>&1)
+INVALID_TIMEOUT_RC=$?
+INVALID_TIMEOUT_NAN_OUT=$(FM_SSH_CONNECT_TIMEOUT=not-a-number fm_on ios fm-probe-two.sh 2>&1)
+INVALID_TIMEOUT_NAN_RC=$?
 INVALID_INTERVAL_OUT=$(FM_SSH_ALIVE_INTERVAL=0 fm_on ios fm-probe-two.sh 2>&1)
 INVALID_INTERVAL_RC=$?
 INVALID_COUNT_OUT=$(FM_SSH_ALIVE_COUNT_MAX=not-a-number fm_on ios fm-probe-two.sh 2>&1)
 INVALID_COUNT_RC=$?
 set -e
+[ "$INVALID_TIMEOUT_RC" -eq 1 ] || fail "a zero FM_SSH_CONNECT_TIMEOUT was accepted (got exit $INVALID_TIMEOUT_RC)"
+[ "$INVALID_TIMEOUT_NAN_RC" -eq 1 ] || fail "a non-integer FM_SSH_CONNECT_TIMEOUT was accepted (got exit $INVALID_TIMEOUT_NAN_RC)"
 [ "$INVALID_INTERVAL_RC" -eq 1 ] || fail "a zero FM_SSH_ALIVE_INTERVAL was accepted (got exit $INVALID_INTERVAL_RC)"
 [ "$INVALID_COUNT_RC" -eq 1 ] || fail "a non-integer FM_SSH_ALIVE_COUNT_MAX was accepted (got exit $INVALID_COUNT_RC)"
+assert_contains "$INVALID_TIMEOUT_OUT" 'FM_SSH_CONNECT_TIMEOUT must be a positive integer' "invalid connect timeout did not explain its constraint"
+assert_contains "$INVALID_TIMEOUT_NAN_OUT" 'FM_SSH_CONNECT_TIMEOUT must be a positive integer' "non-integer connect timeout did not explain its constraint"
 assert_contains "$INVALID_INTERVAL_OUT" 'FM_SSH_ALIVE_INTERVAL must be a positive integer' "invalid interval did not explain its constraint"
 assert_contains "$INVALID_COUNT_OUT" 'FM_SSH_ALIVE_COUNT_MAX must be a positive integer' "invalid count did not explain its constraint"
-[ "$(cat "$SSH_COUNT")" -eq "$SSH_CALLS_BEFORE_INVALID" ] || fail "invalid keepalive configuration launched ssh"
-pass "fm-on rejects invalid dead-peer settings before launching ssh"
+[ "$(cat "$SSH_COUNT")" -eq "$SSH_CALLS_BEFORE_INVALID" ] || fail "invalid transport configuration launched ssh"
+pass "fm-on rejects invalid connect timeout and dead-peer settings before launching ssh"
+
+cat > "$FAKEBIN/ssh-silent-peer" <<'SH'
+#!/usr/bin/env bash
+exec python3 - "$@" <<'PY'
+import socket
+import subprocess
+import sys
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    try:
+        result = subprocess.run([
+            "ssh", "-F", "/dev/null", "-o", "HostName=127.0.0.1",
+            "-p", str(listener.getsockname()[1]), "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            *sys.argv[1:],
+        ], stdin=subprocess.DEVNULL, timeout=5)
+    except subprocess.TimeoutExpired:
+        sys.exit("SSH exceeded the silent-peer test deadline")
+    sys.exit(result.returncode)
+PY
+SH
+chmod +x "$FAKEBIN/ssh-silent-peer"
+
+start_silent_peer=$(date +%s)
+set +e
+silent_peer_out=$(FM_SSH_BIN="$FAKEBIN/ssh-silent-peer" FM_SSH_CONNECT_TIMEOUT=1 fm_on ios fm-probe-two.sh 2>&1)
+silent_peer_rc=$?
+set -e
+elapsed_silent_peer=$(( $(date +%s) - start_silent_peer ))
+[ "$silent_peer_rc" -eq 255 ] || fail "silent peer did not exit with 255 (got $silent_peer_rc, out: $silent_peer_out)"
+[ "$elapsed_silent_peer" -le 5 ] || fail "silent peer took too long to fail (${elapsed_silent_peer}s > 5s bound)"
+assert_contains "$silent_peer_out" 'timed out' "silent peer output did not indicate timeout: $silent_peer_out"
+pass "fm-on fails fast within bounded connect timeout against a silent loopback peer"
 
 out=$(TOP_SECRET='must-not-cross' fm_on remote-mac fm-probe-two.sh)
 assert_contains "$out" "home=$REMOTE_HOME" "remote FM_HOME was not explicit"
@@ -229,13 +280,51 @@ MANAGER_DIRS=(
   "$ACCOUNT_HOME"/.local/share/mise/installs/*/*/bin
   "$ACCOUNT_HOME"/.mise/installs/*/*/bin
 )
-OPTIONAL_DIRS=(
+RESOLVED_DIRS=(
   "$ACCOUNT_HOME/.nix-profile/bin"
   "/etc/profiles/per-user/$ACCOUNT_USER/bin"
   /run/current-system/sw/bin
+)
+PREFIX_DIRS=(
   /opt/homebrew/bin
   /usr/local/bin
 )
+DISCOVERED_DIRS=()
+OMITTED_DIRS=()
+PRESENT_CHECKED=0
+ABSENT_CHECKED=0
+# fm_remote_job_path_append_if_dir omits a symlinked directory outright, while
+# fm_remote_job_path_append_resolved_dir substitutes its physical target and
+# still omits the symlink path itself, so each group carries its own helper's
+# rule. The loops run in production's append order, because PATH is ordered.
+classify_plain_dir() {
+  if [ -d "$1" ] && [ ! -L "$1" ]; then
+    DISCOVERED_DIRS+=("$1")
+    PRESENT_CHECKED=$((PRESENT_CHECKED + 1))
+  else
+    OMITTED_DIRS+=("$1")
+    ABSENT_CHECKED=$((ABSENT_CHECKED + 1))
+  fi
+}
+classify_resolved_dir() {
+  local physical
+  if [ -d "$1" ] && [ ! -L "$1" ]; then
+    DISCOVERED_DIRS+=("$1")
+    PRESENT_CHECKED=$((PRESENT_CHECKED + 1))
+    return 0
+  fi
+  OMITTED_DIRS+=("$1")
+  physical=$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P) || physical=
+  if [ -d "$physical" ]; then
+    DISCOVERED_DIRS+=("$physical")
+    PRESENT_CHECKED=$((PRESENT_CHECKED + 1))
+  else
+    ABSENT_CHECKED=$((ABSENT_CHECKED + 1))
+  fi
+}
+for candidate in "${MANAGER_DIRS[@]}"; do classify_plain_dir "$candidate"; done
+for candidate in "${RESOLVED_DIRS[@]}"; do classify_resolved_dir "$candidate"; done
+for candidate in "${PREFIX_DIRS[@]}"; do classify_plain_dir "$candidate"; done
 EXPECTED_PATH=
 expect_dir() {
   case ":$EXPECTED_PATH:" in *":$1:"*) return 0 ;; esac
@@ -253,12 +342,7 @@ if [ -d "$ACCOUNT_HOME/.local/bin" ] && [ ! -L "$ACCOUNT_HOME/.local/bin" ]; the
   expect_dir "$ACCOUNT_HOME/.local/bin"
 fi
 for candidate in "${NVM_CHILD_DIRS[@]}"; do expect_dir "$candidate"; done
-for candidate in "${MANAGER_DIRS[@]}"; do
-  [ -d "$candidate" ] && [ ! -L "$candidate" ] && expect_dir "$candidate"
-done
-for candidate in "${OPTIONAL_DIRS[@]}"; do
-  [ -d "$candidate" ] && [ ! -L "$candidate" ] && expect_dir "$candidate"
-done
+for candidate in "${DISCOVERED_DIRS[@]}"; do expect_dir "$candidate"; done
 for fixed in /usr/bin /bin /usr/sbin /sbin; do expect_dir "$fixed"; done
 
 [ "$CHILD_PATH" = "$EXPECTED_PATH" ] \
@@ -274,16 +358,11 @@ fi
 case "$CHILD_PATH" in *:/usr/bin:/bin:/usr/sbin:/sbin) ;; *) fail "the child PATH did not end with the portable system tail" ;; esac
 DUPES=$(printf '%s\n' "$CHILD_PATH" | tr ':' '\n' | sort | uniq -d)
 [ -z "$DUPES" ] || fail "the child PATH repeated entries: $DUPES"
-PRESENT_CHECKED=0
-ABSENT_CHECKED=0
-for candidate in "${MANAGER_DIRS[@]}" "${OPTIONAL_DIRS[@]}"; do
-  if [ -d "$candidate" ] && [ ! -L "$candidate" ]; then
-    path_has "$CHILD_PATH" "$candidate" || fail "an existing discovered PATH directory was dropped: $candidate"
-    PRESENT_CHECKED=$((PRESENT_CHECKED + 1))
-  else
-    path_has "$CHILD_PATH" "$candidate" && fail "an absent or symlinked PATH directory was added: $candidate"
-    ABSENT_CHECKED=$((ABSENT_CHECKED + 1))
-  fi
+for candidate in "${DISCOVERED_DIRS[@]}"; do
+  path_has "$CHILD_PATH" "$candidate" || fail "an existing discovered PATH directory was dropped: $candidate"
+done
+for candidate in "${OMITTED_DIRS[@]}"; do
+  path_has "$CHILD_PATH" "$candidate" && fail "an absent or unresolved PATH directory was added: $candidate"
 done
 pass "the entrypoint composes a deduplicated discovered child PATH (kept $PRESENT_CHECKED existing, omitted $ABSENT_CHECKED absent)"
 
@@ -336,8 +415,10 @@ cat > "$DOCTOR_BIN/uname" <<'SH'
 printf 'Linux\n'
 SH
 chmod +x "$DOCTOR_BIN/uname"
+# These tool-resolution assertions require Herdr specifically; the unqualified
+# doctor accepts either remote backend, covered by fm-remote-doctor.test.sh.
 set +e
-out=$(HOME="$DOCTOR_HOME" PATH="$DOCTOR_BIN:/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/bin/fm-remote-doctor.sh" 2>&1)
+out=$(HOME="$DOCTOR_HOME" PATH="$DOCTOR_BIN:/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/bin/fm-remote-doctor.sh" --backend herdr 2>&1)
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "the remote doctor passed with a missing required tool"
@@ -354,7 +435,7 @@ printf '#!/usr/bin/env bash\nprintf "{\\\"server\\\":{\\\"running\\\":false}}\\n
 cat > "$DOCTOR_BIN/tasks-axi" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}:${2:-}" in
-  --version:*) printf '0.2.4\n' ;;
+  --version:*) printf '0.2.6\n' ;;
   update:--help) printf '%s\n' --archive-body ;;
   mv:--help) printf '%s\n' 'usage: tasks-axi mv <id> [<id>...]' ;;
 esac
@@ -363,7 +444,7 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$DOCTOR_BIN/treehouse"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$DOCTOR_BIN/claude"
 chmod +x "$DOCTOR_BIN/jq" "$DOCTOR_BIN/herdr" "$DOCTOR_BIN/tasks-axi" "$DOCTOR_BIN/treehouse" "$DOCTOR_BIN/claude"
 set +e
-out=$(HOME="$DOCTOR_HOME" PATH="$DOCTOR_BIN:/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/bin/fm-remote-doctor.sh" 2>&1)
+out=$(HOME="$DOCTOR_HOME" PATH="$DOCTOR_BIN:/usr/bin:/bin:/usr/sbin:/sbin" "$ROOT/bin/fm-remote-doctor.sh" --backend herdr 2>&1)
 rc=$?
 set -e
 assert_contains "$out" "required git=$DOCTOR_BIN/git" "the remote doctor did not report where the required tool resolved"

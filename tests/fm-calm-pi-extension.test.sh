@@ -8,9 +8,13 @@ set -u
 TMP_ROOT=$(fm_test_tmproot fm-calm-pi-extension)
 EXT="$ROOT/.pi/extensions/fm-calm.ts"
 ASSISTANT_LAYOUT="$ROOT/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+PRESERVATION="$ROOT/.pi/extensions/lib/fm-calm-preservation.ts"
 OPERATIONAL_USER_LAYOUT="$ROOT/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+PENDING_OPERATIONAL_LAYOUT="$ROOT/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
 VISIBILITY="$ROOT/.pi/extensions/lib/fm-calm-visibility.ts"
 WORKING_SHIP="$ROOT/.pi/extensions/lib/fm-calm-working-ship.ts"
+WORKING_SHIP_SPRITE="$ROOT/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+WORKING_SPACESHIP="$ROOT/.pi/extensions/lib/fm-calm-working-spaceship.ts"
 WATCH_EXT="$ROOT/.pi/extensions/fm-primary-pi-watch.ts"
 OPERATIONAL_INPUT="$ROOT/bin/fm-operational-input.sh"
 PI_OPERATIONAL_INPUT="$ROOT/.pi/extensions/lib/fm-operational-input.ts"
@@ -49,6 +53,17 @@ wait_for_text() {
   done
   return 1
 }
+
+# Pi 1.0.0 defaults its TUI to a fullscreen alternate-screen mode whose scrollable
+# transcript is application-owned: rows that leave the viewport stay reachable
+# through Pi's own scroll keys but never enter terminal scrollback, so
+# tmux capture-pane -S can no longer see them. Transcript assertions below need
+# real terminal scrollback, so each launch pins the regular TUI mode wherever the
+# flag exists; versions without the flag retain their existing launch arguments.
+PI_TUI_MODE_ARGS=
+if pi --help 2>&1 | grep -q -- '--tui-mode'; then
+  PI_TUI_MODE_ARGS='--tui-mode regular'
+fi
 
 find_chrome() {
   local candidate
@@ -91,21 +106,39 @@ find_chrome() {
 render_export_dom() {
   local chrome=$1 source_file=$2 out_file=$3 pi_version=$4
   local attempt pid status wait_count wait_limit reap_wait log profile report timed_out
+  local -a profile_arg
   report="$TMP_ROOT/chrome-render-report.txt"
   wait_limit=${FM_CHROME_RENDER_WAIT_TICKS:-300}
   : >"$report"
   for attempt in 1 2 3; do
     log="$TMP_ROOT/chrome-render-$attempt.err"
-    profile="$TMP_ROOT/chrome-profile-$attempt"
+    profile="$TMP_ROOT/chrome-home-$attempt"
     rm -rf "$profile"
+    mkdir -p "$profile"
     : >"$out_file"
-    "$chrome" \
+    # Isolate the profile per attempt. On Linux and every other non-Darwin
+    # platform an explicit --user-data-dir pointing at a brand-new profile makes
+    # Chrome's first-run initialization never complete on at least Google Chrome
+    # for Testing 151.0.7922.34: the browser and its renderers start, but
+    # --dump-dom never returns, so all three bounded attempts end exit=0
+    # timed_out=yes bytes=0 and the DOM assertions below never run at all. A
+    # private HOME is Chromium's documented isolation switch there and renders
+    # the same document in about a second. macOS derives its profile directory
+    # from ~/Library regardless of HOME, so Darwin keeps the explicit
+    # --user-data-dir that was this file's original isolation. Either way each
+    # attempt starts from the fresh directory removed just above.
+    case "$(uname -s)" in
+      Darwin) profile_arg=(--user-data-dir="$profile") ;;
+      *) profile_arg=() ;;
+    esac
+    HOME="$profile" XDG_CONFIG_HOME="$profile/.config" XDG_CACHE_HOME="$profile/.cache" \
+      "$chrome" \
+      ${profile_arg[@]+"${profile_arg[@]}"} \
       --headless=new \
       --disable-gpu \
       --no-sandbox \
       --disable-dev-shm-usage \
       --disable-background-networking \
-      --user-data-dir="$profile" \
       --virtual-time-budget=2000 \
       --dump-dom \
       "file://$source_file" >"$out_file" 2>"$log" &
@@ -168,9 +201,13 @@ test_home_resolution() {
     "$fixture/launch-cwd"
   cp "$EXT" "$fixture/project/.pi/extensions/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$fixture/project/.pi/extensions/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$fixture/project/.pi/extensions/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
@@ -290,9 +327,13 @@ test_pi_compat_degraded_adapter() {
     "$fixture/project/node_modules/@earendil-works"
   cp "$EXT" "$fixture/project/.pi/extensions/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$fixture/project/.pi/extensions/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$fixture/project/.pi/extensions/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
@@ -389,9 +430,13 @@ test_pi_compat_missing_adapter_exports() {
     "$fixture/project/.pi/extensions/lib" \
     "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
   cp "$ASSISTANT_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$fixture/project/.pi/extensions/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$fixture/project/.pi/extensions/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   printf '%s\n' '{"type":"module"}' >"$fixture/project/package.json"
   printf '%s\n' \
@@ -405,10 +450,12 @@ test_pi_compat_missing_adapter_exports() {
   out=$(cd "$fixture/project" && node --input-type=module 2>&1 <<'JS'
 const assistant = await import("./.pi/extensions/lib/fm-calm-assistant-layout.ts");
 const operational = await import("./.pi/extensions/lib/fm-calm-operational-user-layout.ts");
+const pending = await import("./.pi/extensions/lib/fm-calm-pending-operational-layout.ts");
 
 for (const [name, install, expected] of [
   ["collapsed-thinking", assistant.installCalmAssistantLayout, "AssistantMessageComponent"],
   ["operational-user-row", operational.installCalmOperationalUserLayout, "InteractiveMode"],
+  ["queued-operational-row", pending.installCalmPendingOperationalLayout, "InteractiveMode"],
 ]) {
   let reason;
   try {
@@ -430,6 +477,322 @@ JS
   pass "missing Pi presentation class exports reach the independent adapter degradation path"
 }
 
+# Pi draws queued input in its own listing, and Escape empties that queue into the editor.
+# This drives Pi's real listing and restore methods over a stand-in session so every
+# branch of the queue-retention preflight is pinned without a harness; the tmux case in
+# test_queued_operational_escape_e2e covers the same path in a real Pi.
+test_queued_operational_rows() {
+  local fixture out status
+  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo "skip: node or npm not found for Pi Calm queued-row test"
+    return 0
+  fi
+  if [ ! -f "$PI_PACKAGE_DIR/package.json" ]; then
+    echo "skip: installed @earendil-works/pi-coding-agent package not found"
+    return 0
+  fi
+
+  fixture="$TMP_ROOT/queued-operational-rows"
+  mkdir -p "$fixture/lib" "$fixture/node_modules/@earendil-works"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/lib/fm-calm-pending-operational-layout.ts"
+  cp "$VISIBILITY" "$fixture/lib/fm-calm-visibility.ts"
+  cp "$PI_OPERATIONAL_INPUT" "$fixture/lib/fm-operational-input.ts"
+  ln -s "$PI_PACKAGE_DIR" "$fixture/node_modules/@earendil-works/pi-coding-agent"
+  ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
+  ln -s "$PI_PACKAGE_DIR/node_modules/typebox" "$fixture/node_modules/typebox"
+  printf '%s\n' '{"type":"module"}' >"$fixture/package.json"
+  # Lets the fixture take the classifier away mid-run, the way a missing or broken
+  # bin/fm-operational-input.sh would.
+  cat >"$fixture/operational-input-probe.sh" <<'SH'
+#!/usr/bin/env bash
+[ -e "$FM_CLASSIFIER_DOWN" ] && exit 3
+exec "$FM_OPERATIONAL_INPUT_OWNER" "$@"
+SH
+  chmod +x "$fixture/operational-input-probe.sh"
+
+  out=$(cd "$fixture" && \
+    FM_OPERATIONAL_INPUT_SCRIPT="$fixture/operational-input-probe.sh" \
+    FM_OPERATIONAL_INPUT_OWNER="$OPERATIONAL_INPUT" \
+    FM_CLASSIFIER_DOWN="$fixture/classifier-down" \
+    PI_PACKAGE_DIR="$PI_PACKAGE_DIR" \
+    node --input-type=module 2>&1 <<'JS'
+import { rmSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const packageRoot = process.env.PI_PACKAGE_DIR;
+const [{ InteractiveMode }, { initTheme }] = await Promise.all([
+  import(pathToFileURL(`${packageRoot}/dist/modes/interactive/interactive-mode.js`).href),
+  import(pathToFileURL(`${packageRoot}/dist/modes/interactive/theme/theme.js`).href),
+]);
+initTheme("dark");
+const layout = await import("./lib/fm-calm-pending-operational-layout.ts");
+const visibility = await import("./lib/fm-calm-visibility.ts");
+const operationalInput = await import("./lib/fm-operational-input.ts");
+layout.installCalmPendingOperationalLayout();
+
+const check = (condition, message) => {
+  if (!condition) throw new Error(message);
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const stripAnsi = (text) => text.replace(/\x1b\[[0-9;]*m/g, "");
+const watcherOne = operationalInput.encodeFirstmateOperationalInput("watcher", "QUEUED_MONITOR_ONE");
+const watcherTwo = operationalInput.encodeFirstmateOperationalInput("watcher", "QUEUED_MONITOR_TWO");
+const legacyAway = "⁣Supervisor escalate (QUEUED_LEGACY_AWAY)";
+const captainText = "CAPTAIN_QUEUED_TEXT";
+// A captain can type the marker's words; only the authenticated envelope may hide.
+const lookalike = "FIRSTMATE_OP: v1 away-supervisor: CAPTAIN_TYPED_LOOKALIKE";
+const operationalTexts = [watcherOne, watcherTwo, legacyAway];
+
+// Implements every session member the retention relies on with Pi's own semantics:
+// queueing appends, clearQueue empties both lists, and a prompt only starts when idle.
+function makeSession({ missing = [], rejectPrompt = false } = {}) {
+  const session = {
+    steering: [],
+    followUp: [],
+    prompts: [],
+    aborts: 0,
+    idle: false,
+    idleWaiters: [],
+    getSteeringMessages() { return this.steering; },
+    getFollowUpMessages() { return this.followUp; },
+    clearQueue() {
+      const cleared = { steering: [...this.steering], followUp: [...this.followUp] };
+      this.steering = [];
+      this.followUp = [];
+      return cleared;
+    },
+    async _queueSteer(text) { this.steering.push(text); },
+    async _queueFollowUp(text) { this.followUp.push(text); },
+    waitForIdle() {
+      return this.idle ? Promise.resolve() : new Promise((resolve) => this.idleWaiters.push(resolve));
+    },
+    async sendUserMessage(text) {
+      if (rejectPrompt) throw new Error("fixture: prompt refused");
+      this.prompts.push(text);
+      this.idle = false;
+    },
+    abort() {
+      this.aborts += 1;
+      this.idle = true;
+      for (const resolve of this.idleWaiters.splice(0)) resolve();
+      return Promise.resolve();
+    },
+    get isIdle() { return this.idle; },
+  };
+  for (const name of missing) delete session[name];
+  return session;
+}
+
+function makeHost(session) {
+  // The InteractiveMode.agent getter reads session.agent on older Pi installs.
+  session.agent = session;
+  const host = Object.create(InteractiveMode.prototype);
+  const children = [];
+  Object.assign(host, {
+    // Pi reads its session through runtimeHost, which a session replacement swaps.
+    runtimeHost: { session },
+    pendingBashComponents: [],
+    compactionQueuedMessages: [],
+    statuses: [],
+    warnings: [],
+    editorText: "",
+    pendingMessagesContainer: {
+      clear() { children.length = 0; },
+      addChild(child) { children.push(child); },
+    },
+    editor: {
+      getText: () => host.editorText,
+      setText: (text) => { host.editorText = text; },
+    },
+    getAppKeyDisplay: () => "Alt+Up",
+    showStatus(message) { host.statuses.push(message); },
+    showWarning(message) { host.warnings.push(message); },
+    rows() {
+      return children.flatMap((child) => child.render(200)).map(stripAnsi).join("\n");
+    },
+  });
+  return host;
+}
+
+const assertNoOperationalText = (text, context) => {
+  for (const needle of ["⁣", "FIRSTMATE_OP: v1 watcher", "QUEUED_MONITOR", "QUEUED_LEGACY_AWAY"]) {
+    check(!text.includes(needle), `${context} exposed operational text ${JSON.stringify(needle)}: ${JSON.stringify(text)}`);
+  }
+};
+
+visibility.setCalmPresentation(true);
+
+// 1. Supported session: hidden while queued, kept on Escape, delivered once in a new turn.
+{
+  const session = makeSession();
+  const host = makeHost(session);
+  session.steering.push(watcherTwo);
+  session.followUp.push(watcherOne, captainText, legacyAway, lookalike);
+  host.updatePendingMessagesDisplay();
+  const rows = host.rows();
+  assertNoOperationalText(rows, "queued listing under Calm");
+  check(rows.includes(`Follow-up: ${captainText}`), `captain's queued row disappeared: ${rows}`);
+  check(rows.includes(lookalike), `an unauthenticated lookalike was hidden: ${rows}`);
+  check(rows.includes("to edit all queued messages"), `dequeue hint missing: ${rows}`);
+  check(host.warnings.length === 0, `a supported session warned: ${host.warnings}`);
+
+  host.editorText = "CAPTAIN_DRAFT";
+  const restored = host.restoreQueuedMessagesToEditor({ abort: true });
+  assertNoOperationalText(host.editorText, "editor after Escape");
+  check(host.editorText === `${captainText}\n\n${lookalike}\n\nCAPTAIN_DRAFT`, `editor text changed: ${JSON.stringify(host.editorText)}`);
+  check(restored === 2, `restore reported ${restored} messages instead of the two captain-authored ones`);
+  check(session.aborts === 1, "Escape did not abort the run");
+  assertNoOperationalText(host.rows(), "queued listing after Escape");
+
+  await settle();
+  check(JSON.stringify(session.prompts) === JSON.stringify([watcherTwo]), `continuation prompt was ${JSON.stringify(session.prompts)}`);
+  check(JSON.stringify(session.steering) === "[]", `steering left behind: ${JSON.stringify(session.steering)}`);
+  check(JSON.stringify(session.followUp) === JSON.stringify([watcherOne, legacyAway]), `follow-ups lost their order: ${JSON.stringify(session.followUp)}`);
+  const delivered = [...session.prompts, ...session.steering, ...session.followUp];
+  for (const text of operationalTexts) {
+    check(delivered.filter((value) => value === text).length === 1, `notification not kept exactly once: ${JSON.stringify(text)}`);
+  }
+  check(JSON.stringify(host.statuses) === JSON.stringify([layout.CALM_SUPERVISION_CONTINUES_NOTICE]), `continuation notice: ${JSON.stringify(host.statuses)}`);
+  assertNoOperationalText(host.statuses.join("\n"), "continuation notice");
+}
+
+// 2. The dequeue key restores captain text while the run keeps going: nothing restarts.
+{
+  const session = makeSession();
+  const host = makeHost(session);
+  session.followUp.push(captainText, watcherOne);
+  host.updatePendingMessagesDisplay();
+  const restored = host.restoreQueuedMessagesToEditor();
+  check(restored === 1 && host.editorText === captainText, `dequeue restored ${restored}: ${JSON.stringify(host.editorText)}`);
+  check(JSON.stringify(session.followUp) === JSON.stringify([watcherOne]), `dequeue lost the notification: ${JSON.stringify(session.followUp)}`);
+  await settle();
+  check(session.prompts.length === 0 && host.statuses.length === 0, "a dequeue while the run is still active started or announced a turn");
+}
+
+// 2b. Navigating the session tree during a run restores without abort, aborts the run, and
+//     then holds the session busy while it navigates: the hidden notification waits for the
+//     navigation to finish and is then delivered exactly once in a new turn.
+{
+  const session = makeSession();
+  const host = makeHost(session);
+  session.followUp.push(captainText, watcherOne);
+  host.updatePendingMessagesDisplay();
+  host.restoreQueuedMessagesToEditor();
+  await session.abort();
+  session.idle = false;
+  assertNoOperationalText(host.editorText, "editor after tree navigation");
+  check(host.editorText === captainText, `tree navigation restored ${JSON.stringify(host.editorText)}`);
+  await settle();
+  check(session.prompts.length === 0 && host.statuses.length === 0, `a turn started during tree navigation: ${JSON.stringify(session.prompts)}`);
+  session.idle = true;
+  for (const resolve of session.idleWaiters.splice(0)) resolve();
+  await settle();
+  check(JSON.stringify(session.prompts) === JSON.stringify([watcherOne]), `tree navigation continuation prompt was ${JSON.stringify(session.prompts)}`);
+  check(JSON.stringify(session.followUp) === "[]", `tree navigation left the notification queued: ${JSON.stringify(session.followUp)}`);
+  check(JSON.stringify(host.statuses) === JSON.stringify([layout.CALM_SUPERVISION_CONTINUES_NOTICE]), `tree navigation notice: ${JSON.stringify(host.statuses)}`);
+}
+
+// 3. A row already hidden stays hidden on Escape even if the classifier cannot answer again.
+{
+  const session = makeSession();
+  const host = makeHost(session);
+  session.followUp.push(watcherOne, captainText);
+  host.updatePendingMessagesDisplay();
+  writeFileSync(process.env.FM_CLASSIFIER_DOWN, "");
+  try {
+    host.restoreQueuedMessagesToEditor({ abort: true });
+  } finally {
+    rmSync(process.env.FM_CLASSIFIER_DOWN, { force: true });
+  }
+  assertNoOperationalText(host.editorText, "editor after Escape with the classifier down");
+  await settle();
+  check(JSON.stringify(session.prompts) === JSON.stringify([watcherOne]), `hidden notification not delivered: ${JSON.stringify(session.prompts)}`);
+}
+
+// 4. Compaction-held notifications are kept but never reach the agent queue, so no turn
+//    starts and none is announced.
+{
+  const session = makeSession();
+  const host = makeHost(session);
+  host.compactionQueuedMessages.push({ text: watcherOne, mode: "followUp" }, { text: captainText, mode: "followUp" });
+  host.updatePendingMessagesDisplay();
+  assertNoOperationalText(host.rows(), "compaction-queued listing");
+  host.restoreQueuedMessagesToEditor({ abort: true });
+  assertNoOperationalText(host.editorText, "editor after Escape during compaction");
+  check(host.editorText === captainText, `captain compaction text not restored: ${JSON.stringify(host.editorText)}`);
+  check(JSON.stringify(host.compactionQueuedMessages) === JSON.stringify([{ text: watcherOne, mode: "followUp" }]), `compaction notification not kept: ${JSON.stringify(host.compactionQueuedMessages)}`);
+  await settle();
+  check(session.prompts.length === 0, "compaction-only retention started a turn");
+  check(host.statuses.length === 0, `compaction-only retention announced a turn: ${JSON.stringify(host.statuses)}`);
+}
+
+// 5. A continuation Pi refuses to start puts the notification back instead of losing it.
+{
+  const session = makeSession({ rejectPrompt: true });
+  const host = makeHost(session);
+  session.followUp.push(watcherOne);
+  host.updatePendingMessagesDisplay();
+  host.restoreQueuedMessagesToEditor({ abort: true });
+  await settle();
+  check(JSON.stringify(session.followUp) === JSON.stringify([watcherOne]), `refused continuation dropped the notification: ${JSON.stringify(session.followUp)}`);
+}
+
+// 6. Sessions missing any retention member: nothing is hidden, one warning, stock Escape.
+for (const missing of ["_queueSteer", "_queueFollowUp", "sendUserMessage", "waitForIdle"]) {
+  const session = makeSession({ missing: [missing] });
+  const host = makeHost(session);
+  session.followUp.push(watcherOne, captainText);
+  host.updatePendingMessagesDisplay();
+  host.updatePendingMessagesDisplay();
+  const rows = host.rows();
+  check(rows.includes("QUEUED_MONITOR_ONE"), `session without ${missing} hid a row it cannot keep: ${rows}`);
+  check(JSON.stringify(host.warnings) === JSON.stringify([layout.CALM_QUEUED_ROWS_UNSUPPORTED_WARNING]), `session without ${missing} warned ${JSON.stringify(host.warnings)}`);
+  assertNoOperationalText(layout.CALM_QUEUED_ROWS_UNSUPPORTED_WARNING, "compatibility warning");
+  host.restoreQueuedMessagesToEditor({ abort: true });
+  check(host.editorText === `${watcherOne}\n\n${captainText}`, `session without ${missing} changed stock Escape: ${JSON.stringify(host.editorText)}`);
+  check(host.warnings.length === 1, `session without ${missing} warned again on Escape`);
+  await settle();
+  check(session.prompts.length === 0 && host.statuses.length === 0, `session without ${missing} started a turn`);
+}
+
+// 7. Calm off is stock; turning it off while rows are hidden keeps them out of the editor
+//    until the listing is redrawn, and the redraw follows the new choice.
+{
+  visibility.setCalmPresentation(false);
+  const session = makeSession();
+  const host = makeHost(session);
+  session.followUp.push(watcherOne, captainText);
+  host.updatePendingMessagesDisplay();
+  check(host.rows().includes("QUEUED_MONITOR_ONE"), "Calm off hid a queued row");
+  host.restoreQueuedMessagesToEditor();
+  check(host.editorText === `${watcherOne}\n\n${captainText}`, `Calm off changed stock dequeue: ${JSON.stringify(host.editorText)}`);
+
+  visibility.setCalmPresentation(true);
+  const toggled = makeSession();
+  const toggledHost = makeHost(toggled);
+  toggled.followUp.push(watcherOne, captainText);
+  toggledHost.updatePendingMessagesDisplay();
+  visibility.setCalmPresentation(false);
+  toggledHost.restoreQueuedMessagesToEditor();
+  assertNoOperationalText(toggledHost.editorText, "editor after Calm turned off over a hidden row");
+  check(toggledHost.editorText === captainText, `captain text not restored after the toggle: ${JSON.stringify(toggledHost.editorText)}`);
+  check(JSON.stringify(toggled.followUp) === JSON.stringify([watcherOne]), `toggle-time Escape lost the notification: ${JSON.stringify(toggled.followUp)}`);
+  check(toggledHost.rows().includes("QUEUED_MONITOR_ONE"), "Calm off kept a queued row hidden after Pi redrew the listing");
+  visibility.setCalmPresentation(true);
+  layout.refreshCalmPendingOperationalRows();
+  assertNoOperationalText(toggledHost.rows(), "queued listing after turning Calm on");
+  visibility.setCalmPresentation(false);
+  layout.refreshCalmPendingOperationalRows();
+  check(toggledHost.rows().includes("QUEUED_MONITOR_ONE"), "turning Calm off did not redraw the hidden row");
+}
+JS
+)
+  status=$?
+  [ "$status" -eq 0 ] || fail "Pi Calm queued operational rows: $out"
+  [ -z "$out" ] || fail "Pi Calm queued-row test printed output: $out"
+  pass "Calm hides queued Firstmate rows only on a session that can keep them, keeps hidden ones out of the editor on Escape, delivers them once in order, and leaves unsupported sessions and Calm off stock"
+}
+
 test_builtin_gate_load_time() {
   local fixture out output_file status
   if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
@@ -449,9 +812,13 @@ test_builtin_gate_load_time() {
     "$fixture/home-on/config"
   cp "$EXT" "$fixture/project/.pi/extensions/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$fixture/project/.pi/extensions/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$fixture/project/.pi/extensions/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
@@ -535,9 +902,13 @@ test_calm_activation_collision_and_regression_bound() {
     "$fixture/home/config"
   cp "$EXT" "$fixture/project/.pi/extensions/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$fixture/project/.pi/extensions/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/project/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$fixture/project/.pi/extensions/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
@@ -749,9 +1120,13 @@ test_rendering_and_session_lifecycle() {
   mkdir -p "$fixture/home" "$fixture/lib" "$fixture/node_modules/@earendil-works"
   cp "$EXT" "$fixture/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$fixture/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$fixture/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$fixture/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$fixture/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$fixture/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$fixture/lib/fm-calm-working-spaceship.ts"
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$fixture/lib/fm-operational-input.ts"
   cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$fixture/lib/fm-branch-dispatch.ts"
   cp "$ROOT/.pi/extensions/lib/fm-native-contract.ts" "$fixture/lib/fm-native-contract.ts"
@@ -1292,14 +1667,23 @@ for (const { name, actual } of rows) {
     throw new Error(`${name} was not hidden before export rendering`);
   }
 }
-async function assertStockHtmlRendering(command, submitData) {
-  editorText = command;
-  terminalInputHandler(submitData);
-  const htmlRenderer = createToolHtmlRenderer({
-    getToolDefinition: (name) => tools.find((tool) => tool.name === name),
+// Pi 1.0.0 resolves export HTML through getToolDefinition. Pi 1.0.1 renamed that
+// dependency to getToolRenderers and ignores the old key, so a fixture that
+// passes only the old key reports every tool as missing. Supply both; each
+// release reads the key it knows and renders the same wrapped definitions.
+function createInstalledToolHtmlRenderer() {
+  const lookup = (name) => tools.find((tool) => tool.name === name);
+  return createToolHtmlRenderer({
+    getToolDefinition: lookup,
+    getToolRenderers: lookup,
     theme,
     cwd: process.cwd(),
   });
+}
+async function assertStockHtmlRendering(command, submitData) {
+  editorText = command;
+  terminalInputHandler(submitData);
+  const htmlRenderer = createInstalledToolHtmlRenderer();
   const exportCases = [
     ...cases.filter(([toolName]) => toolName === "grep" || toolName === "find"),
     ["fm_watch_arm_pi", watchArgs, watchResult],
@@ -1326,11 +1710,7 @@ await assertStockHtmlRendering("/export calm.html", "\r");
 getKeybindings().setUserBindings({ "tui.input.submit": "alt+s" });
 editorText = "/export remapped.html";
 terminalInputHandler("\r");
-const unmatchedRenderer = createToolHtmlRenderer({
-  getToolDefinition: (name) => tools.find((tool) => tool.name === name),
-  theme,
-  cwd: process.cwd(),
-});
+const unmatchedRenderer = createInstalledToolHtmlRenderer();
 if (unmatchedRenderer.renderCall("unmatched-submit", "grep", { pattern: "alpha", path: "." })) {
   throw new Error("ordinary non-submit input activated HTML export rendering");
 }
@@ -1466,9 +1846,13 @@ test_calm_mid_turn_working_notes() {
   mkdir -p "$fixture/home" "$fixture/lib" "$fixture/node_modules/@earendil-works"
   cp "$EXT" "$fixture/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$fixture/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$fixture/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$fixture/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$fixture/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$fixture/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$fixture/lib/fm-calm-working-spaceship.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
@@ -1493,6 +1877,7 @@ setCapabilities({ images: null, trueColor: true, hyperlinks: false });
 // the same module URLs, so they share one live visibility policy exactly the way a
 // single Pi process does.
 const visibility = await import(pathToFileURL(`${process.cwd()}/lib/fm-calm-visibility.ts`).href);
+const preservation = await import(pathToFileURL(`${process.cwd()}/lib/fm-calm-preservation.ts`).href);
 const calmPreferencePath = `${process.env.FM_HOME}/config/calm`;
 const components = [];
 const ui = {
@@ -1554,12 +1939,49 @@ const assistantBase = {
   timestamp: 1,
 };
 const toolCall = { type: "toolCall", id: "calm-mid-turn-tool", name: "read", arguments: { path: "sample.txt" } };
+const substantiveLongText = "SUBSTANTIVE_LONG_MIDTURN_REPORT " + "context ".repeat(35);
+const substantiveMultilineText = "SUBSTANTIVE_MIDTURN_REPORT\nAdditional context needed to continue.";
+const belowThresholdText = "b".repeat(preservation.CALM_PRESERVE_MIN_CHARS - 1);
+const atThresholdText = "t".repeat(preservation.CALM_PRESERVE_MIN_CHARS);
+if (preservation.CALM_PRESERVE_MIN_CHARS !== 240) {
+  throw new Error(`Pi Calm preservation threshold changed to ${preservation.CALM_PRESERVE_MIN_CHARS}`);
+}
 const messages = {
   // The reported incident: narration emitted in the same assistant message as a tool call.
   midTurn: {
     ...assistantBase,
     stopReason: "toolUse",
     content: [{ type: "text", text: "MIDTURN_WORKING_NOTE" }, toolCall],
+  },
+  // Substantive mid-turn content must remain visible even when the message also calls a tool.
+  substantiveLong: {
+    ...assistantBase,
+    stopReason: "toolUse",
+    content: [{ type: "text", text: substantiveLongText }, toolCall],
+  },
+  substantiveMultiline: {
+    ...assistantBase,
+    stopReason: "toolUse",
+    content: [{ type: "text", text: substantiveMultilineText }, toolCall],
+  },
+  belowThreshold: {
+    ...assistantBase,
+    stopReason: "toolUse",
+    content: [{ type: "text", text: belowThresholdText }, toolCall],
+  },
+  atThreshold: {
+    ...assistantBase,
+    stopReason: "toolUse",
+    content: [{ type: "text", text: atThresholdText }, toolCall],
+  },
+  mixedBlocks: {
+    ...assistantBase,
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text: "MIXED_SHORT_WORKING_NOTE" },
+      { type: "text", text: substantiveLongText },
+      toolCall,
+    ],
   },
   // The genuine reply that ends a response, which Calm never hides.
   finalReply: {
@@ -1626,8 +2048,14 @@ if (readFileSync(calmPreferencePath, "utf8") !== "on\n") {
   throw new Error("plain /calm from off did not persist on");
 }
 if (rendered("midTurn").length !== 0) {
-  throw new Error(`Calm on left mid-turn working-note rows: ${JSON.stringify(rendered("midTurn"))}`);
+  throw new Error(`Calm on left short mid-turn working-note rows: ${JSON.stringify(rendered("midTurn"))}`);
 }
+requireVisible("substantiveLong", "SUBSTANTIVE_LONG_MIDTURN_REPORT", "Calm on");
+requireVisible("substantiveMultiline", "SUBSTANTIVE_MIDTURN_REPORT", "Calm on");
+requireHidden("belowThreshold", belowThresholdText.slice(0, 32), "Calm on");
+requireVisible("atThreshold", atThresholdText.slice(0, 32), "Calm on");
+requireHidden("mixedBlocks", "MIXED_SHORT_WORKING_NOTE", "Calm on");
+requireVisible("mixedBlocks", "SUBSTANTIVE_LONG_MIDTURN_REPORT", "Calm on");
 requireHidden("truncatedMidTurn", "TRUNCATED_MIDTURN_NOTE", "Calm on");
 // Pi owns the wording of its truncation notice; Calm must leave that row's own notice
 // standing rather than collapsing an incomplete response to nothing.
@@ -1726,9 +2154,13 @@ test_operational_followup_turn_e2e() {
   fm_git_init_commit "$project"
   cp "$EXT" "$project/.pi/extensions/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$project/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$project/.pi/extensions/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$project/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$project/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$project/.pi/extensions/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$project/.pi/extensions/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
   cp "$PI_OPERATIONAL_INPUT" "$project/.pi/extensions/lib/fm-operational-input.ts"
   printf '%s\n' '{"followUpMode":"all"}' >"$config/settings.json"
 
@@ -1883,7 +2315,7 @@ TS
     fi
 
     tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 160 -y 36 \
-      "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' FM_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi --approve --no-context-files --no-skills --no-prompt-templates --no-extensions $extensions $session_arg; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 20"
+      "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' FM_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi $PI_TUI_MODE_ARGS --approve --no-context-files --no-skills --no-prompt-templates --no-extensions $extensions $session_arg; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 20"
     i=0
     while [ "$i" -lt 120 ]; do
       pane=$(tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" -S - 2>/dev/null || true)
@@ -2022,7 +2454,7 @@ JS
     tmux -L "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
     printf '%s\n' on >"$home/config/calm"
     tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 160 -y 36 \
-      "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' FM_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi --approve --no-context-files --no-skills --no-prompt-templates --no-extensions -e ./.pi/extensions/fm-calm.ts -e ./followup-e2e.ts --session '$exact_session'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 20"
+      "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' FM_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi $PI_TUI_MODE_ARGS --approve --no-context-files --no-skills --no-prompt-templates --no-extensions -e ./.pi/extensions/fm-calm.ts -e ./followup-e2e.ts --session '$exact_session'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 20"
     i=0
     while [ "$i" -lt 120 ]; do
       pane=$(tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" -S - 2>/dev/null || true)
@@ -2073,6 +2505,216 @@ JS
   pass "Pi operational follow-up E2E processes exact user-role notifications once while Calm hides current and adjacent rows, Calm off and absent render them, and restart preserves semantics"
 }
 
+# The real-Pi counterpart of test_queued_operational_rows: a watcher notification queued
+# while a tool holds the turn, then Escape, exactly as a captain would press it.
+test_queued_operational_escape_e2e() {
+  local project home config sessions version pane session_file i
+  if ! command -v pi >/dev/null 2>&1 || ! command -v tmux >/dev/null 2>&1; then
+    echo "skip: pi or tmux not found for Pi Calm queued-row Escape E2E"
+    return 0
+  fi
+  version=$(pi --version 2>/dev/null || true)
+  record_pi_version_evidence "$version" "Pi Calm queued-row Escape E2E"
+
+  project="$TMP_ROOT/queued-escape-project"
+  home="$TMP_ROOT/queued-escape-home"
+  config="$TMP_ROOT/queued-escape-config"
+  sessions="$TMP_ROOT/queued-escape-sessions"
+  mkdir -p "$project/.pi/extensions/lib" "$home/config" "$config" "$sessions"
+  fm_git_init_commit "$project"
+  cp "$EXT" "$project/.pi/extensions/fm-calm.ts"
+  cp "$ASSISTANT_LAYOUT" "$project/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$project/.pi/extensions/lib/fm-calm-preservation.ts"
+  cp "$OPERATIONAL_USER_LAYOUT" "$project/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$project/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
+  cp "$VISIBILITY" "$project/.pi/extensions/lib/fm-calm-visibility.ts"
+  cp "$WORKING_SHIP" "$project/.pi/extensions/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
+  cp "$PI_OPERATIONAL_INPUT" "$project/.pi/extensions/lib/fm-operational-input.ts"
+  printf '%s\n' '{"followUpMode":"all"}' >"$config/settings.json"
+
+  cat >"$project/queued-escape-e2e.ts" <<'TS'
+import { appendFileSync, writeFileSync } from "node:fs";
+import { createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { InteractiveMode, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { encodeFirstmateOperationalInput } from "./.pi/extensions/lib/fm-operational-input.ts";
+
+// The status may disappear on Pi's next repaint; observe the live call without
+// changing its display behavior.
+const showStatus = InteractiveMode.prototype.showStatus;
+InteractiveMode.prototype.showStatus = function (message: string) {
+  appendFileSync(process.env.QUEUED_ESCAPE_STATUS_LOG as string, `${message}\n`);
+  return showStatus.call(this, message);
+};
+
+let label = "";
+
+function lastUserText(messages: readonly { role: string; content: unknown }[]): string {
+  const user = [...messages].reverse().find((message) => message.role === "user");
+  if (!user) return "";
+  if (typeof user.content === "string") return user.content;
+  return (user.content as { type: string; text?: string }[])
+    .filter((block) => block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("\n");
+}
+
+export default function (pi: ExtensionAPI): void {
+  const faux = createFauxCore({
+    api: "queued-escape-e2e-api",
+    provider: "queued-escape-e2e",
+    models: [{
+      id: "deterministic",
+      name: "Calm queued-row Escape E2E",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 4096,
+      maxTokens: 128,
+    }],
+    tokenSize: { min: 1, max: 1 },
+  });
+  // The captain prompt holds the turn in a tool; a monitoring notification gets its own reply.
+  const respond = (context: { messages: readonly { role: string; content: unknown }[] }) => {
+    const text = lastUserText(context.messages);
+    if (text.includes(`MONITOR_${label}`)) return fauxAssistantMessage([fauxText(`MONITOR_HANDLED_${label}`)]);
+    if (context.messages[context.messages.length - 1]?.role === "user") {
+      return fauxAssistantMessage([fauxToolCall("hold_turn", {}, { id: `hold_${label}` })], { stopReason: "toolUse" });
+    }
+    return fauxAssistantMessage([fauxText(`CAPTAIN_ANSWER_${label}`)]);
+  };
+  pi.registerProvider("queued-escape-e2e", {
+    baseUrl: "http://127.0.0.1/unused",
+    apiKey: "test-only",
+    api: faux.api,
+    models: faux.models,
+    streamSimple: faux.streamSimple,
+  });
+  pi.registerTool({
+    name: "hold_turn",
+    label: "hold_turn",
+    description: "Hold the turn open until it is aborted.",
+    parameters: Type.Object({}),
+    async execute(_id, _params, signal) {
+      await pi.sendUserMessage(
+        encodeFirstmateOperationalInput("watcher", `MONITOR_${label}_ONE`),
+        { deliverAs: "followUp" },
+      );
+      writeFileSync(process.env.QUEUED_ESCAPE_HELD as string, label);
+      await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+      return { content: [{ type: "text", text: "released" }], details: {} };
+    },
+  });
+  pi.registerCommand("queued-escape-e2e", {
+    description: "Hold one captain turn open while a monitoring notification queues.",
+    handler: async (args, ctx) => {
+      label = args.trim();
+      const model = ctx.modelRegistry.find("queued-escape-e2e", "deterministic");
+      if (!model || !(await pi.setModel(model))) throw new Error("queued-escape E2E model unavailable");
+      faux.setResponses(Array.from({ length: 8 }, () => respond));
+      pi.sendUserMessage(`CAPTAIN_PROMPT_${label}`);
+    },
+  });
+}
+TS
+
+  run_queued_escape_case() {
+    local calm_state=$1 label=$2 captain_queued=$3 held="$TMP_ROOT/queued-escape-held-$2"
+    tmux -L "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
+    printf '%s\n' "$calm_state" >"$home/config/calm"
+    mkdir -p "$sessions/$label"
+    tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 160 -y 36 \
+      "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' FM_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' QUEUED_ESCAPE_HELD='$held' QUEUED_ESCAPE_STATUS_LOG='$sessions/$label/status.log' PI_OFFLINE=1 pi $PI_TUI_MODE_ARGS --approve --no-context-files --no-skills --no-prompt-templates --no-extensions -e ./.pi/extensions/fm-calm.ts -e ./queued-escape-e2e.ts --session-dir '$sessions/$label'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 20"
+    wait_for_text "$TMP_ROOT/queued-escape-pane" 'queued-escape-e2e.ts' \
+      || fail "Pi queued-row $label case did not reach the ready composer"
+    tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/queued-escape-e2e $label"
+    tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Enter
+    i=0
+    while [ ! -e "$held" ] && [ "$i" -lt 200 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    [ -e "$held" ] || fail "Pi queued-row $label case never queued the monitoring notification"
+    if [ "$captain_queued" = yes ]; then
+      tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "CAPTAIN_QUEUED_$label"
+      tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" M-Enter
+      wait_for_text "$TMP_ROOT/queued-escape-pane" "Follow-up: CAPTAIN_QUEUED_$label" \
+        || fail "Pi queued-row $label case did not list the captain's queued follow-up"
+    elif [ "$calm_state" = on ]; then
+      # Nothing appears to wait for, so give Pi's listing a moment to repaint.
+      sleep 1
+      tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" -S -600 >"$TMP_ROOT/queued-escape-pane"
+    else
+      wait_for_text "$TMP_ROOT/queued-escape-pane" "Follow-up:" \
+        || fail "Pi queued-row $label case never listed the queued notification"
+    fi
+    pane=$(cat "$TMP_ROOT/queued-escape-pane")
+    if [ "$calm_state" = on ]; then
+      assert_not_contains "$pane" "MONITOR_${label}_ONE" "Pi Calm listed a queued Firstmate notification"
+    else
+      assert_contains "$pane" "Follow-up: ⁣FIRSTMATE_OP: v1 watcher: MONITOR_${label}_ONE" "Pi Calm off changed the stock queued listing"
+    fi
+
+    tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Escape
+    if [ "$calm_state" = on ]; then
+      i=0
+      while [ "$i" -lt 200 ]; do
+        session_file=$(find "$sessions/$label" -type f -name '*.jsonl' | head -1)
+        [ -n "$session_file" ] && grep -Fq "MONITOR_HANDLED_$label" "$session_file" && break
+        sleep 0.05
+        i=$((i + 1))
+      done
+      wait_for_text "$TMP_ROOT/queued-escape-pane" "MONITOR_HANDLED_$label" \
+        || fail "Pi Calm did not deliver the notification kept across Escape"
+      pane=$(cat "$TMP_ROOT/queued-escape-pane")
+      assert_not_contains "$pane" "MONITOR_${label}_ONE" "Pi Calm exposed a hidden notification after Escape"
+      assert_not_contains "$pane" "FIRSTMATE_OP" "Pi Calm exposed operational text after Escape"
+      # Pi before 0.87 drains the retained queue in its own aborted-run loop;
+      # only newer Pi needs Calm to start and announce a replacement turn.
+      if node -e 'const v=process.argv[1].match(/(\d+)\.(\d+)\.(\d+)/); process.exit(v && (+v[1]>0 || +v[2]>87 || (+v[2]===87 && +v[3]>=1)) ? 0 : 1)' "$version"; then
+        grep -Fxq 'Firstmate supervision continues in a new turn.' "$sessions/$label/status.log" \
+          || fail "Pi Calm restarted a turn without announcing it after Escape"
+      fi
+      if [ "$captain_queued" = yes ]; then
+        [ "$(tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" | grep -c "^CAPTAIN_QUEUED_$label *\$")" -eq 1 ] \
+          || fail "Pi Calm did not return the captain's queued text to the editor on Escape"
+      fi
+    else
+      wait_for_text "$TMP_ROOT/queued-escape-pane" "aborted" \
+        || fail "Pi Calm off Escape did not abort the turn"
+      sleep 1
+      tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$TMP_ROOT/queued-escape-pane"
+      pane=$(cat "$TMP_ROOT/queued-escape-pane")
+      assert_contains "$pane" "FIRSTMATE_OP: v1 watcher: MONITOR_${label}_ONE" "Pi Calm off changed stock Escape, which restores every queued message to the editor"
+      session_file=$(find "$sessions/$label" -type f -name '*.jsonl' | head -1)
+    fi
+
+    node - "$session_file" "$label" "$calm_state" <<'JS' || fail "Pi queued-row $label case persisted the wrong delivery"
+const fs = require("node:fs");
+const [file, label, calm] = process.argv.slice(2);
+const entries = fs.readFileSync(file, "utf8").trim().split("\n").map(JSON.parse);
+const text = (content) => typeof content === "string"
+  ? content
+  : (content ?? []).filter((item) => item.type === "text").map((item) => item.text).join("\n");
+const users = entries.filter((entry) => entry.type === "message" && entry.message.role === "user").map((entry) => text(entry.message.content));
+const handled = entries.filter((entry) => entry.type === "message" && entry.message.role === "assistant" && text(entry.message.content) === `MONITOR_HANDLED_${label}`);
+const notification = `⁣FIRSTMATE_OP: v1 watcher: MONITOR_${label}_ONE`;
+const expected = calm === "on" ? 1 : 0;
+if (users.filter((value) => value === notification).length !== expected) throw new Error(`notification delivered ${users.filter((value) => value === notification).length} times: ${JSON.stringify(users)}`);
+if (handled.length !== expected) throw new Error(`notification handled ${handled.length} times`);
+if (users.some((value) => value.includes(`CAPTAIN_QUEUED_${label}`))) throw new Error("captain's restored text was sent instead of returned to the editor");
+JS
+    tmux -L "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
+  }
+
+  run_queued_escape_case on queued_on no
+  run_queued_escape_case on queued_mixed yes
+  run_queued_escape_case off queued_off no
+  pass "Pi $version with Calm on hides and retains queued Firstmate input through Escape, delivers it once, and leaves Calm off stock"
+}
+
 test_hidden_block_geometry_e2e() {
   local project home config sessions session_file snapshot expanded_snapshot calm_off_snapshot restarted_snapshot
   local version skill_line final_line gap i
@@ -2100,9 +2742,13 @@ test_hidden_block_geometry_e2e() {
   fm_git_init_commit "$project"
   cp "$EXT" "$project/.pi/extensions/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$project/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$project/.pi/extensions/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$project/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$project/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$project/.pi/extensions/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$project/.pi/extensions/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
   cp "$PI_OPERATIONAL_INPUT" "$project/.pi/extensions/lib/fm-operational-input.ts"
   printf '%s\n' on >"$home/config/calm"
   printf '%s\n' '{"hideThinkingBlock":true,"terminal":{"clearOnShrink":false}}' >"$config/settings.json"
@@ -2180,7 +2826,7 @@ TS
     local session_arg=$1
     tmux -L "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
     tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 100 -y 44 \
-      "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' PI_OFFLINE=1 pi --approve --no-context-files --no-prompt-templates --no-extensions -e ./.pi/extensions/fm-calm.ts -e ./geometry-provider.ts $session_arg; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 20"
+      "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' PI_OFFLINE=1 pi $PI_TUI_MODE_ARGS --approve --no-context-files --no-prompt-templates --no-extensions -e ./.pi/extensions/fm-calm.ts -e ./geometry-provider.ts $session_arg; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 20"
   }
 
   capture_geometry_viewport() {
@@ -2199,13 +2845,17 @@ TS
     return 1
   }
 
-  wait_for_geometry_transition() {
-    local file=$1 transient_text=$2 final_text=$3 attempt=0 saw_transient=0
+  # Pi's "Reloading..." box is a single intermediate frame, so no polling
+  # interval can be guaranteed to sample it on a loaded machine. Wait instead
+  # for the durable status row Pi appends to the transcript once the reload has
+  # completed and the chat has been rebuilt: it is absent before the reload and
+  # never appears when the reload fails.
+  wait_for_geometry_reload() {
+    local file=$1 reloaded_text=$2 final_text=$3 attempt=0
     while [ "$attempt" -lt 600 ]; do
       capture_geometry_viewport "$file" || true
-      if grep -Fq "$transient_text" "$file" 2>/dev/null; then
-        saw_transient=1
-      elif [ "$saw_transient" -eq 1 ] && grep -Fq "$final_text" "$file" 2>/dev/null; then
+      if grep -Fq "$reloaded_text" "$file" 2>/dev/null &&
+        grep -Fq "$final_text" "$file" 2>/dev/null; then
         return 0
       fi
       sleep 0.01
@@ -2260,9 +2910,9 @@ TS
 
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l '/reload'
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Enter
-  wait_for_geometry_transition \
+  wait_for_geometry_reload \
     "$snapshot" \
-    "Reloading keybindings, extensions, skills, prompts, themes, and context files..." \
+    "Reloaded keybindings, extensions, skills, prompts, themes, and context files" \
     "CALM_GEOMETRY_FINAL" \
     || fail "Pi Calm hidden-block geometry E2E did not complete the /reload viewport transition"
   assert_geometry_gap "$snapshot" "reloaded native Calm transcript"
@@ -2318,7 +2968,7 @@ TS
 }
 
 test_working_ship_geometry_and_lifecycle() {
-  local fixture out status version
+  local fixture out status version standalone_ship
   if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
     echo "skip: node or npm not found for Pi Calm working-ship test"
     return 0
@@ -2330,20 +2980,35 @@ test_working_ship_geometry_and_lifecycle() {
   version=$(node -p "require('$PI_PACKAGE_DIR/package.json').version")
   record_pi_version_evidence "$version" "Pi Calm working-ship assumptions"
 
+  # The standalone Pi Calm extension is a separate project that installs its own boat
+  # in the same Pi working-row slot, so the dual-install check below reads its real
+  # module when it is installed: a rename on either side then renders two boats and
+  # fails there, instead of passing against a key this test invented. The pinned slot
+  # contract inside the program covers a machine without that extension.
+  standalone_ship=${FM_STANDALONE_CALM_SHIP:-}
+  if [ -z "$standalone_ship" ] && [ -f "${HOME:-}/.pi/agent/extensions/calm/lib/working-ship.ts" ]; then
+    standalone_ship=${HOME:-}/.pi/agent/extensions/calm/lib/working-ship.ts
+  fi
+  [ -f "$standalone_ship" ] || standalone_ship=
+
   fixture="$TMP_ROOT/working-ship"
   mkdir -p "$fixture/home" "$fixture/lib" "$fixture/node_modules/@earendil-works"
   cp "$EXT" "$fixture/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$fixture/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$fixture/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$fixture/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$fixture/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$fixture/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$fixture/lib/fm-calm-working-spaceship.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
   ln -s "$PI_PACKAGE_DIR/node_modules/typebox" "$fixture/node_modules/typebox"
   printf '%s\n' '{"type":"module"}' >"$fixture/package.json"
 
-  out=$(cd "$fixture" && EXT="$fixture/fm-calm.ts" FM_HOME="$fixture/home" PI_PACKAGE_DIR="$PI_PACKAGE_DIR" node --input-type=module 2>&1 <<'JS'
+  out=$(cd "$fixture" && EXT="$fixture/fm-calm.ts" FM_HOME="$fixture/home" PI_PACKAGE_DIR="$PI_PACKAGE_DIR" STANDALONE_CALM_SHIP="$standalone_ship" node --input-type=module 2>&1 <<'JS'
 import { pathToFileURL } from "node:url";
 
 const packageRoot = process.env.PI_PACKAGE_DIR;
@@ -2369,16 +3034,14 @@ const ESC = "\u001b";
 const BLUE = `${ESC}[34m`;
 const YELLOW = `${ESC}[33m`;
 const RESET = `${ESC}[39m`;
+const SAIL = "◿│◣";
+const HULL = "╲▁▁▁╱";
+const WAVE_BARS = "▁▂▃▄";
 const strip = (text) => text.replace(new RegExp(`${ESC}\\[[0-9;]*m`, "g"), "");
 const check = (condition, message) => {
   if (!condition) throw new Error(message);
 };
-const sailOf = (frame) => {
-  const row = strip(frame[0]);
-  if (row.includes("<|")) return "<|";
-  if (row.includes("|>")) return "|>";
-  return "none";
-};
+const sailOf = (frame) => strip(frame[0]).includes(SAIL) ? SAIL : "none";
 
 // --- Calm cadence: the boat is materially slower than the water ------------------
 {
@@ -2422,9 +3085,9 @@ const sailOf = (frame) => {
     "the boat never moved on its own cadence tick",
   );
   // Water motion alone must not change the hull column.
-  const beforeHull = strip(animation.render(width)[1]).indexOf("\\__/");
+  const beforeHull = strip(animation.render(width)[1]).indexOf(HULL);
   animation.tick();
-  const afterHull = strip(animation.render(width)[1]).indexOf("\\__/");
+  const afterHull = strip(animation.render(width)[1]).indexOf(HULL);
   check(beforeHull === afterHull, "advancing only the water appeared to move the boat");
 }
 
@@ -2444,6 +3107,56 @@ const sailOf = (frame) => {
     animation.tick();
   }
   check(seenPhases.size > 1 && seenPhases.size <= 8, `water phase set is not bounded: ${seenPhases.size}`);
+}
+
+// --- Long low waves are smooth, deterministic, and non-repeating -----------------
+{
+  const first = createCalmWorkingShipAnimation();
+  const second = createCalmWorkingShipAnimation();
+  for (let step = 0; step < 24; step += 1) {
+    const firstFrame = first.render(240);
+    const secondFrame = second.render(240);
+    check(
+      JSON.stringify(firstFrame) === JSON.stringify(secondFrame),
+      `deterministic animations diverged at step ${step}`,
+    );
+    const row = strip(firstFrame[1]).replace(HULL, "▁".repeat(5));
+    check(/^[▁▂▃▄]+$/.test(row), `wave left its low four-glyph scale: ${row}`);
+    const levels = [...row].map((cell) => WAVE_BARS.indexOf(cell));
+    for (let index = 1; index < levels.length; index += 1) {
+      check(
+        Math.abs(levels[index] - levels[index - 1]) <= 1,
+        `wave jumped from ${row[index - 1]} to ${row[index]} at column ${index}`,
+      );
+    }
+    const sample = row.slice(24);
+    for (let period = 1; period <= 18; period += 1) {
+      check(
+        sample.slice(0, -period) !== sample.slice(period),
+        `wave collapsed into a fixed ${period}-cell cycle`,
+      );
+    }
+    if (step === 0) {
+      const crestCenters = [];
+      let crestStart = -1;
+      for (let index = 0; index <= row.length; index += 1) {
+        if (row[index] === "▄" && crestStart < 0) crestStart = index;
+        if (row[index] !== "▄" && crestStart >= 0) {
+          crestCenters.push((crestStart + index - 1) / 2);
+          crestStart = -1;
+        }
+      }
+      const wavelengths = crestCenters.slice(1).map((center, index) => center - crestCenters[index]);
+      check(wavelengths.length >= 6, "wide render did not expose enough wave periods");
+      check(
+        wavelengths.every((length) => length >= 17.5 && length <= 26.5),
+        `visible wavelengths left their bounded long range: ${wavelengths.join(",")}`,
+      );
+      check(new Set(wavelengths).size > 1, "visible wavelengths lost deterministic variation");
+    }
+    first.tick();
+    second.tick();
+  }
 }
 
 // --- Standard ANSI colors, with resets that prevent bleed ------------------------
@@ -2475,27 +3188,36 @@ const sailOf = (frame) => {
     const leading = sailRow.slice(0, sailRow.indexOf(ESC));
     check(/^ *$/.test(leading), `sail row padding was colored: ${JSON.stringify(leading)}`);
 
-    // The complete boat is yellow; every water cell is blue.
-    for (const piece of [`${YELLOW}<|${RESET}`, `${YELLOW}|>${RESET}`]) {
-      if (sailRow.includes(piece.slice(0, -RESET.length))) {
-        check(sailRow.includes(piece), `sail was not a closed yellow run: ${JSON.stringify(sailRow)}`);
-      }
-    }
+    // Both sail halves and the mast are one yellow run, so the sail never splits into
+    // mismatched colors, and the hull is one yellow run whose interior is not blue.
     check(
-      waterRow.includes(`${YELLOW}\\__/${RESET}`),
-      `hull was not a closed yellow run: ${JSON.stringify(waterRow)}`,
+      sailRow.includes(`${YELLOW}◿│◣${RESET}`),
+      `sail was not painted as one unified yellow run: ${JSON.stringify(sailRow)}`,
     );
-    for (const run of waterRow.split(YELLOW)) {
-      const blueRuns = run.split(BLUE).slice(1);
-      for (const blueRun of blueRuns) {
-        const cells = blueRun.slice(0, blueRun.indexOf(RESET));
-        check(cells.length > 0, "an empty blue run emitted a bare color escape");
-        check(
-          /^[~-]+$/.test(cells),
-          `blue run contained a non-water cell: ${JSON.stringify(cells)}`,
-        );
-      }
-    }
+    check(
+      visibleWidth("◿") === 1 && visibleWidth(SAIL) === 3,
+      "the width-safe smaller sail broke the three-cell sprite",
+    );
+    check(
+      waterRow.includes(`${YELLOW}╲▁▁▁╱${RESET}`),
+      `hull was not painted as one unified yellow run: ${JSON.stringify(waterRow)}`,
+    );
+    // Every water cell outside the hull is blue whatever its height, so the swell
+    // reads through glyph height alone rather than a crest-versus-trough color split.
+    const waterCells = waterRow.replace(`${YELLOW}╲▁▁▁╱${RESET}`, "").match(/\u001b\[\d+m[▁▂▃▄]\u001b\[39m/g) ?? [];
+    check(waterCells.length > 0, "no colored water cells surrounded the hull");
+    check(
+      waterCells.every((cell) => cell.startsWith(BLUE)),
+      `water was not all blue: ${JSON.stringify(waterCells.filter((cell) => !cell.startsWith(BLUE)))}`,
+    );
+    check(
+      waterCells.some((cell) => cell.includes("▃") || cell.includes("▄")),
+      "the checked frame carried no crest cell, so the all-blue assertion proved nothing",
+    );
+    check(
+      /^[▁▂▃▄╲╱]+$/.test(strip(waterRow)),
+      `water row contained a non-wave glyph: ${JSON.stringify(strip(waterRow))}`,
+    );
     animation.tick();
   }
 }
@@ -2506,7 +3228,7 @@ for (let width = 1; width <= 120; width += 1) {
   animation.render(width);
   for (let step = 0; step <= width + 8; step += 1) {
     const frame = animation.render(width);
-    const expectedRows = width >= 4 ? 2 : 1;
+    const expectedRows = width >= 5 ? 2 : 1;
     check(frame.length === expectedRows, `width ${width} rendered ${frame.length} rows`);
     for (const line of frame) {
       check(
@@ -2528,15 +3250,29 @@ for (let width = 1; width <= 120; width += 1) {
   }
 }
 
-// --- Directional sail and exact bounce, including tiny spans ---------------------
+// --- Centered sail, broad trough, and exact bounce, including tiny spans ---------
 for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
   const animation = createCalmWorkingShipAnimation();
   animation.render(width);
-  const span = width >= 4 ? width - 4 : Math.max(0, width - 2);
+  const span = width >= 5 ? width - 5 : width >= 3 ? width - 3 : 0;
   const frames = [];
   for (let step = 0; step < span * CALM_WORKING_SHIP_TICKS_PER_MOVE * 3 + 16; step += 1) {
     const frame = animation.render(width);
-    frames.push({ position: animation.position(), sail: sailOf(frame) });
+    const bare = frame.map(strip);
+    frames.push({
+      position: animation.position(),
+      direction: animation.direction(),
+      sail: sailOf(frame),
+    });
+    if (width >= 5) {
+      const sailStart = bare[0].indexOf(SAIL);
+      const hullStart = bare[1].indexOf(HULL);
+      check(sailStart === hullStart + 1, `width ${width} sail and hull starts drifted`);
+      check(sailStart + 1 === hullStart + 2, `width ${width} centers were not aligned`);
+      const before = bare[1].slice(Math.max(0, hullStart - 3), hullStart);
+      const after = bare[1].slice(hullStart + 5, hullStart + 8);
+      check(/^[▁]*$/.test(before) && /^[▁]*$/.test(after), `width ${width} hull left its trough`);
+    }
     animation.tick();
   }
   for (const frame of frames) {
@@ -2544,42 +3280,14 @@ for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
       frame.position >= 0 && frame.position <= span,
       `width ${width} left the track at column ${frame.position}`,
     );
-  }
-  if (width >= 2) {
-    // Every frame must already show the heading it is about to travel, so no frame
-    // at or after a reversal shows the old sail.
-    for (let index = 1; index < frames.length; index += 1) {
-      const previous = frames[index - 1];
-      const current = frames[index];
-      if (current.position > previous.position) {
-        check(
-          previous.sail === "<|",
-          `width ${width} moved right showing ${previous.sail} at column ${previous.position}`,
-        );
-      }
-      if (current.position < previous.position) {
-        check(
-          previous.sail === "|>",
-          `width ${width} moved left showing ${previous.sail} at column ${previous.position}`,
-        );
-      }
-    }
+    if (width >= 3) check(frame.sail === SAIL, `width ${width} lost its fixed sail`);
   }
   if (span > 0) {
-    const sails = new Set(frames.map((frame) => frame.sail));
-    check(sails.has("<|") && sails.has("|>"), `width ${width} never showed both headings`);
     const positions = frames.map((frame) => frame.position);
     check(Math.min(...positions) === 0, `width ${width} never reached the left edge`);
     check(Math.max(...positions) === span, `width ${width} never reached the right edge`);
-    // Both reversals must be covered.
-    let rightToLeft = false;
-    let leftToRight = false;
-    for (let index = 1; index < frames.length; index += 1) {
-      if (frames[index - 1].sail === "<|" && frames[index].sail === "|>") rightToLeft = true;
-      if (frames[index - 1].sail === "|>" && frames[index].sail === "<|") leftToRight = true;
-    }
-    check(rightToLeft, `width ${width} never reversed from right to left`);
-    check(leftToRight, `width ${width} never reversed from left to right`);
+    const directions = new Set(frames.map((frame) => frame.direction));
+    check(directions.has(1) && directions.has(-1), `width ${width} did not reverse both ways`);
   }
 }
 
@@ -2587,18 +3295,18 @@ for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
 {
   const animation = createCalmWorkingShipAnimation();
   animation.render(80);
-  while (animation.position() < 76) animation.tick();
-  check(animation.position() === 76, `boat did not reach the wide right edge: ${animation.position()}`);
+  while (animation.position() < 75) animation.tick();
+  check(animation.position() === 75, `boat did not reach the wide right edge: ${animation.position()}`);
 
   const shrunk = animation.render(20);
-  check(animation.position() === 16, `shrink did not clamp the track immediately: ${animation.position()}`);
+  check(animation.position() === 15, `shrink did not clamp the track immediately: ${animation.position()}`);
   check(visibleWidth(shrunk[1]) === 20, `shrunk water row was ${visibleWidth(shrunk[1])} cells instead of 20`);
   check(visibleWidth(shrunk[0]) <= 20, "shrunk sail row would wrap");
-  check(sailOf(shrunk) === "|>", "the boat did not turn around after being clamped to the right edge");
+  check(animation.direction() === -1, "the boat did not turn around after being clamped to the right edge");
 
   for (let step = 0; step < CALM_WORKING_SHIP_TICKS_PER_MOVE; step += 1) animation.tick();
   const afterShrink = animation.render(20);
-  check(animation.position() < 16, "the boat stalled at the edge after a shrink");
+  check(animation.position() < 15, "the boat stalled at the edge after a shrink");
   check(visibleWidth(afterShrink[1]) === 20, "motion after a shrink broke the water row width");
 
   const grown = animation.render(60);
@@ -2606,7 +3314,7 @@ for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
   for (let step = 0; step < CALM_WORKING_SHIP_TICKS_PER_MOVE; step += 1) animation.tick();
   const afterGrow = animation.render(60);
   check(
-    animation.position() >= 0 && animation.position() <= 56,
+    animation.position() >= 0 && animation.position() <= 55,
     `motion left the grown track: ${animation.position()}`,
   );
   check(visibleWidth(afterGrow[1]) === 60, "motion after a grow broke the water row width");
@@ -2616,20 +3324,17 @@ for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
 {
   const animation = createCalmWorkingShipAnimation();
   check(JSON.stringify(animation.render(0)) === "[]", "zero width rendered a line");
-  for (const width of [1, 2, 3]) {
+  for (const width of [1, 2, 3, 4]) {
     const fallback = createCalmWorkingShipAnimation();
     for (let step = 0; step < 12; step += 1) {
       const frame = fallback.render(width);
       check(frame.length === 1, `width ${width} fallback was not a single row`);
       check(visibleWidth(frame[0]) === width, `width ${width} fallback was not exactly ${width} cells`);
       const bare = strip(frame[0]);
-      if (width === 1) {
-        check(/^[~-]$/.test(bare), `width 1 fallback was not a single water cell: ${bare}`);
+      if (width < 3) {
+        check(new RegExp(`^[${WAVE_BARS}]+$`).test(bare), `width ${width} fallback was not low water: ${bare}`);
       } else {
-        check(
-          bare.includes("<|") || bare.includes("|>"),
-          `width ${width} fallback lost the sail: ${bare}`,
-        );
+        check(bare.includes(SAIL), `width ${width} fallback lost the sail: ${bare}`);
       }
       fallback.tick();
     }
@@ -2664,7 +3369,7 @@ for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
     animation.position() === frozenColumn && animation.direction() === frozenDirection,
     `resume first frame left frozen state: col=${animation.position()} dir=${animation.direction()}`,
   );
-  check(sailOf(firstFrame) === (frozenDirection >= 0 ? "<|" : "|>"), "resume first frame lost sail heading");
+  check(sailOf(firstFrame) === SAIL, "resume first frame lost its centered sail");
   check(animation.waterPhase() === frozenPhase, "resume advanced water phase without a tick");
   // After resume, motion continues from the frozen state rather than restarting.
   for (let step = 0; step < CALM_WORKING_SHIP_TICKS_PER_MOVE; step += 1) animation.tick();
@@ -2676,50 +3381,50 @@ for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
 
   // Hidden resize clamps without needing a live widget, and preserves a valid heading.
   animation.render(80);
-  while (animation.position() < 76) animation.tick();
+  while (animation.position() < 75) animation.tick();
   animation.render(80);
-  check(animation.position() === 76 && animation.direction() === -1, "endpoint setup failed before hidden resize");
+  check(animation.position() === 75 && animation.direction() === -1, "endpoint setup failed before hidden resize");
   const beforeHiddenResize = { column: animation.position(), direction: animation.direction(), phase: animation.waterPhase() };
   animation.clampToWidth(20);
-  check(animation.position() === 16, `hidden shrink did not clamp: ${animation.position()}`);
+  check(animation.position() === 15, `hidden shrink did not clamp: ${animation.position()}`);
   check(animation.direction() === -1, "hidden shrink lost the leftward heading at the right edge");
   check(animation.waterPhase() === beforeHiddenResize.phase, "hidden clamp advanced water phase");
   // Growing while hidden must not invent motion either.
   animation.clampToWidth(60);
-  check(animation.position() === 16, `hidden grow moved the boat: ${animation.position()}`);
+  check(animation.position() === 15, `hidden grow moved the boat: ${animation.position()}`);
   check(animation.direction() === -1, "hidden grow changed direction without cause");
 
   // Endpoint and bounce continuity: pause immediately before, at, and after each edge.
   for (const scenario of [
     { label: "before-right", setup(anim) {
       anim.reset(); anim.render(12);
-      while (anim.position() < 7) anim.tick();
-      check(anim.position() === 7 && anim.direction() === 1, "before-right setup");
+      while (anim.position() < 6) anim.tick();
+      check(anim.position() === 6 && anim.direction() === 1, "before-right setup");
     }},
     { label: "at-right", setup(anim) {
       anim.reset(); anim.render(12);
-      while (anim.position() < 8) anim.tick();
-      check(anim.position() === 8 && anim.direction() === -1, "at-right setup");
+      while (anim.position() < 7) anim.tick();
+      check(anim.position() === 7 && anim.direction() === -1, "at-right setup");
     }},
     { label: "after-right", setup(anim) {
       anim.reset(); anim.render(12);
-      while (anim.position() < 8) anim.tick();
+      while (anim.position() < 7) anim.tick();
       for (let step = 0; step < CALM_WORKING_SHIP_TICKS_PER_MOVE; step += 1) anim.tick();
-      check(anim.position() === 7 && anim.direction() === -1, "after-right setup");
+      check(anim.position() === 6 && anim.direction() === -1, "after-right setup");
     }},
     { label: "before-left", setup(anim) {
       anim.reset(); anim.render(12);
-      while (anim.position() < 8) anim.tick();
+      while (anim.position() < 7) anim.tick();
       while (!(anim.position() === 1 && anim.direction() === -1)) anim.tick();
     }},
     { label: "at-left", setup(anim) {
       anim.reset(); anim.render(12);
-      while (anim.position() < 8) anim.tick();
+      while (anim.position() < 7) anim.tick();
       while (!(anim.position() === 0 && anim.direction() === 1)) anim.tick();
     }},
     { label: "after-left", setup(anim) {
       anim.reset(); anim.render(12);
-      while (anim.position() < 8) anim.tick();
+      while (anim.position() < 7) anim.tick();
       while (!(anim.position() === 0 && anim.direction() === 1)) anim.tick();
       for (let step = 0; step < CALM_WORKING_SHIP_TICKS_PER_MOVE; step += 1) anim.tick();
       check(anim.position() === 1 && anim.direction() === 1, "after-left setup");
@@ -2738,9 +3443,9 @@ for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
       `${scenario.label} resume changed frozen edge state`,
     );
     for (let step = 0; step < CALM_WORKING_SHIP_TICKS_PER_MOVE; step += 1) edge.tick();
-    const expectedColumn = Math.min(8, Math.max(0, frozen.column + frozen.direction));
+    const expectedColumn = Math.min(7, Math.max(0, frozen.column + frozen.direction));
     let expectedDirection = frozen.direction;
-    if (expectedColumn >= 8) expectedDirection = -1;
+    if (expectedColumn >= 7) expectedDirection = -1;
     else if (expectedColumn <= 0) expectedDirection = 1;
     check(
       edge.position() === expectedColumn && edge.direction() === expectedDirection,
@@ -2756,7 +3461,7 @@ for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
     "reset() did not restore the normal initial boat state",
   );
   animation.render(40);
-  check(sailOf(animation.render(40)) === "<|", "reset() first frame was not the initial rightward sail");
+  check(sailOf(animation.render(40)) === SAIL, "reset() first frame lost the centered sail");
 
   // Two controller instances never share motion state.
   const left = createCalmWorkingShipAnimation();
@@ -2830,7 +3535,7 @@ for (const width of [40, 16, 8, 6, 5, 4, 3, 2]) {
     committedResume.dispose();
 
     const boundaryCases = [
-      [7, 1], [8, -1], [7, -1], [1, -1], [0, 1], [1, 1],
+      [6, 1], [7, -1], [6, -1], [1, -1], [0, 1], [1, 1],
     ];
     for (const [targetPosition, targetDirection] of boundaryCases) {
       const edge = createCalmWorkingShipAnimation();
@@ -2961,6 +3666,39 @@ const reset = () => {
 };
 const shipWidget = () => ui.widgets.get(CALM_WORKING_SHIP_WIDGET_KEY);
 
+let standaloneDisposed = false;
+const standaloneWidget = {
+  render: () => ["standalone boat"],
+  dispose: () => { standaloneDisposed = true; },
+};
+const firstmateWidget = {
+  render: () => ["firstmate boat"],
+  dispose: () => {},
+};
+// The standalone Pi Calm extension installs its boat in the same Pi working-row
+// widget slot. Where that extension is installed, the slot key comes from its own
+// module, so a rename on either side registers two widgets and fails here rather
+// than passing against a key this test invented; the pinned slot is the shared
+// contract both implementations must keep.
+const STANDALONE_SLOT = "calm-working-ship";
+let standaloneSlot = STANDALONE_SLOT;
+if (process.env.STANDALONE_CALM_SHIP) {
+  const standaloneShip = await import(
+    `${pathToFileURL(process.env.STANDALONE_CALM_SHIP).href}?standalone=${Date.now()}`
+  );
+  standaloneSlot = standaloneShip.CALM_WORKING_SHIP_WIDGET_KEY;
+}
+ui.setWidget(standaloneSlot, () => standaloneWidget);
+ui.setWidget(CALM_WORKING_SHIP_WIDGET_KEY, () => firstmateWidget);
+const renderedDualInstallWidgets = [...ui.widgets.values()].map((widget) => widget.render(80));
+check(
+  standaloneDisposed &&
+    renderedDualInstallWidgets.length === 1 &&
+    renderedDualInstallWidgets[0][0] === "firstmate boat",
+  `dual Calm install rendered ${renderedDualInstallWidgets.length} working widgets instead of one`,
+);
+ui.setWidget(standaloneSlot, undefined);
+
 // --- Calm off leaves Pi's stock working behavior completely untouched -------------
 await fire("session_start", { reason: "startup" });
 reset();
@@ -3034,7 +3772,7 @@ check(shipWidget() === widget, "repeated starts replaced the running widget");
   await new Promise((resolve) => setTimeout(resolve, CALM_WORKING_SHIP_TICK_MS * CALM_WORKING_SHIP_TICKS_PER_MOVE * 5 + 40));
   moving.render(40);
 }
-const hullColumn = (widget) => strip(widget.render(40)[1]).indexOf("\\__/");
+const hullColumn = (widget) => strip(widget.render(40)[1]).indexOf(HULL);
 const freezeColumn = hullColumn(shipWidget());
 const freezeSail = sailOf(shipWidget().render(40));
 check(freezeColumn > 0, `lifecycle continuity setup never left the left edge: ${freezeColumn}`);
@@ -3097,7 +3835,7 @@ await fire("session_start", { reason: "new" });
 check(liveTimers === 0 && ui.widgets.size === 0, "fresh session left a stale boat");
 await fire("agent_start");
 check(hullColumn(shipWidget()) === 0, "fresh session did not restart at the left edge");
-check(sailOf(shipWidget().render(40)) === "<|", "fresh session lost the initial rightward sail");
+check(sailOf(shipWidget().render(40)) === SAIL, "fresh session lost the centered sail");
 await fire("agent_settled");
 
 // --- Abort and failure share Pi's agent_settled path ------------------------------
@@ -3168,6 +3906,25 @@ check(liveTimers === 1, "a later run did not use the boat after an idle Calm tog
 await fire("agent_settled");
 check(liveTimers === 0, "the later run did not clean up");
 
+await fire("agent_start");
+let survivingStandaloneDisposed = false;
+const survivingStandaloneWidget = {
+  render: () => ["standalone boat"],
+  dispose: () => { survivingStandaloneDisposed = true; },
+};
+ui.setWidget(standaloneSlot, () => survivingStandaloneWidget);
+reset();
+await calmCommand.handler("", ctx);
+check(
+  !survivingStandaloneDisposed &&
+    ui.widgets.size === 1 &&
+    ui.widgets.get(standaloneSlot) === survivingStandaloneWidget &&
+    ui.widgetOps.length === 0 &&
+    ui.workingVisible.length === 0,
+  "turning Firstmate Calm off cleared or exposed the standalone working ship",
+);
+ui.setWidget(standaloneSlot, undefined);
+
 // --- The visual-only widget never touches session, transcript, or export data ------
 check(
   sessionWrites.length === 0,
@@ -3181,7 +3938,993 @@ JS
   status=$?
   [ "$status" -eq 0 ] || fail "Pi Calm working-ship checks failed: $out"
   [ -z "$out" ] || fail "Pi Calm working-ship test printed output: $out"
-  pass "Pi Calm working ship moves on a slow independent cadence over faster fixed-cell blue water, paints the complete boat standard yellow with balanced resets, keeps ANSI-stripped width exact, flips the directional sail on the exact bounce at both edges and every width, clamps visible and hidden resizes, falls back deterministically when narrow, freezes and resumes column/direction across settle/start without hidden-time jumps or duplicate timers, resets only on a fresh session, and installs and removes one scheduler-owning widget across starts, settle, abort, failure, shutdown, reload, replacement, and Calm toggles while leaving Calm-off visibility untouched"
+  pass "Pi Calm working ship keeps its centered two-row asymmetric Unicode boat inside a deterministic long-wave trough, paints all water standard blue and the whole boat standard yellow with balanced resets, keeps ANSI-stripped width exact, reverses cleanly at both edges and every width, clamps visible and hidden resizes, falls back deterministically when narrow, freezes and resumes across settle/start without hidden-time jumps or duplicate timers, resets only on a fresh session, and leaves Calm-off visibility untouched"
+  if [ -n "$standalone_ship" ]; then
+    pass "Pi Calm dual-install coverage read the installed standalone Pi Calm extension's own working-ship slot from $standalone_ship"
+  else
+    pass "SKIP: no standalone Pi Calm extension is installed, so dual-install coverage used the pinned shared-slot contract; set FM_STANDALONE_CALM_SHIP to check one"
+  fi
+}
+
+test_working_spaceship_modes_and_selection() {
+  local fixture out output_file status version
+  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo "skip: node or npm not found for Pi Calm working-spaceship test"
+    return 0
+  fi
+  if [ ! -f "$PI_PACKAGE_DIR/package.json" ]; then
+    echo "skip: installed @earendil-works/pi-coding-agent package not found"
+    return 0
+  fi
+  version=$(node -p "require('$PI_PACKAGE_DIR/package.json').version")
+  record_pi_version_evidence "$version" "Pi Calm working-spaceship assumptions"
+
+  fixture="$TMP_ROOT/working-spaceship"
+  mkdir -p "$fixture/home/config" "$fixture/lib" "$fixture/node_modules/@earendil-works"
+  cp "$EXT" "$fixture/fm-calm.ts"
+  cp "$ASSISTANT_LAYOUT" "$fixture/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$fixture/lib/fm-calm-preservation.ts"
+  cp "$OPERATIONAL_USER_LAYOUT" "$fixture/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$fixture/lib/fm-calm-pending-operational-layout.ts"
+  cp "$VISIBILITY" "$fixture/lib/fm-calm-visibility.ts"
+  cp "$WORKING_SHIP" "$fixture/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$fixture/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$fixture/lib/fm-calm-working-spaceship.ts"
+  cp "$PI_OPERATIONAL_INPUT" "$fixture/lib/fm-operational-input.ts"
+  ln -s "$PI_PACKAGE_DIR" "$fixture/node_modules/@earendil-works/pi-coding-agent"
+  ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
+  ln -s "$PI_PACKAGE_DIR/node_modules/typebox" "$fixture/node_modules/typebox"
+  printf '%s\n' '{"type":"module"}' >"$fixture/package.json"
+  printf '%s\n' on >"$fixture/home/config/calm"
+  printf '%s\n' spaceship >"$fixture/home/config/calm-ship"
+
+  # The harness is attached to a group command instead of being wrapped in
+  # $(...): stock macOS Bash 3.2 lexes a heredoc body nested in a command
+  # substitution as shell text, so a prose apostrophe there opens shell
+  # quoting and an unbalanced parenthesis can end the substitution early.
+  # Every other node harness in this file already uses this shape.
+  output_file="$fixture/node-output"
+  (cd "$fixture" && EXT="$fixture/fm-calm.ts" FM_HOME="$fixture/home" PI_PACKAGE_DIR="$PI_PACKAGE_DIR" node --input-type=module) >"$output_file" 2>&1 <<'JS'
+import { rmSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const packageRoot = process.env.PI_PACKAGE_DIR;
+const [{ initTheme, theme }, { setCapabilities }] = await Promise.all([
+  import(pathToFileURL(`${packageRoot}/dist/modes/interactive/theme/theme.js`).href),
+  import(pathToFileURL(`${packageRoot}/node_modules/@earendil-works/pi-tui/dist/index.js`).href),
+]);
+initTheme("dark");
+setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+
+const spaceship = await import(
+  `${pathToFileURL(`${process.cwd()}/lib/fm-calm-working-spaceship.ts`).href}?ship=${Date.now()}`
+);
+const {
+  CALM_WORKING_SPACESHIP_TICK_MS,
+  CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_PHASE,
+  CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE,
+  CALM_WORKING_SPACESHIP_WORKING_PHASES_PER_TICK,
+  CALM_WORKING_SPACESHIP_TICKS_PER_MOVE,
+  CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES,
+  createCalmWorkingSpaceshipAnimation,
+  createCalmWorkingSpaceshipWidget,
+} = spaceship;
+const boatModule = await import(
+  `${pathToFileURL(`${process.cwd()}/lib/fm-calm-working-ship.ts`).href}?boat=${Date.now()}`
+);
+// The working-row widget slot the boat module owns because it is shared with the
+// standalone Pi Calm extension. The spaceship must install under this same slot.
+const boatKey = boatModule.CALM_WORKING_SHIP_WIDGET_KEY;
+const BOAT_HULL = "\u2572\u2581\u2581\u2581\u2571";
+
+const ESC = "\u001b";
+const strip = (text) => text.replace(new RegExp(`${ESC}\\[[0-9;]*m`, "g"), "");
+const check = (condition, message) => {
+  if (!condition) throw new Error(message);
+};
+const SAUCER_IDLE = "(|)";
+const HULL = "|^|";
+const WARP = "=( * )";
+// Idle is a two-row pose (saucer over hull, both three cells wide, so the hull
+// centers directly beneath the saucer); the warp is single-row on row 0.
+const saucerColumn = (frame) => strip(frame[0]).indexOf(SAUCER_IDLE);
+const hullColumn = (frame) => strip(frame[1]).indexOf(HULL);
+const warpColumn = (frame) => strip(frame[0]).indexOf(WARP);
+
+// Cadence contract: a 220ms tick, an idle drift of one column per ~1.3-1.8s, a
+// two-phase star step per tick while working, one column of cruise every fourth tick
+// (880ms per column), and a bounded settle ease back into the drift.
+check(CALM_WORKING_SPACESHIP_TICK_MS === 220, `unexpected tick period ${CALM_WORKING_SPACESHIP_TICK_MS}`);
+check(
+  CALM_WORKING_SPACESHIP_WORKING_PHASES_PER_TICK === 2,
+  `working twinkle is not two phases per tick: ${CALM_WORKING_SPACESHIP_WORKING_PHASES_PER_TICK}`,
+);
+check(
+  CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_PHASE === 6,
+  `idle twinkle is not one phase per 6 ticks: ${CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_PHASE}`,
+);
+check(
+  CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE >= 6 && CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE <= 8,
+  `idle drift is not one column per ~6-8 ticks: ${CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE}`,
+);
+check(
+  CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES >= 2,
+  `settle ease of ${CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES} moves is not a bounded transition`,
+);
+check(
+  CALM_WORKING_SPACESHIP_TICKS_PER_MOVE === 4,
+  `cruise is not one column per four ticks: ${CALM_WORKING_SPACESHIP_TICKS_PER_MOVE}`,
+);
+check(
+  CALM_WORKING_SPACESHIP_TICK_MS * CALM_WORKING_SPACESHIP_TICKS_PER_MOVE === 880,
+  "the cruise cadence is not 880ms per column",
+);
+
+// --- Idle: continuous left-to-right marquee drift in the preserved pose -----------
+{
+  const animation = createCalmWorkingSpaceshipAnimation();
+  const first = animation.render(44); // idle span 41
+  check(first.length === 2, "idle first frame did not render two rows");
+  check(saucerColumn(first) === 0, `idle saucer did not start at the left edge: ${saucerColumn(first)}`);
+  check(strip(first[0]).includes(SAUCER_IDLE), "idle pose lost the `(|)` saucer");
+  check(strip(first[1]).includes(HULL), "idle pose lost the `|^|` hull");
+  check(hullColumn(first) - saucerColumn(first) === 0, `hull is not centered under the saucer: saucer ${saucerColumn(first)} hull ${hullColumn(first)}`);
+  const saucerField = strip(first[0]).replace(SAUCER_IDLE, "");
+  check(!saucerField.includes("*"), "saucer row still rendered star glyphs");
+  check(saucerField.includes("."), "saucer row lost its dots-only fill");
+  // The starfield is an asymmetric unit, so a phase step SLIDES the stars left
+  // instead of just inverting them in place: the stars visibly move past the ship.
+
+  // One column per IDLE_TICKS_PER_MOVE ticks, always left to right, wrapping back to
+  // the left edge after the right edge, and never leaving the track.
+  const drift = createCalmWorkingSpaceshipAnimation();
+  drift.render(44);
+  const moves = [];
+  let last = drift.position();
+  for (let step = 1; step <= CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE * 100; step += 1) {
+    drift.tick();
+    const column = drift.position();
+    if (column !== last) {
+      const delta = last === 41 && column === 0 ? 1 : column - last;
+      moves.push({ step, column, delta });
+      last = column;
+    }
+  }
+  check(moves.length >= 99, `idle drift moved only ${moves.length} columns in 700 ticks`);
+  check(
+    moves.every((move) => move.step % CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE === 0),
+    `idle drift lost its one-column-per-${CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE}-ticks cadence: ${JSON.stringify(moves.slice(0, 5))}`,
+  );
+  check(
+    moves.every((move) => move.delta === 1),
+    "idle drift reversed, stalled, or moved more than one column per move",
+  );
+  check(
+    moves.some((move) => move.column === 0 && move.step > 1),
+    "idle drift never wrapped from the right edge back to the left edge",
+  );
+  // The first sweep walks monotonically to the right edge before wrapping.
+  const columns = moves.map((move) => move.column);
+  const wrapIndex = columns.indexOf(0);
+  check(wrapIndex > 0, "idle drift wrapped too early");
+  const sweep = columns.slice(0, wrapIndex);
+  check(
+    sweep.every((column, index) => column === index + 1),
+    `idle sweep was not a monotonic left-to-right walk: ${sweep.join(",")}`,
+  );
+  check(sweep[sweep.length - 1] === 41, `idle sweep did not reach the right edge: ${sweep[sweep.length - 1]}`);
+  for (const move of moves) {
+    check(move.column >= 0 && move.column <= 41, `idle drift left its track: column ${move.column}`);
+  }
+
+  // Idle star cadence: exactly one phase step per 6 ticks, none before that.
+  const idle = createCalmWorkingSpaceshipAnimation();
+  idle.render(44);
+  const startPhase = idle.starPhase();
+  for (let step = 1; step <= 5; step += 1) {
+    idle.tick();
+    check(
+      idle.starPhase() === startPhase,
+      `idle star phase advanced after ${step} ticks instead of 6`,
+    );
+  }
+  idle.tick();
+  check(
+    idle.starPhase() === (startPhase + 1) % 4,
+    `idle star phase did not advance on the 6th tick: ${idle.starPhase()}`,
+  );
+  for (let cycle = 0; cycle < 3; cycle += 1) {
+    const before = idle.starPhase();
+    for (let step = 1; step <= 6; step += 1) idle.tick();
+    check(idle.starPhase() === (before + 1) % 4, "idle twinkle lost its one-phase-per-6-ticks cadence");
+  }
+  // The idle hull row is the star twinkle, not warp streaks.
+  const starRow = strip(idle.render(44)[1]).replace(HULL, "");
+  check(starRow.includes("*"), "idle hull row rendered no star glyphs");
+  check(starRow.includes("."), "idle hull row rendered no dot glyphs");
+  check(!starRow.includes("-"), "idle hull row rendered warp streak glyphs");
+}
+
+// --- Working: single-row compact warp sprite, faster twinkle, streaks stream left --
+{
+  const animation = createCalmWorkingSpaceshipAnimation();
+  animation.render(44);
+  animation.setWorking(true);
+  check(animation.isWorking(), "setWorking(true) did not enter the working mode");
+  const thinking = animation.render(44);
+  check(thinking.length === 1, `warp did not collapse to a single row: ${thinking.length} rows`);
+  check(warpColumn(thinking) === 0, `warp sprite did not start at the current column: ${warpColumn(thinking)}`);
+  check(strip(thinking[0]).startsWith(WARP), `warp sprite is not the compact =( * ) saucer: ${strip(thinking[0]).slice(0, 8)}`);
+  const thinkingRow = strip(thinking[0]).replace(WARP, "");
+  check(!thinkingRow.includes("*"), "warp field still rendered idle star glyphs");
+  check(thinkingRow.includes("-"), "warp field rendered no warp streak glyphs");
+
+  // Working cadence: the star phase advances exactly two steps per tick.
+  const phaseBefore = animation.starPhase();
+  animation.tick();
+  check(
+    animation.starPhase() === (phaseBefore + 2) % 4,
+    `working star phase did not advance two steps per tick: ${animation.starPhase()}`,
+  );
+  for (let step = 0; step < 12; step += 1) animation.tick();
+  check(
+    animation.starPhase() === (phaseBefore + 2 * 13) % 4,
+    "working star cadence drifted from two phases per tick",
+  );
+
+  // Warp streaks stream left: with no movement tick in between, the glyph that sat
+  // two columns to the right now sits at this column.
+  const fresh = createCalmWorkingSpaceshipAnimation();
+  fresh.setWorking(true);
+  const before = fresh.render(44)[0];
+  fresh.tick(); // ticks=1: phase +2, no movement (moves land on every 4th tick)
+  const after = fresh.render(44)[0];
+  check(warpColumn(after) === warpColumn(before), "a non-movement tick moved the sprite");
+  for (let column = 7; column <= 41; column += 1) {
+    const bareBefore = strip(before);
+    const bareAfter = strip(after);
+    check(
+      bareAfter[column] === bareBefore[column + 2],
+      `streaks did not stream left at column ${column}: ${bareBefore[column + 2]} became ${bareAfter[column]}`,
+    );
+  }
+
+  // Continuous marquee sweep: the working saucer keeps moving right one column per
+  // move across the full track, wraps from the right edge back to the left edge, and
+  // never parks.
+  const cruiser = createCalmWorkingSpaceshipAnimation();
+  cruiser.setWorking(true);
+  cruiser.render(44); // warp span 38
+  const swept = [];
+  let last = cruiser.position();
+  for (let step = 1; step <= 4 * 100; step += 1) {
+    cruiser.tick();
+    cruiser.render(44);
+    const column = cruiser.position();
+    if (column === last) continue;
+    swept.push({ step, column, delta: last === 38 && column === 0 ? 1 : column - last });
+    last = column;
+  }
+  check(swept.length >= 99, `working sweep moved only ${swept.length} columns in 400 ticks`);
+  check(
+    swept.every((move) => move.step % CALM_WORKING_SPACESHIP_TICKS_PER_MOVE === 0),
+    `working sweep lost its one-column-per-${CALM_WORKING_SPACESHIP_TICKS_PER_MOVE}-ticks cadence: ${JSON.stringify(swept.slice(0, 5))}`,
+  );
+  check(
+    swept.every((move) => move.delta === 1),
+    "working sweep reversed, stalled, or moved more than one column per move",
+  );
+  check(
+    swept.some((move) => move.column === 0 && move.step > 1),
+    "working sweep never wrapped from the right edge back to the left edge",
+  );
+  // The first sweep walks monotonically to the right edge before wrapping.
+  const sweptColumns = swept.map((move) => move.column);
+  const workingWrapIndex = sweptColumns.indexOf(0);
+  check(workingWrapIndex > 0, "working sweep wrapped too early");
+  check(
+    sweptColumns.slice(0, workingWrapIndex).every((column, index) => column === index + 1),
+    "working sweep was not a monotonic left-to-right walk",
+  );
+  check(
+    sweptColumns[workingWrapIndex - 1] === 38,
+    `working sweep did not reach the right edge before wrapping: ${sweptColumns[workingWrapIndex - 1]}`,
+  );
+  for (const move of swept) {
+    check(move.column >= 0 && move.column <= 38, `working sweep left its track: column ${move.column}`);
+  }
+  // The sweep bound also holds on a narrow track: it wraps within the span.
+  const narrow = createCalmWorkingSpaceshipAnimation();
+  narrow.setWorking(true);
+  narrow.render(8); // warp span 2
+  const narrowColumns = [];
+  for (let step = 0; step < 40; step += 1) {
+    narrow.tick();
+    narrow.render(8);
+    narrowColumns.push(narrow.position());
+    check(narrow.position() >= 0 && narrow.position() <= 2, `narrow cruise exceeded its span: ${narrow.position()}`);
+  }
+  check(
+    narrowColumns.some((column) => column === 0) && narrowColumns.some((column) => column === 2),
+    `narrow sweep did not cover the full 0..2 span: ${narrowColumns.join(",")}`,
+  );
+  // Below the warp sprite's width, warp degrades to the bare streak field.
+  const tiny = createCalmWorkingSpaceshipAnimation();
+  tiny.setWorking(true);
+  const tinyFrame = tiny.render(5);
+  check(tinyFrame.length === 1, "width-5 warp fallback did not render a single row");
+  check(strip(tinyFrame[0]).length === 5, "width-5 warp fallback was not a bare field row");
+}
+
+// --- Settle: eased pace transition back into the idle drift ------------------------
+{
+  const animation = createCalmWorkingSpaceshipAnimation();
+  animation.setWorking(true);
+  animation.render(44);
+  for (let step = 0; step < 4 * 30; step += 1) {
+    animation.tick();
+    animation.render(44);
+  }
+  const cruiseColumn = animation.position();
+  check(cruiseColumn === 30, `settle setup did not sweep to the expected column: ${cruiseColumn}`);
+
+  animation.setWorking(false);
+  check(!animation.isWorking(), "settle did not leave the working mode");
+  check(animation.isGliding(), "settle did not start the pace ease");
+  const relaxed = animation.render(44);
+  check(relaxed.length === 2, `settled sprite did not relax to the two-row rest pose: ${relaxed.length} rows`);
+  check(strip(relaxed[0]).includes(SAUCER_IDLE) && strip(relaxed[1]).includes(HULL), "settled sprite lost the two-row rest pose");
+  check(saucerColumn(relaxed) === cruiseColumn, "settle teleported the saucer to a different column");
+
+  // The ease keeps moving one column per move at graduated intervals (the cruise pace,
+  // then one tick longer per move) until it reaches the drift pace, never teleporting.
+  const gaps = [];
+  let last = animation.position();
+  let lastStep = 0;
+  let driftReached = -1;
+  for (let step = 1; step <= 40; step += 1) {
+    animation.tick();
+    const column = animation.position();
+    check(column >= 0 && column <= 41, `settled drift left its track: column ${column}`);
+    if (column === last) continue;
+    const gap = step - lastStep;
+    gaps.push(gap);
+    check(
+      Math.abs(column - last) === 1 || (last === 41 && column === 0),
+      `settle ease teleported: ${last} became ${column}`,
+    );
+    if (gaps.length > CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES) {
+      check(gap === CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE, "post-ease drift lost its cadence");
+      if (driftReached < 0) driftReached = step;
+    }
+    last = column;
+    lastStep = step;
+  }
+  check(driftReached > 0, "settle never reached the drift pace");
+  const easeBound =
+    CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES * (CALM_WORKING_SPACESHIP_TICKS_PER_MOVE + CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES) + 1;
+  check(
+    driftReached <= easeBound,
+    `settle ease took ${driftReached} ticks, beyond its bounded window of ${easeBound}`,
+  );
+  check(
+    gaps[0] === CALM_WORKING_SPACESHIP_TICKS_PER_MOVE,
+    `first eased move did not continue at the cruise pace: gap ${gaps[0]}`,
+  );
+  check(!animation.isGliding(), "settle ease did not end once the drift pace was reached");
+
+  // Stars are back at the idle cadence from the settle frame onward, not the fast one.
+  const glider = createCalmWorkingSpaceshipAnimation();
+  glider.setWorking(true);
+  glider.render(44);
+  for (let step = 0; step < 4 * 30; step += 1) {
+    glider.tick();
+    glider.render(44);
+  }
+  glider.setWorking(false);
+  let previous = glider.starPhase();
+  let phaseSteps = 0;
+  for (let step = 0; step < 30; step += 1) {
+    glider.tick();
+    if (glider.starPhase() !== previous) phaseSteps += 1;
+    previous = glider.starPhase();
+  }
+  check(
+    phaseSteps === Math.floor(30 / CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_PHASE),
+    `settled stars advanced ${phaseSteps} times in 30 ticks, not the slow idle cadence`,
+  );
+}
+
+// --- Freeze/resume across hide/show, including mid-drift and mid-warp -------------
+{
+  const tui = { requestRender() {} };
+  // Mid-warp: the cruise resumes from the frozen column.
+  const animation = createCalmWorkingSpaceshipAnimation();
+  animation.setWorking(true);
+  animation.render(44);
+  for (let step = 0; step < 4 * 6; step += 1) {
+    animation.tick();
+    animation.render(44);
+  }
+  const frozenColumn = animation.position();
+  const frozenPhase = animation.starPhase();
+  check(frozenColumn > 0 && frozenColumn < 38, `freeze setup did not freeze mid-sweep: ${frozenColumn}`);
+
+  const first = createCalmWorkingSpaceshipWidget(tui, animation);
+  check(
+    first.render(44).length === 1 && animation.position() === frozenColumn,
+    "binding a widget moved the frozen saucer",
+  );
+  first.dispose();
+  check(animation.position() === frozenColumn, "dispose changed the frozen column");
+  check(animation.starPhase() === frozenPhase, "dispose changed the frozen star phase");
+
+  const resumed = createCalmWorkingSpaceshipWidget(tui, animation);
+  resumed.render(44);
+  check(
+    animation.position() === frozenColumn && animation.starPhase() === frozenPhase,
+    "resume first frame left frozen state",
+  );
+  for (let step = 0; step < 4; step += 1) animation.tick();
+  check(
+    animation.position() === frozenColumn + 1,
+    `post-resume cruise did not continue from the frozen column: ${animation.position()}`,
+  );
+  resumed.dispose();
+
+  // Mid-drift: the marquee sweep resumes from its last rendered frame.
+  const drifter = createCalmWorkingSpaceshipAnimation();
+  drifter.render(44);
+  for (let step = 0; step < CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE * 5; step += 1) drifter.tick();
+  const midDrift = drifter.position();
+  const midDriftPhase = drifter.starPhase();
+  check(midDrift === 5, "mid-drift freeze setup failed");
+  const paused = createCalmWorkingSpaceshipWidget(tui, drifter);
+  check(paused.render(44).length === 2, "mid-drift resume lost the two-row pose");
+  paused.dispose();
+  check(drifter.position() === midDrift, "hide moved the mid-drift column");
+  check(drifter.starPhase() === midDriftPhase, "hide changed the mid-drift phase");
+  const again = createCalmWorkingSpaceshipWidget(tui, drifter);
+  again.render(44);
+  check(drifter.position() === midDrift, "resume advanced the drift without a tick");
+  for (let step = 1; step <= CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE; step += 1) {
+    drifter.tick();
+    check(
+      drifter.position() === midDrift || drifter.position() === midDrift + 1,
+      "resumed drift jumped columns",
+    );
+  }
+  check(
+    drifter.position() === midDrift + 1,
+    "resumed drift did not continue within one drift interval",
+  );
+  again.dispose();
+
+  // Mid-ease: a hide during the settle ease resumes the graduated pace, not a jump.
+  const settler = createCalmWorkingSpaceshipAnimation();
+  settler.setWorking(true);
+  settler.render(44);
+  for (let step = 0; step < 4 * 30; step += 1) {
+    settler.tick();
+    settler.render(44);
+  }
+  settler.setWorking(false);
+  settler.tick();
+  settler.render(44);
+  check(settler.isGliding(), "mid-ease hide setup failed");
+  const midEase = settler.position();
+  const pausedEase = createCalmWorkingSpaceshipWidget(tui, settler);
+  pausedEase.dispose();
+  check(settler.position() === midEase && settler.isGliding(), "hide changed the mid-ease state");
+  const resumedEase = createCalmWorkingSpaceshipWidget(tui, settler);
+  resumedEase.render(44);
+  check(settler.position() === midEase, "resume advanced the ease without a tick");
+  // The first eased move was already one tick into its cruise-pace gap; it completes
+  // three ticks later, exactly where the eased countdown left off.
+  for (let step = 1; step <= CALM_WORKING_SPACESHIP_TICKS_PER_MOVE - 1; step += 1) settler.tick();
+  check(settler.position() === midEase + 1, "resumed ease did not continue its graduated pace");
+  resumedEase.dispose();
+
+  // Unpainted timer ticks must not leak into logical state.
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const callbacks = [];
+  const handles = new Set();
+  globalThis.setInterval = (callback) => {
+    callbacks.push(callback);
+    const handle = { unref() {} };
+    handles.add(handle);
+    return handle;
+  };
+  globalThis.clearInterval = (handle) => {
+    handles.delete(handle);
+  };
+  try {
+    const parked = createCalmWorkingSpaceshipAnimation();
+    const widget = createCalmWorkingSpaceshipWidget(tui, parked);
+    widget.render(44);
+    for (let step = 0; step < 8; step += 1) callbacks[callbacks.length - 1]();
+    widget.dispose();
+    check(handles.size === 0, "disposing the widget left its timer scheduled");
+    check(
+      parked.position() === 0 && parked.starPhase() === 0,
+      "unpainted ticks leaked into the frozen idle state",
+    );
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+  }
+}
+
+// --- Resize clamps, visible and hidden --------------------------------------------
+{
+  const animation = createCalmWorkingSpaceshipAnimation();
+  animation.setWorking(true);
+  animation.render(44);
+  for (let step = 0; step < 4 * 30; step += 1) {
+    animation.tick();
+    animation.render(44);
+  }
+  check(animation.position() === 30, `resize setup did not sweep to the expected column: ${animation.position()}`);
+
+  // Shrink while sweeping: clamp immediately, then the sweep continues within the
+  // narrowed track and wraps marquee-style at the new right edge.
+  const shrunk = animation.render(24); // warp span 18
+  check(animation.position() === 18, `shrink did not clamp the track immediately: ${animation.position()}`);
+  check(shrunk.length === 1, "shrunk warp frame did not stay a single row");
+  check(strip(shrunk[0]).length === 24, `shrunk warp row was ${strip(shrunk[0]).length} cells instead of 24`);
+  const shrunkColumns = [];
+  for (let step = 0; step < 4 * 10; step += 1) {
+    animation.tick();
+    animation.render(24);
+    check(animation.position() >= 0 && animation.position() <= 18, "shrunk sweep left its track");
+    shrunkColumns.push(animation.position());
+  }
+  check(
+    shrunkColumns.some((column) => column === 0) && shrunkColumns.some((column) => column === 18),
+    `shrunk sweep did not wrap across the full 0..18 span: ${shrunkColumns.slice(0, 12).join(",")}`,
+  );
+  const shrunkLanding = animation.position();
+
+  // Grow while hidden must not invent movement either.
+  animation.clampToWidth(60);
+  check(animation.position() === shrunkLanding, `hidden grow moved the saucer: ${animation.position()}`);
+  animation.render(60);
+  for (let step = 0; step < 4 * 30; step += 1) {
+    animation.tick();
+    animation.render(60);
+    check(animation.position() >= 0 && animation.position() <= 54, "grown sweep left its track");
+  }
+  check(animation.position() > shrunkLanding, `grown sweep did not advance: ${animation.position()}`);
+
+  // Shrink while idle clamps the drifting saucer into the new track without a jump,
+  // and the marquee sweep then wraps within the narrowed track.
+  const idle = createCalmWorkingSpaceshipAnimation();
+  idle.render(44);
+  for (let step = 0; step < CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE * 10; step += 1) idle.tick();
+  check(idle.position() === 10, "idle resize setup did not drift");
+  idle.clampToWidth(13); // idle span 10 (the saucer chevron is 3 cells wide)
+  check(idle.position() === 10, "hidden idle resize did not clamp into the new track");
+  const clampedIdle = idle.render(13);
+  check(
+    clampedIdle.length === 2 && strip(clampedIdle[0]).includes(SAUCER_IDLE) && strip(clampedIdle[1]).includes(HULL),
+    "clamped idle pose lost the two-row saucer over hull",
+  );
+  const bareNarrow = createCalmWorkingSpaceshipAnimation();
+  check(
+    JSON.stringify(bareNarrow.render(1)) === JSON.stringify(["\u001b[34m*\u001b[39m"]),
+    "width-1 fallback did not render one star cell",
+  );
+  // At the saucer width and one above it the full two-row pose still fits; only
+  // below the three-cell saucer does the row collapse to the bare starfield.
+  const fullNarrow = createCalmWorkingSpaceshipAnimation();
+  const fullNarrowFrame = fullNarrow.render(4);
+  check(
+    fullNarrowFrame.length === 2 &&
+      strip(fullNarrowFrame[0]).includes(SAUCER_IDLE) &&
+      strip(fullNarrowFrame[1]).includes(HULL),
+    "width-4 idle did not keep the two-row saucer over hull",
+  );
+  idle.render(13);
+  let wrapped = false;
+  for (let step = 0; step < CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE * 12; step += 1) {
+    idle.tick();
+    idle.render(13);
+    check(idle.position() >= 0 && idle.position() <= 10, `clamped drift left its track: ${idle.position()}`);
+    if (idle.position() === 0) wrapped = true;
+  }
+  check(wrapped, "clamped drift did not wrap within the narrowed track");
+}
+
+// --- reset() and instance independence --------------------------------------------
+{
+  const left = createCalmWorkingSpaceshipAnimation();
+  const right = createCalmWorkingSpaceshipAnimation();
+  left.setWorking(true);
+  left.render(44);
+  right.render(44);
+  for (let step = 0; step < 4 * 3; step += 1) left.tick();
+  check(left.position() === 3 && right.position() === 0, "separate animations leaked motion state");
+  left.reset();
+  check(
+    left.position() === 0 && left.starPhase() === 0 && !left.isWorking() && !left.isGliding(),
+    "reset() did not restore the left-edge pose and idle mode",
+  );
+  const afterReset = left.render(44);
+  check(afterReset.length === 2, "reset() first frame lost the two-row rest pose");
+  check(strip(afterReset[0]).includes(SAUCER_IDLE) && strip(afterReset[1]).includes(HULL), "reset() first frame lost the saucer over hull");
+}
+
+// --- Selection and lifecycle wiring through the Calm extension --------------------
+const realSetInterval = globalThis.setInterval;
+const realClearInterval = globalThis.clearInterval;
+let liveTimers = 0;
+globalThis.setInterval = (...args) => {
+  liveTimers += 1;
+  return realSetInterval(...args);
+};
+globalThis.clearInterval = (timer) => {
+  if (timer !== undefined) liveTimers -= 1;
+  return realClearInterval(timer);
+};
+
+const sessionWrites = [];
+const handlers = new Map();
+let calmCommand;
+const pi = {
+  events: { emit() {}, on() {} },
+  on(event, handler) {
+    const existing = handlers.get(event) ?? [];
+    existing.push(handler);
+    handlers.set(event, existing);
+  },
+  registerCommand(name, command) {
+    if (name === "calm") calmCommand = command;
+  },
+  registerEntryRenderer() {},
+  registerTool() {},
+  getAllTools() {
+    return [];
+  },
+  appendEntry: (...args) => sessionWrites.push(["appendEntry", ...args]),
+  sendMessage: (...args) => sessionWrites.push(["sendMessage", ...args]),
+  sendUserMessage: (...args) => sessionWrites.push(["sendUserMessage", ...args]),
+  setSessionName: (...args) => sessionWrites.push(["setSessionName", ...args]),
+};
+const extension = await import(`${pathToFileURL(process.env.EXT).href}?spaceship=${Date.now()}`);
+extension.default(pi);
+check(!!calmCommand, "Calm command was not registered");
+for (const event of ["session_start", "agent_start", "agent_settled", "session_shutdown"]) {
+  check(handlers.has(event), `Calm did not register a ${event} handler`);
+}
+
+let renderRequests = 0;
+const tui = { requestRender: () => { renderRequests += 1; } };
+const ui = {
+  workingVisible: [],
+  visibilityCalls: 0,
+  widgetOps: [],
+  widgets: new Map(),
+  setWorkingVisible(visible) {
+    this.visibilityCalls += 1;
+    this.workingVisible.push(visible);
+  },
+  // Mirrors Pi's documented widget contract: the previous component under a key is
+  // disposed before a replacement is installed, and clearing disposes it too.
+  setWidget(key, content, options) {
+    const existing = this.widgets.get(key);
+    if (existing?.dispose) existing.dispose();
+    this.widgets.delete(key);
+    this.widgetOps.push({
+      key,
+      action: content === undefined ? "clear" : "set",
+      placement: options?.placement,
+    });
+    if (content === undefined) return;
+    this.widgets.set(key, typeof content === "function" ? content(tui, theme) : content);
+  },
+  getEditorText: () => "",
+  getToolsExpanded: () => false,
+  onTerminalInput: () => () => {},
+  setHiddenThinkingLabel() {},
+  setStatus() {},
+  setToolsExpanded() {},
+  notify() {},
+  theme,
+};
+const ctx = { ui };
+const fire = async (event, payload = {}) => {
+  for (const handler of handlers.get(event) ?? []) await handler(payload, ctx);
+};
+const reset = () => {
+  ui.workingVisible.length = 0;
+  ui.widgetOps.length = 0;
+  ui.visibilityCalls = 0;
+};
+const widgetOf = (key) => ui.widgets.get(key);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// config/calm-ship=spaceship installs the ambient banner at session_start, while no
+// run is under way: the saucer is present for the session and drifts in its two-row
+// resting pose, replacing Pi's stock working row for that whole time.
+await fire("session_start", { reason: "startup" });
+check(
+  ui.widgetOps.length === 1 && ui.widgetOps[0].key === boatKey && ui.widgetOps[0].action === "set",
+  `session_start did not install exactly one spaceship banner in the shared slot: ${JSON.stringify(ui.widgetOps)}`,
+);
+check(liveTimers === 1, `the idle banner kept ${liveTimers} animation timers instead of one`);
+check(
+  ui.workingVisible[ui.workingVisible.length - 1] === false,
+  "the idle banner did not hide Pi's stock working row",
+);
+const idleFrame = widgetOf(boatKey).render(44);
+check(idleFrame.length === 2, "the idle banner lost its two-row resting pose");
+check(strip(idleFrame[0]).includes(SAUCER_IDLE), "the idle banner lost the `(|)` saucer");
+check(strip(idleFrame[1]).includes(HULL), "the idle banner lost the `|^|` hull");
+{
+  // The banner is genuinely drifting while idle, not parked on the first frame.
+  const before = saucerColumn(widgetOf(boatKey).render(44));
+  await sleep(CALM_WORKING_SPACESHIP_TICK_MS * CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE * 2 + 60);
+  const after = saucerColumn(widgetOf(boatKey).render(44));
+  check(after !== before, `the idle banner stopped drifting: ${before} -> ${after}`);
+}
+
+// A run start switches the same banner into warp; it does not churn the widget.
+reset();
+await fire("agent_start");
+check(ui.widgetOps.length === 0, `run start churned the spaceship widget: ${JSON.stringify(ui.widgetOps)}`);
+check(liveTimers === 1, `the spaceship run kept ${liveTimers} animation timers instead of one`);
+check(
+  ui.visibilityCalls === 0,
+  `the run start churned Pi's stock working row visibility ${ui.visibilityCalls} times`,
+);
+const workingFrame = widgetOf(boatKey).render(44);
+check(workingFrame.length === 1, "the spaceship run did not render the single-row warp sprite");
+check(strip(workingFrame[0]).includes(WARP), "the spaceship run lost the compact warp sprite");
+
+// The cruise is driven by the module's own tick clock, and every tick requests a repaint.
+const beforeCruise = warpColumn(widgetOf(boatKey).render(44));
+await sleep(CALM_WORKING_SPACESHIP_TICK_MS * CALM_WORKING_SPACESHIP_TICKS_PER_MOVE * 4 + 60);
+const afterCruise = warpColumn(widgetOf(boatKey).render(44));
+check(afterCruise > beforeCruise, `the working sprite did not cruise right: ${beforeCruise} -> ${afterCruise}`);
+check(renderRequests > 0, "the spaceship timer never requested a repaint");
+
+// A settle eases the banner back into the idle drift instead of removing it.
+reset();
+await fire("agent_settled");
+check(ui.widgetOps.length === 0, `the settle removed the ambient banner: ${JSON.stringify(ui.widgetOps)}`);
+check(liveTimers === 1, `the settle left ${liveTimers} animation timers`);
+await sleep(
+  CALM_WORKING_SPACESHIP_TICK_MS *
+    (CALM_WORKING_SPACESHIP_TICKS_PER_MOVE + CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES * 8) +
+    60,
+);
+const settled = widgetOf(boatKey).render(44);
+check(settled.length === 2, "the settled banner did not relax to the two-row resting pose");
+check(strip(settled[0]).includes(SAUCER_IDLE), "the settled banner lost the `(|)` saucer");
+{
+  const settledColumn = saucerColumn(settled);
+  check(settledColumn >= 0 && settledColumn <= 41, `the settled drift left its track: ${settledColumn}`);
+  await sleep(CALM_WORKING_SPACESHIP_TICK_MS * CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE + 60);
+  const driftingColumn = saucerColumn(widgetOf(boatKey).render(44));
+  check(driftingColumn !== settledColumn, `the settled banner stopped drifting: ${settledColumn} -> ${driftingColumn}`);
+}
+
+// Dual install: the standalone Pi Calm extension's boat lives in the same slot, so a
+// home that loads both Calms renders exactly one animation. A presentation another
+// extension installed is left alone rather than fought over.
+let standaloneDisposed = false;
+const standaloneWidget = {
+  render: () => ["standalone boat"],
+  dispose: () => { standaloneDisposed = true; },
+};
+ui.setWidget(boatKey, () => standaloneWidget);
+reset();
+await fire("agent_start");
+check(liveTimers === 0, `the stepped-aside banner kept ${liveTimers} animation timers`);
+const renderedDualInstallWidgets = [...ui.widgets.values()].map((widget) => widget.render(44));
+check(
+  !standaloneDisposed &&
+    renderedDualInstallWidgets.length === 1 &&
+    renderedDualInstallWidgets[0][0] === "standalone boat",
+  `a dual Calm install rendered ${renderedDualInstallWidgets.length} working widgets instead of one, and clearing the other extension's widget was ${standaloneDisposed}`,
+);
+await fire("agent_settled");
+check(ui.widgets.size === 1, "the settle cleared the other extension's working widget");
+// The standalone boat's own settle clears the shared slot. The ambient spaceship does
+// not reclaim it mid-session, so the banner stays absent for the rest of the session.
+ui.setWidget(boatKey, undefined);
+check(
+  !ui.widgets.has(boatKey) && liveTimers === 0,
+  `the spaceship reclaimed the shared slot mid-session after the standalone boat settled: ${liveTimers} timers`,
+);
+reset();
+await fire("agent_start");
+check(
+  !ui.widgets.has(boatKey) && liveTimers === 0,
+  `a later run reinstated the spaceship after the standalone boat settled: ${liveTimers} timers`,
+);
+await fire("agent_settled");
+check(
+  !ui.widgets.has(boatKey) && liveTimers === 0,
+  `the later settle reinstated the spaceship after the standalone boat settled: ${liveTimers} timers`,
+);
+// Toggling Calm off and back on while the standalone boat owns the slot reinstates the
+// spaceship mid-session: the narrowed dual-install claim is "next session start or when
+// Calm is turned back on", not "next session start only".
+standaloneDisposed = false;
+ui.setWidget(boatKey, () => standaloneWidget);
+reset();
+await calmCommand.handler("", ctx);
+check(
+  ui.widgetOps.length === 0 && !standaloneDisposed,
+  `toggling Calm off while the standalone boat owned the slot touched the shared widget: ${JSON.stringify(ui.widgetOps)}`,
+);
+reset();
+await calmCommand.handler("", ctx);
+check(
+  ui.widgetOps.length === 1 && ui.widgetOps[0].key === boatKey && ui.widgetOps[0].action === "set",
+  `toggling Calm on while the standalone boat owned the slot did not re-apply the spaceship banner: ${JSON.stringify(ui.widgetOps)}`,
+);
+check(standaloneDisposed, "toggling Calm on did not dispose the standalone boat");
+check(
+  ui.widgets.size === 1 && strip(widgetOf(boatKey).render(44)[0]).includes(SAUCER_IDLE),
+  "toggling Calm on did not install the spaceship banner in the shared slot",
+);
+check(liveTimers === 1, `toggling Calm on while the standalone boat owned the slot left ${liveTimers} timers`);
+check(
+  ui.workingVisible[ui.workingVisible.length - 1] === false,
+  "toggling Calm on while the standalone boat owned the slot did not hide Pi's stock working row",
+);
+// A fresh session reinstates the selected presentation under that one slot.
+reset();
+await fire("session_start", { reason: "new" });
+check(
+  ui.widgets.size === 1 && strip(widgetOf(boatKey).render(44)[0]).includes(SAUCER_IDLE),
+  "a fresh session did not reinstate the selected spaceship banner",
+);
+
+// Toggling Calm off clears the banner and its timer; toggling it back on restores it.
+reset();
+await calmCommand.handler("", ctx);
+check(
+  ui.widgetOps.length === 1 && ui.widgetOps[0].key === boatKey && ui.widgetOps[0].action === "clear",
+  `toggling Calm off did not clear the spaceship widget: ${JSON.stringify(ui.widgetOps)}`,
+);
+check(liveTimers === 0, `toggling Calm off left ${liveTimers} timers`);
+check(
+  ui.workingVisible[ui.workingVisible.length - 1] === true,
+  "toggling Calm off did not restore Pi's stock working row",
+);
+reset();
+await calmCommand.handler("", ctx);
+check(
+  ui.widgetOps.length === 1 && ui.widgetOps[0].key === boatKey && ui.widgetOps[0].action === "set",
+  "toggling Calm on did not restore the spaceship widget",
+);
+check(liveTimers === 1, `toggling Calm on left ${liveTimers} timers`);
+check(
+  ui.workingVisible[ui.workingVisible.length - 1] === false,
+  "toggling Calm on did not hide Pi's stock working row",
+);
+
+// The banner is session-scoped: a shutdown clears the installed widget, stops its
+// timer, and restores Pi's stock working row so the next session starts clean, whether
+// or not a run was under way.
+for (const reason of ["quit", "reload", "new", "resume", "fork"]) {
+  reset();
+  await fire("agent_start");
+  check(ui.widgets.has(boatKey), `session_shutdown(${reason}) setup did not show the widget`);
+  check(liveTimers === 1, `session_shutdown(${reason}) setup left ${liveTimers} animation timers`);
+  reset();
+  await fire("session_shutdown", { reason });
+  check(liveTimers === 0, `session_shutdown(${reason}) left ${liveTimers} animation timers`);
+  check(ui.widgets.size === 0, `session_shutdown(${reason}) left a residual widget`);
+  check(
+    ui.widgetOps.length === 1 && ui.widgetOps[0].key === boatKey && ui.widgetOps[0].action === "clear",
+    `session_shutdown(${reason}) did not clear the widget: ${JSON.stringify(ui.widgetOps)}`,
+  );
+  check(
+    ui.workingVisible[ui.workingVisible.length - 1] === true,
+    `session_shutdown(${reason}) did not restore Pi's stock working row`,
+  );
+}
+
+// Turning Calm off across a session boundary must not strand the widget: shutdown
+// still clears it, and the next session leaves Pi's stock working row alone.
+reset();
+await fire("session_start", { reason: "startup" });
+await fire("agent_start");
+check(ui.widgets.has(boatKey), "the Calm-off setup did not show the widget");
+reset();
+writeFileSync(`${process.env.FM_HOME}/config/calm`, "off\n");
+await fire("session_shutdown", { reason: "new" });
+check(liveTimers === 0 && ui.widgets.size === 0, "shutdown on the way to Calm off left the widget installed");
+check(
+  ui.workingVisible[ui.workingVisible.length - 1] === true,
+  "shutdown on the way to Calm off did not restore Pi's stock working row",
+);
+reset();
+await fire("session_start", { reason: "new" });
+check(liveTimers === 0 && !ui.widgets.has(boatKey), "a Calm-off session restored the spaceship widget");
+await fire("agent_start");
+check(liveTimers === 0 && !ui.widgets.has(boatKey), "a Calm-off run installed the spaceship widget");
+await fire("agent_settled");
+writeFileSync(`${process.env.FM_HOME}/config/calm`, "on\n");
+
+// Anything other than "spaceship" in config/calm-ship keeps the boat, and a fresh
+// session re-reads the selection.
+reset();
+writeFileSync(`${process.env.FM_HOME}/config/calm-ship`, "yacht\n");
+await fire("session_start", { reason: "new" });
+check(liveTimers === 0 && ui.widgets.size === 0, "a boat session installed a widget while idle");
+await fire("agent_start");
+check(liveTimers === 1, "the boat selection did not start the animation");
+check(
+  strip(widgetOf(boatKey).render(44).join("\n")).includes(BOAT_HULL),
+  "a non-spaceship config/calm-ship did not select the boat",
+);
+await fire("agent_settled");
+check(liveTimers === 0 && ui.widgets.size === 0, "the boat cycle after a selection change did not clean up");
+
+// Re-selecting spaceship restores the ambient banner for the next session, and a
+// mid-run config/calm-ship edit takes effect at the next session_start, not at a
+// /calm toggle.
+reset();
+writeFileSync(`${process.env.FM_HOME}/config/calm-ship`, "spaceship\n");
+await fire("session_start", { reason: "new" });
+check(
+  liveTimers === 1 && strip(widgetOf(boatKey).render(44)[0]).includes(SAUCER_IDLE),
+  "an idle spaceship session did not install the drifting banner",
+);
+await fire("agent_start");
+check(
+  strip(widgetOf(boatKey).render(44)[0]).includes(WARP),
+  "re-selecting spaceship did not put the banner into warp for the run",
+);
+writeFileSync(`${process.env.FM_HOME}/config/calm-ship`, "yacht\n");
+await calmCommand.handler("", ctx);
+await calmCommand.handler("", ctx);
+check(
+  strip(widgetOf(boatKey).render(44)[0]).includes(WARP),
+  "a /calm toggle re-read config/calm-ship instead of leaving it for session_start",
+);
+await fire("agent_settled");
+check(
+  liveTimers === 1 && strip(widgetOf(boatKey).render(44)[0]).includes(SAUCER_IDLE),
+  "the settled banner did not return to the idle drift",
+);
+reset();
+await fire("session_start", { reason: "new" });
+await fire("agent_start");
+check(
+  strip(widgetOf(boatKey).render(44).join("\n")).includes(BOAT_HULL),
+  "the next session_start did not re-read the boat selection",
+);
+await fire("agent_settled");
+check(liveTimers === 0 && ui.widgets.size === 0, "the re-read boat cycle did not clean up");
+
+// An absent config/calm-ship keeps the boat default too.
+reset();
+rmSync(`${process.env.FM_HOME}/config/calm-ship`, { force: true });
+await fire("session_start", { reason: "new" });
+check(liveTimers === 0 && ui.widgets.size === 0, "the absent selection left a stale widget");
+await fire("agent_start");
+check(
+  strip(widgetOf(boatKey).render(44).join("\n")).includes(BOAT_HULL),
+  "an absent config/calm-ship did not keep the boat default",
+);
+await fire("agent_settled");
+check(liveTimers === 0 && ui.widgets.size === 0, "the default-boat cycle did not clean up");
+
+globalThis.setInterval = realSetInterval;
+globalThis.clearInterval = realClearInterval;
+JS
+  status=$?
+  out=$(cat "$output_file")
+  [ "$status" -eq 0 ] || fail "Pi Calm working-spaceship checks failed: $out"
+  [ -z "$out" ] || fail "Pi Calm working-spaceship test printed output: $out"
+  pass "Pi Calm spaceship variant drifts slowly left to right across the banner in the two-row resting pose, the three-cell (|) saucer directly over the three-cell |^| hull, with a starfield that slides left past it and a marquee wrap at the right edge; warps as the single-row compact =( * ) saucer sweeping continuously across the full track at one column per 880ms with a two-phase-per-tick streak field, never parking while thinking; eases back into the drift within its bounded settle window without teleporting; freezes and resumes across hide/show including mid-drift and mid-warp; clamps visible and hidden resizes; degrades to a bare streak field when narrow; installs as an ambient banner under the shared Calm working-row slot while config/calm-ship names spaceship, so a dual Calm install still shows one animation, and is present while idle; drives its mode from the run signal and clears on session shutdown; and keeps the boat, run-scoped, for every other value"
 }
 
 # The rendered-DOM assertions below depend on a real browser, so the render step
@@ -3282,7 +5025,7 @@ SH
 }
 
 test_interactive_terminal_e2e() {
-  local project config home session_file export_file export_dom default_snapshot expanded_snapshot hidden_snapshot active_before_snapshot active_hidden_snapshot export_snapshot export_settled_snapshot restored_snapshot working_snapshot working_response_snapshot restarted_snapshot resumed_restored_snapshot hash_before hash_after now version chrome chrome_report active_wait active_screen_wait boat_frame_one boat_frame_two boat_resized_snapshot boat_focus_snapshot boat_cleared_snapshot boat_hull_line boat_sail_line boat_column_one boat_column_two boat_line boat_color_snapshot boat_color_line boat_water_snapshot boat_water_line boat_water_first boat_water_changed boat_narrow_snapshot boat_narrow_sails boat_freeze_snapshot boat_resume_snapshot boat_freeze_column boat_freeze_sail boat_resume_column boat_resume_sail
+  local project config home session_file export_file export_dom default_snapshot expanded_snapshot hidden_snapshot active_before_snapshot active_hidden_snapshot export_snapshot export_settled_snapshot restored_snapshot working_snapshot working_response_snapshot restarted_snapshot resumed_restored_snapshot hash_before hash_after now version chrome chrome_report active_wait active_screen_wait boat_frame_one boat_frame_two boat_resized_snapshot boat_focus_snapshot boat_cleared_snapshot boat_hull_line boat_sail_line boat_column_one boat_column_two boat_line boat_color_snapshot boat_color_line boat_water_snapshot boat_water_line boat_water_first boat_water_changed boat_narrow_snapshot boat_freeze_snapshot boat_resume_snapshot boat_freeze_column boat_freeze_sail boat_resume_column boat_resume_sail
   if ! command -v pi >/dev/null 2>&1 || ! command -v tmux >/dev/null 2>&1; then
     echo "skip: pi or tmux not found for Pi calm interactive E2E"
     return 0
@@ -3323,9 +5066,13 @@ test_interactive_terminal_e2e() {
   : > "$project/AGENTS.md"
   cp "$EXT" "$project/.pi/extensions/fm-calm.ts"
   cp "$ASSISTANT_LAYOUT" "$project/.pi/extensions/lib/fm-calm-assistant-layout.ts"
+  cp "$PRESERVATION" "$project/.pi/extensions/lib/fm-calm-preservation.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$project/.pi/extensions/lib/fm-calm-operational-user-layout.ts"
+  cp "$PENDING_OPERATIONAL_LAYOUT" "$project/.pi/extensions/lib/fm-calm-pending-operational-layout.ts"
   cp "$VISIBILITY" "$project/.pi/extensions/lib/fm-calm-visibility.ts"
   cp "$WORKING_SHIP" "$project/.pi/extensions/lib/fm-calm-working-ship.ts"
+  cp "$WORKING_SHIP_SPRITE" "$project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
+  cp "$WORKING_SPACESHIP" "$project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$project/.pi/extensions/lib/fm-operational-input.ts"
   cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$project/.pi/extensions/lib/fm-branch-dispatch.ts"
   cp "$ROOT/.pi/extensions/lib/fm-native-contract.ts" "$project/.pi/extensions/lib/fm-native-contract.ts"
@@ -3526,7 +5273,7 @@ TS
 JSON
 
   tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 180 -y 44 \
-    "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' FM_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi --approve --no-skills --no-prompt-templates --no-context-files --session '$session_file'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 30"
+    "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' FM_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi $PI_TUI_MODE_ARGS --approve --no-skills --no-prompt-templates --no-context-files --session '$session_file'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 30"
   wait_for_text "$default_snapshot" "The deterministic tool example is complete." \
     || fail "Pi calm E2E did not reach the restored session transcript"
   assert_contains "$(cat "$default_snapshot")" "CALM_E2E_OUTPUT" "calm mode was not off by default"
@@ -3733,19 +5480,79 @@ JS
     || fail "Chrome or Chromium is required for rendered export DOM assertions; set FM_CHROME_BIN to one"
   chrome_report=$(render_export_dom "$chrome" "$export_file" "$export_dom" "$version") \
     || fail "could not render calm-mode HTML export DOM: $chrome_report"
+  # Pi 0.99 renders display:false custom messages into the conversation
+  # column as hook-message-hidden and hides them with CSS until the viewer
+  # asks to show hidden messages. Pi 0.87 omitted those rows from the column
+  # entirely. The boundary is the visible conversation: a synthetic row may
+  # sit in a hidden hook message, and nowhere a reader sees by default.
   node - "$export_dom" <<'JS' || fail "rendered export DOM violated the Calm conversation boundary"
 const dom = require("node:fs").readFileSync(process.argv[2], "utf8");
 const messages = dom.match(/<div id="messages">([\s\S]*?)<\/main>/)?.[1];
 const tree = dom.match(/<div[^>]*id="tree-container"[^>]*>([\s\S]*?)<div[^>]*id="tree-status"/)?.[1];
-if (!messages || !tree) process.exit(1);
-if (!/<div class="user-message"[^>]*>[\s\S]*Show a deterministic tool example\./.test(messages)) process.exit(1);
-if (!/<div class="assistant-message"[^>]*>[\s\S]*The deterministic tool example is complete\./.test(messages)) process.exit(1);
-if (messages.includes('<div class="hook-message"')) process.exit(1);
-if (messages.includes("[firstmate-synthetic-input]")) process.exit(1);
-for (const current of ["CURRENT_WATCHER_E2E", "CURRENT_TURN_END_E2E", "CURRENT_AWAY_E2E", "CURRENT_FROM_FIRSTMATE_E2E", "CURRENT_LAUNCH_BRIEF_E2E"]) {
-  if (!messages.includes(current)) process.exit(1);
+if (!messages || !tree) throw new Error("export DOM is missing the messages column or the session tree");
+if (!/<div class="user-message"[^>]*>[\s\S]*Show a deterministic tool example\./.test(messages)) {
+  throw new Error("genuine user prompt is missing from the conversation column");
 }
-if (!tree.includes("firstmate-synthetic-input") || !tree.includes("/tmp/probe.status")) process.exit(1);
+if (!/<div class="assistant-message"[^>]*>[\s\S]*The deterministic tool example is complete\./.test(messages)) {
+  throw new Error("genuine assistant reply is missing from the conversation column");
+}
+if (/<body[^>]*show-hidden-messages/.test(dom)) {
+  throw new Error("export opened with hidden messages shown");
+}
+const rendersHiddenRows = /<div[^>]*class="[^"]*\bhook-message-hidden\b/.test(messages);
+if (rendersHiddenRows && !/body:not\(\.show-hidden-messages\)\s+\.hook-message-hidden\s*\{[^}]*display:\s*none/.test(dom)) {
+  throw new Error("export no longer hides terminal-hidden custom messages by default");
+}
+function stripHiddenHookMessages(html) {
+  const marker = "<div";
+  let out = "";
+  let i = 0;
+  while (i < html.length) {
+    const start = html.indexOf(marker, i);
+    if (start < 0) { out += html.slice(i); break; }
+    const tagEnd = html.indexOf(">", start);
+    if (tagEnd < 0) throw new Error("unclosed tag in the conversation column");
+    const tag = html.slice(start, tagEnd + 1);
+    const classes = tag.match(/class="([^"]*)"/)?.[1].split(/\s+/) ?? [];
+    const hiddenHook = classes.includes("hook-message") && classes.includes("hook-message-hidden");
+    if (!hiddenHook) {
+      out += html.slice(i, start + marker.length);
+      i = start + marker.length;
+      continue;
+    }
+    out += html.slice(i, start);
+    let depth = 0;
+    let j = start;
+    while (j < html.length) {
+      const nextOpen = html.indexOf("<div", j);
+      const nextClose = html.indexOf("</div>", j);
+      if (nextClose < 0) throw new Error("unclosed hidden hook message");
+      if (nextOpen >= 0 && nextOpen < nextClose) {
+        depth += 1;
+        j = nextOpen + 4;
+      } else {
+        depth -= 1;
+        j = nextClose + 6;
+        if (depth === 0) break;
+      }
+    }
+    i = j;
+  }
+  return out;
+}
+const visible = stripHiddenHookMessages(messages);
+if (visible.includes('<div class="hook-message"') || visible.includes("hook-message")) {
+  throw new Error("a visible hook message leaked into the conversation column");
+}
+if (visible.includes("[firstmate-synthetic-input]") || visible.includes("/tmp/probe.status")) {
+  throw new Error("a synthetic Firstmate row is visible in the conversation column");
+}
+for (const current of ["CURRENT_WATCHER_E2E", "CURRENT_TURN_END_E2E", "CURRENT_AWAY_E2E", "CURRENT_FROM_FIRSTMATE_E2E", "CURRENT_LAUNCH_BRIEF_E2E"]) {
+  if (!visible.includes(current)) throw new Error(`operational input ${current} is missing from the conversation column`);
+}
+if (!tree.includes("firstmate-synthetic-input") || !tree.includes("/tmp/probe.status")) {
+  throw new Error("the session tree lost the synthetic row");
+}
 JS
   # Calm returns the transcript to its own presentation once the export has been
   # rendered. That repaint runs on the macrotask right after Pi prints the export
@@ -3830,54 +5637,67 @@ JS
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 200 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$working_snapshot"
-    if grep -Fq '\__/' "$working_snapshot"; then
+    if grep -Fq '╲▁▁▁╱' "$working_snapshot"; then
       break
     fi
     sleep 0.025
     active_screen_wait=$((active_screen_wait + 1))
   done
   cp "$working_snapshot" "$boat_frame_one"
-  assert_contains "$(cat "$boat_frame_one")" '\__/' "Calm did not show the working ship during a real provider wait"
+  assert_contains "$(cat "$boat_frame_one")" '╲▁▁▁╱' "Calm did not show the working ship during a real provider wait"
+  assert_contains "$(cat "$boat_frame_one")" '◿│◣' "the working ship lost its centered asymmetric sail"
   assert_not_contains "$(cat "$boat_frame_one")" "Working" "Calm left Pi's stock working row visible while the ship was shown"
   assert_not_contains "$(cat "$boat_frame_one")" "calm transcript" "the real provider wait showed a persistent Calm status row"
   assert_not_contains "$(cat "$boat_frame_one")" "FIRSTMATE WATCHER WAKE: signal: /tmp/probe.status" "the real provider wait restored a hidden operational row"
-  boat_hull_line=$(grep -F '\__/' "$boat_frame_one" | head -1)
-  boat_sail_line=$(grep -E '<\||\|>' "$boat_frame_one" | tail -1)
-  case "$boat_sail_line" in
-    *'<|'*|*'|>'*) : ;;
-    *) fail "the working ship lost its directional mainsail" ;;
-  esac
+  boat_hull_line=$(grep -F '╲▁▁▁╱' "$boat_frame_one" | head -1)
+  boat_hull_column=$(awk 'index($0,"╲▁▁▁╱"){print index($0,"╲▁▁▁╱"); exit}' "$boat_frame_one")
+  boat_sail_column=$(awk 'index($0,"◿│◣"){print index($0,"◿│◣"); exit}' "$boat_frame_one")
+  [ "$boat_sail_column" -eq $((boat_hull_column + 1)) ] \
+    || fail "the working ship sail was not centered over its five-cell hull"
   assert_not_contains "$boat_hull_line" "Working" "the ship row carried extra status copy"
-  case "$boat_hull_line" in
-    *~*) : ;;
-    *) fail "the working ship rendered no waves" ;;
-  esac
-  # Standard ANSI colors: blue water, yellow boat, no theme/bright/256/RGB escapes.
+  printf '%s\n' "$boat_hull_line" | grep -Eq '[▁▂▃▄]' \
+    || fail "the working ship rendered no low waveform"
+  # Standard ANSI colors: all water blue at every height, the whole hull and sail
+  # yellow, no cyan crests or red sail half, and no RGB/256 escapes.
   tmux -L "$TMUX_SOCKET" capture-pane -p -e -t "$TMUX_SESSION" >"$boat_color_snapshot"
-  boat_color_line=$(grep -F '\__/' "$boat_color_snapshot" | head -1)
+  boat_color_line=$(grep -F '╲' "$boat_color_snapshot" | head -1)
+  boat_sail_line=$(grep -F '◿' "$boat_color_snapshot" | head -1)
   [ -n "$boat_color_line" ] || fail "could not capture a colored working-ship row"
+  [ -n "$boat_sail_line" ] || fail "could not capture a colored working-ship sail"
   case "$boat_color_line" in
     *'[34m'*) : ;;
-    *) fail "the water was not rendered with standard ANSI blue" ;;
+    *) fail "the trough was not rendered with standard ANSI blue" ;;
+  esac
+  case "$boat_color_line$boat_sail_line" in
+    *'[36m'*) fail "the wave crests were still rendered in a second water color (cyan)" ;;
+    *'[31m'*) fail "the right sail was still rendered in a second boat color (red)" ;;
   esac
   case "$boat_color_line" in
     *'[33m'*) : ;;
-    *) fail "the boat was not rendered with standard ANSI yellow" ;;
+    *) fail "the hull was not rendered with standard ANSI yellow" ;;
+  esac
+  case "$boat_sail_line" in
+    *'[33m'*'◿│◣'*) : ;;
+    *) fail "the sail was not rendered as one standard ANSI yellow run" ;;
   esac
   case "$boat_color_line" in
+    *'[33m'*'╲▁▁▁╱'*) : ;;
+    *) fail "the hull was not rendered as one standard ANSI yellow run" ;;
+  esac
+  case "$boat_color_line$boat_sail_line" in
     *'[38;2;'*|*'[38;5;'*|*'[9'[0-9]'m'*) fail "the working ship used a non-standard color escape" ;;
     *) : ;;
   esac
 
   # The water animates on its own faster cadence while the boat holds its column.
-  boat_column_one=$(awk 'index($0,"\\__/"){print index($0,"\\__/"); exit}' "$boat_frame_one")
+  boat_column_one=$(awk 'index($0,"╲▁▁▁╱"){print index($0,"╲▁▁▁╱"); exit}' "$boat_frame_one")
   boat_water_changed=0
-  boat_water_first=$(grep -F '\__/' "$boat_frame_one" | head -1)
+  boat_water_first=$(grep -F '╲▁▁▁╱' "$boat_frame_one" | head -1)
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 60 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$boat_water_snapshot"
-    boat_water_line=$(grep -F '\__/' "$boat_water_snapshot" | head -1)
-    boat_column_two=$(awk 'index($0,"\\__/"){print index($0,"\\__/"); exit}' "$boat_water_snapshot")
+    boat_water_line=$(grep -F '╲▁▁▁╱' "$boat_water_snapshot" | head -1)
+    boat_column_two=$(awk 'index($0,"╲▁▁▁╱"){print index($0,"╲▁▁▁╱"); exit}' "$boat_water_snapshot")
     if [ -n "$boat_water_line" ] && [ "$boat_column_two" = "$boat_column_one" ] &&
       [ "$boat_water_line" != "$boat_water_first" ]; then
       boat_water_changed=1
@@ -3894,7 +5714,7 @@ JS
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 200 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$boat_frame_two"
-    boat_column_two=$(awk 'index($0,"\\__/"){print index($0,"\\__/"); exit}' "$boat_frame_two")
+    boat_column_two=$(awk 'index($0,"╲▁▁▁╱"){print index($0,"╲▁▁▁╱"); exit}' "$boat_frame_two")
     if [ -n "$boat_column_two" ] && [ "$boat_column_two" != "$boat_column_one" ]; then
       break
     fi
@@ -3911,26 +5731,26 @@ JS
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 200 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$boat_resized_snapshot"
-    boat_hull_line=$(grep -F '\__/' "$boat_resized_snapshot" | head -1)
+    boat_hull_line=$(grep -F '╲▁▁▁╱' "$boat_resized_snapshot" | head -1)
     if [ -n "$boat_hull_line" ] && [ "${#boat_hull_line}" -eq 100 ]; then
       break
     fi
     sleep 0.05
     active_screen_wait=$((active_screen_wait + 1))
   done
-  assert_contains "$(cat "$boat_resized_snapshot")" '\__/' "the working ship left the screen after a resize"
-  boat_hull_line=$(grep -F '\__/' "$boat_resized_snapshot" | head -1)
+  assert_contains "$(cat "$boat_resized_snapshot")" '╲▁▁▁╱' "the working ship left the screen after a resize"
+  boat_hull_line=$(grep -F '╲▁▁▁╱' "$boat_resized_snapshot" | head -1)
   [ "${#boat_hull_line}" -eq 100 ] \
     || fail "after resizing to 100 columns the ship row was ${#boat_hull_line} cells instead of exactly 100"
-  # Exactly one wave row means the sprite reflowed rather than wrapping onto extra rows.
-  [ "$(grep -c -F '\__/' "$boat_resized_snapshot")" -eq 1 ] \
+  # Exactly one wave row means the two-row sprite reflowed rather than wrapping.
+  [ "$(grep -c -F '╲▁▁▁╱' "$boat_resized_snapshot")" -eq 1 ] \
     || fail "the working ship wrapped onto more than one water row after the resize"
   while IFS= read -r boat_line; do
     [ "${#boat_line}" -le 100 ] \
       || fail "a rendered line was ${#boat_line} cells after resizing to 100 columns"
   done <"$boat_resized_snapshot"
-  boat_column_one=$(awk 'index($0,"\\__/"){print index($0,"\\__/"); exit}' "$boat_resized_snapshot")
-  [ "$boat_column_one" -le 97 ] \
+  boat_column_one=$(awk 'index($0,"╲▁▁▁╱"){print index($0,"╲▁▁▁╱"); exit}' "$boat_resized_snapshot")
+  [ "$boat_column_one" -le 96 ] \
     || fail "the working ship hull started at column $boat_column_one and cannot fit in 100 columns"
 
   # Motion continues on-screen after the resize instead of jumping offscreen.
@@ -3938,7 +5758,7 @@ JS
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 200 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$boat_resized_snapshot"
-    boat_column_two=$(awk 'index($0,"\\__/"){print index($0,"\\__/"); exit}' "$boat_resized_snapshot")
+    boat_column_two=$(awk 'index($0,"╲▁▁▁╱"){print index($0,"╲▁▁▁╱"); exit}' "$boat_resized_snapshot")
     if [ -n "$boat_column_two" ] && [ "$boat_column_two" != "$boat_column_one" ]; then
       break
     fi
@@ -3947,33 +5767,36 @@ JS
   done
   [ -n "$boat_column_two" ] && [ "$boat_column_two" != "$boat_column_one" ] \
     || fail "the working ship stopped moving after the resize"
-  [ "$boat_column_two" -le 97 ] \
+  [ "$boat_column_two" -le 96 ] \
     || fail "the working ship moved offscreen after the resize"
 
   # A narrow terminal shortens the track enough to observe both bounce directions.
-  # The sail must show the heading it is about to travel, so a full traverse shows both.
   tmux -L "$TMUX_SOCKET" resize-window -t "$TMUX_SESSION" -x 12 -y 20
-  boat_narrow_sails=""
+  boat_narrow_previous=""
+  boat_narrow_direction=0
+  boat_narrow_reversed=0
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 400 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$boat_narrow_snapshot"
-    if grep -Fq '<|' "$boat_narrow_snapshot"; then
-      case "$boat_narrow_sails" in *R*) : ;; *) boat_narrow_sails="${boat_narrow_sails}R" ;; esac
+    boat_narrow_column=$(awk 'index($0,"╲▁▁▁╱"){print index($0,"╲▁▁▁╱"); exit}' "$boat_narrow_snapshot")
+    if [ -n "$boat_narrow_previous" ] && [ -n "$boat_narrow_column" ] &&
+      [ "$boat_narrow_column" -ne "$boat_narrow_previous" ]; then
+      boat_narrow_next_direction=1
+      [ "$boat_narrow_column" -lt "$boat_narrow_previous" ] && boat_narrow_next_direction=-1
+      if [ "$boat_narrow_direction" -ne 0 ] &&
+        [ "$boat_narrow_next_direction" -ne "$boat_narrow_direction" ]; then
+        boat_narrow_reversed=1
+        break
+      fi
+      boat_narrow_direction=$boat_narrow_next_direction
     fi
-    if grep -Fq '|>' "$boat_narrow_snapshot"; then
-      case "$boat_narrow_sails" in *L*) : ;; *) boat_narrow_sails="${boat_narrow_sails}L" ;; esac
-    fi
-    case "$boat_narrow_sails" in
-      *R*L*|*L*R*) break ;;
-    esac
+    [ -n "$boat_narrow_column" ] && boat_narrow_previous=$boat_narrow_column
     sleep 0.1
     active_screen_wait=$((active_screen_wait + 1))
   done
-  case "$boat_narrow_sails" in
-    *R*L*|*L*R*) : ;;
-    *) fail "the working ship never showed both sail headings on a narrow track (saw '$boat_narrow_sails')" ;;
-  esac
-  boat_hull_line=$(grep -F '\__/' "$boat_narrow_snapshot" | head -1)
+  [ "$boat_narrow_reversed" -eq 1 ] \
+    || fail "the working ship never reversed direction on a narrow track"
+  boat_hull_line=$(grep -F '╲▁▁▁╱' "$boat_narrow_snapshot" | head -1)
   [ "${#boat_hull_line}" -eq 12 ] \
     || fail "the narrow working-ship row was ${#boat_hull_line} cells instead of exactly 12"
   tmux -L "$TMUX_SOCKET" resize-window -t "$TMUX_SESSION" -x 100 -y 30
@@ -3991,12 +5814,11 @@ JS
   # Capture the last on-screen column and sail before settling so the next working
   # period in this same Pi session can prove freeze/resume continuity.
   tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$boat_freeze_snapshot"
-  boat_freeze_column=$(awk 'index($0,"\\__/"){print index($0,"\\__/"); exit}' "$boat_freeze_snapshot")
-  boat_freeze_sail=$(grep -E '<\||\|>' "$boat_freeze_snapshot" | tail -1 || true)
+  boat_freeze_column=$(awk 'index($0,"╲▁▁▁╱"){print index($0,"╲▁▁▁╱"); exit}' "$boat_freeze_snapshot")
+  boat_freeze_sail=$(grep -F '◿│◣' "$boat_freeze_snapshot" | tail -1 || true)
   case "$boat_freeze_sail" in
-    *'<|'*) boat_freeze_sail='<|' ;;
-    *'|>'*) boat_freeze_sail='|>' ;;
-    *) fail "could not read the freeze-frame sail heading" ;;
+    *'◿│◣'*) boat_freeze_sail='◿│◣' ;;
+    *) fail "could not read the freeze-frame centered asymmetric sail" ;;
   esac
   [ -n "$boat_freeze_column" ] && [ "$boat_freeze_column" -gt 1 ] \
     || fail "freeze frame never left the left edge (column '${boat_freeze_column:-empty}')"
@@ -4008,7 +5830,7 @@ JS
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 200 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" -S -600 >"$boat_cleared_snapshot"
-    if ! grep -Fq '\__/' "$boat_cleared_snapshot" &&
+    if ! grep -Fq '╲▁▁▁╱' "$boat_cleared_snapshot" &&
       [ "$(grep -Fc 'Operation aborted' "$boat_cleared_snapshot" || true)" -ge 1 ]; then
       break
     fi
@@ -4018,7 +5840,7 @@ JS
     sleep 0.05
     active_screen_wait=$((active_screen_wait + 1))
   done
-  assert_not_contains "$(cat "$boat_cleared_snapshot")" '\__/' "Escape did not remove the working ship"
+  assert_not_contains "$(cat "$boat_cleared_snapshot")" '╲▁▁▁╱' "Escape did not remove the working ship"
   assert_not_contains "$(cat "$boat_cleared_snapshot")" "CALM_WORKING_E2E_RESPONSE" "the long-delay fixture settled instead of aborting on Escape"
   assert_not_contains "$(cat "$boat_cleared_snapshot")" "FOCUSPROBE" "the editor kept the focus probe text after Escape"
 
@@ -4032,12 +5854,11 @@ JS
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 200 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$boat_resume_snapshot"
-    if grep -Fq '\__/' "$boat_resume_snapshot"; then
-      boat_resume_column=$(awk 'index($0,"\\__/"){print index($0,"\\__/"); exit}' "$boat_resume_snapshot")
-      boat_resume_sail=$(grep -E '<\||\|>' "$boat_resume_snapshot" | tail -1 || true)
+    if grep -Fq '╲▁▁▁╱' "$boat_resume_snapshot"; then
+      boat_resume_column=$(awk 'index($0,"╲▁▁▁╱"){print index($0,"╲▁▁▁╱"); exit}' "$boat_resume_snapshot")
+      boat_resume_sail=$(grep -F '◿│◣' "$boat_resume_snapshot" | tail -1 || true)
       case "$boat_resume_sail" in
-        *'<|'*) boat_resume_sail='<|' ;;
-        *'|>'*) boat_resume_sail='|>' ;;
+        *'◿│◣'*) boat_resume_sail='◿│◣' ;;
       esac
       break
     fi
@@ -4060,7 +5881,7 @@ JS
   active_screen_wait=0
   while [ "$active_screen_wait" -lt 200 ]; do
     tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" -S -600 >"$boat_cleared_snapshot"
-    if ! grep -Fq '\__/' "$boat_cleared_snapshot" &&
+    if ! grep -Fq '╲▁▁▁╱' "$boat_cleared_snapshot" &&
       [ "$(grep -Fc 'Operation aborted' "$boat_cleared_snapshot" || true)" -ge 2 ]; then
       break
     fi
@@ -4070,7 +5891,7 @@ JS
     sleep 0.05
     active_screen_wait=$((active_screen_wait + 1))
   done
-  assert_not_contains "$(cat "$boat_cleared_snapshot")" '\__/' "Escape did not remove the resumed working ship"
+  assert_not_contains "$(cat "$boat_cleared_snapshot")" '╲▁▁▁╱' "Escape did not remove the resumed working ship"
 
   # Calm off restores Pi's stock working row and never shows the ship.
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/calm"
@@ -4096,13 +5917,13 @@ JS
     active_screen_wait=$((active_screen_wait + 1))
   done
   assert_contains "$(cat "$working_snapshot")" "Working" "Calm off did not keep Pi's stock working row"
-  assert_not_contains "$(cat "$working_snapshot")" '\__/' "Calm off showed the working ship"
+  assert_not_contains "$(cat "$working_snapshot")" '╲▁▁▁╱' "Calm off showed the working ship"
   wait_for_text "$working_response_snapshot" "CALM_WORKING_E2E_RESPONSE" \
     || fail "the deterministic provider did not settle after proving Pi's stock working row"
 
   # No blank-row residue: settling returns to the same layout Calm off started from.
   tmux -L "$TMUX_SOCKET" capture-pane -p -t "$TMUX_SESSION" >"$boat_cleared_snapshot"
-  assert_not_contains "$(cat "$boat_cleared_snapshot")" '\__/' "a settled run left the working ship on screen"
+  assert_not_contains "$(cat "$boat_cleared_snapshot")" '╲▁▁▁╱' "a settled run left the working ship on screen"
 
   # Restore Calm for the persistence restart below.
   tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" -l "/calm"
@@ -4125,7 +5946,7 @@ JS
   tmux -L "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 
   tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 180 -y 44 \
-    "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' FM_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi --approve --no-skills --no-prompt-templates --no-context-files --session '$session_file'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 30"
+    "cd '$project' && env FM_HOME='$home' PI_CODING_AGENT_DIR='$config' FM_OPERATIONAL_INPUT_SCRIPT='$OPERATIONAL_INPUT' PI_OFFLINE=1 pi $PI_TUI_MODE_ARGS --approve --no-skills --no-prompt-templates --no-context-files --session '$session_file'; rc=\$?; printf '\nPI_EXIT=%s\n' \"\$rc\"; sleep 30"
   wait_for_text "$restarted_snapshot" "CALM_WORKING_E2E_RESPONSE" \
     || fail "Pi did not restore the persisted session after restart"
   assert_not_contains "$(cat "$restarted_snapshot")" "CALM_E2E_OUTPUT" "restart/resume reset Calm and restored a tool row"
@@ -4159,12 +5980,15 @@ test_home_resolution
 test_pi_compat_no_upper_bound
 test_pi_compat_degraded_adapter
 test_pi_compat_missing_adapter_exports
+test_queued_operational_rows
 test_builtin_gate_load_time
 test_calm_activation_collision_and_regression_bound
 test_rendering_and_session_lifecycle
 test_calm_mid_turn_working_notes
 test_operational_followup_turn_e2e
+test_queued_operational_escape_e2e
 test_hidden_block_geometry_e2e
 test_working_ship_geometry_and_lifecycle
+test_working_spaceship_modes_and_selection
 test_export_dom_render_guard
 test_interactive_terminal_e2e
