@@ -5,9 +5,7 @@
   "authName": "orca-firstmate-auth",
   "cpus": "2",
   "memory": "4G",
-  "disk": "20G",
   "port": 7331,
-  "repoUrl": "https://github.com/Lakescape/firstmate.git",
   "repoRef": "main",
   "projectRoot": "/home/ubuntu/firstmate"
 }

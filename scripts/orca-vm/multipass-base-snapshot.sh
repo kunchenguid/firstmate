@@ -13,12 +13,12 @@ orca_vm_require_host
 
 base_name="$(orca_vm_value ORCA_MULTIPASS_BASE_NAME baseName orca-firstmate-base)"
 auth_name="$(orca_vm_value ORCA_MULTIPASS_AUTH_NAME authName "${base_name}-auth")"
-repo_url="$(orca_vm_value ORCA_MULTIPASS_REPO_URL repoUrl https://github.com/Lakescape/firstmate.git)"
+repo_url="$(orca_vm_value ORCA_MULTIPASS_REPO_URL repoUrl "${ORCA_REPO_URL:-}")"
 repo_ref="$(orca_vm_value ORCA_MULTIPASS_REPO_REF repoRef main)"
 project_root="$(orca_vm_value ORCA_MULTIPASS_PROJECT_ROOT projectRoot /home/ubuntu/firstmate)"
 cpus="$(orca_vm_value ORCA_MULTIPASS_CPUS cpus 2)"
 memory="$(orca_vm_value ORCA_MULTIPASS_MEMORY memory 4G)"
-disk="$(orca_vm_value ORCA_MULTIPASS_DISK disk 20G)"
+disk="$(orca_vm_value ORCA_MULTIPASS_DISK disk 30G)"
 port="$(orca_vm_value ORCA_MULTIPASS_PORT port 7331)"
 
 orca_vm_require_github_url "$repo_url"

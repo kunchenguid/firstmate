@@ -55,7 +55,7 @@ check_url() {
     orca_vm_require_github_url "$1"
   ) >/dev/null 2>&1
 }
-if check_url https://github.com/Lakescape/firstmate.git; then pass 'GitHub HTTPS URL accepted'; else fail 'GitHub HTTPS URL rejected'; fi
+if check_url https://github.com/example/firstmate.git; then pass 'GitHub HTTPS URL accepted'; else fail 'GitHub HTTPS URL rejected'; fi
 for url in https://github.com.evil.example/x.git https://user@github.com/x.git http://github.com/x.git git@github.com:x/y.git https://gitlab.com/x.git https://github.com/ ''; do
   if check_url "$url"; then fail "URL accepted: $url"; else pass "URL refused: $url"; fi
 done

@@ -134,7 +134,7 @@ orca_vm_git_token() {
 orca_vm_require_github_url() {
   case "$1" in
     https://github.com/?*) ;;
-    *) printf 'Refusing non-GitHub HTTPS repository URL: %s\n' "$1" >&2; return 1 ;;
+    *) printf 'Refusing repository URL "%s": set ORCA_MULTIPASS_REPO_URL (or Orca ORCA_REPO_URL) to a https://github.com/ clone URL.\n' "$1" >&2; return 1 ;;
   esac
 }
 

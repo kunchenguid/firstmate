@@ -15,7 +15,7 @@ source_name="$(orca_vm_json_value snapshotId)"
 auth_source="$(orca_vm_json_value authSourceSnapshotId)"
 base_name="$(orca_vm_value ORCA_MULTIPASS_BASE_NAME baseName orca-firstmate-base)"
 auth_name="$(orca_vm_value ORCA_MULTIPASS_AUTH_NAME authName "${base_name}-auth")"
-push_url="$(orca_vm_value ORCA_MULTIPASS_REPO_URL repoUrl https://github.com/Lakescape/firstmate.git)"
+push_url="$(orca_vm_value ORCA_MULTIPASS_REPO_URL repoUrl "${ORCA_REPO_URL:-}")"
 project_root="$(orca_vm_value ORCA_MULTIPASS_PROJECT_ROOT projectRoot /home/ubuntu/firstmate)"
 port="$(orca_vm_value ORCA_MULTIPASS_PORT port 7331)"
 name="$(orca_vm_name "${ORCA_VM_INSTANCE_ID:-}")"
@@ -38,7 +38,7 @@ if [ "$(orca_vm_state "$source_name")" != "Stopped" ]; then
   printf 'Authenticated template %s must be stopped before cloning.\n' "$source_name" >&2
   exit 1
 fi
-[ -n "$repo_url" ] || { printf 'No repository URL: set ORCA_MULTIPASS_REPO_URL or state repoUrl.\n' >&2; exit 1; }
+[ -n "$repo_url" ] || { printf 'No repository URL: Orca supplies ORCA_REPO_URL; otherwise set ORCA_MULTIPASS_REPO_URL or state repoUrl.\n' >&2; exit 1; }
 [ -n "$repo_ref" ] || { printf 'No repository ref: set ORCA_MULTIPASS_REPO_REF or state repoRef.\n' >&2; exit 1; }
 orca_vm_require_github_url "$repo_url"
 orca_vm_require_github_url "$push_url"
