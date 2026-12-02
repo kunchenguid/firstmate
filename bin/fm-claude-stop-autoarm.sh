@@ -207,11 +207,8 @@ esac
 # shellcheck source=bin/fm-supervision-engine-lib.sh
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
 
-# A healthy watcher's beacon can legitimately age through its longest single
-# step, checkpoint interval, propagated child progress, and poll wait
-# (docs/turnend-guard.md "Guard grace and the poll cadence"). fm_beacon_grace
-# (bin/fm-wake-lib.sh) is the single entry point: an explicit FM_GUARD_GRACE,
-# else the max(300, poll+60) derivation.
+# Use the shared threshold described in docs/turnend-guard.md
+# "Guard grace and the poll cadence".
 GRACE=$(fm_beacon_grace)
 
 # Consume the Stop payload once. The decisions below are state-based; the

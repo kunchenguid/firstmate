@@ -31,6 +31,9 @@
 #       command on every mechanism. The timeout and bash mechanisms background
 #       the command and restore that redirected stdin afterwards; they do not
 #       attach a terminal, and a closed stdin does not fail the call.
+#       On INT/HUP/TERM delivered to a shell-backed runner, its EXIT cleanup
+#       kills its recorded process groups and waits for the child processes
+#       it launched. The runner exits with 128+n.
 #       On caller INT/HUP/TERM, the Perl fallback reaps its command group with
 #       up to 0.2s TERM-to-KILL grace, then restores traps active in the current
 #       process and redelivers the signal. In a command substitution, inherited

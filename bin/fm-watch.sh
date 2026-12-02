@@ -3913,10 +3913,8 @@ evict_stalled_holder() {
 EVICTED_PID=
 EVICTED_BEAT_AGE=
 BEAT="$STATE/.last-watcher-beat"
-# Cycle boundary, kept separate from the liveness beacon: CYCLE_MARK advances
-# exactly once per cycle, while the beacon also advances between the units of a
-# long cycle (below). A test or observer that wants to count completed poll
-# cycles waits on this, never on the beacon.
+# Cycle-boundary observers use CYCLE_MARK. See docs/turnend-guard.md
+# "Cycle progress keeps the beacon fresh".
 CYCLE_MARK="$STATE/.watch-cycle"
 # Child sweep progress marker: child processes and command-substitution
 # subshells update this rather than BEAT directly, and the parent relays it
@@ -4297,10 +4295,6 @@ while :; do
 
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
-  # The cycle's own sweeps refresh it again between units, so a long but
-  # progressing cycle never reads as a dead supervisor (above). The boundary is
-  # its own marker, so counting completed cycles never has to interpret the
-  # liveness beacon's progress refreshes as cycle ticks.
   watcher_beat_touch
   : > "$CYCLE_MARK" 2>/dev/null || true
 

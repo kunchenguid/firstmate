@@ -21,11 +21,10 @@
 # form preserves stdout, stderr, and command exit status; the checked form discards
 # stderr, while fm_nm_run keeps the fail-open query contract for read-only callers.
 # The no-mistakes forms route host reads through the opt-in home resolver below.
-# Each query leads a process group of its own, which is what lets the wrapper
-# propagate cancellation: it traps HUP/INT/TERM, kills that group on the way
-# out, and reaps it, so a stopped display sweep never leaves a query descendant
-# running while its watcher releases the singleton. The group stays query-local,
-# so the query's own timeout still kills only its descendants and returns 124.
+# The wrapper starts a separate process group for each query. On HUP/INT/TERM
+# it exits through the same cleanup that kills the query group and waits for
+# its runner. A query deadline returns 124 and cleanup targets that query's
+# group, leaving the supervising sweep free to continue.
 # Distinguish a deadline's forced kill from a command that actually returns 137
 # so status readers can tell an unanswered query from a command failure.
 fm_nm_bounded() (  # <dir> <timeout_secs> <command> <args...>

@@ -47,10 +47,11 @@
 # reason; on attached it stays live across identity-matched successors.
 #
 # Confirmation is a liveness backstop, not a fork budget: the arm keeps waiting
-# while its child is alive and unconfirmed up to CONFIRM_TIMEOUT (default the
-# guard grace, FM_GUARD_GRACE), because a slow host must stretch the wait, not
-# abort it - a timeout TERM used to land before the child could run cleanup and
-# cascade stale locks into the next arm. The child's own startup lock waits are
+# while its child is alive and unconfirmed up to FM_ARM_CONFIRM_TIMEOUT.
+# The default is the beacon grace with a floor of 10 seconds, or 30 on
+# Git Bash/MSYS. A positive override may be shorter. A timeout TERM used to
+# land before the child could run cleanup and cascade stale locks into the
+# next arm. The child's own startup lock waits are
 # bounded by FM_WATCHER_STARTUP_LOCK_BOUND and fail with the typed line above.
 # Whenever the arm forwards a stop - a signal mid-start or the deadline itself -
 # it TERM's only at the startup safe point: the child's published lock identity,

@@ -2870,6 +2870,7 @@ It writes `state/x-watch.check.sh`, a byte-static identity shim for `bin/fm-x-po
 Keep independent home-local watcher tuning in `config/watch.env` as exported shell assignments so Relay bootstrap can add or remove its own settings without removing yours.
 Both `bin/fm-watch-arm.sh` and direct `bin/fm-watch.sh` launches load `config/watch.env` before `config/x-mode.env`, so Relay's generated check cadence takes precedence.
 Direct launches include the Codex checkpoint route and the away-mode daemon.
+The loader uses `FM_HOME/config` unless `FM_CONFIG_OVERRIDE` selects another configuration directory.
 
 The watcher accepts the shim only when its bytes match the expected generated content, then invokes the trusted repository poll script directly instead of executing state-file source.
 This section owns the Relay cadence contract:
@@ -3698,7 +3699,7 @@ FM_TASKS_AXI_COMPATIBLE=   # internal one-hop handoff of an already-computed tas
 FM_TASKS_AXI_CHECK_REASON=   # internal one-hop handoff of the reason behind that verdict (compatible, version, or the capability probes the build fails); consumed when bin/fm-tasks-axi-lib.sh is sourced, and it keeps the OUTDATED requirement text from repeating the probes
 FM_GUARD_READ_ONLY=0    # internal/read-only guard mode: keep alarms but suppress drain, supervision repair, and checkout repair commands
 FM_GUARD_CONTINUE_LINE='This is a supervision warning only; the guarded operation WILL still run.'   # banner continuation line; fm-send.sh overrides it to name the requested message specifically
-FM_POLL=15              # seconds between watcher poll cycles; the poll-derived beacon grace grows with it for every liveness reader (docs/turnend-guard.md "Guard grace and the poll cadence")
+FM_POLL=15              # seconds between watcher poll cycles; see docs/turnend-guard.md "Guard grace and the poll cadence"
 FM_HOME_SUMMARY_INTERVAL=300   # seconds before a live watcher refreshes this home's state/home-summary.json even without a status signal; invalid or zero values use 300
 FM_HOME_SUMMARY_TIMEOUT=60     # seconds bounding the complete best-effort home-summary refresh, including lock acquisition, validation, atomic publication, and worker-side failure logging; invalid or zero values use 60
 FM_HOME_SUMMARY_ERROR_LOG_MAX_BYTES=65536   # approximate size cap for state/.home-summary-refresh.log before it is trimmed to the newest 200 lines; invalid or zero values use 65536
@@ -3770,7 +3771,7 @@ FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=300   # minimum seconds between StopFailur
 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=800   # milliseconds the --claude turn-end guard waits for watcher health, an open Stop auto-arm generation claim, or a fresh epoch before deciding recovery ownership or failure progression
 FM_CLAUDE_AUTOARM_EPOCH_FRESH=15   # seconds a recorded auto-arm outcome remains eligible for the current event epoch's recovery or failure decision
 FM_CLAUDE_TURNEND_BLOCK_BUDGET=3   # consecutive --claude guard re-blocks before the verified one-time attended fail-open; safely below Claude Code's 8-block override
-FM_ARM_CONFIRM_TIMEOUT=300   # fresh-child confirmation backstop in seconds; default max(beacon grace, 10), or max(beacon grace, 30) on Git Bash/MSYS, where beacon grace is an explicit FM_GUARD_GRACE else the poll-derived default (docs/turnend-guard.md "Guard grace and the poll cadence"); positive overrides may be shorter; expiry still waits for safe interruption (docs/watcher-continuity.md "Startup interruption window")
+FM_ARM_CONFIRM_TIMEOUT=      # fresh-child confirmation backstop in seconds; default and overrides: bin/fm-watch-arm.sh header; safe interruption: docs/watcher-continuity.md "Startup interruption window"
 FM_ARM_SUCCESSOR_CONFIRM_TIMEOUT=10   # successor confirmation seconds; fm-watch-arm defaults to 10, or 30 on Git Bash/MSYS; Claude Stop auto-arm's outer successor-status wait defaults to 30 on all platforms, plus slack
 FM_WATCHER_STARTUP_LOCK_BOUND=60   # per-lock startup wait in seconds for downtime publication during singleton steal and startup recovery transitions; later poll-time recovery checks remain blocking; independent of the arm backstop
 FM_ARM_ATTACH_POLL=0.5  # seconds between checks while fm-watch-arm follows an attached watcher cycle (bin/fm-watch-arm.sh header)
@@ -3785,7 +3786,7 @@ FM_WATCH_CYCLE_LOG_KEEP_LINES=1000   # newest complete lifecycle rows considered
 FM_WATCH_EXTENSION_LOG_KEEP_LINES=0   # opt-in Pi extension diagnostic log (state/.watch-extension.log); unset, empty, non-numeric, zero, or negative disables logging, a positive value keeps that many newest rows; logging never changes supervision behavior
 FM_WATCHER_STALE_GRACE=       # optional staleness threshold for a watcher trying to claim the lock; see docs/turnend-guard.md "Guard grace and the poll cadence"
 FM_WATCHER_STALL_BOUND=       # live-holder stall bound; default and arm/re-arm behavior: docs/turnend-guard.md "Guard grace and the poll cadence"
-FM_WATCHER_CHECKPOINT_SECS=30   # minimum seconds between the watcher's own mid-cycle checkpoint touches, so a cycle shorter than this checkpoints only at its top; relayed child progress refreshes separately (docs/turnend-guard.md "Guard grace and the poll cadence")
+FM_WATCHER_CHECKPOINT_SECS=30   # synchronous beacon checkpoint interval; see docs/turnend-guard.md "Guard grace and the poll cadence"
 FM_SIGNAL_GRACE=30      # seconds to coalesce nearby status and turn-end signals into one wake
 FM_WATCHER_CLEANUP_LOCK_BOUND=   # optional watcher EXIT marker-lock wait; default and validation: docs/watcher-continuity.md
 FM_TURNEND_CHURN_ABSORB_SECS=900   # longest one endpoint's bare turn-ends may be deferred on pane-churn evidence alone; only consulted when config/turnend-churn-absorb is present
