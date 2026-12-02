@@ -1263,7 +1263,12 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced() {
   ack_stopped_cycle "$state" || fail "could not acknowledge the reminder stale cycle"
 
   # A genuinely new captain-relevant line, classified but never surfaced, must
-  # still produce the terminal stale alarm.
+  # still produce the terminal stale alarm. Model the documented sequence: the
+  # prior log delivered fresh, no stale-alarm presentation standing for this
+  # key, then the uncovered new line - only the missing surfacing coverage
+  # blocks the absorb.
+  mark_status_surfaced "$state" termsurf
+  rm -f "$state/.stale-surfaced-$key"
   printf 'needs-decision [key=pick2]: gamma or delta?\n' >> "$state/termsurf.status"
   prime_status_seen "$state" "$state/termsurf.status"
   printf 'idle screen, later viewport\n' > "$capture"
@@ -1362,7 +1367,9 @@ test_stale_path_own_alarm_not_absorbed_by_the_surfacing_dedupe() {
   # A new pane hash with the same unchanged terminal log, delivery fresh: the
   # last presentation was the stale alarm itself, so the dedupe must not absorb
   # this hash as a duplicate of that alarm - the ordinary stale cadence alarms
-  # again.
+  # again. Refresh the delivery the way a real post-alarm delivery does, so
+  # only the stale path's own presentation record can keep this hash alarming.
+  mark_status_surfaced "$state" ownalarm
   printf 'idle screen, follow-up viewport\n' > "$capture"
   printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
