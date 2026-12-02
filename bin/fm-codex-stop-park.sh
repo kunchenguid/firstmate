@@ -220,7 +220,8 @@ if [ "$MODE" = --session-start ]; then
   # (startup network checks hold it per stage); when it runs out, nothing is
   # published and the session keeps the foreground checkpoint.
   if [ -n "${FM_CODEX_PARK_SESSION:-}" ]; then
-    anchor= claimed=0
+    anchor=''
+    claimed=0
     if fm_session_lock_owned_by_self "$STATE"; then
       anchor=$(cat "$STATE/.lock")
     elif fm_lock_acquire_wait_max "$STATE/.lock.acquire" "$CLAIM_WAIT"; then

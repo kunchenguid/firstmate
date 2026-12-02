@@ -733,12 +733,19 @@ try:
     # once as an actionable wake; the session then settles in a re-armed park.
     gap = 'labtask.status'
     second.until(lambda: mentions('Firstmate watcher wake:') >= 1, 60, 'the gap event to re-enter the session')
+    # Settled means the gap wake's own drain has returned to the model, the
+    # model has answered, and the next Stop has re-armed a waiting park; a
+    # drain still running (several seconds) is not a settled session.
+    first_wake = next(index for index, request in enumerate(requests)
+                      if any(part.startswith('Firstmate watcher wake:') for part in request['parts']))
     settle_deadline, seen, since = time.monotonic() + 60, None, time.monotonic()
     while True:
-        now = (len(requests), second.turns(), bool(park()))
+        answered = any(request['command'] is None for request in requests[first_wake + 1:]) \
+            and requests[-1]['command'] is None
+        now = (len(requests), second.turns(), bool(park()), answered)
         if now != seen:
             seen, since = now, time.monotonic()
-        elif now[2] and time.monotonic() - since >= 3:
+        elif now[2] and now[3] and time.monotonic() - since >= 3:
             break
         assert time.monotonic() < settle_deadline, 'timed out waiting for the gap wake to be handled and the park re-armed'
         try:

@@ -3839,9 +3839,9 @@ Selected exact output:
 
 ```text
 ok - codex codex-cli 0.172.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
-FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=101450
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=123513
 ok - codex codex-cli 0.173.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
-FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=101175
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=121342
 ```
 
 The case parks a native session, replaces its app-server process as an upgrade or restart does, and resumes the thread in the new process with the tracked SessionStart and Stop hooks.
