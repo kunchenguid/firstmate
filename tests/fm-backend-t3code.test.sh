@@ -2164,6 +2164,57 @@ test_scout_teardown_stops_and_archives_before_slot_return() {
   pass "fm-teardown.sh backend=t3code: interrupts and archives the thread with a proven close, then returns the slot"
 }
 
+# The reaper cannot stop a T3 thread, so teardown must archive it before
+# releasing the task's dibs scope members; a failed archive keeps every lease.
+test_teardown_archives_thread_before_dibs_release() {
+  local proj wt data state id out rc neutral fb archive_line release_line thread=mcp:5a1b2c3d-4e5f-4a6b-8c7d-0123456789ef
+  id=$(t3_uid t3dibsz1)
+  t3_case teardown-dibs running
+  t3_world "$(t3_thread_json "$thread" running false)"
+  t3_world_set 'w.failTools = { t3_thread_organize: { code: "boom", message: "archive failed" } }'
+  proj="$CASE_DIR/project"; wt="$CASE_DIR/wt"; data="$CASE_DIR/data"; state="$CASE_DIR/state"
+  fm_git_worktree "$proj" "$wt" "fm/$id"
+  mkdir -p "$data/$id" "$state" "$CASE_DIR/home/state"
+  printf 'report\n' > "$data/$id/report.md"
+  touch "$state/.last-watcher-beat" "$CONFIG/dibs-scopes"
+  fm_write_meta "$state/$id.meta" \
+    "window=fm-$id" "endpoint_task_id=$id" "worktree=$wt" "project=$proj" \
+    "harness=codex" "kind=scout" "mode=no-mistakes" "yolo=off" \
+    "backend=t3code" "t3_thread_id=$thread" "t3_project_id=proj-1" \
+    "decisions_reviewed=1" "decision_keys="
+  fb=$(make_treehouse_fakebin "$CASE_DIR")
+  cat > "$fb/dibs" <<'SH'
+#!/usr/bin/env bash
+printf '{"tool":"dibs","args":"%s"}\n' "$*" >> "${FM_T3_TREEHOUSE_LOG:?}"
+case "$1 ${2:-}" in
+  'scope show') echo '{"id":"abc123","count":1,"records":[{"id":"lab1","resource":{"adapter":"compose"}}]}' ;;
+  release*) echo '{"ok":true}' ;;
+esac
+SH
+  chmod +x "$fb/dibs"
+  neutral=$(neutral_fm_root "$CASE_DIR/neutral")
+  out=$( PATH="$fb:$PATH" FM_T3_TREEHOUSE_LOG="$LOG" FM_T3_TREEHOUSE_WT="$wt" \
+    FM_ROOT_OVERRIDE="$neutral" FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$ROOT/bin/fm-teardown.sh" "$id" 2>&1 ); rc=$?
+  expect_code 1 "$rc" "a failed T3 archive must refuse teardown"$'\n'"$out"
+  assert_contains "$out" "could not stop and archive T3 thread" "the refusal must name the archive failure"
+  [ "$(t3_log_line_of 'r.tool === "dibs" && r.args.indexOf("release") === 0')" -eq 0 ] \
+    || fail "a failed archive must refuse before any dibs scope member is released"
+  assert_present "$state/$id.meta" "a failed archive must keep the task record"
+  t3_world_set 'delete w.failTools'
+  : > "$LOG"
+  out=$( PATH="$fb:$PATH" FM_T3_TREEHOUSE_LOG="$LOG" FM_T3_TREEHOUSE_WT="$wt" \
+    FM_ROOT_OVERRIDE="$neutral" FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$ROOT/bin/fm-teardown.sh" "$id" 2>&1 ); rc=$?
+  expect_code 0 "$rc" "t3code teardown with a dibs scope should succeed once the archive works"$'\n'"$out"
+  archive_line=$(t3_log_line_of 'r.tool === "t3_thread_organize"')
+  release_line=$(t3_log_line_of 'r.tool === "dibs" && r.args.indexOf("release lab1") === 0')
+  [ "$archive_line" -gt 0 ] && [ "$release_line" -gt 0 ] || fail "teardown must archive the thread and release the scope member (archive $archive_line, release $release_line)"
+  [ "$archive_line" -lt "$release_line" ] || fail "the thread must be archived before the dibs scope member is released (archive line $archive_line, release line $release_line)"
+  assert_absent "$state/$id.meta" "teardown should remove task metadata"
+  pass "fm-teardown.sh backend=t3code: archives the thread before releasing dibs scope members; a failed archive keeps every lease"
+}
+
 test_secondmate_teardown_archives_thread_before_home_removal_without_project_delete() {
   local home data state config id out rc thread=mcp:4e0f2a6b-9d3c-4b5e-af4f-0123456789cd archive_line harness=${1:-claude} journal='' nolsof
   t3_require_tomllib test_secondmate_teardown_archives_thread_before_home_removal_without_project_delete || return 0
@@ -2795,6 +2846,7 @@ test_spawn_secondmate_runs_thread_in_home_with_env
 test_spawn_codex_secondmate_writes_toml_env
 test_spawn_refuses_t3code_when_token_rejected
 test_scout_teardown_stops_and_archives_before_slot_return
+test_teardown_archives_thread_before_dibs_release
 test_secondmate_teardown_archives_thread_before_home_removal_without_project_delete
 test_secondmate_teardown_archives_thread_before_home_removal_without_project_delete codex
 test_pooled_t3_secondmate_home_returned_only_after_provider_exits

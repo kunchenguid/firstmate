@@ -4029,6 +4029,26 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   validate_worktree_teardown_safety || exit 1
 fi
 
+# A t3code thread is stopped and archived BEFORE its dibs scope members are
+# released, before its slot goes back to the pool or, for a secondmate, before
+# its home is removed. The worktree reaper above cannot reach it: the thread
+# runs in the T3 server, so a turn could otherwise resume against released
+# leases. A live thread whose worktreePath disappears re-creates it on the next
+# turn, so returning the slot first would hand T3 a path another task may take,
+# and the archived transcript is the only record of a secondmate once its home
+# is gone. The kill is idempotent (an archived or deleted thread is already the
+# end state), so a re-run after a failed return converges; an unreachable
+# server refuses with the leases still held rather than returning a slot a live
+# thread still points at. The secondmate's fm- T3 project is deliberately left
+# in place: project.delete refuses while the archived thread exists and would
+# take that transcript with it under force.
+if [ "$BACKEND" = t3code ]; then
+  fm_backend_kill t3code "$T" || {
+    echo "error: could not stop and archive T3 thread $T for $ID; start T3 Code (or archive the thread there) and re-run teardown" >&2
+    endpoint_close_refusal "$ID" t3code "$T" 0 || exit 1
+  }
+fi
+
 # Release the task's dibs scope members while every record is still intact,
 # keeping the task worktree for the return below (bin/fm-dibs-lib.sh owns the
 # two-phase contract). A member dibs retains refuses cleanup here.
@@ -4117,22 +4137,6 @@ fi
 # pruned code root. Best effort - a sweep failure never blocks this teardown.
 "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
 
-# A t3code thread is stopped and archived BEFORE its slot goes back to the pool
-# or, for a secondmate, before its home is removed: a live thread whose
-# worktreePath disappears re-creates it on the next turn, so returning the slot
-# first would hand T3 a path another task may take, and the archived transcript
-# is the only record of a secondmate once its home is gone. The kill is
-# idempotent (an archived or deleted thread is already the end state), so a
-# re-run after a failed return converges; an unreachable server refuses rather
-# than returning a slot a live thread still points at. The secondmate's fm-
-# T3 project is deliberately left in place: project.delete refuses while the
-# archived thread exists and would take that transcript with it under force.
-if [ "$BACKEND" = t3code ]; then
-  fm_backend_kill t3code "$T" || {
-    echo "error: could not stop and archive T3 thread $T for $ID; start T3 Code (or archive the thread there) and re-run teardown" >&2
-    endpoint_close_refusal "$ID" t3code "$T" 0 || exit 1
-  }
-fi
 # Best-effort: drop the local task branch so the shared repo does not accumulate refs.
 if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   if [ "$ORCA_PATH_MATCH_VERIFIED" != 1 ]; then
