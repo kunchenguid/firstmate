@@ -10,6 +10,8 @@ TMP_ROOT=$(fm_test_tmproot fm-stow-guard)
 PRIMARY="$TMP_ROOT/primary"
 OUT="$TMP_ROOT/out"
 ERR="$TMP_ROOT/err"
+BLIND_BIN=$(fm_fakebin "$TMP_ROOT/blind-ancestry")
+fm_fake_blind_ancestry "$BLIND_BIN"
 
 mkdir -p "$PRIMARY/bin" "$PRIMARY/state"
 printf '# fixture\n' > "$PRIMARY/AGENTS.md"
@@ -26,7 +28,9 @@ invoke_guard() {
   : > "$OUT"
   : > "$ERR"
   env -u GROK_AGENT -u GROK_HOOK_EVENT -u GROK_HOOK_NAME -u GROK_SESSION_ID \
-    -u GROK_WORKSPACE_ROOT \
+    -u GROK_WORKSPACE_ROOT -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT \
+    -u CLAUDE_CODE_SESSION_ATTENDED -u FM_SUPERVISION_ACTOR \
+    PATH="$BLIND_BIN:$PATH" \
     FM_ROOT_OVERRIDE="$root" FM_HOME="$root" \
     FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" \
     "$@" \
@@ -361,6 +365,46 @@ test_tracked_stop_hook_is_synchronous_and_grok_inert() {
   pass "tracked Claude Stop settings run fm-stow-guard.sh once, synchronously, and inert under grok"
 }
 
+test_foreign_print_mode_claude_is_inert() {
+  local rc=0 fakebin claude_bash
+  prepare_case foreign-print
+  printf 'tokens=1000\n' > "$CASE_CONFIG/stow-guard"
+  write_usage 1500
+  fakebin=$(fm_fakebin "$TMP_ROOT/foreign-print-bin")
+  claude_bash="$fakebin/claude"
+  ln -s "$(command -v bash)" "$claude_bash"
+  : > "$OUT"
+  : > "$ERR"
+  # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
+  payload | env -u GROK_AGENT -u GROK_HOOK_EVENT -u GROK_HOOK_NAME -u GROK_SESSION_ID \
+    -u GROK_WORKSPACE_ROOT -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT \
+    -u CLAUDE_CODE_SESSION_ATTENDED -u FM_SUPERVISION_ACTOR \
+    FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" \
+    FM_STATE_OVERRIDE="$CASE_STATE" FM_CONFIG_OVERRIDE="$CASE_CONFIG" GUARD="$GUARD" \
+    "$claude_bash" -p -c '"$GUARD"; rc=$?; :; exit "$rc"' >"$OUT" 2>"$ERR" || rc=$?
+  [ "$rc" -eq 0 ] || fail "foreign claude -p stow guard must exit 0, got $rc"
+  [ ! -s "$OUT" ] || fail "foreign claude -p stow guard wrote stdout: $(cat "$OUT")"
+  [ ! -e "$CASE_STATE/.stow-guard.json" ] || fail "foreign claude -p wrote state/.stow-guard.json"
+  assert_contains "$(cat "$ERR")" "non-interactive Claude print-mode" \
+    "foreign claude -p stow guard did not explain why it stayed inert on stderr: $(cat "$ERR")"
+  assert_not_contains "$(cat "$ERR")" "FM_" "inert print-mode stderr note named a launch marker"
+
+  # Marked firstmate headless run keeps working unchanged.
+  rc=0
+  : > "$OUT"
+  : > "$ERR"
+  # shellcheck disable=SC2016 # Expand inside the fake Claude child shell.
+  payload | env -u GROK_AGENT -u GROK_HOOK_EVENT -u GROK_HOOK_NAME -u GROK_SESSION_ID \
+    -u GROK_WORKSPACE_ROOT -u CLAUDE_PID -u CLAUDE_CODE_ENTRYPOINT \
+    -u CLAUDE_CODE_SESSION_ATTENDED FM_SUPERVISION_ACTOR=branch \
+    FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" \
+    FM_STATE_OVERRIDE="$CASE_STATE" FM_CONFIG_OVERRIDE="$CASE_CONFIG" GUARD="$GUARD" \
+    "$claude_bash" -p -c '"$GUARD"; rc=$?; :; exit "$rc"' >"$OUT" 2>"$ERR" || rc=$?
+  [ "$rc" -eq 0 ] || fail "marked claude -p stow guard must exit 0, got $rc"
+  assert_block "marked claude -p stow guard" "context is 1500 tokens"
+  pass "foreign print-mode Claude stays inert in fm-stow-guard while marked headless runs keep working"
+}
+
 fm_test_run \
   test_absent_config_is_silent \
   test_context_crossing_blocks_once_until_rearm \
@@ -372,4 +416,5 @@ fm_test_run \
   test_missing_python_skips_the_age_ask \
   test_bad_payloads_and_missing_jq_are_silent \
   test_overlong_token_line_keeps_the_default \
-  test_tracked_stop_hook_is_synchronous_and_grok_inert
+  test_tracked_stop_hook_is_synchronous_and_grok_inert \
+  test_foreign_print_mode_claude_is_inert

@@ -1450,6 +1450,7 @@ The stored state is what makes each ask once per crossing, so a continuation sto
 A hook error does not block the turn, and the hook never compacts the session itself.
 It runs for a plain Claude primary checkout of this home.
 It stays silent in a crew worktree and in a marked secondmate home, because a Stop block there leaves the parent recording that mate as idle while it is still working.
+A non-interactive print-mode Claude session that Firstmate did not launch is never asked either and leaves a one-line stderr note; [`sessionstart-nudge.md`](sessionstart-nudge.md#foreign-print-mode-claude-sessions) owns that detection.
 The file is per home and is not inherited.
 Blank lines and lines that start with `#` are ignored.
 Optional lines are `tokens=<n>` and `hours=<n>`.

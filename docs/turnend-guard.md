@@ -276,6 +276,7 @@ The registrations in detail:
 
 - Claude registers two `Stop` hooks in `.claude/settings.json`, both anchored through `CLAUDE_PROJECT_DIR`: `bin/fm-turnend-guard.sh --claude`, and `bin/fm-claude-stop-autoarm.sh` with `asyncRewake: true` and `timeout: 28800`.
   The auto-arm also handles `StopFailure`, without this guard; [watcher continuity](watcher-continuity.md#claude-stop-hook) owns error-ended turn coverage.
+  In `--claude` mode, a foreign non-interactive print-mode Claude session stays inert with a short stderr note without blocking, touching the block budget, or updating a secondmate's `.fm-busy-stop` parent record; [`sessionstart-nudge.md`](sessionstart-nudge.md#foreign-print-mode-claude-sessions) owns the detection signals and launch marker.
   In a Claude secondmate home, `bin/fm-spawn.sh` writes a `.fm-busy-stop` pointer and gives the mate no `Stop` busy hook, so `--claude` is the only Stop writer of the parent home's busy record for that generation.
   It records idle when it allows the Stop and busy when its exit 2 blocks it into a continuation, because Claude runs Stop hooks in parallel and that continuation fires no `UserPromptSubmit`.
   A home whose guard predates `.fm-busy-stop` cannot close the turn, so that launch keeps the ordinary `Stop` idle hook instead.
@@ -621,6 +622,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Away-mode daemon ownership between watcher cycles and over a watcher lock left behind by an exited watcher, plus its dead, pid-reused, absent, stale-beacon, and away-mode-off negatives.
 - The away-mode beacon's poll-derived grace widening for a live daemon still mid-cycle and its bound against a dead daemon, a beacon older than that wider grace, and FM_POLL's inapplicability with away mode off.
 - Pi logical-run latching.
+- Foreign print-mode Claude inertness in `--claude` mode without touching a secondmate's `.fm-busy-stop` parent record, while marked headless runs keep blocking.
 - Missing-`jq` behavior.
 - All five primary registrations.
 - Grok native and legacy selection.

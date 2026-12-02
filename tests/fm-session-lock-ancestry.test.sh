@@ -46,7 +46,13 @@ lib_eval() {  # <fakebin> <expression>
   local -a session_env=()
   [ -z "${FM_TEST_SESSION_ID:-}" ] || session_env+=("CLAUDE_CODE_SESSION_ID=$FM_TEST_SESSION_ID")
   [ -z "${FM_TEST_CLAUDE_PID:-}" ] || session_env+=("CLAUDE_PID=$FM_TEST_CLAUDE_PID")
-  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID ${session_env[@]+"${session_env[@]}"} \
+  [ -z "${FM_TEST_ENTRYPOINT:-}" ] || session_env+=("CLAUDE_CODE_ENTRYPOINT=$FM_TEST_ENTRYPOINT")
+  [ -z "${FM_TEST_ATTENDED:-}" ] || session_env+=("CLAUDE_CODE_SESSION_ATTENDED=$FM_TEST_ATTENDED")
+  [ -z "${FM_TEST_SUPERVISION_ACTOR:-}" ] || session_env+=("FM_SUPERVISION_ACTOR=$FM_TEST_SUPERVISION_ACTOR")
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SESSION_ATTENDED \
+    -u FM_SUPERVISION_ACTOR \
+    ${session_env[@]+"${session_env[@]}"} \
     PATH="$fakebin:$PATH" bash -c "
     . \"\$0\"
     kill() { return \${FM_TEST_KILL_RC:-0}; }
@@ -1767,6 +1773,185 @@ SH
   pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
 }
 
+test_claude_args_print_mode_distinguishes_flags_from_prompts() {
+  local fakebin comm args
+  fakebin=$(fm_fakebin "$TMP_ROOT/claude-print-args")
+
+  while IFS='|' read -r comm args; do
+    [ -n "$comm" ] || continue
+    lib_eval "$fakebin" "fm_claude_args_print_mode $(printf '%q %q' "$comm" "$args")" \
+      || fail "expected print-mode match for comm='$comm' args='$args'"
+  done <<'CASES'
+claude|claude -p --agent autoharness:reflector --dangerously-skip-permissions
+claude|claude --print Say OK
+2.1.333|/opt/claude/versions/2.1.333 --model haiku -p
+/Users/u/.local/share/claude/versions/2.1.333|/Users/u/.local/share/claude/versions/2.1.333 --print
+claude|claude -pc continue
+claude|claude -cp continue
+claude|claude -c -p
+claude|claude --allowedTools Bash Read -p
+claude|claude -r sess-1 -p
+claude|claude -d -p
+claude|claude --system-prompt-file /tmp/prompt.md -p
+node|node --max-old-space-size=4096 /usr/local/lib/claude/cli.js -p --model haiku
+/Users/u/my bin/claude|/Users/u/my bin/claude -p --model haiku
+CASES
+
+  while IFS='|' read -r comm args; do
+    [ -n "$comm" ] || continue
+    if lib_eval "$fakebin" "fm_claude_args_print_mode $(printf '%q %q' "$comm" "$args")"; then
+      fail "unexpected print-mode match for non-print comm='$comm' args='$args'"
+    fi
+  done <<'CASES'
+claude|claude
+claude|claude --dangerously-skip-permissions --model opus
+claude|claude -c
+claude|claude -np
+claude|claude -n -p
+claude|claude --agent -p
+claude|claude --model --print
+claude|claude -- -p
+claude|claude explain git add -p
+claude|claude --append-system-prompt always run mkdir -p --model opus
+/tmp/fake/claude|/tmp/fake/claude -c mkdir -p /tmp/proc
+claude|claude mcp add -p
+node|node -p console.log("claude")
+claude bg-pty-host|claude bg-pty-host /tmp/pty.sock 120 40 -- claude --bg-spare
+CASES
+
+  pass "session-lock: fm_claude_args_print_mode detects print flags without misreading prompts, values, or fixture scripts"
+}
+
+test_claude_foreign_headless_signals_and_markers() {
+  local dir fakebin sig
+  dir="$TMP_ROOT/claude-foreign-headless"
+  fakebin=$(fm_fakebin "$dir")
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    -W)
+      printf '      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND\n'
+      printf '      700       1     700        700   ?          1000 10:00:00 %s\n' \
+        "${FM_TEST_WIN_CMD:-C:\\Users\\u\\.local\\bin\\claude.exe}"
+      exit 0
+      ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field" in
+  700:comm=) printf '%s\n' "${FM_TEST_700_COMM:-claude}" ;;
+  700:args=) printf '%s\n' "${FM_TEST_700_ARGS:-claude -p --agent autoharness:reflector --dangerously-skip-permissions}" ;;
+  700:ppid=) printf '%s\n' 1 ;;
+  *:comm=) printf '%s\n' bash ;;
+  *:args=) printf '%s\n' 'bash /repo/bin/fm-sessionstart-run.sh' ;;
+  *:ppid=) printf '%s\n' 700 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  # Signal 1: structural -p / --print argv without env vars, including version-named binary.
+  sig=$(lib_eval "$fakebin" 'fm_claude_foreign_headless_session && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"') \
+    || fail "foreign claude -p was not detected from argv"
+  [ "$sig" = argv ] || fail "expected argv signal for claude -p, got '$sig'"
+
+  sig=$(FM_TEST_700_COMM=2.1.333 FM_TEST_700_ARGS='/opt/claude/versions/2.1.333 --print' \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"') \
+    || fail "version-named claude --print was not detected from argv"
+  [ "$sig" = argv ] || fail "expected argv signal for version-named --print, got '$sig'"
+
+  # Flattened argv misparse: interactive `claude --append-system-prompt "Avoid -p"` reads as
+  # `--append-system-prompt Avoid -p`. Claude publishes CLAUDE_PID and overwrites ATTENDED=1
+  # for an interactive session (docs/verification/supervision.md), so it stays interactive.
+  if FM_TEST_700_ARGS='claude --append-system-prompt Avoid -p' \
+    FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=cli FM_TEST_ATTENDED=1 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
+    fail "interactive claude with trusted CLAUDE_PID and ATTENDED=1 was misread as print mode from flattened argv"
+  fi
+  # Without that trusted interactive pair, the structural -p still wins.
+  sig=$(FM_TEST_700_ARGS='claude --append-system-prompt Avoid -p' FM_TEST_ATTENDED=1 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"') \
+    || fail "structural -p with ATTENDED=1 but no CLAUDE_PID must classify as foreign headless"
+  [ "$sig" = argv ] || fail "expected argv signal without CLAUDE_PID, got '$sig'"
+  sig=$(FM_TEST_CLAUDE_PID=701 FM_TEST_ENTRYPOINT=cli FM_TEST_ATTENDED=1 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"') \
+    || fail "structural -p with ATTENDED=1 but untrusted CLAUDE_PID must classify as foreign headless"
+  [ "$sig" = argv ] || fail "expected argv signal with untrusted CLAUDE_PID, got '$sig'"
+  sig=$(FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-cli \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"') \
+    || fail "structural -p with trusted CLAUDE_PID but no ATTENDED must classify as foreign headless"
+  [ "$sig" = argv ] || fail "expected argv signal without ATTENDED, got '$sig'"
+
+  # Signal 2: piped non-interactive claude (no -p in argv) proven by trusted CLAUDE_PID + sdk-cli + ATTENDED=0.
+  sig=$(FM_TEST_700_ARGS='claude --no-session-persistence' \
+    FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-cli FM_TEST_ATTENDED=0 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"') \
+    || fail "piped non-interactive claude was not detected from trusted env pair"
+  [ "$sig" = env ] || fail "expected env signal for piped claude, got '$sig'"
+
+  # Safety negative 1: interactive claude inheriting sdk-cli overwrites ATTENDED=1 -> NOT print mode.
+  if FM_TEST_700_ARGS='claude' \
+    FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-cli FM_TEST_ATTENDED=1 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
+    fail "interactive claude with inherited sdk-cli and ATTENDED=1 was misclassified as print mode"
+  fi
+
+  # Safety negative 2: Claude Agent SDK (sdk-ts) with ATTENDED=0 -> NOT sdk-cli print mode.
+  if FM_TEST_700_ARGS='claude --output-format stream-json --input-format stream-json' \
+    FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-ts FM_TEST_ATTENDED=0 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
+    fail "sdk-ts session was misclassified as sdk-cli print mode"
+  fi
+
+  # Safety negative 3: untrusted CLAUDE_PID (not in ancestry) -> ignored.
+  if FM_TEST_700_ARGS='claude' \
+    FM_TEST_CLAUDE_PID=999 FM_TEST_ENTRYPOINT=sdk-cli FM_TEST_ATTENDED=0 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
+    fail "untrusted CLAUDE_PID env pair was misclassified as print mode"
+  fi
+
+  # Safety negative 4: non-Claude harness (codex) inheriting Claude env -> never Claude print mode.
+  if FM_TEST_700_COMM=codex FM_TEST_700_ARGS='codex -p' \
+    FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-cli FM_TEST_ATTENDED=0 \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
+    fail "non-Claude harness codex was misclassified as foreign Claude print mode"
+  fi
+
+  # Windows bridge: tagged win:<CLAUDE_PID> relies on trusted env pair because ps -W omits argv.
+  sig=$(FM_TEST_SESSION_ID=sid-win FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-cli FM_TEST_ATTENDED=0 \
+    lib_eval "$fakebin" '
+      fm_win_boundary_applies() { return 0; }
+      fm_claude_foreign_headless_session "win:700" && printf "%s" "$FM_CLAUDE_PRINT_MODE_SIGNAL"
+    ') || fail "Windows tagged Claude print-mode session was not detected from trusted env pair"
+  [ "$sig" = env ] || fail "expected env signal on Windows bridge, got '$sig'"
+  if FM_TEST_SESSION_ID=sid-win FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-cli FM_TEST_ATTENDED=1 \
+    lib_eval "$fakebin" '
+      fm_win_boundary_applies() { return 0; }
+      fm_claude_foreign_headless_session "win:700"
+    '; then
+    fail "Windows interactive Claude (ATTENDED=1) was misclassified as print mode"
+  fi
+
+  # The explicit Firstmate marker FM_SUPERVISION_ACTOR=branch clears both signals.
+  if FM_TEST_SUPERVISION_ACTOR=branch lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
+    fail "FM_SUPERVISION_ACTOR=branch was treated as a foreign headless session (argv)"
+  fi
+  if FM_TEST_700_ARGS='claude' FM_TEST_CLAUDE_PID=700 FM_TEST_ENTRYPOINT=sdk-cli FM_TEST_ATTENDED=0 \
+    FM_TEST_SUPERVISION_ACTOR=branch lib_eval "$fakebin" 'fm_claude_foreign_headless_session'; then
+    fail "FM_SUPERVISION_ACTOR=branch was treated as a foreign headless session (env)"
+  fi
+  # A non-branch actor must NOT grant Firstmate launch authority.
+  FM_TEST_SUPERVISION_ACTOR=main \
+    lib_eval "$fakebin" 'fm_claude_foreign_headless_session' \
+    || fail "FM_SUPERVISION_ACTOR=main falsely cleared foreign print mode"
+
+  pass "session-lock: foreign Claude print mode is detected from argv or trusted env pair and cleared only by the explicit Firstmate marker"
+}
+
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
 test_bun_run_omp_is_identified_on_both_platforms
@@ -1799,3 +1984,5 @@ test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
 test_omp_daemon_worker_is_never_the_session
 test_e2e_fm_lock_under_omp_daemon_worker
+test_claude_args_print_mode_distinguishes_flags_from_prompts
+test_claude_foreign_headless_signals_and_markers
