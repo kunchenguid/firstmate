@@ -1338,11 +1338,10 @@ ROOT_SECONDS=${FM_LINT_ROOT_SECONDS:-1200}
 ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # 12 GiB of virtual address space per analysis process. ulimit -v caps
 # address space, not resident memory; ShellCheck's GHC runtime reserves about
-# a third of that space, leaving ~8 GiB usable heap per root. Measured x86_64
-# demand for the heaviest roots is near 5.5-6 GiB: the 8 GiB address-space
-# cap's ~5.33 GiB wall caught bin/fm-spawn.sh, bin/fm-teardown.sh,
-# tests/fm-pending-reply.test.sh, and
-# tests/fm-launch-prompt-signals-live-e2e.test.sh. CI runs one root per
+# a third of that space, leaving ~8 GiB usable heap per root. Before test
+# source edges were cut, measured x86_64 demand reached 5.5-6 GiB per root;
+# the 8 GiB address-space cap's ~5.33 GiB wall was insufficient.
+# Those measurements do not describe the now-cut test roots. CI runs one root per
 # lint job, so worst-case resident demand is ~8 GiB plus runner overhead,
 # inside the 16 GiB runner. Local lint uses ROOT_RSS_KIB instead unless
 # FM_LINT_REQUIRE_BOUNDS=1 is set. The header owns the permitted memory
@@ -1351,8 +1350,9 @@ ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # above about 3 GiB resident are reduction candidates,
 # bin/fm-pending-reply-lib.sh first (its separate dedup fix is PR 5753).
 ROOT_MEMORY_KIB=${FM_LINT_ROOT_MEMORY_KIB:-12582912}
-# 6 GiB resident per root for local lint, summed over the root's process
-# group: two workers then stay near 12 GiB, short of the compression and swap
+# Local memory accounting (including macOS physical footprint) is owned by
+# the header. The default gives two workers a combined 12 GiB ceiling,
+# short of the compression and swap
 # that stalled a 16 GiB host when two roots each grew past 8 GiB. Roots that
 # need more, such as the heaviest production roots, take the same no-source
 # retry they take in CI.
