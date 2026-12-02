@@ -510,7 +510,12 @@ FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT='\(esc to interrupt\)|Type to queue messag
 # its own row, so echoed text quoting either string elsewhere does not match.
 # Independent delivery signals. bin/fm-abacusai-lib.sh's version-pinned
 # interrupt check reads these same two signals through fm_busy_lines_match.
+# Both also join the harness-less union above, for kiro's reasons: the tmux
+# submit core reads busy with no harness named, an abacusai composer reads
+# `unknown` mid-turn, and without them a delivered steer could not be
+# acknowledged and an already-busy pane would read `idle` as its baseline.
 FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT='\(esc/ctrl\+c to interrupt\)[[:space:]]*$|^[[:space:]]*❯[[:space:]]+enter to queue · (ctrl\+x ctrl\+s|ctrl\+enter) to steer[[:space:]]*$'
+FM_DELIVERY_BUSY_REGEX_DEFAULT="$FM_DELIVERY_BUSY_REGEX_DEFAULT|$FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT"
 # Command Code 1.74.1 renders one status row while a turn runs, for example
 # ` ○ Contemplificating…  esc to interrupt • 2s • ↓ 41`: the `esc to interrupt`
 # token and the bullet-framed elapsed cell are independent delivery signals, and
