@@ -204,7 +204,7 @@ fm_watch_settings_load() {
 }
 
 # fm_poll_derived_grace [poll-seconds]
-# Default guard-grace derivation: max(300, poll + 60). A watcher touches its
+# Default guard-grace derivation: max(300, ceil(poll) + 60). A watcher touches its
 # liveness beacon at least once per poll cycle, with optional mid-cycle
 # checkpoints, so a fixed 300s grace stops correctly bounding staleness once the
 # poll cadence reaches or exceeds it; growing the default with the cadence while
@@ -215,17 +215,18 @@ fm_watch_settings_load() {
 # derives the same default fm-watch.sh itself would use.
 # docs/turnend-guard.md "Guard grace and the poll cadence" is the single owner
 # of the rationale; every FM_GUARD_GRACE default should derive from this.
-fm_poll_derived_grace() (
-  local poll=${1:-} margin=60 derived
-  if [ -z "$poll" ]; then
-    fm_watch_settings_load
-    poll=${FM_POLL:-15}
+fm_poll_derived_grace() {
+  local poll=${1:-${FM_POLL:-15}} whole fraction=0 derived
+  if [[ ! $poll =~ ^[+]?([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
+    poll=15
   fi
-  case "$poll" in ''|*[!0-9]*) poll=15 ;; esac
-  derived=$((10#$poll + margin))
+  poll=${poll#+}
+  whole=${poll%%.*}
+  [[ $poll == *.* && ${poll#*.} == *[1-9]* ]] && fraction=1
+  derived=$((10#${whole:-0} + fraction + 60))
   [ "$derived" -ge 300 ] || derived=300
   printf '%s\n' "$derived"
-)
+}
 
 # fm_watcher_stall_bound [poll-seconds]
 # Hard bound on a live watcher holder's beacon age: FM_WATCHER_STALL_BOUND,

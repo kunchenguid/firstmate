@@ -471,7 +471,7 @@ test_home_configured_poll_governs_readers() {
   local dir home out
   dir=$(make_home configured-poll)
   home=$(case_home "$dir")
-  printf '%s\n' 'export FM_POLL=0600' > "$home/config/watch.env"
+  printf '%s\n' 'export FM_POLL=0600.5' > "$home/config/watch.env"
   start_stalled_holder "$home"
   backdate_beacon "$home" 320
   out=$(FM_POLL=15 run_guard_derived "$dir")
@@ -481,9 +481,10 @@ test_home_configured_poll_governs_readers() {
     fm_beacon_grace
     fm_watcher_stall_bound
     fm_poll_derived_grace 15
+    FM_POLL=600.000 fm_poll_derived_grace
     [ "$FM_POLL" = 15 ]
   ' _ "$ROOT/bin/fm-wake-lib.sh")
-  assert_equals $'660\n1980\n300' "$out" "home poll, stall bound, and explicit poll argument"
+  assert_equals $'661\n1983\n300\n660' "$out" "fractional poll, stall bound, and explicit and ambient poll arguments"
   printf '%s\n' 'export FM_GUARD_GRACE=01200' >> "$home/config/watch.env"
   backdate_beacon "$home" 700
   out=$(FM_GUARD_GRACE=300 run_guard_derived "$dir")
@@ -524,11 +525,21 @@ test_direct_watcher_loads_home_settings() {
   local dir home
   dir=$(make_home direct-settings)
   home=$(case_home "$dir")
-  printf '%s\n' 'export FM_POLL=600' 'export FM_GUARD_GRACE=1200' > "$home/config/watch.env"
+  printf '%s\n' 'export FM_POLL=600.5' 'export FM_WATCH_TRIAGE_LOG_MAX_BYTES=8192' \
+    'export FM_WATCH_DELIVERY_MAX_BYTES=1024' 'export FM_WATCH_DELIVERY_KEEP_LINES=1' > "$home/config/watch.env"
+  seq 2001 | awk '{ print "old triage row " $0 }' > "$home/state/.watch-triage.log"
+  seq 70 | awk '{ print $0 "\tfixture-identity\tfixture reason" }' > "$home/state/.watch-deliveries.log"
   FM_HOME="$home" FM_POLL=15 bash -c '
     . "$1/bin/fm-watch.sh" || exit 1
-    [ "$POLL:$WATCHER_STALE_GRACE" = 600:1200 ] || exit 2
+    [ "$POLL:$WATCHER_STALE_GRACE:$WATCHER_STALL_BOUND" = 600.5:661:1983 ] || exit 2
+    triage_log "new triage row"
+    FM_WATCH_DELIVERY_PID=$$
+    FM_WATCH_DELIVERY_IDENTITY=fixture-identity
+    watch_delivery_publish "new delivery"
   ' _ "$ROOT" || fail "a direct watcher launch did not load config/watch.env"
+  assert_equals "old triage row 3" "$(head -1 "$home/state/.watch-triage.log")" "configured triage log retention"
+  assert_equals $'fixture-identity\tnew delivery' \
+    "$(cut -f2- "$home/state/.watch-deliveries.log")" "configured delivery log retention"
   printf '%s\n' 'export FM_POLL=30' > "$home/config/x-mode.env"
   FM_HOME="$home" FM_POLL=15 bash -c '
     . "$1/bin/fm-watch.sh" || exit 1

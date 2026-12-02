@@ -230,6 +230,9 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+fm_watch_settings_load
 PR_DEGRADED_WATCH_ENABLED=0
 [ ! -e "$CONFIG/pr-degraded-watch" ] || PR_DEGRADED_WATCH_ENABLED=1
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
@@ -348,7 +351,6 @@ fi
 # markers, while bin/fm-wake-lib.sh owns their wake-facing routing, the legacy
 # turn-ended signature, annotation staleness checks, and guarded bookkeeping writes.
 
-fm_watch_settings_load
 POLL=${FM_POLL:-15}                   # seconds between cycles
 # See docs/turnend-guard.md "Guard grace and the poll cadence" for the grace
 # rationale and "Cycle progress keeps the beacon fresh" for child reporting.
@@ -3499,27 +3501,36 @@ watcher_stop_signals() {
   trap 'exit 1' INT
 }
 
-run_check_capture() {
-  local pgid rc=0
-  fm_check_output_cleanup
-  FM_CHECK_RESULT=
-  FM_CHECK_CUT=
-  FM_CHECK_OUTPUT=$(mktemp "$STATE/.fm-check-output.XXXXXX") || return 1
-  chmod 0600 "$FM_CHECK_OUTPUT" || { fm_check_output_cleanup; return 1; }
+watcher_start_managed() {
+  local pgid
   FM_CHECK_SIGNAL_PENDING=
   # Defer stop signals only until the check's process group is recorded for
   # watcher_cleanup. Keep command substitutions out of this window: bash 5.2
   # can drop a trap that is pending when one is parsed (watcher_stop_signals).
   trap 'FM_CHECK_SIGNAL_PENDING=1' HUP INT TERM
+  # The group's stderr is redirected before the fork: bash 3.2 on macOS can
+  # print a harmless "child setpgid ... Operation not permitted" race from the
+  # child before the command's own redirections apply.
   set -m
-  ( FM_CHECK_OWNED_GROUP=1 run_check_process "$@" ) > "$FM_CHECK_OUTPUT" 2>/dev/null &
+  { "$@" 2>&3 3>&- & } 3>&2 2>/dev/null
   FM_ACTIVE_CHECK_PID=$!
   FM_ACTIVE_CHECK_PGID=$FM_ACTIVE_CHECK_PID
   set +m
   watcher_stop_signals
   [ -z "$FM_CHECK_SIGNAL_PENDING" ] || exit 1
-  pgid=$(ps -o pgid= -p "$FM_ACTIVE_CHECK_PID" 2>/dev/null | tr -d '[:space:]')
-  if [ -n "$pgid" ] && [ "$pgid" != "$FM_ACTIVE_CHECK_PGID" ]; then
+  pgid=$(ps -o pgid= -p "$FM_ACTIVE_CHECK_PID" 2>/dev/null)
+  pgid=${pgid//[[:space:]]/}
+  [ -z "$pgid" ] || [ "$pgid" = "$FM_ACTIVE_CHECK_PGID" ]
+}
+
+run_check_capture() {
+  local rc=0
+  fm_check_output_cleanup
+  FM_CHECK_RESULT=
+  FM_CHECK_CUT=
+  FM_CHECK_OUTPUT=$(mktemp "$STATE/.fm-check-output.XXXXXX") || return 1
+  chmod 0600 "$FM_CHECK_OUTPUT" || { fm_check_output_cleanup; return 1; }
+  if ! FM_CHECK_OWNED_GROUP=1 watcher_start_managed run_check_process "$@" > "$FM_CHECK_OUTPUT" 2>/dev/null; then
     fm_active_check_stop || true
     fm_check_output_cleanup
     return 1
@@ -3555,7 +3566,7 @@ fm_capture_output_cleanup() {
 # return 2, which the event wait reads as an unusable event path (sleep the
 # budget).
 watcher_waited() {  # [--progress] <command...>
-  local rc=0 pgid progress=0 last_seen=
+  local rc=0 progress=0 last_seen=
   if [ "$1" = --progress ]; then
     shift
     progress=1
@@ -3564,23 +3575,7 @@ watcher_waited() {  # [--progress] <command...>
   fm_capture_output_cleanup
   WATCHER_CAPTURE=
   FM_CAPTURE_OUTPUT=$(mktemp "$STATE/.fm-capture-output.XXXXXX") || return 2
-  FM_CHECK_SIGNAL_PENDING=
-  trap 'FM_CHECK_SIGNAL_PENDING=1' HUP INT TERM
-  # The group's stderr is redirected before the fork: bash 3.2 on macOS can
-  # print a harmless "child setpgid ... Operation not permitted" race from the
-  # child before the command's own redirections apply.
-  set -m
-  { "$@" < /dev/null > "$FM_CAPTURE_OUTPUT" & } 2>/dev/null
-  FM_ACTIVE_CHECK_PID=$!
-  FM_ACTIVE_CHECK_PGID=$FM_ACTIVE_CHECK_PID
-  set +m
-  watcher_stop_signals
-  [ -z "$FM_CHECK_SIGNAL_PENDING" ] || exit 1
-  # Builtin whitespace strip and file read: the same answers as `| tr` and cat
-  # without two more program starts on every pane read.
-  pgid=$(ps -o pgid= -p "$FM_ACTIVE_CHECK_PID" 2>/dev/null)
-  pgid=${pgid//[[:space:]]/}
-  if [ -n "$pgid" ] && [ "$pgid" != "$FM_ACTIVE_CHECK_PGID" ]; then
+  if ! watcher_start_managed "$@" < /dev/null > "$FM_CAPTURE_OUTPUT" 2>/dev/null; then
     fm_active_check_stop || true
     fm_capture_output_cleanup
     return 2
@@ -3645,19 +3640,9 @@ watcher_wait_child_progress() {
 # Its progress-marker updates are what watcher_wait_child_progress propagates to
 # the liveness beacon, so the sweep stays observable without touching it.
 watcher_display_sync() {
-  local pgid last_seen
+  local last_seen
   last_seen=$(fm_path_mtime "$PROGRESS_MARKER" 2>/dev/null) || last_seen=
-  FM_CHECK_SIGNAL_PENDING=
-  trap 'FM_CHECK_SIGNAL_PENDING=1' HUP INT TERM
-  set -m
-  { FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$@" sync 2>&3 3>&- & } 3>&2 2>/dev/null
-  FM_ACTIVE_CHECK_PID=$!
-  FM_ACTIVE_CHECK_PGID=$FM_ACTIVE_CHECK_PID
-  set +m
-  watcher_stop_signals
-  [ -z "$FM_CHECK_SIGNAL_PENDING" ] || exit 1
-  pgid=$(ps -o pgid= -p "$FM_ACTIVE_CHECK_PID" 2>/dev/null | tr -d '[:space:]')
-  if [ -n "$pgid" ] && [ "$pgid" != "$FM_ACTIVE_CHECK_PGID" ]; then
+  if ! FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG watcher_start_managed "$@" sync; then
     fm_active_check_stop || exit 1
     return 1
   fi

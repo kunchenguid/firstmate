@@ -219,7 +219,7 @@ A perfectly healthy watcher mid-wait would then read stale at the edge of every 
 That is exactly what a long-poll home (`FM_POLL=300`) hit against the Claude Stop-hook auto-arm (`bin/fm-claude-stop-autoarm.sh`).
 
 `fm_beacon_grace` in `bin/fm-wake-lib.sh` reads `FM_GUARD_GRACE` from the effective [home settings](configuration.md#relay-env) in an isolated shell.
-When unset or empty, it uses `max(300, FM_POLL + 60)` from `fm_poll_derived_grace`.
+When unset or empty, `fm_poll_derived_grace` rounds `FM_POLL` up to a whole second, adds 60 seconds, and applies a minimum of 300 seconds.
 The watcher's pre-acquisition staleness check uses the same default and gives `FM_WATCHER_STALE_GRACE` precedence over `FM_GUARD_GRACE`.
 
 That refusal has a ceiling.

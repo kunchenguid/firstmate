@@ -143,11 +143,31 @@ fm_bash_timeout_child() {
   exit "$command_rc"
 }
 
-fm_run_bash_timeout() {
-  local seconds=$1 command_status deadline_status child_pid watchdog_pid command_rc recorded_rc monitor_was_on=0
+fm_timeout_cancel_groups() {
+  local pid
+  for pid in "$@"; do
+    [ -n "$pid" ] || continue
+    kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+  done
+  for pid in "$@"; do
+    [ -z "$pid" ] || wait "$pid" 2>/dev/null || true
+  done
+}
+
+fm_run_bash_timeout() (
+  local seconds=$1 command_status='' deadline_status='' child_pid='' watchdog_pid=''
+  local command_rc recorded_rc monitor_was_on=0 pending=0
   shift
-  command_status=$(mktemp "${TMPDIR:-/tmp}/fm-bash-timeout-command.XXXXXX" 2>/dev/null) || return 124
+  trap 'pending=129' HUP
+  trap 'pending=130' INT
+  trap 'pending=143' TERM
+  trap '
+    [ "$pending" -eq 0 ] || fm_timeout_cancel_groups "$watchdog_pid" "$child_pid"
+    [ -z "$command_status" ] || rm -f "$command_status" "$deadline_status" 2>/dev/null || true
+  ' EXIT
+  command_status=$(mktemp "${TMPDIR:-/tmp}/fm-bash-timeout-command.XXXXXX" 2>/dev/null) || exit 124
   deadline_status="${command_status}.deadline"
+  [ "$pending" -eq 0 ] || exit "$pending"
   case $- in *m*) monitor_was_on=1 ;; esac
   set -m
   fm_timeout_background fm_bash_timeout_child "$command_status" "$@"
@@ -163,6 +183,10 @@ fm_run_bash_timeout() {
   ) &
   watchdog_pid=$!
   [ "$monitor_was_on" -eq 1 ] || set +m
+  trap 'pending=129; exit "$pending"' HUP
+  trap 'pending=130; exit "$pending"' INT
+  trap 'pending=143; exit "$pending"' TERM
+  [ "$pending" -eq 0 ] || exit "$pending"
 
   if wait "$child_pid" 2>/dev/null; then
     command_rc=0
@@ -178,14 +202,23 @@ fm_run_bash_timeout() {
     recorded_rc=$(cat "$command_status" 2>/dev/null || true)
     case "$recorded_rc" in ''|*[!0-9]*) ;; *) command_rc=$recorded_rc ;; esac
   fi
-  rm -f "$command_status" "$deadline_status" 2>/dev/null || true
-  return "$command_rc"
-}
+  watchdog_pid=''
+  child_pid=''
+  exit "$command_rc"
+)
 
-fm_run_external_timeout() {
-  local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc
+fm_run_external_timeout() (
+  local runner=$1 seconds=$2 status_file='' runner_pid='' runner_rc command_rc pending=0
   shift 2
-  status_file=$(mktemp "${TMPDIR:-/tmp}/fm-timeout-status.XXXXXX" 2>/dev/null) || return 124
+  trap 'pending=129' HUP
+  trap 'pending=130' INT
+  trap 'pending=143' TERM
+  trap '
+    [ "$pending" -eq 0 ] || fm_timeout_cancel_groups "$runner_pid"
+    [ -z "$status_file" ] || rm -f "$status_file" 2>/dev/null || true
+  ' EXIT
+  status_file=$(mktemp "${TMPDIR:-/tmp}/fm-timeout-status.XXXXXX" 2>/dev/null) || exit 124
+  [ "$pending" -eq 0 ] || exit "$pending"
   # Run the executable path asynchronously (never a bare name: that is the omp
   # timeout builtin, and backgrounding it leaves $! empty) so its pid - also
   # the process-group id created by GNU/BSD timeout without --foreground -
@@ -194,6 +227,7 @@ fm_run_external_timeout() {
   # A shell wrapper can exit promptly on TERM while one of its descendants
   # ignores TERM; timeout then considers the command finished and does not send
   # its configured KILL. Explicitly reap that leftover group on a real timeout.
+  set -m
   # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
   fm_timeout_background "$runner" -k 1 "$seconds" bash -c '
     status_file=$1
@@ -204,20 +238,24 @@ fm_run_external_timeout() {
     exit "$command_rc"
   ' _ "$status_file" "$@"
   runner_pid=$!
+  set +m
+  trap 'pending=129; exit "$pending"' HUP
+  trap 'pending=130; exit "$pending"' INT
+  trap 'pending=143; exit "$pending"' TERM
+  [ "$pending" -eq 0 ] || exit "$pending"
   if wait "$runner_pid"; then
     runner_rc=0
   else
     runner_rc=$?
   fi
   command_rc=$(cat "$status_file" 2>/dev/null || true)
-  rm -f "$status_file" 2>/dev/null || true
   case "$command_rc" in
     ''|*[!0-9]*) ;;
     *)
       if [ "$command_rc" -le 255 ]; then
         case "$runner_rc" in
-          124) [ "$command_rc" -lt 128 ] && return "$command_rc" ;;
-          *) return "$command_rc" ;;
+          124) [ "$command_rc" -lt 128 ] && exit "$command_rc" ;;
+          *) exit "$command_rc" ;;
         esac
       fi
       ;;
@@ -225,11 +263,11 @@ fm_run_external_timeout() {
   case "$runner_rc" in
     124|137)
       kill -KILL -- "-$runner_pid" 2>/dev/null || true
-      return 124
+      exit 124
       ;;
-    *) return "$runner_rc" ;;
+    *) exit "$runner_rc" ;;
   esac
-}
+)
 
 fm_run_timed() {  # <seconds> <command...>
   local seconds=$1 timeout_path
