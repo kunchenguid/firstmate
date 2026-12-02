@@ -32,8 +32,9 @@
 # draft state does not refuse, matching how the head read below is optional.
 # bin/fm-pr-merge.sh records through this script with FM_PR_CHECK_MERGE=1 and
 # skips this refusal, because its own merge-time draft refusal is authoritative.
-# That merge-time re-record also skips the degraded baseline read below, so it
-# makes no forge read the merge's own live reads would duplicate.
+# That merge-time re-record also skips the GitLab head read (keeping the head
+# already recorded for that merge request) and the degraded baseline read below,
+# so it makes no GitLab read the merge's own live reads would duplicate.
 # The recorded pr= also frees the task's place in a declared project capacity
 # (bin/fm-project-capacity-lib.sh).
 #
@@ -337,14 +338,16 @@ fi
 "$FM_ROOT/bin/fm-guard.sh" || true
 
 # pr_head is recorded only when the forge's CLI can supply it. gh exposes the
-# head commit as a selectable field; plain glab exposes it only inside its JSON
-# output, which would need a JSON processor firstmate does not require, and
-# tea's single-PR view ignores field selection entirely, so neither a GitLab
-# nor a Forgejo task records a pr_head here, and neither does a Gerrit task: a
-# Gerrit revision names one patch set, every amend or rebase is a new patch set,
-# and bin/fm-review-diff.sh has no Gerrit path to resolve a current head with,
-# so a recorded revision would silently become the reviewed content. Both
-# consumers already treat it as optional:
+# head commit as a selectable field, and glab exposes it as the merge request's
+# sha in its JSON output, read with jq when jq is on PATH. The remote refresh
+# the gate below makes cannot replace that reading: after a no-mistakes run
+# rebases the branch, or once the source branch is deleted, no remote branch
+# contains the copy's HEAD. tea's single-PR view ignores field selection
+# entirely, so a Forgejo task records no pr_head here, and neither does a
+# Gerrit task: a Gerrit revision names one patch set, every amend or rebase is a
+# new patch set, and bin/fm-review-diff.sh has no Gerrit path to resolve a
+# current head with, so a recorded revision would silently become the reviewed
+# content. Both consumers already treat it as optional:
 # bin/fm-teardown.sh reads the head from the forge at teardown rather than from
 # metadata and falls back to its provider-agnostic content check, and
 # bin/fm-review-diff.sh fetches a pull request head from the remote when none is
@@ -356,6 +359,19 @@ WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
 PR_HEAD=
 if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/dev/null 2>&1; then
   if REMOTE_HEAD=$(cd "$WT" && gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) \
+    && fm_pr_head_valid "$REMOTE_HEAD"; then
+    PR_HEAD=$REMOTE_HEAD
+  fi
+elif [ "$PROVIDER" = gitlab ] && [ "${FM_PR_CHECK_MERGE:-}" = 1 ]; then
+  # Keep the head this same merge request was registered with, or a merge retried
+  # after a refusal would lose the only proof the gate below can accept.
+  if [ "$(fm_dod_meta_value "$META" pr)" = "$URL" ]; then
+    REMOTE_HEAD=$(fm_dod_meta_value "$META" pr_head)
+    ! fm_pr_head_valid "$REMOTE_HEAD" || PR_HEAD=$REMOTE_HEAD
+  fi
+elif [ "$PROVIDER" = gitlab ] && command -v jq >/dev/null 2>&1; then
+  if REMOTE_HEAD=$(GITLAB_HOST="$HOST" glab mr view "$NUMBER" -R "https://$HOST/$PROJECT_PATH" -F json 2>/dev/null \
+      | jq -r 'if type == "object" and (.sha | type == "string") then .sha else empty end' 2>/dev/null) \
     && fm_pr_head_valid "$REMOTE_HEAD"; then
     PR_HEAD=$REMOTE_HEAD
   fi
