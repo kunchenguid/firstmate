@@ -2255,7 +2255,9 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
     picker == 1 && /^[ \t]*(1 hook is|[0-9]+ hooks are) new or changed\.[ \t\r]*$/ { picker = 2 }
     picker == 2 && /^[ \t]*((›|>) )?1\. Review hooks[ \t\r]*$/ { picker = 3 }
     picker == 3 && /^[ \t]*((›|>) )?2\. Trust all and continue[ \t\r]*$/ { picker = 4 }
-    picker == 4 && /^[ \t]*((›|>) )?3\. Continue without trusting \(hooks( won\047t run\))?[ \t\r]*$/ { picker = 5 }
+    picker == 4 && /^[ \t]*((›|>) )?3\. Continue without trusting \(hooks won\047t run\)[ \t\r]*$/ { picker = 5 }
+    picker == 4 && /^[ \t]*((›|>) )?3\. Continue without trusting \(hooks[ \t\r]*$/ { picker = 6 }
+    picker == 6 && /^[ \t]*won\047t run\)[ \t\r]*$/ { picker = 5 }
 
     # Codex hook browser event list, including the compact table header.
     /^[ \t]*Hooks[ \t\r]*$/ { browser = 1 }
