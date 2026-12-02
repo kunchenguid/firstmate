@@ -128,7 +128,10 @@ fm_ps_ppid() {  # <pid> -> parent pid
 # An omp daemon worker never matches (fm_omp_daemon_worker), whatever its name.
 #
 # Evidence, in order:
-#   1. the basename of the reported command name, against FM_HARNESS_RE.
+#   1. the lowercased basename of the reported command name, against
+#      FM_HARNESS_RE. Lowercased because macOS's default case-insensitive
+#      filesystem lets a primary started as `Claude` run with that typed name
+#      as both comm and argv[0], with no path to fall back on.
 #   2. an exact harness component in that command path or in argv[0]. Both are
 #      needed because the two platforms report different things: macOS reports
 #      argv[0] in `ps -o comm=`, while procps on Linux reports the kernel exec
