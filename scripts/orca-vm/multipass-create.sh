@@ -102,7 +102,7 @@ orca_vm_with_git_credentials "$name" "$remote_command" "$token" >&2
 # Run this recipe's setup script from /tmp so the workspace checkout stays
 # pristine for Orca's own linked worktree.
 multipass transfer "$ROOT/scripts/setup.sh" "$name:/tmp/orca-setup.sh" >&2
-remote_setup="$(printf 'project_root=%q bash -c %q' "$project_root" 'chmod 755 /tmp/orca-setup.sh && exec bash /tmp/orca-setup.sh "$project_root"')"
+remote_setup="$(printf 'ORCA_VM_SETUP=1 project_root=%q bash -c %q' "$project_root" 'chmod 755 /tmp/orca-setup.sh && exec bash /tmp/orca-setup.sh "$project_root"')"
 multipass exec "$name" -- bash -lc "$remote_setup" >&2
 
 if ! multipass exec "$name" -- bash -lc 'export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"; claude auth status >/dev/null 2>&1'; then

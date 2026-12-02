@@ -7,6 +7,13 @@
 # without dirtying the workspace checkout.
 set -euo pipefail
 
+# orca.yaml runs scripts.setup in every workspace of this repo. Provisioning is
+# only for the Multipass VM, whose lifecycle scripts set ORCA_VM_SETUP=1.
+if [ "${ORCA_VM_SETUP:-}" != 1 ]; then
+  printf 'setup.sh: skipping; provisioning runs only inside the Multipass workspace VM (ORCA_VM_SETUP=1).\n' >&2
+  exit 0
+fi
+
 if [ "${1:-}" != "" ]; then
   ROOT="$1"
   [ -d "$ROOT" ] || { printf 'setup.sh: repo root is not a directory: %s\n' "$ROOT" >&2; exit 1; }
@@ -16,13 +23,6 @@ else
 fi
 export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
 export DEBIAN_FRONTEND=noninteractive
-
-# Local workspaces of this repo also run scripts.setup. Anything to install here
-# is VM-only, so the host checkout is a clean no-op instead of a failed setup.
-if [ "$(uname -s)" != "Linux" ]; then
-  printf 'setup.sh: nothing to provision on %s; this script targets the Multipass Ubuntu workspace VM.\n' "$(uname -s)" >&2
-  exit 0
-fi
 
 available_kb="$(df -Pk "$ROOT" | awk 'NR == 2 { print $4 }')"
 if [ "${available_kb:-0}" -lt 4194304 ]; then

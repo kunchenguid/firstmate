@@ -54,7 +54,7 @@ orca_vm_with_git_credentials "$base_name" "$remote_command" "$token" >&2
 
 # Run the recipe's setup copy from /tmp so the cloned checkout stays pristine.
 multipass transfer "$ROOT/scripts/setup.sh" "$base_name:/tmp/orca-setup.sh" >&2
-remote_setup="$(printf 'project_root=%q bash -c %q' "$project_root" 'chmod 755 /tmp/orca-setup.sh && exec bash /tmp/orca-setup.sh "$project_root"')"
+remote_setup="$(printf 'ORCA_VM_SETUP=1 project_root=%q bash -c %q' "$project_root" 'chmod 755 /tmp/orca-setup.sh && exec bash /tmp/orca-setup.sh "$project_root"')"
 multipass exec "$base_name" -- bash -lc "$remote_setup" >&2
 
 remote_smoke='set -euo pipefail
