@@ -22,6 +22,19 @@
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# The relaunch proof needs a readable process inventory. Run the smoke and
+# its lab together on hosted Linux so unrelated runner processes stay outside
+# their /proc. setpriv restores the CI user and clears the runner marker, so
+# the inner script proceeds directly to setup. Orphan fixtures from outside
+# this namespace cannot have their owner PIDs checked here.
+if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(uname -s)" = Linux ]; then
+  exec sudo -n unshare --pid --mount-proc --kill-child -- \
+    setpriv --reuid "$UID" --regid "$(id -g)" --init-groups --reset-env -- \
+    env HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" FM_HC_BIN="${FM_HC_BIN:-}" \
+    FM_TEST_SKIP_ORPHAN_REAP=1 bash "$ROOT/tests/fm-backend-hc-smoke.test.sh"
+fi
+
 # shellcheck source=tests/lib.sh
 . "$ROOT/tests/lib.sh"
 
