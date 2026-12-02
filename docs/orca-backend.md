@@ -60,6 +60,8 @@ A bare shell row is `unknown`, not an empty agent composer, and plain-text captu
 The watcher has no native Orca busy signal, so each harness adapter's semantic lifecycle supplies worker state.
 Grok and Antigravity use their harness-specific terminal fallbacks for worker busy classification.
 Antigravity startup accepts a rendered busy frame or positive turn evidence from a private log for a pre-trusted launch, as described in the [Antigravity harness reference](../.agents/skills/harness-adapters/references/harness/agy.md#trust-and-where-the-decision-persists).
+If a screen read fails, startup retries the plain terminal read and accepts unlabelled output from older Orca versions as the legacy capture.
+Orca responses explicitly labeled as accumulated output can veto readiness when they include the trust dialog.
 When Orca cannot supply a rendered screen and launch evidence is missing, the startup error names the capture limitation.
 
 Cleanup keeps all shared Firstmate safety checks.

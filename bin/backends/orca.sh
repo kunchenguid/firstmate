@@ -254,13 +254,17 @@ fm_backend_orca_capture() {  # <terminal-id> <lines>
 # Readiness needs the current frame; Orca may return scrollback in its place.
 # Exit 2 with the fallback text so callers can use it to veto, never to act.
 fm_backend_orca_screen_capture() {  # <terminal-id> <lines>
-  local out
+  local out mode=screen
   fm_backend_orca_tool_check || return 1
-  out=$(orca terminal read --terminal "$1" --limit "$2" --screen --json) || return 1
-  fm_backend_orca_json_text "$out" screen
+  if ! out=$(orca terminal read --terminal "$1" --limit "$2" --screen --json 2>/dev/null); then
+    # Older CLIs fail the screen read and return unlabelled text on a plain read.
+    out=$(orca terminal read --terminal "$1" --limit "$2" --json) || return 1
+    mode=legacy
+  fi
+  fm_backend_orca_json_text "$out" "$mode"
 }
 
-fm_backend_orca_json_text() {  # <json> [screen]
+fm_backend_orca_json_text() {  # <json> [screen|legacy]
   printf '%s' "$1" | node -e '
 const fs = require("fs");
 const data = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -270,8 +274,10 @@ if (data.ok === false) {
   process.exit(2);
 }
 const r = data.result || {};
-if (process.argv[1] === "screen" &&
-    (r.terminal?.source !== "screen" || !Array.isArray(r.terminal.tail))) {
+const mode = process.argv[1];
+const source = r.terminal?.source;
+const screen = source === "screen" && Array.isArray(r.terminal.tail);
+if (mode && !screen && !(mode === "legacy" && source === undefined)) {
   process.exitCode = 2;
 }
 if (r.terminal && Array.isArray(r.terminal.tail)) {

@@ -2397,6 +2397,7 @@ The fake-Orca suite covers readiness, registration, create response parsing, met
 ### Antigravity startup evidence
 
 Verified on 2026-12-02 with Orca 1.4.285 and Antigravity 1.5.21 on macOS.
+The rendered read first shipped in [Orca 1.4.187](https://github.com/stablyai/orca/releases/tag/v1.4.187), and the preceding 1.4.186 source lacks the flag.
 An isolated headless Orca runtime started Antigravity in a trusted scratch repository with a short arithmetic prompt and a fresh log.
 
 ```sh
@@ -2419,7 +2420,7 @@ bash bin/fm-test-run.sh tests/fm-spawn-orca-worktree.test.sh
 FM_AGY_SIGNALS_LIVE=1 bash bin/fm-test-run.sh tests/fm-agy-signals-live-e2e.test.sh
 ```
 
-The portable spawn suite exercises Orca's `screen-unavailable` response, trust requirements, and missing or out-of-order evidence.
+The portable spawn suite exercises Orca's `screen-unavailable` response, the legacy plain-read fallback, trust requirements, and missing or out-of-order evidence.
 The live Antigravity guard refreshes the vendor log signature using an actual turn.
 
 ### Orca environment source

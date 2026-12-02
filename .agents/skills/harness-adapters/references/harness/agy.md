@@ -30,8 +30,11 @@ There is no launch flag that suppresses the dialog, but agy honours a `trustedWo
 The post-launch readiness gate answers a visible trust dialog with one Enter and requires positive turn evidence before reporting success.
 A busy verdict (Herdr's native `working` status or the pinned `esc to cancel` row) counts only after trust pre-registration or a dialog answer.
 On Orca, a canonical launch with a pre-registered worktree can also prove startup from submission and subsequent model activity in its private launch log, provided the pane uses the same home and no dialog was observed.
-Orca's accumulated output can reveal a trust dialog but only its rendered screen can trigger an answer or carry the busy verdict.
+Orca's accumulated output can reveal a trust dialog, and the [Orca backend guide](../../../../../docs/orca-backend.md#current-lifecycle-and-safety) explains when to use its terminal capture for the dialog and busy verdict.
 The launch log is startup evidence only and task teardown removes it with the private task temp directory.
+The log parser is pinned to Antigravity 1.5.21's internal `server.go`, `http_helpers.go`, and `common.go` messages.
+This is standing maintenance debt because future Antigravity releases can break the parser by changing those messages.
+Refresh the [live Antigravity guard](../../../../../docs/verification/runtime-backends.md#antigravity-startup-evidence) after upgrading.
 A pane whose brief cannot be confirmed to run in the worktree fails the spawn, records the failure in the task status, and closes the endpoint.
 Never steer into a pane still showing the dialog; a spawn that reported success has already cleared it.
 

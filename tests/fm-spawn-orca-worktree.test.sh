@@ -77,10 +77,16 @@ case "$1 $2" in
   "terminal read")
     if [ -n "${FM_TEST_ORCA_AGY:-}" ]; then
       case " $* " in
-        *' --screen '*) cat "$DIR/terminal-read.json" ;;
+        *' --screen '*)
+          case "$FM_TEST_ORCA_AGY" in legacy-*) exit 2 ;; esac
+          cat "$DIR/terminal-read.json"
+          ;;
         *)
-          [ "$FM_TEST_ORCA_AGY" = empty-screen ] || exit 2
-          printf '{"ok":true,"result":{"terminal":{"source":"stream","tail":["esc to cancel"]}}}\n'
+          case "$FM_TEST_ORCA_AGY" in
+            legacy-unlabelled) printf '{"ok":true,"result":{"terminal":{"tail":["esc to cancel"]}}}\n' ;;
+            empty-screen|legacy-stream) printf '{"ok":true,"result":{"terminal":{"source":"stream","tail":["esc to cancel"]}}}\n' ;;
+            *) exit 2 ;;
+          esac
           ;;
       esac
     fi
@@ -218,7 +224,7 @@ EOF
 
 test_orca_agy_readiness() {
   local scenario case_dir home id fb out status source row
-  for scenario in proof submit-only request-only reversed exited untrusted dialog other-home rendered empty-screen; do
+  for scenario in proof submit-only request-only reversed exited untrusted dialog other-home rendered empty-screen legacy-unlabelled legacy-stream; do
     case_dir="$TMP_ROOT/agy-$scenario"
     home="$case_dir/home"
     id="orca-agy-$scenario-$$"
@@ -259,7 +265,7 @@ case "$FM_TEST_ORCA_AGY" in
   request-only) printf '%s\n' "$request" ;;
   reversed) printf '%s\n' "$request" "$submitted" ;;
   exited) printf '%s\n' "$submitted" "$request" 'I1202 14:00:01.000000 1 common.go:571] CLI program exited, shutting down' ;;
-  rendered|empty-screen) ;;
+  rendered|empty-screen|legacy-*) ;;
   *) printf '%s\n' "$submitted" "$request" ;;
 esac > "$log"
 SH
@@ -287,7 +293,7 @@ SH
     fi
     [ -e "$case_dir/agy-clean-environment" ] || fail "agy $scenario did not preserve credentials and clear foreign harness markers"
     case "$scenario" in
-      proof|rendered)
+      proof|rendered|legacy-unlabelled)
         expect_code 0 "$status" "agy $scenario should prove readiness"$'\n'"$out"
         [ ! -e "$case_dir/terminal-closed" ] || fail "agy $scenario closed a confirmed endpoint"
         ;;
