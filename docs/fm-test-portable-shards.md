@@ -24,6 +24,9 @@ A timed-out shard may upload no artifact, so a complete green run is what keeps 
 
 The new `tests/fm-ask-freshness.test.sh` serial hint is provisionally 1000 ms, above the slowest of five successful local macOS arm64 `bin/fm-test-run.sh` samples (613-635 ms) on 2026-11-13, until the next CI refresh replaces it with an Ubuntu timing-artifact median.
 
+The 2026-12-01 `tests/fm-dod-attestation.test.sh` hint is likewise provisional: three successful local runs rather than a CI sample, set conservatively above them and recorded with that note in the table's own header.
+It carries the same refresh debt, and neither provisional hint is CI evidence for a shard's headroom.
+
 ## Parallel lanes
 
 The two parallel lanes use longest-processing-time assignment over the committed hints.
