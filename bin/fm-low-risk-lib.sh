@@ -8,7 +8,7 @@
 # path, status, or read it cannot place with certainty makes the whole pull
 # request not low-risk. The classes:
 #
-#   docs-only   a prose file by extension (.md, .markdown, .mdx, .rst, .adoc),
+#   docs-only   a prose file by extension (.md, .markdown, .rst, .adoc),
 #               except agent, bot, and skill instruction files, which steer
 #               agents and automation rather than inform readers: any path
 #               with a component that starts with a dot (.agents/, .claude/,
@@ -22,8 +22,10 @@
 #               code file named *_spec.* or *.spec.* qualifies, since those
 #               directories also hold API, schema, and design specs; a
 #               non-code file (openapi.spec.yaml, user.spec.json) never does.
-#               Anything under .github/ never qualifies, since its files can
-#               change CI rather than tests.
+#               A path with a component that starts with a dot (.github/,
+#               .buildkite/, .husky/, and every other dot-directory or dot-file)
+#               never qualifies, since its files can change CI or hooks rather
+#               than tests.
 #   check-only  a lint or guard configuration data file named exactly one of the
 #               basenames in FM_LOW_RISK_CHECK_FILES below. Executable
 #               configurations (eslint.config.js and the like) and lint or
@@ -50,13 +52,13 @@ fm_low_risk_path_class() {
       esac
       case "$base" in
         AGENTS.md|CLAUDE.md|GEMINI.md|SKILL.md|*_BOT.md) return 1 ;;
-        *.md|*.markdown|*.mdx|*.rst|*.adoc) return 0 ;;
+        *.md|*.markdown|*.rst|*.adoc) return 0 ;;
       esac
       return 1
       ;;
     test-only)
       case "/$path" in
-        /.github/*) return 1 ;;
+        */.*) return 1 ;;
       esac
       case "$base" in
         *.*) case "$FM_LOW_RISK_CODE_EXTS" in *" ${base##*.} "*) ;; *) return 1 ;; esac ;;
