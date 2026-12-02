@@ -2149,6 +2149,32 @@ test_local_lint_bounds_resident_memory_and_deadline() {
   pass "local lint kills a root over its resident ceiling as memory, retries without sources, applies the deadline, and refuses without its watchdog"
 }
 
+# Contract: unavailable memory samples must stop the owned root, not allow
+# its delayed side effect. A failing external ps rejects silent zero samples.
+test_local_lint_refuses_failed_memory_samples() {
+  local tmp fakebin out rc
+  tmp=$(fm_test_tmproot fm-lint-failed-sample)
+  fakebin=$(fm_fakebin "$tmp")
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+  cat > "$tmp/root.sh" <<'SH'
+#!/usr/bin/env bash
+sleep 2
+printf 'survived\n' > "$FM_TEST_SURVIVED"
+SH
+  chmod +x "$fakebin/ps" "$tmp/root.sh"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_TEST_SURVIVED="$tmp/survived" FM_LINT_INTERNAL=1 \
+    perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' -- \
+    "$LINT" --internal-root "$tmp/rss" resident 6291456 "$tmp/root.sh" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a root ran with failed memory samples"$'\n'"$out"
+  assert_contains "$out" "resident memory sampling failed: ps" "the sampling failure was not named"
+  [ ! -e "$tmp/survived" ] || fail "the root survived failed memory sampling"
+  pass "failed memory sampling names the error and stops the owned root"
+}
+
 test_rejects_test_sources_into_production_modules() {
   local tmp fakebin repo lint out rc body name
   local -a red_names red_bodies green_names green_bodies
@@ -2166,7 +2192,7 @@ test_rejects_test_sources_into_production_modules() {
   fm_lint_stub_shellcheck "$fakebin" "$tmp/shellcheck.log"
 
   # shellcheck disable=SC2016 # The fixtures are shell source, expanded only when linted.
-  red_names=(directive implicit braced-subshell dirname env-prefix sc1091-disabled literal-dot literal-source relative-dot relative-source double-dot double-source single-dot single-source)
+  red_names=(directive implicit braced-subshell dirname env-prefix sc1091-disabled literal-dot literal-source relative-dot relative-source double-dot double-source single-dot single-source quoted-substitution)
   # shellcheck disable=SC2016
   red_bodies=(
     'x=1\n# shellcheck source=bin/mod.sh\n. "$ROOT/bin/mod.sh"\n'
@@ -2183,6 +2209,7 @@ test_rejects_test_sources_into_production_modules() {
     'x=1\nsource "bin/mod.sh"\n'
     "x=1\n. 'bin/mod.sh'\n"
     "x=1\nsource 'bin/mod.sh'\n"
+    'x=1\nvalue="$(. "$ROOT/bin/mod.sh"; helper)"\n'
   )
   for name in "${!red_names[@]}"; do
     # shellcheck disable=SC2059 # The fixture body is the format.
@@ -2207,7 +2234,7 @@ test_rejects_test_sources_into_production_modules() {
   [ "$rc" -eq 0 ] || fail "a root outside tests/ was held to the test source boundary"$'\n'"$out"
 
   # shellcheck disable=SC2016
-  green_names=(cut-directive cut-implicit single-quoted heredoc comment test-helper double-quoted zsh-quoted multiline-quoted cut-literal cut-double cut-single)
+  green_names=(cut-directive cut-implicit single-quoted heredoc comment test-helper double-quoted zsh-quoted multiline-quoted cut-literal cut-double cut-single argument-source argument-dot)
   # shellcheck disable=SC2016
   green_bodies=(
     '# shellcheck source=/dev/null\n. "$ROOT/bin/mod.sh"\n'
@@ -2222,6 +2249,8 @@ test_rejects_test_sources_into_production_modules() {
     '# shellcheck source=/dev/null\n. bin/mod.sh\n'
     '# shellcheck source=/dev/null\nsource "bin/mod.sh"\n'
     "# shellcheck source=/dev/null\n. 'bin/mod.sh'\n"
+    "x=1\nprintf '%s\\\\n' source bin/mod.sh\n"
+    "x=1\nprintf '%s\\\\n' . bin/mod.sh\n"
   )
   for name in "${!green_names[@]}"; do
     # shellcheck disable=SC2059 # The fixture body is the format.
@@ -2509,6 +2538,7 @@ test_memory_fallback_spends_only_the_remaining_root_deadline
 test_memory_evidence_outranks_findings_and_signal_reasons
 test_source_excerpt_with_oom_text_stays_findings
 test_local_lint_bounds_resident_memory_and_deadline
+test_local_lint_refuses_failed_memory_samples
 test_rejects_test_sources_into_production_modules
 test_require_bounds_refuses_when_enforcement_is_missing
 test_pinned_shellcheck_memory_limit

@@ -515,7 +515,12 @@ if [ "${1:-}" = "--internal-root" ]; then
                 $total += $rss;
                 push @members, $pid;
               }
-              close $rows;
+              $ps = close $rows;
+            }
+            unless ($ps) {
+              print STDERR "fm-lint.sh: resident memory sampling failed: ps could not sample the owned root\n";
+              kill "KILL", -$group;
+              exit 97;
             }
             $peak = $total if $total > $peak;
             if ($total > $limit) {
@@ -813,8 +818,8 @@ fm_lint_run_backend_purity() {
 # that module's whole graph and can exhaust any per-root memory bound. This
 # lexical check recognizes source directives and literal or variable-prefixed
 # source operands as described in the header. Quoted source operands remain
-# visible, but quoted command payloads, comments, and heredoc bodies do not:
-# ShellCheck does not follow sources embedded in those payloads. See
+# visible, including commands substituted inside double quotes, but literal
+# quoted payloads, comments, and heredoc bodies do not contain followed sources. See
 # test_rejects_test_sources_into_production_modules in tests/fm-lint.test.sh
 # for the executable boundary cases.
 fm_lint_run_test_source_boundary() {
@@ -850,8 +855,9 @@ fm_lint_run_test_source_boundary() {
     my $q = "\x27";
     my $bin = qr~(?:\.\.?/)*bin/~;
     my $prefix = qr~(?:\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\}|\$\(dirname [^)]*\))"?/$bin~;
-    my $sourcing = qr~(?:^|[;&|({!`\s])(?:\.|source)\s+["$q]?(?:$prefix|(?:\./)?bin/)([^"$q\s;)]*)~;
-    my ($mode, $keep_quote, @heredocs);
+    my $command_start = qr~(?:^|[;&|({!`])\s*(?:(?:if|then|elif|else|do|while|until)\s+)*(?:[A-Za-z_]\w*=\S+\s+)*~;
+    my $sourcing = qr~$command_start(?:\.|source)\s+["$q]?(?:$prefix|(?:\./)?bin/)([^"$q\s;)]*)~;
+    my ($mode, $keep_quote, @heredocs, @contexts);
     sub code_of {
       my ($rest, $out, $prev) = (shift, "", "");
       while (length $rest) {
@@ -866,19 +872,27 @@ fm_lint_run_test_source_boundary() {
           ($mode, $prev) = ("N", $q); $out .= $q; next;
         }
         if ($mode eq "D") {
-          unless ($rest =~ s/^((?:[^\\"]|\\.)*)"//s) { return $out . ($keep_quote ? $rest : "") }
+          unless ($rest =~ s/^((?:[^\\"\$]|\\.|\$(?!\())*)("|\$\()//s) { return $out . ($keep_quote ? $rest : "") }
           $out .= $1 if $keep_quote;
-          $out .= "\""; ($mode, $prev) = ("N", "\""); next;
+          my $token = $2;
+          $out .= $token;
+          if ($token eq "\$(") {
+            push @contexts, [$mode, $keep_quote];
+            ($mode, $keep_quote, $prev) = ("N", 0, "(");
+          } else { ($mode, $prev) = ("N", "\"") }
+          next;
         }
-        return $out . $rest unless $rest =~ /(\\.|[$q"#]|<<<|<<)/s;
+        return $out . $rest unless $rest =~ /(\\.|[$q"#()]|<<<|<<)/s;
         my ($before, $token) = ($`, $1);
         $rest = $'"'"';
         if (length $before) { $out .= $before; $prev = substr($before, -1) }
         if ($token eq $q || $token eq "\"") {
-          $keep_quote = $out =~ /(?:^|[;&|({!`\s])(?:\.|source)\s+[^;&|]*$/;
+          $keep_quote = $out =~ /$command_start(?:\.|source)\s+[^;&|]*$/;
           $mode = $token eq "\"" ? "D" : $prev eq "\$" ? "A" : "S";
           $out .= $token; $prev = $token; next;
         }
+        if ($token eq "(") { push @contexts, [$mode, $keep_quote] }
+        if ($token eq ")" && @contexts) { ($mode, $keep_quote) = @{pop @contexts} }
         if ($token eq "#") {
           return $out if $prev eq "" || $prev =~ /[\s;&|()]/;
           $out .= $token; $prev = $token; next;
@@ -894,6 +908,7 @@ fm_lint_run_test_source_boundary() {
     for my $file (@ARGV) {
       open my $fh, "<", $file or next;
       ($mode, @heredocs) = ("N");
+      @contexts = ();
       my ($directive, $body) = ("", 0);
       while (my $line = <$fh>) {
         chomp $line;
