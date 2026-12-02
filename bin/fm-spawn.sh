@@ -7524,6 +7524,11 @@ spawn_commit_backlog_transition() {
   fi
 }
 
+spawn_row_preserved() {  # <row-state>
+  [ "$1" = "in_flight no no" ] ||
+    { [ "$RELAUNCH" -eq 1 ] && [ "$1" = "in_flight yes no" ]; }
+}
+
 # The deferred-signal exit path's preservation report. A claim about preserved
 # state is only trustworthy if that state is read back after the commit: the
 # commit's own exit status has been observed to agree with a row that did not
@@ -7545,7 +7550,7 @@ spawn_report_preserved_state() {
     fi
     return 1
   fi
-  if [ "$FM_BACKLOG_ROW_STATE" = "in_flight no no" ]; then
+  if spawn_row_preserved "$FM_BACKLOG_ROW_STATE"; then
     SPAWN_PRESERVED_CLAIM="verified preserved: its paired task record is present and its backlog item is In flight"
     return 0
   fi
@@ -7554,7 +7559,7 @@ spawn_report_preserved_state() {
   fm_backlog_start "$DATA" "$ID" || repair_error=$FM_BACKLOG_TRANSITION_ERROR
   if [ -z "$repair_error" ] &&
     fm_backlog_row_probe "$DATA" "$ID" &&
-    [ "$FM_BACKLOG_ROW_STATE" = "in_flight no no" ]; then
+    spawn_row_preserved "$FM_BACKLOG_ROW_STATE"; then
     SPAWN_PRESERVED_CLAIM="its backlog item did not read back In flight after the commit; it was moved to In flight now and verified, together with its paired task record"
     return 0
   fi
