@@ -317,6 +317,11 @@ SH
         expect_code 1 "$status" "agy $scenario must refuse readiness"$'\n'"$out"
         assert_contains "$out" 'Orca could not provide a rendered terminal screen' "agy $scenario lacked the capture diagnostic"
         assert_contains "$out" 'agy fixture-version' "agy $scenario lacked the harness version"
+        case "$scenario" in
+          untrusted) assert_contains "$out" 'workspace trust pre-registration failed' "agy $scenario did not name the failed trust pre-registration" ;;
+          dialog) assert_contains "$out" 'folder-trust dialog' "agy $scenario did not name the pending trust dialog" ;;
+          *) assert_contains "$out" 'in the trusted worktree' "agy $scenario lacked the launch-evidence diagnostic" ;;
+        esac
         [ -e "$case_dir/terminal-closed" ] || fail "agy $scenario left an unconfirmed endpoint"
         ;;
     esac

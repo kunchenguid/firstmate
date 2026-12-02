@@ -5966,6 +5966,7 @@ opencode2_wait_for_delivery() {
 # answered; on an unregistered path it keeps polling for the dialog instead.
 AGY_TRUST_DIALOG='Do you trust the contents of this project?'
 AGY_TRUST_ANSWERED=0
+AGY_TRUST_SEEN=0
 AGY_SCREEN_SEEN=0
 AGY_READY_LOG=
 
@@ -5985,7 +5986,7 @@ agy_pane_is_working() {  # <plain-pane-capture>
 }
 
 agy_wait_for_working() {
-  local pane screen trust_seen=0 i=0 max=${FM_AGY_READY_POLLS:-60} interval=${FM_AGY_POLL_INTERVAL:-0.5}
+  local pane screen i=0 max=${FM_AGY_READY_POLLS:-60} interval=${FM_AGY_POLL_INTERVAL:-0.5}
   while [ "$i" -lt "$max" ]; do
     screen=1
     if [ "$BACKEND" = orca ]; then
@@ -5998,7 +5999,7 @@ agy_wait_for_working() {
     fi
     [ "$screen" -eq 0 ] || AGY_SCREEN_SEEN=1
     if agy_pane_shows_trust_dialog "$pane"; then
-      trust_seen=1
+      AGY_TRUST_SEEN=1
       if [ "$screen" -eq 1 ] && [ "$AGY_TRUST_ANSWERED" -eq 0 ]; then
         spawn_send_key "$T" Enter
         AGY_TRUST_ANSWERED=1
@@ -6009,7 +6010,7 @@ agy_wait_for_working() {
       fi
       # A prompt can run in agy's scratch context behind a trust dialog.
       # Only a pre-registered path with no observed dialog can use log proof.
-      if [ "$AGY_TRUST_PREREGISTERED" -eq 1 ] && [ "$trust_seen" -eq 0 ] &&
+      if [ "$AGY_TRUST_PREREGISTERED" -eq 1 ] && [ "$AGY_TRUST_SEEN" -eq 0 ] &&
         fm_agy_launch_log_started "$AGY_READY_LOG"; then
         return 0
       fi
@@ -8292,7 +8293,13 @@ if [ "$HARNESS" = agy ]; then
   if ! agy_wait_for_working; then
     if [ "$BACKEND" = orca ] && [ "$AGY_SCREEN_SEEN" -eq 0 ]; then
       agy_version=$(fm_run_timed 5 "$AGY_BIN" --version </dev/null 2>/dev/null) || agy_version="version unknown"
-      agy_spawn_fail "Orca could not provide a rendered terminal screen, and agy $agy_version launch evidence could not confirm brief processing in the trusted worktree in window $T"
+      if [ "$AGY_TRUST_SEEN" -eq 1 ]; then
+        agy_spawn_fail "Orca could not provide a rendered terminal screen, so the folder-trust dialog agy $agy_version shows is still pending in window $T"
+      elif [ "$AGY_TRUST_PREREGISTERED" -eq 0 ]; then
+        agy_spawn_fail "Orca could not provide a rendered terminal screen, and workspace trust pre-registration failed, so agy $agy_version had no launch evidence to confirm brief processing in window $T"
+      else
+        agy_spawn_fail "Orca could not provide a rendered terminal screen, and agy $agy_version launch evidence could not confirm brief processing in the trusted worktree in window $T"
+      fi
     elif [ "$AGY_TRUST_ANSWERED" -eq 1 ]; then
       agy_spawn_fail "agy did not start processing its brief after the folder-trust dialog was answered in window $T"
     elif [ "$AGY_TRUST_PREREGISTERED" -eq 1 ]; then
