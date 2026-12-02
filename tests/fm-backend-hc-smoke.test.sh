@@ -91,6 +91,8 @@ HC_TEST_SES=$("$ROOT/bin/fm-hc-lab.sh" name smoke)
 cleanup_lab() {
   local rc=$?
   trap - EXIT
+  # Keep the sweep's scan commands from inheriting the lab's process marker.
+  unset HC_SESSION
   hc_test_safe_teardown "$ROOT" "$HC_TEST_SES" || rc=1
   fm_test_cleanup
   exit "$rc"
