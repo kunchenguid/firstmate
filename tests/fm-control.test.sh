@@ -465,6 +465,30 @@ test_abacusai_interrupt_settles_busy_from_pinned_screen() {
   pass "fm-control abacusai interrupt: one Escape, idle only from the pinned screen read, unknown otherwise"
 }
 
+# abacusai_busy_after_read <case-dir> <event>: after the Escape, abacusai's
+# viewport is read once for the Rewind picker and then by the settle read. At
+# that settle read, which still shows the idle pane, <event> lands as a busy
+# hook; every later read shows the running turn the event belongs to.
+# post-key-captures counts the reads so the test can prove the retry read
+# again.
+abacusai_busy_after_read() {  # <case-dir> <event>
+  local dir=$1 event=$2
+  printf '%s\n' ' ↑ Scripting... 9s (esc/ctrl+c to interrupt)' '────────────── Example Model • /work/project' \
+    '❯ enter to queue · ctrl+x ctrl+s to steer' '────' > "$dir/fake/working"
+  cat > "$dir/fake/on-capture" <<SH
+#!/bin/sh
+[ -e "$dir/fake/keys" ] || exit 0
+n=\$(( \$(cat "$dir/fake/post-key-captures" 2>/dev/null || echo 0) + 1 ))
+printf '%s\n' "\$n" > "$dir/fake/post-key-captures"
+if [ "\$n" -eq 2 ]; then
+  : > "$dir/fake/fired"
+  exec "$ROOT/bin/fm-busy-event.sh" apply "$dir/home/state" t1 busy --current-gen --source abacusai-hook --event $event
+fi
+[ "\$n" -lt 3 ] || cp "$dir/fake/working" "$dir/fake/pane"
+SH
+  chmod +x "$dir/fake/on-capture"
+}
+
 test_abacusai_interrupt_keeps_newer_and_idle_records() {
   local dir out before status_row='────────────── Example Model • /work/project'
   # The turn's own Stop lands with the Escape: the screen read must not
@@ -476,8 +500,9 @@ test_abacusai_interrupt_keeps_newer_and_idle_records() {
   out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
   assert_contains "$out" 'screen=superseded' 'a hook that landed after the Escape was overwritten'
   assert_grep 'state=idle source=abacusai-hook event=stop' "$dir/home/state/t1.busy-state" 'the newer Stop record was not kept'
-  # A single late PostToolUse from the interrupted turn is not a reason to
-  # leave the record busy over an idle screen: the idle close is retried once.
+  # A late PostToolUse from the interrupted turn over a screen that still reads
+  # idle when read again is not a reason to leave the record busy: the idle
+  # close is retried against the fresh seq.
   dir=$(abacusai_case abacusai-busy-race 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
   printf '#!/bin/sh\nexec "%s" apply "%s" t1 busy --current-gen --source abacusai-hook --event post-tool-use\n' \
     "$ROOT/bin/fm-busy-event.sh" "$dir/home/state" > "$dir/fake/on-escape"
@@ -485,27 +510,29 @@ test_abacusai_interrupt_keeps_newer_and_idle_records() {
   out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
   assert_contains "$out" 'screen=idle' 'a busy event landing after the Escape left the record superseded'
   assert_grep 'state=idle source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'a busy event landing after the Escape stayed busy over an idle screen'
-  # A queued prompt's UserPromptSubmit landing between the idle screen read and
-  # the write opens a new turn: the record must stay busy, never closed idle.
-  dir=$(abacusai_case abacusai-submit-race 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
-  printf '#!/bin/sh\n[ -e "%s" ] && exit 0\n[ -e "%s" ] || exit 0\n: > "%s"\nexec "%s" apply "%s" t1 busy --current-gen --source abacusai-hook --event user-prompt-submit\n' \
-    "$dir/fake/submitted" "$dir/fake/keys" "$dir/fake/submitted" "$ROOT/bin/fm-busy-event.sh" "$dir/home/state" > "$dir/fake/on-capture"
-  chmod +x "$dir/fake/on-capture"
-  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
-  [ -e "$dir/fake/submitted" ] || fail 'the UserPromptSubmit fixture never fired'
-  assert_contains "$out" 'screen=superseded' 'a UserPromptSubmit after the idle read was overwritten'
-  assert_grep 'state=busy source=abacusai-hook event=user-prompt-submit' "$dir/home/state/t1.busy-state" 'a new turn opened after the idle read was recorded idle'
-  # A late PostToolUse followed by that UserPromptSubmit is two events, so the
-  # post-tool-use retry does not apply and the new turn stays busy.
+  # A busy event landing between the idle screen read and the write, from a
+  # turn that is running (a queued prompt's UserPromptSubmit, or a PostToolUse
+  # from work the Escape did not stop), shows on the screen read again: the
+  # record must stay busy, never closed idle.
+  local event
+  for event in user-prompt-submit post-tool-use; do
+    dir=$(abacusai_case "abacusai-$event-after-read" 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
+    abacusai_busy_after_read "$dir" "$event"
+    out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+    [ -e "$dir/fake/fired" ] || fail "the $event fixture never fired at the settle read"
+    [ "$(cat "$dir/fake/post-key-captures")" -ge 3 ] || fail "the idle close was not retried with a fresh screen read after $event"
+    assert_contains "$out" 'screen=superseded' "a $event after the idle read was overwritten"
+    assert_grep "state=busy source=abacusai-hook event=$event" "$dir/home/state/t1.busy-state" "a running turn's $event after the idle read was recorded idle"
+  done
+  # A late PostToolUse on the Escape followed by that UserPromptSubmit still
+  # leaves the new turn busy.
   dir=$(abacusai_case abacusai-tool-then-submit 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
   printf '#!/bin/sh\nexec "%s" apply "%s" t1 busy --current-gen --source abacusai-hook --event post-tool-use\n' \
     "$ROOT/bin/fm-busy-event.sh" "$dir/home/state" > "$dir/fake/on-escape"
   chmod +x "$dir/fake/on-escape"
-  printf '#!/bin/sh\n[ -e "%s" ] && exit 0\n[ -e "%s" ] || exit 0\n: > "%s"\nexec "%s" apply "%s" t1 busy --current-gen --source abacusai-hook --event user-prompt-submit\n' \
-    "$dir/fake/submitted" "$dir/fake/keys" "$dir/fake/submitted" "$ROOT/bin/fm-busy-event.sh" "$dir/home/state" > "$dir/fake/on-capture"
-  chmod +x "$dir/fake/on-capture"
+  abacusai_busy_after_read "$dir" user-prompt-submit
   out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
-  [ -e "$dir/fake/submitted" ] || fail 'the UserPromptSubmit fixture never fired after the Escape'
+  [ -e "$dir/fake/fired" ] || fail 'the UserPromptSubmit fixture never fired after the Escape'
   assert_contains "$out" 'screen=superseded' 'a UserPromptSubmit after a late PostToolUse was overwritten'
   assert_grep 'state=busy source=abacusai-hook event=user-prompt-submit' "$dir/home/state/t1.busy-state" 'a new turn after a late PostToolUse was recorded idle'
   # An Escape on a worker its own Stop already closed keeps that record when
@@ -530,7 +557,7 @@ SH
   assert_contains "$out" 'revert-picker=dismissed' 'the Rewind picker was not dismissed'
   assert_contains "$out" 'screen=idle' 'the dismissed picker did not settle idle'
   [ "$(keys_sent "$dir" | tr '\n' ' ')" = 'Escape Escape ' ] || fail "expected two Escapes and nothing else, got: $(keys_sent "$dir" | tr '\n' ' ')"
-  pass "fm-control abacusai interrupt: a newer non-busy hook wins, one late PostToolUse is closed idle, a UserPromptSubmit after the read stays busy, an idle record is kept, and the Rewind picker closes with Escape"
+  pass "fm-control abacusai interrupt: a newer non-busy hook wins, a late PostToolUse over a still-idle screen is closed idle, a running turn's busy event after the read stays busy, an idle record is kept, and the Rewind picker closes with Escape"
 }
 
 # The revert-picker hazard: on an idle Devin a fast double Escape opens the
