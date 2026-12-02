@@ -38,7 +38,9 @@
 #                          covers it (captain_call_stale_bound and
 #                          stale_status_already_surfaced own the two bounds; a
 #                          genuinely new unsurfaced line or either window's end
-#                          re-arms the alarm). A provably-working stale past the
+#                          re-arms the alarm, and a log this stale path surfaced
+#                          itself is excluded so its own alarm is never absorbed
+#                          as a duplicate). A provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
 #                          count in the reason; at FM_WEDGE_DEMAND_INSPECT_COUNT
 #                          consecutive escalations on the SAME pane, the reason
@@ -3321,16 +3323,21 @@ unknown_alive_progressing() {  # <task>
 }
 
 # 0 when the delivered-surface marker still covers the window task's whole
-# status log AND delivery is recent: the status-signal path presented its latest
-# captain-relevant event to firstmate, so a pane-stale alarm for the same log
-# would only repeat what was just delivered. The marker advances only when a
-# status was actually surfaced (mark_surfaced), while a benign absorb advances
-# the wake-scan position alone - that distinction is why this asks the surface
-# marker rather than the classified position. The age bound keeps this a
-# duplicate filter rather than a permanent mute: once the delivery is older than
-# the wedge threshold, a repeated pane alarm is the reminder again.
-stale_status_already_surfaced() {  # <task>
-  local task=$1 f size marker
+# status log AND delivery is recent AND that delivery was not this window's own
+# stale alarm: the status-signal path presented its latest captain-relevant
+# event to firstmate, so a pane-stale alarm for the same log would only repeat
+# what was just delivered. The marker advances only when a status was actually
+# surfaced (mark_surfaced), while a benign absorb advances the wake-scan
+# position alone - that distinction is why this asks the surface marker rather
+# than the classified position. The age bound keeps this a duplicate filter
+# rather than a permanent mute: once the delivery is older than the wedge
+# threshold, a repeated pane alarm is the reminder again. The stale path also
+# marks what it surfaces, so .stale-surfaced-<key> records the presentation that
+# path made; while it still matches the surfaced marker, the last presentation
+# was the stale alarm itself and the ordinary stale cadence keeps owning new
+# hashes instead of absorbing its own wake.
+stale_status_already_surfaced() {  # <task> <window-key>
+  local task=$1 key=$2 f size marker presented
   [ -n "$task" ] || return 1
   f="$STATE/$task.status"
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
@@ -3340,7 +3347,9 @@ stale_status_already_surfaced() {  # <task>
   [ "$size" -gt 0 ] || return 1
   marker=$(_hb_surfaced_path "$task")
   [ "$(hb_surfaced_offset "$task")" -eq "$size" ] || return 1
-  [ "$(age_of "$marker")" -lt "$STALE_ESCALATE_SECS" ]
+  [ "$(age_of "$marker")" -lt "$STALE_ESCALATE_SECS" ] || return 1
+  presented="$STATE/.stale-surfaced-$key"
+  [ "$(cat "$marker" 2>/dev/null)" != "$(cat "$presented" 2>/dev/null)" ]
 }
 
 # Check and heartbeat cadence must survive actionable exits and restarts: the
@@ -4828,7 +4837,7 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (open captain call already surfaced for this status): $w"
-            elif stale_status_already_surfaced "$task"; then
+            elif stale_status_already_surfaced "$task" "$key"; then
               # The status-signal path already presented this exact log to
               # firstmate, so a pane-stale alarm would only repeat it. The idle
               # timer still starts, so a pane that stays quiet behind a
@@ -4854,6 +4863,7 @@ EOF
                 *) stale_end=''; stale_ident='' ;;
               esac
               mark_surfaced "$stale_status" "$stale_end" "$stale_ident"
+              cat "$(_hb_surfaced_path "$task")" > "$STATE/.stale-surfaced-$key" 2>/dev/null || true
               wake "$stale_reason"
             fi
           elif [ -e "$ssf" ] \
