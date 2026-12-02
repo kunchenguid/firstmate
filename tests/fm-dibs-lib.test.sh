@@ -210,10 +210,10 @@ test_real_dibs_lifecycle() {
   printf '{"scopes":true,"exec_owner":true,"lease_policies":true,"consumer_contract":true,"treehouse_worktree_adapter":true}\n' \
     >"$dir/xdg/dibs/config.json"
   (
-    export XDG_CONFIG_HOME="$dir/xdg" DIBS_STATE="$dir/dibs" TREEHOUSE_ROOT="$dir/pool"
+    export XDG_CONFIG_HOME="$dir/xdg" DIBS_STATE="$dir/dibs" TREEHOUSE_ROOT="$dir/default-pool"
     unset DIBS_SCOPES DIBS_EXEC_OWNER DIBS_LEASE_POLICIES DIBS_CONSUMER_CONTRACT DIBS_TREEHOUSE_WORKTREE
     : >"$dir/state/t1.meta"
-    wt=$(cd "$dir/repo" && treehouse get --lease --lease-holder t1 2>/dev/null) || fail "scratch treehouse lease failed"
+    wt=$(cd "$dir/repo" && treehouse --root "$dir/pool" get --lease --lease-holder t1 2>/dev/null) || fail "scratch treehouse lease failed"
     fm_dibs_scope_start "$dir/state" t1 || fail "scope start refused in an opted-in home"
     scope=$FM_DIBS_SCOPE
     fm_dibs_adopt_worktree "$scope" "$dir/state" t1 "$wt" "$dir/repo" "$dir/pool" || fail "worktree adoption failed"

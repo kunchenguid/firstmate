@@ -2330,6 +2330,51 @@ test_forced_secondmate_child_scout_nested_clone_returns_clean() {
   pass "a forced secondmate teardown returns a child scout copy with a nested clone clean"
 }
 
+test_forced_secondmate_child_dibs_scope() {
+  local case_dir home child_wt rc fakebin
+  for member in retained releasable; do
+    case_dir=$(make_case "secondmate-child-dibs-$member")
+    write_meta "$case_dir" local-only secondmate
+    home="$case_dir/secondmate-home"
+    mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+    : > "$home/config/dibs-scopes"
+    printf '%s\n' task-x1 > "$home/.fm-secondmate-home"
+    printf '%s\n' "home=$home" >> "$case_dir/state/task-x1.meta"
+    child_wt="$case_dir/child-scout-wt"
+    git -C "$case_dir/project" worktree add -q -b "fm/child-scout-$member" "$child_wt" main
+    fm_write_meta "$home/state/child-scout.meta" \
+      "window=firstmate:fm-child-scout" "endpoint_task_id=child-scout" \
+      "worktree=$child_wt" "project=$case_dir/project" "kind=scout" "mode=local-only"
+    fakebin="$case_dir/fakebin"
+    cat > "$fakebin/dibs" <<'SH'
+#!/usr/bin/env bash
+case "${1:-} ${2:-}" in
+  "scope show") printf '%s\n' '{"id":"child-scope","records":[{"id":"member-1","resource":{"adapter":"compose"}}]}' ;;
+  release*) printf '%s\n' "$*" >> "$DIBS_LOG"; exit "${DIBS_RELEASE_EXIT:-0}" ;;
+  "scope end") printf '%s\n' "$*" >> "$DIBS_LOG" ;;
+esac
+SH
+    chmod +x "$fakebin/dibs"
+    rc=0
+    release_exit=0
+    [ "$member" != retained ] || release_exit=3
+    PATH="$fakebin:$PATH" DIBS_LOG="$case_dir/dibs.log" DIBS_RELEASE_EXIT="$release_exit" \
+      run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    if [ "$member" = retained ]; then
+      expect_code 1 "$rc" "child dibs retained member must refuse cleanup"
+      [ -e "$home/state/child-scout.meta" ] || fail "retained child dibs erased the child record"
+      [ -d "$child_wt" ] || fail "retained child dibs returned the child worktree"
+      assert_no_grep '^scope end ' "$case_dir/dibs.log" "retained child scope was ended"
+    else
+      expect_code 0 "$rc" "releasable child dibs member should allow cleanup: $(cat "$case_dir/stderr")"
+      [ ! -e "$home/state/child-scout.meta" ] || fail "releasable child dibs left the child record"
+      grep -q '^scope end ' "$case_dir/dibs.log" || fail "releasable child scope was not ended: $(cat "$case_dir/dibs.log" 2>/dev/null || true)"
+      assert_grep 'child-scope' "$case_dir/dibs.log" "releasable child scope ended with the wrong identity"
+    fi
+  done
+  pass "forced secondmate cleanup honors opted-in child dibs scopes"
+}
+
 # Return succeeds (via the clean-fd behavior); `destroy <slot> --yes` calls are
 # logged instead of actually removing anything, so a case can assert on the
 # exact invocation and control its exit code with FM_TEST_DESTROY_EXIT.
@@ -6890,6 +6935,7 @@ test_ship_nested_clone_is_refused_and_bytes_stay
 test_dirty_return_warns_which_slot_was_lost
 test_dirty_return_warns_even_when_a_later_step_refuses
 test_forced_secondmate_child_scout_nested_clone_returns_clean
+test_forced_secondmate_child_dibs_scope
 test_returned_pool_slot_is_destroyed_when_opted_in
 test_unmerged_pool_slot_is_kept_after_destroy_skip
 test_pool_slot_is_kept_by_default_without_opt_in
