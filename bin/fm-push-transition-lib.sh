@@ -118,6 +118,15 @@ _hb_surfaced_path() {
   status_heartbeat_seen_marker_path "$STATE" "$1"
 }
 
+# The moment a status log was last actually delivered to firstmate, as opposed
+# to merely recorded as classified. Silent heartbeat bookkeeping advances
+# _hb_surfaced_path without sending a wake, so the stale dedupe window must age
+# this marker instead of the surfaced one. One marker per task, normalized the
+# same way as .hb-surfaced-.
+_hb_delivered_path() {  # <task>
+  status_heartbeat_delivered_marker_path "$STATE" "$1"
+}
+
 # The byte offset in <task>'s status log that the heartbeat backstop has already
 # classified, or 0 when it has no usable position. A position rather than an
 # event line lets the backstop catch an event the per-wake path missed,
@@ -136,6 +145,16 @@ mark_surfaced() {  # <status-file> <captured-end-offset> <captured-identity>
   case "$f" in *.status) ;; *) return 0 ;; esac
   task=$(basename "$f"); task="${task%.status}"
   status_presentation_marker_commit "$(_hb_surfaced_path "$task")" "$f" "$2" "$3"
+}
+
+# Record an actual delivery of <status-file> to firstmate. Call this only on
+# paths that enqueue a wake; silent classification bookkeeping must not move
+# the dedupe window.
+mark_delivered() {  # <status-file>
+  local f=$1 task
+  case "$f" in *.status) ;; *) return 0 ;; esac
+  task=$(basename "$f"); task="${task%.status}"
+  printf '%s\n' "$(date +%s)" > "$(_hb_delivered_path "$task")" 2>/dev/null || true
 }
 
 mark_surface_reported() {  # <status-file> <reported-signature>
@@ -172,5 +191,6 @@ handle_push_transition() {  # <backend> <session> <record>
   fm_wake_append stale "$window" "$reason" || exit 1
   fm_backend_commit_transition "$backend" "$STATE" "$session" "$record" || exit 1
   mark_surfaced "$STATE/$task.status" "$surface_end" "$surface_ident"
+  mark_delivered "$STATE/$task.status"
   wake "$reason"
 }

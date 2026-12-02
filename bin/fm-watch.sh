@@ -32,7 +32,17 @@
 #                          human the wait is on. Only when neither absorb class
 #                          applies does the log's latest recognized status event decide:
 #                          terminal (captain-relevant) or non-terminal (no verb),
-#                          both surfaced at once. A provably-working stale past the
+#                          both surfaced at once, except that a new pane hash with
+#                          an unchanged terminal log is absorbed while an open
+#                          backlog captain call or an already-delivered whole log
+#                          covers it (captain_call_stale_bound and
+#                          stale_status_already_surfaced own the two bounds; the
+#                          delivery window ages only a real wake, never silent
+#                          heartbeat bookkeeping; a genuinely new unsurfaced line
+#                          or either window's end re-arms the alarm, and a log
+#                          this stale path surfaced itself is excluded so its own
+#                          alarm is never absorbed as a duplicate). A
+#                          provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
 #                          count in the reason; at FM_WEDGE_DEMAND_INSPECT_COUNT
 #                          consecutive escalations on the SAME pane, the reason
@@ -3314,6 +3324,41 @@ unknown_alive_progressing() {  # <task>
   return "$rc"
 }
 
+# 0 when the delivered-surface marker still covers the window task's whole
+# status log AND delivery is recent AND that delivery was not this window's own
+# stale alarm: the status-signal path presented its latest captain-relevant
+# event to firstmate, so a pane-stale alarm for the same log would only repeat
+# what was just delivered. The surfaced marker covers the classified position
+# (the scan advances it for benign appends too), while .hb-delivered-<task>
+# advances only when a real wake is enqueued - that distinction is why this asks
+# the surfaced marker for coverage and the delivery marker for age. The age
+# bound keeps this a duplicate filter rather than a permanent mute: once the
+# delivery is older than the wedge threshold, a repeated pane alarm is the
+# reminder again. The window ages
+# .hb-delivered-<task>, which only a path that enqueues a wake writes; silent
+# heartbeat bookkeeping refreshes the surfaced marker without delivering
+# anything, so it must never postpone this reminder. The stale path also
+# marks what it surfaces, so .stale-surfaced-<key> records the presentation that
+# path made; while it still matches the surfaced marker, the last presentation
+# was the stale alarm itself and the ordinary stale cadence keeps owning new
+# hashes instead of absorbing its own wake.
+stale_status_already_surfaced() {  # <task> <window-key>
+  local task=$1 key=$2 f size marker delivered presented
+  [ -n "$task" ] || return 1
+  f="$STATE/$task.status"
+  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
+  size=$(_fm_status_file_size "$f") || return 1
+  size=${size//[[:space:]]/}
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$size" -gt 0 ] || return 1
+  marker=$(_hb_surfaced_path "$task")
+  [ "$(hb_surfaced_offset "$task")" -eq "$size" ] || return 1
+  delivered=$(_hb_delivered_path "$task")
+  [ "$(age_of "$delivered")" -lt "$STALE_ESCALATE_SECS" ] || return 1
+  presented="$STATE/.stale-surfaced-$key"
+  [ "$(cat "$marker" 2>/dev/null)" != "$(cat "$presented" 2>/dev/null)" ]
+}
+
 # Check and heartbeat cadence must survive actionable exits and restarts: the
 # watcher may be relaunched before in-memory counters reach their threshold on a
 # busy fleet. Persist the schedule as file mtimes instead.
@@ -3657,14 +3702,15 @@ signal_files_actionable() {  # <status-file> ...
 # Mark each actionable status log through the endpoint captured by the heartbeat
 # scan. Called after the backstop enqueues its wake, so the same events are not
 # re-surfaced by the next heartbeat.
-mark_all_captain_relevant_surfaced() {
-  local f endpoint ident rc=0
+mark_all_captain_relevant_surfaced() {  # [delivered]
+  local delivered=${1:-0} f endpoint ident rc=0
   while IFS=$(printf '\t') read -r f endpoint ident; do
     [ -n "$f" ] || continue
     if [ "$endpoint" = ERROR ]; then
       mark_surface_reported "$f" "$ident" || rc=1
     else
       mark_surfaced "$f" "$endpoint" "$ident" || rc=1
+      [ "$delivered" = 1 ] && { mark_delivered "$f" || true; }
     fi
   done <<EOF
 $FM_HEARTBEAT_SURFACE_ENDPOINTS
@@ -4657,6 +4703,7 @@ EOF
         [ -n "$f" ] || continue
         fm_wake_status_seen_commit "$STATE" "$f" "$surface_end" "$surface_ident" || true
         mark_surfaced "$f" "$surface_end" "$surface_ident"
+        mark_delivered "$f"
       done <<EOF
 $FM_SIGNAL_SURFACE_ENDPOINTS
 EOF
@@ -4799,6 +4846,17 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (open captain call already surfaced for this status): $w"
+            elif stale_status_already_surfaced "$task" "$key"; then
+              # The status-signal path already presented this exact log to
+              # firstmate, so a pane-stale alarm would only repeat it. The idle
+              # timer still starts, so a pane that stays quiet behind a
+              # delivered line escalates through the wedge ladder later.
+              printf '%s' "$h" > "$sf"
+              # Pre-cap shape kept the count here (keep-count contract).
+              wedge_episode_end "$key" 0 1
+              date +%s > "$ssf"
+              clear_write_tracking "$key"
+              triage_log "absorbed stale (captain-relevant status already surfaced): $w"
             else
               stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
@@ -4814,6 +4872,7 @@ EOF
                 *) stale_end=''; stale_ident='' ;;
               esac
               mark_surfaced "$stale_status" "$stale_end" "$stale_ident"
+              cat "$(_hb_surfaced_path "$task")" > "$STATE/.stale-surfaced-$key" 2>/dev/null || true
               wake "$stale_reason"
             fi
           elif [ -e "$ssf" ] \
@@ -5034,7 +5093,7 @@ EOF
       # this wake sends firstmate to the whole fleet, so every log is read.
       fm_wake_append heartbeat heartbeat heartbeat || exit 1
       touch "$STATE/.last-heartbeat"
-      mark_all_captain_relevant_surfaced || true
+      mark_all_captain_relevant_surfaced 1 || true
       wake "heartbeat" actionable
     else
       if ! mark_all_captain_relevant_surfaced; then

@@ -1207,6 +1207,240 @@ test_unknown_alive_stale_without_progress_keeps_surfacing() {
   pass "an unknown-but-alive pane without progress evidence keeps surfacing every new hash"
 }
 
+# The pane-stale terminal branch re-reads the latest captain-relevant status and
+# has no idea the status-signal path may already have delivered it. A new pane
+# hash seconds later must not repeat that delivery; a genuinely new unsurfaced
+# line must still alarm.
+mark_status_surfaced() {  # <state> <task>
+  status_presentation_marker_commit "$(status_heartbeat_seen_marker_path "$1" "$2")" \
+    "$1/$2.status" "$(size_of "$1/$2.status")" \
+    "$(_fm_open_decisions_file_ident "$1/$2.status")"
+  printf '%s\n' "$(date +%s)" > "$1/.hb-delivered-$(printf '%s' "$2" | tr ':/.' '___')"
+}
+
+test_terminal_stale_absorbed_after_the_status_was_already_surfaced() {
+  local dir state fakebin out window capture key pid i
+  dir=$(make_case terminal-already-surfaced); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; window="test:fm-termsurf"; capture="$dir/pane.txt"
+  printf 'idle screen\n' > "$capture"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/termsurf.meta"
+  printf 'working: setup\nneeds-decision [key=pick]: alpha or beta?\n' > "$state/termsurf.status"
+  # The status-signal path already delivered this exact log: classified and
+  # surfaced through its end.
+  prime_status_seen "$state" "$state/termsurf.status"
+  mark_status_surfaced "$state" termsurf
+  key=$(watch_window_key "$window")
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+
+  # A generous dedupe window: watcher startup plus the first poll must never
+  # outlive it on a slow runner, or correct code would queue a reminder here.
+  export FM_FAKE_CREW_STATE='state: blocked · source: status-log · needs-decision: pick alpha or beta'
+  export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture"
+  export FM_STALE_ESCALATE_SECS=300
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "watcher exited for an already-surfaced captain-relevant status: $(cat "$out")"; }
+  sleep 2
+  kill -0 "$pid" 2>/dev/null || fail "watcher exited after absorbing the duplicate stale"
+  [ ! -s "$out" ] || { reap "$pid"; fail "an already-surfaced captain-relevant status re-surfaced as stale: $(cat "$out")"; }
+  [ ! -s "$state/.wake-queue" ] || { reap "$pid"; fail "an already-surfaced status queued a duplicate stale wake"; }
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the absorbed duplicate stale cycle"
+
+  # Past the bounded window the same status is a reminder again, even without a
+  # new line: a stale pane is never muted permanently by one delivery.
+  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-delivered-termsurf"
+  printf 'idle screen, reminder viewport\n' > "$capture"
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a delivered status stayed muted past the bounded window"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the reminder stale changed its wake wording: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the reminder stale cycle"
+
+  # A genuinely new captain-relevant line, classified but never surfaced, must
+  # still produce the terminal stale alarm. Model the documented sequence: the
+  # prior log delivered fresh, no stale-alarm presentation standing for this
+  # key, then the uncovered new line - only the missing surfacing coverage
+  # blocks the absorb.
+  mark_status_surfaced "$state" termsurf
+  rm -f "$state/.stale-surfaced-$key"
+  printf 'needs-decision [key=pick2]: gamma or delta?\n' >> "$state/termsurf.status"
+  prime_status_seen "$state" "$state/termsurf.status"
+  printf 'idle screen, later viewport\n' > "$capture"
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a new unsurfaced captain-relevant status did not surface"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the unsurfaced terminal stale changed its wake wording: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE FM_FAKE_TMUX_WINDOW FM_FAKE_TMUX_CAPTURE FM_STALE_ESCALATE_SECS
+  pass "a terminal stale repeats only when its captain-relevant status was never surfaced"
+}
+
+# The same dedupe contract for a task id containing '.'; its marker lives at
+# the normalized .hb-delivered-a_b name, so both the dedupe window and the
+# reminder re-arm must read that file.
+test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task() {
+  local dir state fakebin out window capture key pid
+  dir=$(make_case terminal-already-surfaced-dotted); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; window="test:fm-a.b"; capture="$dir/pane.txt"
+  printf 'idle screen\n' > "$capture"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/a.b.meta"
+  printf 'working: setup\nneeds-decision [key=pick]: alpha or beta?\n' > "$state/a.b.status"
+  prime_status_seen "$state" "$state/a.b.status"
+  mark_status_surfaced "$state" a.b
+  key=$(watch_window_key "$window")
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+
+  # A generous dedupe window: watcher startup plus the first poll must never
+  # outlive it on a slow runner, or correct code would queue a reminder here.
+  export FM_FAKE_CREW_STATE='state: blocked · source: status-log · needs-decision: pick alpha or beta'
+  export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture"
+  export FM_STALE_ESCALATE_SECS=300
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "watcher exited for an already-surfaced dotted-task status: $(cat "$out")"; }
+  sleep 2
+  kill -0 "$pid" 2>/dev/null || fail "watcher exited after absorbing the dotted-task duplicate stale"
+  [ ! -s "$out" ] || { reap "$pid"; fail "an already-surfaced dotted-task status re-surfaced as stale: $(cat "$out")"; }
+  [ ! -s "$state/.wake-queue" ] || { reap "$pid"; fail "an already-surfaced dotted-task status queued a duplicate stale wake"; }
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the absorbed dotted-task duplicate stale cycle"
+
+  # Past the bounded window the same delivery reminds again through the
+  # normalized marker; a dotted task is never muted permanently either.
+  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-delivered-a_b"
+  printf 'idle screen, reminder viewport\n' > "$capture"
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a delivered dotted-task status stayed muted past the bounded window"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the dotted-task reminder stale changed its wake wording: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the dotted-task reminder stale cycle"
+  unset FM_FAKE_CREW_STATE FM_FAKE_TMUX_WINDOW FM_FAKE_TMUX_CAPTURE FM_STALE_ESCALATE_SECS
+  pass "a dotted-task terminal stale repeats only when its captain-relevant status was never surfaced"
+}
+
+# The final bound on the dedupe: the stale path also marks what it surfaces, in
+# .stale-surfaced-<key>. While that record still matches the surfaced marker,
+# the last presentation was the stale alarm itself, so the next NEW pane hash
+# must keep the ordinary stale cadence instead of being absorbed as a duplicate
+# of that alarm.
+test_stale_path_own_alarm_not_absorbed_by_the_surfacing_dedupe() {
+  local dir state fakebin out window capture key pid
+  dir=$(make_case stale-own-alarm); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; window="test:fm-ownalarm"; capture="$dir/pane.txt"
+  printf 'idle screen\n' > "$capture"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/ownalarm.meta"
+  printf 'working: setup\nneeds-decision [key=pick]: alpha or beta?\n' > "$state/ownalarm.status"
+  prime_status_seen "$state" "$state/ownalarm.status"
+  key=$(watch_window_key "$window")
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+
+  export FM_FAKE_CREW_STATE='state: blocked · source: status-log · needs-decision: pick alpha or beta'
+  export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture"
+  export FM_STALE_ESCALATE_SECS=300
+
+  # First sight: nothing has surfaced this log yet, so the stale path alarms
+  # and records its own presentation.
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "the first unsurfaced terminal stale did not surface: $(cat "$out")"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the first terminal stale changed its wake wording: $(cat "$out")"
+  [ -s "$state/.stale-surfaced-$key" ] \
+    || fail "the stale path did not record its own presentation"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first stale cycle"
+
+  # A new pane hash with the same unchanged terminal log, delivery fresh: the
+  # last presentation was the stale alarm itself, so the dedupe must not absorb
+  # this hash as a duplicate of that alarm - the ordinary stale cadence alarms
+  # again. Refresh the delivery the way a real post-alarm delivery does, so
+  # only the stale path's own presentation record can keep this hash alarming.
+  mark_status_surfaced "$state" ownalarm
+  printf 'idle screen, follow-up viewport\n' > "$capture"
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "the stale path's own presentation muted its next new hash"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the post-alarm new hash changed its wake wording: $(cat "$out")"
+  [ "$(wedge_stale_wakes "$state" "$window")" -ge 1 ] \
+    || fail "the follow-up hash was not alarmed again: $(cat "$state/.wake-queue" 2>/dev/null)"
+  unset FM_FAKE_CREW_STATE FM_FAKE_TMUX_WINDOW FM_FAKE_TMUX_CAPTURE FM_STALE_ESCALATE_SECS
+  pass "the stale path's own alarm is not absorbed as a duplicate by the surfacing dedupe"
+}
+
+# Silent heartbeat bookkeeping advances .hb-surfaced-<task> without delivering
+# anything. The dedupe window must age the last actual delivery instead, so a
+# heartbeat refresh can never postpone the stale reminder.
+test_silent_heartbeats_do_not_extend_the_stale_dedupe_window() {
+  local dir state fakebin out window capture key pid i delivered_before surfaced_before
+  dir=$(make_case silent-heartbeat-dedupe); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; window="test:fm-hbdedupe"; capture="$dir/pane.txt"
+  printf 'idle screen\n' > "$capture"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/hbdedupe.meta"
+  printf 'working: setup\nneeds-decision [key=pick]: alpha or beta?\n' > "$state/hbdedupe.status"
+  prime_status_seen "$state" "$state/hbdedupe.status"
+  mark_status_surfaced "$state" hbdedupe
+  key=$(watch_window_key "$window")
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  # Separate seconds so a heartbeat refresh is observable at mtime granularity.
+  sleep 1
+  surfaced_before=$(file_mtime "$state/.hb-surfaced-hbdedupe")
+  delivered_before=$(file_mtime "$state/.hb-delivered-hbdedupe")
+
+  export FM_FAKE_CREW_STATE='state: blocked · source: status-log · needs-decision: pick alpha or beta'
+  export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture"
+  export FM_STALE_ESCALATE_SECS=300
+  watch_bg "$state" "$fakebin" "$out" env FM_HEARTBEAT=1 FM_HEARTBEAT_MAX=1
+  pid=$!
+  i=0
+  while [ "$i" -lt 300 ] && [ "$(file_mtime "$state/.hb-surfaced-hbdedupe")" = "$surfaced_before" ]; do
+    kill -0 "$pid" 2>/dev/null \
+      || { reap "$pid"; fail "watcher exited before a silent heartbeat refreshed the surfaced marker: $(cat "$out")"; }
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(file_mtime "$state/.hb-surfaced-hbdedupe")" != "$surfaced_before" ] \
+    || { reap "$pid"; fail "no silent heartbeat refreshed the surfaced marker"; }
+  [ "$(file_mtime "$state/.hb-delivered-hbdedupe")" = "$delivered_before" ] \
+    || { reap "$pid"; fail "a silent heartbeat moved the last-delivery marker"; }
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the absorbed heartbeat cycle"
+
+  # Past the delivery window the next new hash must remind, even though the
+  # surfaced marker is fresh from the silent heartbeats.
+  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-delivered-hbdedupe"
+  printf 'idle screen, reminder viewport\n' > "$capture"
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "repeated silent heartbeats postponed the stale reminder"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the reminder after silent heartbeats changed its wake wording: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the reminder cycle after silent heartbeats"
+  unset FM_FAKE_CREW_STATE FM_FAKE_TMUX_WINDOW FM_FAKE_TMUX_CAPTURE FM_STALE_ESCALATE_SECS
+  pass "silent heartbeats refresh the surfaced marker without extending the stale dedupe window"
+}
+
 test_turn_ended_trailing_newline_prior_hash_surfaced() {
   local dir state fakebin out drain_out capture_file window key pid
   dir=$(make_case turn-ended-newline-hash); state="$dir/state"; fakebin="$dir/fakebin"
@@ -3601,6 +3835,10 @@ fm_test_run \
   test_turn_ended_malformed_prior_hash_surfaced \
   test_unknown_alive_stale_is_bounded_after_its_first_alarm \
   test_unknown_alive_stale_without_progress_keeps_surfacing \
+  test_terminal_stale_absorbed_after_the_status_was_already_surfaced \
+  test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task \
+  test_stale_path_own_alarm_not_absorbed_by_the_surfacing_dedupe \
+  test_silent_heartbeats_do_not_extend_the_stale_dedupe_window \
   test_turn_ended_trailing_newline_prior_hash_surfaced \
   test_secondmate_turn_ended_churning_pane_surfaced \
   test_turn_ended_colliding_window_key_surfaced \

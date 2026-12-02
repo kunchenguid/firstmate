@@ -113,8 +113,9 @@
 # volatile state.
 # That volatile state includes the watcher's per-task .seen-* signature for
 # the task's turn-ended file, minted by bin/fm-wake-lib.sh (the .seen-*
-# signature for its status file and its .hb-surfaced- heartbeat marker are
-# already retired by status_retire_presentation_task) - and, once the
+# signature for its status file and its .hb-surfaced- and .hb-delivered-
+# heartbeat markers are already retired by
+# status_retire_presentation_task) - and, once the
 # recorded pane is proven gone, an orphaned Herdr presentation journal: a
 # binding of exactly that pane, or a version 1 attempt whose
 # token-bearing projected workspace is itself confirmed gone, names nothing the

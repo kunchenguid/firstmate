@@ -130,7 +130,12 @@ handle_push_transition herdr "$SESSION" "$REC"
 grep -q 'stale' "$STATE/.wake-queue" || fail "the wake queue must carry a stale record: $(cat "$STATE/.wake-queue")"
 grep -q "$TARGET" "$STATE/.wake-queue" || fail "the stale record must name the task window $TARGET"
 grep -q 'herdr: agent blocked' "$STATE/.wake-queue" || fail "the stale payload must name the herdr-blocked cause"
+# A push-transition delivery is a real wake, so it must age the stale dedupe
+# window (bin/fm-watch.sh stale_status_already_surfaced ages .hb-delivered-<task>,
+# never silent heartbeat bookkeeping).
+[ -s "$STATE/.hb-delivered-evwait1" ] || fail "handle_push_transition did not record the delivered marker for the push transition"
 pass "real herdr: the watcher fast-path enqueues a stale wake naming the task window from the live blocked transition"
+pass "real herdr: the push-transition delivery recorded .hb-delivered-evwait1 for the stale dedupe window"
 
 cleanup_all
 trap - EXIT
