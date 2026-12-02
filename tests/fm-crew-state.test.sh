@@ -2894,6 +2894,45 @@ test_no_run_busy_pane() {
   pass "no run + a busy semantic record reads working, attributed to its source"
 }
 
+test_hc_native_state_yields_to_hook_and_pipeline() {
+  command -v jq >/dev/null 2>&1 || { pass "hc native state skipped without jq"; return; }
+  reset_fakes
+  local d tag out
+  d=$(new_case hc-busy)
+  make_repo_on_branch "$d/wt" fm/hc-busy
+  make_fakebin "$d" >/dev/null
+  tag=$(FM_HOME="$d" FM_ROOT="$d" bash -c '. "$1/bin/fm-backend-hometag-lib.sh"; fm_backend_hometag' _ "$ROOT")
+  fm_write_meta "$d/state/hc-busy.meta" "window=test:t2" "worktree=$d/wt" "kind=ship" \
+    "backend=hc" "harness=claude" "hc_session=test" "hc_terminal=t2"
+  cat > "$d/fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+[ "${HC_SESSION:-}" = test ] && [ "${*: -1}" = t2 ] || exit 1
+case "$1" in
+  get) cat "${0%/*}/terminal.json" ;;
+  read) printf 'worker output\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$d/fakebin/hc"
+  jq -n --arg home "$tag" '
+    {address:"t2", state:"live", labels:{"firstmate.task":"fm-hc-busy","firstmate.home":$home},
+     reported:true, created_ms:1000, status_ms:2000, status:{state:"working",app:"claude-code"}}
+  ' > "$d/fakebin/terminal.json"
+  printf 'paused: waiting for review\n' > "$d/state/hc-busy.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  out=$(FM_HOME="$d" FM_ROOT_OVERRIDE="$d" FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" hc-busy)
+  assert_contains "$out" "state: working" "native working overrides the paused log"
+  assert_contains "$out" "harness busy (hc-native)" "crew state identifies the native source"
+  arm_idle_record "$d/state" hc-busy
+  out=$(FM_HOME="$d" FM_ROOT_OVERRIDE="$d" FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" hc-busy)
+  assert_contains "$out" "state: paused" "Claude hook idle leaves the paused log in force"
+  FM_FAKE_AXI_STATUS="$(run_running fm/hc-busy)"
+  out=$(FM_HOME="$d" FM_ROOT_OVERRIDE="$d" FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" hc-busy)
+  assert_contains "$out" "source: run-step" "an active pipeline is authoritative"
+  pass "hc native fallback reaches crew state below hook records and pipeline state"
+}
+
 # `axi status` answers a no-run worktree with `runs_on_current_branch: 0`;
 # that explicit answer is authoritative even when the bare `axi` home table is
 # capped (10 of 47 rows) and the complete-inventory sqlite reader is
@@ -7079,6 +7118,7 @@ test_no_mistakes_prevalidation_done_stays_done
 test_moved_remote_branch_without_named_head_is_blocked
 test_external_review_done_reads_ready
 test_no_run_busy_pane
+test_hc_native_state_yields_to_hook_and_pipeline
 test_no_run_overview_zero_branch_falls_through
 test_no_run_launch_prompt_parked_is_not_working
 test_no_run_footer_text_alone_is_not_working

@@ -436,12 +436,26 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
   esac
 }
 
-# fm_backend_hc_busy_state: hc's native agent status. `working` is busy; the
-# settled words are idle; a terminal with no reported status is unknown.
-fm_backend_hc_busy_state() {  # <target>
-  local json
-  json=$(fm_backend_hc_get "$1") || { printf 'unknown'; return 0; }
-  case "$(printf '%s' "$json" | jq -r '.status.state // empty' 2>/dev/null)" in
+# fm_backend_hc_busy_state: read the root OSC 7501 status and validate its
+# terminal identity in the same snapshot. An uninterrupted turn can run for
+# a long time, so compare status_ms to terminal birth, without an age cutoff.
+# Ignore the Firstmate bridge's own reports so its classifier cannot read
+# back the status the bridge synthesized from Firstmate records.
+fm_backend_hc_busy_state() {  # <target> [expected-label]
+  local target=$1 expected=${2:-} home='' json status
+  [ -z "$expected" ] || home=$(fm_backend_hometag) || { printf 'unknown'; return 0; }
+  json=$(fm_backend_hc_get "$target") || { printf 'unknown'; return 0; }
+  status=$(printf '%s' "$json" | jq -sr --arg address "${target#*:}" \
+    --arg task "$expected" --arg home "$home" '
+    if length != 1 then empty else .[0] end
+    | select(.address == $address and .state == "live" and .reported == true)
+    | select($task == "" or (.labels["firstmate.task"] == $task and .labels["firstmate.home"] == $home))
+    | select((.status_ms | type) == "number" and (.created_ms | type) == "number"
+             and .created_ms > 0 and .status_ms >= .created_ms)
+    | select((.status.app // "" | startswith("firstmate-")) | not)
+    | .status.state // empty
+  ' 2>/dev/null) || status=
+  case "$status" in
     working) printf 'busy' ;;
     idle|done) printf 'idle' ;;
     *) printf 'unknown' ;;
