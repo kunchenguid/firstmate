@@ -47,7 +47,10 @@
 # The project's pr=manual binding is read the same way and applies to a promoted
 # no-mistakes mode only (bin/fm-project-mode.sh --pr; bin/fm-dod-lib.sh's
 # fm_pr_text_valid owns where it is accepted); the ship's Definition of done then
-# carries it.
+# carries it. A no-mistakes promotion with no forge= binding for a project that
+# declares a project environment (config/project-env/<project>) is refused
+# unless the project is registered pr=manual, exactly as bin/fm-spawn.sh refuses
+# such a ship spawn.
 # Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>] [--closes <issue>]
 # --upstream-consent records the captain's one-off approval for this task to
 # publish to firstmate's own upstream repository; promotion applies the same
@@ -84,6 +87,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-secondmate-parent-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
+# shellcheck source=bin/fm-project-env-lib.sh
+. "$SCRIPT_DIR/fm-project-env-lib.sh"
 
 MODE=
 YOLO=
@@ -253,6 +258,18 @@ if [ -n "$PROMOTE_PROJECT" ]; then
     exit 1
   fi
   [ "$MODE" != no-mistakes ] || PR_TEXT=${PROMOTE_STANDING_PR:-auto}
+  # The same refusal bin/fm-spawn.sh applies to a no-mistakes ship: the shared
+  # daemon opens the PR with the machine's default account, so a project that
+  # declares a project environment (bin/fm-project-env-lib.sh) must be
+  # registered pr=manual for the worker to open it with the project's account.
+  # An unusable declaration refuses too rather than promote on the default one.
+  promote_project_env_status=0
+  fm_project_env_declared "$CONFIG" "$PROMOTE_PROJECT_NAME" || promote_project_env_status=$?
+  if [ "$promote_project_env_status" -ne 1 ] && [ "$MODE" = no-mistakes ] && [ "$FORGE" = none ] &&
+    [ "$PR_TEXT" != manual ]; then
+    echo "error: promotion refused for $ID: $PROMOTE_PROJECT_NAME declares a project environment (config/project-env/$PROMOTE_PROJECT_NAME), but the shared no-mistakes daemon would open its PR with the machine's default account; register the project [no-mistakes pr=manual] in data/projects.md so the worker opens the PR with the project's account, then promote again" >&2
+    exit 1
+  fi
 fi
 BASE_BRANCH=$(sed -n 's/^base_branch=//p' "$META" | head -n 1)
 fm_base_branch_valid "$BASE_BRANCH" "$MODE" "$FORGE" "fm-promote.sh $ID" || exit 1

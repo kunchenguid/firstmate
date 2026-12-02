@@ -2048,6 +2048,58 @@ test_static_poll_contract() {
   pass "static poll is silent except for one merged line and remains watcher-bounded"
 }
 
+# A project environment (config/project-env/<project>) selects the account
+# the registration and the watcher's merge poll read with. The case's gh is
+# wrapped so it records the token each call carried and answers the one stored
+# login with a fake token; the ambient GH_TOKEN is a different fake value.
+test_project_env_account_registers_and_watches() {
+  local dir url=https://github.com/o/r/pull/1 hit
+  dir=$(make_case project-env-watch)
+  write_task_meta "$dir"
+  mkdir -p "$dir/home/config/project-env"
+  printf '%s\n' 'GH_TOKEN from gh-account github.com example-bot' > "$dir/home/config/project-env/project"
+  mv "$dir/fakebin/gh" "$dir/fakebin/gh.mock"
+  cat > "$dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "auth token" ]; then
+  [ -z "\${GH_TOKEN:-}" ] || exit 9
+  [ "\$*" = "auth token --hostname github.com --user example-bot" ] || exit 1
+  printf '%s\n' fake-project-token-0001
+  exit 0
+fi
+printf '%s %s\n' "\${GH_TOKEN-unset}" "\$*" >> "$dir/gh-token.log"
+exec "$dir/fakebin/gh.mock" "\$@"
+SH
+  chmod +x "$dir/fakebin/gh"
+  : > "$dir/gh-token.log"
+  GH_TOKEN=fake-ambient-token-0002 run_check_entry "$dir" task-a "$url" > "$dir/register.out" 2> "$dir/register.err" \
+    || fail "project-env registration failed: $(cat "$dir/register.err")"
+  [ -s "$dir/gh-token.log" ] || fail "project-env registration made no forge read"
+  assert_no_regex '^fake-ambient' "$dir/gh-token.log" "every registration read must carry the project's token"
+
+  : > "$dir/gh-token.log"
+  add_stop_custom_check "$dir"
+  GH_TOKEN=fake-ambient-token-0002 run_watcher_bounded "$dir/home" "$dir/fakebin" \
+    > "$dir/watch.out" 2> "$dir/watch.err" || fail "project-env watcher failed: $(cat "$dir/watch.err")"
+  # The merge poll's own read; the contributions observer reads the same PR in
+  # this cycle too, and every one of those reads must carry the token as well.
+  assert_grep "fake-project-token-0001 pr view $url --json state" "$dir/gh-token.log" \
+    "the watcher's merge poll must read with the project's token"
+  assert_no_regex '^fake-ambient' "$dir/gh-token.log" "every watcher read must carry the project's token"
+  hit=$(grep -rlF fake-project-token-0001 "$dir/home/state" "$dir/register.out" "$dir/register.err" "$dir/watch.out" "$dir/watch.err" || true)
+  assert_equals "" "$hit" "the project token was written into a record or printed"
+
+  write_task_meta "$dir" task-b
+  printf '%s\n' 'GH_TOKEN from gh-account github.com someone-else' > "$dir/home/config/project-env/project"
+  if GH_TOKEN=fake-ambient-token-0002 run_check_entry "$dir" task-b https://github.com/o/r/pull/2 \
+    > "$dir/refused.out" 2> "$dir/refused.err"; then
+    fail "a registration whose project environment does not resolve should refuse"
+  fi
+  assert_grep 'could not be resolved' "$dir/refused.err" "the refusal should name the project environment"
+  [ ! -e "$dir/home/state/task-b.check.sh" ] || fail "a refused registration armed a merge watch"
+  pass "registration and the merge watch read a declared project's PR with that project's account"
+}
+
 test_degraded_watch_opt_in_absent_preserves_merged_only_behavior() {
   local dir state out url
   url=https://github.com/o/r/pull/1
@@ -5776,6 +5828,7 @@ test_valid_recording_and_merge_derivation
 test_rejected_metacharacter_bytes_are_inert
 test_static_poll_contract
 test_degraded_watch_opt_in_absent_preserves_merged_only_behavior
+test_project_env_account_registers_and_watches
 test_degraded_watch_flag_refreshes_each_sweep
 test_degraded_watch_flag_in_an_overridden_home
 test_github_degraded_poll

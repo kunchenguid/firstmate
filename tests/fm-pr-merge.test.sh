@@ -1810,6 +1810,68 @@ test_extra_merge_args_forwarded() {
   pass "fm-pr-merge refuses branch deletion unless --attended-override is passed"
 }
 
+# A project environment (config/project-env/<project>) selects the account
+# every forge call of the merge uses. The gh mock is wrapped so it records the
+# token each call carried and answers the one stored login with a fake token;
+# the ambient GH_TOKEN is a different fake value, so a call made with the
+# default account shows up as the wrong token.
+add_project_env_gh_wrapper() {  # <case-dir> <declaration-line>
+  local case_dir=$1
+  mkdir -p "$case_dir/home/config/project-env"
+  printf '%s\n' "$2" > "$case_dir/home/config/project-env/project"
+  mv "$case_dir/fakebin/gh" "$case_dir/fakebin/gh.mock"
+  cat > "$case_dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "auth token" ]; then
+  [ -z "\${GH_TOKEN:-}" ] || exit 9
+  [ "\$*" = "auth token --hostname github.com --user example-bot" ] || exit 1
+  printf '%s\n' fake-project-token-0001
+  exit 0
+fi
+printf '%s\n' "\${GH_TOKEN-unset}" >> "$case_dir/gh-token.log"
+exec "$case_dir/fakebin/gh.mock" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/gh"
+  : > "$case_dir/gh-token.log"
+}
+
+test_project_env_account_performs_the_merge() {
+  local case_dir rc hit
+  case_dir=$(make_case project-env-merge)
+  add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
+  add_project_env_gh_wrapper "$case_dir" 'GH_TOKEN from gh-account github.com example-bot'
+  : > "$case_dir/gh-axi.log"
+  set +e
+  GH_TOKEN=fake-ambient-token-0002 run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/9 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "project-env-merge: fm-pr-merge should succeed: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 9 example/repo --squash
+  [ -s "$case_dir/gh-token.log" ] || fail "project-env-merge: no gh call was recorded"
+  assert_equals fake-project-token-0001 "$(sort -u "$case_dir/gh-token.log")" \
+    "project-env-merge: every gh call, including the merge, must carry the project's token"
+  hit=$(grep -rlF fake-project-token-0001 "$case_dir/state" "$case_dir/home/data" "$case_dir/stdout" "$case_dir/stderr" || true)
+  assert_equals "" "$hit" "project-env-merge: the token was written into a record or printed"
+  pass "fm-pr-merge reads and merges a declared project's PR with that project's account"
+}
+
+test_project_env_unresolvable_refuses_the_merge() {
+  local case_dir rc
+  case_dir=$(make_case project-env-refused)
+  add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
+  add_project_env_gh_wrapper "$case_dir" 'GH_TOKEN from gh-account github.com someone-else'
+  set +e
+  GH_TOKEN=fake-ambient-token-0002 run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/9 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "project-env-refused: a merge whose project environment does not resolve should refuse"
+  assert_grep 'could not be resolved' "$case_dir/stderr" "project-env-refused: the refusal should name the project environment"
+  assert_no_regex '^pr merge ' "$case_dir/gh.log" "project-env-refused: the merge must not run with the default account"
+  pass "fm-pr-merge refuses a declared project whose environment does not resolve instead of merging with the default account"
+}
+
 test_missing_meta_refuses_before_merge() {
   local case_dir fakebin rc
   case_dir="$TMP_ROOT/missing-meta"
@@ -3587,6 +3649,8 @@ test_github_queued_outcome_is_verified
 test_github_queue_required_refusal_names_retry_flags
 test_extra_merge_args_forwarded
 test_missing_meta_refuses_before_merge
+test_project_env_account_performs_the_merge
+test_project_env_unresolvable_refuses_the_merge
 test_malformed_url_refuses_before_merge
 test_help_prints_usage_and_exits_zero
 test_rejects_unsafe_url_segments_before_recording

@@ -1285,6 +1285,46 @@ test_squash_merged_pr_allows_when_head_ancestor_of_pr_head() {
   pass "squash-merged PR accepts a local HEAD that is an ancestor of the final PR head"
 }
 
+# A project environment (config/project-env/<project>) selects the account the
+# landed-work read uses. Here the PR is only visible to the project's account:
+# the wrapped gh answers the read for the project's fake token alone, so a read
+# made with the ambient account finds nothing and the content check refuses.
+test_project_env_account_reads_the_merged_pr() {
+  local case_dir rc local_head pr_head
+  case_dir=$(make_case project-env-landed)
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  append_pr_meta_url "$case_dir"
+  local_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  pr_head=$(commit_tree_from_wt_head "$case_dir" "$local_head" "no-mistakes follow-up")
+  add_gh_pr_merged_for_head "$case_dir" "$pr_head"
+  mkdir -p "$case_dir/config/project-env"
+  printf '%s\n' 'GH_TOKEN from gh-account github.com example-bot' > "$case_dir/config/project-env/project"
+  mv "$case_dir/fakebin/gh" "$case_dir/fakebin/gh.mock"
+  cat > "$case_dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "auth token" ]; then
+  [ -z "\${GH_TOKEN:-}" ] || exit 9
+  [ "\$*" = "auth token --hostname github.com --user example-bot" ] || exit 1
+  printf '%s\n' fake-project-token-0001
+  exit 0
+fi
+[ "\${GH_TOKEN:-}" = fake-project-token-0001 ] || { echo "error: pull request not found" >&2; exit 1; }
+exec "$case_dir/fakebin/gh.mock" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/gh"
+
+  set +e
+  GH_TOKEN=fake-ambient-token-0002 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "project-env-landed: teardown should read the merged PR with the project's account: $(cat "$case_dir/stderr")"
+  ! grep -rqF fake-project-token-0001 "$case_dir/state" "$case_dir/stdout" "$case_dir/stderr" \
+    || fail "project-env-landed: the token was written into a record or printed"
+  pass "teardown reads a declared project's merged PR with that project's account"
+}
+
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows() {
   local case_dir rc local_head pr_head
   case_dir=$(make_case no-pr-branch-discovery)
@@ -6776,6 +6816,7 @@ test_teardown_retains_v1_journal_when_projected_workspace_present
 test_teardown_retains_v1_journal_when_workspace_query_ambiguous
 test_squash_merged_branch_deleted_allows
 test_squash_merged_pr_allows_when_head_ancestor_of_pr_head
+test_project_env_account_reads_the_merged_pr
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows
 test_squash_merged_pr_allows_replayed_unpushed_patch
 test_merged_pr_patch_matching_preserves_indentation

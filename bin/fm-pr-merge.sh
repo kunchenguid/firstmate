@@ -229,6 +229,9 @@
 # destination, normal-case deduplication, and at-least-once recovery.
 # A landed merge whose outcome cannot be written is reported loudly rather than
 # misreported as a failed merge.
+# The merge and every read before it run under the task's project environment
+# (bin/fm-project-env-lib.sh); a declaration that does not resolve refuses the
+# merge instead of performing it with the default account.
 set -eu
 
 usage() {
@@ -257,6 +260,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-project-env-lib.sh
+. "$SCRIPT_DIR/fm-project-env-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -275,6 +280,11 @@ PR_PATH=$FM_PR_PATH
 PR_OWNER=$FM_PR_OWNER
 PR_REPO=$FM_PR_REPO
 PR_NUMBER=$FM_PR_NUMBER
+# Every forge call below, including the merge and the bin/fm-pr-check.sh
+# registration it runs first, uses the task's project environment
+# (bin/fm-project-env-lib.sh); a declaration that does not resolve refuses the
+# merge rather than performing it with the default account.
+fm_project_env_apply_task "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$STATE" "$ID" || exit 1
 # gh and gh-axi address github.com unless told otherwise, so a GitHub Enterprise
 # host is exported once here and every forge call this run makes addresses the
 # host the parsed identity names, including the gh merge command that carries

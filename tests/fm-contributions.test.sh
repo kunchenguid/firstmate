@@ -1336,6 +1336,74 @@ test_done_task_open_pr_still_observed() {
   pass 'an open PR linked from a done task keeps being observed'
 }
 
+# Oracle: the project's declaration is the only source of the token the fake
+# forge accepts, so a read made with the default account sees a 404, as a
+# private repository answers a login that cannot see it. The token comes from
+# the clone's own .env, and the clone lives outside $FM_HOME/projects, so after
+# teardown only the recorded clone path can find it.
+project_env_home() { # name -> home with a declared project cloned outside projects/
+  local home
+  home=$(new_home "$1")
+  forge_home "$home"
+  mv "$home/fakebin/gh" "$home/fakebin/gh-forge"
+  cat > "$home/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+[ "${GH_TOKEN:-}" = fake-bot-token ] || { printf 'gh: HTTP 404\n' >&2; exit 1; }
+exec "$(dirname "$0")/gh-forge" "$@"
+SH
+  chmod +x "$home/fakebin/gh"
+  mkdir -p "$home/elsewhere/sample" "$home/config/project-env"
+  printf 'GH_TOKEN=fake-bot-token\n' > "$home/elsewhere/sample/.env"
+  printf 'GH_TOKEN from dotenv\n' > "$home/config/project-env/sample"
+  printf 'worktree=%s/wt\nkind=ship\nproject=%s/elsewhere/sample\n' "$home" "$home" > "$home/state/delivery.meta"
+  printf '%s\n' "$home"
+}
+
+test_project_account_survives_teardown() {
+  local home later=2026-09-17T08:00:00Z after=2026-09-18T08:00:00Z
+  home=$(project_env_home project-env)
+  with_home "$home" env -u GH_TOKEN "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'poll of a declared project failed'
+  jq -e --arg dir "$home/elsewhere/sample" '.records[0] | .error == null and .project == "sample" and .project_dir == $dir' \
+    "$home/data/delivery/contributions.json" >/dev/null \
+    || fail "an observation under the project account did not record the project and its clone: $(cat "$home/data/delivery/contributions.json")"
+  grep -rqF fake-bot-token "$home/data" "$home/state" && fail 'a project environment value reached a record'
+  rm "$home/state/delivery.meta"
+  printf '%s\n' "$HEAD_B" > "$home/forge/head"
+  with_home "$home" env -u GH_TOKEN FM_CONTRIBUTIONS_NOW="$later" "$ROOT/bin/fm-contributions.sh" poll >/dev/null \
+    || fail 'poll after teardown failed'
+  jq -e --arg head "$HEAD_B" --arg at "$later" '.records[0] | .checked_at == $at and .error == null
+    and .observation.head == $head and .project == "sample"' "$home/data/delivery/contributions.json" >/dev/null \
+    || fail "after teardown the observer stopped reading with the project's account: $(cat "$home/data/delivery/contributions.json")"
+  printf 'GH_TOKEN from gh-account github.com gone\n' > "$home/config/project-env/sample"
+  with_home "$home" env -u GH_TOKEN FM_CONTRIBUTIONS_NOW="$after" "$ROOT/bin/fm-contributions.sh" poll >/dev/null \
+    || fail 'poll with an unresolvable declaration failed'
+  jq -e --arg at "$after" '.records[0] | .checked_at == $at
+    and (.error | contains("environment did not resolve"))' "$home/data/delivery/contributions.json" >/dev/null \
+    || fail "an unresolvable recorded project must be unobserved, not read with the default account: $(cat "$home/data/delivery/contributions.json")"
+  pass "a torn-down task's contribution keeps its project's account, found through its recorded clone"
+}
+
+# A project's .envrc can hang (a network call waiting forever). The lookup is a
+# read like any other, so the poll budget bounds it, and a lookup the budget
+# cuts short leaves the records untouched instead of stamping an error.
+test_hung_project_env_lookup_stays_inside_the_budget() {
+  local home before after=2026-09-17T08:00:00Z started elapsed
+  home=$(project_env_home project-env-hang)
+  with_home "$home" env -u GH_TOKEN "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'first poll failed'
+  before=$(cat "$home/data/delivery/contributions.json")
+  printf 'GH_TOKEN from direnv\n' > "$home/config/project-env/sample"
+  printf '#!/bin/sh\nexec sleep 60\n' > "$home/fakebin/direnv"
+  chmod +x "$home/fakebin/direnv"
+  started=$(date +%s)
+  with_home "$home" env -u GH_TOKEN FM_CONTRIBUTIONS_NOW="$after" FM_CONTRIBUTIONS_BUDGET=2 \
+    "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'poll with a hung lookup failed'
+  elapsed=$(( $(date +%s) - started ))
+  [ "$elapsed" -le 10 ] || fail "a hung project environment lookup held the poll for ${elapsed}s past its 2s budget"
+  assert_equals "$before" "$(cat "$home/data/delivery/contributions.json")" \
+    'a lookup the budget cut short must leave the records untouched'
+  pass 'a hung project environment lookup is cut off by the poll budget and keeps the records'
+}
+
 test_many_settled_records_keep_the_poll_inside_the_check_bound() {
   local home real_jq template i task record rc=0
   home=$(new_home many-settled)
@@ -2322,7 +2390,7 @@ test_settled_task_gets_no_closed_event_for_its_other_pr() {
 }
 
 failures=0
-for test_name in test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
+for test_name in test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_project_account_survives_teardown test_hung_project_env_lookup_stays_inside_the_budget test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures contribution regressions"

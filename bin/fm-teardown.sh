@@ -5,6 +5,9 @@
 # scout tasks before reporting success (a secondmate teardown transitions none,
 # since secondmates are not backlog items), then refresh/prune the project's
 # clone for PR-based ship tasks.
+# The landed-work forge read uses the task's project environment
+# (bin/fm-project-env-lib.sh); one that does not resolve leaves the decision to
+# the content check.
 # An endpoint whose close could not do its job REFUSES before any record naming
 # it is removed: those records are the only thing that names what survived, so
 # reporting such a close as a completed cleanup strands the endpoint instead of
@@ -439,6 +442,8 @@ unset _teardown_source
 # The bounded remote-ref refresh is shared with the done-claim gate.
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-project-env-lib.sh
+. "$SCRIPT_DIR/fm-project-env-lib.sh"
 # Archive paths live only in teardown; presentation/wake readers stay unaware.
 teardown_archive_directory() {  # <directory>
   if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
@@ -541,6 +546,7 @@ if [ "$#" -lt 1 ] || ! fm_task_id_path_safe "$1"; then
 fi
 ID=$1
 TEARDOWN_LOST_SLOT_EXIT=4
+TEARDOWN_PROJECT_ENV_APPLIED=0
 FORCE=
 LEGACY_RECORD_GIVEN=0
 shift
@@ -1749,6 +1755,13 @@ gitlab_mr_landing_opted_in() {
 
 pr_is_merged() {
   local branch=$1 target view state remainder head resolved_url current landed=0
+  # The forge reads below use the task's project environment
+  # (bin/fm-project-env-lib.sh), exported once into this teardown; one that
+  # does not resolve proves nothing here, so the content check decides instead.
+  if [ "$TEARDOWN_PROJECT_ENV_APPLIED" != 1 ]; then
+    fm_project_env_apply_task "$CONFIG" "$STATE" "$ID" || return 1
+    TEARDOWN_PROJECT_ENV_APPLIED=1
+  fi
   if [ -n "$PR_URL" ]; then
     target=$PR_URL
   else
