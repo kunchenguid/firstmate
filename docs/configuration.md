@@ -1337,6 +1337,7 @@ With it present, the integration also needs the `dibs` CLI on PATH and dibs scop
 An opted-in home with scopes on also needs dibs `exec_owner` and `lease_policies` on and jq on PATH; failures refuse the spawn, with missing-setting diagnostics where the cause is identified.
 A spawned worker starts with `DIBS_TASK` and `DIBS_SCOPE` exported, so tools it runs can lease with `--owner scope:$DIBS_SCOPE`.
 Teardown releases the scope's members before it returns the task worktree, refuses while dibs retains one, and ends the scope after the return.
+Forced cleanup of child homes also checks each opted-in child's dibs scope before removing its task record or worktree.
 Only its presence is read, at each spawn and teardown.
 The flag is a home-local preference and is not inherited by secondmate homes.
 The [`fm-dibs-lib.sh` header](../bin/fm-dibs-lib.sh) owns the contract: the scope key, the task-record owner, worktree adoption, and the two-phase teardown.
