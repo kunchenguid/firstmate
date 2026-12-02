@@ -20,8 +20,10 @@
 # loopback Responses fixture with fixed text and no tool calls. They trust only
 # the fixture hook and preserve the wrapper's inherited PATH without loading
 # operator config.
-# Neither layer spends model tokens, so the guard runs by default wherever
-# its tools are installed.
+# A private tmux pane also replays the installed Codex's hook-review picker
+# and browser through the styled cursorless composer classifier.
+# These checks spend no model tokens, so the guard runs by default wherever
+# their tools are installed.
 set -u
 
 # shellcheck source=tests/fixtures.sh
@@ -473,6 +475,69 @@ PY
   [ "$status" -eq 0 ] || fail "codex $CODEX_VERSION: installed SessionStart harness detection regression failed"
 }
 
+test_installed_codex_hook_screens_are_not_composers() (
+  fm_live_gate default-on FM_CODEX_HOOK_DIALOG_LIVE tmux
+  # Fresh home, inert untrusted hook, loopback-only model endpoint, no prompt,
+  # and no operator config or credentials. The private socket is the only
+  # terminal this fixture can read or send a key to.
+  lab=$(mktemp -d /tmp/fm-codex-dialog.XXXXXX) || exit 1
+  trap 'tmux -S "$lab/socket" kill-server 2>/dev/null || true; rm -rf "$lab"' EXIT
+  mkdir -p "$lab/home" "$lab/project" "$lab/codex"
+  printf '%s\n' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}' > "$lab/codex/hooks.json"
+  cat > "$lab/codex/config.toml" <<'TOML'
+model = "fixture"
+model_provider = "fixture"
+[model_providers.fixture]
+name = "Hook dialog fixture"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+requires_openai_auth = false
+[features]
+hooks = true
+shell_snapshot = false
+[analytics]
+enabled = false
+TOML
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-composer-lib.sh"
+  export FM_COMPOSER_DIALOG_SINK="$lab/dialog"
+  env -u TMUX -u TMUX_PANE tmux -S "$lab/socket" -f /dev/null new-session -d \
+    -s fixture -x 120 -y 32 -c "$lab/project" -- env -i PATH="$PATH" \
+    HOME="$lab/home" CODEX_HOME="$lab/codex" SHELL=/bin/sh OTEL_SDK_DISABLED=true codex \
+    || fail "codex $CODEX_VERSION: could not launch the isolated hook dialog fixture"
+  for view in picker browser event; do
+    case "$view" in
+      picker) row='› 1. Review hooks'; name='Codex hook review picker' ;;
+      browser) row='  t trust all · enter review · esc close'; name='Codex hook browser' ;;
+      event) row='  t trust · esc back'; name='Codex hook browser' ;;
+    esac
+    matched=0
+    for ((i=0; i<100; i++)); do
+      styled=$(tmux -S "$lab/socket" capture-pane -p -e -t fixture) \
+        || fail "codex $CODEX_VERSION: fixture pane disappeared before the $view capture"
+      if printf '%s\n' "$styled" | fm_composer_strip_ansi | grep -Fxq "$row"; then
+        matched=1
+        break
+      fi
+      sleep 0.2
+    done
+    [ "$matched" -eq 1 ] || fail "codex $CODEX_VERSION: did not observe the expected $view row '$row'"
+    verdict=$(fm_composer_classify_screen $'styled=1\ncursor=0\nidentity=1' "$styled")
+    dialog=$(fm_composer_blocking_dialog_noted) || dialog=none
+    [ "$verdict:$dialog" = "unknown:$name" ] \
+      || fail "codex $CODEX_VERSION: $view classifies as $verdict ($dialog), expected unknown ($name)"
+    pass "codex $CODEX_VERSION: real $view classifies as unknown ($dialog)"
+    # Drive only view navigation on this disposable fixture: Enter on the
+    # startup selection opens Review hooks; Enter in the browser opens an
+    # event's details. Never send a trust key or select either consent option.
+    if [ "$view" != event ]; then
+      tmux -S "$lab/socket" send-keys -t fixture Enter \
+        || fail "codex $CODEX_VERSION: could not open the next review view"
+    fi
+  done
+)
+
+test_installed_codex_hook_screens_are_not_composers || exit $?
 test_installed_codex_still_reports_the_hook_feature
 test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmate_launch
 test_installed_codex_accepts_the_stop_wrapper_and_rejects_invalid_output

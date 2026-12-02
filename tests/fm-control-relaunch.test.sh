@@ -2804,6 +2804,10 @@ case "${1:-} ${2:-}" in
       printf '{"error":{"code":"pane_not_found"}}\n'
     fi
     exit 0 ;;
+  'pane read')
+    [ -f "$D/herdr-screen" ] || exit 0
+    cat "$D/herdr-screen"
+    exit 0 ;;
   'agent get')
     if [ -f "$D/herdr-agent-registration" ]; then
       cat "$D/herdr-agent-registration"
@@ -2818,7 +2822,10 @@ case "${1:-} ${2:-}" in
   'pane process-info')
     # A retained registration with a shell-only pane models an exited agent
     # whose Herdr status authority still belongs to its previous session.
-    if [ -f "$D/herdr-agent-registration" ]; then
+    if [ -f "$D/herdr-screen" ]; then
+      printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[{"pid":4243,"name":"codex","argv":["codex"],"cmdline":"codex"}]}}}\n' \
+        "$(cat "$D/herdr-pane")"
+    elif [ -f "$D/herdr-agent-registration" ]; then
       printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[]}}}\n' \
         "$(cat "$D/herdr-pane")"
     else
@@ -2939,6 +2946,37 @@ herdr_case_or_skip() {  # <name> <id> [session] [surviving-pane]
   add_herdr_ship_task "$HERDR_CASE_DIR" "$2" "${3:-fmlab}" "${4:-%7}"
   make_herdr_stub "$HERDR_CASE_DIR"
   return 0
+}
+
+test_herdr_relaunch_refuses_codex_hook_dialogs_without_input() {
+  local dir id=rl-codex-hooks view name out rc
+  herdr_case_or_skip codex-hook-dialogs "$id" || return 0
+  dir=$HERDR_CASE_DIR
+  awk '{sub(/^harness=claude$/, "harness=codex"); print}' "$dir/home/state/$id.meta" > "$dir/codex-meta"
+  mv "$dir/codex-meta" "$dir/home/state/$id.meta"
+  rm "$dir/fake/herdr-stopped"
+  printf '%s\n' '{"result":{"agent":{"agent":"codex","agent_status":"idle"}}}' > "$dir/fake/herdr-agent-registration"
+  for view in picker browser; do
+    case "$view" in
+      picker) name='Codex hook review picker' ;;
+      browser) name='Codex hook browser' ;;
+    esac
+    cp "$ROOT/tests/fixtures/codex-0.172.0-hooks/$view.txt" "$dir/fake/herdr-screen"
+    : > "$dir/fake/herdr-log"
+    out=$(run_control "$dir" "$id" relaunch --note 'preserve any hidden draft'); rc=$?
+    expect_code 1 "$rc" "guarded relaunch must refuse at the Codex $view: $out"
+    assert_contains "$out" "blocked on a prompt: $name" "the refusal must name the Codex dialog"
+    assert_contains "$out" 'Resolve the dialog in Codex' "the refusal must leave the decision with the operator"
+    # shellcheck disable=SC2016 # $1 expands in the child shell, not this test shell.
+    out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+      bash -c '. "$1/bin/fm-backend.sh"; fm_backend_send_text_submit herdr fmlab:%7 "sample text" 2 0 0' \
+      _ "$ROOT" 2>&1); rc=$?
+    expect_code 1 "$rc" "a shared submit must also refuse at the Codex $view: $out"
+    assert_contains "$out" "blocked on a prompt: $name" "the submit preflight must name the dialog"
+    assert_no_regex '^pane send([ -]|$)' "$dir/fake/herdr-log" "no input may reach the blocked pane"
+    [ ! -e "$dir/fake/launched-command" ] || fail 'the replacement agent must not launch'
+  done
+  pass 'fm-control relaunch and shared submit: the Codex picker and hook browser both stop before any input'
 }
 
 test_herdr_relaunch_resumes_only_the_registered_pi_session() {
@@ -3380,6 +3418,7 @@ test_tmux_refuses_a_window_missing_from_its_session
 test_tmux_refuses_a_session_that_cannot_be_found
 test_tmux_refuses_when_the_server_is_gone
 test_reclaim_refuses_an_unreadable_endpoint
+test_herdr_relaunch_refuses_codex_hook_dialogs_without_input
 test_herdr_relaunch_resumes_only_the_registered_pi_session
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server
 test_herdr_exit_reports_already_stopped_when_the_pane_outlived_its_server
