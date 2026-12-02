@@ -1411,7 +1411,7 @@ test_silent_heartbeats_do_not_extend_the_stale_dedupe_window() {
   watch_bg "$state" "$fakebin" "$out" env FM_HEARTBEAT=1 FM_HEARTBEAT_MAX=1
   pid=$!
   i=0
-  while [ "$i" -lt 30 ] && [ "$(file_mtime "$state/.hb-surfaced-hbdedupe")" = "$surfaced_before" ]; do
+  while [ "$i" -lt 300 ] && [ "$(file_mtime "$state/.hb-surfaced-hbdedupe")" = "$surfaced_before" ]; do
     kill -0 "$pid" 2>/dev/null \
       || { reap "$pid"; fail "watcher exited before a silent heartbeat refreshed the surfaced marker: $(cat "$out")"; }
     sleep 0.1

@@ -124,7 +124,7 @@ _hb_surfaced_path() {
 # this marker instead of the surfaced one. One marker per task, normalized the
 # same way as .hb-surfaced-.
 _hb_delivered_path() {  # <task>
-  printf '%s/.hb-delivered-%s' "$STATE" "$(printf '%s' "$1" | tr ':/.' '___')"
+  status_heartbeat_delivered_marker_path "$STATE" "$1"
 }
 
 # The byte offset in <task>'s status log that the heartbeat backstop has already
