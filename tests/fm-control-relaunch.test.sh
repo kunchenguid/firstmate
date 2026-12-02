@@ -3191,22 +3191,33 @@ test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it() {
 }
 
 test_relaunch_reports_held_backlog_item() {
-  local dir out rc=0 show
+  local dir out rc show reason variant
   command -v tasks-axi >/dev/null 2>&1 && fm_tasks_axi_compatible || return 0
-  dir=$(new_case held-relaunch rlheld)
-  add_ship_task "$dir" rlheld claude
-  seed_backlog "$dir" rlheld in_flight
-  tasks-axi hold rlheld --reason "waiting for supplier" --kind external --file "$dir/home/data/backlog.md" >/dev/null
+  # configuration.md requires an empty hold reason to appear as unknown.
+  # Exercise the real tasks-axi serialization, which emits an empty TOON string.
+  for variant in supplied empty; do
+    reason='waiting for supplier'
+    [ "$variant" != empty ] || reason=
+    rc=0
+    dir=$(new_case "held-relaunch-$variant" rlheld)
+    add_ship_task "$dir" rlheld claude
+    seed_backlog "$dir" rlheld in_flight
+    tasks-axi hold rlheld --reason "waiting for supplier" --kind external --file "$dir/home/data/backlog.md" >/dev/null
+    if [ -z "$reason" ]; then
+      sed 's/(hold: waiting for supplier)/(hold: )/' "$dir/home/data/backlog.md" > "$dir/backlog-empty.md"
+      mv "$dir/backlog-empty.md" "$dir/home/data/backlog.md"
+    fi
 
-  out=$(run_control "$dir" rlheld relaunch --note "resume work") || rc=$?
-  printf 'held relaunch output: %s\n' "$out"
-  expect_code 1 "$rc" "a held item must refuse relaunch"
-  assert_contains "$out" "held" "the refusal should identify the hold"
-  assert_contains "$out" "external" "the refusal should identify the hold kind"
-  assert_contains "$out" "waiting for supplier" "the refusal should identify the hold reason"
-  assert_contains "$out" "fm-tasks-axi.sh unhold rlheld" "the refusal should name the unhold command"
-  show=$(tasks-axi show rlheld --file "$dir/home/data/backlog.md")
-  assert_contains "$show" "held: yes" "the refusal must preserve the hold"
+    out=$(run_control "$dir" rlheld relaunch --note "resume work") || rc=$?
+    printf 'held relaunch output: %s\n' "$out"
+    expect_code 1 "$rc" "a held item must refuse relaunch"
+    assert_contains "$out" "held" "the refusal should identify the hold"
+    assert_contains "$out" "external" "the refusal should identify the hold kind"
+    assert_contains "$out" "reason: ${reason:-unknown})" "the refusal should identify the hold reason or report unknown"
+    assert_contains "$out" "fm-tasks-axi.sh unhold rlheld" "the refusal should name the unhold command"
+    show=$(tasks-axi show rlheld --file "$dir/home/data/backlog.md")
+    assert_contains "$show" "held: yes" "the refusal must preserve the hold"
+  done
   pass "relaunch explains a held backlog item without clearing it"
 }
 

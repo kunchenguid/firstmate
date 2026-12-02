@@ -471,7 +471,10 @@ fm_backlog_row_probe() {  # <data-dir> <id>
       hold_reason=$(printf '%s\n' "$out" | fm_hold_reason_decode_stream toon | sed -n 's/^  hold_reason: *//p' | head -1)
       ;;
   esac
-  FM_BACKLOG_ROW_HOLD_REASON=$hold_reason
+  case "$hold_reason" in
+    '""') FM_BACKLOG_ROW_HOLD_REASON= ;;
+    *) FM_BACKLOG_ROW_HOLD_REASON=$hold_reason ;;
+  esac
   hold_kind=$(printf '%s\n' "$out" | sed -n 's/^  hold_kind: *//p' | head -1)
   if [ -z "$state" ]; then
     FM_BACKLOG_ROW_ERROR="tasks-axi show $id returned no state"
