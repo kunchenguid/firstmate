@@ -165,19 +165,21 @@ test_wrapper_writes_through_to_home() {
   pass "fm-tasks-axi.sh writes, holds, archives, and reads relative body files through to the home from the code root"
 }
 
-# The split layout with the code root carrying the REAL tracked .tasks.toml
-# (not a fixture copy) and no code-root backlog link, so anything written under
-# the code root's data/ is a leak. Lifecycle transitions (what spawn and
-# teardown call) and a direct write that names the home's backlog with --file
-# from the code root as its working directory must leave that data/ empty: the
-# tracked config used to pin the archive to a cwd-relative data/done-archive.md,
-# which sent the archive of a foreign --file backlog into the code root.
+# The split layout with the code root carrying the REAL committed .tasks.toml
+# (read from HEAD, so an operator's local edit cannot leak in) and no code-root
+# backlog link, so anything written under the code root's data/ is a leak.
+# Lifecycle transitions (what spawn and teardown call) and a direct write that
+# names the home's backlog with --file from the code root as its working
+# directory must leave that data/ empty: the tracked config used to pin the
+# archive to a cwd-relative data/done-archive.md, which sent the archive of a
+# foreign --file backlog into the code root.
 test_transitions_never_write_code_root_data() {
   local dir home status
   dir="$TMP_ROOT/transition-leak"
   home="$dir/home"
   mkdir -p "$dir/code/data" "$home/data" "$home/state" "$home/config"
-  cp "$ROOT/.tasks.toml" "$dir/code/.tasks.toml"
+  git -C "$ROOT" show HEAD:.tasks.toml > "$dir/code/.tasks.toml" \
+    || fail "could not read the committed .tasks.toml"
   printf 'backend = "markdown"\n\n[markdown]\npath = "data/backlog.md"\ndone_keep = 1\n' > "$home/.tasks.toml"
   empty_backlog "$home/data/backlog.md"
   wrapper_from_code "$dir" add tl-1 "first" >/dev/null || fail "add tl-1 failed"
