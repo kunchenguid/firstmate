@@ -1672,14 +1672,15 @@ fm_backend_worktree_path() {  # <backend> <worktree-id>
   esac
 }
 
-# fm_backend_busy_state: native busy/idle/unknown for Herdr, Rex, T3 Code, and
-# Tern; backends without a native primitive report unknown. Recorded-task consumers
-# use fm-busy-lib.sh's shared classifier, which owns native-state precedence
-# and harness fallbacks. Delivery-only callers own their separate guards.
+# fm_backend_busy_state: native busy/idle/unknown for Herdr, Rex, T3 Code,
+# Tern, and hc; backends without a native primitive report unknown.
+# Recorded-task consumers use fm-busy-lib.sh's shared classifier, which owns
+# native-state precedence and harness fallbacks. Delivery-only callers own
+# their separate guards.
 # tern reads Tern's native agent list through `tern ctl` when a desktop window
 # answers (an agent waiting on input reads `blocked`) and reports unknown when
-# none does; every consumer here tests only for the exact word `busy`.
-fm_backend_busy_state() {  # <backend> <target>
+# none does.
+fm_backend_busy_state() {  # <backend> <target> [hc expected-label]
   local backend=$1
   shift
   fm_backend_source "$backend" || { printf 'unknown'; return 0; }

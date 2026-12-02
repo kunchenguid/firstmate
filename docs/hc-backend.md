@@ -129,7 +129,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Submit with confirmation | `hc send --wait`; see submit safety under Limits |
 | Named key | `hc keys` |
 | Current path | `hc get`, the foreground process's `cwd` |
-| Busy state | `hc get`, native `status.state` (`working` is busy) |
+| Busy state | `hc get`, native OSC 7501 status for the live, matching terminal when no Firstmate busy-state record exists |
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
 
