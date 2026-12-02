@@ -20,6 +20,7 @@
 # Every table must have that column: a table
 # without it holds rows nobody dated, so each such table is named on stderr
 # and the report is an input error, as is a report with no table or no row.
+# Tables inside a blockquote are unsupported and not read.
 #
 #   --column <name>       timestamp column (default checked_at)
 #   --max-age <duration>  oldest acceptable age (default 2h): a whole number of
@@ -226,7 +227,7 @@ while i < len(lines):
     if fence is None and opener:
         fence = opener.group(1)
     elif fence is not None:
-        if re.fullmatch(re.escape(fence[0]) + "{%d,}" % len(fence), line.strip()):
+        if re.fullmatch(" {0,3}" + re.escape(fence[0]) + "{%d,}[ \\t]*" % len(fence), line):
             fence = None
     elif "|" in line and i + 1 < len(lines) and is_separator(lines[i + 1]):
         header = [normalize(c) for c in cells(line)]

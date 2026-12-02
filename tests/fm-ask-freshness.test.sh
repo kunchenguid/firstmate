@@ -350,6 +350,32 @@ test_inline_code_does_not_open_a_fence() {
   pass "a line of inline code does not open a fence"
 }
 
+# A fence line indented 4 spaces does not close an open fence, so the real
+# closer is not read as an opener that hides a later stale table.
+test_an_indented_fence_line_does_not_close_a_fence() {
+  local report out rc=0
+  report="$TMP_ROOT/indented-closer.md"
+  {
+    printf '%s\n' '| item | checked_at |'
+    printf '%s\n' '| --- | --- |'
+    printf '%s\n' '| a | 2026-11-13T11:30Z |'
+    printf '%s\n' ''
+    printf '%s\n' '```text'
+    printf '%s\n' 'Example:'
+    printf '%s\n' '    ```'
+    printf '%s\n' 'x'
+    printf '%s\n' '```'
+    printf '%s\n' ''
+    printf '%s\n' '| item | checked_at |'
+    printf '%s\n' '| --- | --- |'
+    printf '%s\n' '| b | 2026-11-13T02:00Z |'
+  } > "$report"
+  out=$(run_gate "$report") || rc=$?
+  expect_code 1 "$rc" "an indented fence line must not hide the stale table"$'\n'"$out"
+  assert_contains "$out" "line 13: STALE" "the table after the real closer must be checked"
+  pass "a fence line indented 4 spaces does not close a fence"
+}
+
 # A closing HTML tag right after a table ends its body, as an opening tag does.
 test_a_closing_html_tag_ends_the_table_body() {
   local report out rc=0
@@ -384,4 +410,5 @@ fm_test_run test_fresh_rows_pass_and_every_row_is_printed_with_its_age \
   test_a_piped_line_that_looks_like_a_block_is_still_a_row \
   test_a_table_inside_a_fence_is_not_a_triage_table \
   test_inline_code_does_not_open_a_fence \
+  test_an_indented_fence_line_does_not_close_a_fence \
   test_a_closing_html_tag_ends_the_table_body
