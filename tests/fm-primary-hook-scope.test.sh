@@ -137,6 +137,15 @@ if (process.env.MODE === "primary" && (!hooks || Object.keys(hooks).length === 0
 if (process.env.MODE === "worker" && (!hooks || Object.keys(hooks).length !== 0)) {
   throw new Error(`task worker plugin returned hooks: ${Object.keys(hooks ?? {}).join(",")}`);
 }
+let registrations = 0;
+mod.default.setup({
+  location: { project: { directory: process.env.WORKTREE } },
+  event: { subscribe: async () => { registrations += 1; return []; } },
+  tool: { hook: () => { registrations += 1; } },
+});
+if (registrations !== 0) {
+  throw new Error(`task worker plugin setup made ${registrations} registrations`);
+}
 JS
         )
       else
@@ -153,6 +162,15 @@ const hooks = await mod[process.env.EXPORT_NAME]({
 });
 if (!hooks || Object.keys(hooks).length === 0) {
   throw new Error("unmarked primary plugin registered no hooks");
+}
+let registrations = 0;
+mod.default.setup({
+  location: { project: { directory: process.env.WORKTREE } },
+  event: { subscribe: async () => { registrations += 1; return []; } },
+  tool: { hook: () => { registrations += 1; } },
+});
+if (registrations === 0) {
+  throw new Error("unmarked primary plugin setup registered no handlers");
 }
 JS
         )

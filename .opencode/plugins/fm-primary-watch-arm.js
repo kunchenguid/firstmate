@@ -596,6 +596,7 @@ export default {
   id: "fm.primary.watch-arm",
   server: FmPrimaryWatchArm,
   setup(ctx) {
+    if (process.env.FM_TASK_ID) return;
     installWatchArm(ctx);
   },
 };

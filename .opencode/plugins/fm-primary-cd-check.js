@@ -87,6 +87,7 @@ export default {
   id: "fm.primary.cd-check",
   server: FmPrimaryCdCheck,
   setup(ctx) {
+    if (process.env.FM_TASK_ID) return;
     installCdCheck(ctx);
   },
 };

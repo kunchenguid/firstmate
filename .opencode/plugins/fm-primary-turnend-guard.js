@@ -136,6 +136,7 @@ export default {
   id: "fm.primary.turnend-guard",
   server: FmPrimaryTurnendGuard,
   setup(ctx) {
+    if (process.env.FM_TASK_ID) return;
     installTurnendGuard(ctx);
   },
 };

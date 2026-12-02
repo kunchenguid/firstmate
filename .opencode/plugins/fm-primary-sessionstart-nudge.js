@@ -88,6 +88,7 @@ export default {
   id: "fm.primary.sessionstart-nudge",
   server: FmPrimarySessionstartNudge,
   setup(ctx) {
+    if (process.env.FM_TASK_ID) return;
     installSessionstartNudge(ctx);
   },
 };
