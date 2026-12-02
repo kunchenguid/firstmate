@@ -13,11 +13,6 @@
 # live watcher process means per supervision model. The status fields here retain
 # the beacon-age details used in their messages.
 
-# shellcheck source=bin/fm-wake-lib.sh
-if ! command -v fm_poll_derived_grace >/dev/null 2>&1; then
-  . "${BASH_SOURCE[0]%/*}/fm-wake-lib.sh"
-fi
-
 # Portable mtime; Linux stat lacks -f, macOS stat lacks -c.
 fm_sup_stat_mtime() {
   if [ "$(uname)" = Darwin ]; then
@@ -53,7 +48,7 @@ fm_sup_stat_mtime() {
 # the arm that replaces a stalled cycle).
 # Always returns 0; callers read the vars, or use fm_supervision_unhealthy below.
 fm_supervision_status() {
-  local state=$1 grace=${2:-$(fm_beacon_grace)} meta source check id beat m age
+  local state=$1 grace=${2:-} meta source check id beat m age
   FM_SUP_IN_FLIGHT=0
   FM_SUP_NEEDED=false
   FM_SUP_WATCHER_FRESH=false
@@ -91,6 +86,15 @@ fm_supervision_status() {
   if [ -e "$beat" ]; then
     m=$(fm_sup_stat_mtime "$beat")
     if [ -n "$m" ]; then
+      if [ -z "$grace" ]; then
+        grace=$(
+          if ! command -v fm_beacon_grace >/dev/null 2>&1; then
+            # shellcheck source=bin/fm-wake-lib.sh
+            . "${BASH_SOURCE[0]%/*}/fm-wake-lib.sh"
+          fi
+          fm_beacon_grace
+        )
+      fi
       age=$(( $(date +%s) - m ))
       FM_SUP_BEACON_DESC="${age}s ago"
       [ "$age" -lt "$grace" ] && FM_SUP_WATCHER_FRESH=true

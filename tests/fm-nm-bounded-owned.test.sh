@@ -12,7 +12,7 @@ else
 fi
 
 test_owned_queries_remain_cancellable() {
-  local mechanism operation dir owner i child mismatch status
+  local mechanism operation dir owner i child mismatch status expected
   for mechanism in "${QUERY_MECHANISMS[@]}"; do
     for operation in status resolver; do
       dir="$TMP_ROOT/$mechanism-$operation"
@@ -24,12 +24,15 @@ test_owned_queries_remain_cancellable() {
       cat > "$dir/fakebin/no-mistakes" <<'SCRIPT'
 #!/usr/bin/env bash
 sleep 30 &
+printf '<%s>\n' "$@" > "$FM_HOME/query-args"
 printf '%s\n' "$$" "$!" > "$FM_HOME/query-pids"
 wait
 SCRIPT
       chmod +x "$dir/fakebin/no-mistakes"
+      expected=$'<axi>\n<status>'
       if [ "$operation" = resolver ]; then
         printf '%s\n' "$dir/fakebin/no-mistakes" > "$dir/config/nm-home-resolver"
+        expected="<$dir>"
       fi
       set -m
       FM_HOME="$dir" PATH="$dir/fakebin:$PATH" bash -c '
@@ -57,6 +60,8 @@ SCRIPT
       mismatch=
       if [ ! -s "$dir/query-pids" ]; then
         mismatch="$mechanism $operation never started: $(cat "$dir/out")"
+      elif [ "$(cat "$dir/query-args")" != "$expected" ]; then
+        mismatch="$mechanism $operation received unexpected query arguments"
       fi
       kill -TERM -- "-$owner" 2>/dev/null || true
       wait "$owner" 2>/dev/null || true
@@ -105,6 +110,7 @@ test_query_timeouts_are_isolated() {
     fi
     cat > "$dir/query" <<'SCRIPT'
 #!/usr/bin/env bash
+trap '' TERM
 sleep 30 &
 printf '%s\n' "$$" "$!" > "$FM_HOME/query-pids"
 wait
@@ -126,11 +132,13 @@ SCRIPT
       fm_nm_bounded "$FM_HOME" 1 "$FM_HOME/query"
       rc=$?
       printf "timeout=%s\n" "$rc"
+      fm_nm_bounded "$FM_HOME" 2 bash -c "exit 137"
+      printf "query=%s\n" "$?"
       fm_nm_bounded "$FM_HOME" 2 printf next-query
     ' _ "$ROOT" "$mechanism")
     rc=$?
     elapsed=$((SECONDS - started))
-    [ "$rc" -eq 0 ] && [ "$result" = $'timeout=124\nnext-query' ] \
+    [ "$rc" -eq 0 ] && [ "$result" = $'timeout=124\nquery=137\nnext-query' ] \
       || fail "$mechanism timeout aborted its caller or lost the failure: $result ($rc)"
     [ "$elapsed" -lt 5 ] || fail "$mechanism query retained stdout after its bound: ${elapsed}s"
     while read -r child; do

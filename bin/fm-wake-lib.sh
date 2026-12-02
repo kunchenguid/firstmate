@@ -222,7 +222,7 @@ fm_poll_derived_grace() (
     poll=${FM_POLL:-15}
   fi
   case "$poll" in ''|*[!0-9]*) poll=15 ;; esac
-  derived=$((poll + margin))
+  derived=$((10#$poll + margin))
   [ "$derived" -ge 300 ] || derived=300
   printf '%s\n' "$derived"
 )
@@ -236,9 +236,15 @@ fm_poll_derived_grace() (
 fm_watcher_stall_bound() (
   local poll=${1:-} grace
   fm_watch_settings_load
-  poll=${poll:-${FM_POLL:-15}}
-  grace=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-$(fm_poll_derived_grace "$poll")}}
-  printf '%s\n' "${FM_WATCHER_STALL_BOUND:-$((grace * 3))}"
+  if [ -n "${FM_WATCHER_STALL_BOUND:-}" ]; then
+    printf '%s\n' "$FM_WATCHER_STALL_BOUND"
+    return
+  fi
+  grace=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-}}
+  case "$grace" in
+    ''|*[!0-9]*) grace=$(fm_poll_derived_grace "${poll:-${FM_POLL:-15}}") ;;
+  esac
+  printf '%s\n' "$((10#$grace * 3))"
 )
 
 # fm_beacon_grace
@@ -296,8 +302,8 @@ fm_watch_beacon_tick() {
 # by descendant activity. Outside a watcher, it does nothing so no library
 # invents liveness.
 fm_watch_beacon_progress() {
-  [ -n "${FM_WATCH_BEACON_PATH:-}" ] || return 0
-  if [ -n "${FM_WATCHER_PID:-}" ] && { [ "${BASHPID:-$$}" != "$FM_WATCHER_PID" ] || [ "$BASH_SUBSHELL" -ne 0 ]; }; then
+  [ -n "${FM_WATCH_BEACON_PATH:-}" ] && [ -n "${FM_WATCHER_PID:-}" ] || return 0
+  if [ "${BASHPID:-$$}" != "$FM_WATCHER_PID" ] || [ "$BASH_SUBSHELL" -ne 0 ]; then
     if [ -n "${FM_WATCH_PROGRESS_PATH:-}" ]; then
       fm_watch_beacon_tick "$FM_WATCH_PROGRESS_PATH"
     fi

@@ -358,7 +358,6 @@ test_working_long_cycle_raises_no_alarm_and_accepts_a_successor() {
   case "$(run_guard "$dir" 4)" in
     *"WATCHER DOWN"*) fail "a working cycle raised the watcher-down banner" ;;
   esac
-  pass "the pull guard stays silent while a live watcher works through a long sweep"
 
   env FM_HOME="$home" FM_GUARD_GRACE=4 FM_ARM_ATTACH_POLL=0.1 \
     FM_ARM_CONFIRM_TIMEOUT=5 "$WATCH_ARM" > "$arm_out" 2>&1 &
@@ -373,7 +372,7 @@ test_working_long_cycle_raises_no_alarm_and_accepts_a_successor() {
   stop_pid "$arm_pid"
   grep -qF "watcher: attached pid=$SEED_PID" "$arm_out" \
     || fail "a successor could not attach to the working cycle: $(cat "$arm_out")"
-  pass "a successor attaches to a working cycle instead of refusing or replacing it"
+  pass "a working cycle keeps the guard quiet and accepts an attachment"
   stop_pid "$SEED_PID"
 }
 
@@ -408,7 +407,6 @@ test_stalled_holder_is_evicted_only_past_the_hard_bound() {
   case "$out" in
     *"replaced stalled pid"*) fail "a holder inside the hard bound was replaced: $out" ;;
   esac
-  pass "an explicit FM_WATCHER_STALL_BOUND keeps a merely slow holder in place"
 
   # Past a 5s hard bound the same holder must be evicted and replaced.
   backdate_beacon "$home" 30
@@ -431,7 +429,7 @@ test_stalled_holder_is_evicted_only_past_the_hard_bound() {
     || fail "a beacon past the explicit hard bound was not evicted: $(cat "$dir/evict.out")"
   kill -0 "$holder" 2>/dev/null \
     && fail "the stalled holder outlived the eviction"
-  pass "a genuinely stalled holder is still evicted and replaced past the hard bound"
+  pass "the explicit stall bound protects a slow holder and permits eviction past the bound"
 }
 
 test_explicit_grace_overrides_the_derived_default() {
@@ -473,7 +471,7 @@ test_home_configured_poll_governs_readers() {
   local dir home out
   dir=$(make_home configured-poll)
   home=$(case_home "$dir")
-  printf '%s\n' 'export FM_POLL=600' > "$home/config/watch.env"
+  printf '%s\n' 'export FM_POLL=0600' > "$home/config/watch.env"
   start_stalled_holder "$home"
   backdate_beacon "$home" 320
   out=$(FM_POLL=15 run_guard_derived "$dir")
@@ -486,7 +484,7 @@ test_home_configured_poll_governs_readers() {
     [ "$FM_POLL" = 15 ]
   ' _ "$ROOT/bin/fm-wake-lib.sh")
   assert_equals $'660\n1980\n300' "$out" "home poll, stall bound, and explicit poll argument"
-  printf '%s\n' 'export FM_GUARD_GRACE=1200' >> "$home/config/watch.env"
+  printf '%s\n' 'export FM_GUARD_GRACE=01200' >> "$home/config/watch.env"
   backdate_beacon "$home" 700
   out=$(FM_GUARD_GRACE=300 run_guard_derived "$dir")
   [ -z "$out" ] || fail "configured grace did not override the reader environment: $out"
@@ -494,8 +492,9 @@ test_home_configured_poll_governs_readers() {
     . "$1"
     fm_beacon_grace
     fm_watcher_stall_bound
+    FM_WATCHER_STALE_GRACE=0800 fm_watcher_stall_bound
   ' _ "$ROOT/bin/fm-wake-lib.sh")
-  assert_equals $'1200\n3600' "$out" "configured grace and stall bound"
+  assert_equals $'01200\n3600\n2400' "$out" "configured grace and stall bound"
   printf '%s\n' 'export FM_POLL=600' 'export FM_GUARD_GRACE=60' > "$home/config/watch.env"
   backdate_beacon "$home" 100
   out=$(run_guard_derived "$dir")
@@ -560,6 +559,11 @@ test_standalone_supervision_uses_derived_grace() {
     fm_supervision_unhealthy "$2"
   ' _ "$ROOT/bin/fm-supervision-lib.sh" "$home/state" \
     || fail "standalone supervision did not distinguish the 360s and 300s grace windows"
+  FM_HOME="$dir/unused-home" FM_STATE_OVERRIDE="$dir/unused-home/state" bash -c '
+    . "$1"
+    [ ! -e "$FM_HOME" ]
+  ' _ "$ROOT/bin/fm-supervision-lib.sh" \
+    || fail "sourcing supervision predicates initialized watcher state"
   pass "standalone supervision predicates share the poll-derived grace"
 }
 
@@ -575,6 +579,7 @@ test_progress_refresh_is_throttled_and_inert_outside_a_watcher() {
     unset SECONDS
     SECONDS=100
     FM_WATCH_BEACON_PATH=$beat
+    FM_WATCHER_PID=$$
     fm_watch_beacon_progress || exit 1
     [ -e "$beat" ] || exit 2
     touch -t 200001010000 "$beat"
@@ -589,15 +594,14 @@ test_progress_refresh_is_throttled_and_inert_outside_a_watcher() {
     || fail "progress refresh did not touch the beacon or did not throttle the repeat"
   [ "$(age_of_beacon "$beat")" -le 1 ] \
     || fail "a fresh progress tick left the beacon older than 1s"
-  pass "a progress tick refreshes the watcher beacon and throttles tight loops"
 
   fm_touch_epoch "$(( $(date +%s) - 20 ))" "$beat"
   bash -c '
     set -u
     . "$1"
     beat=$2
-    # A stale beacon must stay stale when no watcher owns this process.
-    unset FM_WATCH_BEACON_PATH
+    FM_WATCH_BEACON_PATH=$beat
+    unset FM_WATCHER_PID
     before=$(fm_path_age "$beat")
     [ "$before" -ge 20 ] || exit 2
     fm_watch_beacon_progress || exit 3
@@ -605,7 +609,7 @@ test_progress_refresh_is_throttled_and_inert_outside_a_watcher() {
     exit 0
   ' _ "$ROOT/bin/fm-wake-lib.sh" "$beat" \
     || fail "progress refresh was not inert outside a watcher"
-  pass "progress refresh is inert outside a watcher, so no library invents liveness"
+  pass "unowned progress stays inert and watcher progress is throttled"
 }
 
 test_crew_classification_refreshes_progress() {
@@ -782,6 +786,51 @@ EOF
   pass "signal scan progress keeps only a running watcher healthy"
 }
 
+test_signal_scan_capture_failure_stops_the_watcher() {
+  local dir home scan pid i rc mktemp_path
+  mktemp_path=$(type -P mktemp)
+  for scan in 1 2; do
+    dir=$(make_home "failed-scan-$scan")
+    home=$(case_home "$dir")
+    mkdir -p "$dir/fakebin"
+    cat > "$dir/fakebin/mktemp" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *'/.fm-capture-output.'*)
+    count=$(cat "$FM_HOME/capture-attempts" 2>/dev/null || printf 0)
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$FM_HOME/capture-attempts"
+    [ "$count" -ne "$FAIL_CAPTURE_ATTEMPT" ] || exit 1
+    ;;
+esac
+exec "$REAL_MKTEMP" "$@"
+EOF
+    chmod +x "$dir/fakebin/mktemp"
+    printf 'needs-decision: review fixture\n' > "$home/state/task.status"
+    fm_test_track_watcher_state "$home/state"
+    FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_HEARTBEAT=999999 \
+      FAIL_CAPTURE_ATTEMPT="$scan" REAL_MKTEMP="$mktemp_path" PATH="$dir/fakebin:$PATH" \
+      "$WATCH" > "$dir/watch.out" 2>&1 &
+    pid=$!
+    i=0
+    while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if [ "$i" -ge 100 ]; then
+      stop_pid "$pid"
+      fail "watcher kept running after signal scan $scan failed: $(cat "$dir/watch.out")"
+    fi
+    rc=0
+    wait "$pid" || rc=$?
+    [ "$rc" -eq 1 ] && [ "$(cat "$home/capture-attempts")" = "$scan" ] \
+      && grep -q '^watcher: FAILED - scan_signals ' "$dir/watch.out" \
+      && [ ! -e "$home/state/.watch.lock" ] \
+      || fail "watcher did not report signal scan $scan failure and release its lock: $(cat "$dir/watch.out")"
+  done
+  pass "failure of either signal scan is reported and releases the watcher lock"
+}
+
 test_explicit_heartbeat_cadence_still_governs() {
   local dir home out i slow_home slow_pid
   dir=$(make_home heartbeat-override)
@@ -832,5 +881,5 @@ fm_test_run \
   test_child_process_updates_progress_marker_not_beacon \
   test_frozen_watcher_during_display_sweep_trips_guard \
   test_signal_scan_progress_requires_a_running_watcher \
+  test_signal_scan_capture_failure_stops_the_watcher \
   test_explicit_heartbeat_cadence_still_governs
-printf 'ok - all watcher beacon progress tests passed\n'

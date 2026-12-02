@@ -28,34 +28,56 @@
 # so the query's own timeout still kills only its descendants and returns 124;
 # one expired read never aborts the sweep's remaining tasks.
 fm_nm_bounded() (  # <dir> <timeout_secs> <command> <args...>
-  local dir=$1 timeout_secs=$2 have_timeout=none runner pending=0 rc
+  local dir=$1 timeout_secs=$2 have_timeout=none runner= pending=0 rc=0 status_file=
   shift 2
   if command -v timeout >/dev/null 2>&1; then have_timeout=timeout
   elif command -v gtimeout >/dev/null 2>&1; then have_timeout=gtimeout
   elif command -v perl >/dev/null 2>&1; then have_timeout=perl
   fi
   [ "$have_timeout" != none ] || return 1
+  cd "$dir" || return 1
   trap 'pending=129' HUP
   trap 'pending=130' INT
   trap 'pending=143' TERM
+  trap '
+    if [ -n "$runner" ]; then
+      kill -KILL -- "-$runner" 2>/dev/null || true
+      wait "$runner" 2>/dev/null || true
+    fi
+    [ -z "$status_file" ] || rm -f -- "$status_file"
+  ' EXIT
+  if [ "$have_timeout" != perl ]; then
+    status_file=$(mktemp "${TMPDIR:-/tmp}/fm-nm-query.XXXXXX") || exit 1
+  fi
+  [ "$pending" -eq 0 ] || exit "$pending"
   set -m
   (
     set +m
-    cd "$dir" || exit 1
     case "$have_timeout" in
-      timeout|gtimeout) exec "$have_timeout" -k 1 "$timeout_secs" "$@" ;;
+      timeout|gtimeout)
+        exec "$have_timeout" -k 1 "$timeout_secs" bash -c '
+          status_file=$1
+          shift
+          trap : TERM
+          command_rc=0
+          "$@" || command_rc=$?
+          [ "$command_rc" -ne 137 ] || printf "%s\n" "$command_rc" > "$status_file"
+          exit "$command_rc"
+        ' _ "$status_file" "$@"
+        ;;
       perl) exec perl -e 'my $t = shift; my $pid = fork; die "fork failed" unless defined $pid; if (!$pid) { exec @ARGV } local $SIG{ALRM} = sub { kill "KILL", $pid; waitpid $pid, 0; exit 124 }; alarm $t; waitpid $pid, 0; exit(($? & 127) ? 128 + ($? & 127) : $? >> 8)' "$timeout_secs" "$@" ;;
     esac
   ) <&0 &
   runner=$!
   set +m
-  trap 'kill -KILL -- "-$runner" 2>/dev/null || true; wait "$runner" 2>/dev/null || true' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   [ "$pending" -eq 0 ] || exit "$pending"
-  wait "$runner"
-  rc=$?
+  wait "$runner" 2>/dev/null || rc=$?
+  if [ "$rc" -eq 137 ] && [ -n "$status_file" ] && [ ! -s "$status_file" ]; then
+    rc=124
+  fi
   exit "$rc"
 )
 
