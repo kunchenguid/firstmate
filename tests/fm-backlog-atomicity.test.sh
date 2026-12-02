@@ -997,6 +997,58 @@ SH
   pass "dispatch refuses held rows before creating resources"
 }
 
+test_away_dispatch_reports_held_rows_at_both_preflights() {
+  local timing kind case_dir home id real out rc show remedy
+  real=$(command -v tasks-axi)
+  for timing in early late; do
+    for kind in external captain; do
+      id="away-held-$timing-$kind"
+      case_dir=$(make_home "$id" "$id")
+      home=$(home_of "$case_dir")
+      add_item "$case_dir" "$id"
+      FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 2 >/dev/null \
+        || fail "away entry failed"
+      if [ "$timing" = early ]; then
+        tasks-axi hold "$id" --reason "waiting for approval" --kind "$kind" \
+          --file "$(backlog_of "$case_dir")" >/dev/null || fail "could not hold the item"
+      else
+        cat > "$case_dir/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = show ] && [ "\${2:-}" = "$id" ]; then
+  if [ -f "$case_dir/first-show" ]; then
+    "$real" hold "$id" --reason "waiting for approval" --kind "$kind" \\
+      --file "$(backlog_of "$case_dir")" >/dev/null || exit 1
+  else
+    : > "$case_dir/first-show"
+  fi
+fi
+exec "$real" "\$@"
+SH
+        chmod +x "$case_dir/fakebin/tasks-axi"
+      fi
+
+      rc=0
+      out=$(FM_SUPERVISION_ACTOR=branch run_ship_spawn "$case_dir" "$id") || rc=$?
+      [ "$rc" -eq 1 ] || fail "away dispatch accepted a held item: $out"
+      assert_contains "$out" "queued unblocked work" "away dispatch lost its queued-only restriction"
+      assert_contains "$out" "is held in state queued yes no" "away dispatch omitted the held state"
+      assert_contains "$out" "kind: $kind, reason: waiting for approval" "away dispatch omitted hold details"
+      remedy="bin/fm-tasks-axi.sh unhold $id"
+      if [ "$kind" = captain ]; then
+        remedy="bin/fm-captain-hold.sh answer $id --decision-file <path> --release"
+        assert_not_contains "$out" "fm-tasks-axi.sh unhold" "a captain hold suggested an unguarded release"
+      fi
+      assert_contains "$out" "$remedy" "away dispatch omitted the safe release action"
+      show=$(tasks-axi show "$id" --file "$(backlog_of "$case_dir")") || fail "the item disappeared"
+      assert_contains "$show" "held: yes" "away dispatch cleared the hold"
+      assert_contains "$show" "state: queued" "away dispatch changed the item state"
+      assert_absent "$home/state/$id.meta" "away dispatch published a held task"
+      assert_absent "$case_dir/fakebin/.spawn-window" "away dispatch created an endpoint for a held task"
+    done
+  done
+  pass "away dispatch explains and preserves holds at both preflights"
+}
+
 test_dispatch_refuses_a_blocked_row_before_creating_resources() {
   local case_dir id blocker out rc=0
   id=atomic-dispatch-blocked-b16
@@ -3121,6 +3173,7 @@ test_a_leftover_markdown_symlink_does_not_brick_a_beads_home
 test_completion_omits_the_file_for_a_beads_done
 test_dispatch_refuses_a_pending_authoritative_close
 test_dispatch_refuses_a_held_row_before_creating_resources
+test_away_dispatch_reports_held_rows_at_both_preflights
 test_dispatch_refuses_a_blocked_row_before_creating_resources
 test_dispatch_refuses_a_held_in_flight_row_before_relaunch
 test_dispatch_reads_the_row_from_the_backlog_root
