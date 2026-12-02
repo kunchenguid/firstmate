@@ -432,6 +432,7 @@ test_captain_hold_hung_read_is_bounded() {
   printf '#!/bin/sh\nexec sleep 30\n' > "$fake/fm-tasks-axi.sh"
   chmod +x "$fake/fm-tasks-axi.sh"
   SCRIPT_DIR=$fake
+  # shellcheck disable=SC2034 # Read by the sourced watcher.
   CAPTAIN_HOLD_DUE_READ_TIMEOUT_SECS=1
   start=$SECONDS
   captain_hold_due_tick 1794614400
