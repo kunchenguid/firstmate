@@ -211,12 +211,12 @@
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock. A live holder whose beacon is stale
-# past the grace (FM_WATCHER_STALE_GRACE, default max(300, FM_POLL+60)) is
-# refused with "lock held by live pid ... but heartbeat is stale"; one stale past
-# the hard bound FM_WATCHER_STALL_BOUND (default 3x that grace) is instead
+# past the grace is refused with "lock held by live pid ... but heartbeat is
+# stale"; one at or past the hard bound FM_WATCHER_STALL_BOUND is instead
 # evicted with TERM after its recorded identity is re-verified, and this arm
 # starts in its place, printing "watcher: replaced stalled pid <N> (...)". A
 # holder that survives TERM keeps the refusal and the nonzero exit.
+# Grace and stall-bound settings: docs/turnend-guard.md "Guard grace and the poll cadence".
 # Once per poll the watcher also checks that its home (when it existed at
 # start), its state directory, and its own bin directory still exist; when one
 # is gone it logs "watcher: exiting - <what> no longer exists: <path>" to stderr
@@ -350,18 +350,8 @@ fi
 
 fm_watch_settings_load
 POLL=${FM_POLL:-15}                   # seconds between cycles
-# Beacon checkpoint cadence and grace rationale: docs/turnend-guard.md
-# "Guard grace and the poll cadence". The liveness beacon (BEAT, assigned
-# before the poll loop) is touched at the top of every cycle, again at
-# rate-limited step boundaries through watcher_checkpoint, and from inside a
-# cycle's spawned children through fm_watch_beacon_progress
-# (bin/fm-wake-lib.sh), so its age tracks progress rather than whole-cycle
-# length: a deep pending-reply backlog, a long check sweep, or a blocked child
-# keeps it fresh while the watcher is demonstrably working, and a cycle that
-# genuinely stops progressing - the state this beacon exists to catch - ages
-# exactly as it did before. docs/turnend-guard.md "Cycle progress keeps the
-# beacon fresh" owns the child half of the contract. Recompute the library
-# default now that the configured POLL is known.
+# See docs/turnend-guard.md "Guard grace and the poll cadence" for the grace
+# rationale and "Cycle progress keeps the beacon fresh" for child reporting.
 WATCHER_STALE_GRACE=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-$(fm_poll_derived_grace "$POLL")}}
 # Hard bound on a live holder's beacon age. Under it a re-arm refuses and asks
 # for inspection (the grace above); at or past it the re-arm evicts the holder
@@ -378,9 +368,8 @@ watcher_beat_touch() {
   touch "$STATE/.last-watcher-beat"
   WATCHER_BEAT_AT=$SECONDS
 }
-# Called synchronously at step boundaries: a stuck step cannot refresh liveness.
-# Short cycles keep their cycle-top-only beacon writes. A command substitution
-# may touch without updating the parent's clock, causing one harmless extra touch.
+# This clock tracks synchronous checkpoints. Child progress refreshes leave it
+# unchanged so they cannot postpone the next checkpoint.
 watcher_checkpoint() {
   [ $((SECONDS - WATCHER_BEAT_AT)) -ge "$WATCHER_CHECKPOINT_SECS" ] || return 0
   watcher_beat_touch

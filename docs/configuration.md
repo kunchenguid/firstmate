@@ -1279,7 +1279,7 @@ Only explicit keys with valid source `[at=<epoch>]` timestamps can be aged.
 Repeats start at that interval, double after each repeat, and cap at `FM_OPEN_DECISION_BACKOFF_MAX_SECS`, which defaults to `14400` seconds.
 Both settings must be canonical positive integers of at most nine digits, with the cap at least the threshold.
 Invalid settings stop the watcher with an error when the flag is present.
-Pass them in the watcher's environment, or export them in `config/watch.env`, which every watcher launch loads (see [Relay (.env)](#relay-env)).
+Pass them in the watcher's environment or set them in [home-local watcher tuning](#relay-env).
 The flag is home-local and is not inherited by secondmate homes.
 `bin/fm-watch.sh`'s `open_decision_reminder_tick` owns the per-key schedule, which persists across watcher restarts.
 
@@ -2867,8 +2867,9 @@ The dashboard owns account creation, identity linking, bot installation, and tok
 
 The locked session-start bootstrap step turns the token into local generated state.
 It writes `state/x-watch.check.sh`, a byte-static identity shim for `bin/fm-x-poll.sh`, and `config/x-mode.env`, which exports `FM_CHECK_INTERVAL=30` for watcher processes in that home.
-Independent home-local watcher overrides belong in `config/watch.env` as exported shell assignments; `bin/fm-watch-arm.sh` and direct `bin/fm-watch.sh` launches load it before `config/x-mode.env`, so Relay retains its required cadence and bootstrap never removes non-Relay tuning.
-This includes the Codex checkpoint route and the away-mode daemon.
+Keep independent home-local watcher tuning in `config/watch.env` as exported shell assignments so Relay bootstrap can add or remove its own settings without removing yours.
+Both `bin/fm-watch-arm.sh` and direct `bin/fm-watch.sh` launches load `config/watch.env` before `config/x-mode.env`, so Relay's generated check cadence takes precedence.
+Direct launches include the Codex checkpoint route and the away-mode daemon.
 
 The watcher accepts the shim only when its bytes match the expected generated content, then invokes the trusted repository poll script directly instead of executing state-file source.
 This section owns the Relay cadence contract:
@@ -2882,12 +2883,14 @@ The active primary-harness supervision protocol owns how that sourced cadence re
 **Apply cadence changes**
 
 Because `bin/fm-watch.sh` reads `FM_CHECK_INTERVAL` only at process start, a cadence transition - opt-in while a watcher is already running, or opt-out - is applied by restarting the home-scoped watcher through the emitted harness protocol; bootstrap deliberately never restarts the watcher itself.
-While a legacy daemon flag is active the daemon owns the watcher, and the watcher it starts is a direct `bin/fm-watch.sh` launch, so that one-shot watcher loads `config/watch.env` and `config/x-mode.env` (above) like any other; on Pi the away-posture record alone leaves the ordinary Relay watcher cadence active, and full daemon-backed Relay handling remains a deferred follow-up.
+While a legacy daemon flag is active, the daemon owns watcher launches.
+On Pi the away-posture record alone leaves the ordinary Relay watcher cadence active.
+Full daemon-backed Relay handling remains deferred.
 
 When the token is removed or empty, the next locked session-start bootstrap step removes those artifacts.
 Steady-state off is silent and writes nothing.
 
-Relay remains additive to non-Relay lifecycle behavior: homes without the generated artifacts keep the default watcher cadence and do not run the Relay poll.
+Homes without the generated artifacts keep their configured non-Relay cadence and skip the Relay poll.
 Its request handling remains in Relay-specific `bin/` scripts and the `fmx-respond` skill, while the watcher owns authenticated dispatch from the generated local identity shim.
 
 **Poll and deduplicate mentions**
@@ -3761,7 +3764,7 @@ FMX_FOLLOWUP_MAX_AGE_SECS=604800   # local window for posting Relay completion f
 FMX_FOLLOWUP_MAX_COUNT=3   # local cap on Relay completion follow-ups per linked mention
 FM_PF_RETRY_BACKOFF_SECS=900   # seconds before the next attempt after a retryable promised-public-reply delivery error
 FM_LOCK_STALE_AFTER=2   # grace seconds for missing or nonnumeric lock-owner PIDs (minimum 2s); dead numeric PIDs, and live ones whose start time (or, for the watch lock, process identity) no longer matches the holder's recorded value, have no age grace
-FM_GUARD_GRACE=         # beacon freshness threshold for every liveness reader: guard verdicts, arm health checks, turn-end guards, the supervision host and its hand-back, the inbox, and the away-return report; unset means the poll-derived grace (docs/turnend-guard.md "Guard grace and the poll cadence")
+FM_GUARD_GRACE=         # beacon freshness threshold; see docs/turnend-guard.md "Guard grace and the poll cadence"
 FM_CLAUDE_AUTOARM_ATTEMPTS=2   # bounded Stop-owned arm attempts per Claude auto-arm cycle; accepted values are 1, 2, or 3
 FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=300   # minimum seconds between StopFailure-driven exit-2 continuations; nonnegative integers accepted, invalid or empty values use 300; pacing mechanics: bin/fm-claude-stop-autoarm.sh header
 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=800   # milliseconds the --claude turn-end guard waits for watcher health, an open Stop auto-arm generation claim, or a fresh epoch before deciding recovery ownership or failure progression
@@ -3780,7 +3783,7 @@ FM_WATCH_REARM_RETRY_LIMIT=5   # Pi/OpenCode adapter launch-failure retries befo
 FM_WATCH_CYCLE_LOG_MAX_BYTES=262144   # size cap for the arm-owned watcher lifecycle ledger
 FM_WATCH_CYCLE_LOG_KEEP_LINES=1000   # newest complete lifecycle rows considered when the ledger is capped
 FM_WATCH_EXTENSION_LOG_KEEP_LINES=0   # opt-in Pi extension diagnostic log (state/.watch-extension.log); unset, empty, non-numeric, zero, or negative disables logging, a positive value keeps that many newest rows; logging never changes supervision behavior
-FM_WATCHER_STALE_GRACE=300   # defaults to FM_GUARD_GRACE if set, else the poll-derived grace (docs/turnend-guard.md "Guard grace and the poll cadence"); seconds before a fresh arm refuses a live holder's stale beacon (attached arms: FM_WATCHER_STALL_BOUND)
+FM_WATCHER_STALE_GRACE=       # optional staleness threshold for a watcher trying to claim the lock; see docs/turnend-guard.md "Guard grace and the poll cadence"
 FM_WATCHER_STALL_BOUND=       # live-holder stall bound; default and arm/re-arm behavior: docs/turnend-guard.md "Guard grace and the poll cadence"
 FM_WATCHER_CHECKPOINT_SECS=30   # minimum seconds between the watcher's own mid-cycle checkpoint touches, so a cycle shorter than this checkpoints only at its top; relayed child progress refreshes separately (docs/turnend-guard.md "Guard grace and the poll cadence")
 FM_SIGNAL_GRACE=30      # seconds to coalesce nearby status and turn-end signals into one wake

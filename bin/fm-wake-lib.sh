@@ -259,24 +259,10 @@ fm_beacon_grace() (
   printf '%s\n' "${FM_GUARD_GRACE:-$(fm_poll_derived_grace "${FM_POLL:-15}")}"
 )
 
-# fm_watch_beacon_tick <beat-path>
-# Throttled, fork-free refresh of the watcher liveness beacon, for the sweeps a
-# single supervision cycle runs between its one top-of-cycle touch.
-# bin/fm-watch.sh touches the beacon at the top of each cycle, and one cycle's own
-# work can run far longer than the guard grace on a large home: the per-record
-# pending-reply sweep, the per-window stale loop, the per-status heartbeat scan,
-# and the per-check sweep each shell out per unit, so a home with a deep
-# pending-reply backlog ran a single cycle past 590s with the beacon untouched
-# while the watcher was genuinely working (docs/turnend-guard.md "Cycle progress
-# keeps the beacon fresh"). A reader that had no progress signal called that a
-# dead supervisor and refused its own replacement.
-# Anything walking a per-record, per-window, or per-check list inside the cycle
-# calls this between units, so the beacon age tracks real progress instead of
-# whole-cycle length, while a genuinely wedged watcher - the one this beacon
-# exists to catch - stops making progress and its beacon ages exactly as before.
-# The throttle reads $SECONDS, a bash builtin, so a call costs no fork; the
-# interval only bounds how often a tight loop rewrites the file. A forked
-# subshell inherits the last tick, so it never re-touches ahead of the schedule.
+# fm_watch_beacon_tick <marker-path>
+# Fork-free marker refresh for progress reports. The one-second throttle uses
+# Bash's $SECONDS so a tight sweep can report without forking for the clock.
+# See docs/turnend-guard.md "Cycle progress keeps the beacon fresh".
 _FM_BEACON_TICK_AT=
 fm_watch_beacon_tick() {
   local beat=$1
