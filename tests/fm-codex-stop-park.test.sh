@@ -682,6 +682,59 @@ test_resume_reregistration_refuses_unsafe_states() {
   pass "resume re-registration refuses a live foreign owner, an unsupported release, a latched fallback, a non-TUI session, another session's Stop, and a lock taken elsewhere"
 }
 
+# Two sessions resume against a stale lock. B holds the lock's acquisition
+# claim while it takes the lock and registers; A's resume arrives meanwhile.
+# A must not decide or publish until B releases the claim, and then must see
+# B's live lock and leave B's registration intact. Before the claim was held
+# here, A published its own anchor at once and B's park later failed
+# registered() and exited without supervision.
+test_competing_resume_waits_for_the_lock_claim() {
+  local home out foreign
+  "$FAKE_CODEX" -c 'exec sleep 60' &
+  foreign=$!
+  sleep 0.2
+  kill -0 "$foreign" 2>/dev/null || fail "fixture: the foreign codex did not start"
+  home=$(make_home resume-competing opted-in)
+  out=$(under_codex "$home" "$STALE_PARK"'
+    sed -n 2p "$FM_HOME/state/.codex-park-session" > "$FM_HOME/anchor-before"
+    bash -c ". \"\$1/fm-wake-lib.sh\"
+      fm_lock_try_acquire \"\$2/.lock.acquire\" || exit 1
+      until [ -e \"\$2/go\" ]; do sleep 0.05; done
+      printf \"%s\n\" \"\$3\" > \"\$2/.lock\"
+      printf \"sess-other\n%s\n\" \"\$3\" > \"\$2/.codex-park-session\"
+      fm_lock_release \"\$2/.lock.acquire\"" _ "$(dirname "$PARK")" "$FM_HOME/state" "$FOREIGN" &
+    other=$!
+    i=0
+    until [ -s "$FM_HOME/state/.lock.acquire/pid" ]; do
+      i=$((i + 1)); [ "$i" -lt 100 ] || { echo "claim never held"; break; }
+      sleep 0.05
+    done
+    ( '"$RESUME"' ) > "$FM_HOME/resume.out" 2>&1 &
+    resume=$!
+    sleep 1
+    cp "$FM_HOME/state/.codex-park-session" "$FM_HOME/registration-during-claim"
+    : > "$FM_HOME/state/go"
+    wait "$other"; echo "other=$?"
+    wait "$resume"
+    cat "$FM_HOME/resume.out"
+    "$PARK" --capable; echo "capable=$?"
+  ' FOREIGN="$foreign" FM_FAKE_CODEX_OUTPUT='codex-cli 0.173.0' 2>&1)
+  kill "$foreign" 2>/dev/null
+  wait "$foreign" 2>/dev/null
+  assert_not_contains "$out" "claim never held" "fixture: the competing session must hold the claim: $out"
+  assert_contains "$out" "other=0" "fixture: the competing session must register: $out"
+  assert_contains "$out" "session-start=0" "the delayed resume's session start must still run: $out"
+  assert_equals "$(cat "$home/anchor-before")" "$(sed -n 2p "$home/registration-during-claim")" \
+    "the delayed resume must not publish while another session holds the lock claim"
+  assert_equals "sess-other" "$(sed -n 1p "$home/state/.codex-park-session")" \
+    "the winning session's registration must survive the delayed resume"
+  assert_equals "$foreign" "$(sed -n 2p "$home/state/.codex-park-session")" \
+    "the winning session's registration must keep its lock anchor"
+  assert_contains "$out" "capable=1" "the delayed resume must not become capable: $out"
+  assert_absent "$home/state/.lock.acquire" "the delayed resume must release the lock claim"
+  pass "a delayed resume waits for the lock claim and leaves the winning session's registration intact"
+}
+
 test_unconfigured_home_keeps_the_foreground_checkpoint
 test_version_gate_selects_supported_numeric_releases
 test_single_flight_claim_admits_one_park
@@ -695,5 +748,6 @@ test_settle_idle_with_an_empty_queue_records_idle
 test_repeated_arm_failure_latches_fallback
 test_resumed_session_reregisters_under_its_replacement_process
 test_resume_reregistration_refuses_unsafe_states
+test_competing_resume_waits_for_the_lock_claim
 test_watcher_exits_when_its_park_owner_is_gone
 test_host_quiet_boundary_retains_the_watcher

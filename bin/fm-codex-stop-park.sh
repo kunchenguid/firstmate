@@ -211,17 +211,22 @@ if [ "$MODE" = --session-start ]; then
   # Bind the session to the lock its digest took or, when this open only
   # nudged, to this harness's own lock anchor: the requested manual digest then
   # takes the lock under that same anchor. A live foreign owner is never bound.
-  anchor=
-  if [ -n "${FM_CODEX_PARK_SESSION:-}" ]; then
+  # The check and the publish hold the lock's acquisition claim, as
+  # bin/fm-lock.sh does, so a session that takes the lock meanwhile cannot
+  # have its registration replaced by this delayed resume.
+  if [ -n "${FM_CODEX_PARK_SESSION:-}" ] \
+    && fm_lock_acquire_wait "$STATE/.lock.acquire" --refuse-unreapable; then
+    anchor=
     if fm_session_lock_owned_by_self "$STATE"; then
       anchor=$(cat "$STATE/.lock")
     elif ! fm_session_lock_foreign_owner_live "$STATE"; then
       anchor=$(fm_session_lock_anchor_pid) || anchor=
     fi
-  fi
-  if [ -n "$anchor" ]; then
-    printf '%s\n%s\n' "$SESSION" "$anchor" > "$SESSION_FILE.tmp.$$" \
-      && mv -f "$SESSION_FILE.tmp.$$" "$SESSION_FILE"
+    if [ -n "$anchor" ]; then
+      printf '%s\n%s\n' "$SESSION" "$anchor" > "$SESSION_FILE.tmp.$$" \
+        && mv -f "$SESSION_FILE.tmp.$$" "$SESSION_FILE"
+    fi
+    fm_lock_release "$STATE/.lock.acquire"
   fi
   exit "$rc"
 fi
