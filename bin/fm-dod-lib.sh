@@ -1081,18 +1081,22 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # mean depending on a JSON parser, which this path deliberately does not do.
 fm_dod_nm_attestation_head() {  # <body>
   local body=$1 marker='<!-- no-mistakes-pipeline-attestation:v1 '
-  local line slice='' collecting=0 closed=0
+  local line slice='' collecting=0 closed=0 scan
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
+    scan=$line
     if [ "$collecting" = 0 ]; then
       case "$line" in
-        *"$marker"*) collecting=1 ;;
+        *"$marker"*)
+          collecting=1
+          scan=${line#*"$marker"}
+          ;;
         *) continue ;;
       esac
     fi
     slice="$slice$line
 "
-    case "$line" in
+    case "$scan" in
       *' -->'*) closed=1; break ;;
     esac
   done <<EOF
