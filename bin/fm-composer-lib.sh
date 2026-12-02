@@ -2261,7 +2261,9 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
 
     # Codex hook browser event list, including the compact table header.
     /^[ \t]*Hooks[ \t\r]*$/ { browser = 1 }
-    browser == 1 && /^[ \t]*Lifecycle hooks from config and( enabled plugins\.)?[ \t\r]*$/ { browser = 2 }
+    browser == 1 && /^[ \t]*Lifecycle hooks from config and enabled plugins\.[ \t\r]*$/ { browser = 2 }
+    browser == 1 && /^[ \t]*Lifecycle hooks from config and[ \t\r]*$/ { browser = 5 }
+    browser == 5 && /^[ \t]*enabled plugins\.[ \t\r]*$/ { browser = 2 }
     browser == 2 && /^[ \t]*Event[ \t]+(Installed[ \t]+Active([ \t]+Review)?[ \t]+Description|Active\/Installed)[ \t\r]*$/ { browser = 3 }
     browser == 3 && /^[ \t]*› [[:alpha:]][[:alnum:]]*[ \t]+[0-9]/ { browser = 4 }
 
