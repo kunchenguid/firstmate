@@ -99,9 +99,11 @@
 # Consent includes retaining the update if checks on the new head later fail.
 # With that opt-in, any merge method may update the branch.
 # A pipeline-managed no-mistakes lane refuses the update before touching the
-# branch: its body can attest only the head the pipeline pushed, and a forge-side
-# update moves the head without re-stamping it, so only a fresh
-# "git push no-mistakes" on the new head can make that lane ready again. A
+# branch: its body can attest only the head the pipeline pushed, and neither a
+# forge-side update nor a fresh pipeline push of the unchanged head clears
+# BEHIND, because neither advances the head past the base. That lane clears it by
+# bringing the base into its branch in the worker copy and pushing the resulting
+# head through the pipeline, which re-stamps the body and keeps it bound. A
 # pr=manual lane writes its own body and remains allowed to update.
 # A supplied --expected-head remains pinned through the update: the source
 # branch may advance under explicit consent, but merging that new head needs
@@ -1291,7 +1293,7 @@ EOF
 
 github_update_behind_branch() {
   if fm_pr_nm_attestation_applies "$META"; then
-    printf 'error: refusing to update the source branch of %s: this no-mistakes lane is ready only while the pipeline attestation in its pull request body names its head, and a branch update moves the head through the forge so the body can never attest the new head; run "git push no-mistakes" on the new head instead\n' "$URL" >&2
+    printf 'error: refusing to update the source branch of %s: this no-mistakes lane is ready only while the pipeline attestation in its pull request body names its head, and a branch update moves the head through the forge so the body can never attest the new head; clear BEHIND by bringing the base into this branch in the worker copy and pushing that head through the pipeline, which re-stamps the body and keeps it bound, instead of updating the branch\n' "$URL" >&2
     return 1
   fi
   local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status
@@ -1873,7 +1875,7 @@ case "$PROVIDER" in
     refuse_github_queue_while_away || exit 2
     if [ "$FM_PR_GITHUB_BEHIND" = true ]; then
       if [ "$UPDATE_BRANCH" != true ]; then
-        echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging)" >&2
+        echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging), and a pipeline-managed no-mistakes lane has no such exit: clear BEHIND instead by bringing the base into its branch in the worker copy and pushing that head through the pipeline, which re-stamps the body" >&2
         exit 1
       fi
       github_update_behind_branch || exit 1
