@@ -60,7 +60,10 @@
 #   fm_project_env_load <config> <project> <project-dir>
 #                                               resolve into FM_PROJECT_ENV (empty when
 #                                               undeclared); 1 with a diagnostic on failure
-#   fm_project_env_export                       export every loaded entry here
+#   fm_project_env_export                       export every loaded entry here and
+#                                               unset fm_project_env_cleared_names
+#   fm_project_env_cleared_names                print the GitHub token names a loaded
+#                                               declaration clears (see below)
 #   fm_project_env_task_project <state> <task-id>
 #                                               print the project path recorded in
 #                                               state/<task-id>.meta; nothing for a task
@@ -319,10 +322,34 @@ fm_project_env_load() {  # <config> <project> <project-dir>
   fi
 }
 
+# gh reads its account from GH_TOKEN before GITHUB_TOKEN (GH_ENTERPRISE_TOKEN
+# before GITHUB_ENTERPRISE_TOKEN on an enterprise host), so a declaration that
+# sets any of these names owns them all: wherever it is applied, the token names
+# it does not set are cleared, or an ambient one would still select the
+# machine's default account. Prints those names, nothing when the loaded
+# entries set none.
+fm_project_env_cleared_names() {
+  local kv name declared=0 cleared=()
+  for name in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; do
+    for kv in ${FM_PROJECT_ENV[@]+"${FM_PROJECT_ENV[@]}"}; do
+      if [ "${kv%%=*}" = "$name" ]; then
+        declared=1
+        continue 2
+      fi
+    done
+    cleared+=("$name")
+  done
+  [ "$declared" -eq 1 ] || return 0
+  printf '%s\n' "${cleared[@]}"
+}
+
 fm_project_env_export() {
-  local kv
+  local kv name
   for kv in ${FM_PROJECT_ENV[@]+"${FM_PROJECT_ENV[@]}"}; do
     export "${kv?}"
+  done
+  for name in $(fm_project_env_cleared_names); do
+    unset "$name"
   done
 }
 

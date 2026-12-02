@@ -2144,6 +2144,7 @@ GIT_COMMITTER_EMAIL=bot@example.com
 Prefer `from gh-account`, `from direnv`, or `from dotenv` over writing a token as a literal value, so the declaration holds no secret of its own.
 Reading the project's `.envrc` or `.env` is opt-in per variable: only a name the declaration lists is read, and `from direnv` runs the project's `.envrc` exactly as `direnv` would, so it needs `direnv allow` in the project clone first.
 Entries resolve in file order with the earlier ones already set, so a literal `GH_CONFIG_DIR` line selects the `gh` store a later `from gh-account` line reads.
+A declaration that sets any of `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, or `GITHUB_ENTERPRISE_TOKEN` owns all four: wherever it applies, the ones it does not set are cleared, so an ambient `GH_TOKEN`, which `gh` prefers, cannot override a declared `GITHUB_TOKEN`.
 [`bin/fm-project-env-lib.sh`](../bin/fm-project-env-lib.sh)'s header owns the exact grammar, including the names a declaration may not set, such as `PATH`, `HOME`, and every `FM_*` or `GIT_CONFIG*` name.
 Check a declaration after editing it with `bin/fm-project-env.sh resolve <project>`, which resolves every entry and prints the names and sources, never a value.
 
@@ -2151,12 +2152,13 @@ Check a declaration after editing it with `bin/fm-project-env.sh resolve <projec
 
 - Every ship and scout worker for the project, fresh or relaunched, starts with the declared variables, so its own `git push`, `gh`, and `gh-axi` use the project's account and its commits carry the declared identity.
 - Firstmate's own forge operations for the project's tasks read and act with it: PR registration and its merge watch (`bin/fm-pr-check.sh`), the merge (`bin/fm-pr-merge.sh`), the landed-work read during cleanup (`bin/fm-teardown.sh`), and the contributions observer (`bin/fm-contributions.sh`).
-  The observer stores the project's name, never a value, in each contribution record, so it keeps reading a pull request with the project's account after the task is cleaned up.
+  The observer stores the project's name and clone path, never a value, in each contribution record, so it keeps reading a pull request with the project's account after the task is cleaned up, even for a clone outside `projects/`.
+  Its lookup counts against the observer's poll budget; one the budget cuts short leaves the records untouched, like any other read the budget refuses.
 - `bin/fm-project-env.sh exec-task <task-id> -- <command>` runs any other command for that task's project, such as `bin/fm-pr-state.sh`, the same way.
 
 The shared no-mistakes daemon serves every project from one machine-wide environment and takes no per-repository or per-run environment, so it cannot open a PR or watch CI with a project's account.
 A `no-mistakes` ship for a project with a declaration and no `forge=` binding must therefore be registered [`pr=manual`](#pr-text-selection-dataprojectsmd-pr-token): no-mistakes still validates and pushes the branch, and the worker, which runs with the project environment, opens the PR and watches its checks itself.
-A spawn refuses such a ship when the project is not registered `pr=manual`.
+A spawn refuses such a ship, and `bin/fm-promote.sh --mode no-mistakes` refuses such a promotion, when the project is not registered `pr=manual`.
 The pipeline's push uses the daemon's own git transport, so the project's `origin` must be one that transport can push to, for example through an SSH host alias; `direct-PR` ships, where the worker pushes itself, have no such limit.
 
 ### Failures and secrecy

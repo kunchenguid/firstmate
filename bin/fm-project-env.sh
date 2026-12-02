@@ -11,7 +11,8 @@
 #       cannot be resolved. This is the dry run an operator uses after editing
 #       a declaration.
 #   fm-project-env.sh exports <project> [--project-dir <dir>]
-#       Print one POSIX `export NAME='value'` line per resolved entry, for
+#       Print one POSIX `export NAME='value'` line per resolved entry, then one
+#       `unset NAME` line per GitHub token name the declaration clears, for
 #       `eval` in the shell that runs a worker. It refuses when stdout is a
 #       terminal, so a value is never displayed; bin/fm-spawn.sh captures it
 #       in the worker's launch command and evaluates it there.
@@ -36,7 +37,7 @@ PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 # shellcheck source=bin/fm-project-env-lib.sh
 . "$SCRIPT_DIR/fm-project-env-lib.sh"
 
-usage() { sed -n '7,26s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+usage() { sed -n '7,27s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 
 [ "$#" -ge 1 ] || usage
 cmd=$1
@@ -80,6 +81,9 @@ case "$cmd" in
       name=${kv%%=*}
       value=${kv#*=}
       printf "export %s='%s'\n" "$name" "${value//\'/\'\\\'\'}"
+    done
+    for name in $(fm_project_env_cleared_names); do
+      printf 'unset %s\n' "$name"
     done
     ;;
   *) usage ;;

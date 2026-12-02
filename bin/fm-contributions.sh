@@ -36,7 +36,7 @@
 # task and records[]. Each record contains url, kind, checked_at, error,
 # observation, verdict, seen event tokens, pending events, notified tokens,
 # unanswered threads, retired provenance once retired, and the owning project's
-# name once known.
+# name and clone path once known.
 # observation is one coherent forge read (a PR head is rechecked after fetching
 # checks/reviews). Checks are normalized by name, id, started_at, status and
 # conclusion; projection picks the newest attempt per distinct name. The last
@@ -132,12 +132,15 @@
 # ack removes only the named pending token.
 # Each URL is read under the project environment (bin/fm-project-env-lib.sh) of
 # its first owning task whose meta still names a project. Enrollment and every
-# observation record that project's name (never a value) as the record's
-# project, so after teardown removes the meta the URL is still read under the
-# recorded project's environment, with $FM_HOME/projects/<project> as its
-# directory. One that does not resolve records the URL as unobserved rather
-# than reading with the default account; a URL with no project anywhere reads
-# with the ambient account.
+# observation record that project's name and clone path (never a value) as the
+# record's project and project_dir, so after teardown removes the meta the URL
+# is still read under the recorded project's environment, with its recorded
+# clone as the directory .envrc and .env entries read. The lookup runs inside
+# the remaining poll budget: one the budget cuts short is budget refusal and
+# leaves the URL's records untouched, like any other read the budget refuses.
+# One that does not resolve records the URL as unobserved rather than reading
+# with the default account; a URL with no project anywhere reads with the
+# ambient account.
 # A crash after enqueue can duplicate a wake but cannot consume the pending signal.
 #
 # Re-raising unanswered review threads is opt-in. Unless
@@ -186,7 +189,6 @@ FM_HOME="${FM_HOME:-$FM_ROOT}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
-PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 case "$CONFIG" in /*) ;; *) CONFIG="$(pwd -P)/$CONFIG" ;; esac
 export FM_HOME FM_STATE_OVERRIDE="$STATE"
 # shellcheck source=bin/fm-pr-lib.sh
@@ -398,10 +400,10 @@ forge() {
       return "$FORGE_BOUND_RC"
     fi
     rc=0
-    # The owning task's project environment (observe) is exported only into
+    # The owning task's project environment (observe) is evaluated only into
     # this read's own subshell, never onto a command line.
     (
-      fm_project_env_export
+      eval "$OBSERVE_EXPORTS"
       fm_run_timed "$remaining" env GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 gh "$@"
     ) > "$out" 2> "$forge_err" || rc=$?
     if [ "$rc" -eq 0 ]; then
@@ -449,38 +451,61 @@ wait_forges() { # background forge pids from one independent read wave
 
 # The first owning task whose durable meta still names a project selects that
 # project's environment (bin/fm-project-env-lib.sh) for every read of the URL;
-# without one, the first owner's record naming a project does. OBSERVE_PROJECT
-# keeps the name for the records this poll writes.
+# without one, the first owner's record naming a project and its clone does.
+# OBSERVE_PROJECT and OBSERVE_PROJECT_DIR keep both for the records this poll
+# writes. The lookup can run the project's .envrc or gh, so it is bounded by the
+# remaining budget, and its values pass back only through a pipe into
+# OBSERVE_EXPORTS, an unexported variable each read evaluates in its subshell.
+# Returns 1 when the declaration does not resolve, 2 when the budget ran out.
 observe_project_env() { # canonical URL, owning task...
-  local url=$1 task project
+  local url=$1 task project rc=0 remaining
   shift
-  FM_PROJECT_ENV=()
+  OBSERVE_EXPORTS=
   OBSERVE_PROJECT=
+  OBSERVE_PROJECT_DIR=
   for task in "$@"; do
     fm_pr_task_id_valid "$task" || continue
-    project=$(fm_project_env_task_project "$STATE" "$task")
-    [ -n "$project" ] || continue
-    OBSERVE_PROJECT=$(basename "$project")
-    fm_project_env_load "$CONFIG" "$OBSERVE_PROJECT" "$project"
-    return
+    OBSERVE_PROJECT_DIR=$(fm_project_env_task_project "$STATE" "$task")
+    [ -z "$OBSERVE_PROJECT_DIR" ] || break
   done
-  OBSERVE_PROJECT=$(jq -nr --arg url "$url" --slurpfile saved "$TMP/saved.json" '
-    [$ARGS.positional[] as $task | $saved[0][] | select(.task == $task) | .records[]
-      | select(.url == $url) | .project | strings] | first // ""' --args "$@")
-  [ -n "$OBSERVE_PROJECT" ] || return 0
-  fm_project_env_load "$CONFIG" "$OBSERVE_PROJECT" "$PROJECTS/$OBSERVE_PROJECT"
+  if [ -z "$OBSERVE_PROJECT_DIR" ]; then
+    OBSERVE_PROJECT_DIR=$(jq -nr --arg url "$url" --slurpfile saved "$TMP/saved.json" '
+      [$ARGS.positional[] as $task | $saved[0][] | select(.task == $task) | .records[]
+        | select(.url == $url) | .project_dir | strings] | first // ""' --args "$@")
+  fi
+  [ -n "$OBSERVE_PROJECT_DIR" ] || return 0
+  OBSERVE_PROJECT=$(basename "$OBSERVE_PROJECT_DIR")
+  remaining=$((DEADLINE - $(date +%s)))
+  if [ "$remaining" -le 0 ]; then
+    project=
+  else
+    project=$(fm_run_timed "$remaining" env FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-project-env.sh" exports "$OBSERVE_PROJECT" --project-dir "$OBSERVE_PROJECT_DIR" 2>/dev/null) || rc=$?
+  fi
+  if [ "$remaining" -le 0 ] || fm_timed_out "$rc"; then
+    BUDGET_EXHAUSTED=1
+    : > "$TMP/budget-exhausted"
+    return 2
+  fi
+  [ "$rc" -eq 0 ] || return 1
+  OBSERVE_EXPORTS=$project
 }
 
 observe() { # canonical GitHub URL, owning task... -> normalized JSON
-  local url=$1 part number kind endpoint head after label
+  local url=$1 part number kind endpoint head after label rc
   shift
+  OBSERVE_EXPORTS=
   OBSERVE_PROJECT=
+  OBSERVE_PROJECT_DIR=
   case "$url" in https://github.com/*) ;; *) return 1 ;; esac
   part=${url#https://github.com/}; number=${part##*/}; part=${part%/*}; kind=${part##*/}; part=${part%/*}
   case "$kind" in pull) endpoint="repos/$part/pulls/$number" ;; issues) endpoint="repos/$part/issues/$number" ;; *) return 1 ;; esac
   rm -f -- "$TMP/budget-exhausted" "$TMP/forge-unavailable" "$TMP/why"
   BUDGET_EXHAUSTED=0
-  observe_project_env "$url" "$@" 2>/dev/null \
+  rc=0
+  observe_project_env "$url" "$@" || rc=$?
+  [ "$rc" -ne 2 ] || return 1
+  [ "$rc" -eq 0 ] \
     || unobserved "the owning project's environment did not resolve (bin/fm-project-env.sh resolve)" || return 1
   FORGE_ERR="$TMP/core.err" forge api "$endpoint" > "$TMP/core.json" || return 1
   jq -e '(.state == "open" or .state == "closed") and (.user.login | type == "string")' "$TMP/core.json" >/dev/null \
@@ -757,7 +782,7 @@ poll() {
         // {url:$url,kind:$kind,checked_at:null,observation:null,verdict:null,seen:[],pending:[],notified:[]}' > "$old"
       if [ "$observed" -eq 0 ]; then
         jq_lib -n --arg now "$NOW" --argjson epoch "$EPOCH" --argjson reply_age "$REPLY_AGE" --argjson track "$TRACK_THREADS" \
-          --arg project "$OBSERVE_PROJECT" --slurpfile old "$old" --slurpfile observation "$TMP/observation.json" '
+          --arg project "$OBSERVE_PROJECT" --arg project_dir "$OBSERVE_PROJECT_DIR" --slurpfile old "$old" --slurpfile observation "$TMP/observation.json" '
           $old[0] as $old | $observation[0] as $o
           | ($o.events + (if $o.ready == true and $old.observation.ready != true and (any($o.events[]; .type == "ready-for-pr") | not) then
               [{token:("ready-for-pr:" + $now),type:"ready-for-pr",source:$old.url,head:null,body:"filed issue reached ready-for-pr"}]
@@ -779,11 +804,12 @@ poll() {
           | if has("notified") then .notified |= map(select((startswith("unanswered:") | not) or IN($held[]))) else . end
           | if $track then .threads = [$tracked[] | if .key | IN($due_keys[]) then .raised = $now else . end]
             else del(.threads) end
-          | if $project != "" then .project = $project else . end' > "$TMP/row.json"
+          | if $project != "" then .project = $project | .project_dir = $project_dir else . end' > "$TMP/row.json"
       else
         error="forge observation unavailable: $why"
-        jq --arg now "$NOW" --arg error "$error" --arg project "$OBSERVE_PROJECT" \
-          '.checked_at=$now | .error=$error | if $project != "" then .project = $project else . end' "$old" > "$TMP/row.json"
+        jq --arg now "$NOW" --arg error "$error" --arg project "$OBSERVE_PROJECT" --arg project_dir "$OBSERVE_PROJECT_DIR" \
+          '.checked_at=$now | .error=$error
+          | if $project != "" then .project = $project | .project_dir = $project_dir else . end' "$old" > "$TMP/row.json"
       fi
       write_record "$task" "$TMP/row.json"
       publish_pending "$task" "$url" "$TMP/row.json"
@@ -853,10 +879,11 @@ case "${1:-}" in
       fail 'contribution is retired for this task; enrollment refused'
     fi
     if ! jq -e --arg task "$task" --arg url "$url" 'any(.[] | select(.task == $task) | .records[]; .url == $url)' "$TMP/saved.json" >/dev/null; then
-      project=$(fm_project_env_task_project "$STATE" "$task")
-      [ -z "$project" ] || project=$(basename "$project")
-      jq -n --arg url "$url" --arg project "$project" '{url:$url,kind:"pr",checked_at:null,error:null,observation:null,verdict:null,seen:[],pending:[],notified:[]}
-        | if $project != "" then .project = $project else . end' > "$TMP/row.json"
+      project_dir=$(fm_project_env_task_project "$STATE" "$task")
+      project=
+      [ -z "$project_dir" ] || project=$(basename "$project_dir")
+      jq -n --arg url "$url" --arg project "$project" --arg project_dir "$project_dir" '{url:$url,kind:"pr",checked_at:null,error:null,observation:null,verdict:null,seen:[],pending:[],notified:[]}
+        | if $project != "" then .project = $project | .project_dir = $project_dir else . end' > "$TMP/row.json"
       write_record "$task" "$TMP/row.json"
     fi
     ;;

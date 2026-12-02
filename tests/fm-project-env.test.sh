@@ -316,6 +316,60 @@ test_spawn_refuses_before_creating_anything() {
   pass "spawn refuses an unresolvable declaration, and a pipeline ship that would publish with the default account"
 }
 
+# A declared GITHUB_TOKEN must be the token gh uses even when the caller holds
+# an ambient GH_TOKEN, which gh would otherwise prefer (gh's documented order:
+# GH_TOKEN before GITHUB_TOKEN). The oracle is that precedence, not this code.
+test_declared_token_displaces_competing_ambient_tokens() {
+  local case_dir out
+  case_dir=$(make_home token-precedence)
+  printf 'GITHUB_TOKEN=%s\n' "$PROJECT_TOKEN" > "$case_dir/home/config/project-env/myapp"
+  # shellcheck disable=SC2016  # expanded by the command's own shell
+  out=$(run_in_project_env "$case_dir" myapp sh -c 'printf "%s|%s" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}"')
+  assert_equals "unset|$PROJECT_TOKEN" "$out" "the exports must clear an ambient GH_TOKEN that would shadow the declared GITHUB_TOKEN"
+  fm_write_meta "$case_dir/home/state/task-t1.meta" "kind=ship" "project=$case_dir/home/projects/myapp"
+  # shellcheck disable=SC2016  # expanded by the command's own shell
+  out=$(cli "$case_dir" exec-task task-t1 -- sh -c 'printf "%s|%s" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}"')
+  assert_equals "unset|$PROJECT_TOKEN" "$out" "an in-process apply must clear an ambient GH_TOKEN that would shadow the declared GITHUB_TOKEN"
+  printf 'GIT_AUTHOR_NAME=Example Bot\n' > "$case_dir/home/config/project-env/myapp"
+  # shellcheck disable=SC2016  # expanded by the command's own shell
+  out=$(cli "$case_dir" exec-task task-t1 -- sh -c 'printf "%s" "${GH_TOKEN-unset}"')
+  assert_equals "$AMBIENT_TOKEN" "$out" "a declaration that sets no token name must leave the ambient token alone"
+  pass "a declared GitHub token clears the competing ambient token names gh would prefer"
+}
+
+# Promoting a scout to a no-mistakes ship is the other way to start a pipeline
+# ship, so it carries spawn's pr=manual refusal for a declared project.
+test_promotion_refuses_a_pipeline_ship_that_would_publish_with_the_default_account() {
+  local case_dir home id=task-p1 out status content
+  case_dir=$(make_home promote)
+  home="$case_dir/home"
+  printf 'GH_TOKEN from gh-account github.com example-bot\n' > "$home/config/project-env/myapp"
+  promote_case() {  # <registry-line>
+    rm -rf "$home/data/$id"
+    printf '%s\n' "$1" > "$home/data/projects.md"
+    printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=%s\n' "$id" "$home/projects/myapp" > "$home/state/$id.meta"
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" myapp --scout >/dev/null 2>&1 || fail "scout brief generation should succeed"
+    content=$(cat "$home/data/$id/brief.md")
+    content=${content//'{TASK}'/Fix it.}
+    content=${content//'{FIRSTMATE_SPEC}'/Carry over only the fix.}
+    printf '%s\n' "$content" > "$home/data/$id/brief.md"
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" PATH="$case_dir/bin:$PATH" \
+      "$ROOT/bin/fm-promote.sh" "$id" --mode no-mistakes --yolo off 2>&1
+  }
+  mkdir -p "$home/data"
+  out=$(promote_case '- myapp [no-mistakes] - fixture (added 2026-01-01)')
+  status=$?
+  [ "$status" -ne 0 ] || fail "a no-mistakes promotion for a declared project registered pr=auto should refuse: $out"
+  assert_contains "$out" "pr=manual" "the refusal should name the registration that fixes it"
+  assert_grep 'kind=scout' "$home/state/$id.meta" "a refused promotion must leave the task a scout"
+  out=$(promote_case '- myapp [no-mistakes pr=manual] - fixture (added 2026-01-01)')
+  expect_code 0 "$?" "a no-mistakes promotion for a declared project registered pr=manual should succeed: $out"
+  rm "$home/config/project-env/myapp"
+  out=$(promote_case '- myapp [no-mistakes] - fixture (added 2026-01-01)')
+  expect_code 0 "$?" "an undeclared project's no-mistakes promotion is unchanged: $out"
+  pass "promotion refuses a no-mistakes ship for a declared project unless it is registered pr=manual"
+}
+
 test_undeclared_project_keeps_the_ambient_environment
 test_every_source_resolves_and_values_stay_out_of_output
 test_an_envrc_reading_stdin_does_not_drop_later_entries
@@ -324,3 +378,5 @@ test_malformed_or_unresolvable_declarations_refuse
 test_merge_watch_reads_with_the_project_account
 test_worker_starts_with_the_project_account
 test_spawn_refuses_before_creating_anything
+test_declared_token_displaces_competing_ambient_tokens
+test_promotion_refuses_a_pipeline_ship_that_would_publish_with_the_default_account
