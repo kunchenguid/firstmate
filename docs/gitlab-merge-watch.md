@@ -274,6 +274,6 @@ It skips only that prompt; the conditions above are what authorize the merge.
 `bin/fm-pr-check.sh` records `pr_head=` for a GitLab merge request from the `sha` in glab's JSON output when `jq` is on PATH, so registration accepts a no-mistakes head that no branch in the worker copy's remotes contains.
 It is optional by design, and the other consumers already treat it that way: `bin/fm-teardown.sh` reads the head from the forge at teardown and falls back to its provider-agnostic content check, and `bin/fm-review-diff.sh` fetches no merge request head and ignores a recorded one, so a GitLab task is diffed against its local branch under that script's warning ([architecture.md](architecture.md) owns that fallback).
 
-The merge path does not record one either, and deliberately does not depend on one.
+The merge path keeps a head already registered for the merge request, reads it once only when none is recorded, and deliberately does not depend on it for the merge decision.
 A rebase moves the head and leaves any recorded value stale, so a merge decided from metadata can verify a commit that no longer exists.
 Reading the head live at merge time, reporting a recorded value that disagrees, and binding the merge to what was actually verified is what closes that gap.

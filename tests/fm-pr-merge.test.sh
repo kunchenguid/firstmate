@@ -2233,8 +2233,8 @@ test_gitlab_stale_recorded_head_is_reported() {
   local case_dir rc merge_line
   case_dir=$(make_gitlab_case gitlab-stale-head)
   # The recorded head is what a rebase leaves behind. It is read before
-  # fm-pr-check.sh rewrites the metadata, which drops a head it cannot resolve
-  # for a GitLab task, so reading it afterwards would find nothing at all.
+  # fm-pr-check.sh rewrites the metadata, which replaces a head recorded for no
+  # merge request, so reading it afterwards would find the live head instead.
   printf 'pr_head=%s\n' "$MR_STALE_HEAD" >> "$case_dir/state/task-x1.meta"
 
   set +e
@@ -2252,7 +2252,7 @@ test_gitlab_stale_recorded_head_is_reported() {
     *) fail "gitlab-stale-head: the merge was not bound to the live head: '$merge_line'" ;;
   esac
   assert_no_grep "pr_head=$MR_STALE_HEAD" "$case_dir/state/task-x1.meta" \
-    "gitlab-stale-head: the recording step no longer drops an unresolvable GitLab head"
+    "gitlab-stale-head: the recording step kept a head recorded for no merge request"
   pass "fm-pr-merge reports a stale recorded head and verifies the live one"
 }
 

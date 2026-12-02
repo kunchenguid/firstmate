@@ -32,9 +32,9 @@
 # draft state does not refuse, matching how the head read below is optional.
 # bin/fm-pr-merge.sh records through this script with FM_PR_CHECK_MERGE=1 and
 # skips this refusal, because its own merge-time draft refusal is authoritative.
-# That merge-time re-record also skips the GitLab head read (keeping the head
-# already recorded for that merge request) and the degraded baseline read below,
-# so it makes no GitLab read the merge's own live reads would duplicate.
+# That merge-time re-record also skips the degraded baseline read below, and it
+# keeps a valid GitLab head already recorded for that merge request without
+# reading the forge; only when none is recorded does it read the head once.
 # The recorded pr= also frees the task's place in a declared project capacity
 # (bin/fm-project-capacity-lib.sh).
 #
@@ -362,15 +362,15 @@ if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/d
     && fm_pr_head_valid "$REMOTE_HEAD"; then
     PR_HEAD=$REMOTE_HEAD
   fi
-elif [ "$PROVIDER" = gitlab ] && [ "${FM_PR_CHECK_MERGE:-}" = 1 ]; then
-  # Keep the head this same merge request was registered with, or a merge retried
-  # after a refusal would lose the only proof the gate below can accept.
-  if [ "$(fm_dod_meta_value "$META" pr)" = "$URL" ]; then
+elif [ "$PROVIDER" = gitlab ]; then
+  # At merge time, keep the head this same merge request was registered with;
+  # the forge is read only when no valid one is recorded for it.
+  if [ "${FM_PR_CHECK_MERGE:-}" = 1 ] && [ "$(fm_dod_meta_value "$META" pr)" = "$URL" ]; then
     REMOTE_HEAD=$(fm_dod_meta_value "$META" pr_head)
     ! fm_pr_head_valid "$REMOTE_HEAD" || PR_HEAD=$REMOTE_HEAD
   fi
-elif [ "$PROVIDER" = gitlab ] && command -v jq >/dev/null 2>&1; then
-  if REMOTE_HEAD=$(GITLAB_HOST="$HOST" glab mr view "$NUMBER" -R "https://$HOST/$PROJECT_PATH" -F json 2>/dev/null \
+  if [ -z "$PR_HEAD" ] && command -v jq >/dev/null 2>&1 \
+    && REMOTE_HEAD=$(GITLAB_HOST="$HOST" glab mr view "$NUMBER" -R "https://$HOST/$PROJECT_PATH" -F json 2>/dev/null \
       | jq -r 'if type == "object" and (.sha | type == "string") then .sha else empty end' 2>/dev/null) \
     && fm_pr_head_valid "$REMOTE_HEAD"; then
     PR_HEAD=$REMOTE_HEAD
@@ -446,7 +446,7 @@ fm_pr_poll_prepare "$STATE" "$ID" "$PROVIDER" "$URL" "$HOST" "$PROJECT_PATH" "$N
 # task metadata and the previously published poll unchanged. Lock order is
 # control -> meta -> publish. A merge-time re-record neither takes the lock
 # (bin/fm-pr-merge.sh already holds it) nor reads or rewrites the baseline: it
-# records before any forge call, and the marker it leaves is keyed to the PR
+# records before the merge's own forge calls, and the marker it leaves is keyed to the PR
 # identity, so it can only ever match the PR it was written for.
 BASELINE_TRAIN=0
 BASELINE_DEGRADED=
