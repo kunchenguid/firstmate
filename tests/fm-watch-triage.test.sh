@@ -1215,6 +1215,7 @@ mark_status_surfaced() {  # <state> <task>
   status_presentation_marker_commit "$(status_heartbeat_seen_marker_path "$1" "$2")" \
     "$1/$2.status" "$(size_of "$1/$2.status")" \
     "$(_fm_open_decisions_file_ident "$1/$2.status")"
+  printf '%s\n' "$(date +%s)" > "$1/.hb-delivered-$(printf '%s' "$2" | tr ':/.' '___')"
 }
 
 test_terminal_stale_absorbed_after_the_status_was_already_surfaced() {
@@ -1249,7 +1250,7 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced() {
 
   # Past the bounded window the same status is a reminder again, even without a
   # new line: a stale pane is never muted permanently by one delivery.
-  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-surfaced-termsurf"
+  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-delivered-termsurf"
   printf 'idle screen, reminder viewport\n' > "$capture"
   printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1279,7 +1280,7 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced() {
 }
 
 # The same dedupe contract for a task id containing '.'; its marker lives at
-# the normalized .hb-surfaced-a_b name, so both the dedupe window and the
+# the normalized .hb-delivered-a_b name, so both the dedupe window and the
 # reminder re-arm must read that file.
 test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task() {
   local dir state fakebin out window capture key pid
@@ -1311,7 +1312,7 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task()
 
   # Past the bounded window the same delivery reminds again through the
   # normalized marker; a dotted task is never muted permanently either.
-  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-surfaced-a_b"
+  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-delivered-a_b"
   printf 'idle screen, reminder viewport\n' > "$capture"
   printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -1375,6 +1376,62 @@ test_stale_path_own_alarm_not_absorbed_by_the_surfacing_dedupe() {
     || fail "the follow-up hash was not alarmed again: $(cat "$state/.wake-queue" 2>/dev/null)"
   unset FM_FAKE_CREW_STATE FM_FAKE_TMUX_WINDOW FM_FAKE_TMUX_CAPTURE FM_STALE_ESCALATE_SECS
   pass "the stale path's own alarm is not absorbed as a duplicate by the surfacing dedupe"
+}
+
+# Silent heartbeat bookkeeping advances .hb-surfaced-<task> without delivering
+# anything. The dedupe window must age the last actual delivery instead, so a
+# heartbeat refresh can never postpone the stale reminder.
+test_silent_heartbeats_do_not_extend_the_stale_dedupe_window() {
+  local dir state fakebin out window capture key pid i delivered_before surfaced_before
+  dir=$(make_case silent-heartbeat-dedupe); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; window="test:fm-hbdedupe"; capture="$dir/pane.txt"
+  printf 'idle screen\n' > "$capture"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/hbdedupe.meta"
+  printf 'working: setup\nneeds-decision [key=pick]: alpha or beta?\n' > "$state/hbdedupe.status"
+  prime_status_seen "$state" "$state/hbdedupe.status"
+  mark_status_surfaced "$state" hbdedupe
+  key=$(watch_window_key "$window")
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  # Separate seconds so a heartbeat refresh is observable at mtime granularity.
+  sleep 1
+  surfaced_before=$(file_mtime "$state/.hb-surfaced-hbdedupe")
+  delivered_before=$(file_mtime "$state/.hb-delivered-hbdedupe")
+
+  export FM_FAKE_CREW_STATE='state: blocked · source: status-log · needs-decision: pick alpha or beta'
+  export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture"
+  export FM_STALE_ESCALATE_SECS=300
+  watch_bg "$state" "$fakebin" "$out" env FM_HEARTBEAT=1 FM_HEARTBEAT_MAX=1
+  pid=$!
+  i=0
+  while [ "$i" -lt 30 ] && [ "$(file_mtime "$state/.hb-surfaced-hbdedupe")" = "$surfaced_before" ]; do
+    kill -0 "$pid" 2>/dev/null \
+      || { reap "$pid"; fail "watcher exited before a silent heartbeat refreshed the surfaced marker: $(cat "$out")"; }
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(file_mtime "$state/.hb-surfaced-hbdedupe")" != "$surfaced_before" ] \
+    || { reap "$pid"; fail "no silent heartbeat refreshed the surfaced marker"; }
+  [ "$(file_mtime "$state/.hb-delivered-hbdedupe")" = "$delivered_before" ] \
+    || { reap "$pid"; fail "a silent heartbeat moved the last-delivery marker"; }
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the absorbed heartbeat cycle"
+
+  # Past the delivery window the next new hash must remind, even though the
+  # surfaced marker is fresh from the silent heartbeats.
+  set_mtime "$(( $(date +%s) - 400 ))" "$state/.hb-delivered-hbdedupe"
+  printf 'idle screen, reminder viewport\n' > "$capture"
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "repeated silent heartbeats postponed the stale reminder"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the reminder after silent heartbeats changed its wake wording: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the reminder cycle after silent heartbeats"
+  unset FM_FAKE_CREW_STATE FM_FAKE_TMUX_WINDOW FM_FAKE_TMUX_CAPTURE FM_STALE_ESCALATE_SECS
+  pass "silent heartbeats refresh the surfaced marker without extending the stale dedupe window"
 }
 
 test_turn_ended_trailing_newline_prior_hash_surfaced() {
@@ -3774,6 +3831,7 @@ fm_test_run \
   test_terminal_stale_absorbed_after_the_status_was_already_surfaced \
   test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task \
   test_stale_path_own_alarm_not_absorbed_by_the_surfacing_dedupe \
+  test_silent_heartbeats_do_not_extend_the_stale_dedupe_window \
   test_turn_ended_trailing_newline_prior_hash_surfaced \
   test_secondmate_turn_ended_churning_pane_surfaced \
   test_turn_ended_colliding_window_key_surfaced \
