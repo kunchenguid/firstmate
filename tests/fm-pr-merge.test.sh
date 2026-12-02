@@ -392,9 +392,13 @@ SH
   chmod +x "$case_dir/fakebin/gh-axi" "$case_dir/fakebin/gh"
 }
 
-# A manual-text lane may update its branch while a pipeline-managed lane refuses.
+set_pr_text() {  # <case-dir> <auto|manual>
+  sed -i.bak "s/^pr_text=.*/pr_text=$2/" "$1/state/task-x1.meta"
+  rm -f "$1/state/task-x1.meta.bak"
+}
+
 allow_branch_update() {
-  printf 'pr_text=manual\n' >> "$1/state/task-x1.meta"
+  set_pr_text "$1" manual
 }
 
 # gh mock that fails the merge call but succeeds live verify, so a real merge
@@ -5766,7 +5770,7 @@ test_a_pr_manual_lane_is_exempt_from_the_readiness_guard() {
   case_dir=$(make_case github-pr-manual)
   add_gh_mocks "$case_dir" dddddddddddddddddddddddddddddddddddddddd
   printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
-  printf 'pr_text=manual\n' >> "$case_dir/state/task-x1.meta"
+  set_pr_text "$case_dir" manual
   : > "$case_dir/gh.log"
 
   # Registration reports the lane ready: its body carries no attestation because
