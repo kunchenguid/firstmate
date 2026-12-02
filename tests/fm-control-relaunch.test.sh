@@ -2967,6 +2967,7 @@ test_herdr_relaunch_refuses_codex_hook_dialogs_without_input() {
     expect_code 1 "$rc" "guarded relaunch must refuse at the Codex $view: $out"
     assert_contains "$out" "blocked on a prompt: $name" "the refusal must name the Codex dialog"
     assert_contains "$out" 'Resolve the dialog in Codex' "the refusal must leave the decision with the operator"
+    # shellcheck disable=SC2016 # $1 expands in the child shell, not this test shell.
     out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
       bash -c '. "$1/bin/fm-backend.sh"; fm_backend_send_text_submit herdr fmlab:%7 "sample text" 2 0 0' \
       _ "$ROOT" 2>&1); rc=$?
