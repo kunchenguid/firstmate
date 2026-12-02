@@ -41,10 +41,16 @@ export FM_HC_BIN=$HC_BIN
 . "$ROOT/tests/hc-test-safety.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-backend-hc-smoke)
-mkdir -p "$TMP_ROOT/fakebin" "$TMP_ROOT/agent"
+relaunch_supported=false
+case "$(uname -s)" in
+  Linux|Darwin) relaunch_supported=true ;;
+esac
+
 STANDIN=$(fm_agent_standin "$TMP_ROOT/standin") || fail "no agent stand-in survives a foreign name here"
-cp "$STANDIN" "$TMP_ROOT/agent/codex"
-cat > "$TMP_ROOT/fakebin/codex" <<EOF
+if "$relaunch_supported"; then
+  mkdir -p "$TMP_ROOT/fakebin" "$TMP_ROOT/agent"
+  cp "$STANDIN" "$TMP_ROOT/agent/codex"
+  cat > "$TMP_ROOT/fakebin/codex" <<EOF
 #!/bin/sh
 case "\${1:-}" in
   --version) echo 'codex-cli 0.155.1'; exit 0 ;;
@@ -54,8 +60,9 @@ esac
 printf '%s\n' "\$FM_TASK_ID" "\$HC_TERMINAL_ID" "\$PWD" > "\$PWD/launch-proof"
 exec '$TMP_ROOT/agent/codex' 60
 EOF
-chmod +x "$TMP_ROOT/fakebin/codex"
-export PATH="$TMP_ROOT/fakebin:$PATH"
+  chmod +x "$TMP_ROOT/fakebin/codex"
+  export PATH="$TMP_ROOT/fakebin:$PATH"
+fi
 
 HC_TEST_SES=$("$ROOT/bin/fm-hc-lab.sh" name smoke)
 
@@ -138,38 +145,39 @@ wait_for 10 sub_captured || fail "send_text_submit's text never reached the term
 pass "hc smoke: send_text_submit delivers through send --wait (verdict $verdict)"
 
 assert_equals "$(fm_backend_agent_state hc "$T")" dead "an idle shell is dead"
-assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")" idle \
-  "relaunch proves the idle shell through the recorded core and local process table"
-assert_equals "$(fm_backend_hc_relaunch_probe "$T" wrong-task "$FM_HOME_DIR")" foreign \
-  "matching process evidence cannot authorize another task's terminal"
+if "$relaunch_supported"; then
+  assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")" idle \
+    "relaunch proves the idle shell through the recorded core and local process table"
+  assert_equals "$(fm_backend_hc_relaunch_probe "$T" wrong-task "$FM_HOME_DIR")" foreign \
+    "matching process evidence cannot authorize another task's terminal"
 
-# Retain TUI keyboard modes in hc, and try the raw relaunch line in the shell.
-fm_backend_hc_send_text_line "$T" "printf '\\033[?2004h\\033[>1u'" "$LABEL" || fail "could not set TUI modes"
-# shellcheck disable=SC2016 # The lab shell expands the variable.
-assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR" 'printf "%s\n" "Raw-Line-$HC_TERMINAL_ID"')" submitted \
-  "relaunch submits literal bytes without paste wrappers or CSI-u Enter"
-raw_captured() { fm_backend_capture hc "$T" 50 "$LABEL" | grep -qx "Raw-Line-$ADDR"; }
-wait_for 10 raw_captured || fail "the staged input did not run in the lab terminal"
-pass "hc smoke: relaunch input executes with stale TUI keyboard modes"
+  # Retain TUI keyboard modes in hc, and try the raw relaunch line in the shell.
+  fm_backend_hc_send_text_line "$T" "printf '\\033[?2004h\\033[>1u'" "$LABEL" || fail "could not set TUI modes"
+  # shellcheck disable=SC2016 # The lab shell expands the variable.
+  assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR" 'printf "%s\n" "Raw-Line-$HC_TERMINAL_ID"')" submitted \
+    "relaunch submits literal bytes without paste wrappers or CSI-u Enter"
+  raw_captured() { fm_backend_capture hc "$T" 50 "$LABEL" | grep -qx "Raw-Line-$ADDR"; }
+  wait_for 10 raw_captured || fail "the staged input did not run in the lab terminal"
+  pass "hc smoke: relaunch input executes with stale TUI keyboard modes"
 
-# A process in another session can still carry this task's identity.
-FM_TASK_ID=smoke1 sleep 30 &
-survivor=$!
-proof=$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")
-kill "$survivor" 2>/dev/null || true
-wait "$survivor" 2>/dev/null || true
-assert_equals "$proof" occupied "a process carrying the task identity prevents relaunch"
-assert_equals "$(FM_HC_SOCKET=/nonexistent/core.sock fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")" unreadable \
-  "an unavailable core cannot authorize relaunch"
+  assert_equals "$(FM_HC_SOCKET=/nonexistent/core.sock fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")" unreadable \
+    "an unavailable core cannot authorize relaunch"
+fi
 
 mkdir -p "$TMP_ROOT/bin/claude"
 cp "$STANDIN" "$TMP_ROOT/bin/claude/claude"
-assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR" "exec $TMP_ROOT/bin/claude/claude 600")" submitted \
-  "raw relaunch input starts the harness"
+if "$relaunch_supported"; then
+  assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR" "exec $TMP_ROOT/bin/claude/claude 600")" submitted \
+    "raw relaunch input starts the harness"
+else
+  fm_backend_hc_send_text_line "$T" "exec $TMP_ROOT/bin/claude/claude 600" "$LABEL" || fail "agent launch send failed"
+fi
 is_alive() { [ "$(fm_backend_agent_state hc "$T")" = alive ]; }
 wait_for 10 is_alive || fail "agent_state did not report the agent-named foreground (got $(fm_backend_agent_state hc "$T"))"
-assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")" occupied \
-  "the running harness prevents relaunch"
+if "$relaunch_supported"; then
+  assert_equals "$(fm_backend_hc_relaunch_probe "$T" smoke1 "$FM_HOME_DIR")" occupied \
+    "the running harness prevents relaunch"
+fi
 pass "hc smoke: agent_state reads dead for a shell and alive for an agent-named foreground"
 
 fm_backend_kill hc "$T" || fail "kill failed"
@@ -234,29 +242,50 @@ prove_replacement() {
   assert_equals "$(fm_meta_get "$META" hc_terminal)" "$endpoint" "task record follows the replacement endpoint"
 }
 
-relaunch_fixture "hcidle-$$" /bin/sh
-idle_shell() { [ "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" = idle ]; }
-wait_for 10 idle_shell || fail "plain sh never became an idle relaunch target"
-FM_HC_SOCKET=/nonexistent/core.sock refuses_relaunch unreadable
-FM_TASK_ID=$ID sleep 30 &
-survivor=$!
-refuses_relaunch occupied
-kill -0 "$survivor" || fail "relaunch stopped the surviving worker process"
-kill "$survivor" && wait "$survivor" 2>/dev/null || true
-fm_backend_hc_send_text_line "$T" "printf '\\033[?2004h\\033[>1u'" "fm-$ID" || fail "could not seed stale TUI modes"
-out=$(run_relaunch fm-control.sh relaunch --note 'Continue from the local commit' 2>&1) || fail "$out"
-assert_contains "$out" "relaunched $ID" "fm-control verified the running replacement"
-prove_replacement
-pass "hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place"
+start_detached_worker() {  # <inbox>
+  FM_TASK_ID=$ID FM_TASK_INBOX=$1 python3 -c '
+import os
+import sys
+import time
+from pathlib import Path
 
-relaunch_fixture "hcfinished-$$" /bin/sh -c 'exit 0'
-terminal_finished() { [ "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" = finished ]; }
-wait_for 10 terminal_finished || fail "the terminal did not prove it was finished"
-out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
-replacement=$(fm_meta_get "$META" hc_terminal)
-[ "$replacement" != "$ADDR" ] || fail "a finished terminal should be rebound"
-prove_replacement "$replacement"
-assert_equals "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" occupied \
-  "finished terminal proof still sees surviving worker identity after rebinding"
-pass "hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout"
+os.setsid()
+Path(f"{sys.argv[1]}{os.getpid()}").touch()
+time.sleep(60)
+' "$TMP_ROOT/detached-" &
+  survivor=$!
+  wait_for 10 test -f "$TMP_ROOT/detached-$survivor" || fail "the worker did not enter a separate OS session"
+}
+
+if "$relaunch_supported"; then
+  relaunch_fixture "hcidle-$$" /bin/sh
+  idle_shell() { [ "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" = idle ]; }
+  wait_for 10 idle_shell || fail "plain sh never became an idle relaunch target"
+  FM_HC_SOCKET=/nonexistent/core.sock refuses_relaunch unreadable
+  start_detached_worker "$FM_HOME_DIR/state/$ID.inbox"
+  refuses_relaunch occupied
+  kill -0 "$survivor" || fail "relaunch stopped the surviving worker process"
+  kill "$survivor" && wait "$survivor" 2>/dev/null || true
+  # A home owns its inbox namespace even if another home uses the same task ID.
+  mkdir -p "$TMP_ROOT/other-home/state"
+  start_detached_worker "$TMP_ROOT/other-home/state/$ID.inbox"
+  fm_backend_hc_send_text_line "$T" "printf '\\033[?2004h\\033[>1u'" "fm-$ID" || fail "could not seed stale TUI modes"
+  out=$(run_relaunch fm-control.sh relaunch --note 'Continue from the local commit' 2>&1) || fail "$out"
+  kill -0 "$survivor" || fail "relaunch stopped the other home's worker process"
+  kill "$survivor" && wait "$survivor" 2>/dev/null || true
+  assert_contains "$out" "relaunched $ID" "fm-control verified the running replacement"
+  prove_replacement
+  pass "hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place"
+
+  relaunch_fixture "hcfinished-$$" /bin/sh -c 'exit 0'
+  terminal_finished() { [ "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" = finished ]; }
+  wait_for 10 terminal_finished || fail "the terminal did not prove it was finished"
+  out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
+  replacement=$(fm_meta_get "$META" hc_terminal)
+  [ "$replacement" != "$ADDR" ] || fail "a finished terminal should be rebound"
+  prove_replacement "$replacement"
+  assert_equals "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" occupied \
+    "finished terminal proof still sees surviving worker identity after rebinding"
+  pass "hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout"
+fi
 echo FM_TEST_COMPLETE

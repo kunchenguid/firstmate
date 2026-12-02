@@ -67,7 +67,7 @@ def read_environment(read_process, pid):
             time.sleep(0.02)
 
 
-def process_state(terminal, socket_path, task, inbox):
+def process_state(terminal, socket_path, inbox):
     snapshot = subprocess.check_output(
         ["ps", "-axo", "uid=,pid=,ppid=,stat="], timeout=5,
         env={**os.environ, "LC_ALL": "C"},
@@ -96,7 +96,6 @@ def process_state(terminal, socket_path, task, inbox):
 
     address_marker = b"HC_TERMINAL_ID=" + os.fsencode(terminal["address"])
     socket_marker = b"HC_TERMINAL_SOCKET=" + os.fsencode(socket_path)
-    task_marker = b"FM_TASK_ID=" + os.fsencode(task)
     inbox_marker = b"FM_TASK_INBOX=" + os.fsencode(inbox)
 
     shell_chain = set()
@@ -152,7 +151,7 @@ def process_state(terminal, socket_path, task, inbox):
             print(f"error: hc relaunch could not inspect local process {pid} ({error.strerror or 'unavailable'})",
                   file=sys.stderr)
             return "unreadable"
-        if task_marker in env or inbox_marker in env or (address_marker in env and socket_marker in env):
+        if inbox_marker in env or (address_marker in env and socket_marker in env):
             return "occupied"
 
     return "idle" if shell_chain else "finished"
@@ -176,7 +175,7 @@ def run(sock, socket_path, address, home, task, inbox, line):
         if (terminal["address"] != address or labels.get("firstmate.task") != f"fm-{task}"
                 or labels.get("firstmate.home") != home):
             return "foreign"
-        return process_state(terminal, socket_path, task, inbox)
+        return process_state(terminal, socket_path, inbox)
 
     deadline = time.monotonic() + 15
 
