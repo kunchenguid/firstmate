@@ -40,6 +40,8 @@ if [ "$(orca_vm_state "$source_name")" != "Stopped" ]; then
 fi
 [ -n "$repo_url" ] || { printf 'No repository URL: set ORCA_MULTIPASS_REPO_URL or state repoUrl.\n' >&2; exit 1; }
 [ -n "$repo_ref" ] || { printf 'No repository ref: set ORCA_MULTIPASS_REPO_REF or state repoRef.\n' >&2; exit 1; }
+orca_vm_require_github_url "$repo_url"
+orca_vm_require_github_url "$push_url"
 case "$project_root" in
   /*) ;;
   *) printf 'projectRoot must be an absolute path in the VM, got: %s\n' "$project_root" >&2; exit 1 ;;
@@ -95,9 +97,7 @@ else
 fi
 git status --short'
 remote_command="$(printf 'project_root=%q push_url=%q repo_url=%q repo_ref=%q repo_branch=%q repo_head=%q bash -c %q' "$project_root" "$push_url" "$repo_url" "$repo_ref" "$repo_branch" "$repo_head" "$remote_sync")"
-# The auth template has no askpass helper yet, so the private fork fetch uses the
-# ephemeral /tmp helper and the same token the server environment will get.
-orca_vm_with_git_askpass "$name" "$remote_command" "$token" >&2
+orca_vm_with_git_credentials "$name" "$remote_command" "$token" >&2
 
 # Run this recipe's setup script from /tmp so the workspace checkout stays
 # pristine for Orca's own linked worktree.

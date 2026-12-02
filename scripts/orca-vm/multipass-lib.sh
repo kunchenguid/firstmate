@@ -10,7 +10,7 @@ set -euo pipefail
 
 ORCA_VM_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ORCA_VM_STATE_FILE="${ORCA_MULTIPASS_STATE_FILE:-$ORCA_VM_LIB_DIR/multipass-state.json}"
-ORCA_VM_ASKPASS="$ORCA_VM_LIB_DIR/git-askpass.sh"
+ORCA_VM_CREDENTIAL_HELPER="$ORCA_VM_LIB_DIR/git-credential-github.sh"
 
 orca_vm_require_host() {
   if ! command -v multipass >/dev/null 2>&1; then
@@ -128,32 +128,39 @@ orca_vm_git_token() {
   printf '%s\n' "$token"
 }
 
-# Clone or fetch inside the VM with a throwaway GIT_ASKPASS helper. The token is
-# never written into a URL, a file the VM keeps, or the repo.
-orca_vm_with_git_askpass() {
+# Every URL the VM clones, fetches or pushes with the token must be plain
+# https://github.com; anything else, lookalike hosts included, is refused before
+# a credential is offered.
+orca_vm_require_github_url() {
+  case "$1" in
+    https://github.com/?*) ;;
+    *) printf 'Refusing non-GitHub HTTPS repository URL: %s\n' "$1" >&2; return 1 ;;
+  esac
+}
+
+# Install the non-secret credential helper and scope it to https://github.com.
+# The helper reads GH_TOKEN from the process environment at git runtime, so no
+# credential is ever written to a file, git config, argv, logs or the state file.
+orca_vm_install_git_credential() {
+  local name=$1
+  multipass exec "$name" -- bash -c 'set -euo pipefail; mkdir -p "$HOME/.orca"; cat > "$HOME/.orca/git-credential-github.sh"' < "$ORCA_VM_CREDENTIAL_HELPER" >&2
+  multipass exec "$name" -- bash -c 'set -euo pipefail; chmod 700 "$HOME/.orca" "$HOME/.orca/git-credential-github.sh"; export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"; git config --global --unset-all core.askpass || true; git config --global --replace-all credential.https://github.com.helper "$HOME/.orca/git-credential-github.sh"' >&2
+}
+
+# Run a clone or fetch script in the VM with the token only in its environment.
+orca_vm_with_git_credentials() {
   local name=$1 remote_script=$2 token=$3
   [ -n "$token" ] || { printf 'Refusing to run git in the VM without a token.\n' >&2; return 1; }
-  multipass transfer "$ORCA_VM_ASKPASS" "$name:/tmp/orca-git-askpass" >&2
+  orca_vm_install_git_credential "$name"
   printf '%s\n' "$token" | multipass exec "$name" -- bash -lc '
     set -euo pipefail
     export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
     IFS= read -r GH_TOKEN
     [ -n "$GH_TOKEN" ] || { printf "No Git token reached the VM.\n" >&2; exit 1; }
-    export GH_TOKEN GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/tmp/orca-git-askpass
-    trap "rm -f /tmp/orca-git-askpass" EXIT
-    chmod 700 /tmp/orca-git-askpass
+    unset GIT_ASKPASS
+    export GH_TOKEN GIT_TERMINAL_PROMPT=0
     bash -c "$1"
   ' orca-vm-git "$remote_script"
-}
-
-# Install the non-secret GIT_ASKPASS helper and point git at it. The helper
-# reads GH_TOKEN from the process environment at git runtime, so no credential is
-# ever written to a file, git config, argv, logs or the state file; the token
-# reaches git only through the Orca server's environment.
-orca_vm_install_git_askpass() {
-  local name=$1
-  multipass exec "$name" -- bash -c 'set -euo pipefail; mkdir -p "$HOME/.orca"; cat > "$HOME/.orca/git-askpass.sh"' < "$ORCA_VM_ASKPASS" >&2
-  multipass exec "$name" -- bash -c 'set -euo pipefail; chmod 700 "$HOME/.orca" "$HOME/.orca/git-askpass.sh"; export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"; git config --global core.askpass "$HOME/.orca/git-askpass.sh"' >&2
 }
 
 orca_vm_update_state() {
@@ -261,7 +268,7 @@ orca_vm_start_server() {
   orca_vm_assert_result_schema
   [ -n "$project_root" ] || { printf 'projectRoot is required to start the Orca server.\n' >&2; return 1; }
   [ -n "$token" ] || { printf 'A Git token is required to start the Orca server.\n' >&2; return 1; }
-  orca_vm_install_git_askpass "$name"
+  orca_vm_install_git_credential "$name"
   ip="$(orca_vm_ipv4 "$name")"
   pairing_address="ws://${ip}:${port}"
   orca_vm_stop_server "$name" "$port"
@@ -269,7 +276,8 @@ orca_vm_start_server() {
 export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
 IFS= read -r GH_TOKEN || true
 [ -n "${GH_TOKEN:-}" ] || { printf "No Git token reached the Orca server.\n" >&2; exit 1; }
-export GH_TOKEN GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$HOME/.orca/git-askpass.sh"
+unset GIT_ASKPASS
+export GH_TOKEN GIT_TERMINAL_PROMPT=0
 cd "$project_root"
 export ORCA_INSTANCE_ID="$instance_id"
 : > /tmp/orca-serve.stderr

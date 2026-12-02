@@ -21,6 +21,8 @@ memory="$(orca_vm_value ORCA_MULTIPASS_MEMORY memory 4G)"
 disk="$(orca_vm_value ORCA_MULTIPASS_DISK disk 20G)"
 port="$(orca_vm_value ORCA_MULTIPASS_PORT port 7331)"
 
+orca_vm_require_github_url "$repo_url"
+
 if orca_vm_exists "$base_name"; then
   printf 'Base VM %s already exists; choose another ORCA_MULTIPASS_BASE_NAME or remove it explicitly.\n' "$base_name" >&2
   exit 1
@@ -48,7 +50,7 @@ cd "$project_root"
 git fetch "$repo_url" "$repo_ref"
 git checkout -B "$repo_ref" FETCH_HEAD'
 remote_command="$(printf 'project_root=%q repo_url=%q repo_ref=%q bash -c %q' "$project_root" "$repo_url" "$repo_ref" "$remote_sync")"
-orca_vm_with_git_askpass "$base_name" "$remote_command" "$token" >&2
+orca_vm_with_git_credentials "$base_name" "$remote_command" "$token" >&2
 
 # Run the recipe's setup copy from /tmp so the cloned checkout stays pristine.
 multipass transfer "$ROOT/scripts/setup.sh" "$base_name:/tmp/orca-setup.sh" >&2

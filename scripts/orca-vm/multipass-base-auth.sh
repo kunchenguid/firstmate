@@ -101,5 +101,5 @@ multipass exec "$auth_name" -- bash -c "$remote_purge" >&2
 
 # The auth template is the snapshot for Multipass: keep it stopped, do not delete.
 multipass stop "$auth_name" >&2
-orca_vm_update_state snapshotId "$auth_name" authSourceSnapshotId "$template_base"
+orca_vm_update_state authName "$auth_name" snapshotId "$auth_name" authSourceSnapshotId "$template_base"
 orca_vm_print_state
