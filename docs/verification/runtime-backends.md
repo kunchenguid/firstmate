@@ -868,10 +868,28 @@ $ ls "$TURNEND"
 <turn-end file present>
 ```
 
-`tests/fm-codex-hook-layer-live-e2e.test.sh` checks current flag acceptance; it does not repeat the composer and notification probe above.
-It captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
-It does not claim that a managed policy cannot re-enable hooks after launch.
+`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
+It does not repeat the notification probe or claim that a managed policy cannot re-enable hooks after launch.
 The portable half, `tests/fm-spawn-dispatch-profile.test.sh`, pins the requested hook-disablement flag for crewmates and its omission for secondmates, which run primary sessions on this repository's own project hooks.
+
+### Hook review and browser composer classification
+
+Verified 2026-12-01 UTC on macOS arm64 with codex-cli 0.172.0 and tmux 3.8.
+The live guard captures ANSI from an isolated Codex pane and replays it through the shared styled cursorless classifier used by Herdr.
+It visits the startup picker, hook browser and event review with a disposable hook config, without selecting any consent option or submitting a prompt.
+
+```sh
+bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+```text
+ok - codex codex-cli 0.172.0: real picker classifies as unknown (Codex hook review picker)
+ok - codex codex-cli 0.172.0: real browser classifies as unknown (Codex hook browser)
+ok - codex codex-cli 0.172.0: real event classifies as unknown (Codex hook browser)
+```
+
+`tests/fm-composer-lib.test.sh` covers the captured rows, ordinary composers, and the case where a draft may remain behind the overlay.
+`tests/fm-control-relaunch.test.sh` verifies the operator-facing refusal and absence of terminal input through a simulated Herdr endpoint, not a live Herdr lifecycle action.
 
 ### Stop response parsing
 
@@ -2583,6 +2601,58 @@ ok - real rex: relaunch reclaim opens a tab in the exact session, and a gone ses
 ok - real rex: no state-changing call left the test sessions and every other session is byte-identical
 ```
 
+Launcher session resolution was re-verified on 2026-11-28 on macOS 26.2 against a private server (the [`tests/rex-test-safety.sh`](../../tests/rex-test-safety.sh) contract), using the CLI the Rex 0.1.0 server bundle (build 1758) ships:
+
+```text
+$ rex version
+rex 0.0.1793645657-gd018d2
+commit: d018d2de8cc31281265906a4648ec9cae8d2f4c5
+built: 2026-11-02T18:54:17Z
+api: revision 10 (supports 0 to 10)
+$ rex --autostart=false -S <private> api call -s <block id> session.view
+Error: session target "block:<uuid>" not found: "block:<uuid>" is a block ID, not a session
+$ rex --autostart=false -S <private> api call -s <session id> session.view | jq -c '[.session_id, [.windows[].layers[].blocks[].block_id]]'
+["session:<uuid>",["block:<uuid>"]]
+$ env | grep -E '^(TERM_PROGRAM|REX_)'   # typed into that private server's block
+TERM_PROGRAM=rex
+TERM_PROGRAM_VERSION=0.0.1793645657-gd018d2
+REX_SESSION=session:<uuid>
+REX_BIN_DIR=<server bundle>/Contents/MacOS
+REX_BLOCK=block:<uuid>
+REX_SERVER=unix://<private>/rex.sock
+```
+
+The block-target call exits 3, so the launcher session is resolved from `REX_SESSION` or a walk of `ls --json`, each confirmed against a session view (`docs/rex-backend.md` "Task shape and metadata"); `tests/fm-backend-rex-smoke.test.sh` exercises both paths and the refusal on that build:
+
+```text
+ok - real rex: supervisor target resolves from the launcher block
+ok - real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses
+ok - real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused
+```
+
+The same resolution was re-verified on 2026-11-28 against Rex build 2181, after Rex auto-updated, again on a private server.
+That build accepts a block ID as a `session.view` target again and does not export `REX_SESSION`, so the launcher session resolves through the `ls --json` walk, and the block-target fallback (reached only when `ls --json` cannot be read) resolves and is still confirmed against the session view:
+
+```text
+$ rex version
+rex 0.1.0-preview.25
+commit: b070aae645f5cbfac65d65d031a8b712b2ebca36
+built: 2026-11-25T21:59:11Z
+api: revision 24 (supports 0 to 24)
+$ rex --autostart=false -S <private> api call -s <block id> session.view | jq -r .session_id
+session:<uuid>
+$ env | grep -E '^(TERM_PROGRAM|REX_)'   # typed into that private server's block
+REX_BIN_DIR=<server bundle>/Contents/MacOS
+REX_BLOCK=block:<uuid>
+REX_SERVER=unix://<private>/rex.sock
+TERM_PROGRAM_VERSION=0.1.0-preview.25
+TERM_PROGRAM=rex
+$ bash tests/fm-backend-rex-smoke.test.sh
+ok - real rex: supervisor target resolves from the launcher block
+ok - real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses
+ok - real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused
+```
+
 The away launcher's Rex end-to-end case in `tests/fm-afk-launch.test.sh` printed:
 
 ```text
@@ -3785,6 +3855,7 @@ The default socket path under the scratchpad temp directory exceeded the 103-byt
 | `HC_SESSION=<private>` with an inherited `HC_TERMINAL_SOCKET` naming another core | `hc ls` listed only the private core's terminals. |
 | `HC_SOCKET=<core a socket> HC_SESSION=<core b> hc ls` (hc 0.1.14, 2026-10-30) | Listed core a's terminals: an exported `HC_SOCKET` wins over `HC_SESSION`. With `env -u HC_SOCKET` it listed core b's, so `fm_backend_hc_cli` drops `HC_SOCKET`. |
 | `hc run --bg --json --no-parent --outlive-parent --no-notify --cwd /tmp --label firstmate.task=x` with no argv | Started the user's login shell; printed `{"address":"t2","agent":"zsh",...}`. |
+| `hc run ... --cwd <project> ... <cygpath -w /usr/bin/bash> -l` on native Windows (hc 0.1.22, 2026-11-30, `uname -s` `MINGW64_NT-10.0-26300`, Git for Windows 2.56.1.windows.1) | Read with `hc get <terminal>` on three already-running terminals, starting or stopping nothing. A local build of this adapter created them with the same trailing program arguments, plus `--name` and `--parent`; this was not observed through the repository's smoke suite. `argv` was `["C:\\Program Files\\Git\\usr\\bin\\bash.exe","-l"]` on all three: hc passed the trailing `-l` to the program and started the Windows path as the terminal program. `cwd` was the `--cwd` project directory on all three, and an inspected first prompt showed that directory, so the login shell stayed there. `foreground.cwd` later followed each shell into the directory it moved to. |
 | `hc get <missing>` | Exit 3, `{"error":{"kind":"not_found",...}}` on stderr. |
 | `hc kill <t>` on a live shell | Exit 0; `hc get` then reports `state: finished`, `reason: killed`. |
 | `hc rm <t>` after kill | Exit 0; `hc get` then exits 3. |

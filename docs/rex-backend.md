@@ -15,7 +15,6 @@ See [Active limits](#active-limits) for server-stop behavior.
 Prerequisites:
 
 - Rex with API revision 5 or newer, for both the `rex` CLI and the running server.
-  Launching inside Rex also requires a CLI that accepts full block IDs as session targets.
 - `jq` for JSON responses.
 - The universal harness and toolchain requirements in [`configuration.md`](configuration.md#toolchain).
 
@@ -31,7 +30,7 @@ Verify setup by spawning a small task and confirming its metadata contains `back
 
 ## Auto-detection
 
-Rex exports `TERM_PROGRAM=rex` with `REX_BLOCK`, `REX_SERVER`, and `REX_BIN_DIR` into every block.
+Rex exports `TERM_PROGRAM=rex` with `REX_BLOCK`, `REX_SERVER`, and `REX_BIN_DIR` into every block; some builds also export `REX_SESSION` (Rex 0.1.0 build 1758, commit `d018d2d`, does, and build 2181, `0.1.0-preview.25`, commit `b070aae`, does not).
 `TERM_PROGRAM=rex` together with `REX_BLOCK` selects Rex, checked after `$TMUX` and `HERDR_ENV=1` and before cmux.
 A tmux or Herdr started inside a Rex block rewrites `TERM_PROGRAM` but inherits the `REX_*` variables, so a nested multiplexer is detected as itself and `REX_BLOCK` alone never selects Rex.
 Auto-detected Rex stays silent, and explicit `--backend`, `FM_BACKEND`, or `config/backend` always win.
@@ -40,9 +39,12 @@ Spawned workers keep the `REX_*` variables and `TERM_PROGRAM`, so a secondmate l
 ## Task shape and metadata
 
 Rex's hierarchy is server > session > window (a tab) > block (a pane), and each task is one window holding one block.
-When Firstmate runs directly inside Rex, it asks the server for the session that holds `REX_BLOCK` and opens task tabs there.
-Firstmate refuses the launch if the block ID is invalid or the server cannot resolve it.
-Otherwise, and always for a secondmate's own home, the tab opens in one session per home labeled with the home tag (`firstmate-<hash>` or `2ndmate-<id>-<hash>`), adopted when exactly one session carries that label, created once when none does, and refused when several do.
+When Firstmate runs directly inside Rex, it opens task tabs in the session that holds `REX_BLOCK`, and only after the server's view of that session shows the block exactly once.
+When `REX_SESSION` is set, that session alone is checked, and a session that does not hold the block refuses the launch without searching further.
+Otherwise Firstmate walks the session list and uses the single session holding the block; no match or several matches refuse.
+Only when the session list cannot be read does it fall back to asking the server to resolve the block ID as a session target, which Rex build 1758 (commit `d018d2d`) rejects and earlier 0.1.0 previews and build 2181 (`0.1.0-preview.25`, commit `b070aae`) accept.
+A refusal names its reason and the next step; unsetting `TERM_PROGRAM` in that terminal runs Firstmate on the default backend instead, which is the expected fallback rather than a bug.
+When Firstmate is not running directly inside Rex, and always for a secondmate's own home, the tab opens in one session per home labeled with the home tag (`firstmate-<hash>` or `2ndmate-<id>-<hash>`), adopted when exactly one session carries that label, created once when none does, and refused when several do.
 Firstmate places a new local secondmate session immediately after the resolved launcher session.
 It moves a respawned secondmate tab in an adopted session to the first position ahead of its crews.
 Both ordering steps are best-effort: a failure warns without failing the launch.
@@ -111,6 +113,7 @@ Task tabs in a second Rex session stay on polling, because one reader covers one
 Cleanup closes only the task's block, which closes its tab, and then proves it gone: only an exact not-found after the close counts, so a close that failed or left the block alive keeps the task's records.
 An already-gone block counts as closed.
 A per-home session left with no tabs is then killed, but only the exact recorded session carrying this home's label, never the launcher session, and never when its view cannot be read.
+A Firstmate running inside Rex that cannot resolve its launcher session skips that retirement and prints the same refusal as a launch.
 An omitted `windows` field is treated as an empty session for both retirement and adoption, so a crewless secondmate can relaunch into its emptied session.
 When main retires a local secondmate, it checks and retires that secondmate's session using the secondmate home's identity; sessions with tabs or renamed labels are preserved.
 Spawning, reclaiming, and that retirement share one home-wide lock (`state/.rex-session.lock`), so a new tab can never land in a session between its empty check and its kill.
