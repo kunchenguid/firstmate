@@ -1231,7 +1231,7 @@ do_relaunch() {
     state=$(fm_backend_hc_relaunch_probe "$T" "$ID" "$STATE")
     case "$state" in
       idle) exit_result=already-stopped ;;
-      finished) exit_result=endpoint-finished ;;
+      finished) exit_result='endpoint-finished' ;;
       *) die "task $ID's hc terminal reads '$state'; relaunch requires a proven idle shell or finished terminal with no surviving worker processes" ;;
     esac
   else
