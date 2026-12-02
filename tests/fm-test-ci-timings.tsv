@@ -351,3 +351,4 @@ tests/fm-watcher-lock.test.sh	141417
 tests/fm-worker-account-live-e2e.test.sh	3444
 tests/fm-worker-account.test.sh	98618
 tests/fm-x-mode.test.sh	40866
+tests/orca-vm-git-credential.test.sh	604
