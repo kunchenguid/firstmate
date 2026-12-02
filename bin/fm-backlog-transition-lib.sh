@@ -821,7 +821,7 @@ fm_backlog_dispatch_error() {  # <id> <row>
   local id=$1 row=$2
   case "$row" in
     *\ yes\ *)
-      FM_BACKLOG_TRANSITION_ERROR="backlog item $id is held (kind: ${FM_BACKLOG_ROW_HOLD_KIND:-unknown}, reason: ${FM_BACKLOG_ROW_HOLD_REASON:-unknown})"
+      FM_BACKLOG_TRANSITION_ERROR="backlog item $id is held in state $row (kind: ${FM_BACKLOG_ROW_HOLD_KIND:-unknown}, reason: ${FM_BACKLOG_ROW_HOLD_REASON:-unknown})"
       if [ "${FM_BACKLOG_ROW_HOLD_KIND:-}" = captain ]; then
         FM_BACKLOG_TRANSITION_ERROR="$FM_BACKLOG_TRANSITION_ERROR; after the captain decides, run bin/fm-captain-hold.sh answer $id --decision-file <path> --release"
       else
