@@ -196,7 +196,7 @@ herdr_screen() {  # <composer-row> [top-row]
   printf '%s\n' '● Read 1 file (ctrl+o to expand)' '' '● done' '' "${2:-$herdr_top}" "$1" "$herdr_close" "$herdr_footer"
 }
 herdr_caps=$(printf 'styled=1\ncursor=0\nidentity=1\ncortex=ask')
-herdr_verdict() { fm_composer_classify_screen "$herdr_caps" "$(herdr_screen "$@")"; }
+herdr_verdict() { FM_COMPOSER_HARNESS=${FM_COMPOSER_HARNESS-abacusai} fm_composer_classify_screen "$herdr_caps" "$(herdr_screen "$@")"; }
 [ "$(herdr_verdict '❯  ')" = empty ] || fail "Herdr idle composer: $(herdr_verdict '❯  ')"
 [ "$(herdr_verdict '❯ draft text not submitted ')" = pending ] || fail 'Herdr typed draft not read pending'
 [ "$(herdr_verdict "❯ ${off}${dim}enter to queue · ctrl+enter to steer${off}")" = empty ] \
@@ -206,7 +206,13 @@ herdr_verdict() { fm_composer_classify_screen "$herdr_caps" "$(herdr_screen "$@"
 [ "$(herdr_verdict '❯  ' "${herdr_top//•/▸}")" = unknown ] || fail 'an unknown title glyph proved the composer'
 [ "$(herdr_verdict '❯  ' "${herdr_top// \/work/ • \/work}")" = unknown ] || fail 'a two-bullet title proved the composer'
 [ "$(herdr_verdict '❯  ' "${off}${dim}$(rule 70)${off}${herdr_title}")" = unknown ] || fail 'a mis-sized title rule proved the composer'
-pass "Herdr: the ctrl+enter placeholder is a working signal and the cursorless composer reads idle, draft, and running"
+# The bullet title is read only for a pane recorded as abacusai: with no harness
+# named, or any other harness, the same screen keeps the composer unproven.
+for h in '' claude codex opencode pi grok kimi cursor omp agy muse gemini rovo devin commandcode polytoken cortex kiro hermes; do
+  [ "$(FM_COMPOSER_HARNESS=$h herdr_verdict '❯  ')" = unknown ] \
+    || fail "the abacusai bullet title proved the composer for harness '${h:-none}'"
+done
+pass "Herdr: the ctrl+enter placeholder is a working signal, the cursorless composer reads idle, draft, and running, and only an abacusai pane maps the bullet title"
 
 # --- per-task hook settings -------------------------------------------------------
 state="$TMP_ROOT/hook state"

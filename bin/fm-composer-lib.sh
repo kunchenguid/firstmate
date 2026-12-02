@@ -252,7 +252,9 @@ fm_composer_normalize_trim_var() {  # <varname>
 # idle row, FM_COMPOSER_HINTED_IDLE_RE_DEFAULT). A caller that knows its target's
 # recorded harness sets it for its reads (bin/fm-send.sh, bin/fm-control.sh, the
 # watcher's and process-event re-rings); an unset or other value leaves every
-# read exactly as it was before kiro existed.
+# read exactly as it was before kiro existed. The same variable set to abacusai
+# turns on the one abacusai-only rule, its titled top rule
+# (_fm_composer_titled_rule_row).
 fm_composer_kiro_scope() {
   [ "${FM_COMPOSER_HARNESS:-}" = kiro ]
 }
@@ -994,15 +996,18 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
 # One non-ASCII title shape is known: the Abacus AI CLI 2.10.23 status line is
 # its composer's top rule, `──── <model> • <cwd>`, where a long cwd is cut
 # short with `…` (verified on Herdr, which has no cursor row to anchor the
-# composer instead). Only a title holding exactly one ` • ` maps that bullet
-# and any `…` to single ASCII columns; every other glyph still leaves residue.
+# composer instead). Only when the caller names the pane's harness as abacusai
+# (FM_COMPOSER_HARNESS, see fm_composer_kiro_scope) does a title holding
+# exactly one ` • ` map that bullet and any `…` to single ASCII columns; every
+# other harness, a read with no harness named, and every other glyph still
+# leave residue.
 _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
-  local row=$1 expected=$2 spaces title
+  local row=$1 expected=$2 spaces title=
   case "$row" in
     ────────*) ;;
     *) return 1 ;;
   esac
-  title=${row##*─}
+  [ "${FM_COMPOSER_HARNESS:-}" != abacusai ] || title=${row##*─}
   case "$title" in
     ' '[!' ']*' • '[!' ']*)
       if [ "${title#*•}" = "${title##*•}" ]; then
