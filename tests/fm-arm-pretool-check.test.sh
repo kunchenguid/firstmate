@@ -446,16 +446,6 @@ test_allow_is_silent_both_modes() {
   pass "allow is silent on both stdout and stderr in default and --claude mode"
 }
 
-# --- harness wiring: each adapter invokes the shared checker -----------------
-
-# --- shellcheck (belt-and-suspenders; CI/CONTRIBUTING.md also runs this) -----
-#
-# Delegated to bin/fm-lint.sh rather than calling shellcheck directly, because
-# that script is the single owner of the lint definition - the file set, the
-# pinned version, and the options, including --external-sources. Calling the
-# linter directly here would be a second, weaker copy of that definition, and it
-# disagreed with the owner the moment this checker sourced a shared library.
-
 test_agy_task_worker_stands_down() {
   local payload out rc
   payload=$(jq -cn '{toolCall:{args:{CommandLine:"bin/fm-watch-arm.sh &"}}}')
@@ -470,6 +460,16 @@ test_agy_task_worker_stands_down() {
   [ -z "$out" ] || fail "task-worker --agy allow must be silent, got: $out"
   pass "--agy denies when unmarked and stands down silently under FM_TASK_ID"
 }
+
+# --- harness wiring: each adapter invokes the shared checker -----------------
+
+# --- shellcheck (belt-and-suspenders; CI/CONTRIBUTING.md also runs this) -----
+#
+# Delegated to bin/fm-lint.sh rather than calling shellcheck directly, because
+# that script is the single owner of the lint definition - the file set, the
+# pinned version, and the options, including --external-sources. Calling the
+# linter directly here would be a second, weaker copy of that definition, and it
+# disagreed with the owner the moment this checker sourced a shared library.
 
 test_shellcheck_clean() {
   local out
