@@ -158,6 +158,10 @@ $(attestation_body "$STALE")")
   # An unterminated comment is not a record the verifier could read either.
   result=$(run_guard "$HEAD" "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$HEAD\"")
   expect_outcome unverified "$result" "an unterminated record was trusted"
+  # A terminator before the marker on its line is outside the verifier's slice,
+  # so it cannot close the record the marker starts.
+  result=$(run_guard "$HEAD" "<!-- note --> <!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$HEAD\"")
+  expect_outcome unverified "$result" "a terminator before the marker closed the record"
   pass "a bare head outside the record never binds, and an unterminated record is unverified"
 }
 
