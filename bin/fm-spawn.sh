@@ -5989,7 +5989,10 @@ agy_wait_for_working() {
   while [ "$i" -lt "$max" ]; do
     screen=1
     if [ "$BACKEND" = orca ]; then
-      pane=$(fm_backend_orca_screen_capture "$T" 120 2>/dev/null) || screen=0
+      # An empty frame would make the busy classifier re-read scrollback.
+      if ! pane=$(fm_backend_orca_screen_capture "$T" 120 2>/dev/null) || [ -z "$pane" ]; then
+        screen=0
+      fi
     else
       pane=$(agy_capture)
     fi

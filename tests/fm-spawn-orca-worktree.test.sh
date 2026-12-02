@@ -76,8 +76,13 @@ case "$1 $2" in
     ;;
   "terminal read")
     if [ -n "${FM_TEST_ORCA_AGY:-}" ]; then
-      case " $* " in *' --screen '*) ;; *) exit 2 ;; esac
-      cat "$DIR/terminal-read.json"
+      case " $* " in
+        *' --screen '*) cat "$DIR/terminal-read.json" ;;
+        *)
+          [ "$FM_TEST_ORCA_AGY" = empty-screen ] || exit 2
+          printf '{"ok":true,"result":{"terminal":{"source":"stream","tail":["esc to cancel"]}}}\n'
+          ;;
+      esac
     fi
     exit 0
     ;;
@@ -210,7 +215,7 @@ EOF
 
 test_orca_agy_readiness() {
   local scenario case_dir home id fb out status source row
-  for scenario in proof submit-only request-only reversed exited untrusted dialog other-home rendered; do
+  for scenario in proof submit-only request-only reversed exited untrusted dialog other-home rendered empty-screen; do
     case_dir="$TMP_ROOT/agy-$scenario"
     home="$case_dir/home"
     id="orca-agy-$scenario-$$"
@@ -247,7 +252,7 @@ case "$FM_TEST_ORCA_AGY" in
   request-only) printf '%s\n' "$request" ;;
   reversed) printf '%s\n' "$request" "$submitted" ;;
   exited) printf '%s\n' "$submitted" "$request" 'I1202 14:00:01.000000 1 common.go:571] CLI program exited, shutting down' ;;
-  rendered) ;;
+  rendered|empty-screen) ;;
   *) printf '%s\n' "$submitted" "$request" ;;
 esac > "$log"
 SH
@@ -259,6 +264,7 @@ SH
       untrusted) printf 'invalid json\n' > "$case_dir/user-home/.gemini/antigravity-cli/settings.json" ;;
       dialog) row='Do you trust the contents of this project?' ;;
       rendered) source=screen ;;
+      empty-screen) source=screen; row='' ;;
     esac
     printf '{"ok":true,"result":{"terminal":{"source":"%s","tail":["%s"]}}}\n' "$source" "$row" > "$case_dir/terminal-read.json"
     status=0
