@@ -14,6 +14,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 
 # shellcheck source=/dev/null
+. "$ROOT/bin/fm-wake-lib.sh"
+# shellcheck source=/dev/null
 . "$ROOT/bin/fm-dibs-lib.sh"
 
 TMP=$(fm_test_tmproot fm-dibs-lib)
@@ -106,6 +108,41 @@ nl"
     [ ! -e "$dir/pwned-bt" ] && [ ! -e "$dir/pwned-cs" ] || fail "real dibs executed the state path"
   fi
   pass "the exec owner keeps spaces, quotes, \$, backticks, and newlines in the state path literal"
+}
+
+test_treehouse_status_failure_refuses_pool_slot_only() {
+  local dir="$TMP/status-failure" project pool wt fakebin
+  project="$dir/project" pool="$dir/pool" wt="$pool/slot/repo"
+  mkdir -p "$pool/slot" "$pool"
+  git init -q "$project"
+  git -C "$project" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+  git -C "$project" worktree add -q -b pool-slot "$wt"
+  printf '{}\n' >"$pool/treehouse-state.json"
+  fakebin=$(fm_fakebin "$dir/fake")
+  cat >"$fakebin/dibs" <<SH
+#!/bin/sh
+echo called >>'$dir/dibs-called'
+exit 0
+SH
+  cat >"$fakebin/treehouse" <<'SH'
+#!/bin/sh
+echo 'treehouse unavailable' >&2
+exit 7
+SH
+  chmod +x "$fakebin/treehouse"
+  mkdir -p "$dir/state"
+  (
+    PATH="$fakebin:$PATH"
+    export PATH
+    if fm_dibs_adopt_worktree scope "$dir/state" task "$wt" "$project" "$pool" 2>"$dir/err"; then
+      fail "a Treehouse status failure must refuse pool-slot adoption"
+    fi
+    grep -q 'task task worktree .*treehouse unavailable' "$dir/err" || fail "refusal lacks task, worktree, or Treehouse error: $(cat "$dir/err")"
+    [ ! -e "$dir/dibs-called" ] || fail "dibs adopt ran after Treehouse status failed"
+    fm_dibs_adopt_worktree scope "$dir/state" task "$dir/plain" "$project" "$pool" ||
+      fail "a failing Treehouse command must remain harmless for a non-slot worktree"
+  ) || exit 1
+  pass "Treehouse status failures refuse pool slots but not plain worktrees"
 }
 
 test_without_dibs_nothing_runs() {
@@ -295,6 +332,7 @@ fm_test_run \
   test_owner_quotes_any_state_path \
   test_spawn_exports_scope_and_refuses_time_bound \
   test_without_dibs_nothing_runs \
+  test_treehouse_status_failure_refuses_pool_slot_only \
   test_scopes_off_only_reads \
   test_missing_jq_only_noops_when_scopes_are_off \
   test_retained_member_refuses_teardown \

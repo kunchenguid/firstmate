@@ -37,7 +37,8 @@
 #     treehouse-worktree lease in that scope, but only when it is a slot
 #     treehouse holds durably leased to this task; a slot taken by an
 #     interactive `treehouse get` has no lease id and is not adopted, and a
-#     dibs with the treehouse-worktree adapter off declines with a note. Every
+#     failed or malformed status for a Treehouse pool slot refuses the spawn.
+#     A dibs with the treehouse-worktree adapter off declines with a note. Every
 #     other dibs failure in an opted-in home refuses the spawn.
 #   - Teardown runs two phases. After the task's processes are reaped and its
 #     work is proved again, fm_dibs_release_members releases every scope member
@@ -160,14 +161,20 @@ fm_dibs_scope_start() {  # <state-dir> <task-id>
 # Adopt the task worktree into the scope when treehouse holds it durably
 # leased to this task. Returns 1 with a diagnostic when dibs fails to adopt it.
 fm_dibs_adopt_worktree() {  # <scope-id> <state-dir> <task-id> <worktree> <project> <pool-root>
-  local scope=$1 state=$2 id=$3 wt=$4 proj=$5 pool_root=${6:-} lease_id key out rc=0
+  local scope=$1 state=$2 id=$3 wt=$4 proj=$5 pool_root=${6:-} lease_id key out rc=0 status status_rc=0
   [ -n "$scope" ] || return 0
-  lease_id=$( (CDPATH='' cd -- "$proj" && {
+  if ! fm_treehouse_pool_slot "$proj" "$wt" || ! command -v treehouse >/dev/null 2>&1; then
+    return 0
+  fi
+  status=$( (CDPATH='' cd -- "$proj" && {
     if [ -n "$pool_root" ]; then treehouse --root "$pool_root" status --json; else treehouse status --json; fi
-  }) 2>/dev/null |
-    jq -r --arg p "$wt" --arg h "$id" \
-      '.[]? | select(.path == $p and .status == "leased" and .lease_holder == $h) | .lease_id // empty' 2>/dev/null |
-    head -n 1) || lease_id=
+  }) 2>&1) || status_rc=$?
+  if [ "$status_rc" -ne 0 ] || ! printf '%s' "$status" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    echo "error: could not read Treehouse lease status for task $id worktree $wt: $status" >&2
+    return 1
+  fi
+  lease_id=$(printf '%s' "$status" | jq -r --arg p "$wt" --arg h "$id" \
+    '.[] | select(.path == $p and .status == "leased" and .lease_holder == $h) | .lease_id // empty' 2>/dev/null | head -n 1) || lease_id=
   [ -n "$lease_id" ] || return 0
   key=$(fm_dibs_scope_key "$state" "$id") || return 1
   out=$(${pool_root:+env TREEHOUSE_ROOT="$pool_root"} dibs adopt treehouse-worktree "$wt" --lease-id "$lease_id" --owner "scope:$scope" \
