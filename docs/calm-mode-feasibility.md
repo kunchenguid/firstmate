@@ -152,7 +152,8 @@ The current exact marker and the narrow bare-U+2063 `Supervisor escalate (` comp
 
 Calm replaces Pi's stock working row with a small animated working presentation while Calm is on.
 The default boat appears while one logical agent run is active; the optional spaceship selected by `config/calm-ship` is ambient.
-[`calm.md`](calm.md#spaceship-variant-configcalm-ship) owns the two presentations, when each is on screen, and how `config/calm-ship` selects one; the default boat's geometry, cadences, and colors are the ones recorded below.
+[`calm.md`](calm.md#spaceship-variant-configcalm-ship) owns the two presentations and their visibility, while [`configuration.md`](configuration.md#working-presentation-variant-configcalm-ship) owns variant selection.
+The default boat's geometry, cadences, and colors are the ones recorded below.
 This path uses only public extension API and patches nothing: `ExtensionUIContext.setWorkingVisible(false)` hides the stock row, and `setWidget()` installs a temporary component factory above the editor.
 Pi's documented custom working-indicator frames are static and width-blind, so they cannot own responsive geometry; a widget component receives `render(width)` and can.
 
