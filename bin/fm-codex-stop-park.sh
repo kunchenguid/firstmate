@@ -13,9 +13,13 @@
 # asynchronous Stop hook exits at once, and --capable fails.
 # Registration also requires the native transcript's codex-tui originator;
 # headless exec sessions have no persistent interactive input surface.
-# Homes without the opt-in, unsupported versions, manual session starts,
-# workers, and foreign session owners retain the existing foreground
-# checkpoint and turn-end guard.
+# A session resumed in a replaced Codex process (for example a restarted or
+# upgraded app-server) only gets the session-start nudge, so its registration
+# names this process's own lock anchor and takes effect once the requested
+# manual digest takes the lock there.
+# Homes without the opt-in, unsupported versions, manual session starts with
+# no native registration, workers, and foreign session owners retain the
+# existing foreground checkpoint and turn-end guard.
 #
 # state/.codex-park-session binds selection to the native session and fleet
 # lock PID. state/.codex-park.lock is the shared lock library's single-flight
@@ -204,8 +208,19 @@ if [ "$MODE" = --session-start ]; then
   fi
   printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-sessionstart-run.sh"
   rc=$?
-  if [ -n "${FM_CODEX_PARK_SESSION:-}" ] && fm_session_lock_owned_by_self "$STATE"; then
-    printf '%s\n%s\n' "$SESSION" "$(cat "$STATE/.lock")" > "$SESSION_FILE.tmp.$$" \
+  # Bind the session to the lock its digest took or, when this open only
+  # nudged, to this harness's own lock anchor: the requested manual digest then
+  # takes the lock under that same anchor. A live foreign owner is never bound.
+  anchor=
+  if [ -n "${FM_CODEX_PARK_SESSION:-}" ]; then
+    if fm_session_lock_owned_by_self "$STATE"; then
+      anchor=$(cat "$STATE/.lock")
+    elif ! fm_session_lock_foreign_owner_live "$STATE"; then
+      anchor=$(fm_session_lock_anchor_pid) || anchor=
+    fi
+  fi
+  if [ -n "$anchor" ]; then
+    printf '%s\n%s\n' "$SESSION" "$anchor" > "$SESSION_FILE.tmp.$$" \
       && mv -f "$SESSION_FILE.tmp.$$" "$SESSION_FILE"
   fi
   exit "$rc"

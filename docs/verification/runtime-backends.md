@@ -3822,8 +3822,31 @@ FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 duration_ms=46017
 ```
 
 The portable park suite exercises registration and capability through a compiled harness ancestor, including below-minimum, intermediate, patch, future-major, malformed, prerelease, and failed-probe cases.
-The real installed CLI guard checks hook flags and native Stop response parsing in isolated app-server fixtures; it does not prove a resumed TUI's watcher cycle.
+It also re-registers a session resumed under a replacement Codex process and refuses that re-registration for a live foreign lock owner, an unsupported release, a latched fallback, a non-TUI session, another session's Stop, and a lock taken elsewhere.
+The real installed CLI guard checks hook flags and native Stop response parsing in isolated app-server fixtures.
 The CLI emitted a nonfatal stale arg0 cleanup warning (`Cross-device link`) during the guard.
+
+On 2026-12-02, on Linux x86_64, the guard's resumed-session park case passed with installed `codex-cli 0.172.0` and with the managed app-server release `codex-cli 0.173.0` first on `PATH`:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+PATH="$HOME/.codex/packages/app-server-daemon/releases/0.173.0-x86_64-unknown-linux-musl/bin:$PATH" \
+  bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+Selected exact output:
+
+```text
+ok - codex codex-cli 0.172.0: a session resumed in a replaced app-server re-registers its park, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=87071
+ok - codex codex-cli 0.173.0: a session resumed in a replaced app-server re-registers its park, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=86690
+```
+
+The case parks a native session, replaces its app-server process as an upgrade or restart does, and resumes the thread in the new process with the tracked SessionStart and Stop hooks.
+The resumed session start only nudges, the nudged digest retakes the lock under the new process, and the park re-registers there after reporting the dead owner once.
+The re-registered park then polls for 15 seconds with no model request while the watcher beacon advances, and one registered check reaches the session exactly once through `codex queue`.
+It drives the app-server protocol the TUI uses, with a loopback model that runs only the commands the protocol asks for; it does not drive the interactive TUI itself.
 
 ## hc
 

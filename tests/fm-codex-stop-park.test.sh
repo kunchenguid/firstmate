@@ -195,12 +195,12 @@ test_unconfigured_home_keeps_the_foreground_checkpoint() {
 
 test_version_gate_selects_supported_numeric_releases() {
   local home out version expected case_id=0
-  for version in 0.163.0 0.164.0 0.165.0 0.166.0 0.167.0 0.163.1 0.166.1 0.1000.0 1.0.0 2.0.1 \
-    999999999999999999999999.0.0 0.999999999999999999999999.0 \
+  for version in 0.163.0 0.164.0 0.165.0 0.166.0 0.167.0 0.172.0 0.173.0 0.163.1 0.166.1 0.1000.0 \
+    1.0.0 2.0.1 999999999999999999999999.0.0 0.999999999999999999999999.0 \
     0.162.999 0.99.0 0.0.0 0.163 0.166.0.1 00.166.0 0.0166.0 0.166.00 \
     0.163.0-alpha 0.166.0-alpha.1 1.0.0-rc.1 0.166.0+build unknown ''; do
     case_id=$((case_id + 1))
-    case "$case_id" in 1|2|3|4|5|6|7|8|9|10|11|12) expected=0 ;; *) expected=1 ;; esac
+    case "$case_id" in 1|2|3|4|5|6|7|8|9|10|11|12|13|14) expected=0 ;; *) expected=1 ;; esac
     home=$(make_home "version-$case_id" opted-in)
     out=$(under_codex "$home" '
       printf "%s" "{\"session_id\":\"$SESSION_ID\",\"transcript_path\":\"$FM_HOME/transcript.jsonl\"}" \
@@ -546,6 +546,142 @@ test_host_quiet_boundary_retains_the_watcher() {
   pass "the model-free Codex host keeps one watcher across quiet boundaries with no model output and warm-compacts on the restarted clock"
 }
 
+# A Codex process replaced under a running session (an app-server restart or
+# upgrade) leaves the registration, the lock, the park claim and a waiting
+# record all naming the dead process. The resumed session's
+# SessionStart only nudges, and the manual digest it asks for re-takes the lock
+# under the new process. Before that digest the stale state must not park.
+STALE_PARK='sh -c "exit 0" &
+old=$!
+wait "$old"
+printf "%s\n%s\n" "$SESSION_ID" "$old" > "$FM_HOME/state/.codex-park-session"
+printf "%s\n" "$old" > "$FM_HOME/state/.lock"
+bash -c ". \"\$1/fm-wake-lib.sh\" && fm_lock_try_acquire \"\$2\"" _ "$(dirname "$PARK")" "$FM_HOME/state/.codex-park.lock"
+jq -n --arg s "$SESSION_ID" --arg a "$old" "{session:\$s,identity:\"gone\",anchor:\$a,pid:0,at:0,outcome:\"waiting\"}" \
+  > "$FM_HOME/state/.codex-park.json"
+'
+RESUME='printf "%s" "{\"session_id\":\"$SESSION_ID\",\"source\":\"resume\",\"transcript_path\":\"$FM_HOME/transcript.jsonl\"}" \
+  | "$PARK" --session-start; echo "session-start=$?"
+'
+
+test_resumed_session_reregisters_under_its_replacement_process() {
+  local home out log
+  home=$(make_home resume-rebind opted-in)
+  printf 'park\n' > "$home/arm-mode"
+  : > "$home/arm-hold"
+  out=$(under_codex "$home" "$STALE_PARK"'
+    "$PARK" --capable; echo "stale-capable=$?"
+    '"$RESUME"'
+    echo "harness=$PPID"
+    "$PARK" --capable; echo "nudged-capable=$?"
+    printf "%s\n" "$PPID" > "$FM_HOME/state/.lock"
+    "$PARK" --capable; echo "capable=$?"
+    printf "%s" "$PAYLOAD" | "$PARK" &
+    park=$!
+    i=0
+    until [ "$(jq -r ".outcome // empty" "$FM_HOME/state/.codex-park.json" 2>/dev/null)" = waiting ] \
+      && [ -s "$FM_HOME/arm-ran" ]; do
+      i=$((i + 1)); [ "$i" -lt 200 ] || { echo "park never armed"; break; }
+      sleep 0.05
+    done
+    printf "%s" "$PAYLOAD" | "$PARK" --guard; echo "guard=$?"
+    sleep 1
+    grep -c "^queue --thread " "$FM_HOME/queue.log" > "$FM_HOME/queued-while-parked"
+    rm -f "$FM_HOME/arm-hold"
+    i=0
+    while kill -0 "$park" 2>/dev/null && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+    kill -0 "$park" 2>/dev/null && { echo "park still running"; kill "$park"; }
+    wait "$park"; echo "stop=$?"
+  ' FM_FAKE_CODEX_OUTPUT='codex-cli 0.173.0' 2>&1)
+  log=$(cat "$home/queue.log" 2>/dev/null)
+  assert_contains "$out" "stale-capable=1" "a registration naming a replaced process must not be capable: $out"
+  assert_contains "$out" "session-start=0" "the resumed session start must run: $out"
+  assert_contains "$(cat "$home/sessionstart-payload")" '"source":"resume"' "the session start must receive the resume payload"
+  assert_equals "$SESSION_ID" "$(sed -n 1p "$home/state/.codex-park-session")" \
+    "the resumed session must stay registered"
+  assert_equals "$(printf '%s\n' "$out" | sed -n 's/^harness=//p')" "$(sed -n 2p "$home/state/.codex-park-session")" \
+    "the resumed session must be registered under the Codex process now running it"
+  assert_contains "$out" "nudged-capable=1" "the session must not park before its manual digest takes the lock: $out"
+  assert_contains "$out" "capable=0" "the session must be capable once its manual digest takes the lock: $out"
+  assert_not_contains "$out" "park never armed" "the re-registered session must arm a park: $out"
+  assert_contains "$out" "guard=0" "the synchronous guard must accept the live re-registered park: $out"
+  assert_absent "$home/turnend-guard-ran" "a live park must answer the guard without the foreground turn-end guard"
+  assert_equals 1 "$(cat "$home/queued-while-parked")" \
+    "a parked arm must queue only the dead owner's recovery notice and no model turn while quiet"
+  assert_not_contains "$out" "park still running" "the park must deliver the wake and exit: $out"
+  assert_contains "$out" "stop=0" "the park must deliver its wake cleanly: $out"
+  assert_equals 1 "$(arm_count "$home")" "exactly one arm must run for the re-registered session"
+  assert_equals 2 "$(queue_count "$home")" "the recovery notice and the wake must each be queued once"
+  assert_equals 1 "$(printf '%s\n' "$log" | grep -c "^queue --thread $SESSION_ID --message Firstmate Codex park recovered a dead or interrupted owner")" \
+    "the dead park must be reported once to this session: $log"
+  assert_equals 1 "$(printf '%s\n' "$log" | grep -c "^queue --thread $SESSION_ID --message Firstmate watcher wake: signal: fixture-task finished")" \
+    "the real wake must re-enter this session exactly once: $log"
+  assert_equals delivered "$(outcome "$home")" "the park must record the delivered wake"
+  assert_absent "$home/state/.codex-park-fallback" "a recovered park must not latch fallback"
+  pass "a session resumed under a replaced Codex process re-registers with the lock its digest re-takes, parks quietly, and delivers one wake"
+}
+
+# Every refusal leaves the stale registration in place, so the park stays inert
+# and the session keeps the foreground checkpoint.
+test_resume_reregistration_refuses_unsafe_states() {
+  local home out foreign case_name
+  "$FAKE_CODEX" -c 'exec sleep 60' &
+  foreign=$!
+  sleep 0.2
+  kill -0 "$foreign" 2>/dev/null || fail "fixture: the foreign codex did not start"
+  for case_name in foreign-owner unsupported latched foreign-originator; do
+    home=$(make_home "resume-refuse-$case_name" opted-in)
+    printf 'wake\n' > "$home/arm-mode"
+    case "$case_name" in
+      latched) printf '%s\n' "$SESSION_ID" > "$home/state/.codex-park-fallback" ;;
+      foreign-originator)
+        printf '{"type":"session_meta","payload":{"id":"%s","originator":"codex_exec"}}\n' "$SESSION_ID" \
+          > "$home/transcript.jsonl"
+        ;;
+    esac
+    out=$(under_codex "$home" "$STALE_PARK"'
+      [ "$CASE" != foreign-owner ] || printf "%s\n" "$FOREIGN" > "$FM_HOME/state/.lock"
+      sed -n 2p "$FM_HOME/state/.codex-park-session" > "$FM_HOME/anchor-before"
+      '"$RESUME"'
+      [ "$CASE" = foreign-owner ] || printf "%s\n" "$PPID" > "$FM_HOME/state/.lock"
+      "$PARK" --capable; echo "capable=$?"
+      printf "%s" "$PAYLOAD" | "$PARK"; echo "stop=$?"
+    ' CASE="$case_name" FOREIGN="$foreign" \
+      FM_FAKE_CODEX_OUTPUT="codex-cli $([ "$case_name" = unsupported ] && echo 0.162.999 || echo 0.173.0)" 2>&1)
+    assert_contains "$out" "session-start=0" "$case_name: the session start must still run: $out"
+    assert_equals "$(cat "$home/anchor-before")" "$(sed -n 2p "$home/state/.codex-park-session")" \
+      "$case_name: the stale registration must not be rebound"
+    assert_contains "$out" "capable=1" "$case_name: the session must not become capable: $out"
+    assert_equals 0 "$(arm_count "$home")" "$case_name: no park may arm"
+    assert_equals 0 "$(queue_count "$home")" "$case_name: nothing may be queued to the session"
+  done
+  # Contradictory state after a valid re-registration: another session's Stop,
+  # and a live foreign harness that took the lock before this session's digest.
+  for case_name in other-session lock-taken; do
+    home=$(make_home "resume-contradict-$case_name" opted-in)
+    printf 'wake\n' > "$home/arm-mode"
+    out=$(under_codex "$home" "$STALE_PARK""$RESUME"'
+      if [ "$CASE" = lock-taken ]; then
+        printf "%s\n" "$FOREIGN" > "$FM_HOME/state/.lock"
+        printf "%s" "$PAYLOAD" | "$PARK"; echo "stop=$?"
+      else
+        printf "%s\n" "$PPID" > "$FM_HOME/state/.lock"
+        printf "%s" "{\"session_id\":\"sess-other\",\"stop_hook_active\":false}" | "$PARK"; echo "stop=$?"
+      fi
+      "$PARK" --capable; echo "capable=$?"
+    ' CASE="$case_name" FOREIGN="$foreign" FM_FAKE_CODEX_OUTPUT='codex-cli 0.173.0' 2>&1)
+    assert_contains "$out" "stop=0" "$case_name: the Stop hook must stand aside: $out"
+    assert_equals 0 "$(arm_count "$home")" "$case_name: no park may arm"
+    assert_equals 0 "$(queue_count "$home")" "$case_name: nothing may be queued"
+    [ "$case_name" != lock-taken ] || assert_contains "$out" "capable=1" \
+      "lock-taken: a lock a foreign harness holds must not be capable: $out"
+  done
+  kill -0 "$foreign" 2>/dev/null || fail "fixture: the foreign codex exited before the refusal cases finished"
+  kill "$foreign" 2>/dev/null
+  wait "$foreign" 2>/dev/null
+  pass "resume re-registration refuses a live foreign owner, an unsupported release, a latched fallback, a non-TUI session, another session's Stop, and a lock taken elsewhere"
+}
+
 test_unconfigured_home_keeps_the_foreground_checkpoint
 test_version_gate_selects_supported_numeric_releases
 test_single_flight_claim_admits_one_park
@@ -557,5 +693,7 @@ test_settle_idle_delivers_a_queued_result_once
 test_settle_idle_failed_delivery_latches_fallback
 test_settle_idle_with_an_empty_queue_records_idle
 test_repeated_arm_failure_latches_fallback
+test_resumed_session_reregisters_under_its_replacement_process
+test_resume_reregistration_refuses_unsafe_states
 test_watcher_exits_when_its_park_owner_is_gone
 test_host_quiet_boundary_retains_the_watcher
