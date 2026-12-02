@@ -1107,18 +1107,13 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 # discarded); command substitutions started afterwards inherit it. A lookup
 # trusts an indexed hit only after re-reading that one meta and confirming it
 # still records the target, and anything else - no index, a different state
-# dir, an unindexed target, or a meta created, rewritten, or removed since the
-# build - falls back to the full scan, so the index can only make a lookup
-# cheaper, never different from a scan of a home that has not changed since
-# the build.
+# dir, an unindexed target, or a meta rewritten or removed since the build -
+# falls back to the full scan, so the index can only make a lookup cheaper,
+# never different from a scan of a home that has not changed since the build.
 FM_BACKEND_META_INDEX=()
 FM_BACKEND_META_INDEX_STATE=''
 FM_BACKEND_META_INDEX_HIT=''
 FM_BACKEND_META_INDEX_STAMP=''
-# Newline-terminated paths of every meta present at build time. mtime tests
-# compare whole seconds, so a meta created in the build's own second reads as
-# unchanged; this snapshot is what tells created from pre-existing apart.
-FM_BACKEND_META_INDEX_FILES=''
 
 # fm_meta_last_target_fields: sets FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL
 # to the last window= and terminal= (else t3_thread_id=) values of <meta-file>, in one read,
@@ -1149,15 +1144,13 @@ fm_meta_last_target_fields() {  # <meta-file>
 # keeps a lookup linear in entries; a glob over one long joined string measured
 # about as slow as the scan it replaces.
 fm_backend_meta_index_build() {  # <state-dir>
-  local state=$1 meta tab=$'\t' nl=$'\n'
+  local state=$1 meta tab=$'\t'
   FM_BACKEND_META_INDEX=()
-  FM_BACKEND_META_INDEX_FILES=''
   # The stamp predates the scan, so any meta written after it reads as newer.
   [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
   FM_BACKEND_META_INDEX_STAMP=$(mktemp "${TMPDIR:-/tmp}/fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
-    FM_BACKEND_META_INDEX_FILES+="$meta$nl"
     fm_meta_last_target_fields "$meta" || continue
     [ -z "$FM_META_LAST_WINDOW" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_WINDOW$tab$meta")
     [ -z "$FM_META_LAST_TERMINAL" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_TERMINAL$tab$meta")
@@ -1174,7 +1167,6 @@ fm_backend_meta_index_clear() {
   FM_BACKEND_META_INDEX_STAMP=''
   FM_BACKEND_META_INDEX=()
   FM_BACKEND_META_INDEX_STATE=''
-  FM_BACKEND_META_INDEX_FILES=''
 }
 
 # fm_backend_meta_index_lookup: sets FM_BACKEND_META_INDEX_HIT to the indexed,
@@ -1204,20 +1196,11 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
   done
   [ -n "$meta" ] || return 1
   # A scan returns the first matching meta, so an earlier meta created or
-  # rewritten since the build could beat the cached one: scan instead. The
-  # mtime comparison is whole-second, so a meta created in the build's own
-  # second reads as unchanged: a path absent from the build snapshot is
-  # therefore also re-scanned, unless its mtime predates the build - the
-  # pre-existing rule that trusts what the build already saw unchanged.
+  # rewritten since the build could beat the cached one: scan instead.
   [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
-  local nl=$'\n'
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
     [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
-    case "$FM_BACKEND_META_INDEX_FILES" in
-      *"$entry$nl"*) ;;
-      *) [ "$entry" -ot "$FM_BACKEND_META_INDEX_STAMP" ] || return 1 ;;
-    esac
   done
   fm_meta_last_target_fields "$meta" || return 1
   [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] \
