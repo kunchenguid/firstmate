@@ -15,7 +15,7 @@ environmentRecipes:
     suspend: ./scripts/orca-vm/multipass-suspend.sh
     resume: ./scripts/orca-vm/multipass-resume.sh
     destroy: ./scripts/orca-vm/multipass-destroy.sh
-    passEnv: [GH_TOKEN, GITHUB_TOKEN, 'ORCA_MULTIPASS_*']
+    passEnv: [GH_TOKEN, GITHUB_TOKEN, XDG_STATE_HOME, 'ORCA_MULTIPASS_*']
     timeoutSeconds:
       create: 1800
       suspend: 120
