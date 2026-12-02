@@ -1658,6 +1658,10 @@ test_heartbeat_backstop_surfaces_unsurfaced_status() {
   [ "$(status_presentation_marker_offset "$state/.hb-surfaced-miss" "$state/miss.status")" = \
     "$(size_of "$state/miss.status")" ] \
     || fail "backstop did not record the status as surfaced through its end (would re-fire next heartbeat)"
+  # The backstop's wake is a real delivery, so it must age the stale dedupe
+  # window (stale_status_already_surfaced ages .hb-delivered-<task>).
+  [ -s "$state/.hb-delivered-miss" ] \
+    || fail "the actionable backstop did not record its delivery in .hb-delivered-miss"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2>/dev/null || fail "drain after the backstop heartbeat failed"
   grep "$(printf '\theartbeat\theartbeat\t')" "$drain_out" >/dev/null || fail "backstop heartbeat was not drained"
   pass "heartbeat backstop fail-safe surfaces a captain-relevant status the per-wake path missed"
