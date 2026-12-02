@@ -23,7 +23,7 @@ A timed-out shard may upload no artifact, so a complete green run is what keeps 
 The 2026-11-13 `tests/fm-pi-bash-timeout.test.sh` serial hint is a provisional local measurement of 1486 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-pi-bash-timeout.test.sh` samples (1288-1486 ms) on a macOS arm64 host, collected separately from coverage and lint checks.
 Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; this is not whole-shard CI timing evidence.
 
-The 2026-11-19 `tests/fm-dibs-lib.test.sh` serial hint of 18000 ms is provisional pending a Linux CI measurement, set above a 16169 ms run with dibs and treehouse installed on a macOS arm64 host (where they are absent the suite skips its real-tool case).
+The 2026-11-19 `tests/fm-dibs-lib.test.sh` serial hint of 16000 ms is provisional pending a Linux CI measurement, lowered so the suite packs into the existing 19 serial shards; a run with dibs and treehouse installed on a macOS arm64 host took 16169 ms (where they are absent the suite skips its real-tool case).
 Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; this is not whole-shard CI timing evidence.
 
 ## Parallel lanes
