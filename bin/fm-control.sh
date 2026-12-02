@@ -648,6 +648,15 @@ do_interrupt() {
   printf '%s cancel=%s' "$proof" "$cancel"
 }
 
+load_backlog_libs() {
+  if ! declare -F fm_backlog_atomic_transition >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-tasks-axi-lib.sh
+    . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+    # shellcheck source=bin/fm-backlog-transition-lib.sh
+    . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+  fi
+}
+
 # Drop busy_gen from the task record when it still names <gen>.
 # fm-busy-event.sh owns the sidecar and the record; fm_backlog_atomic_transition
 # publish owns the task record. Clearing the line inside the busy writer would
@@ -658,12 +667,7 @@ clear_retired_meta_busy_gen() {  # <gen>
   local gen=$1 meta="$STATE/$ID.meta" lock tmp current line
   [ -n "$gen" ] || return 0
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
-  if ! declare -F fm_backlog_atomic_transition >/dev/null 2>&1; then
-    # shellcheck source=bin/fm-tasks-axi-lib.sh
-    . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
-    # shellcheck source=bin/fm-backlog-transition-lib.sh
-    . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
-  fi
+  load_backlog_libs
   lock=$(fm_meta_lock_path "$meta") || return 1
   fm_lock_acquire_wait "$lock"
   current=$(fm_meta_get "$meta" busy_gen)
@@ -1116,6 +1120,28 @@ resolve_relaunch_profile() {
   fi
 }
 
+# The launch owner (fm-spawn --relaunch) re-reads this task's backlog item only
+# after the old agent has stopped, so an item no relaunch can carry
+# (fm_backlog_row_relaunchable) refuses here, while nothing has changed yet.
+relaunch_backlog_preflight() {
+  local gate=0
+  load_backlog_libs
+  fm_backlog_transition_applies "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$DATA" "$KIND" || gate=$?
+  case "$gate" in
+    0) ;;
+    1) return 0 ;;
+    *) die "task $ID's backlog cannot be read before relaunching ($FM_BACKLOG_TRANSITION_ERROR); refusing before the running agent is stopped" ;;
+  esac
+  if ! fm_backlog_row_probe "$DATA" "$ID"; then
+    if [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
+      die "task $ID has no backlog item in this home, so its replacement would be refused; refusing before the running agent is stopped"
+    fi
+    die "task $ID's backlog item could not be read before relaunching ($FM_BACKLOG_ROW_ERROR); refusing before the running agent is stopped"
+  fi
+  fm_backlog_row_relaunchable "$FM_BACKLOG_ROW_STATE" \
+    || die "task $ID's backlog item is in state $FM_BACKLOG_ROW_STATE, which a relaunch cannot carry; refusing before the running agent is stopped"
+}
+
 # safe_checkpoint: prove, before anything is stopped, that the work a relaunch
 # must preserve is actually there and recoverable afterwards. Fills
 # CHECKPOINT_LINES with the journal lines describing what it proved, and
@@ -1249,6 +1275,7 @@ do_relaunch() {
   else
     note_line="note=none"
   fi
+  relaunch_backlog_preflight
   safe_checkpoint
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
   RELAUNCH_ACTIVE=1

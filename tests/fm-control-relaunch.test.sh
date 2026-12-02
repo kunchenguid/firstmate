@@ -3190,6 +3190,62 @@ test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it() {
   pass "relaunch re-reads the backlog item instead of blindly re-running the transition"
 }
 
+# A worker whose in-flight item the captain is holding (a review board waiting
+# on their pick) must still be relaunchable: the hold gates dispatch, not the
+# worker already carrying the work. The replacement comes up and the hold stays.
+test_relaunch_keeps_a_captain_held_in_flight_worker() {
+  local dir out rc=0
+  command -v tasks-axi >/dev/null 2>&1 || {
+    pass "skipped: tasks-axi is not installed, so the backlog transition is inert"
+    return 0
+  }
+  fm_tasks_axi_compatible || {
+    pass "skipped: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so dispatch refuses automatic backlog transitions"
+    return 0
+  }
+  dir=$(new_case held rl51)
+  add_ship_task "$dir" rl51 claude
+  seed_backlog "$dir" rl51 in_flight
+  tasks-axi hold rl51 --reason "captain picking a board direction" --kind captain \
+    --file "$dir/home/data/backlog.md" >/dev/null || fail "could not hold the fixture item"
+
+  out=$(run_control "$dir" rl51 relaunch --note "board listener restarted") || rc=$?
+  expect_code 0 "$rc" "a relaunch of captain-held in-flight work should succeed"$'\n'"$out"
+  assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" \
+    "the replacement worker should have been launched"
+  [ "$(backlog_state "$dir" rl51)" = in_flight ] \
+    || fail "the relaunch moved the held item to $(backlog_state "$dir" rl51)"
+  tasks-axi show rl51 --file "$dir/home/data/backlog.md" | grep -q '^  held: yes$' \
+    || fail "the relaunch dropped the captain's hold"
+  pass "relaunch replaces the worker of captain-held in-flight work and keeps the hold"
+}
+
+# A relaunch the backlog cannot carry must refuse while the old agent still runs:
+# refusing only after the stop strands the work with no agent at all.
+test_relaunch_refuses_an_unrelaunchable_item_before_stopping() {
+  local dir out rc=0
+  command -v tasks-axi >/dev/null 2>&1 || {
+    pass "skipped: tasks-axi is not installed, so the backlog transition is inert"
+    return 0
+  }
+  fm_tasks_axi_compatible || {
+    pass "skipped: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so dispatch refuses automatic backlog transitions"
+    return 0
+  }
+  dir=$(new_case held-queued rl52)
+  add_ship_task "$dir" rl52 claude
+  seed_backlog "$dir" rl52 queued
+  tasks-axi hold rl52 --reason "captain deferred the work" --kind captain \
+    --file "$dir/home/data/backlog.md" >/dev/null || fail "could not hold the fixture item"
+
+  out=$(run_control "$dir" rl52 relaunch --note "should not run") || rc=$?
+  expect_code 1 "$rc" "a relaunch of held queued work must refuse"$'\n'"$out"
+  assert_contains "$out" "refusing before the running agent is stopped" \
+    "the refusal should say the agent was left running"
+  assert_no_grep "/exit" "$dir/fake/literal" "the running agent must not be stopped before the refusal"
+  pass "relaunch refuses an item it cannot carry before stopping the running agent"
+}
+
 test_relaunch_moves_a_drifted_item_back_in_flight() {
   local dir out rc=0
   command -v tasks-axi >/dev/null 2>&1 || {
@@ -3390,4 +3446,6 @@ test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
+test_relaunch_keeps_a_captain_held_in_flight_worker
+test_relaunch_refuses_an_unrelaunchable_item_before_stopping
 test_away_branch_relaunch_accepts_existing_dispatchable_items
