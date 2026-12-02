@@ -356,8 +356,7 @@ poll_response_filter() {  # <response-file>
       return substr($expected, 0, length $bytes) eq $bytes
         if length $bytes <= length $expected;
       return 0 unless substr($bytes, 0, length $expected) eq $expected;
-      my $help = substr($bytes, length $expected);
-      return $help =~ /\A(?:h|he|hel|help|help\[[0-9]*|help\[[0-9]+\]|help\[[0-9]+\]:|help\[[0-9]+\]: [^\n]*\n?)\z/;
+      return substr($bytes, length $expected) =~ /\A[^\n]*\n?\z/;
     }
     sub matches {
       my ($bytes) = @_;
