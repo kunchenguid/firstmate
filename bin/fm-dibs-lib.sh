@@ -170,7 +170,7 @@ fm_dibs_adopt_worktree() {  # <scope-id> <state-dir> <task-id> <worktree> <proje
     head -n 1) || lease_id=
   [ -n "$lease_id" ] || return 0
   key=$(fm_dibs_scope_key "$state" "$id") || return 1
-  out=$(dibs adopt treehouse-worktree "$wt" --lease-id "$lease_id" --owner "scope:$scope" \
+  out=$(${pool_root:+env TREEHOUSE_ROOT="$pool_root"} dibs adopt treehouse-worktree "$wt" --lease-id "$lease_id" --owner "scope:$scope" \
     --key "$key-worktree" --json 2>&1) || rc=$?
   case "$rc" in
     0) return 0 ;;
