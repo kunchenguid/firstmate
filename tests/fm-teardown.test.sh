@@ -2364,7 +2364,7 @@ SH
       expect_code 1 "$rc" "child dibs retained member must refuse cleanup"
       [ -e "$home/state/child-scout.meta" ] || fail "retained child dibs erased the child record"
       [ -d "$child_wt" ] || fail "retained child dibs returned the child worktree"
-      assert_no_grep '^scope end ' "$case_dir/dibs.log" "retained child scope was ended"
+      assert_no_regex '^scope end ' "$case_dir/dibs.log" "retained child scope was ended"
     else
       expect_code 0 "$rc" "releasable child dibs member should allow cleanup: $(cat "$case_dir/stderr")"
       [ ! -e "$home/state/child-scout.meta" ] || fail "releasable child dibs left the child record"
