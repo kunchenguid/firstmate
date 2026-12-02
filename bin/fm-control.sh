@@ -95,6 +95,9 @@
 #              The same pre-stop refusal applies to this home's worker tool
 #              exclusions (bin/fm-exclude-tools-lib.sh): a malformed list, or a
 #              replacement runtime that cannot hide the listed tools.
+#              It applies as well to a ship or scout backlog item a relaunch
+#              cannot carry (bin/fm-backlog-transition-lib.sh
+#              fm_backlog_row_relaunchable).
 #              Refused on t3code before anything is stopped: a T3 thread
 #              keeps its conversation, so a new turn or a provider change on
 #              it continues the same agent rather than a fresh one
