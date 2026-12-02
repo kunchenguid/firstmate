@@ -456,6 +456,21 @@ test_allow_is_silent_both_modes() {
 # linter directly here would be a second, weaker copy of that definition, and it
 # disagreed with the owner the moment this checker sourced a shared library.
 
+test_agy_task_worker_stands_down() {
+  local payload out rc
+  payload=$(jq -cn '{toolCall:{args:{CommandLine:"bin/fm-watch-arm.sh &"}}}')
+  out=$(printf '%s' "$payload" | "$CHECK" --agy 2>/dev/null)
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "unmarked --agy deny must exit 0, got $rc"
+  printf '%s' "$out" | jq -e '.decision == "deny"' >/dev/null 2>&1 \
+    || fail "unmarked --agy must deny a backgrounded arm, got: $out"
+  out=$(printf '%s' "$payload" | FM_TASK_ID=task-1 "$CHECK" --agy 2>&1)
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "task-worker --agy must allow with exit 0, got $rc"
+  [ -z "$out" ] || fail "task-worker --agy allow must be silent, got: $out"
+  pass "--agy denies when unmarked and stands down silently under FM_TASK_ID"
+}
+
 test_shellcheck_clean() {
   local out
   command -v shellcheck >/dev/null 2>&1 || { pass "shellcheck not installed, skipping"; return; }
@@ -480,4 +495,5 @@ test_failopen_missing_node
 test_claude_mode_stdout_empty_on_deny
 test_default_mode_stdout_has_grok_json_on_deny
 test_allow_is_silent_both_modes
+test_agy_task_worker_stands_down
 test_shellcheck_clean
