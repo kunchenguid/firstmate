@@ -981,6 +981,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-agy-launch-lib.sh
+. "$SCRIPT_DIR/fm-agy-launch-lib.sh"
 # shellcheck source=bin/fm-polytoken-lib.sh
 . "$SCRIPT_DIR/fm-polytoken-lib.sh"
 # shellcheck source=bin/fm-cursor-lib.sh
@@ -3049,14 +3051,14 @@ launch_template() {
   # (bin/fm-agy-trust.sh, the claude shape), and the post-launch gate
   # (agy_wait_for_working) answers the preselected safe default ("Yes, I
   # trust this folder") with a single Enter if the dialog renders anyway,
-  # then requires the busy signature before the spawn reports success.
+  # then requires turn-start evidence before the spawn reports success.
   # The foreign primary markers are cleared for the same
   # reason cursor clears them: agy publishes no marker of its own and does not
   # clear an inherited CLAUDECODE (verified in the /proc environ of a live 1.2.0
   # TUI), so bin/fm-harness.sh must not read an agy worker as its launcher.
   # agy exposes no hook surface, so busy state is a rendered-tail fallback
   # (bin/fm-busy-lib.sh) and nothing is armed below.
-  agy) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --prompt-interactive "$(__OPINPUT__ encode launch-brief < __BRIEF__)" __MODELFLAG____EFFORTFLAG__--dangerously-skip-permissions' ;;
+  agy) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --prompt-interactive "$(__OPINPUT__ encode launch-brief < __BRIEF__)" __MODELFLAG____EFFORTFLAG____AGYLOGFLAG__--dangerously-skip-permissions' ;;
   # kiro (Kiro CLI, V2 engine): a positional prompt starts the supervised
   # interactive session and auto-submits the brief (verified: a positional
   # brief submitted itself with no extra Enter, kiro-cli 2.21.4). --agent-engine
@@ -5955,15 +5957,17 @@ opencode2_wait_for_delivery() {
 # (bin/fm-agy-trust.sh, verified to remove the dialog), and this gate is the
 # backstop in the rovo/kimi launch-then-confirm shape: answer the dialog once
 # with the preselected safe default if it renders anyway, then require
-# positive proof that the brief is being processed - the same verdict the
-# supervisor reads (Herdr's native working state or the pinned `esc to cancel`
-# status row through fm_busy_classify) - before the spawn reports success.
+# positive proof that the brief is being processed before reporting success.
+# Orca can lack a rendered frame, so trusted canonical launches can also
+# prove startup from a private per-launch log via fm-agy-launch-lib.sh.
 # The gate is strict about ordering because on Herdr the native working
 # verdict is known to coexist with an unanswered dialog: a busy verdict counts
 # only when the path was pre-registered or the dialog has been seen and
 # answered; on an unregistered path it keeps polling for the dialog instead.
 AGY_TRUST_DIALOG='Do you trust the contents of this project?'
 AGY_TRUST_ANSWERED=0
+AGY_SCREEN_SEEN=0
+AGY_READY_LOG=
 
 agy_capture() {
   fm_backend_capture "$BACKEND" "$T" 120 "$W" 2>/dev/null || true
@@ -5981,16 +5985,31 @@ agy_pane_is_working() {  # <plain-pane-capture>
 }
 
 agy_wait_for_working() {
-  local pane i=0 max=${FM_AGY_READY_POLLS:-60} interval=${FM_AGY_POLL_INTERVAL:-0.5}
+  local pane screen trust_seen=0 i=0 max=${FM_AGY_READY_POLLS:-60} interval=${FM_AGY_POLL_INTERVAL:-0.5}
   while [ "$i" -lt "$max" ]; do
-    pane=$(agy_capture)
+    screen=1
+    if [ "$BACKEND" = orca ]; then
+      pane=$(fm_backend_orca_screen_capture "$T" 120 2>/dev/null) || screen=0
+    else
+      pane=$(agy_capture)
+    fi
+    [ "$screen" -eq 0 ] || AGY_SCREEN_SEEN=1
     if agy_pane_shows_trust_dialog "$pane"; then
-      if [ "$AGY_TRUST_ANSWERED" -eq 0 ]; then
+      trust_seen=1
+      if [ "$screen" -eq 1 ] && [ "$AGY_TRUST_ANSWERED" -eq 0 ]; then
         spawn_send_key "$T" Enter
         AGY_TRUST_ANSWERED=1
       fi
     elif [ "$AGY_TRUST_PREREGISTERED" -eq 1 ] || [ "$AGY_TRUST_ANSWERED" -eq 1 ]; then
-      agy_pane_is_working "$pane" && return 0
+      if [ "$screen" -eq 1 ] && agy_pane_is_working "$pane"; then
+        return 0
+      fi
+      # A prompt can run in agy's scratch context behind a trust dialog.
+      # Only a pre-registered path with no observed dialog can use log proof.
+      if [ "$AGY_TRUST_PREREGISTERED" -eq 1 ] && [ "$trust_seen" -eq 0 ] &&
+        fm_agy_launch_log_started "$AGY_READY_LOG"; then
+        return 0
+      fi
     fi
     i=$((i + 1))
     [ "$i" -ge "$max" ] || sleep "$interval"
@@ -7683,7 +7702,24 @@ cortex)
   LAUNCH=${LAUNCH//__CORTEXBIN__/"$(shell_quote "$CORTEX_BIN")"}
   LAUNCH=${LAUNCH//__CORTEXPLUGIN__/"$(shell_quote "$STATE_REAL/$ID.cortex-plugin")"}
   ;;
-agy) LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"} ;;
+agy)
+  LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"}
+  AGY_LOG_FLAG=
+  if [ "$BACKEND" = orca ] && [ "$RAW_LAUNCH" -eq 0 ] && [ "$AGY_TRUST_PREREGISTERED" -eq 1 ] &&
+    fm_run_timed 5 "$AGY_BIN" --help </dev/null 2>&1 | grep -E '^[[:space:]]+--log-file[[:space:]]' >/dev/null; then
+    # Never reuse a previous incarnation's model traffic as proof.
+    AGY_READY_LOG=$(mktemp "$TASK_TMP/agy-launch.XXXXXX") || {
+      echo "error: could not create a private agy launch log in $TASK_TMP" >&2
+      exit 1
+    }
+    # The trust helper wrote this user's store. An Orca environment override
+    # can change HOME, in which case the log cannot attest to that trust.
+    LAUNCH="fm_agy_launch_log=; [ \"\${HOME:-}\" != $(shell_quote "$HOME") ] || fm_agy_launch_log=$(shell_quote "$AGY_READY_LOG"); $LAUNCH"
+    # shellcheck disable=SC2016 # The pane expands the optional argument.
+    AGY_LOG_FLAG='${fm_agy_launch_log:+--log-file "$fm_agy_launch_log"} '
+  fi
+  LAUNCH=${LAUNCH//__AGYLOGFLAG__/$AGY_LOG_FLAG}
+  ;;
 opencode)
   # The resolved absolute path probed for the version gate above, so the pane
   # runs exactly the binary whose major was recorded. An unresolved executable
@@ -8253,7 +8289,10 @@ if [ "$HARNESS" = opencode ] && [ "$OPENCODE_MAJOR" -ge 2 ]; then
 fi
 if [ "$HARNESS" = agy ]; then
   if ! agy_wait_for_working; then
-    if [ "$AGY_TRUST_ANSWERED" -eq 1 ]; then
+    if [ "$BACKEND" = orca ] && [ "$AGY_SCREEN_SEEN" -eq 0 ]; then
+      agy_version=$(fm_run_timed 5 "$AGY_BIN" --version </dev/null 2>/dev/null) || agy_version="version unknown"
+      agy_spawn_fail "Orca could not provide a rendered terminal screen, and agy $agy_version launch evidence could not confirm brief processing in the trusted worktree in window $T"
+    elif [ "$AGY_TRUST_ANSWERED" -eq 1 ]; then
       agy_spawn_fail "agy did not start processing its brief after the folder-trust dialog was answered in window $T"
     elif [ "$AGY_TRUST_PREREGISTERED" -eq 1 ]; then
       agy_spawn_fail "agy did not start processing its brief in the pre-trusted worktree in window $T"

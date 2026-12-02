@@ -251,7 +251,16 @@ fm_backend_orca_capture() {  # <terminal-id> <lines>
   fm_backend_orca_json_text "$out"
 }
 
-fm_backend_orca_json_text() {  # <json>
+# Readiness needs the current frame; Orca may return scrollback in its place.
+# Exit 2 with the fallback text so callers can use it to veto, never to act.
+fm_backend_orca_screen_capture() {  # <terminal-id> <lines>
+  local out
+  fm_backend_orca_tool_check || return 1
+  out=$(orca terminal read --terminal "$1" --limit "$2" --screen --json) || return 1
+  fm_backend_orca_json_text "$out" screen
+}
+
+fm_backend_orca_json_text() {  # <json> [screen]
   printf '%s' "$1" | node -e '
 const fs = require("fs");
 const data = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -261,6 +270,10 @@ if (data.ok === false) {
   process.exit(2);
 }
 const r = data.result || {};
+if (process.argv[1] === "screen" &&
+    (r.terminal?.source !== "screen" || !Array.isArray(r.terminal.tail))) {
+  process.exitCode = 2;
+}
 if (r.terminal && Array.isArray(r.terminal.tail)) {
   process.stdout.write(r.terminal.tail.join("\n"));
 } else if (Array.isArray(r.tail)) {
@@ -268,7 +281,7 @@ if (r.terminal && Array.isArray(r.terminal.tail)) {
 } else {
   process.stdout.write(r.text || r.output || r.content || r.preview || "");
 }
-'
+' "${2:-}"
 }
 
 # fm_backend_orca_composer_capture: the orca composer screen - one bounded

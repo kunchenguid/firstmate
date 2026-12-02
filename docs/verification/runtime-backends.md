@@ -2394,6 +2394,34 @@ tests/fm-bootstrap.test.sh
 
 The fake-Orca suite covers readiness, registration, create response parsing, metadata routing, popup-safe submit, and path-matched release refusal.
 
+### Antigravity startup evidence
+
+Verified on 2026-12-02 with Orca 1.4.285 and Antigravity 1.5.21 on macOS.
+An isolated headless Orca runtime started Antigravity in a trusted scratch repository with a short arithmetic prompt and a fresh log.
+
+```sh
+agy --settings "$scratch_settings" --log-file "$launch_log" \
+  --prompt-interactive 'Add 12345 and 67890. Reply with the sum only.'
+orca terminal read --terminal "$terminal" --screen --limit 120 --json
+fm_busy_classify orca "$terminal" agy smoke "$scratch" "$capture"
+fm_agy_launch_log_started "$launch_log"
+```
+
+Here `$capture` was the bounded output from `fm_backend_capture orca "$terminal" 120`.
+The readiness poll observed `unknown agy-regex` from that capture up to the first successful log verdict.
+At that verdict the screen response reported `source=screen` and `status=running`, and the prompt reply had yet to render.
+The log contained `Sending user message to conversation` followed by a `streamGenerateContent?alt=sse` request.
+With an unregistered scratch repository, Antigravity produced both log records while the visible folder-trust dialog was still open.
+After the endpoint closed and the log recorded `CLI program exited`, the log predicate returned 1.
+
+```sh
+bash bin/fm-test-run.sh tests/fm-spawn-orca-worktree.test.sh
+FM_AGY_SIGNALS_LIVE=1 bash bin/fm-test-run.sh tests/fm-agy-signals-live-e2e.test.sh
+```
+
+The portable spawn suite exercises Orca's `screen-unavailable` response, trust requirements, and missing or out-of-order evidence.
+The live Antigravity guard refreshes the vendor log signature using an actual turn.
+
 ### Orca environment source
 
 The environment source was verified on 2026-10-14 on macOS 15.6.1 with tmux 3.6a, Bash 5.3.20, Bash 3.2.57, and zsh 5.9.

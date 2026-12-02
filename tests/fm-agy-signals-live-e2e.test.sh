@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live drift guard for the Antigravity CLI adapter's vendor-controlled surface:
-# process name, trust dialog, rendered busy/interrupt/exit behavior.
+# process name, trust dialog, launch log, rendered busy/interrupt/exit behavior.
 # Opt-in because it submits real prompts (no echo provider exists for agy).
 set -u
 
@@ -32,6 +32,7 @@ pass() {
 
 fm_live_gate opt-in FM_AGY_SIGNALS_LIVE agy tmux
 [ -n "$AGY_BIN" ] || fail "agy is not installed"
+AGY_VERSION=$("$AGY_BIN" --version) || fail "could not read the agy version"
 
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-agy-signals.XXXXXX") || fail "could not create the isolated agy lab"
 trap cleanup EXIT
@@ -54,6 +55,8 @@ cp -R "$HOME/.gemini" "$AGY_HOME/.gemini" || fail "could not stage the throwaway
 . "$ROOT/bin/fm-busy-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-agy-launch-lib.sh"
 
 "$REAL_TMUX" -L "$SOCKET" new-session -d -s "$SESSION" -n control -c "$WORKSPACE" \
   || fail "could not start the isolated tmux server"
@@ -69,7 +72,7 @@ capture() {
 # reply token would false-positive on the shell echo (including across tmux
 # wrapped rows).
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l \
-  "HOME=\"$AGY_HOME\" $AGY_BIN --prompt-interactive \"Add 12345 and 67890. Reply with exactly the sum and nothing else\" --model gemini-3.8-flash-low --effort low --dangerously-skip-permissions" \
+  "HOME=\"$AGY_HOME\" $AGY_BIN --log-file \"$LAB/agy-launch.log\" --prompt-interactive \"Add 12345 and 67890. Reply with exactly the sum and nothing else\" --dangerously-skip-permissions" \
   || fail "could not type the agy launch line"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter \
   || fail "could not submit the agy launch line"
@@ -116,6 +119,9 @@ case "$reply" in
   *80235*|*80,235*) pass "the real agy worker processed its launch prompt" ;;
   *) fail "the real agy worker never answered its launch prompt" ;;
 esac
+fm_agy_launch_log_started "$LAB/agy-launch.log" \
+  || fail "agy $AGY_VERSION gave no launch-log proof after answering its launch prompt"
+pass "agy $AGY_VERSION proves launch prompt processing from its own log"
 # The reply can render while the turn is still finishing: the busy footer stays
 # pinned until the idle composer replaces it, so wait for the settled idle row
 # before asserting what the settled pane must not match. The wait itself

@@ -74,6 +74,13 @@ case "$1 $2" in
     touch "$DIR/terminal-closed"
     exit 0
     ;;
+  "terminal read")
+    if [ -n "${FM_TEST_ORCA_AGY:-}" ]; then
+      case " $* " in *' --screen '*) ;; *) exit 2 ;; esac
+      cat "$DIR/terminal-read.json"
+    fi
+    exit 0
+    ;;
   "terminal send")
     if [ -n "${FM_TEST_ORCA_LOG:-}" ]; then
       prev=
@@ -95,6 +102,24 @@ case "$1 $2" in
     fi
     if [ "${FM_TEST_ORCA_SEND_FAIL:-0}" = 1 ]; then
       case "$*" in */launch.*) exit 1 ;; esac
+    fi
+    if [ -n "${FM_TEST_ORCA_AGY:-}" ]; then
+      prev=
+      for a in "$@"; do
+        if [ "$prev" = --text ]; then
+          case "$a" in
+            *"'"*/launch.*)
+              f=${a#*"'"}; f=${f%%"'"*}
+              # Run the real staged command and the fixture agy executable.
+              pane_home=$HOME
+              [ "$FM_TEST_ORCA_AGY" != other-home ] || pane_home="$DIR/other-home"
+              # shellcheck disable=SC2016
+              HOME="$pane_home" sh -c '. "$1"' _ "$f" > "$DIR/pane.out" 2>&1 || exit 2
+              ;;
+          esac
+        fi
+        prev=$a
+      done
     fi
     # FM_TEST_ORCA_CONSUME acts as the pane: it captures the staged file and its
     # mode, then unlinks it as the real launch line does, optionally after a delay.
@@ -181,6 +206,83 @@ EOF
   [ "$(cd "$wt_recorded" && git rev-parse --show-toplevel)" = "$(cd "$wt_recorded" && pwd -P)" ] \
     || fail "the recorded worktree is not the isolated worktree Orca created"
   pass "an Orca-backed fresh spawn enters the worktree Orca created for it, instead of hard-refusing on the post-launch proof"
+}
+
+test_orca_agy_readiness() {
+  local scenario case_dir home id fb out status source row
+  for scenario in proof submit-only request-only reversed exited untrusted dialog other-home rendered; do
+    case_dir="$TMP_ROOT/agy-$scenario"
+    home="$case_dir/home"
+    id="orca-agy-$scenario-$$"
+    mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config"
+    mkdir -p "$case_dir/user-home/.gemini/antigravity-cli"
+    touch "$home/state/.last-watcher-beat"
+    printf 'manual\n' > "$home/config/backlog-backend"
+    cat > "$home/data/$id/brief.md" <<'EOF'
+Delivery contract: mode=direct-PR
+# Task
+## Captain's intent
+Exercise agy readiness.
+
+## Firstmate spec
+Use a fixture.
+EOF
+    fm_git_init_commit "$case_dir/project"
+    fb=$(make_orca_fakebin "$case_dir")
+    cat > "$fb/agy" <<'SH'
+#!/bin/sh
+case "${1:-}" in
+  --help) printf '  --log-file  Override CLI log file path\n'; exit ;;
+  --version) printf 'fixture-version\n'; exit ;;
+esac
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --log-file ]; then log=$2; break; fi
+  shift
+done
+[ -n "${log:-}" ] || exit 0
+submitted='I1202 14:00:00.000000 123 server.go:1887] Sending user message to conversation a1b2-c3d4 (items=1, media=0)'
+request='I1202 14:00:00.100000 456 http_helpers.go:811] URL: https://example.invalid/v1internal:streamGenerateContent?alt=sse Trace: 0x1'
+case "$FM_TEST_ORCA_AGY" in
+  submit-only) printf '%s\n' "$submitted" ;;
+  request-only) printf '%s\n' "$request" ;;
+  reversed) printf '%s\n' "$request" "$submitted" ;;
+  exited) printf '%s\n' "$submitted" "$request" 'I1202 14:00:01.000000 1 common.go:571] CLI program exited, shutting down' ;;
+  rendered) ;;
+  *) printf '%s\n' "$submitted" "$request" ;;
+esac > "$log"
+SH
+    chmod +x "$fb/agy"
+    source=screen-unavailable
+    row='esc to cancel'
+    case "$scenario" in
+      proof) row='Generating...' ;;
+      untrusted) printf 'invalid json\n' > "$case_dir/user-home/.gemini/antigravity-cli/settings.json" ;;
+      dialog) row='Do you trust the contents of this project?' ;;
+      rendered) source=screen ;;
+    esac
+    printf '{"ok":true,"result":{"terminal":{"source":"%s","tail":["%s"]}}}\n' "$source" "$row" > "$case_dir/terminal-read.json"
+    status=0
+    out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+      FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+      FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_AGY="$scenario" \
+      FM_AGY_READY_POLLS=2 FM_AGY_POLL_INTERVAL=0 PATH="$fb:$PATH" \
+      "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca --harness agy 2>&1) || status=$?
+    case "$scenario" in
+      proof|rendered)
+        expect_code 0 "$status" "agy $scenario should prove readiness"$'\n'"$out"
+        [ ! -e "$case_dir/terminal-closed" ] || fail "agy $scenario closed a confirmed endpoint"
+        ;;
+      *)
+        expect_code 1 "$status" "agy $scenario must refuse readiness"$'\n'"$out"
+        assert_contains "$out" 'Orca could not provide a rendered terminal screen' "agy $scenario lacked the capture diagnostic"
+        assert_contains "$out" 'agy fixture-version' "agy $scenario lacked the harness version"
+        [ -e "$case_dir/terminal-closed" ] || fail "agy $scenario left an unconfirmed endpoint"
+        ;;
+    esac
+    rm -rf -- "/tmp/fm-$id"
+    pass "agy readiness on Orca: $scenario"
+  done
 }
 
 test_orca_relaunch_is_refused_before_the_worktree_carveout_could_run() {
@@ -879,6 +981,7 @@ test_orca_launch_file_delete_failure_keeps_terminal
 test_orca_pane_wins_launch_file_race_at_deadline
 test_orca_snapshot_keeps_raw_bytes_tmux_reports
 test_orca_fresh_spawn_enters_the_worktree_it_created
+test_orca_agy_readiness
 test_orca_relaunch_is_refused_before_the_worktree_carveout_could_run
 
 echo "# all fm-spawn-orca-worktree tests passed"

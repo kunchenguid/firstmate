@@ -58,7 +58,9 @@ On the typed plane, `fm-send.sh` verifies composer clearance through the fleet-w
 The composer read is one bounded tail of the live terminal and never pages backward into scrollback, so a stale startup banner cannot compete with the bottom-anchored composer.
 A bare shell row is `unknown`, not an empty agent composer, and plain-text captures degrade a glyph row carrying trailing text to `unknown` rather than a false `pending`.
 The watcher has no native Orca busy signal, so each harness adapter's semantic lifecycle supplies worker state.
-Grok alone retains its isolated rendered-tail fallback.
+Grok and Antigravity use their harness-specific terminal fallbacks for worker busy classification.
+Antigravity startup accepts a rendered busy frame or positive turn evidence from a private log for a pre-trusted launch, as described in the [Antigravity harness reference](../.agents/skills/harness-adapters/references/harness/agy.md#trust-and-where-the-decision-persists).
+When Orca cannot supply a rendered screen and launch evidence is missing, the startup error names the capture limitation.
 
 Cleanup keeps all shared Firstmate safety checks.
 A scout still requires its report and completed decision inventory.
