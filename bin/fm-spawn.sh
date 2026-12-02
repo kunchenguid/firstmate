@@ -3058,7 +3058,7 @@ launch_template() {
   # TUI), so bin/fm-harness.sh must not read an agy worker as its launcher.
   # agy exposes no hook surface, so busy state is a rendered-tail fallback
   # (bin/fm-busy-lib.sh) and nothing is armed below.
-  agy) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --prompt-interactive "$(__OPINPUT__ encode launch-brief < __BRIEF__)" __MODELFLAG____EFFORTFLAG____AGYLOGFLAG__--dangerously-skip-permissions' ;;
+  agy) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --prompt-interactive "$(__OPINPUT__ encode launch-brief < __BRIEF__)" __MODELFLAG____EFFORTFLAG__--dangerously-skip-permissions' ;;
   # kiro (Kiro CLI, V2 engine): a positional prompt starts the supervised
   # interactive session and auto-submits the brief (verified: a positional
   # brief submitted itself with no extra Enter, kiro-cli 2.21.4). --agent-engine
@@ -7707,7 +7707,6 @@ cortex)
   ;;
 agy)
   LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"}
-  AGY_LOG_FLAG=
   if [ "$BACKEND" = orca ] && [ "$RAW_LAUNCH" -eq 0 ] && [ "$AGY_TRUST_PREREGISTERED" -eq 1 ] &&
     fm_run_timed 5 "$AGY_BIN" --help </dev/null 2>&1 | grep -E '^[[:space:]]+--log-file[[:space:]]' >/dev/null; then
     # Never reuse a previous incarnation's model traffic as proof.
@@ -7715,10 +7714,7 @@ agy)
       echo "error: could not create a private agy launch log in $TASK_TMP" >&2
       exit 1
     }
-    # shellcheck disable=SC2016 # The pane expands the optional argument.
-    AGY_LOG_FLAG='${fm_agy_launch_log:+--log-file "$fm_agy_launch_log"} '
   fi
-  LAUNCH=${LAUNCH//__AGYLOGFLAG__/$AGY_LOG_FLAG}
   ;;
 opencode)
   # The resolved absolute path probed for the version gate above, so the pane
@@ -7778,9 +7774,9 @@ claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo 
   ;;
 esac
 if [ -n "$AGY_READY_LOG" ]; then
-  # Initialize the log argument in the pane shell so the env prefixes stay
-  # attached to the executable. Trust was registered in the spawning HOME.
-  LAUNCH="fm_agy_launch_log=; [ \"\${HOME:-}\" != $(shell_quote "$HOME") ] || fm_agy_launch_log=$(shell_quote "$AGY_READY_LOG"); $LAUNCH"
+  # The pane shell may be zsh or fish, so /bin/sh adds the log argument and
+  # execs the scrubbed agy command. Trust was registered in the spawning HOME.
+  LAUNCH="/bin/sh -c '[ \"\${HOME:-}\" != \"\$1\" ] || set -- \"\$@\" --log-file \"\$2\"; shift 2; exec \"\$@\"' sh $(shell_quote "$HOME") $(shell_quote "$AGY_READY_LOG") $LAUNCH"
 fi
 # Crewmate panes are created by a long-lived tmux/herdr daemon that does not
 # inherit firstmate's current environment, so a bare `claude` in the pane falls

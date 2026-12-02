@@ -121,14 +121,18 @@ case "$1 $2" in
           case "$a" in
             *"'"*/launch.*)
               f=${a#*"'"}; f=${f%%"'"*}
-              # Run the real staged command and the fixture agy executable.
+              # Source the real staged command in the pane shell under test.
               pane_home=$HOME
               [ "$FM_TEST_ORCA_AGY" != other-home ] || pane_home="$DIR/other-home"
               # shellcheck disable=SC2016
+              case "${FM_TEST_ORCA_PANE_SHELL:-sh}" in
+                fish) pane=(fish --no-config -c 'source $argv[1]' "$f") ;;
+                *) pane=("${FM_TEST_ORCA_PANE_SHELL:-sh}" -c '. "$1"' _ "$f") ;;
+              esac
               env -i HOME="$pane_home" PATH="$PATH" FM_TEST_ORCA_DIR="$DIR" FM_TEST_ORCA_AGY="$FM_TEST_ORCA_AGY" \
                 GH_TOKEN=synthetic-agy-pane-token CURSOR_AGENT=1 CURSOR_INVOKED_AS=1 GEMINI_CLI=1 \
                 CLAUDECODE=1 PI_CODING_AGENT=1 GROK_AGENT=1 FM_PI_HARNESS=1 \
-                sh -c '. "$1"' _ "$f" > "$DIR/pane.out" 2>&1 || exit 2
+                "${pane[@]}" > "$DIR/pane.out" 2>&1 || exit 2
               ;;
           esac
         fi
@@ -223,11 +227,23 @@ EOF
 }
 
 test_orca_agy_readiness() {
-  local scenario case_dir home id fb out status source row
+  local run scenario pane_shell case_dir home id fb out status source row runs=()
   for scenario in proof submit-only request-only reversed exited untrusted dialog other-home rendered empty-screen legacy-unlabelled legacy-stream; do
-    case_dir="$TMP_ROOT/agy-$scenario"
+    runs+=("sh:$scenario")
+  done
+  for pane_shell in zsh fish; do
+    if command -v "$pane_shell" >/dev/null 2>&1; then
+      runs+=("$pane_shell:proof" "$pane_shell:other-home")
+    else
+      echo "skip: $pane_shell is not installed; agy pane-shell launch not exercised under it"
+    fi
+  done
+  for run in "${runs[@]}"; do
+    pane_shell=${run%%:*}
+    scenario=${run#*:}
+    case_dir="$TMP_ROOT/agy-$pane_shell-$scenario"
     home="$case_dir/home"
-    id="orca-agy-$scenario-$$"
+    id="orca-agy-$pane_shell-$scenario-$$"
     mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config"
     mkdir -p "$case_dir/user-home/.gemini/antigravity-cli"
     touch "$home/state/.last-watcher-beat"
@@ -284,7 +300,7 @@ SH
     out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
       FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
       FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
-      FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_AGY="$scenario" \
+      FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_AGY="$scenario" FM_TEST_ORCA_PANE_SHELL="$pane_shell" \
       FM_AGY_READY_POLLS=2 FM_AGY_POLL_INTERVAL=0 PATH="$fb:$PATH" \
       "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca --harness agy 2>&1) || status=$?
     [ -f "$case_dir/pane.out" ] || fail "agy $scenario did not execute the staged launch"
@@ -305,7 +321,7 @@ SH
         ;;
     esac
     rm -rf -- "/tmp/fm-$id"
-    pass "agy readiness on Orca: $scenario"
+    pass "agy readiness on Orca from a $pane_shell pane: $scenario"
   done
 }
 
