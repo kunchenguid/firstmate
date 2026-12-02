@@ -157,7 +157,7 @@ A direct check launched bare abacusai in a main checkout and in a linked worktre
 
 Herdr has no cursor row, so the shared classifier finds the composer by its shape.
 The first Herdr guard run stopped at the exit check with the idle composer read `unknown`: the status line, which is the composer's top rule, carries ` • ` and a `…`-shortened path, and the titled-rule check accepted only ASCII titles.
-That check now maps exactly one ` • ` title (and its `…`) to single columns.
+That check now maps exactly one ` • ` title (and its `…`) to single columns, only when the pane's harness is recorded as abacusai.
 Herdr's styled viewport, captured live and classified, read:
 
 ```text
@@ -231,7 +231,7 @@ The cause was not reproduced, so the adapter treats `env -i` and any scrubbed en
 ### Portable regression
 
 `bash tests/fm-abacusai-harness.test.sh` passed every case on macOS with bash 3.2, using sanitized copies of the screens above: identity, the launch boundary, lifecycle capabilities, launch verdicts, the interrupt read (two anchored working signals driven apart, quoted signal text, a narrow pane, truncated rows, and a typed draft, none of which read idle), the Herdr placeholder and cursorless composer, the settings hooks (including a resumed turn through `PostToolUse`), Herdr self-registration, the scout launch shape with all four `--add-dir` grants, readiness from the positional brief, model refusal, the unpinned launch shape, a gate failure whose pane cannot be closed (record kept), the unverified-version warning (and none for 2.10.23), a missing executable refused before anything is typed, relaunch (fresh generation, doorbell, version, its own readiness hook), teardown removing the settings file, trust refusal, and the backend, secondmate, and `env -i` refusals.
-`tests/fm-control.test.sh` covers the control plane's screen settle: one Escape, `screen=idle` closing the record as `abacusai-screen`, `unknown` for a still-running screen or an unverified version, `screen=superseded` when a `Stop` lands with the Escape, a `PostToolUse` busy record landing after the Escape closed idle once the screen reads idle, `record=kept` for a record its own `Stop` already closed, and the Rewind picker closed by one more Escape.
+`tests/fm-control.test.sh` covers the control plane's screen settle: one Escape, `screen=idle` closing the record as `abacusai-screen`, `unknown` for a still-running screen or an unverified version, `screen=superseded` when a `Stop` lands with the Escape, a single late `PostToolUse` busy record landing after the Escape closed idle once the screen reads idle, a `UserPromptSubmit` landing after the read left alone as `screen=superseded`, `record=kept` for a record its own `Stop` already closed, and the Rewind picker closed by one more Escape.
 `tests/fm-busy-state.test.sh` covers `fm-busy-event.sh apply --if-seq`, which applies the screen reading only over the sequence it read, under the writer lock.
 On 2026-12-01 those four scripts also passed under bash 5.3 (control 51, abacusai 17, busy state 41, composer 56 cases).
 
@@ -265,6 +265,6 @@ It lives in one named function, `fm_abacusai_interrupt_screen_verdict` in [`fm-a
 It reads two independent working signals, each anchored to its row: a spinner row ending `(esc/ctrl+c to interrupt)`, and the working composer row `❯ enter to queue · <chord> to steer`.
 It calls a turn idle only when neither is on screen and the row directly under the status line is the bare `❯` of an empty composer, so a layout that hides both signals reads `unknown`, not idle.
 Only `bin/fm-control.sh` calls it, only after its own Escape, and only on the pinned version; on any other version, or when the read is not idle within the settle window, the record becomes `unknown`, unless the agent's own `Stop` already closed it.
-The write carries `--if-seq`, so a non-busy hook event that lands after the Escape keeps its place; a newer busy event, such as a `PostToolUse` from a tool that finished just before the Escape took effect, is not kept over an idle screen, and the write is retried once against that event's sequence.
+The write carries `--if-seq`, so a non-busy hook event that lands after the Escape keeps its place; a single abacusai-hook `PostToolUse` at exactly the next sequence, from a tool that finished just before the Escape took effect, is not kept over an idle screen, and the write is retried once against that event's sequence; any other newer busy event, such as a `UserPromptSubmit`, wins and prints `screen=superseded`.
 The spawn's model confirmation also reads the status line, but it only refuses, so a changed status line stops spawns rather than misreading a worker.
 Retire the debt when abacusai emits a hook for an interrupted turn, and refresh the pin only after rerunning the interrupt checks above, or the live guard, on the new version.

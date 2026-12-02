@@ -41,7 +41,7 @@ Until the first hook Herdr sees no agent, but the launch gate waits for the brie
 
 ## Composer and steering
 
-On tmux's styled capture the shared composer classifier reads the abacusai composer (`❯` between the model-titled status rule and a plain rule) as `empty` at idle, `pending` with a typed draft, and `unknown` while a turn runs.
+On tmux's styled capture, for a pane recorded as abacusai, the shared composer classifier reads the abacusai composer (`❯` between the model-titled status rule and a plain rule) as `empty` at idle, `pending` with a typed draft, and `unknown` while a turn runs.
 Herdr has no cursor row, so the classifier finds the same composer by shape, accepting the status line's ` • ` title as its top rule; it reads `empty` at idle, `pending` with a typed draft, and `empty` while a turn runs, because the working placeholder is dim.
 `fm-send` delivered doorbells that started turns on both backends, and `fm-control exit` typed `/exit` into the proven-empty composer.
 `../../../../../bin/fm-composer-lib.sh` registers the delivery busy signals, each anchored to its row: a spinner row ending `(esc/ctrl+c to interrupt)`, and the working composer row `❯ enter to queue · <chord> to steer`, where the chord is `ctrl+x ctrl+s` on tmux and `ctrl+enter` on Herdr.
