@@ -1326,6 +1326,57 @@ test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task()
   pass "a dotted-task terminal stale repeats only when its captain-relevant status was never surfaced"
 }
 
+# The final bound on the dedupe: the stale path also marks what it surfaces, in
+# .stale-surfaced-<key>. While that record still matches the surfaced marker,
+# the last presentation was the stale alarm itself, so the next NEW pane hash
+# must keep the ordinary stale cadence instead of being absorbed as a duplicate
+# of that alarm.
+test_stale_path_own_alarm_not_absorbed_by_the_surfacing_dedupe() {
+  local dir state fakebin out window capture key pid
+  dir=$(make_case stale-own-alarm); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; window="test:fm-ownalarm"; capture="$dir/pane.txt"
+  printf 'idle screen\n' > "$capture"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/ownalarm.meta"
+  printf 'working: setup\nneeds-decision [key=pick]: alpha or beta?\n' > "$state/ownalarm.status"
+  prime_status_seen "$state" "$state/ownalarm.status"
+  key=$(watch_window_key "$window")
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+
+  export FM_FAKE_CREW_STATE='state: blocked · source: status-log · needs-decision: pick alpha or beta'
+  export FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture"
+  export FM_STALE_ESCALATE_SECS=300
+
+  # First sight: nothing has surfaced this log yet, so the stale path alarms
+  # and records its own presentation.
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "the first unsurfaced terminal stale did not surface: $(cat "$out")"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the first terminal stale changed its wake wording: $(cat "$out")"
+  [ -s "$state/.stale-surfaced-$key" ] \
+    || fail "the stale path did not record its own presentation"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first stale cycle"
+
+  # A new pane hash with the same unchanged terminal log, delivery fresh: the
+  # last presentation was the stale alarm itself, so the dedupe must not absorb
+  # this hash as a duplicate of that alarm - the ordinary stale cadence alarms
+  # again.
+  printf 'idle screen, follow-up viewport\n' > "$capture"
+  printf '%s' "$(hash_text 'idle screen')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "the stale path's own presentation muted its next new hash"; }
+  grep -Fx "stale: $window" "$out" >/dev/null \
+    || fail "the post-alarm new hash changed its wake wording: $(cat "$out")"
+  [ "$(wedge_stale_wakes "$state" "$window")" -ge 1 ] \
+    || fail "the follow-up hash was not alarmed again: $(cat "$state/.wake-queue" 2>/dev/null)"
+  unset FM_FAKE_CREW_STATE FM_FAKE_TMUX_WINDOW FM_FAKE_TMUX_CAPTURE FM_STALE_ESCALATE_SECS
+  pass "the stale path's own alarm is not absorbed as a duplicate by the surfacing dedupe"
+}
+
 test_turn_ended_trailing_newline_prior_hash_surfaced() {
   local dir state fakebin out drain_out capture_file window key pid
   dir=$(make_case turn-ended-newline-hash); state="$dir/state"; fakebin="$dir/fakebin"
@@ -3722,6 +3773,7 @@ fm_test_run \
   test_unknown_alive_stale_without_progress_keeps_surfacing \
   test_terminal_stale_absorbed_after_the_status_was_already_surfaced \
   test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task \
+  test_stale_path_own_alarm_not_absorbed_by_the_surfacing_dedupe \
   test_turn_ended_trailing_newline_prior_hash_surfaced \
   test_secondmate_turn_ended_churning_pane_surfaced \
   test_turn_ended_colliding_window_key_surfaced \
