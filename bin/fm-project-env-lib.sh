@@ -24,15 +24,17 @@
 #   NAME from direnv                    NAME as the project's own .envrc exports it:
 #                                       `direnv exec <project-dir> printenv NAME`, with
 #                                       any ambient NAME cleared first
-#   NAME from dotenv [<relative-file>]  NAME's last plain assignment in the project's
-#                                       own dotenv file (default .env); `export ` and
-#                                       one pair of matching outer quotes are
-#                                       stripped, nothing is expanded or executed
+#   NAME from dotenv                    NAME's last plain assignment in the project's
+#                                       own .env; `export ` and one pair of matching
+#                                       outer quotes are stripped, nothing is
+#                                       expanded or executed
 # <project-dir> is the project's registered clone (state/<id>.meta project=),
 # never a worker copy, because a worker copy carries none of the project's
 # untracked .envrc or .env. Entries resolve in file order, and each resolver
 # runs with the entries above it already exported, so a literal GH_CONFIG_DIR
-# line selects the gh store a later gh-account line reads.
+# line selects the gh store a later gh-account line reads. External resolvers
+# (gh, direnv) run with stdin from /dev/null, so nothing they or the project's
+# .envrc start can consume the rest of the declaration.
 # NAME must be a POSIX environment name, appear once, and not be one Firstmate
 # or the shell depends on (PATH, HOME, SHELL, USER, LOGNAME, IFS, ENV, BASH_ENV,
 # CDPATH, PS1, PS2, PS4, TERM, TMPDIR, GOTMPDIR, COMPACT_ADVISER_DISABLE,
@@ -49,16 +51,16 @@
 # names the file, line, variable, and source, never a value.
 #
 # API (callers pass the config directory explicitly; nothing is guessed):
-#   fm_project_env_name_valid <project>         registry name usable as a file name
+#   fm_project_env_name_valid <project>         registry name usable as one file name
 #   fm_project_env_path <config> <project>      prints the declaration path
-#   fm_project_env_declared <config> <project>  0 declared, 1 none, 2 unusable path
+#   fm_project_env_declared <config> <project>  0 declared, 1 none (including a name
+#                                               that cannot key a file), 2 unusable path
 #   fm_project_env_check <config> <project>     validate the grammar without resolving;
 #                                               prints "<NAME> <source>" per entry
 #   fm_project_env_load <config> <project> <project-dir>
 #                                               resolve into FM_PROJECT_ENV (empty when
 #                                               undeclared); 1 with a diagnostic on failure
 #   fm_project_env_export                       export every loaded entry here
-#   fm_project_env_apply <config> <project> <project-dir>   load, then export
 #   fm_project_env_load_task <config> <state> <task-id>
 #                                               load the declaration of the project
 #                                               recorded in state/<task-id>.meta; a task
@@ -72,7 +74,7 @@ FM_PROJECT_ENV=()
 fm_project_env_name_valid() {  # <project>
   local name=${1-}
   case "$name" in
-    '' | .* | */* | *$'\n'* | *[[:cntrl:]]*) return 1 ;;
+    '' | . | .. | */* | *[[:cntrl:]]*) return 1 ;;
   esac
   return 0
 }
@@ -83,10 +85,7 @@ fm_project_env_path() {  # <config> <project>
 
 fm_project_env_declared() {  # <config> <project>
   local file
-  fm_project_env_name_valid "${2-}" || {
-    printf 'error: project name %s cannot key a project environment declaration\n' "${2-}" >&2
-    return 2
-  }
+  fm_project_env_name_valid "${2-}" || return 1
   file=$(fm_project_env_path "$1" "$2")
   if [ ! -e "$file" ] && [ ! -L "$file" ]; then
     return 1
@@ -120,13 +119,6 @@ _fm_project_env_host_valid() {  # <host>
 _fm_project_env_login_valid() {  # <login>
   case "${1-}" in
     '' | -* | *[!A-Za-z0-9._-]*) return 1 ;;
-  esac
-  return 0
-}
-
-_fm_project_env_relpath_valid() {  # <relative-file>
-  case "${1-}" in
-    '' | /* | ..|../* | */.. | */../* | *[[:cntrl:]]*) return 1 ;;
   esac
   return 0
 }
@@ -171,16 +163,9 @@ _fm_project_env_parse_line() {  # <file> <lineno> <line>
           return 1
         fi
         ;;
-      direnv)
+      direnv | dotenv)
         if [ "${#_FM_PE_ARGS[@]}" -ne 0 ]; then
-          printf 'error: %s:%s must read "%s from direnv" with nothing after it\n' "$file" "$n" "$_FM_PE_NAME" >&2
-          return 1
-        fi
-        ;;
-      dotenv)
-        [ "${#_FM_PE_ARGS[@]}" -ne 0 ] || _FM_PE_ARGS=(.env)
-        if [ "${#_FM_PE_ARGS[@]}" -ne 1 ] || ! _fm_project_env_relpath_valid "${_FM_PE_ARGS[0]}"; then
-          printf 'error: %s:%s must read "%s from dotenv [<file relative to the project>]" with no absolute path or .. segment\n' "$file" "$n" "$_FM_PE_NAME" >&2
+          printf 'error: %s:%s must read "%s from %s" with nothing after it\n' "$file" "$n" "$_FM_PE_NAME" "$_FM_PE_KIND" >&2
           return 1
         fi
         ;;
@@ -267,7 +252,7 @@ _fm_project_env_resolve_entry() {  # <lineno>
         fm_project_env_export
         unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
         GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
-          gh auth token --hostname "${_FM_PE_ARGS[0]}" --user "${_FM_PE_ARGS[1]}" 2>/dev/null
+          gh auth token --hostname "${_FM_PE_ARGS[0]}" --user "${_FM_PE_ARGS[1]}" </dev/null 2>/dev/null
       ) || status=$?
       if [ "$status" -ne 0 ] || [ -z "$value" ]; then
         printf 'error: %s resolves %s from gh account %s on %s, but gh has no stored login for it; run gh auth login --hostname %s for that account\n' \
@@ -290,7 +275,7 @@ _fm_project_env_resolve_entry() {  # <lineno>
       value=$(
         fm_project_env_export
         unset "$_FM_PE_NAME"
-        direnv exec "$_FM_PE_DIR" printenv "$_FM_PE_NAME" 2>/dev/null
+        direnv exec "$_FM_PE_DIR" printenv "$_FM_PE_NAME" </dev/null 2>/dev/null
       ) || status=$?
       if [ "$status" -ne 0 ] || [ -z "$value" ]; then
         printf 'error: %s resolves %s from direnv, but %s/.envrc did not export it; check that the .envrc sets it and is allowed (direnv allow)\n' \
@@ -299,7 +284,7 @@ _fm_project_env_resolve_entry() {  # <lineno>
       fi
       ;;
     dotenv)
-      target="$_FM_PE_DIR/${_FM_PE_ARGS[0]}"
+      target="$_FM_PE_DIR/.env"
       if [ -z "$_FM_PE_DIR" ] || [ -L "$target" ] || [ ! -f "$target" ] || [ ! -r "$target" ]; then
         printf 'error: %s resolves %s from %s, which is not a readable regular file in the project directory\n' "$where" "$_FM_PE_NAME" "$target" >&2
         return 1
@@ -334,11 +319,6 @@ fm_project_env_export() {
   for kv in ${FM_PROJECT_ENV[@]+"${FM_PROJECT_ENV[@]}"}; do
     export "${kv?}"
   done
-}
-
-fm_project_env_apply() {  # <config> <project> <project-dir>
-  fm_project_env_load "$@" || return 1
-  fm_project_env_export
 }
 
 fm_project_env_load_task() {  # <config> <state> <task-id>

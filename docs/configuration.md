@@ -2129,7 +2129,7 @@ Each line is one entry; blank lines and `#` comments are ignored.
 | `NAME=VALUE` | The literal rest of the line, with no quoting or expansion. |
 | `NAME from gh-account <host> <login>` | That stored `gh` login's token (`gh auth token --hostname <host> --user <login>`), read at use time; any ambient `GH_TOKEN` is ignored for the lookup. |
 | `NAME from direnv` | `NAME` as the project's own `.envrc` exports it (`direnv exec <project-clone> printenv NAME`), read at use time. |
-| `NAME from dotenv [<file>]` | `NAME`'s plain assignment in the project's own dotenv file, default `.env`, relative to the project clone; nothing in the file is executed or expanded. |
+| `NAME from dotenv` | `NAME`'s plain assignment in the project clone's own `.env`; nothing in the file is executed or expanded. |
 
 For example, a project whose PRs and git identity belong to another account:
 
@@ -2151,7 +2151,7 @@ Check a declaration after editing it with `bin/fm-project-env.sh resolve <projec
 
 - Every ship and scout worker for the project, fresh or relaunched, starts with the declared variables, so its own `git push`, `gh`, and `gh-axi` use the project's account and its commits carry the declared identity.
 - Firstmate's own forge operations for the project's tasks read and act with it: PR registration and its merge watch (`bin/fm-pr-check.sh`), the merge (`bin/fm-pr-merge.sh`), the landed-work read during cleanup (`bin/fm-teardown.sh`), and the contributions observer (`bin/fm-contributions.sh`).
-- `bin/fm-project-env.sh exec <project> -- <command>` and `exec-task <task-id> -- <command>` run any other command, such as `bin/fm-pr-state.sh`, the same way.
+- `bin/fm-project-env.sh exec-task <task-id> -- <command>` runs any other command for that task's project, such as `bin/fm-pr-state.sh`, the same way.
 
 The shared no-mistakes daemon serves every project from one machine-wide environment and takes no per-repository or per-run environment, so it cannot open a PR or watch CI with a project's account.
 A `no-mistakes` ship for a project with a declaration must therefore be registered [`pr=manual`](#pr-text-selection-dataprojectsmd-pr-token): no-mistakes still validates and pushes the branch, and the worker, which runs with the project environment, opens the PR and watches its checks itself.
@@ -2160,7 +2160,7 @@ The pipeline's push uses the daemon's own git transport, so the project's `origi
 
 ### Failures and secrecy
 
-A present declaration that is not a readable regular file, a malformed line, or an entry that does not resolve (no stored `gh` login for that account, a blocked `.envrc`, a missing dotenv file, or an empty value) stops the spawn, PR registration, or merge with a message naming the file, line, and variable, rather than falling back to the default account.
+A present declaration that is not a readable regular file, a malformed line, or an entry that does not resolve (no stored `gh` login for that account, a blocked `.envrc`, a missing `.env`, or an empty value) stops the spawn, PR registration, or merge with a message naming the file, line, and variable, rather than falling back to the default account.
 The merge watch stays silent on such a failure, like any other failed read, the cleanup read falls back to its content check, and the contributions observer records the URL as unobserved.
 
 Values are resolved when they are used and live only in the environments of the processes that need them.

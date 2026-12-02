@@ -75,16 +75,36 @@ cli() {  # <case-dir> <args...>
     GH_TOKEN="$AMBIENT_TOKEN" PATH="$case_dir/bin:$PATH" bash "$CLI" "$@"
 }
 
+# Run a command the way a worker's shell does: evaluate the project's exports
+# over a shell that already holds the ambient token.
+run_in_project_env() {  # <case-dir> <project> <command...>
+  local case_dir=$1 project=$2 exports
+  shift 2
+  exports=$(cli "$case_dir" exports "$project") || return 1
+  (export GH_TOKEN="$AMBIENT_TOKEN"; eval "$exports"; "$@")
+}
+
 test_undeclared_project_keeps_the_ambient_environment() {
   local case_dir out status
   case_dir=$(make_home undeclared)
-  out=$(cli "$case_dir" check myapp 2>&1)
+  out=$(cli "$case_dir" resolve myapp 2>&1)
   status=$?
-  expect_code 0 "$status" "check of an undeclared project"
+  expect_code 0 "$status" "resolve of an undeclared project"
   assert_equals "" "$out" "an undeclared project should list no entries"
   # shellcheck disable=SC2016  # expanded by the command's own shell
-  out=$(cli "$case_dir" exec myapp -- sh -c 'printf %s "$GH_TOKEN"')
+  out=$(run_in_project_env "$case_dir" myapp sh -c 'printf %s "$GH_TOKEN"')
   assert_equals "$AMBIENT_TOKEN" "$out" "an undeclared project must run with the ambient account"
+
+  # A dot-named clone such as an org's .github repository declares nothing
+  # either, and its task's forge reads run on the ambient account.
+  mkdir -p "$case_dir/home/projects/.github"
+  out=$(cli "$case_dir" resolve .github 2>&1)
+  status=$?
+  expect_code 0 "$status" "resolve of an undeclared dot-named project: $out"
+  fm_write_meta "$case_dir/home/state/task-d1.meta" "kind=ship" "project=$case_dir/home/projects/.github"
+  # shellcheck disable=SC2016  # expanded by the command's own shell
+  out=$(cli "$case_dir" exec-task task-d1 -- sh -c 'printf %s "$GH_TOKEN"' 2>&1)
+  assert_equals "$AMBIENT_TOKEN" "$out" "an undeclared dot-named project's task must run with the ambient account"
   pass "a project with no declaration keeps the ambient environment"
 }
 
@@ -112,10 +132,24 @@ EOF
   done
 
   # shellcheck disable=SC2016  # expanded by the command's own shell
-  out=$(cli "$case_dir" exec myapp -- sh -c 'printf "%s|%s|%s|%s" "$GH_TOKEN" "$GIT_AUTHOR_NAME" "$API_KEY" "$DEPLOY_KEY"')
+  out=$(run_in_project_env "$case_dir" myapp sh -c 'printf "%s|%s|%s|%s" "$GH_TOKEN" "$GIT_AUTHOR_NAME" "$API_KEY" "$DEPLOY_KEY"')
   assert_equals "$PROJECT_TOKEN|Example Bot|$DOTENV_SECRET|$DIRENV_SECRET" "$out" \
-    "exec should run with every resolved value, the stored login's token replacing the ambient one"
+    "the exports should carry every resolved value, the stored login's token replacing the ambient one"
   pass "literal, gh-account, dotenv, and direnv entries resolve at use time without printing a value"
+}
+
+test_an_envrc_reading_stdin_does_not_drop_later_entries() {
+  local case_dir out
+  case_dir=$(make_home envrc-stdin)
+  printf '%s\n' 'DEPLOY_KEY from direnv' 'GH_TOKEN from gh-account github.com example-bot' \
+    > "$case_dir/home/config/project-env/myapp"
+  printf 'cat >/dev/null\nexport DEPLOY_KEY=%s\n' "$DIRENV_SECRET" > "$case_dir/home/projects/myapp/.envrc"
+  : > "$case_dir/home/projects/myapp/.envrc-allowed"
+  # shellcheck disable=SC2016  # expanded by the command's own shell
+  out=$(run_in_project_env "$case_dir" myapp sh -c 'printf "%s|%s" "$DEPLOY_KEY" "$GH_TOKEN"')
+  assert_equals "$DIRENV_SECRET|$PROJECT_TOKEN" "$out" \
+    "an .envrc that reads stdin must not swallow the declaration's later entries"
+  pass "a resolver reading stdin cannot consume the rest of the declaration"
 }
 
 test_exports_round_trip_through_posix_sh() {
@@ -138,9 +172,9 @@ test_malformed_or_unresolvable_declarations_refuse() {
   while IFS='|' read -r label decl; do
     rm -rf "$case_dir/home/config/project-env/myapp"
     printf '%b' "$decl" > "$case_dir/home/config/project-env/myapp"
-    out=$(cli "$case_dir" exec myapp -- sh -c 'echo RAN' 2>&1)
+    out=$(run_in_project_env "$case_dir" myapp sh -c 'echo RAN' 2>&1)
     status=$?
-    [ "$status" -ne 0 ] || fail "$label: exec should refuse, got: $out"
+    [ "$status" -ne 0 ] || fail "$label: exports should refuse, got: $out"
     assert_not_contains "$out" RAN "$label: the command must not run on a refused declaration"
     assert_not_contains "$out" "$PROJECT_TOKEN" "$label: a refusal must not print a value"
     assert_not_contains "$out" "$DOTENV_SECRET" "$label: a refusal must not print a value"
@@ -154,19 +188,19 @@ unknown source|GH_TOKEN from vault item\n
 empty literal|GH_TOKEN=\n
 no stored login|GH_TOKEN from gh-account github.com someone-else\n
 malformed gh-account|GH_TOKEN from gh-account github.com\n
-dotenv escapes the project|API_KEY from dotenv ../.env\n
+dotenv names another file|API_KEY from dotenv ../.env\n
 dotenv lacks the name|MISSING from dotenv\n
 blocked envrc|GH_TOKEN from direnv\n
 EOF
   rm -f "$case_dir/home/config/project-env/myapp"
   mkdir "$case_dir/home/config/project-env/myapp"
-  out=$(cli "$case_dir" exec myapp -- sh -c 'echo RAN' 2>&1)
+  out=$(run_in_project_env "$case_dir" myapp sh -c 'echo RAN' 2>&1)
   status=$?
   [ "$status" -ne 0 ] || fail "a declaration that is a directory should refuse, got: $out"
   rmdir "$case_dir/home/config/project-env/myapp"
   printf 'GH_TOKEN=a\n' > "$case_dir/real-declaration"
   ln -s "$case_dir/real-declaration" "$case_dir/home/config/project-env/myapp"
-  out=$(cli "$case_dir" exec myapp -- sh -c 'echo RAN' 2>&1)
+  out=$(run_in_project_env "$case_dir" myapp sh -c 'echo RAN' 2>&1)
   status=$?
   [ "$status" -ne 0 ] || fail "a symlinked declaration should refuse, got: $out"
   assert_not_contains "$out" RAN "a symlinked declaration must not run the command"
@@ -284,6 +318,7 @@ test_spawn_refuses_before_creating_anything() {
 
 test_undeclared_project_keeps_the_ambient_environment
 test_every_source_resolves_and_values_stay_out_of_output
+test_an_envrc_reading_stdin_does_not_drop_later_entries
 test_exports_round_trip_through_posix_sh
 test_malformed_or_unresolvable_declarations_refuse
 test_merge_watch_reads_with_the_project_account
