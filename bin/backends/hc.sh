@@ -128,9 +128,14 @@ EOF
 # pins. Ambient HC_TERMINAL_* routing markers are always stripped. An
 # inherited HC_SOCKET is stripped because hc lets it win over HC_SESSION;
 # FM_HC_SOCKET is the deliberate pin used by tests and the lab instead.
+# A detached hand-back opts into FM_BACKEND_HC_LIVE_ONLY and pins its own
+# socket, so every CLI call first checks that the core accepts connections.
 fm_backend_hc_env_run() {  # <session> <args...>
   local session=$1 bin
   shift
+  if [ "${FM_BACKEND_HC_LIVE_ONLY:-0}" = 1 ]; then
+    fm_backend_unix_sock_live "${FM_HC_SOCKET:-}" || return 1
+  fi
   bin=$(fm_backend_hc_bin) || {
     echo "error: backend=hc selected but no 'herdr-core' or 'hc' binary was found on PATH (install Herdr Core per docs/hc-backend.md or set FM_HC_BIN)" >&2
     return 1
@@ -392,9 +397,17 @@ fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|p
 # blocked terminal refuses with exit 9 before typing - unknown, with a
 # diagnostic and no retries, never forced. The other structured refusals
 # (3 not_found, 11 finished) and any other failure are send-failed.
-fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label]
+# The optional idle guard requires the core's native idle at the point of
+# submission. This unattended path never follows an uncertain send with Enter.
+fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label] [idle]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 expected=${6:-}
-  local wait_secs out rc started wait_status verdict
+  local idle=${7:-} wait_secs out rc started wait_status verdict
+  local status_args=()
+  case "$idle" in
+    idle) status_args=(--if idle) ;;
+    '') ;;
+    *) printf 'send-failed'; return 0 ;;
+  esac
   case "$retries" in ''|*[!0-9]*) retries=1 ;; esac
   case "$sleep_s" in ''|*[!0-9.]*) sleep_s=0.4 ;; esac
   case "$settle" in ''|*[!0-9.]*) settle=0 ;; esac
@@ -402,7 +415,7 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
   wait_secs=$(awk -v r="$retries" -v s="$sleep_s" 'BEGIN { v = r * s; if (v < 1) v = 1; printf "%d", (v == int(v) ? v : int(v) + 1) }' 2>/dev/null)
   case "$wait_secs" in ''|*[!0-9]*|0) wait_secs=1 ;; esac
   out=$(fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" send --json "$FM_BACKEND_HC_ADDRESS" \
-    --wait --timeout "$wait_secs" -- "$text" 2>&1)
+    --wait --timeout "$wait_secs" ${status_args[@]+"${status_args[@]}"} -- "$text" 2>&1)
   rc=$?
   case "$rc" in
     0) ;;
@@ -411,6 +424,7 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
       printf 'unknown'
       return 0
       ;;
+    10) if [ "$idle" = idle ]; then printf 'unknown'; else printf 'send-failed'; fi; return 0 ;;
     *) printf 'send-failed'; return 0 ;;
   esac
   started=$(printf '%s' "$out" | jq -r '.started // empty' 2>/dev/null)
@@ -423,6 +437,10 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
   verdict=$(fm_backend_hc_composer_state "$target" "$expected")
   case "$verdict" in
     pending|pending-unproven)
+      if [ "$idle" = idle ]; then
+        printf '%s' "$verdict"
+        return 0
+      fi
       fm_composer_submit_retry_core fm_backend_hc_send_key fm_backend_hc_composer_state \
         "$target" "$retries" "$sleep_s" "$expected"
       ;;
