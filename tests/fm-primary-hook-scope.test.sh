@@ -104,6 +104,17 @@ grok-turnend|.grok/hooks/fm-primary-turnend-guard.json
 EOF
 }
 
+test_cursor_hook_output_excludes_login_profile() {
+  local root="$TMP_ROOT/cursor-profile" home="$TMP_ROOT/cursor-profile-home" registration=.cursor/hooks.json out
+  install_command_hook_fixture "$root" "$registration"
+  mkdir -p "$home"
+  printf 'echo login-banner\n' > "$home/.bash_profile"
+  out=$(HOME="$home" run_registered_commands "$root" "$registration" "$root/calls")
+  [ -s "$root/calls" ] || fail "Cursor profile probe invoked no hook commands"
+  [ -z "$out" ] || fail "login profile output leaked into Cursor hook stdout: $out"
+  pass "Cursor hook stdout excludes login profile output"
+}
+
 test_opencode_plugin_scope() {
   local plugin export_name mode out status
   while IFS='|' read -r plugin export_name; do
@@ -327,5 +338,6 @@ test_pi_and_omp_extension_scope() {
 
 test_shared_primary_scope_excludes_task_workers
 test_command_hook_families_respect_task_scope
+test_cursor_hook_output_excludes_login_profile
 test_opencode_plugin_scope
 test_pi_and_omp_extension_scope
