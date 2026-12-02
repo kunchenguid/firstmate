@@ -521,7 +521,10 @@ assert_two_async_wakes() {  # <dir> <label>
   out3=$(cat "$dir/state/out3" 2>/dev/null || true)
   assert_equals "continue" "$(printf '%s' "$out1" | jq -r '.decision // empty')" "$label: an unregistered conversation must continue once to register"
   assert_contains "$(printf '%s' "$out1" | jq -r '.reason // empty')" "bin/fm-agy-rewake.sh register" "$label: the registration turn must name the register command"
-  mode=$(stat -f '%Lp' "$dir/state/.agy-rewake-channel" 2>/dev/null || stat -c '%a' "$dir/state/.agy-rewake-channel" 2>/dev/null)
+  case "$(uname -s)" in
+    Darwin) mode=$(stat -f '%Lp' "$dir/state/.agy-rewake-channel" 2>/dev/null) ;;
+    *) mode=$(stat -c '%a' "$dir/state/.agy-rewake-channel" 2>/dev/null) ;;
+  esac
   assert_equals "600" "$mode" "$label: the wake channel must be private"
   assert_equals "{}" "$out2" "$label: a registered conversation must end the turn at once"
   assert_equals "{}" "$out3" "$label: the handling turn must end at once while the wake is delivered"

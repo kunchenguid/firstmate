@@ -154,7 +154,10 @@ for ((i=0; i<120; i++)); do
 done
 [ -s "$HOME_DIR/state/.agy-rewake.pid" ] && [ -e "$HOME_DIR/state/.last-watcher-beat" ] \
   || fail "agy $AGY_VERSION did not start background supervision"
-mode=$(stat -f '%Lp' "$HOME_DIR/state/.agy-rewake-channel" 2>/dev/null || stat -c '%a' "$HOME_DIR/state/.agy-rewake-channel" 2>/dev/null)
+case "$(uname -s)" in
+  Darwin) mode=$(stat -f '%Lp' "$HOME_DIR/state/.agy-rewake-channel" 2>/dev/null) ;;
+  *) mode=$(stat -c '%a' "$HOME_DIR/state/.agy-rewake-channel" 2>/dev/null) ;;
+esac
 assert_equals 600 "$mode" "agy $AGY_VERSION wake channel permissions"
 tmux -S "$LIVE_SOCKET" send-keys -t "$LIVE_TARGET" -l 'Reply with the single word formed by joining FMAGY and AGAIN.'
 tmux -S "$LIVE_SOCKET" send-keys -t "$LIVE_TARGET" Enter
