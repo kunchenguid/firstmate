@@ -376,6 +376,57 @@ test_an_indented_fence_line_does_not_close_a_fence() {
   pass "a fence line indented 4 spaces does not close a fence"
 }
 
+# A fence opened on a list-marker line is not recognised, so its closer reads as
+# an opener; the report is refused rather than passed with a hidden stale table.
+test_a_fence_opened_on_a_list_marker_line_fails_closed() {
+  local report out rc=0
+  report="$TMP_ROOT/list-marker-opener.md"
+  {
+    printf '%s\n' '| item | checked_at |'
+    printf '%s\n' '| --- | --- |'
+    printf '%s\n' '| a | 2026-11-13T11:30Z |'
+    printf '%s\n' ''
+    printf '%s\n' '- ```sh'
+    printf '%s\n' '  fm --help'
+    printf '%s\n' '  ```'
+    printf '%s\n' ''
+    printf '%s\n' '| item | checked_at |'
+    printf '%s\n' '| --- | --- |'
+    printf '%s\n' '| b | 2026-11-13T02:00Z |'
+  } > "$report"
+  out=$(run_gate "$report") || rc=$?
+  expect_code 2 "$rc" "a fence left open must refuse the report"$'\n'"$out"
+  assert_contains "$out" "code fence opened at line 7" "the open fence must be named"
+  assert_not_contains "$out" "rows are within" "the report must not be passed"
+  pass "a fence opened on a list-marker line fails closed"
+}
+
+# A list item's fence closed at 4 spaces stays open, so the report is refused
+# rather than passed with a hidden stale table.
+test_a_list_fence_closed_at_four_spaces_fails_closed() {
+  local report out rc=0
+  report="$TMP_ROOT/list-indented-closer.md"
+  {
+    printf '%s\n' '| item | checked_at |'
+    printf '%s\n' '| --- | --- |'
+    printf '%s\n' '| a | 2026-11-13T11:30Z |'
+    printf '%s\n' ''
+    printf '%s\n' '- step'
+    printf '%s\n' '  ```sh'
+    printf '%s\n' '  cmd'
+    printf '%s\n' '    ```'
+    printf '%s\n' ''
+    printf '%s\n' '| item | checked_at |'
+    printf '%s\n' '| --- | --- |'
+    printf '%s\n' '| b | 2026-11-13T02:00Z |'
+  } > "$report"
+  out=$(run_gate "$report") || rc=$?
+  expect_code 2 "$rc" "a fence left open must refuse the report"$'\n'"$out"
+  assert_contains "$out" "code fence opened at line 6" "the open fence must be named"
+  assert_not_contains "$out" "rows are within" "the report must not be passed"
+  pass "a list fence closed at 4 spaces fails closed"
+}
+
 # A closing HTML tag right after a table ends its body, as an opening tag does.
 test_a_closing_html_tag_ends_the_table_body() {
   local report out rc=0
@@ -411,4 +462,6 @@ fm_test_run test_fresh_rows_pass_and_every_row_is_printed_with_its_age \
   test_a_table_inside_a_fence_is_not_a_triage_table \
   test_inline_code_does_not_open_a_fence \
   test_an_indented_fence_line_does_not_close_a_fence \
+  test_a_fence_opened_on_a_list_marker_line_fails_closed \
+  test_a_list_fence_closed_at_four_spaces_fails_closed \
   test_a_closing_html_tag_ends_the_table_body

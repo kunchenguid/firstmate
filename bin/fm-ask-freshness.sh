@@ -21,6 +21,9 @@
 # without it holds rows nobody dated, so each such table is named on stderr
 # and the report is an input error, as is a report with no table or no row.
 # Tables inside a blockquote are unsupported and not read.
+# Fences inside list items are unsupported: one that leaves a fence open at the
+# end of the report is an input error, but a later fence that rebalances the
+# pairing can still hide a table.
 #
 #   --column <name>       timestamp column (default checked_at)
 #   --max-age <duration>  oldest acceptable age (default 2h): a whole number of
@@ -39,8 +42,8 @@
 #   1  at least one row is older than --max-age or has an unreadable timestamp;
 #      those rows are named again on stderr - re-check them rather than
 #      presenting them
-#   2  usage error, unreadable report, no table, no body row, or a table
-#      without the timestamp column
+#   2  usage error, unreadable report, no table, no body row, a table
+#      without the timestamp column, or a fence still open at the end
 #
 # The report is only read, never edited. Requires python3.
 #
@@ -226,6 +229,7 @@ while i < len(lines):
     opener = FENCE.match(line)
     if fence is None and opener:
         fence = opener.group(1)
+        fence_line = i + 1
     elif fence is not None:
         if re.fullmatch(" {0,3}" + re.escape(fence[0]) + "{%d,}[ \\t]*" % len(fence), line):
             fence = None
@@ -266,6 +270,9 @@ while i < len(lines):
                 bad.append(entry)
         continue
     i += 1
+
+if fence is not None:
+    die("report '%s' has a code fence opened at line %d that is still open at the end, so later tables may be hidden; close it and re-check" % (report, fence_line))
 
 if tables == 0:
     die("report '%s' has no markdown table" % report)
