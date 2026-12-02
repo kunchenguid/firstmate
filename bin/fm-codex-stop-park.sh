@@ -68,6 +68,8 @@ CLAIM="$STATE/.codex-park.lock"
 RECORD="$STATE/.codex-park.json"
 FALLBACK="$STATE/.codex-park-fallback"
 DELIVERY_TIMEOUT=20
+# Bound on the session start's wait for the lock acquisition claim, in seconds.
+CLAIM_WAIT=3
 SESSION=
 CHILD=
 OUT=
@@ -211,22 +213,25 @@ if [ "$MODE" = --session-start ]; then
   # Bind the session to the lock its digest took or, when this open only
   # nudged, to this harness's own lock anchor: the requested manual digest then
   # takes the lock under that same anchor. A live foreign owner is never bound.
-  # The check and the publish hold the lock's acquisition claim, as
-  # bin/fm-lock.sh does, so a session that takes the lock meanwhile cannot
-  # have its registration replaced by this delayed resume.
-  if [ -n "${FM_CODEX_PARK_SESSION:-}" ] \
-    && fm_lock_acquire_wait "$STATE/.lock.acquire" --refuse-unreapable; then
-    anchor=
+  # A lock this harness owns cannot be taken by another session, so binding it
+  # needs no claim. Binding the anchor holds the lock's acquisition claim, as
+  # bin/fm-lock.sh does, so a session that takes the lock meanwhile cannot have
+  # its registration replaced by this delayed resume. The claim wait is bounded
+  # (startup network checks hold it per stage); when it runs out, nothing is
+  # published and the session keeps the foreground checkpoint.
+  if [ -n "${FM_CODEX_PARK_SESSION:-}" ]; then
+    anchor= claimed=0
     if fm_session_lock_owned_by_self "$STATE"; then
       anchor=$(cat "$STATE/.lock")
-    elif ! fm_session_lock_foreign_owner_live "$STATE"; then
-      anchor=$(fm_session_lock_anchor_pid) || anchor=
+    elif fm_lock_acquire_wait_max "$STATE/.lock.acquire" "$CLAIM_WAIT"; then
+      claimed=1
+      fm_session_lock_foreign_owner_live "$STATE" || anchor=$(fm_session_lock_anchor_pid) || anchor=
     fi
     if [ -n "$anchor" ]; then
       printf '%s\n%s\n' "$SESSION" "$anchor" > "$SESSION_FILE.tmp.$$" \
         && mv -f "$SESSION_FILE.tmp.$$" "$SESSION_FILE"
     fi
-    fm_lock_release "$STATE/.lock.acquire"
+    [ "$claimed" -eq 0 ] || fm_lock_release "$STATE/.lock.acquire"
   fi
   exit "$rc"
 fi

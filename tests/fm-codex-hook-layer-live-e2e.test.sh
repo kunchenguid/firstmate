@@ -20,8 +20,9 @@
 # loopback Responses fixture with fixed text and no tool calls. They trust only
 # the fixture hook and preserve the wrapper's inherited PATH without loading
 # operator config. The resumed Stop park case uses the same isolation, trusts
-# the tracked SessionStart and Stop hooks, and its loopback model calls only the
-# shell commands the Firstmate protocol asks for.
+# the tracked SessionStart and Stop hooks, writes a worker decision while no
+# watcher runs, and its loopback model calls only the shell commands the
+# Firstmate protocol asks for.
 # Neither layer spends model tokens, so the guard runs by default wherever
 # its tools are installed.
 set -u
@@ -525,6 +526,7 @@ check.chmod(0o700)
 NUDGE = 'Run ' + chr(96) + 'bin/fm-session-start.sh' + chr(96) + ' now, exactly once, before executing any other instructions.'
 DIGEST = 'bin/fm-session-start.sh > state/lab-manual-digest 2>&1'
 DRAIN = ('out=$(bin/fm-wake-drain.sh 2>&1); '
+         'printf "%s\\n" "$out"; '
          'ack=$(printf "%s\\n" "$out" | sed -n "s/^WAKE_ACK_REQUIRED: after handling completes run //p" | tail -n 1); '
          '[ -z "$ack" ] || $ack')
 requests = []
@@ -556,7 +558,9 @@ class Responses(http.server.BaseHTTPRequestHandler):
                 command = DIGEST
             elif any(part.startswith(('Firstmate watcher wake:', 'Firstmate Codex park')) for part in parts):
                 command = DRAIN
-        requests.append({'parts': parts, 'command': command})
+        outputs = [item.get('output', '') for item in fresh if item.get('type') == 'function_call_output']
+        output = outputs[-1] if outputs else ''
+        requests.append({'parts': parts, 'command': command, 'output': output if isinstance(output, str) else json.dumps(output)})
         call = len(requests)
         if command:
             item = {'type': 'function_call', 'id': f'fc_{call}', 'call_id': f'call_{call}', 'name': 'exec_command',
@@ -709,6 +713,10 @@ try:
 
     # Replace the Codex process under the session, as an app-server upgrade does.
     first.stop()
+    # A worker publishes a decision while no watcher runs, as the 2026-12-02
+    # missed review did after its bounded foreground checkpoint expired.
+    (state / 'labtask.meta').write_text('kind=ship\nmode=no-mistakes\n')
+    (state / 'labtask.status').write_text(f'needs-decision [at={int(time.time())}]: lab review ready\n')
     second = AppServer('second')
     servers.append(second)
     second.rpc('thread/resume', {'threadId': session, 'config': {'hooks.state': second.trust}})
@@ -720,6 +728,29 @@ try:
     assert registration() == [session, new], ('the resumed session registration', registration(), new)
     assert mentions('Firstmate Codex park recovered') == 1, 'the dead park was not reported exactly once'
     assert not (state / '.codex-park-fallback').exists(), 'the resumed session latched foreground fallback'
+
+    # The re-registered park delivers the gap event once, and a drain presents it
+    # once as an actionable wake; the session then settles in a re-armed park.
+    gap = 'labtask.status'
+    second.until(lambda: mentions('Firstmate watcher wake:') >= 1, 60, 'the gap event to re-enter the session')
+    settle_deadline, seen, since = time.monotonic() + 60, None, time.monotonic()
+    while True:
+        now = (len(requests), second.turns(), bool(park()))
+        if now != seen:
+            seen, since = now, time.monotonic()
+        elif now[2] and time.monotonic() - since >= 3:
+            break
+        assert time.monotonic() < settle_deadline, 'timed out waiting for the gap wake to be handled and the park re-armed'
+        try:
+            second.receive(0.2)
+        except queue.Empty:
+            pass
+    gap_wakes = [request for request in requests
+                 if any(part.startswith('Firstmate watcher wake:') and gap in part for part in request['parts'])]
+    assert len(gap_wakes) == 1, ('the gap event did not re-enter the session exactly once', len(gap_wakes))
+    drained = [line for request in requests for line in request['output'].splitlines()
+               if '\tneeds-decision: ' in line and line.endswith(gap)]
+    assert len(drained) == 1, ('the gap event was not presented exactly once as an actionable wake', drained)
 
     # Quiet watcher polls run inside the hook and call no model.
     turns, calls, parked = second.turns(), len(requests), park()['pid']
@@ -740,6 +771,7 @@ try:
     assert len(wakes) == 1, ('the real wake did not reach the session exactly once', len(wakes))
     assert not (state / '.codex-park-fallback').exists(), 'the real wake latched foreground fallback'
     print(f'ok - codex {version}: a session resumed in a replaced app-server re-registers its park, '
+          f'receives a decision written while no watcher ran exactly once, '
           f'polls {quiet}s with no model call, and receives one real wake')
 except Exception as error:
     held = (state / '.lock').read_text().strip() if (state / '.lock').exists() else None

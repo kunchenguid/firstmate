@@ -735,6 +735,125 @@ test_competing_resume_waits_for_the_lock_claim() {
   pass "a delayed resume waits for the lock claim and leaves the winning session's registration intact"
 }
 
+# The 2026-12-02 missed review: a worker published a needs-decision after the
+# session's bounded foreground checkpoint had expired, while no watcher ran,
+# so nothing re-entered the session and the decision surfaced only on the
+# Kanban board. Here the real checkpoint, park, arm, watcher and drain run from
+# a primary checkout of this tree against a private home: the event lands in
+# that gap, the resumed Codex 0.173 session re-registers, and the first park
+# its Stop arms must queue the event durably, re-enter the owning session once,
+# and present it once as an open captain decision. A re-armed park stays quiet.
+test_gap_event_after_an_expired_checkpoint_reenters_the_session_once() {
+  local real home out log ack status
+  real="$TMP_ROOT/real-code"
+  mkdir -p "$real"
+  git init -q "$real"
+  git -C "$real" commit -q --allow-empty -m init
+  : > "$real/AGENTS.md"
+  cp -R "$ROOT/bin" "$ROOT/docs" "$real/"
+  home=$(make_home gap-event opted-in)
+  rm -f "$home/state/fixture-task.meta"
+  printf 'kind=ship\nmode=no-mistakes\n' > "$home/state/qitt.meta"
+  printf 'working [at=%s]: building the review\n' "$(date +%s)" > "$home/state/qitt.status"
+  status=0
+  FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$real/bin/fm-watch-checkpoint.sh" --seconds 3 > "$home/checkpoint.out" 2>&1 || status=$?
+  [ "$status" -eq 0 ] || [ "$status" -eq 124 ] \
+    || fail "fixture: the foreground checkpoint failed ($status): $(cat "$home/checkpoint.out")"
+  FM_HOME="$home" "$real/bin/fm-wake-drain.sh" > "$home/drain0.out" 2>&1
+  ack=$(sed -n 's/^WAKE_ACK_REQUIRED: after handling completes run //p' "$home/drain0.out")
+  [ -z "$ack" ] || (cd "$real" && FM_HOME="$home" bash -c "$ack") >> "$home/drain0.out" 2>&1 \
+    || fail "fixture: could not acknowledge the checkpoint's wake: $(cat "$home/drain0.out")"
+  [ ! -e "$home/state/.watch.lock/pid" ] || fail "fixture: a watcher outlived the expired checkpoint"
+  printf 'needs-decision [at=%s]: review ready for the captain\n' "$(date +%s)" >> "$home/state/qitt.status"
+  out=$(under_codex "$home" "$STALE_PARK""$RESUME"'
+    printf "%s\n" "$PPID" > "$FM_HOME/state/.lock"
+    "$PARK" --capable; echo "capable=$?"
+    printf "%s" "$PAYLOAD" | "$PARK"; echo "stop=$?"
+    "$REAL/bin/fm-wake-drain.sh" > "$FM_HOME/drain1.out" 2>&1
+    ack=$(sed -n "s/^WAKE_ACK_REQUIRED: after handling completes run //p" "$FM_HOME/drain1.out")
+    [ -n "$ack" ] && (cd "$REAL" && bash -c "$ack") >> "$FM_HOME/drain1.out" 2>&1 && echo "acked=0"
+    "$REAL/bin/fm-wake-drain.sh" > "$FM_HOME/drain2.out" 2>&1
+    printf "%s" "$PAYLOAD" | "$PARK" &
+    park=$!
+    sleep 4
+    kill -0 "$park" 2>/dev/null && echo "rearmed=waiting"
+    kill "$park" 2>/dev/null
+    wait "$park" 2>/dev/null
+  ' PARK="$real/bin/fm-codex-stop-park.sh" REAL="$real" FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_FAKE_CODEX_OUTPUT='codex-cli 0.173.0' 2>&1)
+  log=$(cat "$home/queue.log" 2>/dev/null)
+  assert_contains "$out" "session-start=0" "the resumed session start must run: $out"
+  assert_contains "$out" "capable=0" "the resumed session must be capable once its digest takes the lock: $out"
+  assert_contains "$out" "stop=0" "the first Stop must arm a park that delivers the gap event: $out"
+  assert_equals 1 "$(printf '%s\n' "$log" | grep -c "^queue --thread $SESSION_ID --message Firstmate watcher wake: signal: .*/qitt.status$")" \
+    "the gap event must re-enter the owning session exactly once: $log"
+  assert_equals 0 "$(printf '%s\n' "$log" | grep '^queue --thread ' | grep -vc "^queue --thread $SESSION_ID ")" \
+    "no wake may reach another session: $log"
+  assert_equals 1 "$(grep -c "	needs-decision: .*/qitt.status$" "$home/drain1.out")" \
+    "the durable queue must hold the gap event as one actionable wake: $(cat "$home/drain1.out")"
+  assert_equals 1 "$(grep -c '^qitt \[key=default\] needs-decision: review ready for the captain$' "$home/drain1.out")" \
+    "the drain must present the gap event once as an open captain decision: $(cat "$home/drain1.out")"
+  assert_contains "$out" "acked=0" "the presented wake must be acknowledged: $(cat "$home/drain1.out")"
+  assert_equals 0 "$(grep -c "	needs-decision: .*/qitt.status$" "$home/drain2.out")" "an acknowledged gap event must not be queued again: $(cat "$home/drain2.out")"
+  assert_contains "$out" "rearmed=waiting" "the next Stop must re-arm a quiet park: $out"
+  assert_equals 1 "$(grep -c '^queue --thread .* --message Firstmate watcher wake: ' "$home/queue.log")" \
+    "the re-armed park must not deliver the acknowledged event again: $(cat "$home/queue.log")"
+  pass "a needs-decision written after an expired checkpoint while no watcher ran is queued once, re-enters the resumed session once, and the re-armed park stays quiet"
+}
+
+# Startup network checks hold the lock's acquisition claim for each of their
+# stages. A session start whose open owns the lock needs no claim and must
+# register at once; a resume that must bind its anchor waits for the claim
+# only for a short bound, then registers nothing and keeps the foreground
+# checkpoint. The holder gives up after 10s so a pre-fix unbounded wait fails
+# on elapsed time instead of hanging the suite.
+test_session_start_waits_boundedly_for_a_held_claim() {
+  local case_name home out elapsed
+  for case_name in owned resume; do
+    home=$(make_home "claim-held-$case_name" opted-in)
+    out=$(under_codex "$home" '
+      [ "$CASE" = owned ] || { '"$STALE_PARK"' }
+      sed -n 2p "$FM_HOME/state/.codex-park-session" > "$FM_HOME/anchor-before" 2>/dev/null
+      bash -c ". \"\$1/fm-wake-lib.sh\"
+        fm_lock_try_acquire \"\$2/.lock.acquire\" || exit 1
+        i=0
+        until [ -e \"\$2/go\" ] || [ \"\$i\" -ge 200 ]; do i=\$((i + 1)); sleep 0.05; done
+        fm_lock_release \"\$2/.lock.acquire\"" _ "$(dirname "$PARK")" "$FM_HOME/state" &
+      holder=$!
+      i=0
+      until [ -s "$FM_HOME/state/.lock.acquire/pid" ]; do
+        i=$((i + 1)); [ "$i" -lt 100 ] || { echo "claim never held"; break; }
+        sleep 0.05
+      done
+      start=$SECONDS
+      '"$RESUME"'
+      echo "elapsed=$((SECONDS - start))"
+      "$PARK" --capable; echo "capable=$?"
+      : > "$FM_HOME/state/go"
+      wait "$holder"; echo "holder=$?"
+    ' CASE="$case_name" FM_FAKE_CODEX_OUTPUT='codex-cli 0.173.0' 2>&1)
+    elapsed=$(printf '%s\n' "$out" | sed -n 's/^elapsed=//p')
+    assert_not_contains "$out" "claim never held" "$case_name: fixture: the claim must be held: $out"
+    assert_contains "$out" "holder=0" "$case_name: fixture: the claim holder must keep the claim: $out"
+    assert_contains "$out" "session-start=0" "$case_name: the session start must run: $out"
+    if [ "$case_name" = owned ]; then
+      [ -n "$elapsed" ] && [ "$elapsed" -le 1 ] \
+        || fail "owned: a session start owning the lock must not wait for the claim (elapsed=$elapsed): $out"
+      assert_equals "$SESSION_ID" "$(sed -n 1p "$home/state/.codex-park-session")" \
+        "owned: the session start must register its session"
+      assert_contains "$out" "capable=0" "owned: the registered session must be capable: $out"
+    else
+      [ -n "$elapsed" ] && [ "$elapsed" -ge 2 ] && [ "$elapsed" -le 6 ] \
+        || fail "resume: a held claim must bound the resume's wait to about 3s (elapsed=$elapsed): $out"
+      assert_equals "$(cat "$home/anchor-before")" "$(sed -n 2p "$home/state/.codex-park-session")" \
+        "resume: a resume that never got the claim must not register"
+      assert_contains "$out" "capable=1" "resume: a resume that never got the claim must not be capable: $out"
+    fi
+  done
+  pass "a held lock claim never delays a lock-owning session start and bounds a resume's wait without registering"
+}
+
 test_unconfigured_home_keeps_the_foreground_checkpoint
 test_version_gate_selects_supported_numeric_releases
 test_single_flight_claim_admits_one_park
@@ -749,5 +868,7 @@ test_repeated_arm_failure_latches_fallback
 test_resumed_session_reregisters_under_its_replacement_process
 test_resume_reregistration_refuses_unsafe_states
 test_competing_resume_waits_for_the_lock_claim
+test_session_start_waits_boundedly_for_a_held_claim
+test_gap_event_after_an_expired_checkpoint_reenters_the_session_once
 test_watcher_exits_when_its_park_owner_is_gone
 test_host_quiet_boundary_retains_the_watcher
