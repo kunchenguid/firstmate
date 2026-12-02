@@ -2155,7 +2155,7 @@ Check a declaration after editing it with `bin/fm-project-env.sh resolve <projec
 - `bin/fm-project-env.sh exec-task <task-id> -- <command>` runs any other command for that task's project, such as `bin/fm-pr-state.sh`, the same way.
 
 The shared no-mistakes daemon serves every project from one machine-wide environment and takes no per-repository or per-run environment, so it cannot open a PR or watch CI with a project's account.
-A `no-mistakes` ship for a project with a declaration must therefore be registered [`pr=manual`](#pr-text-selection-dataprojectsmd-pr-token): no-mistakes still validates and pushes the branch, and the worker, which runs with the project environment, opens the PR and watches its checks itself.
+A `no-mistakes` ship for a project with a declaration and no `forge=` binding must therefore be registered [`pr=manual`](#pr-text-selection-dataprojectsmd-pr-token): no-mistakes still validates and pushes the branch, and the worker, which runs with the project environment, opens the PR and watches its checks itself.
 A spawn refuses such a ship when the project is not registered `pr=manual`.
 The pipeline's push uses the daemon's own git transport, so the project's `origin` must be one that transport can push to, for example through an SSH host alias; `direct-PR` ships, where the worker pushes itself, have no such limit.
 
