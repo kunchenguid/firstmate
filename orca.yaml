@@ -5,8 +5,12 @@ environmentRecipes:
   - id: multipass-ubuntu-lts
     name: Multipass Ubuntu LTS
     description: >-
-      Per-workspace Ubuntu LTS Multipass VM cloned from an authenticated, stopped
-      template. The VM runs the Orca server and pairs back with an orca-server result.
+      Opt-in, per-workspace Orca isolation only: a disposable Ubuntu LTS Multipass
+      VM cloned from an authenticated, stopped template for each workspace that
+      selects this recipe. It does not isolate the host or other workspaces.
+      Every VM cloned from the authenticated template intentionally inherits that
+      template's Claude login credential. The VM runs the Orca server and pairs
+      back with an orca-server result.
     create: ./scripts/orca-vm/multipass-create.sh
     suspend: ./scripts/orca-vm/multipass-suspend.sh
     resume: ./scripts/orca-vm/multipass-resume.sh

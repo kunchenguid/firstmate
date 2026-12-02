@@ -3,6 +3,12 @@
 # Multipass has no separate image snapshot verb, so the stopped base VM itself is
 # the template. Never run `orca serve` on this VM: the runtime's user-data would be
 # cloned into every workspace and share one pairing identity.
+#
+# The recipe gives opt-in, per-workspace Orca isolation only: each workspace VM
+# is disposable and separate from other workspace VMs, but nothing here isolates
+# the host or workspaces that do not use the recipe. This base holds no Claude
+# login; multipass-base-auth.sh adds one to a clone of it, and every workspace VM
+# cloned from that authenticated template intentionally inherits the credential.
 # shellcheck disable=SC2016 # Remote snippets are single-quoted so the VM expands them.
 set -euo pipefail
 

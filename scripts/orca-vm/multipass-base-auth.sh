@@ -8,6 +8,12 @@
 # store. No token is copied or written by the user or by this script. This script
 # cannot drive that interactive step, so it prints the exact commands and exits
 # 75 until `claude auth status` succeeds in the VM.
+#
+# Every per-workspace VM is a disposable clone of this template, so every one of
+# them intentionally inherits the template's Claude login credential: all
+# workspaces share the one signed-in Claude account. The recipe is opt-in
+# per-workspace Orca isolation only; it does not isolate the host or other
+# workspaces, and anyone with access to a workspace VM can use that login.
 # shellcheck disable=SC2016 # Remote snippets are single-quoted so the VM expands them.
 set -euo pipefail
 
