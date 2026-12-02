@@ -26,7 +26,7 @@ name="$(orca_vm_name "${ORCA_VM_INSTANCE_ID:-}")"
 repo_url="${ORCA_REPO_URL:-}"
 [ -n "$repo_url" ] || repo_url="$push_url"
 repo_ref="${ORCA_REPO_REF:-}"
-[ -n "$repo_ref" ] || repo_ref="$(orca_vm_value ORCA_MULTIPASS_REPO_REF repoRef)"
+[ -n "$repo_ref" ] || repo_ref="$(orca_vm_value ORCA_MULTIPASS_REPO_REF repoRef main)"
 repo_branch="${ORCA_REPO_BRANCH:-$repo_ref}"
 repo_head="${ORCA_REPO_REF_HEAD:-}"
 
@@ -39,7 +39,6 @@ if [ "$(orca_vm_state "$source_name")" != "Stopped" ]; then
   exit 1
 fi
 [ -n "$repo_url" ] || { printf 'No repository URL: Orca supplies ORCA_REPO_URL; otherwise set ORCA_MULTIPASS_REPO_URL or state repoUrl.\n' >&2; exit 1; }
-[ -n "$repo_ref" ] || { printf 'No repository ref: set ORCA_MULTIPASS_REPO_REF or state repoRef.\n' >&2; exit 1; }
 orca_vm_require_github_url "$repo_url"
 orca_vm_require_github_url "$push_url"
 case "$project_root" in

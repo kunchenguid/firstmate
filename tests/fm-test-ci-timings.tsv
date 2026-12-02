@@ -353,3 +353,4 @@ tests/fm-worker-account.test.sh	98618
 tests/fm-x-mode.test.sh	40866
 tests/orca-vm-git-credential.test.sh	604
 tests/orca-vm-setup-optin.test.sh	434
+tests/orca-vm-state-file.test.sh	354

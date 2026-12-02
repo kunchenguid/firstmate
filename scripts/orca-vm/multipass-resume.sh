@@ -12,8 +12,7 @@ orca_vm_assert_result_schema
 payload="$(cat)"
 name="$(orca_vm_resource_id "$payload")"
 project_root="$(node -e 'const data=JSON.parse(process.argv[1]); process.stdout.write(data.recipeResult?.projectRoot ?? "");' "$payload" 2>/dev/null || true)"
-if [ -z "$project_root" ]; then project_root="$(orca_vm_json_value projectRoot)"; fi
-[ -n "$project_root" ] || { printf 'No projectRoot in the lifecycle payload or recipe state.\n' >&2; exit 1; }
+if [ -z "$project_root" ]; then project_root="$(orca_vm_value ORCA_MULTIPASS_PROJECT_ROOT projectRoot /home/ubuntu/firstmate)"; fi
 port="$(orca_vm_value ORCA_MULTIPASS_PORT port 7331)"
 token="$(orca_vm_git_token)"
 

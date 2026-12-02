@@ -9,7 +9,7 @@
 set -euo pipefail
 
 ORCA_VM_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-ORCA_VM_STATE_FILE="${ORCA_MULTIPASS_STATE_FILE:-$ORCA_VM_LIB_DIR/multipass-state.json}"
+ORCA_VM_STATE_FILE="${ORCA_MULTIPASS_STATE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/orca-vm/multipass-state.json}"
 ORCA_VM_CREDENTIAL_HELPER="$ORCA_VM_LIB_DIR/git-credential-github.sh"
 
 orca_vm_require_host() {
@@ -25,8 +25,12 @@ orca_vm_require_host() {
     printf 'node is required on the host to read and write the recipe state file.\n' >&2
     exit 127
   }
+  if [ ! -e "$ORCA_VM_STATE_FILE" ]; then
+    mkdir -p "$(dirname "$ORCA_VM_STATE_FILE")"
+    printf '{}\n' > "$ORCA_VM_STATE_FILE"
+  fi
   [ -r "$ORCA_VM_STATE_FILE" ] || {
-    printf 'Recipe state file is missing or unreadable: %s\n' "$ORCA_VM_STATE_FILE" >&2
+    printf 'Recipe state file is unreadable: %s\n' "$ORCA_VM_STATE_FILE" >&2
     exit 1
   }
 }
