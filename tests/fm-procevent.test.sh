@@ -1586,6 +1586,10 @@ i=$((n - 1))
 case "${plan[$i]}" in
   interrupt)
     printf 'error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\n'; exit 1 ;;
+  interrupt-help)
+    printf 'error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\nhelp[2]: Run `lavish-axi server --verbose` for diagnostics,Re-run the last `lavish-axi poll <html-file>` command after the server is healthy\n'; exit 1 ;;
+  interrupt-help-extra)
+    printf 'error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\nhelp[1]: Re-run the poll\nfeedback[1]{text}:\n  hidden answer\n'; exit 1 ;;
   near-interrupt)
     printf 'error: Lavish Editor poll response was interrupted \ncode: SERVER_ERROR\n'; exit 1 ;;
   other-server-error)
@@ -1648,6 +1652,51 @@ assert_contains "$(wake_payloads "$HRETRY")" "procevent lavish $retry_id 1" \
 assert_grep 'ship it' "$(first_result "$HRETRY" "$retry_id")" \
   "the announced result is the captain's feedback, not the interruption"
 pass "a transient Lavish poll interruption is retried quietly and never announced"
+
+# Newer lavish-axi releases append one `help[N]:` line to the same transient
+# interruption. That third line is still the interruption, so it must take the
+# same quiet retry rather than wake every board task on each server upgrade.
+HRETRYHELP="$TMP_ROOT/hretryhelp"; new_home "$HRETRYHELP"
+RETRYHELP_ART="$TMP_ROOT/retry-help-board.html"
+printf '<h1>retry help</h1>\n' > "$RETRYHELP_ART"
+lavish_session "$RETRYHELP_ART"
+retryhelp_id=$("$ROOT/bin/fm-procevent-lavish.sh" source-id "$RETRYHELP_ART")
+fm_test_track_procevent_home "$HRETRYHELP"
+LAVISH_COUNT="$TMP_ROOT/retry-help-count"; LAVISH_SCRIPT="interrupt-help interrupt-help feedback"
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" FM_HOME="$HRETRYHELP" \
+  "$ROOT/bin/fm-procevent-lavish.sh" arm "$RETRYHELP_ART" >/dev/null
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" pe "$HRETRYHELP" reconcile >/dev/null
+wait_for "$HRETRYHELP/state/.wake-queue" || fail "feedback after help-line interruptions produced no wake"
+[ "$(cat "$LAVISH_COUNT")" = 3 ] \
+  || fail "the help-line interruption was polled $(cat "$LAVISH_COUNT") times, not two quiet retries plus the delivering poll"
+[ "$(count_results "$HRETRYHELP" "$retryhelp_id")" = 1 ] \
+  || fail "a help-line interruption produced $(count_results "$HRETRYHELP" "$retryhelp_id") captured results instead of one"
+assert_grep 'ship it' "$(first_result "$HRETRYHELP" "$retryhelp_id")" \
+  "the announced result after help-line interruptions is the captain's feedback"
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" FM_HOME="$HRETRYHELP" \
+  "$ROOT/bin/fm-procevent-lavish.sh" retire "$RETRYHELP_ART" >/dev/null
+pass "the interruption with lavish-axi's help line is retried quietly too"
+
+# Anything after that one help line is no longer the bare interruption and must
+# surface on its first poll, so the wider match cannot swallow real output.
+HHELPX="$TMP_ROOT/hhelpextra"; new_home "$HHELPX"
+HELPX_ART="$TMP_ROOT/help-extra-board.html"
+printf '<h1>help extra</h1>\n' > "$HELPX_ART"
+lavish_session "$HELPX_ART"
+helpx_id=$("$ROOT/bin/fm-procevent-lavish.sh" source-id "$HELPX_ART")
+fm_test_track_procevent_home "$HHELPX"
+LAVISH_COUNT="$TMP_ROOT/help-extra-count"; LAVISH_SCRIPT="interrupt-help-extra feedback"
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" FM_HOME="$HHELPX" \
+  "$ROOT/bin/fm-procevent-lavish.sh" arm "$HELPX_ART" >/dev/null
+wait_for "$HHELPX/state/.wake-queue" \
+  || fail "an interruption followed by more output produced no wake"
+[ "$(cat "$LAVISH_COUNT")" = 1 ] \
+  || fail "an interruption followed by more output was retried instead of surfacing on its first poll"
+assert_grep 'hidden answer' "$(first_result "$HHELPX" "$helpx_id")" \
+  "output after the help line is captured byte for byte"
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" FM_HOME="$HHELPX" \
+  "$ROOT/bin/fm-procevent-lavish.sh" retire "$HELPX_ART" >/dev/null
+pass "output beyond the single help line surfaces instead of being retried"
 
 # --- end-user-aligned regression: a retried poll does not resubmit the reply ---
 # The worker hands its round reply to the adapter once. When the first poll of
