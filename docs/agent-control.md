@@ -76,6 +76,7 @@ A relaunch does take one session reference when the endpoint's own runtime recor
 ## Transactional relaunch
 
 `relaunch` is the only verb that changes durable records, so it runs as a transaction with a journal at `state/<id>.control-relaunch`, the prior record preserved beside it, and a ship or scout's prior instructions preserved when a progress note is appended.
+On hc, the [relaunch preflight](hc-backend.md#relaunch) runs before profile resolution or any journal or note is written.
 
 1. **Resolve the profile.**
    An explicit `--harness`, `--model`, or `--effort` wins.
@@ -95,7 +96,7 @@ A relaunch does take one session reference when the endpoint's own runtime recor
    A ship or scout relaunch requires `--note`, because the replacement inherits the local copy but none of the conversation; the note is appended to the instructions it reads.
    A secondmate relaunch does not require one and never rewrites its standing charter.
 4. **Prove the old agent stopped.**
-   The transaction uses `exit` on backends with verified exit support and follows the [hc relaunch checks](hc-backend.md#relaunch) on hc.
+   The transaction uses `exit` on backends with verified exit support and records the preflight result on hc.
 5. **Launch the replacement.**
    `bin/fm-spawn.sh --relaunch` reuses the recorded worktree, clears the previous harness's per-task wiring, and arms a fresh busy generation.
    It keeps an idle endpoint or rebinds the record according to the [Herdr and Rex reclaim rules](#reclaiming-a-task-whose-endpoint-is-gone) or the [hc relaunch rules](hc-backend.md#relaunch).
@@ -172,8 +173,9 @@ The worktree and the task's records are unaffected either way.
 
 ### Failure and rollback
 
-- A refusal **before** the agent is stopped leaves the durable record and the instructions byte-identical.
-- A launch failure **after** the agent is stopped restores the prior durable record, keeps the progress note so a later recovery still has it, marks the journal `failed:launching`, and reports plainly that no agent is running and where the work is preserved.
+- A preflight refusal leaves the durable record and the instructions byte-identical.
+- If the launch fails before the new record is published, the transaction preserves the prior durable record and the progress note, marks the journal `failed:launching`, and reports where the work is preserved.
+  For an unconfirmed hc launch submission, follow the [hc inspection guidance](hc-backend.md#relaunch).
 - If the launch owner already published the new record but no running agent can be confirmed, the new record is kept: the task is recorded on the new harness with no agent confirmed, which is exactly what recovery reconciles.
   Rewriting it back to the old harness would be a second, worse inaccuracy.
 

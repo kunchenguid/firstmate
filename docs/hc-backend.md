@@ -108,12 +108,12 @@ An input, capture, or close that carries the task label refuses a terminal whose
 
 ## Relaunch
 
-If the previous worker has stopped, run `bin/fm-control.sh <task-id> relaunch --note '<progress>'`.
+Stop the previous worker before running `bin/fm-control.sh <task-id> relaunch --note '<progress>'`.
 Both that command and `bin/fm-spawn.sh <task-id> --relaunch` require Python 3 on Linux or macOS.
-They check the recorded core's socket, the terminal's task and home labels, and the local process table before sending any input.
+They connect to the recorded core without starting it and check the terminal's task and home labels and the local process table before sending any input.
 The separate `exit` verb requires a recovery-grade classifier, so it refuses on hc.
 
-A proven idle shell in the recorded worktree keeps its terminal address.
+A live terminal can be reused only when it holds a proven idle shell already in the recorded worktree.
 If the recorded terminal is finished, the task gets a replacement terminal in the same core and worktree.
 For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
 A retry can reuse an idle replacement terminal left by an earlier attempt.
@@ -121,8 +121,8 @@ Both paths preserve the recorded worktree, branch, commits, and uncommitted chan
 
 A surviving process in the old terminal's session or carrying the worker's launch identity blocks relaunch.
 An unavailable core, a missing terminal record, mismatched labels, or an unreadable process check also blocks relaunch.
-Relaunch leaves stopping the worker to the operator.
-It clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
+Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
+If submission cannot be confirmed, inspect the terminal named in the error before retrying.
 See the [real-core smoke results](verification/runtime-backends.md#relaunch) for coverage of refusal, idle-shell reuse, and replacement of finished terminals.
 
 ## Limits
