@@ -25,14 +25,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # The relaunch proof needs a readable process inventory. Run the smoke and
 # its lab together on hosted Linux so unrelated runner processes stay outside
-# their /proc. setpriv restores the CI user and clears the runner marker, so
-# the inner script proceeds directly to setup. Orphan fixtures from outside
+# their /proc. setpriv restores the CI user. Orphan fixtures from outside
 # this namespace cannot have their owner PIDs checked here.
 if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(uname -s)" = Linux ]; then
   exec sudo -n unshare --pid --mount-proc --kill-child -- \
     setpriv --reuid "$UID" --regid "$(id -g)" --init-groups --reset-env -- \
     env HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" FM_HC_BIN="${FM_HC_BIN:-}" \
-    FM_TEST_SKIP_ORPHAN_REAP=1 bash "$ROOT/tests/fm-backend-hc-smoke.test.sh"
+    FM_TEST_SKIP_ORPHAN_REAP=1 bash "$ROOT/tests/fm-backend-hc-smoke.test.sh" --private-proc
 fi
 
 # shellcheck source=tests/lib.sh
@@ -54,6 +53,12 @@ export FM_HC_BIN=$HC_BIN
 . "$ROOT/tests/hc-test-safety.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-backend-hc-smoke)
+if [ "${1:-}" = --private-proc ]; then
+  # A private runtime directory makes hc start its server and holders here.
+  # The host systemd user manager would start them outside this PID namespace.
+  export XDG_RUNTIME_DIR="$TMP_ROOT/runtime"
+  mkdir -m 700 "$XDG_RUNTIME_DIR" || fail "could not create the lab runtime directory"
+fi
 relaunch_supported=false
 case "$(uname -s)" in
   Linux|Darwin) relaunch_supported=true ;;
