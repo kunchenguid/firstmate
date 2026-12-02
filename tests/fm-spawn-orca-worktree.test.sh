@@ -119,7 +119,10 @@ case "$1 $2" in
               pane_home=$HOME
               [ "$FM_TEST_ORCA_AGY" != other-home ] || pane_home="$DIR/other-home"
               # shellcheck disable=SC2016
-              HOME="$pane_home" sh -c '. "$1"' _ "$f" > "$DIR/pane.out" 2>&1 || exit 2
+              env -i HOME="$pane_home" PATH="$PATH" FM_TEST_ORCA_DIR="$DIR" FM_TEST_ORCA_AGY="$FM_TEST_ORCA_AGY" \
+                GH_TOKEN=synthetic-agy-pane-token CURSOR_AGENT=1 CURSOR_INVOKED_AS=1 GEMINI_CLI=1 \
+                CLAUDECODE=1 PI_CODING_AGENT=1 GROK_AGENT=1 FM_PI_HARNESS=1 \
+                sh -c '. "$1"' _ "$f" > "$DIR/pane.out" 2>&1 || exit 2
               ;;
           esac
         fi
@@ -240,6 +243,10 @@ case "${1:-}" in
   --help) printf '  --log-file  Override CLI log file path\n'; exit ;;
   --version) printf 'fixture-version\n'; exit ;;
 esac
+if [ "${GH_TOKEN:-}" = synthetic-agy-pane-token ] &&
+  [ -z "${CURSOR_AGENT+x}${CURSOR_INVOKED_AS+x}${GEMINI_CLI+x}${CLAUDECODE+x}${PI_CODING_AGENT+x}${GROK_AGENT+x}${FM_PI_HARNESS+x}" ]; then
+  touch "$FM_TEST_ORCA_DIR/agy-clean-environment"
+fi
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --log-file ]; then log=$2; break; fi
   shift
@@ -274,6 +281,11 @@ SH
       FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_AGY="$scenario" \
       FM_AGY_READY_POLLS=2 FM_AGY_POLL_INTERVAL=0 PATH="$fb:$PATH" \
       "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca --harness agy 2>&1) || status=$?
+    [ -f "$case_dir/pane.out" ] || fail "agy $scenario did not execute the staged launch"
+    if grep -Fq 'synthetic-agy-pane-token' "$case_dir/pane.out"; then
+      fail "agy $scenario printed the pane's synthetic credential"
+    fi
+    [ -e "$case_dir/agy-clean-environment" ] || fail "agy $scenario did not preserve credentials and clear foreign harness markers"
     case "$scenario" in
       proof|rendered)
         expect_code 0 "$status" "agy $scenario should prove readiness"$'\n'"$out"

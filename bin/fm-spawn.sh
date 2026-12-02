@@ -7715,9 +7715,6 @@ agy)
       echo "error: could not create a private agy launch log in $TASK_TMP" >&2
       exit 1
     }
-    # The trust helper wrote this user's store. An Orca environment override
-    # can change HOME, in which case the log cannot attest to that trust.
-    LAUNCH="fm_agy_launch_log=; [ \"\${HOME:-}\" != $(shell_quote "$HOME") ] || fm_agy_launch_log=$(shell_quote "$AGY_READY_LOG"); $LAUNCH"
     # shellcheck disable=SC2016 # The pane expands the optional argument.
     AGY_LOG_FLAG='${fm_agy_launch_log:+--log-file "$fm_agy_launch_log"} '
   fi
@@ -7780,6 +7777,11 @@ claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo 
   LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $LAUNCH"
   ;;
 esac
+if [ -n "$AGY_READY_LOG" ]; then
+  # Initialize the log argument in the pane shell so the env prefixes stay
+  # attached to the executable. Trust was registered in the spawning HOME.
+  LAUNCH="fm_agy_launch_log=; [ \"\${HOME:-}\" != $(shell_quote "$HOME") ] || fm_agy_launch_log=$(shell_quote "$AGY_READY_LOG"); $LAUNCH"
+fi
 # Crewmate panes are created by a long-lived tmux/herdr daemon that does not
 # inherit firstmate's current environment, so a bare `claude` in the pane falls
 # back to the default ~/.claude store even when firstmate itself runs under a
