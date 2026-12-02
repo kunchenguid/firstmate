@@ -37,7 +37,7 @@
 # A path holding a control character, or a list shorter than the forge's
 # changed-file count, is never low-risk.
 
-FM_LOW_RISK_CHECK_FILES=" .shellcheckrc .editorconfig .eslintrc .eslintrc.json .eslintrc.yml .eslintrc.yaml .eslintignore .prettierrc .prettierrc.json .prettierrc.yml .prettierrc.yaml .prettierignore .stylelintrc .stylelintrc.json .stylelintrc.yml .stylelintrc.yaml .markdownlint.json .markdownlint.yml .markdownlint.yaml .markdownlint-cli2.yaml .markdownlintignore .yamllint .yamllint.yml .yamllint.yaml .rubocop.yml .rubocop_todo.yml .golangci.yml .golangci.yaml .hadolint.yaml .hadolint.yml .codespellrc .flake8 .pylintrc ruff.toml .ruff.toml .swiftlint.yml rustfmt.toml .rustfmt.toml clippy.toml .clang-format .clang-tidy .vale.ini biome.json biome.jsonc "
+FM_LOW_RISK_CHECK_FILES=" .shellcheckrc .editorconfig .eslintrc .eslintrc.json .eslintrc.yml .eslintrc.yaml .eslintignore .prettierrc .prettierrc.json .prettierrc.yml .prettierrc.yaml .prettierignore .stylelintrc .stylelintrc.json .stylelintrc.yml .stylelintrc.yaml .markdownlint.json .markdownlint.yml .markdownlint.yaml .markdownlint-cli2.yaml .markdownlintignore .yamllint .yamllint.yml .yamllint.yaml .golangci.yml .golangci.yaml .hadolint.yaml .hadolint.yml .codespellrc .flake8 ruff.toml .ruff.toml .swiftlint.yml rustfmt.toml .rustfmt.toml clippy.toml .clang-format .clang-tidy .vale.ini biome.json biome.jsonc "
 
 FM_LOW_RISK_CODE_EXTS=" sh bash bats py rb js jsx mjs cjs ts tsx go rs java kt kts scala swift c h cc cpp hpp cs php ex exs erl clj lua pl r dart groovy "
 

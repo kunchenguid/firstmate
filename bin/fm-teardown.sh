@@ -1643,7 +1643,7 @@ validate_pr_poll_cleanup() {
 }
 
 remove_pr_poll_artifacts() {
-  local state_dir=$1 id=$2
+  local state_dir=$1 id=$2 watch
   validate_pr_poll_cleanup "$state_dir" "$id" || return 1
   fm_pr_poll_retirement_recover_one "$state_dir" "$id" "$SCRIPT_DIR/fm-pr-poll.sh" || return 1
   fm_pr_poll_merge_notified_remove "$state_dir" "$id" || return 1
@@ -1652,8 +1652,9 @@ remove_pr_poll_artifacts() {
     "$state_dir/$id.pr-poll-registration" "$state_dir/$id.pr-poll-retirement" \
     "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" || return 1
   # A merge word pending for the task's PR ends with the task, watch included.
-  if [ -e "$state_dir/$id.merge-word" ] || [ -e "$state_dir/when/when-merge-word-$id.spec" ]; then
-    FM_STATE_OVERRIDE="$state_dir" "$SCRIPT_DIR/fm-merge-word.sh" clear "$id" --retire >/dev/null || return 1
+  watch=$(fm_merge_word_watch_name "$id") || return 1
+  if [ -e "$state_dir/$id.merge-word" ] || [ -e "$state_dir/when/when-$watch.spec" ]; then
+    FM_STATE_OVERRIDE="$state_dir" "$SCRIPT_DIR/fm-merge-word.sh" clear "$id" --retire --lock-held >/dev/null || return 1
   fi
 }
 

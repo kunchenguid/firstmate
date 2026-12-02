@@ -51,7 +51,7 @@ JSON
 }
 
 # The pull request's files as GitHub reports them; the hunk header's line
-# numbers are what a rebase onto an advanced base changes.
+# numbers place the edit in the base file.
 write_files() {
   local case_dir=$1 hunk=$2 line=$3
   cat > "$case_dir/files.json" <<JSON
@@ -110,14 +110,116 @@ test_ready_waits_then_fires_across_a_rebase() {
   set -e
   expect_code 1 "$rc" "ready-rebase: a pending check must wait"
 
-  # A rebase moves the head and the hunk header, not the content.
+  # A rebase onto a base that advanced elsewhere moves the head, not the patch.
   write_view "$case_dir" "$HEAD_B" OPEN SUCCESS
-  write_files "$case_dir" "@@ -5,1 +5,1 @@" new
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" new
   word "$case_dir" ready task-w1 2> "$case_dir/err" \
     || fail "ready-rebase: a green rebased head should be ready: $(cat "$case_dir/err")"
   word "$case_dir" verify task-w1 "$URL" "$HEAD_B" 2> "$case_dir/err" \
     || fail "ready-rebase: verify should accept the rebased head: $(cat "$case_dir/err")"
   pass "fm-merge-word waits while checks run and accepts a green rebase of the approved head"
+}
+
+test_moved_edit_lapses_the_word() {
+  local case_dir rc
+  case_dir=$(make_case moved-edit)
+  write_view "$case_dir" "$HEAD_A" OPEN '' IN_PROGRESS
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" new
+  word "$case_dir" record task-w1 "$URL" > /dev/null 2>&1 || fail "moved-edit: record failed"
+  # The same edit lines placed at another position in the file.
+  write_view "$case_dir" "$HEAD_B" OPEN SUCCESS
+  write_files "$case_dir" "@@ -5,1 +5,1 @@" new
+  set +e
+  word "$case_dir" verify task-w1 "$URL" "$HEAD_B" 2> "$case_dir/err"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "moved-edit: verify must refuse an edit moved to another position"
+  set +e
+  word "$case_dir" ready task-w1 2> "$case_dir/err"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "moved-edit: an edit moved to another position must lapse the word"
+  assert_grep 'beyond a rebase' "$case_dir/err" "moved-edit: reason not named"
+  pass "fm-merge-word lapses when the approved edit moves to another position"
+}
+
+test_record_refuses_without_a_working_sha256() {
+  local case_dir rc tool
+  case_dir=$(make_case no-sha)
+  for tool in shasum sha256sum; do
+    printf '#!/bin/sh\nexit 127\n' > "$case_dir/fakebin/$tool"
+    chmod +x "$case_dir/fakebin/$tool"
+  done
+  write_view "$case_dir" "$HEAD_A" OPEN SUCCESS
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" new
+  set +e
+  word "$case_dir" record task-w1 "$URL" > /dev/null 2> "$case_dir/err"
+  rc=$?
+  set -e
+  expect_code 3 "$rc" "no-sha: a record without a fingerprint tool must refuse"
+  [ ! -e "$case_dir/state/task-w1.merge-word" ] || fail "no-sha: a record was written without a fingerprint"
+  pass "fm-merge-word refuses to record a word when no SHA-256 tool works"
+}
+
+test_clear_waits_for_an_in_flight_merge() {
+  local case_dir holder clearer
+  case_dir=$(make_case clear-lock)
+  write_view "$case_dir" "$HEAD_A" OPEN SUCCESS
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" new
+  word "$case_dir" record task-w1 "$URL" > /dev/null 2>&1 || fail "clear-lock: record failed"
+  FM_HOME="$case_dir/home" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$2" || exit 1
+    : > "$3"
+    while [ ! -e "$4" ]; do sleep 0.1; done
+    fm_lock_release "$2"' _ "$ROOT" "$case_dir/state/.control-task-w1.lock" "$case_dir/held" "$case_dir/release" &
+  holder=$!
+  for _ in $(seq 50); do [ -e "$case_dir/held" ] && break; sleep 0.1; done
+  [ -e "$case_dir/held" ] || fail "clear-lock: the holder never took the control lock"
+  word "$case_dir" clear task-w1 > /dev/null 2>&1 &
+  clearer=$!
+  sleep 1
+  kill -0 "$clearer" 2>/dev/null || fail "clear-lock: clear returned while a merge held the control lock"
+  [ -e "$case_dir/state/task-w1.merge-word" ] || fail "clear-lock: clear removed the word during an in-flight merge"
+  : > "$case_dir/release"
+  wait "$holder"
+  wait "$clearer" || fail "clear-lock: clear failed once the lock was free"
+  [ ! -e "$case_dir/state/task-w1.merge-word" ] || fail "clear-lock: clear left the record"
+
+  word "$case_dir" record task-w1 "$URL" > /dev/null 2>&1 || fail "clear-lock: re-record failed"
+  rm -f "$case_dir/held" "$case_dir/release"
+  FM_HOME="$case_dir/home" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$2" || exit 1
+    : > "$3"
+    while [ ! -e "$4" ]; do sleep 0.1; done
+    fm_lock_release "$2"' _ "$ROOT" "$case_dir/state/.control-task-w1.lock" "$case_dir/held" "$case_dir/release" &
+  holder=$!
+  for _ in $(seq 50); do [ -e "$case_dir/held" ] && break; sleep 0.1; done
+  word "$case_dir" clear task-w1 --retire --lock-held > /dev/null 2> "$case_dir/err" \
+    || fail "clear-lock: --lock-held clear failed: $(cat "$case_dir/err")"
+  [ ! -e "$case_dir/state/task-w1.merge-word" ] || fail "clear-lock: --lock-held clear left the record"
+  : > "$case_dir/release"
+  wait "$holder"
+  pass "fm-merge-word clear waits for the task control lock unless its caller holds it"
+}
+
+test_long_task_id_arms_and_retires_its_watch() {
+  local case_dir id specs
+  id=task-$(printf 'x%.0s' $(seq 59))
+  case_dir=$(make_case long-id)
+  fm_write_meta "$case_dir/state/$id.meta" "window=fm-$id" "kind=ship" "pr=$URL"
+  write_view "$case_dir" "$HEAD_A" OPEN SUCCESS
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" new
+  word "$case_dir" record "$id" "$URL" > /dev/null 2> "$case_dir/err" \
+    || fail "long-id: a 64-character task id must take a word: $(cat "$case_dir/err")"
+  specs=$(find "$case_dir/state/when" -name 'when-merge-word-*.spec' | wc -l)
+  [ "$specs" -eq 1 ] || fail "long-id: expected one armed merge watch, found $specs"
+  word "$case_dir" clear "$id" --retire > /dev/null 2> "$case_dir/err" \
+    || fail "long-id: clear --retire failed: $(cat "$case_dir/err")"
+  specs=$(find "$case_dir/state/when" -name 'when-merge-word-*.spec' | wc -l)
+  [ "$specs" -eq 0 ] || fail "long-id: clear --retire left the merge watch armed"
+  pass "fm-merge-word arms and retires the watch for a 64-character task id"
 }
 
 test_word_lapses_on_red_content_or_close() {
@@ -261,10 +363,10 @@ test_behind_or_conflicting_wakes_and_rearm_keeps_the_word() {
   [ "$(cat "$case_dir/out")" = "$HEAD_A" ] || fail "needs-update: rearm changed the approved head"
   [ -e "$case_dir/state/when/when-merge-word-task-w1.spec" ] || fail "needs-update: rearm did not arm the watch"
   write_view "$case_dir" "$HEAD_B" OPEN SUCCESS
-  write_files "$case_dir" "@@ -5,1 +5,1 @@" new
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" new
   word "$case_dir" ready task-w1 2> "$case_dir/err" \
     || fail "needs-update: a rebase-only update should be ready: $(cat "$case_dir/err")"
-  write_files "$case_dir" "@@ -5,1 +5,1 @@" resolved
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" resolved
   set +e
   word "$case_dir" ready task-w1 2> "$case_dir/err"
   rc=$?
@@ -280,6 +382,10 @@ test_behind_or_conflicting_wakes_and_rearm_keeps_the_word() {
 
 test_record_requires_a_green_or_pending_open_pull_request
 test_ready_waits_then_fires_across_a_rebase
+test_moved_edit_lapses_the_word
+test_record_refuses_without_a_working_sha256
+test_clear_waits_for_an_in_flight_merge
+test_long_task_id_arms_and_retires_its_watch
 test_word_lapses_on_red_content_or_close
 test_cancelled_rerun_waits_instead_of_lapsing
 test_transient_read_failure_keeps_the_word

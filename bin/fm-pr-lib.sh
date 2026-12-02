@@ -450,6 +450,24 @@ fm_pr_sha256() {
   fi
 }
 
+# fm_merge_word_watch_name <task-id>: the name of the merge watch
+# bin/fm-merge-word.sh arms for the task. A when-watch name holds at most 59
+# characters, so an id too long for merge-word-<id> keeps its first 30
+# characters plus the first 12 hex digits of the id's SHA-256.
+fm_merge_word_watch_name() {
+  local id=$1 digest
+  if [ "${#id}" -le 48 ]; then
+    printf 'merge-word-%s\n' "$id"
+    return 0
+  fi
+  digest=$(printf '%s' "$id" | fm_pr_sha256 /dev/stdin) || return 1
+  case "$digest" in
+    *[!0-9a-f]*|'') return 1 ;;
+  esac
+  [ "${#digest}" -eq 64 ] || return 1
+  printf 'merge-word-%s-%s\n' "${id:0:30}" "${digest:0:12}"
+}
+
 # Callers pass the containing directory's device read in the same invocation,
 # never a persisted one, so this compares two live readings and survives a
 # remount that renumbers the volume. It refuses a file that is not on that

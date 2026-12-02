@@ -36,6 +36,9 @@ expect_class - '[{"filename":"test/deploy/fixture.yaml","status":"modified"}]' -
 expect_class - '[{"filename":"tests/Makefile","status":"modified"}]' -- test-only
 expect_class check-only '[{"filename":".shellcheckrc","status":"modified"},{"filename":"web/.eslintrc.json","status":"added"}]' -- check-only
 expect_class - '[{"filename":"eslint.config.js","status":"modified"}]' -- check-only
+expect_class - '[{"filename":".pylintrc","status":"modified"}]' -- check-only
+expect_class - '[{"filename":".rubocop.yml","status":"modified"}]' -- check-only
+expect_class - '[{"filename":".rubocop_todo.yml","status":"modified"}]' -- check-only
 expect_class docs-only '[{"filename":"docs/a.md","status":"modified"}]' -- test-only docs-only
 expect_class - '[{"filename":"docs/intro.mdx","status":"modified"}]' -- docs-only
 expect_class - '[{"filename":".agents/skills/x/notes.md","status":"modified"}]' -- docs-only

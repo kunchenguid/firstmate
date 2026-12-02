@@ -29,7 +29,7 @@
 #   fm-merge-word.sh rearm <task-id>
 #   fm-merge-word.sh verify <task-id> <pr-url> <head-sha>
 #   fm-merge-word.sh land <task-id>
-#   fm-merge-word.sh clear <task-id> [--retire]
+#   fm-merge-word.sh clear <task-id> [--retire] [--lock-held]
 #   fm-merge-word.sh -h | --help
 #
 # record  GitHub pull requests only. Requires the task's metadata to name this
@@ -44,8 +44,10 @@
 #           <approved head sha>
 #           <content fingerprint of the approved head, or ->
 #           <recorded-at epoch seconds>
-#         then (re-)arms the watch named merge-word-<task-id>. Recording again
-#         replaces the record and re-arms. Prints the approved head.
+#         then (re-)arms the watch named merge-word-<task-id> (an id too long
+#         for a watch name keeps its first 30 characters plus a 12-digit
+#         SHA-256 suffix). Recording again replaces the record and re-arms.
+#         Prints the approved head.
 # ready   The watch condition. Exit 0 when the pull request is open, not a
 #         draft, mergeable with a clean, unstable, or has-hooks merge state,
 #         every check green at the live head, and that head is the approved one
@@ -80,14 +82,25 @@
 #         firstmate uses it to withdraw a word, and retires the watch itself
 #         after handling the watch's outcome wake.
 #
+# record and clear wait for the task's control lock (state/.control-<id>.lock),
+# which bin/fm-pr-merge.sh holds from its live preflight and this verify
+# through the forge merge, so a word is never replaced or withdrawn while a
+# merge on it is in flight: a withdrawal returns only after that merge has
+# either landed or refused. --lock-held skips the wait for a caller that
+# already holds that lock (bin/fm-teardown.sh).
+#
 # Content fingerprint: SHA-256 over the pull request's changed files as the
 # forge reports them against the merge base (name, status, previous name, and
-# patch text with each hunk header reduced to "@@"), read only while the head
-# stays the named head before and after the read. A rebase onto an advanced
-# base leaves it unchanged unless the rebase altered a hunk's own lines or
-# context; any file without patch text, or a file list shorter than the
-# reported changed-file count, gives no fingerprint ("-"), and the word then
-# survives only an unchanged head.
+# full patch text, hunk headers and their line positions included), read only
+# while the head stays the named head before and after the read. A rebase onto
+# a base that advanced elsewhere leaves it unchanged, so the word survives; a
+# rebase that shifts or alters any hunk of the pull request's own files
+# changes it, and the word lapses, since an edit moved to another place with
+# the same lines would otherwise read the same. Any file without patch text,
+# or a file list shorter than the reported changed-file count, gives no
+# fingerprint ("-"), and the word then survives only an unchanged head. A
+# fingerprint is never recorded or compared without a working SHA-256 tool
+# (shasum or sha256sum).
 set -eu
 
 usage() {
@@ -106,6 +119,8 @@ export FM_HOME
 
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
 
 RECORD_VERSION=fm-merge-word-v1
 LAPSED_VERSION=fm-merge-word-lapsed-v1
@@ -118,7 +133,16 @@ task_arg() {
   fm_pr_task_id_valid "${1:-}" || die "invalid task id" 2
   ID=$1
   RECORD="$STATE/$ID.merge-word"
-  WATCH="merge-word-$ID"
+  WATCH=$(fm_merge_word_watch_name "$ID") || die "could not derive the merge watch name for task $ID" 3
+}
+
+CONTROL_LOCK=
+# Takes the task's control lock, which bin/fm-pr-merge.sh holds from its live
+# preflight through the forge merge, so the record never changes mid-merge.
+control_lock() {
+  trap 'fm_lock_release "$CONTROL_LOCK" || true' EXIT
+  CONTROL_LOCK="$STATE/.control-$ID.lock"
+  fm_lock_acquire_wait "$CONTROL_LOCK" || die "could not take the control lock for task $ID" 3
 }
 
 github_url_arg() {
@@ -173,7 +197,7 @@ fingerprint() {
             f: .filename,
             s: .status,
             p: (.previous_filename // ""),
-            d: (.patch | split("\n") | map(if startswith("@@") then "@@" else . end) | join("\n"))
+            d: .patch
           } ]
         | sort_by(.f) | tojson
       end' 2>/dev/null) || return 1
@@ -181,7 +205,12 @@ fingerprint() {
     printf -- '-'
     return 0
   fi
-  printf '%s' "$fp" | sha256sum | cut -d' ' -f1
+  fp=$(printf '%s' "$fp" | fm_pr_sha256 /dev/stdin) || return 1
+  case "$fp" in
+    *[!0-9a-f]*|'') return 1 ;;
+  esac
+  [ "${#fp}" -eq 64 ] || return 1
+  printf '%s' "$fp"
 }
 
 lapse() {  # <reason>
@@ -224,6 +253,7 @@ cmd_record() {
   github_url_arg "${2:-}"
   [ "$#" -eq 2 ] || die "usage: fm-merge-word.sh record <task-id> <pr-url>" 2
   [ -d "$STATE" ] || die "no state directory at $STATE"
+  control_lock
   fm_pr_metadata_identity_parse "$STATE/$ID.meta" && [ "$FM_PR_META_URL" = "$URL" ] \
     || die "task $ID's metadata does not name $URL as its pull request"
   fm_pr_url_parse "$URL"
@@ -338,13 +368,20 @@ cmd_land() {
 }
 
 cmd_clear() {
+  local retire=false locked=false
   task_arg "${1:-}"
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --retire) retire=true ;;
+      --lock-held) locked=true ;;
+      *) die "usage: fm-merge-word.sh clear <task-id> [--retire] [--lock-held]" 2 ;;
+    esac
+    shift
+  done
+  [ "$locked" = true ] || control_lock
   rm -f -- "$RECORD"
-  case "${2:-}" in
-    '') ;;
-    --retire) "$SCRIPT_DIR/fm-procevent-when.sh" retire "$WATCH" ;;
-    *) die "usage: fm-merge-word.sh clear <task-id> [--retire]" 2 ;;
-  esac
+  [ "$retire" = false ] || "$SCRIPT_DIR/fm-procevent-when.sh" retire "$WATCH"
 }
 
 sub=${1:-}
