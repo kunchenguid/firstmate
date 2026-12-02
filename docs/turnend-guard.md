@@ -90,6 +90,7 @@ Under that check:
 
 - A stale beacon blocks even when a watcher pid is live.
 - A fresh leftover beacon blocks when the lock is missing, dead, or identity-mismatched.
+- The lock's PID and process identity must still match after the beacon timestamp is read, so a watcher handoff during sampling does not supply a healthy result.
 
 The turn-end guard needs that strict check because it fires at the turn boundary.
 At that boundary the auto-arm is bringing a fresh watcher up for the upcoming idle period.
