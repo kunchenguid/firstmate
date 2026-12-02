@@ -410,7 +410,7 @@ HARNESS=$(fm_control_harness_family "$RECORDED_HARNESS") \
   || die "task $ID records harness '${RECORDED_HARNESS:-none}', which has no verified control mechanics; fm-control refuses to guess an interrupt key or exit command"
 fm_control_harness_supported "$HARNESS" \
   || die "task $ID records harness '${RECORDED_HARNESS:-none}', which has no verified control mechanics; fm-control refuses to guess an interrupt key or exit command"
-# The recorded harness scopes the kiro-only composer rules for every composer
+# The recorded harness scopes the harness-only composer rules for every composer
 # read this control action makes (fm_composer_kiro_scope in bin/fm-composer-lib.sh).
 # shellcheck disable=SC2034
 FM_COMPOSER_HARNESS=$HARNESS
@@ -589,9 +589,11 @@ interrupt_cancel_claim() {
 # closed by the agent's own Stop) is kept unless the screen shows a running
 # turn or a prompt. The write carries --if-seq <seq>, so a hook that advanced
 # the record after the Escape, even between this read and the write, keeps
-# its newer event, unless that event is still busy (a PostToolUse landing
-# before the Escape took effect) and the screen read idle: the idle close is
-# then retried once against the fresh seq. Prints the outcome: idle, working,
+# its newer event. The one exception is a single late PostToolUse from the
+# interrupted turn over an idle screen read: when the record moved by exactly
+# one event and that event is abacusai-hook post-tool-use, the idle close is
+# retried once against that seq. Any other newer event, a UserPromptSubmit
+# from a queued prompt included, wins. Prints the outcome: idle, working,
 # prompt, unknown, unverified-version, or superseded, with ` record=kept` when
 # nothing was written for an already-idle record.
 settle_abacusai_interrupt() {  # <gen> <seq> <prior-state>
@@ -623,7 +625,7 @@ settle_abacusai_interrupt() {  # <gen> <seq> <prior-state>
   if [ "$rc" = 3 ] && [ "$state" = idle ]; then
     rec=$(fm_busy_record_read "$STATE" "$ID" 2>/dev/null) || rec=
     case "$rec" in
-      'busy '*)
+      "busy abacusai-hook post-tool-use $((seq + 1))")
         rc=0
         "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" idle \
           --gen "$gen" --source abacusai-screen --event interrupt --if-seq "${rec##* }" >/dev/null 2>&1 || rc=$?
