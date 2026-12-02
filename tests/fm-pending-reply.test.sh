@@ -2185,7 +2185,7 @@ test_new_id_falls_back_without_openssl() {
     printf '#!/bin/sh\nexec %s -a 256\n' "$real_shasum" > "$fb/sha256sum"
     chmod +x "$fb/sha256sum"
   fi
-  out=$( export PATH="$fb:$base"; fm_pending_reply_new_id ); rc=$?
+  out=$(PATH="$fb:$base" fm_pending_reply_new_id); rc=$?
   [ "$rc" -eq 0 ] || fail "the sha256sum-only fallback must not fail, got exit $rc"
   printf '%s' "$out" | grep -qE '^[0-9a-f]{16}$' \
     || fail "the sha256sum-only fallback must yield 16 lowercase hex chars, got '$out'"
@@ -2199,7 +2199,7 @@ test_new_id_falls_back_without_openssl() {
     printf '#!/bin/sh\nexec %s\n' "$real_sha256sum" > "$fb/shasum"
     chmod +x "$fb/shasum"
   fi
-  out=$( export PATH="$fb:$base"; fm_pending_reply_new_id ); rc=$?
+  out=$(PATH="$fb:$base" fm_pending_reply_new_id); rc=$?
   [ "$rc" -eq 0 ] || fail "the shasum-only fallback must not fail, got exit $rc"
   printf '%s' "$out" | grep -qE '^[0-9a-f]{16}$' \
     || fail "the shasum-only fallback must yield 16 lowercase hex chars, got '$out'"
@@ -2208,7 +2208,7 @@ test_new_id_falls_back_without_openssl() {
   # than an unbound-variable failure of the unset locals.
   fb="$root/neither"
   mkdir -p "$fb"
-  out=$( export PATH="$fb:$base"; fm_pending_reply_new_id ); rc=$?
+  out=$(PATH="$fb:$base" fm_pending_reply_new_id); rc=$?
   [ "$rc" -eq 0 ] || fail "the no-hasher case must not fail, got exit $rc"
   [ -z "$out" ] || fail "the no-hasher case must print nothing, got '$out'"
 
