@@ -661,8 +661,8 @@
 # fresh worktree or secondmate home would park it on a folder-trust dialog, so the
 # spawn pre-registers the worktree or secondmate home in agy's own trust store
 # through bin/fm-agy-trust.sh (the claude shape, but non-fatal) and then waits for
-# a busy turn - answering the dialog first if it renders anyway - before reporting
-# success (the rovo/kimi launch-then-confirm shape). Its busy state is a
+# turn-start evidence - answering the dialog first if it renders anyway - before
+# reporting success (the rovo/kimi launch-then-confirm shape). Its busy state is a
 # screen-scrape fallback like grok and rovo, while an agy SECONDMATE runs the
 # tracked project-scope .agents/hooks.json in its own home, whose stop-hook park
 # owns that home's supervision (docs/supervision-protocols/agy.md).
