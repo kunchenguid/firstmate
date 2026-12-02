@@ -253,8 +253,9 @@ fm_composer_normalize_trim_var() {  # <varname>
 # recorded harness sets it for its reads (bin/fm-send.sh, bin/fm-control.sh, the
 # watcher's and process-event re-rings); an unset or other value leaves every
 # read exactly as it was before kiro existed. The same variable set to abacusai
-# turns on the one abacusai-only rule, its titled top rule
-# (_fm_composer_titled_rule_row).
+# turns on the abacusai-only rules: its titled top rule
+# (_fm_composer_titled_rule_row) and its busy rows for a tmux submit
+# (fm_tmux_submit_busy_harness in bin/fm-tmux-lib.sh).
 fm_composer_kiro_scope() {
   [ "${FM_COMPOSER_HARNESS:-}" = kiro ]
 }
@@ -510,12 +511,9 @@ FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT='\(esc to interrupt\)|Type to queue messag
 # its own row, so echoed text quoting either string elsewhere does not match.
 # Independent delivery signals. bin/fm-abacusai-lib.sh's version-pinned
 # interrupt check reads these same two signals through fm_busy_lines_match.
-# Both also join the harness-less union above, for kiro's reasons: the tmux
-# submit core reads busy with no harness named, an abacusai composer reads
-# `unknown` mid-turn, and without them a delivered steer could not be
-# acknowledged and an already-busy pane would read `idle` as its baseline.
+# They are not part of the harness-less union above: a tmux submit to an
+# abacusai pane names the harness instead (fm_tmux_submit_busy_harness).
 FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT='\(esc/ctrl\+c to interrupt\)[[:space:]]*$|^[[:space:]]*❯[[:space:]]+enter to queue · (ctrl\+x ctrl\+s|ctrl\+enter) to steer[[:space:]]*$'
-FM_DELIVERY_BUSY_REGEX_DEFAULT="$FM_DELIVERY_BUSY_REGEX_DEFAULT|$FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT"
 # Command Code 1.74.1 renders one status row while a turn runs, for example
 # ` ○ Contemplificating…  esc to interrupt • 2s • ↓ 41`: the `esc to interrupt`
 # token and the bullet-framed elapsed cell are independent delivery signals, and

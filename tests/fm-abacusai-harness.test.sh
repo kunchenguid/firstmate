@@ -17,6 +17,8 @@ set -u
 . "$ROOT/bin/fm-agent-process-lib.sh"
 # shellcheck source=bin/fm-abacusai-lib.sh
 . "$ROOT/bin/fm-abacusai-lib.sh"
+# shellcheck source=bin/fm-tmux-lib.sh
+. "$ROOT/bin/fm-tmux-lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-abacusai-harness)
 HARNESS="$ROOT/bin/fm-harness.sh"
 unset CLAUDECODE PI_CODING_AGENT GROK_AGENT CURSOR_AGENT CURSOR_INVOKED_AS GEMINI_CLI FM_OMP_HARNESS ATLASSIAN_AGENT_TYPE ROVODEV_CLI HERDR_ENV HERDR_PANE_ID HERDR_BIN_PATH
@@ -180,18 +182,25 @@ case "$herdr_placeholder_only" in *'ctrl+enter to steer'*) ;; *) fail 'Herdr pla
 printf '%s\n' "$herdr_placeholder_only" | fm_busy_lines_match abacusai || fail 'Herdr delivery busy signal lost'
 ! printf '❯ enter to queue · shift+enter to steer\n' | fm_busy_lines_match abacusai \
   || fail 'an unverified steer chord read busy'
-# A tmux submit reads busy through the harness-less union (no harness named),
-# so each Abacus working signal must reach it on its own, and the idle screen
-# and quoted signal text must not.
+# A tmux submit to a pane recorded as abacusai names the harness, so the
+# submit check reads each Abacus working signal; a read with no harness named
+# (the harness-less union) is unchanged and matches none of the Abacus rows.
 spinner_only=$(printf '%s\n' "$working" | grep -v 'enter to queue')
 [ "$spinner_only" != "$working" ] || fail 'spinner-only fixture did not diverge'
-for screen in "$working" "$spinner_only" "$herdr_placeholder_only"; do
-  printf '%s\n' "$screen" | fm_busy_lines_match '' || fail "the harness-less submit check missed an Abacus working signal: $screen"
+submit_harness=$(FM_COMPOSER_HARNESS=abacusai fm_tmux_submit_busy_harness fm-abacusai-no-such-pane)
+[ "$submit_harness" = abacusai ] || fail "a submit to a recorded abacusai pane did not name abacusai: '$submit_harness'"
+for h in '' claude kiro; do
+  [ "$(FM_COMPOSER_HARNESS=$h fm_tmux_submit_busy_harness fm-abacusai-no-such-pane)" != abacusai ] \
+    || fail "a submit for harness '${h:-none}' named abacusai"
 done
-! printf '%s\n' "$interrupted" | fm_busy_lines_match '' || fail 'the harness-less submit check read the idle Abacus screen busy'
+for screen in "$working" "$spinner_only" "$herdr_placeholder_only"; do
+  printf '%s\n' "$screen" | fm_busy_lines_match "$submit_harness" || fail "the abacusai submit check missed a working signal: $screen"
+  ! printf '%s\n' "$screen" | fm_busy_lines_match '' || fail "a read with no harness named matched an Abacus row: $screen"
+done
+! printf '%s\n' "$interrupted" | fm_busy_lines_match "$submit_harness" || fail 'the abacusai submit check read the idle screen busy'
 ! printf '%s\n' 'the spinner shows (esc/ctrl+c to interrupt) while it works' \
-  '  # placeholder: ❯ enter to queue · ctrl+x ctrl+s to steer' | fm_busy_lines_match '' \
-  || fail 'the harness-less submit check read quoted Abacus signal text busy'
+  '  # placeholder: ❯ enter to queue · ctrl+x ctrl+s to steer' | fm_busy_lines_match "$submit_harness" \
+  || fail 'the abacusai submit check read quoted signal text busy'
 
 # Herdr has no cursor row, so the shared classifier finds the composer from its
 # shape: the status line is its titled top rule (`──── <model> • <cwd>`, a long
@@ -224,7 +233,7 @@ for h in '' claude codex opencode pi grok kimi cursor omp agy muse gemini rovo d
   [ "$(FM_COMPOSER_HARNESS=$h herdr_verdict '❯  ')" = unknown ] \
     || fail "the abacusai bullet title proved the composer for harness '${h:-none}'"
 done
-pass "Herdr: the ctrl+enter placeholder is a working signal, the harness-less submit check sees each Abacus working signal, the cursorless composer reads idle, draft, and running, and only an abacusai pane maps the bullet title"
+pass "Herdr: the ctrl+enter placeholder is a working signal, a submit to a recorded abacusai pane reads its working signals while a read with no harness named does not, the cursorless composer reads idle, draft, and running, and only an abacusai pane maps the bullet title"
 
 # --- per-task hook settings -------------------------------------------------------
 state="$TMP_ROOT/hook state"
