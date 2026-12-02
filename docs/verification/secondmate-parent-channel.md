@@ -4,6 +4,7 @@ Maintainer-verification record for the guarantee in [`secondmate-parent-channel.
 Refresh it by rerunning the fixture below after changing any publisher named in `bin/fm-parent-channel-lib.sh`.
 This run predates emission-time stamping, so each published line below is the payload without its stamp: a rerun now writes the same bytes with an `[at=<epoch>]` tag closing the head, as in `done [key=child-outcome-child-done-05b032a1] [at=<epoch>]: child ...`.
 [`bin/fm-classify-lib.sh`](../../bin/fm-classify-lib.sh) owns that tag's syntax; nothing this record proves about delivery depends on it.
+This run also predates the GitHub no-mistakes head-binding readiness guard in `bin/fm-pr-check.sh`; rerunning Step 2 on the same `mode=no-mistakes` child now needs a live body attesting the live head, or the child record bound `pr_text=manual`, whose pipeline writes no body. Nothing this record proves about parent-line delivery changes.
 
 ## What was run
 

@@ -1184,7 +1184,7 @@ It is off by default: without the flag, `bin/fm-pr-check.sh` publishes the line 
 With the flag present and a `no-mistakes` task, registration still records the PR and arms the merge poll, but publishes the line only when the last `done` line in the child's status reports `PR <url> checks green` for that same PR, with any text around it.
 A registration made earlier publishes nothing, and registering again after the green report publishes the line.
 The `direct-PR` and `local-only` modes and Gerrit changes are unaffected.
-Independently of this flag, a GitHub no-mistakes registration whose live body carries no readable attestation at the live head is refused, so it never records the PR or publishes a ready line; the supported exemption is a lane whose pipeline writes no body, recorded as `pr_text=manual`, not a runtime override.
+Independently of this flag, a GitHub no-mistakes registration whose live body's pipeline attestation does not name its live head is refused, so it never records the PR or publishes a ready line; the supported exemption is a lane whose pipeline writes no body, recorded as `pr_text=manual`, not a runtime override.
 The child's own `done` line still reaches the parent through `bin/fm-inactive-reconcile.sh`.
 The flag is a home-local preference and is not inherited by secondmate homes; [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) owns the mechanics.
 
