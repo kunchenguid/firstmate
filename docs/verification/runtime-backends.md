@@ -3965,10 +3965,10 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 ### Away-mode supervisor
 
 Measured on 2026-11-15 with `hc 0.1.14` (installed by `bin/fm-install-hc.sh`) on Linux aarch64, inside `bin/fm-hc-lab.sh` sessions whose fleet-state tripwire passed at teardown.
-The daemon resolves `$HC_TERMINAL_ID`+`$HC_TERMINAL_SOCKET` to `<session>:<address>`/`hc` through `bin/fm-supervisor-target-lib.sh` and supports `hc` as a supervisor backend.
+See [Away-mode supervisor backend](../configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) for the configuration contract.
 
 ```sh
-FM_HC_BIN=<installed herdr-core> tests/fm-afk-inject-hc-smoke.test.sh
+FM_HC_BIN=/path/to/herdr-core tests/fm-afk-inject-hc-smoke.test.sh
 ```
 
 ```text
