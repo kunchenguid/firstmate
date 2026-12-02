@@ -89,7 +89,9 @@ fm_supervision_status() {
       if [ -z "$grace" ]; then
         grace=$(
           if ! command -v fm_beacon_grace >/dev/null 2>&1; then
-            # shellcheck source=bin/fm-wake-lib.sh
+            # ShellCheck lints the wake library separately. Following this
+            # lazy import misattributes its subshell assignments to callers.
+            # shellcheck source=/dev/null
             . "${BASH_SOURCE[0]%/*}/fm-wake-lib.sh"
           fi
           fm_beacon_grace

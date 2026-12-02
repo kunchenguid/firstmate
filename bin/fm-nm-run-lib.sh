@@ -29,7 +29,7 @@
 # Distinguish a deadline's forced kill from a command that actually returns 137
 # so status readers can tell an unanswered query from a command failure.
 fm_nm_bounded() (  # <dir> <timeout_secs> <command> <args...>
-  local dir=$1 timeout_secs=$2 have_timeout=none runner= pending=0 rc=0 status_file=
+  local dir=$1 timeout_secs=$2 have_timeout=none runner='' pending=0 rc=0 status_file=''
   shift 2
   if command -v timeout >/dev/null 2>&1; then have_timeout=timeout
   elif command -v gtimeout >/dev/null 2>&1; then have_timeout=gtimeout
@@ -56,6 +56,7 @@ fm_nm_bounded() (  # <dir> <timeout_secs> <command> <args...>
     set +m
     case "$have_timeout" in
       timeout|gtimeout)
+        # shellcheck disable=SC2016 # Positional parameters expand in the child shell.
         exec "$have_timeout" -k 1 "$timeout_secs" bash -c '
           status_file=$1
           shift
