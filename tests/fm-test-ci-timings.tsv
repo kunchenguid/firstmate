@@ -7,9 +7,10 @@
 # Split-file weights for fm-watch-triage-busy, fm-captain-hold-teardown, and the
 # reduced watch-triage/captain-hold parents are proportional splits of those
 # parent measurements, pending a refresh from green CI.
-# The 2026-12-01 tests/fm-dod-attestation.test.sh hint is a provisional local
-# measurement of about 340 ms, the slowest of three successful runs (333-338 ms),
-# collected separately from a green CI sample and pending refresh from CI.
+# The 2026-12-01 tests/fm-dod-attestation.test.sh hint of 400 ms is a
+# provisional local measurement, set conservatively above the 333-338 ms of
+# three successful runs, collected separately from a green CI sample and
+# pending refresh from CI.
 path	duration_ms
 tests/fm-afk-contract.test.sh	13161
 tests/fm-afk-inject-e2e.test.sh	41468
