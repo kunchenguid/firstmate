@@ -19,6 +19,7 @@ def valid_record:
     and ((.threads // []) | type == "array" and all(.[]; (.key | type == "string")
       and (.raised == null or (.raised | fromdateiso8601 | type == "number"))))
     and (.error == null or (.error | type == "string"))
+    and (.project == null or (.project | type == "string"))
     and (.checked_at == null or (.checked_at | fromdateiso8601 | type == "number"))
     and (.retired == null or (.retired | (.actor == "captain")
       and (.reason | type == "string" and length > 0) and (.at | fromdateiso8601 | type == "number")))

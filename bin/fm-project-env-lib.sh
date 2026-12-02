@@ -61,6 +61,11 @@
 #                                               resolve into FM_PROJECT_ENV (empty when
 #                                               undeclared); 1 with a diagnostic on failure
 #   fm_project_env_export                       export every loaded entry here
+#   fm_project_env_task_project <state> <task-id>
+#                                               print the project path recorded in
+#                                               state/<task-id>.meta; nothing for a task
+#                                               with no readable meta or project=, or a
+#                                               secondmate
 #   fm_project_env_load_task <config> <state> <task-id>
 #                                               load the declaration of the project
 #                                               recorded in state/<task-id>.meta; a task
@@ -321,12 +326,17 @@ fm_project_env_export() {
   done
 }
 
-fm_project_env_load_task() {  # <config> <state> <task-id>
-  local meta="$2/$3.meta" project
-  FM_PROJECT_ENV=()
+fm_project_env_task_project() {  # <state> <task-id>
+  local meta="$1/$2.meta"
   [ -f "$meta" ] && [ ! -L "$meta" ] && [ -r "$meta" ] || return 0
   [ "$(sed -n 's/^kind=//p' "$meta" | tail -n 1)" != secondmate ] || return 0
-  project=$(sed -n 's/^project=//p' "$meta" | tail -n 1)
+  sed -n 's/^project=//p' "$meta" | tail -n 1
+}
+
+fm_project_env_load_task() {  # <config> <state> <task-id>
+  local project
+  FM_PROJECT_ENV=()
+  project=$(fm_project_env_task_project "$2" "$3")
   [ -n "$project" ] || return 0
   fm_project_env_load "$1" "$(basename "$project")" "$project"
 }

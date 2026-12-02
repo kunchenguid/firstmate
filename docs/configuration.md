@@ -2151,6 +2151,7 @@ Check a declaration after editing it with `bin/fm-project-env.sh resolve <projec
 
 - Every ship and scout worker for the project, fresh or relaunched, starts with the declared variables, so its own `git push`, `gh`, and `gh-axi` use the project's account and its commits carry the declared identity.
 - Firstmate's own forge operations for the project's tasks read and act with it: PR registration and its merge watch (`bin/fm-pr-check.sh`), the merge (`bin/fm-pr-merge.sh`), the landed-work read during cleanup (`bin/fm-teardown.sh`), and the contributions observer (`bin/fm-contributions.sh`).
+  The observer stores the project's name, never a value, in each contribution record, so it keeps reading a pull request with the project's account after the task is cleaned up.
 - `bin/fm-project-env.sh exec-task <task-id> -- <command>` runs any other command for that task's project, such as `bin/fm-pr-state.sh`, the same way.
 
 The shared no-mistakes daemon serves every project from one machine-wide environment and takes no per-repository or per-run environment, so it cannot open a PR or watch CI with a project's account.
@@ -2167,7 +2168,7 @@ Values are resolved when they are used and live only in the environments of the 
 They are never written to task records, status lines, briefs, logs, or the worker's launch command, and never appear on a command line; the worker's shell resolves them itself as it starts.
 `backend=t3code` refuses a project with a declaration because T3 would need the values written into the worktree.
 The file is local to each home and not part of secondmate inherited configuration, so a secondmate home that serves the project declares it in its own `config/project-env/`.
-Regression coverage is in [`tests/fm-project-env.test.sh`](../tests/fm-project-env.test.sh) (grammar, worker launch, spawn refusals), with the PR registration and merge watch in [`tests/fm-pr-check-security.test.sh`](../tests/fm-pr-check-security.test.sh), the merge in [`tests/fm-pr-merge.test.sh`](../tests/fm-pr-merge.test.sh), and the cleanup read in [`tests/fm-teardown.test.sh`](../tests/fm-teardown.test.sh).
+Regression coverage is in [`tests/fm-project-env.test.sh`](../tests/fm-project-env.test.sh) (grammar, worker launch, spawn refusals), with the PR registration and merge watch in [`tests/fm-pr-check-security.test.sh`](../tests/fm-pr-check-security.test.sh), the merge in [`tests/fm-pr-merge.test.sh`](../tests/fm-pr-merge.test.sh), the cleanup read in [`tests/fm-teardown.test.sh`](../tests/fm-teardown.test.sh), and the contributions observer in [`tests/fm-contributions.test.sh`](../tests/fm-contributions.test.sh).
 
 ## Project capacity (config/project-capacity)
 
