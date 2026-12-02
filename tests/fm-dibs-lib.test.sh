@@ -216,9 +216,9 @@ test_real_dibs_lifecycle() {
     wt=$(cd "$dir/repo" && treehouse get --lease --lease-holder t1 2>/dev/null) || fail "scratch treehouse lease failed"
     fm_dibs_scope_start "$dir/state" t1 || fail "scope start refused in an opted-in home"
     scope=$FM_DIBS_SCOPE
-    fm_dibs_adopt_worktree "$scope" "$dir/state" t1 "$wt" "$dir/repo" || fail "worktree adoption failed"
+    fm_dibs_adopt_worktree "$scope" "$dir/state" t1 "$wt" "$dir/repo" "$dir/pool" || fail "worktree adoption failed"
     fm_dibs_scope_start "$dir/state" t1 && [ "$FM_DIBS_SCOPE" = "$scope" ] || fail "relaunch did not rejoin the scope"
-    fm_dibs_adopt_worktree "$scope" "$dir/state" t1 "$wt" "$dir/repo" || fail "relaunch adoption was not idempotent"
+    fm_dibs_adopt_worktree "$scope" "$dir/state" t1 "$wt" "$dir/repo" "$dir/pool" || fail "relaunch adoption was not idempotent"
     key=$(fm_dibs_scope_key "$dir/state" t1)
     lease_id=$(dibs scope show --key "$key" --json | jq -r --arg wt "$wt" '.records[] | select(.resource.path == $wt) | .id')
     [ -n "$lease_id" ] || fail "the task worktree is not a scope member"

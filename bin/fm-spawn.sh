@@ -7599,7 +7599,11 @@ fi
 FM_DIBS_SCOPE=
 if { [ "$KIND" = ship ] || [ "$KIND" = scout ]; } && fm_dibs_home_opted_in "$CONFIG"; then
   fm_dibs_scope_start "$STATE" "$ID" || exit 1
-  fm_dibs_adopt_worktree "$FM_DIBS_SCOPE" "$STATE" "$ID" "$WT" "$PROJ_ABS" || exit 1
+  [ -n "$SPAWN_TREEHOUSE_ROOT" ] || SPAWN_TREEHOUSE_ROOT=$(fm_treehouse_spawn_root "$FM_HOME") || {
+    echo "error: could not resolve which Treehouse pool this home's clone of $PROJ_ABS uses" >&2
+    exit 1
+  }
+  fm_dibs_adopt_worktree "$FM_DIBS_SCOPE" "$STATE" "$ID" "$WT" "$PROJ_ABS" "$SPAWN_TREEHOUSE_ROOT" || exit 1
 fi
 
 sq_brief=$(shell_quote "$BRIEF")
