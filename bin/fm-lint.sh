@@ -1619,7 +1619,7 @@ fi
 if [ "$ROOT_COUNT" -gt 0 ]; then
   case "$sweep_verdict" in
     cut-off)
-      printf 'fm-lint.sh: sweep cut off: %s of %s root(s) produced no lint verdict (%s); those roots were never checked, so this is not a findings report and the lint run must be retried.\n' \
+      printf 'fm-lint.sh: sweep cut off: %s of %s root(s) produced no lint verdict (%s); those roots produced no lint verdict, so this is not a findings report and the lint run must be retried.\n' \
         "$sweep_no_verdict" "$ROOT_COUNT" "$sweep_no_verdict_names" >&2
       ;;
     findings)

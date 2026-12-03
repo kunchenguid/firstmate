@@ -2014,6 +2014,8 @@ test_cut_off_summary_counts_every_unchecked_root() {
     "the cut-off summary did not count the failed root"$'\n'"$out"
   assert_contains "$out" "killed.sh" "the cut-off summary did not name the killed root"
   assert_contains "$out" "broken.sh" "the cut-off summary did not name the failed root"
+  assert_not_contains "$out" "never checked" \
+    "the cut-off summary claimed a failed root was never checked"
   assert_grep $'meta\tshellcheck_sweep\tcut-off' "$roots_log" \
     "the sidecar did not keep the mixed sweep a cut-off"
   assert_grep $'meta\troots_completed\t2' "$roots_log" \
@@ -2090,7 +2092,7 @@ test_bounds_are_default_and_have_one_opt_out() {
   chmod +x "$lone_dir/fm-lint.sh"
   : > "$stub_log"
   rc=0
-  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 \
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS='' \
     "$lone_dir/fm-lint.sh" --telemetry "$tmp/unenforceable.tsv" "$fixture" 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || fail "an unenforceable default-bounds run refused instead of disclosing"$'\n'"$out"
   assert_contains "$out" "linting unbounded" "the unenforceable run did not disclose unbounded lint"
@@ -2117,7 +2119,7 @@ test_bounds_are_default_and_have_one_opt_out() {
   # The default on a capable host enforces the envelope and discloses it.
   if fm_lint_bounds_supported; then
     rc=0
-    out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 \
+    out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS='' \
       "$LINT" --telemetry "$tmp/default.tsv" "$fixture" 2>&1) || rc=$?
     [ "$rc" -eq 0 ] || fail "the default bounded posture failed on a capable host"$'\n'"$out"
     assert_contains "$out" "per-root bounds enforced (default)" \
