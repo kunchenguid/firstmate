@@ -136,10 +136,14 @@
 # completed-sweep summary. When no root was cut off, a failed root or a root
 # whose worker died before recording its begin or end keeps the sweep from
 # reading as completed, so the sidecar records incomplete and no
-# completed-sweep summary is printed. Exit 0 is a clean sweep, 2 is a usage
-# error or a required-bounds refusal, and any other code is a tool failure
-# that is neither. The roots sidecar's shellcheck_sweep meta line records the
-# same split, with the values ok, findings, cut-off, or incomplete.
+# completed-sweep summary is printed; an incomplete sweep exits with the
+# failing root or worker status. Exit 0 is a clean sweep, 75 is a cut-off
+# sweep that must be retried, 1 is a completed findings verdict, 2 is a usage
+# error, a required-bounds refusal, a root or shard worker that produced no
+# result, or a telemetry write failure, and any other nonzero code is a tool
+# failure that is neither a findings verdict nor a cut-off. The roots sidecar
+# records the same split in its shellcheck_sweep meta line, with the values ok,
+# findings, cut-off, or incomplete.
 #
 # Optional quiet telemetry writes one bounded TSV snapshot of content and source
 # graph identity, wall/CPU/RSS, shard load, and competing ShellCheck processes.
