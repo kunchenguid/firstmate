@@ -662,6 +662,18 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "tests/fixtures/codex-0.172.0-hooks/browser.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/codex-0.172.0-hooks/event.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/codex-0.172.0-hooks/picker.txt",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": ".agents/skills/agent-skill-trigger-index/SKILL.md",
       "audience": "agent-runtime"
     },
