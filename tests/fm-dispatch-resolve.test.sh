@@ -1142,6 +1142,7 @@ assert_not_contains "$out" '  profile:' "openai transport failure never emits a 
 pass "openai malformed, partial, refused, ambiguous, HTTP, and transport paths return to normal intake"
 
 # --- openai: custom OPENAI_BASE and helper credential source ----------------
+export FAKE_UNAME="$(/usr/bin/uname -s)"
 reset_log
 write_openai_response rule_4 0.9
 OPENAI_BASE=https://gateway.example/openai/ FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna \
@@ -1270,6 +1271,7 @@ done
 ! kill -0 "$hang_pid" 2>/dev/null || fail "the hanging helper was left running"
 rm -f "$CRED"
 pass "openai supports custom OPENAI_BASE and the helper credential source"
+unset FAKE_UNAME
 
 # --- never-send list: a match or a bad list withholds the request -------------
 NEVER_SEND="$HOME_DIR/config/dispatch-never-send"
