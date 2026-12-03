@@ -309,12 +309,16 @@ test_sidebar_config_apply_backs_up_and_refuses_twice() {
   printf '[ui]\nagent_panel_sort = "spaces"\n' > "$cfg"
   out=$(groups sidebar-config 2>&1) || fail "sidebar-config print failed: $out"
   assert_contains "$out" '[ui.sidebar.agents]' "printed rows"
+  # shellcheck disable=SC2016 # Herdr tokens must remain literal.
+  assert_contains "$out" '["state_icon", "agent", { token = "$fm_group", bold = true }, "$fm_state", "$fm_task"]' "agent names precede optional task metadata"
   assert_equals "" "$(cat "$FAKE_HERDR_LOG")" "printing the rows calls no Herdr command"
   out=$(groups sidebar-config --apply "$cfg" 2>&1) || fail "sidebar-config apply failed: $out"
   backups=$(find "$FAKE_DIR" -maxdepth 1 -name 'config.toml.bak-*')
   [ -n "$backups" ] || fail "apply made no backup"
   assert_equals $'[ui]\nagent_panel_sort = "spaces"' "$(cat "$backups")" "backup holds the original"
   assert_contains "$(cat "$cfg")" '[ui.sidebar.spaces]' "rows appended"
+  # shellcheck disable=SC2016 # Herdr tokens must remain literal.
+  assert_contains "$(cat "$cfg")" '["state_icon", "agent", { token = "$fm_group", bold = true }, "$fm_state", "$fm_task"]' "applied rows retain agent names"
   assert_contains "$(cat "$cfg")" 'agent_panel_sort = "spaces"' "original content kept"
   if out=$(groups sidebar-config --apply "$cfg" 2>&1); then
     fail "a second apply must refuse"
