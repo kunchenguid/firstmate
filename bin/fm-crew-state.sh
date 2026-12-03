@@ -742,8 +742,14 @@ nm_gate_findings_count() {
 # Residual bound, which no unquoted positional parse of this table escapes: a
 # comma inside a whitelisted field's own value (a path with a comma in it, say)
 # still shifts the walk.
+# On success it also sets GATE_FINDINGS_CHECKSUM to a digest of the raw table
+# (header plus its N rows), so a consumer can tell a repeat of this gate from a
+# changed table at the same step without the verdict exposing finding content;
+# it stays empty when no digest tool is available.
+GATE_FINDINGS_CHECKSUM=''
 nm_gate_awaits_human_decision() {
   local header count cols idx i name field rows row rest
+  GATE_FINDINGS_CHECKSUM=''
   header=$(printf '%s\n' "$RUN_OUT" | grep -E '^[[:space:]]*findings\[[0-9]+\]\{[^}]*\}:' | head -1)
   [ -n "$header" ] || return 1
   count=$(printf '%s' "$header" | sed -n 's/^[[:space:]]*findings\[\([0-9][0-9]*\)\].*/\1/p')
@@ -776,11 +782,24 @@ nm_gate_awaits_human_decision() {
     done
     [ -n "$rest" ] || continue
     field=$(strip_quotes "$(trim "${rest%%,*}")")
-    [ "$field" = ask-user ] && return 0
+    if [ "$field" = ask-user ]; then
+      GATE_FINDINGS_CHECKSUM=$(printf '%s\n%s\n' "$header" "$rows" | nm_findings_checksum) \
+        || GATE_FINDINGS_CHECKSUM=''
+      return 0
+    fi
   done <<EOF
 $rows
 EOF
   return 1
+}
+nm_findings_checksum() {
+  if command -v shasum >/dev/null 2>&1; then
+    LC_ALL=C shasum -a 256 | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    LC_ALL=C sha256sum | awk '{print $1}'
+  else
+    return 1
+  fi
 }
 log_reports_ci_ready() {
   [ "$LOG_VERB" = "done" ] || return 1
@@ -1364,6 +1383,8 @@ if [ "$HAVE_RUN" = 1 ]; then
       # later note happens to contain can mint it.
       if nm_gate_awaits_human_decision; then
         RUN_DETAIL="$RUN_DETAIL${SEP}$FM_GATE_HUMAN_DECISION"
+        [ -z "$GATE_FINDINGS_CHECKSUM" ] \
+          || RUN_DETAIL="$RUN_DETAIL${SEP}$FM_GATE_FINDINGS_CHECKSUM_PREFIX$GATE_FINDINGS_CHECKSUM"
       fi
     else
       case "$status" in
@@ -1578,25 +1599,24 @@ if ! pane_readable "$BACKEND_TARGET"; then
   # t3code answers from the server's own session status through the same
   # contract. Backends with no classifier (orca, zellij, cmux, and paseo all
   # report unverified, and tern's classifier is not promoted to recovery grade)
-  # keep their historical capture-failure-means-gone reading.
-  case "$TASK_BACKEND" in
-    tmux|herdr|rex|t3code) AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET") ;;
-    *) AGENT_STATE=none ;;
-  esac
-  case "$TASK_BACKEND:$AGENT_STATE" in
-    tmux:alive|herdr:alive|rex:alive|t3code:alive)
+  # keep their historical capture-failure-means-gone reading. The
+  # state-verified capability (fm_backend_capability) names the classifier-backed
+  # backends.
+  if ! fm_backend_capable "$TASK_BACKEND" state-verified; then
+    emit unknown none "backend target gone: $BACKEND_TARGET"
+  fi
+  AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
+  case "$AGENT_STATE" in
+    alive)
       ;;
-    tmux:missing|herdr:missing|rex:missing|t3code:missing)
+    missing)
       emit unknown none "backend target gone: $BACKEND_TARGET"
       ;;
-    tmux:dead|herdr:dead|rex:dead|t3code:dead)
+    dead)
       emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)"
       ;;
-    tmux:*|herdr:*|rex:*|t3code:*)
-      emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)"
-      ;;
     *)
-      emit unknown none "backend target gone: $BACKEND_TARGET"
+      emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)"
       ;;
   esac
 fi

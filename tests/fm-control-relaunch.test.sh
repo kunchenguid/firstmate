@@ -1155,7 +1155,7 @@ test_account_list_relaunch_refusals_happen_before_stop() {
         needle="account '$dir/retired' is not declared in config/claude-accounts" ;;
       wrong-harness)
         flag=(--harness codex --account "$dir/second")
-        needle="applies to Claude workers only, not codex" ;;
+        needle="needs config/codex-accounts, which this home does not declare" ;;
     esac
     add_listed_task "$dir" "$id" "$recorded"
     cp "$dir/home/state/$id.meta" "$dir/meta-before"
@@ -1167,6 +1167,47 @@ test_account_list_relaunch_refusals_happen_before_stop() {
     cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "the $case_name refusal must leave the task record untouched"
   done
   pass "fm-control relaunch: undeclared, newline-split, signed-out, unrecorded, retired, and wrong-runner accounts refuse before the old agent stops"
+}
+
+make_codex_auth_stub() {  # <case-dir>
+  cat > "$1/fakebin/codex" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = login ] && [ "${2:-}" = status ] || exit 0
+[ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ]
+SH
+  chmod +x "$1/fakebin/codex"
+}
+
+test_codex_account_list_relaunch_keeps_or_moves_the_recorded_account() {
+  local dir out rc id=rl-codex-list
+  dir=$(new_case codex-list "$id")
+  add_ship_task "$dir" "$id" codex
+  printf 'codex' > "$dir/fake/command"
+  printf 'codex' > "$dir/fake/becomes"
+  make_codex_auth_stub "$dir"
+  mkdir -p "$dir/home/config" "$dir/first" "$dir/second" "$dir/signed-out"
+  : > "$dir/first/auth.json"
+  : > "$dir/second/auth.json"
+  printf '%s\n' "$dir/first" "$dir/second" "$dir/signed-out" > "$dir/home/config/codex-accounts"
+  echo "account=$dir/first" >> "$dir/home/state/$id.meta"
+  out=$(run_control "$dir" "$id" relaunch --note "same account"); rc=$?
+  expect_code 0 "$rc" "a Codex relaunch under a list should reuse the recorded account"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/first" ] || fail "the relaunched record should keep the recorded Codex account"
+  assert_contains "$(cat "$dir/fake/literal")" "CODEX_HOME='$dir/first'" \
+    "the replacement should launch under the recorded Codex home"
+  : > "$dir/fake/literal"
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  out=$(run_control "$dir" "$id" relaunch --account "$dir/signed-out" --note "refuse"); rc=$?
+  expect_code 1 "$rc" "a signed-out Codex account must refuse"$'\n'"$out"
+  assert_contains "$out" "config/codex-accounts pins Codex workers to $dir/signed-out, which is not signed in" "the refusal should say why"
+  [ "$(cat "$dir/fake/command")" = codex ] || fail "the refusal must happen before the running agent stops"
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "the refusal must leave the task record untouched"
+  out=$(run_control "$dir" "$id" relaunch --account "$dir/second" --note "first is exhausted"); rc=$?
+  expect_code 0 "$rc" "an explicit --account relaunch should move the Codex task"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/second" ] || fail "the relaunched record should name the new Codex account"
+  assert_contains "$(cat "$dir/fake/literal")" "CODEX_HOME='$dir/second'" \
+    "the replacement should launch under the explicitly chosen Codex home"
+  pass "fm-control relaunch: a Codex task keeps its recorded account, refuses a signed-out one before stopping, and moves only on --account"
 }
 
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop() {
@@ -2763,6 +2804,10 @@ case "${1:-} ${2:-}" in
       printf '{"error":{"code":"pane_not_found"}}\n'
     fi
     exit 0 ;;
+  'pane read')
+    [ -f "$D/herdr-screen" ] || exit 0
+    cat "$D/herdr-screen"
+    exit 0 ;;
   'agent get')
     if [ -f "$D/herdr-agent-registration" ]; then
       cat "$D/herdr-agent-registration"
@@ -2777,7 +2822,10 @@ case "${1:-} ${2:-}" in
   'pane process-info')
     # A retained registration with a shell-only pane models an exited agent
     # whose Herdr status authority still belongs to its previous session.
-    if [ -f "$D/herdr-agent-registration" ]; then
+    if [ -f "$D/herdr-screen" ]; then
+      printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[{"pid":4243,"name":"codex","argv":["codex"],"cmdline":"codex"}]}}}\n' \
+        "$(cat "$D/herdr-pane")"
+    elif [ -f "$D/herdr-agent-registration" ]; then
       printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[]}}}\n' \
         "$(cat "$D/herdr-pane")"
     else
@@ -2898,6 +2946,37 @@ herdr_case_or_skip() {  # <name> <id> [session] [surviving-pane]
   add_herdr_ship_task "$HERDR_CASE_DIR" "$2" "${3:-fmlab}" "${4:-%7}"
   make_herdr_stub "$HERDR_CASE_DIR"
   return 0
+}
+
+test_herdr_relaunch_refuses_codex_hook_dialogs_without_input() {
+  local dir id=rl-codex-hooks view name out rc
+  herdr_case_or_skip codex-hook-dialogs "$id" || return 0
+  dir=$HERDR_CASE_DIR
+  awk '{sub(/^harness=claude$/, "harness=codex"); print}' "$dir/home/state/$id.meta" > "$dir/codex-meta"
+  mv "$dir/codex-meta" "$dir/home/state/$id.meta"
+  rm "$dir/fake/herdr-stopped"
+  printf '%s\n' '{"result":{"agent":{"agent":"codex","agent_status":"idle"}}}' > "$dir/fake/herdr-agent-registration"
+  for view in picker browser; do
+    case "$view" in
+      picker) name='Codex hook review picker' ;;
+      browser) name='Codex hook browser' ;;
+    esac
+    cp "$ROOT/tests/fixtures/codex-0.172.0-hooks/$view.txt" "$dir/fake/herdr-screen"
+    : > "$dir/fake/herdr-log"
+    out=$(run_control "$dir" "$id" relaunch --note 'preserve any hidden draft'); rc=$?
+    expect_code 1 "$rc" "guarded relaunch must refuse at the Codex $view: $out"
+    assert_contains "$out" "blocked on a prompt: $name" "the refusal must name the Codex dialog"
+    assert_contains "$out" 'Resolve the dialog in Codex' "the refusal must leave the decision with the operator"
+    # shellcheck disable=SC2016 # $1 expands in the child shell, not this test shell.
+    out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+      bash -c '. "$1/bin/fm-backend.sh"; fm_backend_send_text_submit herdr fmlab:%7 "sample text" 2 0 0' \
+      _ "$ROOT" 2>&1); rc=$?
+    expect_code 1 "$rc" "a shared submit must also refuse at the Codex $view: $out"
+    assert_contains "$out" "blocked on a prompt: $name" "the submit preflight must name the dialog"
+    assert_no_regex '^pane send([ -]|$)' "$dir/fake/herdr-log" "no input may reach the blocked pane"
+    [ ! -e "$dir/fake/launched-command" ] || fail 'the replacement agent must not launch'
+  done
+  pass 'fm-control relaunch and shared submit: the Codex picker and hook browser both stop before any input'
 }
 
 test_herdr_relaunch_resumes_only_the_registered_pi_session() {
@@ -3281,6 +3360,7 @@ test_worker_account_pin_follows_the_relaunch
 test_account_list_relaunch_reuses_the_recorded_account
 test_account_list_relaunch_moves_only_on_explicit_account
 test_account_list_relaunch_refusals_happen_before_stop
+test_codex_account_list_relaunch_keeps_or_moves_the_recorded_account
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
@@ -3338,6 +3418,7 @@ test_tmux_refuses_a_window_missing_from_its_session
 test_tmux_refuses_a_session_that_cannot_be_found
 test_tmux_refuses_when_the_server_is_gone
 test_reclaim_refuses_an_unreadable_endpoint
+test_herdr_relaunch_refuses_codex_hook_dialogs_without_input
 test_herdr_relaunch_resumes_only_the_registered_pi_session
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server
 test_herdr_exit_reports_already_stopped_when_the_pane_outlived_its_server
