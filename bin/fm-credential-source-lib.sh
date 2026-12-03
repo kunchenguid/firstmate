@@ -170,15 +170,20 @@ fm_credsrc_file_safe() {  # <file>
 # The helper runs on every dispatch, so a network- or SSO-backed helper should
 # cache its key between calls.
 fm_credsrc_helper() {  # <declaration-file> <path>
-  local decl=$1 path=$2 out rc
+  local decl=$1 path=$2 out rc tmp
   case "$path" in
     /*) ;;
     *) return 1 ;;
   esac
   [ -f "$path" ] && [ -x "$path" ] || return 1
   fm_credsrc_file_safe "$decl" && fm_credsrc_file_safe "$path" || return 1
-  out=$(fm_run_timed "$FM_CREDSRC_TIMEOUT" "$path" 2>/dev/null </dev/null)
+  # Collect via a file, not $(...): a background child holding stdout open
+  # must not outlive the deadline.
+  tmp=$(mktemp "${TMPDIR:-/tmp}/fm-credsrc.XXXXXX") || return 1
+  fm_run_timed "$FM_CREDSRC_TIMEOUT" "$path" >"$tmp" 2>/dev/null </dev/null
   rc=$?
+  out=$(head -n 1 "$tmp" 2>/dev/null)
+  rm -f "$tmp"
   [ "$rc" -eq 0 ] || return "$rc"
   out=${out%%$'\n'*}
   out=${out%$'\r'}

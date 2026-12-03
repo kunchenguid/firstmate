@@ -1270,6 +1270,21 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 ! kill -0 "$hang_pid" 2>/dev/null || fail "the hanging helper was left running"
+HELPER_BG="$TMP_ROOT/helper-bg.sh"
+cat > "$HELPER_BG" <<SH
+#!/usr/bin/env bash
+echo '$HELPER_SECRET'
+sleep 20 &
+exit 0
+SH
+chmod +x "$HELPER_BG"
+jq -n --arg p "$HELPER_BG" '{openai: {source: "helper", path: $p}}' > "$CRED"
+reset_log
+started=$SECONDS
+FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna run code out err "$BRIEF" --project pager
+elapsed=$((SECONDS - started))
+[ "$elapsed" -lt 15 ] || fail "a helper leaving a child on stdout held the resolver for ${elapsed}s"
+expect_code 0 "$code" "helper whose background child holds stdout still resolves"
 rm -f "$CRED"
 pass "openai supports custom OPENAI_BASE and the helper credential source"
 unset FAKE_UNAME
