@@ -22,7 +22,7 @@ A timed-out shard may upload no artifact, so a complete green run is what keeps 
 
 The 2026-11-13 `tests/fm-pi-bash-timeout.test.sh` serial hint is a provisional local measurement of 1486 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-pi-bash-timeout.test.sh` samples (1288-1486 ms) on a macOS arm64 host, collected separately from coverage and lint checks.
 Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; this is not whole-shard CI timing evidence.
-The 2026-12-02 `tests/fm-abacusai-harness.test.sh` serial hint of 15000 ms is provisional pending a Linux CI measurement, lowered so the suite packs into the existing 19 serial shards; local runs took about 35000 ms on Linux arm64 and up to 46979 ms on macOS arm64.
+The 2026-12-02 `tests/fm-abacusai-harness.test.sh` serial hint of 10000 ms is provisional pending a Linux CI measurement, lowered so the suite packs into the existing 19 serial shards; local runs took about 35000 ms on Linux arm64 and up to 46979 ms on macOS arm64.
 The 2026-11-30 `tests/fm-abacusai-signals-live-e2e.test.sh` hint of 345 ms is the slowest of three skipped opt-in runs (328-345 ms) on a macOS arm64 host.
 Replace both with Ubuntu timing-artifact maxima at the next CI refresh; this is not whole-shard CI timing evidence.
 
