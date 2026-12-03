@@ -127,18 +127,18 @@
 #
 # The run's status distinguishes a sweep that was cut off from a sweep that
 # found issues. Every root whose final reason is cut-off, timeout, memory,
-# signal:<sig>, or limit-unavailable produced no verdict, so the run prints a
-# cut-off summary naming those roots and exits 75 (temporary failure: retry)
-# instead of 1; a sweep whose selected roots all produced a verdict and only
-# found issues exits 1 with a completed-sweep summary. A root that produced no
-# verdict for any other reason - a failed root, or a root whose worker died
-# before recording its begin or end - keeps the sweep from reading as
-# completed, so the
-# sidecar records incomplete and no completed-sweep summary is printed. Exit 0
-# is a clean sweep, 2 is a usage error or a required-bounds refusal, and any
-# other code is a tool failure that is neither. The roots sidecar records the
-# same split in its shellcheck_sweep meta line, with the values ok, findings,
-# cut-off, or incomplete.
+# signal:<sig>, or limit-unavailable produced no verdict. When any root was cut
+# off the run is a cut-off: it prints a summary that counts every root that
+# produced no verdict - cut off, failed, still unfinished, or never begun - and
+# names them, then exits 75 (temporary failure: retry). A sweep whose selected
+# roots all produced a verdict and only found issues exits 1 with a
+# completed-sweep summary. When no root was cut off, a failed root or a root
+# whose worker died before recording its begin or end keeps the sweep from
+# reading as completed, so the sidecar records incomplete and no
+# completed-sweep summary is printed. Exit 0 is a clean sweep, 2 is a usage
+# error or a required-bounds refusal, and any other code is a tool failure
+# that is neither. The roots sidecar's shellcheck_sweep meta line records the
+# same split, with the values ok, findings, cut-off, or incomplete.
 #
 # Optional quiet telemetry writes one bounded TSV snapshot of content and source
 # graph identity, wall/CPU/RSS, shard load, and competing ShellCheck processes.
@@ -288,30 +288,22 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
   esac
 }
 
-# Split the recorded per-root lifecycle into the sweep's outcome: a verdict
-# (ok, findings, or memory-fallback), a cut-off that produced no verdict
-# (cut-off, timeout, memory, signal:*, limit-unavailable), or a plain tool
-# failure. counts prints "findings cut-off failed"; names prints the cut-off
-# roots in stable order for the run summary.
-fm_lint_sweep_awk() {  # <counts|names> <roots-log>
-  local mode=$1 log=$2
-  LC_ALL=C awk -F '\t' -v mode="$mode" '
+# Split the recorded per-root lifecycle into the sweep's outcome counts: a
+# verdict (ok, findings, or memory-fallback), a cut-off that produced no
+# verdict (cut-off, timeout, memory, signal:*, limit-unavailable), or a plain
+# tool failure. prints "findings cut-off failed".
+fm_lint_sweep_awk() {  # <roots-log>
+  local log=$1
+  LC_ALL=C awk -F '\t' '
     function cutoff(reason) { return reason == "cut-off" || reason == "timeout" || reason == "memory" || reason == "limit-unavailable" || reason ~ /^signal:/ }
     $1 == "end" && NF >= 10 {
       if ($10 == "findings") findings++
       else if ($10 != "ok" && $10 != "memory-fallback") {
-        if (cutoff($10)) {
-          cut++
-          if (cut <= 4) { names = names (names == "" ? "" : ", ") $3; listed++ }
-        } else failed++
+        if (cutoff($10)) cut++
+        else failed++
       }
     }
     END {
-      if (mode == "names") {
-        if (cut > listed) names = names ", and " (cut - listed) " more"
-        print names
-        exit
-      }
       printf "%d %d %d\n", findings + 0, cut + 0, failed + 0
     }
   ' "$log"
@@ -1556,19 +1548,38 @@ fi
 
 # Classify the whole sweep before the ancillary checks run, so a run that was
 # cut off exits as a cut-off (CUT_OFF_RC: retry) instead of as a findings
-# failure. A root with no verdict - killed, failed, still unfinished, or never
-# begun - dominates, because a sweep that did not finish cannot be reported as
-# a complete findings report.
+# failure. A cut-off root makes the run a cut-off regardless of what else the
+# sweep recorded; without one, any other root that produced no verdict - a
+# failed root, still unfinished, or never begun - makes the sweep incomplete,
+# because a sweep that did not finish cannot be reported as a complete
+# findings report.
 sweep_findings=0
 sweep_cut=0
 sweep_failed=0
-sweep_cut_names=
+sweep_no_verdict=0
+sweep_no_verdict_names=
 sweep_verdict=ok
 if [ -s "$ROOTS_LOG" ]; then
   read -r sweep_findings sweep_cut sweep_failed <<EOF
-$(fm_lint_sweep_awk counts "$ROOTS_LOG")
+$(fm_lint_sweep_awk "$ROOTS_LOG")
 EOF
-  sweep_cut_names=$(fm_lint_sweep_awk names "$ROOTS_LOG")
+  read -r sweep_no_verdict sweep_no_verdict_names <<EOF
+$(LC_ALL=C awk -F '\t' '
+    NR == FNR {
+      if ($1 == "end" && NF >= 10 && ($10 == "ok" || $10 == "findings" || $10 == "memory-fallback")) verdict[$2] = 1
+      next
+    }
+    {
+      if ($2 in verdict) next
+      missing++
+      if (missing <= 4) names = names (names == "" ? "" : ", ") $3
+    }
+    END {
+      if (missing > 4) names = names ", and " (missing - 4) " more"
+      printf "%d\t%s\n", missing + 0, names
+    }
+  ' "$ROOTS_LOG" "$WEIGHTS")
+EOF
   if [ "$sweep_cut" -gt 0 ]; then
     sweep_verdict=cut-off
     overall_rc=$CUT_OFF_RC
@@ -1609,7 +1620,7 @@ if [ "$ROOT_COUNT" -gt 0 ]; then
   case "$sweep_verdict" in
     cut-off)
       printf 'fm-lint.sh: sweep cut off: %s of %s root(s) produced no lint verdict (%s); those roots were never checked, so this is not a findings report and the lint run must be retried.\n' \
-        "$sweep_cut" "$ROOT_COUNT" "$sweep_cut_names" >&2
+        "$sweep_no_verdict" "$ROOT_COUNT" "$sweep_no_verdict_names" >&2
       ;;
     findings)
       printf 'fm-lint.sh: sweep complete: findings in %s of %s root(s); this is a lint verdict, not a cut-off.\n' \
