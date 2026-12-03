@@ -727,7 +727,7 @@ test_pane_agent_session_ref_degrades_to_nothing_when_not_resumable() {
 # old session's identity and idle time. Herdr ignores a `startup` report while
 # a session is bound, so the move must be a `clear` report with a sequence on
 # the integrations' nanosecond clock, and it counts only once read back.
-pane_rebind_session_run() {  # <dir> <first-agent-get> <second-agent-get>
+pane_rebind_session_run() {  # <dir> <first-agent-get> <second-agent-get> [shell-prelude]
   local dir=$1 resp fb
   mkdir -p "$dir/responses"; resp="$dir/responses"; : > "$dir/log"
   printf '%s\n' "$2" > "$resp/1.out"
@@ -735,7 +735,8 @@ pane_rebind_session_run() {  # <dir> <first-agent-get> <second-agent-get>
   printf '%s\n' "$3" > "$resp/3.out"
   fb=$(make_herdr_fakebin "$dir")
   PATH="$fb:$PATH" FM_HERDR_LOG="$dir/log" FM_HERDR_RESPONSES="$resp" \
-    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_pane_rebind_agent_session fmtest w1:p2 claude 11111111-2222-4333-8444-555555555555' "$ROOT"
+    bash -c "${4:-}"'
+      . "$0/bin/backends/herdr.sh"; fm_backend_herdr_pane_rebind_agent_session fmtest w1:p2 claude 11111111-2222-4333-8444-555555555555' "$ROOT"
 }
 
 test_pane_rebind_agent_session_moves_a_bound_session_with_a_newer_clear_report() {
@@ -758,6 +759,38 @@ test_pane_rebind_agent_session_moves_a_bound_session_with_a_newer_clear_report()
   esac
   [ "${#seq}" -ge 19 ] || fail "the report sequence must be on the integrations' nanosecond clock, got '$seq'"
   pass "herdr session rebind: a bound session moves through a newer clear report and is read back"
+}
+
+# A shell without EPOCHREALTIME (stock macOS Bash 3.2) only has a whole-second
+# clock. Herdr keeps a bound session against any report not newer than the
+# last one it recorded, and a Claude integration may already have reported
+# earlier in the same second on its nanosecond clock, so the clear report must
+# still be newer than that.
+test_pane_rebind_agent_session_without_epochrealtime_outranks_an_earlier_report_that_second() {
+  local dir status report seq prior=1733222400500000000
+  dir=$(mktemp -d "$TMP_ROOT/session-rebind-coarse.XXXXXX")
+  mkdir -p "$dir/fakebin"
+  cat > "$dir/fakebin/date" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = +%s ] && { printf '1733222400\n'; exit 0; }
+exec /bin/date "$@"
+SH
+  chmod +x "$dir/fakebin/date"
+  status=0
+  pane_rebind_session_run "$dir" \
+    '{"result":{"agent":{"agent":"claude","agent_session":{"agent":"claude","kind":"id","value":"31d009bf-0000-4000-8000-000000000000"}}}}' \
+    '{"result":{"agent":{"agent":"claude","agent_session":{"agent":"claude","kind":"id","value":"11111111-2222-4333-8444-555555555555"}}}}' \
+    'unset EPOCHREALTIME;' || status=$?
+  [ "$status" -eq 0 ] || fail "the coarse-clock rebind must succeed when the binding reads back, got status $status"
+  report=$(grep $'\x1freport-agent-session\x1f' "$dir/log" | tr '\037' ' ')
+  seq=$(printf '%s' "$report" | sed -n 's/.* --seq \([^ ]*\) .*/\1/p')
+  case "$seq" in
+    ''|*[!0-9]*) fail "the report sequence must be a decimal integer, got '$seq'" ;;
+  esac
+  [ "${#seq}" -eq 19 ] || fail "the report sequence must be on the nanosecond clock, got '$seq'"
+  [ "$seq" -gt "$prior" ] \
+    || fail "without EPOCHREALTIME the clear report ($seq) must be newer than a report Herdr got earlier that second ($prior)"
+  pass "herdr session rebind: without EPOCHREALTIME the clear report still outranks an earlier report in the same second"
 }
 
 test_pane_rebind_agent_session_reports_nothing_bound_and_unproven_moves() {
@@ -6770,6 +6803,7 @@ test_stale_registration_ignores_status_and_reads_the_process
 test_pane_agent_session_ref_reports_a_resumable_reference_with_its_agent
 test_pane_agent_session_ref_degrades_to_nothing_when_not_resumable
 test_pane_rebind_agent_session_moves_a_bound_session_with_a_newer_clear_report
+test_pane_rebind_agent_session_without_epochrealtime_outranks_an_earlier_report_that_second
 test_pane_rebind_agent_session_reports_nothing_bound_and_unproven_moves
 test_projection_rebind_task_joins_the_surviving_bound_workspace
 test_projection_rebind_task_mutates_nothing_without_an_exact_surviving_binding
