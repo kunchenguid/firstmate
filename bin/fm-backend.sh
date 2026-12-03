@@ -1098,8 +1098,145 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
   esac
 }
 
+# Optional window->meta index for a caller that resolves many targets in one
+# pass. Without it every lookup rescans every meta file, so a cycle resolving
+# each of N recorded windows several times costs O(N^2) file reads, which on a
+# home with ~75 records stretched one watcher cycle past the liveness grace.
+# fm_backend_meta_index_build snapshots the last window= and terminal= value of
+# every meta once, in the CALLING shell (never inside $(...), whose copy is
+# discarded); command substitutions started afterwards inherit it. A lookup
+# trusts an indexed hit only after re-reading that one meta and confirming it
+# still records the target, and anything else - no index, a different state
+# dir, an unindexed target, a meta rewritten or removed since the build, or an
+# earlier meta created after the build - falls back to the full scan, so the
+# index can only make a lookup cheaper, never different from a scan of a home
+# that has not changed since the build.
+FM_BACKEND_META_INDEX=()
+FM_BACKEND_META_INDEX_STATE=''
+FM_BACKEND_META_INDEX_HIT=''
+FM_BACKEND_META_INDEX_STAMP=''
+# Paths the last build globbed, in glob order. Lookup treats any earlier path
+# not in this list as a post-build create, independent of mtime precision.
+FM_BACKEND_META_INDEX_SCANNED=()
+
+# fm_meta_last_target_fields: sets FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL
+# to the last window= and terminal= (else t3_thread_id=) values of <meta-file>, in one read,
+# and FM_META_LAST_THREAD to its own last t3_thread_id=.
+fm_meta_last_target_fields() {  # <meta-file>
+  local line thread=''
+  FM_META_LAST_WINDOW=''
+  FM_META_LAST_TERMINAL=''
+  FM_META_LAST_THREAD=''
+  [ -f "$1" ] || return 1
+  {
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        window=*) FM_META_LAST_WINDOW=${line#window=} ;;
+        terminal=*) FM_META_LAST_TERMINAL=${line#terminal=} ;;
+        t3_thread_id=*) thread=${line#t3_thread_id=} ;;
+      esac
+    done < "$1"
+  } 2>/dev/null
+  # Same fallback the scan applies: a record without terminal= answers to its T3 thread id.
+  FM_META_LAST_THREAD=$thread
+  [ -n "$FM_META_LAST_TERMINAL" ] || FM_META_LAST_TERMINAL=$thread
+  return 0
+}
+
+# Each entry is "<target><TAB><meta>", in scan order, so the first entry naming
+# a target is the meta a scan would return. One short entry per comparison
+# keeps a lookup linear in entries; a glob over one long joined string measured
+# about as slow as the scan it replaces.
+fm_backend_meta_index_build() {  # <state-dir>
+  local state=$1 meta tab=$'\t'
+  FM_BACKEND_META_INDEX=()
+  FM_BACKEND_META_INDEX_SCANNED=()
+  # Stamp lives next to the metas so -nt rewrite checks share one filesystem's
+  # mtime precision. Creates are decided against SCANNED, not this stamp.
+  [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
+  FM_BACKEND_META_INDEX_STAMP=$(mktemp "$state/.fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
+  for meta in "$state"/*.meta; do
+    [ -e "$meta" ] || continue
+    FM_BACKEND_META_INDEX_SCANNED+=("$meta")
+    fm_meta_last_target_fields "$meta" || continue
+    [ -z "$FM_META_LAST_WINDOW" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_WINDOW$tab$meta")
+    [ -z "$FM_META_LAST_TERMINAL" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_TERMINAL$tab$meta")
+    # A thread id that terminal= shadows still answers window_to_task, so it gets
+    # its own entry, marked so fm_backend_meta_for_window never returns it.
+    { [ -z "$FM_META_LAST_THREAD" ] || [ "$FM_META_LAST_THREAD" = "$FM_META_LAST_TERMINAL" ]; } \
+      || FM_BACKEND_META_INDEX+=("$FM_META_LAST_THREAD$tab$meta${tab}t3")
+  done
+  FM_BACKEND_META_INDEX_STATE=$state
+}
+
+fm_backend_meta_index_clear() {
+  [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
+  FM_BACKEND_META_INDEX_STAMP=''
+  FM_BACKEND_META_INDEX=()
+  FM_BACKEND_META_INDEX_SCANNED=()
+  FM_BACKEND_META_INDEX_STATE=''
+}
+
+# True when the last build globbed <meta>. Empty-array safe under bash 3.2 set -u.
+_fm_backend_meta_index_scanned() {  # <meta>
+  local scanned
+  [ "${#FM_BACKEND_META_INDEX_SCANNED[@]}" -gt 0 ] || return 1
+  for scanned in "${FM_BACKEND_META_INDEX_SCANNED[@]}"; do
+    [ "$scanned" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# fm_backend_meta_index_lookup: sets FM_BACKEND_META_INDEX_HIT to the indexed,
+# still-valid meta for <target> and returns 0, or returns 1 when the caller must
+# scan. Sets a variable rather than printing so a caller pays no subshell.
+# By default only window and terminal-or-thread entries answer, the rule
+# fm_backend_meta_for_window scans by. With a third argument of "any", an entry
+# for a thread id that terminal= shadows answers too and the hit is re-read
+# against window, terminal-or-thread, or thread, the rule window_to_task scans by.
+fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
+  local target=$1 state=$2 mode=${3:-} tab=$'\t' entry rest meta='' kind
+  FM_BACKEND_META_INDEX_HIT=''
+  [ -n "$target" ] && [ -n "$FM_BACKEND_META_INDEX_STATE" ] || return 1
+  [ "$FM_BACKEND_META_INDEX_STATE" = "$state" ] || return 1
+  # An empty array expands as unbound under bash 3.2's set -u.
+  [ "${#FM_BACKEND_META_INDEX[@]}" -gt 0 ] || return 1
+  for entry in "${FM_BACKEND_META_INDEX[@]}"; do
+    [ "${entry%%"$tab"*}" = "$target" ] || continue
+    rest=${entry#*"$tab"}
+    meta=${rest%%"$tab"*}
+    kind=${rest#"$meta"}
+    if [ -n "$kind" ] && [ "$mode" != any ]; then
+      meta=''
+      continue
+    fi
+    break
+  done
+  [ -n "$meta" ] || return 1
+  # A scan returns the first matching meta, so an earlier meta created or
+  # rewritten since the build could beat the cached one: scan instead.
+  # A path this build never globbed is a create, even when a coarser mtime
+  # makes it look older than the stamp. A globbed path is trusted unless it
+  # is strictly newer (a rewrite). An in-glob FIFO is not opened.
+  [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+  for entry in "$state"/*.meta; do
+    [ "$entry" != "$meta" ] || break
+    _fm_backend_meta_index_scanned "$entry" || return 1
+    [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+  done
+  fm_meta_last_target_fields "$meta" || return 1
+  [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] \
+    || { [ "$mode" = any ] && [ "$FM_META_LAST_THREAD" = "$target" ]; } || return 1
+  FM_BACKEND_META_INDEX_HIT=$meta
+  return 0
+}
+
 fm_backend_meta_for_window() {  # <target> <state-dir>
   local target=$1 state=$2 meta line window terminal thread
+  if fm_backend_meta_index_lookup "$target" "$state"; then
+    printf '%s' "$FM_BACKEND_META_INDEX_HIT"
+    return 0
+  fi
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     window=''
@@ -1373,6 +1510,17 @@ fm_backend_capture() {  # <backend> <target> <lines> [expected-label]
   esac
 }
 
+# Capture for callers that depend on rendered rows, such as agy's pinned
+# footer. Orca's default read is the output stream; use its screen mode here.
+fm_backend_rendered_capture() {  # <backend> <target> <lines> [expected-label]
+  if [ "$1" = orca ]; then
+    fm_backend_source orca || return 1
+    fm_backend_orca_screen_capture "$2"
+  else
+    fm_backend_capture "$@"
+  fi
+}
+
 # fm_backend_visible_capture_supported: whether <backend> can read the visible
 # viewport WITHOUT scrollback. Callers that must not mistake a scrolled-away
 # frame for the live screen ask this first and fail closed on a no.
@@ -1382,8 +1530,8 @@ fm_backend_capture() {  # <backend> <target> <lines> [expected-label]
 # question and the dispatch, so they cannot disagree. cmux answers no
 # pending live verification: its `read-screen` without `--scrollback` plausibly
 # reads only the viewport, but that has not been observed on a real cmux, and
-# the adapter's own capture opts into history with `--scrollback`. orca's
-# `terminal read --limit` is a history read with no viewport mode. rex has no
+# the adapter's own capture opts into history with `--scrollback`. Orca's
+# `terminal read --screen` is used by fm_backend_rendered_capture. rex has no
 # viewport-only read either; its viewport is DERIVED as the last size.rows rows
 # of the styled capture, which always ends with the full screen grid
 # (bin/backends/rex.sh's header owns the derivation and its verified basis).

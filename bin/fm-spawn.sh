@@ -367,9 +367,10 @@
 #   another home's (bin/fm-wake-lib.sh's fm_treehouse_spawn_root owns the choice).
 #   That placement is proven only at launch. Every ship or scout therefore
 #   receives `FM_TASK_ID=<task-id>` before launch, on the same backend-specific
-#   environment channel as GOTMPDIR, and bin/fm-test-run.sh refuses to execute the
-#   behavior suite from the repository primary checkout while that marker is
-#   set (its header owns the refusal). A secondmate runs in its own home and is
+#   environment channel as GOTMPDIR. Tracked primary hooks use that marker to
+#   stand down when a firstmate-repo task worktree inherits them, and
+#   bin/fm-test-run.sh refuses to execute the behavior suite from the repository
+#   primary checkout while it is set (its header owns the refusal). A secondmate runs in its own home and is
 #   not marked.
 #   Only after this isolation check, every fresh ship or scout requires a clean
 #   task worktree. When an origin configuration is detected, spawn fetches it,
@@ -5966,7 +5967,7 @@ AGY_TRUST_DIALOG='Do you trust the contents of this project?'
 AGY_TRUST_ANSWERED=0
 
 agy_capture() {
-  fm_backend_capture "$BACKEND" "$T" 120 "$W" 2>/dev/null || true
+  fm_backend_rendered_capture "$BACKEND" "$T" 120 "$W" 2>/dev/null || true
 }
 
 agy_pane_shows_trust_dialog() {  # <plain-pane-capture>
@@ -5974,7 +5975,7 @@ agy_pane_shows_trust_dialog() {  # <plain-pane-capture>
 }
 
 agy_pane_is_working() {  # <plain-pane-capture>
-  case "$(fm_busy_classify "$BACKEND" "$T" agy "$ID" "$STATE" "$1")" in
+  case "$(fm_busy_classify "$BACKEND" "$T" agy "$ID" "$STATE" "$1" rendered)" in
     busy*) return 0 ;;
   esac
   return 1
@@ -7986,9 +7987,10 @@ spawn_send_text_line "$T" "export COMPACT_ADVISER_DISABLE=1"
 if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   spawn_send_text_line "$T" "export LAVISH_AXI_HOST=$(shell_quote "$LAVISH_AXI_HOST")"
 fi
-# Mark the pane as a task worker so bin/fm-test-run.sh can refuse to run the
-# suite in the repository's primary checkout. Ship and scout workers are the
-# ones assigned an isolated worktree; a secondmate runs its own home instead.
+# Mark the pane as a task worker so inherited primary hooks stand down and
+# bin/fm-test-run.sh can refuse to run the suite in the repository's primary
+# checkout. Ship and scout workers are the ones assigned an isolated worktree;
+# a secondmate runs its own home instead.
 # The id reached a validated bare-slug charset above, so it carries no shell
 # syntax of its own.
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
