@@ -191,15 +191,23 @@ fm_pending_reply_path() {  # <state-dir> <corr_id>
   printf '%s/%s' "$(fm_pending_reply_dir "$1")" "$2"
 }
 
-# Privacy-safe correlation id: 16 lowercase hex chars (64 bits of entropy).
+# Privacy-safe correlation id: 16 lowercase hex chars. openssl's rand supplies
+# 64 random bits; where it is absent or returns nothing, the id falls back to a
+# shasum/sha256sum hash of pid, clock, and $RANDOM, so it stays unique rather
+# than unguessable. With neither hashing tool it prints nothing, so a
+# pending-reply expectation cannot be created.
 fm_pending_reply_new_id() {
-  local raw hex
+  local raw='' hex=''
   if command -v openssl >/dev/null 2>&1; then
     raw=$(openssl rand -hex 8 2>/dev/null || true)
   fi
   if [ -z "$raw" ]; then
     raw=$(printf '%s' "$$-$(date +%s%N 2>/dev/null || date +%s)-$RANDOM$RANDOM" | cksum 2>/dev/null | awk '{print $1}')
-    hex=$(printf '%s' "$raw$RANDOM$RANDOM" | shasum -a 256 2>/dev/null | awk '{print $1}')
+    if command -v shasum >/dev/null 2>&1; then
+      hex=$(printf '%s' "$raw$RANDOM$RANDOM" | shasum -a 256 2>/dev/null | awk '{print $1}')
+    elif command -v sha256sum >/dev/null 2>&1; then
+      hex=$(printf '%s' "$raw$RANDOM$RANDOM" | sha256sum 2>/dev/null | awk '{print $1}')
+    fi
     raw=${hex:0:16}
   fi
   printf '%s' "$(printf '%s' "$raw" | tr 'A-F' 'a-f' | tr -cd 'a-f0-9' | cut -c1-16)"
@@ -1634,8 +1642,11 @@ _fm_pending_reply_select_needing_work() {  # <record-path>...
 # selected in one pass first (_fm_pending_reply_select_needing_work), so a
 # settled record costs no lock and no fork, and the per-record path below runs,
 # unchanged, only for the records that selection returns.
-fm_pending_reply_tick() {  # <state-dir>
-  local state=$1 dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
+# The optional checkpoint command runs before each selected record, so a caller
+# whose liveness signal must keep advancing (the watcher's beacon) is not held
+# for the sum of every record's remote observation.
+fm_pending_reply_tick() {  # <state-dir> [checkpoint-command]
+  local state=$1 checkpoint=${2:-} dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
   local observation observation_task found i
   local -a observation_tasks=() observation_values=() records=() selected=()
   dir=$(fm_pending_reply_dir "$state")
@@ -1656,6 +1667,7 @@ fm_pending_reply_tick() {  # <state-dir>
     selected+=("$rec")
   done < <(_fm_pending_reply_select_needing_work ${records[@]+"${records[@]}"})
   for rec in ${selected[@]+"${selected[@]}"}; do
+    [ -z "$checkpoint" ] || "$checkpoint"
     corr=$(fm_pending_reply_get "$rec" corr_id)
     [ -n "$corr" ] || corr=$(basename "$rec")
     task_id=$(fm_pending_reply_get "$rec" task_id)

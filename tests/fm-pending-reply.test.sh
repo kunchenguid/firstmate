@@ -38,6 +38,8 @@
 #      the decision; a retry while that decision is still open appends nothing
 #  19. A request summary keeps accented letters, drops control characters, and
 #      caps at 120 characters without splitting one under any caller locale
+#  20. The correlation id falls back to sha256sum or shasum when openssl is
+#      absent, and prints nothing when neither hashing tool is available
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1427,6 +1429,43 @@ test_tick_skips_terminal_and_reuses_target_observation() {
   pass "tick skips terminal records and reuses target observations"
 }
 
+test_tick_checkpoints_once_per_selected_record() {
+  (
+    local home state open1 open2 resolved count_file count
+    home=$(setup_parent tick-checkpoint)
+    state="$home/state"
+    count_file="$home/checkpoints"
+    : > "$count_file"
+    # This fixture clock is intentionally scoped to the isolated subshell.
+    # shellcheck disable=SC2030,SC2031
+    export FM_PENDING_REPLY_NOW=10200
+    open1=$(fm_pending_reply_create "$home" "$state" hibit "first open request")
+    open2=$(fm_pending_reply_create "$home" "$state" hibit "second open request")
+    fm_pending_reply_mark_delivered "$state" "$open1"
+    fm_pending_reply_mark_delivered "$state" "$open2"
+    resolved=$(fm_pending_reply_create "$home" "$state" resolved "resolved request")
+    fm_pending_reply_mark_delivered "$state" "$resolved"
+    printf 'done [corr=%s]: complete\n' "$resolved" > "$state/resolved.status"
+    fm_pending_reply_try_resolve "$state" "$resolved" || fail "resolved fixture should resolve"
+    fm_write_secondmate_meta "$state/hibit.meta" "$home/hibit" "sess:fm-hibit"
+    # Runtime overrides called indirectly by the pending-reply tick.
+    # shellcheck disable=SC2329
+    fm_backend_busy_state() { printf 'busy'; }
+    # shellcheck disable=SC2329
+    fm_backend_capture() { fail "native busy observations should not capture"; }
+    # shellcheck disable=SC2329
+    checkpoint() { printf 'x\n' >> "$count_file"; }
+    fm_pending_reply_tick "$state" checkpoint || fail "tick with a checkpoint should succeed"
+    count=$(wc -l < "$count_file" | tr -d ' ')
+    [ "$count" = 2 ] \
+      || fail "the tick should checkpoint once per record it works (two open ones), saw $count"
+    : > "$count_file"
+    fm_pending_reply_tick "$state" || fail "tick without a checkpoint should succeed"
+    [ ! -s "$count_file" ] || fail "a tick given no checkpoint command called one"
+  ) || fail "tick checkpoint regression failed"
+  pass "the tick checkpoints once per record it works, and only when asked"
+}
+
 # Records are never pruned, so a home accumulates thousands of settled ones. The
 # tick selects the records it has work for in one pass and leaves every settled
 # record alone: it must not block on a settled record's per-record lock that a
@@ -2373,6 +2412,59 @@ test_child_results_are_off_by_default() {
   pass "unconfigured and existing-setting homes retain the original reply and record outputs"
 }
 
+test_new_id_falls_back_without_openssl() {
+  local root fb base real_shasum real_sha256sum out rc
+  root=$(fm_test_tmproot fm-pending-reply-new-id)
+  real_shasum=$(command -v shasum 2>/dev/null || true)
+  real_sha256sum=$(command -v sha256sum 2>/dev/null || true)
+  [ -n "$real_shasum$real_sha256sum" ] \
+    || fail "the pending-reply id fallback test needs shasum or sha256sum on the host"
+  # One curated PATH that resolves everything the helper needs except the three
+  # tools it probes for, so a probe sees them as absent even on a host that
+  # installs them; each case then adds back only the hashing tool under test.
+  base=$(fm_test_base_path_sans "$PATH" openssl shasum sha256sum)
+  PATH="$base" command -v openssl >/dev/null 2>&1 \
+    && fail "the curated PATH still resolves openssl"
+
+  # Only sha256sum available: the shasum probe misses and sha256sum supplies it.
+  fb="$root/sha256sum-only"
+  mkdir -p "$fb"
+  if [ -n "$real_sha256sum" ]; then
+    ln -s "$real_sha256sum" "$fb/sha256sum"
+  else
+    printf '#!/bin/sh\nexec %s -a 256\n' "$real_shasum" > "$fb/sha256sum"
+    chmod +x "$fb/sha256sum"
+  fi
+  out=$(PATH="$fb:$base" fm_pending_reply_new_id); rc=$?
+  [ "$rc" -eq 0 ] || fail "the sha256sum-only fallback must not fail, got exit $rc"
+  printf '%s' "$out" | grep -qE '^[0-9a-f]{16}$' \
+    || fail "the sha256sum-only fallback must yield 16 lowercase hex chars, got '$out'"
+
+  # Only shasum available: the helper prefers it over sha256sum.
+  fb="$root/shasum-only"
+  mkdir -p "$fb"
+  if [ -n "$real_shasum" ]; then
+    ln -s "$real_shasum" "$fb/shasum"
+  else
+    printf '#!/bin/sh\nexec %s\n' "$real_sha256sum" > "$fb/shasum"
+    chmod +x "$fb/shasum"
+  fi
+  out=$(PATH="$fb:$base" fm_pending_reply_new_id); rc=$?
+  [ "$rc" -eq 0 ] || fail "the shasum-only fallback must not fail, got exit $rc"
+  printf '%s' "$out" | grep -qE '^[0-9a-f]{16}$' \
+    || fail "the shasum-only fallback must yield 16 lowercase hex chars, got '$out'"
+
+  # Neither tool: no id is produced, and that is a clean empty result rather
+  # than an unbound-variable failure of the unset locals.
+  fb="$root/neither"
+  mkdir -p "$fb"
+  out=$(PATH="$fb:$base" fm_pending_reply_new_id); rc=$?
+  [ "$rc" -eq 0 ] || fail "the no-hasher case must not fail, got exit $rc"
+  [ -z "$out" ] || fail "the no-hasher case must print nothing, got '$out'"
+
+  pass "the correlation id falls back to an available hasher without openssl"
+}
+
 # --- run --------------------------------------------------------------------
 
 test_child_results_are_off_by_default
@@ -2410,6 +2502,7 @@ test_busy_idle_observation_via_backend_abstraction
 test_unknown_backend_state_uses_capture_fallback
 test_kimi_capture_fallback_uses_recorded_harness
 test_tick_skips_terminal_and_reuses_target_observation
+test_tick_checkpoints_once_per_selected_record
 test_tick_leaves_settled_records_alone
 test_correlations_reuse_only_for_matching_open_task
 test_tick_end_to_end_missed_then_escalate
@@ -2431,5 +2524,6 @@ test_missing_child_result_reads_unknown
 test_routine_resolution_appends_no_parent_line
 test_escalation_close_note_carries_child_result
 test_hand_written_reply_and_forged_note_read_unknown
+test_new_id_falls_back_without_openssl
 
 printf 'ok - all pending-reply tests passed\n'
