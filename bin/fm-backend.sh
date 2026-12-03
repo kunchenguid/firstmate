@@ -1488,6 +1488,17 @@ fm_backend_capture() {  # <backend> <target> <lines> [expected-label]
   esac
 }
 
+# Capture for callers that depend on rendered rows, such as agy's pinned
+# footer. Orca's default read is the output stream; use its screen mode here.
+fm_backend_rendered_capture() {  # <backend> <target> <lines> [expected-label]
+  if [ "$1" = orca ]; then
+    fm_backend_source orca || return 1
+    fm_backend_orca_screen_capture "$2"
+  else
+    fm_backend_capture "$@"
+  fi
+}
+
 # fm_backend_visible_capture_supported: whether <backend> can read the visible
 # viewport WITHOUT scrollback. Callers that must not mistake a scrolled-away
 # frame for the live screen ask this first and fail closed on a no.
@@ -1497,8 +1508,8 @@ fm_backend_capture() {  # <backend> <target> <lines> [expected-label]
 # question and the dispatch, so they cannot disagree. cmux answers no
 # pending live verification: its `read-screen` without `--scrollback` plausibly
 # reads only the viewport, but that has not been observed on a real cmux, and
-# the adapter's own capture opts into history with `--scrollback`. orca's
-# `terminal read --limit` is a history read with no viewport mode. rex has no
+# the adapter's own capture opts into history with `--scrollback`. Orca's
+# `terminal read --screen` is used by fm_backend_rendered_capture. rex has no
 # viewport-only read either; its viewport is DERIVED as the last size.rows rows
 # of the styled capture, which always ends with the full screen grid
 # (bin/backends/rex.sh's header owns the derivation and its verified basis).

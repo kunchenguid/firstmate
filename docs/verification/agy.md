@@ -115,6 +115,28 @@ No busy phase without the status row was observed live; every captured mid-turn 
 The signature is hardcoded with no environment override, so a stray variable can never change worker-state classification.
 Herdr's own registry agreed throughout: `agent get` reported `agent_status=working` mid-turn and `idle` after, so on Herdr the native verdict carries busy with no new code.
 
+## Orca startup and busy reads
+
+For agy on Orca, the readiness gate and the busy classifier read the rendered frame.
+Orca's accumulated output stream can omit the pinned footer, and a screen request with `source=screen-unavailable` cannot establish readiness or busy state.
+On 2026-12-02, a live capture comparison on macOS with Orca 1.4.286 and agy 1.5.22 showed `esc to cancel` on the rendered screen during a busy turn and `? for shortcuts` when idle.
+Neither footer was present in the corresponding accumulated output.
+
+```sh
+orca terminal read --terminal "$terminal" --screen --json
+orca terminal read --terminal "$terminal" --limit 2000 --json
+```
+
+The first command returned `result.terminal.source=screen` with the footer in `result.terminal.tail`.
+The second returned `result.terminal.source=stream` with no footer and `truncated=false`.
+The portable regression runs the real `bin/fm-spawn.sh` with a fake Orca CLI and passes the stream to `fm_busy_classify` as the supervisor does.
+It verifies that a footer present only in the rendered frame confirms startup and classifies busy, and that a fallback stream carrying a busy footer is refused by both paths.
+
+```text
+$ bash tests/fm-spawn-orca-worktree.test.sh
+ok - agy on Orca: spawn and busy classification require a rendered screen
+```
+
 ## Interrupt and exit
 
 A single `Escape` sent mid-turn through `herdr pane send-keys` cancelled it and printed this row, with the composer back at idle and no repolluted text:
