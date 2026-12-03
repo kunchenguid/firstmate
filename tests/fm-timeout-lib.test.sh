@@ -583,6 +583,54 @@ test_run_timed_keeps_stdout_and_nonzero_status_when_a_function_shadows_timeout()
   pass "fm_run_timed keeps stdout and nonzero status when a function shadows timeout"
 }
 
+test_run_timed_shell_backends_cancel_with_parent_group() {
+  local mechanism dir runner owner pid status i survivor tool
+  runner=$(type -P timeout || type -P gtimeout || true)
+  for mechanism in bash timeout gtimeout; do
+    dir="$TMP_ROOT/group-cancel-$mechanism"
+    mkdir -p "$dir/bin"
+    if [ "$mechanism" != bash ]; then
+      [ -n "$runner" ] || continue
+      printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$runner" > "$dir/bin/$mechanism"
+      chmod +x "$dir/bin/$mechanism"
+    fi
+    for tool in bash mktemp rm cat sleep; do
+      ln -s "$(command -v "$tool")" "$dir/bin/$tool"
+    done
+    set -m
+    TMPDIR="$dir" PATH="$dir/bin" FM_TIMEOUT_MECHANISM_OVERRIDE="$mechanism" bash -c '
+      . "$1/bin/fm-timeout-lib.sh"
+      [ "$(fm_timeout_mechanism)" = "$3" ] || exit 1
+      result=$(fm_run_timed 30 bash -c "
+        trap \"\" TERM
+        sleep 30 &
+        printf \"%s\\n\" \"\$!\" \"\$\$\" > \"\$1\"
+        wait
+      " _ "$2")
+      printf "%s\n" "$result"
+    ' _ "$ROOT" "$dir/query-pids" "$mechanism" > "$dir/out" 2>&1 &
+    owner=$!
+    set +m
+    wait_for_file "$dir/query-pids"
+    kill -TERM -- "-$owner" 2>/dev/null || true
+    wait "$owner" 2>/dev/null || true
+    survivor=
+    while IFS= read -r pid; do
+      for i in {1..50}; do
+        status=$(ps -o stat= -p "$pid" 2>/dev/null || true)
+        case "$status" in ''|*Z*) break ;; esac
+        sleep 0.02
+      done
+      case "$status" in
+        ''|*Z*) ;;
+        *) kill -KILL "$pid" 2>/dev/null || true; survivor=$pid ;;
+      esac
+    done < "$dir/query-pids"
+    [ -z "$survivor" ] || fail "$mechanism left bounded query process $survivor running after cancellation"
+  done
+  pass "fm_run_timed cancels shell-backed queries when their supervising group stops"
+}
+
 test_run_timed_perl_interrupt_cleanup() {
   local signal target disposition
   for signal in INT HUP TERM timeout; do
@@ -1010,6 +1058,7 @@ test_run_timed_perl_timeout_ignores_wall_clock_changes() {
 }
 
 test_run_timed_perl_interrupt_wins_during_timeout_cleanup
+test_run_timed_shell_backends_cancel_with_parent_group
 test_run_timed_perl_timeout_ignores_wall_clock_changes
 test_run_timed_perl_interrupt_cleanup
 test_run_timed_perl_startup_interrupt_cleanup

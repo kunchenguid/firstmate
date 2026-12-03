@@ -20,7 +20,7 @@ Do not infer this guard's scope, loop safety, or compatibility tradeoffs for tho
 | Which sessions are in scope and what counts as supervision need | [Primary scope](#primary-scope) and [supervision need](#supervision-need) |
 | How the turn-end check and the mid-turn pull warning judge watcher health | [Strict watcher check at the turn boundary](#strict-watcher-check-at-the-turn-boundary) and [pull-warning verdict by supervision model](#pull-warning-verdict-by-supervision-model) |
 | Away and quiet mode | [Away and quiet mode daemon ownership](#away-and-quiet-mode-daemon-ownership) |
-| How long a beacon stays fresh | [Guard grace and the poll cadence](#guard-grace-and-the-poll-cadence) |
+| How long a beacon stays fresh | [Guard grace and the poll cadence](#guard-grace-and-the-poll-cadence) and [Cycle progress keeps the beacon fresh](#cycle-progress-keeps-the-beacon-fresh) |
 | How each harness blocks or follows up | [Harness integrations](#harness-integrations) |
 | Claude's Stop auto-arm cooperation, block budget, and fail-open | [Claude cooperative mode](#claude-cooperative-mode) |
 | Cursor's parked hook | [Cursor park](#cursor-park) |
@@ -38,7 +38,7 @@ The guard acts at that boundary when both of these hold:
 - Work, a process-event source, a registered custom check, or Relay polling needs supervision.
 - No identity-matched watcher has a fresh beacon.
 
-The beacon is `state/.last-watcher-beat`, which `bin/fm-watch.sh` touches at cycle start and at bounded step boundaries, as [Guard grace and the poll cadence](#guard-grace-and-the-poll-cadence) describes.
+See [Cycle progress keeps the beacon fresh](#cycle-progress-keeps-the-beacon-fresh) for how the watcher updates `state/.last-watcher-beat`.
 When the guard acts, the harness integration must do one of two things:
 
 - Block the turn end.
@@ -194,7 +194,7 @@ The guard still requires a fresh beacon, with these results:
 - A daemon that stops restarting its watcher still blocks once the beacon passes grace.
 - A home with no daemon and no watcher blocks exactly as it did before.
 
-That beacon check uses the poll-derived grace described below rather than the flat `FM_GUARD_GRACE` default.
+That beacon check uses the shared beacon grace described below, which grows with a long poll cadence rather than staying a fixed default.
 It uses that grace because the daemon starts a fresh one-shot watcher only after it finishes handling the previous wake.
 That handling can legitimately outrun a fixed 300-second window under load (a slow registered check, a busy supervisor pane) with the daemon perfectly healthy throughout.
 
@@ -203,7 +203,7 @@ With `state/.afk` absent the daemon lock proves nothing and the strict watcher p
 ### State directory, grace, and missing input
 
 - `FM_STATE_OVERRIDE` wins over `FM_HOME/state`, and `FM_HOME` wins over repository-root `state/`.
-- `FM_GUARD_GRACE` controls beacon freshness and defaults to 300 seconds.
+- `FM_GUARD_GRACE` controls beacon freshness and defaults to the poll-derived grace described under [Guard grace and the poll cadence](#guard-grace-and-the-poll-cadence).
 - If `jq` is missing or hook stdin is empty, the guard exits 0 because it cannot safely read loop-guard fields.
 
 ### Guard grace and the poll cadence
@@ -211,27 +211,19 @@ With `state/.afk` absent the daemon lock proves nothing and the strict watcher p
 `bin/fm-watch.sh` touches `state/.last-watcher-beat` at the top of every cycle.
 It touches again at step boundaries through `watcher_checkpoint`: between the items of each per-item step, after the process-event reconcile, and before the terminal wait (`event_wait_or_sleep`).
 The per-item steps are the pane check of each window, each registered state check, each remote secondmate probe, and each pending-reply record.
-A checkpoint touches at most once per `FM_WATCHER_CHECKPOINT_SECS` (default 30), so a cycle shorter than that touches the beacon once, at its top.
-The beacon therefore ages with the longest single step the watcher is inside, plus that interval and the poll wait, and not with the whole cycle.
-A cycle grows with the fleet (workers, registered process-event sources, remote secondmates), so a busy home can legitimately spend longer than the grace in one cycle while every step still returns.
-A watcher stuck inside one step reaches no checkpoint, so its beacon still goes stale, the guard still reports it, and the re-arm still evicts it past `FM_WATCHER_STALL_BOUND`.
-A step with no bound of its own, such as an SSH call to an unreachable host, can still outlast the grace; `bin/fm-on.sh` bounds its own connection setup.
+A checkpoint touches at most once per `FM_WATCHER_CHECKPOINT_SECS` (default 30), so a cycle shorter than that checkpoints only at its top.
+Some managed reads and display sweeps also [report child progress](#cycle-progress-keeps-the-beacon-fresh).
 
 A fixed 300-second grace default stops correctly bounding staleness once a home's `FM_POLL` reaches or exceeds it.
 A perfectly healthy watcher mid-wait would then read stale at the edge of every full poll cycle by definition.
 That is exactly what a long-poll home (`FM_POLL=300`) hit against the Claude Stop-hook auto-arm (`bin/fm-claude-stop-autoarm.sh`).
 
-Two readers derive their default grace from the configured poll instead of a bare constant:
-
-- That hook.
-- `bin/fm-watch.sh`'s own pre-acquisition staleness check (the "lock held by live pid but heartbeat is stale" refusal).
-
-Both use `max(300, FM_POLL + 60)`.
-The default never drops below the historical 300-second floor for the common short-poll case, but grows with the poll cadence once that cadence would otherwise outrun it.
-`fm_poll_derived_grace` in `bin/fm-wake-lib.sh` is the single owner of that formula.
+`fm_beacon_grace` in `bin/fm-wake-lib.sh` reads `FM_GUARD_GRACE` from the effective [home settings](configuration.md#relay-env) in an isolated shell.
+When unset or empty, `fm_poll_derived_grace` rounds `FM_POLL` up to a whole second, adds 60 seconds, and applies a minimum of 300 seconds.
+The watcher's pre-acquisition staleness check uses the same default and gives `FM_WATCHER_STALE_GRACE` precedence over `FM_GUARD_GRACE`.
 
 That refusal has a ceiling.
-Once the live holder's beacon is stale past `FM_WATCHER_STALL_BOUND` (default three times the grace), the re-arm takes these steps:
+Once the live holder's beacon age reaches `FM_WATCHER_STALL_BOUND` (default three times the watcher's staleness threshold), the re-arm takes these steps:
 
 1. It re-verifies the holder against the lock's recorded identity.
 2. It retires the holder with TERM.
@@ -244,18 +236,26 @@ At the bound the arm reports a typed stalled-holder failure so its owner's retry
 `fm_watcher_stall_bound` in `bin/fm-wake-lib.sh` owns the shared derivation; `bin/fm-watch-arm.sh`'s header owns the exact attached-arm close behavior.
 
 The auto-arm hook additionally exports its resolved `FM_GUARD_GRACE` when it forks `bin/fm-watch-arm.sh`.
-The arm wrapper and the watcher it may start then judge staleness with the exact same value the hook just judged it with, whether that value came from an operator override or the poll-derived default.
+The arm and any watcher it starts use the exported value as input when they load the home settings.
 
-`bin/fm-turnend-guard.sh`'s daemon-ownership branch (`fm_afk_daemon_owns_supervision`, above, covering both away and quiet mode) also derives its beacon grace from `fm_poll_derived_grace` rather than falling back to the bare 300-second default.
-The reason is the same.
-The daemon's watcher-restart cadence there is not a fixed poll loop, so a flat grace misreads a daemon that is genuinely still cycling as down.
+### Cycle progress keeps the beacon fresh
 
-Every other direct `FM_GUARD_GRACE` reader still falls back to the bare 300-second default unless `FM_GUARD_GRACE` is set explicitly in the environment.
-Those readers are:
+Only the process that owns the watcher lock refreshes `state/.last-watcher-beat`.
+`fm_watch_beacon_progress` in `bin/fm-wake-lib.sh` requires the watcher's exported beacon path and PID, and uses the executing Bash PID and subshell depth to distinguish the owner from its descendants.
+The owner can refresh the beacon directly during the heartbeat scan.
+Descendants using the helper can only report progress to `state/.last-watcher-progress`.
 
-- `bin/fm-guard.sh`.
-- The strict-watcher checks in `bin/fm-turnend-guard.sh` and its harness-specific wrappers.
-- `bin/fm-wake-lib.sh`.
+The watcher runs Rex and Herdr display sweeps, signal scans, and pause classification reads in managed child groups.
+While waiting for these groups, `watcher_wait_child_progress` refreshes the beacon when it observes a changed progress marker, independently of the `FM_WATCHER_CHECKPOINT_SECS` cadence.
+Pane captures and backend event waits use direct waits.
+A failed signal scan or pause read stops the watcher with a diagnostic so an unusable read cannot be mistaken for an empty scan or a classification result.
+See [Grace, beacon, and stop signals](watcher-continuity.md#grace-beacon-and-stop-signals) for cleanup of managed children.
+
+A frozen watcher cannot relay progress, so its beacon ages even if a child keeps working.
+A long sweep can stay fresh by reporting progress between items, while any single item that runs longer than the grace without a refresh can still make the beacon stale.
+
+The watcher removes any predecessor's `state/.watch-cycle` marker when it claims the lock and attempts to rewrite it at the start of every cycle.
+To observe completion of a full poll, wait for that marker to advance to the next cycle boundary, as `wait_poll_cycle` does in the watch-triage fixtures.
 
 ## Harness integrations
 
@@ -615,7 +615,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Positive recovery reset.
 - Generation and legacy claim cases that must block or clear instead of allowing a blind stop.
 - Away-mode daemon ownership between watcher cycles and over a watcher lock left behind by an exited watcher, plus its dead, pid-reused, absent, stale-beacon, and away-mode-off negatives.
-- The away-mode beacon's poll-derived grace widening for a live daemon still mid-cycle and its bound against a dead daemon, a beacon older than that wider grace, and FM_POLL's inapplicability with away mode off.
+- The poll-derived grace allowing a live daemon to finish a long cycle, and the guard still blocking when the daemon is dead or the beacon exceeds that grace.
 - Pi logical-run latching.
 - Missing-`jq` behavior.
 - All five primary registrations.
@@ -634,6 +634,21 @@ It proves that a live foreign owner still prevents arming while repeated non-own
 - The extension model's live-watcher path, ownership-qualified fresh hand-off, held-lock failures, independently broken ownership signals, stale-beacon alarm, queued-wake warning, and Pi and pi-signed harness routing.
 
 It also covers true-reason banner wording and reason-keyed episode dedup surviving a beacon mtime change.
+
+`tests/fm-watch-beacon-progress.test.sh` covers the beacon's liveness contract over real processes:
+
+- A progress refresh that keeps the beacon fresh from inside a cycle's sweeps, throttles tight loops on a fixed interval, and reaches the shared per-crew classification boundary.
+- A long signal scan keeping a running watcher's beacon fresh through `watcher_wait_child_progress`, while the same scan under a frozen parent refreshes nothing.
+- A failed signal-scan capture stopping the watcher with a diagnostic.
+- That refresh staying inert outside a watcher, so no library invents liveness evidence, and a child sweep reaching only the separate progress marker.
+- A watcher frozen with `SIGSTOP` during a real Rex display sweep still aging its beacon and tripping the guard while that child keeps working.
+- The shared derived grace, its 300-second floor, and an explicit `FM_GUARD_GRACE` winning over it.
+- A home's `config/watch.env` cadence and explicit grace governing readers that never sourced it, Relay precedence over that cadence, and the readers' own environments staying untouched.
+- Standalone supervision predicates deriving the grace with no sourcing caller.
+- A directly launched watcher loading the home's settings.
+- A live watcher working through a check sweep longer than the grace keeping its beacon fresh, raising no watcher-down banner, and accepting a successor arm instead of being refused or replaced.
+- A genuinely stalled live holder still raising the banner with the explicit grace named in it, staying attached inside an explicit `FM_WATCHER_STALL_BOUND`, and still being evicted and replaced past a tighter one.
+- An explicit `FM_HEARTBEAT` cadence still governing the heartbeat next to the progress refresh.
 
 `tests/fm-cursor-primary.test.sh` covers the Cursor park end to end over real processes with no harness installed:
 

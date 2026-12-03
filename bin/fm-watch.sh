@@ -211,12 +211,12 @@
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock. A live holder whose beacon is stale
-# past the grace (FM_WATCHER_STALE_GRACE, default max(300, FM_POLL+60)) is
-# refused with "lock held by live pid ... but heartbeat is stale"; one stale past
-# the hard bound FM_WATCHER_STALL_BOUND (default 3x that grace) is instead
+# past the grace is refused with "lock held by live pid ... but heartbeat is
+# stale"; one at or past the hard bound FM_WATCHER_STALL_BOUND is instead
 # evicted with TERM after its recorded identity is re-verified, and this arm
 # starts in its place, printing "watcher: replaced stalled pid <N> (...)". A
 # holder that survives TERM keeps the refusal and the nonzero exit.
+# Grace and stall-bound settings: docs/turnend-guard.md "Guard grace and the poll cadence".
 # Once per poll the watcher also checks that its home (when it existed at
 # start), its state directory, and its own bin directory still exist; when one
 # is gone it logs "watcher: exiting - <what> no longer exists: <path>" to stderr
@@ -230,6 +230,9 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+fm_watch_settings_load
 PR_DEGRADED_WATCH_ENABLED=0
 [ ! -e "$CONFIG/pr-degraded-watch" ] || PR_DEGRADED_WATCH_ENABLED=1
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
@@ -349,9 +352,8 @@ fi
 # turn-ended signature, annotation staleness checks, and guarded bookkeeping writes.
 
 POLL=${FM_POLL:-15}                   # seconds between cycles
-# Beacon checkpoint cadence and grace rationale: docs/turnend-guard.md
-# "Guard grace and the poll cadence". Recompute the library default now that
-# the configured POLL is known.
+# See docs/turnend-guard.md "Guard grace and the poll cadence" for the grace
+# rationale and "Cycle progress keeps the beacon fresh" for child reporting.
 WATCHER_STALE_GRACE=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-$(fm_poll_derived_grace "$POLL")}}
 # Hard bound on a live holder's beacon age. Under it a re-arm refuses and asks
 # for inspection (the grace above); at or past it the re-arm evicts the holder
@@ -368,9 +370,8 @@ watcher_beat_touch() {
   touch "$STATE/.last-watcher-beat"
   WATCHER_BEAT_AT=$SECONDS
 }
-# Called synchronously at step boundaries: a stuck step cannot refresh liveness.
-# Short cycles keep their cycle-top-only beacon writes. A command substitution
-# may touch without updating the parent's clock, causing one harmless extra touch.
+# This clock tracks synchronous checkpoints. Child progress refreshes leave it
+# unchanged so they cannot postpone the next checkpoint.
 watcher_checkpoint() {
   [ $((SECONDS - WATCHER_BEAT_AT)) -ge "$WATCHER_CHECKPOINT_SECS" ] || return 0
   watcher_beat_touch
@@ -3346,6 +3347,7 @@ scan_signals() {
   # status_scan_parent_channel_exclude (fm-classify-lib.sh).
   exclude=$(status_scan_parent_channel_exclude "$STATE")
   for f in "$STATE"/*.status "$STATE"/*.turn-ended; do
+    fm_watch_beacon_progress
     [ "$f" = "$exclude" ] && continue
     if [ ! -e "$f" ]; then
       case "$f" in *.status) [ -L "$f" ] || continue ;; *) continue ;; esac
@@ -3357,7 +3359,7 @@ scan_signals() {
       *.status) fm_wake_signal_seen_current "$STATE" "$f" "$sig" && continue ;;
       *) { [ "$sig" = "$(<"$sf")" ]; } 2>/dev/null && continue ;;
     esac
-    printf '%s\t%s\t%s\n' "$sf" "$sig" "$f"
+    printf '%s\t%s\t%s\n' "$sf" "$sig" "$f" || return 2
   done
   return 0
 }
@@ -3499,27 +3501,36 @@ watcher_stop_signals() {
   trap 'exit 1' INT
 }
 
-run_check_capture() {
-  local pgid rc=0
-  fm_check_output_cleanup
-  FM_CHECK_RESULT=
-  FM_CHECK_CUT=
-  FM_CHECK_OUTPUT=$(mktemp "$STATE/.fm-check-output.XXXXXX") || return 1
-  chmod 0600 "$FM_CHECK_OUTPUT" || { fm_check_output_cleanup; return 1; }
+watcher_start_managed() {
+  local pgid
   FM_CHECK_SIGNAL_PENDING=
   # Defer stop signals only until the check's process group is recorded for
   # watcher_cleanup. Keep command substitutions out of this window: bash 5.2
   # can drop a trap that is pending when one is parsed (watcher_stop_signals).
   trap 'FM_CHECK_SIGNAL_PENDING=1' HUP INT TERM
+  # The group's stderr is redirected before the fork: bash 3.2 on macOS can
+  # print a harmless "child setpgid ... Operation not permitted" race from the
+  # child before the command's own redirections apply.
   set -m
-  ( FM_CHECK_OWNED_GROUP=1 run_check_process "$@" ) > "$FM_CHECK_OUTPUT" 2>/dev/null &
+  { "$@" 2>&3 3>&- & } 3>&2 2>/dev/null
   FM_ACTIVE_CHECK_PID=$!
   FM_ACTIVE_CHECK_PGID=$FM_ACTIVE_CHECK_PID
   set +m
   watcher_stop_signals
   [ -z "$FM_CHECK_SIGNAL_PENDING" ] || exit 1
-  pgid=$(ps -o pgid= -p "$FM_ACTIVE_CHECK_PID" 2>/dev/null | tr -d '[:space:]')
-  if [ -n "$pgid" ] && [ "$pgid" != "$FM_ACTIVE_CHECK_PGID" ]; then
+  pgid=$(ps -o pgid= -p "$FM_ACTIVE_CHECK_PID" 2>/dev/null)
+  pgid=${pgid//[[:space:]]/}
+  [ -z "$pgid" ] || [ "$pgid" = "$FM_ACTIVE_CHECK_PGID" ]
+}
+
+run_check_capture() {
+  local rc=0
+  fm_check_output_cleanup
+  FM_CHECK_RESULT=
+  FM_CHECK_CUT=
+  FM_CHECK_OUTPUT=$(mktemp "$STATE/.fm-check-output.XXXXXX") || return 1
+  chmod 0600 "$FM_CHECK_OUTPUT" || { fm_check_output_cleanup; return 1; }
+  if ! FM_CHECK_OWNED_GROUP=1 watcher_start_managed run_check_process "$@" > "$FM_CHECK_OUTPUT" 2>/dev/null; then
     fm_active_check_stop || true
     fm_check_output_cleanup
     return 1
@@ -3544,51 +3555,100 @@ fm_capture_output_cleanup() {
   FM_CAPTURE_OUTPUT=
 }
 
-# watcher_waited: <command...> into WATCHER_CAPTURE with its exit status. The
+# watcher_waited: [--progress] <command...> into WATCHER_CAPTURE with its exit status. The
 # command runs as a waited background process group rather than inside $(...),
-# so a stop is not held for a blocked read (watcher_stop_signals): pane reads
-# (watcher_capture) and the event wait that spans a whole POLL
-# (event_wait_or_sleep) both run here. The group is recorded like a check's, so
-# watcher_cleanup stops one still in flight. Its own setup failures return 2,
-# which the event wait reads as an unusable event path (sleep the budget).
-watcher_waited() {  # <command...>
-  local rc pgid
+# so a stop is not held for a blocked read (watcher_stop_signals) and
+# --progress relays child progress into a beacon refresh. Pane reads
+# (watcher_capture), the event wait that spans
+# a whole POLL (event_wait_or_sleep), and the per-signal and pause-classification
+# reads that shell out per record all run here. The group is recorded like a
+# check's, so watcher_cleanup stops one still in flight. Its own setup failures
+# return 2, which the event wait reads as an unusable event path (sleep the
+# budget).
+watcher_waited() {  # [--progress] <command...>
+  local rc=0 progress=0 last_seen=
+  if [ "$1" = --progress ]; then
+    shift
+    progress=1
+    last_seen=$(fm_path_mtime "$PROGRESS_MARKER" 2>/dev/null) || last_seen=
+  fi
   fm_capture_output_cleanup
   WATCHER_CAPTURE=
   FM_CAPTURE_OUTPUT=$(mktemp "$STATE/.fm-capture-output.XXXXXX") || return 2
-  FM_CHECK_SIGNAL_PENDING=
-  trap 'FM_CHECK_SIGNAL_PENDING=1' HUP INT TERM
-  # The group's stderr is redirected before the fork: bash 3.2 on macOS can
-  # print a harmless "child setpgid ... Operation not permitted" race from the
-  # child before the command's own redirections apply.
-  set -m
-  { "$@" < /dev/null > "$FM_CAPTURE_OUTPUT" & } 2>/dev/null
-  FM_ACTIVE_CHECK_PID=$!
-  FM_ACTIVE_CHECK_PGID=$FM_ACTIVE_CHECK_PID
-  set +m
-  watcher_stop_signals
-  [ -z "$FM_CHECK_SIGNAL_PENDING" ] || exit 1
-  # Builtin whitespace strip and file read: the same answers as `| tr` and cat
-  # without two more program starts on every pane read.
-  pgid=$(ps -o pgid= -p "$FM_ACTIVE_CHECK_PID" 2>/dev/null)
-  pgid=${pgid//[[:space:]]/}
-  if [ -n "$pgid" ] && [ "$pgid" != "$FM_ACTIVE_CHECK_PGID" ]; then
+  if ! watcher_start_managed "$@" < /dev/null > "$FM_CAPTURE_OUTPUT" 2>/dev/null; then
     fm_active_check_stop || true
     fm_capture_output_cleanup
     return 2
   fi
-  wait "$FM_ACTIVE_CHECK_PID"
-  rc=$?
+  if [ "$progress" -eq 1 ]; then
+    watcher_wait_child_progress "$FM_ACTIVE_CHECK_PID" "$last_seen" || rc=$?
+  else
+    wait "$FM_ACTIVE_CHECK_PID" || rc=$?
+  fi
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
-  { WATCHER_CAPTURE=$(< "$FM_CAPTURE_OUTPUT"); } 2>/dev/null || WATCHER_CAPTURE=
+  if ! { WATCHER_CAPTURE=$(< "$FM_CAPTURE_OUTPUT"); } 2>/dev/null; then
+    WATCHER_CAPTURE=
+    rc=2
+  fi
   fm_capture_output_cleanup
   return "$rc"
+}
+
+watcher_required_read() {
+  watcher_waited --progress "$@" && return 0
+  printf 'watcher: FAILED - %s did not produce a usable result in %s\n' "$1" "$STATE"
+  exit 1
 }
 
 # watcher_capture: fm_backend_capture through watcher_waited.
 watcher_capture() {  # <backend> <target> <lines> [expected-label]
   watcher_waited fm_backend_capture "$@"
+}
+
+# watcher_wait_child_progress <pid> <previous-marker-mtime>
+# Wait for a child sweep process while advancing the watcher liveness beacon
+# ($BEAT) as the child reports progress. Child subprocesses update
+# $PROGRESS_MARKER instead of touching $BEAT directly, so a frozen watcher parent
+# (e.g. SIGSTOP) cannot execute this loop and stops refreshing $BEAT.
+watcher_wait_child_progress() {
+  local pid=$1 last_seen=$2 current stat_second=-1
+  while kill -0 "$pid" 2>/dev/null; do
+    # The marker's writer is throttled to one touch per $SECONDS tick and its
+    # mtime is read at one-second granularity, so a second stat inside the same
+    # tick can only ever return the value just seen; gating on $SECONDS (a
+    # builtin, no fork) drops the per-poll stat to the rate the marker can
+    # actually change while the sleep keeps exit detection at 0.2s.
+    if [ -e "$PROGRESS_MARKER" ] && [ "$SECONDS" -ne "$stat_second" ]; then
+      stat_second=$SECONDS
+      current=$(fm_path_mtime "$PROGRESS_MARKER" 2>/dev/null) || current=
+      if [ -n "$current" ] && [ "$current" != "$last_seen" ]; then
+        last_seen=$current
+        fm_watch_beacon_tick "$BEAT"
+      fi
+    fi
+    sleep 0.2 2>/dev/null || sleep 1
+  done
+  wait "$pid" 2>/dev/null
+}
+
+# watcher_display_sync <helper>
+# Run one opt-in display sweep (Herdr project groups, Rex marks) as a managed
+# child: the helper leads a process group recorded in
+# FM_ACTIVE_CHECK_PID/FM_ACTIVE_CHECK_PGID, so a stop runs watcher_cleanup's
+# fm_active_check_stop on that whole group before the singleton lock is released.
+# Its progress-marker updates are what watcher_wait_child_progress propagates to
+# the liveness beacon, so the sweep stays observable without touching it.
+watcher_display_sync() {
+  local last_seen
+  last_seen=$(fm_path_mtime "$PROGRESS_MARKER" 2>/dev/null) || last_seen=
+  if ! FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG watcher_start_managed "$@" sync; then
+    fm_active_check_stop || exit 1
+    return 1
+  fi
+  watcher_wait_child_progress "$FM_ACTIVE_CHECK_PID" "$last_seen" || true
+  FM_ACTIVE_CHECK_PID=
+  fm_active_check_stop || exit 1
 }
 
 # The event wait's scratch directory, given to it as TMPDIR. A stop kills the
@@ -3689,6 +3749,9 @@ heartbeat_scan_finds_actionable() {
   exclude=$(status_scan_parent_channel_exclude "$STATE")
   FM_HEARTBEAT_SURFACE_ENDPOINTS=''
   for f in "$STATE"/*.status; do
+    # The heartbeat runs on its own FM_HEARTBEAT cadence and walks every status
+    # log, so it is one of the sweeps that must keep the beacon fresh.
+    fm_watch_beacon_progress
     [ -e "$f" ] || [ -L "$f" ] || continue
     [ "$f" = "$exclude" ] && continue
     task=$(basename "$f"); task="${task%.status}"
@@ -3850,6 +3913,21 @@ evict_stalled_holder() {
 EVICTED_PID=
 EVICTED_BEAT_AGE=
 BEAT="$STATE/.last-watcher-beat"
+# Cycle-boundary observers use CYCLE_MARK. See docs/turnend-guard.md
+# "Cycle progress keeps the beacon fresh".
+CYCLE_MARK="$STATE/.watch-cycle"
+# Child sweep progress marker: child processes and command-substitution
+# subshells update this rather than BEAT directly, and the parent relays it
+# through watcher_wait_child_progress, so a frozen watcher parent (e.g. SIGSTOP)
+# stops refreshing the beacon regardless of descendant activity.
+PROGRESS_MARKER="$STATE/.last-watcher-progress"
+# Sweeps inside a cycle refresh this same beacon between units
+# (fm_watch_beacon_progress); exporting it is what tells those libraries a live
+# watcher owns them, so the same code stays inert in a one-shot command.
+FM_WATCH_BEACON_PATH=$BEAT
+FM_WATCH_PROGRESS_PATH=$PROGRESS_MARKER
+FM_WATCHER_PID=$$
+export FM_WATCH_BEACON_PATH FM_WATCH_PROGRESS_PATH FM_WATCHER_PID
 while ! fm_lock_try_acquire "$WATCH_LOCK" "$STARTUP_LOCK_BOUND"; do
   if [ -n "${FM_LOCK_HELD_PATH:-}" ]; then
     # The reclaim helper releases its steal and marker locks on publish
@@ -3892,7 +3970,7 @@ while ! fm_lock_try_acquire "$WATCH_LOCK" "$STARTUP_LOCK_BOUND"; do
   fi
   exit 0
 done
-rm -f "$BEAT"
+rm -f "$BEAT" "$CYCLE_MARK"
 if [ -n "$EVICTED_PID" ]; then
   echo "watcher: replaced stalled pid $EVICTED_PID (beacon ${EVICTED_BEAT_AGE}s past hard bound ${WATCHER_STALL_BOUND}s)"
 fi
@@ -4218,6 +4296,7 @@ while :; do
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   watcher_beat_touch
+  : > "$CYCLE_MARK" 2>/dev/null || true
 
   # Snapshot the window->meta index once per cycle (bin/fm-backend.sh) so the
   # many per-window lookups below stop rescanning every meta file each time.
@@ -4228,14 +4307,16 @@ while :; do
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" capture || true
   # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups"):
   # display-only tags and agents view, never a wake. Off costs one file test.
-  [ ! -e "$CONFIG/herdr-project-groups" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync || true
+  if [ -e "$CONFIG/herdr-project-groups" ]; then
+    watcher_display_sync "$SCRIPT_DIR/fm-herdr-groups.sh"
+  fi
   # Opt-in Rex attention marks, validation progress, and tint (docs/rex-backend.md
   # "Attention marks"): display and desktop notification only, never a wake.
   # Off (no config file and no cached record) costs two file tests and a glob.
   if [ -e "$CONFIG/rex-status-marks" ] || [ -e "$CONFIG/rex-tint" ] \
     || compgen -G "$STATE/.rex-mark-*" >/dev/null || compgen -G "$STATE/.rex-progress-*" >/dev/null \
     || compgen -G "$STATE/.rex-tint-*" >/dev/null; then
-    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-rex-marks.sh" sync >/dev/null 2>&1 || true
+    watcher_display_sync "$SCRIPT_DIR/fm-rex-marks.sh" >/dev/null 2>&1
   fi
 
   if [ "$(age_of "$STATE/home-summary.json")" -ge "$HOME_SUMMARY_INTERVAL" ]; then
@@ -4568,11 +4649,13 @@ EOF
   # costs a full firstmate turn each. The re-scan also picks up a newer
   # signature for an already-pending file (last write wins below).
   reconcile_overdue_pauses
-  pending=$(scan_signals)
+  watcher_required_read scan_signals
+  pending=$WATCHER_CAPTURE
   if [ -n "$pending" ]; then
     sleep "$SIGNAL_GRACE"
     reconcile_overdue_pauses
-    pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
+    watcher_required_read scan_signals
+    pending=$(printf '%s\n%s' "$pending" "$WATCHER_CAPTURE")
     # The final coalesced signal set is the watcher-carried status-change
     # trigger for this home's published summary. Start it before either
     # surfacing or absorbing the signal, but never wait on it: see
@@ -4743,7 +4826,8 @@ EOF
         # The pane is idle/stale at hash $h. Triage decides whether this wakes
         # firstmate. Detection itself is unchanged from above.
         if [ "$kind" = secondmate ]; then
-          case "$(pause_state_class "$w" "$task")" in
+          watcher_required_read pause_state_class "$w" "$task"
+          case "$WATCHER_CAPTURE" in
             paused) handle_paused_stale "$w" "$task" "$h" ;;
             *)      clear_pause_tracking "$key" ;;
           esac
@@ -4855,7 +4939,8 @@ EOF
           #     wait out the timer.
           if [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
             task=$(window_to_task "$w" "$STATE")
-            case "$(pause_state_class "$w" "$task")" in
+            watcher_required_read pause_state_class "$w" "$task"
+            case "$WATCHER_CAPTURE" in
               working)
                 clear_pause_tracking "$key"
                 printf '%s' "$h" > "$sf"
@@ -4875,7 +4960,8 @@ EOF
           else
             task=$(window_to_task "$w" "$STATE")
             if [ -e "$pf" ] || status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")"; then
-              case "$(pause_state_class "$w" "$task")" in
+              watcher_required_read pause_state_class "$w" "$task"
+              case "$WATCHER_CAPTURE" in
                 paused)  handle_paused_stale "$w" "$task" "$h" ;;
                 working) clear_pause_state "$key"
                          printf '%s' "$h" > "$sf"
@@ -4926,7 +5012,8 @@ EOF
       fi
       task=$(window_to_task "$w" "$STATE")
       if ! afk_present && status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")" && [ "$busy_now" -ne 0 ]; then
-        case "$(pause_state_class "$w" "$task")" in
+        watcher_required_read pause_state_class "$w" "$task"
+        case "$WATCHER_CAPTURE" in
           paused) handle_paused_stale "$w" "$task" "$h" ;;
           # Inconclusive, but the declared wait itself still stands, so only the
           # per-hash bookkeeping resets. The re-surface throttle bounds the

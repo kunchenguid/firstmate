@@ -18,23 +18,69 @@
 #
 # Bounded call to an arbitrary command in dir $1, timeout $2 seconds, and its
 # `no-mistakes "$@"` specialization. The bounded
-# form preserves stdout, stderr, and exit status; the checked form discards
+# form preserves stdout, stderr, and command exit status; the checked form discards
 # stderr, while fm_nm_run keeps the fail-open query contract for read-only callers.
 # The no-mistakes forms route host reads through the opt-in home resolver below.
-fm_nm_bounded() {  # <dir> <timeout_secs> <command> <args...>
-  local dir=$1 timeout_secs=$2 have_timeout=none
+# The wrapper starts a separate process group for each query. On HUP/INT/TERM
+# it exits through the same cleanup that kills the query group and waits for
+# its runner. A query deadline returns 124 and cleanup targets that query's
+# group, leaving the supervising sweep free to continue.
+# Distinguish a deadline's forced kill from a command that actually returns 137
+# so status readers can tell an unanswered query from a command failure.
+fm_nm_bounded() (  # <dir> <timeout_secs> <command> <args...>
+  local dir=$1 timeout_secs=$2 have_timeout=none runner='' pending=0 rc=0 status_file=''
   shift 2
   if command -v timeout >/dev/null 2>&1; then have_timeout=timeout
   elif command -v gtimeout >/dev/null 2>&1; then have_timeout=gtimeout
   elif command -v perl >/dev/null 2>&1; then have_timeout=perl
   fi
-  case "$have_timeout" in
-    timeout)  ( cd "$dir" && timeout "$timeout_secs" "$@" ) ;;
-    gtimeout) ( cd "$dir" && gtimeout "$timeout_secs" "$@" ) ;;
-    perl)     ( cd "$dir" && perl -e 'my $t = shift; my $pid = fork; die "fork failed" unless defined $pid; if (!$pid) { setpgrp(0, 0); exec @ARGV } local $SIG{ALRM} = sub { kill "TERM", -$pid; select undef, undef, undef, 0.2; kill "KILL", -$pid; exit 124 }; alarm $t; waitpid $pid, 0; exit($? >> 8)' "$timeout_secs" "$@" ) ;;
-    *)        return 1 ;;
-  esac
-}
+  [ "$have_timeout" != none ] || return 1
+  cd "$dir" || return 1
+  trap 'pending=129' HUP
+  trap 'pending=130' INT
+  trap 'pending=143' TERM
+  trap '
+    if [ -n "$runner" ]; then
+      kill -KILL -- "-$runner" 2>/dev/null || true
+      wait "$runner" 2>/dev/null || true
+    fi
+    [ -z "$status_file" ] || rm -f -- "$status_file"
+  ' EXIT
+  if [ "$have_timeout" != perl ]; then
+    status_file=$(mktemp "${TMPDIR:-/tmp}/fm-nm-query.XXXXXX") || exit 1
+  fi
+  [ "$pending" -eq 0 ] || exit "$pending"
+  set -m
+  (
+    set +m
+    case "$have_timeout" in
+      timeout|gtimeout)
+        # shellcheck disable=SC2016 # Positional parameters expand in the child shell.
+        exec "$have_timeout" -k 1 "$timeout_secs" bash -c '
+          status_file=$1
+          shift
+          trap : TERM
+          command_rc=0
+          "$@" || command_rc=$?
+          [ "$command_rc" -ne 137 ] || printf "%s\n" "$command_rc" > "$status_file"
+          exit "$command_rc"
+        ' _ "$status_file" "$@"
+        ;;
+      perl) exec perl -e 'my $t = shift; my $pid = fork; die "fork failed" unless defined $pid; if (!$pid) { exec @ARGV } local $SIG{ALRM} = sub { kill "KILL", $pid; waitpid $pid, 0; exit 124 }; alarm $t; waitpid $pid, 0; exit(($? & 127) ? 128 + ($? & 127) : $? >> 8)' "$timeout_secs" "$@" ;;
+    esac
+  ) <&0 &
+  runner=$!
+  set +m
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  [ "$pending" -eq 0 ] || exit "$pending"
+  wait "$runner" 2>/dev/null || rc=$?
+  if [ "$rc" -eq 137 ] && [ -n "$status_file" ] && [ ! -s "$status_file" ]; then
+    rc=124
+  fi
+  exit "$rc"
+)
 
 # Opt-in no-mistakes home resolver for sites that run one no-mistakes daemon
 # per isolated workspace, each against its own NM_HOME. The home cannot be

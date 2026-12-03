@@ -188,8 +188,23 @@ fm_path_age() {
   echo $(( now - m ))
 }
 
+# fm_watch_settings_load
+# The one settings-load boundary every watcher launch and every grace reader
+# uses: the home's config/watch.env, then config/x-mode.env so Relay's generated
+# cadence stays authoritative, under FM_CONFIG_OVERRIDE when supplied. Called
+# from a subshell, it applies a home's tuning without inheriting it into the
+# caller's own environment.
+fm_watch_settings_load() {
+  local config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+  # shellcheck source=/dev/null
+  [ ! -f "$config/watch.env" ] || . "$config/watch.env" >/dev/null
+  # shellcheck source=/dev/null
+  [ ! -f "$config/x-mode.env" ] || . "$config/x-mode.env" >/dev/null
+  return 0
+}
+
 # fm_poll_derived_grace [poll-seconds]
-# Default guard-grace derivation: max(300, poll + 60). A watcher touches its
+# Default guard-grace derivation: max(300, ceil(poll) + 60). A watcher touches its
 # liveness beacon at least once per poll cycle, with optional mid-cycle
 # checkpoints, so a fixed 300s grace stops correctly bounding staleness once the
 # poll cadence reaches or exceeds it; growing the default with the cadence while
@@ -201,9 +216,14 @@ fm_path_age() {
 # docs/turnend-guard.md "Guard grace and the poll cadence" is the single owner
 # of the rationale; every FM_GUARD_GRACE default should derive from this.
 fm_poll_derived_grace() {
-  local poll=${1:-${FM_POLL:-15}} margin=60 derived
-  case "$poll" in ''|*[!0-9]*) poll=15 ;; esac
-  derived=$((poll + margin))
+  local poll=${1:-${FM_POLL:-15}} whole fraction=0 derived
+  if [[ ! $poll =~ ^[+]?([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
+    poll=15
+  fi
+  poll=${poll#+}
+  whole=${poll%%.*}
+  [[ $poll == *.* && ${poll#*.} == *[1-9]* ]] && fraction=1
+  derived=$((10#${whole:-0} + fraction + 60))
   [ "$derived" -ge 300 ] || derived=300
   printf '%s\n' "$derived"
 }
@@ -214,10 +234,69 @@ fm_poll_derived_grace() {
 # FM_GUARD_GRACE, else fm_poll_derived_grace). Under it a live holder with a
 # stale beacon is a slow cycle; at or past it bin/fm-watch.sh evicts that holder
 # and bin/fm-watch-arm.sh stops following it, so both read this one definition.
-fm_watcher_stall_bound() {
-  local poll=${1:-${FM_POLL:-15}} grace
-  grace=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-$(fm_poll_derived_grace "$poll")}}
-  printf '%s\n' "${FM_WATCHER_STALL_BOUND:-$((grace * 3))}"
+fm_watcher_stall_bound() (
+  local poll=${1:-} grace
+  fm_watch_settings_load
+  if [ -n "${FM_WATCHER_STALL_BOUND:-}" ]; then
+    printf '%s\n' "$FM_WATCHER_STALL_BOUND"
+    return
+  fi
+  grace=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-}}
+  case "$grace" in
+    ''|*[!0-9]*) grace=$(fm_poll_derived_grace "${poll:-${FM_POLL:-15}}") ;;
+  esac
+  printf '%s\n' "$((10#$grace * 3))"
+)
+
+# fm_beacon_grace
+# The beacon-freshness grace every liveness reader judges against: an explicit
+# FM_GUARD_GRACE, else the poll-derived default above. Callers must use this
+# rather than a local constant so the warning, the replacement arm, and the
+# watcher's own re-arm agree on what "fresh" means; a search for this name is
+# the reader list. docs/turnend-guard.md "Guard grace and the poll cadence"
+# owns the rationale.
+fm_beacon_grace() (
+  fm_watch_settings_load
+  printf '%s\n' "${FM_GUARD_GRACE:-$(fm_poll_derived_grace "${FM_POLL:-15}")}"
+)
+
+# fm_watch_beacon_tick <marker-path>
+# Fork-free marker refresh for progress reports. The one-second throttle uses
+# Bash's $SECONDS so a tight sweep can report without forking for the clock.
+# See docs/turnend-guard.md "Cycle progress keeps the beacon fresh".
+_FM_BEACON_TICK_AT=
+fm_watch_beacon_tick() {
+  local beat=$1
+  if [ -n "$_FM_BEACON_TICK_AT" ] && [ "$SECONDS" -ge "$_FM_BEACON_TICK_AT" ] \
+    && [ $((SECONDS - _FM_BEACON_TICK_AT)) -lt 1 ]; then
+    return 0
+  fi
+  _FM_BEACON_TICK_AT=$SECONDS
+  # Truncation updates the mtime without a fork; the beacon carries no content.
+  : > "$beat" 2>/dev/null || true
+  return 0
+}
+
+# fm_watch_beacon_progress
+# The call a sweep inside a supervision cycle makes: when invoked by the owning
+# watcher process itself (FM_WATCHER_PID matches BASHPID at subshell depth 0),
+# it refreshes the liveness beacon ($BEAT). Anything else that runs inside the
+# watcher - a child subprocess such as a display sweep or helper command, or one
+# of its own command-substitution subshells - updates a separate progress marker
+# ($FM_WATCH_PROGRESS_PATH) instead, and the watcher's watcher_wait_child_progress
+# relay turns those updates into beacon refreshes while the parent executes. A
+# frozen watcher parent (e.g. SIGSTOP) therefore never has its beacon kept fresh
+# by descendant activity. Outside a watcher, it does nothing so no library
+# invents liveness.
+fm_watch_beacon_progress() {
+  [ -n "${FM_WATCH_BEACON_PATH:-}" ] && [ -n "${FM_WATCHER_PID:-}" ] || return 0
+  if [ "${BASHPID:-$$}" != "$FM_WATCHER_PID" ] || [ "$BASH_SUBSHELL" -ne 0 ]; then
+    if [ -n "${FM_WATCH_PROGRESS_PATH:-}" ]; then
+      fm_watch_beacon_tick "$FM_WATCH_PROGRESS_PATH"
+    fi
+    return 0
+  fi
+  fm_watch_beacon_tick "$FM_WATCH_BEACON_PATH"
 }
 
 # fm_watcher_lock_unheld <state>
@@ -253,7 +332,7 @@ FM_WATCHER_HEALTHY_PID=
 FM_WATCHER_HEALTHY_IDENTITY=
 FM_WATCHER_HEALTHY_BEAT_EPOCH=
 fm_watcher_healthy() {
-  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir pid identity beat_epoch now
+  local state=$1 watch_path=$2 grace=${3:-$(fm_beacon_grace)} home=${4:-$FM_HOME} lockdir pid identity beat_epoch now
   FM_WATCHER_HEALTHY_PID=
   FM_WATCHER_HEALTHY_IDENTITY=
   FM_WATCHER_HEALTHY_BEAT_EPOCH=
@@ -526,7 +605,7 @@ FM_WATCHER_VERDICT_OK=false
 # shellcheck disable=SC2034 # Read by callers after the function returns.
 FM_WATCHER_VERDICT_REASON=stale-beacon
 fm_watcher_supervision_verdict() {
-  local state=$1 watch=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME}
+  local state=$1 watch=$2 grace=${3:-$(fm_beacon_grace)} home=${4:-$FM_HOME}
   local root=${5:-$FM_ROOT}
   local beat age fresh=false model
   FM_WATCHER_VERDICT_OK=false
@@ -2406,7 +2485,7 @@ fm_pid_descends_from() {  # <pid> <ancestor>
 # Claude session (the Stop payload's session_id) also finds a claim recorded
 # under another session not open.
 fm_autoarm_claim_open() {  # <state-dir> [grace] [claude-session]
-  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} session=${3:-} epoch current lock_pid lock_identity recorded
+  local state=$1 grace=${2:-$(fm_beacon_grace)} session=${3:-} epoch current lock_pid lock_identity recorded
   epoch="$state/.claude-autoarm-epoch"
   case "$grace" in
     ''|*[!0-9]*|0) grace=300 ;;
@@ -2498,7 +2577,7 @@ fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
 # (the ledger holds a claim open to this session), and 1 when the micro-mutex
 # is contended, the mandatory identity cannot be computed, or the write failed.
 fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
-  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} claude_session=${3:-} lock epoch pid gen identity session_id lock_pid lock_identity tmp interrupted_identity interrupted_session
+  local state=$1 grace=${2:-$(fm_beacon_grace)} claude_session=${3:-} lock epoch pid gen identity session_id lock_pid lock_identity tmp interrupted_identity interrupted_session
   lock="$state/.claude-autoarm.lock"
   epoch="$state/.claude-autoarm-epoch"
   FM_AUTOARM_MY_GEN=
@@ -2692,7 +2771,7 @@ fm_autoarm_rekey_session() {  # <state-dir> <old-pid> <new-pid>
 #      and the watcher beacon are older than the guard grace (the same stuck
 #      proof as fm_autoarm_claim_open).
 fm_autoarm_claim_abandoned() {  # <state-dir> [grace]
-  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} epoch lock role pid owner outcome recorded current
+  local state=$1 grace=${2:-$(fm_beacon_grace)} epoch lock role pid owner outcome recorded current
   lock="$state/.claude-autoarm.lock"
   epoch="$state/.claude-autoarm-epoch"
   case "$grace" in
@@ -2743,7 +2822,7 @@ fm_autoarm_claim_abandoned() {  # <state-dir> [grace]
 # TERM and the ledger graft below, keeping the documented bounded
 # upgrade-window residual instead of the deadlock.
 fm_autoarm_release_abandoned() {  # <state-dir> [grace]
-  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} lock steal epoch lock_pid recorded current owner line1 tmp i
+  local state=$1 grace=${2:-$(fm_beacon_grace)} lock steal epoch lock_pid recorded current owner line1 tmp i
   lock="$state/.claude-autoarm.lock"
   steal="$lock.steal"
   epoch="$state/.claude-autoarm-epoch"
