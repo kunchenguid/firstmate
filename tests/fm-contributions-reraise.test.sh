@@ -346,19 +346,19 @@ test_reminder_waits_full_interval_not_every_poll() {
     body:"Please address this review comment",html_url:"https://github.com/o/r/pull/8#pullrequestreview-201",
     state:"CHANGES_REQUESTED",submitted_at:"2026-09-16T08:00:00Z",commit_id:$head}]' > "$home/forge/reviews.json"
   # Initial poll at 08:01:00Z with 1h interval (3600s).
-  with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T08:01:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 \
+  with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T08:01:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 FM_CONTRIBUTIONS_RERAISE_INTERVAL=3600 \
     "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'initial poll failed'
   ack_pending "$home" 2026-09-16T08:01:00Z
   # At 09:05:00Z (1h 4m after ack), snooze expired, reminder is raised.
-  out=$(with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T09:05:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 \
+  out=$(with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T09:05:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 FM_CONTRIBUTIONS_RERAISE_INTERVAL=3600 \
     "$ROOT/bin/fm-contributions.sh" poll) || fail 'poll at 09:05:00Z failed'
   printf '%s\n' "$out" | grep -Eq 'unanswered' || fail "reminder missing at 09:05:00Z: $out"
   # Next poll at 09:06:00Z (1 minute later without ack): MUST NOT wake again!
-  out=$(with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T09:06:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 \
+  out=$(with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T09:06:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 FM_CONTRIBUTIONS_RERAISE_INTERVAL=3600 \
     "$ROOT/bin/fm-contributions.sh" poll) || fail 'poll at 09:06:00Z failed'
   [ -z "$out" ] || fail "reminder repeated on subsequent poll before interval passed: $out"
   # At 10:10:00Z (1h 5m after last raise at 09:05:00Z): wakes again!
-  out=$(with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T10:10:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 \
+  out=$(with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T10:10:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 FM_CONTRIBUTIONS_RERAISE_INTERVAL=3600 \
     "$ROOT/bin/fm-contributions.sh" poll) || fail 'poll at 10:10:00Z failed'
   printf '%s\n' "$out" | grep -Eq 'unanswered' || fail "reminder missing at 10:10:00Z: $out"
   pass 'reminders wait a full interval after snooze expires instead of repeating every poll'
@@ -584,9 +584,33 @@ test_thread_reminders_do_not_delay_pr_reminder() {
   pass 'review thread reminders do not delay a separate PR comment reminder'
 }
 
+test_due_thread_reminder_does_not_suppress_pr_reminder() {
+  local home out
+  home=$(new_home thread-and-pr-due)
+  printf '7200\n' > "$home/config/contribution-reraise-interval"
+  jq -n --arg head "$HEAD_A" '[{id:12,user:{login:"maintainer"},author_association:"OWNER",body:"Review 12",
+      html_url:"https://github.com/o/r/pull/8#pullrequestreview-12",state:"CHANGES_REQUESTED",
+      submitted_at:"2026-09-16T08:00:00Z",commit_id:$head}]' > "$home/forge/reviews.json"
+  jq -n '[{id:201,user:{login:"maintainer"},author_association:"OWNER",
+    body:"Separate PR-level ask",html_url:"https://github.com/o/r/pull/8#issuecomment-201",
+    created_at:"2026-09-16T08:30:00Z",updated_at:"2026-09-16T08:30:00Z"}]' > "$home/forge/comments.json"
+  with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T08:31:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 "$ROOT/bin/fm-contributions.sh" poll >/dev/null \
+    || fail 'initial poll failed'
+  with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T09:31:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 "$ROOT/bin/fm-contributions.sh" poll >/dev/null \
+    || fail 'thread reminder poll failed'
+  with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T10:31:00Z FM_CONTRIBUTIONS_REPLY_AGE=3600 "$ROOT/bin/fm-contributions.sh" poll >/dev/null \
+    || fail 'poll with both reminders due failed'
+  out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" pending) || fail 'pending failed'
+  printf '%s\n' "$out" | jq -e 'any(.[]; .token | startswith("unanswered:review:12:2026-09-16T10:31:00Z"))' >/dev/null \
+    || fail "thread reminder missing when both reminders are due: $out"
+  printf '%s\n' "$out" | jq -e 'any(.[]; .token | startswith("unanswered:pr:201:"))' >/dev/null \
+    || fail "due thread reminder suppressed the PR-level reminder: $out"
+  pass 'a due review thread reminder does not suppress a due PR comment reminder'
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   failures=0
-  for test_name in test_reraise_after_ack test_clear_on_our_reply test_clear_on_no_action_verdict test_no_reraise_when_we_spoke_last test_clear_on_our_push test_ack_restarts_snooze test_reraise_is_opt_in test_reraise_interval_configurable test_reminder_waits_full_interval_not_every_poll test_push_does_not_clear_subsequent_comment test_ack_matches_exact_thread_key test_excluded_bot_does_not_cause_unanswered_wake test_push_after_comment_clears_via_forge_commit_time test_ack_of_source_comment_records_ack test_old_pr_reminder_ack_does_not_snooze_newer_comment test_thread_reminders_do_not_delay_pr_reminder; do
+  for test_name in test_reraise_after_ack test_clear_on_our_reply test_clear_on_no_action_verdict test_no_reraise_when_we_spoke_last test_clear_on_our_push test_ack_restarts_snooze test_reraise_is_opt_in test_reraise_interval_configurable test_reminder_waits_full_interval_not_every_poll test_push_does_not_clear_subsequent_comment test_ack_matches_exact_thread_key test_excluded_bot_does_not_cause_unanswered_wake test_push_after_comment_clears_via_forge_commit_time test_ack_of_source_comment_records_ack test_old_pr_reminder_ack_does_not_snooze_newer_comment test_thread_reminders_do_not_delay_pr_reminder test_due_thread_reminder_does_not_suppress_pr_reminder; do
     ( "$test_name" ) || failures=$((failures + 1))
   done
   [ "$failures" -eq 0 ] || exit 1
