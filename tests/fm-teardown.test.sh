@@ -4816,8 +4816,9 @@ db.execute("INSERT INTO agent_invocations VALUES ('i2', '01RUN', 'review', 'cold
 db.commit()
 PY
   (
-    export NM_HOME="$case_dir/nm" FM_FAKE_AXI_OVERVIEW="repo: $case_dir/project"
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    NM_HOME="$case_dir/nm" \
+    FM_FAKE_AXI_OVERVIEW="repo: $case_dir/project" \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
   ) || rc=$?
 
   expect_code 0 "$rc" "pipeline-spend: teardown should succeed"
