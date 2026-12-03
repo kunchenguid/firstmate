@@ -65,8 +65,7 @@
 # runs workflow lint and backend-purity checks, keeping either invocation
 # independently useful.
 #
-# With FM_LINT_REQUIRE_BOUNDS=1, which CI sets, every per-root ShellCheck
-# process runs under an enforced envelope: a wall deadline
+# Every per-root ShellCheck process runs inside one envelope: a wall deadline
 # (FM_LINT_ROOT_SECONDS, default 1200), a terminate-then-kill cleanup grace
 # (FM_LINT_ROOT_GRACE, default 5), and a per-process address-space limit
 # (FM_LINT_ROOT_MEMORY_KIB, default 12582912 = 12 GiB of virtual address
@@ -74,13 +73,26 @@
 # live beside ROOT_MEMORY_KIB below. This is not a resident-memory ceiling;
 # check aggregate runner RSS in CI. The watchdog uses the shared
 # bin/fm-timeout-lib.sh group-kill pattern, so a deadline or an interrupt
-# removes the owned process group. Bounds mode proves the watchdog can
-# actually bound a probe command and that the host accepts the memory limit
-# BEFORE any root starts; when either check fails the run refuses with a
-# named error, so a required-bounds run never lints uncapped. Without
-# FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
-# cannot apply the address-space limit at all) each root still runs in its
-# own ShellCheck process with identical diagnostics, just unbounded.
+# removes the owned process group.
+# Bounded is the DEFAULT posture: before any root starts the run proves the
+# watchdog can actually bound a probe command and that the host accepts the
+# memory limit, and applies the envelope when both hold. Where either probe
+# fails (macOS rejects the address-space limit outright) the run says plainly
+# that it is linting unbounded and that a kill is possible, then proceeds.
+# FM_LINT_REQUIRE_BOUNDS=1, which CI sets, makes the bounds mandatory: the same
+# probe failure becomes a named refusal, so a required-bounds run never lints
+# uncapped. FM_LINT_REQUIRE_BOUNDS=0 is the one explicit opt-out for unbounded
+# local lint and prints the same unbounded disclosure.
+# A root killed by that memory ceiling, or by an external OOM killer's SIGKILL,
+# produces no diagnostics and therefore no verdict; see the reason vocabulary
+# and run statuses below.
+# Operator note for the pipeline lint step: no-mistakes runs this script with
+# whatever environment its checking daemon has, so a daemon started without
+# FM_LINT_REQUIRE_BOUNDS takes the default posture above. Where this host
+# cannot enforce the envelope that means an unbounded sweep of a big test tree,
+# which the host can OOM-kill mid-root; that root is now reported as a cut-off
+# sweep to retry rather than as findings. On a small machine also set
+# FM_LINT_JOBS=1, so at most one analysis process is resident beside the bound.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -99,13 +111,28 @@
 # log is retained at
 # <telemetry-without-.tsv>.roots.tsv (or <telemetry>.roots.tsv if there is no
 # .tsv suffix); otherwise it lives only in the
-# run's scratch dir. Reason values are ok, findings, memory-fallback,
+# run's scratch dir. Reason values are ok, findings, memory-fallback, cut-off,
 # timeout, memory, signal:<sig>, limit-unavailable, or error:<rc>.
 # Memory requires process-level evidence (a GHC exhaustion status or runtime
 # error on stderr), not an echoed source excerpt or an OOM phrase in a
 # filename. In partition mode begin/end
 # lines also stream to stderr, and an abnormal root end is always reported
 # there.
+#
+# A kill is never findings. A SIGKILLed root - killed by the per-root memory
+# ceiling or by an external OOM killer - is classified cut-off: it names the
+# root, records the exit status and signal, and states in the replayed output
+# that the root produced no verdict and the run must be retried. Nothing on
+# that path claims the linter found issues.
+#
+# The run's status distinguishes a sweep that was cut off from a sweep that
+# found issues. Every root whose final reason is cut-off, timeout, memory,
+# signal:<sig>, or limit-unavailable produced no verdict, so the run prints a
+# cut-off summary naming those roots and exits 75 (temporary failure: retry)
+# instead of 1; a sweep that only found issues exits 1 with a completed-sweep
+# summary. Exit 0 is a clean sweep, 2 is a usage error or a required-bounds
+# refusal, and any other code is a tool failure that is neither. The roots
+# sidecar records the same split as its shellcheck_sweep meta line.
 #
 # Optional quiet telemetry writes one bounded TSV snapshot of content and source
 # graph identity, wall/CPU/RSS, shard load, and competing ShellCheck processes.
@@ -129,14 +156,17 @@ REQUIRED_SHELLCHECK=0.11.0
 # Cross-file codes that need --external-sources. No-source checks (local
 # changed-file mode and memory fallback) cannot judge them.
 LOCAL_NOX_EXCLUDE=SC1091,SC2034,SC2153,SC2329
+# Run status for a sweep that was cut off with no verdict for at least one
+# root: a temporary failure a consumer retries, distinct from 1 (findings).
+CUT_OFF_RC=75
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
 cd "$ROOT" || exit 1
 
 # The sibling timeout library supplies the shared group-kill watchdog that
-# bounds each root when FM_LINT_REQUIRE_BOUNDS=1 requires it; without the
-# library a required-bounds run refuses in preflight rather than lint uncapped.
+# bounds each root; without the library the default posture lints unbounded
+# with a disclosure and a required-bounds run refuses in preflight instead.
 if [ -r "$SELF_DIR/fm-timeout-lib.sh" ]; then
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$SELF_DIR/fm-timeout-lib.sh"
@@ -224,10 +254,12 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
     case "$rc" in
       137)
         # The perl watchdog exits 124 on its own bound, so a bare 137 is a real
-        # SIGKILL of the child; GNU/BSD timeout instead report 137 when their
-        # configured kill had to fire at the bound.
+        # SIGKILL of the child: the per-root memory ceiling refusing the root or
+        # an external OOM killer taking it. Both leave it without diagnostics,
+        # so neither is a verdict. GNU/BSD timeout instead report 137 when their
+        # configured kill had to fire at the bound, which is a timeout.
         if [ "${FM_LINT_INTERNAL_BOUNDED:-}" = perl ]; then
-          printf 'signal:KILL\n'; return 0
+          printf 'cut-off\n'; return 0
         fi
         printf 'timeout\n'; return 0
         ;;
@@ -237,12 +269,47 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
     ''|*[!0-9]*) printf 'error\n' ;;
     *)
       if [ "$rc" -gt 128 ]; then
+        # An unbounded root SIGKILLed from outside is the same cut-off: no
+        # diagnostics, no verdict, retry rather than report findings.
+        if [ "$((rc - 128))" = 9 ]; then
+          printf 'cut-off\n'; return 0
+        fi
         printf 'signal:%s\n' "$(fm_lint_signal_name "$((rc - 128))")"
       else
         printf 'error:%s\n' "$rc"
       fi
       ;;
   esac
+}
+
+# Split the recorded per-root lifecycle into the sweep's outcome: a verdict
+# (ok, findings, or memory-fallback), a cut-off that produced no verdict
+# (cut-off, timeout, memory, signal:*, limit-unavailable), or a plain tool
+# failure. counts prints "total verdicts findings cut-off failed"; names prints
+# the cut-off roots in stable order for the run summary.
+fm_lint_sweep_awk() {  # <counts|names> <roots-log>
+  local mode=$1 log=$2
+  LC_ALL=C awk -F '\t' -v mode="$mode" '
+    function cutoff(reason) { return reason == "cut-off" || reason == "timeout" || reason == "memory" || reason == "limit-unavailable" || reason ~ /^signal:/ }
+    $1 == "end" && NF >= 10 {
+      total++
+      if ($10 == "findings") findings++
+      else if ($10 != "ok" && $10 != "memory-fallback") {
+        if (cutoff($10)) {
+          cut++
+          if (cut <= 4) { names = names (names == "" ? "" : ", ") $3; listed++ }
+        } else failed++
+      }
+    }
+    END {
+      if (mode == "names") {
+        if (cut > listed) names = names ", and " (cut - listed) " more"
+        print names
+        exit
+      }
+      printf "%d %d %d %d\n", total + 0, findings + 0, cut + 0, failed + 0
+    }
+  ' "$log"
 }
 
 # Run one ShellCheck invocation under the given deadline and the per-root
@@ -346,6 +413,13 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
   else
     rss_kib=$(fm_lint_root_rss "$rss_file")
     cat "$root_out" "$root_err" >> "$output_dir/shard.$shard_index.out"
+  fi
+  if [ "$reason" = cut-off ]; then
+    # A killed root's replayed output is a cut-off statement, never a findings
+    # report: it names the root, records the exit status and signal, and says
+    # the check produced no verdict.
+    printf 'fm-lint: CUT OFF: %s was killed (SIGKILL, exit %s) before producing a lint verdict; this root was not checked, so this is not a findings report and the lint run must be retried\n' \
+      "$path" "$invocation_rc" >> "$output_dir/shard.$shard_index.out"
   fi
   end_ms=$(fm_lint_now_ms)
   duration_ms=$((end_ms - start_ms))
@@ -1114,11 +1188,14 @@ if [ -n "$TELEMETRY" ]; then
   }
 fi
 
-# Per-root bounded-execution envelope. Under FM_LINT_REQUIRE_BOUNDS=1 the
+# Per-root bounded-execution envelope. Bounds are the default posture: the
 # watchdog is probed and the host's acceptance of ulimit -v is checked before
-# any root starts; failed checks refuse with a named error. A required-bounds run
-# never lints uncapped. Without it each root still runs alone in its own
-# ShellCheck process, unbounded, for local developer lint.
+# any root starts, and the envelope is applied when both hold. Where bounds are
+# not enforceable the run says plainly that it lints unbounded and that a kill
+# is possible. FM_LINT_REQUIRE_BOUNDS=1 makes the bounds mandatory, so the same
+# probe failure refuses with a named error and a required-bounds run never lints
+# uncapped; FM_LINT_REQUIRE_BOUNDS=0 is the explicit opt-out for unbounded local
+# lint. Every root still runs alone in its own ShellCheck process either way.
 ROOT_SECONDS=${FM_LINT_ROOT_SECONDS:-1200}
 ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # 12 GiB of virtual address space per analysis process. ulimit -v caps
@@ -1150,44 +1227,87 @@ for bound_pair in \
   esac
 done
 
+case "${FM_LINT_REQUIRE_BOUNDS:-}" in
+  '') BOUNDS_REQUEST=default ;;
+  1) BOUNDS_REQUEST=required ;;
+  0) BOUNDS_REQUEST=opt-out ;;
+  *)
+    printf 'fm-lint.sh: FM_LINT_REQUIRE_BOUNDS must be 1 (require per-root bounds), 0 (lint unbounded), or unset (the default: bound where enforceable), got %s.\n' \
+      "$FM_LINT_REQUIRE_BOUNDS" >&2
+    exit 2
+    ;;
+esac
+
 BOUND_MECH=none
-if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
-  bounds_problems=()
+bounds_problems=()
+if [ "$ROOT_COUNT" -gt 0 ] && [ "$BOUNDS_REQUEST" != opt-out ]; then
   if declare -F fm_exec_timed >/dev/null 2>&1; then
     # perl is mandatory above, so fm_exec_timed always takes its perl watchdog.
     BOUND_MECH=perl
   else
+    BOUND_MECH=none
     bounds_problems+=('bin/fm-timeout-lib.sh is missing beside fm-lint.sh, so no watchdog is available')
   fi
   if [ "$BOUND_MECH" != none ]; then
     # Exercise the real bound end to end before any root starts: a clean probe
     # must exit 0 and an over-deadline probe must come back as a timeout, so a
     # watchdog that cannot actually bound a command (a perl without
-    # Time::HiRes, say) refuses the run here instead of failing every root at
-    # run time.
+    # Time::HiRes, say) falls back or refuses here instead of failing every root
+    # at run time.
     probe_rc=0
     ( fm_exec_timed 30 1 true ) >/dev/null 2>&1 || probe_rc=$?
     if [ "$probe_rc" -ne 0 ]; then
+      BOUND_MECH=none
       bounds_problems+=("the timeout watchdog could not run a probe command (rc=$probe_rc)")
     else
       probe_rc=0
       ( fm_exec_timed 2 1 sleep 30 ) >/dev/null 2>&1 || probe_rc=$?
       case "$probe_rc" in
         124|137) : ;;
-        *) bounds_problems+=("the timeout watchdog did not bound an over-deadline probe (rc=$probe_rc)") ;;
+        *)
+          BOUND_MECH=none
+          bounds_problems+=("the timeout watchdog did not bound an over-deadline probe (rc=$probe_rc)")
+          ;;
       esac
     fi
   fi
   ( ulimit -v "$ROOT_MEMORY_KIB" ) 2>/dev/null \
     || bounds_problems+=("per-root memory limit FM_LINT_ROOT_MEMORY_KIB=$ROOT_MEMORY_KIB KiB is not enforceable on this host (ulimit -v)")
   if [ "${#bounds_problems[@]}" -gt 0 ]; then
+    BOUND_MECH=none
+    if [ "$BOUNDS_REQUEST" = required ]; then
+      for problem in "${bounds_problems[@]}"; do
+        printf 'fm-lint.sh: bounds required but %s.\n' "$problem" >&2
+      done
+      printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
+      exit 2
+    fi
+    bounds_reason=
     for problem in "${bounds_problems[@]}"; do
-      printf 'fm-lint.sh: bounds required but %s.\n' "$problem" >&2
+      bounds_reason=${bounds_reason:+$bounds_reason; }$problem
     done
-    printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
-    exit 2
+    printf 'fm-lint.sh: per-root bounds are not enforceable on this host (%s); linting unbounded, so a runaway analysis can exhaust memory and be killed, and a killed root is reported as a cut-off sweep to retry rather than as findings.\n' \
+      "$bounds_reason" >&2
   fi
 fi
+
+if [ "$ROOT_COUNT" -gt 0 ]; then
+  case "$BOUNDS_REQUEST" in
+    opt-out)
+      printf 'fm-lint.sh: FM_LINT_REQUIRE_BOUNDS=0 opts out of per-root bounds; linting unbounded, so a runaway analysis can exhaust memory and be killed, and a killed root is reported as a cut-off sweep to retry rather than as findings.\n' >&2
+      ;;
+    *)
+      if [ "$BOUND_MECH" != none ]; then
+        bounds_origin='default'
+        [ "$BOUNDS_REQUEST" != required ] \
+          || bounds_origin='required by FM_LINT_REQUIRE_BOUNDS=1'
+        printf 'fm-lint.sh: per-root bounds enforced (%s): %ss deadline, %s KiB address space per root\n' \
+          "$bounds_origin" "$ROOT_SECONDS" "$ROOT_MEMORY_KIB" >&2
+      fi
+      ;;
+  esac
+fi
+
 
 PROGRESS=0
 if [ -n "$PARTITION" ]; then
@@ -1253,6 +1373,7 @@ fi
   printf 'meta\t%s\t%s\n' 'partition' "${PARTITION:-all}"
   printf 'meta\t%s\t%s\n' 'jobs' "$JOBS"
   printf 'meta\t%s\t%s\n' 'bounds_enforced' "$bounds_applied"
+  printf 'meta\t%s\t%s\n' 'bounds_request' "$BOUNDS_REQUEST"
   printf 'meta\t%s\t%s\n' 'root_deadline_seconds' "$root_deadline_meta"
   printf 'meta\t%s\t%s\n' 'root_kill_grace_seconds' "$root_grace_meta"
   printf 'meta\t%s\t%s\n' 'root_memory_limit_kib' "$root_memory_meta"
@@ -1417,6 +1538,31 @@ if [ "$ROOT_COUNT" -gt 0 ]; then
   done
 fi
 
+# Classify the whole sweep before the ancillary checks run, so a run that was
+# cut off exits as a cut-off (CUT_OFF_RC: retry) instead of as a findings
+# failure. A root with no verdict dominates, because a sweep that did not
+# finish cannot be reported as a complete findings report.
+sweep_total=0
+sweep_findings=0
+sweep_cut=0
+sweep_failed=0
+sweep_cut_names=
+sweep_verdict=ok
+if [ -s "$ROOTS_LOG" ]; then
+  read -r sweep_total sweep_findings sweep_cut sweep_failed <<EOF
+$(fm_lint_sweep_awk counts "$ROOTS_LOG")
+EOF
+  sweep_cut_names=$(fm_lint_sweep_awk names "$ROOTS_LOG")
+  if [ "$sweep_cut" -gt 0 ]; then
+    sweep_verdict=cut-off
+    overall_rc=$CUT_OFF_RC
+  elif [ "$sweep_findings" -gt 0 ]; then
+    sweep_verdict=findings
+  elif [ "$sweep_failed" -gt 0 ]; then
+    sweep_verdict=incomplete
+  fi
+fi
+
 # Close the roots log with completion counts so a mid-run kill leaves
 # begun-but-unfinished roots attributable by name. result_exit is appended
 # after the purity and workflow checks so it records the run's final status.
@@ -1433,6 +1579,7 @@ EOF
     printf 'meta\t%s\t%s\n' 'roots_begun' "$roots_begun"
     printf 'meta\t%s\t%s\n' 'roots_completed' "$roots_completed"
     printf 'meta\t%s\t%s\n' 'roots_unfinished' "$roots_unfinished"
+    printf 'meta\t%s\t%s\n' 'shellcheck_sweep' "$sweep_verdict"
   } >> "$ROOTS_LOG"
 fi
 
@@ -1446,6 +1593,21 @@ if [ "$overall_rc" -eq 0 ]; then
   fm_lint_run_workflows || overall_rc=$?
 else
   fm_lint_run_workflows || true
+fi
+
+# State the sweep's outcome in plain words after the ancillary checks, so the
+# last thing a reader sees separates a cut-off sweep from a findings verdict.
+if [ "$sweep_total" -gt 0 ]; then
+  case "$sweep_verdict" in
+    cut-off)
+      printf 'fm-lint.sh: sweep cut off: %s of %s root(s) produced no lint verdict (%s); those roots were never checked, so this is not a findings report and the lint run must be retried.\n' \
+        "$sweep_cut" "$sweep_total" "$sweep_cut_names" >&2
+      ;;
+    findings)
+      printf 'fm-lint.sh: sweep complete: findings in %s of %s root(s); this is a lint verdict, not a cut-off.\n' \
+        "$sweep_findings" "$sweep_total" >&2
+      ;;
+  esac
 fi
 
 if [ -n "$TELEMETRY" ]; then
@@ -1542,6 +1704,7 @@ EOF
     printf 'partition\t%s\n' "${PARTITION:-all}"
     printf 'jobs\t%s\n' "$JOBS"
     printf 'root_bounds_enforced\t%s\n' "$bounds_applied"
+    printf 'root_bounds_request\t%s\n' "$BOUNDS_REQUEST"
     printf 'root_deadline_seconds\t%s\n' "$root_deadline_meta"
     printf 'root_kill_grace_seconds\t%s\n' "$root_grace_meta"
     printf 'root_memory_limit_kib\t%s\n' "$root_memory_meta"
@@ -1568,6 +1731,7 @@ EOF
     printf 'load_average_end\t%s\n' "$TELEMETRY_LOAD_END"
     printf 'aggregate_cpu_percent_start\t%s\n' "$TELEMETRY_CPU_START"
     printf 'aggregate_cpu_percent_end\t%s\n' "$TELEMETRY_CPU_END"
+    printf 'shellcheck_sweep\t%s\n' "$sweep_verdict"
     printf 'result_exit\t%s\n' "$overall_rc"
   } > "$telemetry_tmp"
   if ! mv -f "$telemetry_tmp" "$TELEMETRY"; then
