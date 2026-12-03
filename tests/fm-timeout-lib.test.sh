@@ -346,6 +346,17 @@ test_a_top_level_parent_that_dies_during_startup_ends_the_command() {
   pass "fm_exec_timed preserves a top-level shell's parent across exec startup"
 }
 
+test_perl_runs_a_lone_command_path_without_a_shell() {
+  local dir out
+  dir="$TMP_ROOT/lone path;x"
+  mkdir -p "$dir"
+  printf '#!/bin/sh\necho ran\n' > "$dir/h"
+  chmod +x "$dir/h"
+  out=$(PATH="$PERL_ONLY" bash -c '. "$1"; fm_run_timed 5 "$2"' _ "$ROOT/bin/fm-timeout-lib.sh" "$dir/h" 2>&1)
+  [ "$out" = ran ] || fail "perl runner mangled a lone command path with a space and metacharacter (out=$out)"
+  pass "perl runner execs a lone command path directly"
+}
+
 # perl is preferred whenever it exists, because only its watchdog can reap a
 # leftover descendant after replacing the caller.
 test_perl_is_preferred_over_timeout() {
@@ -1029,6 +1040,7 @@ test_a_signal_to_the_bounding_process_reaches_the_command
 test_a_named_owner_that_is_gone_ends_the_command
 test_an_owner_that_dies_during_startup_ends_the_command
 test_a_top_level_parent_that_dies_during_startup_ends_the_command
+test_perl_runs_a_lone_command_path_without_a_shell
 test_perl_is_preferred_over_timeout
 test_refuses_rather_than_running_unbounded
 test_rejects_malformed_bounds_before_running_anything
