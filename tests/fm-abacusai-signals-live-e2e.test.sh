@@ -227,7 +227,10 @@ pass "$VERSION: one Escape cancels the turn and the pinned screen read closes th
 
 # 3. fm-control exit types /exit into the proven-empty composer, proves the
 #    agent gone, and retires the incarnation's busy wiring.
-[ "$(fm_backend_composer_state "$BACKEND" "$T")" = empty ] || fail "the idle composer was not proven empty: $(fm_backend_composer_state "$BACKEND" "$T")"
+#    The read names the recorded harness, as fm-control does, so the abacusai
+#    titled top rule on Herdr is read as the composer's.
+composer=$(FM_COMPOSER_HARNESS=abacusai fm_backend_composer_state "$BACKEND" "$T")
+[ "$composer" = empty ] || fail "the idle composer was not proven empty: $composer"
 "$ROOT/bin/fm-control.sh" "$ID" exit > "$LAB/exit.log" 2>&1 || fail "exit failed: $(cat "$LAB/exit.log")"
 [ "$(fm_backend_agent_state "$BACKEND" "$T")" = dead ] || fail "/exit did not return to the shell: $(fm_backend_agent_state "$BACKEND" "$T")"
 screen_text "$ID" | grep -q 'abacusai --resume ' || fail 'the exit summary did not print a resume command'
