@@ -48,10 +48,10 @@
 # fork satisfy this in any mode; the mirror is not a forge), after
 # refresh_remote_refs has updated those refs from each remote when the local ones
 # do not show the work, OR - for a
-# normal ship task whose commits are not so reachable - when its PR is merged and
-# the forge (GitHub, Forgejo, or - only when config/park-on-review or
-# config/auto-land opts this home in - a GitLab merge request) reports a PR head
-# that contains the current local work, or its content is
+# normal ship task whose commits are not so reachable - when pr_is_merged
+# proves the merge, destination, and head containment from the forge. GitLab
+# needs config/park-on-review or config/auto-land to use that proof. The other
+# fallback applies when the work's content is
 # already present in the up-to-date default branch. This recognizes the common
 # squash-merge-then-delete-branch flow, where the branch's own commits live nowhere
 # on a remote yet the change is fully in main. A task whose meta records
@@ -61,17 +61,16 @@
 # no longer match, and a pipeline rebase can leave the local worktree diverged from
 # the PR head. A diverged copy is not treated as landed: path-set coverage, git
 # cherry, and merge-tree containment each fail to prove content landed without also
-# accepting unlanded edits to the same paths. Teardown still accepts a merged PR
-# whose head contains the current local work (ancestor or whitespace-exact patch ids),
-# or a clean content-in-default tree match. Anything else refuses.
+# accepting unlanded edits to the same paths. The merged-PR proof checks head
+# containment by ancestry or whitespace-exact patch ids.
 # The PR itself is resolved from the task's recorded pr= when present, or - when
 # no pr= was ever recorded (e.g. a yolo-authorized merge on a repo with no PR CI,
 # where the usual "checks green" fm-pr-check.sh trigger never fires) - by looking
 # up a merged PR whose head branch matches the worktree's branch, fetching its head
 # via refs/pull/<n>/head when the branch itself was deleted. So a missing pr= never
 # by itself causes a false refusal of landed work.
-# A gh lookup error falls back to the content check; if that is also inconclusive,
-# teardown refuses rather than risk discarding unlanded work.
+# An inconclusive PR proof falls back to the content check. If that also fails
+# to establish landing, teardown refuses.
 # A merge-tree option or execution error reports the content-landed proof as
 # unavailable. The merge-tree --write-tree proof requires Git 2.38 or newer.
 # Uncommitted changes are never landed. Before return, the dirty check explicitly
@@ -1611,6 +1610,7 @@ validate_pr_poll_cleanup() {
   fm_task_id_path_safe "$id" || return 0
   for artifact in "$state_dir/$id.check.sh" "$state_dir/$id.pr-poll" \
     "$state_dir/$id.pr-poll-registration" "$state_dir/$id.pr-poll-retirement" \
+    "$state_dir/$id.pr-base-notified" \
     "$state_dir/$id.pr-poll-merge-notified" "$state_dir/$id.pr-poll-degraded" \
     "$state_dir/$id.pr-poll-train" "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust"; do
     [ -e "$artifact" ] || [ -L "$artifact" ] || continue
@@ -1650,6 +1650,7 @@ remove_pr_poll_artifacts() {
   fm_pr_poll_degraded_remove "$state_dir" "$id" || return 1
   rm -f "$state_dir/$id.check.sh" "$state_dir/$id.pr-poll" \
     "$state_dir/$id.pr-poll-registration" "$state_dir/$id.pr-poll-retirement" \
+    "$state_dir/$id.pr-base-notified" \
     "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" || return 1
 }
 
@@ -1732,14 +1733,14 @@ EOF
 
 # Is the worktree's PR merged for local work contained in that PR? Resolves the
 # PR from the recorded pr= URL first, then from the branch name, and asks the
-# forge for both the PR state and head: a recorded Forgejo URL is read through
+# forge for the PR state, destination, and head: a recorded Forgejo URL is read through
 # tea (fm_pr_forgejo_read_record), a recorded GitLab merge request through glab
 # (fm_pr_gitlab_read_record, whose head is the MR's own head rather than the
 # squash or merge-train commit main received) when gitlab_mr_landing_opted_in,
 # and everything else through GitHub. Returns
 # non-zero when the PR is not merged, the current work is not contained in the
-# PR head, no PR is found, or any forge read error occurs - the caller then
-# falls back to the content check.
+# PR head, the destination is unproved, no PR is found, or a forge read errors.
+# The caller falls back to the content check.
 # The GitLab merged-MR read is opt-in with the park-on-review flags
 # (bin/fm-park.sh, docs/configuration.md "Park on review"); without either a
 # GitLab MR goes through the GitHub read like any other target.
@@ -1748,7 +1749,8 @@ gitlab_mr_landing_opted_in() {
 }
 
 pr_is_merged() {
-  local branch=$1 target view state remainder head resolved_url current landed=0
+  local branch=$1 target view state remainder head base resolved_url current landed=0
+  fm_pr_expected_base "$META" >/dev/null || return 1
   if [ -n "$PR_URL" ]; then
     target=$PR_URL
   else
@@ -1759,27 +1761,34 @@ pr_is_merged() {
     fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 1
     [ "$FM_PR_RECORD_MERGED" = true ] || return 1
     head=$FM_PR_RECORD_HEAD
+    base=$FM_PR_RECORD_BASE
     fm_pr_head_valid "$head" || return 1
     resolved_url=$FM_PR_URL
   elif gitlab_mr_landing_opted_in && fm_pr_url_parse "$target" && [ "$FM_PR_PROVIDER" = gitlab ]; then
     fm_pr_gitlab_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 1
     [ "$FM_PR_RECORD_MERGED" = true ] || return 1
     head=$FM_PR_RECORD_HEAD
+    base=$FM_PR_RECORD_BASE
     fm_pr_head_valid "$head" || return 1
     resolved_url=$FM_PR_URL
   else
-    view=$(cd "$WT" && gh pr view "$target" --json state,headRefOid,url -q '.state + "\t" + .headRefOid + "\t" + .url' 2>/dev/null) || return 1
+    view=$(cd "$WT" && gh pr view "$target" --json state,headRefOid,url,baseRefName \
+      -q '[.state, .headRefOid, .url, .baseRefName] | @tsv' 2>/dev/null) || return 1
     state=${view%%$'\t'*}
     remainder=${view#*$'\t'}
     [ "$state" != "$view" ] || return 1
     head=${remainder%%$'\t'*}
-    resolved_url=${remainder#*$'\t'}
     [ "$head" != "$remainder" ] || return 1
+    remainder=${remainder#*$'\t'}
+    resolved_url=${remainder%%$'\t'*}
+    [ "$resolved_url" != "$remainder" ] || return 1
+    base=${remainder#*$'\t'}
     case "$state" in
       MERGED|merged) ;;
       *) return 1 ;;
     esac
   fi
+  fm_pr_require_base "$META" --observed "$base" 2>/dev/null || return 1
   [ -n "$head" ] || return 1
   ensure_commit_object "$target" "$head" || return 1
   current=$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null) || return 1

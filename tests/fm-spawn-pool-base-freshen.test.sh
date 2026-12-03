@@ -183,6 +183,8 @@ test_stale_pool_base_refreshes_before_branching() {
   branch_head=$(git -C "$POOL_DIR" rev-parse HEAD)
   [ "$branch_head" = "$current" ] || fail "spawn left the pooled worktree on stale history"
   [ "$branch_head" != "$INITIAL_SHA" ] || fail "fixture did not prove origin/main advanced past the pool base"
+  assert_grep 'expected_base=main' "$HOME_DIR/state/$id.meta" 'default destination was not pinned in task metadata'
+  assert_grep 'Expected PR base: main' "$HOME_DIR/data/$id/launch-brief.md" 'worker instructions drifted from the pinned default'
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
     printf '# observed spawn: %s\n' "$(printf '%s\n' "$out" | tail -n 1)"
     printf '# observed base: HEAD=%s origin/main=%s advanced-main=%s\n' \
@@ -218,7 +220,42 @@ test_non_main_default_branch_refreshes_before_branching() {
   branch_head=$(git -C "$POOL_DIR" rev-parse HEAD)
   [ "$branch_head" = "$current" ] || fail "spawn did not refresh to current origin/$DEFAULT_BRANCH"
   [ "$branch_head" != "$INITIAL_SHA" ] || fail "fixture did not prove origin/$DEFAULT_BRANCH advanced past the pool base"
+  assert_grep 'expected_base=trunk' "$HOME_DIR/state/$id.meta" 'non-main default destination was not pinned'
+  assert_grep 'Expected PR base: trunk' "$HOME_DIR/data/$id/launch-brief.md" 'non-main worker destination differs from metadata'
   pass "a stale pooled worktree resolves and refreshes a non-main default branch"
+}
+
+test_default_destination_uses_publication_remote() {
+  local rec id out status selected expected
+  for selected in upstream publishing; do
+    id="pool-base-$selected"
+    rec=$(make_case "base-$selected" "$id" master)
+    read_case_record "$rec"
+    git clone -q --bare "$PROJECT_DIR" "$CASE_DIR/upstream.git" || fail 'could not seed upstream'
+    git -C "$CASE_DIR/upstream.git" branch main master
+    git -C "$CASE_DIR/upstream.git" symbolic-ref HEAD refs/heads/main
+    git -C "$PROJECT_DIR" remote add upstream "file://$CASE_DIR/upstream.git"
+    expected=main
+    if [ "$selected" = publishing ]; then
+      git clone -q --bare "$CASE_DIR/upstream.git" "$CASE_DIR/publishing.git" || fail 'could not seed publication remote'
+      git -C "$CASE_DIR/publishing.git" branch integration main
+      git -C "$CASE_DIR/publishing.git" symbolic-ref HEAD refs/heads/integration
+      git -C "$PROJECT_DIR" remote add publishing "file://$CASE_DIR/publishing.git"
+      git -C "$PROJECT_DIR" config remote.publishing.gh-resolved base
+      expected=integration
+    fi
+
+    out=$(run_spawn "$id" --mode no-mistakes --yolo off)
+    status=$?
+    expect_code 0 "$status" "spawn should launch with publication remote $selected: $out"
+    assert_equals "origin/master" "$(git -C "$POOL_DIR" symbolic-ref --short refs/remotes/origin/HEAD)" \
+      'the fork fixture did not keep master as its default'
+    assert_equals "$expected" "$(sed -n 's/^expected_base=//p' "$HOME_DIR/state/$id.meta")" \
+      'the recorded destination must come from the selected publication remote'
+    assert_grep "Expected PR base: $expected" "$HOME_DIR/data/$id/launch-brief.md" \
+      'the launch brief must name the same publication destination'
+  done
+  pass 'spawn pins the publication remote default when the fork uses another branch'
 }
 
 make_originless_case() {  # <name> <id>
@@ -1083,6 +1120,10 @@ test_named_base_branch_starts_from_that_branch() {
       "the $kind copy is missing the base branch content"
     assert_grep 'base_branch=feature/hub' "$HOME_DIR/state/$id.meta" \
       "the $kind spawn did not record its base branch"
+    if [ "$kind" = ship ]; then
+      assert_grep 'expected_base=feature/hub' "$HOME_DIR/state/$id.meta" 'named destination was not pinned'
+      assert_grep 'Expected PR base: feature/hub' "$HOME_DIR/data/$id/launch-brief.md" 'named worker destination differs from metadata'
+    fi
   done
 
   id='pool-named-base-missing-r1'
@@ -1391,6 +1432,7 @@ test_base_branch_must_agree_with_the_brief
 test_prose_base_branch_line_is_ignored
 test_scout_base_branch_refused_on_gerrit_forge
 test_non_main_default_branch_refreshes_before_branching
+test_default_destination_uses_publication_remote
 test_direct_pr_and_scout_refresh_before_launch
 test_dirty_pool_refuses_without_discarding_work
 test_unresolved_remote_default_refuses_pool

@@ -4,7 +4,6 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-
 RECON="$ROOT/bin/fm-inactive-reconcile.sh"
 DRAIN="$ROOT/bin/fm-wake-drain.sh"
 GRANT="$ROOT/bin/fm-wake-grant.sh"
@@ -54,10 +53,25 @@ case "${1:-}" in
 esac
 SH
   local tool
-  for tool in gh gh-axi curl; do
+  for tool in gh gh-axi glab curl; do
     cat > "$fake/$tool" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "$(basename "$0")" >> "${FM_FORGE_LOG:?}"
+printf '%s %s\n' "$(basename "$0")" "$*" >> "${FM_FORGE_LOG:?}"
+if [ "$(basename "$0")" = glab ] && [ "${1:-} ${2:-}" = 'mr view' ]; then
+  printf '{"target_branch":"%s"}\n' "${FM_FAKE_GITLAB_BASE-main}"
+  exit 0
+fi
+if [ "$(basename "$0")" = gh ] && [ "${GH_HOST:-}" = example.test ]; then
+  case " $* " in
+    *' --json baseRefName '*)
+      [ "${FM_FAKE_BASE_FAIL:-0}" = 0 ] || exit 1
+      if [ "${3:-}" = "${FM_FAKE_RETARGETED_PR:-}" ]; then
+        printf '%s\n' release
+        exit 0
+      fi
+      printf '%s\n' "${FM_FAKE_PR_BASE-main}"; exit 0 ;;
+  esac
+fi
 exit 97
 SH
   done
@@ -69,6 +83,8 @@ make_world() { # <name>
   MAIN="$WORLD/main"
   MATE="$WORLD/mate"
   mkdir -p "$WORLD/root" "$MAIN"/{state,data,config,projects} "$MATE"/{state,data,config,projects,bin}
+  printf 'example.test\n' > "$MAIN/config/github-hosts"
+  printf 'example.test\n' > "$MATE/config/github-hosts"
   : > "$MATE/AGENTS.md"
   make_tools "$WORLD"
   : > "$WORLD/forge.log"
@@ -100,7 +116,7 @@ write_child() { # <home> <id> <status> [spawn-gen]
   git -C "$home/projects/$id" update-ref refs/remotes/origin/main "$sha"
   fm_write_meta "$home/state/$id.meta" \
     "window=firstmate:fm-$id" "worktree=$home/projects/$id" "project=$home/projects/$id" \
-    'harness=codex' 'kind=ship' 'mode=no-mistakes' 'yolo=off' \
+    'harness=codex' 'kind=ship' 'mode=no-mistakes' 'yolo=off' 'expected_base=main' \
     "spawn_gen=$spawn_gen" 'pr=https://example.test/owner/repo/pull/1' \
     "pr_head=$sha"
   printf '%s\n' "$status" > "$home/state/$id.status"
@@ -118,7 +134,7 @@ run_reconcile() { # <home> [--startup]
   local home=$1 option=${2:-}
   PATH="$WORLD/fakebin:$PATH" FM_ROOT_OVERRIDE="$WORLD/root" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_INACTIVE_RECONCILE_SECS=60 FM_INACTIVE_CREW_STATE_BIN="$WORLD/fakebin/fm-crew-state.sh" \
+    FM_INACTIVE_RECONCILE_SECS=60 FM_INACTIVE_CREW_STATE_BIN="${FM_TEST_CREW_STATE_BIN:-$WORLD/fakebin/fm-crew-state.sh}" \
     FM_FORGE_LOG="$WORLD/forge.log" "$RECON" scan ${option:+"$option"}
 }
 
@@ -496,6 +512,118 @@ test_busy_child_does_not_starve_later_ledger_outcomes() {
   pass "busy child locks do not starve later ledger outcomes"
 }
 
+test_stalled_base_reads_respect_ledger_budget() {
+  local id number=0 started output stalled_pid stalled_state
+  make_world several-stalled-bases; bind_secondmate local
+  write_child "$MATE" 0-dead 'working: stopped before writing an outcome'
+  for id in a-hung b-hung z-ready; do
+    number=$((number + 1))
+    write_child "$MATE" "$id" "done: PR https://github.com/owner/repo/pull/$number checks green"
+    awk '$0 !~ /^pr=/' "$MATE/state/$id.meta" > "$MATE/state/$id.meta.tmp"
+    mv "$MATE/state/$id.meta.tmp" "$MATE/state/$id.meta"
+  done
+  cat > "$WORLD/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_FORGE_LOG:?}"
+case "${3:-}" in
+  https://github.com/owner/repo/pull/1|https://github.com/owner/repo/pull/2)
+    if [ "$FM_TEST_STALLED_PR" = all ] || [ "$FM_TEST_STALLED_PR" = "${3##*/}" ]; then
+      printf '%s\n' "$$" > "${FM_FORGE_LOG}.pid"
+      exec sleep 30
+    fi
+    exit 1 ;;
+  https://github.com/owner/repo/pull/3) printf 'main\n' ;;
+  *) exit 97 ;;
+esac
+SH
+  chmod +x "$WORLD/fakebin/gh"
+
+  started=$SECONDS
+  FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=all \
+    run_reconcile "$MATE" || fail 'a timed-out ledger pass failed the scan'
+  [ "$((SECONDS - started))" -le 5 ] || fail 'ledger and due cadence exceeded their scan bounds'
+  grep -Fq 'inactive-outcome-mate-0-dead-failed' "$MAIN/state/mate.status" 2>/dev/null \
+    || fail 'hung ledger reads starved the due inactive outcome'
+  grep -Fq 'pr view https://github.com/owner/repo/pull/1 --json baseRefName' "$WORLD/forge.log" \
+    || fail 'the first poll never reached the stalled forge read'
+
+  : > "$WORLD/forge.log"
+  started=$SECONDS
+  # Match the watcher's stdout capture and verify the deadline stops the read
+  # even when it happens inside another bounded command.
+  output=$(FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=2 \
+    run_reconcile "$MATE" 2>/dev/null) || fail 'a timed-out ledger pass failed the ledger-only poll'
+  [ "$((SECONDS - started))" -le 3 ] || fail 'the ledger-only poll exceeded its two-second budget'
+  [ -z "$output" ] || fail 'a timed-out ledger pass printed a watcher notice'
+  grep -Fq 'pr view https://github.com/owner/repo/pull/2 --json baseRefName' "$WORLD/forge.log" \
+    || fail 'the second poll never reached the stalled forge read'
+  [ "$(outcome_count "$MATE" reported)" = 1 ] || fail 'a stalled poll reported an unproved ledger child'
+  [ "$(outcome_count "$MATE" pending)" = 0 ] || fail 'a stalled poll recorded an unproved ledger child'
+  read -r stalled_pid < "$WORLD/forge.log.pid" || fail 'the stalled forge read did not record its pid'
+  stalled_state=$(ps -o stat= -p "$stalled_pid" 2>/dev/null || true)
+  case "$stalled_state" in ''|Z*) ;; *) fail 'the forge read survived the ledger-only poll' ;; esac
+  [ ! -e "$MATE/state/.meta-b-hung.lock" ] && [ ! -L "$MATE/state/.meta-b-hung.lock" ] \
+    || fail 'the stalled poll stranded its child lock'
+
+  output=$(FM_INACTIVE_RECONCILE_BUDGET_SECS=2 FM_FAKE_CREW_STATE=failed FM_TEST_STALLED_PR=none \
+    run_reconcile "$MATE" 2>/dev/null) || fail 'ledger delivery failed after the stalls ended'
+  [ -z "$output" ] || fail 'successful ledger recovery printed a watcher notice'
+  grep -Fq 'child-outcome-z-ready-done' "$MAIN/state/mate.status" 2>/dev/null \
+    || fail 'the healthy child was not delivered after the stalls ended'
+  for id in a-hung b-hung; do
+    ! grep -Fq "child-outcome-$id-done" "$MAIN/state/mate.status" \
+      || fail "a timed-out child was reported ready: $id"
+  done
+  [ "$(grep -Fc 'inactive-outcome-mate-0-dead-failed' "$MAIN/state/mate.status")" = 1 ] \
+    || fail 'ledger delivery duplicated the inactive outcome'
+  [ "$(outcome_count "$MATE" reported)" = 2 ] \
+    || fail 'timed-out destination reads acquired readiness receipts'
+  [ "$(outcome_count "$MATE" pending)" = 0 ] \
+    || fail 'timed-out destination reads acquired pending receipts'
+  pass 'the ledger budget caps stalled reads, and cadence and later ledger reports progress'
+}
+
+test_deadline_truncated_run_read_has_no_verdict() {
+  local generation out
+  make_world truncated-run-read
+  write_child "$MAIN" child 'done: implemented the change'
+  sed 's/^harness=codex$/harness=claude/' "$MAIN/state/child.meta" > "$MAIN/state/child.meta.tmp"
+  mv "$MAIN/state/child.meta.tmp" "$MAIN/state/child.meta"
+  age "$MAIN/state/child.meta"
+  generation=$("$ROOT/bin/fm-busy-event.sh" arm "$MAIN/state" child)
+  "$ROOT/bin/fm-busy-event.sh" apply "$MAIN/state" child idle --gen "$generation" \
+    --source claude-hook --event stop
+  cat > "$WORLD/fakebin/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+if [ "${FM_STALL_RUN_READ:-0}" = 1 ]; then
+  printf '%s\n' "$*" >> "$FM_RUN_READ_LOG"
+  sleep 5
+fi
+exit 1
+SH
+  cat > "$WORLD/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-windows) printf 'fm-child\n' ;;
+  display-message) printf '%%1\n' ;;
+  capture-pane) printf 'idle\n> \n' ;;
+esac
+SH
+  chmod +x "$WORLD/fakebin/"*
+  out=$(PATH="$WORLD/fakebin:$PATH" FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state" \
+    FM_CONFIG_OVERRIDE="$MAIN/config" \
+    "$ROOT/bin/fm-crew-state.sh" child)
+  case "$out" in 'state: done '*) ;; *) fail "ordinary idle handoff no longer reads done: $out" ;; esac
+  FM_TEST_CREW_STATE_BIN="$ROOT/bin/fm-crew-state.sh" FM_INACTIVE_RECONCILE_BUDGET_SECS=2 \
+    FM_STALL_RUN_READ=1 FM_RUN_READ_LOG="$WORLD/run.calls" run_reconcile "$MAIN" --startup
+  [ -s "$WORLD/run.calls" ] || fail 'the truncated-run regression never read the pipeline'
+  [ "$(outcome_count "$MAIN" pending)" = 0 ] && [ "$(outcome_count "$MAIN" reported)" = 0 ] \
+    || fail 'a deadline-truncated run read acquired a terminal record'
+  ! grep -Fq 'inactive-outcome:' "$MAIN/state/.wake-queue" 2>/dev/null \
+    || fail 'a deadline-truncated run read queued a terminal wake'
+  pass 'deadline-truncated run reads create no terminal outcome'
+}
+
 # A scout's done line carries its report pointer, a failed line is delivered
 # under the failed verb, and a later terminal line after recovery is a new
 # delivery rather than a suppressed duplicate.
@@ -745,20 +873,55 @@ test_secondmate_remote_route_ledger_delivery() {
 # Teardown removes the worktree before `report`, so the retry delivers that
 # line instead of re-testing a copy that no longer exists.
 test_pending_ledger_done_is_delivered_after_worktree_removal() {
-  local key
+  local recorded=https://example.test/owner/repo/pull/1
+  local claimed=https://example.test/owner/repo/pull/2
   make_world pending-retry; bind_secondmate local
-  write_child "$MATE" child 'done: PR https://example.test/owner/repo/pull/2 checks green'
+  write_child "$MATE" child "done: PR $claimed checks green"
   cp "$MATE/.fm-secondmate-parent" "$WORLD/parent-binding"
   printf 'schema=fm-secondmate-parent.v1\nroute=invalid\n' > "$MATE/.fm-secondmate-parent"
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
   [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "failed parent write did not leave a pending delivery"
   rm -rf "$MATE/projects/child"
   cp "$WORLD/parent-binding" "$MATE/.fm-secondmate-parent"
+  sed 's|^pr=.*|pr=https://example.test/owner/repo/pull/3|' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
+  mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
+  FM_FAKE_RETARGETED_PR="$recorded" run_report "$MATE" child || fail "report failed during a retarget"
+  [ ! -s "$MAIN/state/mate.status" ] || fail "report delivered a pending outcome after its PR was retargeted"
+  [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "report lost the pending delivery during a retarget"
+  FM_FAKE_RETARGETED_PR="$claimed" run_report "$MATE" child || fail "report failed during a note PR retarget"
+  [ ! -s "$MAIN/state/mate.status" ] || fail "report delivered a pending outcome after the PR in its note was retargeted"
+  [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "report lost the pending delivery during a note PR retarget"
   run_report "$MATE" child || fail "report refused the pending delivery"
-  key=$(reported_outcome_key "$MATE" child 'done') || fail "pending delivery was dropped instead of reported"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$key]: child child done: PR https://example.test/owner/repo/pull/2 checks green" \
-    || fail "report did not deliver the pending done after the worktree was removed"
-  pass "a pending ship done: is delivered by report after teardown removed the worktree"
+  assert_child_report child "child child done: PR $claimed checks green pr=$recorded mode=no-mistakes yolo=off" \
+    "report did not deliver the saved PR after its base was restored and the worktree was removed"
+  pass "report rechecks the saved PR and can deliver it after the worktree was removed"
+}
+
+test_pending_ledger_done_rechecks_note_without_attachment() {
+  local claimed=https://gitlab.example/group/sub/project/-/merge_requests/9 record
+  make_world pending-note-retry; bind_secondmate local
+  write_child "$MATE" child "done: PR $claimed checks green"
+  awk '$0 !~ /^pr=/' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
+  mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
+  cp "$MATE/.fm-secondmate-parent" "$WORLD/parent-binding"
+  printf 'schema=fm-secondmate-parent.v1\nroute=invalid\n' > "$MATE/.fm-secondmate-parent"
+  if run_report "$MATE" child >/dev/null; then
+    fail "report did not try to deliver the GitLab ready note"
+  fi
+  [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "failed parent write did not leave a pending delivery"
+  record=$(find "$MATE/state/terminal-outcomes" -type f -name '*.pending')
+  grep -Fxq 'pr=' "$record" || fail "pending GitLab outcome unexpectedly carried an attachment"
+  mv "$MATE/projects/child" "$WORLD/retired-child"
+  cp "$WORLD/parent-binding" "$MATE/.fm-secondmate-parent"
+  FM_FAKE_GITLAB_BASE=release run_reconcile "$MATE" || fail "scan failed during a retarget"
+  [ ! -s "$MAIN/state/mate.status" ] || fail "scan delivered a pending GitLab note after its PR was retargeted"
+  FM_FAKE_GITLAB_BASE=release run_report "$MATE" child || fail "report failed during a retarget"
+  [ ! -s "$MAIN/state/mate.status" ] || fail "report delivered a pending GitLab note after its PR was retargeted"
+  [ "$(outcome_count "$MATE" pending)" = 1 ] || fail "retargeting lost the pending GitLab outcome"
+  run_report "$MATE" child || fail "report refused the pending GitLab outcome"
+  assert_child_report child "child child done: PR $claimed checks green mode=no-mistakes yolo=off" \
+    "report did not deliver the GitLab outcome after its base was restored and the worktree was removed"
+  pass "scan and report recheck a pending ready note without a PR attachment"
 }
 
 # `report <child>` is the teardown-side delivery: it delivers or says nothing
@@ -1065,7 +1228,10 @@ test_watcher_poll_delivers_child_ledger_line_to_parent() {
   key=$(reported_outcome_key "$MATE" child 'done') || fail "watcher ledger receipt key missing"
   sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$key]: child child done: PR https://example.test/owner/repo/pull/1 checks green pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
     || fail "the watcher poll did not deliver the child's ledger line to the parent: $(cat "$MAIN/state/mate.status" 2>/dev/null; cat "$WORLD/mate-watch.out")"
-  [ ! -s "$WORLD/forge.log" ] || fail "ledger delivery invoked a forge command"
+  grep -Fq 'gh pr view https://example.test/owner/repo/pull/1 --json baseRefName' "$WORLD/forge.log" \
+    || fail 'ledger delivery did not verify its destination'
+  [ "$(wc -l < "$WORLD/forge.log" | tr -d ' ')" = 1 ] \
+    || fail 'ledger delivery invoked a forge command beyond its destination check'
   pass "the real watcher poll delivers a child's terminal ledger line to the parent channel"
 }
 
@@ -1089,6 +1255,7 @@ SH
   FM_INACTIVE_RECONCILE_BUDGET_SECS=1 run_reconcile "$MAIN" --startup
   elapsed=$(( $(date +%s) - started ))
   [ "$elapsed" -le 3 ] || fail "stalled state read exceeded aggregate scan budget (${elapsed}s)"
+  [ ! -e "$MAIN/state/.meta-a.lock" ] || fail "stalled state reader left its child's metadata lock behind"
 
   write_child "$MAIN" b 'done: green'
   FM_INACTIVE_RECONCILE_BUDGET_SECS=1 run_reconcile "$MAIN" --startup
@@ -1240,6 +1407,19 @@ test_terminal_outcome_never_names_a_pr_the_run_did_not_open() {
 }
 
 # When the run DID open one, that identity wins over the older recorded PR.
+test_run_step_destination_has_one_publication_boundary() {
+  make_world run-destination-emitter
+  write_child "$MAIN" child 'working: still validating'
+  # The real emitter's destination matrix lives in fm-crew-state.test.sh.
+  # A consumer must deliver its proved result without another network read.
+  FM_FAKE_BASE_FAIL=1 FM_FAKE_CREW_STATE='done' FM_FAKE_CREW_SOURCE='run-step' \
+    FM_FAKE_CREW_DETAIL='checks green: PR ready for review · pr=https://example.test/owner/repo/pull/42' \
+    run_reconcile "$MAIN" --startup
+  [ -n "$(queued_payload "$MAIN" 'inactive-outcome:')" ] || fail 'proved run-step result was not delivered'
+  [ ! -s "$WORLD/forge.log" ] || fail 'run-step consumer repeated the emitter destination read'
+  pass 'inactive run-step delivery trusts the single proved publication boundary'
+}
+
 test_terminal_outcome_takes_the_pr_its_run_opened() {
   local payload
   make_world outcome-pr-current; write_child "$MAIN" child 'working: still validating'
@@ -1477,6 +1657,61 @@ SH
   pass "reconciliation state reads set no-forge mode"
 }
 
+test_legacy_ledger_withholds_readiness_without_destination() {
+  local route target note index
+  for route in local remote; do
+    index=0
+    for note in 'PR https://github.com/o/r/pull/1' 'PR #1' \
+      'opened https://github.com/o/r/pull/1' 'implementation complete'; do
+      index=$((index + 1))
+      make_world "legacy-ledger-base-$route-$index"; bind_secondmate "$route"
+      write_child "$MATE" child "done: $note"
+      FM_TEST_META_EXPECTED_BASE='' fm_write_meta "$MATE/state/child.meta" \
+        "worktree=$MATE/projects/child" "project=$MATE/projects/child" \
+        'kind=ship' 'mode=direct-PR' 'pr=https://github.com/o/r/pull/1'
+      run_report "$MATE" child || fail 'legacy ledger visit failed'
+      target="$MAIN/state/mate.status"
+      [ "$route" != remote ] || target="$MATE/state/parent-replies.status"
+      [ ! -s "$target" ] || fail 'legacy ledger published a parent event without destination proof'
+      [ "$(outcome_count "$MATE" reported)" = 0 ] || fail 'legacy refusal became a terminal outcome'
+      [ ! -s "$WORLD/forge.log" ] || fail 'missing task destination triggered a forge lookup'
+    done
+  done
+  pass 'legacy terminal ledgers withhold readiness on either parent route'
+}
+
+test_ledger_requires_destination_of_parent_pr() {
+  local entry recorded=https://example.test/owner/repo/pull/1
+  local claimed=https://example.test/owner/repo/pull/2 failed=0
+  for entry in scan report; do
+    make_world "ledger-parent-pr-$entry"; bind_secondmate local
+    write_child "$MATE" child "done: PR $claimed checks green"
+    if [ "$entry" = scan ]; then
+      FM_FAKE_RETARGETED_PR="$recorded" run_reconcile "$MATE" || fail "scan failed"
+    else
+      FM_FAKE_RETARGETED_PR="$recorded" run_report "$MATE" child || fail "report failed"
+    fi
+    if [ -s "$MAIN/state/mate.status" ]; then
+      printf 'not ok - %s published a wrong-base PR: %s\n' "$entry" "$(cat "$MAIN/state/mate.status")" >&2
+      failed=1
+      continue
+    fi
+    [ "$(outcome_count "$MATE" pending)" = 0 ] || fail "$entry queued a wrong-base PR for delivery"
+    if [ "$entry" = scan ]; then
+      run_reconcile "$MATE" || fail "scan retry failed"
+    else
+      run_report "$MATE" child || fail "report retry failed"
+    fi
+    assert_child_report child "child child done: PR $claimed checks green pr=$recorded mode=no-mistakes yolo=off" \
+      "$entry did not deliver the recorded PR after its base was restored"
+  done
+  [ "$failed" = 0 ] || exit 1
+  pass "scan and report require the destination of the PR attached to the parent outcome"
+}
+
+test_pending_ledger_done_rechecks_note_without_attachment
+test_ledger_requires_destination_of_parent_pr
+test_legacy_ledger_withholds_readiness_without_destination
 test_main_direct_terminal_presentation_receipt
 test_busy_agent_withholds_terminal_outcome
 test_relaunched_idle_agent_withholds_terminal_outcome
@@ -1492,6 +1727,8 @@ test_secondmate_multiline_terminal_outcome_is_delivered_once
 test_secondmate_unterminated_prose_reports_run_outcome
 test_inactive_receipt_ignores_later_status_prose
 test_busy_child_does_not_starve_later_ledger_outcomes
+test_stalled_base_reads_respect_ledger_budget
+test_deadline_truncated_run_read_has_no_verdict
 test_secondmate_ledger_delivery_carries_report_and_failure
 test_pr_field_requires_recorded_pr_or_ready_signal_line
 test_terminal_line_during_state_read_yields_to_ledger_delivery
@@ -1522,6 +1759,7 @@ test_missing_parent_binding_names_itself
 test_reconciliation_never_calls_forge
 test_reconciliation_sets_no_forge_mode_for_state_read
 test_terminal_outcome_never_names_a_pr_the_run_did_not_open
+test_run_step_destination_has_one_publication_boundary
 test_terminal_outcome_takes_the_pr_its_run_opened
 test_ledger_report_names_a_replacement_pr
 test_ledger_report_without_scan_opt_in_keeps_recorded_pr

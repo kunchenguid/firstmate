@@ -5,6 +5,9 @@
 # tests/captain-hold-helpers.sh.
 set -u
 
+# Merge fixtures represent newly launched tasks with a pinned destination.
+FM_TEST_META_EXPECTED_BASE=main
+
 # shellcheck source=tests/lib.sh
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

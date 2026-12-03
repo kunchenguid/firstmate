@@ -67,9 +67,11 @@
 # content. In no-mistakes mode that live read is preceded by
 # fm_dod_nm_custody_returned: a copy that publishes before recovering the
 # pipeline's fix commits agrees with its own unfixed patch set, so the copy must
-# also hold the result of a passed run. These live reads are the one check at the ready
-# decision; a later rebase or patch set on the server does not revoke an armed
-# task's done. Teardown's landed-work test remains the complete discard gate.
+# also hold the result of a passed run. Custody and patch-set reads establish
+# head/tree proof at arming; a later rebase or patch set on the server does not
+# revoke that proof. The live destination gate in fm_dod_accept_ship_done below
+# still applies to an armed task's done. Teardown's landed-work test remains the
+# complete discard gate.
 # The block opens with the fixed machine-readable "Delivery contract: mode=<mode>"
 # line that bin/fm-spawn.sh checks a ship brief against; a forge=gerrit block
 # appends " forge=gerrit shape=squash" to that line, and a forge=forgejo or
@@ -546,6 +548,7 @@ fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffi
 # Definition of done
 Delivery contract: mode=no-mistakes$suffix pr=manual
 Ship branch: $branch
+Before reporting ready, verify the live PR base against the task-owned expected destination and inspect the diff against that base for task-only changes. Refuse readiness when the expected or actual base is unavailable or differs.
 This project's pull-request text is written by hand: the pipeline's \`pr\` step would rewrite the title and body you write on every validated push, so **no-mistakes runs here as a validation pass that pushes the branch**, and you then open the PR yourself.
 Pass \`--skip pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else: \`review\`, \`test\`, \`document\`, \`lint\`, and \`push\` still run, and \`ci\` has no pipeline-opened PR to watch.
 The task is complete only when committed on your branch.
@@ -686,6 +689,7 @@ EOF
 # Definition of done
 Delivery contract: mode=direct-PR$contract_forge$contract_consent
 Ship branch: $branch
+Before reporting ready, verify the live PR base against the task-owned expected destination and inspect the diff against that base for task-only changes. Refuse readiness when the expected or actual base is unavailable or differs.
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
@@ -721,6 +725,7 @@ EOF
 # Definition of done
 Delivery contract: mode=no-mistakes$contract_forge$contract_consent$contract_closes
 Ship branch: $branch
+Before reporting ready, verify the live PR base against the task-owned expected destination and inspect the diff against that base for task-only changes. Refuse readiness when the expected or actual base is unavailable or differs.
 The task is complete only when committed on your branch.
 When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
@@ -974,6 +979,34 @@ fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url>
         "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; } )
 }
 
+# One destination predicate for status-log readiness, run-step readiness and
+# inactive terminal presentation.
+fm_dod_claim_destination() {  # <kind> <mode> <meta> <claim-pr-url>
+  local kind=${1:-ship} mode=$2 meta=$3 url=$4 reason expected
+  [ "$kind" = ship ] || return 0
+  [ "$mode" != local-only ] || return 0
+  [ "$(fm_dod_meta_value "$meta" forge)" != external ] || return 0
+  if ! fm_pr_url_parse "$url"; then
+    expected=$(fm_pr_expected_base "$meta") || expected=unavailable
+    printf 'expected PR base %s, actual base unavailable: no canonical PR identity\n' "$expected"
+    return 1
+  fi
+  # shellcheck disable=SC2016  # Positional arguments expand in the bounded child.
+  if ! reason=$(fm_run_timed 5 bash -c '
+    . "$1"
+    shift
+    fm_pr_require_base "$@"
+  ' _ "$_FM_PR_LIB_ROOT/bin/fm-pr-lib.sh" "$meta" "$FM_PR_PROVIDER" "$url" \
+    "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" 2>&1); then
+    if ! expected=$(fm_pr_expected_base "$meta"); then
+      printf 'expected PR base unavailable, actual base unavailable: %s\n' "$reason"
+      return 1
+    fi
+    printf '%s\n' "${reason:-expected PR base $expected, actual base unavailable}"
+    return 1
+  fi
+}
+
 # 0 when <url> names a Gerrit change whose current patch set carries the tree of
 # the worktree's HEAD. The revision is read live and bounded, because the server
 # is the only place a refs/for/ push leaves it, and it must already be an object
@@ -1144,12 +1177,18 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
   fm_dod_named_head_on_surviving_ref "$@"
 }
 
-# 0 when <line> is not a ship done: to gate, when the task's meta records
-# forge=external and fm_dod_accept_external_review_done accepts it, when it
-# names the task's recorded PR whose head the forge holds, when it names a
-# Gerrit change whose current patch set carries the worker copy's HEAD tree, or otherwise when its named
-# head - the worker copy's HEAD - is reachable outside that disposable copy. A
-# published-for-review report that names no Gerrit change is refused.
+# 0 when <line> is not a ship done: to gate, or when its readiness proof passes.
+# forge=external delegates to fm_dod_accept_external_review_done. Every other
+# gated publishing claim must start its note with PR <canonical-supported-url>
+# and supply task metadata whose expected destination matches the live forge.
+# This applies to every direct-PR done: and to the no-mistakes ready reports
+# selected by fm_dod_should_gate_ship_done. On the non-recorded path, cheap
+# local head proofs run before the destination gate. Recorded-head acceptance
+# follows the destination gate. Head proof accepts the task's recorded PR whose
+# head the forge holds, a Gerrit change whose current patch set carries the
+# worker copy's HEAD tree,
+# or otherwise the worker copy's HEAD reachable outside that disposable copy.
+# A published-for-review report that names no Gerrit change is refused.
 # There is no free-text SHA scan: a SHA that happens to appear in the note is
 # not the named head. 1 when
 # the claim is refused; stdout then holds a one-line reason and no other
@@ -1157,7 +1196,7 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
 fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [meta-locked]]
-  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
+  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url note sha gerrit captured='' recorded=0
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
     captured=$(cat "$meta") || return 1
@@ -1171,28 +1210,43 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     fm_dod_accept_external_review_done "$wt" "$project" "$line" "$meta"
     return
   fi
-  if url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")") \
-    && fm_dod_recorded_pr_on_forge "$state" "$id" "$meta" "$mode" "$url"; then
-    return 0
-  fi
-  if [ -z "$wt" ] || [ ! -d "$wt" ]; then
-    printf '%s\n' "named head cannot be verified: worktree missing"
-    return 1
-  fi
-  if ! git -C "$wt" rev-parse --git-dir >/dev/null 2>&1; then
-    printf '%s\n' "named head cannot be verified: worktree is not a git copy"
-    return 1
-  fi
-  sha=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) || {
-    printf '%s\n' "named head could not be resolved"
-    return 1
-  }
+  note=$(status_line_note "$line")
+  url=$(fm_dod_pr_url_from_done_note "$note") || url=
   gerrit=0
   [ -n "$url" ] && fm_pr_url_parse "$url" && [ "$FM_PR_PROVIDER" = gerrit ] && gerrit=1
-  if [ "$gerrit" = 0 ] && fm_dod_note_reports_published_change "$(status_line_note "$line")"; then
+  if [ "$gerrit" = 0 ] && fm_dod_note_reports_published_change "$note"; then
     printf '%s\n' "the published-for-review report does not name a Gerrit change in the canonical https://<host>/c/<project>/+/<number> form"
     return 1
   fi
+  if [ -n "$url" ] && fm_dod_recorded_pr_on_forge "$state" "$id" "$meta" "$mode" "$url"; then
+    recorded=1
+  fi
+  if [ "$recorded" = 0 ]; then
+    if [ -z "$wt" ] || [ ! -d "$wt" ]; then
+      printf '%s\n' "named head cannot be verified: worktree missing"
+      return 1
+    fi
+    if ! git -C "$wt" rev-parse --git-dir >/dev/null 2>&1; then
+      printf '%s\n' "named head cannot be verified: worktree is not a git copy"
+      return 1
+    fi
+    sha=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) || {
+      printf '%s\n' "named head could not be resolved"
+      return 1
+    }
+    if [ "$gerrit" = 0 ] && ! fm_dod_named_head_reachable_outside_worktree "$wt" "$project" "$mode" "$sha"; then
+      if [ -n "$FM_DOD_REFRESH_FAILED" ]; then
+        printf '%s\n' "named head $sha is unreachable outside the worker copy; could not refresh remote: $FM_DOD_REFRESH_FAILED, so this verdict used the last-known refs and the work may be there; retry once the remote is reachable"
+        return 1
+      fi
+      printf '%s\n' "named head $sha is unreachable outside the worker copy"
+      return 1
+    fi
+  fi
+  if [ "$mode" != local-only ]; then
+    fm_dod_claim_destination "$kind" "$mode" "$meta" "$url" || return 1
+  fi
+  [ "$recorded" = 0 ] || return 0
   if [ "$gerrit" = 1 ]; then
     case "$mode" in
       no-mistakes|'')
@@ -1204,20 +1258,12 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     printf '%s\n' "named head $sha is not the published content of $url: the change's current patch set does not carry this copy's HEAD tree, or it could not be read"
     return 1
   fi
-  if fm_dod_named_head_reachable_outside_worktree "$wt" "$project" "$mode" "$sha"; then
-    if [ "$mode" = local-only ] && [ -n "$meta" ]; then
-      if [ -z "$state" ] || [ -z "$id" ] \
-        || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}"; then
-        printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; revised work requires a new task/approval record"
-        return 1
-      fi
+  if [ "$mode" = local-only ] && [ -n "$meta" ]; then
+    if [ -z "$state" ] || [ -z "$id" ] \
+      || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}"; then
+      printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; revised work requires a new task/approval record"
+      return 1
     fi
-    return 0
   fi
-  if [ -n "$FM_DOD_REFRESH_FAILED" ]; then
-    printf '%s\n' "named head $sha is unreachable outside the worker copy; could not refresh remote: $FM_DOD_REFRESH_FAILED, so this verdict used the last-known refs and the work may be there; retry once the remote is reachable"
-    return 1
-  fi
-  printf '%s\n' "named head $sha is unreachable outside the worker copy"
-  return 1
+  return 0
 }

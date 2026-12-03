@@ -14,6 +14,7 @@ cat > "$TMP_ROOT/tools/gh" <<'SH'
 printf 'read\n' >> "$FM_FOLLOW_READS"
 case "$*" in
   *'--json state --jq .state') jq -r .state "$FM_FOLLOW_FIXTURE" ;;
+  *'--json state,baseRefName '*) jq -r '[.baseRefName, .state] | @tsv' "$FM_FOLLOW_FIXTURE" ;;
   *) cat "$FM_FOLLOW_FIXTURE" ;;
 esac
 SH
@@ -35,7 +36,7 @@ surface() {
 fixture() {
   jq -n --arg state "$1" --arg head "${2:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" \
     --arg conclusion "${3:-SUCCESS}" --arg review "${4:-APPROVED}" \
-    '{state:$state,headRefOid:$head,reviewDecision:$review,statusCheckRollup:[{name:"test",status:"COMPLETED",conclusion:$conclusion,startedAt:"2026-11-19T00:00:00Z"}]}' > "$FM_FOLLOW_FIXTURE"
+    '{state:$state,baseRefName:"main",headRefOid:$head,reviewDecision:$review,statusCheckRollup:[{name:"test",status:"COMPLETED",conclusion:$conclusion,startedAt:"2026-11-19T00:00:00Z"}]}' > "$FM_FOLLOW_FIXTURE"
 }
 url=https://github.com/example/project/pull/1
 fixture OPEN
@@ -152,7 +153,9 @@ assert_contains "$(< "$home/state/.wake-queue")" "$url" 'task action is not dura
 pass 'task-owned failure still wakes supervision for action'
 fixture MERGED
 [ -z "$(follow poll)" ] || fail 'direct follow duplicated the task merge wake'
-[ "$(bash "$ROOT/bin/fm-pr-poll.sh" --validated github "$url" github.com example/project 1)" = merged ] || fail 'task merge observer changed'
+[ -z "$(bash "$ROOT/bin/fm-pr-poll.sh" --validated github "$url" github.com example/project 1)" ] || fail 'task merge observer accepted missing destination proof'
+[ "$(bash "$ROOT/bin/fm-pr-poll.sh" --validated github "$url" github.com example/project 1 main)" = merged ] || fail 'task merge observer changed'
+[ -z "$(bash "$ROOT/bin/fm-pr-poll.sh" --validated github "$url" github.com example/project 1 integration)" ] || fail 'task merge observer accepted a different destination'
 [ -f "$home/state/ship.meta" ] || fail 'direct follow removed task custody'
 
 mr=https://gitlab.example/group/project/-/merge_requests/2

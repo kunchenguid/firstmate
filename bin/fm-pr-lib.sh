@@ -18,10 +18,10 @@
 # exact URL.
 #
 # Registered poll generations bind to their original hashes and file objects,
-# so a repository template update does not invalidate an armed poll. The watcher
-# executes the current repository poll with validated data, never the registered
-# state-file copy. Control relaunch metadata may follow the preserved PR identity
-# fields.
+# so template updates preserve registration integrity. The watcher executes the
+# current repository poll with validated data, never the registered state-file
+# copy; polling still requires destination proof under fm_pr_expected_base below.
+# Control relaunch metadata may follow the preserved PR identity fields.
 #
 # A validated exact merged result is retired through a private receipt only
 # after its durable wake is appended.
@@ -346,6 +346,76 @@ fm_pr_head_valid() {
   local head=${1-}
   local LC_ALL=C
   [[ "$head" =~ ^[0-9a-f]{40}$|^[0-9a-f]{64}$ ]]
+}
+
+# Task-owned destination, pinned at launch. Legacy named-base tasks retain their
+# explicit base_branch; an old default-base task has no proof and must rearm
+# only after its supervisor restores the original destination, never from the PR.
+# Duplicate, invalid, or disagreeing fields fail closed.
+fm_pr_expected_base() {  # <meta>
+  local meta=$1 base
+  [ -f "$meta" ] && [ ! -L "$meta" ] && [ -r "$meta" ] || return 1
+  base=$(awk -F= '
+    /^expected_base=/ { e++; expected=substr($0,15) }
+    /^base_branch=/ { b++; named=substr($0,13) }
+    END {
+      if (e > 1 || b > 1 || (e && expected == "") || (b && named == "")) exit 1
+      if (e && b && expected != named) exit 1
+      if (e) print expected
+      else if (b) print named
+      else exit 1
+    }' "$meta") || return 1
+  case "$base" in ''|-*|*$'\n'*) return 1 ;; esac
+  git check-ref-format "refs/heads/$base" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$base"
+}
+
+fm_pr_read_base() (  # <provider> <url> <host> <path> <number>
+  set -o pipefail
+  local provider=$1 url=$2 host=$3 path=$4 number=$5 login
+  case "$provider" in
+    github)
+      fm_pr_github_host_export "$host"
+      gh pr view "$url" --json baseRefName -q .baseRefName
+      ;;
+    gitlab)
+      GITLAB_HOST=$host glab mr view "$number" -R "https://$host/$path" -F json \
+        | jq -er 'if (.target_branch | type) == "string" then .target_branch else error("missing base") end'
+      ;;
+    gerrit)
+      gerrit-axi show "$number" --host "$host" --json | jq -er --argjson n "$number" '
+        if .ok == true then [.changes[] | select(.change == $n)] else [] end
+        | if length == 1 and (.[0].branch | type) == "string" then .[0].branch else error("missing base") end'
+      ;;
+    forgejo)
+      login=$(fm_pr_forgejo_login "$host") || return 1
+      tea api --login "$login" --repo "$path" "/repos/{owner}/{repo}/pulls/$number" \
+        | jq -er 'if (.base.ref | type) == "string" then .base.ref else error("missing base") end'
+      ;;
+    *) return 1 ;;
+  esac
+)
+
+fm_pr_require_base() {  # <meta> --observed <base> | <meta> <provider> <url> <host> <path> <number>
+  local meta=$1 expected actual
+  shift
+  if ! expected=$(fm_pr_expected_base "$meta"); then
+    printf '%s\n' 'error: expected PR base is unavailable or inconsistent in task metadata. The supervising firstmate must recover the originally authorized destination from task-owned launch/brief evidence, never from the current PR or current default branch. Source bin/fm-wake-lib.sh and use fm_meta_lock_path with fm_lock_acquire_wait to hold the task metadata lock while recording exactly one valid expected_base=<branch> in state/<id>.meta, keeping any existing base_branch consistent. Release the lock with fm_lock_release, then rerun bin/fm-pr-check.sh <id> <PR-URL>.' >&2
+    return 1
+  fi
+  if [ "$#" -eq 2 ] && [ "$1" = --observed ]; then
+    actual=$2
+  else
+    actual=$(fm_pr_read_base "$@" 2>/dev/null) || actual=
+  fi
+  if [ -z "$actual" ] || ! git check-ref-format "refs/heads/$actual" >/dev/null 2>&1; then
+    printf 'error: expected PR base %s, actual base unavailable\n' "$expected" >&2
+    return 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    printf 'error: expected PR base %s, actual base %s\n' "$expected" "$actual" >&2
+    return 1
+  fi
 }
 
 # Resolve the PR number for a task copy's branch via gh-axi, run inside that
@@ -749,6 +819,7 @@ fm_pr_poll_publish_prepared() {
     fm_pr_poll_revoke_final || true
     return 1
   fi
+  rm -f -- "${FM_PR_POLL_DATA_DEST%.pr-poll}.pr-base-notified"
 }
 
 fm_pr_poll_artifacts_valid() {
@@ -1248,10 +1319,11 @@ github_read_required_producers() {  # <head>
 # prove a squash-merged or merge-train-merged copy landed).
 fm_pr_gitlab_read_record() {  # <host> <path> <number>
   local host=$1 path=$2 number=$3 project_url json fields line
-  local total=0 named=0 state='' merged='' head=''
+  local total=0 named=0 state='' merged='' head='' base=''
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
   FM_PR_RECORD_HEAD=
+  FM_PR_RECORD_BASE=
   command -v glab >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
   project_url="https://$host/$path"
@@ -1264,7 +1336,8 @@ fm_pr_gitlab_read_record() {  # <host> <path> <number>
       if type == "object" and (.state | type == "string") and .state != "" then
         "state=" + .state,
         "merged=" + (if .state == "merged" then "true" else "false" end),
-        "head=" + (if (.sha | type) == "string" then .sha else "" end)
+        "head=" + (if (.sha | type) == "string" then .sha else "" end),
+        "base=" + ((.target_branch | strings | select(test("[\r\n]") | not)) // "")
       else
         error("invalid merge request state")
       end' 2>/dev/null); then
@@ -1276,13 +1349,14 @@ fm_pr_gitlab_read_record() {  # <host> <path> <number>
       state=*) state=${line#state=} ;;
       merged=*) merged=${line#merged=} ;;
       head=*) head=${line#head=} ;;
+      base=*) base=${line#base=} ;;
       *) continue ;;
     esac
     named=$((named + 1))
   done <<FIELDS
 $fields
 FIELDS
-  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
+  if [ "$named" -ne 4 ] || [ "$total" -ne 4 ] || [ -z "$state" ] \
     || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
     return 1
   fi
@@ -1296,6 +1370,8 @@ FIELDS
   # Consumed by bin/fm-teardown.sh pr_is_merged; empty when the forge omitted it.
   # shellcheck disable=SC2034
   FM_PR_RECORD_HEAD=$head
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_BASE=$base
 }
 
 # tea addresses a repo by slug only and takes the host from a named login, so
@@ -1336,10 +1412,11 @@ fm_pr_forgejo_login() {  # <host>
 # types is accepted; anything else returns 1 for an honest unknown.
 fm_pr_forgejo_read_record() {  # <host> <path> <number>
   local host=$1 path=$2 number=$3 login json fields line
-  local total=0 named=0 state='' merged='' head=''
+  local total=0 named=0 state='' merged='' head='' base=''
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
   FM_PR_RECORD_HEAD=
+  FM_PR_RECORD_BASE=
   command -v jq >/dev/null 2>&1 || return 1
   case "$number" in
     ''|*[!0-9]*) return 1 ;;
@@ -1356,7 +1433,8 @@ fm_pr_forgejo_read_record() {  # <host> <path> <number>
       then
         "state=" + .state,
         "merged=" + (.merged | tostring),
-        "head=" + .head.sha
+        "head=" + .head.sha,
+        "base=" + ((.base | objects | .ref | strings | select(test("[\r\n]") | not)) // "")
       else
         error("invalid pull request record")
       end' 2>/dev/null); then
@@ -1368,13 +1446,14 @@ fm_pr_forgejo_read_record() {  # <host> <path> <number>
       state=*) state=${line#state=} ;;
       merged=*) merged=${line#merged=} ;;
       head=*) head=${line#head=} ;;
+      base=*) base=${line#base=} ;;
       *) continue ;;
     esac
     named=$((named + 1))
   done <<FIELDS
 $fields
 FIELDS
-  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
+  if [ "$named" -ne 4 ] || [ "$total" -ne 4 ] || [ -z "$state" ] \
     || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
     return 1
   fi
@@ -1388,6 +1467,8 @@ FIELDS
   # Consumed by bin/fm-teardown.sh pr_is_merged.
   # shellcheck disable=SC2034
   FM_PR_RECORD_HEAD=$head
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_BASE=$base
 }
 
 # gerrit-axi resolves its server from the current directory's origin remote

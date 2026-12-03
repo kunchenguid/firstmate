@@ -4397,6 +4397,11 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     fi
   fi
   if [ "$RELAUNCH" -eq 1 ]; then
+    if grep -q '^expected_base=' "$RELAUNCH_META" \
+      && ! fm_pr_expected_base "$RELAUNCH_META" >/dev/null; then
+      echo 'error: recorded expected PR base is unavailable or inconsistent; refusing relaunch' >&2
+      exit 1
+    fi
     BASE_BRANCH=$(fm_meta_get "$RELAUNCH_META" base_branch)
   elif [ "$BASE_BRANCH_SET" -eq 1 ]; then
     [ -n "$BASE_BRANCH" ] || {
@@ -7363,6 +7368,39 @@ fi
 META_WINDOW=$T
 [ "$BACKEND" = orca ] && META_WINDOW=$W
 [ "$BACKEND" = t3code ] && META_WINDOW=$W
+EXPECTED_BASE=
+if { [ "$KIND" = ship ] || [ "$KIND" = scout ]; } && [ "$MODE" != local-only ] && [ "$EXTERNAL_REVIEW" = 0 ]; then
+  if [ "$RELAUNCH" -eq 1 ]; then
+    EXPECTED_BASE=$(fm_pr_expected_base "$RELAUNCH_META" 2>/dev/null || true)
+  elif [ -n "$BASE_BRANCH" ]; then
+    EXPECTED_BASE=$BASE_BRANCH
+  elif publication_remote=$(fm_role_publication_remote "$PROJ_ABS"); then
+    if ! publication_head=$(fm_run_timed 10 git -C "$PROJ_ABS" ls-remote --symref -- "$publication_remote" HEAD </dev/null) \
+      || ! EXPECTED_BASE=$(printf '%s\n' "$publication_head" | awk -F '\t' '
+        $2 == "HEAD" && /^ref: refs\/heads\// { base=substr($1,17); n++ }
+        END { if (n == 1 && base != "") print base; else exit 1 }') \
+      || ! git check-ref-format "refs/heads/$EXPECTED_BASE" >/dev/null 2>&1; then
+      echo "error: could not determine the default branch of publication remote '$publication_remote' for $ID" >&2
+      exit 1
+    fi
+  fi
+  if [ -n "$EXPECTED_BASE" ] && [ "$KIND" = ship ]; then
+    git check-ref-format "refs/heads/$EXPECTED_BASE" >/dev/null 2>&1 || exit 1
+    BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
+    {
+      fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" && printf '\n' && cat "$SOURCE_BRIEF" &&
+        printf '\n# Expected pull request destination\nExpected PR base: %s\nVerify the live PR base equals this branch and inspect its task-only diff before reporting ready.\n' "$EXPECTED_BASE" &&
+        { [ "$MODE" != no-mistakes ] || fm_brief_intent_overlay "$CAPTAIN_INTENT"; }
+    } > "$BRIEF_TMP" || {
+      rm -f -- "$BRIEF_TMP"
+      exit 1
+    }
+    if ! mv "$BRIEF_TMP" "$BRIEF"; then
+      rm -f -- "$BRIEF_TMP"
+      exit 1
+    fi
+  fi
+fi
 SPAWN_GEN="s$(date +%s).${BASHPID:-$$}.$RANDOM"
 SPAWN_META_PATH="$STATE/$ID.meta"
 if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
@@ -7383,7 +7421,7 @@ preserve_relaunch_meta() {
       split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
-    !($1 in owned)
+    !($1 in owned) && $1 != "expected_base"
   ' "$RELAUNCH_META"
 }
 {
@@ -7404,6 +7442,7 @@ preserve_relaunch_meta() {
   [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
   echo "tasktmp=$TASK_TMP"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
+  [ -z "$EXPECTED_BASE" ] || echo "expected_base=$EXPECTED_BASE"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.

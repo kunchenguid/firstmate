@@ -7,19 +7,22 @@
 #   fm-inactive-reconcile.sh acknowledge <fingerprint>
 #
 # This is an adjunct to the existing watcher poll loop and session-start path,
-# not a watcher, daemon, PR poll, or forge client of its own.
+# not a watcher, daemon, or PR poll of its own.
 # In a secondmate home every `scan` invocation, which is every watcher poll,
 # first runs the LEDGER-FIRST parent delivery: a direct child whose status
 # ledger ends in a whole `done:` or `failed:` line has stated its own outcome,
-# so that line is published on the parent channel at once through
+# so that line is eligible for publication on the parent channel through
 # bin/fm-parent-channel-lib.sh from this unstamped payload:
 #   <state> [key=child-outcome-<child>-<state>-<fp8>]: child <child> <state>: <note> [pr=<url>] [mode=<mode>] [yolo=<posture>] [report=data/<child>/report.md]
-# carrying the child's recorded PR, delivery mode, merge posture, and scout
-# report pointer, without consulting fm-crew-state.sh. A ship `done:` is
-# published only when bin/fm-dod-lib.sh accepts the named head, so an
-# unpushed copy is not reported upstream as ready. The cadence path uses
-# fm-crew-state.sh, which applies the same gate: a no-mistakes
-# pre-validation `done: {summary}` still reads done (the pipeline handoff),
+# carrying the selected PR, delivery mode, merge posture, and scout report
+# pointer, without consulting fm-crew-state.sh. The first ship done: report
+# requires bin/fm-dod-lib.sh to accept the claim. If the attached pr=
+# differs from the URL in that proof, the publisher checks its destination
+# separately. A pending ship readiness retry rechecks the live destination of
+# the PR in the ready note even when pr= is empty, and of any different saved
+# attachment. It reuses the accepted head proof, so the worker copy may be
+# gone. The cadence path uses fm-crew-state.sh, which applies the same gate:
+# a no-mistakes pre-validation `done: {summary}` still reads done (the pipeline handoff),
 # while a CI-ready or direct-PR/local-only done whose head lives only in the
 # disposable copy reads blocked and is not a terminal inactive outcome.
 # Neither path refreshes remote-tracking refs before that gate: it runs under
@@ -27,8 +30,8 @@
 # fetch bounded at 30 seconds per remote does not fit. The home's own
 # bin/fm-pr-check.sh, which runs when the child's ready report is registered,
 # and on each watcher sweep when config/pr-register-scan is on, refreshes the
-# child's copy before it refuses, and a later scan publishes the done once that
-# fetch shows its head.
+# child's copy before it refuses for an unreachable head. A later scan can use
+# that refreshed head as part of its readiness proof.
 # A line still being appended (no trailing newline yet)
 # is left for the next poll. This is what keeps a mate's PR-ready, finding,
 # and failure outcomes from depending on the mate model appending them
@@ -42,9 +45,9 @@
 # The cadence-gated scan below then evaluates at most once per
 # FM_INACTIVE_RECONCILE_SECS (default 900, valid 60..1800) per home, except
 # that --startup performs the same scan immediately in the locked session
-# start's deferred worker. Each scan uses an aggregate
-# FM_INACTIVE_RECONCILE_BUDGET_SECS deadline (default 10, valid 1..30) and
-# resumes after its last visited child on the next scan.
+# start's deferred worker. The ledger pass and cadence scan each get a separate
+# FM_INACTIVE_RECONCILE_BUDGET_SECS bound (default 10, valid 1..30).
+# The cadence scan resumes after its last visited child on the next scan.
 # The scan enforces that budget itself through a whole-second deadline, and the
 # first due child of every scan is always visited with at least a one-second
 # state-read bound: whole-second arithmetic can otherwise round a small budget
@@ -116,10 +119,11 @@
 # busy, or whose spawn_gen epoch is later than the last status line's [at=]
 # epoch (a newer incarnation; an unknown epoch counts as not newer).
 #
-# The scan reads only durable local state, fm-crew-state.sh, and one endpoint
+# The cadence path reads durable local state, fm-crew-state.sh, and one endpoint
 # liveness and busy read per terminal candidate, bounded by the scan budget left
-# after the crew-state read; it never invokes
-# gh, gh-axi, curl, fm-pr-check.sh, fm-pr-poll.sh, or a state *.check.sh.
+# after the crew-state read. The separate ledger pass runs before cadence and
+# bounds each live destination read through bin/fm-dod-lib.sh.
+# Neither path runs fm-pr-check.sh, a forge poll, or a state *.check.sh.
 set -u
 export LC_ALL=C
 
@@ -385,7 +389,7 @@ state_line_note() { # <state-line>
   printf '%s' "$rest"
 }
 
-# Enforce the header's same-record pull-request contract. A scout never delivers
+# Extract the reader's emitted pull-request identity. A scout never delivers
 # a PR, so it never carries one, exactly as pr_for_task rules for the
 # ledger-first path. Otherwise a status-log state carries a PR only in a mode's
 # ready-signal shape (`PR <url>`, `PR <url> checks green`, or Gerrit's
@@ -410,11 +414,14 @@ terminal_outcome_pr() { # <state-line> <kind>
 # honest unknown, so a crew's own earlier prose is the weaker witness and never
 # vetoes it - otherwise the routine ship shape
 # (`done:` written, the run then fails, the crew goes silent) would reach nobody.
+# The run-step emitter proves destination before publishing success.
 # The two sources are genuinely comparable only when the state itself came from
 # the status log, and there the crew's latest word still decides.
 terminal_outcome_corroborated() { # <state> <last-status-line> <state-line>
   local state=$1 last=$2 line=${3:-} declared
-  [ "$(state_line_source "$line")" != run-step ] || return 0
+  if [ "$(state_line_source "$line")" = run-step ]; then
+    return 0
+  fi
   if status_is_paused "$last"; then
     declared=paused
   else
@@ -538,19 +545,34 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # delivered, or nothing is owed, and 1 when it is owed but the parent channel
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
-  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line
+  local id=$1 meta=$2 status last previous state note pr mode kind yolo data incarnation fingerprint predecessor_head outcome_key line
+  local pending note_pr='' retry=0
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
-  pr=$(pr_for_task "$meta" "$last" "$status")
   incarnation=$(meta_incarnation "$meta")
   fingerprint=$(sha256_text "$incarnation|$id|$state|ledger|$last")
-  if [ "$state" = "done" ] && [ ! -f "$(record_path "$fingerprint" reported)" ] \
-    && [ ! -f "$(record_path "$fingerprint" pending)" ] \
-    && ! fm_dod_accept_ship_done "$(meta_field "$meta" kind)" "$(meta_field "$meta" mode)" \
-      "$(meta_field "$meta" worktree)" "$(meta_field "$meta" project)" "$last" \
-      "$STATE" "$id" "$meta" meta-locked >/dev/null; then
-    return 0
+  [ ! -f "$(record_path "$fingerprint" reported)" ] || return 0
+  pending=$(record_path "$fingerprint" pending)
+  kind=$(meta_field "$meta" kind)
+  mode=$(meta_field "$meta" mode)
+  if [ -f "$pending" ] && [ ! -L "$pending" ]; then
+    retry=1
+    pr=$(record_value "$pending" pr)
+  else
+    pr=$(pr_for_task "$meta" "$last" "$status")
+  fi
+  if fm_dod_should_gate_ship_done "$kind" "$mode" "$last"; then
+    note_pr=$(fm_dod_pr_url_from_done_note "$(status_line_note "$last")") || note_pr=
+    if [ "$retry" = 1 ]; then
+      fm_dod_claim_destination "$kind" "$mode" "$meta" "$note_pr" >/dev/null || return 0
+    else
+      fm_dod_accept_ship_done "$kind" "$mode" "$(meta_field "$meta" worktree)" \
+        "$(meta_field "$meta" project)" "$last" "$STATE" "$id" "$meta" meta-locked >/dev/null || return 0
+    fi
+  fi
+  if [ "$state" = "done" ] && [ -n "$pr" ] && [ "$pr" != "$note_pr" ]; then
+    fm_dod_claim_destination "$kind" "$mode" "$meta" "$pr" >/dev/null || return 0
   fi
   outcome_key="child-outcome-$id-$state-${fingerprint:0:8}"
   ensure_record "$fingerprint" "$id" "$incarnation" "$state" "$outcome_key" direct upstream "$pr" || return 1
@@ -566,7 +588,7 @@ report_child_ledger_locked() { # <id> <meta>
     return 1
   fi
   note=$(clean_field "$(status_line_note "$last")")
-  mode=$(clean_field "$(meta_field "$meta" mode)")
+  mode=$(clean_field "$mode")
   yolo=$(clean_field "$(meta_field "$meta" yolo)")
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
   line="$state [key=$outcome_key]: child $id $state: $note"
@@ -585,27 +607,30 @@ report_child_ledger_locked() { # <id> <meta>
   return 1
 }
 
-# Every direct child's ledger, under its meta lock. File reads, plus a local
-# git reachability check for a ship done: with no delivery record yet, so it
-# runs on every poll in a secondmate home; a delivery failure is already queued as a
+# Every direct child's ledger, under its meta lock. A ship done: with no delivery
+# record may also need live destination proof. A delivery failure is queued as a
 # notice and never fails the scan.
 ledger_pass() {
-  local meta id lock
+  local meta id
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
     id=$(basename "$meta" .meta)
     valid_id "$id" || continue
     [ "$(meta_field "$meta" kind)" != secondmate ] || continue
-    lock=$(fm_meta_lock_path "$meta") || continue
-    fm_lock_try_acquire "$lock" || continue
-    if [ ! -f "$meta" ] || [ -L "$meta" ] \
-      || [ "$(meta_field "$meta" kind)" = secondmate ]; then
-      fm_lock_release "$lock"
-      continue
+    ledger_child_lock=$(fm_meta_lock_path "$meta") || continue
+    fm_lock_try_acquire "$ledger_child_lock" || continue
+    if [ -f "$meta" ] && [ ! -L "$meta" ] \
+      && [ "$(meta_field "$meta" kind)" != secondmate ]; then
+      report_child_ledger_locked "$id" "$meta" || true
     fi
-    report_child_ledger_locked "$id" "$meta" || true
-    fm_lock_release "$lock"
+    fm_lock_release "$ledger_child_lock"
+    ledger_child_lock=
   done
+}
+
+release_ledger_locks() {
+  [ -z "$ledger_child_lock" ] || fm_lock_release "$ledger_child_lock"
+  fm_lock_release "$SCAN_LOCK"
 }
 
 # The `report <task-id>` entry point: the caller holds the child's meta lock.
@@ -757,20 +782,16 @@ scan_pass() { # <cursor> <after|through> <deadline> <secondmate-id-or-empty>
   done
 }
 
+cadence_is_due() { # <startup>
+  [ "$1" = 1 ] || [ "$(scan_marker_age)" -ge "$FM_INACTIVE_RECONCILE_SECS" ]
+}
+
 scan() {
   local startup=${1:-0} self='' cursor deadline rc=0 marker_rc=0
   mkdir -p "$STATE" "$OUTCOME_DIR" || return 1
   [ ! -L "$OUTCOME_DIR" ] || return 1
-  if self=$(home_secondmate_id); then
-    # The ledger-first delivery is per poll, not per cadence.
-    ledger_pass
-  else
-    marker_rc=$?
-    self=''
-  fi
-  if [ "$startup" != 1 ] && [ "$(scan_marker_age)" -lt "$FM_INACTIVE_RECONCILE_SECS" ]; then
-    return 0
-  fi
+  self=$(home_secondmate_id) || marker_rc=$?
+  cadence_is_due "$startup" || return 0
   cursor=$(scan_marker_cursor)
   valid_id "$cursor" || cursor=''
   write_scan_marker "$cursor" || return 1
@@ -822,6 +843,13 @@ case "$mode" in
       --startup) startup=1 ;;
       *) printf 'usage: fm-inactive-reconcile.sh scan [--startup]\n' >&2; exit 2 ;;
     esac
+    if home_secondmate_id >/dev/null; then
+      fm_run_timed "$FM_INACTIVE_RECONCILE_BUDGET_SECS" "$0" _ledger-locked \
+        || fm_timed_out "$?" || exit 1
+      # A ledger-only poll can skip starting the cadence worker. It still
+      # rechecks the marker under the scan lock when cadence is due.
+      cadence_is_due "$startup" || exit 0
+    fi
     # The scan's own whole-second deadline enforces the budget; this outer
     # process-group kill is only the backstop for a scan wedged outside every
     # bounded section (an unbounded lock wait), so it fires one second after
@@ -831,6 +859,18 @@ case "$mode" in
     elif [ "$?" -ne 124 ]; then
       exit 1
     fi
+    ;;
+  _ledger-locked)
+    [ "$#" -eq 1 ] || exit 2
+    home_secondmate_id >/dev/null || exit 1
+    mkdir -p "$STATE" "$OUTCOME_DIR" || exit 1
+    [ ! -L "$OUTCOME_DIR" ] || exit 1
+    # The deadline can interrupt the live read while both locks are held.
+    ledger_child_lock=
+    trap release_ledger_locks EXIT
+    trap 'exit 143' TERM
+    fm_lock_acquire_wait "$SCAN_LOCK" || exit 1
+    ledger_pass
     ;;
   _scan-locked)
     [ "$#" -eq 2 ] || exit 2
