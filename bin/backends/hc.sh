@@ -291,8 +291,10 @@ fm_backend_hc_windows_host() {
 # login shell; elsewhere hc's default shell runs. FM_HC_KEEP_TASKS=1 passes
 # --keep so a lost terminal program is replaced with a shell at the same address.
 # The terminal is named after the task (hc names: 1-32 of a-z 0-9 - _, unique
-# among live terminals) so `hc ls` shows it; a run refused with the name, such as
-# another home's live terminal for the same task id, is retried once unnamed.
+# among live terminals) so `hc ls` shows it. When the named run fails, the
+# duplicate check runs again: a terminal for this task that now exists (the run
+# created it and then failed) is returned, otherwise the run is retried once
+# unnamed, for a name another home's live terminal holds.
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
   local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path name
   local -a program=() keep=() named=()
@@ -326,6 +328,10 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
       ${program[@]+"${program[@]}"} 2>&1) && break
     [ ${#named[@]} -gt 0 ] || { echo "error: hc run failed for $label: $out" >&2; return 1; }
     named=()
+    dup=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.task=$label" --label "firstmate.home=$home" 2>/dev/null) \
+      || { echo "error: 'hc ls' failed for session '$session' after hc run failed for $label: $out" >&2; return 1; }
+    dup=$(printf '%s' "$dup" | jq -c 'first(.terminals[]?) // empty' 2>/dev/null)
+    [ -z "$dup" ] || { out=$dup; break; }
   done
   address=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
   fm_backend_hc_address_valid "$address" || { echo "error: hc run did not return a terminal address for $label (got: $out)" >&2; return 1; }

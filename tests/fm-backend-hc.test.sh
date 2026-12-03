@@ -13,7 +13,8 @@ TMP_ROOT=$(fm_test_tmproot fm-backend-hc-tests)
 
 # The stub answers `get` from <dir>/<address>.json (exit from <address>.exit,
 # 3 = not_found when no file exists), `ls` from <dir>/ls.json, `run` with
-# <dir>/run.json (refusing any --name while <dir>/name-taken exists), and removes <address>.json on `rm` unless <dir>/rm-sticks
+# <dir>/run.json (refusing any --name while <dir>/name-taken exists; while
+# <dir>/run-creates-then-fails exists it lists run.json in ls.json, then fails), and removes <address>.json on `rm` unless <dir>/rm-sticks
 # exists. Every call is logged with its HC_SESSION and HC_SOCKET.
 make_hc_fakebin() {  # <dir> -> echoes fakebin dir
   local fb="$1/fakebin"
@@ -41,6 +42,10 @@ case "$cmd" in
   run)
     if [ -e "$D/name-taken" ] && printf '%s\n' "$@" | grep -qx -- --name; then
       printf '{"error":{"kind":"name_taken"}}\n' >&2
+      exit 1
+    fi
+    if [ -e "$D/run-creates-then-fails" ]; then
+      printf '{"terminals":[%s]}\n' "$(cat "$D/run.json")" > "$D/ls.json"
       exit 1
     fi
     cat "$D/run.json"
@@ -175,6 +180,19 @@ test_create_task_names_the_terminal_and_survives_a_taken_name() {
   assert_contains "$(printf '%s\n' "$runs" | sed -n 1p)" $'--name\x1ffm-a1' "the first run asks for the name"
   assert_not_contains "$(printf '%s\n' "$runs" | sed -n 2p)" $'\x1f--name\x1f' "the retry runs unnamed"
   pass "hc: create_task names the terminal after the task and retries unnamed when the name is taken"
+}
+
+# A named run that fails after hc already created the terminal returns that
+# terminal and never starts a second one for the same task.
+test_create_task_failed_run_that_created_the_terminal_is_not_duplicated() {
+  local out
+  setup_case created-then-failed
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  touch "$D/run-creates-then-fails"
+  out=$(hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+  assert_equals t9 "$out" "create_task prints the terminal the failed run created"
+  assert_equals 1 "$(grep -c $'\x1frun\x1f' "$D/log")" "no second terminal is started"
+  pass "hc: create_task returns the terminal a failed named run created instead of starting another"
 }
 
 # make_platform_fakebin <dir>: a `uname` that reports FAKE_UNAME (or fails
@@ -499,6 +517,7 @@ fm_test_run \
   test_create_task_is_independent_labeled_and_refuses_duplicates \
   test_create_task_keeps_terminal_only_when_requested \
   test_create_task_names_the_terminal_and_survives_a_taken_name \
+  test_create_task_failed_run_that_created_the_terminal_is_not_duplicated \
   test_create_task_shell_follows_the_host_platform \
   test_create_task_refuses_an_unresolved_git_bash \
   test_control_interrupt_delivers_the_harness_keys \

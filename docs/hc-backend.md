@@ -93,7 +93,9 @@ Under Git for Windows that shell is Git Bash.
 See the Windows row in [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) and the MSYS2 and Cygwin limit below.
 If `cygpath` cannot resolve that path, task creation refuses before calling hc.
 The terminal is named after the task id (`hc run --name`), so `hc ls` and `hc attach` show which task it belongs to.
-When hc refuses that name, for example because another home's live terminal holds the same task id, task creation retries once without a name.
+When the named run fails, task creation repeats the duplicate check.
+If a terminal for the task now exists, because hc created it before the run failed, its address is returned.
+Otherwise task creation retries once without a name, which covers a name that another home's live terminal holds for the same task id.
 The terminal carries these labels:
 
 | Label | Value | Purpose |
