@@ -313,7 +313,7 @@ assert sidebar["spaces"]["rows"], "no spaces rows"
 row = sidebar["agents"]["rows"][0]
 assert row[:2] == ["state_icon", "agent"], row
 tokens = [item["token"] if isinstance(item, dict) else item for item in row[2:]]
-assert any(token.startswith("$fm_") for token in tokens), row
+assert tokens == ["$fm_group", "$fm_state", "$fm_task"], row
 PY
 }
 
