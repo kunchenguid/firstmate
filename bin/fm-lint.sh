@@ -65,7 +65,8 @@
 # runs workflow lint and backend-purity checks, keeping either invocation
 # independently useful.
 #
-# Every per-root ShellCheck process runs inside one envelope: a wall deadline
+# In the bounded posture, every per-root ShellCheck process runs inside one
+# envelope: a wall deadline
 # (FM_LINT_ROOT_SECONDS, default 1200), a terminate-then-kill cleanup grace
 # (FM_LINT_ROOT_GRACE, default 5), and a per-process address-space limit
 # (FM_LINT_ROOT_MEMORY_KIB, default 12582912 = 12 GiB of virtual address
@@ -415,7 +416,7 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
     # A killed root's replayed output is a cut-off statement, never a findings
     # report: it names the root, records the exit status and signal, and says
     # the check produced no verdict.
-    printf 'fm-lint: CUT OFF: %s was killed (SIGKILL, exit %s) before producing a lint verdict; this root was not checked, so this is not a findings report and the lint run must be retried\n' \
+    printf 'fm-lint: CUT OFF: %s was killed (SIGKILL, exit %s); this root produced no lint verdict, so this is not a findings report and the lint run must be retried\n' \
       "$path" "$invocation_rc" >> "$output_dir/shard.$shard_index.out"
   fi
   end_ms=$(fm_lint_now_ms)
@@ -1619,7 +1620,7 @@ fi
 if [ "$ROOT_COUNT" -gt 0 ]; then
   case "$sweep_verdict" in
     cut-off)
-      printf 'fm-lint.sh: sweep cut off: %s of %s root(s) produced no lint verdict (%s); those roots produced no lint verdict, so this is not a findings report and the lint run must be retried.\n' \
+      printf 'fm-lint.sh: sweep cut off: %s of %s root(s) produced no lint verdict (%s); this is not a findings report, so the lint run must be retried.\n' \
         "$sweep_no_verdict" "$ROOT_COUNT" "$sweep_no_verdict_names" >&2
       ;;
     findings)
