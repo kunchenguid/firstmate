@@ -2844,6 +2844,7 @@ case "${1:-} ${2:-}" in
     case "$payload" in
       ". '"*"'") staged=${payload#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || payload=$(cat "$staged") ;;
     esac
+    printf '%s\n' "$payload" >> "$D/sent-text"
     case "$payload" in
       *'encode launch-brief'* | *'Firstmate operational input waiting: read'*)
         printf '%s\n' "$payload" > "$D/launched-command"
@@ -3037,7 +3038,9 @@ test_herdr_raw_claude_relaunch_leaves_the_bound_session_alone() {
     else
       assert_not_contains "$log" "report-agent-session" \
         "a raw Claude command cannot take the chosen id, so the bound session must stay"
-      assert_not_contains "$(cat "$dir/fake/launched-command")" "--session-id" \
+      assert_contains "$(cat "$dir/fake/sent-text")" "claude --verbose" \
+        "the raw Claude command was not launched"
+      assert_not_contains "$(cat "$dir/fake/sent-text")" "--session-id" \
         "a raw Claude command must launch unchanged"
     fi
     rc=0
@@ -3062,6 +3065,9 @@ make_herdr_projection_stub() {  # <case-dir>
 set -u
 D=$FM_FAKE_DIR
 printf '%s\n' "$*" >> "$D/herdr-log"
+if [ -s "$D/lock-path" ] && [ -e "$(cat "$D/lock-path")" ]; then
+  printf '%s\n' "$*" >> "$D/herdr-locked-log"
+fi
 if [ "${1:-}" = status ] && [ "${2:-}" = --json ]; then
   printf '{"client":{"version":"0.9.0","protocol":22},"server":{"running":true}}\n'
   exit 0
@@ -3142,6 +3148,41 @@ test_herdr_aborted_projection_rebind_restores_the_journal() {
   grep -qx 'pane_id=%7' "$journal" || fail "the journal still names the closed replacement pane: $(cat "$journal")"
   grep -qx 'herdr_pane_id=%7' "$dir/home/state/$id.meta" || fail "the aborted relaunch changed the task record"
   pass "fm-spawn --relaunch: an aborted projection rebind points the journal back at the recorded endpoint"
+}
+
+# A projected relaunch places its endpoint under the session presentation
+# lock and then releases it, exactly as a fresh spawn does. Holding it through
+# the launch would make a concurrent spawn in the same session fall back to
+# the flat layout, the very misplacement the projection exists to prevent.
+test_herdr_projection_rebind_releases_the_presentation_lock_before_launch() {
+  local dir out id=rblock token=abcdefghijklmnopqrstuv label journal lock
+  command -v jq >/dev/null 2>&1 || {
+    echo "skip - herdr relaunch needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  dir=$(new_case rebind-lock "$id")
+  add_herdr_ship_task "$dir" "$id" fmlab '%gone'
+  make_herdr_projection_stub "$dir"
+  rm -f "$dir/fake/herdr-stopped"
+  mkdir -p "$dir/home/config"
+  printf 'on\n' > "$dir/home/config/herdr-presentation-spaces"
+  label="└ $id · p:$token"
+  printf '%s' "$label" > "$dir/fake/projection-label"
+  journal="$dir/home/state/$id.herdr-presentation"
+  printf 'version=2\ntask_id=%s\nprojection_id=%s\nhome=%s\nsession=fmlab\nworkspace_id=ws1\ntab_id=tab1\npane_id=%%7\nparent_workspace_id=wsp\nparent_label=firstmate\nworkspace_label=%s\ntask_label=fm-%s\n' \
+    "$id" "$token" "$(cd "$dir/home" && pwd -P)" "$label" "$id" > "$journal"
+  lock=$(PATH="$dir/fakebin:$PATH" FM_FAKE_DIR="$dir/fake" bash -c \
+    '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/backends/herdr.sh"; fm_backend_herdr_presentation_session_lock_path fmlab' _ "$ROOT") ||
+    fail "could not resolve the fmlab presentation lock path"
+  printf '%s' "$lock" > "$dir/fake/lock-path"
+  out=$(run_spawn "$dir" "$id" --relaunch --harness claude) ||
+    fail "the projected relaunch should succeed"$'\n'"$out"
+  assert_grep "tab create --workspace ws1" "$dir/fake/herdr-locked-log" \
+    "the relaunch did not place the endpoint under the presentation lock"$'\n'"$out"
+  assert_grep "pane send-text %9" "$dir/fake/herdr-log" "the relaunch did not launch the agent"$'\n'"$out"
+  ! grep -q "pane send-text %9" "$dir/fake/herdr-locked-log" ||
+    fail "the relaunch still held the presentation lock while launching: $(cat "$dir/fake/herdr-locked-log")"
+  pass "fm-spawn --relaunch: a projection rebind releases the presentation lock before launching"
 }
 
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server() {
@@ -3558,6 +3599,7 @@ test_herdr_relaunch_refuses_codex_hook_dialogs_without_input
 test_herdr_relaunch_resumes_only_the_registered_pi_session
 test_herdr_raw_claude_relaunch_leaves_the_bound_session_alone
 test_herdr_aborted_projection_rebind_restores_the_journal
+test_herdr_projection_rebind_releases_the_presentation_lock_before_launch
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server
 test_herdr_exit_reports_already_stopped_when_the_pane_outlived_its_server
 test_herdr_rebind_stays_in_the_recorded_session

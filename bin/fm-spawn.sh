@@ -2216,9 +2216,9 @@ spawn_herdr_presentation_order_lock_release() {
 # gets the same task-named workspace its first launch had.
 # The caller holds the session presentation lock, and $HERDR_PRESENTATION_JOURNAL
 # does not exist. A projection sets HERDR_PROJECTED=1, the endpoint globals,
-# and the abort cleanup, and keeps the lock until the launch Enter. An absent or
-# ambiguous parent leaves HERDR_PROJECTED=0 and releases the lock, and the
-# caller uses the flat layout. Any refusal exits. It always returns 0, so a
+# and the abort cleanup, and leaves the lock held for the caller to release. An
+# absent or ambiguous parent leaves HERDR_PROJECTED=0 and releases the lock, and
+# the caller uses the flat layout. Any refusal exits. It always returns 0, so a
 # caller under errexit reads HERDR_PROJECTED rather than a status.
 spawn_herdr_project_task() {  # <cwd> <label-home> <parent-label>
   local cwd=$1 label_home=$2 parent_label=$3 launcher_status projection_id projection_label group_key home_id
@@ -5277,15 +5277,13 @@ EOF
           esac
         fi
         if [ "$HERDR_PROJECTED" -ne 1 ] &&
-          [ ! -e "$HERDR_PRESENTATION_JOURNAL" ] && [ ! -L "$HERDR_PRESENTATION_JOURNAL" ] &&
-          { [ "${FM_BACKEND_HERDR_PRESENTATION_PREFERENCE:-default}" != default ] ||
-            fm_backend_herdr_presentation_default_supported "$STATE" "$HERDR_SES"; }; then
+          [ ! -e "$HERDR_PRESENTATION_JOURNAL" ] && [ ! -L "$HERDR_PRESENTATION_JOURNAL" ]; then
           # The launcher's own pane names the parent workspace, exactly as
           # for a fresh spawn; the recorded pane id is not the launcher.
           HERDR_PANE_ID=$RELAUNCH_LAUNCHER_PANE_ID
           spawn_herdr_project_task "$WT" "$FM_HOME" "$HERDR_PARENT_LABEL"
         fi
-        [ "$HERDR_PROJECTED" -eq 1 ] || spawn_herdr_presentation_order_lock_release
+        spawn_herdr_presentation_order_lock_release
       fi
     fi
     if [ "$HERDR_PROJECTED" -ne 1 ]; then
