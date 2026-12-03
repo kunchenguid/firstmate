@@ -890,12 +890,12 @@ test_watcher_rerings_idle_pane_quietly() {
 }
 
 # A fresh process for each check proves the busy budget survives watcher restarts.
-busy_steer_check() {  # <case-dir> [capture] [busy-max]
+busy_steer_check() {  # <case-dir> [capture] [busy-max] [busy-turn-max-secs]
   PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
     FM_CONFIG_OVERRIDE="$1/config" \
     FM_FAKE_TMUX_CAPTURE="${2:-$1/busy.capture}" FM_BUSY_REGEX=BUSYTOKEN \
-    FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_BUSY_MAX="${3-${FM_TASK_INBOX_BUSY_MAX-}}" \
-    FM_BUSY_TURN_MAX_SECS="${FM_BUSY_TURN_MAX_SECS-}" \
+    FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_BUSY_MAX="${3-2}" \
+    FM_BUSY_TURN_MAX_SECS="${4-}" \
     bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$1/check.out" 2>&1
 }
 
@@ -909,17 +909,17 @@ busy_case() {
 }
 
 test_watcher_waits_on_busy_pane() {
-  local dir wakes FM_TASK_INBOX_BUSY_MAX=''
+  local dir wakes
   dir=$(busy_case busywait)
   mkdir -p "$dir/config"
-  busy_steer_check "$dir"
+  busy_steer_check "$dir" "" ''
   [ ! -s "$dir/state/.wake-queue" ] || fail "first busy deferral must wait"
-  busy_steer_check "$dir"
+  busy_steer_check "$dir" "" ''
   grep -q 'stuck-busy after 2 consecutive busy-deferred due doorbells' "$dir/state/.wake-queue" \
     || fail "without the flag, two busy deferrals did not escalate across watcher restart"
   [ ! -s "$dir/send.log" ] || fail "busy escalation typed into the pane"
   wakes=$(wc -l < "$dir/state/.wake-queue")
-  busy_steer_check "$dir"
+  busy_steer_check "$dir" "" ''
   [ "$(wc -l < "$dir/state/.wake-queue")" = "$wakes" ] || fail "busy escalation repeated"
   [ -f "$dir/state/t1.inbox/001.msg" ] || fail "busy escalation lost the steer"
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
@@ -959,8 +959,8 @@ test_watcher_busy_bound_poll_loop() {
   pass "watcher: executable poll loop defers a busy steer and resumes its durable bound after restart"
 }
 
-test_watcher_busy_time_bound() {  # [time-bound override]
-  local dir real_date check FM_BUSY_TURN_MAX_SECS=${1:-} bound=${1:-3600}
+test_watcher_busy_time_bound() {  # [time-bound override] [busy-max]
+  local dir real_date check bound=${1:-3600}
   dir=$(busy_case "busy-time-bound-$bound")
   mkdir -p "$dir/config"
   : > "$dir/config/task-inbox-busy-bound"
@@ -975,21 +975,34 @@ fi
 SH
   chmod +x "$dir/fakebin/date"
   printf '2000000000\n' > "$dir/now"
-  busy_steer_check "$dir"
+  busy_steer_check "$dir" "" "${2-2}" "${1-}"
   printf '%s\n' "$((2000000000 + bound - 1))" > "$dir/now"
   for check in 1 2; do
-    busy_steer_check "$dir"
+    busy_steer_check "$dir" "" "${2-2}" "${1-}"
     [ ! -s "$dir/state/.wake-queue" ] || fail "opted-in busy steer escalated before the ${bound}s bound"
   done
   printf '%s\n' "$((2000000000 + bound))" > "$dir/now"
-  busy_steer_check "$dir"
+  busy_steer_check "$dir" "" "${2-2}" "${1-}"
   grep -q "stuck-busy after ${bound}s.*4 consecutive busy-deferred due doorbells" "$dir/state/.wake-queue" \
     || fail "opted-in busy steer did not report elapsed time and deferrals at the bound"
-  busy_steer_check "$dir"
+  busy_steer_check "$dir" "" "${2-2}" "${1-}"
   [ "$(wc -l < "$dir/state/.wake-queue" | tr -d ' ')" = 1 ] || fail "busy time bound repeated escalation"
   [ ! -s "$dir/send.log" ] || fail "busy time bound typed into the pane"
   [ -f "$dir/state/t1.inbox/001.msg" ] || fail "busy time bound lost the unread steer"
   pass "watcher: opted-in busy steer survives restarts silently until the time bound, then escalates once"
+}
+
+test_watcher_busy_time_bound_unreadable() {
+  local dir
+  dir=$(busy_case busy-time-unreadable)
+  mkdir -p "$dir/config"
+  : > "$dir/config/task-inbox-busy-bound"
+  busy_steer_check "$dir" "" 99 1h
+  grep -q 'stuck-busy' "$dir/state/.wake-queue" 2>/dev/null \
+    || fail "a non-numeric busy time bound silenced the stuck-busy alert"
+  busy_steer_check "$dir" "" 99 1h
+  [ "$(wc -l < "$dir/state/.wake-queue" | tr -d ' ')" = 1 ] || fail "unreadable busy time bound repeated escalation"
+  pass "watcher: an opted-in busy steer with a non-numeric time bound alerts once instead of never"
 }
 
 test_watcher_busy_time_legacy_record() {
@@ -1490,7 +1503,8 @@ test_watcher_rerings_idle_pane_quietly
 test_watcher_waits_on_busy_pane
 test_watcher_busy_bound_poll_loop
 test_watcher_busy_time_bound
-FM_TASK_INBOX_BUSY_MAX=99 test_watcher_busy_time_bound 60
+test_watcher_busy_time_bound 60 99
+test_watcher_busy_time_bound_unreadable
 test_watcher_busy_time_legacy_record
 test_watcher_busy_budget_resets_on_ring_and_ack
 test_watcher_busy_budget_resets_on_ring_and_ack time

@@ -690,7 +690,7 @@ inbox_steer_check() {  # <window> <task>
       [ "$count" -gt 0 ] || return 0
       if [ -f "$CONFIG/task-inbox-busy-bound" ]; then
         busy_age=$(( $(date +%s) - busy_since ))
-        [ "$busy_age" -ge "$BUSY_TURN_MAX_SECS" ] || return 0
+        if [ "$busy_age" -lt "$BUSY_TURN_MAX_SECS" ]; then return 0; fi
         reason="stale: $w (unread firstmate instruction: stuck-busy after ${busy_age}s and $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)"
       elif [ "$count" -ge "$(fm_task_inbox_busy_max)" ]; then
         reason="stale: $w (unread firstmate instruction: stuck-busy after $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)"
