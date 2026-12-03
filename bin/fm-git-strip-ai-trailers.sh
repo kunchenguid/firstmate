@@ -182,9 +182,10 @@ write_executable() {
 # common dir's hooks) and exec that name if it exists. The lookup runs without GIT_CONFIG_PARAMETERS as well, since git -c
 # is the other environment channel that can carry this directory as
 # core.hooksPath; only the repository's config files name its own hooks. Skip
-# when the lookup still names this launch's own hooks dir, meaning those files
-# point here, so the wrapper cannot recurse into itself. An empty
-# core.hooksPath makes that lookup fail, but plain git reads it as "no hooks",
+# when the lookup still names this launch's own hooks dir so the wrapper
+# cannot recurse into itself. Compare directory identity as well as spelling
+# because Git Bash converts the worker's POSIX path to a Windows drive path.
+# An empty core.hooksPath makes that lookup fail, but plain git reads it as "no hooks",
 # so the wrapper runs none; any other failure reruns the lookup to show git's
 # error and refuses.
 runtime_chain_body() {
@@ -197,7 +198,7 @@ case \${GIT_CONFIG_COUNT:-} in
   count=\$((10#\$GIT_CONFIG_COUNT)) i=0 kept=0
   while [ "\$i" -lt "\$count" ]; do
     key=GIT_CONFIG_KEY_\$i value=GIT_CONFIG_VALUE_\$i
-    if [ "\${!key-}" != core.hooksPath ] || [ "\${!value-}" != "\$ours" ]; then
+    if [[ \${!key-} != core.hooksPath || ( \${!value-} != "\$ours" && ! \${!value-} -ef "\$ours" ) ]]; then
       [ "\$i" = "\$kept" ] || export "GIT_CONFIG_KEY_\$kept=\${!key-}" "GIT_CONFIG_VALUE_\$kept=\${!value-}"
       kept=\$((kept + 1))
     fi
@@ -215,7 +216,7 @@ orig=\$(unset GIT_CONFIG_PARAMETERS; git rev-parse --path-format=absolute --git-
   echo "fm-git-strip-ai-trailers: cannot resolve this repository's hooks directory; refusing to skip its \$name hook" >&2
   exit 1
 }
-if [ "\$orig" = "\$ours" ]; then
+if [[ "\$orig" = "\$ours" || "\$orig" -ef "\$ours" ]]; then
   exit 0
 fi
 if [ -x "\$orig/\$name" ]; then
@@ -313,7 +314,8 @@ EOF
 
   if [ -n "$guard_src" ]; then
     guard_file="$hooks_dir/fm-push-guard"
-    { cp "$guard_src" "$guard_file" && chmod 400 "$guard_file"; } || return 1
+    # Create a private writable copy before setting its read-only mode.
+    (umask 077; cat "$guard_src" >"$guard_file") && chmod 400 "$guard_file" || return 1
     guard_cmd="$(quote_for_hook "${SELF%/*}/fm-git-push-guard.sh") $(quote_for_hook "$guard_file")"
     # git passes the refs being pushed on stdin; the guard reads them, so they
     # are captured once and replayed to the repository's own pre-push hook.
