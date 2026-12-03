@@ -1107,13 +1107,18 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 # discarded); command substitutions started afterwards inherit it. A lookup
 # trusts an indexed hit only after re-reading that one meta and confirming it
 # still records the target, and anything else - no index, a different state
-# dir, an unindexed target, or a meta rewritten or removed since the build -
-# falls back to the full scan, so the index can only make a lookup cheaper,
-# never different from a scan of a home that has not changed since the build.
+# dir, an unindexed target, a meta rewritten or removed since the build, or an
+# earlier meta created in the stamp's mtime tick - falls back to the full scan,
+# so the index can only make a lookup cheaper, never different from a scan of
+# a home that has not changed since the build.
 FM_BACKEND_META_INDEX=()
 FM_BACKEND_META_INDEX_STATE=''
 FM_BACKEND_META_INDEX_HIT=''
 FM_BACKEND_META_INDEX_STAMP=''
+# Paths the last build globbed, in glob order. Lookup uses this for same-tick
+# creates: `[ file -nt stamp ]` is a strict newer-than, so a meta written in
+# the stamp's tick is not newer and would otherwise keep the cached hit.
+FM_BACKEND_META_INDEX_SCANNED=()
 
 # fm_meta_last_target_fields: sets FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL
 # to the last window= and terminal= (else t3_thread_id=) values of <meta-file>, in one read,
@@ -1146,11 +1151,15 @@ fm_meta_last_target_fields() {  # <meta-file>
 fm_backend_meta_index_build() {  # <state-dir>
   local state=$1 meta tab=$'\t'
   FM_BACKEND_META_INDEX=()
-  # The stamp predates the scan, so any meta written after it reads as newer.
+  FM_BACKEND_META_INDEX_SCANNED=()
+  # The stamp predates the scan so a later write reads as newer when mtime
+  # is finer than the write. Same-tick creates are not -nt the stamp; lookup
+  # compares those against SCANNED.
   [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
   FM_BACKEND_META_INDEX_STAMP=$(mktemp "${TMPDIR:-/tmp}/fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
+    FM_BACKEND_META_INDEX_SCANNED+=("$meta")
     fm_meta_last_target_fields "$meta" || continue
     [ -z "$FM_META_LAST_WINDOW" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_WINDOW$tab$meta")
     [ -z "$FM_META_LAST_TERMINAL" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_TERMINAL$tab$meta")
@@ -1166,7 +1175,18 @@ fm_backend_meta_index_clear() {
   [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
   FM_BACKEND_META_INDEX_STAMP=''
   FM_BACKEND_META_INDEX=()
+  FM_BACKEND_META_INDEX_SCANNED=()
   FM_BACKEND_META_INDEX_STATE=''
+}
+
+# True when the last build globbed <meta>. Empty-array safe under bash 3.2 set -u.
+_fm_backend_meta_index_scanned() {  # <meta>
+  local scanned
+  [ "${#FM_BACKEND_META_INDEX_SCANNED[@]}" -gt 0 ] || return 1
+  for scanned in "${FM_BACKEND_META_INDEX_SCANNED[@]}"; do
+    [ "$scanned" = "$1" ] && return 0
+  done
+  return 1
 }
 
 # fm_backend_meta_index_lookup: sets FM_BACKEND_META_INDEX_HIT to the indexed,
@@ -1197,10 +1217,17 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
   [ -n "$meta" ] || return 1
   # A scan returns the first matching meta, so an earlier meta created or
   # rewritten since the build could beat the cached one: scan instead.
+  # -nt is strict newer-than, so a same-tick create is not newer than the
+  # stamp; a file this build never scanned is that create. An older file,
+  # including a FIFO planted after the build, is still trusted without a
+  # scan so an indexed hit does not open it.
   [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
     [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+    [ "$FM_BACKEND_META_INDEX_STAMP" -nt "$entry" ] \
+      || _fm_backend_meta_index_scanned "$entry" \
+      || return 1
   done
   fm_meta_last_target_fields "$meta" || return 1
   [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] \

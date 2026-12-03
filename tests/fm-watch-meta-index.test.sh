@@ -5,8 +5,8 @@
 # A home with ~75 records made every per-window lookup rescan every meta, so one
 # watcher cycle outlasted the liveness grace. The cases pin that an indexed
 # lookup returns what a scan returns, falls back to the scan whenever the
-# snapshot no longer matches the home, and answers a hit without reading any
-# other meta.
+# snapshot no longer matches the home (including an earlier meta written in the
+# stamp's mtime tick), and answers a hit without reading any other meta.
 set -u
 
 # shellcheck source=tests/wake-helpers.sh
@@ -190,6 +190,30 @@ test_index_yields_to_earlier_changed_meta() {
   pass "an earlier meta created after the build wins over the cached hit"
 }
 
+# Filesystems with 1-second (or otherwise coarse) mtime resolution make a meta
+# written in the stamp's tick compare equal, not newer, so `[ file -nt stamp ]`
+# cannot see it. Force that tick with touch -r so the case does not depend on
+# the clock.
+test_index_yields_to_same_tick_earlier_meta() {
+  local state="$TMP_ROOT/sametick/state" want stamp
+  mkdir -p "$state"
+  fm_write_meta "$state/bravo.meta" window=sess:w1:p1
+  fm_backend_meta_index_build "$state"
+  # shellcheck disable=SC2153 # stamp is set by fm_backend_meta_index_build.
+  stamp=$FM_BACKEND_META_INDEX_STAMP
+  [ -n "$stamp" ] && [ -e "$stamp" ] || fail "the build did not leave a stamp"
+  fm_write_meta "$state/alpha.meta" window=sess:w1:p1
+  touch -r "$stamp" "$state/alpha.meta" \
+    || fail "could not force the new meta into the stamp's mtime tick"
+  want=$(scan_meta sess:w1:p1 "$state")
+  [ "$(fm_backend_meta_for_window sess:w1:p1 "$state")" = "$want" ] \
+    || fail "a same-tick earlier meta did not win over the cached hit"
+  [ "$(window_to_task sess:w1:p1 "$state")" = alpha ] \
+    || fail "window_to_task kept the cached later meta after a same-tick create"
+  fm_backend_meta_index_clear
+  pass "an earlier meta written in the stamp's mtime tick wins over the cached hit"
+}
+
 # A wake-and-rearm cycle builds the index, so the watcher's exit must drop the
 # stamp it created or every wake leaves one fm-meta-index.* file in TMPDIR.
 test_watcher_exit_removes_index_stamp() {
@@ -212,6 +236,7 @@ test_watcher_exit_removes_index_stamp() {
 
 test_index_matches_scan
 test_index_yields_to_earlier_changed_meta
+test_index_yields_to_same_tick_earlier_meta
 test_index_falls_back_when_home_changes
 test_index_hit_reads_no_other_meta
 test_watcher_exit_removes_index_stamp
