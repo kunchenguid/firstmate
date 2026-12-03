@@ -150,6 +150,21 @@ pinned_ready() {
   [ "$(shellcheck --version | awk '/^version:/ {print $2; exit}')" = "$REQUIRED" ]
 }
 
+test_now_ms_accepts_either_decimal_separator() {
+  local helper out
+  helper=$(sed -n '/^fm_lint_now_ms() {$/,/^}$/p' "$LINT")
+  [ -n "$helper" ] || fail "fm_lint_now_ms not found in fm-lint.sh"
+  # Bash ignores assignments to EPOCHREALTIME until it is unset.
+  out=$(bash -c "$helper"'
+unset EPOCHREALTIME
+EPOCHREALTIME=1796210564,099754 fm_lint_now_ms
+EPOCHREALTIME=1796210564.099754 fm_lint_now_ms') \
+    || fail "fm_lint_now_ms failed on a locale-formatted EPOCHREALTIME"
+  [ "$out" = "$(printf '1796210564099\n1796210564099')" ] \
+    || fail "fm_lint_now_ms misparsed EPOCHREALTIME: $out"
+  pass "fm_lint_now_ms parses both comma and dot decimal separators"
+}
+
 test_help_reports_the_complete_interface() {
   local help
   help=$("$LINT" --help) || fail "fm-lint.sh --help failed"
@@ -2273,6 +2288,7 @@ SH
   pass "seeded dispatcher, adapter, production-owner, and test-local diagnostics preserve parity"
 }
 
+test_now_ms_accepts_either_decimal_separator
 test_help_reports_the_complete_interface
 test_list_files_reports_the_shell_inventory
 test_canonical_partitions_preserve_full_lint

@@ -868,10 +868,28 @@ $ ls "$TURNEND"
 <turn-end file present>
 ```
 
-`tests/fm-codex-hook-layer-live-e2e.test.sh` checks current flag acceptance; it does not repeat the composer and notification probe above.
-It captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
-It does not claim that a managed policy cannot re-enable hooks after launch.
+`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
+It does not repeat the notification probe or claim that a managed policy cannot re-enable hooks after launch.
 The portable half, `tests/fm-spawn-dispatch-profile.test.sh`, pins the requested hook-disablement flag for crewmates and its omission for secondmates, which run primary sessions on this repository's own project hooks.
+
+### Hook review and browser composer classification
+
+Verified 2026-12-01 UTC on macOS arm64 with codex-cli 0.172.0 and tmux 3.8.
+The live guard captures ANSI from an isolated Codex pane and replays it through the shared styled cursorless classifier used by Herdr.
+It visits the startup picker, hook browser and event review with a disposable hook config, without selecting any consent option or submitting a prompt.
+
+```sh
+bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+```text
+ok - codex codex-cli 0.172.0: real picker classifies as unknown (Codex hook review picker)
+ok - codex codex-cli 0.172.0: real browser classifies as unknown (Codex hook browser)
+ok - codex codex-cli 0.172.0: real event classifies as unknown (Codex hook browser)
+```
+
+`tests/fm-composer-lib.test.sh` covers the captured rows, ordinary composers, and the case where a draft may remain behind the overlay.
+`tests/fm-control-relaunch.test.sh` verifies the operator-facing refusal and absence of terminal input through a simulated Herdr endpoint, not a live Herdr lifecycle action.
 
 ### Stop response parsing
 
