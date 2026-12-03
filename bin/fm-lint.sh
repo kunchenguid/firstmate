@@ -85,8 +85,8 @@
 # uncapped. FM_LINT_REQUIRE_BOUNDS=0 is the one explicit opt-out for unbounded
 # local lint and prints the same unbounded disclosure.
 # A root killed by that memory ceiling, or by an external OOM killer's SIGKILL,
-# produces no diagnostics and therefore no verdict; see the reason vocabulary
-# and run statuses below.
+# produces no verdict, so the lint run must be retried; see the reason
+# vocabulary and run statuses below.
 # Operator note for the pipeline lint step: no-mistakes runs this script with
 # whatever environment its checking daemon has, so a daemon started without
 # FM_LINT_REQUIRE_BOUNDS takes the default posture above. Where this host
@@ -262,8 +262,8 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
       137)
         # The perl watchdog exits 124 on its own bound, so a bare 137 is a real
         # SIGKILL of the child: the per-root memory ceiling refusing the root or
-        # an external OOM killer taking it. Both leave it without diagnostics,
-        # so neither is a verdict. GNU/BSD timeout instead report 137 when their
+        # an external OOM killer taking it. Both leave it without a verdict, so
+        # the run must be retried. GNU/BSD timeout instead report 137 when their
         # configured kill had to fire at the bound, which is a timeout.
         if [ "${FM_LINT_INTERNAL_BOUNDED:-}" = perl ]; then
           printf 'cut-off\n'; return 0
@@ -277,7 +277,7 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
     *)
       if [ "$rc" -gt 128 ]; then
         # An unbounded root SIGKILLed from outside is the same cut-off: no
-        # diagnostics, no verdict, retry rather than report findings.
+        # verdict, so retry rather than report findings.
         if [ "$((rc - 128))" = 9 ]; then
           printf 'cut-off\n'; return 0
         fi
