@@ -16,6 +16,14 @@
 # fetch also leaves the refs that the gate's other callers read. The
 # merge-time re-record (FM_PR_CHECK_MERGE=1) refreshes the same way, while
 # bin/fm-pr-merge.sh holds that one task's control lock.
+# A GitHub no-mistakes lane whose pipeline writes its pull request text is
+# registered only when the live body's pipeline attestation names the live head
+# read with it, because a stamp from an earlier head can never pass the
+# repository's own required check there and would otherwise read green while it
+# cannot land. A refused or unbound record refuses registration, with no runtime
+# override; bin/fm-dod-lib.sh owns that comparison and the full attestation
+# stays the forge workflow's business. A pr=manual lane is exempt because its
+# pipeline writes no body to attest.
 # The published check is a byte-for-byte copy of bin/fm-pr-poll.sh bound by its
 # own registration, so a later repository update does not invalidate it; task and
 # PR data live only in a private sidecar and are never interpolated into shell
@@ -29,7 +37,9 @@
 # would wait for an event that cannot occur while nobody is asked to act.
 # Mark the pull request ready for review, then arm again; a lane that keeps a
 # draft on purpose declares a wait instead of reporting done. An unreadable
-# draft state does not refuse, matching how the head read below is optional.
+# draft state does not refuse, and the live head read below is optional for
+# every lane the no-mistakes readiness guard does not cover; that guard refuses
+# a pipeline-managed no-mistakes lane whose live head or body could not be read.
 # bin/fm-pr-merge.sh records through this script with FM_PR_CHECK_MERGE=1 and
 # skips this refusal, because its own merge-time draft refusal is authoritative.
 # That merge-time re-record also skips the degraded baseline read below, so it
@@ -353,11 +363,18 @@ fi
 # same reason, and treats a recorded value that disagrees as stale rather than
 # authoritative.
 WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
+# The live head and the live body are read together, in one forge read: the
+# attestation guard below decides whether the body names the head the pull
+# request holds right now, and a recorded head can itself be stale.
 PR_HEAD=
+PR_BODY=
 if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/dev/null 2>&1; then
-  if REMOTE_HEAD=$(cd "$WT" && gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) \
-    && fm_pr_head_valid "$REMOTE_HEAD"; then
-    PR_HEAD=$REMOTE_HEAD
+  if LIVE_VIEW=$(cd "$WT" && gh pr view "$URL" --json headRefOid,body -q '.headRefOid, .body' 2>/dev/null); then
+    REMOTE_HEAD=$(printf '%s\n' "$LIVE_VIEW" | head -1)
+    if fm_pr_head_valid "$REMOTE_HEAD"; then
+      PR_HEAD=$REMOTE_HEAD
+      PR_BODY=$(printf '%s\n' "$LIVE_VIEW" | tail -n +2)
+    fi
   fi
 fi
 
@@ -370,6 +387,42 @@ case "$PROVIDER:$MODE" in
   *:no-mistakes|*:) DONE_LINE="done: PR $URL checks green" ;;
   *) DONE_LINE="done: PR $URL" ;;
 esac
+# A GitHub no-mistakes pull request is reported ready only when its live body's
+# pipeline attestation names the live head, because the repository's own required
+# check refuses a body stamped for any other head and can never pass at a moved
+# one.
+# Registration is one of that guard's call sites (bin/fm-dod-lib.sh owns it): a
+# refused body is refused here exactly as the named-head gate refuses, and an
+# unbound reading is its own distinct refusal, never a ready line. The scan
+# retries a refused registration on later sweeps, so a body the pipeline
+# re-stamps is recorded without help. It applies to a no-mistakes lane only,
+# including a legacy record with no mode= line, which the unregistered-project
+# default resolves to that same mode: a direct-PR or local-only lane whose pull
+# request never ran the pipeline is not newly blocked here. A pr=manual lane is
+# exempt for the same reason: its pipeline never writes the body, so an absent
+# stamp says nothing about its head. A live head or body this home could not
+# read counts as unverified and refuses here, matching the merge preflight's
+# fail-closed read: this decision never falls back to a recorded pr_head= or the
+# worker copy's HEAD, and the scan reads the body again later.
+# Readiness registration is GitHub-only by design: only GitHub has the required
+# check this home mirrors, and the GitLab and Forgejo merge preflights are
+# unchanged.
+if [ "$PROVIDER" = github ] && fm_pr_nm_attestation_applies "$META"; then
+  ATTESTATION_RC=0
+  fm_dod_nm_attestation_binds "$PR_HEAD" "$PR_BODY" || ATTESTATION_RC=$?
+  case "$ATTESTATION_RC" in
+    0) ;;
+    1)
+      echo "error: the pipeline record in the body of $URL does not attest the head it holds ($PR_HEAD), so this pull request cannot pass its repository's own check: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
+      exit 1
+      ;;
+    2)
+      echo "error: the body of $URL does not bind head $PR_HEAD to a passed pipeline run, so this pull request is not reported ready: $FM_DOD_NM_ATTESTATION_DETAIL" >&2
+      exit 1
+      ;;
+  esac
+fi
+
 FM_DOD_REFRESH_REMOTES=1
 if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
   && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META"); then

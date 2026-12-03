@@ -342,6 +342,48 @@ fm_pr_url_parse() {
   FM_PR_NUMBER=${BASH_REMATCH[4]}
 }
 
+# The PR-text binding a task record carries, resolved in one place for every
+# consumer. A recorded pr_text= line is the lane's own binding and always wins,
+# including pr_text=auto over a project registry that has since said manual.
+# Only a ship record that predates the field has no line at all; the registry fallback
+# exists to migrate that legacy record, not to let a later registry edit reach
+# into a live lane. Prints "manual" only for a lane whose worker writes the pull
+# request text itself, and nothing otherwise. Deliberately not a pr= line on the
+# record: that prefix is the PR identity block this library parses.
+fm_pr_text_binding() {  # <meta>
+  local meta=$1 binding project
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
+  binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  if [ -z "$binding" ]; then
+    project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+    [ -n "$project" ] || return 0
+    binding=$("$_FM_PR_LIB_ROOT/bin/fm-project-mode.sh" --pr "$(basename "$project")" 2>/dev/null || true)
+  fi
+  [ "$binding" = manual ] || return 0
+  printf 'manual\n'
+}
+
+# Whether this lane's pipeline owns its pull request body, and so whether the
+# body's attestation decides its readiness at all. True only for a no-mistakes
+# lane whose text the pipeline writes: a direct-PR, local-only, or pr=manual
+# delivery never has a pipeline-written body, so an absent stamp says nothing
+# about its head. A record with no mode= line is no-mistakes too, the
+# unregistered-project default the rest of this tree resolves an absent mode to
+# (bin/fm-dod-lib.sh fm_dod_forge_head_is_named_head), so a legacy record whose
+# head moved after its run is guarded like a new one. One owner for both shell
+# call sites (bin/fm-pr-check.sh, bin/fm-pr-merge.sh) so their gates cannot
+# drift apart. Returns 0 when it applies and 1 when the lane is exempt.
+fm_pr_nm_attestation_applies() {  # <meta>
+  local meta=$1 mode
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  mode=$(grep '^mode=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  case "$mode" in
+    no-mistakes|'') ;;
+    *) return 1 ;;
+  esac
+  [ "$(fm_pr_text_binding "$meta")" != manual ]
+}
+
 fm_pr_head_valid() {
   local head=${1-}
   local LC_ALL=C

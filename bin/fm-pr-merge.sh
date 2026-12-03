@@ -32,8 +32,13 @@
 # is green at the exact current head commit, where github_checks_not_green below
 # owns what makes a check green and judges each one by its current run, and
 # every unwaived check the forge requires for the base branch has reported at
-# that head. When mergeable is the only failing condition and reads UNKNOWN,
-# meaning GitHub has not finished recomputing it, the caller re-reads and
+# that head. For a lane whose pipeline writes the pull request text, the live
+# body's pipeline attestation must also name that live head: a record naming
+# another head refuses, and so does an absent or unreadable one, with no runtime
+# override; a pr=manual lane is exempt because its pipeline writes no body.
+# bin/fm-dod-lib.sh owns that comparison and the forge's required check remains
+# its full verifier. When mergeable is the only failing condition and reads
+# UNKNOWN, meaning GitHub has not finished recomputing it, the caller re-reads and
 # re-checks every condition after a short bounded wait instead of refusing;
 # once that bound is spent it reports mergeability still pending rather than
 # unmergeable, with the same nonzero exit as any other refusal.
@@ -93,6 +98,13 @@
 # authorized merge request; without it, refusal leaves the source branch alone.
 # Consent includes retaining the update if checks on the new head later fail.
 # With that opt-in, any merge method may update the branch.
+# A pipeline-managed no-mistakes lane refuses the update before touching the
+# branch: its body can attest only the head the pipeline pushed, and neither a
+# forge-side update nor a fresh pipeline push of the unchanged head clears
+# BEHIND, because neither advances the head past the base. That lane clears it by
+# bringing the base into its branch in the worker copy and pushing the resulting
+# head through the pipeline, which re-stamps the body and keeps it bound. A
+# pr=manual lane writes its own body and remains allowed to update.
 # A supplied --expected-head remains pinned through the update: the source
 # branch may advance under explicit consent, but merging that new head needs
 # a new authorized request naming it as the expected head.
@@ -219,7 +231,7 @@
 # --remove-source-branch) are refused by default; --attended-override, parsed
 # before the optional -- separator, re-enables those forge flags for an
 # explicit captain instruction and never skips the live green check, the
-# away-record read, or a captain hold.
+# GitHub head-binding guard, the away-record read, or a captain hold.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
@@ -257,6 +269,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-dod-lib.sh
+. "$SCRIPT_DIR/fm-dod-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -735,6 +749,12 @@ if [ "$PROVIDER" = gitlab ] || [ "$PROVIDER" = forgejo ]; then
   RECORDED_HEAD=$(grep '^pr_head=' "$META" | tail -1 | cut -d= -f2- || true)
 fi
 
+# Whether the no-mistakes readiness guard applies to this lane at all is
+# bin/fm-pr-lib.sh's fm_pr_nm_attestation_applies, one owner shared with
+# bin/fm-pr-check.sh: only a no-mistakes lane whose
+# pipeline writes the pull request text carries a body attestation, and a
+# pr=manual lane's pipeline skips the pr step so its body never carries one.
+
 # Pre-merge conditions for a GitLab merge request, read from one live view of
 # the merge request. Sets FM_PR_MERGE_HEAD to the verified head on success and
 # returns non-zero after reporting every condition that failed.
@@ -1139,7 +1159,8 @@ github_checks_not_green() {
 github_verify_mergeable() {
   local json fields line red failed name covered missing unreported producers pending
   local total=0 named=0 refusals='' mergeable_refusal=''
-  local state='' draft='' mergeable='' merge_state='' live_head='' base=''
+  local state='' draft='' mergeable='' merge_state='' live_head='' base='' body=''
+  local attestation_rc=0
   FM_PR_GITHUB_BEHIND=false
   FM_PR_GITHUB_CHECKS_PENDING=false
   FM_PR_GITHUB_CHECKS_FAILED=false
@@ -1147,8 +1168,14 @@ github_verify_mergeable() {
   FM_PR_GITHUB_UNREPORTED=false
   FM_PR_GITHUB_LIVE_HEAD=
 
-  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup 2>/dev/null) \
+  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup,body 2>/dev/null) \
     || [ -z "$json" ]; then
+    echo "error: could not read the GitHub pull request state before merging" >&2
+    return 1
+  fi
+  # The body is read apart from the five scalar fields, so its own newlines and
+  # any '=' inside it can never be mistaken for a field line.
+  if ! body=$(printf '%s' "$json" | jq -r '.body // "" | strings' 2>/dev/null); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
@@ -1190,6 +1217,30 @@ FIELDS
     return 1
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
+  # The body's pipeline record must attest this live head before any check is
+  # judged, because a body stamped for an earlier head cannot pass the
+  # repository's own required check at this one however green its reported checks
+  # are. bin/fm-dod-lib.sh owns the guard, and its invariant is GitHub-only.
+  # Unverified is never green and never merged: a refused or unbound body
+  # refuses the merge outright, with no runtime override. A pr=manual lane is
+  # exempt because its pipeline never writes a body to attest.
+  if fm_pr_nm_attestation_applies "$META"; then
+    attestation_rc=0
+    fm_dod_nm_attestation_binds "$live_head" "$body" || attestation_rc=$?
+    case "$attestation_rc" in
+      0) ;;
+      1)
+        FM_PR_GITHUB_OTHER_REFUSAL=true
+        refusals="$refusals  - the pipeline record in this pull request body does not attest its live head: $FM_DOD_NM_ATTESTATION_DETAIL
+"
+        ;;
+      2)
+        FM_PR_GITHUB_OTHER_REFUSAL=true
+        refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, so the merge is refused rather than taken on an unproven state: $FM_DOD_NM_ATTESTATION_DETAIL
+"
+        ;;
+    esac
+  fi
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
   if ! red=$(github_checks_not_green "$json"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
@@ -1316,6 +1367,10 @@ EOF
 }
 
 github_update_behind_branch() {
+  if fm_pr_nm_attestation_applies "$META"; then
+    printf 'error: refusing to update the source branch of %s: this no-mistakes lane is ready only while the pipeline attestation in its pull request body names its head, and a branch update moves the head through the forge so the body can never attest the new head; clear BEHIND by bringing the base into this branch in the worker copy and pushing that head through the pipeline, which re-stamps the body and keeps it bound, instead of updating the branch\n' "$URL" >&2
+    return 1
+  fi
   local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status
   local poll=${mergeable_retry_delay:-3} deadline
   deadline=$((SECONDS + poll * 5))
@@ -1895,7 +1950,7 @@ case "$PROVIDER" in
     refuse_github_queue_while_away || exit 2
     if [ "$FM_PR_GITHUB_BEHIND" = true ]; then
       if [ "$UPDATE_BRANCH" != true ]; then
-        echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging)" >&2
+        echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging), and a pipeline-managed no-mistakes lane has no such exit: clear BEHIND instead by bringing the base into its branch in the worker copy and pushing that head through the pipeline, which re-stamps the body" >&2
         exit 1
       fi
       github_update_behind_branch || exit 1
