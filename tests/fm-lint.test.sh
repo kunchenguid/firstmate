@@ -662,9 +662,9 @@ test_explicit_path_bypasses_changed_logic() {
 fm_lint_cap_processes() {
   local running cap current
   if [ "$(uname)" = Darwin ]; then
-    running=$(ps -U "$(id -u)" -o pid= | grep -c .)
+    running=$(ps -U "$(id -u)" -o pid= | wc -l)
   else
-    running=$(ps -L -U "$(id -u)" -o pid= | grep -c .)
+    running=$(ps -L -U "$(id -u)" -o pid= | wc -l)
   fi
   cap=$((running + 300))
   current=$(ulimit -u)
