@@ -691,6 +691,40 @@ fm_lint_process_tree() {
     }'
 }
 
+# The worker timing files carry a decimal separator in whatever locale wrote
+# them: ".", ",", or the Arabic "٫". Fixed samples make the exact sums the
+# oracle, so a reader that drops the fraction (C-locale awk reads "1,25" as 1)
+# fails regardless of how fast any real lint run is.
+test_timing_summary_reads_any_decimal_separator() {
+  local helper tmp ar out expected kind host
+  helper=$(sed -n '/^fm_lint_timing_summary() {/,/^}$/p' "$LINT")
+  [ -n "$helper" ] || fail "fm_lint_timing_summary not found in $LINT"
+  tmp=$(fm_test_tmproot fm-lint-timing-samples)
+  ar=$(printf '\331\253')
+  printf 'wall_seconds=1.25\nuser_seconds=0.10\nsystem_seconds=0.01\nmax_rss_kib=100\n' > "$tmp/linux.1"
+  printf 'wall_seconds=2,50\nuser_seconds=0,20\nsystem_seconds=0,02\nmax_rss_kib=300\n' > "$tmp/linux.2"
+  printf 'wall_seconds=3%s75\nuser_seconds=0%s30\nsystem_seconds=0%s03\nmax_rss_kib=200\n' "$ar" "$ar" "$ar" > "$tmp/linux.3"
+  printf 'real 1.25\nuser 0.10\nsys 0.01\n 1048576  maximum resident set size\n' > "$tmp/darwin.1"
+  printf 'real 2,50\nuser 0,20\nsys 0,02\n 2097152  maximum resident set size\n' > "$tmp/darwin.2"
+  printf 'real 3%s75\nuser 0%s30\nsys 0%s03\n 1048576  maximum resident set size\n' "$ar" "$ar" "$ar" > "$tmp/darwin.3"
+  # Fields: user system worker-wall max-rss rss-sum max-worker-wall.
+  for kind in linux darwin; do
+    case "$kind" in
+      linux) expected='0.60 0.06 7.50 300 600 3.75'; host=Linux ;;
+      *) expected='0.60 0.06 7.50 2048 4096 3.75'; host=Darwin ;;
+    esac
+    out=$(fm_lint_cap_processes || exit 96
+      export FAKE_UNAME=$host
+      fm_run_timed 60 bash -c "$helper
+uname() { printf '%s\\n' \"\$FAKE_UNAME\"; }
+fm_lint_timing_summary \"\$@\"" _ "$tmp/$kind".1 "$tmp/$kind".2 "$tmp/$kind".3) \
+      || fail "fm_lint_timing_summary failed on $kind samples"
+    [ "$out" = "$expected" ] \
+      || fail "fm_lint_timing_summary misread $kind samples: got '$out', want '$expected'"
+  done
+  pass "lint timing summaries keep exact fractions for dot, comma, and Arabic decimal separators"
+}
+
 # A locale whose decimal separator is not "." (the Arabic "٫" is multibyte)
 # changes how bash renders EPOCHREALTIME. The run must finish normally there:
 # a clock that cannot parse it once aborted each private worker into a full
@@ -2451,6 +2485,7 @@ test_changed_mode_lints_only_the_changed_file
 test_ci_forces_full_lint_even_with_empty_diff
 test_main_branch_forces_full_lint
 test_explicit_path_bypasses_changed_logic
+test_timing_summary_reads_any_decimal_separator
 test_non_dot_decimal_locale_finishes
 test_private_mode_never_continues_as_owner
 test_zero_changed_files_exits_clean

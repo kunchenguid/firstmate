@@ -1344,6 +1344,36 @@ if [ -n "$TELEMETRY" ]; then
   TELEMETRY_CPU_START=$(fm_lint_aggregate_cpu)
 fi
 
+# /usr/bin/time writes its decimal separator in the caller's locale, and on
+# macOS truncates a multibyte one such as the Arabic "٫" to its first byte,
+# so the summaries read bytes in the C locale and treat any non-digit run
+# between the digits as the decimal point.
+fm_lint_timing_summary() {  # <timing-file>...
+  if [ "$(uname)" = Darwin ]; then
+    LC_ALL=C awk '
+      function num(s) { gsub(/[^0-9]+/, ".", s); return s + 0 }
+      /^real / {v = num($2); wall += v; if (v > max_wall) max_wall=v}
+      /^user / {user += num($2)}
+      /^sys / {sys_cpu += num($2)}
+      /maximum resident set size/ {
+        rss=$1 / 1024
+        rss_sum += rss
+        if (rss > max_rss) max_rss=rss
+      }
+      END {printf "%.2f %.2f %.2f %.0f %.0f %.2f", user, sys_cpu, wall, max_rss, rss_sum, max_wall}
+    ' "$@"
+  else
+    LC_ALL=C awk -F= '
+      function num(s) { gsub(/[^0-9]+/, ".", s); return s + 0 }
+      $1 == "wall_seconds" {v = num($2); wall += v; if (v > max_wall) max_wall=v}
+      $1 == "user_seconds" {user += num($2)}
+      $1 == "system_seconds" {sys_cpu += num($2)}
+      $1 == "max_rss_kib" {rss_sum += $2; if ($2 > max_rss) max_rss=$2}
+      END {printf "%.2f %.2f %.2f %.0f %.0f %.2f", user, sys_cpu, wall, max_rss, rss_sum, max_wall}
+    ' "$@"
+  fi
+}
+
 fm_lint_run_worker() {  # <worker-index>
   local worker_index=$1 manifest timing
   local -a worker_env
@@ -1517,34 +1547,8 @@ if [ -n "$TELEMETRY" ]; then
   content_cksum=$(cksum "$TMP_ROOT/content-cksums" | awk '{print $1 "-" $2}')
   git_head=$(git rev-parse HEAD 2>/dev/null || printf 'unavailable')
 
-  # /usr/bin/time writes its decimal separator in the caller's locale, and on
-  # macOS truncates a multibyte one such as the Arabic "٫" to its first byte,
-  # so the summaries read bytes in the C locale and treat any non-digit run
-  # between the digits as the decimal point.
   if [ -x /usr/bin/time ]; then
-    if [ "$(uname)" = Darwin ]; then
-      timing_summary=$(LC_ALL=C awk '
-        function num(s) { gsub(/[^0-9]+/, ".", s); return s + 0 }
-        /^real / {v = num($2); wall += v; if (v > max_wall) max_wall=v}
-        /^user / {user += num($2)}
-        /^sys / {sys_cpu += num($2)}
-        /maximum resident set size/ {
-          rss=$1 / 1024
-          rss_sum += rss
-          if (rss > max_rss) max_rss=rss
-        }
-        END {printf "%.2f %.2f %.2f %.0f %.0f %.2f", user, sys_cpu, wall, max_rss, rss_sum, max_wall}
-      ' "$TMP_ROOT"/timing.*)
-    else
-      timing_summary=$(LC_ALL=C awk -F= '
-        function num(s) { gsub(/[^0-9]+/, ".", s); return s + 0 }
-        $1 == "wall_seconds" {v = num($2); wall += v; if (v > max_wall) max_wall=v}
-        $1 == "user_seconds" {user += num($2)}
-        $1 == "system_seconds" {sys_cpu += num($2)}
-        $1 == "max_rss_kib" {rss_sum += $2; if ($2 > max_rss) max_rss=$2}
-        END {printf "%.2f %.2f %.2f %.0f %.0f %.2f", user, sys_cpu, wall, max_rss, rss_sum, max_wall}
-      ' "$TMP_ROOT"/timing.*)
-    fi
+    timing_summary=$(fm_lint_timing_summary "$TMP_ROOT"/timing.*)
     read -r timing_user timing_system timing_worker_wall max_worker_rss worker_rss_sum max_worker_wall <<EOF
 $timing_summary
 EOF
