@@ -136,7 +136,7 @@
 # Family labels, the changed-file map, and production portable-shard composition
 # live in this script only (one owner). The proven-isolated candidate set remains
 # owned by bin/fm-test-isolation-proof.sh; portable parallel shards are a
-# duration-balanced partition of that exact set, packed from the committed hints
+# duration-balanced partition of that exact set, packed from the measured hints
 # in tests/fm-test-ci-timings.tsv (see docs/fm-test-portable-shards.md).
 # --check-coverage reports parallel_max_ms (the larger lane hint sum),
 # parallel_imbalance_ms (the absolute difference between the sums), and
@@ -737,7 +737,7 @@ list_portable_serial() {
   done < <(all_repo_tests)
 }
 
-# Portable-serial duration hints in milliseconds, from the
+# Measured portable-serial script durations in milliseconds, from the
 # committed CI timings file. A script with no row falls back to
 # PORTABLE_SERIAL_DEFAULT_WEIGHT_MS. These are balance hints only: the shard
 # partition stays complete and disjoint whatever they say, so a stale hint costs
@@ -746,8 +746,9 @@ portable_serial_weight_hints() {
   portable_ci_weight_hints
 }
 
-# Portable-serial scripts with no committed hint, one per line. These use
-# PORTABLE_SERIAL_DEFAULT_WEIGHT_MS, and the coverage guard bounds their share.
+# The portable-serial scripts with no measured hint, one per line. These fall
+# back to PORTABLE_SERIAL_DEFAULT_WEIGHT_MS, so they are balanced on a guess
+# rather than on evidence; the coverage guard bounds how many there may be.
 portable_serial_unhinted() {
   local tmp
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-unhinted.XXXXXX") || return 1
