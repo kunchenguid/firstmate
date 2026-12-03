@@ -298,6 +298,9 @@ no-mistakes runs --limit 400 | awk 'NF{print $1}' | sort | uniq -c
 
 Observed result: across the 313 stored runs the column holds only `running`, `completed`, `failed`, and `cancelled`.
 `checks-passed` is an axi OUTCOME and never appears in that column; a run still at its ci step, which has no outcome yet, reads `running` there.
+A run released by no-mistakes `ci.release_after_checks_pass` records the status `checks_passed` there, observed on 2026-12-03 against v1.111.0-81-gf549e6a8 with the same `no-mistakes runs` command.
+A run ended by `no-mistakes axi handoff` records the status `handed_off` and the outcome `handed-off`, observed on 2026-12-04 against v1.111.0-81-gf549e6a8 with `no-mistakes axi status --run <id>`.
+The current state-mapping contract is owned by [`bin/fm-crew-state.sh`](../../bin/fm-crew-state.sh)'s header; `test_checks_passed_run_status_reads_like_completed` in `tests/fm-crew-state.test.sh` covers detail, status-only, ledger fallback, and newer-run precedence, while `test_own_checks_passed_run_is_left_alone` in `tests/fm-teardown.test.sh` covers terminal-run teardown safety.
 
 Every captured run record agrees with that column in its own `status:` field - `failed.toon` reports `status: failed`, `superseded.toon` `status: cancelled`, `completed.toon` `status: completed` - so the record already carries the ledger's vocabulary once.
 The reader therefore derives the status it compares against from that field alone, normalising the live words (`ci`, `running`, `fixing`, `awaiting_approval`, `fix_review`) to `running`, rather than keeping a second mapping keyed on the outcome word.
