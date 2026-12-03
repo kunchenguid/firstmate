@@ -132,7 +132,8 @@
 # instead of 1; a sweep that only found issues exits 1 with a completed-sweep
 # summary. Exit 0 is a clean sweep, 2 is a usage error or a required-bounds
 # refusal, and any other code is a tool failure that is neither. The roots
-# sidecar records the same split as its shellcheck_sweep meta line.
+# sidecar's shellcheck_sweep meta line records the same split with the values
+# ok, findings, cut-off, or incomplete.
 #
 # Optional quiet telemetry writes one bounded TSV snapshot of content and source
 # graph identity, wall/CPU/RSS, shard load, and competing ShellCheck processes.
@@ -1188,14 +1189,9 @@ if [ -n "$TELEMETRY" ]; then
   }
 fi
 
-# Per-root bounded-execution envelope. Bounds are the default posture: the
-# watchdog is probed and the host's acceptance of ulimit -v is checked before
-# any root starts, and the envelope is applied when both hold. Where bounds are
-# not enforceable the run says plainly that it lints unbounded and that a kill
-# is possible. FM_LINT_REQUIRE_BOUNDS=1 makes the bounds mandatory, so the same
-# probe failure refuses with a named error and a required-bounds run never lints
-# uncapped; FM_LINT_REQUIRE_BOUNDS=0 is the explicit opt-out for unbounded local
-# lint. Every root still runs alone in its own ShellCheck process either way.
+# Per-root bounded-execution envelope: the usage header above owns the
+# default/required/opt-out posture, the probes, and the unbounded fallback.
+# These are the values that posture applies, plus their validation.
 ROOT_SECONDS=${FM_LINT_ROOT_SECONDS:-1200}
 ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # 12 GiB of virtual address space per analysis process. ulimit -v caps
