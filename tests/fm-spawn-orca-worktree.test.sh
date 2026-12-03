@@ -99,6 +99,20 @@ case "$1 $2" in
     touch "$DIR/worktree-removed"
     exit 0
     ;;
+  "terminal read")
+    if [ -n "${FM_TEST_ORCA_AGY_FRAME:-}" ]; then
+      source=stream
+      tail='"Generating..."'
+      case " $* " in
+        *" --screen "*) source=$FM_TEST_ORCA_AGY_FRAME ;;
+      esac
+      if [ "$source" = screen ] || [ "$FM_TEST_ORCA_AGY_FRAME" = screen-unavailable ]; then
+        tail+=',"esc to cancel"'
+      fi
+      printf '{"ok":true,"result":{"terminal":{"source":"%s","tail":[%s]}}}\n' "$source" "$tail"
+    fi
+    exit 0
+    ;;
   "terminal send")
     if [ -n "${FM_TEST_ORCA_LOG:-}" ]; then
       prev=
