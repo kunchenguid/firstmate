@@ -5567,10 +5567,10 @@ EOF
 # OpenCode 2 runs shell-tool commands under an `opencode-pty` daemon that is a
 # CHILD of the plugin-hosting server, and the watch-arm plugin lives in that
 # server and walks its own ancestry UPWARD. The lock therefore has to record a
-# pid above the server, which is what bin/fm-session-lock-lib.sh resolves; this
-# case takes the lock from the real shell library under a stubbed process
-# table, then gives that same table to the real plugin, so the two sides are
-# proved against one topology instead of two guesses.
+# pid above the server. This case migrates a legacy PTY-owned lock through real
+# fm-lock.sh under a stubbed process table, then gives that same table to the
+# real plugin, so the two sides are proved against one topology instead of two
+# guesses.
 test_opencode_pty_daemon_split_arms_from_the_plugin_host() {
   local plugin repo home log fakebin table tui out status
   plugin="$ROOT/.opencode/plugins/fm-primary-watch-arm.js"
@@ -5626,20 +5626,26 @@ SH
 6102|opencode|opencode --standalone|6000
 6000|zsh|-zsh|1
 T
-  tui=$(FM_TEST_PROC_TABLE="$table" FM_TEST_SHELL_PARENT=6100 PATH="$fakebin:$PATH" \
-    bash -c '. "$0/bin/fm-session-lock-lib.sh"; fm_session_lock_anchor_pid' "$ROOT") \
-    || fail "the shell side did not resolve an OpenCode standalone session anchor"
+  printf '6100\n' > "$home/state/.lock"
+  if out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    FM_HOME="$home" FM_TEST_PROC_TABLE="$table" FM_TEST_SHELL_PARENT=6100 \
+    PATH="$fakebin:$PATH" "$ROOT/bin/fm-lock.sh" 2>&1); then
+    status=0
+  else
+    status=$?
+  fi
+  expect_code 0 "$status" "the real lock acquisition did not migrate the legacy PTY-owned lock: $out"
+  tui=$(tr -d '[:space:]' < "$home/state/.lock")
   [ "$tui" = 6102 ] \
-    || fail "the shell side anchored the OpenCode standalone session at '$tui' instead of the TUI pid 6102"
+    || fail "the legacy PTY-owned lock was not re-anchored to the TUI: $tui"
   out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" \
     FM_TEST_PROC_TABLE="$table" TUI_PID="$tui" PATH="$fakebin:$PATH" node 2>&1 <<'EOF'
-import { existsSync, appendFileSync, writeFileSync } from "node:fs";
+import { existsSync, appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 // This process is the plugin host: the server that hosts the plugin in-process
 // and parents the PTY daemon whose pid the lock must NOT record.
 appendFileSync(process.env.FM_TEST_PROC_TABLE, `${process.pid}|opencode|opencode serve --stdio --port 0|${process.env.TUI_PID}\n`);
-writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.env.TUI_PID}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 const client = { session: { promptAsync: async () => {} } };
 const hooks = await mod.FmPrimaryWatchArm({

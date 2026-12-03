@@ -1875,7 +1875,7 @@ SH
 # each topology is stated as the process tree it is. A pid absent from the table
 # is the caller shell itself.
 test_opencode_pty_daemon_split_anchors_at_the_session() {
-  local dir fakebin got
+  local dir fakebin got out status
   dir="$TMP_ROOT/opencode-pty"
   fakebin=$(fm_fakebin "$dir")
   mkdir -p "$dir/state"
@@ -1923,9 +1923,19 @@ T
     lib_eval "$fakebin" 'fm_session_lock_anchor_pid')
   [ "$got" = 5102 ] \
     || fail "the standalone OpenCode session anchored at '$got' instead of its TUI pid 5102"
+  printf '5100\n' > "$dir/state/.lock"
+  if out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    FM_HOME="$dir" FM_TEST_PROC_TABLE="$dir/standalone.table" FM_TEST_SHELL_PARENT=5100 \
+    PATH="$fakebin:$PATH" "$ROOT/bin/fm-lock.sh" 2>&1); then
+    status=0
+  else
+    status=$?
+  fi
+  expect_code 0 "$status" "the real lock acquisition did not migrate the legacy PTY-owned lock: $out"
+  [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = 5102 ] \
+    || fail "the legacy PTY-owned lock was not re-anchored to the TUI: $(cat "$dir/state/.lock")"
   # The anchor is an ancestor of the plugin host, so the shell inside the
   # session recognizes the same lock it records.
-  printf '5102\n' > "$dir/state/.lock"
   FM_TEST_PROC_TABLE="$dir/standalone.table" FM_TEST_SHELL_PARENT=5100 \
     lib_eval "$fakebin" "fm_session_lock_owned_by_self '$dir/state'" \
     || fail "the standalone OpenCode session did not recognize its own anchored lock"

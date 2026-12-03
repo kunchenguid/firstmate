@@ -24,12 +24,13 @@
 # sidecar written only here and only under the claim lock: refreshed on every
 # confirmed-own acquisition, including the early already-mine exit that waits
 # for the claim lock, removed when the acquiring session proves no trusted id,
-# and left byte-identical when it already names that id. A same-session
-# confirmation keeps a live line 1 that is in this session's harness ancestry,
-# because bin/fm-startup-network.sh compares that pid across its deferred
-# sweeps; a dead recorded pid is reclaimed and rewritten to this session's
-# anchor. A live line 1 outside the ancestry, owned only through the trusted
-# id, is rewritten to the anchor under the claim lock and then the
+# and left byte-identical when it already names that id. Except when an
+# extended OpenCode session must move line 1 to its plugin-reachable anchor, a
+# same-session confirmation keeps a live line 1 that is in this session's
+# harness ancestry, because bin/fm-startup-network.sh compares that pid across
+# its deferred sweeps; a dead recorded pid is reclaimed and rewritten to this
+# session's anchor. A live line 1 outside the ancestry, owned only through the
+# trusted id, is rewritten to the anchor under the claim lock and then the
 # lease-command lock, and task leases recorded against the old pid move to the
 # anchor in that same section (fm_lease_rekey_holder in bin/fm-lease-lib.sh),
 # as does a Claude auto-arm rewake bound to the old pid, under
@@ -207,12 +208,13 @@ publish_lock_session_or_die() {
   exit 1
 }
 
-# This session already holds the lock, recorded as pid $1. Line 1 stays exactly
-# as recorded while that pid is alive and in this session's ancestry; only the
-# sidecar is refreshed, under the claim lock, so a /clear re-key inside the same
-# process replaces the old id. A live line 1 outside the ancestry is re-anchored
-# as the header describes: REANCHOR records it and the caller keeps both locks
-# for the guarded write below.
+# This session already holds the lock, recorded as pid $1. An extended OpenCode
+# run re-anchors any different line 1; for every other harness, line 1 stays
+# exactly as recorded while that pid is alive and in this session's ancestry.
+# The sidecar is refreshed under the claim lock, so a /clear re-key inside the
+# same process replaces the old id. A live line 1 outside the ancestry is
+# re-anchored as the header describes: REANCHOR records it and the caller keeps
+# both locks for the guarded write below.
 # A same-session confirmation waits for the claim lock so the sidecar refresh
 # completes. After the wait, the lock is re-read and the sidecar is refreshed
 # only when this session still owns it; otherwise the claim lock is released
@@ -229,7 +231,8 @@ confirm_own_lock() {  # <recorded-pid>
   recorded=$(cat "$LOCK" 2>/dev/null || true)
   if [ "$recorded" = "$me" ] || fm_session_lock_owned_by_self "$STATE"; then
     if [ "$recorded" != "$me" ] && pids=$(fm_harness_ancestry_pids) \
-      && ! fm_harness_pid_listed "$recorded" "$pids" \
+      && { ! fm_harness_pid_listed "$recorded" "$pids" \
+        || [ "$(_fm_opencode_anchor_pid "$pids")" = "$me" ]; } \
       && fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
       LEASE_LOCK_HELD=1
       REANCHOR=$recorded
