@@ -90,13 +90,33 @@ SH
     'case "$now" in ""|*[!0-9]*) printf "not epoch seconds: %q\n" "$now" ;; esac' \
     '[ "$now" -ge "$before" ] && [ "$now" -le "$after" ] || printf "%s outside [%s, %s]\n" "$now" "$before" "$after"' \
     'forks=$(grep -c . "$3" || true)' \
-    'if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then' \
+    'if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then' \
     '  [ "$forks" -eq 0 ] || printf "bash %s ran date %s times\n" "$BASH_VERSION" "$forks"' \
     'else' \
     '  [ "$forks" -eq 1 ] || printf "bash %s ran date %s times, not exactly once\n" "$BASH_VERSION" "$forks"' \
     'fi' > "$script"
   run_everywhere "epoch helper" "$script" "$shim" "$log"
   pass "fm_epoch_seconds_to reads the clock like date +%s and forks date at most as often"
+}
+
+# Bash before 5.3 serves printf's %(%s)T -1 from time(3), which lags the realtime
+# clock (and so a file stamped a moment earlier) for up to a tick after each
+# second boundary; the watcher then aged a just-written marker as 999999.
+# Read just after three boundaries, where that lag shows; Bash without
+# EPOCHREALTIME forks date, which reads the realtime clock itself.
+test_epoch_helper_never_reads_behind_the_realtime_clock() {
+  local script="$TMP_ROOT/epoch-boundary.sh"
+  # shellcheck disable=SC2016 # Expanded by the child shell.
+  printf '%s\n' '. "$1/bin/fm-wake-lib.sh"' \
+    '[ -n "${EPOCHREALTIME:-}" ] || exit 0' \
+    'for _ in 1 2 3; do' \
+    '  start=${EPOCHREALTIME%[.,]*}' \
+    '  while :; do fine=$EPOCHREALTIME; [ "${fine%[.,]*}" = "$start" ] || break; done' \
+    '  fm_epoch_seconds_to now' \
+    '  [ "$now" -ge "${fine%[.,]*}" ] || printf "read %s just after the realtime clock reached %s\n" "$now" "$fine"' \
+    'done' > "$script"
+  run_everywhere "epoch boundary" "$script"
+  pass "fm_epoch_seconds_to never reads a second earlier than the realtime clock"
 }
 
 test_signal_seen_path_and_lock_abs_path_are_unchanged() {
@@ -281,6 +301,7 @@ else
   fm_test_run \
     test_path_helpers_match_dirname_and_basename \
     test_epoch_helper_matches_date_and_never_forks_more \
+    test_epoch_helper_never_reads_behind_the_realtime_clock \
     test_signal_seen_path_and_lock_abs_path_are_unchanged \
     test_recovery_marker_read_accepts_exactly_one_newline \
     test_window_to_task_matches_the_meta_pipeline \
