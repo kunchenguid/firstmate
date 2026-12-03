@@ -66,6 +66,8 @@ Each task is one hc terminal running the user's login shell in the project direc
 On a native-Windows bash host, where `uname -s` matches `MINGW*`, `MSYS*`, or `CYGWIN*`, that shell is the host's bash started as a login shell (`cygpath -w /usr/bin/bash` with `-l`), because `bin/fm-spawn.sh` types bash commands into the terminal and hc's own default shell there is not bash.
 Under Git for Windows that bash is Git Bash, and it starts in the project directory; see the Windows row in [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) and the MSYS2 and Cygwin limit below.
 If `cygpath` cannot resolve that path, task creation refuses before calling hc.
+The terminal is named after the task id (`hc run --name`), so `hc ls` and `hc attach` show which task it belongs to.
+When hc refuses that name, for example because another home's live terminal holds the same task id, task creation retries once without a name.
 The terminal carries these labels:
 
 | Label | Value | Purpose |

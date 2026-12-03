@@ -13,7 +13,7 @@ TMP_ROOT=$(fm_test_tmproot fm-backend-hc-tests)
 
 # The stub answers `get` from <dir>/<address>.json (exit from <address>.exit,
 # 3 = not_found when no file exists), `ls` from <dir>/ls.json, `run` with
-# <dir>/run.json, and removes <address>.json on `rm` unless <dir>/rm-sticks
+# <dir>/run.json (refusing any --name while <dir>/name-taken exists), and removes <address>.json on `rm` unless <dir>/rm-sticks
 # exists. Every call is logged with its HC_SESSION and HC_SOCKET.
 make_hc_fakebin() {  # <dir> -> echoes fakebin dir
   local fb="$1/fakebin"
@@ -38,7 +38,13 @@ case "$cmd" in
     printf '{"jsonrpc":"2.0","id":1,"result":{"generation":%s}}\n' "${FAKE_HC_GENERATION:-1}"
     ;;
   ls) cat "$D/ls.json" 2>/dev/null || printf '{"terminals":[]}\n' ;;
-  run) cat "$D/run.json" ;;
+  run)
+    if [ -e "$D/name-taken" ] && printf '%s\n' "$@" | grep -qx -- --name; then
+      printf '{"error":{"kind":"name_taken"}}\n' >&2
+      exit 1
+    fi
+    cat "$D/run.json"
+    ;;
   get)
     [ -f "$D/$last.exit" ] && exit "$(cat "$D/$last.exit")"
     [ -f "$D/$last.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
@@ -129,7 +135,7 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   assert_equals "$out" t9 "create_task prints the new address"
   tag=$(hometag_of)
   out=$(grep $'\x1frun\x1f' "$D/log")
-  for want in HC_SESSION=fmtest --no-parent --outlive-parent --no-notify $'--cwd\x1f/proj' \
+  for want in HC_SESSION=fmtest --no-parent --outlive-parent --no-notify $'--cwd\x1f/proj' $'--name\x1ffm-a1' \
     "firstmate.task=fm-a1" "firstmate.home=$tag" "herdr.space=fm-$tag" "herdr.tab=$tag-fm-a1"; do
     assert_contains "$out" "$want" "hc run must carry $want"
   done
@@ -138,6 +144,27 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj'
   assert_not_contains "$(cat "$D/log")" $'\x1frun\x1f' "a live duplicate must not start a second terminal"
   pass "hc: create_task starts an independent labeled terminal and refuses a duplicate"
+}
+
+# The terminal is named after the task in hc's name alphabet, and a name
+# another live terminal holds (another home, same task id) never fails the spawn.
+test_create_task_names_the_terminal_and_survives_a_taken_name() {
+  local out runs
+  setup_case named
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  out=$(hc_shell 'fm_backend_hc_create_task fmtest Fix.Bug_42-abcdefghijklmnopqrstuvwxyz /proj')
+  assert_equals t9 "$out" "create_task prints the new address"
+  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" $'--name\x1ffix-bug_42-abcdefghijklmnopqrstu\x1f' \
+    "the name is the task id lowercased, outside a-z 0-9 - _ mapped to -, cut to 32"
+  : > "$D/log"
+  touch "$D/name-taken"
+  out=$(hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+  assert_equals t9 "$out" "a taken name still creates the terminal"
+  runs=$(grep $'\x1frun\x1f' "$D/log")
+  assert_equals 2 "$(printf '%s\n' "$runs" | wc -l | tr -d ' ')" "a taken name is retried exactly once"
+  assert_contains "$(printf '%s\n' "$runs" | sed -n 1p)" $'--name\x1ffm-a1' "the first run asks for the name"
+  assert_not_contains "$(printf '%s\n' "$runs" | sed -n 2p)" $'\x1f--name\x1f' "the retry runs unnamed"
+  pass "hc: create_task names the terminal after the task and retries unnamed when the name is taken"
 }
 
 # make_platform_fakebin <dir>: a `uname` that reports FAKE_UNAME (or fails
@@ -171,7 +198,7 @@ expected_run_line() {  # <hometag> [program...]
   local tag=$1 a
   shift
   printf 'HC_SESSION=fmtest HC_SOCKET='
-  for a in run --bg --json --no-parent --outlive-parent --no-notify --cwd /proj \
+  for a in run --bg --json --no-parent --outlive-parent --no-notify --cwd /proj --name fm-a1 \
     --label firstmate.task=fm-a1 --label "firstmate.home=$tag" \
     --label "herdr.space=fm-$tag" --label "herdr.tab=$tag-fm-a1" "$@"; do
     printf '\x1f%s' "$a"
@@ -457,6 +484,7 @@ fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
   test_create_task_is_independent_labeled_and_refuses_duplicates \
+  test_create_task_names_the_terminal_and_survives_a_taken_name \
   test_create_task_shell_follows_the_host_platform \
   test_create_task_refuses_an_unresolved_git_bash \
   test_control_interrupt_delivers_the_harness_keys \
