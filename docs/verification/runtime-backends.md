@@ -2358,6 +2358,10 @@ report rc=0
 {"agent":"claude","session":"0d3f45b2-9fb1-45a1-925f-3415190c8475"}
 ```
 
+Re-measured 2026-12-03 on macOS against Herdr 0.9.1 and Claude Code 2.1.335 in an isolated `fm-lab-` session, through `bin/fm-spawn.sh --relaunch --harness claude` with a real Claude each time.
+Herdr now releases a Claude registration when the Claude process exits, after a clean `/exit` and after `kill -9`, with or without a nested shell, so the next relaunch finds nothing bound and the new Claude reports its own new session.
+The rebind runs only when a binding survives the process; with a surviving registration held by a non-Claude agent label, the relaunch moved the binding to a new id, the real Claude started with that `--session-id`, and the binding stayed on it.
+
 The rebind is `bin/backends/herdr.sh`'s `fm_backend_herdr_pane_rebind_agent_session`, the per-harness rule is `bin/fm-control-lib.sh`'s `fm_control_relaunch_fresh_session_flag`, and the launch argument is composed by `relaunch_fresh_session_args` in `bin/fm-spawn.sh`.
 `tests/fm-control-herdr-smoke.test.sh` refreshes the Herdr half against the real binary: it binds a session, proves a `startup` report leaves it in place, relaunches through `bin/fm-spawn.sh --relaunch --harness claude`, and asserts the binding equals the launched `--session-id`.
 
