@@ -646,8 +646,12 @@ write_forgejo_status_json() {
   if [ "$total" = 0 ]; then
     printf '{"state":"","total_count":0,"statuses":[]}\n' > "$file"
   else
+    # Built with printf rather than a brace-bearing sed replacement inside
+    # "$(...)", which Bash 3.2 brace-expands into separate words.
     printf '{"state":"%s","total_count":%s,"statuses":[%s]}\n' "$state" "$total" \
-      "$(seq "$total" | sed "s/.*/{\"context\":\"ci-&\",\"status\":\"$state\"}/" | paste -sd, -)" \
+      "$(seq "$total" | while IFS= read -r n; do
+          printf '{"context":"ci-%s","status":"%s"}\n' "$n" "$state"
+        done | paste -sd, -)" \
       > "$file"
   fi
 }
@@ -3894,21 +3898,21 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
     jq --arg head "$new_head" --arg kind "$kind" '
       .mergeStateStatus = "CLEAN" | .headRefOid = $head |
       .statusCheckRollup = (if $kind == "check-run" then
-        [{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"FAILURE"},
+        [{"__typename":"CheckRun","name":"lint\nunit","status":"COMPLETED","conclusion":"FAILURE"},
          {"__typename":"CheckRun","name":"slow","status":"IN_PROGRESS","conclusion":null}]
       else
-        [{"__typename":"StatusContext","context":"ci","state":"FAILURE"},
+        [{"__typename":"StatusContext","context":"lint\nunit","state":"FAILURE"},
          {"__typename":"StatusContext","context":"slow","state":"PENDING"}]
       end)' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
     printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
     set +e
     FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=1 \
       run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6185 --update-branch \
-      > "$case_dir/stdout" 2> "$case_dir/stderr"
+      --allow-red lint --allow-red unit > "$case_dir/stdout" 2> "$case_dir/stderr"
     rc=$?
     set -e
     expect_code 1 "$rc" "github-behind-failed-and-pending-$kind: a failed check must refuse"
-    assert_grep "check 'ci' is not green" "$case_dir/stderr" \
+    assert_grep "check 'lint\nunit' is not green" "$case_dir/stderr" \
       "github-behind-failed-and-pending-$kind: refusal did not name the failure"
     assert_no_grep 'checks are not ready' "$case_dir/stderr" \
       "github-behind-failed-and-pending-$kind: refusal obscured failure with a timeout"
@@ -3918,6 +3922,33 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
       "github-behind-failed-and-pending-$kind: merged the failed head"
   done
   pass "fm-pr-merge refuses failed updated checks immediately while other checks are pending"
+}
+
+test_github_updated_head_empty_pending_name_refuses_without_retry() {
+  local case_dir kind old_head new_head
+  old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  for kind in check-run status-context; do
+    case_dir=$(make_case "github-behind-empty-pending-$kind")
+    add_gh_mocks "$case_dir" "$old_head"
+    jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
+    mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+    jq --arg head "$new_head" --arg kind "$kind" '
+      .mergeStateStatus = "CLEAN" | .headRefOid = $head |
+      .statusCheckRollup = (if $kind == "check-run" then
+        [{"__typename":"CheckRun","name":"","status":"IN_PROGRESS","conclusion":null}]
+      else
+        [{"__typename":"StatusContext","context":"","state":"PENDING"}]
+      end)' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
+    printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
+    FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=1 run_required_case "$case_dir" 6185 --update-branch
+    expect_code 1 "$RC" "github-behind-empty-pending-$kind: the updated head must refuse"
+    [ "$(grep -c 'statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+      || fail "github-behind-empty-pending-$kind: expected one read before and one after the update"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" \
+      "github-behind-empty-pending-$kind: merged despite an ungreen check"
+  done
+  pass "fm-pr-merge refuses an updated head with only an empty-named pending check without polling"
 }
 
 test_github_behind_updates_and_rechecks_before_merge() {
@@ -4116,6 +4147,62 @@ test_github_red_checks_refuse_and_allow_red_waives_named() {
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "github-allow-red: named waiver should merge"
   assert_logged_gh_merge "$case_dir" 81 example/repo --squash
   pass "fm-pr-merge refuses red GitHub checks and waives only a named --allow-red check"
+}
+
+# One root failure can turn several checks red, so --allow-red repeats with
+# distinct names; each name still waives only its own exact check.
+test_allow_red_repeats_for_several_named_checks() {
+  local case_dir rc head
+  head=abababababababababababababababababababab
+
+  case_dir=$(make_case github-allow-red-multi)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run 'Module tests part 2' COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
+    "$(check_run 'Module tests (Postgres)' COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
+    "$(check_run 'Design quality (visual, reflow, focus, interaction)' COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
+    "$(check_run 'Module tests part 1' COMPLETED SUCCESS 2026-01-01T00:00:01Z)"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/82 \
+    --allow-red 'Module tests part 2' --allow-red 'Module tests (Postgres)' \
+    --allow-red 'Design quality (visual, reflow, focus, interaction)' \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-allow-red-multi: three named waivers should merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 82 example/repo --squash
+
+  case_dir=$(make_case github-allow-red-multi-partial)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run 'Module tests part 2' COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
+    "$(check_run 'Module tests (Postgres)' COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
+    "$(check_run 'Design quality (visual, reflow, focus, interaction)' COMPLETED FAILURE 2026-01-01T00:00:01Z)"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/83 \
+    --allow-red 'Module tests part 2' --allow-red 'Module tests (Postgres)' \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-allow-red-multi-partial: an unnamed red check must still refuse"
+  assert_grep "check 'Design quality (visual, reflow, focus, interaction)' is not green" "$case_dir/stderr" \
+    "github-allow-red-multi-partial: the unwaived red check was not named"
+  assert_no_grep "check 'Module tests part 2' is not green" "$case_dir/stderr" \
+    "github-allow-red-multi-partial: a waived check was still reported"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-allow-red-multi-partial: gh pr merge ran with an unwaived red check"
+  case_dir=$(make_case github-allow-red-multiline)
+  add_gh_mocks "$case_dir" "$head"
+  write_github_red_json "$case_dir" "$head" 'lint\nunit'
+  run_required_case "$case_dir" 83 --allow-red lint --allow-red unit
+  expect_code 1 "$RC" "github-allow-red-multiline: separate names must not waive one multiline check"
+  assert_grep "check 'lint\nunit' is not green" "$case_dir/stderr" \
+    "github-allow-red-multiline: the unwaived check was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-allow-red-multiline: gh pr merge ran with an unwaived red check"
+  run_required_case "$case_dir" 83 --allow-red $'lint\nunit'
+  expect_code 0 "$RC" "github-allow-red-multiline: the exact multiline waiver should merge"
+  assert_logged_gh_merge "$case_dir" 83 example/repo --squash
+  pass "fm-pr-merge --allow-red repeats with distinct names and still refuses any unwaived red check"
 }
 
 # A draft cannot be merged, and neither can a pull request whose draft state the
@@ -4454,8 +4541,8 @@ test_quiet_record_keeps_merges_attended() {
   pass "fm-pr-merge keeps a quiet-mode home's merges attended, the named red-check waiver included"
 }
 
-test_allow_red_requires_one_separate_name() {
-  local case_dir rc head
+test_allow_red_requires_separate_distinct_names() {
+  local case_dir rc head first second
   head=afafafafafafafafafafafafafafafafafafafaf
 
   case_dir=$(make_case github-allow-red-equals)
@@ -4477,13 +4564,50 @@ test_allow_red_requires_one_separate_name() {
   write_github_red_json "$case_dir" "$head" lint
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/88 \
-    --allow-red lint --allow-red unit > "$case_dir/stdout" 2> "$case_dir/stderr"
+    --allow-red lint --allow-red unit --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
   expect_code 2 "$rc" "github-allow-red-duplicate: duplicate waiver must be refused"
+  assert_grep "--allow-red 'lint' is given more than once" "$case_dir/stderr" \
+    "github-allow-red-duplicate: the refusal did not name the repeated check"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-allow-red-duplicate: gh pr merge ran for duplicate waivers"
-  pass "fm-pr-merge accepts exactly one separately named red-check waiver"
+  for first in --allow-red --allow-missing; do
+    second=--allow-red
+    [ "$first" != --allow-red ] || second=--allow-missing
+    case_dir=$(make_case "github-duplicate-${first#--}-first")
+    add_gh_mocks "$case_dir" "$head"
+    write_github_red_json "$case_dir" "$head" lint
+    run_required_case "$case_dir" 88 "$first" lint "$second" lint
+    expect_code 2 "$RC" "duplicate waivers: $second must reject a name already given to $first"
+    assert_grep "$second 'lint' is given more than once" "$case_dir/stderr" \
+      "duplicate waivers: the refusal did not name the repeated check"
+    [ ! -s "$case_dir/gh.log" ] || fail "duplicate waivers: gh ran despite duplicate names"
+  done
+  pass "fm-pr-merge accepts only separately given, distinct waiver names"
+}
+
+test_waivers_reject_non_utf8_names() {
+  local case_dir head flag
+  head=afafafafafafafafafafafafafafafafafafafaf
+  for flag in --allow-red --allow-missing; do
+    case_dir=$(make_case "github-non-utf8-${flag#--}")
+    add_gh_mocks "$case_dir" "$head"
+    if [ "$flag" = --allow-red ]; then
+      write_github_red_json "$case_dir" "$head" 'caf\ufffd\n'
+    else
+      write_github_required "$case_dir" 'ruleset:caf\ufffd\n'
+    fi
+    run_required_case "$case_dir" 88 "$flag" $'caf\xe9\n'
+    expect_code 2 "$RC" "$flag: malformed UTF-8 must be refused"
+    assert_grep "$flag requires a valid UTF-8 check name" "$case_dir/stderr" \
+      "$flag: refusal did not explain the encoding requirement"
+    [ ! -s "$case_dir/gh.log" ] || fail "$flag: gh ran despite an invalid name"
+    run_required_case "$case_dir" 88 "$flag" $'caf\xef\xbf\xbd\n'
+    expect_code 0 "$RC" "$flag: the exact UTF-8 name, including its trailing newline, should merge"
+    assert_logged_gh_merge "$case_dir" 88 example/repo --squash
+  done
+  pass "fm-pr-merge rejects lossy waiver names and accepts exact UTF-8 names"
 }
 
 test_away_record_permits_any_green_merge_under_away_authority() {
@@ -5264,6 +5388,18 @@ test_allow_missing_waives_only_the_named_unreported_check() {
     "allow-missing-names-red: the red check was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "allow-missing-names-red: gh pr merge ran with a red required check"
+  case_dir=$(make_case github-allow-missing-multiline)
+  add_gh_mocks "$case_dir" "$head"
+  write_github_required "$case_dir" 'ruleset:lint\nunit'
+  run_required_case "$case_dir" 99 --allow-missing lint --allow-missing unit
+  expect_code 1 "$RC" "allow-missing-multiline: separate names must not waive one multiline requirement"
+  assert_grep "required check 'lint\nunit' has not reported" "$case_dir/stderr" \
+    "allow-missing-multiline: the unwaived requirement was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "allow-missing-multiline: gh pr merge ran with an unwaived unreported check"
+  run_required_case "$case_dir" 99 --allow-missing $'lint\nunit'
+  expect_code 0 "$RC" "allow-missing-multiline: the exact multiline waiver should merge"
+  assert_logged_gh_merge "$case_dir" 99 example/repo --squash
   pass "fm-pr-merge --allow-missing waives only its named unreported check"
 }
 
@@ -5279,15 +5415,22 @@ test_allow_missing_follows_the_allow_red_rules() {
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "allow-missing-equals: gh pr merge ran for the equals form"
 
-  case_dir=$(make_case github-allow-missing-duplicate)
+  case_dir=$(make_case github-allow-missing-multi)
   add_gh_mocks "$case_dir" "$head"
   write_github_required "$case_dir" ruleset:validate ruleset:e2e
   run_required_case "$case_dir" 101 --allow-missing validate --allow-missing e2e
-  expect_code 2 "$RC" "allow-missing-duplicate: a second waiver must be refused"
-  assert_grep '--allow-missing may be specified only once' "$case_dir/stderr" \
-    "allow-missing-duplicate: the refusal did not say single use"
+  expect_code 0 "$RC" "allow-missing-multi: two distinct waivers should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 101 example/repo --squash
+
+  case_dir=$(make_case github-allow-missing-duplicate)
+  add_gh_mocks "$case_dir" "$head"
+  write_github_required "$case_dir" ruleset:validate ruleset:e2e
+  run_required_case "$case_dir" 101 --allow-missing validate --allow-missing validate
+  expect_code 2 "$RC" "allow-missing-duplicate: a repeated waiver name must be refused"
+  assert_grep "--allow-missing 'validate' is given more than once" "$case_dir/stderr" \
+    "allow-missing-duplicate: the refusal did not name the repeated check"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "allow-missing-duplicate: gh pr merge ran for two waivers"
+    "allow-missing-duplicate: gh pr merge ran for a repeated waiver"
 
   case_dir=$(make_case github-allow-missing-away)
   add_gh_mocks "$case_dir" "$head"
@@ -5333,7 +5476,7 @@ test_allow_missing_follows_the_allow_red_rules() {
   assert_grep '--allow-no-pipeline waives only a merge request with no head pipeline' "$case_dir/stderr" \
     "gitlab-allow-missing: the refusal did not point at the GitLab no-pipeline waiver"
   [ ! -s "$case_dir/glab.log" ] || fail "gitlab-allow-missing: glab ran despite the waiver"
-  pass "fm-pr-merge --allow-missing is single use, attended-only, and GitHub-only like --allow-red"
+  pass "fm-pr-merge --allow-missing repeats only with distinct names, is attended-only, and GitHub-only like --allow-red"
 }
 
 test_allow_red_refused_on_forgejo() {
@@ -5510,8 +5653,10 @@ test_backend_override_bypasses_unreadable_user_config
 test_github_behind_update_requires_opt_in_and_passing_guards
 test_github_behind_update_keeps_expected_head_pin
 test_github_updated_head_failure_refuses_without_waiting_for_pending
+test_github_updated_head_empty_pending_name_refuses_without_retry
 test_github_behind_updates_and_rechecks_before_merge
 test_github_red_checks_refuse_and_allow_red_waives_named
+test_allow_red_repeats_for_several_named_checks
 test_github_draft_or_unreadable_draft_state_refuses
 test_superseded_failed_check_run_no_longer_refuses
 test_check_runs_never_supersede_status_contexts
@@ -5524,7 +5669,8 @@ test_undated_runs_never_supersede
 test_allow_red_still_waives_only_the_current_failure
 test_allow_red_is_refused_while_away
 test_quiet_record_keeps_merges_attended
-test_allow_red_requires_one_separate_name
+test_allow_red_requires_separate_distinct_names
+test_waivers_reject_non_utf8_names
 test_away_record_permits_any_green_merge_under_away_authority
 test_away_branch_actor_merges_green_under_the_record
 test_away_branch_refuses_when_record_archived_during_preflight

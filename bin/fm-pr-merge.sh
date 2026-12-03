@@ -15,7 +15,7 @@
 # Usage:
 #   fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch]
 #     [--expected-head <full-sha>]
-#     [--allow-red <check>] [--allow-missing <check>] [--allow-no-pipeline]
+#     [--allow-red <check>]... [--allow-missing <check>]... [--allow-no-pipeline]
 #     [-- <forge merge flags>]
 #   fm-pr-merge.sh -h | --help
 #
@@ -65,15 +65,15 @@
 # does not replace it with a newly read head. Omitting the flag keeps the
 # previous behavior: the live head read at verification is the matched value.
 # Reading that state needs gh and jq, and either one absent stops the merge before any
-# state is recorded. An attended --allow-red <check-name> may be passed once,
-# with the name as a separate argument; it waives only checks with that exact
-# name, still requires every other check green, and still binds the head. Its
-# twin, an attended --allow-missing <check-name>, follows the same rules for one
-# required check that has not reported: it waives only that exact name, still
-# requires every other required check to have reported and every check to be
-# green unless separately waived by --allow-red. It matches the required
-# context name even for an app-bound requirement, and never waives an unreadable
-# required source or producer read. Both are
+# state is recorded. Both --allow-red <check-name> and --allow-missing <check-name>
+# may be repeated. Pass each nonempty, valid UTF-8 name as a separate argument;
+# a name may appear only once per invocation, even across the two flags.
+# --allow-red waives only checks with that exact name. --allow-missing waives
+# only unreported required checks with that exact context name, even for an
+# app-bound requirement, and never waives an unreadable required source or
+# producer read. Matching uses the whole name, including any line breaks.
+# Every unwaived check must still be green, every unwaived required check must
+# still have reported, and the head stays bound. Both flags are
 # refused while the away-posture record exists, and neither
 # applies on GitLab, where a merge already requires the head pipeline to have
 # succeeded, or on Forgejo, where a merge already requires the head's combined
@@ -221,7 +221,7 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
-# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
+# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>]... [--allow-missing <check-name>]... [--allow-no-pipeline] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
 # an auto-merge-queued or unconfirmed request leaves the poll armed and records
@@ -304,6 +304,15 @@ ALLOW_NO_PIPELINE=false
 ALLOW_RED=()
 ALLOW_MISSING=()
 EXPECTED_HEAD=
+# Exact-name membership in a waiver list. Args: name [list-entry...]
+name_in_list() {
+  local name=$1 entry
+  shift
+  for entry in "$@"; do
+    [ "$entry" = "$name" ] && return 0
+  done
+  return 1
+}
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --attended-override)
@@ -322,24 +331,24 @@ while [ "$#" -gt 0 ]; do
       echo "error: --attended-override takes no value" >&2
       exit 2
       ;;
-    --allow-red)
-      [ -n "${2:-}" ] || { echo "error: --allow-red requires a check name" >&2; exit 2; }
-      [ "${#ALLOW_RED[@]}" -eq 0 ] || { echo "error: --allow-red may be specified only once" >&2; exit 2; }
-      ALLOW_RED+=("$2")
+    --allow-red|--allow-missing)
+      [ -n "${2:-}" ] || { echo "error: $1 requires a check name" >&2; exit 2; }
+      if [ "$PROVIDER" = github ]; then
+        if ! waiver_roundtrip=$(jq -nr --args '$ARGS.positional[0] + "."' -- "$2" 2>/dev/null); then
+          echo "error: validating a $1 check name requires working jq on PATH" >&2
+          exit 1
+        fi
+        [ "$waiver_roundtrip" = "$2." ] || { echo "error: $1 requires a valid UTF-8 check name" >&2; exit 2; }
+      fi
+      ! name_in_list "$2" ${ALLOW_RED[@]+"${ALLOW_RED[@]}"} ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} || { echo "error: $1 '$2' is given more than once" >&2; exit 2; }
+      case "$1" in
+        --allow-red) ALLOW_RED+=("$2") ;;
+        --allow-missing) ALLOW_MISSING+=("$2") ;;
+      esac
       shift 2
       ;;
-    --allow-red=*)
-      echo "error: --allow-red requires a separate check name argument" >&2
-      exit 2
-      ;;
-    --allow-missing)
-      [ -n "${2:-}" ] || { echo "error: --allow-missing requires a check name" >&2; exit 2; }
-      [ "${#ALLOW_MISSING[@]}" -eq 0 ] || { echo "error: --allow-missing may be specified only once" >&2; exit 2; }
-      ALLOW_MISSING+=("$2")
-      shift 2
-      ;;
-    --allow-missing=*)
-      echo "error: --allow-missing requires a separate check name argument" >&2
+    --allow-red=*|--allow-missing=*)
+      echo "error: ${1%%=*} requires a separate check name argument" >&2
       exit 2
       ;;
     --allow-no-pipeline)
@@ -380,7 +389,7 @@ if [ -n "$EXPECTED_HEAD" ] && ! fm_pr_head_valid "$EXPECTED_HEAD"; then
   echo "error: --expected-head requires a full lowercase commit sha" >&2
   exit 2
 fi
-# --allow-red names one check run to waive, which only GitHub's per-check
+# --allow-red names check runs to waive, which only GitHub's per-check
 # reading can match. GitLab and Forgejo each collapse their checks into a
 # single head verdict - a head pipeline status and a combined commit status -
 # so there is no per-check name to waive there; GitLab's only waiver is the
@@ -1073,12 +1082,12 @@ forgejo_default_merge_style() {
 # stays red. A name whose runs are all green needs no timestamp, while a name
 # with no green run stays red.
 #
-# The reported name is also what --allow-red matches. An unnamed check run is
-# grouped alone and can neither supersede nor be superseded, because unrelated
-# unnamed checks must not be treated as one.
+# An unnamed check run is grouped alone and can neither supersede nor be
+# superseded, because unrelated unnamed checks must not be treated as one.
 github_checks_not_green() {
-  local json=$1
-  printf '%s' "$json" | jq -r --argjson settled_only "${2:-false}" '
+  local json=$1 settled_only=$2
+  shift 2
+  printf '%s' "$json" | jq -r --argjson settled_only "$settled_only" --args '
     def settled_at:
       if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
       then . else null end;
@@ -1128,8 +1137,10 @@ github_checks_not_green() {
           | .name
         )
       )
-    | if . == "" then "(unnamed check)" else . end
-  ' 2>/dev/null || return 1
+    | . as $name | select(any($ARGS.positional[]; . == $name) | not)
+    | if . == "" then "(unnamed check)"
+      else tostring | if test("[[:cntrl:]]") then @json | .[1:-1] else . end end
+  ' -- "$@" 2>/dev/null || return 1
 }
 
 # Pre-merge conditions from a live PR view, base requirements, and head producers.
@@ -1137,7 +1148,7 @@ github_checks_not_green() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name covered missing unreported producers pending
+  local json fields line red failed name missing missing_names unreported producers pending
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
@@ -1191,22 +1202,16 @@ FIELDS
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
-  if ! red=$(github_checks_not_green "$json"); then
+  if ! red=$(github_checks_not_green "$json" false ${ALLOW_RED[@]+"${ALLOW_RED[@]}"}); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
   # Reuse current-run supersession when separating settled failures from waits.
-  if ! failed=$(github_checks_not_green "$json" true); then
+  if ! failed=$(github_checks_not_green "$json" true ${ALLOW_RED[@]+"${ALLOW_RED[@]}"}); then
     echo "error: could not read the GitHub pull request checks before merging" >&2
     return 1
   fi
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    [ "${#ALLOW_RED[@]}" -eq 0 ] || [ "${ALLOW_RED[0]}" != "$name" ] || continue
-    FM_PR_GITHUB_CHECKS_FAILED=true
-  done <<EOF
-$failed
-EOF
+  [ -z "$failed" ] || FM_PR_GITHUB_CHECKS_FAILED=true
   pending=$(printf '%s' "$json" | jq -r '.statusCheckRollup[] |
     if .__typename == "CheckRun" and .status != "COMPLETED" then .name // "(unnamed check)"
     elif .__typename == "StatusContext" and (.state == "PENDING" or .state == "EXPECTED") then .context // "(unnamed check)"
@@ -1240,17 +1245,9 @@ EOF
   uncovered=''
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    covered=0
-    if [ "${#ALLOW_RED[@]}" -gt 0 ]; then
-      for check in "${ALLOW_RED[@]}"; do
-        [ "$check" = "$name" ] && covered=1
-      done
-    fi
-    [ "$covered" -eq 1 ] || {
-      refusals="$refusals  - check '$name' is not green
+    refusals="$refusals  - check '$name' is not green
 "
-      uncovered="${uncovered:+$uncovered, }$name"
-    }
+    uncovered="${uncovered:+$uncovered, }$name"
   done <<EOF
 $red
 EOF
@@ -1271,20 +1268,23 @@ EOF
 "
   fi
   producers=$FM_PR_GITHUB_PRODUCERS
-  if ! missing=$(github_required_checks_missing "$json" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
+  if ! missing=$(github_required_checks_missing "$json" "$FM_PR_GITHUB_REQUIRED" "$producers") \
+    || ! missing_names=$(printf '%s' "$missing" | jq -r --args '
+      .[] as $name | select(any($ARGS.positional[]; . == $name) | not) | $name
+      | if test("[[:cntrl:]]") then @json | .[1:-1] else . end
+    ' -- ${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"} 2>/dev/null); then
     FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - the GitHub pull request check rollup could not be read
 "
   else
     while IFS= read -r name; do
       [ -n "$name" ] || continue
-      [ "${#ALLOW_MISSING[@]}" -gt 0 ] && [ "${ALLOW_MISSING[0]}" = "$name" ] && continue
       refusals="$refusals  - required check '$name' has not reported at head $live_head
 "
       FM_PR_GITHUB_UNREPORTED=true
       unreported="${unreported:+$unreported, }$name"
     done <<EOF
-$missing
+$missing_names
 EOF
   fi
 

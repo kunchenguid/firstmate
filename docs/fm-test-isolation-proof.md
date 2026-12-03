@@ -87,7 +87,8 @@ The backend suite spawns real tasks, and `fm-spawn.sh` creates each task's `/tmp
 - Command: `bin/fm-test-isolation-proof.sh --jobs 4 --json <path>` (run `fm-isolation-1792736369527-49823`, 2026-10-23T06:19:29Z to 06:49:34Z, macOS arm64 with stock Bash 3.2 and no tmux)
 - Result: `FM_ISOLATION_SUMMARY total=26 failed=2 concurrency=4 duration_ms=1804656`
 - `tests/fm-backend-t3code.test.sh` exit 0 (734776 ms) and `tests/fm-t3-mcp.test.sh` exit 0 (84247 ms).
-- The two failures are existing members that fail identically on this host without the T3 change: `tests/fm-test-run.test.sh` fails its coverage-guard cases under Bash 3.2 on the base commit too, and `tests/fm-pr-merge.test.sh` fails `forgejo-merges: a well-formed pull request URL should merge` when run alone on the base commit.
+- Both failures also reproduced on the base commit: `tests/fm-test-run.test.sh` failed its coverage-guard cases under Bash 3.2, and `tests/fm-pr-merge.test.sh` failed the standalone `forgejo-merges` case.
+- The [Forgejo status fixture](../tests/fm-pr-merge.test.sh) now avoids the Bash 3.2 quoting issue that caused the latter failure; the result above is from before that fix.
 - Separately, two concurrent copies of the backend suite plus the helper suite passed twice, and each suite passed beside `tests/fm-busy-state.test.sh`.
 
 `docs/fm-test-isolation-proof.json` still holds the 2026-08-20 portable-pool artifact; a clean 26-candidate artifact needs a Linux run with Bash 5 and tmux.
