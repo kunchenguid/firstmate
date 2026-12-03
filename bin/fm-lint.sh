@@ -129,11 +129,15 @@
 # found issues. Every root whose final reason is cut-off, timeout, memory,
 # signal:<sig>, or limit-unavailable produced no verdict, so the run prints a
 # cut-off summary naming those roots and exits 75 (temporary failure: retry)
-# instead of 1; a sweep that only found issues exits 1 with a completed-sweep
-# summary. Exit 0 is a clean sweep, 2 is a usage error or a required-bounds
-# refusal, and any other code is a tool failure that is neither. The roots
-# sidecar's shellcheck_sweep meta line records the same split with the values
-# ok, findings, cut-off, or incomplete.
+# instead of 1; a sweep whose selected roots all produced a verdict and only
+# found issues exits 1 with a completed-sweep summary. A root that produced no
+# verdict for any other reason - a failed root, or a root whose worker died
+# before recording its end - keeps the sweep from reading as completed, so the
+# sidecar records incomplete and no completed-sweep summary is printed. Exit 0
+# is a clean sweep, 2 is a usage error or a required-bounds refusal, and any
+# other code is a tool failure that is neither. The roots sidecar records the
+# same split in its shellcheck_sweep meta line, with the values ok, findings,
+# cut-off, or incomplete.
 #
 # Optional quiet telemetry writes one bounded TSV snapshot of content and source
 # graph identity, wall/CPU/RSS, shard load, and competing ShellCheck processes.
@@ -1534,10 +1538,27 @@ if [ "$ROOT_COUNT" -gt 0 ]; then
   done
 fi
 
+# Count the roots that began but never recorded an end before classifying, so
+# a worker that died mid-root keeps the sweep from reading as a complete one.
+roots_completed=0
+roots_unfinished=0
+roots_begun=0
+if [ -s "$ROOTS_LOG" ]; then
+  read -r roots_completed roots_unfinished roots_begun <<EOF
+$(awk -F '\t' '
+  $1 == "begin" { begun[$2 FS $3] = 1; total++ }
+  $1 == "end" { ended[$2 FS $3] = 1; done_count++ }
+  END { unfinished = 0; for (key in begun) if (!(key in ended)) unfinished++
+        printf "%d %d %d\n", done_count + 0, unfinished, total + 0 }
+' "$ROOTS_LOG")
+EOF
+fi
+
 # Classify the whole sweep before the ancillary checks run, so a run that was
 # cut off exits as a cut-off (CUT_OFF_RC: retry) instead of as a findings
-# failure. A root with no verdict dominates, because a sweep that did not
-# finish cannot be reported as a complete findings report.
+# failure. A root with no verdict - killed, failed, or still unfinished -
+# dominates, because a sweep that did not finish cannot be reported as a
+# complete findings report.
 sweep_total=0
 sweep_findings=0
 sweep_cut=0
@@ -1552,10 +1573,10 @@ EOF
   if [ "$sweep_cut" -gt 0 ]; then
     sweep_verdict=cut-off
     overall_rc=$CUT_OFF_RC
+  elif [ "$sweep_failed" -gt 0 ] || [ "$roots_unfinished" -gt 0 ]; then
+    sweep_verdict=incomplete
   elif [ "$sweep_findings" -gt 0 ]; then
     sweep_verdict=findings
-  elif [ "$sweep_failed" -gt 0 ]; then
-    sweep_verdict=incomplete
   fi
 fi
 
@@ -1563,14 +1584,6 @@ fi
 # begun-but-unfinished roots attributable by name. result_exit is appended
 # after the purity and workflow checks so it records the run's final status.
 if [ -s "$ROOTS_LOG" ]; then
-  read -r roots_completed roots_unfinished roots_begun <<EOF
-$(awk -F '\t' '
-  $1 == "begin" { begun[$2 FS $3] = 1; total++ }
-  $1 == "end" { ended[$2 FS $3] = 1; done_count++ }
-  END { unfinished = 0; for (key in begun) if (!(key in ended)) unfinished++
-        printf "%d %d %d\n", done_count + 0, unfinished, total + 0 }
-' "$ROOTS_LOG")
-EOF
   {
     printf 'meta\t%s\t%s\n' 'roots_begun' "$roots_begun"
     printf 'meta\t%s\t%s\n' 'roots_completed' "$roots_completed"
