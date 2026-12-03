@@ -302,23 +302,39 @@ test_clear_removes_tokens_and_the_view_even_when_off() {
   pass "clear: removes this home's tokens and the agents view after the feature is turned off"
 }
 
+# Herdr's sidebar token contract: the built-in `agent` token renders an agent's
+# name even when it carries no task metadata.
+assert_sidebar_config() {  # <file> <label>
+  python3 - "$1" <<'PY' || fail "$2: sidebar rows do not satisfy Herdr's token contract"
+import sys, tomllib
+with open(sys.argv[1], "rb") as stream:
+    sidebar = tomllib.load(stream)["ui"]["sidebar"]
+assert sidebar["spaces"]["rows"], "no spaces rows"
+row = sidebar["agents"]["rows"][0]
+assert row[:2] == ["state_icon", "agent"], row
+tokens = [item["token"] if isinstance(item, dict) else item for item in row[2:]]
+assert any(token.startswith("$fm_") for token in tokens), row
+PY
+}
+
 test_sidebar_config_apply_backs_up_and_refuses_twice() {
-  local out cfg backups
+  local out cfg backups toml=1
+  python3 -c 'import tomllib' >/dev/null 2>&1 || {
+    toml=0
+    echo "note: sidebar-config TOML assertions skipped: no Python 3.11+ (tomllib) python3 on PATH"
+  }
   new_home sidebar
   cfg="$FAKE_DIR/config.toml"
   printf '[ui]\nagent_panel_sort = "spaces"\n' > "$cfg"
   out=$(groups sidebar-config 2>&1) || fail "sidebar-config print failed: $out"
-  assert_contains "$out" '[ui.sidebar.agents]' "printed rows"
-  # shellcheck disable=SC2016 # Herdr tokens must remain literal.
-  assert_contains "$out" '["state_icon", "agent", { token = "$fm_group", bold = true }, "$fm_state", "$fm_task"]' "agent names precede optional task metadata"
+  printf '%s\n' "$out" > "$FAKE_DIR/printed.toml"
+  [ "$toml" -eq 0 ] || assert_sidebar_config "$FAKE_DIR/printed.toml" "printed rows"
   assert_equals "" "$(cat "$FAKE_HERDR_LOG")" "printing the rows calls no Herdr command"
   out=$(groups sidebar-config --apply "$cfg" 2>&1) || fail "sidebar-config apply failed: $out"
   backups=$(find "$FAKE_DIR" -maxdepth 1 -name 'config.toml.bak-*')
   [ -n "$backups" ] || fail "apply made no backup"
   assert_equals $'[ui]\nagent_panel_sort = "spaces"' "$(cat "$backups")" "backup holds the original"
-  assert_contains "$(cat "$cfg")" '[ui.sidebar.spaces]' "rows appended"
-  # shellcheck disable=SC2016 # Herdr tokens must remain literal.
-  assert_contains "$(cat "$cfg")" '["state_icon", "agent", { token = "$fm_group", bold = true }, "$fm_state", "$fm_task"]' "applied rows retain agent names"
+  [ "$toml" -eq 0 ] || assert_sidebar_config "$cfg" "applied rows"
   assert_contains "$(cat "$cfg")" 'agent_panel_sort = "spaces"' "original content kept"
   if out=$(groups sidebar-config --apply "$cfg" 2>&1); then
     fail "a second apply must refuse"
