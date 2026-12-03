@@ -38,6 +38,8 @@
 #      the decision; a retry while that decision is still open appends nothing
 #  19. A request summary keeps accented letters, drops control characters, and
 #      caps at 120 characters without splitting one under any caller locale
+#  20. The correlation id falls back to sha256sum or shasum when openssl is
+#      absent, and prints nothing when neither hashing tool is available
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -2160,6 +2162,59 @@ test_summary_keeps_accents_and_caps_by_character() {
   pass "the summary keeps accented letters, drops control characters, and caps by character"
 }
 
+test_new_id_falls_back_without_openssl() {
+  local root fb base real_shasum real_sha256sum out rc
+  root=$(fm_test_tmproot fm-pending-reply-new-id)
+  real_shasum=$(command -v shasum 2>/dev/null || true)
+  real_sha256sum=$(command -v sha256sum 2>/dev/null || true)
+  [ -n "$real_shasum$real_sha256sum" ] \
+    || fail "the pending-reply id fallback test needs shasum or sha256sum on the host"
+  # One curated PATH that resolves everything the helper needs except the three
+  # tools it probes for, so a probe sees them as absent even on a host that
+  # installs them; each case then adds back only the hashing tool under test.
+  base=$(fm_test_base_path_sans "$PATH" openssl shasum sha256sum)
+  PATH="$base" command -v openssl >/dev/null 2>&1 \
+    && fail "the curated PATH still resolves openssl"
+
+  # Only sha256sum available: the shasum probe misses and sha256sum supplies it.
+  fb="$root/sha256sum-only"
+  mkdir -p "$fb"
+  if [ -n "$real_sha256sum" ]; then
+    ln -s "$real_sha256sum" "$fb/sha256sum"
+  else
+    printf '#!/bin/sh\nexec %s -a 256\n' "$real_shasum" > "$fb/sha256sum"
+    chmod +x "$fb/sha256sum"
+  fi
+  out=$(PATH="$fb:$base" fm_pending_reply_new_id); rc=$?
+  [ "$rc" -eq 0 ] || fail "the sha256sum-only fallback must not fail, got exit $rc"
+  printf '%s' "$out" | grep -qE '^[0-9a-f]{16}$' \
+    || fail "the sha256sum-only fallback must yield 16 lowercase hex chars, got '$out'"
+
+  # Only shasum available: the helper prefers it over sha256sum.
+  fb="$root/shasum-only"
+  mkdir -p "$fb"
+  if [ -n "$real_shasum" ]; then
+    ln -s "$real_shasum" "$fb/shasum"
+  else
+    printf '#!/bin/sh\nexec %s\n' "$real_sha256sum" > "$fb/shasum"
+    chmod +x "$fb/shasum"
+  fi
+  out=$(PATH="$fb:$base" fm_pending_reply_new_id); rc=$?
+  [ "$rc" -eq 0 ] || fail "the shasum-only fallback must not fail, got exit $rc"
+  printf '%s' "$out" | grep -qE '^[0-9a-f]{16}$' \
+    || fail "the shasum-only fallback must yield 16 lowercase hex chars, got '$out'"
+
+  # Neither tool: no id is produced, and that is a clean empty result rather
+  # than an unbound-variable failure of the unset locals.
+  fb="$root/neither"
+  mkdir -p "$fb"
+  out=$(PATH="$fb:$base" fm_pending_reply_new_id); rc=$?
+  [ "$rc" -eq 0 ] || fail "the no-hasher case must not fail, got exit $rc"
+  [ -z "$out" ] || fail "the no-hasher case must print nothing, got '$out'"
+
+  pass "the correlation id falls back to an available hasher without openssl"
+}
+
 # --- run --------------------------------------------------------------------
 
 test_normal_correlated_reply_resolves_once
@@ -2212,5 +2267,6 @@ test_local_parent_replies_is_wrong_home_evidence
 test_escalated_undelivered_correlation_stays_retryable
 test_same_kind_escalation_reopens_after_operator_close
 test_summary_keeps_accents_and_caps_by_character
+test_new_id_falls_back_without_openssl
 
 printf 'ok - all pending-reply tests passed\n'
