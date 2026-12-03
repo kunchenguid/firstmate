@@ -455,6 +455,353 @@ test_turnend_guard_agy_supersession() {
   pass "fm-turnend-guard-agy: superseded park owner returns {}"
 }
 
+# A detached-rewaker fixture pair: an arm that closes with a signal each time
+# state/release-arm appears (consuming it), and an agentapi that records each
+# send and, on the first, holds the send open until state/send-ack exists so a
+# handling turn's Stop hook can run while the wake is still being delivered.
+write_async_fixtures() {  # <dir>
+  local dir=$1
+  cp "$ROOT/bin/fm-agy-rewake.sh" "$dir/bin/fm-agy-rewake.sh"
+  chmod +x "$dir/bin/fm-agy-rewake.sh"
+  : > "$dir/config/agy-async"
+  : > "$dir/state/task1.meta"
+  cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+i=0
+while [ ! -e "$FM_HOME/state/release-arm" ] && [ "$i" -lt 150 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+rm -f "$FM_HOME/state/release-arm" 2>/dev/null || exit 1
+printf 'signal: state/task1.status\n'
+SH
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  cat > "$dir/fake-agentapi" <<SH
+#!/usr/bin/env bash
+[ "\$ANTIGRAVITY_LS_ADDRESS" = localhost:1 ] && [ "\$ANTIGRAVITY_CSRF_TOKEN" = tok ] || exit 1
+first=0
+[ -s "$dir/state/sent" ] || first=1
+printf '%s\n' "\$*" >> "$dir/state/sent"
+if [ "\$first" -eq 1 ]; then
+  : > "$dir/state/sending"
+  i=0
+  while [ ! -e "$dir/state/send-ack" ] && [ "\$i" -lt 50 ]; do sleep 0.2; i=\$((i + 1)); done
+fi
+SH
+  chmod +x "$dir/fake-agentapi"
+}
+
+# The primary session: register on the first turn end, end the second at once,
+# then run the handling turn's Stop hook while the first wake is still sending
+# and release a second watcher close.
+ASYNC_CHILD_CMD='
+  printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+  payload="{\"conversationId\":\"c-async\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+  printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+  ANTIGRAVITY_CONVERSATION_ID=c-async ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+    ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+  printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out2"
+  [ ! -s "$FM_HOME/state/sent" ] || exit 1
+  : > "$FM_HOME/state/release-arm"
+  i=0
+  while [ ! -e "$FM_HOME/state/sending" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+  printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out3"
+  : > "$FM_HOME/state/send-ack"
+  : > "$FM_HOME/state/release-arm"
+  i=0
+  while [ "$(wc -l < "$FM_HOME/state/sent" 2>/dev/null || echo 0)" -lt 2 ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+  i=0
+  while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+'
+
+assert_two_async_wakes() {  # <dir> <label>
+  local dir=$1 label=$2 out1 out2 out3 sent mode
+  out1=$(cat "$dir/state/out1" 2>/dev/null || true)
+  out2=$(cat "$dir/state/out2" 2>/dev/null || true)
+  out3=$(cat "$dir/state/out3" 2>/dev/null || true)
+  assert_equals "continue" "$(printf '%s' "$out1" | jq -r '.decision // empty')" "$label: an unregistered conversation must continue once to register"
+  assert_contains "$(printf '%s' "$out1" | jq -r '.reason // empty')" "bin/fm-agy-rewake.sh register" "$label: the registration turn must name the register command"
+  case "$(uname -s)" in
+    Darwin) mode=$(stat -f '%Lp' "$dir/state/.agy-rewake-channel" 2>/dev/null) ;;
+    *) mode=$(stat -c '%a' "$dir/state/.agy-rewake-channel" 2>/dev/null) ;;
+  esac
+  assert_equals "600" "$mode" "$label: the wake channel must be private"
+  assert_equals "{}" "$out2" "$label: a registered conversation must end the turn at once"
+  assert_equals "{}" "$out3" "$label: the handling turn must end at once while the wake is delivered"
+  sent=$(cat "$dir/state/sent" 2>/dev/null || true)
+  assert_equals "2" "$(printf '%s\n' "$sent" | grep -c 'agentapi send-message .*c-async firstmate watcher wake')" \
+    "$label: the handling turn's Stop must start a second cycle that delivers a second wake"
+  assert_contains "$sent" "signal: state/task1.status" "$label: the delivered wake must carry the watcher reason"
+  [ ! -e "$dir/state/.agy-rewake.pid" ] || fail "$label: the rewaker must exit after its delivered wake"
+}
+
+test_turnend_guard_agy_async_rewake() {
+  local dir out1
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async")
+  write_async_fixtures "$dir"
+  AGY_CHILD_CMD=$ASYNC_CHILD_CMD
+  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 2>/dev/null </dev/null || fail "the wake arrived before the Stop hook returned"
+  assert_two_async_wakes "$dir" "plain arm"
+
+  rm -f "$dir/state/sent" "$dir/state/out1" "$dir/state/release-arm" "$dir/config/agy-async"
+  : > "$dir/state/release-arm"
+  AGY_CHILD_CMD='
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    payload="{\"conversationId\":\"c-async\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+  '
+  run_under_agy FM_HOME="$dir" FM_AGY_PARK_POLL=1 2>/dev/null </dev/null
+  out1=$(cat "$dir/state/out1" 2>/dev/null || true)
+  assert_equals "continue" "$(printf '%s' "$out1" | jq -r '.decision // empty')" "without config/agy-async the default must keep the synchronous park"
+  assert_contains "$(printf '%s' "$out1" | jq -r '.reason // empty')" "signal: state/task1.status" "the default park must deliver the wake as a follow-up turn"
+  [ ! -s "$dir/state/sent" ] || fail "without config/agy-async the hook must not use the async channel"
+  pass "fm-turnend-guard-agy: async rewake opts in via config/agy-async, registers once, ends turns at once, and defaults to synchronous park"
+}
+
+test_turnend_guard_agy_async_rewake_delivery_retry_and_exhaustion() {
+  local dir sent attempts queue next_out decision reason
+
+  # Subcase A: transient send failures recover via bounded retries without
+  # losing the wake or invalidating the channel.
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async-retry")
+  write_async_fixtures "$dir"
+  cat > "$dir/fake-agentapi" <<SH
+#!/usr/bin/env bash
+count=\$(cat "$dir/state/send-attempts" 2>/dev/null || echo 0)
+count=\$((count + 1))
+printf '%s\n' "\$count" > "$dir/state/send-attempts"
+if [ "\$count" -lt 3 ]; then
+  exit 1
+fi
+printf '%s\n' "\$*" >> "$dir/state/sent"
+SH
+  chmod +x "$dir/fake-agentapi"
+  printf '1700000000\t1\tsignal\tstate/task1.status\tdone: retry-fixture\n' > "$dir/state/.wake-queue"
+  printf '1\n' > "$dir/state/.wake-queue.seq"
+  AGY_CHILD_CMD='
+    "$FM_HOME/bin/fm-lock.sh" > /dev/null
+    payload="{\"conversationId\":\"c-retry\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+    ANTIGRAVITY_CONVERSATION_ID=c-retry ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+    : > "$FM_HOME/state/release-arm"
+    i=0
+    while [ ! -s "$FM_HOME/state/sent" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0
+    while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+  '
+  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 FM_AGY_REWAKE_SEND_RETRIES=3 FM_AGY_REWAKE_SEND_BACKOFF=0 2>/dev/null </dev/null
+  attempts=$(cat "$dir/state/send-attempts" 2>/dev/null || echo 0)
+  assert_equals "3" "$attempts" "transient failure recovery must retry until the 3rd attempt succeeds"
+  sent=$(cat "$dir/state/sent" 2>/dev/null || true)
+  assert_contains "$sent" "firstmate watcher wake" "retried send must still deliver the watcher wake"
+  assert_contains "$sent" "signal: state/task1.status" "retried send must carry the original wake line"
+  [ -f "$dir/state/.agy-rewake-channel" ] || fail "transient recovery must keep the registered wake channel"
+  [ ! -e "$dir/state/.agy-rewake-delivery-failed" ] || fail "successful retry must not leave a delivery failure notice"
+  queue=$(cat "$dir/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "done: retry-fixture" "retried delivery must leave the durable wake queued for model drain/ack"
+
+  # Subcase B: persistent send failure exhausts retries, keeps the wake durable,
+  # appends a durable check wake, invalidates the channel, and surfaces the
+  # failure notice plus re-register path on the next Stop.
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async-exhaust")
+  write_async_fixtures "$dir"
+  cat > "$dir/fake-agentapi" <<SH
+#!/usr/bin/env bash
+count=\$(cat "$dir/state/send-attempts" 2>/dev/null || echo 0)
+count=\$((count + 1))
+printf '%s\n' "\$count" > "$dir/state/send-attempts"
+exit 1
+SH
+  chmod +x "$dir/fake-agentapi"
+  printf '1700000000\t1\tsignal\tstate/task1.status\tdone: exhaust-fixture\n' > "$dir/state/.wake-queue"
+  printf '1\n' > "$dir/state/.wake-queue.seq"
+  AGY_CHILD_CMD='
+    "$FM_HOME/bin/fm-lock.sh" > /dev/null
+    payload="{\"conversationId\":\"c-exhaust\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+    ANTIGRAVITY_CONVERSATION_ID=c-exhaust ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+    : > "$FM_HOME/state/release-arm"
+    i=0
+    while [ ! -e "$FM_HOME/state/.agy-rewake-delivery-failed" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0
+    while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+    [ ! -e "$FM_HOME/state/.agy-rewake-channel" ] || exit 21
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/next-stop"
+    ANTIGRAVITY_CONVERSATION_ID=c-exhaust ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+  '
+  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 FM_AGY_REWAKE_SEND_RETRIES=3 FM_AGY_REWAKE_SEND_BACKOFF=0 2>/dev/null </dev/null \
+    || fail "exhausted delivery did not invalidate state/.agy-rewake-channel"
+  attempts=$(cat "$dir/state/send-attempts" 2>/dev/null || echo 0)
+  assert_equals "3" "$attempts" "exhausted delivery must attempt all bounded retries"
+  [ ! -e "$dir/state/.agy-rewake.pid" ] || fail "exhausted rewaker must clean up its pidfile"
+  queue=$(cat "$dir/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "done: exhaust-fixture" "exhausted delivery must keep the original wake durable in state/.wake-queue"
+  assert_contains "$queue" "agy-rewake-delivery" "exhausted delivery must append a durable check wake so drain/restart surfaces it"
+  next_out=$(cat "$dir/state/next-stop" 2>/dev/null || true)
+  decision=$(printf '%s' "$next_out" | jq -r '.decision // empty' 2>/dev/null)
+  reason=$(printf '%s' "$next_out" | jq -r '.reason // empty' 2>/dev/null)
+  assert_equals "continue" "$decision" "next Stop after exhausted delivery must continue to re-register and surface the failure"
+  assert_contains "$reason" "[supervision-register]" "next Stop must request channel re-registration"
+  assert_contains "$reason" "background wake delivery failed" "next Stop must surface the delivery failure notice visibly"
+  assert_contains "$reason" "bin/fm-agy-rewake.sh register" "next Stop must name the re-register command"
+  assert_contains "$reason" "bin/fm-wake-drain.sh" "next Stop must direct draining the undelivered wake"
+  [ ! -e "$dir/state/.agy-rewake-delivery-failed" ] || fail "the one-shot delivery failure notice must clear once surfaced"
+  [ -f "$dir/state/.agy-rewake-channel" ] || fail "re-registration after exhausted delivery must recreate the channel"
+
+  pass "fm-turnend-guard-agy: async rewake retries transient send failures and surfaces exhausted failures with re-register recovery"
+}
+
+# The home's only supervision need is one process-event source. While the
+# rewaker's watcher cycle runs, the source finishes the way bin/fm-procevent.sh
+# does: its terminal result is queued as a check wake and its .source
+# registration is removed. The watcher then surfaces that row a few rewaker
+# polls later. The rewaker must keep the cycle and deliver the result instead
+# of standing down because nothing is registered any more.
+test_turnend_guard_agy_async_rewake_delivers_last_procevent_result() {
+  local dir sent
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async-last-source")
+  write_async_fixtures "$dir"
+  rm -f "$dir/state/task1.meta"
+  mkdir -p "$dir/state/procevent"
+  : > "$dir/state/procevent/p1.source"
+  cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE="$FM_HOME/state"
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+i=0
+while [ ! -e "$STATE/release-arm" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+fm_wake_append check "procevent:p1:1" "check: p1 exited 0" || exit 1
+rm -f "$STATE/procevent/p1.source"
+sleep 3
+printf 'check: process-event result captured: procevent:p1:1\n'
+SH
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  cat > "$dir/fake-agentapi" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dir/state/sent"
+SH
+  chmod +x "$dir/fake-agentapi"
+  AGY_CHILD_CMD='
+    "$FM_HOME/bin/fm-lock.sh" > /dev/null
+    payload="{\"conversationId\":\"c-last\",\"executionNum\":0,\"terminationReason\":\"NO_TOOL_CALL\"}"
+    ANTIGRAVITY_CONVERSATION_ID=c-last ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
+    : > "$FM_HOME/state/release-arm"
+    i=0
+    while [ ! -s "$FM_HOME/state/sent" ] && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0
+    while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i + 1)); done
+  '
+  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 2>/dev/null </dev/null
+  assert_equals "{}" "$(cat "$dir/state/out1" 2>/dev/null)" "last source: a registered conversation must end the turn at once"
+  [ ! -e "$dir/state/procevent/p1.source" ] || fail "last source: the fixture must have removed the source registration"
+  sent=$(cat "$dir/state/sent" 2>/dev/null || true)
+  assert_contains "$sent" "process-event result captured: procevent:p1:1" \
+    "last source: the queued terminal result must still be delivered after the last source unregistered"
+  [ ! -e "$dir/state/.agy-rewake.pid" ] || fail "last source: the rewaker must exit after delivering the result"
+  pass "fm-turnend-guard-agy: async rewake delivers the last process-event source's queued result"
+}
+
+# Host mode: the detached rewaker runs the supervision host outside agy's
+# process ancestry. At each close the fixture host makes the host's own
+# ownership check, the real fm_session_lock_owned_by_self, and stands down
+# exactly as the host does when it fails, so a lost owner identity leaves no
+# wake at all.
+test_turnend_guard_agy_async_rewake_host_mode() {
+  local dir other identity out
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async-host")
+  write_async_fixtures "$dir"
+  : > "$dir/config/supervision-host"
+  cat > "$dir/bin/fm-supervision-host.sh" <<'SH'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+. "$SCRIPT_DIR/fm-session-lock-lib.sh"
+fm_session_lock_agy_delegate_adopt
+[ "${FM_SUPERVISION_HOST_PRIMARY:-}" = agy ] || exit 1
+close=$("$SCRIPT_DIR/fm-watch-arm.sh")
+if ! fm_session_lock_owned_by_self "$FM_HOME/state"; then
+  echo "supervision-host stood down: this session no longer owns supervision"
+  exit 0
+fi
+printf '%s\n' "$$" >> "$FM_HOME/state/host-ran"
+printf '%s\n' "$close"
+SH
+  chmod +x "$dir/bin/fm-supervision-host.sh"
+  AGY_CHILD_CMD=$ASYNC_CHILD_CMD
+  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 2>/dev/null </dev/null || fail "host mode: the wake arrived before the Stop hook returned"
+  [ -s "$dir/state/host-ran" ] || fail "host mode: the detached host did not accept the verified agy session owner"
+  assert_two_async_wakes "$dir" "host mode"
+
+  rm -f "$dir/state/host-ran"
+  sleep 30 &
+  other=$!
+  printf '%s\n' "$other" > "$dir/state/.lock"
+  identity=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2"' _ "$ROOT" "$other")
+  : > "$dir/state/release-arm"
+  out=$(FM_AGY_SESSION_OWNER_PID=$other FM_AGY_SESSION_OWNER_IDENTITY=$identity FM_HOME="$dir" \
+    FM_SUPERVISION_HOST_PRIMARY=agy "$dir/bin/fm-supervision-host.sh" </dev/null)
+  kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+  assert_contains "$out" "stood down" "host mode: a live non-agy lock owner must not own supervision through the agy identity"
+  [ ! -e "$dir/state/host-ran" ] || fail "host mode: a non-agy owner identity reached the watcher"
+  pass "fm-turnend-guard-agy: host-mode async rewake keeps supervision with the verified agy owner"
+}
+
+# The host-mode delegate is reachable only in a config/agy-async home and only
+# with the registration's delegate secret on fd 8. The lock owner below is a
+# live process named agy whose pid and identity any local process can read, so
+# the positive control proves those values alone are what the refusals withhold.
+agy_delegate_owned() {  # <dir> <owner-pid> <identity> [env...]; fd 8 passes through
+  local dir=$1 owner=$2 identity=$3
+  shift 3
+  env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u CURSOR_AGENT -u CURSOR_INVOKED_AS \
+    -u GEMINI_CLI -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u PI_CODING_AGENT -u FM_PI_HARNESS \
+    -u FM_OMP_HARNESS -u GROK_AGENT -u FM_CONFIG_OVERRIDE -u FM_STATE_OVERRIDE \
+    FM_HOME="$dir" FM_AGY_SESSION_OWNER_PID="$owner" FM_AGY_SESSION_OWNER_IDENTITY="$identity" "$@" \
+    bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-session-lock-lib.sh"
+      fm_session_lock_agy_delegate_adopt
+      fm_session_lock_owned_by_self "$1/state"' _ "$dir"
+}
+
+test_session_lock_agy_delegate_requires_secret_and_opt_in() {
+  local dir owner identity secret=0123456789abcdef0123456789abcdef i
+  dir=$(make_primary_dir "$TMP_ROOT/agy-delegate")
+  "$FAKE_AGY" -c 'exec sleep 60' &
+  owner=$!
+  for i in $(seq 1 50); do
+    bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-session-lock-lib.sh"; fm_harness_pid_alive "$2"' _ "$ROOT" "$owner" && break
+    sleep 0.1
+  done
+  identity=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2"' _ "$ROOT" "$owner")
+  [ -n "$identity" ] || fail "agy delegate: could not read the fixture owner identity"
+  printf '%s\n' "$owner" > "$dir/state/.lock"
+  (umask 077; printf 'conversation=c-1\nlock_pid=%s\ndelegate_secret=%s\n' "$owner" "$secret" > "$dir/state/.agy-rewake-channel")
+  : > "$dir/config/agy-async"
+
+  agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"$secret" \
+    || fail "agy delegate: the registration secret on fd 8 must delegate ownership in a config/agy-async home"
+  if agy_delegate_owned "$dir" "$owner" "$identity" </dev/null; then
+    fail "agy delegate: the discoverable owner pid and identity without the secret must be refused"
+  fi
+  if agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"not-the-secret"; then
+    fail "agy delegate: a wrong secret must be refused"
+  fi
+  if agy_delegate_owned "$dir" "$owner" "$identity" FM_AGY_DELEGATE_SECRET="$secret" </dev/null; then
+    fail "agy delegate: a secret preset in the environment must be ignored"
+  fi
+  rm -f "$dir/config/agy-async"
+  if agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"$secret"; then
+    fail "agy delegate: without config/agy-async the delegation must not exist, even with the secret"
+  fi
+  kill "$owner" 2>/dev/null; wait "$owner" 2>/dev/null
+  pass "session-lock: agy host delegate requires config/agy-async and the registration secret, never the discoverable owner pid and identity alone"
+}
+
 test_turnend_guard_agy_bounded_repair_nag() {
   local dir payload out decision i
   dir=$(make_primary_dir "$TMP_ROOT/stop-nag")
@@ -607,9 +954,15 @@ test_session_lock_agy_ancestry_and_supervision_model() {
   assert_contains "$block" "bin/fm-turnend-guard-agy.sh" \
     "fm-supervision-instructions.sh --harness agy must reference bin/fm-turnend-guard-agy.sh"
 
-  repair=$("$ROOT/bin/fm-supervision-instructions.sh" --harness agy --repair-line 2>/dev/null || true)
+  repair=$(FM_HOME="$dir" "$ROOT/bin/fm-supervision-instructions.sh" --harness agy --repair-line 2>/dev/null || true)
   assert_contains "$repair" "Stop-hook park" \
-    "fm-supervision-instructions.sh --harness agy --repair-line must mention Stop-hook park"
+    "fm-supervision-instructions.sh --harness agy --repair-line must mention Stop-hook park by default"
+
+  : > "$dir/config/agy-async"
+  repair=$(FM_HOME="$dir" "$ROOT/bin/fm-supervision-instructions.sh" --harness agy --repair-line 2>/dev/null || true)
+  assert_contains "$repair" "Stop hook" \
+    "fm-supervision-instructions.sh --harness agy --repair-line must mention the Stop hook when config/agy-async is set"
+  rm -f "$dir/config/agy-async"
 
   pass "session-lock & supervision model: agy ancestry, autoarm model, and supervision instructions verified"
 }
@@ -624,6 +977,11 @@ fm_test_run \
   test_turnend_guard_agy_non_normal_termination_reasons \
   test_turnend_guard_agy_loop_ceiling \
   test_turnend_guard_agy_supersession \
+  test_turnend_guard_agy_async_rewake \
+  test_turnend_guard_agy_async_rewake_delivery_retry_and_exhaustion \
+  test_turnend_guard_agy_async_rewake_delivers_last_procevent_result \
+  test_turnend_guard_agy_async_rewake_host_mode \
+  test_session_lock_agy_delegate_requires_secret_and_opt_in \
   test_turnend_guard_agy_bounded_repair_nag \
   test_arm_pretool_check_agy \
   test_cd_pretool_check_agy \
