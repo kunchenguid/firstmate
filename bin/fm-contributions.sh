@@ -139,13 +139,13 @@
 # comment, review or review-thread reply from someone other than our own
 # account is newer than our latest reply on that PR (or our latest push after
 # it). While that condition holds, poll wakes firstmate after a re-raise
-# interval (opt-in; off unless FM_CONTRIBUTIONS_RERAISE_INTERVAL,
-# config/contribution-reraise-interval, or FM_CONTRIBUTIONS_REPLY_AGE is
-# set; 0 or off disables), even if an earlier signal was acknowledged; ack
-# restarts the snooze until the next interval from the acknowledgement.
-# Review-thread and pull-request reminders keep separate snoozes.
-# When a review-thread reminder is due in a poll, that poll emits it instead of
-# adding the pull-request reminder; the pull-request reminder remains due.
+# interval (opt-in; off unless FM_CONTRIBUTIONS_RERAISE_INTERVAL or
+# config/contribution-reraise-interval is set; 0 or off disables), even if an
+# earlier signal was acknowledged; ack restarts the snooze until the next
+# interval from the acknowledgement.
+# Review-thread and pull-request reminders keep separate snoozes, and a poll
+# emits each one that is due, so a due review-thread reminder never holds back
+# the pull-request reminder.
 # A verdict recording actor nobody (e.g. thanks-only) for that comment clears
 # it. The condition clears automatically once we reply or push after it (push
 # evidence tied to this pull request's head sha changing). The wake text names
@@ -218,9 +218,6 @@ REPLY_AGE=${FM_CONTRIBUTIONS_REPLY_AGE:-}
 RERAISE_INTERVAL=${FM_CONTRIBUTIONS_RERAISE_INTERVAL:-}
 if [ -z "$RERAISE_INTERVAL" ] && [ -f "$CONFIG/contribution-reraise-interval" ]; then
   RERAISE_INTERVAL=$(tr -d '[:space:]' < "$CONFIG/contribution-reraise-interval")
-fi
-if [ -z "$RERAISE_INTERVAL" ] && [ -n "$REPLY_AGE" ]; then
-  RERAISE_INTERVAL=$REPLY_AGE
 fi
 if [ -z "$RERAISE_INTERVAL" ]; then
   RERAISE_INTERVAL=0
@@ -817,7 +814,7 @@ poll() {
               | ($last_contact == null or ($epoch - ($last_contact | fromdateiso8601)) >= $reraise_interval) as $interval_passed
               | ($waited and ($old_un == null or $old_un.source != $ext.source or $interval_passed))
             else false end) as $pr_unanswered_due
-          | (if $pr_unanswered_due and ($due | length) == 0 then
+          | (if $pr_unanswered_due then
               duration_text($epoch - ($ext.at | fromdateiso8601)) as $age
               | [{token:("unanswered:pr:" + ($ext.id | tostring) + ":" + $now),type:"unanswered",thread:null,
                   source:$old.url,head:null,author:$ext.author,age:$age,
