@@ -253,6 +253,10 @@ PRIMARY=${FM_SUPERVISION_HOST_PRIMARY:-}
 OWNER_PREDECESSOR=${FM_WATCH_PREDECESSOR_ARM_PID:-}
 case "$OWNER_PREDECESSOR" in *[!0-9]*) OWNER_PREDECESSOR= ;; esac
 unset FM_WATCH_PREDECESSOR_ARM_PID FM_SUPERVISION_ACTOR FM_BRANCH_REPORT_TURN
+# The agy rewaker's verified lock owner and its fd-8 delegate secret reach this
+# host only, never the arms, handoff owner, or engine session it starts.
+fm_session_lock_agy_delegate_adopt
+export -n FM_AGY_SESSION_OWNER_PID FM_AGY_SESSION_OWNER_IDENTITY 2>/dev/null || true
 
 HOST_RECORD="$STATE/.supervision-host"
 ENGINE_RECORD="$STATE/.supervision-host-engine"

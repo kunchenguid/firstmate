@@ -2864,7 +2864,19 @@ test_lock_wait_returns_when_its_directory_is_removed() {
     kill -TERM "$holder" 2>/dev/null || true
     fail "the waiter stopped waiting on a live hold while its directory still existed"
   fi
-  rm -rf "$state"
+  mv "$state" "$dir/state.removed" || fail "the lock directory could not be renamed away"
+  i=0
+  while [ -e "$dir/state.removed" ] && [ "$i" -lt 50 ]; do
+    rm -rf "$dir/state.removed" 2>/dev/null || sleep 0.02
+    i=$((i + 1))
+  done
+  if [ -e "$dir/state.removed" ]; then
+    kill -TERM "$holder" 2>/dev/null || true
+    kill -TERM "$waiter" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    wait "$waiter" 2>/dev/null || true
+    fail "the lock directory survived 50 removal retries"
+  fi
   i=0
   while [ "$i" -lt 20 ] && kill -0 "$waiter" 2>/dev/null; do
     sleep 0.1
