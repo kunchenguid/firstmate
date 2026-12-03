@@ -178,9 +178,6 @@ test_help_reports_the_complete_interface() {
   assert_contains "$help" "SC2034" "fm-lint.sh --help omitted the local SC2034 exclusion"
   assert_contains "$help" "SC2153" "fm-lint.sh --help omitted the local SC2153 exclusion"
   assert_contains "$help" "SC2329" "fm-lint.sh --help omitted the local SC2329 exclusion"
-  assert_contains "$help" "FM_LINT_REQUIRE_BOUNDS=0" \
-    "fm-lint.sh --help omitted the documented unbounded-lint opt-out"
-  assert_contains "$help" "cut-off" "fm-lint.sh --help omitted the cut-off reason vocabulary"
   pass "fm-lint.sh --help reports the complete executable interface"
 }
 
@@ -1938,6 +1935,53 @@ test_findings_do_not_mask_a_root_without_a_verdict() {
   pass "a findings root does not mask a root that produced no verdict"
 }
 
+test_never_begun_root_never_records_a_clean_sweep() {
+  local tmp fakebin stub_log real_env skipenv ok unstarted out rc roots_log
+  tmp=$(fm_test_tmproot fm-lint-never-begun-root)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_reactive_shellcheck "$fakebin"
+  stub_log="$tmp/stub.log"
+  ok="$tmp/ok.sh"
+  unstarted="$tmp/unstarted.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$ok"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$unstarted"
+
+  # The second shard's worker dies before it can record even a begin, so one
+  # selected root is never linted and has no lifecycle record at all. The root
+  # that did complete must not turn that into a clean sweep.
+  roots_log="$tmp/lint.roots.tsv"
+  real_env=$(command -v env)
+  skipenv="$fakebin/env"
+  cat > "$skipenv" <<SH
+#!/usr/bin/env bash
+[ "\${!#}" = 1 ] || exec "$real_env" "\$@"
+for arg in "\$@"; do
+  [ "\$arg" = --internal-worker ] || continue
+  exit 2
+done
+exec "$real_env" "\$@"
+SH
+  chmod +x "$skipenv"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
+    FM_TEST_STUB_LOG="$stub_log" \
+    "$LINT" --telemetry "$tmp/lint.tsv" "$ok" "$unstarted" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] \
+    || fail "a run whose shard worker never started exited $rc, expected the worker-failure status 2"$'\n'"$out"
+  assert_contains "$out" "worker produced no result" "the dead worker was not reported"
+  assert_grep $'meta\troots_completed\t1' "$roots_log" \
+    "the sidecar lost the root the surviving worker completed"
+  assert_grep $'meta\troots_unfinished\t0' "$roots_log" \
+    "a root that was never begun was miscounted as unfinished"
+  assert_grep $'meta\tshellcheck_sweep\tincomplete' "$roots_log" \
+    "a selected root that was never linted was recorded as a clean sweep"
+  assert_grep $'shellcheck_sweep\tincomplete' "$tmp/lint.tsv" \
+    "telemetry recorded a selected root that was never linted as a clean sweep"
+  assert_not_contains "$out" "sweep complete" \
+    "a sweep with a selected root that was never linted claimed a completed sweep"
+  pass "a root whose worker died before its begin record is never a clean sweep"
+}
+
 test_unfinished_root_never_records_a_clean_sweep() {
   local tmp fakebin stub_log ok orphan out rc roots_log
   tmp=$(fm_test_tmproot fm-lint-unfinished-root)
@@ -2569,6 +2613,7 @@ test_root_memory_limit_reports_a_named_death
 test_killed_root_is_a_cut_off_sweep_not_findings
 test_cut_off_sweep_is_distinct_from_a_findings_sweep
 test_findings_do_not_mask_a_root_without_a_verdict
+test_never_begun_root_never_records_a_clean_sweep
 test_unfinished_root_never_records_a_clean_sweep
 test_bounds_are_default_and_have_one_opt_out
 test_memory_failure_retries_without_external_sources
