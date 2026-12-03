@@ -1,0 +1,23 @@
+scripts:
+  setup: ./scripts/setup.sh
+
+environmentRecipes:
+  - id: multipass-ubuntu-lts
+    name: Multipass Ubuntu LTS
+    description: >-
+      Opt-in, per-workspace Orca isolation only: a disposable Ubuntu LTS Multipass
+      VM cloned from an authenticated, stopped template for each workspace that
+      selects this recipe. It does not isolate the host or other workspaces.
+      Every VM cloned from the authenticated template intentionally inherits that
+      template's Claude login credential. The VM runs the Orca server and pairs
+      back with an orca-server result.
+    create: ./scripts/orca-vm/multipass-create.sh
+    suspend: ./scripts/orca-vm/multipass-suspend.sh
+    resume: ./scripts/orca-vm/multipass-resume.sh
+    destroy: ./scripts/orca-vm/multipass-destroy.sh
+    passEnv: [GH_TOKEN, GITHUB_TOKEN, XDG_STATE_HOME, 'ORCA_MULTIPASS_*']
+    timeoutSeconds:
+      create: 1800
+      suspend: 120
+      resume: 300
+      destroy: 120
