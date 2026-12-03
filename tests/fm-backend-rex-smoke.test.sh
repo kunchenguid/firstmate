@@ -29,7 +29,7 @@ PAIR=$(rex_test_new_session smoke) || fail "could not create the test's own fm-t
 read -r SMOKE_SID MAIN_BLOCK <<<"$PAIR"
 pass "real rex: created the test's own session $SMOKE_SID"
 
-# shellcheck source=bin/fm-supervisor-target-lib.sh
+# shellcheck source=/dev/null
 . "$ROOT/bin/fm-supervisor-target-lib.sh"
 TARGET=$(TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" FM_SUPERVISOR_TARGET="" \
   TMUX_PANE="" HERDR_ENV="" discover_supervisor_target) || fail "could not resolve the Rex supervisor target"
