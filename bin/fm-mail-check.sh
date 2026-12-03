@@ -81,7 +81,9 @@ Usage:
   fm-mail-check.sh --help    print this help
 
 Mail configuration (FM_MAIL_USER, FM_MAIL_PASS, FM_IMAP_HOST, FM_SMTP_HOST,
-FM_IMAP_PORT, FM_SMTP_PORT) is read from <FM_HOME>/.env by fm-mail.sh.
+FM_IMAP_PORT, FM_SMTP_PORT) is read from <FM_HOME>/.env by fm-mail.sh, while
+FM_MAIL_CHECK_BUDGET comes from the environment, else <FM_HOME>/.env, read by
+fm-mail-check.sh itself.
 See docs/configuration.md "Mail plane" for the schema.
 EOF
 }
