@@ -2538,7 +2538,7 @@ fm_backend_herdr_pane_rebind_agent_session() {  # <session> <pane_id> <agent> <n
   # Herdr orders reports by this sequence; integrations send nanoseconds since
   # the epoch, so this must be the same clock to count as newer.
   if [ -n "${EPOCHREALTIME:-}" ]; then
-    seq="${EPOCHREALTIME%.*}${EPOCHREALTIME#*.}000"
+    seq="${EPOCHREALTIME//[!0-9]/}000"
   else
     seq="$(date +%s)000000000"
   fi
