@@ -290,9 +290,12 @@ fm_backend_hc_windows_host() {
 # the program is the host's /usr/bin/bash (Git Bash under Git for Windows) as a
 # login shell; elsewhere hc's default shell runs. FM_HC_KEEP_TASKS=1 passes
 # --keep so a lost terminal program is replaced with a shell at the same address.
+# The terminal is named after the task (hc names: 1-32 of a-z 0-9 - _, unique
+# among live terminals) so `hc ls` shows it; a run refused with the name, such as
+# another home's live terminal for the same task id, is retried once unnamed.
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
-  local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path
-  local -a program=() keep=()
+  local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path name
+  local -a program=() keep=() named=()
   if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
     keep=(--keep)
   fi
@@ -312,13 +315,18 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
     echo "error: hc terminal for $label already exists in session '$session'" >&2
     return 1
   fi
-  out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
-    ${keep[@]+"${keep[@]}"} \
-    --cwd "$cwd" \
-    --label "firstmate.task=$label" --label "firstmate.home=$home" \
-    --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" \
-    ${program[@]+"${program[@]}"} 2>&1) \
-    || { echo "error: hc run failed for $label: $out" >&2; return 1; }
+  name=$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | cut -c1-32)
+  [ -z "$name" ] || named=(--name "$name")
+  while :; do
+    out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
+      ${keep[@]+"${keep[@]}"} \
+      --cwd "$cwd" ${named[@]+"${named[@]}"} \
+      --label "firstmate.task=$label" --label "firstmate.home=$home" \
+      --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" \
+      ${program[@]+"${program[@]}"} 2>&1) && break
+    [ ${#named[@]} -gt 0 ] || { echo "error: hc run failed for $label: $out" >&2; return 1; }
+    named=()
+  done
   address=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
   fm_backend_hc_address_valid "$address" || { echo "error: hc run did not return a terminal address for $label (got: $out)" >&2; return 1; }
   printf '%s\n' "$address"
