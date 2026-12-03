@@ -462,6 +462,10 @@ OTHER_PID=$!
 printf '%s\n' "$OTHER_PID" > "$STATE_ROOT/worker.pid"
 printf '%s\n' "$OTHER_PID" > "$STATE_ROOT/worker.lock/pid"
 touch -t 200001010000 "$STATE_ROOT/worker.ready" "$STATE_ROOT/worker.lock"
+# The killed owner's heartbeat loop can pass its ownership check just before the
+# kill and land its touch after the aging above, so readiness must come from the
+# replacement's own ownership record, never from a fresh mtime alone.
+touch -c "$STATE_ROOT/worker.ready"
 fm_remote_job_ensure_worker "$REMOTE_ROOT" "$ACCOUNT_HOME" \
   || fail "$FM_REMOTE_JOB_ERROR"
 kill -0 "$OTHER_PID" 2>/dev/null || fail "stale worker state caused an unrelated process to be signaled"
