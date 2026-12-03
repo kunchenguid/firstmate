@@ -870,6 +870,7 @@ Removing the flag stops follow observation without deleting requests.
 ## Shell history ignorespace (config/shell-history-ignorespace)
 
 The optional local, gitignored `config/shell-history-ignorespace` presence flag makes `bin/fm-spawn.sh` prefix every setup line and the launch source line it types into a pane shell with a single space.
+The cmux, paseo, and zellij backends prefix their `current_path` cwd probe line the same way; the t3code backend's literal send is left unprefixed.
 Shells and history tools that honor ignorespace, such as zsh `HIST_IGNORE_SPACE`, bash `HISTCONTROL=ignorespace`, and atuin, then keep those automated lines out of the operator's shell history.
 With the file absent, spawn sends the lines unchanged.
 Spawn reads the flag at each launch, so creating or removing it needs no restart.
