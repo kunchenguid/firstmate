@@ -2233,12 +2233,16 @@ EOF
 }
 
 # Main's matching handling acknowledgement retires the results its latest
-# drain printed. A result that drain's byte cap omitted keeps repeating.
-status_retire_shown_results() {  # <state>
-  local state=$1 lock manifest tmp data row_task ident offset backstop results extra kept entry rc=0
+# drain printed. A result that drain's byte cap omitted keeps repeating, and
+# so does one a later drain saved: <acknowledged> is the
+# status_presentation_result_fields output the acknowledgement checked, and
+# only an entry still identical to one of those is removed.
+status_retire_shown_results() {  # <state> <acknowledged>
+  local state=$1 acknowledged=$2 lock manifest tmp data row_task ident offset backstop results extra kept entry rc=0
+  local acked_task acked_results covered
   lock="$state/.status-presentation-lock"
   manifest="$state/.status-presentation-cursor"
-  [ -n "$(status_presentation_result_fields "$state")" ] || return 0
+  [ -n "$acknowledged" ] || return 0
   fm_lock_acquire_wait "$lock" || return 1
   tmp="$manifest.tmp.$$"
   if [ ! -f "$manifest" ] || [ ! -r "$manifest" ] || [ -L "$manifest" ] \
@@ -2248,11 +2252,17 @@ status_retire_shown_results() {  # <state>
     while IFS=$(printf '\t') read -r row_task ident offset backstop results extra; do
       [ -n "$row_task" ] || continue
       [ -z "$extra" ] || { rc=1; break; }
+      covered=
+      while IFS=$(printf '\t') read -r acked_task acked_results; do
+        if [ "$acked_task" = "$row_task" ]; then covered=",$acked_results,"; fi
+      done <<EOF
+$acknowledged
+EOF
       kept=
       while [ -n "$results" ]; do
         entry=${results%%,*}
         case "$results" in *,*) results=${results#*,} ;; *) results= ;; esac
-        case "${entry#*:}" in s:*) ;; *) kept="${kept:+$kept,}$entry" ;; esac
+        case "${entry#*:}:$covered" in s:*,"$entry",*) ;; *) kept="${kept:+$kept,}$entry" ;; esac
       done
       printf '%s\t%s\t%s\t%s%s\n' "$row_task" "$ident" "$offset" "${backstop:-0}" "${kept:+$'\t'$kept}" >> "$tmp" \
         || { rc=1; break; }

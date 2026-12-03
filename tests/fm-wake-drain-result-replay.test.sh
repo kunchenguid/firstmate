@@ -275,27 +275,92 @@ many done: result 6" ] || fail "the replay was not the four newest results: $bod
 }
 
 test_byte_cap_omission_survives_the_acknowledgement() {
-  local dir state i long second third
-  dir=$(make_case byte-cap)
-  state="$dir/state"
-  long=$(printf '%0200d' 0)
-  for i in $(seq 1 20); do
-    # A later routine line keeps the backstop out, so only the replay repeats.
-    printf 'done: result %s %s\nworking: idle\n' "$i" "$long" > "$state/cap$i.status"
-    append_wake "$state" signal "cap$i.status" "signal: cap$i.status" || fail "could not queue result $i"
+  local dir state i filler long second third body
+  # Oracle: docs/configuration.md promises at most 4000 replayed bytes. The
+  # multibyte filler is 70 three-byte characters, so a cap counted in
+  # characters overshoots it and a bytewise cut splits a character.
+  for filler in ascii multibyte; do
+    dir=$(make_case "byte-cap-$filler")
+    state="$dir/state"
+    long=$(printf '%0200d' 0)
+    [ "$filler" = ascii ] || long=$(printf '%070d' 0 | sed 's/0/結/g')
+    for i in $(seq 1 20); do
+      # A later routine line keeps the backstop out, so only the replay repeats.
+      printf 'done: result %s %s\nworking: idle\n' "$i" "$long" > "$state/cap$i.status"
+      append_wake "$state" signal "cap$i.status" "signal: cap$i.status" || fail "could not queue result $i"
+    done
+    drain "$state" "$dir/first.out" "$dir/first.err" || fail "first drain failed"
+    drain "$state" "$dir/second.out" "$dir/second.err" || fail "second drain failed"
+    grep -E '^UNHANDLED RESULTS: [0-9]+ more omitted \(byte cap\)$' "$dir/second.out" >/dev/null \
+      || fail "twenty long $filler results fit under the replay byte cap: $(cat "$dir/second.out")"
+    body=$(replay_body "$dir/second.out" | grep ' done: result ')
+    [ "$(printf '%s\n' "$body" | wc -c)" -le 4000 ] \
+      || fail "the $filler replay exceeded 4000 bytes: $(printf '%s\n' "$body" | wc -c)"
+    printf '%s\n' "$body" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+      || fail "the $filler replay cut a UTF-8 character in half"
+    second=$(printf '%s\n' "$body" | grep -c ' done: result ')
+    ack_drain_err "$state" "$dir/second.err" >/dev/null 2>&1 || fail "the acknowledgement failed"
+    drain "$state" "$dir/third.out" "$dir/third.err" || fail "third drain failed"
+    third=$(replay_body "$dir/third.out" | grep -c ' done: result ')
+    [ "$third" -gt 0 ] || fail "the acknowledgement retired results the byte cap omitted: $(cat "$dir/third.out")"
+    [ $((second + third)) -eq 20 ] \
+      || fail "the $filler replay lost or duplicated results across the byte cap: $second then $third of 20"
   done
+  pass "the replay stays inside 4000 bytes on whole characters, and omitted results outlive the acknowledgement"
+}
+
+test_turn_end_annotation_result_followed_by_note_repeats() {
+  local dir state
+  dir=$(make_case turn-end-note)
+  state="$dir/state"
+  printf 'done: finished before the note\nnote: detail after the result\n' > "$state/turn.status"
+  append_wake "$state" signal turn.turn-ended "signal: $state/turn.turn-ended" \
+    || fail "could not queue the turn-end"
   drain "$state" "$dir/first.out" "$dir/first.err" || fail "first drain failed"
+  grep -F 'turn.status: done: finished before the note' "$dir/first.out" >/dev/null \
+    || fail "the turn-end annotation did not print the completed result: $(cat "$dir/first.out")"
   drain "$state" "$dir/second.out" "$dir/second.err" || fail "second drain failed"
-  grep -E '^UNHANDLED RESULTS: [0-9]+ more omitted \(byte cap\)$' "$dir/second.out" >/dev/null \
-    || fail "twenty long results fit under the replay byte cap: $(cat "$dir/second.out")"
-  second=$(replay_body "$dir/second.out" | grep -c ' done: result ')
+  replay_body "$dir/second.out" | grep -Fx 'turn done: finished before the note' >/dev/null \
+    || fail "a result printed by a turn-end annotation disappeared behind its note: $(cat "$dir/second.out")"
   ack_drain_err "$state" "$dir/second.err" >/dev/null 2>&1 || fail "the acknowledgement failed"
   drain "$state" "$dir/third.out" "$dir/third.err" || fail "third drain failed"
-  third=$(replay_body "$dir/third.out" | grep -c ' done: result ')
-  [ "$third" -gt 0 ] || fail "the acknowledgement retired results the byte cap omitted: $(cat "$dir/third.out")"
-  [ $((second + third)) -eq 20 ] \
-    || fail "the replay lost or duplicated results across the byte cap: $second then $third of 20"
-  pass "results the byte cap omits keep repeating after the acknowledgement of the printed ones"
+  [ ! -s "$dir/third.out" ] && [ ! -s "$dir/third.err" ] \
+    || fail "the acknowledged turn-end result was not silent: $(cat "$dir/third.out" "$dir/third.err")"
+  pass "a completed result printed by a turn-end annotation repeats even when a note follows it"
+}
+
+test_acknowledgement_keeps_a_result_saved_after_its_check() {
+  local dir state hold ack_pid i
+  dir=$(make_case ack-race)
+  state="$dir/state"
+  hold="$dir/hold"
+  printf 'done: covered result\n' > "$state/covered.status"
+  append_wake "$state" signal covered.status 'signal: covered.status' || fail "could not queue the result"
+  drain "$state" "$dir/first.out" "$dir/first.err" || fail "first drain failed"
+  # Hold the acknowledgement after its check; the consumed queue row shows it
+  # is past the check, since consumption follows the check.
+  : > "$hold"
+  FM_WAKE_DRAIN_TEST_HOLD_BEFORE_RESULT_RETIRE="$hold" ack_drain_err "$state" "$dir/first.err" > "$dir/ack.out" 2>&1 &
+  ack_pid=$!
+  for i in $(seq 1 300); do
+    [ -s "$state/.wake-queue" ] || break
+    sleep 0.1
+  done
+  if [ -s "$state/.wake-queue" ]; then
+    rm -f "$hold"
+    wait "$ack_pid"
+    fail "the held acknowledgement never consumed its row: $(cat "$dir/ack.out")"
+  fi
+  printf 'done: newer result\n' > "$state/newer.status"
+  drain "$state" "$dir/second.out" "$dir/second.err"
+  rm -f "$hold"
+  wait "$ack_pid" || fail "the held acknowledgement failed: $(cat "$dir/ack.out")"
+  grep -F 'newer done: newer result' "$dir/second.out" >/dev/null \
+    || fail "the concurrent drain did not present the newer result: $(cat "$dir/second.out")"
+  drain "$state" "$dir/third.out" "$dir/third.err" || fail "third drain failed"
+  [ "$(replay_body "$dir/third.out")" = 'newer done: newer result' ] \
+    || fail "the acknowledgement did not retire exactly the result it covered: $(cat "$dir/third.out")"
+  pass "an acknowledgement retires the result it checked and keeps one saved before its removal"
 }
 
 test_unacknowledged_completed_result_repeats_only_with_the_gate
@@ -309,3 +374,5 @@ test_branch_reader_neither_creates_nor_retires_main_results
 test_stale_acknowledgement_does_not_retire_a_newer_result
 test_partial_acknowledgement_keeps_the_unacknowledged_rows_result
 test_replay_is_bounded_and_names_what_it_drops
+test_turn_end_annotation_result_followed_by_note_repeats
+test_acknowledgement_keeps_a_result_saved_after_its_check

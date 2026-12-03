@@ -47,7 +47,8 @@ RECOVERY_ACK_MOVED=false
 ACK_THROUGH=
 ACK_GENERATION=
 ACK_REMOVED=0
-RESULTS_ACK_MATCHED=false
+RESULTS_ACKED=
+RESULTS_ACK_RC=0
 PRESENTED_MAX=0
 ACK_FINGERPRINTS=
 ACK_NOTICE_FINGERPRINTS=
@@ -432,17 +433,18 @@ EOF
 RESULT_REPLAY_PER_TASK=4
 STATUS_RESULT_RECEIPT_SET=0
 STATUS_RESULT_RECEIPT=
-result_text_capped() {  # <line> -> FM_LINE_CAP_LINE
+result_text_capped() {  # <line> -> OUTCOME_LINE
   local line=${1//$'\t'/ }
-  fm_cap_line_var "${line//$'\r'/ }" 219
+  cap_outcome_line "${line//$'\r'/ }" 219
 }
 
 # config/result-replay: repeat completed results an earlier main drain
 # presented until main's matching acknowledgement, and hand the commit the
 # receipt field for every result this drain presented or repeated.
 # bin/fm-classify-lib.sh's status_result_replay_enabled owns the field format.
-print_unhandled_results_section() {  # <snapshot> <fully-presented-task-ids>
-  local snapshot=$1 fully=$2 nl=$'\n' tab=$'\t' task endpoint _ident offset spans end text verb
+print_unhandled_results_section() {  # <snapshot>
+  # C locale: the replay cap below is in bytes, so ${#line} must count bytes.
+  local LC_ALL=C snapshot=$1 nl=$'\n' tab=$'\t' task endpoint _ident offset spans end text verb
   local pending new='' p_task p_end _p_shown p_text dup i first shown line field
   local notices='' output='' used=0 omitted=0 bytes global_bytes=4000
   local -a ends texts now
@@ -451,17 +453,17 @@ print_unhandled_results_section() {  # <snapshot> <fully-presented-task-ids>
   [ "$ACTOR" = main ] && status_result_replay_enabled || return 0
   pending=$(status_presentation_results "$STATE") || return 1
 
-  # Results this drain presents itself: every done line a direct annotation
+  # Results this drain presents itself: every done line a signal annotation
   # printed, and the backstop's latest event.
   while IFS=$tab read -r task endpoint _ident; do
     [ -n "$task" ] || continue
-    case "$nl$fully$nl" in *"$nl$task$nl"*) ;; *) continue ;; esac
+    case "$nl$FM_WAKE_ANNOTATED_TASKS" in *"$nl$task$nl"*) ;; *) continue ;; esac
     offset=$(status_presentation_cursor_offset "$STATE/$task.status") || return 1
     spans=$(status_result_lines_in_span "$STATE/$task.status" "$offset" "$endpoint") || return 1
     while IFS=$tab read -r end text; do
       [ -n "$end" ] || continue
       result_text_capped "$text"
-      new="$new$task$tab$end$tab$FM_LINE_CAP_LINE$nl"
+      new="$new$task$tab$end$tab$OUTCOME_LINE$nl"
     done <<EOF
 $spans
 EOF
@@ -473,7 +475,7 @@ EOF
     status_line_verb "$text" verb
     [ "$verb" = "done" ] || continue
     result_text_capped "$text"
-    new="$new$task$tab$end$tab$FM_LINE_CAP_LINE$nl"
+    new="$new$task$tab$end$tab$OUTCOME_LINE$nl"
   done <<EOF
 ${STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED:-}
 EOF
@@ -906,7 +908,7 @@ print_status_sections() {
   if ! {
     print_unread_status_section "$snapshot" \
       && print_status_outcome_backstop_section "$snapshot" \
-      && print_unhandled_results_section "$snapshot" "$fully_presented" \
+      && print_unhandled_results_section "$snapshot" \
       && print_open_decisions_section "$snapshot" \
       && print_record_divergence_section
   } > "$prepared"; then
@@ -1075,12 +1077,14 @@ if [ -n "$ACK_THROUGH" ]; then
   ACK_REMOVED=$(( $(awk 'END { print NR }' "$FM_WAKE_QUEUE") - $(awk 'END { print NR }' "$DRAIN_TMP") ))
   # Pending results retire only with the episode that presented them and only
   # when the cutoff covers every presented row, so a replayed earlier
-  # acknowledgement cannot retire a newer result.
-  RESULTS_ACK_MATCHED=false
+  # acknowledgement cannot retire a newer result. Capture them here, while the
+  # queue lock still pins that episode: a main drain can save a newer result
+  # once the lock is released, and the retirement below must not take it.
   if [ "$ACTOR" = main ] && status_result_replay_enabled \
     && fm_recovery_marker_snapshot "$RECOVERY_MARKER" \
-    && [ "${FM_RECOVERY_MARKER_TOKEN##*:}" = "$ACK_GENERATION" ]; then
-    RESULTS_ACK_MATCHED=true
+    && [ "${FM_RECOVERY_MARKER_TOKEN##*:}" = "$ACK_GENERATION" ] \
+    && [ "$PRESENTED_MAX" -le "$ACK_THROUGH" ]; then
+    RESULTS_ACKED=$(status_presentation_result_fields "$STATE") || RESULTS_ACK_RC=1
   fi
   if [ ! -s "$DRAIN_TMP" ]; then
     fm_recovery_marker_ack "$RECOVERY_MARKER" "$ACK_GENERATION"
@@ -1115,8 +1119,10 @@ if [ -n "$ACK_THROUGH" ]; then
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
-  if [ "$RESULTS_ACK_MATCHED" = true ] && [ "$PRESENTED_MAX" -le "$ACK_THROUGH" ] \
-    && ! status_retire_shown_results "$STATE"; then
+  # Test-only seam: hold the acknowledgement between its check and the
+  # retirement, where a concurrent main drain can save a newer result.
+  while [ -e "${FM_WAKE_DRAIN_TEST_HOLD_BEFORE_RESULT_RETIRE:-}" ]; do sleep 0.1; done
+  if [ "$RESULTS_ACK_RC" -ne 0 ] || ! status_retire_shown_results "$STATE" "$RESULTS_ACKED"; then
     echo "wake drain: handled results could not be retired safely; they repeat on the next drain" >&2
     exit 1
   fi
