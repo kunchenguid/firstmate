@@ -2536,11 +2536,15 @@ fm_backend_herdr_pane_rebind_agent_session() {  # <session> <pane_id> <agent> <n
   bound=$(printf '%s' "$out" | jq -r '.result.agent.agent_session.value // empty' 2>/dev/null)
   [ -n "$bound" ] || return 2
   # Herdr orders reports by this sequence; integrations send nanoseconds since
-  # the epoch, so this must be the same clock to count as newer.
+  # the epoch, so this must be the same clock to count as newer. Herdr does not
+  # expose the last sequence it recorded, so this takes the last nanosecond of
+  # the clock's current tick: a coarse clock (whole seconds without
+  # EPOCHREALTIME, as on macOS Bash 3.2) is then still newer than any report
+  # Herdr already received earlier in that tick.
   if [ -n "${EPOCHREALTIME:-}" ]; then
-    seq="${EPOCHREALTIME//[!0-9]/}000"
+    seq="${EPOCHREALTIME//[!0-9]/}999"
   else
-    seq="$(date +%s)000000000"
+    seq="$(date +%s)999999999"
   fi
   fm_backend_herdr_cli "$session" pane report-agent-session "$pane_id" \
     --source "herdr:$agent" --agent "$agent" --seq "$seq" \
