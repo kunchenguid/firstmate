@@ -375,7 +375,7 @@ The lease outlives the pane: teardown closes the exact pane before it returns th
 An aborted spawn returns the lease only when Herdr confirms the task pane gone and the copy holds no uncommitted work; otherwise it names the `treehouse return --force` command.
 
 Recovery is deliberately conservative and presentation-only.
-A control-plane Herdr reclaim uses the flat container shape rather than presentation projection: projection is presentation-only and never endpoint or ownership authority, and flat is the documented fallback for recoveries that cannot bind exactly.
+A control-plane Herdr reclaim follows the same presentation rule as a fresh spawn, so the replacement keeps a workspace of its own; it falls back to the flat container when it cannot bind exactly ([`agent-control.md`](agent-control.md) "Reclaiming a task whose endpoint is gone").
 An existing journal suppresses another projected create.
 Before any recovery mutation, Firstmate holds both the task spawn lock and the named-session presentation lock.
 The presentation lock covers the projected layout mutation only and is released before worktree allocation, the remaining spawn setup, and agent launch.
