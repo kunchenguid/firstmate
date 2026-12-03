@@ -345,7 +345,7 @@ fm_pr_url_parse() {
 # The PR-text binding a task record carries, resolved in one place for every
 # consumer. A recorded pr_text= line is the lane's own binding and always wins,
 # including pr_text=auto over a project registry that has since said manual.
-# Only a record that predates the field has no line at all; the registry fallback
+# Only a ship record that predates the field has no line at all; the registry fallback
 # exists to migrate that legacy record, not to let a later registry edit reach
 # into a live lane. Prints "manual" only for a lane whose worker writes the pull
 # request text itself, and nothing otherwise. Deliberately not a pr= line on the
