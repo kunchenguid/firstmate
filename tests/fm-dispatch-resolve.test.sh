@@ -1142,7 +1142,8 @@ assert_not_contains "$out" '  profile:' "openai transport failure never emits a 
 pass "openai malformed, partial, refused, ambiguous, HTTP, and transport paths return to normal intake"
 
 # --- openai: custom OPENAI_BASE and helper credential source ----------------
-export FAKE_UNAME="$(/usr/bin/uname -s)"
+FAKE_UNAME=$(/usr/bin/uname -s)
+export FAKE_UNAME
 reset_log
 write_openai_response rule_4 0.9
 OPENAI_BASE=https://gateway.example/openai/ FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna \
