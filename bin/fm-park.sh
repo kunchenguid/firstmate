@@ -23,7 +23,9 @@
 #     MERGEABLE with mergeStateStatus CLEAN, BLOCKED or HAS_HOOKS; GitLab
 #     has_conflicts false with detailed_merge_status mergeable or not_approved);
 #   - CI green on the current head (GitHub statusCheckRollup SUCCESS or all
-#     checks green under github_checks_not_green in bin/fm-pr-lib.sh;
+#     checks green under github_checks_not_green in bin/fm-pr-lib.sh, which
+#     counts only when the gate read every check: a rollup with more than 100
+#     checks or with none falls back to the rollup state;
 #     GitLab head_pipeline success with its sha the MR's sha); no
 #     CI reported on the current head is not green; on GitHub every check the
 #     base branch requires has also reported on the head, read with
