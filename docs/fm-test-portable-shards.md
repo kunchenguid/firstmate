@@ -23,7 +23,11 @@ A timed-out shard may upload no artifact, so a complete green run is what keeps 
 The 2026-11-13 `tests/fm-pi-bash-timeout.test.sh` serial hint is a provisional local measurement of 1486 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-pi-bash-timeout.test.sh` samples (1288-1486 ms) on a macOS arm64 host, collected separately from coverage and lint checks.
 Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; this is not whole-shard CI timing evidence.
 
-The 2026-12-01 `tests/fm-spawn-browser-relay.test.sh` serial hint is a provisional local measurement of 9042 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-spawn-browser-relay.test.sh` samples (8389-9042 ms) on a macOS arm64 host; the 2026-11-30 `tests/fm-spawn-browser-relay-live-e2e.test.sh` hint (167 ms, opt-in gate skipped) is a single local sample. Replace both with Ubuntu timing-artifact maxima at the next CI refresh; they are not whole-shard CI timing evidence.
+The 2026-12-01 `tests/fm-spawn-browser-relay.test.sh` serial hint is a provisional local measurement of 9042 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-spawn-browser-relay.test.sh` samples (8389-9042 ms) on a macOS arm64 host; the 2026-11-30 `tests/fm-spawn-browser-relay-live-e2e.test.sh` hint (167 ms, opt-in gate skipped) is a single local sample.
+Replace both with Ubuntu timing-artifact maxima at the next CI refresh; they are not whole-shard CI timing evidence.
+
+The 2026-12-02 `tests/fm-primary-hook-scope.test.sh` serial hint is a provisional local measurement of 5013 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-primary-hook-scope.test.sh` samples (4707-5013 ms) on a Linux x86_64 host.
+Replace it with an Ubuntu timing-artifact maximum at the next CI refresh as well.
 
 ## Parallel lanes
 

@@ -3979,6 +3979,8 @@ watcher_cleanup() {
   fm_capture_output_cleanup
   fm_wait_tmp_cleanup
   fm_custom_check_snapshot_cleanup
+  # Drops the per-cycle meta index stamp, so a wake exit leaves no temp file.
+  fm_backend_meta_index_clear
   # A stop can land inside a marker or queue critical section, leaving locks
   # recorded against this very pid with no frame left to release them. Drop
   # ours outright - identity-aware no-ops for any lock not ours - so the
@@ -4216,6 +4218,10 @@ while :; do
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   watcher_beat_touch
+
+  # Snapshot the window->meta index once per cycle (bin/fm-backend.sh) so the
+  # many per-window lookups below stop rescanning every meta file each time.
+  fm_backend_meta_index_build "$STATE"
 
   # Opt-in fleet activity ledger (docs/fleet-ledger.md): pick up newly appended
   # status lines before this cycle can exit on a wake. Off costs one file test.
