@@ -825,6 +825,7 @@ Its start is durable across watcher restarts, and an allowed due check or acknow
 At the bound, the alert names elapsed busy seconds and the deferred doorbell count without typing into the busy worker.
 This does not mark the instruction read or handled.
 `bin/fm-task-inbox-lib.sh` owns the durable record and legacy-record transition.
+The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Explicit PR follows (config/pr-follow)
 
