@@ -11,6 +11,7 @@ The skill tree rooted at [`.agents/skills/harness-adapters/SKILL.md`](../../.age
 | Verified | 2026-09-10 |
 | Binary | `/home/andpod/.local/bin/agy`, an ELF 64-bit Go-compiled single executable |
 | Platform | Linux x64 (Arch, kernel 7.2.3) |
+| macOS process name | `agy 1.5.20` on macOS arm64 (2026-12-02): `/opt/homebrew/bin/agy` launches a process that `ps -axo pid,comm` reports as `antigravity`; nothing else in this record was re-verified on macOS |
 | Backend | Herdr, in an isolated non-`default` lab session (`fm-lab-firstmate-agy-ad-*` via `bin/fm-herdr-lab.sh`); the live `default` session was unchanged throughout |
 
 Every command below ran inside the disposable firstmate task worktree or the named Herdr lab session.
@@ -26,7 +27,8 @@ $ agy --version
 A live TUI's `/proc/<pid>/environ` carries no `AGY_*` or `ANTIGRAVITY_*` variable.
 It does carry `AGENT=1` and `CLAUDECODE=1`, both inherited from the launching environment, so neither is an agy identity and neither is promoted to a marker.
 Herdr's `pane process-info` for the same pane reports the foreground process as `name=agy` with `argv=["agy", ...]`, and `ps -o comm=` reports `agy`.
-`bin/fm-harness.sh` therefore matches the anchored process name `agy` alone, and the spawn clears `CLAUDECODE`, `PI_CODING_AGENT`, `GROK_AGENT`, and `FM_PI_HARNESS` at the launch boundary.
+On macOS, agy 1.5.20 installed through Homebrew runs as a process that `ps -axo pid,comm` reports as `antigravity`.
+`bin/fm-harness.sh` matches the anchored process names `agy` and `antigravity`, and the spawn clears `CLAUDECODE`, `PI_CODING_AGENT`, `GROK_AGENT`, and `FM_PI_HARNESS` at the launch boundary.
 `tests/fm-agy-harness.test.sh` pins the anchored match, the rejection of unrelated names containing the fragment, and that an inherited `CLAUDECODE` never outranks a real `agy` ancestor once the spawn clears it.
 
 ## Launch: positional prompt-interactive with auto-submit
@@ -113,6 +115,28 @@ No busy phase without the status row was observed live; every captured mid-turn 
 The signature is hardcoded with no environment override, so a stray variable can never change worker-state classification.
 Herdr's own registry agreed throughout: `agent get` reported `agent_status=working` mid-turn and `idle` after, so on Herdr the native verdict carries busy with no new code.
 
+## Orca startup and busy reads
+
+For agy on Orca, the readiness gate and the busy classifier read the rendered frame.
+Orca's accumulated output stream can omit the pinned footer, and a screen request with `source=screen-unavailable` cannot establish readiness or busy state.
+On 2026-12-02, a live capture comparison on macOS with Orca 1.4.286 and agy 1.5.22 showed `esc to cancel` on the rendered screen during a busy turn and `? for shortcuts` when idle.
+Neither footer was present in the corresponding accumulated output.
+
+```sh
+orca terminal read --terminal "$terminal" --screen --json
+orca terminal read --terminal "$terminal" --limit 2000 --json
+```
+
+The first command returned `result.terminal.source=screen` with the footer in `result.terminal.tail`.
+The second returned `result.terminal.source=stream` with no footer and `truncated=false`.
+The portable regression runs the real `bin/fm-spawn.sh` with a fake Orca CLI and passes the stream to `fm_busy_classify` as the supervisor does.
+It verifies that a footer present only in the rendered frame confirms startup and classifies busy, and that a fallback stream carrying a busy footer is refused by both paths.
+
+```text
+$ bash tests/fm-spawn-orca-worktree.test.sh
+ok - agy on Orca: spawn and busy classification require a rendered screen
+```
+
 ## Interrupt and exit
 
 A single `Escape` sent mid-turn through `herdr pane send-keys` cancelled it and printed this row, with the composer back at idle and no repolluted text:
@@ -132,7 +156,7 @@ $ herdr agent get w2:p1 --session fm-lab-firstmate-agy-ad-1599574-8823
 ```
 
 Herdr tracks agy natively (`antigravity-cli` integration, detected as `agent=agy`), so `fm_backend_herdr_pane_agent_state` returns `live` for every registered agy status and no exit-detection hardening was needed.
-The tmux adapter classifies the anchored process name `agy` as `agent` through the shared name vocabulary in `bin/fm-agent-process-lib.sh`, the muse/omp precedent for short bare-word names.
+The tmux adapter classifies the anchored process names `agy` and `antigravity` as `agent` through the shared name vocabulary in `bin/fm-agent-process-lib.sh`, the muse/omp precedent for short bare-word names.
 agy is included in the session-lock name vocabulary in `bin/fm-session-lock-lib.sh` (`FM_HARNESS_RE` and `FM_HARNESS_NAMES`), recognizing an agy ancestor process as a verified session-lock holder.
 
 ## Composer: unknown by design

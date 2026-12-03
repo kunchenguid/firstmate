@@ -26,6 +26,9 @@ The 2026-12-02 `tests/fm-abacusai-harness.test.sh` serial hint of 15000 ms is pr
 The 2026-11-30 `tests/fm-abacusai-signals-live-e2e.test.sh` hint of 345 ms is the slowest of three skipped opt-in runs (328-345 ms) on a macOS arm64 host.
 Replace both with Ubuntu timing-artifact maxima at the next CI refresh; this is not whole-shard CI timing evidence.
 
+The 2026-12-02 `tests/fm-primary-hook-scope.test.sh` serial hint is a provisional local measurement of 5013 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-primary-hook-scope.test.sh` samples (4707-5013 ms) on a Linux x86_64 host.
+Replace it with an Ubuntu timing-artifact maximum at the next CI refresh as well.
+
 ## Parallel lanes
 
 The two parallel lanes use longest-processing-time assignment over the committed hints.
