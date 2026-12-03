@@ -1108,16 +1108,15 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 # trusts an indexed hit only after re-reading that one meta and confirming it
 # still records the target, and anything else - no index, a different state
 # dir, an unindexed target, a meta rewritten or removed since the build, or an
-# earlier meta created in the stamp's mtime tick - falls back to the full scan,
-# so the index can only make a lookup cheaper, never different from a scan of
-# a home that has not changed since the build.
+# earlier meta created after the build - falls back to the full scan, so the
+# index can only make a lookup cheaper, never different from a scan of a home
+# that has not changed since the build.
 FM_BACKEND_META_INDEX=()
 FM_BACKEND_META_INDEX_STATE=''
 FM_BACKEND_META_INDEX_HIT=''
 FM_BACKEND_META_INDEX_STAMP=''
-# Paths the last build globbed, in glob order. Lookup uses this for same-tick
-# creates: `[ file -nt stamp ]` is a strict newer-than, so a meta written in
-# the stamp's tick is not newer and would otherwise keep the cached hit.
+# Paths the last build globbed, in glob order. Lookup treats any earlier path
+# not in this list as a post-build create, independent of mtime precision.
 FM_BACKEND_META_INDEX_SCANNED=()
 
 # fm_meta_last_target_fields: sets FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL
@@ -1152,11 +1151,10 @@ fm_backend_meta_index_build() {  # <state-dir>
   local state=$1 meta tab=$'\t'
   FM_BACKEND_META_INDEX=()
   FM_BACKEND_META_INDEX_SCANNED=()
-  # The stamp predates the scan so a later write reads as newer when mtime
-  # is finer than the write. Same-tick creates are not -nt the stamp; lookup
-  # compares those against SCANNED.
+  # Stamp lives next to the metas so -nt rewrite checks share one filesystem's
+  # mtime precision. Creates are decided against SCANNED, not this stamp.
   [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
-  FM_BACKEND_META_INDEX_STAMP=$(mktemp "${TMPDIR:-/tmp}/fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
+  FM_BACKEND_META_INDEX_STAMP=$(mktemp "$state/.fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     FM_BACKEND_META_INDEX_SCANNED+=("$meta")
@@ -1217,17 +1215,14 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
   [ -n "$meta" ] || return 1
   # A scan returns the first matching meta, so an earlier meta created or
   # rewritten since the build could beat the cached one: scan instead.
-  # -nt is strict newer-than, so a same-tick create is not newer than the
-  # stamp; a file this build never scanned is that create. An older file,
-  # including a FIFO planted after the build, is still trusted without a
-  # scan so an indexed hit does not open it.
+  # A path this build never globbed is a create, even when a coarser mtime
+  # makes it look older than the stamp. A globbed path is trusted unless it
+  # is strictly newer (a rewrite). An in-glob FIFO is not opened.
   [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
+    _fm_backend_meta_index_scanned "$entry" || return 1
     [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
-    [ "$FM_BACKEND_META_INDEX_STAMP" -nt "$entry" ] \
-      || _fm_backend_meta_index_scanned "$entry" \
-      || return 1
   done
   fm_meta_last_target_fields "$meta" || return 1
   [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] \
