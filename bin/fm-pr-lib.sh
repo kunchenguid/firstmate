@@ -1153,7 +1153,7 @@ github_branch_rules_unavailable_on_plan() {
 FM_PR_GITHUB_DECLARED='[]'
 FM_PR_GITHUB_DECLARED_ERROR=
 github_read_required_check_declarations() {
-  local file dir parsed
+  local file ancestor parsed
   FM_PR_GITHUB_DECLARED='[]'
   FM_PR_GITHUB_DECLARED_ERROR=
   file="${FM_CONFIG_OVERRIDE:-${FM_HOME:-$_FM_PR_LIB_ROOT}/config}/github-required-checks"
@@ -1161,14 +1161,14 @@ github_read_required_check_declarations() {
     # A path whose lookup fails looks absent whether it does not exist or a
     # directory above it cannot be searched, so walk up to the nearest path
     # that exists: only a searchable directory there proves the file absent.
-    dir=${file%/*}
-    while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
-      case $dir in
-        */*) dir=${dir%/*}; dir=${dir:-/} ;;
-        *) dir=. ;;
+    ancestor=${file%/*}
+    while [ ! -e "$ancestor" ] && [ ! -L "$ancestor" ]; do
+      case $ancestor in
+        */*) ancestor=${ancestor%/*}; ancestor=${ancestor:-/} ;;
+        *) ancestor=. ;;
       esac
     done
-    if [ -d "$dir" ] && [ -x "$dir" ]; then
+    if [ -d "$ancestor" ] && [ -x "$ancestor" ]; then
       return 0
     fi
     FM_PR_GITHUB_DECLARED_ERROR="the required-check declarations in $file could not be read"
