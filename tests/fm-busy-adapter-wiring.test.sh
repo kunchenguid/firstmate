@@ -675,6 +675,37 @@ test_claude_hooks_semantic_lifecycle() {
   pass "claude hooks open on UserPromptSubmit and close on Stop, StopFailure, and SessionEnd"
 }
 
+test_claude_worker_gets_the_compaction_capture_and_a_secondmate_does_not() {
+  local rec id=busy-cl-pc out settings cmd side sm_settings
+  rec=$(make_spawn_case claude-precompact claude "$id")
+  read_case_record "$rec"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "claude spawn should succeed: $out"
+  settings="$WT_DIR/.claude/settings.local.json"
+  jq -e '.hooks.PreCompact[0].hooks[0].command | contains("fm-precompact-capture.sh")' "$settings" >/dev/null \
+    || fail "a claude ship must get a PreCompact capture hook"
+  jq -e '.hooks.SessionStart[0] | .matcher == "compact" and (.hooks[0].command | contains("fm-precompact-capture.sh"))' "$settings" >/dev/null \
+    || fail "a claude ship must get a SessionStart(compact) reminder"
+  printf '{"transcript_path":"%s/t.jsonl","trigger":"auto"}' "$CASE_DIR" >"$CASE_DIR/payload.json"
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"WIRED finding 7"}]}}\n' >"$CASE_DIR/t.jsonl"
+  cmd=$(jq -r '.hooks.PreCompact[0].hooks[0].command' "$settings")
+  sh -c "$cmd" <"$CASE_DIR/payload.json" >"$CASE_DIR/summary-steer.txt" || fail "the generated PreCompact command failed"
+  side="$HOME_DIR/data/$id/precompact-capture.md"
+  assert_present "$side" "the generated PreCompact command wrote no sidecar under the home's data dir"
+  assert_contains "$(cat "$side")" "WIRED finding 7" "the generated PreCompact command lost the assistant prose"
+  cmd=$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$settings")
+  out=$(sh -c "$cmd" <"$CASE_DIR/payload.json") || fail "the generated SessionStart command failed"
+  assert_contains "$out" "$HOME_DIR/data/$id/precompact-notes.md" "a ship reminder must name its notes file"
+
+  # A secondmate's hooks file has no capture wiring.
+  out=$(spawn_secondmate_harness "$CASE_DIR/sm" sm-pc claude) || fail "claude secondmate spawn failed: $out"
+  sm_settings="$CASE_DIR/sm/primary/state/sm-pc.claude-settings.json"
+  assert_present "$sm_settings" "claude secondmate spawn did not write hook settings"
+  jq -e '.hooks | has("PreCompact") or has("SessionStart")' "$sm_settings" >/dev/null \
+    && fail "a secondmate must not get the worker compaction capture"
+  pass "claude ship and scout spawns wire the compaction capture to the task data dir, secondmates stay unwired"
+}
+
 test_claude_hooks_stale_incarnation_harmless() {
   local rec id=busy-cl-2 out state settings
   rec=$(make_spawn_case claude-stale claude "$id")
@@ -1340,6 +1371,7 @@ test_opencode_plugin_applies_events_in_emission_order
 test_opencode_plugin_v2_applies_events_in_emission_order
 test_claude_hooks_semantic_lifecycle
 test_claude_hooks_stale_incarnation_harmless
+test_claude_worker_gets_the_compaction_capture_and_a_secondmate_does_not
 test_gemini_hooks_semantic_lifecycle
 test_gemini_hooks_stale_incarnation_harmless
 test_raw_gemini_launch_has_no_semantic_wiring
