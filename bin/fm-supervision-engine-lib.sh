@@ -412,7 +412,7 @@ fm_supervision_engine_turn() {
 }
 
 # fm_supervision_engine_result <engine> <result-file> [<prior-conversation-cost>]:
-# print one line "error=0|1 cost=<usd> conversation_cost=<usd> input=<n>
+# print one line "error=0|1|limit cost=<usd> conversation_cost=<usd> input=<n>
 # cache_read=<n> cache_write=<n> output=<n> turns=<n>" from the engine's
 # machine-readable result, where cost is this turn's and conversation_cost the
 # conversation's running total (the caller records it and passes it back for
@@ -420,8 +420,12 @@ fm_supervision_engine_turn() {
 # running total on a resumed conversation, while its usage and num_turns are
 # per turn. error=0 only for a complete success result: type "result",
 # subtype "success", is_error false, and finite total_cost_usd, num_turns, and
-# the four usage token counts; any other shape is error=1. Returns 1 when the
-# result cannot be read. The host treats both as a failed turn.
+# the four usage token counts. error=limit for a usage-limit result: type
+# "result", is_error true, and api_error "usage_limit_reached" (the engine
+# exits 1 with it; tests/fixtures/claude-2.1.336-usage-limit-result.json is a
+# captured one). Any other shape is error=1. Returns 1 when the result cannot
+# be read. The host treats every value but error=0 as a failed turn, and
+# error=limit as a usage limit rather than an engine error.
 fm_supervision_engine_result() {
   case "$1" in
     claude)
@@ -437,7 +441,8 @@ fm_supervision_engine_result() {
         const complete = j.type === "result" && j.subtype === "success" && j.is_error === false
           && finite(j.total_cost_usd) && finite(j.num_turns) && finite(u.input_tokens)
           && finite(u.cache_read_input_tokens) && finite(u.cache_creation_input_tokens) && finite(u.output_tokens);
-        const error = complete ? 0 : 1;
+        const limited = j.type === "result" && j.is_error === true && j.api_error === "usage_limit_reached";
+        const error = complete ? 0 : limited ? "limit" : 1;
         const total = n(j.total_cost_usd);
         const prior = Number(process.argv[2]);
         const turn = Number.isFinite(prior) && prior >= 0 && prior <= total ? total - prior : total;

@@ -159,6 +159,42 @@ test_attended_latch_keeps_closes_on_main_and_records_recovery_off_main() {
   pass "host: attended, two engine errors latch the session, main keeps every close unchanged in the cooldown, a failed probe doubles it up to its cap, and a routine probe's recovery stays in the ledger, off main"
 }
 
+# A Claude usage limit (the captured result in
+# tests/fixtures/claude-2.1.336-usage-limit-result.json, which the real engine
+# prints with exit 1) is its own outcome, not an engine error: each turn hands
+# its wake back with that reason, and no number of them latches the session.
+# An ordinary engine error after them still starts its own streak at one.
+test_usage_limit_hands_wakes_back_without_latching() {
+  local home n
+  home=$(make_home away-usage-limit away)
+  echo usage-limit > "$home/stub-mode"
+  start_session "$home"
+  for n in 1 2 3; do
+    park_again "$home"
+    append_status "$home" "limited $n"
+    wait_until_deadline 60 host_exited "$home" || fail "usage limit: turn $n did not hand the wake back"
+    assert_re '^supervision-host: the away session could not take this wake: the claude engine hit its usage limit; this wake is yours$' \
+      "$home/host.out" "a usage-limit turn must hand the wake back with that reason"
+    assert_no_re 'paused' "$home/host.out" "a usage limit must not latch the session"
+    main_drain_and_ack "$home"
+  done
+  [ "$(engine_calls "$home")" -eq 3 ] || fail "a usage limit kept a later wake from trying the engine"
+  assert_grep 'errors=0' "$home/state/.supervision-host-health" "a usage limit must not count as an engine error"
+  assert_grep 'cooldown=0' "$home/state/.supervision-host-health" "a usage limit must not start a cooldown"
+  assert_re '	failed	.*	error=limit ' "$home/state/.supervision-host.log" "the ledger must record the usage limit as its own outcome"
+
+  echo fail > "$home/stub-mode"
+  park_again "$home"
+  append_status "$home" 'an engine error after the limits'
+  wait_until_deadline 60 host_exited "$home" || fail "usage limit: the engine error did not hand the wake back"
+  assert_re '^supervision-host: the away session could not take this wake: the engine turn failed \(exit 3\); this wake is yours$' \
+    "$home/host.out" "an engine error after usage limits must still hand the wake back as an engine error"
+  assert_no_re 'paused' "$home/host.out" "one engine error after usage limits must not latch the session"
+  assert_grep 'errors=1' "$home/state/.supervision-host-health" "an engine error after usage limits must count once"
+  main_drain_and_ack "$home"
+  pass "host: a usage-limit result hands each wake back as a usage limit, never latches the session, and leaves engine errors counted as before"
+}
+
 test_engine_turn_is_bounded_and_its_descendants_reaped() {
   local home orphan
   home=$(make_home away-hang away)
@@ -674,6 +710,7 @@ fm_test_run \
   test_latch_trips_after_two_engine_errors_then_probes_and_recovers \
   test_latch_keeps_attended_closes_on_main_and_skips_unopted_homes \
   test_attended_latch_keeps_closes_on_main_and_records_recovery_off_main \
+  test_usage_limit_hands_wakes_back_without_latching \
   test_engine_turn_is_bounded_and_its_descendants_reaped \
   test_restarted_host_stops_what_a_killed_predecessor_left \
   test_idle_engine_conversation_is_compacted_once_across_hosts \

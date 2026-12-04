@@ -1171,7 +1171,11 @@ handle_wake() {  # <reason-lines>
   usage=$(fm_supervision_engine_result "$FM_SUPERVISION_ENGINE" "$result" "${ENGINE_COST:-0}" 2>/dev/null || true)
   [ "$result" = /dev/null ] || rm -f "$result"
   TURN_RESULT=
-  if [ "$rc" -ne 0 ] || [ -z "$usage" ] || [ "${usage#error=0}" = "$usage" ]; then
+  # A usage limit is a wait on the account, not an engine error: the turn
+  # still fails and hands its wake to main, but the latch does not count it.
+  if [ "${usage#error=limit }" != "$usage" ]; then
+    :
+  elif [ "$rc" -ne 0 ] || [ -z "$usage" ] || [ "${usage#error=0}" = "$usage" ]; then
     ENGINE_ERROR=1
   fi
   health_record "$ENGINE_ERROR" "${receipts:-0}"
@@ -1190,7 +1194,9 @@ handle_wake() {  # <reason-lines>
   log_line "failed	turn=$turn	posture=$TURN_POSTURE	rc=$rc	reports=${receipts:-0}	unacked=${unacked:-none}	${usage:-no-result}	$(head -c 300 "$errors" 2>/dev/null | tr '\t\n' '  ')	$first"
   [ "$errors" = /dev/null ] || rm -f "$errors"
   TURN_ERRORS=
-  if fm_timed_out "$rc"; then
+  if [ "${usage#error=limit }" != "$usage" ]; then
+    HANDLE_WHY="the $FM_SUPERVISION_ENGINE engine hit its usage limit"
+  elif fm_timed_out "$rc"; then
     HANDLE_WHY="the engine turn hit its ${TURN_TIMEOUT}s bound"
   elif [ "$rc" -eq 127 ]; then
     HANDLE_WHY="the $FM_SUPERVISION_ENGINE engine could not run"
