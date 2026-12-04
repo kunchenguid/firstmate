@@ -7,6 +7,8 @@
 # refreshed: 2026-12-03
 # fm-mail-check carries its measured sample plus the budget timeouts its
 # new .env budget cases wait out, pending a refresh from green CI.
+# fm-claude-project-memory-live is not in those runs yet and carries an estimate,
+# pending a refresh from green CI.
 path	duration_ms
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
