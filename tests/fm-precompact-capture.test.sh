@@ -71,6 +71,33 @@ test_snapshot_is_bounded_and_appends() {
   pass "snapshot keeps only the newest prose within the cap and appends per compaction"
 }
 
+test_large_transcript_reads_only_whole_records_in_the_last_4mib() {
+  local case_dir="$TMP_ROOT/large" side t window=4194304 older_len cut_len size cut
+  mkdir -p "$case_dir"
+  t="$case_dir/t.jsonl"
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"OLDER finding outside the window"}]}}\n' >"$t"
+  older_len=$(wc -c <"$t")
+  {
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"CUT record head '
+    head -c "$((window + 1000))" /dev/zero | tr '\0' 'x'
+    printf ' CUT_RECORD_TAIL"}]}}\n'
+  } >>"$t"
+  cut_len=$(($(wc -c <"$t") - older_len))
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"NEWER finding: retry budget is 3"}]}}\n' >>"$t"
+  size=$(wc -c <"$t")
+  cut=$((size - window))
+  [ "$cut" -gt "$older_len" ] && [ "$cut" -lt "$((older_len + cut_len))" ] \
+    || fail "fixture: the 4 MiB boundary must fall inside the middle record"
+  run_hook snapshot "$case_dir/data" ship-3 ship \
+    "{\"transcript_path\":\"$t\",\"trigger\":\"auto\"}" >/dev/null \
+    || fail "large-transcript snapshot must exit 0"
+  side="$case_dir/data/ship-3/precompact-capture.md"
+  assert_contains "$(cat "$side")" "NEWER finding: retry budget is 3" "a large transcript lost the newer finding"
+  case "$(cat "$side")" in *"OLDER finding"*) fail "text before the 4 MiB window must be excluded" ;; esac
+  case "$(cat "$side")" in *"CUT_RECORD_TAIL"*) fail "the record cut by the 4 MiB boundary must be skipped" ;; esac
+  pass "a transcript over 4 MiB skips the record cut at the window edge and keeps the newer findings"
+}
+
 test_remind_names_the_deliverable_per_kind() {
   local out
   out=$(run_hook remind "$TMP_ROOT/d" scout-2 scout '{"hook_event_name":"SessionStart","source":"compact"}') \
@@ -113,6 +140,7 @@ test_bad_input_never_blocks() {
 fm_test_run \
   test_snapshot_keeps_assistant_prose_and_steers_the_summary \
   test_snapshot_is_bounded_and_appends \
+  test_large_transcript_reads_only_whole_records_in_the_last_4mib \
   test_remind_names_the_deliverable_per_kind \
   test_promoted_scout_is_pointed_at_the_ship_file \
   test_bad_input_never_blocks
