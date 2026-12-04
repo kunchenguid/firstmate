@@ -316,11 +316,29 @@ case "$1" in
       '{address:"t7", state:"live", foreground:{pid:$pid},
         status:(if $state == "absent" then null else {state:$state} end)}'
     ;;
-  read) [ "$2:$3:$4" = --lines:0:t7 ] && cat "$FM_HOME/screen" ;;
+  read)
+    [ "$2:$3:$4" = --lines:0:t7 ] || exit 1
+    cat "$FM_HOME/screen"
+    if [ -e "$FM_HOME/done-status-changed" ]; then
+      printf 'working\n' > "$FM_HOME/hc-status"
+    fi
+    ;;
   send)
-    [ "$2:$3:$6:$7:$8:$9" = --json:t7:1:--if:idle:-- ] || exit 1
-    if [ -e "$FM_HOME/status-changed" ]; then exit 10; fi
-    printf '%s\n' "${10}" >> "$FM_HOME/submits"
+    [ "$2:$3:$4:$5:$6" = --json:t7:--wait:--timeout:1 ] || exit 1
+    native=$(cat "$FM_HOME/hc-status")
+    # hc's --if compares the exact word and only accepts idle or working.
+    case "$7" in
+      --if)
+        [ "$8:$9" = idle:-- ] || exit 1
+        if [ "$native" != idle ] || [ -e "$FM_HOME/status-changed" ]; then exit 10; fi
+        message=${10}
+        ;;
+      --)
+        message=$8
+        ;;
+      *) exit 1 ;;
+    esac
+    printf '%s\n' "$message" >> "$FM_HOME/submits"
     if [ -e "$FM_HOME/uncertain" ]; then
       # No native confirmation and a pending composer. No later Enter may
       # submit this content, whether it was our doorbell or human input.
@@ -331,7 +349,7 @@ case "$1" in
       printf '{"started":null}\n'
     else
       printf 'working\n' > "$FM_HOME/hc-status"
-      printf '{"started":true}\n'
+      printf '{"started":true,"status":"%s"}\n' "$native"
     fi
     ;;
   keys) printf '%s\n' "$*" >> "$FM_HOME/keys" ;;
@@ -380,20 +398,25 @@ PY
   : > "$home/foreign"
   ln -sf own "$core/marker"
   ln -sf ../own "$core/herdr-core/fm-handoff.sock"
-  for phase in foreign background working absent draft status-changed; do
+  for phase in foreign background working absent done-draft done-status-changed status-changed; do
     case "$phase" in
       foreign) ;;
       background) : > "$home/background"; rm "$home/foreign" ;;
       working) printf 'working\n' > "$home/hc-status"; rm "$home/background" ;;
       absent) printf 'absent\n' > "$home/hc-status" ;;
-      draft) printf '❯ human draft\n' > "$home/screen"; printf 'idle\n' > "$home/hc-status" ;;
-      status-changed) : > "$home/status-changed"; printf '❯ \n' > "$home/screen" ;;
+      done-draft) printf '❯ human draft\n' > "$home/screen"; printf 'done\n' > "$home/hc-status" ;;
+      done-status-changed) : > "$home/done-status-changed"; printf '❯ \n' > "$home/screen" ;;
+      status-changed) : > "$home/status-changed"; printf 'idle\n' > "$home/hc-status" ;;
     esac
     cp "$home/state/.supervision-handoff.log" "$home/retries-before"
     wait_until 150 bash -c '! cmp -s "$1/retries-before" "$1/state/.supervision-handoff.log"' _ "$home" \
       || fail "hc hand-back: no retry during $phase"
     [ ! -s "$home/submits" ] || fail "hc hand-back: submitted during $phase"
     [ -f "$home/state/.supervision-handoff-pending" ] || fail "hc hand-back: $phase consumed the pending check"
+    if [ "$phase" = done-status-changed ]; then
+      [ "$(cat "$home/hc-status")" = working ] || fail "hc hand-back: never checked the composer after native done"
+      rm "$home/done-status-changed"
+    fi
   done
   assert_re $'\tretry\t.*\tunknown$' "$home/state/.supervision-handoff.log" \
     "hc hand-back: native status change was not checked during send"
@@ -403,9 +426,10 @@ PY
     || fail "hc hand-back: no uncertain-send verdict: $(cat "$home/state/.supervision-handoff.log")"
   [ ! -s "$home/keys" ] || fail "hc hand-back: an uncertain send retried Enter"
   rm "$home/uncertain"
+  printf 'done\n' > "$home/hc-status"
   printf '❯ \n' > "$home/screen"
   wait_until 150 grep -q $'\tretry\t.*\tempty$' "$home/state/.supervision-handoff.log" \
-    || fail "hc hand-back: guarded send did not reach the idle owning terminal: $(cat "$home/hc-calls")"
+    || fail "hc hand-back: guarded send did not reach the owning terminal after native done: $(cat "$home/hc-calls")"
   doorbell=$(tail -n 1 "$home/submits")
   record=$(printf '%s\n' "$doorbell" | grep -o '/[^ ]*/operational-inbox/[^ ]*\.msg')
   [ -n "$record" ] && [ -f "$record" ] || fail "hc hand-back: submitted doorbell has no durable record: $doorbell"
@@ -423,7 +447,7 @@ PY
   kill "$socket_server"
   wait "$socket_server" 2>/dev/null || true
   stop_home_processes "$home"
-  pass "host+hook: hc retries use the live owning core, foreground Claude, and an idle empty composer"
+  pass "host+hook: hc retries reach the owning Claude terminal after native done with an empty composer"
 }
 
 test_claude_stop_hook_restores_handoff_when_successor_closed_before_exit_to_main() {

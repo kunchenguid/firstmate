@@ -251,9 +251,10 @@ The detached owner writes a durable operational-input record and submits its wat
 On herdr that identity comes only from the injected environment, so a remote home's `fm-remote` session hands its scripts the same path and remote homes need no extra plumbing.
 It uses only the inherited pane, proves the pinned session owner lives in that pane's foreground process tree, and requires an idle agent with an empty composer.
 On herdr the pane's registered agent and any registered session binding must also identify `claude`, and idle must hold in both the native agent state and the rendered footer, because a live Claude turn can leave the native status reading idle.
-On hc the inherited terminal must belong to the named listening core, the lock owner must be Claude in that terminal's foreground process group, and the core must report idle.
-hc checks native idle again when it accepts the send.
-The composer check reads the screen immediately before delivery, so new typing after that read can still race the send.
+On hc the inherited terminal must belong to the named listening core, the lock owner must be Claude in that terminal's foreground process group, and the core must report `idle` or `done`.
+hc can enforce `idle` at submission.
+For `done`, Firstmate checks the native state before a non-forced send and requires a settled state in the send response.
+A state change after the `done` check or new typing after the composer check can still race the send.
 Busy, unreadable, foreign, and partially typed panes defer delivery without changing the queued check.
 The default retry interval is five minutes, and successful submission still does not acknowledge the hand-back.
 

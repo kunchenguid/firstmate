@@ -176,7 +176,7 @@ wait_until claude_ready || fail "Claude Code never reached a clear setup compose
 printf '# Claude setup readiness %s\n' "$READINESS"
 prompt='This is an isolated Firstmate test. Reply with exactly READY now and use no tools. Later, if a user message says Firstmate operational input waiting and names a file, read that file, run bin/fm-wake-drain.sh, then run the exact acknowledgement command printed on its WAKE_ACK_REQUIRED line. Reply with exactly ACKED.'
 # The initial synthetic prompt can start before Claude emits native status in
-# this private terminal. The detached hand-back still requires native idle.
+# this private terminal. The detached hand-back requires native idle or done.
 if [ "$SETUP_NATIVE" = idle ]; then
   lab send --if idle "$TERMINAL" -- "$prompt" >/dev/null
 else
@@ -191,6 +191,8 @@ wait_until test -f "$LAB/lost" || fail "the Stop hook never handed back to main"
 TOKEN=$(cat "$STATE/.supervision-handoff-pending") || fail "the lost continuation did not leave a pending token"
 wait_until test -s "$STATE/.supervision-handoff-owner" || fail "the detached retry did not start"
 ARM=$(cut -f1 "$STATE/.supervision-host-left")
+native_after_handoff=$(lab get --json "$TERMINAL" | jq -r '.status.state // "unreported"')
+printf '# Claude after hand-back native=%s\n' "$native_after_handoff"
 retry_confirmed() {
   awk -F '\t' -v t="$TOKEN" '$2 == "retry" && $3 == t && $4 == "empty" {print; delivered=1} END {exit !delivered}' \
     "$STATE/.supervision-handoff.log" 2>/dev/null
