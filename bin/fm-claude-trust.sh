@@ -20,11 +20,13 @@
 #               primary in
 #   --task-channels  also trust exactly the ship/scout --add-dir channels:
 #                    operational-inbox, <id>.inbox, data/<id>, .agents/skills.
-#                    All must already exist without escaping their supplied
-#                    roots; this option is worktree-only. It never grants trust
-#                    to the home or code checkout root or carries import consent
-#                    onto channel entries. Claude Code 2.1.326 checks these at
-#                    startup independently of the launch directory's trust.
+#                    This option is worktree-only.
+# Both channel options require existing directories at their exact declared
+# paths under the resolved roots. The helper rejects channels that match the
+# user's home or Claude configuration directory. Channel entries carry only
+# the trust flag.
+# See docs/verification/runtime-backends.md#added-task-channel-directories
+# for the separate startup prompt and its live guard.
 # Prints one line per registered directory and reports refusals on stderr.
 #
 # WHY THIS EXISTS. Claude Code gates a folder it has never seen behind an

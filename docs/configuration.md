@@ -1839,12 +1839,13 @@ Choosing "Block" writes `permissions.blockReadsOutsideWorkingDirectories` to use
 
 To opt in to trust registration for the same directories, write `on` to the launching home's `config/claude-channel-trust`.
 An absent file or any value other than `on` leaves the setting off.
+Firstmate still registers workspace trust for the launch directory when channel trust is off.
 Changes apply at the next Claude spawn or relaunch.
 Firstmate reads this setting from the parent home when launching a secondmate.
 Set it separately in the secondmate's home for Claude workers that the secondmate launches.
 Turning the setting off stops future channel registration and leaves existing trust entries in place.
 
-With the setting on, Firstmate records channel trust in the selected Claude configuration store before launch.
+With the setting on, Firstmate records channel trust before launch in the store selected by the [worker account configuration](#worker-account-pin-configclaude-account-configpi-account).
 This clears the separate added-directory startup prompt [observed in Claude Code 2.1.326](verification/runtime-backends.md#added-task-channel-directories).
 Channel entries grant directory trust only and leave external `CLAUDE.md` import consent to the existing workspace rules.
 Firstmate refuses the launch if a channel resolves away from its declared path under its configured root or if preparation or registration fails.
