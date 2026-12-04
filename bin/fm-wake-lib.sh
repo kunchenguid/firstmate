@@ -73,9 +73,12 @@ fm_current_pid() {  # [output-variable]
 
 # Fork-free stand-in for `$(date +%s)` on the watcher, drain, and lock paths
 # that read the clock every cycle.
-# printf's %(...)T is a bash 4.2 builtin; stock macOS Bash 3.2 still forks date.
-if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then
-  fm_epoch_seconds_to() { printf -v "$1" '%(%s)T' -1; }
+# EPOCHREALTIME (Bash 5.0+) reads the realtime clock like date; printf's
+# %(%s)T -1 does not before Bash 5.3: it reads time(3), which lags file
+# mtimes just after a second boundary. Older Bash, stock macOS 3.2 included,
+# still forks date.
+if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then
+  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%[.,]*}"; }
 else
   fm_epoch_seconds_to() { printf -v "$1" '%s' "$(date +%s)"; }
 fi
@@ -251,22 +254,28 @@ fm_watcher_lock_matches_pid() {
 
 FM_WATCHER_HEALTHY_PID=
 FM_WATCHER_HEALTHY_IDENTITY=
+FM_WATCHER_HEALTHY_BEAT_EPOCH=
 fm_watcher_healthy() {
-  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir beat pid identity age
+  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir pid identity beat_epoch now
   FM_WATCHER_HEALTHY_PID=
   FM_WATCHER_HEALTHY_IDENTITY=
+  FM_WATCHER_HEALTHY_BEAT_EPOCH=
   lockdir="$state/.watch.lock"
-  beat="$state/.last-watcher-beat"
   pid=$(cat "$lockdir/pid" 2>/dev/null || true)
   fm_pid_alive "$pid" || return 1
   fm_watcher_lock_matches_pid "$state" "$watch_path" "$pid" "$home" || return 1
   identity=$FM_WATCHER_MATCHED_IDENTITY
-  age=$(fm_path_age "$beat")
-  [ "$age" -lt "$grace" ] || return 1
+  beat_epoch=$(fm_path_mtime "$state/.last-watcher-beat") || return 1
+  [ "$(cat "$lockdir/pid" 2>/dev/null)" = "$pid" ] || return 1
+  [ "$(cat "$lockdir/pid-identity" 2>/dev/null)" = "$identity" ] || return 1
+  fm_epoch_seconds_to now
+  [ "$((now - beat_epoch))" -lt "$grace" ] || return 1
   # shellcheck disable=SC2034 # Read by callers after fm_watcher_healthy returns.
   FM_WATCHER_HEALTHY_PID=$pid
   # shellcheck disable=SC2034 # Read by callers after fm_watcher_healthy returns.
   FM_WATCHER_HEALTHY_IDENTITY=$identity
+  # shellcheck disable=SC2034
+  FM_WATCHER_HEALTHY_BEAT_EPOCH=$beat_epoch
   return 0
 }
 
@@ -3035,7 +3044,7 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
     NF >= 5 {
       if ($3 == "stale" && target != "" && $4 == target) next
       if ($3 == "signal" && ($4 == task || $4 == task ".status" || $4 == task ".turn-ended" || $4 == state "/" task ".status" || $4 == state "/" task ".turn-ended")) next
-      if ($3 == "check" && $4 == state "/" task ".check.sh") next
+      if ($3 == "check" && ($4 == state "/" task ".check.sh" || (index($4, "parked-gate-" task "-") == 1 && index($5, "task=" task " run=") > 0))) next
     }
     { print }
   ' "$queue" > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
