@@ -22,6 +22,8 @@ Measure a real Windows duration through the focused Git Bash runner rather than 
 
 A timed-out shard may upload no artifact, so a complete green run is what keeps the slowest scripts measured in the shard that needs them most.
 
+The new `tests/fm-ask-freshness.test.sh` serial hint is provisionally 1000 ms, above the slowest of five successful local macOS arm64 `bin/fm-test-run.sh` samples (613-635 ms) on 2026-11-13, until the next CI refresh replaces it with an Ubuntu timing-artifact median.
+
 The 2026-12-01 `tests/fm-spawn-browser-relay.test.sh` serial hint is a provisional local measurement of 9042 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-spawn-browser-relay.test.sh` samples (8389-9042 ms) on a macOS arm64 host; the 2026-11-30 `tests/fm-spawn-browser-relay-live-e2e.test.sh` hint (167 ms, opt-in gate skipped) is a single local sample.
 Replace both with Ubuntu timing-artifact medians at the next CI refresh; they are not whole-shard CI timing evidence.
 
