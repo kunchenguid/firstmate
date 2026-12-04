@@ -35,8 +35,9 @@
 #     sequence is the claim generation, every firing defers (exit 0) to a live
 #     open claim, and a stuck, dead, identity-mismatched, or finished claim -
 #     or one an earlier Claude session took, as the Stop payload's session_id
-#     tells - is superseded by taking the next generation instead of being
-#     unlocked or revoked. No mutex is ever held across arming or output - the owner lock
+#     tells - is superseded by taking the next generation during routine
+#     reclaim. See bin/fm-lock.sh for retirement on named helm transfer.
+#     No mutex is ever held across arming or output - the owner lock
 #     survives only as the micro-mutex serializing individual ledger writes -
 #     and a superseded owner goes completely silent: ownership is re-verified
 #     before every arm invocation, episode-state mutation, ledger write, and

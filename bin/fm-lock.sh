@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acquire or inspect the per-home firstmate session lock.
+# Acquire, inspect, or hand over the per-home firstmate session lock.
 #
 # Line 1 of state/.lock is the owning session's anchor pid, resolved by
 # fm_session_lock_anchor_pid in bin/fm-session-lock-lib.sh: the harness (agent)
@@ -24,7 +24,9 @@
 # sidecar written only here and only under the claim lock: refreshed on every
 # confirmed-own acquisition, including the early already-mine exit that waits
 # for the claim lock, removed when the acquiring session proves no trusted id,
-# and left byte-identical when it already names that id. A same-session
+# and left byte-identical when it already names that id for the current pid.
+# Handover binds the incoming trusted id to the incoming pid so readers can
+# reject that id until the new lock is published. A same-session
 # confirmation keeps a live line 1 that is in this session's harness ancestry,
 # because bin/fm-startup-network.sh compares that pid across its deferred
 # sweeps; a dead recorded pid is reclaimed and rewritten to this session's
@@ -53,11 +55,19 @@
 #        fm-lock.sh handover --to NAME
 #                             stop supervision and transfer to a named waiter.
 #
-# Both commands require explicit FM_HOME and print the home. NAME is 1 to 64
-# letters, digits, dots, underscores or dashes, starting with a letter or digit.
+# Both commands require explicit FM_HOME and print the home and effective lock
+# path (under FM_STATE_OVERRIDE when set). NAME is 1 to 64 letters, digits,
+# dots, underscores or dashes, starting with a letter or digit. Only the
+# current holder can transfer, and the named harness must still be attending
+# when the transfer is committed.
+# Before publishing the new holder, handover retires the Claude auto-arm claim,
+# checks the recorded supervision host and active branch grant, and calls the
+# watcher stop command. The durable wake queue is untouched.
 # A refused or interrupted transfer before PID publication leaves the holder
-# in place. A published transfer leaves the waiter as holder. Task leases
-# move under the lease-command lock, and the durable wake queue is untouched.
+# in place. Lease replacements are staged under the lease-command lock, with
+# recovery copies for rollback before publication. A published transfer leaves
+# the waiter as holder, even if attendance is cancelled after publication.
+# tests/fm-lock-handover.test.sh covers the transfer and interruption boundaries.
 # See /handover for the session procedure.
 set -u
 
@@ -243,10 +253,6 @@ remember_lock_session() {
   LOCK_SESSION_PHASE=1
 }
 
-# Record the trusted session id beside the lock, or remove a sidecar that no
-# trusted id backs. Called only while the claim lock is held. A sidecar already
-# naming this id is left untouched, so a same-session confirmation keeps it
-# byte-identical.
 attend_name_ok() {  # <name>
   case "$1" in
     [A-Za-z0-9]*) ;;
@@ -278,6 +284,8 @@ stop_home_supervision() {
   [ "$rc" -eq 0 ]
 }
 
+# Called with the claim lock held. An explicit id is the waiting session's
+# identity and must be bound to its incoming pid.
 publish_lock_session() {  # <anchor-pid> [<id>]
   local pid=$1 id=${2-} tmp record
   if [ "$#" -eq 1 ]; then

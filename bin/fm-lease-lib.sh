@@ -226,10 +226,11 @@ fm_lease_live() {
   [ "$FM_LEASE_PID" = "$lock_pid" ]
 }
 
-# fm_lease_rekey_holder <old-pid> <new-pid>: rewrite every lease recorded
-# against <old-pid> to <new-pid>, keeping its actor and epoch. The caller holds
-# the lease-command lock. Returns 1 when any matching lease could not be
-# rewritten.
+# fm_lease_rekey_holder <old-pid> <new-pid> [<stage-dir>]: prepare leases for
+# the new holder while preserving actor and epoch. The caller holds the
+# lease-command lock. Without a stage directory, replace the live leases.
+# With one, save replacements in its new/ directory and originals beside it
+# so the caller can publish or roll back the transfer. Return 1 on failure.
 fm_lease_rekey_holder() {
   local old=$1 new=$2 stage=${3:-} lease task tmp rc=0
   for lease in "$STATE"/.lease-*; do
