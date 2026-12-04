@@ -70,12 +70,11 @@
 #         leaves the record in place, so a transient failure never lapses or
 #         fires the word. The watch tolerates five consecutive non-waiting
 #         results (about five minutes) before it ends with a condition-error;
-#         an outcome with no lapsed: line means the word still stands, and
-#         firstmate re-arms it with rearm instead of clearing it.
+#         a failure that outlasts that is persistent, and firstmate clears the
+#         word and asks the captain again.
 # rearm   Re-arm the watch for the task's existing valid record without
 #         changing its approved head or fingerprint; firstmate runs it after
-#         updating a branch that ready reported as needing an update, or after
-#         a condition-error outcome with no lapsed: line.
+#         updating a branch that ready reported as needing an update.
 # verify  The check bin/fm-pr-merge.sh --merge-word runs under its merge locks:
 #         exit 0 only when a valid record names this pull request and <head> is
 #         the approved head or carries its content fingerprint.
