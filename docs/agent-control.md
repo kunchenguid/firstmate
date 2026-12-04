@@ -96,7 +96,7 @@ On hc, the [relaunch preflight](hc-backend.md#relaunch) runs before profile reso
    A ship or scout relaunch requires `--note`, because the replacement inherits the local copy but none of the conversation; the note is appended to the instructions it reads.
    A secondmate relaunch does not require one and never rewrites its standing charter.
 4. **Prove the old agent stopped.**
-   The transaction uses `exit` on backends with verified exit support and records the preflight result on hc.
+   The transaction uses `exit` on tmux, Herdr, and Rex and records the preflight result on hc.
 5. **Launch the replacement.**
    `bin/fm-spawn.sh --relaunch` reuses the recorded worktree, clears the previous harness's per-task wiring, and arms a fresh busy generation.
    It keeps an idle endpoint or rebinds the record according to the [Herdr and Rex reclaim rules](#reclaiming-a-task-whose-endpoint-is-gone) or the [hc relaunch rules](hc-backend.md#relaunch).

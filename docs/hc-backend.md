@@ -119,8 +119,10 @@ For a pooled Treehouse worktree, replacement requires proof that the task still 
 A retry can reuse an idle replacement terminal left by an earlier attempt.
 Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
 
-A surviving process in the old terminal's session or carrying the worker's launch identity blocks relaunch.
+A surviving process blocks relaunch if it belongs to the old terminal's OS session, names the task's exact steering inbox, or carries both the recorded core socket and terminal address.
+Another home's worker can share the task ID without matching that identity.
 An unavailable core, a missing terminal record, mismatched labels, or an unreadable process check also blocks relaunch.
+The check must be able to inspect other processes owned by the current user to rule out a worker that detached from its terminal.
 Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
 If submission cannot be confirmed, inspect the terminal named in the error before retrying.
 See the [real-core smoke results](verification/runtime-backends.md#relaunch) for coverage of refusal, idle-shell reuse, and replacement of finished terminals.
