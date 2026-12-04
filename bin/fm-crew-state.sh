@@ -1645,8 +1645,15 @@ if [ "$KIND" != secondmate ]; then
         # pane verdict: the named-head gate proves it on its own and latches a
         # local-only head. Only a claim that gate proves reads done, naming the
         # unverified pane; any other line keeps the unknown pane reading.
+        # The pane cannot show a worker that resumed after done:, so the claim
+        # is judged only while the worktree is clean and the done: line is
+        # still the log's last line; otherwise nothing is gated or latched.
         if [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
           && fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
+          if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
+            || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
+            emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
+          fi
           if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
             emit "done" status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
           fi

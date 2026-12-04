@@ -2705,6 +2705,40 @@ test_codex_unproven_done_stays_unknown() {
   pass "an unproven Codex done stays unknown and names the refusal"
 }
 
+# A Codex pane that looks busy cannot show whether the worker resumed after its
+# done:. A dirty tree or a status line newer than the done: keeps the unknown
+# pane reading and latches nothing; the same lane with a clean tree and the
+# done: as the last line reads done and latches.
+test_codex_resumed_after_done_stays_unknown() {
+  reset_fakes
+  local d sha out
+  d=$(codex_local_only_case codex-resumed codexresumed codex 'done: ready in branch fm/codexresumed')
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  FM_FAKE_BUSY=1
+  printf 'edit in progress\n' > "$d/wt/new-file.txt"
+  out=$(run_crew_state "$d" codexresumed)
+  assert_contains "$out" "state: unknown" "a dirty Codex tree after done: must not read done"
+  assert_contains "$out" "source: pane" "a dirty Codex tree keeps the pane source"
+  assert_contains "$out" "work resumed after done" "a dirty Codex tree names the resumed work"
+  ! grep -q '^local_done_head=' "$d/state/codexresumed.meta" \
+    || fail "a dirty Codex tree must not latch a head"
+
+  rm -f "$d/wt/new-file.txt"
+  out=$(run_crew_state "$d" codexresumed)
+  assert_contains "$out" "state: done" "a clean Codex tree with done: last reads done"
+  [ "$(grep '^local_done_head=' "$d/state/codexresumed.meta")" = "local_done_head=$sha" ] \
+    || fail "a clean Codex tree must latch its head: $(cat "$d/state/codexresumed.meta")"
+
+  d=$(codex_local_only_case codex-newer codexnewer codex 'done: ready in branch fm/codexnewer')
+  printf 'picking the review notes back up\n' >> "$d/state/codexnewer.status"
+  out=$(run_crew_state "$d" codexnewer)
+  assert_contains "$out" "state: unknown" "a status line newer than done: must not read done"
+  assert_contains "$out" "work resumed after done" "a newer status line names the resumed work"
+  ! grep -q '^local_done_head=' "$d/state/codexnewer.meta" \
+    || fail "a newer status line must not latch a head"
+  pass "a Codex worker that resumed after done: stays unknown and latches nothing"
+}
+
 test_codex_unreadable_pane_still_reports_unreachable() {
   reset_fakes
   local d out
@@ -7037,6 +7071,7 @@ test_codex_local_only_done_latches_head
 test_codex_done_without_switch_stays_unknown
 test_codex_unfinished_records_no_head
 test_codex_unproven_done_stays_unknown
+test_codex_resumed_after_done_stays_unknown
 test_codex_unreadable_pane_still_reports_unreachable
 test_other_unclassified_harnesses_keep_unknown_done
 test_merged_pr_reads_done_under_captured_meta
