@@ -1399,7 +1399,7 @@ github_read_required_producers() {  # <head>
 # slug, whose check suite belongs to a GitHub Actions workflow run of its
 # event, so a same-named run from another app or event never stands in for it.
 # Among those runs the current one decides, by the supersession rule
-# bin/fm-pr-merge.sh's github_checks_not_green documents, and green means
+# github_checks_not_green above documents, and green means
 # completed with success, neutral, or skipped. Any failure, including a failed
 # or malformed read of the check runs or workflow runs, returns 1 with
 # FM_PR_GITHUB_DECLARED_ERROR set.
