@@ -21,6 +21,8 @@ It lists channel directives, one per non-empty, non-comment line, and every list
 
 An absent `config/wedge-alarm` behaves as `auto`, which is default-on on macOS.
 This is deliberate because the alarm fires only after a genuine max-defer wedge and is rate-limited to at most once per max-defer window.
+The same directives deliver the opt-in primary permission-prompt alert.
+[Configuration](configuration.md#primary-permission-prompt-alert-configprimary-prompt-alert) owns when that alert fires.
 
 Each channel is best-effort.
 A missing binary or non-zero exit logs a warning and continues to the next channel without crashing the daemon loop.

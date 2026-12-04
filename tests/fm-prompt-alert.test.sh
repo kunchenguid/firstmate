@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Behavior tests for the opt-in Claude permission-prompt alert.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+HOOK="$ROOT/bin/fm-prompt-alert.sh"
+TMP_ROOT=$(fm_test_tmproot fm-prompt-alert)
+PRIMARY="$TMP_ROOT/primary"
+OUT="$TMP_ROOT/out"
+ERR="$TMP_ROOT/err"
+RECORD="$TMP_ROOT/record"
+RECORDER="$TMP_ROOT/recorder"
+
+mkdir -p "$PRIMARY/bin" "$PRIMARY/state" "$PRIMARY/config"
+printf '# fixture\n' > "$PRIMARY/AGENTS.md"
+git -C "$PRIMARY" init -q
+git -C "$PRIMARY" config user.name fixture
+git -C "$PRIMARY" config user.email fixture@example.test
+git -C "$PRIMARY" config commit.gpgsign false
+
+cat > "$RECORDER" <<EOF
+#!/bin/sh
+printf '%s %s\\n' "\$1" "\$2" >> $(printf '%q' "$RECORD")
+EOF
+chmod +x "$RECORDER" "$HOOK"
+
+# invoke_hook <root> <state> <config> [env assignments...]
+# The hook payload is on stdin.
+invoke_hook() {
+  local root=$1 state=$2 config=$3
+  shift 3
+  : > "$OUT"
+  : > "$ERR"
+  env -u GROK_AGENT -u GROK_HOOK_EVENT -u GROK_HOOK_NAME -u GROK_SESSION_ID \
+    -u GROK_WORKSPACE_ROOT -u FM_TASK_ID \
+    FM_ROOT_OVERRIDE="$root" FM_HOME="$root" \
+    FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" \
+    FM_WEDGE_ALARM_EXEC="$RECORDER" \
+    FM_WEDGE_ALARM_CHANNEL='command:true' \
+    "$@" \
+    "$HOOK" >"$OUT" 2>"$ERR"
+}
+
+prepare_case() {
+  CASE_STATE="$TMP_ROOT/cases/$1/state"
+  CASE_CONFIG="$TMP_ROOT/cases/$1/config"
+  mkdir -p "$CASE_STATE" "$CASE_CONFIG"
+  : > "$RECORD"
+}
+
+payload() {
+  local prompt=${1:-prompt-1} note=${2:-permission_prompt} extra=${3:-}
+  printf '{"session_id":"s1","prompt_id":"%s","notification_type":"%s","message":"SECRET-COMMAND","hook_event_name":"Notification"%s}\n' \
+    "$prompt" "$note" "$extra"
+}
+
+assert_silent() {
+  local label=$1
+  [ ! -s "$OUT" ] || fail "$label wrote stdout: $(cat "$OUT")"
+  [ ! -s "$ERR" ] || fail "$label wrote stderr: $(cat "$ERR")"
+  if grep -q . "$RECORD" 2>/dev/null; then
+    fail "$label alerted: $(cat "$RECORD")"
+  fi
+}
+
+alert_count() {
+  grep -c . "$RECORD" 2>/dev/null || true
+}
+
+test_absent_config_sends_nothing() {
+  local rc=0
+  prepare_case absent
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  [ "$rc" -eq 0 ] || fail "absent config must exit 0, got $rc: $(cat "$ERR")"
+  assert_silent "absent config"
+  [ ! -e "$CASE_STATE/.primary-prompt-alert" ] || fail "absent config wrote a prompt record"
+  pass "absent config/primary-prompt-alert sends no alert"
+}
+
+test_enabled_sends_one_alert_per_prompt() {
+  local rc=0 count
+  prepare_case enabled
+  printf 'off\n' > "$CASE_CONFIG/primary-prompt-alert"
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  [ "$rc" -eq 0 ] || fail "first prompt must exit 0, got $rc: $(cat "$ERR")"
+  assert_silent_output "first prompt"
+  count=$(alert_count)
+  [ "$count" -eq 1 ] || fail "first prompt sent $count alerts: $(cat "$RECORD")"
+  grep -F 'command Claude primary is waiting on a permission prompt' "$RECORD" >/dev/null \
+    || fail "first prompt used the wrong channel or text: $(cat "$RECORD")"
+  grep -F 'SECRET-COMMAND' "$RECORD" >/dev/null \
+    && fail "alert included the hook payload: $(cat "$RECORD")"
+
+  rc=0
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  [ "$rc" -eq 0 ] || fail "repeat prompt must exit 0, got $rc"
+  count=$(alert_count)
+  [ "$count" -eq 1 ] || fail "repeat prompt sent a second alert: $(cat "$RECORD")"
+
+  rc=0
+  payload prompt-2 | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  [ "$rc" -eq 0 ] || fail "second prompt must exit 0, got $rc"
+  count=$(alert_count)
+  [ "$count" -eq 2 ] || fail "second prompt sent $count alerts, want 2: $(cat "$RECORD")"
+  grep -q permissionDecision "$OUT" && fail "hook printed a permission decision: $(cat "$OUT")"
+  pass "an enabled file sends one wedge-alarm alert per prompt and ignores file contents"
+}
+
+assert_silent_output() {
+  local label=$1
+  [ ! -s "$OUT" ] || fail "$label wrote stdout: $(cat "$OUT")"
+  [ ! -s "$ERR" ] || fail "$label wrote stderr: $(cat "$ERR")"
+}
+
+test_other_callers_stay_silent() {
+  local rc=0
+  prepare_case others
+  printf 'on\n' > "$CASE_CONFIG/primary-prompt-alert"
+
+  payload prompt-idle idle_prompt | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  [ "$rc" -eq 0 ] || fail "idle notification must exit 0, got $rc"
+  assert_silent "idle notification"
+
+  rc=0
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" FM_TASK_ID=task-probe || rc=$?
+  [ "$rc" -eq 0 ] || fail "task worker must exit 0, got $rc"
+  assert_silent "task worker"
+
+  rc=0
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" GROK_HOOK_EVENT=Notification || rc=$?
+  [ "$rc" -eq 0 ] || fail "grok must exit 0, got $rc"
+  assert_silent "grok"
+
+  rc=0
+  payload prompt-cursor permission_prompt ',"cursor_version":"cursor-test"' \
+    | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  [ "$rc" -eq 0 ] || fail "cursor payload must exit 0, got $rc"
+  assert_silent "cursor payload"
+
+  rc=0
+  payload | invoke_hook "$TMP_ROOT/not-a-checkout" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  [ "$rc" -eq 0 ] || fail "non-primary root must exit 0, got $rc"
+  assert_silent "non-primary root"
+
+  printf 'mate1\n' > "$PRIMARY/.fm-secondmate-home"
+  rc=0
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  rm -f "$PRIMARY/.fm-secondmate-home"
+  [ "$rc" -eq 0 ] || fail "secondmate home must exit 0, got $rc"
+  assert_silent "secondmate home"
+  pass "idle, task-worker, grok, cursor, non-primary, and secondmate calls send no alert"
+}
+
+test_tracked_notification_hook_is_primary_only() {
+  local matches
+  matches=$(jq -e '
+    [.hooks.Notification[0].hooks[]
+      | select(.command | contains("/bin/fm-prompt-alert.sh"))
+      | select(.timeout == 30)
+      | select(.command | contains("${FM_TASK_ID:-}"))
+      | select(.command | contains("${GROK_AGENT:-}${GROK_HOOK_EVENT:-}"))]
+    | length' "$ROOT/.claude/settings.json") \
+    || fail "tracked Notification hooks could not be read"
+  [ "$matches" -eq 1 ] || fail "expected one primary Notification hook for fm-prompt-alert.sh, saw $matches"
+  jq -e '.hooks.Notification[0].matcher == "permission_prompt"' "$ROOT/.claude/settings.json" >/dev/null \
+    || fail "Notification matcher is not permission_prompt"
+  pass "tracked Claude settings alert only on permission_prompt, and only for a primary session"
+}
+
+fm_test_run \
+  test_absent_config_sends_nothing \
+  test_enabled_sends_one_alert_per_prompt \
+  test_other_callers_stay_silent \
+  test_tracked_notification_hook_is_primary_only

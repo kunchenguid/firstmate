@@ -77,7 +77,13 @@
 #
 # Usage: fm-supervise-daemon.sh
 #          Long-lived background loop. Normally started by the /afk skill, which
-#          sets state/.afk first. Env knobs:
+#          sets state/.afk first.
+#          --emit-alarm <summary> <marker>
+#                                Post one summary through wedge_alarm_notify and
+#                                exit. Does not start the loop. bin/fm-prompt-alert.sh
+#                                is the caller. The marker is only named in the
+#                                no-channel log line; this mode does not write it.
+#          Env knobs:
 #          FM_SUPERVISOR_TARGET     supervisor endpoint target (override; otherwise
 #                                   auto-discovered per backend - $TMUX_PANE
 #                                   under tmux, "<session>:<pane-id>" from
@@ -2320,6 +2326,16 @@ fm_super_main() {
 
 # Run only when executed, not when sourced (tests source the classifiers).
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+  if [ "${1:-}" = --emit-alarm ]; then
+    summary=${2:-}
+    marker=${3:-}
+    [ -n "$summary" ] || { echo "usage: fm-supervise-daemon.sh --emit-alarm <summary> <marker>" >&2; exit 2; }
+    STATE="$(_state_root)"
+    mkdir -p "$STATE"
+    LOG="$STATE/.supervise-daemon.log"
+    wedge_alarm_notify "$summary" "$marker"
+    exit 0
+  fi
   fm_super_main "$@"
 else
   # Library mode: these functions were SOURCED (only tests do this - production
