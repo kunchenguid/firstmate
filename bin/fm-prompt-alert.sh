@@ -3,7 +3,7 @@
 #
 # Opt in by creating the home-local config/primary-prompt-alert file.
 # Absent means off. docs/configuration.md "Primary permission-prompt alert"
-# owns that gate. This header owns the payload checks, the once-per-prompt
+# owns that gate. This header owns the payload checks, the repeat-delivery
 # record, and the alert text.
 #
 # The file's presence is the whole switch. Its contents are ignored.
@@ -17,11 +17,11 @@
 # task worker (FM_TASK_ID), for Grok, for a Cursor-delivered payload, in a
 # marked secondmate home, and outside a plain primary checkout.
 #
-# One alert is sent for each session_id + prompt_id + message triple.
-# A repeat of that triple does not alert again. When prompt_id is absent, the
-# key is session_id + message. The record is a directory under
-# state/.primary-prompt-alert/, created before the alert so two deliveries of
-# one prompt cannot both send.
+# Claude sends no per-prompt id, and its message repeats for each prompt on the
+# same tool. A repeat of one session_id + message pair therefore stays quiet only
+# for 5 seconds, which is shorter than the roughly 6 seconds Claude waits before
+# it notifies. The record is a directory under state/.primary-prompt-alert/,
+# created before the alert so two deliveries of one prompt do not both send.
 #
 # Delivery is one executed call:
 #   fm-supervise-daemon.sh --emit-alarm <summary> <marker>
@@ -41,6 +41,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh" || exit 0
 # shellcheck source=bin/fm-hook-host-lib.sh
 . "$SCRIPT_DIR/fm-hook-host-lib.sh" || exit 0
+# shellcheck source=bin/fm-lock-lib.sh
+. "$SCRIPT_DIR/fm-lock-lib.sh" || exit 0
 
 usage() {
   cat <<'EOF'
@@ -82,23 +84,25 @@ if fm_hook_payload_is_foreign_host "$payload"; then
   exit 0
 fi
 
-note_type=$(jq -r '.notification_type // .notificationType // empty' <<<"$payload" 2>/dev/null || true)
+note_type=$(jq -r '.notification_type // empty' <<<"$payload" 2>/dev/null || true)
 [ "$note_type" = permission_prompt ] || exit 0
 
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 fm_root_is_secondmate_home "$FM_ROOT" && exit 0
 [ -f "$CONFIG/primary-prompt-alert" ] || exit 0
 
-session=$(jq -r '.session_id // .sessionId // empty' <<<"$payload" 2>/dev/null || true)
-prompt=$(jq -r '.prompt_id // .promptId // empty' <<<"$payload" 2>/dev/null || true)
+session=$(jq -r '.session_id // empty' <<<"$payload" 2>/dev/null || true)
 message=$(jq -r '.message // empty' <<<"$payload" 2>/dev/null || true)
-ident=$(printf '%s\n%s\n%s' "$session" "$prompt" "$message" | cksum | awk '{print $1 "-" $2}')
+ident=$(printf '%s\n%s' "$session" "$message" | cksum | awk '{print $1 "-" $2}')
 case "$ident" in
   ''|*[!0-9-]*) exit 0 ;;
 esac
 
 record="$STATE/.primary-prompt-alert"
 mkdir -p "$record" || exit 0
+if mtime=$(fm_lock_path_mtime "$record/$ident") && [ "$(($(date +%s) - mtime))" -ge 5 ]; then
+  rmdir "$record/$ident" 2>/dev/null || true
+fi
 if ! mkdir "$record/$ident" 2>/dev/null; then
   exit 0
 fi

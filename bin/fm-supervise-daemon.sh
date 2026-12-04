@@ -79,7 +79,8 @@
 #          Long-lived background loop. Normally started by the /afk skill, which
 #          sets state/.afk first.
 #          --emit-alarm <summary> <marker>
-#                                Post one summary through wedge_alarm_notify and
+#                                Post one summary through wedge_alarm_notify,
+#                                titled as a primary permission prompt, and
 #                                exit. Does not start the loop. bin/fm-prompt-alert.sh
 #                                is the caller. The marker is only named in the
 #                                no-channel log line; this mode does not write it.
@@ -1052,6 +1053,8 @@ escalate_flush() {  # <state>
 # purpose is to never be silent, so the reachable OS channel fires unless the
 # captain explicitly disables it.
 
+WEDGE_ALARM_TITLE="firstmate: away-mode escalations WEDGED"
+
 # Print the configured channel directives, one per line. FM_WEDGE_ALARM_CHANNEL
 # wins (a single directive); else each non-empty, non-comment line of
 # config/wedge-alarm; else "auto".
@@ -1168,8 +1171,8 @@ wedge_alarm_via_osascript() {  # <summary>
   command -v osascript >/dev/null 2>&1 || {
     log "wedge alarm: osascript not found; cannot post a macOS notification"; return 1; }
   wedge_alarm_run_bounded osascript osascript -e 'on run argv' \
-    -e 'display notification (item 1 of argv) with title "firstmate: away-mode escalations WEDGED" sound name "Basso"' \
-    -e 'end run' "$summary" >/dev/null 2>&1 && return 0
+    -e 'display notification (item 1 of argv) with title (item 2 of argv) sound name "Basso"' \
+    -e 'end run' "$summary" "$WEDGE_ALARM_TITLE" >/dev/null 2>&1 && return 0
   log "wedge alarm: osascript notification failed"
   return 1
 }
@@ -1186,7 +1189,7 @@ wedge_alarm_via_herdr() {  # <summary>
   esac
   command -v herdr >/dev/null 2>&1 || {
     log "wedge alarm: herdr not found; cannot post a herdr notification"; return 1; }
-  wedge_alarm_run_bounded herdr herdr notification show "firstmate: away-mode escalations WEDGED" \
+  wedge_alarm_run_bounded herdr herdr notification show "$WEDGE_ALARM_TITLE" \
     --body "$summary" --sound request >/dev/null 2>&1 && return 0
   log "wedge alarm: herdr notification failed"
   return 1
@@ -1212,7 +1215,7 @@ wedge_alarm_via_rex() {  # <summary>
     log "wedge alarm: rex channel needs a Rex supervisor pane (supervisor backend is ${backend:-unset})"; return 1; }
   fm_backend_source rex >/dev/null 2>&1 || {
     log "wedge alarm: the rex adapter could not be loaded"; return 1; }
-  if wedge_alarm_run_bounded rex fm_backend_rex_alert "$target" "firstmate: away-mode escalations WEDGED" "$summary" >/dev/null 2>&1; then
+  if wedge_alarm_run_bounded rex fm_backend_rex_alert "$target" "$WEDGE_ALARM_TITLE" "$summary" >/dev/null 2>&1; then
     WEDGE_ALARM_REX_RAISED=1
     return 0
   fi
@@ -1271,8 +1274,8 @@ wedge_alarm_emit() {  # <channel> <summary>
 # `off` directive disables the alert, regardless of position; an unresolvable
 # `auto` (no OS channel on this platform) logs that the durable marker is the
 # only signal. Every notifier routes through the test-forced recorder seam.
-wedge_alarm_notify() {  # <summary> <marker>
-  local summary=$1 marker=$2 ch
+wedge_alarm_notify() {  # <summary> <marker> [title]
+  local summary=$1 marker=$2 ch WEDGE_ALARM_TITLE=${3:-$WEDGE_ALARM_TITLE}
   local -a channels=()
   while IFS= read -r ch; do
     [ -n "$ch" ] || continue
@@ -2333,7 +2336,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
     STATE="$(_state_root)"
     mkdir -p "$STATE"
     LOG="$STATE/.supervise-daemon.log"
-    wedge_alarm_notify "$summary" "$marker"
+    wedge_alarm_notify "$summary" "$marker" "firstmate: primary permission prompt"
     exit 0
   fi
   fm_super_main "$@"

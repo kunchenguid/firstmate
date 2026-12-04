@@ -1545,7 +1545,7 @@ Without the file a Claude primary is unchanged.
 With the file present, the Claude `Notification` hook `bin/fm-prompt-alert.sh` alerts when that primary session is waiting on a permission prompt.
 Claude Code sends the `permission_prompt` notification after the prompt has waited and the operator has not typed for about six seconds.
 The hook does not answer the prompt and does not approve it.
-It sends one alert for each distinct permission prompt and stays quiet when the same prompt is delivered again.
+It sends one alert for each permission prompt and stays quiet when the same notification is delivered again within a few seconds.
 The alert uses the away-mode wedge-alarm channels already configured for this home.
 See [`wedge-alarm.md`](wedge-alarm.md) for those channels.
 An absent `config/wedge-alarm` keeps that alarm's own default.
@@ -1554,7 +1554,7 @@ It stays silent in a crew worktree and in a marked secondmate home.
 The file is per home and is not inherited.
 Only the file's presence is read, so its contents are ignored.
 Remove the file to turn the alert off.
-The script header owns the payload checks, the once-per-prompt record, and the alert text.
+The script header owns the payload checks, the repeat-delivery record, and the alert text.
 
 ## Self-update source (config/self-update-source)
 

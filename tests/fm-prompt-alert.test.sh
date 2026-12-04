@@ -51,9 +51,9 @@ prepare_case() {
 }
 
 payload() {
-  local prompt=${1:-prompt-1} note=${2:-permission_prompt} extra=${3:-}
-  printf '{"session_id":"s1","prompt_id":"%s","notification_type":"%s","message":"SECRET-COMMAND","hook_event_name":"Notification"%s}\n' \
-    "$prompt" "$note" "$extra"
+  local note=${1:-permission_prompt} extra=${2:-}
+  printf '{"session_id":"s1","transcript_path":"/t.jsonl","cwd":"/w","hook_event_name":"Notification","message":"SECRET-COMMAND","notification_type":"%s"%s}\n' \
+    "$note" "$extra"
 }
 
 assert_silent() {
@@ -99,11 +99,18 @@ test_enabled_sends_one_alert_per_prompt() {
   count=$(alert_count)
   [ "$count" -eq 1 ] || fail "repeat prompt sent a second alert: $(cat "$RECORD")"
 
+  touch -t 200001010000 "$CASE_STATE/.primary-prompt-alert"/*
   rc=0
-  payload prompt-2 | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
-  [ "$rc" -eq 0 ] || fail "second prompt must exit 0, got $rc"
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  [ "$rc" -eq 0 ] || fail "later identical prompt must exit 0, got $rc"
   count=$(alert_count)
-  [ "$count" -eq 2 ] || fail "second prompt sent $count alerts, want 2: $(cat "$RECORD")"
+  [ "$count" -eq 2 ] || fail "later identical prompt left $count alerts, want 2: $(cat "$RECORD")"
+
+  rc=0
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  [ "$rc" -eq 0 ] || fail "repeat of the later prompt must exit 0, got $rc"
+  count=$(alert_count)
+  [ "$count" -eq 2 ] || fail "repeat of the later prompt alerted again: $(cat "$RECORD")"
   grep -q permissionDecision "$OUT" && fail "hook printed a permission decision: $(cat "$OUT")"
   pass "an enabled file sends one wedge-alarm alert per prompt and ignores file contents"
 }
@@ -119,7 +126,7 @@ test_other_callers_stay_silent() {
   prepare_case others
   printf 'on\n' > "$CASE_CONFIG/primary-prompt-alert"
 
-  payload prompt-idle idle_prompt | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
+  payload idle_prompt | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
   [ "$rc" -eq 0 ] || fail "idle notification must exit 0, got $rc"
   assert_silent "idle notification"
 
@@ -134,7 +141,7 @@ test_other_callers_stay_silent() {
   assert_silent "grok"
 
   rc=0
-  payload prompt-cursor permission_prompt ',"cursor_version":"cursor-test"' \
+  payload permission_prompt ',"cursor_version":"cursor-test"' \
     | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
   [ "$rc" -eq 0 ] || fail "cursor payload must exit 0, got $rc"
   assert_silent "cursor payload"
@@ -153,17 +160,41 @@ test_other_callers_stay_silent() {
   pass "idle, task-worker, grok, cursor, non-primary, and secondmate calls send no alert"
 }
 
+test_alert_title_names_the_permission_prompt() {
+  local fakebin="$TMP_ROOT/fakebin" args="$TMP_ROOT/herdr-args" rc=0
+  prepare_case title
+  : > "$CASE_CONFIG/primary-prompt-alert"
+  mkdir -p "$fakebin"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" > %q\n' "$args" > "$fakebin/herdr"
+  chmod +x "$fakebin/herdr"
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" \
+    FM_WEDGE_ALARM_EXEC= FM_WEDGE_ALARM_CHANNEL=herdr PATH="$fakebin:$PATH" || rc=$?
+  [ "$rc" -eq 0 ] || fail "titled alert must exit 0, got $rc: $(cat "$ERR")"
+  [ "$(sed -n 3p "$args")" = 'firstmate: primary permission prompt' ] \
+    || fail "alert title does not name the permission prompt: $(cat "$args")"
+  pass "the alert title names the permission prompt, not an away-mode wedge"
+}
+
 test_tracked_notification_hook_is_primary_only() {
-  local matches
-  matches=$(jq -e '
-    [.hooks.Notification[0].hooks[]
-      | select(.command | contains("/bin/fm-prompt-alert.sh"))
-      | select(.timeout == 30)
-      | select(.command | contains("${FM_TASK_ID:-}"))
-      | select(.command | contains("${GROK_AGENT:-}${GROK_HOOK_EVENT:-}"))]
-    | length' "$ROOT/.claude/settings.json") \
-    || fail "tracked Notification hooks could not be read"
-  [ "$matches" -eq 1 ] || fail "expected one primary Notification hook for fm-prompt-alert.sh, saw $matches"
+  local project="$TMP_ROOT/tracked" ran="$TMP_ROOT/tracked/ran" command guard rc
+  mkdir -p "$project/bin"
+  printf '#!/bin/sh\n: > %q\n' "$ran" > "$project/bin/fm-prompt-alert.sh"
+  chmod +x "$project/bin/fm-prompt-alert.sh"
+  command=$(jq -er '.hooks.Notification[0].hooks[0].command' "$ROOT/.claude/settings.json") \
+    || fail "tracked Notification hook could not be read"
+
+  env -u FM_TASK_ID -u GROK_AGENT -u GROK_HOOK_EVENT CLAUDE_PROJECT_DIR="$project" \
+    sh -c "$command" || fail "tracked hook failed for a primary session"
+  [ -e "$ran" ] || fail "tracked hook did not run the alert for a primary session"
+
+  for guard in FM_TASK_ID=x GROK_AGENT=x GROK_HOOK_EVENT=x; do
+    rm -f "$ran"
+    rc=0
+    env -u FM_TASK_ID -u GROK_AGENT -u GROK_HOOK_EVENT CLAUDE_PROJECT_DIR="$project" "$guard" \
+      sh -c "$command" || rc=$?
+    [ "$rc" -eq 0 ] || fail "tracked hook exited $rc under $guard"
+    [ ! -e "$ran" ] || fail "tracked hook ran the alert under $guard"
+  done
   jq -e '.hooks.Notification[0].matcher == "permission_prompt"' "$ROOT/.claude/settings.json" >/dev/null \
     || fail "Notification matcher is not permission_prompt"
   pass "tracked Claude settings alert only on permission_prompt, and only for a primary session"
@@ -173,4 +204,5 @@ fm_test_run \
   test_absent_config_sends_nothing \
   test_enabled_sends_one_alert_per_prompt \
   test_other_callers_stay_silent \
+  test_alert_title_names_the_permission_prompt \
   test_tracked_notification_hook_is_primary_only
