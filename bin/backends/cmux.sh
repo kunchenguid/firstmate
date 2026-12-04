@@ -43,9 +43,9 @@
 #      spirit (fm_backend_cmux_current_path below).
 #   3. `read-screen --lines N` has NO herdr-style small-N empty-result bug -
 #      verified N=1..10 all return correctly-clamped, non-empty content. The
-#      "fetch generous, trim locally" pattern is still used for consistency
-#      and because the actual viewport height (not a bug - real behavior) can
-#      still cap a single `read-screen` call below a caller's requested bound.
+#      "fetch generous, trim locally" pattern is still used because the
+#      actual viewport height (not a bug - real behavior) can still cap a
+#      single `read-screen` call below a caller's requested bound.
 #      A DIFFERENT, unanticipated read-screen pitfall surfaced only once real
 #      spawn-shaped call sequences were exercised (not caught by the original
 #      Phase 1 pass, which happened to test against surfaces that already had
