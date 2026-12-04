@@ -107,6 +107,8 @@ Compose the payload from the same snapshot with the same ranking judgment as the
 - `charted_more` counts omitted queued rows only, while `charted_warning_more` counts omitted warning rows only; keep both counts separate whenever the board payload truncates Charted Next.
 - Every Underway row copies the task-identifying `in_flight.name` from the snapshot into an explicit `name` field, which the board leads with while keeping the run status on its second line.
   The snapshot command's header owns its durable-title-or-id normalization; never replace the projected label with run status or invent another label.
+- The board never truncates a Charted Next title or reason; it wraps them in full.
+  In lavish mode, gather the snapshot with `--fields gate-text`, copy each gate's untruncated `title_full` into the row's `title`, and compose the row's `reason` from `reason_full` without shortening it, while the chat digest keeps the gate's bounded `title` and `reason`.
 - Every Charted Next row copies the snapshot gate's durable filed date into `filed`, and the board orders the section by it, newest filed first.
   Follow `bin/fm-bearings-board.sh`'s payload contract for the accepted format.
   Omit it or pass null for a row with no durable filed date - the main-inventory or return-catchup warning, an unavailable secondmate home, or a queued row filed before dates were recorded - and the board keeps those rows in payload order after every dated row.
@@ -201,8 +203,9 @@ Carry any unresolved scope or authority choice through `captain-hold-lifecycle` 
 The classifier does not infer a captain decision from comment prose, and a recorded captain-actor verdict without a live hold asks the fleet to reconcile that missing arbitration.
 A merge-ready classification grants no merge authority and the ordinary exact-PR checks still govern any later approval.
 
-When filing work corresponding to an upstream ticket, put its canonical issue URL on the structured backlog row and run the observer's `arm` operation.
-That explicit task link, rather than repository membership or a text similarity guess, makes a ready-for-pr transition owned planning input.
+When filing work corresponding to an upstream ticket, put its canonical issue URL on the structured backlog row or use the observer's `enroll` operation for the owning task, then run `arm`.
+The observer wakes for maintainer replies and transitions to ready-for-pr.
+A home can also [opt in to outside replies](../../../docs/configuration.md#issue-replies-configcontribution-issue-replies) on issues it opened.
 Filing is local record-keeping; the work itself still publishes only under the destination's authority, so a task targeting firstmate's own repository remains gated by this home's role (`firstmate-self-repo`) and a user/operator home carries it as a local draft instead.
 After a signal's disposition is durable as filed work, a captain hold, or a recorded no-action decision in the task, acknowledge that exact event token through `ack`.
 Do not acknowledge merely because the signal was read.
