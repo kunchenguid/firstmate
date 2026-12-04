@@ -59,13 +59,18 @@ test_check_swapped_to_symlink_during_normalization_does_not_touch_target() {
   chmod 0600 "$home/state/poll.check.sh" "$target"
   cat > "$fakebin/perl" <<EOF
 #!/usr/bin/env bash
-mv "$home/state/poll.check.sh" "$home/state/original.check.sh"
-ln -s "$target" "$home/state/poll.check.sh"
+for arg; do
+  [ "\$arg" = "$home/state/poll.check.sh" ] || continue
+  mv "$home/state/poll.check.sh" "$home/state/original.check.sh"
+  ln -s "$target" "$home/state/poll.check.sh"
+  break
+done
 exec "$PERL" "\$@"
 EOF
   chmod 0700 "$fakebin/perl"
   err=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$REGISTER" poll 2>&1 >/dev/null); status=$?
   [ "$status" -eq 1 ] || fail "symlink swap during normalization was not refused (status $status)"
+  assert_contains "$err" "could not set mode 0700 on state/poll.check.sh" "symlink swap was not refused by normalization"
   [ "$(fm_pr_file_mode "$target")" = 600 ] || fail "symlink swap changed the target mode"
   [ ! -e "$home/state/poll.check-trust" ] || fail "refused symlink swap left a trust record"
   pass "normalization does not follow a swapped check symlink"
@@ -80,13 +85,18 @@ test_check_swapped_to_fifo_during_normalization_is_refused() {
   chmod 0600 "$home/state/poll.check.sh"
   cat > "$fakebin/perl" <<EOF
 #!/usr/bin/env bash
-mv "$home/state/poll.check.sh" "$home/state/original.check.sh"
-mkfifo "$home/state/poll.check.sh"
+for arg; do
+  [ "\$arg" = "$home/state/poll.check.sh" ] || continue
+  mv "$home/state/poll.check.sh" "$home/state/original.check.sh"
+  mkfifo "$home/state/poll.check.sh"
+  break
+done
 exec "$PERL" "\$@"
 EOF
   chmod 0700 "$fakebin/perl"
   err=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$REGISTER" poll 2>&1 >/dev/null); status=$?
   [ "$status" -eq 1 ] || fail "FIFO swap during normalization was not refused: $err"
+  assert_contains "$err" "could not set mode 0700 on state/poll.check.sh" "FIFO swap was not refused by normalization"
   [ ! -e "$home/state/poll.check-trust" ] || fail "refused FIFO swap left a trust record"
   pass "normalization refuses a swapped FIFO input"
 }
@@ -102,17 +112,19 @@ test_check_swapped_to_hardlink_during_normalization_is_refused() {
   chmod 0600 "$home/state/poll.check.sh" "$target"
   cat > "$fakebin/perl" <<EOF
 #!/usr/bin/env bash
-if [ ! -e "$home/swapped" ]; then
+for arg; do
+  [ "\$arg" = "$home/state/poll.check.sh" ] || continue
   mv "$home/state/poll.check.sh" "$home/state/original.check.sh"
   ln "$target" "$home/state/poll.check.sh"
-  : > "$home/swapped"
-fi
+  break
+done
 exec "$PERL" "\$@"
 EOF
   chmod 0700 "$fakebin/perl"
   err=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$REGISTER" poll 2>&1 >/dev/null); status=$?
   [ "$(fm_pr_file_mode "$target")" = 600 ] || fail "hard-link swap changed the target mode"
   [ "$status" -eq 1 ] || fail "hard-link swap during normalization was not refused: $err"
+  assert_contains "$err" "could not set mode 0700 on state/poll.check.sh" "hard-link swap was not refused by normalization"
   [ ! -e "$home/state/poll.check-trust" ] || fail "refused hard-link swap left a trust record"
   pass "normalization refuses a swapped hard-link input"
 }
@@ -235,9 +247,87 @@ test_check_not_owned_by_operator_is_refused() {
   pass "check not owned by the operator is refused before any copy or chmod"
 }
 
+# The owner lookup is stubbed through PATH, which only reaches the script where
+# it resolves stat from PATH; Darwin calls /usr/bin/stat directly, so it skips.
+test_failed_owner_lookup_is_refused() {
+  local home fakebin real_stat outcome err status
+  if [ "$(uname)" = Darwin ]; then
+    printf 'skip: failed owner lookup refusal: Darwin calls /usr/bin/stat by absolute path, so a PATH stub cannot reach it\n'
+    return 0
+  fi
+  real_stat=$(command -v stat) || fail "stat is unavailable"
+  for outcome in 0 1; do
+    home=$(make_home "owner-lookup-$outcome")
+    fakebin="$home/fakebin"
+    mkdir -p "$fakebin"
+    printf '#!/usr/bin/env bash\nprintf ready\\n\n' > "$home/state/poll.check.sh"
+    chmod 0600 "$home/state/poll.check.sh"
+    cat > "$fakebin/stat" <<STUB
+#!/usr/bin/env bash
+[ "\$1" = -c ] && [ "\$2" = %u ] && exit $outcome
+exec "$real_stat" "\$@"
+STUB
+    chmod 0700 "$fakebin/stat"
+    err=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$REGISTER" poll 2>&1 >/dev/null); status=$?
+    [ "$status" -eq 1 ] || fail "owner lookup exiting $outcome with no uid was not refused (status $status)"
+    assert_contains "$err" "owned by the operator" "failed owner lookup refusal did not name the reason"
+    [ ! -e "$home/state/poll.check-trust" ] || fail "failed owner lookup left a trust record"
+    [ "$(fm_pr_file_mode "$home/state/poll.check.sh")" = 600 ] || fail "failed owner lookup changed the check mode"
+  done
+  pass "empty or failed owner lookup refuses the check"
+}
+
+test_writable_parent_directory_is_refused_before_trust() {
+  local home dir mode err status unsafe
+  for dir in state home; do
+    for mode in 0775 0777; do
+      home=$(make_home "writable-parent-$dir-$mode")
+      printf '#!/usr/bin/env bash\nprintf ready\\n\n' > "$home/state/poll.check.sh"
+      chmod 0600 "$home/state/poll.check.sh"
+      if [ "$dir" = state ]; then unsafe="$home/state"; else unsafe="$home"; fi
+      unsafe=$(cd "$unsafe" && pwd -P) || fail "could not resolve the $dir directory"
+      chmod "$mode" "$unsafe"
+      err=$(FM_HOME="$home" "$REGISTER" poll 2>&1 >/dev/null); status=$?
+      chmod 0755 "$home" "$home/state"
+      [ "$status" -eq 1 ] || fail "check under a mode $mode $dir directory was not refused (status $status)"
+      assert_contains "$err" "state/poll.check.sh is under $unsafe, which another user can write" "writable $dir directory refusal did not name the directory"
+      assert_contains "$err" "run chmod g-w,o-w $unsafe" "writable $dir directory refusal did not name the chmod fix"
+      assert_contains "$err" "not registered" "writable $dir directory refusal did not say the check is unregistered"
+      [ ! -e "$home/state/poll.check-trust" ] || fail "check under a writable $dir directory received a trust record"
+      [ "$(fm_pr_file_mode "$home/state/poll.check.sh")" = 600 ] || fail "check under a writable $dir directory had its mode changed"
+    done
+  done
+  pass "a check under a group- or world-writable parent directory is refused before any copy or trust"
+}
+
+test_writable_directory_holding_symlinked_home_is_refused() {
+  local home parent err status unsafe
+  home=$(make_home symlinked-home-target)
+  parent="$TMP_ROOT/symlinked-home-parent"
+  mkdir -p "$parent"
+  ln -s "$home" "$parent/fm"
+  printf '#!/usr/bin/env bash\nprintf ready\\n\n' > "$home/state/poll.check.sh"
+  chmod 0600 "$home/state/poll.check.sh"
+  unsafe=$(cd "$parent" && pwd -P) || fail "could not resolve the symlink's directory"
+  chmod 0775 "$parent"
+  err=$(FM_HOME="$parent/fm" "$REGISTER" poll 2>&1 >/dev/null); status=$?
+  chmod 0755 "$parent"
+  [ "$status" -eq 1 ] || fail "check reached through a symlink in a mode 0775 directory was not refused (status $status)"
+  assert_contains "$err" "state/poll.check.sh is under $unsafe, which another user can write" "symlinked home refusal did not name the directory holding the symlink"
+  assert_contains "$err" "run chmod g-w,o-w $unsafe" "symlinked home refusal did not name the chmod fix"
+  [ ! -e "$home/state/poll.check-trust" ] || fail "check reached through a writable symlink directory received a trust record"
+  [ "$(fm_pr_file_mode "$home/state/poll.check.sh")" = 600 ] || fail "check reached through a writable symlink directory had its mode changed"
+  FM_HOME="$parent/fm" "$REGISTER" poll >/dev/null 2>&1 || fail "check reached through a symlink in a safe directory was refused"
+  fm_custom_check_registered "$home/state" poll || fail "check reached through a symlinked home is not registered"
+  pass "a check reached through a symlink in a group-writable directory is refused"
+}
+
 test_mode_0600_check_is_normalized_and_registered
 test_writable_check_is_refused_before_any_change
 test_check_not_owned_by_operator_is_refused
+test_failed_owner_lookup_is_refused
+test_writable_parent_directory_is_refused_before_trust
+test_writable_directory_holding_symlinked_home_is_refused
 test_interrupted_normalization_leaves_no_temporary_copy
 test_unsafe_check_is_refused_naming_the_check
 test_check_swapped_to_symlink_during_normalization_does_not_touch_target

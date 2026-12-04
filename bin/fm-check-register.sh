@@ -6,8 +6,9 @@
 # unregistered (the watcher refuses any check that is not mode 0700 with a
 # matching trust record). A source that is group- or world-writable, or not
 # owned by the operator, is refused before any copy or chmod, because another
-# user could change its bytes and the watcher would then run them; every
-# refusal names the reason on stderr.
+# user could change its bytes and the watcher would then run them. A check
+# under a directory another user can write is refused the same way, naming
+# that directory; every refusal names the reason on stderr.
 # Retire with fm-check-unregister.sh <id>; do not hand-compose an rm.
 set -u
 
@@ -31,6 +32,46 @@ CHECK="$STATE/$ID.check.sh"
 TRUST="$STATE/$ID.check-trust"
 [ -d "$STATE" ] && [ ! -L "$STATE" ] || { echo "error: state directory is unavailable" >&2; exit 1; }
 [ -f "$CHECK" ] && [ ! -L "$CHECK" ] || { echo "error: custom check is unavailable" >&2; exit 1; }
+# Another user who can write any directory the path to state is looked up in
+# could rename an entry there (a directory or a symlink) and swap in their own
+# bytes, so every such directory, following each symlink on the way, must
+# belong to the operator or root and refuse other writers (a sticky directory
+# such as /tmp already stops them renaming entries they do not own).
+UNSAFE_DIR=$(perl -e '
+  use Cwd qw(getcwd);
+  sub unsafe { print $_[0]; exit 1; }
+  sub safe_dir {
+    my @st = lstat($_[0]);
+    @st && -d _ && ($st[4] == $> || $st[4] == 0) && (($st[2] & 022) == 0 || ($st[2] & 01000))
+      or unsafe($_[0]);
+  }
+  my $path = $ARGV[0];
+  if ($path !~ m{^/}) {
+    my $cwd = getcwd();
+    defined $cwd or unsafe($path);
+    $path = "$cwd/$path";
+  }
+  WALK: for (my $hops = 0; $hops < 40; $hops++) {
+    my @parts = grep { length } split m{/}, $path;
+    my $dir = "";
+    safe_dir("/");
+    for my $i (0 .. $#parts) {
+      my $next = "$dir/$parts[$i]";
+      if (-l $next) {
+        my $target = readlink($next);
+        defined $target or unsafe($next);
+        $target = "$dir/$target" if $target !~ m{^/};
+        $path = join("/", $target, @parts[$i + 1 .. $#parts]);
+        next WALK;
+      }
+      safe_dir($next);
+      $dir = $next;
+    }
+    exit 0;
+  }
+  unsafe($path);
+' "$STATE") \
+  || { echo "error: custom check state/$ID.check.sh is under ${UNSAFE_DIR:-$STATE}, which another user can write; run chmod g-w,o-w ${UNSAFE_DIR:-$STATE} (or fix its owner) and register again; not registered, the watcher will refuse it" >&2; exit 1; }
 STATE_DEVICE=$(fm_pr_file_device "$STATE") || exit 1
 [ "$(fm_pr_file_device "$CHECK")" = "$STATE_DEVICE" ] && [ "$(fm_pr_file_link_count "$CHECK")" = 1 ] \
   || { echo "error: custom check state/$ID.check.sh must be a single-link file on the state device; not registered, the watcher will refuse it" >&2; exit 1; }
