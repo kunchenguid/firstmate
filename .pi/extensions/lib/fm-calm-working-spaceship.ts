@@ -21,7 +21,7 @@
 //   left edge when it crosses the right edge, while the hull row's asymmetric `*`/`.`
 //   starfield streams one column every IDLE_TICKS_PER_PHASE ticks (~1.3 seconds), so
 //   the stars visibly move left past the chasing ship instead of just twinkling in
-//   place; and one `>` presence marker per working worker rides the same top row as
+//   place; and one `>` presence marker per live worker rides the same top row as
 //   a band that drifts right on its own cadence, so those markers flow right past the
 //   saucer instead of in lockstep with it.
 // - WORKING (a run is thinking): the sprite becomes the single-row compact `=( * )`
@@ -43,7 +43,7 @@
 // renders nothing new. The marker source is the home's own durable state records,
 // read on a slow background tick (~11 seconds) rather than per frame, so rendering a
 // frame stays pure string building with no filesystem, shell, or network access. A
-// home with nothing running yields an empty list and the plain banner.
+// home with nothing running yields no markers and the plain banner.
 //
 // Ticks, not wall-clock timestamps, drive every state change, so tests can seek time
 // exactly. One scheduler drives the star clock, the saucer clock, and the idle
@@ -56,7 +56,7 @@
 // state, including mid-drift and mid-warp. A fresh session or new extension lifetime
 // calls reset() and starts at the left edge. State is never a module-level or
 // process-global singleton.
-import { readdirSync, readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 
@@ -87,10 +87,6 @@ const STREAK_CYCLE = [" ", "-", ".", "-"] as const;
 // Standard ANSI foreground codes only: no theme lookup, 256-colour, or RGB.
 const BLUE = "\u001b[34m";
 const YELLOW = "\u001b[33m";
-// Presence markers use the standard bright green/red pair, so a live worker reads at a
-// glance against the banner's ordinary blue and yellow.
-const BRIGHT_GREEN = "\u001b[92m";
-const BRIGHT_RED = "\u001b[91m";
 // Restores the default foreground so color never bleeds into padding or later frames.
 const RESET = "\u001b[39m";
 
@@ -124,10 +120,6 @@ export const CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP = 2;
  */
 export const CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE = 10;
 
-/** Coarse worker state shown as one `>` marker, read from the home's own records. */
-export type CalmPresenceMarkerState = "working" | "attention";
-export type CalmPresenceMarker = { state: CalmPresenceMarkerState };
-
 export type CalmWorkingSpaceshipAnimation = {
   /** Render one frame that exactly fits `width`, clamping the track to it first. */
   render(width: number): string[];
@@ -155,10 +147,10 @@ export type CalmWorkingSpaceshipAnimation = {
    */
   setWorking(active: boolean): void;
   /**
-   * Replace the presence markers drawn in the idle top row: one `>` per worker whose
-   * work is on the go right now, coloured by a coarse state. Idle only.
+   * Set how many presence markers the idle top row draws: one `>` per worker whose
+   * work is on the go right now. Idle only.
    */
-  setPresenceMarkers(markers: CalmPresenceMarker[]): void;
+  setPresenceMarkers(count: number): void;
 };
 
 /** Longest sprite start column that still fits in `width` usable cells. */
@@ -179,7 +171,7 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
   let nextMoveIn = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
   let moveInterval = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
   let easeMovesRemaining = 0;
-  let presence: CalmPresenceMarker[] = [];
+  let presenceMarkers = 0;
   // Presence-band drift: the whole band slides right across the full row width, so the
   // `>` markers flow right past the saucer instead of sitting pinned to the right
   // edge. It keeps its own clock, independent of the saucer's track.
@@ -244,28 +236,19 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
 
   const craft = (text: string): string => `${YELLOW}${text}${RESET}`;
 
-  const markerColor = (state: CalmPresenceMarkerState): string =>
-    state === "attention" ? BRIGHT_RED : BRIGHT_GREEN;
-
-  // Presence band, right-aligned at drift 0: marker[i] reads left to right, the whole
+  // Presence band, right-aligned at drift 0: one `>` cell per live worker, the whole
   // band anchored to the right edge, then slid right by the current drift and wrapped
   // across the full width, so the band flows right over time. When the row is too
   // narrow for every marker, keep the rightmost ones and drop the excess.
-  const presenceMarkerColumns = (
-    width: number,
-  ): { column: number; state: CalmPresenceMarkerState }[] => {
-    const placed: { column: number; state: CalmPresenceMarkerState }[] = [];
-    if (presence.length === 0 || width <= 0) return placed;
+  const presenceMarkerColumns = (width: number): number[] => {
+    const placed: number[] = [];
+    if (presenceMarkers === 0 || width <= 0) return placed;
     const gap = CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP;
-    const kept = Math.min(presence.length, Math.max(0, Math.floor((width + gap) / (gap + 1))));
+    const kept = Math.min(presenceMarkers, Math.max(0, Math.floor((width + gap) / (gap + 1))));
     if (kept === 0) return placed;
     const start = width - (kept + (kept - 1) * gap);
-    const tail = presence.slice(-kept);
     for (let index = 0; index < kept; index += 1) {
-      placed.push({
-        column: (start + index * (gap + 1) + presenceDrift) % width,
-        state: tail[index].state,
-      });
+      placed.push((start + index * (gap + 1) + presenceDrift) % width);
     }
     return placed;
   };
@@ -274,14 +257,13 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
   // The dots sit on absolute columns, so the sparse pattern stays stable as the
   // saucer sweeps instead of sliding with it.
   const saucerRow = (width: number): string => {
-    const byColumn = new Map<number, CalmPresenceMarkerState>();
-    for (const marker of presenceMarkerColumns(width)) byColumn.set(marker.column, marker.state);
+    const markerColumns = new Set(presenceMarkerColumns(width));
     let cells = "";
     for (let column = 0; column < width; column += 1) {
       if (column >= position && column < position + SAUCER_IDLE_WIDTH) {
         cells += YELLOW + SAUCER_IDLE[column - position] + RESET;
-      } else if (byColumn.has(column)) {
-        cells += markerColor(byColumn.get(column) as CalmPresenceMarkerState) + ">" + RESET;
+      } else if (markerColumns.has(column)) {
+        cells += ">" + RESET;
       } else {
         cells += BLUE + (column % 3 === 0 ? "." : " ") + RESET;
       }
@@ -336,8 +318,8 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
       if (width !== undefined) applyWidth(width);
     },
 
-    setPresenceMarkers(markers: CalmPresenceMarker[]): void {
-      presence = markers;
+    setPresenceMarkers(count: number): void {
+      presenceMarkers = count;
     },
 
     tick(): void {
@@ -444,7 +426,7 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
 export function createCalmWorkingSpaceshipWidget(
   tui: TUI,
   animation: CalmWorkingSpaceshipAnimation = createCalmWorkingSpaceshipAnimation(),
-  presenceSource?: () => CalmPresenceMarker[],
+  presenceSource?: () => number,
 ): Component & { dispose(): void } {
   let disposed = false;
   let presenceTicks = 0;
@@ -483,30 +465,56 @@ export function createCalmWorkingSpaceshipWidget(
   };
 }
 
+/** Trailing status-log lines a presence read parses, matching the repo's event window. */
+const CALM_WORKING_SPACESHIP_STATUS_TAIL_LINES = 200;
+/** Hard byte bound on the same tail read, so one pathological line cannot widen it. */
+const CALM_WORKING_SPACESHIP_STATUS_TAIL_BYTES = 16384;
+/** Supervisor annotations appended past the crew's own newest event. */
+const SUPERVISOR_ANNOTATION_RE = /^\s*(?:resolved|captain-held)[\s:[]/;
+/** A status declaration's leading verb, up to its first colon past any bracketed tags. */
+const CREW_STATUS_HEAD_RE = /^([a-z][a-z-]*)(?:[ \t]+\[[^\]]*\])*[ \t]*:/;
+
 /**
- * The last non-empty line of a worker's `state/<id>.status` log, split into its leading
- * keyword and the full text. The status log is append-only event history rather than a
- * current-state field, so this is an at-a-glance signal only.
+ * The newest crew-declared status event: the last event line of a worker's
+ * `state/<id>.status` log past the `resolved`/`captain-held` annotations a supervisor
+ * appends, read from a bounded tail rather than the whole append-only log. Continuation
+ * prose is not a declaration and never hides the event it follows.
  */
-function lastStatusEvent(stateDir: string, id: string): { event: string; text: string } {
+function lastCrewStatusEvent(stateDir: string, id: string): string {
+  let fd: number | undefined;
   try {
-    const content = readFileSync(join(stateDir, `${id}.status`), "utf8");
-    const lines = content.split("\n").filter((line) => line.trim().length > 0);
-    const line = lines[lines.length - 1] ?? "";
-    const match = /^([A-Za-z-]+)/.exec(line.trim());
-    return { event: match ? match[1].toLowerCase() : "", text: line };
+    fd = openSync(join(stateDir, `${id}.status`), "r");
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, CALM_WORKING_SPACESHIP_STATUS_TAIL_BYTES);
+    const buffer = Buffer.alloc(length);
+    if (length > 0) readSync(fd, buffer, 0, length, size - length);
+    const lines = buffer
+      .toString("utf8")
+      .split("\n")
+      .slice(-CALM_WORKING_SPACESHIP_STATUS_TAIL_LINES);
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index];
+      if (line.trim().length === 0 || SUPERVISOR_ANNOTATION_RE.test(line)) continue;
+      const match = CREW_STATUS_HEAD_RE.exec(line.trim());
+      if (match) return match[1];
+    }
+    return "";
   } catch {
-    return { event: "", text: "" };
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
 /**
- * A worker is live only while its work is on the go right now: actively working, or
- * waiting on the captain through a blocker, a decision, or a failure. A concluded job,
- * a deliverable that merely awaits review, and a deliberately paused worker are not
- * live, so they show no marker.
+ * A worker is live only while its newest crew event says the work is on the go right
+ * now: actively working, or waiting on the captain through a blocker, a decision, or a
+ * failure. A concluded job, a note, an unrecognized prefix, and a deliberately paused
+ * worker are not live, so they draw no marker. The status log is append-only event
+ * history, so a marker says the work is on the go, never that the worker's pane is
+ * still alive.
  */
-function statusEventIsLive(event: string): boolean {
+function crewEventIsLive(event: string): boolean {
   switch (event) {
     case "working":
     case "blocked":
@@ -518,34 +526,27 @@ function statusEventIsLive(event: string): boolean {
   }
 }
 
-/** Map a live status keyword onto the marker colour the banner shows. */
-function presenceStateFromEvent(event: string): CalmPresenceMarkerState {
-  return event === "working" ? "working" : "attention";
-}
-
 /**
- * One marker per live worker, read from the home's own durable records: each
- * `state/<id>.meta` names a worker, and its `state/<id>.status` log says whether the
- * work is on the go. Cheap reads on a slow tick, backend-agnostic, with no shell-out or
- * network access. A missing or unreadable state directory yields an empty marker list,
- * so a home with nothing running shows the bare banner.
+ * Count the home's live workers from its own durable records: each `state/<id>.meta`
+ * names a worker, and its `state/<id>.status` log says whether the work is on the go.
+ * Cheap bounded reads on a slow tick, backend-agnostic, with no shell-out or network
+ * access. A missing or unreadable state directory yields zero, so a home with nothing
+ * running shows the bare banner.
  */
-export function readCalmPresenceMarkers(stateDir: string): CalmPresenceMarker[] {
+export function readCalmPresenceMarkerCount(stateDir: string): number {
   let entries: string[];
   try {
     entries = readdirSync(stateDir);
   } catch {
-    return [];
+    return 0;
   }
   const ids = entries
     .filter((entry) => entry.endsWith(".meta"))
     .map((entry) => entry.slice(0, -".meta".length))
     .sort();
-  const markers: CalmPresenceMarker[] = [];
+  let count = 0;
   for (const id of ids) {
-    const { event } = lastStatusEvent(stateDir, id);
-    if (!statusEventIsLive(event)) continue;
-    markers.push({ state: presenceStateFromEvent(event) });
+    if (crewEventIsLive(lastCrewStatusEvent(stateDir, id))) count += 1;
   }
-  return markers;
+  return count;
 }

@@ -84,15 +84,15 @@ The banner is absent from that run's settle until the next session start or a Ca
 While the spaceship banner is idle, it can also show one `>` mark for each worker in this home whose work is on the go right now.
 The band rides the top row of the two-row resting pose, the row the saucer drifts along.
 It exists only when `config/calm-ship` selects the spaceship, so a home that never selected it sees nothing new.
-Each mark is one active worker rather than one per state: a working worker draws green, and a worker that is blocked, waiting on a decision, or failed draws red.
-A concluded job, a deliverable that merely awaits review, and a deliberately paused worker are not on the go, so they draw no mark, and a home with nothing running shows the plain banner.
+One mark means one live worker, with no colour of its own: a working worker is on the go, as is a worker that is blocked, waiting on a decision, or failed, so each draws one mark.
+A concluded job, a note, a deliverable that merely awaits review, and a deliberately paused worker are not on the go, so they draw no mark, and a home with nothing running shows the plain banner.
 The marks are read from the home's own durable records: `state/<id>.meta` names each worker, and its `state/<id>.status` log says whether the work is on the go.
 That read runs on a slow background tick of about 11 seconds, never once per frame, so drawing a frame stays pure text with no filesystem, shell, or network access.
-The status log is append-only event history rather than a current-state field, so the mark is an at-a-glance signal.
+The status log is append-only event history rather than a current-state field, so the mark is an at-a-glance signal: it reads the newest crew-declared event past the supervisor's `resolved` and `captain-held` annotations, and a worker whose pane died with a stale `working` tip keeps its mark until the log moves on.
 The band sits at the right edge of the row, drifts right about one column every 2.2 seconds on its own cadence rather than in lockstep with the saucer, and wraps marquee-style across the full width as it drifts.
 The saucer sweeps the full row and always passes in front of a mark it crosses.
 A row too narrow for every mark keeps the rightmost ones and drops the rest.
-The marks use standard bright ANSI foreground colours only, with no theme lookup and no truecolour, matching the banner's existing colour contract.
+The marks use the terminal's default foreground only, with no theme lookup and no truecolour, matching the banner's existing colour contract.
 
 ### What Calm hides on Pi
 

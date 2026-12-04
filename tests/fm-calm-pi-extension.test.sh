@@ -4011,7 +4011,7 @@ const {
   CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE,
   createCalmWorkingSpaceshipAnimation,
   createCalmWorkingSpaceshipWidget,
-  readCalmPresenceMarkers,
+  readCalmPresenceMarkerCount,
 } = spaceship;
 const boatModule = await import(
   `${pathToFileURL(`${process.cwd()}/lib/fm-calm-working-ship.ts`).href}?boat=${Date.now()}`
@@ -4044,7 +4044,6 @@ const presenceColumns = (row) => {
   }
   return columns;
 };
-const presenceColors = (row) => [...row.matchAll(/\u001b\[(9[12])m>/g)].map((match) => match[1]);
 
 // Cadence contract: a 220ms tick, an idle drift of one column per ~1.3-1.8s, a
 // two-phase star step per tick while working, one column of cruise every fourth tick
@@ -4181,12 +4180,7 @@ check(
 // --- Idle presence markers: one `>` per working worker, right-aligned, drifting -----
 {
   const animation = createCalmWorkingSpaceshipAnimation();
-  animation.setPresenceMarkers([
-    { state: "working" },
-    { state: "attention" },
-    { state: "working" },
-    { state: "attention" },
-  ]);
+  animation.setPresenceMarkers(4);
   const frame = animation.render(44);
   const columns = presenceColumns(frame[0]);
   check(frame.length === 2, "presence markers did not keep the two-row resting pose");
@@ -4197,10 +4191,6 @@ check(
     `the presence markers are not spread evenly: ${columns.join(",")}`,
   );
   check(columns[columns.length - 1] === 43, `the band is not anchored to the right edge: last at ${columns[columns.length - 1]}`);
-  check(
-    JSON.stringify(presenceColors(frame[0])) === JSON.stringify(["92", "91", "92", "91"]),
-    `a presence marker lost its state colour: ${JSON.stringify(presenceColors(frame[0]))}`,
-  );
   // The saucer's row keeps its quiet dots-only fill wherever no marker rides it.
   const field = strip(frame[0]).replace(SAUCER_IDLE, "").replace(/>/g, "");
   check(field.includes(".") && !field.includes("*"), "the presence row lost its dots-only fill");
@@ -4214,7 +4204,7 @@ check(
   // The band advances one column every PRESENCE_DRIFT_TICKS_PER_MOVE ticks, always to
   // the right, wrapping across the full width rather than stalling at the edge.
   const band = createCalmWorkingSpaceshipAnimation();
-  band.setPresenceMarkers([{ state: "working" }, { state: "attention" }]);
+  band.setPresenceMarkers(2);
   const start = presenceColumns(band.render(44)[0]);
   check(JSON.stringify(start) === JSON.stringify([40, 43]), `the band did not start at the right edge: ${start.join(",")}`);
   const shiftRight = (columns) => columns.map((column) => (column + 1) % 44).sort((left, right) => left - right);
@@ -4244,7 +4234,7 @@ check(
   // The saucer always passes in front of a marker it crosses: drawn last, it hides the
   // marker cell rather than being drawn behind it.
   const overlap = createCalmWorkingSpaceshipAnimation();
-  overlap.setPresenceMarkers([{ state: "working" }, { state: "attention" }]);
+  overlap.setPresenceMarkers(2);
   const narrowFrame = overlap.render(4);
   check(narrowFrame.length === 2, "a narrow presence row lost the two-row resting pose");
   check(strip(narrowFrame[0])[0] === "(", `the saucer did not draw in front of the marker band: ${strip(narrowFrame[0])}`);
@@ -4253,12 +4243,7 @@ check(
 {
   // A row too narrow for every marker keeps the rightmost ones and drops the rest.
   const fits = createCalmWorkingSpaceshipAnimation();
-  fits.setPresenceMarkers([
-    { state: "working" },
-    { state: "attention" },
-    { state: "working" },
-    { state: "attention" },
-  ]);
+  fits.setPresenceMarkers(4);
   const fitsColumns = presenceColumns(fits.render(14)[0]);
   check(
     JSON.stringify(fitsColumns) === JSON.stringify([4, 7, 10, 13]),
@@ -4268,25 +4253,16 @@ check(
   // saucer over columns 0-2, so it covers the leftmost kept cell at column 1 and the
   // two drawn cells are the last two kept states, in order.
   const narrow = createCalmWorkingSpaceshipAnimation();
-  narrow.setPresenceMarkers([
-    { state: "working" },
-    { state: "attention" },
-    { state: "working" },
-    { state: "attention" },
-  ]);
+  narrow.setPresenceMarkers(4);
   const frame = narrow.render(8);
   const columns = presenceColumns(frame[0]);
   check(
     JSON.stringify(columns) === JSON.stringify([4, 7]),
     `a narrow row dropped the wrong markers: ${columns.join(",")}`,
   );
-  check(
-    JSON.stringify(presenceColors(frame[0])) === JSON.stringify(["92", "91"]),
-    `a narrow row did not keep the rightmost markers: ${JSON.stringify(presenceColors(frame[0]))}`,
-  );
   // A home with nothing running draws no markers at all.
   const empty = createCalmWorkingSpaceshipAnimation();
-  empty.setPresenceMarkers([]);
+  empty.setPresenceMarkers(0);
   check(presenceColumns(empty.render(44)[0]).length === 0, "an empty marker list drew markers");
 }
 
@@ -4309,18 +4285,11 @@ check(
   writeFileSync(`${stateDir}/golf.meta`, "id=golf\n");
   writeFileSync(`${stateDir}/hindu.status`, "working [at=7]: a log with no metadata\n");
 
-  const markers = readCalmPresenceMarkers(stateDir);
   check(
-    JSON.stringify(markers) ===
-      JSON.stringify([
-        { state: "working" },
-        { state: "attention" },
-        { state: "attention" },
-        { state: "attention" },
-      ]),
-    `the presence reader misclassified live work: ${JSON.stringify(markers)}`,
+    readCalmPresenceMarkerCount(stateDir) === 4,
+    `the presence reader misclassified live work: saw ${readCalmPresenceMarkerCount(stateDir)} of four`,
   );
-  // The public surface is the reader alone, so each live keyword is pinned through it
+  // The public surface is the reader alone, so each status keyword is pinned through it
   // on an isolated one-worker state directory.
   let solo = 0;
   const classify = (line) => {
@@ -4329,8 +4298,10 @@ check(
     mkdirSync(soloDir, { recursive: true });
     writeFileSync(`${soloDir}/solo.meta`, "id=solo\n");
     writeFileSync(`${soloDir}/solo.status`, line);
-    return readCalmPresenceMarkers(soloDir).length === 1 ? "live" : "inactive";
+    return readCalmPresenceMarkerCount(soloDir) === 1 ? "live" : "inactive";
   };
+  // The documented vocabulary: working, blocked, needs-decision, and failed are on the
+  // go; done, paused, and note are not; an unknown prefix is not.
   check(classify("working [at=1]: going\n") === "live", "a working worker should draw a marker");
   check(
     classify("needs-decision [key=x] [at=1]: waiting\n") === "live",
@@ -4340,9 +4311,29 @@ check(
   check(classify("failed [at=1]: broke\n") === "live", "a failed worker should draw a marker");
   check(classify("done [at=1]: landed\n") === "inactive", "a concluded worker should draw no marker");
   check(classify("paused [at=1]: held\n") === "inactive", "a paused worker should draw no marker");
+  check(classify("note [at=1]: just a note\n") === "inactive", "a note should draw no marker");
+  check(classify("parked [at=1]: elsewhere\n") === "inactive", "an unknown prefix should draw no marker");
+  // Supervisor annotations sit past the crew's newest event, so a live crew keeps its
+  // marker after firstmate answers a decision.
   check(
-    JSON.stringify(readCalmPresenceMarkers(`${process.cwd()}/no-such-state`)) === "[]",
-    "a missing state directory did not yield an empty marker list",
+    classify(
+      "working [at=1]: implementing\nneeds-decision [key=api] [at=2]: which shape?\nresolved [key=api] [at=3]: answered: use the existing shape\n",
+    ) === "live",
+    "a resolved annotation dropped a live worker's marker",
+  );
+  check(
+    classify(
+      "working [at=1]: implementing\nthe shape is settled now\nresolved [key=api] [at=2]: answered: use the existing shape\n",
+    ) === "live",
+    "continuation prose hid a live worker's declaration",
+  );
+  check(
+    classify("done [at=1]: landed\ncaptain-held [key=x] [at=2]: held for the captain\n") === "inactive",
+    "a captain-held annotation revived a concluded worker's marker",
+  );
+  check(
+    readCalmPresenceMarkerCount(`${process.cwd()}/no-such-state`) === 0,
+    "a missing state directory did not yield an empty marker count",
   );
 }
 
@@ -4677,7 +4668,7 @@ check(
     let calls = 0;
     const source = () => {
       calls += 1;
-      return [{ state: "attention" }];
+      return 1;
     };
     const presenceTui = { requestRender() {} };
     const animation = createCalmWorkingSpaceshipAnimation();
@@ -4687,8 +4678,7 @@ check(
     widget.render(44);
     widget.render(44);
     check(calls === 1, `drawing a frame read the state again: saw ${calls} reads`);
-    check(strip(installed[0]).includes(">"), "the markers read at install were not drawn on the idle banner");
-    check(presenceColors(installed[0])[0] === "91", "an attention marker did not use the red bright colour");
+    check(presenceColumns(installed[0]).length === 1, "the markers read at install were not drawn on the idle banner");
     for (let step = 1; step < CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS; step += 1) tick();
     check(
       calls === 1,
@@ -4703,14 +4693,14 @@ check(
     let failNow = false;
     const flaky = () => {
       if (failNow) throw new Error("state read failed");
-      return [{ state: "working" }];
+      return 1;
     };
     const guarded = createCalmWorkingSpaceshipAnimation();
     const guardedWidget = createCalmWorkingSpaceshipWidget(presenceTui, guarded, flaky);
     failNow = true;
     for (let step = 0; step < CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS; step += 1) tick();
     check(
-      presenceColors(guardedWidget.render(44)[0])[0] === "92",
+      presenceColumns(guardedWidget.render(44)[0]).length === 1,
       "a failed state read dropped the markers the banner already had",
     );
     // A disposed widget stops reading the state altogether.
@@ -5196,6 +5186,10 @@ for (const [id, line] of [
   ["bravo", "needs-decision [key=shape] [at=2]: which shape\n"],
   ["charlie", "done [at=3]: PR checks green\n"],
   ["delta", "paused [at=4]: waiting on the upstream pull request\n"],
+  [
+    "echo",
+    "working [at=5]: implementing\nneeds-decision [key=api] [at=6]: which shape?\nresolved [key=api] [at=7]: answered: use the existing shape\n",
+  ],
 ]) {
   writeFileSync(`${process.env.FM_HOME}/state/${id}.meta`, `id=${id}\n`);
   writeFileSync(`${process.env.FM_HOME}/state/${id}.status`, line);
@@ -5204,12 +5198,8 @@ await fire("session_start", { reason: "new" });
 const presenceFrame = widgetOf(boatKey).render(44);
 const wiredColumns = presenceColumns(presenceFrame[0]);
 check(
-  wiredColumns.length === 2,
+  wiredColumns.length === 3,
   `the home's state records produced ${wiredColumns.length} presence markers instead of one per live worker`,
-);
-check(
-  JSON.stringify(presenceColors(presenceFrame[0])) === JSON.stringify(["92", "91"]),
-  `the wired markers lost their state colours: ${JSON.stringify(presenceColors(presenceFrame[0]))}`,
 );
 // A home with nothing running shows the bare banner.
 await fire("session_shutdown", { reason: "new" });

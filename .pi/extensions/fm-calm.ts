@@ -63,8 +63,7 @@ import {
 import {
   createCalmWorkingSpaceshipAnimation,
   createCalmWorkingSpaceshipWidget,
-  readCalmPresenceMarkers,
-  type CalmPresenceMarker,
+  readCalmPresenceMarkerCount,
   type CalmWorkingSpaceshipAnimation,
 } from "./lib/fm-calm-working-spaceship.ts";
 import {
@@ -154,8 +153,8 @@ export default function (pi: ExtensionAPI) {
   // records. The widget reads them on a slow background tick, so nothing here touches
   // the filesystem per frame. Only a home that selected the spaceship has a banner to
   // draw them on.
-  const presenceMarkersSource = (): CalmPresenceMarker[] =>
-    readCalmPresenceMarkers(resolve(fmHome, "state"));
+  const presenceMarkersSource = (): number =>
+    readCalmPresenceMarkerCount(resolve(fmHome, "state"));
   const calmPreferencePath = resolve(configDirectory, "calm");
   // The selectable working-presentation variant, resolved from the same home and
   // FM_CONFIG_OVERRIDE rules as config/calm and re-read wherever that preference is
