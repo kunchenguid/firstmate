@@ -4069,7 +4069,7 @@ claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
   printf '%s' "$out"
 }
 
-# claude_worker_tmp_permissions_json <task-id> <task-tmp>
+# claude_worker_tmp_permissions_json <task-tmp>
 # Builds the "permissions":{...} JSON member written into a Claude ship or
 # scout worker's worktree .claude/settings.local.json alongside its busy hooks.
 # Claude Code path-checks Read/Glob/Grep against cwd plus working-directory
@@ -4077,44 +4077,25 @@ claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
 # a one-time interactive "Read outside the working directories" question.
 # Passing /tmp/fm-<id> via --add-dir instead triggers Claude Code 2.1.332's
 # separate "Adding a new directory" trust dialog on every fresh task temp dir,
-# whereas permissions.additionalDirectories and permissions.allow in
-# .claude/settings.local.json avoid that dialog, merge across user, local, and
-# CLI --settings scopes, and reach both pane backends and t3code.
-# - additionalDirectories covers only this task's own pre-created private 0700
-#   temp root (TASK_TMP=/tmp/fm-<id>), which also survives
-#   permissions.blockReadsOutsideWorkingDirectories=true in user settings.
-# - allow grants Read-only access to task-id-prefixed /tmp subdirectories the
-#   worker creates after launch (/tmp/fm-<id>, /tmp/fm-<id>-*, /tmp/fm-<id>_*,
-#   /tmp/<id>, /tmp/<id>-*, /tmp/<id>_*) using Claude's // filesystem-root rule
-#   prefix, without widening to /tmp, sibling prefixes without a delimiter,
-#   path traversals, or symlink escapes.
-# On hosts where /tmp is a symlink (such as macOS /tmp -> /private/tmp), Read
-# rules require both the symlinked and resolved roots (verified on 2.1.332);
-# both are emitted and deduplicated when identical.
-claude_worker_tmp_permissions_json() {  # <task-id> <task-tmp>
-  local id=$1 task_tmp=$2 tmp_dir tmp_real tmp_base
-  local add_dirs_json='' allow_json='' root j_dir j_rule
-  local roots=()
+# whereas permissions.additionalDirectories in .claude/settings.local.json
+# avoids that dialog, merges across user, local, and CLI --settings scopes,
+# survives permissions.blockReadsOutsideWorkingDirectories=true, and reaches
+# both pane backends and t3code.
+# The grant covers only this task's own pre-created private 0700 temp root
+# (TASK_TMP=/tmp/fm-<id>) and whatever the worker nests inside it. It is a
+# whole-path-component directory grant, so a task whose id is a delimited
+# prefix of another's (fix-login vs fix-login-2) never reaches the other
+# task's /tmp/fm-fix-login-2. On hosts where /tmp is a symlink (such as macOS
+# /tmp -> /private/tmp), both the symlinked and resolved paths are emitted and
+# deduplicated when identical.
+claude_worker_tmp_permissions_json() {  # <task-tmp>
+  local task_tmp=$1 tmp_dir tmp_real tmp_base add_dirs_json=''
   tmp_dir=$(dirname "$task_tmp")
   tmp_base=$(basename "$task_tmp")
   tmp_real=$(cd -P -- "$tmp_dir" 2>/dev/null && pwd -P) || tmp_real=$tmp_dir
-  roots=("$tmp_dir")
-  [ "$tmp_real" = "$tmp_dir" ] || roots+=("$tmp_real")
-  for root in "${roots[@]}"; do
-    j_dir=$(json_escape "$root/$tmp_base")
-    add_dirs_json="${add_dirs_json:+${add_dirs_json},}\"$j_dir\""
-    for j_rule in \
-      "Read(/${root}/fm-${id}/**)" \
-      "Read(/${root}/fm-${id}-*/**)" \
-      "Read(/${root}/fm-${id}_*/**)" \
-      "Read(/${root}/${id}/**)" \
-      "Read(/${root}/${id}-*/**)" \
-      "Read(/${root}/${id}_*/**)"; do
-      j_rule=$(json_escape "$j_rule")
-      allow_json="${allow_json:+${allow_json},}\"$j_rule\""
-    done
-  done
-  printf '"permissions":{"additionalDirectories":[%s],"allow":[%s]}' "$add_dirs_json" "$allow_json"
+  add_dirs_json="\"$(json_escape "$task_tmp")\""
+  [ "$tmp_real" = "$tmp_dir" ] || add_dirs_json="$add_dirs_json,\"$(json_escape "$tmp_real/$tmp_base")\""
+  printf '"permissions":{"additionalDirectories":[%s]}' "$add_dirs_json"
 }
 
 resolved_existing_dir() {
@@ -6697,7 +6678,7 @@ BUSY_GEN=
       printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
       mkdir -p "$WT/.claude"
-      tmp_perms_json=$(claude_worker_tmp_permissions_json "$ID" "$TASK_TMP")
+      tmp_perms_json=$(claude_worker_tmp_permissions_json "$TASK_TMP")
       printf '{%s,%s}\n' "$hooks_json" "$tmp_perms_json" >"$WT/.claude/settings.local.json"
       exclude_path '.claude/settings.local.json'
     fi

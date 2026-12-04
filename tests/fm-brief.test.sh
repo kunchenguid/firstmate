@@ -1771,10 +1771,10 @@ test_ship_brief_names_task_scoped_tmp_paths() {
   mkdir -p "$home/data"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" alpha --mode no-mistakes >/dev/null 2>&1 \
     || fail "fm-brief.sh exited non-zero for task-scoped tmp check"
-  assert_grep "under \`$home/data/$id/\`, \`/tmp/fm-$id/\`, or a \`/tmp/$id-*\` temporary directory." \
+  assert_grep "under \`$home/data/$id/\` or your task temporary directory \`/tmp/fm-$id/\` (create any scratch or screenshot subdirectories inside it)." \
     "$home/data/$id/brief.md" \
     "ship brief Rule 2 must point workers at their task-scoped /tmp paths"
-  pass "fm-brief.sh: ship scaffold points workers at /tmp/fm-<id>/ and /tmp/<id>-*"
+  pass "fm-brief.sh: ship scaffold points workers at their own /tmp/fm-<id>/"
 }
 
 test_script_parses

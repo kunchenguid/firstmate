@@ -1560,8 +1560,6 @@ test_spawn_leases_slot_creates_thread_and_starts_launch_turn() {
     || fail "the env merge must keep the busy hooks, got hooks '$(t3_json_field "$settings" 'Object.keys(d.hooks || {})')'"
   [ "$(t3_json_field "$settings" "Boolean(d.permissions && d.permissions.additionalDirectories.includes('/tmp/fm-$id'))")" = "true" ] \
     || fail "the env merge must keep the task-scoped /tmp additionalDirectories grant"
-  [ "$(t3_json_field "$settings" "Boolean(d.permissions && d.permissions.allow.includes('Read(//tmp/$id-*/**)'))")" = "true" ] \
-    || fail "the env merge must keep the task-scoped /tmp Read allow rules"
   [ "$(t3_json_field "$settings" 'd.env.GOTMPDIR')" = "/tmp/fm-$id/gotmp" ] || fail "settings env must carry GOTMPDIR, got '$(t3_json_field "$settings" 'd.env')'"
   [ "$(t3_json_field "$settings" 'd.env.FM_TASK_ID')" = "$id" ] || fail "a ship worker's settings env must carry FM_TASK_ID"
   [ "$(t3_json_field "$settings" 'd.env.FM_TASK_INBOX')" = "$state/$id.inbox" ] || fail "a ship worker's settings env must carry its steering inbox"

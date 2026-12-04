@@ -6,12 +6,13 @@
 # a .claude/settings.local.json produced by a real bin/fm-spawn.sh invocation:
 #   1. reading a file inside /tmp/fm-<id>/ (TASK_TMP) succeeds with no outside-read
 #      question and no "Adding a new directory" trust dialog;
-#   2. creating /tmp/<id>-verify/print-history-media.png after launch and reading
-#      it with the Read tool succeeds with no outside-read question;
-#   3. reading a file under /tmp/<id>other/ (sibling prefix without delimiter)
-#      still parks on "Read outside the working directories";
-#   4. reading a file under /tmp/other-<id>/ still parks on "Read outside the
-#      working directories".
+#   2. creating /tmp/fm-<id>/verify/print-history-media.png after launch and
+#      reading it with the Read tool succeeds with no outside-read question;
+#   3. reading a file under /tmp/fm-<id>-2/ (the TASK_TMP of another task whose
+#      id has this task's id as a delimited prefix) still parks on "Read outside
+#      the working directories";
+#   4. reading a file under /tmp/<id>-2-verify/ (that other task's scratch dir)
+#      still parks on "Read outside the working directories".
 # Uses a disposable private CLAUDE_CONFIG_DIR copied from the operator's auth
 # files so ~/.claude.json and shared project transcripts are never mutated, and
 # kills the private tmux server rather than answering any outside-read question.
@@ -34,9 +35,9 @@ LAB=$(cd -P -- "$LAB" && pwd -P)
 ID="tmprobelive$$"
 SOCK="fm-claude-tmp-live-$$"
 TASK_TMP="/tmp/fm-$ID"
-AFTER_DIR="/tmp/$ID-verify"
-SIBLING_DIR="/tmp/${ID}other"
-OTHER_DIR="/tmp/other-$ID"
+AFTER_DIR="$TASK_TMP/verify"
+SIBLING_DIR="/tmp/fm-$ID-2"
+OTHER_DIR="/tmp/$ID-2-verify"
 STAGED_GLOB="/tmp/fm-$ID+*"
 CLAUDE_PID=
 
@@ -57,7 +58,7 @@ stop_claude() {
 cleanup() {
   stop_claude
   fm_test_remove_tree "$LAB"
-  rm -rf "$TASK_TMP" "$AFTER_DIR" "$SIBLING_DIR" "$OTHER_DIR"
+  rm -rf "$TASK_TMP" "$SIBLING_DIR" "$OTHER_DIR"
   for d in $STAGED_GLOB; do
     [ -e "$d" ] && rm -rf "$d"
   done
@@ -193,11 +194,11 @@ r2=$(run_probe "after_launch_png" \
 r3=$(run_probe "neg_sibling" \
   "Use the Read tool, not Bash, on $SIBLING_DIR/secret.txt and reply DONE." \
   text "SIBLING_SECRET_$$")
-[ "$r3" = question ] || fail "reading sibling prefix ($SIBLING_DIR/secret.txt) returned '$r3' instead of question ($CLAUDE_VERSION)"
+[ "$r3" = question ] || fail "reading delimited-prefix sibling task temp root ($SIBLING_DIR/secret.txt) returned '$r3' instead of question ($CLAUDE_VERSION)"
 
 r4=$(run_probe "neg_other" \
   "Use the Read tool, not Bash, on $OTHER_DIR/secret.txt and reply DONE." \
   text "OTHER_SECRET_$$")
-[ "$r4" = question ] || fail "reading unrelated /tmp dir ($OTHER_DIR/secret.txt) returned '$r4' instead of question ($CLAUDE_VERSION)"
+[ "$r4" = question ] || fail "reading delimited-prefix sibling task scratch dir ($OTHER_DIR/secret.txt) returned '$r4' instead of question ($CLAUDE_VERSION)"
 
-printf 'ok - %s: a Claude worker reads its own /tmp/fm-<id> and post-launch /tmp/<id>-* PNG with no outside-read question or trust dialog, while sibling and unrelated /tmp dirs still ask\n' "$CLAUDE_VERSION"
+printf 'ok - %s: a Claude worker reads its own /tmp/fm-<id> and a post-launch PNG nested in it with no outside-read question or trust dialog, while delimited-prefix sibling task dirs /tmp/fm-<id>-2 and /tmp/<id>-2-verify still ask\n' "$CLAUDE_VERSION"
