@@ -7,9 +7,12 @@
 # Split-file weights for fm-watch-triage-busy, fm-captain-hold-teardown, and the
 # reduced watch-triage/captain-hold parents are proportional splits of those
 # parent measurements, pending a refresh from green CI.
+# The fm-afk-inject-hc-smoke weight is provisional for the portable lane,
+# where the script takes the optional-binary skip path (86 ms locally).
 path	duration_ms
 tests/fm-afk-contract.test.sh	13161
 tests/fm-afk-inject-e2e.test.sh	41468
+tests/fm-afk-inject-hc-smoke.test.sh	250
 tests/fm-afk-inject-herdr-e2e.test.sh	60223
 tests/fm-afk-launch.test.sh	53562
 tests/fm-afk-pi-herdr-return-e2e.test.sh	251

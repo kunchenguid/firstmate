@@ -3636,7 +3636,8 @@ esac
 SH
   chmod +x "$fb/herdr-core"
   HC_CASE_FB=$fb
-  HC_CASE_RUN=$(mktemp -d /tmp/fm-dhc.XXXXXX) || fail "mktemp for the hc socket dir failed"
+  # Keep Unix socket paths short and register their listener for exit cleanup.
+  HC_CASE_RUN=$(TMPDIR=/tmp fm_test_tmproot fm-dhc) || fail "mktemp for the hc socket dir failed"
   mkdir -p "$HC_CASE_RUN/herdr-core"
   HC_CASE_PIDS=""
 }
