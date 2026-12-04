@@ -138,15 +138,18 @@ test_epoch_helper_handles_locale_decimal_separators() {
     '    [ "$now" = 1796210564 ] || printf "separator %q gave %q\n" "$sep" "$now"' \
     '  done' \
     'else' \
+    '  before=$(/bin/date +%s)' \
     '  fm_epoch_seconds_to now' \
-    '  case "$now" in ""|*[!0-9]*) printf "real clock %q gave non-integer %q\n" "$EPOCHREALTIME" "$now" ;; esac' \
-    '  [ $(( $(/bin/date +%s) - now )) -le 1 ] || printf "real clock %q gave %q\n" "$EPOCHREALTIME" "$now"' \
+    '  after=$(/bin/date +%s)' \
+    '  case "$now" in ""|*[!0-9]*) printf "real clock %q gave non-integer %q\n" "$EPOCHREALTIME" "$now"; exit 0 ;; esac' \
+    '  { [ "$now" -ge "$before" ] && [ "$now" -le "$after" ]; } || printf "real clock %q gave %q outside %s..%s\n" "$EPOCHREALTIME" "$now" "$before" "$after"' \
     'fi' > "$script"
   while IFS= read -r interpreter; do
     out=$(LC_ALL=C "$interpreter" "$script" "$ROOT" simulated 2>&1) \
       || fail "simulated locale separators failed under $interpreter: $out"
     [ -z "$out" ] || fail "simulated locale separators differ under $interpreter:"$'\n'"$out"
     for loc in ar_EG.UTF-8 ar_SA.UTF-8 de_DE.UTF-8 fr_FR.UTF-8; do
+      locale -a 2>/dev/null | grep -qx "$loc" || continue
       out=$(LC_ALL=$loc "$interpreter" "$script" "$ROOT" real 2>&1) \
         || fail "real $loc clock failed under $interpreter: $out"
       [ -z "$out" ] || fail "real $loc clock differs under $interpreter:"$'\n'"$out"
