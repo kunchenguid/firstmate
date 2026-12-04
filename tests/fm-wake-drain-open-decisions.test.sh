@@ -338,6 +338,46 @@ SH
   pass "a failed output consumer leaves the new-decision flag for the next drain"
 }
 
+test_first_decision_after_an_empty_main_drain_is_flagged_new() {
+  local dir state first out body
+  dir=$(make_case new-decision-empty-start)
+  state="$dir/state"
+  first="$dir/first.out"; out="$dir/second.out"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$first" || fail "main drain with no status file failed"
+  [ ! -s "$first" ] || fail "a main drain with no status file was not silent: $(cat "$first")"
+
+  printf 'needs-decision [key=first-call]: the first question of the session\n' > "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "main drain after the first decision failed"
+  body=$(new_block_body "$out")
+  case "$body" in *'mate [key=first-call] needs-decision: the first question of the session'*) ;; *) fail "the first decision after an empty main drain was not flagged new: $(cat "$out")" ;; esac
+  pass "a decision raised after a main drain that found no status file is flagged new"
+}
+
+test_identical_reopen_between_main_drains_stays_in_the_standing_list() {
+  local dir state out
+  dir=$(make_case new-decision-identical-reopen)
+  state="$dir/state"
+  out="$dir/drain.out"
+
+  printf 'working: quiet\n' > "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/baseline.out" || fail "baseline main drain failed"
+  printf 'needs-decision [key=api]: choose\n' >> "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/presented.out" || fail "presenting main drain failed"
+  grep -F 'NEW OPEN DECISIONS (' "$dir/presented.out" >/dev/null \
+    || fail "the decision was not presented as new: $(cat "$dir/presented.out")"
+
+  printf 'resolved [key=api]: answered\n' >> "$state/mate.status"
+  printf 'needs-decision [key=api]: choose\n' >> "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "main drain after the identical reopen failed"
+  if grep -F 'NEW OPEN DECISIONS (' "$out" >/dev/null; then
+    fail "an identical reopen between two main drains was flagged new: $(cat "$out")"
+  fi
+  grep -F 'mate [key=api] needs-decision: choose' "$out" >/dev/null \
+    || fail "an identical reopen dropped out of the standing OPEN DECISIONS list: $(cat "$out")"
+  pass "an identical reopen between two main drains is not flagged new and stays in the standing list"
+}
+
 test_buried_decision_still_surfaces
 test_over_long_decision_note_is_capped_with_a_marker
 test_explicit_resolution_closes_it
@@ -350,3 +390,5 @@ test_status_symlink_is_not_followed
 test_new_decision_is_flagged_once_on_the_next_main_drain
 test_branch_drain_cannot_consume_the_main_new_flag
 test_failed_output_does_not_record_the_new_decision_as_presented
+test_first_decision_after_an_empty_main_drain_is_flagged_new
+test_identical_reopen_between_main_drains_stays_in_the_standing_list

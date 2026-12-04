@@ -468,9 +468,13 @@ EOF
 # OPEN DECISIONS block, and the commit below records only what was shown after
 # the prepared output reached stdout, so a failed or closed read repeats the
 # block instead of losing it. A changed verb or note is a new decision again,
-# a resolved decision is pruned from the record, and the first main drain that
-# finds no record only baselines the decisions already open, so an upgrade
-# never replays the whole standing list as new. The supervision engine's drains
+# a resolved decision is pruned from the record, so a reopened key is new again
+# when a main drain observed its resolution before the reopen; a reopen with
+# identical verb and note between two main drains is not flagged again and
+# stays in the standing OPEN DECISIONS list. The first main drain that finds no
+# record, including one that finds no status file at all, only baselines the
+# decisions already open, so an upgrade never replays the whole standing list
+# as new. The supervision engine's drains
 # (branch actor) never read or write the record, so an engine turn can never
 # consume what main has not seen.
 OPEN_DECISIONS_PRESENTED_FILE="$STATE/.open-decisions-presented"
@@ -913,7 +917,13 @@ print_status_presentation() {  # [<deduped-raw-rows>]
       fully_presented=$(printf '%s\n' "$annotation_manifest" | awk -F '\t' '$2 == "direct" { sub(/\.status$/, "", $1); print $1 }') || rc=1
     fi
   fi
-  if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
+  if [ "$rc" -eq 0 ]; then
+    if [ -n "$snapshot" ]; then
+      print_status_sections "$snapshot" "$fully_presented" || rc=1
+    elif print_new_open_decisions_block ''; then
+      commit_open_decisions_presented || true
+    fi
+  fi
   fm_lock_release "$lock"
   return "$rc"
 }
