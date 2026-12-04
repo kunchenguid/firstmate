@@ -613,7 +613,7 @@ test_answer_words_are_opt_in() {
       touch "$home/config/hold-pr-settle" "$home/config/park-on-review" "$home/config/auto-land"
     fi
     for path in direct bare labelled blank free-text release; do
-      run_captain "$home" hold "sample-$path" --title "Choose the start state" \
+      run_captain "$home" hold "sample-$path" --title "Choose the start state" --class product-or-scope-expansion \
         --reason "A: Off until checks pass. B: On now." --repo sample >/dev/null \
         || fail "could not register $settings $path call"
       answer=A label=''
@@ -672,7 +672,7 @@ test_option_answers_keep_their_displayed_words() {
   touch "$home/config/hold-answer-words"
   for shape in A b 7 '(c)' 'D.' 'e)' 'A ' ' b'; do
     n=$((n + 1))
-    run_captain "$home" hold "sample-option-$n" --title "Choose the start state" \
+    run_captain "$home" hold "sample-option-$n" --title "Choose the start state" --class product-or-scope-expansion \
       --reason "Should the feature start enabled? A: Off until checks pass. B: On now." \
       --repo sample >/dev/null || fail "could not register option call $n"
     rc=0
@@ -2463,7 +2463,7 @@ SH
   run_captain "$home" verify "$id" >/dev/null \
     || fail "chat-answered calls did not satisfy the completion gate"
   touch "$home/config/hold-answer-words"
-  run_captain "$home" hold sample-chat-opt-in --title "Choose the start state" \
+  run_captain "$home" hold sample-chat-opt-in --title "Choose the start state" --class product-or-scope-expansion \
     --reason "A: Off until checks pass. B: On now." --repo sample >/dev/null \
     || fail "could not register the opt-in chat call"
   if env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
