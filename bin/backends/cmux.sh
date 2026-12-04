@@ -520,8 +520,8 @@ fm_backend_cmux_send_text_line() {  # <target> <text> [expected-label]
 # was observed on read-screen calls; whether a call WITHOUT --scrollback is strictly bounded to
 # the viewport is plausible but has not been live-verified. No herdr-style
 # small-N empty-result bug was found (finding #3); "fetch generous, trim
-# locally" is kept for parity with herdr and so a small caller bound never
-# depends on how read-screen clamps a small --lines value.
+# locally" is kept so a small caller bound never depends on how read-screen
+# clamps a small --lines value.
 fm_backend_cmux_capture() {  # <target> <lines> [expected-label]
   fm_backend_cmux_target_ready "$1" "${3:-}" || return 1
   local lines=${2:-200} fetch raw out

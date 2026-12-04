@@ -748,10 +748,14 @@ A missed native transition falls through to the composer verdict rather than rep
 
 ### Capture size
 
-`pane read --lines N` can return empty output when N is below the viewport height.
-The capture owner requests at least 200 lines from Herdr and trims locally to the caller's bound.
-This generous floor is required for the small bounded reads that remain: peek and watch tails, the rendered busy-footer read, and the shared steering-inbox pending-line read.
-The adapter's own composer reads are exempt because they read the visible viewport instead, which takes no line count (see [Claude composer proof](#claude-composer-proof)).
+The capture owner reads only the visible viewport (`pane read --source visible`, no line count) and trims locally to the caller's bound, so a bounded capture is at most one viewport tall.
+Every bounded read needs only the bottom of the screen: peek and watch tails, the rendered busy-footer read, the shared steering-inbox pending-line read, and launch-dialog reads.
+The adapter's own composer reads take the same viewport untrimmed (see [Claude composer proof](#claude-composer-proof)).
+
+Never use `--source recent` for a capture.
+On Herdr 0.9.5, a `recent` read above the viewport of an idle alternate-screen agent such as Claude Code scrolls the agent up with mouse-wheel events and back down.
+A pane resize mid-read abandons the scroll-back and leaves the agent stranded above its bottom.
+`recent` with a small `--lines N` below the viewport height could also return empty output on Herdr 0.7.1.
 
 ### Native idle state
 

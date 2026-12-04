@@ -3327,10 +3327,9 @@ fm_backend_herdr_capture() {  # <target> <lines>
   printf '%s' "$out" | tail -n "$lines"
 }
 
-# fm_backend_herdr_visible_capture: the visible viewport only. `--source
-# visible` is herdr's viewport-bounded read, so it needs none of the --lines
-# workaround above - the bound is the pane itself, and asking for a line count
-# is what triggers the empty-read bug.
+# fm_backend_herdr_visible_capture: the visible viewport only, untrimmed.
+# `--source visible` is herdr's viewport-bounded read and takes no line count -
+# the bound is the pane itself.
 fm_backend_herdr_visible_capture() {  # <target>
   fm_backend_herdr_target_observable "$1" || return 1
   fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source visible 2>/dev/null
@@ -3344,8 +3343,8 @@ fm_backend_herdr_visible_capture_ansi() {  # <target>
 # --- herdr composer capture and capability primitives -----------------------
 #
 # These functions are the ONLY herdr-specific composer knowledge left: the
-# ANSI viewport capture (`--source visible`, which needs no line count and so
-# no small-N workaround), the native `agent get` identity probe, and the
+# ANSI viewport capture (`--source visible`, which needs no line count), the
+# native `agent get` identity probe, and the
 # capability descriptor. Every shape - the bordered
 # box, the bare agent-glyph row, opencode's left-bar, and pi's
 # identity-gated separated pair (which this adapter pioneered) - now lives in
@@ -3383,8 +3382,8 @@ fm_backend_herdr_composer_identity() {  # <target> -> "<agent>\t<status>"
 # composer as empty while it actually holds typed text. That blindness broke
 # fm-control exit (the typed /exit was judged unsent and cleared) and would
 # equally defeat this state read's pre-submit concat guard. The composer is
-# by definition inside the viewport, and `--source visible` needs none of the
-# small-N --lines workaround.
+# by definition inside the viewport, and `--source visible` takes no line
+# count.
 fm_backend_herdr_composer_state() {  # <target> -> empty|pending|pending-unproven|unknown
   local target=$1 cap caps verdict identity
   fm_backend_herdr_parse_target "$target" || { printf 'unknown'; return 0; }
