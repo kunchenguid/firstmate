@@ -80,6 +80,27 @@ The portable regression asserts both directions of that case: a host-shaped pid 
 
 Run on the host under Claude Code 2.1.252 with the same two markers set, the same probe reports `claude`, `comm claude`, and Claude's Stop-owned protocol, so the correction does not trade one misidentification for its inverse.
 
+### Ancestry reach across the Codex SessionStart hook
+
+Codex publishes no marker, so its session start digest identifies Codex only if the ancestry walk reaches the native `codex` process from where the hook runs.
+Verified on 2026-11-04 with codex-cli 0.166.0 on Linux 6.12.113 (arm64), through the installed `codex app-server` against a loopback model fixture with an isolated `CODEX_HOME`, `HOME`, and lab checkout:
+
+```sh
+bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+The tracked SessionStart wrapper ran as `codex app-server` -> `bash -lc` -> `fm-codex-stop-park.sh` -> `fm-sessionstart-run.sh` -> `fm-session-start.sh` -> `timeout` -> `bash -c` -> `fm-session-start.sh` -> `fm-session-start.sh`, which puts the digest's harness probe nine parents below the native process, the wake drain's probe eleven, and the guard's probe thirteen.
+With an eight-process walk the digest model context read `SUPERVISION OPERATING INSTRUCTIONS - primary harness: unknown`; with the current walk the same run reads:
+
+```text
+ok - codex codex-cli 0.166.0: the SessionStart hook digest detects the installed Codex and renders its protocol
+```
+
+`tests/fm-harness-precedence.test.sh` pins the measured reach portably at depths 1, 7, 9, and 15, with and without a retained `CLAUDECODE`, plus the bound one process beyond it, and `tests/fm-session-start.test.sh` runs the tracked hook command under a renamed `codex` process.
+That run proves the extended reach live for Codex only.
+Claude 2.1.316 and Pi 1.4.0 were installed on the same host, but no live guard exercised their session-open paths under the extended reach, so their live behavior under it is unverified; each publishes a marker, so ancestry is not their only evidence.
+tmux was not installed, so `tests/fm-harness-liveness-drift-live-e2e.test.sh` gate-skipped and refreshed no per-harness process-name evidence here.
+
 ### Real harness process names behind the walk
 
 The detection half of the opt-in drift guard asks the ancestry walk what it makes of each INSTALLED harness's real running process:
@@ -665,13 +686,35 @@ The real pane renders this inside a bordered box, omitted here for readability; 
 That capture demonstrated why each signature function matches the FULL captured tail rather than the Grok/Rovo/AGY busy-footer convention of the last 12 non-blank lines: a bordered dialog box renders many short lines of pure border and padding (`│  ...  │`) that are NOT whitespace-only, so the 12-line reduction pushed this exact heading text out of the window and silently defeated the match on the first attempt.
 None of these three runs ever answered its dialog (Escape only, never Enter), so no credential store was written to and no model tokens were spent.
 
+Pi's separate credential-less initial-prompt rejection is classified as `unknown launch-auth` only while the record is still the untouched `fm-spawn` seed.
+The signature requires both Pi's credential error (`Error: No API key found for ...` or `Authentication failed for ...`) and its `/login` guidance, so an error rendered during a real turn does not change the semantic hook verdict.
+The portable regression covers both `pi` and `pi-signed`; the live guard submits only an offline, credential-less local-provider prompt and checks that no session is recorded.
+
+Verified 2026-11-27 on Pi 1.6.0:
+
+```text
+ok - pi 1.6.0: a real rejected first prompt never records a session or reads busy
+# pi-signed not installed - launch-auth signature not checked
+```
+
 ## Worker account pin sign-in check
 
-`bin/fm-worker-account-lib.sh` decides whether a pinned account is signed in from vendor output: the exit status of `claude auth status`, the JSON of `pi auth check`, and the provider column of `pi --list-models`.
+`bin/fm-worker-account-lib.sh` decides whether a pinned or declared account is signed in from vendor output: the exit status of `claude auth status` and `codex login status`, the JSON of `pi auth check`, and the provider column of `pi --list-models`.
 `tests/fm-worker-account-live-e2e.test.sh` asks the real installed runners about synthetic roots that need no login and no network, under a throwaway `HOME`.
-A Claude root whose `settings.json` names an `apiKeyHelper` reports `loggedIn: true`, a Pi root holding a stored API key reports `ready`, and a provider registered by an extension in the Pi root's `extensions/` answers `pi auth check` with `not_ready`/`provider_not_found` while `pi --list-models` lists it.
+A Claude root whose `settings.json` names an `apiKeyHelper` reports `loggedIn: true`, a Codex home holding a key stored by `codex login --with-api-key` reports `Logged in using an API key`, a Pi root holding a stored API key reports `ready`, and a provider registered by an extension in the Pi root's `extensions/` answers `pi auth check` with `not_ready`/`provider_not_found` while `pi --list-models` lists it.
 Each refusal is paired with the divergence it depends on: the same runner, given `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or the extension's key variable, answers signed in for the empty root, so the refusal proves the check's cleared environment.
 Replacing `env -i` with `env` in the check makes the guard fail on the Claude refusal.
+`codex login status` reads only the selected `CODEX_HOME`: an empty home with `CODEX_API_KEY` in the environment still reports `Not logged in`, so the Codex refusal holds with or without the cleared environment, and the guard prints a note if a later Codex starts honoring that variable.
+
+Verified 2026-11-13 for Codex on codex-cli 0.163.0 on macOS, alongside Claude Code 2.1.325 and pi 1.0.0; pi-signed was not installed.
+
+```
+ok - claude 2.1.325 (Claude Code): the pin check accepts a signed-in root and refuses an empty one despite an ambient API key
+ok - codex-cli 0.163.0: the account check accepts a signed-in CODEX_HOME and refuses an empty one despite an ambient API key
+ok - pi 1.0.0: the pin check reads auth check and the model listing, and refuses what only an ambient credential signs in
+skip-runner: pi-signed is not installed, so its pin check was not exercised
+# worker account live guard checked: claude codex pi
+```
 
 Verified 2026-09-22 on Claude Code 2.1.278 and pi 0.86.1 on Linux; pi-signed was not installed.
 
@@ -686,7 +729,7 @@ skip-runner: pi-signed is not installed, so its pin check was not exercised
 # worker account live guard checked: claude pi
 ```
 
-The guard submits no prompt and spends no tokens, so it runs by default wherever a runner is installed; rerun it after every Claude or Pi upgrade.
+The guard submits no prompt and spends no tokens, so it runs by default wherever a runner is installed; rerun it after every Claude, Codex, or Pi upgrade.
 
 ## Claude worker tool exclusions
 
@@ -825,10 +868,28 @@ $ ls "$TURNEND"
 <turn-end file present>
 ```
 
-`tests/fm-codex-hook-layer-live-e2e.test.sh` checks current flag acceptance; it does not repeat the composer and notification probe above.
-It captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
-It does not claim that a managed policy cannot re-enable hooks after launch.
+`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
+It does not repeat the notification probe or claim that a managed policy cannot re-enable hooks after launch.
 The portable half, `tests/fm-spawn-dispatch-profile.test.sh`, pins the requested hook-disablement flag for crewmates and its omission for secondmates, which run primary sessions on this repository's own project hooks.
+
+### Hook review and browser composer classification
+
+Verified 2026-12-01 UTC on macOS arm64 with codex-cli 0.172.0 and tmux 3.8.
+The live guard captures ANSI from an isolated Codex pane and replays it through the shared styled cursorless classifier used by Herdr.
+It visits the startup picker, hook browser and event review with a disposable hook config, without selecting any consent option or submitting a prompt.
+
+```sh
+bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+```text
+ok - codex codex-cli 0.172.0: real picker classifies as unknown (Codex hook review picker)
+ok - codex codex-cli 0.172.0: real browser classifies as unknown (Codex hook browser)
+ok - codex codex-cli 0.172.0: real event classifies as unknown (Codex hook browser)
+```
+
+`tests/fm-composer-lib.test.sh` covers the captured rows, ordinary composers, and the case where a draft may remain behind the overlay.
+`tests/fm-control-relaunch.test.sh` verifies the operator-facing refusal and absence of terminal input through a simulated Herdr endpoint, not a live Herdr lifecycle action.
 
 ### Stop response parsing
 
@@ -1049,9 +1110,9 @@ CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude -n <name> herdr: unknown
 claude -n <name>                                            tmux:  empty (typed text: pending)
 ```
 
-The classifier now accepts a bare agent-glyph row sandwiched between a width-proven titled top rule and its solid closing rule (`_fm_composer_titled_rule_row` and `_fm_composer_bare_rule_sandwich` in `bin/fm-composer-lib.sh`, issues #5601 and #5558).
+The classifier accepts a bare agent-glyph row beneath a width-proven titled top rule when the intervening rows to its solid closing rule form a contiguous, non-blank, edge-free wrap region bounded by `FM_COMPOSER_PI_MAX_LINES` (`_fm_composer_titled_rule_row` and `_fm_composer_bare_rule_sandwich` in `bin/fm-composer-lib.sh`, issues #5601 and #5558).
 After the fix the named Herdr pane read `empty`, and the daemon's real injection path wrote the operational record, typed the doorbell, sent Enter, and confirmed the submit on that pane.
-`test_matrix_claude_named_session_titled_rule` in `tests/fm-composer-lib.test.sh` pins idle, ghost-suggestion, typed, and extraction cases on every capability profile, the unnamed ghost case, and the Pi blank-row non-regression.
+`test_matrix_claude_named_session_titled_rule` in `tests/fm-composer-lib.test.sh` pins idle, ghost-suggestion, typed, extraction, and wrapped typed-line cases on every capability profile, the unnamed ghost case, and the Pi blank-row non-regression; blank and overlong regions remain unknown.
 The composer-matrix guard's `claude-named` arm requires the cursorless read of a real named Claude pane to be exactly `empty`:
 
 ```sh
@@ -1217,7 +1278,8 @@ Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-30
 =120000,ARo=600000;
 ```
 
-Pi's bash tool runs a command with no time limit unless the call passes `timeout`, so the brief asks for at most 2700 seconds, which stays under the watcher's 3600-second busy-turn bound.
+Pi's native bash tool has no default timeout, so the worker brief asks for at most 2700 seconds, which stays under the watcher's 3600-second busy-turn bound.
+For sessions loading Firstmate's primary extension, see the [opt-in Bash timeout cap](../configuration.md#pi-bash-timeout-cap).
 Codex yields a still-running command back to the model, and one empty `write_stdin` poll then waits up to 300000 ms.
 Claude Code's Bash tool defaults to 120000 ms and accepts at most 600000 ms; `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` override those two values.
 
@@ -2539,6 +2601,58 @@ ok - real rex: relaunch reclaim opens a tab in the exact session, and a gone ses
 ok - real rex: no state-changing call left the test sessions and every other session is byte-identical
 ```
 
+Launcher session resolution was re-verified on 2026-11-28 on macOS 26.2 against a private server (the [`tests/rex-test-safety.sh`](../../tests/rex-test-safety.sh) contract), using the CLI the Rex 0.1.0 server bundle (build 1758) ships:
+
+```text
+$ rex version
+rex 0.0.1793645657-gd018d2
+commit: d018d2de8cc31281265906a4648ec9cae8d2f4c5
+built: 2026-11-02T18:54:17Z
+api: revision 10 (supports 0 to 10)
+$ rex --autostart=false -S <private> api call -s <block id> session.view
+Error: session target "block:<uuid>" not found: "block:<uuid>" is a block ID, not a session
+$ rex --autostart=false -S <private> api call -s <session id> session.view | jq -c '[.session_id, [.windows[].layers[].blocks[].block_id]]'
+["session:<uuid>",["block:<uuid>"]]
+$ env | grep -E '^(TERM_PROGRAM|REX_)'   # typed into that private server's block
+TERM_PROGRAM=rex
+TERM_PROGRAM_VERSION=0.0.1793645657-gd018d2
+REX_SESSION=session:<uuid>
+REX_BIN_DIR=<server bundle>/Contents/MacOS
+REX_BLOCK=block:<uuid>
+REX_SERVER=unix://<private>/rex.sock
+```
+
+The block-target call exits 3, so the launcher session is resolved from `REX_SESSION` or a walk of `ls --json`, each confirmed against a session view (`docs/rex-backend.md` "Task shape and metadata"); `tests/fm-backend-rex-smoke.test.sh` exercises both paths and the refusal on that build:
+
+```text
+ok - real rex: supervisor target resolves from the launcher block
+ok - real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses
+ok - real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused
+```
+
+The same resolution was re-verified on 2026-11-28 against Rex build 2181, after Rex auto-updated, again on a private server.
+That build accepts a block ID as a `session.view` target again and does not export `REX_SESSION`, so the launcher session resolves through the `ls --json` walk, and the block-target fallback (reached only when `ls --json` cannot be read) resolves and is still confirmed against the session view:
+
+```text
+$ rex version
+rex 0.1.0-preview.25
+commit: b070aae645f5cbfac65d65d031a8b712b2ebca36
+built: 2026-11-25T21:59:11Z
+api: revision 24 (supports 0 to 24)
+$ rex --autostart=false -S <private> api call -s <block id> session.view | jq -r .session_id
+session:<uuid>
+$ env | grep -E '^(TERM_PROGRAM|REX_)'   # typed into that private server's block
+REX_BIN_DIR=<server bundle>/Contents/MacOS
+REX_BLOCK=block:<uuid>
+REX_SERVER=unix://<private>/rex.sock
+TERM_PROGRAM_VERSION=0.1.0-preview.25
+TERM_PROGRAM=rex
+$ bash tests/fm-backend-rex-smoke.test.sh
+ok - real rex: supervisor target resolves from the launcher block
+ok - real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses
+ok - real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused
+```
+
 The away launcher's Rex end-to-end case in `tests/fm-afk-launch.test.sh` printed:
 
 ```text
@@ -3141,6 +3255,30 @@ Refresh this harness-dependent proof before accepting a cursor upgrade:
 FM_HARNESS_LIVENESS_DRIFT=1 bin/fm-test-run.sh tests/fm-harness-liveness-drift-live-e2e.test.sh
 ```
 
+## Explicit PR-follow outcome display
+
+Verified on 2026-11-21 with Pi 1.5.2 and Claude Code 2.1.330 on Linux.
+[Explicit PR follows](../configuration.md#explicit-pr-follows-configpr-follow) owns the opt-in setup and supported presentation boundary.
+The guard opens real terminal sessions and substitutes only forge reads.
+It submits no prompt and changes no real PR.
+Each taskless merge, closure, and failing check on a new commit produces one URL-bearing transcript line.
+The guard also checks that no primary model turn or supervision wake starts.
+Pi's native skill discovery verifies that no follow trigger enters the unconditional skill index.
+`tests/fm-session-start.test.sh` checks that the flag adds only one guidance line and removing it restores the original digest bytes.
+
+```sh
+bash bin/fm-test-run.sh tests/fm-pr-follow-live-e2e.test.sh
+```
+
+```text
+ok - pi 1.5.2: three taskless forge changes produced three visible lines, no primary turn or wake
+skip: pi-signed is not installed for the live PR-follow proof
+ok - claude 2.1.330 (Claude Code): three taskless forge changes produced three visible lines, no primary turn or wake
+```
+
+Pi-signed was not separately exercised in this run.
+Other primaries are outside this feature's supported presentation boundary, rather than silently using model-mediated notification.
+
 ## Pi supervision branch
 
 The supervision-branch extension (`.pi/extensions/fm-branch-supervision.ts`, [docs/pi-supervision-branch.md](../pi-supervision-branch.md)) builds its second session through the Pi SDK surface: `createAgentSession` (including its `model`, `modelRuntime`, and `thinkingLevel` options), `DefaultResourceLoader` with `extensionFactories`, `SessionManager`, `createBashToolDefinition` with a `spawnHook`, `sendCustomMessage` for routine notes, `appendEntry` and `registerEntryRenderer` for captain outcomes, the `before_provider_request` hook, the command context's model registry for picker candidates, a fresh `ModelRuntime` for isolated-branch resolution, and Pi's own `getSupportedThinkingLevels`/`clampThinkingLevel` plus its `getThinkingLevel` and `thinking_level_select` extension surface for effort.
@@ -3686,6 +3824,51 @@ The native TUI fired project SessionStart and asynchronous Stop hooks, and `code
 [Supervision verification](supervision.md#codex-native-model-free-park-2026-10-19) records the commands, ten-minute provider-call comparison, real check delivery, input interrupt, park-death recovery and native-exit cleanup.
 This verifies the primary-session park, not a worker busy-state classifier or a Codex dialog-mirror writer.
 
+The [minimum-version policy](../configuration.md#codex-native-stop-park-configcodex-stop-park) admits releases beyond those exercised live.
+On 2026-11-05, the following focused checks passed on Linux with installed `codex-cli 0.166.0`:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-codex-stop-park.test.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+Selected exact output:
+
+```text
+ok - the park admits numeric releases >=0.163.0 and fails closed on other version output
+codex-cli 0.166.0: Stop parser checked 12 isolated cases with clean wrapper JSON and bounded continuation
+FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 duration_ms=46017
+```
+
+The portable park suite exercises registration and capability through a compiled harness ancestor, including below-minimum, intermediate, patch, future-major, malformed, prerelease, and failed-probe cases.
+It also re-registers a session resumed under a replacement Codex process and refuses that re-registration for a live foreign lock owner, an unsupported release, a latched fallback, a non-TUI session, another session's Stop, and a lock taken elsewhere.
+A resumed registration holds the lock's acquisition claim, so a session that takes the lock meanwhile keeps its own registration, and a claim held beyond the bounded wait leaves the resumed session unregistered on the foreground checkpoint.
+With the real checkpoint, park, arm, watcher and drain, it writes a worker `needs-decision` after a bounded foreground checkpoint has expired and while no watcher runs, and requires the resumed session's first park to queue it durably, re-enter the owning session exactly once, present it once as an open captain decision, and then re-arm quietly.
+The real installed CLI guard checks hook flags and native Stop response parsing in isolated app-server fixtures.
+The CLI emitted a nonfatal stale arg0 cleanup warning (`Cross-device link`) during the guard.
+
+On 2026-12-02, on Linux x86_64, the guard's resumed-session park case passed with installed `codex-cli 0.172.0` and with the managed app-server release `codex-cli 0.173.0` first on `PATH`:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+PATH="$HOME/.codex/packages/app-server-daemon/releases/0.173.0-x86_64-unknown-linux-musl/bin:$PATH" \
+  bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+Selected exact output:
+
+```text
+ok - codex codex-cli 0.172.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=123513
+ok - codex codex-cli 0.173.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=121342
+```
+
+The case parks a native session, replaces its app-server process as an upgrade or restart does, and resumes the thread in the new process with the tracked SessionStart and Stop hooks.
+The resumed session start only nudges, the nudged digest retakes the lock under the new process, and the park re-registers there after reporting the dead owner once.
+A worker `needs-decision` written while the replaced process is down reaches the session exactly once through `codex queue`, and the drain presents it once as an actionable wake before the park re-arms.
+The re-registered park then polls for 15 seconds with no model request while the watcher beacon advances, and one registered check reaches the session exactly once through `codex queue`.
+It drives the app-server protocol the TUI uses, with a loopback model that runs only the commands the protocol asks for; it does not drive the interactive TUI itself.
+
 ## hc
 
 Measured on 2026-10-29 with `hc 0.1.13` on macOS (Darwin 27.0.0, `/bin/bash` 3.2.57), against private cores only: a unique `HC_SESSION`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` under a short `/tmp/fmhc.*` directory, and `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` unset.
@@ -3698,6 +3881,7 @@ The default socket path under the scratchpad temp directory exceeded the 103-byt
 | `HC_SESSION=<private>` with an inherited `HC_TERMINAL_SOCKET` naming another core | `hc ls` listed only the private core's terminals. |
 | `HC_SOCKET=<core a socket> HC_SESSION=<core b> hc ls` (hc 0.1.14, 2026-10-30) | Listed core a's terminals: an exported `HC_SOCKET` wins over `HC_SESSION`. With `env -u HC_SOCKET` it listed core b's, so `fm_backend_hc_cli` drops `HC_SOCKET`. |
 | `hc run --bg --json --no-parent --outlive-parent --no-notify --cwd /tmp --label firstmate.task=x` with no argv | Started the user's login shell; printed `{"address":"t2","agent":"zsh",...}`. |
+| `hc run ... --cwd <project> ... <cygpath -w /usr/bin/bash> -l` on native Windows (hc 0.1.22, 2026-11-30, `uname -s` `MINGW64_NT-10.0-26300`, Git for Windows 2.56.1.windows.1) | Read with `hc get <terminal>` on three already-running terminals, starting or stopping nothing. A local build of this adapter created them with the same trailing program arguments, plus `--name` and `--parent`; this was not observed through the repository's smoke suite. `argv` was `["C:\\Program Files\\Git\\usr\\bin\\bash.exe","-l"]` on all three: hc passed the trailing `-l` to the program and started the Windows path as the terminal program. `cwd` was the `--cwd` project directory on all three, and an inspected first prompt showed that directory, so the login shell stayed there. `foreground.cwd` later followed each shell into the directory it moved to. |
 | `hc get <missing>` | Exit 3, `{"error":{"kind":"not_found",...}}` on stderr. |
 | `hc kill <t>` on a live shell | Exit 0; `hc get` then reports `state: finished`, `reason: killed`. |
 | `hc rm <t>` after kill | Exit 0; `hc get` then exits 3. |

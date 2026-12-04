@@ -5,7 +5,8 @@
 # the ones a wrong guess would make dangerous:
 #   1. agy publishes no harness-identity marker of its own (a live 1.2.0 TUI
 #      carries no AGY_* variable; AGENT=1 there is inherited launcher state),
-#      so detection is ancestry alone on the anchored process name `agy`.
+#      so detection is ancestry alone on the anchored process names `agy` and
+#      `antigravity`.
 #   2. The anchored match must never claim unrelated commands containing the
 #      fragment, and a structural agy ancestor now outranks a retained or
 #      inherited CLAUDECODE - tests/fm-harness-precedence.test.sh owns the
@@ -29,7 +30,7 @@
 #   7. Herdr's registry already tracks agy, and exit detection proves the
 #      agent at process level before trusting any registration (the shared
 #      post-#4115 contract in bin/backends/herdr.sh): a registered status plus
-#      a process view naming agy is live and refuses replacement, a registered
+#      a process view naming agy or antigravity is live and refuses replacement, a registered
 #      status over a proven shell-only pane is the explicit stale-agent state,
 #      and nothing short of that shared proof flips an agy pane to agent-free.
 set -u
@@ -91,6 +92,24 @@ SH
   [ "$out" = agy ] \
     || fail "a natively-named agy command must be detected by ancestry, got '$out'"
   pass "fm-harness.sh: ancestry detects a natively-named agy command"
+}
+
+test_agy_ancestry_detects_the_antigravity_command_name() {
+  local fakebin out
+  fakebin=$(fm_fakebin "$TMP_ROOT/anc-antigravity")
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"comm="*) printf '%s\n' '/opt/homebrew/Caskroom/antigravity-cli/1.5.20/antigravity'; exit 0 ;;
+  *"args="*) printf '%s\n' 'antigravity --prompt-interactive hello'; exit 0 ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/ps"
+  out=$(PATH="$fakebin:$PATH" "$HARNESS")
+  [ "$out" = agy ] \
+    || fail "a natively-named antigravity command must be detected as agy, got '$out'"
+  pass "fm-harness.sh: ancestry detects the antigravity command name"
 }
 
 test_agy_ancestry_rejects_unrelated_mentions() {
@@ -208,6 +227,12 @@ test_agy_tmux_names_the_native_binary_an_agent() {
   fm_backend_source tmux || fail "fm_backend_source tmux failed"
   got=$(fm_agent_process_classify_name agy)
   [ "$got" = agent ] || fail "tmux liveness must read the agy binary as an agent, got '$got'"
+  got=$(fm_agent_process_classify_name antigravity)
+  [ "$got" = agent ] || fail "tmux liveness must read the antigravity binary as an agent, got '$got'"
+  fm_harness_process_matches antigravity '' \
+    || fail "session-lock liveness must accept the antigravity binary"
+  ! fm_harness_process_matches antigravity-helper '' \
+    || fail "session-lock liveness must reject antigravity fragments"
   got=$(fm_agent_process_classify_name magyk)
   [ "$got" = other ] || fail "tmux liveness must not read magyk as an agent, got '$got'"
   got=$(fm_agent_process_classify_name bash)
@@ -915,6 +940,7 @@ test_agy_spawn_arms_no_busy_wiring() {
 }
 
 test_agy_ancestry_detects_the_native_command_name
+test_agy_ancestry_detects_the_antigravity_command_name
 test_agy_ancestry_rejects_unrelated_mentions
 test_agy_claims_no_inherited_launcher_marker
 test_agy_control_mechanics_are_the_verified_ones
