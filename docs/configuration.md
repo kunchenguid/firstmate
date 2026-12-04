@@ -836,6 +836,16 @@ With it present, ship and scout briefs gain the `# Waiting` section and the fore
 With the file absent, generated briefs omit the waiting section and the no-poll inbox line, the drive text backgrounds the call, recovery sends during an open decision, and a fire-and-forget steer is not owed a retry ring.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Local-only rebase landing (config/local-rebase-landing)
+
+The optional local, gitignored `config/local-rebase-landing` presence flag opts this home into landing a `local-only` lane that was rebased after its done head was recorded.
+It is off by default: with the file absent, the first accepted done head never moves, `bin/fm-merge-local.sh` lands only that exact commit, and a rebased branch refuses as diverged.
+With it present, a worker's later ready report replaces the recorded head when the new head is the same change rebased onto a newer default branch: the ship branch points at the new head, the old fork point is a strict ancestor of the new one, and both changes have the same stable patch id.
+A different change, an extra or amended commit on the same base, a head the ship branch does not point at, or an empty change still refuses.
+Landing also accepts the branch tip, without a fresh report, when the recorded head's change three-way merged onto the current default branch (Git 2.38 or newer) has exactly the tip's tree, the tip is a linear fast-forward of the default branch, and the change is not already on it; a conflict, a missing recorded commit, merge commits above the default branch, or a differing tree refuses.
+With the flag set, new local-only briefs also tell the worker to report done again after a rebase.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Steering-inbox busy time bound (config/task-inbox-busy-bound)
 
 Create the optional local, gitignored regular file `config/task-inbox-busy-bound` to defer stuck-busy alerts until `FM_BUSY_TURN_MAX_SECS` (default 3600 seconds).

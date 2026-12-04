@@ -12,9 +12,10 @@
 # contract.
 # For local-only tasks, the first accepted done head is latched as exactly one
 # local_done_head= full commit id in the live task metadata. Observing done again
-# moves that identity only to the same change rebased onto a newer default
-# branch, at the head the ship branch points at (fm_dod_local_done_head_rebased).
-# Any other revised work needs a new task/approval record.
+# never changes that identity, except that with config/local-rebase-landing it
+# moves to the same change rebased onto a newer default branch, at the head the
+# ship branch points at (fm_dod_local_done_head_rebased). Any other revised work
+# needs a new task/approval record.
 # The optional third argument is the task's full ship-branch name (a project's
 # registered prefix may replace the legacy `fm/` one); it defaults to `fm/<task-id>`
 # and is the immutable task branch rendered in every delivery contract.
@@ -574,7 +575,7 @@ EOF
 
 fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
   local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
-  local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+  local branch=${3:-fm/$id} rebase_note='' pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
   fm_forge_valid_for_mode "$forge" "$mode" fm_dod_block || return 1
   fm_base_branch_valid "$base" "$mode" "$forge" fm_dod_block || return 1
   fm_pr_text_valid "$pr" "$mode" "$forge" fm_dod_block || return 1
@@ -700,6 +701,10 @@ Do NOT run /no-mistakes. The configured merge authority decides whether to merge
 EOF
       ;;
     local-only:*)
+      rebase_note=
+      if fm_dod_local_rebase_landing_enabled; then
+        rebase_note="After a rebase, report \`done\` again; the new head replaces the one you reported only when it carries the same change."$'\n'
+      fi
       cat <<EOF
 # Definition of done
 Delivery contract: mode=local-only
@@ -708,8 +713,7 @@ This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch \`$branch\`. Do NOT push, do NOT open a PR, do NOT merge.
 A \`done:\` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.
 Keep your branch a clean fast-forward onto the current default branch - if \`main\` has advanced, rebase onto it so the eventual merge stays a fast-forward.
-After a rebase, report \`done\` again; the new head replaces the one you reported only when it carries the same change.
-When it is implemented and committed, append \`done [at=<epoch>]: ready in branch $branch\` to the status file and stop.
+${rebase_note}When it is implemented and committed, append \`done [at=<epoch>]: ready in branch $branch\` to the status file and stop.
 The configured merge authority approves the ready branch, then firstmate merges it into local \`main\` through the guarded fast-forward path.
 EOF
       ;;
@@ -911,6 +915,13 @@ fm_dod_local_done_head() {  # <meta>
   case ${#value} in 40|64) printf '%s\n' "$value" ;; *) return 1 ;; esac
 }
 
+# 0 when config/local-rebase-landing (docs/configuration.md) opts this home into
+# recording and landing a local-only lane's rebase of the same change. Off by
+# default: without it a latched head never moves and landing is by commit name.
+fm_dod_local_rebase_landing_enabled() {  # [<state>]
+  [ -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-${1:+$(dirname "$1")}}/config}/local-rebase-landing" ]
+}
+
 # The project's default branch: origin/HEAD's target, else a local main or master.
 fm_dod_project_default_branch() {  # <project>
   local ref branch
@@ -963,7 +974,8 @@ fm_dod_local_done_head_rebased() {  # <meta> <id> <old> <new>
 # meta lock is taken; one already holding the live meta lock passes meta-locked
 # and retains its locks.
 # A head that differs from the latched one replaces it only when
-# fm_dod_local_done_head_rebased accepts it; otherwise the latch stands.
+# config/local-rebase-landing is set and fm_dod_local_done_head_rebased accepts
+# it; otherwise the latch stands.
 fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [control-locked|meta-locked]
   local state=$1 id=$2 meta=$3 sha=$4 captured=$5 script_dir live control='' lock='' tmp='' pinned
   script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -995,6 +1007,7 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [con
   if grep -q '^local_done_head=' "$live"; then
     pinned=$(fm_dod_local_done_head "$live") || return 1
     [ "$pinned" != "$sha" ] || return 0
+    fm_dod_local_rebase_landing_enabled "$state" || return 1
     fm_dod_local_done_head_rebased "$live" "$id" "$pinned" "$sha" || return 1
     tmp=$(mktemp "$state/.local-done-$id.XXXXXX") || return 1
     awk -F= -v sha="$sha" '$1 == "local_done_head" { print "local_done_head=" sha; next } { print }' \
@@ -1271,7 +1284,11 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     if [ "$mode" = local-only ] && [ -n "$meta" ]; then
       if [ -z "$state" ] || [ -z "$id" ] \
         || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}"; then
-        printf '%s\n' "local-only done head could not be recorded, or differs from the recorded head by more than a rebase of the same change onto a newer default branch at the ship branch head; revised work requires a new task/approval record"
+        if fm_dod_local_rebase_landing_enabled "$state"; then
+          printf '%s\n' "local-only done head could not be recorded, or differs from the recorded head by more than a rebase of the same change onto a newer default branch at the ship branch head; revised work requires a new task/approval record"
+        else
+          printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; revised work requires a new task/approval record"
+        fi
         return 1
       fi
     fi

@@ -19,6 +19,8 @@ make_case() {
   HOME_DIR="$CASE/home"
   META="$HOME_DIR/state/local-task.meta"
   mkdir -p "$HOME_DIR/state" "$HOME_DIR/data" "$HOME_DIR/config" "$HOME_DIR/bin"
+  # Rebase landing is opt-in; the switch-off tests remove this flag.
+  : > "$HOME_DIR/config/local-rebase-landing"
   printf '#!/bin/sh\nexit 0\n' > "$HOME_DIR/bin/fm-guard.sh"
   chmod +x "$HOME_DIR/bin/fm-guard.sh"
   fm_git_worktree "$PROJ" "$WT" fm/local-task
@@ -451,6 +453,23 @@ test_stale_commit_name_lands_rebased_branch() {
   pass 'a rebase of the recorded head onto a moved main lands under its new commit name'
 }
 
+# Switch off (the default): a rebased branch neither re-records its head nor
+# lands by content; it refuses exactly as before the opt-in.
+test_rebase_landing_is_off_without_the_switch() {
+  local out
+  make_case rebase-off
+  rm -f "$HOME_DIR/config/local-rebase-landing"
+  record_done || fail 'switch-off fixture done was not accepted'
+  advance_main
+  git -C "$WT" -c advice.skippedCherryPicks=false rebase -q main
+  [ "$(git -C "$WT" rev-parse HEAD)" != "$X" ] || fail 'rebase kept the recorded commit name'
+  out=$(land 2>&1) && fail "a rebased branch landed without config/local-rebase-landing: $out"
+  assert_contains "$out" 'differs from the recorded local done head' 'without the switch a rebased branch still refuses by commit name'
+  record_done >/dev/null 2>&1 && fail 'a rebased head replaced the record without config/local-rebase-landing'
+  [ "$(fm_dod_local_done_head "$META")" = "$X" ] || fail 'the record moved without the switch'
+  pass 'without config/local-rebase-landing a rebased head neither re-records nor lands'
+}
+
 test_content_equal_branch_lands() {
   make_case content-equal
   record_done || fail 'content-equal fixture done was not accepted'
@@ -560,7 +579,7 @@ fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_d
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
   test_control_locked_done_recording_takes_metadata_lock \
   test_rebased_same_change_replaces_recorded_head test_rebased_revision_or_unbranched_head_refuses \
-  test_stale_commit_name_lands_rebased_branch test_content_equal_branch_lands \
+  test_stale_commit_name_lands_rebased_branch test_rebase_landing_is_off_without_the_switch test_content_equal_branch_lands \
   test_differing_tree_refuses_after_main_moves test_conflicting_change_refuses_after_main_moves \
   test_uncommitted_work_refuses_after_main_moves test_already_landed_content_not_landed_twice \
   test_merge_history_refuses_after_main_moves test_missing_recorded_commit_refuses

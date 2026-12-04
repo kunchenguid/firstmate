@@ -5,9 +5,9 @@
 # fm_dod_pin_local_done_head owns when a later report may move it. Missing or
 # malformed heads refuse. Legacy tasks with no head must report readiness again
 # before approval.
-# While the default branch is still an ancestor of the recorded head, only that
-# exact commit lands and the recorded ship branch must still point at it.
-# Once the default branch has moved past the point the recorded head can
+# The recorded ship branch must still point at that exact commit, and only that
+# exact commit lands. With config/local-rebase-landing set, once the default
+# branch has moved past the point the recorded head can
 # fast-forward, the approval is held by content instead of by commit name: the
 # recorded head's change is three-way merged onto the current default branch
 # with git merge-tree (Git 2.38 or newer), and the ship branch's current tip
@@ -23,10 +23,11 @@
 # rule #1 "never run state-changing git in projects/", and it is narrow: it only
 # runs for mode=local-only tasks, only after the captain approves (or yolo=on
 # auto-approves), and only as a clean fast-forward. A diverged branch needs a
-# rebase onto the default branch before landing. A fresh ready report may then
-# re-record the head when it is the same change on a newer default branch
-# (bin/fm-dod-lib.sh); without it, the content check above lands a rebase whose
-# tree matches. Revised work needs a new task/approval record. See AGENTS.md prime directives,
+# rebase onto the default branch before landing. With config/local-rebase-landing,
+# a fresh ready report may then re-record the head when it is the same change on
+# a newer default branch (bin/fm-dod-lib.sh), and without it the content check
+# above lands a rebase whose tree matches. Revised work needs a new task/approval
+# record. See AGENTS.md prime directives,
 # project management, and task lifecycle.
 # The task's existing per-task control lock serializes the captain-hold check
 # through that fast-forward. A still-held or unreadable row refuses before the
@@ -141,10 +142,19 @@ project_git_dir=$(git -C "$PROJ" rev-parse --absolute-git-dir) || {
 }
 MERGE_PROJECT_LOCK="$project_git_dir/fm-local-landing.lock"
 fm_lock_acquire_wait "$MERGE_PROJECT_LOCK"
-git -C "$PROJ" cat-file -e "$MERGE_HEAD^{commit}" 2>/dev/null || {
-  echo "error: the recorded local done head $MERGE_HEAD is not a commit in $PROJ; refusing" >&2
-  exit 1
-}
+# Opt-in (config/local-rebase-landing, docs/configuration.md): without it the
+# recorded head lands by commit name only, exactly as before.
+REBASE_LANDING=0
+[ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/local-rebase-landing" ] || REBASE_LANDING=1
+if [ "$REBASE_LANDING" = 1 ]; then
+  git -C "$PROJ" cat-file -e "$MERGE_HEAD^{commit}" 2>/dev/null || {
+    echo "error: the recorded local done head $MERGE_HEAD is not a commit in $PROJ; refusing" >&2
+    exit 1
+  }
+else
+  MERGE_LAND=$MERGE_HEAD
+  local_head_matches || { echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2; exit 1; }
+fi
 
 DEFAULT=$(fm_dod_project_default_branch "$PROJ") || { echo "error: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master" >&2; exit 1; }
 
@@ -201,19 +211,25 @@ content_equal_land_candidate() {
 
 # Clean fast-forward only: DEFAULT must be an ancestor of the landed commit.
 before=$(git -C "$PROJ" rev-parse "$DEFAULT")
-ancestor_status=0
-git -C "$PROJ" merge-base --is-ancestor "$before" "$MERGE_HEAD" || ancestor_status=$?
-case "$ancestor_status" in
-  0)
-    MERGE_LAND=$MERGE_HEAD
-    local_head_matches || { echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2; exit 1; }
-    ;;
-  1) content_equal_land_candidate ;;
-  *)
-    echo "error: could not compare $DEFAULT with the recorded local done head; refusing" >&2
-    exit 1
-    ;;
-esac
+if [ "$REBASE_LANDING" = 1 ]; then
+  ancestor_status=0
+  git -C "$PROJ" merge-base --is-ancestor "$before" "$MERGE_HEAD" || ancestor_status=$?
+  case "$ancestor_status" in
+    0)
+      MERGE_LAND=$MERGE_HEAD
+      local_head_matches || { echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2; exit 1; }
+      ;;
+    1) content_equal_land_candidate ;;
+    *)
+      echo "error: could not compare $DEFAULT with the recorded local done head; refusing" >&2
+      exit 1
+      ;;
+  esac
+elif ! git -C "$PROJ" merge-base --is-ancestor "$before" "$MERGE_HEAD"; then
+  echo "REFUSED: $BRANCH is not a fast-forward of $DEFAULT (it has diverged)." >&2
+  echo "Have the crewmate rebase $BRANCH onto $DEFAULT, then retry." >&2
+  exit 1
+fi
 
 hold_status=0
 FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
