@@ -132,7 +132,8 @@
 # per-turn reader (bin/fm-waiting-on-you.sh) stays cheap. Only the markdown
 # backlog is read: when the home's tasks-axi backend is another one (Beads, for
 # example), it prints {count:null,uncounted_backend:<backend>} instead, so a
-# reader never mistakes holds it cannot see for none.
+# reader never mistakes holds it cannot see for none. A missing or dangling
+# backlog exits non-zero rather than printing a zero count.
 # Compatibility: JSON is the primary machine-readable surface.
 # Human views must render this output instead of parsing state files again.
 set -u
