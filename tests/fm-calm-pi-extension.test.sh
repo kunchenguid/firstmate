@@ -4331,6 +4331,38 @@ check(
     classify("done [at=1]: landed\ncaptain-held [key=x] [at=2]: held for the captain\n") === "inactive",
     "a captain-held annotation revived a concluded worker's marker",
   );
+  // A bare legacy free-text line is the newest crew event too, so a concluded worker
+  // does not keep a mark behind it.
+  check(
+    classify("working [at=1]: implementing\nmerged\n") === "inactive",
+    "a legacy free-text line did not close a live worker's mark",
+  );
+  // The supervisor annotation verbs are configurable, so neither override can become
+  // the newest crew event and drop a live worker.
+  const previousResolveVerb = process.env.FM_CLASSIFY_RESOLVE_VERB;
+  process.env.FM_CLASSIFY_RESOLVE_VERB = "answered";
+  try {
+    check(
+      classify(
+        "working [at=1]: implementing\nneeds-decision [key=api] [at=2]: which shape?\nanswered [key=api] [at=3]: use the existing shape\n",
+      ) === "live",
+      "a configured resolve verb dropped a live worker's marker",
+    );
+  } finally {
+    if (previousResolveVerb === undefined) delete process.env.FM_CLASSIFY_RESOLVE_VERB;
+    else process.env.FM_CLASSIFY_RESOLVE_VERB = previousResolveVerb;
+  }
+  const previousHeldVerb = process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB;
+  process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB = "held";
+  try {
+    check(
+      classify("working [at=1]: implementing\nheld [key=api] [at=2]: held for the captain\n") === "live",
+      "a configured captain-held verb dropped a live worker's marker",
+    );
+  } finally {
+    if (previousHeldVerb === undefined) delete process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB;
+    else process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB = previousHeldVerb;
+  }
   check(
     readCalmPresenceMarkerCount(`${process.cwd()}/no-such-state`) === 0,
     "a missing state directory did not yield an empty marker count",
@@ -5201,6 +5233,24 @@ check(
   wiredColumns.length === 3,
   `the home's state records produced ${wiredColumns.length} presence markers instead of one per live worker`,
 );
+// FM_STATE_OVERRIDE moves the records: the banner reads the override directory, not
+// the home's own state directory.
+const previousStateOverride = process.env.FM_STATE_OVERRIDE;
+const overrideState = `${process.cwd()}/presence-override-state`;
+mkdirSync(overrideState, { recursive: true });
+writeFileSync(`${overrideState}/hotel.meta`, "id=hotel\n");
+writeFileSync(`${overrideState}/hotel.status`, "blocked [at=8]: stuck on a login\n");
+process.env.FM_STATE_OVERRIDE = overrideState;
+await fire("session_shutdown", { reason: "new" });
+reset();
+await fire("session_start", { reason: "new" });
+check(
+  presenceColumns(widgetOf(boatKey).render(44)[0]).length === 1,
+  "the banner did not read its markers from FM_STATE_OVERRIDE",
+);
+if (previousStateOverride === undefined) delete process.env.FM_STATE_OVERRIDE;
+else process.env.FM_STATE_OVERRIDE = previousStateOverride;
+rmSync(overrideState, { recursive: true, force: true });
 // A home with nothing running shows the bare banner.
 await fire("session_shutdown", { reason: "new" });
 rmSync(`${process.env.FM_HOME}/state`, { recursive: true, force: true });

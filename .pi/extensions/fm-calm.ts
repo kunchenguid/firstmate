@@ -154,7 +154,7 @@ export default function (pi: ExtensionAPI) {
   // the filesystem per frame. Only a home that selected the spaceship has a banner to
   // draw them on.
   const presenceMarkersSource = (): number =>
-    readCalmPresenceMarkerCount(resolve(fmHome, "state"));
+    readCalmPresenceMarkerCount(process.env.FM_STATE_OVERRIDE || resolve(fmHome, "state"));
   const calmPreferencePath = resolve(configDirectory, "calm");
   // The selectable working-presentation variant, resolved from the same home and
   // FM_CONFIG_OVERRIDE rules as config/calm and re-read wherever that preference is

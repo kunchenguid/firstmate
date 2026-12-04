@@ -469,19 +469,24 @@ export function createCalmWorkingSpaceshipWidget(
 const CALM_WORKING_SPACESHIP_STATUS_TAIL_LINES = 200;
 /** Hard byte bound on the same tail read, so one pathological line cannot widen it. */
 const CALM_WORKING_SPACESHIP_STATUS_TAIL_BYTES = 16384;
-/** Supervisor annotations appended past the crew's own newest event. */
-const SUPERVISOR_ANNOTATION_RE = /^\s*(?:resolved|captain-held)[\s:[]/;
+/** The leading word of a status line, used to name its declaration. */
+const STATUS_LEADING_WORD_RE = /^([A-Za-z][A-Za-z-]*)/;
 /** A status declaration's leading verb, up to its first colon past any bracketed tags. */
 const CREW_STATUS_HEAD_RE = /^([a-z][a-z-]*)(?:[ \t]+\[[^\]]*\])*[ \t]*:/;
+/** Legacy free-text tokens a captain-relevant status line may lead with. */
+const LEGACY_CAPTAIN_RE = /^(?:PR ready|checks green|ready in branch|merged)/i;
 
 /**
  * The newest crew-declared status event: the last event line of a worker's
- * `state/<id>.status` log past the `resolved`/`captain-held` annotations a supervisor
- * appends, read from a bounded tail rather than the whole append-only log. Continuation
- * prose is not a declaration and never hides the event it follows.
+ * `state/<id>.status` log past the supervisor's resolve and captain-held annotations,
+ * read from a bounded tail rather than the whole append-only log. Continuation prose is
+ * not a declaration and never hides the event it follows. A legacy free-text line is a
+ * declaration too, so it supersedes an earlier live event instead of being skipped.
  */
 function lastCrewStatusEvent(stateDir: string, id: string): string {
   let fd: number | undefined;
+  const resolveVerb = (process.env.FM_CLASSIFY_RESOLVE_VERB || "resolved").toLowerCase();
+  const heldVerb = (process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB || "captain-held").toLowerCase();
   try {
     fd = openSync(join(stateDir, `${id}.status`), "r");
     const size = fstatSync(fd).size;
@@ -493,10 +498,14 @@ function lastCrewStatusEvent(stateDir: string, id: string): string {
       .split("\n")
       .slice(-CALM_WORKING_SPACESHIP_STATUS_TAIL_LINES);
     for (let index = lines.length - 1; index >= 0; index -= 1) {
-      const line = lines[index];
-      if (line.trim().length === 0 || SUPERVISOR_ANNOTATION_RE.test(line)) continue;
-      const match = CREW_STATUS_HEAD_RE.exec(line.trim());
-      if (match) return match[1];
+      const line = lines[index].trim();
+      if (line.length === 0) continue;
+      const leading = STATUS_LEADING_WORD_RE.exec(line);
+      const word = leading ? leading[1].toLowerCase() : "";
+      if (word === resolveVerb || word === heldVerb) continue;
+      const declared = CREW_STATUS_HEAD_RE.exec(line);
+      if (declared) return declared[1];
+      if (LEGACY_CAPTAIN_RE.test(line)) return word;
     }
     return "";
   } catch {
