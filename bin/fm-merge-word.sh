@@ -68,10 +68,14 @@
 #         2 until clear or a new record replaces it; a missing record also
 #         exits 2. Exit 3 when the forge or backlog cannot be read, which
 #         leaves the record in place, so a transient failure never lapses or
-#         fires the word.
+#         fires the word. The watch tolerates five consecutive non-waiting
+#         results (about five minutes) before it ends with a condition-error;
+#         an outcome with no lapsed: line means the word still stands, and
+#         firstmate re-arms it with rearm instead of clearing it.
 # rearm   Re-arm the watch for the task's existing valid record without
 #         changing its approved head or fingerprint; firstmate runs it after
-#         updating a branch that ready reported as needing an update.
+#         updating a branch that ready reported as needing an update, or after
+#         a condition-error outcome with no lapsed: line.
 # verify  The check bin/fm-pr-merge.sh --merge-word runs under its merge locks:
 #         exit 0 only when a valid record names this pull request and <head> is
 #         the approved head or carries its content fingerprint.
@@ -285,7 +289,7 @@ cmd_record() {
 
 arm_watch() {
   "$SCRIPT_DIR/fm-procevent-when.sh" retire "$WATCH" >/dev/null 2>&1 || true
-  "$SCRIPT_DIR/fm-procevent-when.sh" arm "$WATCH" --interval 60 --stable 2 \
+  "$SCRIPT_DIR/fm-procevent-when.sh" arm "$WATCH" --interval 60 --stable 2 --error-budget 5 \
     --condition "$SCRIPT_DIR/fm-merge-word.sh" ready "$ID" \
     --action "$SCRIPT_DIR/fm-merge-word.sh" land "$ID" >/dev/null
 }
