@@ -170,6 +170,34 @@ test_replaced_status_file_keeps_the_pending_result() {
   pass "a replaced status log neither loses the pending result nor lets its receipt acknowledge new bytes"
 }
 
+test_drain_during_the_log_replacement_gap_keeps_the_pending_result() {
+  local dir state other body
+  # With another task's log the snapshot stays nonempty; without one it is empty.
+  for other in present absent; do
+    dir=$(make_case "replacement-gap-$other")
+    state="$dir/state"
+    printf 'done: result from the first log\n' > "$state/reused.status"
+    [ "$other" = absent ] || printf 'working: unrelated task\n' > "$state/other.status"
+    drain "$state" "$dir/first.out" "$dir/first.err" || fail "first drain failed"
+    rm -f "$state/reused.status"
+    drain "$state" "$dir/gap.out" "$dir/gap.err" || fail "drain during the replacement gap failed"
+    body=$(replay_body "$dir/gap.out")
+    [ "$body" = 'reused done: result from the first log' ] \
+      || fail "the drain during the gap ($other) did not repeat the pending result: $(cat "$dir/gap.out")"
+    printf 'working: second log starts\n' > "$state/reused.status"
+    drain "$state" "$dir/after.out" "$dir/after.err" || fail "drain after replacement failed"
+    body=$(replay_body "$dir/after.out")
+    [ "$body" = 'reused done: result from the first log' ] \
+      || fail "the drain during the gap ($other) erased the pending result: $(cat "$dir/after.out")"
+    ack_drain_err "$state" "$dir/after.err" >/dev/null 2>&1 || fail "acknowledgement after the gap failed"
+    drain "$state" "$dir/final.out" "$dir/final.err" || fail "drain after the acknowledgement failed"
+    if grep -F 'result from the first log' "$dir/final.out" >/dev/null; then
+      fail "the acknowledged result repeated after the gap ($other): $(cat "$dir/final.out")"
+    fi
+  done
+  pass "a drain between removing a status log and installing its replacement repeats and keeps the pending result"
+}
+
 test_branch_reader_neither_creates_nor_retires_main_results() {
   local dir state sequence generation
   dir=$(make_case branch-reader)
@@ -370,6 +398,7 @@ test_empty_queue_result_gets_its_own_acknowledgement
 test_notes_stay_one_shot_with_the_gate
 test_result_appended_after_presentation_is_not_acknowledged
 test_replaced_status_file_keeps_the_pending_result
+test_drain_during_the_log_replacement_gap_keeps_the_pending_result
 test_branch_reader_neither_creates_nor_retires_main_results
 test_stale_acknowledgement_does_not_retire_a_newer_result
 test_partial_acknowledgement_keeps_the_unacknowledged_rows_result

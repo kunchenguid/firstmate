@@ -2320,6 +2320,17 @@ EOF
   done <<EOF
 $snapshot
 EOF
+  # A pending task whose log is missing keeps its results in a row no log
+  # identity matches, so a replacement log still starts unread.
+  while IFS=$(printf '\t') read -r receipt_task receipt_results; do
+    [ -n "$receipt_task" ] || continue
+    case "
+$snapshot" in *"
+$receipt_task$(printf '\t')"*) continue ;; esac
+    printf '%s\t-\t0\t0\t%s\n' "$receipt_task" "$receipt_results" >> "$tmp" || { rm -f "$tmp"; return 1; }
+  done <<EOF
+$fields
+EOF
   mv -f "$tmp" "$state/.status-presentation-cursor" || { rm -f "$tmp"; return 1; }
 }
 

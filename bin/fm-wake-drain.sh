@@ -445,7 +445,7 @@ result_text_capped() {  # <line> -> OUTCOME_LINE
 print_unhandled_results_section() {  # <snapshot>
   # C locale: the replay cap below is in bytes, so ${#line} must count bytes.
   local LC_ALL=C snapshot=$1 nl=$'\n' tab=$'\t' task endpoint _ident offset spans end text verb
-  local pending new='' p_task p_end _p_shown p_text dup i first shown line field
+  local pending new='' p_task p_end _p_shown p_text dup i first shown line field tasks=''
   local notices='' output='' used=0 omitted=0 bytes global_bytes=4000
   local -a ends texts now
   STATUS_RESULT_RECEIPT_SET=0
@@ -480,7 +480,16 @@ EOF
 ${STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED:-}
 EOF
 
-  while IFS=$tab read -r task endpoint _ident; do
+  # A pending task whose log is missing (removed, replacement not installed
+  # yet) is in no snapshot row, and still repeats and keeps its receipt row.
+  while IFS=$tab read -r task _; do
+    [ -n "$task" ] || continue
+    case "$nl$tasks" in *"$nl$task$nl"*) ;; *) tasks="$tasks$task$nl" ;; esac
+  done <<EOF
+$snapshot
+$pending
+EOF
+  while IFS= read -r task; do
     [ -n "$task" ] || continue
     ends=() texts=() now=()
     while IFS=$tab read -r p_task p_end _p_shown p_text; do
@@ -523,7 +532,7 @@ EOF
     done
     STATUS_RESULT_RECEIPT="$STATUS_RESULT_RECEIPT$task$tab$field$nl"
   done <<EOF
-$snapshot
+$tasks
 EOF
   STATUS_RESULT_RECEIPT_SET=1
 
@@ -900,9 +909,7 @@ cap_outcome_line() {  # <line> <max-bytes>
 }
 
 print_status_sections() {
-  local snapshot=${1:-} fully_presented=${2:-} acknowledged prepared
-  if [ -z "$snapshot" ]; then snapshot=$(status_presentation_snapshot "$STATE") || return 1; fi
-  [ -n "$snapshot" ] || return 0
+  local snapshot=$1 fully_presented=${2:-} acknowledged prepared
   acknowledged=$(status_acknowledge_presented_snapshot "$STATE" "$snapshot" "$fully_presented") || return 1
   prepared=$(mktemp "$STATE/.status-presentation.prepared.XXXXXX") || return 1
   if ! {
@@ -931,7 +938,7 @@ print_status_sections() {
 
 print_status_presentation() {  # [<deduped-raw-rows>]
   local rows=${1:-} lock="$STATE/.status-presentation-lock" snapshot annotation_manifest fully_presented='' rc=0
-  local lock_rc holder_pid
+  local lock_rc holder_pid pending_results=''
   if fm_lock_acquire_wait_bounded "$lock" "$PRESENTATION_LOCK_TIMEOUT"; then
     :
   else
@@ -956,7 +963,11 @@ print_status_presentation() {  # [<deduped-raw-rows>]
       fully_presented=$(printf '%s\n' "$annotation_manifest" | awk -F '\t' '$2 == "direct" { sub(/\.status$/, "", $1); print $1 }') || rc=1
     fi
   fi
-  if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
+  # config/result-replay: a pending result repeats even when no status log exists.
+  if [ "$rc" -eq 0 ] && [ -z "$snapshot" ] && [ "$ACTOR" = main ] && status_result_replay_enabled; then
+    pending_results=$(status_presentation_result_fields "$STATE") || rc=1
+  fi
+  if [ "$rc" -eq 0 ] && [ -n "$snapshot$pending_results" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
   fm_lock_release "$lock"
   return "$rc"
 }
