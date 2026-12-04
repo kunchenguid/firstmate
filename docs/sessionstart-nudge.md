@@ -102,6 +102,8 @@ So a proven `clear` or `compact` re-emit re-verifies ownership and proceeds.
 A lock another live session took meanwhile still produces the ordinary read-only digest.
 
 The [`bin/fm-lock.sh` header](../bin/fm-lock.sh) owns claim-lock recovery and refusal behavior.
+That header also owns a live helm handover, including a park the next session start is allowed to take and a named hand the waiting session's start then confirms.
+A session that gave the helm up stays on the ordinary read-only digest.
 If startup names an unreclaimable lock directory, inspect the reported path's contents and permissions before retrying.
 
 ### Nudge wrapper on a run-tier harness

@@ -1,0 +1,47 @@
+---
+name: handover
+description: >-
+  Hand this home's helm from the session that holds it to one named waiting session, or park so the next session start takes it, when the captain invokes /handover.
+  The session that gave the helm up stays open and read-only. Handing it back is the same command the other way.
+  Load it when the captain says /handover, on Claude and Grok alike.
+user-invocable: true
+metadata:
+  internal: true
+---
+
+# handover
+
+`/handover` moves the one helm of this home between two live sessions without closing either one.
+`bin/fm-lock.sh` owns the single-holder rule, the refusal text, and what an interruption leaves behind.
+Read that script's header rather than restating it.
+Run the `bin/fm-lock.sh` that belongs to the code this session is running, with `FM_HOME` set to this home when the shell would otherwise pick a different one.
+
+## Forms
+
+- `/handover --park` when this session holds the helm and the next session start should take it.
+  Run `bin/fm-lock.sh handover --park`.
+- `/handover --to NAME` when this session holds the helm and NAME is already waiting.
+  Run `bin/fm-lock.sh handover --to NAME`.
+- `/handover attend NAME` when this session does not hold the helm and is the one that should receive it.
+  Run `bin/fm-lock.sh attend NAME` and wait until it returns.
+- `/handover` with no form tells the captain those three forms and changes nothing.
+
+NAME is the waiting session's name, such as `acting` or `primary`.
+The waiting session registers first.
+The holding session hands over second.
+
+## After it returns
+
+On `parked:` or `handed helm to`, do not arm supervision again.
+Stay open and read-only under the session-start lock rule.
+Tell the captain which session now takes the helm, and that a waiting session runs `bin/fm-session-start.sh` once its attend command says the helm is its, or once a park has released it.
+
+On `helm is yours`, `helm is parked`, or `helm is free`, run `bin/fm-session-start.sh` once, then resume ordinary supervision.
+Do not run that start before the attend command says so.
+
+A non-zero exit leaves the helm where it was.
+Report the script's message and do not stop supervision yourself, delete the lock, or start a second supervision cycle.
+
+Handing the helm back is the same pair of commands in the other direction.
+The session that wants the helm runs `attend`.
+The session that holds it runs `handover --to` with that name.
