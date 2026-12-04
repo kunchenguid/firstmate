@@ -41,9 +41,9 @@ The brief submitted itself with no extra Enter, the turn ran, and the reply rend
 A second launch into the same directory answered a fresh prompt the same way, so the shape is repeatable, not a first-run accident.
 The footer rendered `Gemini 3.8 Flash · low`, proving both flags were accepted together.
 
-## Trust dialog: pre-registered before launch, gated on a busy turn as the backstop
+## Workspace trust and readiness evidence
 
-A first launch in a fresh worktree shows this dialog:
+A first launch in an untrusted worktree showed this dialog:
 
 ```
 Accessing workspace:
@@ -60,15 +60,12 @@ Antigravity CLI requires permission to read, edit, and execute files here.
 `agy --help` (1.2.0) lists no trust flag or pre-registration command, but agy honours a `trustedWorkspaces` entry written to `~/.gemini/antigravity-cli/settings.json` ahead of launch.
 Verified under a throwaway `HOME` holding a copy of `~/.gemini` (the real settings file was never written): a folder appended to that array by hand launched `--prompt-interactive` straight into its turn and rendered the reply with no dialog, while an unregistered sibling folder launched the same way parked on the dialog.
 agy compares the pane's logical working directory, not its resolved path: a symlinked cwd whose real path alone was registered still parked on the dialog, so `bin/fm-agy-trust.sh` records both the logical path and its resolved form when they differ.
-By default `bin/fm-spawn.sh` runs that helper at the same point it pre-registers Claude trust.
-The helper preserves other settings and writes atomically with a fingerprint check, and its header owns the structural scope test.
-A failed registration is a stderr warning rather than a refusal, because agy's dialog preselects the safe answer and the gate below can answer it.
 Two supervised Herdr runs in treehouse worktrees completed file-writing turns while the dialog was still unanswered at observation time (worker file and `done:` status line both verified on disk before Enter was ever sent to those panes).
 Isolated runs in untrusted `/tmp` directories never reached the workspace until Enter: the turn spun through exploratory tool calls in agy's own scratch directory instead, and only the queued prompt ran after the answer.
 One run left unanswered for several minutes wrote its file to agy's scratch directory instead of the workspace once finally answered.
 The mechanism behind the difference was not established; path, backend, and latency were all varied across runs without isolating a single cause.
 Herdr's native `working` verdict can coexist with an unanswered dialog.
-See [agy workspace trust](../configuration.md#agy-runtime-managed-workspace-trust-configagy-runtime-trust) for how the post-launch readiness gate uses registration and dialog evidence before accepting busy.
+See [agy workspace trust](../configuration.md#agy-runtime-managed-workspace-trust-configagy-runtime-trust) for the current launch contract.
 `tests/fm-agy-harness.test.sh` exercises default registration, scope refusals, a busy verdict before the dialog, and readiness failure with endpoint cleanup against a throwaway settings store and a fake pane.
 
 ### Runtime-managed workspace trust

@@ -1767,13 +1767,18 @@ See the [current verification and limits](verification/runtime-backends.md#codex
 ## agy runtime-managed workspace trust (config/agy-runtime-trust)
 
 Set `config/agy-runtime-trust` to `on` in the spawning Firstmate home to delegate agy workspace trust to the launch runtime for spawns and relaunches.
-Enable it only when the runtime registers the exact launch directory in agy's own settings store before starting the CLI, such as a slot dispatcher with a separate container home.
-Firstmate skips host registration and can accept a busy verdict without seeing a folder-trust dialog.
-If the pane shows the dialog, Firstmate answers it once before accepting a busy verdict.
+Enable it only when the runtime establishes trust for the exact working directory as agy sees it before starting the CLI.
+For example, a container launcher can register the directory in `trustedWorkspaces` in the agy user's `~/.gemini/antigravity-cli/settings.json` inside the container.
+With the opt-in enabled, Firstmate skips its own registration and can accept a busy verdict without seeing a folder-trust dialog.
 
-With the file absent or a value other than `on`, `bin/fm-spawn.sh` uses `bin/fm-agy-trust.sh` to register the worktree or secondmate home in the spawning user's agy settings store.
-In that mode, Firstmate accepts a busy verdict after successful registration or after answering the dialog.
+With the file absent or a value other than `on`, Firstmate uses [`bin/fm-agy-trust.sh`](../bin/fm-agy-trust.sh) to register the worktree or secondmate home in the spawning user's agy settings file before launch.
+If registration fails, Firstmate warns and waits to see and answer the dialog before it can accept a busy verdict.
+
+In either mode, if the pane shows the folder-trust dialog, Firstmate answers it once and waits for it to clear before checking for a busy turn.
+If readiness times out, Firstmate records the spawn failure and closes the endpoint.
+
 A secondmate launch reads the setting from its parent's configuration, and launches made by that secondmate read its own configuration.
+The setting is home-local and Firstmate does not propagate it to secondmate homes.
 
 ## Claude permission mode (config/claude-permission-mode)
 
