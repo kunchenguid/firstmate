@@ -183,13 +183,23 @@ else
   lab send "$TERMINAL" -- "$prompt" >/dev/null
 fi
 STATE="$HOME_DIR/state"
-wait_until test -s "$STATE/.supervision-host" || fail "the setup turn did not park the supervision host"
-wait_until test -s "$STATE/.watch.lock/pid" || fail "the parked host did not start a watcher"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$ROOT/bin/fm-wake-lib.sh"
+WATCHER_GRACE=${FM_GUARD_GRACE:-$(fm_poll_derived_grace 1)}
+# The lock can still name the detached watcher's PID while a park takes over.
+parked_watcher_ready() {
+  local arm
+  arm=$(awk -F '\t' '$1 == "arm" { print $2; exit }' "$STATE/.supervision-host" 2>/dev/null) || return 1
+  [ -n "$arm" ] || return 1
+  fm_watcher_healthy "$STATE" "$HOME_DIR/bin/fm-watch.sh" "$WATCHER_GRACE" "$HOME_DIR" || return 1
+  [ "$(ps -o ppid= -p "$FM_WATCHER_HEALTHY_PID" 2>/dev/null | tr -d '[:space:]')" = "$arm" ]
+}
+wait_until parked_watcher_ready || fail "the setup park did not own a healthy watcher"
 
 printf 'needs-decision [at=%s] [key=handoff-test]: pick A or B\n' "$(date +%s)" >> "$STATE/demo.status"
 wait_until test -f "$LAB/lost" || fail "the Stop hook never handed back to main"
 TOKEN=$(cat "$STATE/.supervision-handoff-pending") || fail "the lost continuation did not leave a pending token"
-wait_until test -s "$STATE/.supervision-handoff-owner" || fail "the detached retry did not start"
+wait_until test -s "$STATE/.supervision-host-left" || fail "the detached retry did not record its watcher arm"
 ARM=$(cut -f1 "$STATE/.supervision-host-left")
 native_after_handoff=$(lab get --json "$TERMINAL" | jq -r '.status.state // "unreported"')
 printf '# Claude after hand-back native=%s\n' "$native_after_handoff"
@@ -207,8 +217,8 @@ owner_released() {
 }
 wait_until owner_released || fail "Claude did not acknowledge the hand-back"
 ! grep -qF "supervision-handoff:$TOKEN" "$STATE/.wake-queue" || fail "the acknowledged token is still queued"
-wait_until grep -qF "$(printf '\ttake-over\tarm=%s' "$ARM")" "$STATE/.supervision-host.log" \
-  || fail "the next park did not take over the detached owner's watcher arm"
-wait_until test -s "$STATE/.watch.lock/pid" || fail "the next park did not retain a watcher"
+wait_until grep -q "$(printf '\ttake-over\tarm=%s$' "$ARM")" "$STATE/.supervision-host.log" \
+  || fail "the next park did not request takeover of the detached owner's watcher arm"
+wait_until parked_watcher_ready || fail "the next park did not own a healthy watcher after takeover"
 pass "hc live e2e: Claude recovered a lost continuation through its inherited terminal and acknowledged the queued check"
 printf 'FM_TEST_COMPLETE\n'
