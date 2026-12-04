@@ -23,9 +23,8 @@
 # symlinked cwd with only the real path registered still parked), so both the
 # logical path and its resolved form are recorded when they differ.
 #
-# bin/fm-spawn.sh keeps a post-launch gate as the backstop: it answers the
-# dialog if one renders anyway and never counts a busy turn as ready on a path
-# that was neither pre-registered here nor answered there.
+# bin/fm-spawn.sh owns post-launch readiness and the runtime-managed trust
+# opt-in documented in docs/configuration.md.
 #
 # THE SCOPE TEST IS THE SAFETY PROPERTY and mirrors bin/fm-claude-trust.sh:
 # <worktree> must be a LINKED git worktree - its own git dir, sharing

@@ -15,16 +15,11 @@
 #      --effort, and --dangerously-skip-permissions; a requested model a
 #      reachable `agy models` omits refuses loudly instead of wedging a pane,
 #      while a hung or unreachable listing is cut off and never blocks.
-#   4. A fresh worktree would park agy on its folder-trust dialog, so the spawn
-#      pre-registers the worktree in agy's own trustedWorkspaces store through
-#      bin/fm-agy-trust.sh (scope-refused for anything but a linked worktree
-#      of the project) and the post-launch gate is the backstop: it answers a
-#      dialog that renders anyway exactly once, never counts a busy turn as
-#      ready on an unregistered path until the dialog has been answered (the
-#      Herdr native-busy-before-dialog race), and fails the spawn with endpoint
-#      cleanup when the brief cannot be confirmed to run in the worktree.
-#   5. agy is a crewmate/scout adapter only: a secondmate launch is refused,
-#      and nothing is armed as busy wiring because no writer could clear it.
+#   4. A spawn registers trust by default or delegates it to the runtime on
+#      opt-in. A visible dialog takes priority over busy in either mode, and
+#      a failed readiness check closes the endpoint.
+#   5. A secondmate launch normally pre-trusts the seeded home. An agy spawn
+#      arms no busy wiring because no writer could clear it.
 #   6. The busy signature is the pinned `esc to cancel` status row alone; the
 #      free-floating `Generating...` word must never read busy on its own.
 #   7. Herdr's registry already tracks agy, and exit detection proves the
@@ -469,8 +464,9 @@ test_agy_trust_refuses_out_of_scope_paths() {
 # though firstmate could not register the path (a busy verdict with no proof
 # of where the turn runs);
 # FM_FAKE_AGY_RACE=1 models Herdr's native busy verdict rendering one capture
-# before the dialog paints; FM_FAKE_AGY_ANSWER=stuck models a dialog whose
-# answer never turns into a busy turn.
+# before the dialog paints; FM_FAKE_AGY_DIALOG_BUSY=1 puts a busy signature
+# on the dialog capture. FM_FAKE_AGY_ANSWER=stuck models a dialog whose answer
+# never turns into a busy turn.
 make_agy_fakebin() {
   local dir=$1 fakebin
   fakebin=$(fm_fakebin "$dir")
@@ -483,6 +479,9 @@ fake_screen() {
   case "$state" in
     dialog)
       printf 'Accessing workspace:\n\n%s\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n' "$FM_FAKE_PANE_PATH"
+      if [ "${FM_FAKE_AGY_DIALOG_BUSY:-0}" = 1 ]; then
+        printf 'esc to cancel                                Gemini 3.8 Flash · low\n'
+      fi
       ;;
     busy)
       printf 'Generating...\n└ Tip: press f to see the full diff.\n\nesc to cancel                                Gemini 3.8 Flash · low\n'
@@ -504,6 +503,12 @@ fake_path_trusted() {
 }
 case "$*" in
   *"#{pane_current_path}"*) printf '%s\n' "$FM_FAKE_PANE_PATH"; exit 0 ;;
+  *"#{pane_current_command}"*)
+    case "$state" in
+      busy|dialog|racing) printf 'agy\n' ;;
+      *) printf 'bash\n' ;;
+    esac
+    exit 0 ;;
   *"#{cursor_y}"*) printf '1\n'; exit 0 ;;
 esac
 case "${1:-}" in
@@ -545,7 +550,7 @@ case "${1:-}" in
         case "$state" in
           launched)
             if fake_path_trusted; then
-              printf 'busy\n' > "$FM_FAKE_AGY_STATE"
+              printf '%s\n' "${FM_FAKE_AGY_TRUSTED_STATE:-busy}" > "$FM_FAKE_AGY_STATE"
             elif [ "${FM_FAKE_AGY_RACE:-0}" = 1 ]; then
               printf 'racing\n' > "$FM_FAKE_AGY_STATE"
             else
@@ -631,6 +636,11 @@ BASE_PATH=${FM_TEST_BASE_PATH:-$NODE_BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin}
 run_agy_spawn() {
   local case_dir=$1 home=$2 proj=$3 wt=$4 fakebin=$5 id=$6
   shift 6
+  local -a spawn_args=("$id" "$proj" --harness agy --mode no-mistakes --yolo off)
+  if [ "${1:-}" = --relaunch ]; then
+    spawn_args=("$id" --relaunch)
+    shift
+  fi
   HOME="$home" FM_ROOT_OVERRIDE='' FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
@@ -643,11 +653,13 @@ run_agy_spawn() {
     FM_FAKE_AGY_MODELS_HANG="${FM_FAKE_AGY_MODELS_HANG:-0}" \
     FM_FAKE_AGY_IGNORE_TRUST="${FM_FAKE_AGY_IGNORE_TRUST:-0}" \
     FM_FAKE_AGY_ASSUME_TRUSTED="${FM_FAKE_AGY_ASSUME_TRUSTED:-0}" \
+    FM_FAKE_AGY_TRUSTED_STATE="${FM_FAKE_AGY_TRUSTED_STATE:-busy}" \
+    FM_FAKE_AGY_DIALOG_BUSY="${FM_FAKE_AGY_DIALOG_BUSY:-0}" \
     FM_FAKE_AGY_RACE="${FM_FAKE_AGY_RACE:-0}" \
     FM_FAKE_AGY_ANSWER="${FM_FAKE_AGY_ANSWER:-works}" \
     FM_AGY_READY_POLLS=4 FM_AGY_POLL_INTERVAL=0 FM_AGY_MODELS_TIMEOUT=${FM_AGY_MODELS_TIMEOUT:-1} \
     PATH="$fakebin:$BASE_PATH" \
-    "$SPAWN" "$id" "$proj" --harness agy --mode no-mistakes --yolo off "$@" 2>&1
+    "$SPAWN" "${spawn_args[@]}" "$@" 2>&1
 }
 
 test_agy_launch_carries_the_brief_with_model_effort_and_autonomy() {
@@ -791,6 +803,69 @@ test_agy_fresh_worktree_is_pre_trusted_and_launches_without_a_dialog() {
   pass "fm-spawn: agy pre-registers the worktree and launches straight into a busy turn"
 }
 
+test_agy_runtime_trust_launches_without_host_registration() {
+  local id="agy-runtime-trust-$$" rec out store before
+  rec=$(make_agy_spawn_case runtime-trust "$id")
+  read_agy_spawn_record "$rec"
+  store="$HOME_DIR/.gemini/antigravity-cli/settings.json"
+  before=$(cat "$store")
+  printf 'on\n' > "$HOME_DIR/config/agy-runtime-trust"
+  out=$(FM_FAKE_AGY_ASSUME_TRUSTED=1 run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") \
+    || fail "runtime-managed agy spawn failed: $out"
+  assert_contains "$out" "spawned $id harness=agy" "agy did not report runtime-trusted spawn success"
+  [ "$(cat "$store")" = "$before" ] || fail "runtime-managed trust changed the host store"
+  [ "$(cat "$CASE_DIR/agy.state")" = busy ] || fail "runtime-managed spawn did not reach a busy turn"
+  [ "$(count_enter_sends "$CASE_DIR/tmux-calls.log")" -eq 1 ] || fail "runtime-managed spawn sent an extra Enter"
+  pass "fm-spawn: runtime-managed agy trust launches without a dialog or a host store write"
+}
+
+test_agy_runtime_trust_is_read_again_on_relaunch() {
+  local id="agy-runtime-relaunch-$$" rec out store before
+  rec=$(make_agy_spawn_case runtime-relaunch "$id")
+  read_agy_spawn_record "$rec"
+  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") \
+    || fail "initial agy spawn failed: $out"
+  store="$HOME_DIR/.gemini/antigravity-cli/settings.json"
+  assert_agy_trusted "$store" "$WT_DIR" "initial launch did not register worktree in the host store"
+  printf '%s\n' '{"trustedWorkspaces":[]}' > "$store"
+  before=$(cat "$store")
+  printf 'on\n' > "$HOME_DIR/config/agy-runtime-trust"
+  printf 'shell\n' > "$CASE_DIR/agy.state"
+  : > "$CASE_DIR/tmux-calls.log"
+  out=$(FM_FAKE_AGY_ASSUME_TRUSTED=1 run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" --relaunch) \
+    || fail "runtime-managed agy relaunch failed: $out"
+  assert_contains "$out" "spawned $id harness=agy" "agy did not report relaunch success"
+  assert_not_contains "$(cat "$CASE_DIR/tmux-calls.log")" "new-window" "agy relaunch replaced its endpoint"
+  [ "$(cat "$store")" = "$before" ] || fail "relaunch registered trust despite the new opt-in"
+  pass "fm-spawn: agy rereads the runtime trust opt-in when relaunching in its recorded endpoint"
+}
+
+test_agy_runtime_trust_still_answers_the_dialog() {
+  local id="agy-runtime-dialog-$$" rec out
+  rec=$(make_agy_spawn_case runtime-dialog "$id")
+  read_agy_spawn_record "$rec"
+  printf 'on\n' > "$HOME_DIR/config/agy-runtime-trust"
+  out=$(FM_FAKE_AGY_DIALOG_BUSY=1 run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") \
+    || fail "agy runtime-managed spawn with a dialog failed: $out"
+  [ "$(cat "$CASE_DIR/agy.state")" = busy ] || fail "runtime trust let a busy signal outrank the visible dialog"
+  [ "$(count_enter_sends "$CASE_DIR/tmux-calls.log")" -eq 2 ] || fail "expected one launch Enter and one dialog Enter"
+  pass "fm-spawn: agy runtime trust answers a visible dialog exactly once even with a busy signal"
+}
+
+test_agy_runtime_trust_requires_a_busy_turn() {
+  local id="agy-runtime-idle-$$" rec out rc=0
+  rec=$(make_agy_spawn_case runtime-idle "$id")
+  read_agy_spawn_record "$rec"
+  printf 'on\n' > "$HOME_DIR/config/agy-runtime-trust"
+  out=$(FM_FAKE_AGY_ASSUME_TRUSTED=1 FM_FAKE_AGY_TRUSTED_STATE=idle \
+    run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+  [ "$rc" -ne 0 ] || fail "agy runtime trust accepted a pane that never turned busy"
+  assert_contains "$out" "did not start processing its brief with runtime-managed workspace trust" \
+    "agy did not explain the runtime-trusted readiness failure"
+  assert_contains "$(cat "$CASE_DIR/tmux-calls.log")" "kill-window" "the failed agy endpoint was left open"
+  pass "fm-spawn: agy runtime trust still fails and closes an endpoint without a busy turn"
+}
+
 test_agy_dialog_despite_registration_is_answered_once() {
   local id rec out rc enters
   id="agy-vendor-z10-$$"
@@ -839,6 +914,7 @@ test_agy_unregistered_path_without_a_dialog_fails_the_spawn() {
   read_agy_spawn_record "$rec"
   store="$HOME_DIR/.gemini/antigravity-cli/settings.json"
   printf '%s\n' '{not json' > "$store"
+  printf 'yes\n' > "$HOME_DIR/config/agy-runtime-trust"
   rc=0
   out=$(FM_FAKE_AGY_ASSUME_TRUSTED=1 run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" \
     "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low) || rc=$?
@@ -894,6 +970,7 @@ test_agy_secondmate_launch_pre_trusts_home_and_records_meta() {
   read_agy_spawn_record "$rec"
   sm_home="$CASE_DIR/sm-home"
   mkdir -p "$sm_home/bin" "$sm_home/data" "$sm_home/state" "$sm_home/config" "$sm_home/projects"
+  printf 'on\n' > "$sm_home/config/agy-runtime-trust"
   : > "$sm_home/AGENTS.md"
   printf '%s\n' "$id" > "$sm_home/.fm-secondmate-home"
   printf '# Charter\n\nSecondmate charter for %s.\n' "$id" > "$sm_home/data/charter.md"
@@ -913,7 +990,7 @@ test_agy_secondmate_launch_pre_trusts_home_and_records_meta() {
     "$SPAWN" "$id" "$sm_home" --secondmate agy 2>&1) || rc=$?
   expect_code 0 "$rc" "agy secondmate spawn should succeed ($out)"
   store="$HOME_DIR/.gemini/antigravity-cli/settings.json"
-  assert_agy_trusted "$store" "$sm_home" "agy secondmate home was not pre-trusted"
+  assert_agy_trusted "$store" "$sm_home" "the secondmate's own opt-in skipped its parent's trust registration"
   meta="$HOME_DIR/state/$id.meta"
   [ -f "$meta" ] || fail "agy secondmate spawn wrote no state/$id.meta"
   grep -Fq 'kind=secondmate' "$meta" || fail "agy secondmate meta missing kind=secondmate"
@@ -963,6 +1040,10 @@ test_agy_trust_registers_the_logical_and_resolved_worktree_paths
 test_agy_trust_creates_a_missing_store
 test_agy_trust_refuses_out_of_scope_paths
 test_agy_fresh_worktree_is_pre_trusted_and_launches_without_a_dialog
+test_agy_runtime_trust_launches_without_host_registration
+test_agy_runtime_trust_is_read_again_on_relaunch
+test_agy_runtime_trust_still_answers_the_dialog
+test_agy_runtime_trust_requires_a_busy_turn
 test_agy_dialog_despite_registration_is_answered_once
 test_agy_unregistered_path_ignores_busy_until_the_dialog_is_answered
 test_agy_unregistered_path_without_a_dialog_fails_the_spawn

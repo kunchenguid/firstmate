@@ -1619,7 +1619,9 @@ muse also needs a worker-reachable credential before spawning, and the portable 
 gemini is likewise refused for secondmates because it has no primary supervision protocol; [its adapter reference](../.agents/skills/harness-adapters/references/harness/gemini.md) owns the credential precondition, canonical-launch wiring, and raw-launch limitations.
 rovo is likewise verified for crewmate and scout launches ONLY, refused for a secondmate for the same reason - no turn-end hook and no primary supervision protocol; [`docs/verification/rovo.md`](verification/rovo.md) owns that evidence, including the OAuth token's silent background refresh from a stored refresh token and both tmux and herdr pane liveness (herdr placement is verified live, with a Herdr-side agent-detection gap left open for recovery classification).
 
-An agy secondmate or primary runs the tracked project-scope `.agents/hooks.json` in its own home, and `bin/fm-spawn.sh` pre-registers a secondmate home in agy's workspace trust store through `bin/fm-agy-trust.sh`; [`docs/supervision-protocols/agy.md`](supervision-protocols/agy.md) owns its supervision protocol and [`docs/verification/agy.md`](verification/agy.md) owns the evidence.
+An agy secondmate or primary runs the tracked project-scope `.agents/hooks.json` in its own home.
+For secondmate launches, see [agy workspace trust](#agy-runtime-managed-workspace-trust-configagy-runtime-trust).
+[`docs/supervision-protocols/agy.md`](supervision-protocols/agy.md) owns its supervision protocol and [`docs/verification/agy.md`](verification/agy.md) owns the evidence.
 Create the empty, home-local `config/agy-async` file to opt an agy primary or persistent secondmate home into the detached background rewaker (`bin/fm-agy-rewake.sh`) so the CLI returns to its idle composer between turns instead of holding the synchronous Stop-hook park.
 The feature is off when `config/agy-async` is absent, is not inherited by secondmate homes, and removing the file returns the next cycle to the default synchronous Stop-hook park.
 
@@ -1761,6 +1763,17 @@ Firstmate targets current CLIs rather than detecting versions or emulating older
 Crew and scout launches still request hook disablement and retain their notification wiring, while secondmates retain their primary-session hooks.
 A managed policy can override the requested hook disablement, so it may still require an operator's hook review.
 See the [current verification and limits](verification/runtime-backends.md#codex-automatic-approval-review) for observed task-channel and network access.
+
+## agy runtime-managed workspace trust (config/agy-runtime-trust)
+
+Set `config/agy-runtime-trust` to `on` in the spawning Firstmate home to delegate agy workspace trust to the launch runtime for spawns and relaunches.
+Enable it only when the runtime registers the exact launch directory in agy's own settings store before starting the CLI, such as a slot dispatcher with a separate container home.
+Firstmate skips host registration and can accept a busy verdict without seeing a folder-trust dialog.
+If the pane shows the dialog, Firstmate answers it once before accepting a busy verdict.
+
+With the file absent or a value other than `on`, `bin/fm-spawn.sh` uses `bin/fm-agy-trust.sh` to register the worktree or secondmate home in the spawning user's agy settings store.
+In that mode, Firstmate accepts a busy verdict after successful registration or after answering the dialog.
+A secondmate launch reads the setting from its parent's configuration, and launches made by that secondmate read its own configuration.
 
 ## Claude permission mode (config/claude-permission-mode)
 
