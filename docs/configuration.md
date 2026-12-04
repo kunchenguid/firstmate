@@ -836,6 +836,17 @@ With it present, ship and scout briefs gain the `# Waiting` section and the fore
 With the file absent, generated briefs omit the waiting section and the no-poll inbox line, the drive text backgrounds the call, recovery sends during an open decision, and a fire-and-forget steer is not owed a retry ring.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Codex done head latch (config/done-head-latch)
+
+The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.
+It is off by default: with the file absent, a Codex pane, which is unverified by design, keeps reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
+With it present, when the pane verdict is `unknown codex-unverified` and the worker's current status line is a ship `done:`, the reading runs the same named-head gate an idle pane runs: an accepted claim reads done from the status log, names the unverified pane, and latches a local-only lane's landing head, while a refused claim stays unknown and carries the refusal reason.
+Because the Codex pane cannot show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
+A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
+The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
+Every other line, an unreadable endpoint, and every other harness are unchanged.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Process-event publish once (config/procevent-publish-once)
 
 The optional local, gitignored `config/procevent-publish-once` presence flag opts this home into publishing a queued process-event result once.
