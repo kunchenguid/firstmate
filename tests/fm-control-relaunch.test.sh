@@ -367,14 +367,25 @@ SH
 # --- 1. same-harness relaunch -----------------------------------------------
 
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
-  local dir out rc gen_before gen_after
-  dir=$(new_case same rl1)
+  local dir out rc gen_before gen_after channel_trust=${1:-off}
+  dir=$(new_case "same-$channel_trust" rl1)
   add_ship_task "$dir" rl1 claude
+  mkdir -p "$dir/home/config"
+  [ "$channel_trust" != on ] || printf on > "$dir/home/config/claude-channel-trust"
   gen_before=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" rl1)
   printf 'busy_gen=%s\n' "$gen_before" >> "$dir/home/state/rl1.meta"
   out=$(run_control "$dir" rl1 relaunch --note "stopped mid-refactor"); rc=$?
   expect_code 0 "$rc" "a same-harness relaunch should succeed"$'\n'"$out"
   assert_contains "$out" "relaunched rl1 harness=claude from=claude" "the outcome should name the transition"
+  node - "$dir/user-home/.claude.json" "$dir/home" "$ROOT" "$channel_trust" <<'NODE' || fail "relaunch did not register the exact channels"
+const fs = require('fs');
+const [store, home, root, mode] = process.argv.slice(2);
+const p = JSON.parse(fs.readFileSync(store)).projects;
+for (const d of [`${home}/state/operational-inbox`, `${home}/state/rl1.inbox`, `${home}/data/rl1`, `${root}/.agents/skills`]) {
+  if (!!p[d]?.hasTrustDialogAccepted !== (mode === "on")) process.exit(1);
+}
+if (p[home]?.hasTrustDialogAccepted) process.exit(1);
+NODE
   [ "$(meta_field "$dir" rl1 window)" = "fmses:fm-rl1" ] \
     || fail "the endpoint must be reused, not recreated"
   [ "$(meta_field "$dir" rl1 worktree)" = "$dir/wt" ] \
@@ -3332,7 +3343,8 @@ SH
 test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
-test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
+test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint off
+test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint on
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven

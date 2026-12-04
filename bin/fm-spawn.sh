@@ -688,15 +688,8 @@
 # resolver because `cursor` is not the CLI name. A cursor SECONDMATE instead runs
 # the tracked project-scope .cursor/hooks.json in its own home, whose stop-hook
 # park owns that home's supervision (docs/supervision-protocols/cursor.md).
-# claude is the one harness whose pre-launch setup can REFUSE the spawn: before
-# any per-task state exists, and before its busy hooks are written, every
-# claude launch pre-registers its launch directory -
-# the task worktree, or the secondmate home for a --secondmate spawn -
-# in the launching user's own Claude trust store through bin/fm-claude-trust.sh,
-# because Claude's interactive workspace-trust dialog gates a folder it has never
-# seen and firstmate cannot answer it. That helper's header owns the structural
-# scope test for both shapes and every refusal; a failed registration stops this
-# spawn rather than launching a worker that would wedge on the dialog.
+# Claude launch preparation refuses the spawn if trust registration fails.
+# See bin/fm-claude-trust.sh for the scope and consent rules.
 # polytoken (the captain-approved TUI-pane-plus-REST hybrid) is the one harness
 # whose worker's unattended permission posture cannot ride a launch flag: a
 # per-task config dir is generated under state/ mirroring the operator's global
@@ -6267,22 +6260,9 @@ fi
 spawn_enter_recorded_worktree
 spawn_assert_agent_worktree
 
-# Pre-register Claude's workspace trust for the directory this launch starts in,
-# at the first point that directory is known and before any per-task state is
-# created below. The dialog gates the pane before the brief is ever read, and it
-# also gates loading the project settings written further down, so nothing armed
-# below takes effect without it. EVERY claude launch needs it, a secondmate's
-# included: its home is just as unseen by Claude as a fresh worktree, and
-# skipping the step for that kind left a standalone-clone secondmate home with
-# nothing registered and a pane wedged on a dialog firstmate cannot answer.
-# bin/fm-claude-trust.sh owns the structural scope test for both shapes and
-# refuses anything that is neither this project's own isolated worktree nor a
-# seeded secondmate home marked for this id; a refusal blocks the spawn rather
-# than launching a worker that would wedge. Refusing here rather than beside the
-# arm keeps this in the same class as the two worktree refusals just above: no
-# temp root, no retired relaunch wiring and no busy record exists yet to strand,
-# so the refusal names the endpoint the same way they do and leaves nothing else
-# behind.
+# Prepare Claude workspace trust before arming hooks. When channel trust is
+# enabled, prepare those directories here too, before any relaunch retirement.
+# bin/fm-claude-trust.sh owns the structural scope checks.
 # agy gates a fresh worktree or secondmate home behind its own folder-trust
 # dialog and honours a trustedWorkspaces entry written ahead of launch
 # (bin/fm-agy-trust.sh), so the same pre-registration removes the dialog for it.
@@ -6293,10 +6273,26 @@ spawn_assert_agent_worktree
 AGY_TRUST_PREREGISTERED=0
 case "$HARNESS" in
 claude*)
+  spawn_channel_trust=0
+  if [ -f "$CONFIG/claude-channel-trust" ] && [ "$(cat "$CONFIG/claude-channel-trust")" = on ]; then
+    spawn_channel_trust=1
+    # Directory preparation creates handled/ inside the task inbox, so reject
+    # an inbox symlink before that write. The trust helper checks all channels.
+    if [ -L "$STATE/$ID.inbox" ]; then
+      echo "error: task channel '$STATE/$ID.inbox' resolves outside its declared path; refusing to prepare Claude channel trust for $ID" >&2
+      exit 1
+    fi
+    CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+      echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
+      exit 1
+    }
+  fi
   if [ "$KIND" = secondmate ]; then
     spawn_trust_args=(--secondmate-home "$PROJ_ABS" "$ID")
+    [ "$spawn_channel_trust" -eq 0 ] || spawn_trust_args+=(--inbox-state "$STATE")
   else
     spawn_trust_args=("$WT" "$PROJ_ABS")
+    [ "$spawn_channel_trust" -eq 0 ] || spawn_trust_args+=(--task-channels "$STATE" "$DATA" "$FM_ROOT" "$ID")
   fi
   if ! "$FM_ROOT/bin/fm-claude-trust.sh" "${spawn_trust_args[@]}" >/dev/null; then
     echo "error: could not pre-register Claude workspace trust for $WT; refusing to launch a claude worker that would wedge on the trust dialog; $(spawn_endpoint_hint)" >&2
@@ -7737,10 +7733,12 @@ case "$LAUNCH" in
 esac
 case "$LAUNCH" in
 *__CLAUDEADDDIRS__*)
-  CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
-    echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
-    exit 1
-  }
+  if [ "${spawn_channel_trust:-0}" -eq 0 ]; then
+    CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+      echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
+      exit 1
+    }
+  fi
   LAUNCH=${LAUNCH//__CLAUDEADDDIRS__/$CLAUDE_ADD_DIRS}
   ;;
 esac
