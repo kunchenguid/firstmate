@@ -4008,7 +4008,6 @@ const {
   CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES,
   CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS,
   CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP,
-  CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE,
   createCalmWorkingSpaceshipAnimation,
   createCalmWorkingSpaceshipWidget,
   readCalmPresenceMarkerCount,
@@ -4073,8 +4072,7 @@ check(
   CALM_WORKING_SPACESHIP_TICK_MS * CALM_WORKING_SPACESHIP_TICKS_PER_MOVE === 880,
   "the cruise cadence is not 880ms per column",
 );
-// The presence read is deliberately slow, and its band drifts on its own cadence
-// rather than in lockstep with the saucer.
+// The presence read is deliberately slow.
 check(
   CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS * CALM_WORKING_SPACESHIP_TICK_MS >= 10000,
   `the presence read is not a slow tick: ${CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS * CALM_WORKING_SPACESHIP_TICK_MS}ms`,
@@ -4082,14 +4080,6 @@ check(
 check(
   CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP >= 1,
   "the presence markers are not spread out",
-);
-check(
-  CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE * CALM_WORKING_SPACESHIP_TICK_MS >= 2000,
-  "the presence band drifts faster than about once every 2 seconds",
-);
-check(
-  CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE % CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE !== 0,
-  "the presence band drifts in lockstep with the saucer",
 );
 
 // --- Idle: continuous left-to-right marquee drift in the preserved pose -----------
@@ -4177,7 +4167,7 @@ check(
   check(!starRow.includes("-"), "idle hull row rendered warp streak glyphs");
 }
 
-// --- Idle presence markers: one `>` per working worker, right-aligned, drifting -----
+// --- Idle presence markers: one `>` per working worker, right-aligned ----------------
 {
   const animation = createCalmWorkingSpaceshipAnimation();
   animation.setPresenceCount(4);
@@ -4203,36 +4193,6 @@ check(
   const warp = animation.render(44);
   check(warp.length === 1 && presenceColumns(warp[0]).length === 0, "the warp row drew idle presence markers");
   animation.setWorking(false);
-}
-{
-  // The band advances one column every PRESENCE_DRIFT_TICKS_PER_MOVE ticks, always to
-  // the right, wrapping across the full width rather than stalling at the edge.
-  const band = createCalmWorkingSpaceshipAnimation();
-  band.setPresenceCount(2);
-  const start = presenceColumns(band.render(44)[0]);
-  check(JSON.stringify(start) === JSON.stringify([40, 43]), `the band did not start at the right edge: ${start.join(",")}`);
-  const shiftRight = (columns) => columns.map((column) => (column + 1) % 44).sort((left, right) => left - right);
-  let moves = 0;
-  let wrapped = false;
-  let previous = start;
-  for (let step = 1; step <= CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE * 60; step += 1) {
-    band.tick();
-    const columns = presenceColumns(band.render(44)[0]);
-    if (JSON.stringify(columns) === JSON.stringify(previous)) continue;
-    check(
-      step % CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE === 0,
-      `the band left its ${CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE}-tick cadence at step ${step}`,
-    );
-    check(
-      JSON.stringify(columns) === JSON.stringify(shiftRight(previous)),
-      `the band did not advance exactly one column right, wrapping at the edge: ${previous.join(",")} -> ${columns.join(",")}`,
-    );
-    if (columns[0] === 0) wrapped = true;
-    moves += 1;
-    previous = columns;
-  }
-  check(moves >= 50, `the band advanced only ${moves} columns across 600 ticks`);
-  check(wrapped, "the band never wrapped from the right edge back to the left");
 }
 {
   // The saucer always passes in front of a marker it crosses: drawn last, it hides the
@@ -5203,7 +5163,7 @@ JS
   out=$(cat "$output_file")
   [ "$status" -eq 0 ] || fail "Pi Calm working-spaceship checks failed: $out"
   [ -z "$out" ] || fail "Pi Calm working-spaceship test printed output: $out"
-  pass "Pi Calm spaceship variant drifts slowly left to right across the banner in the two-row resting pose, the three-cell (|) saucer directly over the three-cell |^| hull, with a starfield that slides left past it and a marquee wrap at the right edge; warps as the single-row compact =( * ) saucer sweeping continuously across the full track at one column per 880ms with a two-phase-per-tick streak field, never parking while thinking; eases back into the drift within its bounded settle window without teleporting; freezes and resumes across hide/show including mid-drift and mid-warp; clamps visible and hidden resizes; degrades to a bare streak field when narrow; draws one drifting > presence marker per live worker in the home on its idle top row, from the home's own busy-state records read on a slow tick rather than per frame, with a bare banner when nothing is running; installs as an ambient banner under the shared Calm working-row slot while config/calm-ship names spaceship, so a dual Calm install still shows one animation, and is present while idle; drives its mode from the run signal and clears on session shutdown; and keeps the boat, run-scoped, for every other value"
+  pass "Pi Calm spaceship variant drifts slowly left to right across the banner in the two-row resting pose, the three-cell (|) saucer directly over the three-cell |^| hull, with a starfield that slides left past it and a marquee wrap at the right edge; warps as the single-row compact =( * ) saucer sweeping continuously across the full track at one column per 880ms with a two-phase-per-tick streak field, never parking while thinking; eases back into the drift within its bounded settle window without teleporting; freezes and resumes across hide/show including mid-drift and mid-warp; clamps visible and hidden resizes; degrades to a bare streak field when narrow; draws one > presence marker per live worker in the home on its idle top row, from the home's own busy-state records read on a slow tick rather than per frame, with a bare banner when nothing is running; installs as an ambient banner under the shared Calm working-row slot while config/calm-ship names spaceship, so a dual Calm install still shows one animation, and is present while idle; drives its mode from the run signal and clears on session shutdown; and keeps the boat, run-scoped, for every other value"
 }
 
 # The rendered-DOM assertions below depend on a real browser, so the render step
