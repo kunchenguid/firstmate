@@ -118,8 +118,12 @@ if ! [ "\${HC_TERMINAL_SOCKET:-}" -ef '$SOCKET' ]; then
 fi
 printf '%s\n' "\$\$" > "\$FM_HOME/state/.lock"
 printf 'exec-claude\n' > '$LAB/launch-state'
-exec $(printf '%q' "$CLAUDE_BIN") --setting-sources project --allow-dangerously-skip-permissions \
-  --dangerously-skip-permissions --model "${FM_SUPERVISION_HOST_HC_LIVE_MODEL:-haiku}"
+# Use the supervision engine's non-prompting permission mode with only the
+# tools the fixture needs. The bypass mode itself opens a startup dialog.
+exec $(printf '%q' "$CLAUDE_BIN") --setting-sources project --strict-mcp-config --no-chrome \
+  --permission-mode dontAsk --tools Bash,Read \
+  --allowedTools Read 'Bash(bin/fm-wake-drain.sh)' 'Bash(bin/fm-wake-drain.sh --ack-through *)' \
+  --model "${FM_SUPERVISION_HOST_HC_LIVE_MODEL:-haiku}"
 SH
 chmod +x "$LAB/launch"
 TERMINAL=$(lab run --bg --json --no-parent --outlive-parent --no-notify --cwd "$HOME_DIR" "$LAB/launch" \
@@ -147,7 +151,9 @@ claude_ready() {
       *'Yes, I trust this folder'*) dialog='workspace-trust' ;;
       *'Yes, I accept'*) dialog='startup-confirmation' ;;
       *'external CLAUDE.md'*|*'external imports'*) dialog='external-imports' ;;
-      *'Select login method'*) dialog='sign-in' ;;
+      *'Choose the text style'*|*'Choose a theme'*) dialog='onboarding-theme' ;;
+      *'Select login method'*|*'Do you want to use this API key'*) dialog='sign-in' ;;
+      *"Use Claude Code's terminal setup?"*) dialog='terminal-setup' ;;
       *) dialog=$(fm_composer_blocking_dialog "$screen" || printf 'none') ;;
     esac
   fi
@@ -155,6 +161,11 @@ claude_ready() {
   if [ "$state" = finished ]; then
     fail "Claude Code exited before setup on $HC_VERSION ($READINESS)"
   fi
+  case "$dialog" in
+    workspace-trust|startup-confirmation|external-imports|onboarding-theme|sign-in|terminal-setup)
+      fail "Claude Code is blocked at a startup dialog on $HC_VERSION ($READINESS)"
+      ;;
+  esac
   [ "$launch" = exec-claude ] && [ "$state" = live ] && [ "$composer" = empty ] && [ "$dialog" = none ] || return 1
   case "$native" in
     idle|unreported) SETUP_NATIVE=$native ;;
