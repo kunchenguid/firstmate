@@ -284,7 +284,7 @@ fi
 # --- single-flight generation claim --------------------------------------------
 SESSION_PID=$(sed -n '1p' "$STATE/.lock" 2>/dev/null || true)
 SESSION_IDENTITY=$(fm_session_pid_identity "$SESSION_PID" 2>/dev/null || true)
-SESSION_ID=$(fm_session_lock_recorded_session_id "$STATE" 2>/dev/null || true)
+SESSION_ID=$(fm_session_lock_recorded_session_id "$STATE" "$SESSION_PID" 2>/dev/null || true)
 # Claude runs one background process per firing with no dedupe. Exactly one
 # generation owner arms and translates per event epoch: every firing defers to
 # a live open claim, and a stuck, dead, identity-mismatched, or finished claim
@@ -309,17 +309,18 @@ case "$HOOK_SESSION" in
   *[!A-Za-z0-9._-]*) HOOK_SESSION= ;;
 esac
 fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" && exit 0
-fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION"
+fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" require-helm
 CLAIM_RC=$?
 if [ "$CLAIM_RC" -ne 0 ]; then
   [ "$CLAIM_RC" -eq 2 ] && exit 0
   ROLE=$(fm_lock_role "$OWNER_LOCK" 2>/dev/null || true)
   [ -n "$ROLE" ] || exit 0
   fm_autoarm_release_abandoned "$STATE" "$GRACE" || exit 0
-  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" || exit 0
+  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" require-helm || exit 0
 fi
 MY_GEN=$FM_AUTOARM_MY_GEN
 [ -n "$MY_GEN" ] || exit 0
+export FM_SUPERVISION_HOST_AUTOARM_GEN="$MY_GEN" FM_SUPERVISION_HOST_OWNER_PID="$$"
 
 # Commit <outcome> (optionally with the once-per-episode notice marker) for
 # this generation. Success means this generation's translation WINS and the
@@ -642,7 +643,7 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   # A superseded owner must not start or attach another watcher or mutate any
   # watcher/wake state: re-verify generation ownership before every arm
   # invocation, first attempt and retries alike.
-  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN" || ! fm_session_lock_owned_by_self "$STATE"; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 0
   fi
@@ -650,8 +651,7 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   OUT=$(mktemp "$STATE/.claude-autoarm-output.XXXXXX") || OUT=
   if [ "$HOST_MODE" -eq 1 ]; then
     HOST_RC=0
-    FM_SUPERVISION_HOST_AUTOARM_GEN=$MY_GEN FM_SUPERVISION_HOST_OWNER_PID=$$ \
-      FM_SUPERVISION_HOST_PRIMARY=claude FM_GUARD_GRACE="$GRACE" \
+    FM_SUPERVISION_HOST_PRIMARY=claude FM_GUARD_GRACE="$GRACE" \
       FM_WARM_COMPACT_TRANSCRIPT=$(printf '%s' "$PAYLOAD" | jq -r '.transcript_path // empty' 2>/dev/null) \
       "$SCRIPT_DIR/fm-supervision-host.sh" park >"${OUT:-/dev/null}" 2>&1 || HOST_RC=$?
   else
@@ -739,7 +739,7 @@ fi
 if [ "$ACTIONABLE" -eq 1 ]; then
   # Cheap early-out before composing the banner; the real commit decision is
   # the owned terminal write below.
-  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN" || ! fm_session_lock_owned_by_self "$STATE"; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 0
   fi
@@ -785,7 +785,7 @@ fi
 # failed write, so a losing generation can neither consume nor deliver it.
 # Later failures use autoarm_exit_suppressed's exhaustion decision below.
 if [ ! -e "$FAILURE_NOTICE" ]; then
-  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN" || ! fm_session_lock_owned_by_self "$STATE"; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 0
   fi

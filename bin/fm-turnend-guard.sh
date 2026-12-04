@@ -320,8 +320,7 @@ block_stop() {
 
 # Another live session owns the home lock under the shared
 # `fm_session_lock_pid_blocks_reclaim` verdict and is neither this session's
-# harness ancestry nor its trusted id. An active park is foreign even to the
-# session that parked. This session is read-only and cannot arm or repair
+# harness ancestry nor its trusted id. This session is read-only and cannot arm or repair
 # supervision without stealing ownership, so a repair banner would send it
 # at work it must not do. --claude reports the conflict and lets the turn
 # end. Every other harness stays silent and lets the turn end.

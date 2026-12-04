@@ -640,6 +640,10 @@ stop_home_watcher() {
   fi
 }
 
+if [ -n "${FM_SUPERVISION_HOST_AUTOARM_GEN:-}" ]; then
+  fm_autoarm_still_owner "$STATE" "$FM_SUPERVISION_HOST_AUTOARM_GEN" "${FM_SUPERVISION_HOST_OWNER_PID:-0}" || exit 0
+fi
+
 if [ "$mode" = restart ]; then
   stop_home_watcher || exit 1
 fi

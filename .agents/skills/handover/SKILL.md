@@ -1,8 +1,9 @@
 ---
 name: handover
 description: >-
-  Hand this home's helm from the session that holds it to one named waiting session, or park so the next session start takes it, when the captain invokes /handover.
-  The session that gave the helm up stays open and read-only. Handing it back is the same command the other way.
+  Hand this home's helm from the session that holds it to one named waiting session, when the captain invokes /handover.
+  The session that gave the helm up stays open and read-only.
+  Handing it back is the same command the other way.
   Load it when the captain says /handover, on Claude and Grok alike.
 user-invocable: true
 metadata:
@@ -15,32 +16,41 @@ metadata:
 `bin/fm-lock.sh` owns the single-holder rule, the refusal text, and what an interruption leaves behind.
 Read that script's header rather than restating it.
 
-Always pass this session's operational home. If `FM_HOME` is unset, stop and say so.
-Do not run the command. The directory that contains the script is not a home.
+Use the same explicit operational `FM_HOME` as the running primary.
+If `FM_HOME` is unset, stop and report that it must be set before handover.
+
+## Set up the acting session
+
+From the running primary, create a separate Herdr workspace in the same home.
+
+```bash
+herdr workspace create --cwd "$FM_HOME" --label acting-fm
+```
+
+In the new workspace, launch the chosen harness with that same `FM_HOME` exported.
+For example, for Grok 4.7, run `grok --trust` and select Grok 4.7 in that session.
+Give the acting session `/handover attend acting`, then use `/handover --to acting` from the running primary.
 
 Run the `bin/fm-lock.sh` and `bin/fm-session-start.sh` that belong to the code this session is running, every time with `FM_HOME` set:
 
 ```
 FM_HOME="$FM_HOME" bin/fm-lock.sh attend NAME
 FM_HOME="$FM_HOME" bin/fm-lock.sh handover --to NAME
-FM_HOME="$FM_HOME" bin/fm-lock.sh handover --park
 FM_HOME="$FM_HOME" bin/fm-session-start.sh
 ```
 
-The command prints `home: <path>` before the result.
+Attendance and handover print `home: <path>` before the result.
 That path is the home the words apply to.
 If it is not this session's operational home, stop.
 Do not treat a helm message for another path as this home's helm.
 
 ## Forms
 
-- `/handover --park` when this session holds the helm and the next session start should take it.
-  Run `FM_HOME="$FM_HOME" bin/fm-lock.sh handover --park`.
 - `/handover --to NAME` when this session holds the helm and NAME is already waiting.
   Run `FM_HOME="$FM_HOME" bin/fm-lock.sh handover --to NAME`.
 - `/handover attend NAME` when this session does not hold the helm and is the one that should receive it.
   Run `FM_HOME="$FM_HOME" bin/fm-lock.sh attend NAME` and wait until it returns.
-- `/handover` with no form tells the captain those three forms and changes nothing.
+- `/handover` with no form tells the captain the two forms and changes nothing.
 
 NAME is the waiting session's name, such as `acting` or `primary`.
 The waiting session registers first.
@@ -48,13 +58,13 @@ The holding session hands over second.
 
 ## After it returns
 
-On `parked:` or `handed helm to`, do not arm supervision again.
+On `handed helm to`, do not arm supervision again.
 Stay open and read-only under the session-start lock rule.
 The turn-end guard of a session that does not hold the helm stays quiet.
 Do not repair supervision from that session.
-Tell the captain which session now takes the helm, and that a waiting session runs `bin/fm-session-start.sh` once its attend command says the helm is its, or once a park has released it.
+Tell the captain which session now takes the helm, and that a waiting session runs `bin/fm-session-start.sh` once its attend command says the helm is its.
 
-On `helm is yours`, `helm is parked`, or `helm is free`, run `FM_HOME="$FM_HOME" bin/fm-session-start.sh` once, then resume ordinary supervision.
+On `helm is yours`, run `FM_HOME="$FM_HOME" bin/fm-session-start.sh` once, then resume ordinary supervision.
 Do not run that start before the attend command says so.
 
 A non-zero exit leaves the helm where it was.

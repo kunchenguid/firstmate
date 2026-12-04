@@ -3956,6 +3956,13 @@ evict_stalled_holder() {
 EVICTED_PID=
 EVICTED_BEAT_AGE=
 BEAT="$STATE/.last-watcher-beat"
+AUTOARM_CLAIM=
+if [ -n "${FM_SUPERVISION_HOST_AUTOARM_GEN:-}" ]; then
+  AUTOARM_CLAIM="$STATE/.lock.acquire"
+  fm_lock_try_acquire "$AUTOARM_CLAIM" || exit 0
+  trap 'fm_lock_release "$AUTOARM_CLAIM"' EXIT
+  fm_autoarm_still_owner "$STATE" "$FM_SUPERVISION_HOST_AUTOARM_GEN" "${FM_SUPERVISION_HOST_OWNER_PID:-0}" || exit 0
+fi
 while ! fm_lock_try_acquire "$WATCH_LOCK" "$STARTUP_LOCK_BOUND"; do
   if [ -n "${FM_LOCK_HELD_PATH:-}" ]; then
     # The reclaim helper releases its steal and marker locks on publish
@@ -4065,6 +4072,7 @@ pr_poll_publish_release() {
 }
 
 watcher_cleanup() {
+  [ -z "$AUTOARM_CLAIM" ] || fm_lock_release "$AUTOARM_CLAIM"
   local cleanup_status=0 owns_lock=0 transition=release-lock staged lock
   # Join any interrupted owner creation/publication before the release sweep:
   # a child must not publish a lock or staging directory after we removed ours.
@@ -4123,6 +4131,11 @@ if [ -z "$FM_WATCH_DELIVERY_IDENTITY" ] \
   || ! printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/pid-identity" 2>/dev/null; then
   echo "watcher: FAILED - could not publish watcher identity in $WATCH_LOCK"
   exit 1
+fi
+
+if [ -n "$AUTOARM_CLAIM" ]; then
+  fm_lock_release "$AUTOARM_CLAIM"
+  AUTOARM_CLAIM=
 fi
 
 # A bounded startup recovery-lock failure reports the typed line the arm relays; a

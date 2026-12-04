@@ -36,20 +36,6 @@ unset _FM_SESSION_LOCK_LIB_DIR
 # omp's own daemon workers share that name and are excluded by fm_omp_daemon_worker below.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$'
 
-# True when directory $1 must not be used as an implicit operational home.
-# A linked git worktree is a task copy, not a home, unless it is a secondmate
-# home (a regular .fm-secondmate-home marker). A plain checkout, a secondmate
-# home, or a directory git cannot describe is not this case.
-fm_session_lock_implicit_worktree() {  # <dir>
-  local dir=$1 git_dir git_common marker
-  git_dir=$(git -C "$dir" rev-parse --path-format=absolute --git-dir 2>/dev/null) || return 1
-  git_common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
-  [ "$git_dir" != "$git_common" ] || return 1
-  marker=$dir/.fm-secondmate-home
-  [ -f "$marker" ] && [ ! -L "$marker" ] && return 1
-  return 0
-}
-
 # True when full argument string $1 is one of omp's daemon worker processes
 # (`omp __omp_worker_daemon_broker`, `omp __omp_worker_mnemopi_embed`, ...):
 # its first argument after the executable is an `__omp_worker_*` subcommand.
@@ -888,24 +874,31 @@ EOF
 
 # Print the session id recorded beside the lock in state dir $1, or return 1.
 # bin/fm-lock.sh is the only writer of state/.lock-session; a missing,
-# symlinked, unreadable, or empty sidecar, or one whose first line contains a
-# newline or carriage return, is simply no recorded id.
-fm_session_lock_recorded_session_id() {  # <state>
-  local state=$1 recorded
+# symlinked, unreadable or empty sidecar has no recorded id. A second line
+# binds a transfer record to its PID. Older one-line sidecars are accepted.
+fm_session_lock_recorded_session_id() {  # <state> [<lock-pid>]
+  local state=$1 lock_pid=${2:-} record recorded binding
+  if [ -z "$lock_pid" ]; then
+    lock_pid=$(cat "$state/.lock" 2>/dev/null) || return 1
+  fi
   [ -f "$state/.lock-session" ] && [ ! -L "$state/.lock-session" ] || return 1
-  recorded=$(head -n 1 "$state/.lock-session" 2>/dev/null) || return 1
+  record=$(cat "$state/.lock-session" 2>/dev/null) || return 1
+  recorded=${record%%$'\n'*}
   [ -n "$recorded" ] || return 1
-  case "$recorded" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  case "$recorded" in *$'\r'*) return 1 ;; esac
+  if [ "$record" != "$recorded" ]; then
+    binding=${record#*$'\n'}
+    [ "$binding" = "pid=$lock_pid" ] || return 1
+  fi
+  [ "$(cat "$state/.lock" 2>/dev/null)" = "$lock_pid" ] || return 1
   printf '%s\n' "$recorded"
 }
 
-# True when the lock in state dir $1 was recorded by this same Claude session:
-# the trusted id equals the id recorded beside the lock. No trusted id, no
-# sidecar, or a different recorded id is false.
-fm_session_lock_same_session() {  # <state> [<ancestry-pids>]
+# True when the trusted Claude session id matches the recorded holder.
+fm_session_lock_same_session() {  # <state> [<ancestry-pids>] [<lock-pid>]
   local state=$1 trusted recorded
   trusted=$(fm_session_lock_trusted_session_id "${2:-}") || return 1
-  recorded=$(fm_session_lock_recorded_session_id "$state") || return 1
+  recorded=$(fm_session_lock_recorded_session_id "$state" "${3:-}") || return 1
   [ "$recorded" = "$trusted" ]
 }
 
@@ -972,56 +965,6 @@ fm_session_lock_agy_delegate() {  # <state> <lock-pid>
   [ "$(fm_session_pid_identity "$pid" 2>/dev/null)" = "$identity" ]
 }
 
-# True when state/.lock-yield in state dir $1 is a park of lock pid $2.
-# bin/fm-lock.sh handover --park is the only writer. The file is a regular
-# file, never a symlink, with one key=value line each for pid, session, and
-# identity. It is active only when pid equals $2 and identity still equals
-# fm_session_pid_identity of that live process. An active yield means the
-# recorded holder has stepped aside: this session does not own the lock, and
-# the holder is foreign for supervision stand-down. Ordinary acquire is the
-# only takeover, and only for a different session. A missing file, a symlink,
-# a pid that is not $2, a missing identity helper, or a changed identity is
-# not a yield, so stale-holder recovery is left exactly as it was.
-fm_session_lock_yield_active() {  # <state> <lock-pid>
-  local state=$1 lock_pid=$2 file line key val pid identity current
-  file=$state/.lock-yield
-  [ -f "$file" ] && [ ! -L "$file" ] || return 1
-  pid=
-  identity=
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      ''|*'#'*) continue ;;
-    esac
-    key=${line%%=*}
-    val=${line#*=}
-    case "$key" in
-      pid) pid=$val ;;
-      identity) identity=$val ;;
-    esac
-  done < "$file"
-  [ -n "$pid" ] && [ "$pid" = "$lock_pid" ] || return 1
-  [ -n "$identity" ] || return 1
-  command -v fm_pid_identity >/dev/null 2>&1 || return 1
-  current=$(fm_session_pid_identity "$lock_pid" 2>/dev/null) || return 1
-  [ "$current" = "$identity" ]
-}
-
-# Print the session= value from state/.lock-yield in $1, or return 1.
-# "-" means the parker had no trusted session id. A symlink or unreadable
-# file is not a yield record.
-fm_session_lock_yield_session() {  # <state>
-  local file=$1/.lock-yield line key val session=
-  [ -f "$file" ] && [ ! -L "$file" ] || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
-    key=${line%%=*}
-    val=${line#*=}
-    [ "$key" = session ] || continue
-    session=$val
-  done < "$file"
-  [ -n "$session" ] || return 1
-  printf '%s\n' "$session"
-}
-
 # True when state dir $1 holds a session lock that this process's session owns:
 # the recorded pid is ANY harness ancestor of the current process, or the lock
 # was recorded by this same trusted Claude session and its recorded pid is still
@@ -1031,27 +974,24 @@ fm_session_lock_yield_session() {  # <state>
 # pid when a harness-named daemon parents the session. The same-session path
 # requires the recorded pid alive so that a dead one is reclaimed through
 # bin/fm-lock.sh's ordinary stale-owner path, which refreshes line 1, rather than
-# silently owned with a dead anchor. An active yield (fm_session_lock_yield_active)
-# is not ownership, including for the session that parked. A missing lock, a
+# silently owned with a dead anchor. A missing lock, a
 # malformed lock, a lock held by a harness outside this ancestry under another
 # (or no) session id, or an ancestry that cannot be resolved all fail closed.
 fm_session_lock_owned_by_self() {
   local state=$1 lock_pid pids
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
-  fm_session_lock_yield_active "$state" "$lock_pid" && return 1
   fm_session_lock_agy_delegate "$state" "$lock_pid" && return 0
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0
-  fm_session_lock_same_session "$state" "$pids" || return 1
+  fm_session_lock_same_session "$state" "$pids" "$lock_pid" || return 1
   fm_harness_pid_alive "$lock_pid"
 }
 
 # True when state dir $1 records a lock owner outside this process's contiguous
 # harness ancestry that this session must not reclaim and did not record under
 # its own trusted Claude session id - a live verified harness, or a live owner
-# whose identity cannot be read. An active yield is foreign even to the session
-# that parked, so that session stands down instead of repairing supervision.
+# whose identity cannot be read.
 # Sets FM_SESSION_LOCK_FOREIGN_OWNER_PID for a diagnostic caller.
 # Malformed, missing, dead, and ancestry-uncertain locks are not foreign-owner
 # evidence.
@@ -1064,14 +1004,9 @@ fm_session_lock_foreign_owner_live() {
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
   fm_session_lock_pid_blocks_reclaim "$lock_pid" || return 1
-  if fm_session_lock_yield_active "$state" "$lock_pid"; then
-    # shellcheck disable=SC2034 # Output global, read by the sourcing guard caller.
-    FM_SESSION_LOCK_FOREIGN_OWNER_PID=$lock_pid
-    return 0
-  fi
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 1
-  fm_session_lock_same_session "$state" "$pids" && return 1
+  fm_session_lock_same_session "$state" "$pids" "$lock_pid" && return 1
   # shellcheck disable=SC2034 # Output global, read by the sourcing guard caller.
   FM_SESSION_LOCK_FOREIGN_OWNER_PID=$lock_pid
   return 0

@@ -66,13 +66,13 @@ fi
 case "$*" in
   *comm=*)
     if [ "$marked" -eq 1 ]; then
-      printf '%s\n' /usr/local/bin/grok
+      printf '/usr/local/bin/%s\n' "$(cat "$FM_FAKE_LOCK_STATE/harness-$pid")"
       exit 0
     fi
     ;;
   *args=*)
     if [ "$marked" -eq 1 ]; then
-      printf '%s\n' grok
+      cat "$FM_FAKE_LOCK_STATE/harness-$pid"
       exit 0
     fi
     ;;
@@ -103,7 +103,7 @@ lock_text() {
 
 start_session() {
   local home=$1
-  local label=$2
+  local label=$2 harness=${3:-grok}
   local dir=$home/sessions/$label
   mkdir -p "$dir"
   rm -f "$dir/stop" "$dir/job" "$dir/job.running" "$dir/out" "$dir/rc" "$dir/ready" "$dir/pid"
@@ -112,7 +112,10 @@ start_session() {
     export PATH="$home/fakebin:$BASE_PATH"
     unset CLAUDE_PID CLAUDE_CODE_SESSION_ID
     harness_pid=$(sh -c 'printf %s "$PPID"')
-    : > "$home/state/harness-$harness_pid"
+    printf '%s\n' "$harness" > "$home/state/harness-$harness_pid"
+    if [ "$harness" = claude ]; then
+      export CLAUDE_PID="$harness_pid" CLAUDE_CODE_SESSION_ID="$label-session"
+    fi
     printf '%s\n' "$harness_pid" > "$dir/pid"
     : > "$dir/ready"
     while [ ! -f "$dir/stop" ]; do
@@ -210,6 +213,13 @@ test_usage_does_not_acquire() {
   rc=$?
   [ "$rc" -eq 2 ] || fail "unknown argument exited $rc"
   [ ! -e "$home/state/.lock" ] || fail "unknown argument acquired a lock"
+  FM_HOME="$home" "$LOCKBIN" handover --park >/dev/null 2>&1
+  rc=$?
+  [ "$rc" -eq 2 ] || fail "park exited $rc"
+  FM_HOME="$home" "$LOCKBIN" handover --to '' >/dev/null 2>&1
+  rc=$?
+  [ "$rc" -eq 2 ] || fail "empty target exited $rc"
+  [ ! -e "$home/state/.lock" ] || fail "invalid handover acquired a lock"
   wake_same "$home" "usage"
   pass "help and unknown arguments do not acquire the lock"
 }
@@ -219,7 +229,7 @@ test_usage_does_not_acquire() {
 test_named_hand_and_refusals() {
   local home a b before
   home=$(new_home named)
-  start_session "$home" holder
+  start_session "$home" holder claude
   start_session "$home" acting
   a=$(session_pid "$home" holder)
   b=$(session_pid "$home" acting)
@@ -229,17 +239,17 @@ test_named_hand_and_refusals() {
 EOF
   assert_rc 0 "holder acquire"
   assert_out "lock acquired: harness pid $a"
-  assert_out "home: $home"
+  [ "$SESSION_OUT" = "lock acquired: harness pid $a" ] || fail "ordinary acquire changed its output"
   [ "$(lock_text "$home")" = "$a" ] || fail "holder is not the lock pid"
   before=$(lock_text "$home")
+  printf 'main\t%s\t1\n' "$a" > "$home/state/.lease-task1"
 
   session_exec "$home" acting <<EOF
 "$LOCKBIN"
 EOF
-  assert_rc 1 "second acquire while a live holder has not parked"
+  assert_rc 1 "second acquire while another session holds the lock"
   assert_out "another live firstmate session holds the lock"
   [ "$(lock_text "$home")" = "$before" ] || fail "refused acquire changed the lock"
-  [ ! -e "$home/state/.lock-yield" ] || fail "a refused acquire published a yield"
 
   session_exec "$home" holder <<EOF
 "$LOCKBIN" handover --to 'not a name'
@@ -299,11 +309,12 @@ EOF
   assert_rc 0 "named hand"
   assert_out "handed helm to acting pid $b"
   [ "$(lock_text "$home")" = "$b" ] || fail "named hand left pid $(lock_text "$home")"
-  [ ! -e "$home/state/.lock-yield" ] || fail "named hand left a yield"
-  [ ! -e "$home/state/.lock-attend/acting" ] || fail "named hand left the attend record"
   session_finish "$home" acting
   assert_rc 0 "attend after the hand"
   assert_out "helm is yours (pid $b)"
+  [ ! -e "$home/state/.lock-attend/acting" ] || fail "named hand left the attend record"
+  [ "$(cat "$home/state/.lease-task1")" = "$(printf 'main\t%s\t1' "$b")" ] || fail "lease did not follow the helm"
+  [ ! -e "$home/state/.lock-session" ] || fail "Grok inherited the outgoing trusted id"
   assert_out "home: $home"
 
   session_exec "$home" holder <<EOF
@@ -325,15 +336,26 @@ EOF
     i=$((i + 1))
   done
   grep -q "^pid=$a$" "$home/state/.lock-attend/primary" || fail "primary did not register"
+  cat > "$home/fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+/bin/mv "$@" || exit $?
+if [ "$#" -eq 3 ] && [ "$3" = "$FM_HOME/state/.lock" ]; then
+  kill -TERM "$PPID"
+fi
+SH
+  chmod +x "$home/fakebin/mv"
   session_exec "$home" acting <<EOF
 "$LOCKBIN" handover --to primary
 EOF
+  rm -f "$home/fakebin/mv"
   assert_rc 0 "hand back"
   assert_out "handed helm to primary pid $a"
   [ "$(lock_text "$home")" = "$a" ] || fail "hand back left pid $(lock_text "$home")"
   session_finish "$home" holder
   assert_rc 0 "primary attend"
   assert_out "helm is yours (pid $a)"
+  [ "$(cat "$home/state/.lease-task1")" = "$(printf 'main\t%s\t1' "$a")" ] || fail "lease did not return with the helm"
+  [ "$(head -n 1 "$home/state/.lock-session")" = holder-session ] || fail "Claude trusted id did not return"
   session_exec "$home" acting <<EOF
 "$LOCKBIN"
 EOF
@@ -374,7 +396,6 @@ EOF
   assert_out "handover aborted before the helm changed"
   assert_out "re-arm with bin/fm-watch-arm.sh"
   [ "$(lock_text "$home")" = "$a" ] || fail "aborted handover changed the lock"
-  [ ! -e "$home/state/.lock-yield" ] || fail "aborted handover published a yield"
   session_exec "$home" holder <<EOF
 "$LOCKBIN"
 EOF
@@ -387,103 +408,43 @@ EOF
   pass "an interrupted handover leaves the original holder"
 }
 
-# --- park, takeover, and one winner ------------------------------------------
-
-test_park_takeover_and_single_winner() {
-  local home a b lease n i wins winner
-  home=$(new_home park)
+test_cancelled_attendance() {
+  local home a wait_pid i=0
+  home=$(new_home cancelled)
   start_session "$home" holder
   start_session "$home" acting
   a=$(session_pid "$home" holder)
-  b=$(session_pid "$home" acting)
   session_exec "$home" holder <<EOF
 "$LOCKBIN"
 EOF
-  assert_rc 0 "park fixture acquire"
-  printf 'main\t%s\t1\n' "$a" > "$home/state/.lease-task1"
-  session_exec "$home" holder <<EOF
-"$LOCKBIN" handover --park
-EOF
-  assert_rc 0 "park"
-  assert_out "parked:"
-  assert_out "home: $home"
-  [ "$(lock_text "$home")" = "$a" ] || fail "park changed the lock pid"
-  [ -f "$home/state/.lock-yield" ] || fail "park did not publish a yield"
-  session_exec "$home" holder <<EOF
-"$LOCKBIN"
-EOF
-  assert_rc 1 "parker acquire"
-  assert_out "this session parked the helm"
-  [ "$(lock_text "$home")" = "$a" ] || fail "refused parker changed the lock"
-  [ -f "$home/state/.lock-yield" ] || fail "refused parker consumed the yield"
-
-  session_exec "$home" acting <<EOF
+  assert_rc 0 "holder acquire before cancellation"
+  session_begin "$home" acting <<EOF
 "$LOCKBIN" attend acting
 EOF
-  assert_rc 0 "attend sees a park"
-  assert_out "helm is parked"
-  [ "$(lock_text "$home")" = "$a" ] || fail "attend took the parked lock"
-  [ -f "$home/state/.lock-yield" ] || fail "attend consumed the yield"
-
+  while [ ! -f "$home/state/.lock-attend/acting" ] && [ "$i" -lt 200 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  wait_pid=$(sed -n 's/^wait_pid=//p' "$home/state/.lock-attend/acting")
+  [ -n "$wait_pid" ] || fail "attendance has no live command to cancel"
+  kill -TERM "$wait_pid" || fail "could not cancel attendance"
+  session_finish "$home" acting
+  assert_rc 1 "cancelled attendance"
+  [ ! -e "$home/state/.lock-attend/acting" ] || fail "cancelled attendance left its registration"
+  session_exec "$home" holder <<EOF
+"$LOCKBIN" handover --to acting
+EOF
+  assert_rc 1 "transfer to a cancelled waiter"
+  [ "$(lock_text "$home")" = "$a" ] || fail "cancelled waiter received the helm"
   session_exec "$home" acting <<EOF
-"$LOCKBIN"
+"$LOCKBIN" status
 EOF
-  assert_rc 0 "takeover"
-  assert_out "lock acquired: harness pid $b"
-  [ "$(lock_text "$home")" = "$b" ] || fail "takeover left pid $(lock_text "$home")"
-  [ ! -e "$home/state/.lock-yield" ] || fail "takeover left the yield"
-  lease=$(awk -F '\t' 'NR==1 { print $2 }' "$home/state/.lease-task1")
-  [ "$lease" = "$b" ] || fail "takeover left the lease on pid $lease"
-  wake_same "$home" "park takeover"
-
-  # Park again from the new holder and let several sessions race the acquire.
-  session_exec "$home" acting <<EOF
-"$LOCKBIN" handover --park
-EOF
-  assert_rc 0 "second park"
-  wins=0
-  winner=
-  n=1
-  while [ "$n" -le 8 ]; do
-    start_session "$home" "r$n"
-    session_begin "$home" "r$n" <<EOF
-while [ ! -f "$home/go" ]; do sleep 0.05; done
-"$LOCKBIN"
-EOF
-    n=$((n + 1))
-  done
-  n=1
-  while [ "$n" -le 8 ]; do
-    i=0
-    while [ ! -f "$home/sessions/r$n/job.running" ] && [ ! -f "$home/sessions/r$n/rc" ] && [ "$i" -lt 200 ]; do
-      sleep 0.05
-      i=$((i + 1))
-    done
-    n=$((n + 1))
-  done
-  : > "$home/go"
-  n=1
-  while [ "$n" -le 8 ]; do
-    session_finish "$home" "r$n" 400
-    if [ "$SESSION_RC" -eq 0 ]; then
-      wins=$((wins + 1))
-      winner=$(session_pid "$home" "r$n")
-    fi
-    n=$((n + 1))
-  done
-  [ "$wins" -eq 1 ] || fail "park takeover admitted $wins winners"
-  [ "$(lock_text "$home")" = "$winner" ] || fail "winner pid is not the lock"
-  [ ! -e "$home/state/.lock-yield" ] || fail "the race left a yield"
-  [ "$(grep -c . "$home/state/.lock")" -eq 1 ] || fail "the lock is not one pid"
-  n=1
-  while [ "$n" -le 8 ]; do
-    stop_session "$home" "r$n"
-    n=$((n + 1))
-  done
+  assert_rc 0 "cancelled waiter session still runs commands"
+  assert_out "lock: held by live harness pid $a"
+  wake_same "$home" "cancelled attendance"
   stop_session "$home" holder
   stop_session "$home" acting
-  wake_same "$home" "race"
-  pass "a park is taken by one later session and refused to the parker"
+  pass "cancelling the command leaves its session open and removes its registration"
 }
 
 # --- a dead successor is the ordinary stale reclaim ---------------------------
@@ -538,95 +499,68 @@ EOF
   pass "a dead successor is reclaimed by the ordinary stale path"
 }
 
-# --- an implicit linked worktree is not a home ------------------------------
-
-test_implicit_worktree_names_and_refuses() {
-  local repo wt out rc
-  repo=$TMP_ROOT/implicit-repo
+test_handover_requires_explicit_home() {
+  local wt out rc
   wt=$TMP_ROOT/implicit-wt
-  fm_git_worktree "$repo" "$wt" fm/implicit-home
+  fm_git_worktree "$TMP_ROOT/implicit-repo" "$wt" fm/implicit-home
   out=$(env -u FM_HOME -u FM_STATE_OVERRIDE FM_ROOT_OVERRIDE="$wt" "$LOCKBIN" attend acting 2>&1)
   rc=$?
   [ "$rc" -eq 1 ] || fail "implicit attend exited $rc: $out"
-  case "$out" in
-    *"FM_HOME is unset"*"$wt"*) ;;
-    *) fail "implicit attend did not name the worktree: $out" ;;
-  esac
-  [ ! -d "$wt/state" ] || fail "implicit attend created $wt/state"
-  out=$(env -u FM_HOME -u FM_STATE_OVERRIDE FM_ROOT_OVERRIDE="$wt" "$ROOT/bin/fm-session-start.sh" 2>&1)
+  out=$(env -u FM_HOME -u FM_STATE_OVERRIDE FM_ROOT_OVERRIDE="$wt" "$LOCKBIN" handover --to acting 2>&1)
   rc=$?
-  [ "$rc" -eq 0 ] || fail "implicit session start exited $rc: $out"
-  case "$out" in
-    *"home: $wt"*) ;;
-    *) fail "implicit session start did not name the home: $out" ;;
-  esac
-  case "$out" in
-    *"not an operational home"*) ;;
-    *) fail "implicit session start did not refuse the worktree: $out" ;;
-  esac
-  [ ! -d "$wt/state" ] || fail "implicit session start created $wt/state"
-  printf 'sm-implicit\n' > "$wt/.fm-secondmate-home"
+  [ "$rc" -eq 1 ] || fail "implicit handover exited $rc: $out"
+  [ ! -d "$wt/state" ] || fail "implicit handover or attendance created state"
   out=$(env -u FM_HOME -u FM_STATE_OVERRIDE FM_ROOT_OVERRIDE="$wt" "$LOCKBIN" status 2>&1)
   rc=$?
-  [ "$rc" -eq 0 ] || fail "secondmate status exited $rc: $out"
-  case "$out" in
-    *"not an operational home"*) fail "a secondmate home was refused: $out" ;;
-  esac
-  case "$out" in
-    *"home: $wt"*) ;;
-    *) fail "secondmate status did not name the home: $out" ;;
-  esac
-  pass "an implicit linked worktree is refused and a secondmate home is named"
+  [ "$rc" -eq 0 ] && [ "$out" = "lock: free" ] || fail "ordinary status failed: $out"
+  pass "attendance and handover require an explicit home"
 }
 
 # --- a session that does not hold the helm is not told to repair ------------
 
 test_readonly_turnend_stays_quiet() {
-  local fixture pid fakebin out status
-  fixture=$TMP_ROOT/guard-primary
-  fakebin=$fixture/fakebin
-  mkdir -p "$fixture/state" "$fixture/bin" "$fakebin"
+  local fixture
+  fixture=$(new_home guard-primary)
+  mkdir "$fixture/bin"
+  rm -f "$fixture/state/.wake-queue"
   git -C "$fixture" init -q -b main
   git -C "$fixture" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -q --allow-empty -m init
   : > "$fixture/AGENTS.md"
   : > "$fixture/state/task1.meta"
-  out=$(printf '%s' '{"stop_hook_active":false}' | env -u FM_TASK_ID -u FM_STATE_OVERRIDE \
-    -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
-    FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" \
-    bash "$ROOT/bin/fm-turnend-guard.sh" 2>&1)
-  status=$?
-  [ "$status" -eq 2 ] || fail "holder guard exited $status: $out"
-  case "$out" in
-    *"TURN WOULD END BLIND"*) ;;
-    *) fail "holder guard did not ask for repair: $out" ;;
-  esac
-  sleep 300 &
-  pid=$!
-  printf '%s\n' "$pid" >> "$TMP_ROOT/live-pids"
-  : > "$fixture/state/harness-$pid"
-  printf '%s\n' "$pid" > "$fixture/state/.lock"
-  install_ps "$fakebin"
-  out=$(printf '%s' '{"stop_hook_active":false}' | env -u FM_TASK_ID -u FM_STATE_OVERRIDE \
-    -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
-    FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" FM_FAKE_LOCK_STATE="$fixture/state" \
-    PATH="$fakebin:$BASE_PATH" \
-    bash "$ROOT/bin/fm-turnend-guard.sh" 2>&1)
-  status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  [ "$status" -eq 0 ] || fail "read-only guard exited $status: $out"
-  case "$out" in
-    *"TURN WOULD END BLIND"*) fail "read-only guard urged repair: $out" ;;
-  esac
-  [ -z "$out" ] || fail "read-only guard was not quiet: $out"
-  pass "a session that does not hold the helm is not told to repair supervision"
+  start_session "$fixture" holder
+  start_session "$fixture" former
+  session_exec "$fixture" holder <<EOF
+"$LOCKBIN"
+EOF
+  assert_rc 0 "guard fixture acquire"
+  session_exec "$fixture" holder <<EOF
+printf '%s' '{"stop_hook_active":false}' | env -u FM_TASK_ID -u FM_STATE_OVERRIDE \
+    FM_ROOT_OVERRIDE="$fixture" bash "$ROOT/bin/fm-turnend-guard.sh"
+EOF
+  assert_rc 2 "holder guard"
+  assert_out "TURN WOULD END BLIND"
+  session_exec "$fixture" former <<EOF
+printf '%s' '{"stop_hook_active":false}' | env -u FM_TASK_ID -u FM_STATE_OVERRIDE \
+    FM_ROOT_OVERRIDE="$fixture" bash "$ROOT/bin/fm-turnend-guard.sh"
+EOF
+  assert_rc 0 "read-only guard"
+  [ -z "$SESSION_OUT" ] || fail "read-only guard was not quiet: $SESSION_OUT"
+  session_exec "$fixture" former <<EOF
+bash "$ROOT/bin/fm-guard.sh"
+EOF
+  assert_rc 0 "read-only pull guard"
+  assert_out "Watcher repair belongs to the session holding the fleet lock"
+  [ ! -e "$fixture/state/.guard-watcher-stale-banner" ] || fail "read-only pull guard claimed the repair warning"
+  stop_session "$fixture" holder
+  stop_session "$fixture" former
+  pass "a verified foreign session gets read-only supervision guidance"
 }
 
 fm_test_run \
   test_usage_does_not_acquire \
   test_named_hand_and_refusals \
   test_abort_after_stop_leaves_holder \
-  test_park_takeover_and_single_winner \
+  test_cancelled_attendance \
   test_dead_successor_is_reclaimed \
-  test_implicit_worktree_names_and_refuses \
+  test_handover_requires_explicit_home \
   test_readonly_turnend_stays_quiet
