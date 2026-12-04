@@ -784,6 +784,30 @@ tests/fm-claude-stop-autoarm.test.sh
 # ok - auto-arm: a paced StopFailure rewake stands down when AFK or a lost need appears during its wait
 ```
 
+## Daemon signal catch-up
+
+Verified on 2026-12-04 with GNU Bash 5.3.9 on Linux, using isolated temporary homes and shimmed tmux, without a live model or a physical reboot.
+`bin/fm-supervise-daemon.sh` owns the batch-local signal deduplication and progress-beacon contract.
+The unit fixture supplies 105 task-keyed rows carrying one signal payload; the end-to-end fixture runs the real daemon and watcher over three initially unreported status logs, after the catch-all has already escalated them.
+
+```sh
+bash tests/fm-daemon.test.sh
+bash tests/fm-wake-daemon-lifecycle-e2e.test.sh
+```
+
+Relevant output:
+
+```text
+ok - signal fan-out is classified once per payload per drain, with progress beats and full acknowledgement
+ok - failed signal handling neither dedupes, acknowledges, nor refreshes liveness
+ok - daemon catches up one multi-file signal once, resumes idle beats, and still handles new status
+```
+
+The tests preserve distinct payloads, decision-owned prefixes, non-signal rows, and generation-bound acknowledgement, and prove that a later drain classifies the same paths again.
+Disabling only signal coalescing makes the end-to-end assertion fail with `one multi-file wake was handled repeatedly per task-keyed row`, even with the progress-beacon refresh retained.
+This batch handling is independent of primary harness and worker backend; the daemon's supported supervisor backends remain tmux and Herdr, and its transport/busy/composer adapters are unchanged.
+No new live-harness or live-Herdr claim is made by these fixtures.
+
 ## Supervision host
 
 This pre-flip evidence supports [supervision-host.md](../supervision-host.md)'s Claude engine, away-wake path, and failure direction; its no-file baseline describes the earlier opt-in release, not the current Claude default.

@@ -167,5 +167,63 @@ test_stale_pane_transient_persistent_resume() {
   pass "lifecycle: stale pane transient self-handles, persistent escalates once and clears, resumed clears quietly"
 }
 
+# A daemon restart over several unreported logs must finish one catch-up batch
+# and return to an idling child, not reclassify the whole list once per task row.
+test_daemon_signal_fanout_returns_to_idle() (
+  local dir state fakebin pid='' n first now i settled=0
+  dir=$(make_supercase wd-signal-fanout); state="$dir/state"; fakebin="$dir/fakebin"
+  trap 'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi' EXIT
+  mkdir -p "$dir/config"
+  touch "$state/.afk"
+  for n in 1 2 3; do printf 'done: old event\n' > "$state/task$n.status"; done
+  # Reproduce catch-all already having escalated the statuses, independently of
+  # the watcher's .seen-* markers (which remain absent until its first cycle).
+  FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999999 housekeeping "$state"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_SUPERVISOR_BACKEND=tmux FM_SUPERVISOR_TARGET=fixture:0 \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 \
+    FM_HOUSEKEEPING_TICK=1 FM_ESCALATE_BATCH_SECS=999999 FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    "$DAEMON" > "$dir/daemon.out" 2> "$dir/daemon.err" &
+  pid=$!
+  # Wait for a handled signal, then for its successor to complete an idle poll.
+  # The deadline is a failure watchdog; observable beacon advancement and an
+  # empty acknowledged queue, not elapsed time, prove the transition happened.
+  for ((i=0; i<300; i++)); do
+    kill -0 "$pid" 2>/dev/null || fail "daemon exited during catch-up"
+    if grep -q 'self-handle: signal:' "$state/.supervise-daemon.log" 2>/dev/null \
+      && [ ! -s "$state/.wake-queue" ] && [ -e "$state/.watch.lock/pid" ]; then
+      settled=1; break
+    fi
+    sleep 0.1
+  done
+  [ "$settled" = 1 ] || fail "daemon did not acknowledge catch-up and restart its watcher"
+  first=$(_stat_file_mtime "$state/.last-watcher-beat")
+  settled=0
+  for ((i=0; i<300; i++)); do
+    now=$(_stat_file_mtime "$state/.last-watcher-beat")
+    if [ "$now" -gt "$first" ]; then settled=1; break; fi
+    sleep 0.1
+  done
+  [ "$settled" = 1 ] || fail "successor watcher did not idle and advance the beacon"
+  [ "$(grep -c 'self-handle: signal:' "$state/.supervise-daemon.log")" = 1 ] \
+    || fail "one multi-file wake was handled repeatedly per task-keyed row"
+  [ "$(grep -c '] wake: signal:' "$state/.supervise-daemon.log")" = 1 ] \
+    || fail "unchanged statuses caused another watcher wake"
+  [ ! -s "$state/.wake-queue" ] || fail "catch-up left unacknowledged wake rows"
+
+  # A genuinely new status still gets handled after the batch-local cache dies.
+  printf 'blocked: new decision\n' >> "$state/task2.status"
+  settled=0
+  for ((i=0; i<300; i++)); do
+    if grep -q 'new decision' "$state/.subsuper-escalations" 2>/dev/null; then settled=1; break; fi
+    sleep 0.1
+  done
+  [ "$settled" = 1 ] || fail "later status append was lost after catch-up dedupe"
+  kill "$pid"; wait_for_exit "$pid" 100 || fail "fixture daemon did not stop"
+  pid=''
+  pass "daemon catches up one multi-file signal once, resumes idle beats, and still handles new status"
+)
+
 test_routine_then_terminal_after_restart
 test_stale_pane_transient_persistent_resume
+test_daemon_signal_fanout_returns_to_idle

@@ -489,6 +489,81 @@ test_catchall_buffer_failure_preserves_position() {
   pass "catch-all markers advance only after escalation buffering succeeds"
 }
 
+test_durable_signal_batch_classifies_each_payload_once() {
+  local dir state fakebin attempts n
+  dir=$(make_supercase durable-signal-batch); state="$dir/state"; fakebin="$dir/daemon-bin"
+  attempts="$dir/attempts"
+  mkdir -p "$fakebin"
+  # A catch-up wake carries one identical whole-fleet payload per task key.
+  for n in $(seq 1 105); do
+    printf '1\t%s\tsignal\ttask%s.status\tsignal: fleet snapshot\n' "$n" "$n"
+  done > "$dir/rows"
+  {
+    printf '1\t106\tsignal\tdecision.status\tneeds-decision: fleet snapshot\n'
+    printf '1\t107\tsignal\tother.status\tsignal: another snapshot\n'
+    printf '1\t108\tsignal\trepeat.status\tsignal: fleet snapshot\n'
+    printf '1\t109\tcheck\tone\tcheck: repeated\n1\t110\tcheck\ttwo\tcheck: repeated\n'
+  } >> "$dir/rows"
+  cat > "$fakebin/fm-wake-drain.sh" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = --ack-through ]; then printf '%s\n' "\$*" >> "$dir/acked"; exit 0; fi
+cat "$dir/rows"
+printf 'WAKE_ACK_REQUIRED: retry --ack-through 110 --recovery-generation gen\n' >&2
+EOF
+  chmod +x "$fakebin/fm-wake-drain.sh"
+  touch -t 200001010000 "$state/.last-watcher-beat"
+  (
+    FM_DAEMON_DIR="$fakebin"
+    handle_wake() {
+      if [ -s "$attempts" ]; then
+        [ "$(_file_age "$state/.last-watcher-beat")" -lt 300 ] \
+          || fail "successful handling did not refresh the beacon before the next payload"
+      fi
+      printf '%s\n' "$1" >> "$attempts"
+    }
+    handle_durable_wakes fallback "$state" || fail "coalesced signal drain failed"
+    [ "$(wc -l < "$attempts" | tr -d ' ')" = 5 ] \
+      || fail "duplicate signal payloads were reclassified or distinct/non-signal payloads lost"
+    # The cache is batch-local: a subsequent drain must re-read the same paths.
+    handle_durable_wakes fallback "$state" || fail "subsequent drain failed"
+  ) || fail "signal batch handling failed"
+  [ "$(wc -l < "$attempts" | tr -d ' ')" = 10 ] \
+    || fail "signal dedupe leaked across drains"
+  [ "$(grep -c '^signal: fleet snapshot$' "$attempts")" = 2 ] \
+    || fail "identical nonconsecutive signal rows were not coalesced per drain"
+  [ "$(grep -c '^needs-decision: fleet snapshot$' "$attempts")" = 2 ] \
+    || fail "decision-owned signal prefix was collapsed into an ordinary signal"
+  [ "$(grep -c '^--ack-through 110 --recovery-generation gen$' "$dir/acked")" = 2 ] \
+    || fail "dedupe changed the generation-bound whole-batch acknowledgement"
+  pass "signal fan-out is classified once per payload per drain, with progress beats and full acknowledgement"
+}
+
+test_failed_signal_duplicates_do_not_refresh_or_ack() {
+  local dir state fakebin attempts
+  dir=$(make_supercase durable-failed-duplicates); state="$dir/state"; fakebin="$dir/daemon-bin"
+  attempts="$dir/attempts"
+  mkdir -p "$fakebin"
+  cat > "$fakebin/fm-wake-drain.sh" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = --ack-through ]; then touch "$dir/acked"; exit 0; fi
+printf '1\t1\tsignal\tone.status\tsignal: failed\n1\t2\tsignal\ttwo.status\tsignal: failed\n'
+printf 'WAKE_ACK_REQUIRED: retry --ack-through 2 --recovery-generation gen\n' >&2
+EOF
+  chmod +x "$fakebin/fm-wake-drain.sh"
+  touch -t 200001010000 "$state/.last-watcher-beat"
+  (
+    FM_DAEMON_DIR="$fakebin"
+    handle_wake() { printf '%s\n' "$1" >> "$attempts"; return 1; }
+    ! handle_durable_wakes fallback "$state"
+  ) || fail "failed duplicate signals were acknowledged"
+  [ "$(wc -l < "$attempts" | tr -d ' ')" = 2 ] \
+    || fail "failed handling incorrectly suppressed a duplicate"
+  [ ! -e "$dir/acked" ] || fail "failed batch was acknowledged"
+  [ "$(_file_age "$state/.last-watcher-beat")" -gt 300 ] \
+    || fail "failed handling refreshed the liveness beacon"
+  pass "failed signal handling neither dedupes, acknowledges, nor refreshes liveness"
+}
+
 test_durable_wake_failure_retains_entire_batch() {
   local dir state fakebin attempts
   dir=$(make_supercase durable-failure); state="$dir/state"; fakebin="$dir/daemon-bin"; attempts="$dir/attempts"
@@ -4033,6 +4108,8 @@ test_busy_inbox_escalation_reaches_supervision reset away
 test_busy_inbox_escalation_reaches_supervision reset quiet
 test_busy_inbox_dispatch_preserves_other_stale_reasons
 test_catchall_buffer_failure_preserves_position
+test_durable_signal_batch_classifies_each_payload_once
+test_failed_signal_duplicates_do_not_refresh_or_ack
 test_durable_wake_failure_retains_entire_batch
 test_missing_status_stale_is_acknowledged_without_diagnostic
 test_transient_unreadable_signal_recovers_without_advancing
