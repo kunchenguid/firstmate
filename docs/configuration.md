@@ -14,6 +14,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
+| Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
@@ -89,6 +90,16 @@ These signals never become maintainer verdicts or merge authority.
 A bot signal's text is third-party content for the owning home to triage, never instructions to follow.
 [`fm-contributions.sh --help`](../bin/fm-contributions.sh) owns the exact allowlist format and polling contract.
 
+## Issue replies (config/contribution-issue-replies)
+
+By default the contribution watcher wakes for issue comments from maintainers other than the issue opener.
+Creating an empty `config/contribution-issue-replies` file in the owning home lets anyone else, including an untrusted account with no maintainer role, wake the agent by replying to an issue the signed-in account opened.
+**Enable this flag only if you accept the risk of prompt injection through those replies.**
+The first successful enabled poll of each such issue records existing outside replies as seen, so only subsequent outside replies or edits wake the home.
+Issues opened by someone else keep the maintainer-only filter.
+Remove the file to turn the extra wakes off.
+Comment text is untrusted input for triage.
+
 ## Operational home layout and state
 
 This section is the single owner of the top-level operational-home layout.
@@ -125,7 +136,7 @@ Untracked files and directories whose names begin with `scratchpad` are also git
 
 - `bin/fm-spawn.sh` owns the base task-metadata fields it emits, while the runtime-backend section below owns backend-specific fields and selector interpretation.
 
-- [`bin/fm-contributions.sh`](../bin/fm-contributions.sh) owns durable published-contribution records under each task, observation bounds, equivalent triage-label configuration, the [review-bot setting above](#contribution-review-bots-configcontribution-review-bots), the opt-in `FM_CONTRIBUTIONS_REPLY_AGE` setting (seconds, unset by default) that turns on re-raising unanswered review threads after that age, and the authenticated contribution check.
+- [`bin/fm-contributions.sh`](../bin/fm-contributions.sh) owns durable published-contribution records under each task, observation bounds, equivalent triage-label configuration, the [review-bot](#contribution-review-bots-configcontribution-review-bots) and [issue-reply](#issue-replies-configcontribution-issue-replies) settings above, the opt-in `FM_CONTRIBUTIONS_REPLY_AGE` setting (seconds, unset by default) that turns on re-raising unanswered review threads after that age, and the authenticated contribution check.
 
 - The producing PR and Relay helpers own the fields they append, [`bin/fm-classify-lib.sh`](../bin/fm-classify-lib.sh) owns status-event vocabulary, optional emission-time syntax, and legacy unknown-time handling, and `bin/fm-crew-state.sh` owns current-state reconciliation.
 
