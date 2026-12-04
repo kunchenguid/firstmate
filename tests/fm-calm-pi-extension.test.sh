@@ -4236,15 +4236,21 @@ check(
   mkdirSync(stateDir, { recursive: true });
   const record = (id, state, suffix = "") =>
     `v1 gen=g-${id} seq=1 state=${state} source=pi-ext event=agent_start ts=1700000000${suffix}\n`;
-  // bin/fm-busy-lib.sh owns this one-line contract. A live turn is exactly state=busy;
-  // idle, unknown, missing, unreadable, malformed, and unrecognised records draw none.
+  // bin/fm-busy-lib.sh owns this one-line contract. A live turn is exactly state=busy
+  // bound to the armed gen; idle, unknown, missing, unreadable, malformed, unrecognised,
+  // and gen-mismatched records draw none.
   writeFileSync(`${stateDir}/alpha.busy-state`, record("alpha", "busy"));
+  writeFileSync(`${stateDir}/alpha.busy-gen`, "g-alpha\n");
   writeFileSync(`${stateDir}/bravo.busy-state`, record("bravo", "busy"));
+  writeFileSync(`${stateDir}/bravo.busy-gen`, "g-bravo\n");
   writeFileSync(`${stateDir}/charlie.busy-state`, record("charlie", "idle"));
   writeFileSync(`${stateDir}/delta.busy-state`, record("delta", "unknown"));
   writeFileSync(`${stateDir}/echo.busy-state`, "v1 gen=g seq=1 state=busy source=pi-ext event=agent_start\n");
   writeFileSync(`${stateDir}/foxtrot.busy-state`, record("foxtrot", "busy", " extra=1"));
   writeFileSync(`${stateDir}/golf.busy-state`, record("golf", "parked"));
+  writeFileSync(`${stateDir}/juliet.busy-state`, record("juliet", "busy"));
+  writeFileSync(`${stateDir}/kilo.busy-state`, record("kilo", "busy"));
+  writeFileSync(`${stateDir}/kilo.busy-gen`, "g-other\n");
   mkdirSync(`${stateDir}/hotel.busy-state`);
   writeFileSync(`${stateDir}/india.txt`, record("india", "busy"));
   check(

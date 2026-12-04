@@ -85,10 +85,10 @@ While the spaceship banner is idle, it can also show one `>` mark for each worke
 The band rides the top row of the two-row resting pose, right-aligned, the row the saucer drifts along.
 It exists only when `config/calm-ship` selects the spaceship, so a home that never selected it sees nothing new.
 One mark means one live worker, with no colour of its own: the mark means exactly what that worker's `state=busy` record means, one live agent, so every worker with a `state=busy` record draws one mark and nothing else does.
-A worker with no busy record, or one reading idle or unknown, draws none, and a home with nothing running shows the plain banner.
+A worker with no busy record, a missing or mismatched armed gen, or one reading idle or unknown, draws none, and a home with nothing running shows the plain banner.
 A worker classified from a rendered tail or an on-demand log has no `state/<id>.busy-state` record, so it draws no mark: that is grok and muse by design, and codex or Kimi until their semantic source is verified.
-The marks are read from the home's own per-worker busy record, the semantic busy-state contract `bin/fm-busy-lib.sh` owns: `state/<id>.busy-state` is one line, `v1 gen=<token> seq=<uint> state=<busy|idle|unknown> source=<token> event=<token> ts=<epoch>`, and only a record reading `state=busy` draws a mark.
-That read runs on a slow background tick of about 11 seconds, never once per frame, and is one directory listing plus one small file read per tracked worker, with no shell-out and no network access, so drawing a frame stays pure text.
+The marks are read from the home's own per-worker busy record, the semantic busy-state contract `bin/fm-busy-lib.sh` owns: `state/<id>.busy-state` is one line, `v1 gen=<token> seq=<uint> state=<busy|idle|unknown> source=<token> event=<token> ts=<epoch>`, and a mark draws only when that record reads `state=busy` and its `gen=` token matches the worker's armed `state/<id>.busy-gen` token.
+That read runs on a slow background tick of about 11 seconds, never once per frame, and is one directory listing plus one small record read per tracked worker and one gen-sidecar read per busy record, with no shell-out and no network access, so drawing a frame stays pure text.
 A stale record is only as fresh as its own timestamp: the render loop reports the busy-state verdict it reads and can never prove more than that.
 The band sits at the right edge of the row.
 The saucer sweeps the full row and always passes in front of a mark it crosses.

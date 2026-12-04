@@ -448,11 +448,11 @@ const CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE = /^[A-Za-z0-9._-]+$/;
 const CALM_WORKING_SPACESHIP_BUSY_NUMBER_RE = /^[0-9]+$/;
 
 /**
- * The state token of one valid `state/<id>.busy-state` record, or undefined for a
- * missing, unreadable, malformed, or unrecognised record. `bin/fm-busy-lib.sh` owns the
+ * The gen and state tokens of one valid `state/<id>.busy-state` record, or undefined for
+ * a missing, unreadable, malformed, or unrecognised record. `bin/fm-busy-lib.sh` owns the
  * one-line grammar, so the reader accepts exactly its documented fields and tokens.
  */
-function busyStateOfRecord(record: string): string | undefined {
+function busyRecordOf(record: string): { gen: string; state: string } | undefined {
   const line = record.replace(/\n$/, "");
   if (line.trim().length === 0 || line.includes("\n")) return undefined;
   const fields = line.trim().split(/ +/);
@@ -487,17 +487,29 @@ function busyStateOfRecord(record: string): string | undefined {
   if (!CALM_WORKING_SPACESHIP_BUSY_NUMBER_RE.test(seq)) return undefined;
   if (!CALM_WORKING_SPACESHIP_BUSY_NUMBER_RE.test(ts)) return undefined;
   if (!CALM_WORKING_SPACESHIP_BUSY_STATES.has(state)) return undefined;
-  return state;
+  return { gen, state };
+}
+
+/** The worker's armed gen token, or undefined for a missing, unreadable, or invalid sidecar. */
+function armedGenOf(stateDir: string, id: string): string | undefined {
+  try {
+    const gen = readFileSync(join(stateDir, `${id}.busy-gen`), "utf8").replace(/\n$/, "");
+    if (!CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE.test(gen)) return undefined;
+    return gen;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
  * Count the home's live workers from its own semantic busy-state records, one
- * `state/<id>.busy-state` file per tracked worker. A record whose state token is busy
- * draws one mark; idle, unknown, missing, unreadable, malformed, and unrecognised
- * records draw none. One directory listing and one small file read per tracked worker
- * on the caller's slow tick, with no shell-out or network access. A missing or
- * unreadable state directory yields zero, so a home with nothing running shows the
- * bare banner.
+ * `state/<id>.busy-state` file per tracked worker. A record draws one mark exactly when
+ * its state token is busy and its gen token equals the worker's armed
+ * `state/<id>.busy-gen`. Idle, unknown, missing, unreadable, malformed, unrecognised,
+ * and gen-mismatched records draw none. One directory listing plus one small record read
+ * per tracked worker, and one gen-sidecar read per busy record, on the caller's slow
+ * tick, with no shell-out or network access. A missing or unreadable state directory
+ * yields zero, so a home with nothing running shows the bare banner.
  */
 export function readCalmPresenceMarkerCount(stateDir: string): number {
   let entries: string[];
@@ -509,9 +521,12 @@ export function readCalmPresenceMarkerCount(stateDir: string): number {
   let count = 0;
   for (const entry of entries) {
     if (!entry.endsWith(".busy-state")) continue;
+    const id = entry.slice(0, -".busy-state".length);
     try {
-      const state = busyStateOfRecord(readFileSync(join(stateDir, entry), "utf8"));
-      if (state === CALM_WORKING_SPACESHIP_BUSY_STATE_LIVE) count += 1;
+      const record = busyRecordOf(readFileSync(join(stateDir, entry), "utf8"));
+      if (!record || record.state !== CALM_WORKING_SPACESHIP_BUSY_STATE_LIVE) continue;
+      if (armedGenOf(stateDir, id) !== record.gen) continue;
+      count += 1;
     } catch {
       // An unreadable record draws no mark.
     }
