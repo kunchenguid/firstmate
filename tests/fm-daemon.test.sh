@@ -32,6 +32,7 @@ export FM_DAEMON_PRIMARY_HARNESS
 # terminal would leak an hc resolution into the tmux/herdr/fallback
 # expectations below. Per-case fixtures set their own HC_* claims.
 unset HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE HC_SESSION HC_SOCKET
+unset REX_BLOCK
 
 # What the pinned claude primary received: each typed line, with every
 # record-backed doorbell followed by the envelope its record holds.
@@ -1571,6 +1572,7 @@ test_housekeeping_overdue_queue_failure_resume_discards() {
   original_enqueue=$(declare -f escalate_add)
   for event in working paused; do
     for route in housekeeping signal stale; do
+      # shellcheck disable=SC2031 # route is only read after the subshell; the loop sets it in this shell.
       (
         dir=$(make_supercase "overdue-resume-$event-$route")
         arm_pause_ceiling "$dir"
@@ -1589,12 +1591,14 @@ test_housekeeping_overdue_queue_failure_resume_discards() {
         fixture() { PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
           FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_PAUSE_UNDATED_MAX_SECS=$undated FM_ESCALATE_BATCH_SECS=999999 "$@"; }
         original_append=$(declare -f fm_wake_status_append_self_announced)
+        # shellcheck disable=SC2329 # Invoked indirectly by the sourced daemon code under test.
         escalate_add() { return 1; }
         fixture housekeeping "$state"
         [ -e "$state/.paused-overdue-$task" ] || fail "failed queue lost the overdue marker"
         undated=86400
         printf '%s: worker changed wait\n' "$event" >> "$statusf"
         eval "$original_enqueue"
+        # shellcheck disable=SC2329 # Invoked indirectly by the sourced daemon code under test.
         fm_wake_status_append_self_announced() { return 2; }
         case "$route" in
           housekeeping) fixture housekeeping "$state" ;;

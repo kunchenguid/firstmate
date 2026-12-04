@@ -1,0 +1,14 @@
+  Stop hooks
+  1 hook needs review before it can run.
+
+› [!]  1  Unnamed hook · new
+
+  Event     Stop
+  Source    User config - /tmp/codex/hooks.json
+  Command   true
+  Mode      Sync
+  Timeout   600s
+  Trust     New hook - review required
+
+
+  t trust · esc back
