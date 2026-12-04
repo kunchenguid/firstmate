@@ -1546,7 +1546,7 @@ ${context.command}
     } catch {
       readback = "";
     }
-    return awayPostureTailFor(readback);
+    return awayPostureTailFor(readback, existsSync(join(config, "away-landing-capacity")));
   }
 
   function enqueueWake(message: string, acceptedGeneration: number, recoveryProbe = false, acceptedAwayOnly = false): Promise<void> {

@@ -141,6 +141,43 @@ test_branch_prompt_home_include_is_appended_last() {
   pass "fm-branch-prompt.sh: the home prompt include lands last, verbatim, and refuses an unusable path"
 }
 
+# Opt-in config/away-landing-capacity (docs/configuration.md) is the only
+# switch that changes the Postures wording for fm-pr-merge.sh and
+# fm-merge-local.sh. Absent, the two bullets read exactly as before the switch
+# existed; present, they carry the reviewed standing-authority and local-landing
+# wording; either way the prompt is byte-stable for that home.
+test_branch_prompt_away_landing_wording_follows_the_switch() {
+  local home off on on_again changed
+  home="$TMP_ROOT/prompt-away-landing"
+  mkdir -p "$home/config"
+  off=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed without the switch"
+  # shellcheck disable=SC2016 # Literal prompt text.
+  assert_contains "$off" '- `bin/fm-pr-merge.sh`: a merge the words call for proceeds when the pull request is green at its live head, synchronously, under the record lock;' "switch-off merge bullet changed"
+  # shellcheck disable=SC2016 # Literal prompt text.
+  printf '%s\n' "$off" | grep -Fxq -- '- `bin/fm-merge-local.sh` still refuses you: local-only landing waits for the captain in both postures.' \
+    || fail "switch-off local-landing bullet changed"
+  assert_not_contains "$off" "standing authority already covers attended" "switch-off prompt carried the standing-authority merge wording"
+  assert_not_contains "$off" "away-landing-capacity" "switch-off prompt named the switch"
+
+  : > "$home/config/away-landing-capacity"
+  on=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed with the switch"
+  on_again=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed on re-run with the switch"
+  [ "$on" = "$on_again" ] || fail "branch prompt with the switch is not byte-stable across runs"
+  # shellcheck disable=SC2016 # Literal prompt text.
+  assert_contains "$on" '- `bin/fm-pr-merge.sh`: a merge the words call for, or one MAIN'"'"'s standing authority already covers attended (a green, in-scope pull request of a task whose recorded merge posture is yolo=on), proceeds when the pull request is green at its live head' "switch-on merge bullet lost the reviewed wording"
+  # shellcheck disable=SC2016 # Literal prompt text.
+  assert_contains "$on" '- `bin/fm-merge-local.sh` still refuses you: local-only landing waits for the captain in both postures, except in a home with `config/away-landing-capacity`, where a finished, verified, in-scope local-only task whose recorded merge posture is yolo=on lands exactly as MAIN would land it attended;' "switch-on local-landing bullet lost the reviewed wording"
+  changed=$(diff <(printf '%s\n' "$off") <(printf '%s\n' "$on") | grep -c '^[<>]' || true)
+  [ "$changed" -eq 4 ] || fail "the switch must change exactly the two bullets, got $changed differing lines"
+
+  rm -f "$home/config/away-landing-capacity"
+  mkdir -p "$TMP_ROOT/prompt-away-landing-override"
+  : > "$TMP_ROOT/prompt-away-landing-override/away-landing-capacity"
+  [ "$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$TMP_ROOT/prompt-away-landing-override" "$ROOT/bin/fm-branch-prompt.sh")" = "$on" ] \
+    || fail "FM_CONFIG_OVERRIDE did not select the switch's config directory"
+  pass "fm-branch-prompt.sh: away-landing wording appears only with config/away-landing-capacity"
+}
+
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup() {
   local prompt skill
   prompt=$(bash "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt generator failed"
@@ -1693,6 +1730,7 @@ WRAPPER
 
 test_branch_prompt_is_byte_stable_and_above_cache_floor
 test_branch_prompt_home_include_is_appended_last
+test_branch_prompt_away_landing_wording_follows_the_switch
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup
 test_outcome_store_is_append_only_with_cursor_reads
 test_outcome_append_keeps_a_bounded_display_tail

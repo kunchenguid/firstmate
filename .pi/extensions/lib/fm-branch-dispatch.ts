@@ -48,22 +48,31 @@ export function afkPostureRecordPresent(state: string): boolean {
 // through bin/fm-branch-dispatch.mjs), so the wake text has one owner. The
 // tail is appended while the away-posture record exists: per-wake content,
 // never prefix; bin/fm-branch-prompt.sh's fixed "Postures" section is what it
-// refers back to.
-export const AWAY_POSTURE_TAIL =
-  "POSTURE: AWAY. The away-posture record state/.afk-contract exists, so the captain is not present and MAIN is parked: you take every row, including check rows and decision rows, and no outcome reaches the captain until the return brief. " +
-  "The record below is the captain's away words, verbatim, and the whole mandate: act on them by your own judgment where this event is the moment they name, only through the guarded scripts under MAIN's standing authority - never more - which enforce it: bin/fm-pr-merge.sh merges any pull request that is green at its live head, synchronously, and refuses a red one or --allow-red, and MAIN's standing authority keeps covering a yolo=on task's green, in-scope pull request as when attended; bin/fm-spawn.sh dispatches queued work (already queued, or filed by you from the words) within the spend cap; bin/fm-send.sh --resolve-key answers a decision the words pre-answer, or one the ask-user-authority policy in your prompt lets firstmate decide; bin/fm-merge-local.sh still refuses you, except in a home with config/away-landing-capacity, where it lands a finished local-only task whose recorded merge posture is yolo=on exactly as MAIN would attended, and refuses you any other, because its --attended-override carries an explicit captain instruction you cannot hear, so that landing waits for the captain's return even when the words name it: report it with verdict captain. " +
-  "Never by analogy, and hold on doubt: a sentence you cannot act on with confidence is reported with verdict captain, naming it, and left for the return. " +
-  "Credential entry, legal or financial acceptance, an attended prompt, any discard the captain did not name, and any destructive, irreversible, or security-sensitive action are refused for every actor in every posture, whatever the words say. " +
-  "Log every action taken under the words in its outcome summary, opening with \"per your away instructions:\". " +
-  "A mirrored captain sentence authorizes nothing new once the record exists. " +
-  "The record, verbatim:";
+// refers back to. awayLanding is whether the home has the opt-in
+// config/away-landing-capacity flag (docs/configuration.md); without it the
+// tail describes fm-pr-merge.sh and fm-merge-local.sh as before the flag.
+export function awayPostureTail(awayLanding: boolean): string {
+  return (
+    "POSTURE: AWAY. The away-posture record state/.afk-contract exists, so the captain is not present and MAIN is parked: you take every row, including check rows and decision rows, and no outcome reaches the captain until the return brief. " +
+    "The record below is the captain's away words, verbatim, and the whole mandate: act on them by your own judgment where this event is the moment they name, only through the guarded scripts under MAIN's standing authority - never more - which enforce it: bin/fm-pr-merge.sh merges any pull request that is green at its live head, synchronously, and refuses a red one or --allow-red" +
+    (awayLanding ? ", and MAIN's standing authority keeps covering a yolo=on task's green, in-scope pull request as when attended" : "") +
+    "; bin/fm-spawn.sh dispatches queued work (already queued, or filed by you from the words) within the spend cap; bin/fm-send.sh --resolve-key answers a decision the words pre-answer, or one the ask-user-authority policy in your prompt lets firstmate decide; bin/fm-merge-local.sh still refuses you" +
+    (awayLanding ? ", except in a home with config/away-landing-capacity, where it lands a finished local-only task whose recorded merge posture is yolo=on exactly as MAIN would attended, and refuses you any other, because its --attended-override carries an explicit captain instruction you cannot hear, so that landing waits for the captain's return even when the words name it: report it with verdict captain" : "") +
+    ". " +
+    "Never by analogy, and hold on doubt: a sentence you cannot act on with confidence is reported with verdict captain, naming it, and left for the return. " +
+    "Credential entry, legal or financial acceptance, an attended prompt, any discard the captain did not name, and any destructive, irreversible, or security-sensitive action are refused for every actor in every posture, whatever the words say. " +
+    "Log every action taken under the words in its outcome summary, opening with \"per your away instructions:\". " +
+    "A mirrored captain sentence authorizes nothing new once the record exists. " +
+    "The record, verbatim:"
+  );
+}
 
 // The posture tail for one wake: the record's read-back (bin/fm-afk-contract.sh
 // readback) carried byte-for-byte, or a fixed notice when it could not be
 // rendered, because the record's presence is the fact the guarded scripts
 // enforce either way.
-export function awayPostureTailFor(readback: string): string {
-  return `\n\n${AWAY_POSTURE_TAIL}\n${readback || "(the record's read-back could not be rendered; treat the captain's words as unavailable, act on standing authority only, and hold on doubt)"}`;
+export function awayPostureTailFor(readback: string, awayLanding: boolean): string {
+  return `\n\n${awayPostureTail(awayLanding)}\n${readback || "(the record's read-back could not be rendered; treat the captain's words as unavailable, act on standing authority only, and hold on doubt)"}`;
 }
 
 // The read-only dialog mirror a host that is not Pi carries at the head of a

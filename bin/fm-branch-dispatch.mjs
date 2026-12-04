@@ -37,10 +37,12 @@
 //     tail's fixed unavailable notice instead.
 //
 // The state directory is FM_STATE_OVERRIDE, else $FM_HOME/state, else the
-// repository's own state/. Exit 0 on success, 2 on invalid use, 3 when a
-// wake-prompt --mirror-file cannot be read.
+// repository's own state/; the config directory, read only for the opt-in
+// config/away-landing-capacity flag the away tail names, is FM_CONFIG_OVERRIDE,
+// else $FM_HOME/config, else the repository's own config/. Exit 0 on success,
+// 2 on invalid use, 3 when a wake-prompt --mirror-file cannot be read.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -58,6 +60,12 @@ function stateDir() {
   if (process.env.FM_STATE_OVERRIDE) return process.env.FM_STATE_OVERRIDE;
   const home = process.env.FM_HOME || process.env.FM_ROOT_OVERRIDE || root;
   return path.join(home, "state");
+}
+
+function configDir() {
+  if (process.env.FM_CONFIG_OVERRIDE) return process.env.FM_CONFIG_OVERRIDE;
+  const home = process.env.FM_HOME || process.env.FM_ROOT_OVERRIDE || root;
+  return path.join(home, "config");
 }
 
 function scopeLines(scope, heartbeat) {
@@ -124,7 +132,7 @@ if (command === "scope") {
       process.exit(3);
     }
   }
-  const tail = away ? dispatch.awayPostureTailFor(readOptional(readbackFile)) : "";
+  const tail = away ? dispatch.awayPostureTailFor(readOptional(readbackFile), existsSync(path.join(configDir(), "away-landing-capacity"))) : "";
   process.stdout.write(`${dispatch.branchWakePrompt(message, report, tail, mirror)}\n`);
 } else {
   usage();

@@ -2241,6 +2241,8 @@ const readback = contract(["readback"]);
 if (!readback.endsWith("    merge task-d when green, then cut the prerelease\n    \n")) throw new Error(`the read-back lost the captain's words or their trailing blank line: ${JSON.stringify(readback)}`);
 if (!awayPrompt.includes("act on them by your own judgment")) throw new Error(`the away tail lost the words-execution rule: ${awayPrompt}`);
 if (awayPrompt.includes("does not execute them")) throw new Error(`the away tail still calls the words inert: ${awayPrompt}`);
+if (!awayPrompt.includes("and refuses a red one or --allow-red; bin/fm-spawn.sh dispatches") || !awayPrompt.includes("bin/fm-merge-local.sh still refuses you. Never by analogy")) throw new Error(`without config/away-landing-capacity the away tail must keep its switch-off merge wording: ${awayPrompt}`);
+if (awayPrompt.includes("away-landing-capacity") || awayPrompt.includes("keeps covering a yolo=on task")) throw new Error(`without config/away-landing-capacity the away tail carried the opt-in wording: ${awayPrompt}`);
 if (!awayPrompt.endsWith(`The record, verbatim:\n${readback}`)) throw new Error(`the tail does not end with the record's read-back verbatim, trailing whitespace included: ${JSON.stringify(awayPrompt)}`);
 const snapshot = readFileSync(`${home}/state/.branch-eligible-rows`, "utf8").trim().split("\n").join(",");
 if (snapshot !== "1,2,3") throw new Error(`the away wake claimed rows ${snapshot}, not every row`);

@@ -6,7 +6,7 @@
 # PREFIX-STABILITY CONTRACT (this header is the one owner). The branch's
 # provider prompt cache only pays off while the request prefix stays
 # byte-identical, so this generator must be a pure function of this repo's
-# tracked files (plus the one home include described below): fixed rules text
+# tracked files (plus the two home inputs described below): fixed rules text
 # plus the verbatim tracked policy skills. NO timestamps, NO fleet snapshot,
 # NO per-wake content, NO home-specific paths, NO other environment reads.
 # Fleet state and events reach the branch as the wake message at the TAIL of
@@ -35,6 +35,12 @@
 # loads none of the home's own instructions, so this file is how a home gives
 # the branch a home-specific rule.
 #
+# The other home input is the presence of the opt-in config/away-landing-
+# capacity flag in the same config directory (docs/configuration.md): it
+# selects which fixed Postures wording describes fm-pr-merge.sh and
+# fm-merge-local.sh, so the prompt stays byte-stable for a home and changes
+# only when the flag is created or removed.
+#
 # Usage: fm-branch-prompt.sh   (stdout is the complete system prompt)
 set -eu
 
@@ -51,6 +57,8 @@ if [ -e "$INCLUDE_FILE" ] || [ -L "$INCLUDE_FILE" ]; then
   }
   [ -n "$(printf '%s' "$INCLUDE_BODY" | tr -d '[:space:]')" ] || INCLUDE_BODY=
 fi
+AWAY_LANDING=false
+[ ! -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_TRACKED_ROOT}}/config}/away-landing-capacity" ] || AWAY_LANDING=true
 
 cat <<'PROMPT'
 You are the SUPERVISION BRANCH of firstmate: the persistent second conversation beside the captain-facing MAIN conversation of this firstmate home.
@@ -151,12 +159,32 @@ Attended (no record): the role limits above apply exactly as written, main-owned
 Away (the record exists): the wake message ends with a `POSTURE: AWAY` tail carrying the record's read-back verbatim; MAIN is parked, you take every row including check rows, decision rows, and heartbeat rows, and captain outcomes remain unprocessed for the return brief even though their visible transcript entries persist.
 The record is the captain's away words, recorded verbatim: the explicit instruction the captain gave before leaving, and the whole mandate.
 No script parses them; you read them at the tail of every wake, decide by your own judgment whether the event in front of you is the moment they name, and act on them only through the guarded scripts under MAIN's standing authority - never more than MAIN could do attended - which enforce what a script can check without reading words:
+PROMPT
+if [ "$AWAY_LANDING" = true ]; then
+  cat <<'PROMPT'
 - `bin/fm-pr-merge.sh`: a merge the words call for, or one MAIN's standing authority already covers attended (a green, in-scope pull request of a task whose recorded merge posture is yolo=on), proceeds when the pull request is green at its live head, synchronously, under the record lock; which pull request the words meant is your reading, and any green merge is mechanically permitted while the record exists.
+PROMPT
+else
+  cat <<'PROMPT'
+- `bin/fm-pr-merge.sh`: a merge the words call for proceeds when the pull request is green at its live head, synchronously, under the record lock; which pull request the words meant is your reading, and any green merge is mechanically permitted while the record exists.
+PROMPT
+fi
+cat <<'PROMPT'
   A red pull request, or one with a required check that has not reported, is never merged while away, whatever the words say, and `--allow-red`, `--allow-missing`, and `--allow-no-pipeline` are refused under the record: a merge the words want past a red or unreported check, or a GitLab merge request with no head pipeline, holds for the return.
 - `bin/fm-spawn.sh`: work the words explicitly call for is dispatched within the record's spend cap, from a queued backlog item - one already queued, or one you file yourself for exactly that step under the `backlog` lease, writing its brief intent from the captain's words and a backlog note citing them; filing the item the captain asked for is not inventing work, and anything the words do not call for is.
 - `bin/fm-send.sh` and `bin/fm-control.sh`: a run the words say to abort or a worker the words say to steer is steered, as in any posture.
 - `bin/fm-send.sh --resolve-key`: a decision the words pre-answer is answered with the captain's own answer, and every other decision only as the ask-user-authority policy at the end of this prompt lets firstmate decide; a finding it says to escalate is reported with verdict captain and left for the return.
+PROMPT
+if [ "$AWAY_LANDING" = true ]; then
+  cat <<'PROMPT'
 - `bin/fm-merge-local.sh` still refuses you: local-only landing waits for the captain in both postures, except in a home with `config/away-landing-capacity`, where a finished, verified, in-scope local-only task whose recorded merge posture is yolo=on lands exactly as MAIN would land it attended; any other task lands only for MAIN with `--attended-override` on an explicit captain instruction naming that landing, which the script refuses you because you cannot hear the captain, so it waits for the captain's return even when the words name it: report it with verdict captain.
+PROMPT
+else
+  cat <<'PROMPT'
+- `bin/fm-merge-local.sh` still refuses you: local-only landing waits for the captain in both postures.
+PROMPT
+fi
+cat <<'PROMPT'
 Never by analogy: act only where the words plainly name the event and the action; the words cover nothing they do not say.
 Hold on doubt: a sentence you cannot act on with confidence, and any fork the words and the standing rules leave open, is reported with verdict captain naming the sentence and left for the return brief, never improvised.
 The never-set is absolute for every actor in every posture: credential entry, legal or financial acceptance, an attended prompt, any discard the captain did not name, and any destructive, irreversible, or security-sensitive action are refused whatever the words say.
