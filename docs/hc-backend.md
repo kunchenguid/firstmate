@@ -106,10 +106,31 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
 
+## Relaunch
+
+Stop the previous worker before running `bin/fm-control.sh <task-id> relaunch --note '<progress>'`.
+Both that command and `bin/fm-spawn.sh <task-id> --relaunch` require Python 3 on Linux or macOS.
+They connect to the recorded core without starting it and check the terminal's task and home labels and the local process table before sending any input.
+The separate `exit` verb requires a recovery-grade classifier, so it refuses on hc.
+
+A live terminal can be reused only when it holds a proven idle shell already in the recorded worktree.
+If the recorded terminal is finished, the task gets a replacement terminal in the same core and worktree.
+For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
+A retry can reuse an idle replacement terminal left by an earlier attempt.
+Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
+
+A surviving process blocks relaunch if it belongs to the old terminal's OS session, names the task's exact steering inbox, or carries both the recorded core socket and terminal address.
+Another home's worker can share the task ID without matching that identity.
+An unavailable core, a missing terminal record, mismatched labels, or an unreadable process check also blocks relaunch.
+The check must be able to inspect other processes owned by the current user to rule out a worker that detached from its terminal.
+Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
+If submission cannot be confirmed, inspect the terminal named in the error before retrying.
+See the [real-core smoke results](verification/runtime-backends.md#relaunch) for coverage of refusal, idle-shell reuse, and replacement of finished terminals.
+
 ## Limits
 
 - `hc send` always presses Enter, so hc cannot type without submitting.
-  `bin/fm-spawn.sh` pastes and submits the spawn launch line with `hc send` and consumes the Enter that follows it.
+  A fresh spawn submits its launch line with `hc send` and consumes the Enter that follows it.
 - Submitting a message uses one bounded `hc send --wait`.
   A started turn or a still-working wait confirms it natively; otherwise the adapter falls back to the composer screen, with Enter retries only for a proven pending composer.
   A blocked terminal (exit 9) returns `unknown` without typing or retrying and is never forced.
