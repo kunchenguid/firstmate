@@ -194,14 +194,16 @@
 # refused beside --allow-red, --allow-missing, --attended-override,
 # --update-branch, and --expected-head, so every ordinary live gate still holds.
 # Under the merge locks, after the live preflight, bin/fm-merge-word.sh verify
-# must accept the verified head as the approved head or a rebase of it; the
+# must accept the verified head as the approved head or a rebase of it, and
+# the preflight's base branch as the approved one; the
 # merge is then persisted with merge authority merge-word, so the merge
 # notification names the word, and the record is removed once the merge lands.
 #
 # --low-risk merges under the project's opt-in low-risk standing word instead
 # of a fresh merge word: the task's project= is looked up with
 # bin/fm-project-mode.sh --low-risk, and under the merge locks, after the live
-# preflight, the pull request's complete changed-file list at the verified head
+# preflight, the pull request must be in the repository the project's origin
+# remote names, and its complete changed-file list at the verified head
 # must fall entirely inside one opted-in class (bin/fm-low-risk-lib.sh owns the
 # conservative classification). It is GitHub-only and refused beside the
 # waivers, --attended-override, --update-branch, --expected-head, and
@@ -1603,13 +1605,26 @@ require_released_captain_hold() {
 
 # Prints the low-risk class that covers the pull request at <head>, or refuses.
 low_risk_class_at() {  # <head>
-  local project='' line classes doc class rc=0
+  local project='' line remote classes doc class rc=0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in project=*) project=${line#project=} ;; esac
   done < "$META"
   project=${project%/}
   if [ -z "$project" ]; then
     echo "error: refusing a low-risk merge of $URL: task $ID records no project; nothing was merged" >&2
+    return 1
+  fi
+  # The standing word belongs to the project, so it covers only a pull request
+  # in the repository the project's origin remote names.
+  remote=$(git -C "$project" remote get-url origin 2>/dev/null) || remote=
+  case "$remote" in
+    git@*:*) remote=${remote#git@}; remote="https://${remote/://}" ;;
+    ssh://git@*) remote="https://${remote#ssh://git@}" ;;
+  esac
+  remote=$(fm_pr_url_parse "${remote%.git}/pull/1" && [ "$FM_PR_PROVIDER" = github ] \
+    && printf '%s/%s' "$FM_PR_HOST" "$FM_PR_PATH") || remote=
+  if [ -z "$remote" ] || [ "${remote,,}" != "${PR_HOST,,}/${PR_PATH,,}" ]; then
+    echo "error: refusing a low-risk merge of $URL: it is not in the repository of task $ID's project ${project##*/}; nothing was merged" >&2
     return 1
   fi
   classes=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-project-mode.sh" --low-risk "${project##*/}") || rc=$?
@@ -1954,7 +1969,7 @@ case "$PROVIDER" in
     [ "$away_status" -eq 0 ] || exit "$away_status"
     refuse_github_queue_while_away || exit 2
     if [ "$MERGE_WORD" = true ]; then
-      if ! "$SCRIPT_DIR/fm-merge-word.sh" verify "$ID" "$URL" "$FM_PR_MERGE_HEAD"; then
+      if ! "$SCRIPT_DIR/fm-merge-word.sh" verify "$ID" "$URL" "$FM_PR_MERGE_HEAD" "$FM_PR_GITHUB_BASE"; then
         echo "error: refusing to merge $URL: the captain's recorded merge word does not cover head $FM_PR_MERGE_HEAD; nothing was merged" >&2
         exit 1
       fi

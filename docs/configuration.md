@@ -2721,7 +2721,7 @@ Name one or more classes comma-separated without spaces, such as `[no-mistakes l
 - `docs-only` changes only prose files (`.md`, `.markdown`, `.rst`, `.adoc`), never agent, bot, or skill instruction files: no path with a component that starts with a dot (any dot-directory such as `.agents/`, `.claude/`, `.github/`, `.greptile/`, or `.cursor/`), nothing under `skills/`, and no file named `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, or `*_BOT.md`.
 
 `bin/fm-project-mode.sh --low-risk <name>` reads the classes back and refuses an empty, unknown, or repeated class; its header owns the grammar.
-Firstmate merges under it only through `bin/fm-pr-merge.sh --low-risk`, which reads the complete changed-file list at the verified head and refuses unless one opted-in class covers every path; [`bin/fm-low-risk-lib.sh`](../bin/fm-low-risk-lib.sh) owns the conservative classification, and anything it cannot place with certainty is not low-risk.
+Firstmate merges under it only through `bin/fm-pr-merge.sh --low-risk`, which refuses a pull request outside the repository the project's origin remote names, reads the complete changed-file list at the verified head, and refuses unless one opted-in class covers every path; [`bin/fm-low-risk-lib.sh`](../bin/fm-low-risk-lib.sh) owns the conservative classification, and anything it cannot place with certainty is not low-risk.
 Every other merge gate still holds: the pull request must be green and current, a captain hold still blocks it, and a red, destructive, irreversible, or security-sensitive merge still escalates.
 Each such merge is recorded in the merge outcome ledger with the authority tag `low-risk:<class>`, which the captain-facing merge notification carries for after-the-fact review.
 

@@ -11,10 +11,13 @@
 # and whose action is `land`. The watch fires the guarded merge on the first
 # stable green read, and its outcome wakes firstmate like any other `when`
 # watch, so the merge notification reaches the captain with the full URL. The
-# word is never standing authority: it covers exactly one pull request and
-# lapses for good on the first settled red result, a closed or merged pull
-# request, a renewed captain hold, or a head whose content is more than a
-# rebase of the approved head onto its base. A check that failed but has a
+# word is never standing authority: it covers exactly one pull request into
+# its approved base branch and lapses for good on the first settled red
+# result, a closed or merged pull request, a pull request retargeted to
+# another base branch, a renewed captain hold, or a head whose content is more
+# than a rebase of the approved head onto its base. Placing a captain hold on
+# the task (bin/fm-captain-hold.sh hold) removes its record, so a hold that is
+# set and released between two watch polls still ends the word. A check that failed but has a
 # queued or in-progress re-run of the same name is being re-tested, not red:
 # the word may be recorded while it re-tests, lapses if the re-test settles
 # red, and lands only once every check is green. A pull request that is behind
@@ -27,7 +30,7 @@
 #   fm-merge-word.sh record <task-id> <pr-url>
 #   fm-merge-word.sh ready <task-id>
 #   fm-merge-word.sh rearm <task-id>
-#   fm-merge-word.sh verify <task-id> <pr-url> <head-sha>
+#   fm-merge-word.sh verify <task-id> <pr-url> <head-sha> <base-branch>
 #   fm-merge-word.sh land <task-id>
 #   fm-merge-word.sh clear <task-id> [--retire] [--lock-held]
 #   fm-merge-word.sh -h | --help
@@ -41,6 +44,7 @@
 #         record state/<task-id>.merge-word (mode 0600, atomically):
 #           fm-merge-word-v1
 #           <canonical pr url>
+#           <approved base branch>
 #           <approved head sha>
 #           <content fingerprint of the approved head, or ->
 #           <recorded-at epoch seconds>
@@ -51,7 +55,8 @@
 # ready   The watch condition. Exit 0 when the pull request is open, not a
 #         draft, mergeable with a clean, unstable, or has-hooks merge state,
 #         every check green at the live head, and that head is the approved one
-#         or carries the same content fingerprint. Exit 1 while it is still
+#         or carries the same content fingerprint, into the approved base
+#         branch. Exit 1 while it is still
 #         waiting (checks pending, blocked, a draft, or mergeability still
 #         computing, or a red check name has a queued or in-progress re-run).
 #         Exit 4, printing why, when the merge state is BEHIND or DIRTY or the
@@ -60,8 +65,8 @@
 #         firstmate while the record stays in place. Exit 2 after it lapses
 #         the word: the record is replaced by its lapsed form and the reason
 #         printed when a check settled red, the pull request closed or merged,
-#         the task was held for the captain again, or the live head's content
-#         differs. The lapsed form
+#         the task was held for the captain again, the base branch changed,
+#         or the live head's content differs. The lapsed form
 #           fm-merge-word-lapsed-v1
 #           <reason>
 #         keeps that reason, so every later ready call re-prints it and exits
@@ -76,8 +81,9 @@
 #         changing its approved head or fingerprint; firstmate runs it after
 #         updating a branch that ready reported as needing an update.
 # verify  The check bin/fm-pr-merge.sh --merge-word runs under its merge locks:
-#         exit 0 only when a valid record names this pull request and <head> is
-#         the approved head or carries its content fingerprint.
+#         exit 0 only when a valid record names this pull request, <base> is
+#         the approved base branch, and <head> is the approved head or carries
+#         its content fingerprint.
 # land    The watch action: bin/fm-pr-merge.sh <task-id> <url> --merge-word,
 #         whose own live gates decide the merge.
 # clear   Remove the record or its lapsed form (idempotent). With --retire,
@@ -155,19 +161,20 @@ github_url_arg() {
   fm_pr_github_host_export "$FM_PR_HOST"
 }
 
-# Reads the record into REC_URL, REC_HEAD, REC_FINGERPRINT. Returns 1 when it
-# is absent or malformed.
+# Reads the record into REC_URL, REC_BASE, REC_HEAD, REC_FINGERPRINT. Returns 1
+# when it is absent or malformed.
 read_record() {
   local version extra
-  REC_URL='' REC_HEAD='' REC_FINGERPRINT=''
+  REC_URL='' REC_BASE='' REC_HEAD='' REC_FINGERPRINT=''
   [ -f "$RECORD" ] && [ ! -L "$RECORD" ] || return 1
   {
-    IFS= read -r version && IFS= read -r REC_URL && IFS= read -r REC_HEAD \
-      && IFS= read -r REC_FINGERPRINT && IFS= read -r _recorded_at
+    IFS= read -r version && IFS= read -r REC_URL && IFS= read -r REC_BASE \
+      && IFS= read -r REC_HEAD && IFS= read -r REC_FINGERPRINT && IFS= read -r _recorded_at
   } < "$RECORD" || return 1
-  extra=$(sed -n '6p' "$RECORD")
+  extra=$(sed -n '7p' "$RECORD")
   [ -z "$extra" ] || return 1
   [ "$version" = "$RECORD_VERSION" ] || return 1
+  base_valid "$REC_BASE" || return 1
   fm_pr_head_valid "$REC_HEAD" || return 1
   case "$REC_FINGERPRINT" in
     -) ;;
@@ -176,6 +183,12 @@ read_record() {
   fm_pr_url_parse "$REC_URL" && [ "$FM_PR_PROVIDER" = github ] || return 1
   [ "$FM_PR_URL" = "$REC_URL" ] || return 1
   fm_pr_github_host_export "$FM_PR_HOST"
+}
+
+base_valid() {
+  case "${1:-}" in
+    ''|*[[:cntrl:]]*) return 1 ;;
+  esac
 }
 
 # The task's captain-hold predicate: 0 held, 1 not held, 3 absent, else unknown.
@@ -247,11 +260,11 @@ settled_red() {
 }
 
 pr_view() {
-  gh pr view "$1" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,statusCheckRollup 2>/dev/null
+  gh pr view "$1" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup 2>/dev/null
 }
 
 cmd_record() {
-  local json state head failed fp tmp hold
+  local json state base head failed fp tmp hold
   task_arg "${1:-}"
   github_url_arg "${2:-}"
   [ "$#" -eq 2 ] || die "usage: fm-merge-word.sh record <task-id> <pr-url>" 2
@@ -269,14 +282,16 @@ cmd_record() {
   json=$(pr_view "$URL") || die "could not read $URL" 3
   state=$(printf '%s' "$json" | jq -r '.state // ""')
   head=$(printf '%s' "$json" | jq -r '.headRefOid // ""')
+  base=$(printf '%s' "$json" | jq -r '.baseRefName // ""')
   [ "$state" = OPEN ] || die "$URL is $state, not open"
+  base_valid "$base" || die "could not read the base branch of $URL" 3
   fm_pr_head_valid "$head" || die "could not read the head of $URL" 3
   failed=$(settled_red "$json") || die "could not read the checks of $URL" 3
   [ -z "$failed" ] || die "$URL has failing checks at head $head ($(printf '%s' "$failed" | paste -sd, -)); a settled red with no pending re-run needs a new merge word after its re-test; record again once a re-run is queued"
   fp=$(fingerprint "$head") || die "could not fingerprint $URL at head $head" 3
   umask 077
   tmp=$(mktemp "$STATE/.fm-merge-word.XXXXXX")
-  printf '%s\n%s\n%s\n%s\n%s\n' "$RECORD_VERSION" "$URL" "$head" "$fp" "$(date +%s)" > "$tmp"
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$RECORD_VERSION" "$URL" "$base" "$head" "$fp" "$(date +%s)" > "$tmp"
   chmod 0600 "$tmp"
   mv -f -- "$tmp" "$RECORD"
   if ! arm_watch; then
@@ -302,7 +317,7 @@ cmd_rearm() {
 }
 
 cmd_ready() {
-  local json state draft mergeable merge_state head failed red fp hold
+  local json state draft mergeable merge_state base head failed red fp hold
   task_arg "${1:-}"
   if [ -f "$RECORD" ] && [ ! -L "$RECORD" ] && [ "$(sed -n 1p "$RECORD")" = "$LAPSED_VERSION" ]; then
     printf 'lapsed: %s\n' "$(sed -n 2p "$RECORD")" >&2
@@ -321,6 +336,7 @@ cmd_ready() {
   mergeable=$(printf '%s' "$json" | jq -r '.mergeable // ""') || exit 3
   merge_state=$(printf '%s' "$json" | jq -r '.mergeStateStatus // ""') || exit 3
   head=$(printf '%s' "$json" | jq -r '.headRefOid // ""') || exit 3
+  base=$(printf '%s' "$json" | jq -r '.baseRefName // ""') || exit 3
   case "$state" in
     OPEN) ;;
     MERGED) lapse "the pull request is already merged" ;;
@@ -328,6 +344,8 @@ cmd_ready() {
     *) exit 3 ;;
   esac
   fm_pr_head_valid "$head" || exit 3
+  base_valid "$base" || exit 3
+  [ "$base" = "$REC_BASE" ] || lapse "the pull request now targets $base, not the approved base branch $REC_BASE"
   failed=$(settled_red "$json") || exit 3
   [ -z "$failed" ] || lapse "check $(printf '%s' "$failed" | paste -sd, -) failed at head $head"
   if [ "$head" != "$REC_HEAD" ]; then
@@ -351,13 +369,17 @@ cmd_ready() {
 }
 
 cmd_verify() {
-  local head fp
+  local head base fp
   task_arg "${1:-}"
   github_url_arg "${2:-}"
   head=${3:-}
+  base=${4:-}
+  [ "$#" -eq 4 ] || die "usage: fm-merge-word.sh verify <task-id> <pr-url> <head-sha> <base-branch>" 2
   fm_pr_head_valid "$head" || die "invalid head sha" 2
+  base_valid "$base" || die "invalid base branch" 2
   read_record || die "no valid merge word is recorded for task $ID"
   [ "$REC_URL" = "$URL" ] || die "the merge word recorded for task $ID names $REC_URL, not $URL"
+  [ "$base" = "$REC_BASE" ] || die "$URL now targets $base, not the approved base branch $REC_BASE"
   [ "$head" = "$REC_HEAD" ] && return 0
   [ "$REC_FINGERPRINT" != - ] || die "head $head is not the approved head $REC_HEAD, and the approved content has no fingerprint"
   fp=$(fingerprint "$head") || die "could not fingerprint $URL at head $head" 3

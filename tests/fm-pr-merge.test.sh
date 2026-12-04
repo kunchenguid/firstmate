@@ -4569,11 +4569,13 @@ test_low_risk_merges_only_an_opted_in_class() {
   head=afafafafafafafafafafafafafafafafafafafaf
   url=https://github.com/example/repo/pull/85
 
-  low_risk_case() {  # <name> <registry-token> <files-json>
+  low_risk_case() {  # <name> <registry-token> <files-json> [<project-origin>]
     case_dir=$(make_case "$1")
     mkdir -p "$case_dir/wt" "$case_dir/home/data"
     add_gh_mocks "$case_dir" "$head"
-    printf '\nproject=/projects/widget\n' >> "$case_dir/state/task-x1.meta"
+    git init -q "$case_dir/projects/widget"
+    git -C "$case_dir/projects/widget" remote add origin "${4:-git@github.com:example/repo.git}"
+    printf '\nproject=%s\n' "$case_dir/projects/widget" >> "$case_dir/state/task-x1.meta"
     printf -- '- widget [no-mistakes %s] - a project (added 2026-01-01)\n' "$2" > "$case_dir/home/data/projects.md"
     printf '%s\n' "$3" > "$case_dir/github-files.json"
   }
@@ -4649,6 +4651,19 @@ test_low_risk_merges_only_an_opted_in_class() {
   rc=$?
   set -e
   expect_code 2 "$rc" "low-risk-waiver: --low-risk with --allow-red must be refused"
+  # Oracle: a project's standing word covers only its own repository, so a
+  # pull request in another repository never rides it, whatever its files.
+  low_risk_case low-risk-other-repo low-risk=docs-only '[{"filename":"docs/guide.md","status":"modified"}]' \
+    https://github.com/example/other.git
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-other-repo: a pull request outside the project's repository must be refused"
+  assert_grep "not in the repository of task task-x1's project widget" "$case_dir/stderr" \
+    "low-risk-other-repo: refusal not explained"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-other-repo: gh pr merge ran"
   pass "fm-pr-merge --low-risk merges only a green diff wholly inside one opted-in class and tags it"
 }
 
@@ -4663,7 +4678,7 @@ test_merge_word_lands_only_the_approved_head() {
   case_dir=$(make_case merge-word-lands)
   mkdir -p "$case_dir/wt" "$case_dir/home"
   add_gh_mocks "$case_dir" "$head"
-  printf 'fm-merge-word-v1\n%s\n%s\n-\n1\n' "$url" "$head" > "$case_dir/state/task-x1.merge-word"
+  printf 'fm-merge-word-v1\n%s\nmain\n%s\n-\n1\n' "$url" "$head" > "$case_dir/state/task-x1.merge-word"
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "merge-word-lands: the approved head should merge: $(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 84 example/repo --squash
@@ -4675,7 +4690,7 @@ test_merge_word_lands_only_the_approved_head() {
   case_dir=$(make_case merge-word-other-head)
   mkdir -p "$case_dir/wt" "$case_dir/home"
   add_gh_mocks "$case_dir" "$head"
-  printf 'fm-merge-word-v1\n%s\n%s\n-\n1\n' "$url" "$other" > "$case_dir/state/task-x1.merge-word"
+  printf 'fm-merge-word-v1\n%s\nmain\n%s\n-\n1\n' "$url" "$other" > "$case_dir/state/task-x1.merge-word"
   set +e
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
     > "$case_dir/stdout" 2> "$case_dir/stderr"
@@ -4684,6 +4699,20 @@ test_merge_word_lands_only_the_approved_head() {
   expect_code 1 "$rc" "merge-word-other-head: an uncovered head must be refused"
   assert_grep 'does not cover head' "$case_dir/stderr" "merge-word-other-head: refusal not explained"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "merge-word-other-head: gh pr merge ran"
+
+  # A word for the pull request into main does not cover it retargeted.
+  case_dir=$(make_case merge-word-retargeted)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  printf 'fm-merge-word-v1\n%s\nrelease\n%s\n-\n1\n' "$url" "$head" > "$case_dir/state/task-x1.merge-word"
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-word-retargeted: a word for another base branch must be refused"
+  assert_grep 'not the approved base branch release' "$case_dir/stderr" "merge-word-retargeted: refusal not explained"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "merge-word-retargeted: gh pr merge ran"
 
   # No record means no word.
   case_dir=$(make_case merge-word-absent)
