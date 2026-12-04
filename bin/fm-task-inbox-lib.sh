@@ -89,8 +89,8 @@
 # Inbox names containing bytes outside printable ASCII are unsupported. The
 # doorbell refuses them rather than sending terminal control bytes to a pane.
 #
-# fm_task_inbox_ring requires bin/fm-backend.sh's dispatch and
-# bin/fm-busy-lib.sh's classifier (both sourced below); the other helpers are
+# fm_task_inbox_ring requires bin/fm-backend.sh's dispatch (sourced below) and
+# bin/fm-busy-lib.sh's classifier (sourced on first use); the other helpers are
 # dependency-light. Sourced by bin/fm-send.sh, bin/fm-watch.sh, and tests. No
 # side effects on source beyond its sourced libraries.
 #
@@ -100,15 +100,13 @@
 #   FM_TASK_INBOX_BUSY_MAX     default 2; consecutive busy-deferred due polls before escalation
 
 _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Every dependency is a canonical lint root in its own right. Keep them as
+# Both dependencies are canonical lint roots in their own right. Keep them as
 # analysis boundaries here so ShellCheck's external-source traversal does not
 # recursively duplicate the full backend graph for every inbox consumer.
 # shellcheck source=/dev/null
 . "$_FM_TASK_INBOX_LIB_DIR/fm-wake-lib.sh"
 # shellcheck source=/dev/null
 . "$_FM_TASK_INBOX_LIB_DIR/fm-backend.sh"
-# shellcheck source=/dev/null
-. "$_FM_TASK_INBOX_LIB_DIR/fm-busy-lib.sh"
 
 FM_TASK_INBOX_SCHEMA='fm-task-inbox.v1'
 FM_TASK_INBOX_GRACE_DEFAULT=90
@@ -457,6 +455,10 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
   task=${task%.inbox}
   state=${dir%/*}
   [ -n "$task" ] && [ -f "$state/$task.meta" ] || return 0
+  if ! declare -F fm_busy_is_busy >/dev/null; then
+    # shellcheck source=/dev/null
+    . "$_FM_TASK_INBOX_LIB_DIR/fm-busy-lib.sh" || return 0
+  fi
   harness=$(fm_meta_get "$state/$task.meta" harness)
   tail40=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || tail40=
   fm_busy_is_busy "$1" "$2" "$harness" "$task" "$state" "$tail40" 2>/dev/null
