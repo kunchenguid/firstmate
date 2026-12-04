@@ -3779,6 +3779,7 @@ The bound applies only when all of these hold, and the triage log names whicheve
 - the pane shows no blocking background-work dialog.
 
 Any new status append starts a record over, and a turn the worker runs afterwards, seen busy or recorded by the harness's own busy-state events, gets its own alarm.
+The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Away landing and working-lane spend cap (config/away-landing-capacity)
 
@@ -3792,6 +3793,7 @@ With it present:
 - The away spend cap (`bin/fm-afk-contract.sh` "SPEND CAP", the count `live-workers` prints and entry records by default) counts only ordinary task lanes doing work.
   A lane is not counted when it is held for the captain or `bin/fm-crew-state.sh` reads it as paused, parked, done, blocked, or unknown with no live endpoint; working lanes, failed lanes, and any lane the reader could not settle still count.
   `live-workers --explain` prints one `<id>: counted - <why>` or `<id>: not counted - <why>` line per lane before the count, and a spawn refused for the cap names the lanes it counted.
+
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Environment variables
