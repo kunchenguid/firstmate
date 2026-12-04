@@ -77,26 +77,28 @@
 # dependent waves: core, six independent reads (seven when FM_CONTRIBUTIONS_REPLY_AGE
 # is set), then the closing head read;
 # an issue has two waves. Before starting a URL, poll reserves the smaller of
-# the effective budget and 15 seconds for those waves. URLs needing forge
-# reads use oldest scheduling key first, with the URL as a stable tie-break.
-# The key is the latest good observation or scheduling
-# attempt across that URL's eligible owners. An owner whose saved file failed
-# this sweep's validation is ineligible; a URL with no eligible owners consumes
-# no read slot, while the unreadable-record warning remains. Terminal URLs
-# settle separately before the forge budget starts and consume no read slots.
-# state/contributions-poll.json is scheduler-owned fm-contributions-poll.v1:
-# {schema,attempts}, with attempts mapping supported URLs to ISO UTC timestamps.
-# Every attempted read, including an error or budget refusal, updates this one
-# file atomically under the poll lock. It never updates owner observations or
-# proves freshness, and a missing file means no prior scheduling attempts.
-# An unsafe or invalid scheduler file refuses the poll before forge reads.
+# the effective budget and 15 seconds for those waves. For forge reads, poll
+# starts with the oldest scheduling timestamp and breaks ties by URL.
+# Each URL's timestamp is the later of its most recent attempt and its latest
+# good observation among eligible owners. If both are missing, poll uses the
+# Unix epoch. Poll warns about owners whose saved files fail validation and
+# excludes them. URLs without eligible owners use no read slots. Terminal
+# URLs settle before the forge budget starts and also use no read slots.
+# The scheduler owns state/contributions-poll.json. Its schema field is
+# fm-contributions-poll.v1 and its attempts field maps supported URLs to
+# ISO UTC timestamps. A missing file means no prior attempts.
+# Poll records each attempted URL atomically under the poll lock, including
+# attempts that end in a forge error or budget refusal. URLs deferred before
+# an attempt keep their prior timestamps. Coverage still uses owner
+# observations to determine freshness.
+# Poll refuses unsafe or invalid scheduler state before contacting the forge.
 # A deliberately smaller configured budget remains bounded and may be
 # unmeasured, rather than being mislabeled unavailable. Each distinct supported
-# URL is attempted at most once per poll and its observation applied to every eligible owner.
-# When the budget refuses a read
-# mid-observation, that URL's records stay untouched and the poll moves to the
-# next URL that still has a full observation reserve; only a genuine forge
-# failure, structural refusal or head change records an error.
+# URL is attempted at most once per poll and its observation applied to every
+# eligible owner. If budget alone cuts an attempt short, poll leaves the
+# owner records untouched and moves to the next URL if the full reserve remains.
+# Only a genuine forge failure, structural refusal or head change records an
+# error.
 # API failure leaves error evidence; an expired or absent observation is not
 # silence. The error and its unavailable line name the first failing step: a
 # read's label, exit status, budget seconds left and first line of its error
