@@ -1911,7 +1911,7 @@ command_settle_pr() {
   fi
   occurrence=$(jq -r .occurrence "$policy")
   fingerprint=$(jq -r .fingerprint "$policy")
-  if [ "$action" = close ]; then mode=forge-closed; else mode=forge-released; fi
+  if [ "$action" = close ]; then mode="forge-closed"; else mode="forge-released"; fi
   DECISION_TEXT="Forge PR $event: $url
 Observed at: $observed
 Settlement policy: $(jq -r .on "$policy") -> $action"
