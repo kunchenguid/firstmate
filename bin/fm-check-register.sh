@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Bind an intentional custom watcher check to its current bytes.
 # Usage: fm-check-register.sh <id>
-# Registration also normalizes the check to mode 0700, so a freshly written
-# 0600 check cannot be left armed but unregistered (the watcher refuses any
-# check that is not mode 0700 with a matching trust record); every refusal
-# names the reason on stderr.
+# Registration also normalizes an operator-owned check that no other user can
+# write to mode 0700, so a freshly written 0600 check cannot be left armed but
+# unregistered (the watcher refuses any check that is not mode 0700 with a
+# matching trust record). A source that is group- or world-writable, or not
+# owned by the operator, is refused before any copy or chmod, because another
+# user could change its bytes and the watcher would then run them; every
+# refusal names the reason on stderr.
 # Retire with fm-check-unregister.sh <id>; do not hand-compose an rm.
 set -u
 
@@ -31,6 +34,11 @@ TRUST="$STATE/$ID.check-trust"
 STATE_DEVICE=$(fm_pr_file_device "$STATE") || exit 1
 [ "$(fm_pr_file_device "$CHECK")" = "$STATE_DEVICE" ] && [ "$(fm_pr_file_link_count "$CHECK")" = 1 ] \
   || { echo "error: custom check state/$ID.check.sh must be a single-link file on the state device; not registered, the watcher will refuse it" >&2; exit 1; }
+MODE=$(fm_pr_file_mode "$CHECK")
+OWNER=$(if [ "$(uname)" = Darwin ]; then /usr/bin/stat -f %u "$CHECK" 2>/dev/null; else stat -c %u "$CHECK" 2>/dev/null; fi)
+case "$MODE" in *[!0-7]*|'') MODE=777 ;; esac
+[ "$OWNER" = "$(id -u)" ] && [ $(( 8#$MODE & 8#022 )) -eq 0 ] \
+  || { echo "error: custom check state/$ID.check.sh must be owned by the operator and not group- or world-writable; not registered, the watcher will refuse it" >&2; exit 1; }
 TMP=
 trap '[ -z "$TMP" ] || rm -f -- "$TMP"' EXIT
 trap 'exit 129' HUP
@@ -52,7 +60,8 @@ if [ "$(fm_pr_file_mode "$CHECK")" != 700 ]; then
     sysopen(my $in, $ARGV[0], O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 1;
     my @state = stat($ARGV[1]);
     my @input = stat($in);
-    @state && @input && ($input[2] & 0170000) == 0100000 && $input[0] == $state[0] && $input[3] == 1 or exit 1;
+    @state && @input && ($input[2] & 0170000) == 0100000 && $input[0] == $state[0] && $input[3] == 1
+      && $input[4] == $< && ($input[2] & 022) == 0 or exit 1;
     binmode $in or exit 1;
     binmode $out or exit 1;
     my $previous = select($out);

@@ -201,7 +201,43 @@ test_interrupted_normalization_leaves_no_temporary_copy() {
   pass "interrupted normalization leaves no temporary check copy"
 }
 
+test_writable_check_is_refused_before_any_change() {
+  local home err status mode
+  for mode in 620 602 666 777; do
+    home=$(make_home "writable$mode")
+    printf '#!/usr/bin/env bash\n' > "$home/state/poll.check.sh"
+    chmod "$mode" "$home/state/poll.check.sh"
+    err=$(FM_HOME="$home" "$REGISTER" poll 2>&1 >/dev/null); status=$?
+    [ "$status" -eq 1 ] || fail "mode $mode check was not refused (status $status)"
+    assert_contains "$err" "state/poll.check.sh" "refusal did not name the check"
+    assert_contains "$err" "group- or world-writable" "refusal did not name the writable reason"
+    [ ! -e "$home/state/poll.check-trust" ] || fail "mode $mode refusal left a trust record"
+    [ "$(fm_pr_file_mode "$home/state/poll.check.sh")" = "$mode" ] || fail "mode $mode refusal changed the mode"
+    [ -z "$(find "$home/state" -name '.fm-custom-check*' 2>/dev/null)" ] || fail "mode $mode refusal left a temporary copy"
+  done
+  pass "group- or world-writable check is refused before any copy or chmod"
+}
+
+test_check_not_owned_by_operator_is_refused() {
+  local home err status
+  home=$(make_home notowned)
+  printf '#!/usr/bin/env bash\n' > "$home/state/poll.check.sh"
+  chmod 0600 "$home/state/poll.check.sh"
+  mkdir -p "$home/bin"
+  # Stub id so the file's owner no longer matches the invoking operator.
+  printf '#!/bin/sh\necho 4242424\n' > "$home/bin/id"
+  chmod 0755 "$home/bin/id"
+  err=$(PATH="$home/bin:$PATH" FM_HOME="$home" "$REGISTER" poll 2>&1 >/dev/null); status=$?
+  [ "$status" -eq 1 ] || fail "check not owned by the operator was not refused (status $status)"
+  assert_contains "$err" "owned by the operator" "refusal did not name the ownership reason"
+  [ ! -e "$home/state/poll.check-trust" ] || fail "ownership refusal left a trust record"
+  [ "$(fm_pr_file_mode "$home/state/poll.check.sh")" = 600 ] || fail "ownership refusal changed the mode"
+  pass "check not owned by the operator is refused before any copy or chmod"
+}
+
 test_mode_0600_check_is_normalized_and_registered
+test_writable_check_is_refused_before_any_change
+test_check_not_owned_by_operator_is_refused
 test_interrupted_normalization_leaves_no_temporary_copy
 test_unsafe_check_is_refused_naming_the_check
 test_check_swapped_to_symlink_during_normalization_does_not_touch_target
