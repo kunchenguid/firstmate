@@ -3,12 +3,12 @@
 # triage list: before a row of a report is put to the captain, prove that what
 # the row says was checked recently enough to still be true.
 #
-# Usage: fm-ask-freshness.sh <report.md> [--column <name>] [--max-age <duration>] [--on]
+# Usage: fm-ask-freshness.sh <report.md> [--column <name>] [--max-age <duration>]
 #        fm-ask-freshness.sh -h | --help
 #
-# The gate is opt-in and off by default: without --on and without a
-# config/fm-ask-freshness file in the effective home, it prints nothing and
-# exits 0, so an unconfigured run behaves exactly as main does.
+# The gate is opt-in and off by default: without a config/fm-ask-freshness
+# file in the effective home, it prints nothing and exits 0, so an
+# unconfigured run behaves exactly as main does.
 # docs/configuration.md "Freshness gate" owns the config contract.
 #
 # Reads every markdown table in <report.md> (a header row, a `|---|` separator
@@ -34,7 +34,6 @@
 #   --max-age <duration>  oldest acceptable age (default 2h): a whole number of
 #                         seconds, or one or more <n><unit> parts with units
 #                         s, m, h, d, such as 90m or 1h30m
-#   --on                  enable the gate for this invocation (off by default)
 #
 # A timestamp is ISO 8601 date and time (`2026-11-13T09:30Z`,
 # `2026-11-13T09:30:00+01:00`, seconds and fractions optional) or
@@ -75,11 +74,9 @@ die_usage() {  # <message>
 REPORT=
 COLUMN=checked_at
 MAX_AGE=2h
-ON=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
-    --on) ON=1; shift ;;
     --column)
       [ "$#" -ge 2 ] || die_usage "--column requires a value"
       COLUMN=$2; shift 2 ;;
@@ -102,7 +99,7 @@ FM_DEFAULT_ROOT="$(cd "$FM_SCRIPT_DIR/.." && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-${FM_ROOT:-$FM_DEFAULT_ROOT}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 FM_CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
-if [ "$ON" != 1 ] && [ ! -e "$FM_CONFIG_DIR/fm-ask-freshness" ]; then
+if [ ! -e "$FM_CONFIG_DIR/fm-ask-freshness" ]; then
   exit 0
 fi
 

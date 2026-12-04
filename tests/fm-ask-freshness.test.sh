@@ -13,7 +13,7 @@ mkdir -p "$TMP_ROOT"
 NOW=1794571200
 
 # A home whose config enables the gate: every enforcement test runs against it,
-# while the off-by-default and --on tests use a home without the file.
+# while the off-by-default test uses a home without the file.
 GATE_ON_HOME="$TMP_ROOT/home-on"
 mkdir -p "$GATE_ON_HOME/config"
 touch "$GATE_ON_HOME/config/fm-ask-freshness"
@@ -455,7 +455,7 @@ test_a_closing_html_tag_ends_the_table_body() {
   pass "a closing HTML tag ends the table body"
 }
 
-# The gate is opt-in: without --on and without a config/fm-ask-freshness file
+# The gate is opt-in: without a config/fm-ask-freshness file
 # the script reads nothing, prints nothing, and exits 0, so an unconfigured
 # run behaves exactly as main does and a stale row still becomes the ask.
 test_off_by_default_is_a_silent_pass() {
@@ -473,19 +473,6 @@ test_off_by_default_is_a_silent_pass() {
   out=$(env FM_HOME="$GATE_OFF_HOME" "$GATE" "$TMP_ROOT/absent.md" 2>&1) || rc=$?
   expect_code 0 "$rc" "an off gate must not require the report to exist"$'\n'"$out"
   pass "off by default the gate is a silent pass"
-}
-
-# --on enables the gate for one invocation without any config file.
-test_on_flag_enables_the_gate_without_config() {
-  local report out rc=0
-  report=$(write_report on-flag \
-    '| item | checked_at |' \
-    '|---|---|' \
-    '| a | 2026-11-13T02:00Z |')
-  out=$(env TZ=UTC FM_ASK_FRESHNESS_NOW="$NOW" FM_HOME="$GATE_OFF_HOME" "$GATE" "$report" --on 2>&1) || rc=$?
-  expect_code 1 "$rc" "--on must gate the 10h-old row without config"$'\n'"$out"
-  assert_contains "$out" "STALE age 10h00m" "the stale row must be named"
-  pass "--on enables the gate without config"
 }
 
 # A present config/fm-ask-freshness file enables the gate for every
@@ -521,5 +508,4 @@ fm_test_run test_fresh_rows_pass_and_every_row_is_printed_with_its_age \
   test_a_list_fence_closed_at_four_spaces_fails_closed \
   test_a_closing_html_tag_ends_the_table_body \
   test_off_by_default_is_a_silent_pass \
-  test_on_flag_enables_the_gate_without_config \
   test_config_file_enables_the_gate
