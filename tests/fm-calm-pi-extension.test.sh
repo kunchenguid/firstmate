@@ -4202,7 +4202,7 @@ check(
 // --- Idle presence markers: one `>` per working worker, right-aligned, drifting -----
 {
   const animation = createCalmWorkingSpaceshipAnimation();
-  animation.setPresenceMarkers(4);
+  animation.setPresenceCount(4);
   const frame = animation.render(44);
   const columns = presenceColumns(frame[0]);
   check(frame.length === 2, "presence markers did not keep the two-row resting pose");
@@ -4216,6 +4216,10 @@ check(
   // The saucer's row keeps its quiet dots-only fill wherever no marker rides it.
   const field = strip(frame[0]).replace(SAUCER_IDLE, "").replace(/>/g, "");
   check(field.includes(".") && !field.includes("*"), "the presence row lost its dots-only fill");
+  check(
+    !frame[0].includes("\u001b[92m") && !frame[0].includes("\u001b[91m"),
+    "the presence markers took a bright green or red distinction",
+  );
   // A working run renders no presence markers: the band is idle-only.
   animation.setWorking(true);
   const warp = animation.render(44);
@@ -4226,7 +4230,7 @@ check(
   // The band advances one column every PRESENCE_DRIFT_TICKS_PER_MOVE ticks, always to
   // the right, wrapping across the full width rather than stalling at the edge.
   const band = createCalmWorkingSpaceshipAnimation();
-  band.setPresenceMarkers(2);
+  band.setPresenceCount(2);
   const start = presenceColumns(band.render(44)[0]);
   check(JSON.stringify(start) === JSON.stringify([40, 43]), `the band did not start at the right edge: ${start.join(",")}`);
   const shiftRight = (columns) => columns.map((column) => (column + 1) % 44).sort((left, right) => left - right);
@@ -4256,7 +4260,7 @@ check(
   // The saucer always passes in front of a marker it crosses: drawn last, it hides the
   // marker cell rather than being drawn behind it.
   const overlap = createCalmWorkingSpaceshipAnimation();
-  overlap.setPresenceMarkers(2);
+  overlap.setPresenceCount(2);
   const narrowFrame = overlap.render(4);
   check(narrowFrame.length === 2, "a narrow presence row lost the two-row resting pose");
   check(strip(narrowFrame[0])[0] === "(", `the saucer did not draw in front of the marker band: ${strip(narrowFrame[0])}`);
@@ -4265,7 +4269,7 @@ check(
 {
   // A row too narrow for every marker keeps the rightmost ones and drops the rest.
   const fits = createCalmWorkingSpaceshipAnimation();
-  fits.setPresenceMarkers(4);
+  fits.setPresenceCount(4);
   const fitsColumns = presenceColumns(fits.render(14)[0]);
   check(
     JSON.stringify(fitsColumns) === JSON.stringify([4, 7, 10, 13]),
@@ -4275,7 +4279,7 @@ check(
   // saucer over columns 0-2, so it covers the leftmost kept cell at column 1 and the
   // two drawn cells are the last two kept states, in order.
   const narrow = createCalmWorkingSpaceshipAnimation();
-  narrow.setPresenceMarkers(4);
+  narrow.setPresenceCount(4);
   const frame = narrow.render(8);
   const columns = presenceColumns(frame[0]);
   check(
@@ -4284,140 +4288,30 @@ check(
   );
   // A home with nothing running draws no markers at all.
   const empty = createCalmWorkingSpaceshipAnimation();
-  empty.setPresenceMarkers(0);
+  empty.setPresenceCount(0);
   check(presenceColumns(empty.render(44)[0]).length === 0, "an empty marker list drew markers");
 }
 
-// --- Presence reader: cheap reads of the home's own state records ----------------
+// --- Presence reader: each worker's semantic busy-state record -------------------
 {
   const stateDir = `${process.cwd()}/presence-state`;
   mkdirSync(stateDir, { recursive: true });
-  writeFileSync(`${stateDir}/alpha.meta`, "id=alpha\n");
-  writeFileSync(`${stateDir}/alpha.status`, "working [at=1]: doing the work\n");
-  writeFileSync(`${stateDir}/bravo.meta`, "id=bravo\n");
-  writeFileSync(`${stateDir}/bravo.status`, "needs-decision [key=shape] [at=2]: which shape\n");
-  writeFileSync(`${stateDir}/charlie.meta`, "id=charlie\n");
-  writeFileSync(`${stateDir}/charlie.status`, "blocked [at=3]: waiting on a login\n");
-  writeFileSync(`${stateDir}/delta.meta`, "id=delta\n");
-  writeFileSync(`${stateDir}/delta.status`, "failed [at=4]: the build broke\n");
-  writeFileSync(`${stateDir}/echo.meta`, "id=echo\n");
-  writeFileSync(`${stateDir}/echo.status`, "done [at=5]: PR checks green\n");
-  writeFileSync(`${stateDir}/foxtrot.meta`, "id=foxtrot\n");
-  writeFileSync(`${stateDir}/foxtrot.status`, "paused [at=6]: waiting for the upstream PR\n");
-  writeFileSync(`${stateDir}/golf.meta`, "id=golf\n");
-  writeFileSync(`${stateDir}/hindu.status`, "working [at=7]: a log with no metadata\n");
-
+  const record = (id, state, suffix = "") =>
+    `v1 gen=g-${id} seq=1 state=${state} source=pi-ext event=agent_start ts=1700000000${suffix}\n`;
+  // bin/fm-busy-lib.sh owns this one-line contract. A live turn is exactly state=busy;
+  // idle, unknown, missing, unreadable, malformed, and unrecognised records draw none.
+  writeFileSync(`${stateDir}/alpha.busy-state`, record("alpha", "busy"));
+  writeFileSync(`${stateDir}/bravo.busy-state`, record("bravo", "busy"));
+  writeFileSync(`${stateDir}/charlie.busy-state`, record("charlie", "idle"));
+  writeFileSync(`${stateDir}/delta.busy-state`, record("delta", "unknown"));
+  writeFileSync(`${stateDir}/echo.busy-state`, "v1 gen=g seq=1 state=busy source=pi-ext event=agent_start\n");
+  writeFileSync(`${stateDir}/foxtrot.busy-state`, record("foxtrot", "busy", " extra=1"));
+  writeFileSync(`${stateDir}/golf.busy-state`, record("golf", "parked"));
+  mkdirSync(`${stateDir}/hotel.busy-state`);
+  writeFileSync(`${stateDir}/india.txt`, record("india", "busy"));
   check(
-    readCalmPresenceMarkerCount(stateDir) === 4,
-    `the presence reader misclassified live work: saw ${readCalmPresenceMarkerCount(stateDir)} of four`,
-  );
-  // The public surface is the reader alone, so each status keyword is pinned through it
-  // on an isolated one-worker state directory.
-  let solo = 0;
-  const classify = (line) => {
-    solo += 1;
-    const soloDir = `${process.cwd()}/presence-solo-${solo}`;
-    mkdirSync(soloDir, { recursive: true });
-    writeFileSync(`${soloDir}/solo.meta`, "id=solo\n");
-    writeFileSync(`${soloDir}/solo.status`, line);
-    return readCalmPresenceMarkerCount(soloDir) === 1 ? "live" : "inactive";
-  };
-  // The documented vocabulary: working, blocked, needs-decision, and failed are on the
-  // go; done, paused, and note are not; an unknown prefix is not.
-  check(classify("working [at=1]: going\n") === "live", "a working worker should draw a marker");
-  check(
-    classify("needs-decision [key=x] [at=1]: waiting\n") === "live",
-    "a worker waiting on a decision should draw a marker",
-  );
-  check(classify("blocked [at=1]: stuck\n") === "live", "a blocked worker should draw a marker");
-  check(classify("failed [at=1]: broke\n") === "live", "a failed worker should draw a marker");
-  check(classify("done [at=1]: landed\n") === "inactive", "a concluded worker should draw no marker");
-  check(classify("paused [at=1]: held\n") === "inactive", "a paused worker should draw no marker");
-  check(classify("note [at=1]: just a note\n") === "inactive", "a note should draw no marker");
-  check(classify("parked [at=1]: elsewhere\n") === "inactive", "an unknown prefix should draw no marker");
-  // Supervisor annotations sit past the crew's newest event, so a live crew keeps its
-  // marker after firstmate answers a decision.
-  check(
-    classify(
-      "working [at=1]: implementing\nneeds-decision [key=api] [at=2]: which shape?\nresolved [key=api] [at=3]: answered: use the existing shape\n",
-    ) === "live",
-    "a resolved annotation dropped a live worker's marker",
-  );
-  check(
-    classify(
-      "working [at=1]: implementing\nthe shape is settled now\nresolved [key=api] [at=2]: answered: use the existing shape\n",
-    ) === "live",
-    "continuation prose hid a live worker's declaration",
-  );
-  check(
-    classify("done [at=1]: landed\ncaptain-held [key=x] [at=2]: held for the captain\n") === "inactive",
-    "a captain-held annotation revived a concluded worker's marker",
-  );
-  // An unbracketed corr token sits in the head the repo's status parser strips, so
-  // neither direction falls through to an older declaration.
-  check(
-    classify("working [at=1]: implementing\ndone corr=0123456789abcdef [key=api]: shipped\n") === "inactive",
-    "a concluded worker with an unbracketed corr token kept a mark",
-  );
-  check(
-    classify("done [at=1]: shipped\nworking corr=0123456789abcdef: resumed\n") === "live",
-    "a resumed worker with an unbracketed corr token lost its mark",
-  );
-  // A bare legacy free-text line is the newest crew event too, so a concluded worker
-  // does not keep a mark behind it.
-  check(
-    classify("working [at=1]: implementing\nmerged\n") === "inactive",
-    "a legacy free-text line did not close a live worker's mark",
-  );
-  const previousCaptainRe = process.env.FM_CAPTAIN_RE;
-  process.env.FM_CAPTAIN_RE = "handed-off";
-  try {
-    check(
-      classify("working [at=1]: implementing\nhanded-off\n") === "inactive",
-      "a configured legacy free-text token did not close a live worker's mark",
-    );
-  } finally {
-    if (previousCaptainRe === undefined) delete process.env.FM_CAPTAIN_RE;
-    else process.env.FM_CAPTAIN_RE = previousCaptainRe;
-  }
-  // The supervisor annotation verbs are configurable, so neither override can become
-  // the newest crew event and drop a live worker.
-  const previousResolveVerb = process.env.FM_CLASSIFY_RESOLVE_VERB;
-  process.env.FM_CLASSIFY_RESOLVE_VERB = "answered";
-  try {
-    check(
-      classify(
-        "working [at=1]: implementing\nneeds-decision [key=api] [at=2]: which shape?\nanswered [key=api] [at=3]: use the existing shape\n",
-      ) === "live",
-      "a configured resolve verb dropped a live worker's marker",
-    );
-  } finally {
-    if (previousResolveVerb === undefined) delete process.env.FM_CLASSIFY_RESOLVE_VERB;
-    else process.env.FM_CLASSIFY_RESOLVE_VERB = previousResolveVerb;
-  }
-  const previousHeldVerb = process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB;
-  process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB = "held";
-  try {
-    check(
-      classify("working [at=1]: implementing\nheld [key=api] [at=2]: held for the captain\n") === "live",
-      "a configured captain-held verb dropped a live worker's marker",
-    );
-  } finally {
-    if (previousHeldVerb === undefined) delete process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB;
-    else process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB = previousHeldVerb;
-  }
-  // The bounded window falls back to the whole log when its tail holds no event, so an
-  // older live declaration still shows through a wall of prose and annotations.
-  const buried = `${process.cwd()}/presence-buried-state`;
-  mkdirSync(buried, { recursive: true });
-  writeFileSync(`${buried}/solo.meta`, "id=solo\n");
-  writeFileSync(
-    `${buried}/solo.status`,
-    `working [at=1]: implementing\n${Array.from({ length: 250 }, (_, index) => `continuation prose ${index}`).join("\n")}\nresolved [key=api] [at=2]: answered\n`,
-  );
-  check(
-    readCalmPresenceMarkerCount(buried) === 1,
-    "the reader did not fall back to the whole log when the bounded tail held no event",
+    readCalmPresenceMarkerCount(stateDir) === 2,
+    `the presence reader misclassified busy-state records: saw ${readCalmPresenceMarkerCount(stateDir)} of two`,
   );
   check(
     readCalmPresenceMarkerCount(`${process.cwd()}/no-such-state`) === 0,
@@ -5263,39 +5157,40 @@ check(
 await fire("agent_settled");
 check(liveTimers === 0 && ui.widgets.size === 0, "the default-boat cycle did not clean up");
 
-// The idle banner draws its presence markers from this home's own durable records:
-// one `>` per worker whose recorded work is on the go, read once when the banner is
-// installed. A concluded worker and a paused worker stay off it.
+// The idle banner draws its presence markers from this home's own semantic busy-state
+// records: one `>` per worker whose record reads busy, read once when the banner is
+// installed. Idle and unknown workers stay off it.
 reset();
 writeFileSync(`${process.env.FM_HOME}/config/calm-ship`, "spaceship\n");
 mkdirSync(`${process.env.FM_HOME}/state`, { recursive: true });
-for (const [id, line] of [
-  ["alpha", "working [at=1]: doing the work\n"],
-  ["bravo", "needs-decision [key=shape] [at=2]: which shape\n"],
-  ["charlie", "done [at=3]: PR checks green\n"],
-  ["delta", "paused [at=4]: waiting on the upstream pull request\n"],
-  [
-    "echo",
-    "working [at=5]: implementing\nneeds-decision [key=api] [at=6]: which shape?\nresolved [key=api] [at=7]: answered: use the existing shape\n",
-  ],
+for (const [id, state] of [
+  ["alpha", "busy"],
+  ["bravo", "busy"],
+  ["charlie", "idle"],
+  ["delta", "unknown"],
+  ["echo", "busy"],
 ]) {
-  writeFileSync(`${process.env.FM_HOME}/state/${id}.meta`, `id=${id}\n`);
-  writeFileSync(`${process.env.FM_HOME}/state/${id}.status`, line);
+  writeFileSync(
+    `${process.env.FM_HOME}/state/${id}.busy-state`,
+    `v1 gen=g-${id} seq=1 state=${state} source=pi-ext event=agent_start ts=1700000000\n`,
+  );
 }
 await fire("session_start", { reason: "new" });
 const presenceFrame = widgetOf(boatKey).render(44);
 const wiredColumns = presenceColumns(presenceFrame[0]);
 check(
   wiredColumns.length === 3,
-  `the home's state records produced ${wiredColumns.length} presence markers instead of one per live worker`,
+  `the home's busy-state records produced ${wiredColumns.length} presence markers instead of one per busy worker`,
 );
 // FM_STATE_OVERRIDE moves the records: the banner reads the override directory, not
 // the home's own state directory.
 const previousStateOverride = process.env.FM_STATE_OVERRIDE;
 const overrideState = `${process.cwd()}/presence-override-state`;
 mkdirSync(overrideState, { recursive: true });
-writeFileSync(`${overrideState}/hotel.meta`, "id=hotel\n");
-writeFileSync(`${overrideState}/hotel.status`, "blocked [at=8]: stuck on a login\n");
+writeFileSync(
+  `${overrideState}/hotel.busy-state`,
+  "v1 gen=g-hotel seq=1 state=busy source=pi-ext event=agent_start ts=1700000000\n",
+);
 process.env.FM_STATE_OVERRIDE = overrideState;
 await fire("session_shutdown", { reason: "new" });
 reset();
@@ -5330,7 +5225,7 @@ JS
   out=$(cat "$output_file")
   [ "$status" -eq 0 ] || fail "Pi Calm working-spaceship checks failed: $out"
   [ -z "$out" ] || fail "Pi Calm working-spaceship test printed output: $out"
-  pass "Pi Calm spaceship variant drifts slowly left to right across the banner in the two-row resting pose, the three-cell (|) saucer directly over the three-cell |^| hull, with a starfield that slides left past it and a marquee wrap at the right edge; warps as the single-row compact =( * ) saucer sweeping continuously across the full track at one column per 880ms with a two-phase-per-tick streak field, never parking while thinking; eases back into the drift within its bounded settle window without teleporting; freezes and resumes across hide/show including mid-drift and mid-warp; clamps visible and hidden resizes; degrades to a bare streak field when narrow; draws one drifting > presence marker per live worker in the home on its idle top row, from the home's own state records read on a slow tick rather than per frame, with a bare banner when nothing is running; installs as an ambient banner under the shared Calm working-row slot while config/calm-ship names spaceship, so a dual Calm install still shows one animation, and is present while idle; drives its mode from the run signal and clears on session shutdown; and keeps the boat, run-scoped, for every other value"
+  pass "Pi Calm spaceship variant drifts slowly left to right across the banner in the two-row resting pose, the three-cell (|) saucer directly over the three-cell |^| hull, with a starfield that slides left past it and a marquee wrap at the right edge; warps as the single-row compact =( * ) saucer sweeping continuously across the full track at one column per 880ms with a two-phase-per-tick streak field, never parking while thinking; eases back into the drift within its bounded settle window without teleporting; freezes and resumes across hide/show including mid-drift and mid-warp; clamps visible and hidden resizes; degrades to a bare streak field when narrow; draws one drifting > presence marker per live worker in the home on its idle top row, from the home's own busy-state records read on a slow tick rather than per frame, with a bare banner when nothing is running; installs as an ambient banner under the shared Calm working-row slot while config/calm-ship names spaceship, so a dual Calm install still shows one animation, and is present while idle; drives its mode from the run signal and clears on session shutdown; and keeps the boat, run-scoped, for every other value"
 }
 
 # The rendered-DOM assertions below depend on a real browser, so the render step

@@ -40,7 +40,7 @@
 //
 // Presence markers are opt-in with the variant itself: they exist only on this
 // spaceship, which config/calm-ship must select, and a home that never selected it
-// renders nothing new. The marker source is the home's own durable state records,
+// renders nothing new. The marker source is the home's own semantic busy-state records,
 // read on a slow background tick (~11 seconds) rather than per frame, so rendering a
 // frame stays pure string building with no filesystem, shell, or network access. A
 // home with nothing running yields no markers and the plain banner.
@@ -56,10 +56,9 @@
 // state, including mid-drift and mid-warp. A fresh session or new extension lifetime
 // calls reset() and starts at the left edge. State is never a module-level or
 // process-global singleton.
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Component, TUI } from "@earendil-works/pi-tui";
-import { statusLineVerb } from "./fm-branch-dispatch.ts";
 
 // The idle rest pose is two rows: the three-cell `(|)` saucer chevron over the
 // three-cell `|^|` hull. The `|` reads as the ship's dome/antenna; the pair are the
@@ -108,7 +107,7 @@ export const CALM_WORKING_SPACESHIP_TICKS_PER_MOVE = 4;
  */
 export const CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES = 3;
 /**
- * Presence refresh cadence: one read of the home's own state records every Nth tick
+ * Presence refresh cadence: one read of the home's own busy-state records every Nth tick
  * (~11s at 220ms), so the banner never touches the filesystem per frame.
  */
 export const CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS = 50;
@@ -151,7 +150,7 @@ export type CalmWorkingSpaceshipAnimation = {
    * Set how many presence markers the idle top row draws: one `>` per worker whose
    * work is on the go right now. Idle only.
    */
-  setPresenceMarkers(count: number): void;
+  setPresenceCount(count: number): void;
 };
 
 /** Longest sprite start column that still fits in `width` usable cells. */
@@ -172,7 +171,7 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
   let nextMoveIn = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
   let moveInterval = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
   let easeMovesRemaining = 0;
-  let presenceMarkers = 0;
+  let presenceCount = 0;
   // Presence-band drift: the whole band slides right across the full row width, so the
   // `>` markers flow right past the saucer instead of sitting pinned to the right
   // edge. It keeps its own clock, independent of the saucer's track.
@@ -243,9 +242,9 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
   // narrow for every marker, keep the rightmost ones and drop the excess.
   const presenceMarkerColumns = (width: number): number[] => {
     const placed: number[] = [];
-    if (presenceMarkers === 0 || width <= 0) return placed;
+    if (presenceCount === 0 || width <= 0) return placed;
     const gap = CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP;
-    const kept = Math.min(presenceMarkers, Math.max(0, Math.floor((width + gap) / (gap + 1))));
+    const kept = Math.min(presenceCount, Math.max(0, Math.floor((width + gap) / (gap + 1))));
     if (kept === 0) return placed;
     const start = width - (kept + (kept - 1) * gap);
     for (let index = 0; index < kept; index += 1) {
@@ -319,8 +318,8 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
       if (width !== undefined) applyWidth(width);
     },
 
-    setPresenceMarkers(count: number): void {
-      presenceMarkers = count;
+    setPresenceCount(count: number): void {
+      presenceCount = count;
     },
 
     tick(): void {
@@ -437,7 +436,7 @@ export function createCalmWorkingSpaceshipWidget(
   const refreshPresence = (): void => {
     if (!presenceSource) return;
     try {
-      animation.setPresenceMarkers(presenceSource());
+      animation.setPresenceCount(presenceSource());
     } catch {
       // Keep the last known markers; a state read must never break the banner.
     }
@@ -466,115 +465,68 @@ export function createCalmWorkingSpaceshipWidget(
   };
 }
 
-/** Trailing status-log lines a presence read parses, matching the repo's event window. */
-const CALM_WORKING_SPACESHIP_STATUS_TAIL_LINES = 200;
-/** Hard byte bound on the same tail read, so one pathological line cannot widen it. */
-const CALM_WORKING_SPACESHIP_STATUS_TAIL_BYTES = 16384;
-/** The status verbs the repository recognizes as a crew declaration. */
-const CREW_STATUS_VERBS = new Set([
-  "working",
-  "needs-decision",
-  "blocked",
-  "done",
-  "failed",
-  "note",
-  "paused",
-]);
-/** A declaration's head: a lowercase verb, tagged tokens, and its first colon. */
-const CREW_DECLARATION_RE = /^[a-z][a-z-]*(?:[ \t]+(?:\[[^\]]*\]|corr=[0-9a-f]{16}))*[ \t]*:/;
-/** The legacy free-text tokens a captain-relevant status line may lead with. */
-const LEGACY_CAPTAIN_DEFAULT = "done:|needs-decision:|blocked:|failed:|PR ready|checks green|ready in branch|merged";
-
-function legacyCaptainRe(): RegExp {
-  const source = process.env.FM_CAPTAIN_RE || LEGACY_CAPTAIN_DEFAULT;
-  try {
-    return new RegExp(`^(?:${source})`, "i");
-  } catch {
-    return new RegExp(`^(?:${LEGACY_CAPTAIN_DEFAULT})`, "i");
-  }
-}
-
-/** The lines in a status log's bounded tail, at most the repository's event window. */
-function readStatusTail(path: string): string[] {
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, "r");
-    const size = fstatSync(fd).size;
-    const length = Math.min(size, CALM_WORKING_SPACESHIP_STATUS_TAIL_BYTES);
-    const buffer = Buffer.alloc(length);
-    if (length > 0) readSync(fd, buffer, 0, length, size - length);
-    const lines = buffer.toString("utf8").split("\n");
-    if (size > length) lines.shift();
-    return lines.slice(-CALM_WORKING_SPACESHIP_STATUS_TAIL_LINES);
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
-function newestCrewEvent(
-  lines: readonly string[],
-  resolveVerb: string,
-  heldVerb: string,
-  legacy: RegExp,
-): string {
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index].trim();
-    if (line.length === 0) continue;
-    const verb = statusLineVerb(line);
-    if (verb === resolveVerb || verb === heldVerb) continue;
-    if (CREW_STATUS_VERBS.has(verb) || CREW_DECLARATION_RE.test(line) || legacy.test(line)) return verb;
-  }
-  return "";
-}
+/** The semantic busy-state record version the reader accepts. */
+const CALM_WORKING_SPACESHIP_BUSY_STATE_VERSION = "v1";
+/** The one busy-state token that proves a live turn. */
+const CALM_WORKING_SPACESHIP_BUSY_STATE_LIVE = "busy";
+/** The full documented state vocabulary; anything else is not a record. */
+const CALM_WORKING_SPACESHIP_BUSY_STATES = new Set(["busy", "idle", "unknown"]);
+/** A documented token field value. */
+const CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE = /^[A-Za-z0-9._-]+$/;
+/** A documented numeric field value. */
+const CALM_WORKING_SPACESHIP_BUSY_NUMBER_RE = /^[0-9]+$/;
 
 /**
- * The newest crew-declared status event: the last event line of a worker's
- * `state/<id>.status` log past the supervisor's resolve and captain-held annotations,
- * read from the bounded event window first and the whole log only when that window
- * holds no event. Continuation prose is not a declaration and never hides the event it
- * follows. A legacy free-text line is a declaration too, so it supersedes an earlier
- * live event instead of being skipped.
+ * The state token of one valid `state/<id>.busy-state` record, or undefined for a
+ * missing, unreadable, malformed, or unrecognised record. `bin/fm-busy-lib.sh` owns the
+ * one-line grammar, so the reader accepts exactly its documented fields and tokens.
  */
-function lastCrewStatusEvent(stateDir: string, id: string): string {
-  const path = join(stateDir, `${id}.status`);
-  const resolveVerb = (process.env.FM_CLASSIFY_RESOLVE_VERB || "resolved").toLowerCase();
-  const heldVerb = (process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB || "captain-held").toLowerCase();
-  const legacy = legacyCaptainRe();
-  try {
-    const tail = newestCrewEvent(readStatusTail(path), resolveVerb, heldVerb, legacy);
-    if (tail !== "") return tail;
-    return newestCrewEvent(readFileSync(path, "utf8").split("\n"), resolveVerb, heldVerb, legacy);
-  } catch {
-    return "";
+function busyStateOfRecord(record: string): string | undefined {
+  const line = record.replace(/\n$/, "");
+  if (line.trim().length === 0 || line.includes("\n")) return undefined;
+  const fields = line.trim().split(/ +/);
+  if (fields[0] !== CALM_WORKING_SPACESHIP_BUSY_STATE_VERSION) return undefined;
+  const values = new Map<string, string>();
+  for (const field of fields.slice(1)) {
+    const separator = field.indexOf("=");
+    if (separator <= 0) return undefined;
+    const key = field.slice(0, separator);
+    switch (key) {
+      case "gen":
+      case "seq":
+      case "state":
+      case "source":
+      case "event":
+      case "ts":
+        values.set(key, field.slice(separator + 1));
+        break;
+      default:
+        return undefined;
+    }
   }
+  const gen = values.get("gen") ?? "";
+  const seq = values.get("seq") ?? "";
+  const state = values.get("state") ?? "";
+  const source = values.get("source") ?? "";
+  const event = values.get("event") ?? "";
+  const ts = values.get("ts") ?? "";
+  if (!CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE.test(gen)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE.test(source)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE.test(event)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_NUMBER_RE.test(seq)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_NUMBER_RE.test(ts)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_STATES.has(state)) return undefined;
+  return state;
 }
 
 /**
- * A worker is live only while its newest crew event says the work is on the go right
- * now: actively working, or waiting on the captain through a blocker, a decision, or a
- * failure. A concluded job, a note, an unrecognized prefix, and a deliberately paused
- * worker are not live, so they draw no marker. The status log is append-only event
- * history, so a marker says the work is on the go, never that the worker's pane is
- * still alive.
- */
-function crewEventIsLive(event: string): boolean {
-  switch (event) {
-    case "working":
-    case "blocked":
-    case "needs-decision":
-    case "failed":
-      return true;
-    default:
-      return false;
-  }
-}
-
-/**
- * Count the home's live workers from its own durable records: each `state/<id>.meta`
- * names a worker, and its `state/<id>.status` log says whether the work is on the go.
- * Cheap bounded reads on a slow tick, backend-agnostic, with no shell-out or network
- * access. A missing or unreadable state directory yields zero, so a home with nothing
- * running shows the bare banner.
+ * Count the home's live workers from its own semantic busy-state records, one
+ * `state/<id>.busy-state` file per tracked worker. A record whose state token is busy
+ * draws one mark; idle, unknown, missing, unreadable, malformed, and unrecognised
+ * records draw none. One directory listing and one small file read per tracked worker
+ * on the caller's slow tick, with no shell-out or network access. A missing or
+ * unreadable state directory yields zero, so a home with nothing running shows the
+ * bare banner.
  */
 export function readCalmPresenceMarkerCount(stateDir: string): number {
   let entries: string[];
@@ -583,13 +535,15 @@ export function readCalmPresenceMarkerCount(stateDir: string): number {
   } catch {
     return 0;
   }
-  const ids = entries
-    .filter((entry) => entry.endsWith(".meta"))
-    .map((entry) => entry.slice(0, -".meta".length))
-    .sort();
   let count = 0;
-  for (const id of ids) {
-    if (crewEventIsLive(lastCrewStatusEvent(stateDir, id))) count += 1;
+  for (const entry of entries) {
+    if (!entry.endsWith(".busy-state")) continue;
+    try {
+      const state = busyStateOfRecord(readFileSync(join(stateDir, entry), "utf8"));
+      if (state === CALM_WORKING_SPACESHIP_BUSY_STATE_LIVE) count += 1;
+    } catch {
+      // An unreadable record draws no mark.
+    }
   }
   return count;
 }
