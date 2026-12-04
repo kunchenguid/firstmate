@@ -43,9 +43,9 @@
 #      spirit (fm_backend_cmux_current_path below).
 #   3. `read-screen --lines N` has NO herdr-style small-N empty-result bug -
 #      verified N=1..10 all return correctly-clamped, non-empty content. The
-#      "fetch generous, trim locally" pattern is still used for consistency
-#      and because the actual viewport height (not a bug - real behavior) can
-#      still cap a single `read-screen` call below a caller's requested bound.
+#      "fetch generous, trim locally" pattern is still used because the
+#      actual viewport height (not a bug - real behavior) can still cap a
+#      single `read-screen` call below a caller's requested bound.
 #      A DIFFERENT, unanticipated read-screen pitfall surfaced only once real
 #      spawn-shaped call sequences were exercised (not caught by the original
 #      Phase 1 pass, which happened to test against surfaces that already had
@@ -520,8 +520,8 @@ fm_backend_cmux_send_text_line() {  # <target> <text> [expected-label]
 # was observed on read-screen calls; whether a call WITHOUT --scrollback is strictly bounded to
 # the viewport is plausible but has not been live-verified. No herdr-style
 # small-N empty-result bug was found (finding #3); "fetch generous, trim
-# locally" is kept for parity with herdr and so a small caller bound never
-# depends on how read-screen clamps a small --lines value.
+# locally" is kept so a small caller bound never depends on how read-screen
+# clamps a small --lines value.
 fm_backend_cmux_capture() {  # <target> <lines> [expected-label]
   fm_backend_cmux_target_ready "$1" "${3:-}" || return 1
   local lines=${2:-200} fetch raw out
