@@ -4245,9 +4245,15 @@ check(
   writeFileSync(`${stateDir}/bravo.busy-gen`, "g-bravo\n");
   writeFileSync(`${stateDir}/charlie.busy-state`, record("charlie", "idle"));
   writeFileSync(`${stateDir}/delta.busy-state`, record("delta", "unknown"));
-  writeFileSync(`${stateDir}/echo.busy-state`, "v1 gen=g seq=1 state=busy source=pi-ext event=agent_start\n");
+  // Each malformed fixture is armed with its matching gen, so only the record's own
+  // grammar can keep it off the band: echo misses ts, foxtrot carries an unknown
+  // field, and golf carries an unrecognised state.
+  writeFileSync(`${stateDir}/echo.busy-state`, "v1 gen=g-echo seq=1 state=busy source=pi-ext event=agent_start\n");
+  writeFileSync(`${stateDir}/echo.busy-gen`, "g-echo\n");
   writeFileSync(`${stateDir}/foxtrot.busy-state`, record("foxtrot", "busy", " extra=1"));
+  writeFileSync(`${stateDir}/foxtrot.busy-gen`, "g-foxtrot\n");
   writeFileSync(`${stateDir}/golf.busy-state`, record("golf", "parked"));
+  writeFileSync(`${stateDir}/golf.busy-gen`, "g-golf\n");
   writeFileSync(`${stateDir}/juliet.busy-state`, record("juliet", "busy"));
   writeFileSync(`${stateDir}/kilo.busy-state`, record("kilo", "busy"));
   writeFileSync(`${stateDir}/kilo.busy-gen`, "g-other\n");
