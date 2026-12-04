@@ -12,12 +12,12 @@
 # verbs addressed to an exact task id, with the per-harness mechanics owned
 # here rather than improvised per harness in agent prose.
 #
-# This file owns three capability tables plus their pure artifact-path tables,
-# and ONE named exception to that purity - fm_control_endpoint_absence_verdict,
-# the single owner of the per-backend endpoint-absence proof, which does run
-# backend reads. Everything else has no side effects, runs no backend command,
-# and reads no state, so sourcing this file is still free and the tables can be
-# read by a test as a pure contract:
+# This file owns two capability tables, reads a third, and owns their pure
+# artifact-path tables, plus ONE named exception to that purity -
+# fm_control_endpoint_absence_verdict, the single owner of the per-backend
+# endpoint-absence proof, which does run backend reads. Everything else has no
+# side effects, runs no backend command, and reads no state, so sourcing this
+# file is still free and the tables can be read by a test as a pure contract:
 #
 #   1. Verb allowlist. There is no arbitrary-text and no generic raw-key entry
 #      point on the control plane; a caller either names an allowlisted verb or
@@ -32,10 +32,12 @@
 #      bin/fm-send.sh's --key path reads the same table rather than a second
 #      copy of it.
 #   3. Per-backend capability: which named keys a runtime backend can deliver,
-#      and whether the backend has a recovery-grade agent-state classifier
+#      whether the backend has a recovery-grade agent-state classifier
 #      (bin/fm-backend.sh's fm_backend_agent_state) able to PROVE that an agent
-#      stopped. A verb whose postcondition cannot be proven on the recorded
-#      backend is refused rather than performed blind.
+#      stopped, and whether it supports exit and relaunch. These read the
+#      backend's answers in bin/fm-backend.sh's capability table
+#      (fm_backend_capability). A verb whose postcondition cannot be proven on
+#      the recorded backend is refused rather than performed blind.
 #
 # `resume` is deliberately NOT a verb: it is not deterministic across the
 # verified adapters (docs/agent-control.md owns the per-adapter resume facts).
@@ -64,7 +66,7 @@ fm_control_verb_allowed() {  # <verb>
 # section 4's verified-adapter list; an unverified adapter is refused rather
 # than guessed at, exactly as a spawn on it would be.
 fm_control_harnesses() {
-  printf '%s\n' claude codex opencode pi pi-signed grok kimi cursor gemini muse rovo omp agy devin commandcode polytoken cortex
+  printf '%s\n' claude codex opencode pi pi-signed grok kimi cursor gemini muse rovo omp agy devin commandcode polytoken cortex kiro hermes
 }
 
 fm_control_harness_supported() {  # <harness>
@@ -83,7 +85,7 @@ fm_control_harness_supported() {  # <harness>
 # `pi-signed` are exact because a `pi*` prefix would swallow the signed adapter,
 # `omp` is exact because an `omp*` prefix would claim unrelated commands, `agy`
 # is exact for the same reason on an even shorter name, `devin` and
-# `commandcode` are exact as well, and an unrecognized value returns nonzero rather than being guessed into a family.
+# `commandcode` are exact as well, `kiro` is exact because a `kiro*` prefix has no verified variant to admit, and an unrecognized value returns nonzero rather than being guessed into a family.
 fm_control_harness_family() {  # <recorded-harness>
   case "${1-}" in
     pi) printf 'pi' ;;
@@ -94,6 +96,8 @@ fm_control_harness_family() {  # <recorded-harness>
     commandcode) printf 'commandcode' ;;
     polytoken) printf 'polytoken' ;;
     cortex) printf 'cortex' ;;
+    hermes) printf 'hermes' ;;
+    kiro) printf 'kiro' ;;
     claude*) printf 'claude' ;;
     codex*) printf 'codex' ;;
     opencode*) printf 'opencode' ;;
@@ -107,8 +111,8 @@ fm_control_harness_family() {  # <recorded-harness>
   esac
 }
 
-# Which task kinds an adapter is verified to run. muse, gemini, rovo, agy, devin,
-# commandcode, polytoken, and cortex are crewmate/scout adapters only: none has a primary
+# Which task kinds an adapter is verified to run. muse, gemini, rovo, devin,
+# commandcode, polytoken, cortex, and kiro are crewmate/scout adapters only: none has a primary
 # supervision protocol, and bin/fm-spawn.sh refuses a --secondmate launch on any of them. The control
 # plane asks this BEFORE it stops anything, so an incompatible relaunch target is
 # refused while the current agent is still running rather than after it has
@@ -117,7 +121,8 @@ fm_control_harness_supports_kind() {  # <harness> <kind>
   local harness=${1-} kind=${2-}
   fm_control_harness_supported "$harness" || return 1
   case "$harness" in
-    muse|gemini|rovo|agy|devin|commandcode|polytoken|cortex) [ "$kind" != secondmate ] || return 1 ;;
+    hermes) case "$kind" in ship|scout) ;; *) return 1 ;; esac ;;
+    muse|gemini|rovo|devin|commandcode|polytoken|cortex|kiro) [ "$kind" != secondmate ] || return 1 ;;
   esac
   return 0
 }
@@ -134,7 +139,7 @@ fm_control_harness_supports_kind() {  # <harness> <kind>
 fm_control_interrupt_transport() {  # <harness>
   case "${1-}" in
     polytoken) printf 'rest' ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|devin|commandcode) printf 'key' ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|devin|commandcode|hermes) printf 'key' ;;
     *) return 1 ;;
   esac
 }
@@ -148,25 +153,27 @@ fm_control_interrupt_transport() {  # <harness>
 # with an idle composer and no repollution (verified live, agy 1.2.0 through
 # Herdr). omp (Oh My Pi) shares Pi's single Escape, empty composer
 # afterwards, and /quit exit (verified omp 18.1.2 in a PTY, re-verified 18.1.11
-# through Herdr). cortex cancels on a single Escape, printing the Interrupted row
+# through Herdr). kiro cancels on a single Escape, printing a `Cancelled ...`
+# row with an idle composer and no repollution (verified live, kiro-cli 2.21.4).
+# cortex cancels on a single Escape, printing the Interrupted row
 # with an idle composer and firing its Stop hook; an Escape pressed on an idle
 # composer does nothing (verified live, cortex 1.1.104).
 fm_control_interrupt_key() {  # <harness>
   case "${1-}" in
-    claude|codex|opencode|pi|pi-signed|omp|kimi|cursor|gemini|muse|rovo|agy|devin|commandcode|cortex) printf 'Escape' ;;
+    claude|codex|opencode|pi|pi-signed|omp|kimi|cursor|gemini|muse|rovo|agy|devin|commandcode|cortex|kiro|hermes) printf 'Escape' ;;
     grok) printf 'C-c' ;;
     *) return 1 ;;
   esac
 }
 
-# How many times the interrupt key must be delivered. OpenCode and Devin need a double
-# Escape; every other verified adapter interrupts on a single press. Command Code
+# How many times the interrupt key must be delivered. OpenCode, Devin and Hermes
+# need a double Escape; every other verified adapter interrupts on a single press. Command Code
 # cancels a running turn on one Escape (verified live, Command Code 1.74.1), and a
 # second press is exactly what opens its rewind picker, so it gets one.
 fm_control_interrupt_repeat() {  # <harness>
   case "${1-}" in
-    opencode|devin) printf '2' ;;
-    claude|codex|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|commandcode|cortex) printf '1' ;;
+    opencode|devin|hermes) printf '2' ;;
+    claude|codex|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|commandcode|cortex|kiro) printf '1' ;;
     *) return 1 ;;
   esac
 }
@@ -185,7 +192,7 @@ fm_control_interrupt_repeat() {  # <harness>
 fm_control_interrupt_arm_signal() {  # <harness>
   case "${1-}" in
     devin) printf '%s' 'esc again to interrupt' ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|commandcode|cortex) ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|commandcode|cortex|kiro|hermes) ;;
     *) return 1 ;;
   esac
 }
@@ -200,7 +207,7 @@ fm_control_interrupt_arm_signal() {  # <harness>
 fm_control_interrupt_press_gap() {  # <harness>
   case "${1-}" in
     devin|commandcode) printf '0.5' ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|cortex) printf '0.2' ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|cortex|kiro|hermes) printf '0.2' ;;
     *) return 1 ;;
   esac
 }
@@ -223,7 +230,7 @@ fm_control_interrupt_hazard_signal() {  # <harness>
     # a hazard surface on its path; the /quit exit opens only the slash palette,
     # where Enter accepts the preselected /quit row (verified live).
     polytoken) ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|cortex) ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|cortex|kiro|hermes) ;;
     *) return 1 ;;
   esac
 }
@@ -238,13 +245,16 @@ fm_control_interrupt_hazard_signal() {  # <harness>
 # follow-up` placeholder, so it needs no clear key. gemini was checked the
 # same way and also does not repollute: after a single Escape it prints
 # `Request cancelled.` and its composer shows only the `Type your message
-# or @path/to/file` placeholder. Prints the key or nothing;
+# or @path/to/file` placeholder. kiro was checked the same way and also does not
+# repollute: after a single Escape it prints a `Cancelled ...` row and its
+# composer shows only the `ask a question or describe a task` placeholder
+# (verified, kiro-cli 2.21.4). Prints the key or nothing;
 # a harness with no verified mechanics returns nonzero, matching the tables
 # above.
 fm_control_interrupt_clear_key() {  # <harness>
   case "${1-}" in
     muse) printf 'C-u' ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|rovo|agy|devin|commandcode|cortex) ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|rovo|agy|devin|commandcode|cortex|kiro|hermes) ;;
     *) return 1 ;;
   esac
 }
@@ -259,7 +269,10 @@ fm_control_interrupt_ack_source() {  # <harness>
     # rovo's TUI prints "Agent cancelled" on Escape, but for parity with
     # claude/cursor this stays 'none': the ack is a rendered string, not a
     # recorded state source, and rovo has no busy wiring to confirm against.
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|rovo|agy|devin|commandcode|cortex) printf 'none' ;;
+    # kiro's stop hook fires on normal completion but, like claude's, not on a
+    # manual Escape, and its `Cancelled ...` row is likewise rendered rather than
+    # recorded, so fm-control preserves the adapter-owned busy record instead.
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|rovo|agy|devin|commandcode|cortex|kiro|hermes) printf 'none' ;;
     *) return 1 ;;
   esac
 }
@@ -280,7 +293,7 @@ fm_control_exit_command() {  # <harness> [opencode-major]
       esac
       ;;
     claude|grok|kimi|cursor|muse|rovo) printf '/exit' ;;
-    codex|pi|pi-signed|omp|gemini|agy|devin|commandcode|polytoken|cortex) printf '/quit' ;;
+    codex|pi|pi-signed|omp|gemini|agy|devin|commandcode|polytoken|cortex|kiro|hermes) printf '/quit' ;;
     *) return 1 ;;
   esac
 }
@@ -322,67 +335,62 @@ fm_control_relaunch_resume_flag() {  # <harness> <registered-agent>
   return 0
 }
 
-# Which named keys a backend adapter can deliver. Every session provider
-# normalizes Enter, Ctrl+C, and the Ctrl+U composer clear; Orca's terminal API
-# exposes only an interrupt and an Enter, so it can deliver neither Escape nor
-# Ctrl+U (bin/backends/orca.sh's fm_backend_orca_send_key). T3 has no composer
-# to clear, so Ctrl+U has nothing to do there; Escape and Ctrl+C are both a
-# turn interrupt (bin/backends/t3code.sh's fm_backend_t3code_send_key).
-fm_control_backend_supports_key() {  # <backend> <key>
-  local backend=${1-} key=${2-}
-  case "$backend" in
-    tmux|herdr|zellij|cmux|paseo|rex|tern)
-      case "$key" in Escape|Enter|C-c|C-u) return 0 ;; esac
-      ;;
-    orca)
-      case "$key" in Enter|C-c) return 0 ;; esac
-      ;;
-    t3code)
-      case "$key" in Escape|Enter|C-c) return 0 ;; esac
-      ;;
-  esac
-  return 1
+# fm_control_backend_capable: fm_backend_capable (bin/fm-backend.sh), which
+# every production caller of this file has already sourced. A caller that has
+# not, such as a test reading these tables on their own, gets fm-backend.sh
+# loaded from this file's directory on first use, so sourcing this file stays
+# free. Returns 0 yes, 1 no, 2 refused; each predicate below treats a refusal
+# as its cautious no.
+fm_control_backend_capable() {  # <backend> <cap> [word]
+  if ! declare -F fm_backend_capable >/dev/null 2>&1; then
+    # shellcheck source=/dev/null
+    . "$(dirname "${BASH_SOURCE[0]}")/fm-backend.sh" || return 2
+  fi
+  fm_backend_capable "$@"
 }
 
-# Whether <backend> has a recovery-grade agent-state classifier. tmux, herdr,
-# rex, and t3code implement fm_backend_agent_state; zellij, orca, cmux, and paseo report
-# `unverified`, and tern's `tern process` classifier answers for display but is
-# not promoted to this list, so no reading of theirs can prove an agent stopped.
+# Which named keys a backend adapter can deliver (its keys answer). Every
+# session provider normalizes Enter, Ctrl+C, and the Ctrl+U composer clear;
+# Orca's terminal API exposes only an interrupt and an Enter, so it can deliver
+# neither Escape nor Ctrl+U (bin/backends/orca.sh's fm_backend_orca_send_key).
+# T3 has no composer to clear, so Ctrl+U has nothing to do there; Escape and
+# Ctrl+C are both a turn interrupt (bin/backends/t3code.sh's
+# fm_backend_t3code_send_key).
+fm_control_backend_supports_key() {  # <backend> <key>
+  fm_control_backend_capable "${1-}" keys "${2-}"
+}
+
+# Whether <backend> has a recovery-grade agent-state classifier (its
+# state-verified answer). tmux, herdr, rex, and t3code implement
+# fm_backend_agent_state; zellij, orca, cmux, and paseo report `unverified`,
+# and tern's `tern process` and hc's `hc get` classifiers answer for display
+# but are not promoted, so no reading of theirs can prove an agent stopped.
 # The control plane refuses a stop-proving verb there instead of reporting an
 # unprovable transition as success.
 fm_control_backend_state_verified() {  # <backend>
-  case "${1-}" in
-    tmux|herdr|rex|t3code) return 0 ;;
-  esac
-  return 1
+  fm_control_backend_capable "${1-}" state-verified
 }
 
-# Whether <backend> can stop an agent for `exit`. T3 Code cannot: it has no
-# composer for the harness exit command, and its Orchestrator V2 `/mcp` tools
-# offer no session stop, only a turn interrupt that leaves the thread idle and
-# alive, so no stop could be proven and `exit` refuses before anything is
-# sent (docs/t3code-backend.md "Active limits").
+# Whether <backend> can stop an agent for `exit` (its exit answer). T3 Code
+# cannot: it has no composer for the harness exit command, and its
+# Orchestrator V2 `/mcp` tools offer no session stop, only a turn interrupt
+# that leaves the thread idle and alive, so no stop could be proven and `exit`
+# refuses before anything is sent (docs/t3code-backend.md "Active limits").
 fm_control_backend_exit_supported() {  # <backend>
-  case "${1-}" in
-    t3code) return 1 ;;
-  esac
-  return 0
+  fm_control_backend_capable "${1-}" exit
 }
 
 # Whether <backend> can launch a REPLACEMENT agent into an existing task's
-# endpoint. A T3 thread keeps its conversation: a new turn continues the same
-# agent with its transcript, and a provider or model change through
-# t3_thread_configure is a context handoff on the same thread (T3 main; older
-# nightlies refused a driver change outright), never the fresh agent a
-# relaunch promises. So t3code has no replacement to launch and a relaunch
+# endpoint (its relaunch answer). A T3 thread keeps its conversation: a new
+# turn continues the same agent with its transcript, and a provider or model
+# change through t3_thread_configure is a context handoff on the same thread
+# (T3 main; older nightlies refused a driver change outright), never the fresh
+# agent a relaunch promises. So t3code has no replacement to launch and a relaunch
 # is refused before anything is stopped (docs/t3code-backend.md "Active
-# limits"). zellij, orca, cmux, and paseo never reach this table: they fail
+# limits"). zellij, orca, cmux, and paseo never reach this answer: they fail
 # fm_control_backend_state_verified first.
 fm_control_backend_relaunch_supported() {  # <backend>
-  case "${1-}" in
-    tmux|herdr|rex) return 0 ;;
-  esac
-  return 1
+  fm_control_backend_capable "${1-}" relaunch
 }
 
 # Whether a raw fm_backend_agent_state reading on <backend> goes through
@@ -547,6 +555,8 @@ fm_control_harness_wiring_paths() {  # <harness> <worktree> <state-dir> <id> [ki
     # the project, and nothing global is installed.
     gemini) printf '%s\n' "$state/$id.gemini-settings.json" ;;
     devin) printf '%s\n' "$state/$id.devin-config.json" ;;
+    # Hermes reaches its private native managed overlay through launch env.
+    hermes) printf '%s\n' "$state/$id.hermes-hooks/config.yaml" ;;
     # cortex's lifecycle hooks live in a firstmate-owned plugin directory the
     # launch reaches through --plugin-dir. Only its two files are retired here
     # (this table's consumer removes files); teardown removes the directory.
@@ -576,6 +586,19 @@ fm_control_harness_wiring_paths() {  # <harness> <worktree> <state-dir> <id> [ki
         printf '%s\n' "$wt/.polytoken/facets/firstmate-worker.md"
       fi
       printf '%s\n' "$state/$id.polytoken-busy.sh"
+      ;;
+    # kiro's busy-state and turn-end hooks live in a firstmate-owned per-task
+    # agent config the launch reaches through a relocated KIRO_HOME, at
+    # <state>/<id>.kiro-home/agents/firstmate.json, whose two hook commands are
+    # generated scripts beside it under hooks/. All three carry the incarnation's
+    # gen, so all three are retired; the sibling settings/sessions carry no gen
+    # and are cleared wholesale by teardown's rm -rf of <id>.kiro-home. Nothing
+    # is written into the worktree, whose own .kiro/ belongs to the project, and
+    # nothing in the captain's real ~/.kiro is touched.
+    kiro)
+      printf '%s\n' "$state/$id.kiro-home/agents/firstmate.json"
+      printf '%s\n' "$state/$id.kiro-home/hooks/user-prompt-submit"
+      printf '%s\n' "$state/$id.kiro-home/hooks/stop"
       ;;
   esac
 }

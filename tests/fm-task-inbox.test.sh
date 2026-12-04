@@ -442,6 +442,185 @@ test_idempotent_write_dedups_exact_body() {
   pass "inbox: the idempotent enqueue dedups an exact re-run onto the same record, handled or not"
 }
 
+# Count expensive operations through the real public enqueue path, including
+# subprocesses, rather than asserting how the prefilter is implemented.
+counted_idempotent_write() {  # <state> <text> <delivery-mode> <log>
+  FM_STATE_OVERRIDE="$1" bash -c '
+    . "$1"
+    for fn in fm_task_inbox_body fm_task_inbox_is_fire_and_forget; do
+      eval "$(declare -f "$fn" | sed "1s/$fn/_original_$fn/")"
+    done
+    fm_task_inbox_body() {
+      printf "body\n" >> "$operation_log"
+      _original_fm_task_inbox_body "$@"
+    }
+    fm_task_inbox_is_fire_and_forget() {
+      printf "mode\n" >> "$operation_log"
+      _original_fm_task_inbox_is_fire_and_forget "$@"
+    }
+    cmp() {
+      printf "cmp\n" >> "$operation_log"
+      command cmp "$@"
+    }
+    operation_log=$5
+    fm_task_inbox_write_idempotent "$2" t1 "$3" "$4"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$@"
+}
+
+test_idempotent_write_prefilters_history() {
+  local state dir i dest mode location text rec result log kind count before after
+  state="$TMP_ROOT/idem-scale/state"
+  dir="$state/t1.inbox"
+  mkdir -p "$dir/handled"
+  # Most records have unrelated first lines, in both pending and handled history.
+  for ((i=1; i<=1000; i++)); do
+    dest="$dir"
+    [ "$i" -le 500 ] || dest="$dir/handled"
+    printf 'schema=fm-task-inbox.v1\nat=2020-01-01T00:00:00Z\n--\nunrelated %s\n' "$i" > "$dest/$i.msg"
+  done
+  text=$'-literal [.*] needle\nsecond line\n\n'
+  for mode in '' fire-and-forget; do
+    for location in pending handled; do
+      rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "$text" "$mode")
+      if [ "$location" = handled ]; then
+        mv "$rec" "$dir/handled/"
+        rec="$dir/handled/${rec##*/}"
+      fi
+      before=$(find "$dir" -name '*.msg' -exec cksum {} + | LC_ALL=C sort)
+      log="$state/operations"
+      : > "$log"
+      result=$(counted_idempotent_write "$state" "$text" "$mode" "$log") \
+        || fail "large-history retry failed ($mode/$location)"
+      [ "$result" = "$rec" ] || fail "large-history retry returned $result instead of $rec"
+      for kind in mode body cmp; do
+        count=$(grep -cFx "$kind" "$log" || true)
+        [ "$count" -le 4 ] || fail "unrelated history caused $count $kind operations"
+      done
+      after=$(find "$dir" -name '*.msg' -exec cksum {} + | LC_ALL=C sort)
+      [ "$before" = "$after" ] || fail "retry changed or pruned durable history"
+      # Keep each exact target unique while exercising both locations and modes.
+      text="${text}next"$'\n'
+    done
+  done
+  pass "inbox: unrelated pending and handled history avoids per-record parsing and comparison"
+}
+
+test_idempotent_write_prefilter_preserves_exact_bodies() {
+  local state mode text rec result previous count
+  state="$TMP_ROOT/idem-prefilter-bodies/state"
+  mkdir -p "$state/t1.inbox/handled"
+  # Legacy records include an empty body and an unterminated final line.
+  printf 'schema=fm-task-inbox.v1\nat=2020-01-01T00:00:00Z\n--\n' > "$state/t1.inbox/handled/001.msg"
+  printf 'schema=fm-task-inbox.v1\nat=2020-01-01T00:00:00Z\n--\nlegacy\nunterminated' > "$state/t1.inbox/002.msg"
+  result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 '')
+  [ "$result" = "$state/t1.inbox/handled/001.msg" ] || fail "empty legacy retry did not dedup"
+  result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 $'legacy\nunterminated')
+  [ "$result" = "$state/t1.inbox/002.msg" ] || fail "unterminated legacy retry did not dedup"
+  for text in '' $'\n' $'\nleading blank' 'same first line' $'same first line\ndifferent body' $'same first line\ndifferent body\n\n' '--' 'schema=fm-task-inbox.v1'; do
+    previous=''
+    for mode in '' fire-and-forget; do
+      rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "$text" "$mode") \
+        || fail "exact-body fixture write failed"
+      [ "$rec" != "$previous" ] || fail "different delivery modes collapsed"
+      result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "$text" "$mode")
+      [ "$result" = "$rec" ] || fail "exact-body pending retry did not dedup"
+      case "$rec" in
+        */handled/*) ;;
+        *) mv "$rec" "$state/t1.inbox/handled/" ;;
+      esac
+      previous="$state/t1.inbox/handled/${rec##*/}"
+      result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "$text" "$mode")
+      [ "$result" = "$state/t1.inbox/handled/${rec##*/}" ] || fail "exact-body handled retry did not dedup"
+    done
+  done
+  count=$(find "$state/t1.inbox" -name '*.msg' | wc -l | tr -d ' ')
+  [ "$count" = 17 ] || fail "distinct bodies or modes collapsed: found $count records"
+  pass "inbox: prefilter preserves multiline, blank, legacy and delivery-mode exact matching"
+}
+
+test_idempotent_write_prefilter_error_preserves_retry() {
+  local state rec result
+  state="$TMP_ROOT/idem-prefilter-error/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'retry after grep error')
+  result=$(FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    grep() {
+      case "$1" in
+        -lFx) return 2 ;;
+        *) command grep "$@" ;;
+      esac
+    }
+    fm_task_inbox_write_idempotent "$2" t1 "retry after grep error"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state") \
+    || fail "prefilter error prevented a safe retry"
+  [ "$result" = "$rec" ] || fail "prefilter error duplicated the request"
+  pass "inbox: a prefilter error falls back without duplicating an exact retry"
+}
+
+test_idempotent_write_follows_ack_before_prefilter_open() {
+  local state dir mode rec handled result text log before after count
+  text=$'acknowledge before grep opens pending\nexact body\n\n'
+  for mode in '' fire-and-forget; do
+    state="$TMP_ROOT/idem-ack-before-grep-${mode:-ordinary}/state"
+    dir="$state/t1.inbox"
+    mkdir -p "$dir/handled"
+    rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "$text" "$mode") \
+      || fail "prefilter race fixture write failed"
+    handled="$dir/handled/${rec##*/}"
+    # Keep unrelated history in both directories so even a reversed scan has
+    # real files to inspect. Compare record bytes independently of the ack move.
+    inbox_lib "$state" fm_task_inbox_write "$state" t1 'unrelated pending' >/dev/null
+    result=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 'unrelated handled')
+    mv "$result" "$dir/handled/"
+    before=$(find "$dir" -name '*.msg' -exec cksum {} + | awk '{print $1, $2}' | LC_ALL=C sort)
+    log="$state/prefilter-order"
+    result=$(FM_STATE_OVERRIDE="$state" bash -c '
+      . "$1"
+      pending=$4
+      inbox=${pending%/*}
+      handled="$inbox/handled/${pending##*/}"
+      log=$6
+      grep() {
+        [ "${1:-}" = -lFx ] || { command grep "$@"; return $?; }
+        local arg location= saw_pending=0 rc=0
+        for arg in "$@"; do
+          case "${arg%/*}" in
+            "$inbox") location=pending ;;
+            "$inbox/handled") location=handled ;;
+          esac
+          [ "$arg" != "$pending" ] || saw_pending=1
+        done
+        printf "%s\n" "$location" >> "$log"
+        if [ "$location" = pending ]; then
+          # The actual grep argument list already contains the pending path,
+          # but command grep has not opened it yet. Acknowledge at that boundary.
+          [ "$saw_pending" = 1 ] && [ -f "$pending" ] && [ ! -e "$handled" ] || return 99
+          mv "$pending" "$handled" || return 99
+          printf "ack-before-open\n" >> "$log"
+        fi
+        command grep "$@" || rc=$?
+        if [ "$location" = pending ] && [ "$rc" = 2 ] && [ ! -e "$pending" ] && [ -f "$handled" ]; then
+          printf "pending-open-missed\n" >> "$log"
+        fi
+        return "$rc"
+      }
+      fm_task_inbox_write_idempotent "$2" t1 "$3" "$5"
+    ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$text" "$rec" "$mode" "$log") \
+      || fail "retry failed during acknowledgement before prefilter open ($mode)"
+    [ "$(cat "$log")" = $'pending\nack-before-open\npending-open-missed\nhandled' ] \
+      || fail "prefilter did not scan pending before handled across the ack boundary ($mode): $(cat "$log")"
+    [ "$result" = "$handled" ] || fail "retry did not return the acknowledged record ($mode): $result"
+    inbox_lib "$state" fm_task_inbox_body "$handled" > "$state/body"
+    printf '%s' "$text" > "$state/expected-body"
+    cmp -s "$state/expected-body" "$state/body" || fail "ack race changed the exact body ($mode)"
+    count=$(find "$dir" -name '*.msg' | wc -l | tr -d ' ')
+    [ "$count" = 3 ] || fail "ack race created or removed a record ($mode): $count"
+    after=$(find "$dir" -name '*.msg' -exec cksum {} + | awk '{print $1, $2}' | LC_ALL=C sort)
+    [ "$before" = "$after" ] || fail "ack race changed durable record history ($mode)"
+  done
+  pass "inbox: pending prefilter precedes handled and finds an ack before grep opens the record in both modes"
+}
+
 test_idempotent_write_follows_concurrent_ack() {
   local state rec result count text
   state="$TMP_ROOT/idem-ack-race/state"; mkdir -p "$state"
@@ -711,10 +890,12 @@ test_watcher_rerings_idle_pane_quietly() {
 }
 
 # A fresh process for each check proves the busy budget survives watcher restarts.
-busy_steer_check() {  # <case-dir> [capture] [busy-max]
+busy_steer_check() {  # <case-dir> [capture] [busy-max] [busy-turn-max-secs]
   PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
+    FM_CONFIG_OVERRIDE="$1/config" \
     FM_FAKE_TMUX_CAPTURE="${2:-$1/busy.capture}" FM_BUSY_REGEX=BUSYTOKEN \
     FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_BUSY_MAX="${3-2}" \
+    FM_BUSY_TURN_MAX_SECS="${4-}" \
     bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$1/check.out" 2>&1
 }
 
@@ -730,35 +911,141 @@ busy_case() {
 test_watcher_waits_on_busy_pane() {
   local dir wakes
   dir=$(busy_case busywait)
-  busy_steer_check "$dir"
+  mkdir -p "$dir/config"
+  busy_steer_check "$dir" "" ''
   [ ! -s "$dir/state/.wake-queue" ] || fail "first busy deferral must wait"
-  busy_steer_check "$dir"
-  grep -q 'stuck-busy' "$dir/state/.wake-queue" \
-    || fail "consecutive busy deferrals did not escalate across watcher restart"
+  busy_steer_check "$dir" "" ''
+  grep -q 'stuck-busy after 2 consecutive busy-deferred due doorbells' "$dir/state/.wake-queue" \
+    || fail "without the flag, two busy deferrals did not escalate across watcher restart"
   [ ! -s "$dir/send.log" ] || fail "busy escalation typed into the pane"
   wakes=$(wc -l < "$dir/state/.wake-queue")
-  busy_steer_check "$dir"
+  busy_steer_check "$dir" "" ''
   [ "$(wc -l < "$dir/state/.wake-queue")" = "$wakes" ] || fail "busy escalation repeated"
   [ -f "$dir/state/t1.inbox/001.msg" ] || fail "busy escalation lost the steer"
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
 }
 
+test_watcher_busy_bound_poll_loop() {
+  local dir state pid i count=0
+  dir=$(busy_case busy-bound-loop)
+  state="$dir/state"
+  mkdir -p "$dir/config"
+  : > "$dir/config/task-inbox-busy-bound"
+  watch_bg "$state" "$dir/fakebin" "$dir/watch.out" \
+    FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_CAPTURE="$dir/busy.capture" \
+    FM_BUSY_REGEX=BUSYTOKEN FM_BUSY_TURN_MAX_SECS=3600 FM_SEND_LOG="$dir/send.log"
+  pid=$!
+  for ((i=0; i<200; i++)); do
+    count=$(cut -f2 "$state/t1.inbox/.busy-state" 2>/dev/null || true)
+    [ "${count:-0}" -lt 2 ] || break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+  [ "${count:-0}" -ge 2 ] || fail "watcher did not defer two due doorbells"
+  [ ! -s "$state/.wake-queue" ] || fail "watcher poll loop escalated before the busy time bound"
+  printf '001.msg\t%s\t%s\n' "$count" "$(( $(date +%s) - 3601 ))" > "$state/t1.inbox/.busy-state"
+  watch_bg "$state" "$dir/fakebin" "$dir/watch.out" \
+    FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_CAPTURE="$dir/busy.capture" \
+    FM_BUSY_REGEX=BUSYTOKEN FM_BUSY_TURN_MAX_SECS=3600 FM_SEND_LOG="$dir/send.log"
+  pid=$!
+  wait_watcher_gone "$pid" 200 || { kill "$pid" 2>/dev/null; fail "watcher did not surface the expired busy run"; }
+  wait "$pid" 2>/dev/null || true
+  grep -q 'stuck-busy after [0-9]*s and .*consecutive busy-deferred due doorbells' "$state/.wake-queue" \
+    || fail "watcher lost the busy time or deferral count"
+  [ "$(wc -l < "$state/.wake-queue" | tr -d ' ')" = 1 ] || fail "watcher did not queue exactly one busy-bound alert"
+  [ ! -s "$dir/send.log" ] || fail "watcher typed into the busy pane"
+  pass "watcher: executable poll loop defers a busy steer and resumes its durable bound after restart"
+}
+
+test_watcher_busy_time_bound() {  # [time-bound override] [busy-max]
+  local dir real_date check bound=${1:-3600}
+  dir=$(busy_case "busy-time-bound-$bound")
+  mkdir -p "$dir/config"
+  : > "$dir/config/task-inbox-busy-bound"
+  real_date=$(command -v date)
+  cat > "$dir/fakebin/date" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = +%s ]; then
+  cat "$dir/now"
+else
+  exec "$real_date" "\$@"
+fi
+SH
+  chmod +x "$dir/fakebin/date"
+  printf '2000000000\n' > "$dir/now"
+  busy_steer_check "$dir" "" "${2-2}" "${1-}"
+  printf '%s\n' "$((2000000000 + bound - 1))" > "$dir/now"
+  for check in 1 2; do
+    busy_steer_check "$dir" "" "${2-2}" "${1-}"
+    [ ! -s "$dir/state/.wake-queue" ] || fail "opted-in busy steer escalated before the ${bound}s bound"
+  done
+  printf '%s\n' "$((2000000000 + bound))" > "$dir/now"
+  busy_steer_check "$dir" "" "${2-2}" "${1-}"
+  grep -q "stuck-busy after ${bound}s.*4 consecutive busy-deferred due doorbells" "$dir/state/.wake-queue" \
+    || fail "opted-in busy steer did not report elapsed time and deferrals at the bound"
+  busy_steer_check "$dir" "" "${2-2}" "${1-}"
+  [ "$(wc -l < "$dir/state/.wake-queue" | tr -d ' ')" = 1 ] || fail "busy time bound repeated escalation"
+  [ ! -s "$dir/send.log" ] || fail "busy time bound typed into the pane"
+  [ -f "$dir/state/t1.inbox/001.msg" ] || fail "busy time bound lost the unread steer"
+  pass "watcher: opted-in busy steer survives restarts silently until the time bound, then escalates once"
+}
+
+test_watcher_busy_time_bound_unreadable() {
+  local dir
+  dir=$(busy_case busy-time-unreadable)
+  mkdir -p "$dir/config"
+  : > "$dir/config/task-inbox-busy-bound"
+  busy_steer_check "$dir" "" 99 1h
+  grep -q 'stuck-busy' "$dir/state/.wake-queue" 2>/dev/null \
+    || fail "a non-numeric busy time bound silenced the stuck-busy alert"
+  busy_steer_check "$dir" "" 99 1h
+  [ "$(wc -l < "$dir/state/.wake-queue" | tr -d ' ')" = 1 ] || fail "unreadable busy time bound repeated escalation"
+  pass "watcher: an opted-in busy steer with a non-numeric time bound alerts once instead of never"
+}
+
+test_watcher_busy_time_legacy_record() {
+  local dir since before after old_since
+  dir=$(busy_case busy-time-legacy)
+  mkdir -p "$dir/config"
+  : > "$dir/config/task-inbox-busy-bound"
+  for old_since in '' invalid 0 9999999999 99999999999999999999999; do
+    printf '001.msg\t1\t%s\n' "$old_since" > "$dir/state/t1.inbox/.busy-state"
+    before=$(date +%s)
+    busy_steer_check "$dir"
+    after=$(date +%s)
+    [ ! -s "$dir/state/.wake-queue" ] || fail "legacy or invalid busy start escalated immediately"
+    since=$(cut -f3 "$dir/state/t1.inbox/.busy-state")
+    [ "$since" -ge "$before" ] && [ "$since" -le "$after" ] || fail "busy start was not initialized durably"
+    [ "$(cut -f2 "$dir/state/t1.inbox/.busy-state")" = 2 ] || fail "initializing the busy start reset its count"
+  done
+  pass "watcher: legacy or invalid busy timestamps start a durable time bound without resetting the count"
+}
+
 test_watcher_busy_budget_resets_on_ring_and_ack() {
-  local dir rec
-  dir=$(busy_case busy-reset)
+  local dir rec mode=${1:-count}
+  dir=$(busy_case "busy-reset-$mode")
+  if [ "$mode" = time ]; then
+    mkdir -p "$dir/config"
+    : > "$dir/config/task-inbox-busy-bound"
+  fi
   busy_steer_check "$dir"
   busy_steer_check "$dir" "$(idle_capture "$dir")"
   grep -q 'Firstmate instruction waiting' "$dir/send.log" || fail "idle transition did not ring"
+  [ ! -e "$dir/state/t1.inbox/.busy-state" ] || fail "idle transition retained the busy record"
   busy_steer_check "$dir"
   [ ! -s "$dir/state/.wake-queue" ] || fail "delivered ring did not reset busy budget"
   rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "next steer")
+  # An acknowledged predecessor must not donate an expired time bound.
+  printf '001.msg\t1\t1\n' > "$dir/state/t1.inbox/.busy-state"
   mv "$dir/state/t1.inbox/001.msg" "$dir/state/t1.inbox/handled/"
   busy_steer_check "$dir"
   [ ! -s "$dir/state/.wake-queue" ] || fail "ack did not reset busy budget for already queued successor"
   mv "$rec" "$dir/state/t1.inbox/handled/"
   busy_steer_check "$dir"
   [ ! -e "$dir/state/t1.inbox/.busy-state" ] || fail "empty inbox retained busy budget"
-  pass "watcher: delivery and acknowledgement reset the durable busy budget"
+  pass "watcher: delivery and acknowledgement reset the durable busy $mode budget"
 }
 
 test_watcher_busy_bookkeeping_failure_surfaces() {
@@ -1199,6 +1486,10 @@ test_doorbell_rejects_terminal_controls
 test_ring_skips_dead_agent
 test_ring_submits_its_own_stuck_doorbell
 test_idempotent_write_dedups_exact_body
+test_idempotent_write_prefilters_history
+test_idempotent_write_prefilter_preserves_exact_bodies
+test_idempotent_write_prefilter_error_preserves_retry
+test_idempotent_write_follows_ack_before_prefilter_open
 test_idempotent_write_follows_concurrent_ack
 test_handled_mv_dedups_by_sequence
 test_concurrent_writers_never_clobber
@@ -1210,7 +1501,13 @@ test_fire_and_forget_retry_is_quiet_without_the_flag
 test_ring_ladder_policy
 test_watcher_rerings_idle_pane_quietly
 test_watcher_waits_on_busy_pane
+test_watcher_busy_bound_poll_loop
+test_watcher_busy_time_bound
+test_watcher_busy_time_bound 60 99
+test_watcher_busy_time_bound_unreadable
+test_watcher_busy_time_legacy_record
 test_watcher_busy_budget_resets_on_ring_and_ack
+test_watcher_busy_budget_resets_on_ring_and_ack time
 test_watcher_busy_bookkeeping_failure_surfaces
 test_watcher_successor_busy_reset_failure_surfaces idle
 test_watcher_successor_busy_reset_failure_surfaces busy
