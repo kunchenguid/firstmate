@@ -1029,7 +1029,7 @@ health_record() {  # <engine-error 0|1> <reports>
 # never a subshell, because it advances the host's grant and turn state.
 handle_wake() {  # <reason-lines>
   local reason=$1 first scope status corrupted rows tasks unscoped rc turn readback
-  local receipts usage result errors unacked mirror
+  local receipts reported usage result errors unacked mirror
   LAST_TURN=
   ENGINE_ERROR=0
   HEALTH_NOTE=
@@ -1172,14 +1172,16 @@ handle_wake() {  # <reason-lines>
   [ "$result" = /dev/null ] || rm -f "$result"
   TURN_RESULT=
   # A usage limit is a wait on the account, not an engine error: the turn
-  # still fails and hands its wake to main, but the latch does not count it.
+  # still fails and hands its wake to main, and the latch neither counts it nor
+  # clears on the reports it recorded before the limit.
+  reported=${receipts:-0}
   if [ "${usage#error=limit }" != "$usage" ]; then
-    :
+    reported=0
   elif [ "$rc" -ne 0 ] || [ -z "$usage" ] || [ "${usage#error=0}" = "$usage" ]; then
     ENGINE_ERROR=1
   fi
-  health_record "$ENGINE_ERROR" "${receipts:-0}"
-  if [ "$ENGINE_ERROR" -eq 0 ] && [ "${receipts:-0}" -gt 0 ] && [ -z "$unacked" ]; then
+  health_record "$ENGINE_ERROR" "$reported"
+  if [ "$ENGINE_ERROR" -eq 0 ] && [ "$reported" -gt 0 ] && [ -z "$unacked" ]; then
     write_engine_record $((ENGINE_TURNS + 1)) "$(printf '%s\n' "$usage" | sed -n 's/.* conversation_cost=\([^ ]*\).*/\1/p')" \
       || rm -f "$ENGINE_RECORD"
     [ "$TURN_POSTURE" != attended ] || "$SCRIPT_DIR/fm-host-mirror.sh" commit >/dev/null 2>&1 || true
