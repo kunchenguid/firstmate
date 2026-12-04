@@ -6639,7 +6639,19 @@ BUSY_GEN=
       j_stop=$(json_escape "${stop_turnend}$busy_cmd_prefix idle $busy_suffix --event stop 2>/dev/null || true")
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
-    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
+    # A ship or scout also gets the compaction capture (bin/fm-precompact-capture.sh):
+    # PreCompact snapshots the newest assistant prose into data/<id>/ and steers
+    # the summary, and SessionStart(compact) asks the model to merge what it
+    # still holds into its deliverable. A secondmate is not wired here.
+    precompact_entries=
+    if [ "$KIND" != secondmate ]; then
+      pc_prefix="$(shell_quote "$FM_ROOT/bin/fm-precompact-capture.sh")"
+      pc_suffix="$(shell_quote "$STATE_REAL") $(shell_quote "$DATA") $(shell_quote "$ID") 2>/dev/null || true"
+      j_precompact=$(json_escape "$pc_prefix snapshot $pc_suffix")
+      j_compacted=$(json_escape "$pc_prefix remind $pc_suffix")
+      precompact_entries="\"PreCompact\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_precompact\"}]}],\"SessionStart\":[{\"matcher\":\"compact\",\"hooks\":[{\"type\":\"command\",\"command\":\"$j_compacted\"}]}],"
+    fi
+    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}${precompact_entries}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off",'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then
