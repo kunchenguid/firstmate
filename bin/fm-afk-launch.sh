@@ -970,14 +970,14 @@ fm_afk_launch_daemon_teardown() {
       result=1
     fi
     for attempt in $(seq 1 40); do
-      fm_pid_alive "$pid" || break
+      fm_pid_alive_not_zombie "$pid" || break
       if [ "$attempt" -eq 8 ] && [ "$(fm_pid_identity "$pid" 2>/dev/null)" = "$pid_identity" ]; then
         pkill -TERM -P "$pid" 2>/dev/null || true
       fi
       sleep 0.25
     done
   fi
-  if [ -n "$pid" ] && fm_pid_alive "$pid"; then
+  if [ -n "$pid" ] && fm_pid_alive_not_zombie "$pid"; then
     current_identity=$(fm_pid_identity "$pid" 2>/dev/null) || {
       fm_afk_launch_log "could not confirm away-mode daemon exit; preserving lifecycle state"
       return 3

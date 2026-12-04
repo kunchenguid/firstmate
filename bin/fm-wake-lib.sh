@@ -80,18 +80,24 @@ else
   fm_epoch_seconds_to() { printf -v "$1" '%s' "$(date +%s)"; }
 fi
 
-# A zombie (exited, not yet reaped by its parent) still answers kill -0, so a
-# process whose cleanup already ran would read as alive until its parent reaps
-# it. Read the state letter without forking from the real /proc stat (field 3,
-# after the last ')' that closes the comm, which may hold spaces or parens);
-# only a host without /proc/<pid> pays for ps. State Z or X is dead; an
-# unreadable state keeps the kill -0 answer.
 fm_pid_alive() {
-  local pid=$1 stat=
+  local pid=$1
   case "$pid" in
     ''|*[!0-9]*) return 1 ;;
   esac
-  kill -0 "$pid" 2>/dev/null || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+# A zombie (exited, not yet reaped by its parent) still answers kill -0, so a
+# daemon whose cleanup already ran would read as alive until its parent reaps
+# it. Callers that wait for a daemon to die use this instead of fm_pid_alive.
+# Read the state letter without forking from the real /proc stat (field 3,
+# after the last ')' that closes the comm, which may hold spaces or parens);
+# only a host without /proc/<pid> pays for ps, so keep it off hot poll loops.
+# State Z or X is dead; an unreadable state keeps the kill -0 answer.
+fm_pid_alive_not_zombie() {
+  local pid=$1 stat=
+  fm_pid_alive "$pid" || return 1
   if [ -r "/proc/$pid/stat" ]; then
     read -r stat 2>/dev/null < "/proc/$pid/stat" || return 0
     stat=${stat##*)}
@@ -482,7 +488,7 @@ fm_afk_daemon_owns_supervision() {
   [ -e "$state/.afk" ] || return 1
   lockdir="$state/.supervise-daemon.lock"
   pid=$(cat "$lockdir/pid" 2>/dev/null) || return 1
-  fm_pid_alive "$pid" || return 1
+  fm_pid_alive_not_zombie "$pid" || return 1
   recorded=$(cat "$lockdir/pid-identity" 2>/dev/null) || return 1
   [ -n "$recorded" ] || return 1
   current=$(fm_pid_identity "$pid" 2>/dev/null) || return 1

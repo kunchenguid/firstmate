@@ -107,7 +107,7 @@ daemon_lock_held_by_live_daemon() {
   local owner pid
   owner=$(daemon_lock_owner) || return 1
   pid=$(cat "$owner/pid" 2>/dev/null || true)
-  fm_pid_alive "$pid" || return 1
+  fm_pid_alive_not_zombie "$pid" || return 1
   daemon_pid_matches "$pid" "$owner"
 }
 

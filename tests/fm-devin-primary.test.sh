@@ -80,7 +80,7 @@ chmod +x "$ZOMBIE_STUB_DAEMON"
 # Liveness as the launch path judges it: an exited daemon its parent has not
 # reaped yet still answers kill -0, so assert death, not reaping.
 pid_alive() {  # <pid>
-  bash -c '. "$1"; fm_pid_alive "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$1"
+  bash -c '. "$1"; fm_pid_alive_not_zombie "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$1"
 }
 
 BG_PIDS=()
@@ -334,9 +334,10 @@ test_session_start_replaces_a_daemon_for_another_pane() {
   pass "fm-devin-primary session-start: a live daemon for another pane is replaced and the away record survives"
 }
 
-test_pid_alive_reports_a_zombie_dead() {
-  local pidfile parent zombie i=0
-  pidfile="$TMP_ROOT/zombie.pid"
+# Start a parent that never reaps its exited child; sets ZOMBIE_PARENT and
+# ZOMBIE_PID.
+start_zombie_fixture() {  # <pidfile>
+  local pidfile=$1 parent zombie i=0
   sh -c 'sleep 0 & echo $! > "$1"; exec sleep 30' _ "$pidfile" &
   parent=$!
   BG_PIDS+=("$parent")
@@ -346,10 +347,39 @@ test_pid_alive_reports_a_zombie_dead() {
   i=0
   while [ "$i" -lt 100 ] && kill -0 "$zombie" 2>/dev/null && pid_alive "$zombie"; do sleep 0.05; i=$((i + 1)); done
   kill -0 "$zombie" 2>/dev/null || fail "the zombie fixture's child was reaped, so the case proves nothing"
-  ! pid_alive "$zombie" || fail "fm_pid_alive reported an exited, unreaped pid $zombie as alive"
-  pid_alive "$parent" || fail "fm_pid_alive reported the live parent $parent as dead"
+  ZOMBIE_PARENT=$parent
+  ZOMBIE_PID=$zombie
+}
+
+test_pid_alive_not_zombie_reports_a_zombie_dead() {
+  local parent zombie
+  start_zombie_fixture "$TMP_ROOT/zombie.pid"
+  parent=$ZOMBIE_PARENT zombie=$ZOMBIE_PID
+  ! pid_alive "$zombie" || fail "fm_pid_alive_not_zombie reported an exited, unreaped pid $zombie as alive"
+  pid_alive "$parent" || fail "fm_pid_alive_not_zombie reported the live parent $parent as dead"
   kill -TERM "$parent" 2>/dev/null || true
-  pass "fm_pid_alive: an exited process its parent has not reaped reads as dead"
+  pass "fm_pid_alive_not_zombie: an exited process its parent has not reaped reads as dead"
+}
+
+# fm_pid_alive sits in hot poll loops, so it stays a plain kill -0: it never
+# runs ps (a fork per call on a host without /proc) and so keeps answering
+# alive for a zombie.
+test_pid_alive_stays_a_fork_free_kill_probe() {
+  local parent zombie stub_bin calls
+  start_zombie_fixture "$TMP_ROOT/zombie-kill.pid"
+  parent=$ZOMBIE_PARENT zombie=$ZOMBIE_PID
+  stub_bin="$TMP_ROOT/ps-spy-bin"
+  calls="$TMP_ROOT/ps-spy.calls"
+  mkdir -p "$stub_bin"
+  : > "$calls"
+  printf '#!/bin/sh\necho "$*" >> "%s"\nexit 1\n' "$calls" > "$stub_bin/ps"
+  chmod +x "$stub_bin/ps"
+  PATH="$stub_bin:$PATH" bash -c '. "$1"; fm_pid_alive "$2" && fm_pid_alive "$3"' _ \
+    "$ROOT/bin/fm-wake-lib.sh" "$parent" "$zombie" \
+    || fail "fm_pid_alive no longer answers kill -0 for a live pid and an unreaped zombie"
+  [ ! -s "$calls" ] || fail "fm_pid_alive ran ps: $(cat "$calls")"
+  kill -TERM "$parent" 2>/dev/null || true
+  pass "fm_pid_alive: a plain kill -0 probe that never runs ps"
 }
 
 # A replaced daemon that exits on TERM stays a zombie until its pane reaps it.
@@ -524,7 +554,8 @@ test_session_start_blocks_without_a_pane
 test_session_start_ensures_daemon_and_injects_context
 test_session_start_names_a_kept_away_record
 test_session_start_replaces_a_daemon_for_another_pane
-test_pid_alive_reports_a_zombie_dead
+test_pid_alive_not_zombie_reports_a_zombie_dead
+test_pid_alive_stays_a_fork_free_kill_probe
 test_session_start_replaces_a_daemon_that_exits_as_a_zombie
 test_session_start_replacement_keeps_an_undelivered_check_alert
 test_ensure_restart_of_a_dead_daemon_keeps_an_undelivered_check_alert
