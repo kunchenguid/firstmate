@@ -721,7 +721,8 @@ test_herdr_lab_omission_is_loud_for_ship_and_scout() {
 test_crewmate_scaffolds_open_with_status_then_work() {
   local home id brief second lead next count
   home="$TMP_ROOT/opening-home"
-  mkdir -p "$home/data"
+  mkdir -p "$home/data" "$home/config"
+  : > "$home/config/brief-status-first"
   for kind in ship scout; do
     id="brief-opening-$kind"
     if [ "$kind" = scout ]; then
@@ -748,6 +749,29 @@ test_crewmate_scaffolds_open_with_status_then_work() {
       "$kind scaffold lost the rule 4 status protocol the opening points to"
   done
   pass "fm-brief.sh: ship and scout scaffolds open with status-then-work"
+}
+
+# Without config/brief-status-first the scaffolds are the unchanged upstream
+# text: no status-then-work line, and the ship Setup step 1 keeps its original
+# "First action" wording.
+test_status_first_opening_is_off_by_default() {
+  local home id brief
+  home="$TMP_ROOT/opening-off-home"
+  mkdir -p "$home/data"
+  for kind in ship scout; do
+    id="brief-opening-off-$kind"
+    if [ "$kind" = scout ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --scout >/dev/null 2>&1
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode no-mistakes >/dev/null 2>&1
+    fi
+    brief="$home/data/$id/brief.md"
+    [ -z "$(sed -n 2p "$brief")" ] || fail "$kind scaffold gained a second line with the switch off (got: $(sed -n 2p "$brief"))"
+    assert_no_grep "stall, not a finish" "$brief" "$kind scaffold carries the status-then-work line with the switch off"
+  done
+  assert_grep '1. First action: create your branch: ' "$home/data/brief-opening-off-ship/brief.md" \
+    "ship Setup step 1 lost its upstream wording with the switch off"
+  pass "fm-brief.sh: status-then-work opening is off without config/brief-status-first"
 }
 
 # Regression (issue #2575): AGENTS.md section 11 and this script's own help tell
@@ -1717,7 +1741,7 @@ test_branch_prefix_command_is_shell_safe() {
     || fail "a ref-format-valid metacharacter prefix should scaffold safely"
   brief="$home/data/$id/brief.md"
   # shellcheck disable=SC2016 # The sed expression intentionally contains literal backticks.
-  command=$(sed -n 's/^1\. Create your branch: `\(.*\)`$/\1/p' "$brief")
+  command=$(sed -n 's/^1\. First action: create your branch: `\(.*\)`$/\1/p' "$brief")
   [ -n "$command" ] || fail "generated brief exposed no branch-creation command"
   repo="$TMP_ROOT/branch-prefix-shell-safe-repo"
   git init -q "$repo" || fail "could not initialize shell-safety fixture repository"
@@ -1847,3 +1871,4 @@ test_branch_prefix_value_is_validated
 test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
 test_crewmate_scaffolds_open_with_status_then_work
+test_status_first_opening_is_off_by_default

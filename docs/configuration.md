@@ -843,6 +843,14 @@ It is off by default: with the file absent, `bin/fm-procevent.sh reconcile` repu
 With it present, `reconcile` checks under the wake-queue lock for a `check` row with the same source, sequence, and payload and appends only when none is queued, so a duplicate never reopens the watcher-down recovery marker and a row that is gone is published again until the handled acknowledgement arrives.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Status-then-work brief opening (config/brief-status-first)
+
+The optional local, gitignored `config/brief-status-first` presence flag opts this home into a status-then-work opening in generated crewmate and scout briefs.
+It is off by default: with the file absent, generated briefs are unchanged.
+With it present, a ship or scout brief gains a second line telling the worker to append its `working:` status line and begin the first unit of work in the same turn, so an opening turn that ends after an announcement is a stall, not a finish.
+The ship Setup step that creates the branch then reads "Create your branch" instead of "First action: create your branch", so the opening line is the brief's only "first action".
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Steering-inbox busy time bound (config/task-inbox-busy-bound)
 
 Create the optional local, gitignored regular file `config/task-inbox-busy-bound` to defer stuck-busy alerts until `FM_BUSY_TURN_MAX_SECS` (default 3600 seconds).
