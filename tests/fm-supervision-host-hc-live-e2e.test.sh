@@ -11,6 +11,8 @@ set -eu
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=tests/hc-test-safety.sh
 . "$ROOT/tests/hc-test-safety.sh"
+# shellcheck source=bin/fm-backend.sh
+. "$ROOT/bin/fm-backend.sh"
 
 CLAUDE_LAUNCHER=${FM_SUPERVISION_HOST_HC_LIVE_CLAUDE_BIN:-claude}
 fm_live_gate opt-in FM_SUPERVISION_HOST_HC_LIVE_E2E "$CLAUDE_LAUNCHER" jq node perl python3 git
@@ -21,6 +23,8 @@ export FM_HC_BIN
 HC_VERSION=$("$FM_HC_BIN" --version) || fail "hc lab client cannot report its version"
 CLAUDE_VERSION=$("$CLAUDE_BIN" --version) || fail "Claude Code cannot report its version"
 "$CLAUDE_BIN" auth status >/dev/null || fail "the hc hand-back guard requires a signed-in Claude Code ($CLAUDE_VERSION)"
+fm_backend_source hc || fail "could not load the hc adapter"
+COMPOSER_CAPS=$(fm_backend_hc_composer_caps)
 
 LAB=$(fm_test_tmproot fm-sh-hc)
 HOME_DIR="$LAB/fm"
@@ -97,8 +101,16 @@ export FM_HOME='$HOME_DIR' FM_ROOT_OVERRIDE='$HOME_DIR' FM_HC_SOCKET='$SOCKET'
 export FM_PROCEVENT_CLAIM_ROOT='$LAB/claims' FM_SUPERVISION_HANDOFF_RETRY_SECONDS=12
 export FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999
 export PATH='$LAB/fakebin':"\$PATH" DISABLE_AUTOUPDATER=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
-[ "\${HC_SESSION:-}" = '$SESSION' ] && [ "\${HC_TERMINAL_SOCKET:-}" -ef '$SOCKET' ] || exit 1
+if [ "\${HC_SESSION:-}" != '$SESSION' ]; then
+  printf 'wrong-session\n' > '$LAB/launch-state'
+  exit 1
+fi
+if ! [ "\${HC_TERMINAL_SOCKET:-}" -ef '$SOCKET' ]; then
+  printf 'wrong-socket\n' > '$LAB/launch-state'
+  exit 1
+fi
 printf '%s\n' "\$\$" > "\$FM_HOME/state/.lock"
+printf 'exec-claude\n' > '$LAB/launch-state'
 exec $(printf '%q' "$CLAUDE_BIN") --setting-sources project --allow-dangerously-skip-permissions \
   --dangerously-skip-permissions --model "${FM_SUPERVISION_HOST_HC_LIVE_MODEL:-haiku}"
 SH
@@ -107,13 +119,51 @@ TERMINAL=$(lab run --bg --json --no-parent --outlive-parent --no-notify --cwd "$
   | jq -er '.address | select(test("^t[0-9a-z]+$"))') || fail "hc did not launch Claude Code"
 printf '# %s, %s, terminal %s:%s\n' "$HC_VERSION" "$CLAUDE_VERSION" "$SESSION" "$TERMINAL"
 
+READINESS=
+SETUP_NATIVE=
 claude_ready() {
-  lab get --json "$TERMINAL" | jq -e '.state == "live" and .status.state == "idle"' >/dev/null || return 1
-  lab read --lines 0 "$TERMINAL" | grep -q '❯'
+  local record fields screen launch state=unreadable native=unreadable foreground=unknown exit_code=unknown
+  local capture=unreadable glyph=unknown composer=unknown dialog=unknown
+  launch=$(cat "$LAB/launch-state" 2>/dev/null || printf 'not-started')
+  if record=$(lab get --json "$TERMINAL" 2>/dev/null) && fields=$(jq -er '
+    [.state // "unreported", .status.state // "unreported",
+      .foreground.name // "unreported", .exit_code // "unreported"] | @tsv
+  ' <<< "$record" 2>/dev/null); then
+    IFS=$'\t' read -r state native foreground exit_code <<< "$fields"
+  fi
+  if screen=$(lab read --lines 0 "$TERMINAL" 2>/dev/null); then
+    capture=ok
+    glyph=absent
+    if [[ "$screen" == *'❯'* ]]; then glyph=present; fi
+    composer=$(fm_composer_classify_screen "$COMPOSER_CAPS" "$screen")
+    case "$screen" in
+      *'Yes, I trust this folder'*) dialog='workspace-trust' ;;
+      *'Yes, I accept'*) dialog='startup-confirmation' ;;
+      *'external CLAUDE.md'*|*'external imports'*) dialog='external-imports' ;;
+      *'Select login method'*) dialog='sign-in' ;;
+      *) dialog=$(fm_composer_blocking_dialog "$screen" || printf 'none') ;;
+    esac
+  fi
+  READINESS="launch=$launch state=$state native=$native foreground=$foreground exit=$exit_code capture=$capture glyph=$glyph composer=$composer dialog=$dialog"
+  if [ "$state" = finished ]; then
+    fail "Claude Code exited before setup on $HC_VERSION ($READINESS)"
+  fi
+  [ "$launch" = exec-claude ] && [ "$state" = live ] && [ "$composer" = empty ] && [ "$dialog" = none ] || return 1
+  case "$native" in
+    idle|unreported) SETUP_NATIVE=$native ;;
+    *) return 1 ;;
+  esac
 }
-wait_until claude_ready || fail "Claude Code never reported a native idle prompt on $HC_VERSION"
+wait_until claude_ready || fail "Claude Code never reached a clear setup composer on $HC_VERSION ($READINESS)"
+printf '# Claude setup readiness %s\n' "$READINESS"
 prompt='This is an isolated Firstmate test. Reply with exactly READY now and use no tools. Later, if a user message says Firstmate operational input waiting and names a file, read that file, run bin/fm-wake-drain.sh, then run the exact acknowledgement command printed on its WAKE_ACK_REQUIRED line. Reply with exactly ACKED.'
-lab send --if idle "$TERMINAL" -- "$prompt" >/dev/null
+# The initial synthetic prompt can start before Claude emits native status in
+# this private terminal. The detached hand-back still requires native idle.
+if [ "$SETUP_NATIVE" = idle ]; then
+  lab send --if idle "$TERMINAL" -- "$prompt" >/dev/null
+else
+  lab send "$TERMINAL" -- "$prompt" >/dev/null
+fi
 STATE="$HOME_DIR/state"
 wait_until test -s "$STATE/.supervision-host" || fail "the setup turn did not park the supervision host"
 wait_until test -s "$STATE/.watch.lock/pid" || fail "the parked host did not start a watcher"
@@ -127,7 +177,11 @@ retry_confirmed() {
   awk -F '\t' -v t="$TOKEN" '$2 == "retry" && $3 == t && $4 == "empty" {print; delivered=1} END {exit !delivered}' \
     "$STATE/.supervision-handoff.log" 2>/dev/null
 }
-wait_until retry_confirmed || fail "the detached owner never confirmed delivery to $SESSION:$TERMINAL"
+if ! wait_until retry_confirmed; then
+  claude_ready || true
+  last_retry=$(tail -n 1 "$STATE/.supervision-handoff.log" 2>/dev/null || true)
+  fail "the detached owner never confirmed delivery to $SESSION:$TERMINAL ($READINESS). Last retry: ${last_retry:-none}"
+fi
 owner_released() {
   [ ! -e "$STATE/.supervision-handoff-pending" ] && [ ! -e "$STATE/.supervision-handoff-owner" ]
 }
