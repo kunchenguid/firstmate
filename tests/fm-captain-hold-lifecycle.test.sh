@@ -2851,6 +2851,11 @@ test_hold_requires_a_known_class() {
     fail "hold accepted an invented class"
   fi
   assert_grep 'unknown --class reversible-route-pick' "$home/bad-class.err" "an invented class was not named"
+  if run_captain "$home" hold sample-typed-work --class "$(printf 'design-pick\nbogus-extra')" --reason "captain must decide" \
+      > "$home/multiline-class.out" 2> "$home/multiline-class.err"; then
+    fail "hold accepted a class with an embedded line break"
+  fi
+  assert_grep 'unknown --class' "$home/multiline-class.err" "a multiline class was not refused as unknown"
   if run_captain "$home" hold sample-typed-work --class deferred-by-captain --reason "captain said later" \
       >/dev/null 2> "$home/deferred-no-until.err"; then
     fail "hold accepted the captain's later without its date"

@@ -148,6 +148,22 @@ test_an_unreadable_backlog_never_reads_as_zero() {
   pass "an unreadable backlog shows unknown, never a false zero"
 }
 
+# A missing backlog file is unreadable, not empty: the line must not print a
+# zero for a home whose data/backlog.md is gone or dangling.
+test_a_missing_or_dangling_backlog_never_reads_as_zero() {
+  local home out
+  home=$(make_primary_home missing)
+  rm -f "$home/data/backlog.md"
+  out=$(run_line "$home") || fail "the line failed instead of reporting a missing backlog"
+  assert_equals "$out" "Waiting on you: unknown - the captain holds could not be read" \
+    "a missing backlog was shown as a count"
+  ln -s "$home/data/nowhere.md" "$home/data/backlog.md"
+  out=$(run_line "$home") || fail "the line failed instead of reporting a dangling backlog"
+  assert_equals "$out" "Waiting on you: unknown - the captain holds could not be read" \
+    "a dangling backlog symlink was shown as a count"
+  pass "a missing or dangling backlog shows unknown, never a false zero"
+}
+
 # A Beads home keeps its holds in Beads, so its data/backlog.md is absent or a
 # stale leftover from before a migration. The line reads only the markdown
 # backlog, so on such a home it must say the holds are not counted rather than
@@ -330,6 +346,7 @@ fm_test_run \
   test_an_aged_hold_still_counts_and_is_marked \
   test_a_registered_secondmate_says_its_holds_are_not_counted \
   test_an_unreadable_backlog_never_reads_as_zero \
+  test_a_missing_or_dangling_backlog_never_reads_as_zero \
   test_a_non_markdown_backend_never_prints_a_zero \
   test_a_task_worktree_prints_nothing \
   test_claude_stop_hook_runs_the_line \

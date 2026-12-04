@@ -2038,6 +2038,9 @@ if [ "$OUTPUT_MODE" = captain-calls ]; then
       || { echo "fm-fleet-snapshot: captain-call projection failed" >&2; exit 1; }
     exit 0
   fi
+  # A missing or dangling backlog is unreadable, not empty: stop so the line says unknown.
+  [ "$(printf '%s\n' "$BACKLOG_JSON" | jq -r '.present')" = true ] \
+    || { echo "fm-fleet-snapshot: backlog is not present" >&2; exit 1; }
   CAPTAIN_CALL_REGISTRY=$(registry_secondmates_json) || { echo "fm-fleet-snapshot: secondmate registry read failed" >&2; exit 1; }
   printf '%s\n' "$BACKLOG_JSON" | jq -c --argjson registry "$CAPTAIN_CALL_REGISTRY" '
     [.records[]? | select(.structured and (.hold_bucket == "live" or .hold_bucket == "aged"))

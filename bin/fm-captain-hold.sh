@@ -385,6 +385,7 @@ repeated-finding-ruling
 deferred-by-captain'
 
 captain_hold_class_known() {  # <class>
+  case "$1" in *$'\n'*|*$'\r'*) return 1 ;; esac
   printf '%s\n' "$CAPTAIN_HOLD_CLASSES" | grep -Fqx -- "$1"
 }
 
