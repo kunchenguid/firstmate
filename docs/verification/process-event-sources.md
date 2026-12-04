@@ -116,6 +116,7 @@ Exercised by `tests/fm-procevent.test.sh` against a fake blocking source whose c
 | stale reclaim without displacement | concurrent contenders replacing one stale claim start exactly one runner, cross-home replacement removes the old generation's staging file from its recorded state directory, and a generation whose stale owner and independently empty process group prove it gone remains reclaimable when its recorded state-root identity can no longer be revalidated or its recorded registry directory no longer resolves to a directory, so `reconcile` reclaims it once, the replacement runs the source, and later cycles report nothing to do |
 | confirmed launches only | `reconcile` counts a launch as `started` only after the source is observed owned or its launch-pacing stamp has moved: a registration that cannot start is reported `failed=` with a non-zero exit and its source still listed `none`, a source that claimed, ran and exited before confirmation looked is still `started`, a zero-padded confirm window reads as base 10, and an unusable `FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS` is refused by name before any runner is launched |
 | Lavish arm reports only a running listener | `bin/fm-procevent-lavish.sh arm` prints `armed` only after its own registration generation's listener has claimed the source, including when the claim is delayed by a held source lock; a registration whose runner can never claim exits non-zero after the confirm window without `armed` and is retired unless `retire` refuses; a re-arm over an earlier generation still live at the window's end exits zero with `still-listening` and starts no second listener; a re-arm whose earlier claim is released inside the window launches the new generation, which posts the worker's reply once and reports `armed`; and a stale claim with a live process group gets no second listener, a non-zero exit, and no retirement |
+| confirmation leaves the lock free | with a runner held just before it first takes the source lock, neither `ensure-listening` nor `reconcile` takes that lock until a claim exists, and each still confirms the launch once the runner proceeds |
 | launch failure announced once per episode | an unconfirmed launch queues one `check` wake keyed by source, registration identity and an episode nonce; a second failure in the same episode queues nothing, a confirmed launch queues no failure and closes the episode, a later failure opens a new episode under a fresh key, and a 64-character source id keeps that key within the watcher's marker bound |
 | crashed leader with a live group | `SIGKILL` on only the runner leader leaves its blocking child group alive; reconcile treats that leaderless group as ambiguous, preserves its claim without starting or signalling anything, `start` runs nothing beside it, the strand is queued as one `check` wake keyed by source and claim token that a second cycle does not repeat, and reconcile still reclaims a generation with no leader and no surviving group |
 | reused pid with a live group | a stale claim whose recorded pid is alive under a different identity while its process group still has members is listed `orphaned`, is never relaunched by `reconcile` across cycles, is announced once naming the `start` command that clears it, and `start` reclaims it while the dead generation's leftovers can be tidied and refuses with `cannot claim source`, replacing nothing, when they cannot |
@@ -227,6 +228,21 @@ Refresh the regressions with `bash tests/fm-procevent.test.sh`; the dated measur
 Both direct `start` and `reconcile` use a Perl launcher that forks the runner, calls `setpgrp(0, 0)` in that child, marks the expected group leader, and then executes the private start path.
 The private path verifies that the runner PID is also its process-group id before it records a claim, so neither entry point can inherit and claim the caller's process group.
 Without this launcher, reconcile would silently fail to start a runner on macOS and direct start could make retirement signal unrelated caller-group processes.
+
+Reading that process-group id is platform-specific too, both for this startup check and for the proof a stop makes before it signals the group.
+Git for Windows, MSYS2, and Cygwin share a `ps` that rejects `-o`, so where `uname -s` matches `MINGW*`, `MSYS*`, or `CYGWIN*` the runner reads the PGID column of `ps -p <pid>`, and every other platform keeps `ps -o pgid=`.
+Verified on 2026-12-01 under Git for Windows (`uname -s` reports `MINGW64_NT-10.0-26300`, `ps --version` reports `ps (cygwin) 3.6.10`):
+
+```sh
+$ ps -o pgid= -p $$
+ps: unknown option -- o
+Try `ps --help' for more information.
+$ ps -p $$ | head -1
+      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND
+```
+
+With only the `-o` read, every runner on that host refuses with `cannot inspect runner process group`, so no listener can start; with the table read, `bin/fm-procevent.sh start` for an unregistered source passes its group check and stops at `source is not registered`.
+[`tests/fm-procevent.test.sh`](../../tests/fm-procevent.test.sh) pins both reads with a stand-in `ps` for each platform family, and requires the startup check and the stop to refuse a group that cannot be read or that the runner does not lead.
 
 ## Scope
 
