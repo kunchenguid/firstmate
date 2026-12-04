@@ -247,20 +247,27 @@ The helper's header owns the records, retry interval, process cleanup, and trans
 
 The first delivery remains the Stop hook's exit-2 feedback.
 A later retry does not depend on that hook or on another Stop firing.
-The detached owner writes a durable operational-input record and submits its watcher doorbell through the backend's submit primitive for the inherited tmux pane, herdr pane, or hc terminal.
-On herdr that identity comes only from the injected environment, so a remote home's `fm-remote` session hands its scripts the same path and remote homes need no extra plumbing.
-It uses only the inherited pane, proves the pinned session owner lives in that pane's foreground process tree, and requires an idle agent with an empty composer.
-On herdr the pane's registered agent and any registered session binding must also identify `claude`, and idle must hold in both the native agent state and the rendered footer, because a live Claude turn can leave the native status reading idle.
-On hc the inherited terminal must belong to the named listening core, the lock owner must be Claude in that terminal's foreground process group, and the core must report `idle` or `done`.
-hc can enforce `idle` at submission.
-For `done`, Firstmate checks the native state before a non-forced send and requires a settled state in the send response.
-A state change after the `done` check or new typing after the composer check can still race the send.
-Busy, unreadable, foreign, and partially typed panes defer delivery without changing the queued check.
+The detached owner writes a durable operational-input record and sends its watcher doorbell to the inherited tmux pane, herdr pane, or hc terminal.
+It requires proof that the session-lock owner is in the terminal's foreground, the agent is idle, and the composer is empty.
+On herdr, the pane identity comes from the injected environment, including in a remote home's `fm-remote` session.
+The pane's registered agent and any registered session binding must identify `claude`.
+The native agent state and the rendered footer must both show idle because the native status can read idle during a live Claude turn.
+
+On hc, the retry requires an inherited `HC_SESSION`, terminal ID, and socket for that session's listening core.
+An hc terminal without `HC_SESSION` cannot receive the retry.
+A nested tmux, herdr, or Rex marker takes precedence over the hc markers.
+The lock owner must be Claude in that terminal's foreground process group, and the core must report `idle` or `done`.
+For `idle`, hc enforces the status at submission.
+For `done`, Firstmate checks the status before a non-forced send and requires the send response to show a settled status.
+The status can change after the `done` check, and a user can start typing after the composer check.
+If hc cannot confirm the submission, Firstmate leaves the wake queued without sending an extra Enter.
+
+Busy, unreadable, foreign, and partially typed terminals defer delivery and leave the check queued.
 The default retry interval is five minutes, and successful submission still does not acknowledge the hand-back.
 
 A primary outside these transports, an unavailable terminal, or a blocked composer keeps its watcher and queued work but needs another normal turn or a human message.
 A failed watcher restart or a terminated retry owner is not a guarantee of continued supervision.
-[verification/supervision.md](verification/supervision.md#supervision-host) owns the dated live results and verification entry points for both transports.
+[Verification](verification/supervision.md#supervision-host) owns the dated live results and verification entry points.
 All other primaries and the host-off Stop path retain their existing behavior.
 
 ## Failure direction

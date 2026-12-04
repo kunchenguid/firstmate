@@ -16,11 +16,10 @@
 #   <project>   the primary checkout that worktree belongs to
 #   <home>      the seeded secondmate home this spawn launches into
 #   <id>        the secondmate id that home must already be marked for
-#   --lab-home  the disposable lab home bin/fm-live-lab.sh launches a lab
-#               primary in
+#   --lab-home  registers workspace trust for a marked disposable lab home
 #   --forget-lab-home removes the exact project entry for a disposable lab
 #               home after its Claude process exits, with the same scope check
-# Prints one line naming what it registered; refuses loudly on anything else.
+# Prints each path it registered or the lab path it removed.
 #
 # WHY THIS EXISTS. Claude Code gates a folder it has never seen behind an
 # interactive workspace-trust dialog, and --dangerously-skip-permissions does
@@ -197,8 +196,7 @@ usage() {
 }
 
 # MODE selects which structural scope test decides the argument, and SCOPE_NOUN
-# names what the argument was expected to be so every shared refusal below reads
-# correctly in both modes.
+# names what the argument was expected to be in shared refusal messages.
 ACTION=record
 case "${1:-}" in
   --secondmate-home)
