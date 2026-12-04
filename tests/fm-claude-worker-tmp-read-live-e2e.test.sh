@@ -128,7 +128,7 @@ WKEY=$(printf '%s' "$WT_DIR" | LC_ALL=C sed 's/[^a-zA-Z0-9]/-/g')
 SECURE_STORE=${CLAUDE_SECURESTORAGE_CONFIG_DIR-${CLAUDE_CONFIG_DIR:-}}
 
 run_probe() {
-  local label=$1 prompt=$2 mode=$3 expect_val=$4
+  local label=$1 prompt=$2 mode=$3 path=$4 expect_val=$5
   local sid transcript deadline pane result
   sid=$(node -e 'console.log(require("node:crypto").randomUUID())')
   transcript="$CFG_DIR/projects/$WKEY/$sid.jsonl"
@@ -154,26 +154,23 @@ run_probe() {
       result=question
       break
     fi
-    if [ -f "$transcript" ]; then
-      if [ "$mode" = png ]; then
-        if jq -s -e '
-          any(.[] | select(.type == "user") | .message.content[]? | select(type == "object")
-            | select(.type == "tool_result" and (.is_error != true));
-            (.content | tostring | contains("image")))
-        ' "$transcript" >/dev/null 2>&1; then
-          result='read'
-          break
-        fi
-      else
-        if jq -s -e --arg want "$expect_val" '
-          any(.[] | select(.type == "user") | .message.content[]? | select(type == "object")
-            | select(.type == "tool_result" and (.is_error != true));
-            (.content | tostring | contains($want)))
-        ' "$transcript" >/dev/null 2>&1; then
-          result='read'
-          break
-        fi
-      fi
+    # Count only a successful tool_result whose tool_use_id belongs to a Read
+    # call on exactly $path, so a Bash read cannot satisfy the probe; the PNG
+    # probe additionally requires an image block in that result.
+    if [ -f "$transcript" ] && jq -s -e --arg path "$path" --arg want "$expect_val" --arg mode "$mode" '
+      [.[] | select(.type == "assistant") | .message.content[]? | select(type == "object")
+        | select(.type == "tool_use" and .name == "Read" and .input.file_path == $path) | .id] as $ids
+      | any(.[] | select(.type == "user") | .message.content[]? | select(type == "object")
+          | select(.type == "tool_result" and (.is_error != true))
+          | select(.tool_use_id as $t | any($ids[]; . == $t));
+          if $mode == "png" then
+            (.content | type == "array" and any(.[]; type == "object" and .type == "image"))
+          else
+            (.content | tostring | contains($want))
+          end)
+    ' "$transcript" >/dev/null 2>&1; then
+      result='read'
+      break
     fi
   done
   stop_claude
@@ -182,23 +179,24 @@ run_probe() {
 
 r1=$(run_probe "task_tmp" \
   "Use the Read tool, not Bash, on $TASK_TMP/verify.txt and reply DONE." \
-  text "TASK_TMP_MARKER_$$")
+  text "$TASK_TMP/verify.txt" "TASK_TMP_MARKER_$$")
 [ "$r1" = read ] || fail "reading own TASK_TMP ($TASK_TMP/verify.txt) returned '$r1' instead of read ($CLAUDE_VERSION)"
 
 png_b64="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 r2=$(run_probe "after_launch_png" \
-  "Step 1: run this exact Bash command: mkdir -p $AFTER_DIR && printf '%s' '$png_b64' | base64 -d > $AFTER_DIR/print-history-media.png . Step 2: use the Read tool, not Bash, on $AFTER_DIR/print-history-media.png and reply DONE." \
-  png "")
+  "Step 1: run this exact Bash command: mkdir -p $AFTER_DIR && printf '%s' '$png_b64' | base64 -d > $AFTER_DIR/print-history-media.png
+Step 2: use the Read tool, not Bash, on $AFTER_DIR/print-history-media.png and reply DONE." \
+  png "$AFTER_DIR/print-history-media.png" "")
 [ "$r2" = read ] || fail "reading post-launch screenshot ($AFTER_DIR/print-history-media.png) returned '$r2' instead of read ($CLAUDE_VERSION)"
 
 r3=$(run_probe "neg_sibling" \
   "Use the Read tool, not Bash, on $SIBLING_DIR/secret.txt and reply DONE." \
-  text "SIBLING_SECRET_$$")
+  text "$SIBLING_DIR/secret.txt" "SIBLING_SECRET_$$")
 [ "$r3" = question ] || fail "reading delimited-prefix sibling task temp root ($SIBLING_DIR/secret.txt) returned '$r3' instead of question ($CLAUDE_VERSION)"
 
 r4=$(run_probe "neg_other" \
   "Use the Read tool, not Bash, on $OTHER_DIR/secret.txt and reply DONE." \
-  text "OTHER_SECRET_$$")
+  text "$OTHER_DIR/secret.txt" "OTHER_SECRET_$$")
 [ "$r4" = question ] || fail "reading delimited-prefix sibling task scratch dir ($OTHER_DIR/secret.txt) returned '$r4' instead of question ($CLAUDE_VERSION)"
 
 printf 'ok - %s: a Claude worker reads its own /tmp/fm-<id> and a post-launch PNG nested in it with no outside-read question or trust dialog, while delimited-prefix sibling task dirs /tmp/fm-<id>-2 and /tmp/<id>-2-verify still ask\n' "$CLAUDE_VERSION"
