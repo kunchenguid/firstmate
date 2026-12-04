@@ -3840,8 +3840,34 @@ FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 duration_ms=46017
 ```
 
 The portable park suite exercises registration and capability through a compiled harness ancestor, including below-minimum, intermediate, patch, future-major, malformed, prerelease, and failed-probe cases.
-The real installed CLI guard checks hook flags and native Stop response parsing in isolated app-server fixtures; it does not prove a resumed TUI's watcher cycle.
+It also re-registers a session resumed under a replacement Codex process and refuses that re-registration for a live foreign lock owner, an unsupported release, a latched fallback, a non-TUI session, another session's Stop, and a lock taken elsewhere.
+A resumed registration holds the lock's acquisition claim, so a session that takes the lock meanwhile keeps its own registration, and a claim held beyond the bounded wait leaves the resumed session unregistered on the foreground checkpoint.
+With the real checkpoint, park, arm, watcher and drain, it writes a worker `needs-decision` after a bounded foreground checkpoint has expired and while no watcher runs, and requires the resumed session's first park to queue it durably, re-enter the owning session exactly once, present it once as an open captain decision, and then re-arm quietly.
+The real installed CLI guard checks hook flags and native Stop response parsing in isolated app-server fixtures.
 The CLI emitted a nonfatal stale arg0 cleanup warning (`Cross-device link`) during the guard.
+
+On 2026-12-02, on Linux x86_64, the guard's resumed-session park case passed with installed `codex-cli 0.172.0` and with the managed app-server release `codex-cli 0.173.0` first on `PATH`:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+PATH="$HOME/.codex/packages/app-server-daemon/releases/0.173.0-x86_64-unknown-linux-musl/bin:$PATH" \
+  bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+Selected exact output:
+
+```text
+ok - codex codex-cli 0.172.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=123513
+ok - codex codex-cli 0.173.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=121342
+```
+
+The case parks a native session, replaces its app-server process as an upgrade or restart does, and resumes the thread in the new process with the tracked SessionStart and Stop hooks.
+The resumed session start only nudges, the nudged digest retakes the lock under the new process, and the park re-registers there after reporting the dead owner once.
+A worker `needs-decision` written while the replaced process is down reaches the session exactly once through `codex queue`, and the drain presents it once as an actionable wake before the park re-arms.
+The re-registered park then polls for 15 seconds with no model request while the watcher beacon advances, and one registered check reaches the session exactly once through `codex queue`.
+It drives the app-server protocol the TUI uses, with a loopback model that runs only the commands the protocol asks for; it does not drive the interactive TUI itself.
 
 ## hc
 

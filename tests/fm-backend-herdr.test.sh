@@ -4877,6 +4877,34 @@ test_wait_for_working_samples_budget_endpoint_without_final_sleep() {
   pass "fm_backend_herdr_wait_for_working: spreads six samples across the full budget endpoint without a final trailing sleep"
 }
 
+# macOS awk honors a comma-decimal LC_NUMERIC (ar_EG.UTF-8 on the machine that
+# found this): it parsed 0.5 as 0 and printed 0٫1000, so the poll interval
+# collapsed and the confirmation budget shrank to back-to-back samples.
+test_wait_for_working_budget_ignores_comma_decimal_locale() {
+  local dir log resp fb out sleep_log sleeps loc='' candidate n
+  for candidate in ar_EG.UTF-8 de_DE.UTF-8 fr_FR.UTF-8; do
+    case "$(LC_ALL=$candidate awk 'BEGIN { printf "%.1f", 0.5 }' 2>/dev/null)" in
+      0.5|'') ;;
+      *) loc=$candidate; break ;;
+    esac
+  done
+  if [ -z "$loc" ]; then
+    echo "skip: no installed locale makes this awk print a non-dot decimal separator"
+    return 0
+  fi
+  dir="$TMP_ROOT/wait-budget-locale"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; sleep_log="$dir/sleeps"; : > "$log"; : > "$sleep_log"
+  for n in 1 2 3 4 5 6; do
+    printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/$n.out"
+  done
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" LC_ALL=$loc FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_SLEEP_LOG="$sleep_log" FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP=0.6 \
+    bash -c '. "$0/bin/backends/herdr.sh"; sleep() { printf "sleep:%s\n" "$1" >> "$FM_SLEEP_LOG"; }; fm_backend_herdr_wait_for_working default w1:p2 "$(fm_backend_herdr_submit_confirm_budget 0.5)" 6' "$ROOT" )
+  [ "$out" = idle ] || fail "wait_for_working under $loc should report idle, got '$out'"
+  sleeps=$(grep -c '^sleep:0.1200$' "$sleep_log")
+  [ "$sleeps" -eq 5 ] || fail "under $loc six polls across the 0.6s minimum budget should sleep five times at 0.1200s, got $sleeps; log: $(cat "$sleep_log")"
+  pass "fm_backend_herdr_wait_for_working: the confirmation budget keeps its interval under the comma-decimal locale $loc"
+}
+
 test_send_text_submit_applies_herdr_minimum_confirm_budget() {
   local dir log resp fb out sleep_log sleeps
   dir="$TMP_ROOT/submit-min-budget"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; sleep_log="$dir/sleeps"; : > "$log"; : > "$sleep_log"
@@ -6784,6 +6812,7 @@ test_composer_state_codex_non_faint_same_text_is_pending
 test_wait_for_working_returns_busy_on_first_poll
 test_wait_for_working_catches_a_slow_transition_mid_window
 test_wait_for_working_samples_budget_endpoint_without_final_sleep
+test_wait_for_working_budget_ignores_comma_decimal_locale
 test_send_text_submit_applies_herdr_minimum_confirm_budget
 test_wait_for_working_returns_idle_when_never_busy_but_readable
 test_wait_for_working_returns_unknown_when_never_readable

@@ -31,10 +31,10 @@ unset _FM_SESSION_LOCK_LIB_DIR
 
 # Known harness command names; extend when a new adapter is verified. omp and
 # agy are anchored exactly like pi: their process names are the bare words `omp`
-# (verified, omp 18.1.11) and `agy`, and a substring match would claim ompd or
-# comp. omp's own daemon workers share that name and are excluded by
-# fm_omp_daemon_worker below.
-FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$'
+# (verified, omp 18.1.11) and `agy` or `antigravity`, and a substring match would
+# claim ompd, comp, or unrelated antigravity commands.
+# omp's own daemon workers share that name and are excluded by fm_omp_daemon_worker below.
+FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$'
 
 # True when full argument string $1 is one of omp's daemon worker processes
 # (`omp __omp_worker_daemon_broker`, `omp __omp_worker_mnemopi_embed`, ...):
@@ -128,7 +128,10 @@ fm_ps_ppid() {  # <pid> -> parent pid
 # An omp daemon worker never matches (fm_omp_daemon_worker), whatever its name.
 #
 # Evidence, in order:
-#   1. the basename of the reported command name, against FM_HARNESS_RE.
+#   1. the lowercased basename of the reported command name, against
+#      FM_HARNESS_RE. Lowercased because macOS's default case-insensitive
+#      filesystem lets a primary started as `Claude` run with that typed name
+#      as both comm and argv[0], with no path to fall back on.
 #   2. an exact harness component in that command path or in argv[0]. Both are
 #      needed because the two platforms report different things: macOS reports
 #      argv[0] in `ps -o comm=`, while procps on Linux reports the kernel exec
@@ -143,7 +146,7 @@ fm_harness_process_matches() {  # <comm> <args>
   local comm=$1 args=$2 base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   fm_omp_daemon_worker "$args" && return 1
-  base=$(basename -- "$comm")
+  base=$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')
   if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
     case "$base" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
     return 0

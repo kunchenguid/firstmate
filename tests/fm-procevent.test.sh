@@ -464,10 +464,11 @@ pass "public start never claims an inherited caller process group"
 
 # --- an unhandled result remains eligible for re-announcement on restart ----
 # A result is durable but nothing has ever acknowledged handling it. Every
-# reconcile call - not just the first restart after a crash - must keep
-# re-announcing it, because the only thing that stops re-announcement is an
-# explicit handled acknowledgement, never a prior publication.
+# reconcile call must preserve its queued wake without duplicating it, and
+# retry if that row disappears. Only an explicit handled acknowledgement
+# stops publication after a drain.
 H2="$TMP_ROOT/h2"; new_home "$H2"
+mkdir -p "$H2/config"; : > "$H2/config/procevent-publish-once"
 future_status=0
 future_out=$(pe "$H2" handled src-cut 7 2>&1) || future_status=$?
 [ "$future_status" -ne 0 ] || fail "handled accepted a generation that has not been captured"
@@ -481,9 +482,80 @@ out=$(pe "$H2" reconcile)
 assert_contains "$out" "published=1" "a durably captured but unhandled result is announced after restart"
 assert_contains "$(wake_payloads "$H2")" "procevent lavish src-cut 7" "durable adapter identity survives without a registration"
 assert_absent "$H2/state/procevent-inbox/src-cut.7.handled" "recovery alone never marks the recovered result handled"
+before_marker=$(cat "$H2/state/.watcher-down")
+pe "$H2" reconcile > "$TMP_ROOT/duplicate-publisher-1.out" &
+publisher_one=$!
+pe "$H2" reconcile > "$TMP_ROOT/duplicate-publisher-2.out" &
+publisher_two=$!
+wait "$publisher_one" || fail "first duplicate publisher failed"
+wait "$publisher_two" || fail "second duplicate publisher failed"
+[ "$(wc -l < "$H2/state/.wake-queue" | tr -d ' ')" = 1 ] \
+  || fail "concurrent publishers duplicated an already queued result"
+[ "$(cat "$H2/state/.watcher-down")" = "$before_marker" ] \
+  || fail "duplicate publication changed the recovery marker"
+pass "concurrent publication of an identical queued result succeeds without changing the queue or recovery"
+
+# Hold a matching row under the queue lock while publication starts, then
+# remove it before releasing the lock, as an acknowledgement would. A check
+# outside the lock would incorrectly succeed against the soon-to-be-gone row.
+FM_HOME="$H2" bash -c '
+  . "$1/bin/fm-wake-lib.sh"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || exit 1
+  trap "fm_lock_release \"$FM_WAKE_QUEUE_LOCK\"" EXIT
+  printf "ready\n" > "$2/queue-held"
+  for ((i=0; i<500; i++)); do
+    if [ -e "$2/remove-row" ]; then
+      : > "$FM_WAKE_QUEUE"
+      exit 0
+    fi
+    kill -0 "$3" 2>/dev/null || exit 1
+    sleep 0.02
+  done
+  exit 1
+' _ "$ROOT" "$TMP_ROOT" "$$" &
+queue_holder=$!
+wait_for "$TMP_ROOT/queue-held" || fail "queue barrier never acquired its lock"
+pe "$H2" reconcile > "$TMP_ROOT/queue-race-publisher.out" &
+queue_publisher=$!
+wait_for "$FM_PROCEVENT_CLAIM_ROOT/src-cut.lock/pid" \
+  || fail "publisher skipped the queue lock for an already queued result"
+kill -0 "$queue_publisher" 2>/dev/null || fail "publisher did not wait for the queue lock"
+: > "$TMP_ROOT/remove-row"
+wait "$queue_holder" || fail "queue barrier could not remove the original row"
+wait "$queue_publisher" || fail "publication failed after concurrent row removal"
+[ "$(wc -l < "$H2/state/.wake-queue" | tr -d ' ')" = 1 ] \
+  || fail "publication failed to retry the result removed under the queue lock"
+pass "publication checks queue presence inside the acknowledgement lock and retries a removed row"
+
+# Identity and payload must BOTH match; generic wake callers still may append
+# identical text for distinct events. Remove only the original row, then seed
+# mismatches through the ordinary append interface before retrying the result.
+FM_HOME="$H2" bash -c '
+  . "$1/bin/fm-wake-lib.sh"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || exit 1
+  : > "$FM_WAKE_QUEUE"
+  fm_wake_append_locked check procevent:src-cut:7 "different payload" || exit 1
+  fm_wake_append_locked check another-event "check: procevent lavish src-cut 7" || exit 1
+  fm_wake_append_locked check another-event "check: procevent lavish src-cut 7" || exit 1
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+' _ "$ROOT" || fail "could not seed publication mismatches"
+pe "$H2" reconcile >/dev/null
+[ "$(wc -l < "$H2/state/.wake-queue" | tr -d ' ')" = 4 ] \
+  || fail "publication deduplicated a different identity/payload or generic append deduplicated repeated text"
+pass "only matching result identity and payload suppress publication; generic repeated wakes remain distinct"
+# Switch off (the default): a still-queued identical result is republished on
+# every reconcile, exactly as before the opt-in.
+H2OFF="$TMP_ROOT/h2-off"; new_home "$H2OFF"
+mkdir -p "$H2OFF/state/procevent-inbox"
+cp "$H2/state/procevent-inbox/src-cut.7."* "$H2OFF/state/procevent-inbox/" 2>/dev/null || true
+pe "$H2OFF" reconcile >/dev/null
+pe "$H2OFF" reconcile >/dev/null
+[ "$(wc -l < "$H2OFF/state/.wake-queue" | tr -d ' ')" = 2 ] \
+  || fail "without config/procevent-publish-once reconcile must republish a queued result every call: $(cat "$H2OFF/state/.wake-queue" 2>/dev/null)"
+pass "without config/procevent-publish-once reconcile republishes a queued result on every call"
 mv "$H2/state/.wake-queue" "$H2/state/.wake-queue.drained-1"
 out=$(pe "$H2" reconcile)
-assert_contains "$out" "published=1" "an unhandled result is re-announced on every reconcile, not only the first"
+assert_contains "$out" "published=1" "an unhandled result is re-announced when its prior queued row is absent"
 assert_contains "$(wake_payloads "$H2")" "procevent lavish src-cut 7" "the repeat wake preserves its deduplication identity"
 [ "$(count_results "$H2" src-cut)" = 1 ] || fail "repeat re-announcement created a second durable copy"
 mv "$H2/state/.wake-queue" "$H2/state/.wake-queue.drained-2"
@@ -1586,6 +1658,10 @@ i=$((n - 1))
 case "${plan[$i]}" in
   interrupt)
     printf 'error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\n'; exit 1 ;;
+  interrupt-help)
+    printf 'error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\nhelp[2]: Run `lavish-axi server --verbose` for diagnostics,Re-run the last `lavish-axi poll <html-file>` command after the server is healthy\n'; exit 1 ;;
+  interrupt-help-extra)
+    printf 'error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\nhelp[1]: Re-run the poll\nfeedback[1]{text}:\n  hidden answer\n'; exit 1 ;;
   near-interrupt)
     printf 'error: Lavish Editor poll response was interrupted \ncode: SERVER_ERROR\n'; exit 1 ;;
   other-server-error)
@@ -1648,6 +1724,51 @@ assert_contains "$(wake_payloads "$HRETRY")" "procevent lavish $retry_id 1" \
 assert_grep 'ship it' "$(first_result "$HRETRY" "$retry_id")" \
   "the announced result is the captain's feedback, not the interruption"
 pass "a transient Lavish poll interruption is retried quietly and never announced"
+
+# Newer lavish-axi releases append one `help[N]:` line to the same transient
+# interruption. That third line is still the interruption, so it must take the
+# same quiet retry rather than wake every board task on each server upgrade.
+HRETRYHELP="$TMP_ROOT/hretryhelp"; new_home "$HRETRYHELP"
+RETRYHELP_ART="$TMP_ROOT/retry-help-board.html"
+printf '<h1>retry help</h1>\n' > "$RETRYHELP_ART"
+lavish_session "$RETRYHELP_ART"
+retryhelp_id=$("$ROOT/bin/fm-procevent-lavish.sh" source-id "$RETRYHELP_ART")
+fm_test_track_procevent_home "$HRETRYHELP"
+LAVISH_COUNT="$TMP_ROOT/retry-help-count"; LAVISH_SCRIPT="interrupt-help interrupt-help feedback"
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" FM_HOME="$HRETRYHELP" \
+  "$ROOT/bin/fm-procevent-lavish.sh" arm "$RETRYHELP_ART" >/dev/null
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" pe "$HRETRYHELP" reconcile >/dev/null
+wait_for "$HRETRYHELP/state/.wake-queue" || fail "feedback after help-line interruptions produced no wake"
+[ "$(cat "$LAVISH_COUNT")" = 3 ] \
+  || fail "the help-line interruption was polled $(cat "$LAVISH_COUNT") times, not two quiet retries plus the delivering poll"
+[ "$(count_results "$HRETRYHELP" "$retryhelp_id")" = 1 ] \
+  || fail "a help-line interruption produced $(count_results "$HRETRYHELP" "$retryhelp_id") captured results instead of one"
+assert_grep 'ship it' "$(first_result "$HRETRYHELP" "$retryhelp_id")" \
+  "the announced result after help-line interruptions is the captain's feedback"
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" FM_HOME="$HRETRYHELP" \
+  "$ROOT/bin/fm-procevent-lavish.sh" retire "$RETRYHELP_ART" >/dev/null
+pass "the interruption with lavish-axi's help line is retried quietly too"
+
+# Anything after that one help line is no longer the bare interruption and must
+# surface on its first poll, so the wider match cannot swallow real output.
+HHELPX="$TMP_ROOT/hhelpextra"; new_home "$HHELPX"
+HELPX_ART="$TMP_ROOT/help-extra-board.html"
+printf '<h1>help extra</h1>\n' > "$HELPX_ART"
+lavish_session "$HELPX_ART"
+helpx_id=$("$ROOT/bin/fm-procevent-lavish.sh" source-id "$HELPX_ART")
+fm_test_track_procevent_home "$HHELPX"
+LAVISH_COUNT="$TMP_ROOT/help-extra-count"; LAVISH_SCRIPT="interrupt-help-extra feedback"
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" FM_HOME="$HHELPX" \
+  "$ROOT/bin/fm-procevent-lavish.sh" arm "$HELPX_ART" >/dev/null
+wait_for "$HHELPX/state/.wake-queue" \
+  || fail "an interruption followed by more output produced no wake"
+[ "$(cat "$LAVISH_COUNT")" = 1 ] \
+  || fail "an interruption followed by more output was retried instead of surfacing on its first poll"
+assert_grep 'hidden answer' "$(first_result "$HHELPX" "$helpx_id")" \
+  "output after the help line is captured byte for byte"
+PATH="$LAVISH_SCRIPTED_BIN:$PATH" FM_HOME="$HHELPX" \
+  "$ROOT/bin/fm-procevent-lavish.sh" retire "$HELPX_ART" >/dev/null
+pass "output beyond the single help line surfaces instead of being retried"
 
 # --- end-user-aligned regression: a retried poll does not resubmit the reply ---
 # The worker hands its round reply to the adapter once. When the first poll of
