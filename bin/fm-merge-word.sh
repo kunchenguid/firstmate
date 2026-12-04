@@ -96,7 +96,9 @@
 # through the forge merge, so a word is never replaced or withdrawn while a
 # merge on it is in flight: a withdrawal returns only after that merge has
 # either landed or refused. --lock-held skips the wait for a caller that
-# already holds that lock (bin/fm-teardown.sh).
+# already holds that lock (bin/fm-teardown.sh). ready takes the same lock to
+# lapse a word, and lapses only the record it read: one replaced or cleared
+# while it polled is left alone and the poll exits 3.
 #
 # Content fingerprint: SHA-256 over the pull request's changed files as the
 # forge reports them against the merge base (name, status, previous name, and
@@ -161,17 +163,18 @@ github_url_arg() {
   fm_pr_github_host_export "$FM_PR_HOST"
 }
 
-# Reads the record into REC_URL, REC_BASE, REC_HEAD, REC_FINGERPRINT. Returns 1
-# when it is absent or malformed.
+# Reads the record into REC_URL, REC_BASE, REC_HEAD, REC_FINGERPRINT, and its
+# exact text into REC_RAW. Returns 1 when it is absent or malformed.
 read_record() {
   local version extra
-  REC_URL='' REC_BASE='' REC_HEAD='' REC_FINGERPRINT=''
+  REC_URL='' REC_BASE='' REC_HEAD='' REC_FINGERPRINT='' REC_RAW=''
   [ -f "$RECORD" ] && [ ! -L "$RECORD" ] || return 1
+  REC_RAW=$(cat -- "$RECORD") || return 1
   {
     IFS= read -r version && IFS= read -r REC_URL && IFS= read -r REC_BASE \
       && IFS= read -r REC_HEAD && IFS= read -r REC_FINGERPRINT && IFS= read -r _recorded_at
-  } < "$RECORD" || return 1
-  extra=$(sed -n '7p' "$RECORD")
+  } <<< "$REC_RAW" || return 1
+  extra=$(printf '%s\n' "$REC_RAW" | sed -n '7p')
   [ -z "$extra" ] || return 1
   [ "$version" = "$RECORD_VERSION" ] || return 1
   base_valid "$REC_BASE" || return 1
@@ -229,9 +232,18 @@ fingerprint() {
   printf '%s' "$fp"
 }
 
-lapse() {  # <reason>
+# lapse <reason>: replaces the record read_record judged with its lapsed form,
+# under the control lock record and clear also take. A record replaced or
+# removed since that read is a newer word (or its withdrawal) this poll never
+# judged, so it is left alone and the poll exits 3.
+lapse() {
   local msg tmp
   msg=$(printf 'the merge word for %s no longer applies: %s' "${REC_URL:-$ID}" "$1" | tr -d '\000-\037')
+  control_lock
+  if [ ! -f "$RECORD" ] || [ -L "$RECORD" ] || [ "$(cat -- "$RECORD" 2>/dev/null)" != "$REC_RAW" ]; then
+    printf 'fm-merge-word: the merge word for task %s changed during this poll; not lapsing it\n' "$ID" >&2
+    exit 3
+  fi
   umask 077
   if tmp=$(mktemp "$STATE/.fm-merge-word.XXXXXX") \
     && printf '%s\n%s\n' "$LAPSED_VERSION" "$msg" > "$tmp" && mv -f -- "$tmp" "$RECORD"; then

@@ -25,7 +25,17 @@ make_case() {
 dir=$FM_TEST_CASE
 printf '%s\n' "$*" >> "$dir/gh.log"
 case "$1 $2" in
-  "pr view") cat "$dir/view.json" ;;
+  "pr view")
+    # One paused read: the first view after pause.json appears serves it once
+    # release exists, so a test can act while that poll waits on the forge.
+    if mv "$dir/pause.json" "$dir/paused.json" 2>/dev/null; then
+      : > "$dir/paused"
+      while [ ! -e "$dir/release" ]; do sleep 0.1; done
+      cat "$dir/paused.json"
+    else
+      cat "$dir/view.json"
+    fi
+    ;;
   "pr merge") exit 0 ;;
   "api --paginate") cat "$dir/files.json" ;;
   api\ *)
@@ -445,7 +455,40 @@ test_hold_released_between_polls_ends_the_word() {
   pass "fm-merge-word ends the word when the task is held again, even if released before the watch polls"
 }
 
+# Oracle: a lapse ends the word a poll judged, never a newer one (header: a
+# word is replaced only by record or clear). A poll that read the old word and
+# waits on the forge while the captain's fresh word is recorded must not lapse
+# that fresh word when its stale read finally comes back red.
+test_stale_poll_does_not_lapse_a_fresh_word() {
+  local case_dir poller rc
+  case_dir=$(make_case stale-poll)
+  write_view "$case_dir" "$HEAD_A" OPEN '' IN_PROGRESS
+  write_files "$case_dir" "@@ -1,1 +1,1 @@" new
+  word "$case_dir" record task-w1 "$URL" > /dev/null 2>&1 || fail "stale-poll: first record failed"
+  write_view "$case_dir" "$HEAD_A" OPEN FAILURE
+  mv "$case_dir/view.json" "$case_dir/pause.json"
+  word "$case_dir" ready task-w1 2> "$case_dir/poll-err" &
+  poller=$!
+  for _ in $(seq 50); do [ -e "$case_dir/paused" ] && break; sleep 0.1; done
+  [ -e "$case_dir/paused" ] || fail "stale-poll: the poll never reached the forge read"
+  write_view "$case_dir" "$HEAD_B" OPEN '' IN_PROGRESS
+  word "$case_dir" record task-w1 "$URL" > /dev/null 2>&1 || fail "stale-poll: fresh record failed"
+  : > "$case_dir/release"
+  set +e
+  wait "$poller"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "stale-poll: a red stale read must not report ready"
+  set +e
+  word "$case_dir" verify task-w1 "$URL" "$HEAD_B" main 2> "$case_dir/err"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "stale-poll: the fresh word must survive the stale poll ($(cat "$case_dir/poll-err"))"
+  pass "fm-merge-word never lapses a word recorded while a stale poll was reading"
+}
+
 test_record_requires_a_green_or_pending_open_pull_request
+test_stale_poll_does_not_lapse_a_fresh_word
 test_ready_waits_then_fires_across_a_rebase
 test_moved_edit_lapses_the_word
 test_record_refuses_without_a_working_sha256
