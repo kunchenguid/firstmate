@@ -65,8 +65,8 @@
 # runs workflow lint and backend-purity checks, keeping either invocation
 # independently useful.
 #
-# In the bounded posture, every per-root ShellCheck process runs inside one
-# envelope: a wall deadline
+# With FM_LINT_REQUIRE_BOUNDS=1, which CI sets, every per-root ShellCheck
+# process runs under an enforced envelope: a wall deadline
 # (FM_LINT_ROOT_SECONDS, default 1200), a terminate-then-kill cleanup grace
 # (FM_LINT_ROOT_GRACE, default 5), and a per-process address-space limit
 # (FM_LINT_ROOT_MEMORY_KIB, default 12582912 = 12 GiB of virtual address
@@ -74,27 +74,16 @@
 # live beside ROOT_MEMORY_KIB below. This is not a resident-memory ceiling;
 # check aggregate runner RSS in CI. The watchdog uses the shared
 # bin/fm-timeout-lib.sh group-kill pattern, so a deadline or an interrupt
-# removes the owned process group.
-# Bounded is the DEFAULT posture: before any root starts the run proves the
-# watchdog can actually bound a probe command and that the host accepts the
-# memory limit, and applies the envelope when both hold. Where either probe
-# fails (macOS rejects the address-space limit outright) the run says plainly
-# that it is linting unbounded and that a kill is possible, then proceeds.
-# FM_LINT_REQUIRE_BOUNDS=1, which CI sets, makes the bounds mandatory: the same
-# probe failure becomes a named refusal, so a required-bounds run never lints
-# uncapped. FM_LINT_REQUIRE_BOUNDS=0 is the one explicit opt-out for unbounded
-# local lint and prints the same unbounded disclosure.
+# removes the owned process group. Bounds mode proves the watchdog can
+# actually bound a probe command and that the host accepts the memory limit
+# BEFORE any root starts; when either check fails the run refuses with a
+# named error, so a required-bounds run never lints uncapped. Without
+# FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
+# cannot apply the address-space limit at all) each root still runs in its
+# own ShellCheck process with identical diagnostics, just unbounded.
 # A root killed by that memory ceiling, or by an external OOM killer's SIGKILL,
 # produces no verdict, so the lint run must be retried; see the reason
 # vocabulary and run statuses below.
-# Operator note for the pipeline lint step: no-mistakes runs this script with
-# whatever environment its checking daemon has, so a daemon started without
-# FM_LINT_REQUIRE_BOUNDS takes the default posture above. Where this host
-# cannot enforce the envelope that means an unbounded sweep of a big test tree,
-# which the host can OOM-kill mid-root; that root is now reported as a cut-off
-# sweep to retry rather than as findings. On a small machine also set
-# FM_LINT_JOBS=1, so at most one analysis process is resident beside the bound.
-#
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
 # left in that root's original deadline; with under a second left, the
@@ -176,8 +165,8 @@ ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
 cd "$ROOT" || exit 1
 
 # The sibling timeout library supplies the shared group-kill watchdog that
-# bounds each root; without the library the default posture lints unbounded
-# with a disclosure and a required-bounds run refuses in preflight instead.
+# bounds each root when FM_LINT_REQUIRE_BOUNDS=1 requires it; without the
+# library a required-bounds run refuses in preflight rather than lint uncapped.
 if [ -r "$SELF_DIR/fm-timeout-lib.sh" ]; then
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$SELF_DIR/fm-timeout-lib.sh"
@@ -1190,9 +1179,11 @@ if [ -n "$TELEMETRY" ]; then
   }
 fi
 
-# Per-root bounded-execution envelope: the usage header above owns the
-# default/required/opt-out posture, the probes, and the unbounded fallback.
-# These are the values that posture applies, plus their validation.
+# Per-root bounded-execution envelope. Under FM_LINT_REQUIRE_BOUNDS=1 the
+# watchdog is probed and the host's acceptance of ulimit -v is checked before
+# any root starts; failed checks refuse with a named error. A required-bounds run
+# never lints uncapped. Without it each root still runs alone in its own
+# ShellCheck process, unbounded, for local developer lint.
 ROOT_SECONDS=${FM_LINT_ROOT_SECONDS:-1200}
 ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # 12 GiB of virtual address space per analysis process. ulimit -v caps
@@ -1224,85 +1215,43 @@ for bound_pair in \
   esac
 done
 
-case "${FM_LINT_REQUIRE_BOUNDS:-}" in
-  '') BOUNDS_REQUEST=default ;;
-  1) BOUNDS_REQUEST=required ;;
-  0) BOUNDS_REQUEST=opt-out ;;
-  *)
-    printf 'fm-lint.sh: FM_LINT_REQUIRE_BOUNDS must be 1 (require per-root bounds), 0 (lint unbounded), or unset (the default: bound where enforceable), got %s.\n' \
-      "$FM_LINT_REQUIRE_BOUNDS" >&2
-    exit 2
-    ;;
-esac
-
 BOUND_MECH=none
-bounds_problems=()
-if [ "$ROOT_COUNT" -gt 0 ] && [ "$BOUNDS_REQUEST" != opt-out ]; then
+if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
+  bounds_problems=()
   if declare -F fm_exec_timed >/dev/null 2>&1; then
     # perl is mandatory above, so fm_exec_timed always takes its perl watchdog.
     BOUND_MECH=perl
   else
-    BOUND_MECH=none
     bounds_problems+=('bin/fm-timeout-lib.sh is missing beside fm-lint.sh, so no watchdog is available')
   fi
   if [ "$BOUND_MECH" != none ]; then
     # Exercise the real bound end to end before any root starts: a clean probe
     # must exit 0 and an over-deadline probe must come back as a timeout, so a
     # watchdog that cannot actually bound a command (a perl without
-    # Time::HiRes, say) falls back or refuses here instead of failing every root
-    # at run time.
+    # Time::HiRes, say) refuses the run here instead of failing every root at
+    # run time.
     probe_rc=0
     ( fm_exec_timed 30 1 true ) >/dev/null 2>&1 || probe_rc=$?
     if [ "$probe_rc" -ne 0 ]; then
-      BOUND_MECH=none
       bounds_problems+=("the timeout watchdog could not run a probe command (rc=$probe_rc)")
     else
       probe_rc=0
       ( fm_exec_timed 2 1 sleep 30 ) >/dev/null 2>&1 || probe_rc=$?
       case "$probe_rc" in
         124|137) : ;;
-        *)
-          BOUND_MECH=none
-          bounds_problems+=("the timeout watchdog did not bound an over-deadline probe (rc=$probe_rc)")
-          ;;
+        *) bounds_problems+=("the timeout watchdog did not bound an over-deadline probe (rc=$probe_rc)") ;;
       esac
     fi
   fi
   ( ulimit -v "$ROOT_MEMORY_KIB" ) 2>/dev/null \
     || bounds_problems+=("per-root memory limit FM_LINT_ROOT_MEMORY_KIB=$ROOT_MEMORY_KIB KiB is not enforceable on this host (ulimit -v)")
   if [ "${#bounds_problems[@]}" -gt 0 ]; then
-    BOUND_MECH=none
-    if [ "$BOUNDS_REQUEST" = required ]; then
-      for problem in "${bounds_problems[@]}"; do
-        printf 'fm-lint.sh: bounds required but %s.\n' "$problem" >&2
-      done
-      printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
-      exit 2
-    fi
-    bounds_reason=
     for problem in "${bounds_problems[@]}"; do
-      bounds_reason=${bounds_reason:+$bounds_reason; }$problem
+      printf 'fm-lint.sh: bounds required but %s.\n' "$problem" >&2
     done
-    printf 'fm-lint.sh: per-root bounds are not enforceable on this host (%s); linting unbounded, so a runaway analysis can exhaust memory and be killed, and a killed root is reported as a cut-off sweep to retry rather than as findings.\n' \
-      "$bounds_reason" >&2
+    printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
+    exit 2
   fi
-fi
-
-if [ "$ROOT_COUNT" -gt 0 ]; then
-  case "$BOUNDS_REQUEST" in
-    opt-out)
-      printf 'fm-lint.sh: FM_LINT_REQUIRE_BOUNDS=0 opts out of per-root bounds; linting unbounded, so a runaway analysis can exhaust memory and be killed, and a killed root is reported as a cut-off sweep to retry rather than as findings.\n' >&2
-      ;;
-    *)
-      if [ "$BOUND_MECH" != none ]; then
-        bounds_origin='default'
-        [ "$BOUNDS_REQUEST" != required ] \
-          || bounds_origin='required by FM_LINT_REQUIRE_BOUNDS=1'
-        printf 'fm-lint.sh: per-root bounds enforced (%s): %ss deadline, %s KiB address space per root\n' \
-          "$bounds_origin" "$ROOT_SECONDS" "$ROOT_MEMORY_KIB" >&2
-      fi
-      ;;
-  esac
 fi
 
 
@@ -1370,7 +1319,6 @@ fi
   printf 'meta\t%s\t%s\n' 'partition' "${PARTITION:-all}"
   printf 'meta\t%s\t%s\n' 'jobs' "$JOBS"
   printf 'meta\t%s\t%s\n' 'bounds_enforced' "$bounds_applied"
-  printf 'meta\t%s\t%s\n' 'bounds_request' "$BOUNDS_REQUEST"
   printf 'meta\t%s\t%s\n' 'root_deadline_seconds' "$root_deadline_meta"
   printf 'meta\t%s\t%s\n' 'root_kill_grace_seconds' "$root_grace_meta"
   printf 'meta\t%s\t%s\n' 'root_memory_limit_kib' "$root_memory_meta"
@@ -1728,7 +1676,6 @@ EOF
     printf 'partition\t%s\n' "${PARTITION:-all}"
     printf 'jobs\t%s\n' "$JOBS"
     printf 'root_bounds_enforced\t%s\n' "$bounds_applied"
-    printf 'root_bounds_request\t%s\n' "$BOUNDS_REQUEST"
     printf 'root_deadline_seconds\t%s\n' "$root_deadline_meta"
     printf 'root_kill_grace_seconds\t%s\n' "$root_grace_meta"
     printf 'root_memory_limit_kib\t%s\n' "$root_memory_meta"

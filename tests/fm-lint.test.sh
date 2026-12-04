@@ -2075,71 +2075,6 @@ test_unfinished_root_never_records_a_clean_sweep() {
   pass "a root whose worker died before its end record is never a clean sweep"
 }
 
-test_bounds_are_default_and_have_one_opt_out() {
-  local tmp fakebin stub_log fixture lone_dir out rc
-  tmp=$(fm_test_tmproot fm-lint-bounds-posture)
-  fakebin=$(fm_fakebin "$tmp")
-  stub_log="$tmp/stub.log"
-  fm_lint_stub_shellcheck "$fakebin" "$stub_log"
-  fixture="$tmp/clean.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture"
-
-  # Where bounds cannot be enforced the run must say so plainly and still
-  # lint, never proceed silently.
-  lone_dir="$tmp/lone"
-  mkdir -p "$lone_dir"
-  cp "$LINT" "$lone_dir/fm-lint.sh"
-  chmod +x "$lone_dir/fm-lint.sh"
-  : > "$stub_log"
-  rc=0
-  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS='' \
-    "$lone_dir/fm-lint.sh" --telemetry "$tmp/unenforceable.tsv" "$fixture" 2>&1) || rc=$?
-  [ "$rc" -eq 0 ] || fail "an unenforceable default-bounds run refused instead of disclosing"$'\n'"$out"
-  assert_contains "$out" "linting unbounded" "the unenforceable run did not disclose unbounded lint"
-  assert_contains "$out" "can exhaust memory and be killed" \
-    "the unbounded disclosure did not warn that a kill is possible"
-  [ "$(cat "$stub_log")" = "$fixture" ] || fail "the disclosed unbounded run never linted the root"
-  assert_grep $'meta\tbounds_enforced\t0' "$tmp/unenforceable.roots.tsv" \
-    "the unenforceable run did not record unbounded lint"
-  assert_grep $'meta\tbounds_request\tdefault' "$tmp/unenforceable.roots.tsv" \
-    "the unenforceable run did not record the default posture"
-
-  # The one explicit opt-out for unbounded local lint.
-  rc=0
-  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
-    "$LINT" --telemetry "$tmp/opt-out.tsv" "$fixture" 2>&1) || rc=$?
-  [ "$rc" -eq 0 ] || fail "the documented bounds opt-out failed"$'\n'"$out"
-  assert_contains "$out" "FM_LINT_REQUIRE_BOUNDS=0 opts out of per-root bounds" \
-    "the opt-out did not disclose the unbounded posture"
-  assert_grep $'meta\tbounds_enforced\t0' "$tmp/opt-out.roots.tsv" \
-    "the opt-out run unexpectedly enforced bounds"
-  assert_grep $'meta\tbounds_request\topt-out' "$tmp/opt-out.roots.tsv" \
-    "the opt-out run did not record its posture"
-
-  # The default on a capable host enforces the envelope and discloses it.
-  if fm_lint_bounds_supported; then
-    rc=0
-    out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS='' \
-      "$LINT" --telemetry "$tmp/default.tsv" "$fixture" 2>&1) || rc=$?
-    [ "$rc" -eq 0 ] || fail "the default bounded posture failed on a capable host"$'\n'"$out"
-    assert_contains "$out" "per-root bounds enforced (default)" \
-      "the default posture did not disclose the enforced bounds"
-    assert_grep $'meta\tbounds_enforced\t1' "$tmp/default.roots.tsv" \
-      "the default posture did not enforce bounds on a capable host"
-    assert_grep $'meta\tbounds_request\tdefault' "$tmp/default.roots.tsv" \
-      "the default posture was not recorded as the default"
-  fi
-
-  # An unrecognized bounds request is an actionable error, never a silent
-  # posture guess.
-  rc=0
-  out=$(PATH="$fakebin:$PATH" FM_LINT_REQUIRE_BOUNDS=maybe "$LINT" "$fixture" 2>&1) || rc=$?
-  [ "$rc" -eq 2 ] || fail "an unrecognized bounds request exited $rc, expected 2"$'\n'"$out"
-  assert_contains "$out" "FM_LINT_REQUIRE_BOUNDS must be 1" \
-    "the refusal did not name the accepted bounds values"
-  pass "per-root bounds are the default where enforceable, with one disclosed opt-out"
-}
-
 test_memory_failure_retries_without_external_sources() {
   local tmp fakebin fixture out rc log rss_kib require_bounds=0 mode
   local -a modes=(0)
@@ -2558,8 +2493,6 @@ test_roots_sidecar_records_per_root_lifecycle() {
     || fail "the sidecar is missing its format header"
   grep -q $'^meta\tbounds_enforced\t0$' "$roots_log" \
     || fail "the sidecar did not record the unenforced bounds state"
-  grep -q $'^meta\tbounds_request\topt-out$' "$roots_log" \
-    || fail "the sidecar did not record the explicit bounds opt-out"
   grep -q $'^meta\ttiming_mechanism\tnone$' "$roots_log" \
     || fail "the sidecar did not record the timing mechanism"
   grep -q $'^meta\troot_deadline_seconds\tunbounded$' "$roots_log" \
@@ -2676,7 +2609,6 @@ test_findings_do_not_mask_a_root_without_a_verdict
 test_never_begun_root_never_records_a_clean_sweep
 test_cut_off_summary_counts_every_unchecked_root
 test_unfinished_root_never_records_a_clean_sweep
-test_bounds_are_default_and_have_one_opt_out
 test_memory_failure_retries_without_external_sources
 test_memory_fallback_spends_only_the_remaining_root_deadline
 test_memory_evidence_outranks_findings_and_signal_reasons
