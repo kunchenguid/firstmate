@@ -206,7 +206,9 @@
 #   Prints the full ordered digest to stdout and always exits 0: this is a
 #   reporting command, not a gate. A lock refusal is reported as a loud
 #   banner inline, never a silent failure or a non-zero exit that would make
-#   an agent skip the rest of the digest.
+#   an agent skip the rest of the digest. The LOCK section names the home.
+#   With FM_HOME unset in a linked worktree, session start prints that path,
+#   says it is not an operational home, changes nothing, and exits 0.
 #
 #   --reemit  This process ALREADY took the helm at its own startup and has
 #             only lost its context (a /clear or a compaction). Skip the
@@ -246,6 +248,8 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_HOME_SET=0
+[ -n "${FM_HOME:-}" ] && FM_HOME_SET=1
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -297,6 +301,20 @@ stage() {  # <stage-name>: breadcrumb for the parent's truncation banner
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
+
+# A linked worktree is not an operational home. Refuse before the bounded
+# re-exec and before wake-lib creates state/, so a forgotten FM_HOME cannot
+# publish a helm in the task copy. Exit 0: this command is a report, and
+# the banner is the report.
+if [ "$FM_HOME_SET" -eq 0 ] && [ -z "${FM_STATE_OVERRIDE:-}" ] \
+  && fm_session_lock_implicit_worktree "${FM_ROOT_OVERRIDE:-$FM_ROOT}"; then
+  printf 'home: %s\n' "${FM_ROOT_OVERRIDE:-$FM_ROOT}"
+  printf 'FM_HOME is unset, so session start would use that directory.\n'
+  printf 'It is a linked worktree and not an operational home.\n'
+  printf 'Set FM_HOME to the home this session serves and run session start again.\n'
+  printf 'Nothing was changed.\n'
+  exit 0
+fi
 
 if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
   SESSION_START_BUDGET=${FM_SESSION_START_TIMEOUT:-120}
@@ -712,6 +730,7 @@ fi
 # --- 1. lock -----------------------------------------------------------
 stage lock
 subsection "LOCK"
+printf 'home: %s\n' "$FM_HOME"
 LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
 LOCK_RC=$?
 printf '%s\n' "$LOCK_OUT"

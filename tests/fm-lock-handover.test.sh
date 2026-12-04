@@ -229,6 +229,7 @@ test_named_hand_and_refusals() {
 EOF
   assert_rc 0 "holder acquire"
   assert_out "lock acquired: harness pid $a"
+  assert_out "home: $home"
   [ "$(lock_text "$home")" = "$a" ] || fail "holder is not the lock pid"
   before=$(lock_text "$home")
 
@@ -303,6 +304,7 @@ EOF
   session_finish "$home" acting
   assert_rc 0 "attend after the hand"
   assert_out "helm is yours (pid $b)"
+  assert_out "home: $home"
 
   session_exec "$home" holder <<EOF
 "$LOCKBIN"
@@ -404,6 +406,7 @@ EOF
 EOF
   assert_rc 0 "park"
   assert_out "parked:"
+  assert_out "home: $home"
   [ "$(lock_text "$home")" = "$a" ] || fail "park changed the lock pid"
   [ -f "$home/state/.lock-yield" ] || fail "park did not publish a yield"
   session_exec "$home" holder <<EOF
@@ -535,9 +538,95 @@ EOF
   pass "a dead successor is reclaimed by the ordinary stale path"
 }
 
+# --- an implicit linked worktree is not a home ------------------------------
+
+test_implicit_worktree_names_and_refuses() {
+  local repo wt out rc
+  repo=$TMP_ROOT/implicit-repo
+  wt=$TMP_ROOT/implicit-wt
+  fm_git_worktree "$repo" "$wt" fm/implicit-home
+  out=$(env -u FM_HOME -u FM_STATE_OVERRIDE FM_ROOT_OVERRIDE="$wt" "$LOCKBIN" attend acting 2>&1)
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "implicit attend exited $rc: $out"
+  case "$out" in
+    *"FM_HOME is unset"*"$wt"*) ;;
+    *) fail "implicit attend did not name the worktree: $out" ;;
+  esac
+  [ ! -d "$wt/state" ] || fail "implicit attend created $wt/state"
+  out=$(env -u FM_HOME -u FM_STATE_OVERRIDE FM_ROOT_OVERRIDE="$wt" "$ROOT/bin/fm-session-start.sh" 2>&1)
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "implicit session start exited $rc: $out"
+  case "$out" in
+    *"home: $wt"*) ;;
+    *) fail "implicit session start did not name the home: $out" ;;
+  esac
+  case "$out" in
+    *"not an operational home"*) ;;
+    *) fail "implicit session start did not refuse the worktree: $out" ;;
+  esac
+  [ ! -d "$wt/state" ] || fail "implicit session start created $wt/state"
+  printf 'sm-implicit\n' > "$wt/.fm-secondmate-home"
+  out=$(env -u FM_HOME -u FM_STATE_OVERRIDE FM_ROOT_OVERRIDE="$wt" "$LOCKBIN" status 2>&1)
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "secondmate status exited $rc: $out"
+  case "$out" in
+    *"not an operational home"*) fail "a secondmate home was refused: $out" ;;
+  esac
+  case "$out" in
+    *"home: $wt"*) ;;
+    *) fail "secondmate status did not name the home: $out" ;;
+  esac
+  pass "an implicit linked worktree is refused and a secondmate home is named"
+}
+
+# --- a session that does not hold the helm is not told to repair ------------
+
+test_readonly_turnend_stays_quiet() {
+  local fixture pid fakebin out status
+  fixture=$TMP_ROOT/guard-primary
+  fakebin=$fixture/fakebin
+  mkdir -p "$fixture/state" "$fixture/bin" "$fakebin"
+  git -C "$fixture" init -q -b main
+  git -C "$fixture" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -q --allow-empty -m init
+  : > "$fixture/AGENTS.md"
+  : > "$fixture/state/task1.meta"
+  out=$(printf '%s' '{"stop_hook_active":false}' | env -u FM_TASK_ID -u FM_STATE_OVERRIDE \
+    -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
+    FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" \
+    bash "$ROOT/bin/fm-turnend-guard.sh" 2>&1)
+  status=$?
+  [ "$status" -eq 2 ] || fail "holder guard exited $status: $out"
+  case "$out" in
+    *"TURN WOULD END BLIND"*) ;;
+    *) fail "holder guard did not ask for repair: $out" ;;
+  esac
+  sleep 300 &
+  pid=$!
+  printf '%s\n' "$pid" >> "$TMP_ROOT/live-pids"
+  : > "$fixture/state/harness-$pid"
+  printf '%s\n' "$pid" > "$fixture/state/.lock"
+  install_ps "$fakebin"
+  out=$(printf '%s' '{"stop_hook_active":false}' | env -u FM_TASK_ID -u FM_STATE_OVERRIDE \
+    -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
+    FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" FM_FAKE_LOCK_STATE="$fixture/state" \
+    PATH="$fakebin:$BASE_PATH" \
+    bash "$ROOT/bin/fm-turnend-guard.sh" 2>&1)
+  status=$?
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [ "$status" -eq 0 ] || fail "read-only guard exited $status: $out"
+  case "$out" in
+    *"TURN WOULD END BLIND"*) fail "read-only guard urged repair: $out" ;;
+  esac
+  [ -z "$out" ] || fail "read-only guard was not quiet: $out"
+  pass "a session that does not hold the helm is not told to repair supervision"
+}
+
 fm_test_run \
   test_usage_does_not_acquire \
   test_named_hand_and_refusals \
   test_abort_after_stop_leaves_holder \
   test_park_takeover_and_single_winner \
-  test_dead_successor_is_reclaimed
+  test_dead_successor_is_reclaimed \
+  test_implicit_worktree_names_and_refuses \
+  test_readonly_turnend_stays_quiet

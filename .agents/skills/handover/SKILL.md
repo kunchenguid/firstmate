@@ -14,16 +14,32 @@ metadata:
 `/handover` moves the one helm of this home between two live sessions without closing either one.
 `bin/fm-lock.sh` owns the single-holder rule, the refusal text, and what an interruption leaves behind.
 Read that script's header rather than restating it.
-Run the `bin/fm-lock.sh` that belongs to the code this session is running, with `FM_HOME` set to this home when the shell would otherwise pick a different one.
+
+Always pass this session's operational home. If `FM_HOME` is unset, stop and say so.
+Do not run the command. The directory that contains the script is not a home.
+
+Run the `bin/fm-lock.sh` and `bin/fm-session-start.sh` that belong to the code this session is running, every time with `FM_HOME` set:
+
+```
+FM_HOME="$FM_HOME" bin/fm-lock.sh attend NAME
+FM_HOME="$FM_HOME" bin/fm-lock.sh handover --to NAME
+FM_HOME="$FM_HOME" bin/fm-lock.sh handover --park
+FM_HOME="$FM_HOME" bin/fm-session-start.sh
+```
+
+The command prints `home: <path>` before the result.
+That path is the home the words apply to.
+If it is not this session's operational home, stop.
+Do not treat a helm message for another path as this home's helm.
 
 ## Forms
 
 - `/handover --park` when this session holds the helm and the next session start should take it.
-  Run `bin/fm-lock.sh handover --park`.
+  Run `FM_HOME="$FM_HOME" bin/fm-lock.sh handover --park`.
 - `/handover --to NAME` when this session holds the helm and NAME is already waiting.
-  Run `bin/fm-lock.sh handover --to NAME`.
+  Run `FM_HOME="$FM_HOME" bin/fm-lock.sh handover --to NAME`.
 - `/handover attend NAME` when this session does not hold the helm and is the one that should receive it.
-  Run `bin/fm-lock.sh attend NAME` and wait until it returns.
+  Run `FM_HOME="$FM_HOME" bin/fm-lock.sh attend NAME` and wait until it returns.
 - `/handover` with no form tells the captain those three forms and changes nothing.
 
 NAME is the waiting session's name, such as `acting` or `primary`.
@@ -34,9 +50,11 @@ The holding session hands over second.
 
 On `parked:` or `handed helm to`, do not arm supervision again.
 Stay open and read-only under the session-start lock rule.
+The turn-end guard of a session that does not hold the helm stays quiet.
+Do not repair supervision from that session.
 Tell the captain which session now takes the helm, and that a waiting session runs `bin/fm-session-start.sh` once its attend command says the helm is its, or once a park has released it.
 
-On `helm is yours`, `helm is parked`, or `helm is free`, run `bin/fm-session-start.sh` once, then resume ordinary supervision.
+On `helm is yours`, `helm is parked`, or `helm is free`, run `FM_HOME="$FM_HOME" bin/fm-session-start.sh` once, then resume ordinary supervision.
 Do not run that start before the attend command says so.
 
 A non-zero exit leaves the helm where it was.

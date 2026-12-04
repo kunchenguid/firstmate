@@ -84,6 +84,8 @@ If the session lock cannot be acquired and verified, report its exact diagnostic
 A lock-refused session must not spawn, steer, merge, drain the wake queue, repair supervision, repair a checkout, or perform any other fleet mutation.
 The holder hands that helm to one named waiting session, or parks so the next session start takes it, with `bin/fm-lock.sh handover`.
 A waiting session registers with `bin/fm-lock.sh attend <name>` and runs `bin/fm-session-start.sh` once that command reports the helm is its, or once a park has released it.
+Those commands name the home they act on.
+A linked worktree is not that home unless `FM_HOME` is set.
 The session that gave the helm up stays open and remains read-only under the rule above.
 The `bin/fm-lock.sh` header owns the single-holder refusal and interruption rules.
 Invoke the `/handover` skill when the captain says `/handover`.

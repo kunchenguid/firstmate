@@ -36,6 +36,20 @@ unset _FM_SESSION_LOCK_LIB_DIR
 # omp's own daemon workers share that name and are excluded by fm_omp_daemon_worker below.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$'
 
+# True when directory $1 must not be used as an implicit operational home.
+# A linked git worktree is a task copy, not a home, unless it is a secondmate
+# home (a regular .fm-secondmate-home marker). A plain checkout, a secondmate
+# home, or a directory git cannot describe is not this case.
+fm_session_lock_implicit_worktree() {  # <dir>
+  local dir=$1 git_dir git_common marker
+  git_dir=$(git -C "$dir" rev-parse --path-format=absolute --git-dir 2>/dev/null) || return 1
+  git_common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  [ "$git_dir" != "$git_common" ] || return 1
+  marker=$dir/.fm-secondmate-home
+  [ -f "$marker" ] && [ ! -L "$marker" ] && return 1
+  return 0
+}
+
 # True when full argument string $1 is one of omp's daemon worker processes
 # (`omp __omp_worker_daemon_broker`, `omp __omp_worker_mnemopi_embed`, ...):
 # its first argument after the executable is an `__omp_worker_*` subcommand.

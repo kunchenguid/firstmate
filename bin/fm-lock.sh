@@ -88,9 +88,17 @@
 # NAME is 1 to 64 characters: a letter or digit, then letters, digits, dots,
 # underscores, or dashes.
 # The /handover skill is the session-facing procedure for these commands.
+#
+# Every operational result prints `home: <path>` for the home it acts on.
+# That path is FM_HOME when set, otherwise this script's checkout. A linked
+# worktree is not an operational home: with FM_HOME and FM_STATE_OVERRIDE
+# both unset the command refuses and creates nothing. A secondmate home
+# marked with .fm-secondmate-home remains an operational home.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_HOME_SET=0
+[ -n "${FM_HOME:-}" ] && FM_HOME_SET=1
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -98,10 +106,21 @@ LOCK="$STATE/.lock"
 LOCK_SESSION="$STATE/.lock-session"
 YIELD="$STATE/.lock-yield"
 ATTEND_DIR="$STATE/.lock-attend"
-mkdir -p "$STATE" 2>/dev/null || {
-  echo "error: cannot create session-lock state directory $STATE; operate read-only until resolved" >&2
-  exit 1
-}
+
+# Usage exits before any home is created. A linked worktree is refused below,
+# still before the state directory exists.
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u$/p' "$0" | sed 's/^# \{0,1\}//; $d'
+    exit 0
+    ;;
+  ''|status|attend|handover) ;;
+  *)
+    echo "error: unknown fm-lock argument: $1" >&2
+    echo "usage: fm-lock.sh [status | attend NAME | handover --to NAME | handover --park]" >&2
+    exit 2
+    ;;
+esac
 
 # Harness identity (FM_HARNESS_RE, ancestry walk, holder liveness, trusted
 # session id, anchor pid) is owned by the shared session-lock lib so the Claude
@@ -109,7 +128,22 @@ mkdir -p "$STATE" 2>/dev/null || {
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 
+if [ "$FM_HOME_SET" -eq 0 ] && [ -z "${FM_STATE_OVERRIDE:-}" ] \
+  && fm_session_lock_implicit_worktree "${FM_ROOT_OVERRIDE:-$FM_ROOT}"; then
+  echo "error: FM_HOME is unset, so this command would use ${FM_ROOT_OVERRIDE:-$FM_ROOT}, which is a linked worktree and not an operational home. Set FM_HOME to the home this session serves." >&2
+  exit 1
+fi
+mkdir -p "$STATE" 2>/dev/null || {
+  echo "error: cannot create session-lock state directory $STATE; operate read-only until resolved" >&2
+  exit 1
+}
+
+note_home() {
+  printf 'home: %s\n' "$FM_HOME"
+}
+
 if [ "${1:-}" = "status" ]; then
+  note_home
   fm_session_lock_inspect "$STATE"
   case "$FM_LOCK_INSPECT_STATE" in
     free) echo "lock: free" ;;
@@ -167,6 +201,7 @@ case "${1:-}" in
 esac
 
 me=$(fm_session_lock_anchor_pid) || {
+  note_home
   if fm_win_boundary_applies; then
     # Here the parent link does not reach the harness at all, so "not in the
     # ancestry" would describe the wrong problem and send the reader hunting a
@@ -179,6 +214,7 @@ me=$(fm_session_lock_anchor_pid) || {
   fi
   exit 1
 }
+note_home
 probe=$(mktemp "$STATE/.lock-write.XXXXXX" 2>/dev/null) || {
   echo "error: cannot write session lock; operate read-only until resolved" >&2
   exit 1
