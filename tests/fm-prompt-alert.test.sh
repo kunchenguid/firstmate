@@ -4,6 +4,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/rex-fake-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/rex-fake-fixture.sh"
 
 HOOK="$ROOT/bin/fm-prompt-alert.sh"
 TMP_ROOT=$(fm_test_tmproot fm-prompt-alert)
@@ -193,6 +195,28 @@ test_alert_title_names_the_permission_prompt() {
   pass "the alert title names the permission prompt, not an away-mode wedge"
 }
 
+test_rex_markers_alert_the_primary_pane() {
+  local rex="$TMP_ROOT/rex" bid=block:00000003-0000-7000-8000-000000000003 rc=0
+  prepare_case rex
+  : > "$CASE_CONFIG/primary-prompt-alert"
+  make_rex_fake "$rex"
+  FM_REX_FAKE_DIR="$rex/fake" "$rex/bin/rex" new primary --window main >/dev/null
+  printf '{"foreground":{"pid":4242,"name":"claude"}}\n' > "$rex/fake/process/${bid#block:}.json"
+  mkdir -p "$rex/dev"
+  printf '#!/bin/sh\necho ttys999\n' > "$rex/bin/ps"
+  chmod +x "$rex/bin/ps"
+  : > "$rex/dev/ttys999"
+  payload | (unset TMUX_PANE HERDR_ENV REX_SESSION FM_SUPERVISOR_BACKEND FM_SUPERVISOR_TARGET
+    invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" \
+    TERM_PROGRAM=rex REX_BLOCK="$bid" REX_BIN_DIR="$rex/bin" FM_REX_FAKE_DIR="$rex/fake" \
+    FM_BACKEND_REX_DEV_DIR="$rex/dev" PATH="$rex/bin:$PATH" \
+    FM_WEDGE_ALARM_EXEC= FM_WEDGE_ALARM_CHANNEL=rex) || rc=$?
+  [ "$rc" -eq 0 ] || fail "rex alert must exit 0, got $rc: $(cat "$ERR")"
+  grep -qF $'\033]777;notify;firstmate: primary permission prompt;Claude primary is waiting on a permission prompt\a' \
+    "$rex/dev/ttys999" || fail "Rex markers sent no alert to the primary pane: $(cat "$CASE_STATE/.supervise-daemon.log" 2>/dev/null)"
+  pass "Rex markers alone send the alert to the primary's Rex pane"
+}
+
 test_tracked_notification_hook_is_primary_only() {
   local project="$TMP_ROOT/tracked" ran="$TMP_ROOT/tracked/ran" command guard rc
   mkdir -p "$project/bin"
@@ -224,4 +248,5 @@ fm_test_run \
   test_concurrent_deliveries_of_a_later_prompt_alert_once \
   test_other_callers_stay_silent \
   test_alert_title_names_the_permission_prompt \
+  test_rex_markers_alert_the_primary_pane \
   test_tracked_notification_hook_is_primary_only

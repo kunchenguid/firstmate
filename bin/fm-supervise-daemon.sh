@@ -2336,6 +2336,8 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
     STATE="$(_state_root)"
     mkdir -p "$STATE"
     LOG="$STATE/.supervise-daemon.log"
+    FM_SUPERVISOR_BACKEND=$(discover_supervisor_backend) || true
+    FM_SUPERVISOR_TARGET=$(discover_supervisor_target) || true
     wedge_alarm_notify "$summary" "$marker" "firstmate: primary permission prompt"
     exit 0
   fi
