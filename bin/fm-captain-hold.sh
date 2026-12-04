@@ -51,6 +51,8 @@
 # a UTC `Captain hold set:` timestamp in the task body: repeating an active
 # hold preserves the existing timestamp, while re-holding released work starts
 # a new lifecycle. A task already closed is refused rather than reopened.
+# Once held, the task's recorded merge word (state/<task-id>.merge-word,
+# bin/fm-merge-word.sh) is removed, so a new hold always ends that word.
 # `--origin` also records the origin on a `Captain hold origin:` body line, which
 # `complete` and `verify` check. The reason may hold parentheses and line breaks:
 # tasks-axi refuses them, so `hold` escapes them where it writes the reason and
@@ -1267,6 +1269,9 @@ command_hold() {
     restore_hold_body "$id" "$original_body" || true
     fail "could not hold task $id for the captain"
   fi
+  # A new hold ends any merge word recorded for this task
+  # (bin/fm-merge-word.sh), even if it is released before the watch looks.
+  rm -f -- "$STATE/$id.merge-word"
   task_show "$id" || fail "task $id disappeared while holding it"
   show=$TASK_SHOW_OUTPUT
   hold_kind=$(show_field_value "$show" hold_kind)

@@ -11,6 +11,9 @@
 # default output stays the same two words for every project, bound or not.
 # With --pr it prints one word: the project's registered PR-text posture,
 # auto|manual, "auto" when the project registers none.
+# With --low-risk it prints one word: the project's opted-in low-risk merge
+# classes as a comma-separated list in registry order, or "none" when the
+# project registers none, is unregistered, or the registry is absent.
 #
 # MECHANICAL CONSUMERS ONLY. This answers "what posture did the captain register
 # for this project", never "how does this task ship". A task's delivery mode,
@@ -34,9 +37,10 @@
 #   - <name> [<mode> forge=forgejo] - <desc> (added <date>)          -> <mode> <yolo>, --forge forgejo
 #   - <name> [direct-PR forge=external] - <desc> (added <date>)      -> direct-PR off, --forge external
 #   - <name> [no-mistakes pr=manual] - <desc> (added <date>)         -> no-mistakes off, --pr manual
+#   - <name> [no-mistakes low-risk=docs-only,test-only] - <desc> ...  -> no-mistakes off, --low-risk docs-only,test-only
 #   <name> may contain spaces; it ends at the literal " [" or " - " that follows it.
-#   Bracket tokens are order-independent: +yolo, branch=<prefix>, forge=<value>, and
-#   pr=<value> are recognized by their own shape wherever they appear, and whichever token is
+#   Bracket tokens are order-independent: +yolo, branch=<prefix>, forge=<value>,
+#   pr=<value>, and low-risk=<classes> are recognized by their own shape wherever they appear, and whichever token is
 #   left over is the mode. <prefix> must not contain a space; an empty override
 #   ("branch=") resolves to "" for a bare "<task-id>" ship branch instead of the
 #   legacy "fm/<task-id>".
@@ -99,6 +103,18 @@
 #   nothing on stdout, exit status 3, the token named. --branch-prefix and
 #   --forge do not make these checks.
 #
+# low-risk (orthogonal to yolo, and narrower) = a second standing merge
+#   relaxation: a green GitHub pull request whose entire diff falls inside one
+#   opted-in class may be merged without a fresh merge word, through
+#   bin/fm-pr-merge.sh --low-risk, which owns the conservative classification
+#   (bin/fm-low-risk-lib.sh) and records each such merge under the merge
+#   authority low-risk:<class> for after-the-fact review. The classes are
+#   test-only, check-only (lint and guard configuration), and docs-only, named
+#   comma-separated without spaces. Absent means no low-risk class, today's
+#   behavior. An empty value, an unknown class, or a repeated class is REFUSED in
+#   the --low-risk output form: nothing on stdout, exit status 3, the token
+#   named. The default output form never reads it.
+#
 # A registered `forge=gerrit` project reports yolo=off with an explicit stderr
 # refusal, on the captain's decision of 2026-09-15: a Gerrit Code-Review+2 is a
 # positive attributed claim that a named human approved, read by colleagues and
@@ -113,8 +129,8 @@
 # An unknown/missing project or unknown mode falls back to "no-mistakes off" (or
 # "fm/" under --branch-prefix) and warns to stderr, so a typo never silently
 # drops the gate. Other annotation tokens are ignored, as they always were, keyed
-# ones included: a `<key>=<value>` token whose key is none of `forge`, `branch`, and
-# `pr` resolves as it did before the forge existed, and in the mode slot it
+# ones included: a `<key>=<value>` token whose key is none of `forge`, `branch`,
+# `pr`, and `low-risk` resolves as it did before the forge existed, and in the mode slot it
 # is read as an unknown mode. A key one or two edits from `forge` (such as
 # `forg=` or `Forge=`) is still ignored, with one stderr warning naming the token
 # and the forge=gerrit, forge=forgejo, and forge=external spellings. The one
@@ -128,7 +144,7 @@
 # to the forge binding, so it prints even when the forge token is malformed;
 # every path that reads the forge binding (default, --forge, and spawn's
 # forge-agreement check) still refuses.
-# Usage: fm-project-mode.sh [--raw|--branch-prefix|--forge|--pr] <project-name>
+# Usage: fm-project-mode.sh [--raw|--branch-prefix|--forge|--pr|--low-risk] <project-name>
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -140,28 +156,32 @@ RAW=0
 BRANCH_PREFIX_QUERY=0
 WANT_FORGE=0
 WANT_PR=0
+WANT_LOW_RISK=0
 case "${1:-}" in
   --raw) RAW=1; shift ;;
   --branch-prefix) BRANCH_PREFIX_QUERY=1; shift ;;
   --forge) WANT_FORGE=1; shift ;;
   --pr) WANT_PR=1; shift ;;
+  --low-risk) WANT_LOW_RISK=1; shift ;;
 esac
-NAME=${1:?usage: fm-project-mode.sh [--raw|--branch-prefix|--forge|--pr] <project-name>}
+NAME=${1:?usage: fm-project-mode.sh [--raw|--branch-prefix|--forge|--pr|--low-risk] <project-name>}
 
 if [ ! -f "$REG" ]; then
   echo "warn: no registry at $REG; defaulting $NAME to no-mistakes off" >&2
   if [ "$BRANCH_PREFIX_QUERY" -eq 1 ]; then
     echo "fm/"
   elif [ "$WANT_FORGE" -eq 1 ]; then echo none
+  elif [ "$WANT_LOW_RISK" -eq 1 ]; then echo none
   elif [ "$WANT_PR" -eq 1 ]; then echo auto; else echo "no-mistakes off"; fi
   exit 0
 fi
 
 # awk emits one "near <token>" line per keyed token whose key is a near miss of
-# `forge`, then "posture <mode> <yolo> <forge> <pr> <branch-prefix>" (branch-prefix
+# `forge`, then "posture <mode> <yolo> <forge> <pr> <low-risk> <branch-prefix>" (branch-prefix
 # is the raw prefix, defaulting to "fm/"; forge is `none` or the whole
 # `forge=<value>` token and pr is `auto` or the whole `pr=<value>` token, so an
-# empty value survives the split), or nothing if the project is
+# empty value survives the split; low-risk is `none` or the whole
+# `low-risk=<classes>` token likewise), or nothing if the project is
 # absent. Every other token beside the mode is ignored, exactly as before either
 # annotation existed.
 parsed=$(awk -v n="$NAME" '
@@ -188,7 +208,7 @@ parsed=$(awk -v n="$NAME" '
     if (substr($0, 1, plen) != prefix) next
     after = substr($0, plen + 1);
     if (after != "" && substr(after, 1, 2) != " [" && substr(after, 1, 3) != " - ") next
-    mode="no-mistakes"; yolo="off"; branch="fm/"; forge="none"; pr="auto";
+    mode="no-mistakes"; yolo="off"; branch="fm/"; forge="none"; pr="auto"; lowrisk="none";
     if (substr(after, 1, 2) == " [") {
       s="";
       nk = split(after, rest, " ");
@@ -205,6 +225,7 @@ parsed=$(awk -v n="$NAME" '
         if (a[j] ~ /^branch=/) { branch = substr(a[j], 8); continue }
         if (a[j] ~ /^forge=/) { forge = a[j]; continue }
         if (a[j] ~ /^pr=/) { pr = a[j]; continue }
+        if (a[j] ~ /^low-risk=/) { lowrisk = a[j]; continue }
         if (a[j] ~ /^[^=]+=/) {
           key = substr(a[j], 1, index(a[j], "=") - 1);
           e = dist(key, "forge");
@@ -217,7 +238,7 @@ parsed=$(awk -v n="$NAME" '
     }
     # branch is printed LAST: an empty branch= override must survive as an
     # empty final field, which only holds when nothing follows it.
-    print "posture", mode, yolo, forge, pr, branch; exit
+    print "posture", mode, yolo, forge, pr, lowrisk, branch; exit
   }
 ' "$REG")
 
@@ -226,6 +247,7 @@ if [ -z "$parsed" ]; then
   if [ "$BRANCH_PREFIX_QUERY" -eq 1 ]; then
     echo "fm/"
   elif [ "$WANT_FORGE" -eq 1 ]; then echo none
+  elif [ "$WANT_LOW_RISK" -eq 1 ]; then echo none
   elif [ "$WANT_PR" -eq 1 ]; then echo auto; else echo "no-mistakes off"; fi
   exit 0
 fi
@@ -239,8 +261,8 @@ while IFS=' ' read -r kind rest; do
 done <<EOF
 $parsed
 EOF
-while IFS=' ' read -r m y f p b; do
-  mode=$m; yolo=$y; rest_forge=$f; rest_pr=$p; branch=$b
+while IFS=' ' read -r m y f p l b; do
+  mode=$m; yolo=$y; rest_forge=$f; rest_pr=$p; rest_low_risk=$l; branch=$b
 done <<EOF
 $posture
 EOF
@@ -253,6 +275,36 @@ esac
 case "$yolo" in on|off) ;; *) yolo=off ;; esac
 if [ "$BRANCH_PREFIX_QUERY" -eq 1 ]; then
   echo "$branch"
+  exit 0
+fi
+if [ "$WANT_LOW_RISK" -eq 1 ]; then
+  low_risk=${rest_low_risk:-none}
+  if [ "$low_risk" != none ]; then
+    classes=${low_risk#low-risk=}
+    seen=,
+    [ -n "$classes" ] || {
+      echo "refused: empty low-risk binding \"low-risk=\" registered for $NAME in $REG; name one or more of test-only, check-only, and docs-only, comma-separated, or drop the token; correct the registry entry" >&2
+      exit 3
+    }
+    IFS=, read -r -a class_list <<< "$classes"
+    case "$classes" in ,*|*,|*,,*) class_list+=('') ;; esac
+    for class in "${class_list[@]}"; do
+      case "$class" in
+        test-only|check-only|docs-only) ;;
+        *)
+          echo "refused: unknown low-risk class \"$class\" in \"$low_risk\" registered for $NAME in $REG; the accepted classes are test-only, check-only, and docs-only; correct the registry entry" >&2
+          exit 3 ;;
+      esac
+      case "$seen" in
+        *",$class,"*)
+          echo "refused: low-risk class \"$class\" is named more than once in \"$low_risk\" registered for $NAME in $REG; correct the registry entry" >&2
+          exit 3 ;;
+      esac
+      seen="$seen$class,"
+    done
+    low_risk=$classes
+  fi
+  echo "$low_risk"
   exit 0
 fi
 

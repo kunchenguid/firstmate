@@ -313,6 +313,18 @@ case "${1:-} ${2:-}" in
         printf '{"message":"Updating pull request branch."}\n'
         exit 0
         ;;
+      *" repos/"*"/pulls/"*"/files"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-files.json"
+        exit $?
+        ;;
+      *" repos/"*"/pulls/"*" --jq .head.sha "*)
+        cat "$FM_TEST_GH_HEAD"
+        exit $?
+        ;;
+      *" repos/"*"/pulls/"*" --jq .changed_files "*)
+        jq 'length' "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-files.json"
+        exit $?
+        ;;
       *" repos/"*"/commits/"*"/check-runs"*)
         case "$*" in
           *"/commits/$(cat "$FM_TEST_GH_HEAD")/check-runs"*) ;;
@@ -4392,6 +4404,70 @@ test_allow_red_still_waives_only_the_current_failure() {
   pass "fm-pr-merge keeps --allow-red scoped to its named check beside a superseded failure"
 }
 
+# --allow-red repeats once per check: two red checks both named merge, each
+# waiver is recorded in the task metadata, a waiver naming a check that is not
+# red at the head refuses.
+test_allow_red_repeats_once_per_red_check() {
+  local case_dir rc head
+  head=0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c
+  case_dir=$(make_case github-allow-red-two)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run e2e COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/97 \
+    --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "allow-red-two: one waiver must not cover a second red check"
+  assert_grep "check 'e2e' is not green" "$case_dir/stderr" \
+    "allow-red-two: the unwaived second red check was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "allow-red-two: gh pr merge ran with an unwaived red check"
+
+  case_dir=$(make_case github-allow-red-both)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run e2e COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/98 \
+    --allow-red lint --allow-red e2e > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "allow-red-both: two named waivers should merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 98 example/repo --squash
+  assert_grep 'red checks waived by --allow-red' "$case_dir/stderr" \
+    "allow-red-both: the waived checks were not named on the verified line"
+  if ! grep -qxF 'merge_waived_red=lint' "$case_dir/state/task-x1.meta" \
+    || ! grep -qxF 'merge_waived_red=e2e' "$case_dir/state/task-x1.meta"; then
+    fail "allow-red-both: each waived check must be recorded in the task metadata: $(cat "$case_dir/state/task-x1.meta")"
+  fi
+  bash -c '. "$1/bin/fm-pr-lib.sh" && fm_pr_metadata_identity_parse "$2"' _ "$ROOT" "$case_dir/state/task-x1.meta" \
+    || fail "allow-red-both: the recorded waivers must leave the PR identity readable for the merge poll"
+
+  case_dir=$(make_case github-allow-red-green-name)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:09Z)" \
+    "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/99 \
+    --allow-red lint --allow-red ci > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "allow-red-green-name: a waiver for a green check must refuse"
+  assert_grep "names check 'ci', which is not a red check" "$case_dir/stderr" \
+    "allow-red-green-name: the stale waiver was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "allow-red-green-name: gh pr merge ran with a stale waiver"
+
+  pass "fm-pr-merge accepts one --allow-red per red check, records each, and refuses a stale waiver"
+}
+
 test_allow_red_is_refused_while_away() {
   local case_dir rc head
   head=abababababababababababababababababababab
@@ -4477,13 +4553,190 @@ test_allow_red_requires_one_separate_name() {
   write_github_red_json "$case_dir" "$head" lint
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/88 \
-    --allow-red lint --allow-red unit > "$case_dir/stdout" 2> "$case_dir/stderr"
+    --allow-red lint --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  expect_code 2 "$rc" "github-allow-red-duplicate: duplicate waiver must be refused"
+  expect_code 2 "$rc" "github-allow-red-duplicate: naming one check twice must be refused"
+  assert_grep "names check 'lint' more than once" "$case_dir/stderr" \
+    "github-allow-red-duplicate: the duplicate was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-allow-red-duplicate: gh pr merge ran for duplicate waivers"
-  pass "fm-pr-merge accepts exactly one separately named red-check waiver"
+  pass "fm-pr-merge accepts only separately named, distinct red-check waivers"
+}
+
+test_low_risk_merges_only_an_opted_in_class() {
+  local case_dir rc url head
+  head=afafafafafafafafafafafafafafafafafafafaf
+  url=https://github.com/example/repo/pull/85
+
+  low_risk_case() {  # <name> <registry-token> <files-json> [<project-origin>]
+    case_dir=$(make_case "$1")
+    mkdir -p "$case_dir/wt" "$case_dir/home/data"
+    add_gh_mocks "$case_dir" "$head"
+    git init -q "$case_dir/projects/widget"
+    git -C "$case_dir/projects/widget" remote add origin "${4:-git@github.com:example/repo.git}"
+    printf '\nproject=%s\n' "$case_dir/projects/widget" >> "$case_dir/state/task-x1.meta"
+    printf -- '- widget [no-mistakes %s] - a project (added 2026-01-01)\n' "$2" > "$case_dir/home/data/projects.md"
+    printf '%s\n' "$3" > "$case_dir/github-files.json"
+  }
+
+  # A docs-only diff in a project opting in docs-only lands, tagged.
+  low_risk_case low-risk-docs low-risk=docs-only \
+    '[{"filename":"docs/guide.md","status":"modified"},{"filename":"README.md","status":"renamed","previous_filename":"OLD.md"}]'
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "low-risk-docs: a docs-only diff should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 85 example/repo --squash
+  assert_grep "merge landed: task-x1 $url low-risk:docs-only" "$case_dir/state/.wake-queue" \
+    "low-risk-docs: the merge notification did not carry the low-risk class"
+  [ "$(sed -n 6p "$case_dir/state/task-x1.merge-authority" 2>/dev/null || true)" = low-risk:docs-only ] \
+    || fail "low-risk-docs: the persisted merge authority is not low-risk:docs-only"
+
+  # One file outside the class makes the whole pull request not low-risk.
+  low_risk_case low-risk-mixed low-risk=docs-only,test-only \
+    '[{"filename":"docs/guide.md","status":"modified"},{"filename":"tests/a.test.sh","status":"added"}]'
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-mixed: a diff spanning two classes must be refused"
+  assert_grep 'not entirely inside an opted-in low-risk class' "$case_dir/stderr" "low-risk-mixed: refusal not explained"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-mixed: gh pr merge ran"
+
+  # Agent-instruction prose is never docs-only.
+  low_risk_case low-risk-agents low-risk=docs-only '[{"filename":"AGENTS.md","status":"modified"}]'
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-agents: an AGENTS.md change must not be docs-only"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-agents: gh pr merge ran"
+
+  # A class the project did not opt into is refused.
+  low_risk_case low-risk-not-opted low-risk=docs-only '[{"filename":"tests/a.test.sh","status":"modified"}]'
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-not-opted: a test-only diff must not ride a docs-only opt-in"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-not-opted: gh pr merge ran"
+
+  # No registered class keeps today's behavior: no standing low-risk merge.
+  low_risk_case low-risk-absent '' '[{"filename":"docs/guide.md","status":"modified"}]'
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-absent: a project with no class must refuse"
+  assert_grep 'opts in no low-risk class' "$case_dir/stderr" "low-risk-absent: refusal not explained"
+
+  # A red pull request is never low-risk, whatever its files.
+  low_risk_case low-risk-red low-risk=docs-only '[{"filename":"docs/guide.md","status":"modified"}]'
+  write_github_red_json "$case_dir" "$head" lint
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "low-risk-red: a red docs-only pull request merged"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-red: gh pr merge ran"
+
+  # The standing word never stacks with a waiver.
+  low_risk_case low-risk-waiver low-risk=docs-only '[{"filename":"docs/guide.md","status":"modified"}]'
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --low-risk --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "low-risk-waiver: --low-risk with --allow-red must be refused"
+  # Oracle: a project's standing word covers only its own repository, so a
+  # pull request in another repository never rides it, whatever its files.
+  low_risk_case low-risk-other-repo low-risk=docs-only '[{"filename":"docs/guide.md","status":"modified"}]' \
+    https://github.com/example/other.git
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --low-risk \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "low-risk-other-repo: a pull request outside the project's repository must be refused"
+  assert_grep "not in the repository of task task-x1's project widget" "$case_dir/stderr" \
+    "low-risk-other-repo: refusal not explained"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "low-risk-other-repo: gh pr merge ran"
+  pass "fm-pr-merge --low-risk merges only a green diff wholly inside one opted-in class and tags it"
+}
+
+test_merge_word_lands_only_the_approved_head() {
+  local case_dir rc url head other
+  head=adadadadadadadadadadadadadadadadadadadad
+  other=aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae
+  url=https://github.com/example/repo/pull/84
+
+  # A recorded word whose approved head is the verified head lands under
+  # merge-word authority, tags the merge notification, and is spent.
+  case_dir=$(make_case merge-word-lands)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  printf 'fm-merge-word-v1\n%s\nmain\n%s\n-\n1\n' "$url" "$head" > "$case_dir/state/task-x1.merge-word"
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "merge-word-lands: the approved head should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 84 example/repo --squash
+  assert_grep "merge landed: task-x1 $url merge-word" "$case_dir/state/.wake-queue" \
+    "merge-word-lands: the merge notification did not name the merge word"
+  [ ! -e "$case_dir/state/task-x1.merge-word" ] || fail "merge-word-lands: the spent word was not removed"
+
+  # A head the word does not cover is refused before the forge merge.
+  case_dir=$(make_case merge-word-other-head)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  printf 'fm-merge-word-v1\n%s\nmain\n%s\n-\n1\n' "$url" "$other" > "$case_dir/state/task-x1.merge-word"
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-word-other-head: an uncovered head must be refused"
+  assert_grep 'does not cover head' "$case_dir/stderr" "merge-word-other-head: refusal not explained"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "merge-word-other-head: gh pr merge ran"
+
+  # A word for the pull request into main does not cover it retargeted.
+  case_dir=$(make_case merge-word-retargeted)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  printf 'fm-merge-word-v1\n%s\nrelease\n%s\n-\n1\n' "$url" "$head" > "$case_dir/state/task-x1.merge-word"
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-word-retargeted: a word for another base branch must be refused"
+  assert_grep 'not the approved base branch release' "$case_dir/stderr" "merge-word-retargeted: refusal not explained"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "merge-word-retargeted: gh pr merge ran"
+
+  # No record means no word.
+  case_dir=$(make_case merge-word-absent)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --merge-word \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-word-absent: a merge without a recorded word must be refused"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "merge-word-absent: gh pr merge ran"
+
+  # The word never stacks with a waiver.
+  case_dir=$(make_case merge-word-with-waiver)
+  mkdir -p "$case_dir/wt" "$case_dir/home"
+  add_gh_mocks "$case_dir" "$head"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --merge-word --allow-red lint \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "merge-word-with-waiver: --merge-word with --allow-red must be refused"
+  pass "fm-pr-merge --merge-word lands only a head the recorded word covers and spends the word"
 }
 
 test_away_record_permits_any_green_merge_under_away_authority() {
@@ -5512,6 +5765,7 @@ test_github_behind_update_keeps_expected_head_pin
 test_github_updated_head_failure_refuses_without_waiting_for_pending
 test_github_behind_updates_and_rechecks_before_merge
 test_github_red_checks_refuse_and_allow_red_waives_named
+test_allow_red_repeats_once_per_red_check
 test_github_draft_or_unreadable_draft_state_refuses
 test_superseded_failed_check_run_no_longer_refuses
 test_check_runs_never_supersede_status_contexts
@@ -5526,6 +5780,8 @@ test_allow_red_is_refused_while_away
 test_quiet_record_keeps_merges_attended
 test_allow_red_requires_one_separate_name
 test_away_record_permits_any_green_merge_under_away_authority
+test_merge_word_lands_only_the_approved_head
+test_low_risk_merges_only_an_opted_in_class
 test_away_branch_actor_merges_green_under_the_record
 test_away_branch_refuses_when_record_archived_during_preflight
 test_away_posture_refuses_asynchronous_merge_paths

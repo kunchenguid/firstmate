@@ -363,6 +363,27 @@ fm_pr_number_from_branch() {  # <worktree> <branch> [open|closed|all]
   printf '%s' "$n"
 }
 
+# fm_pr_github_files_at_head <owner> <repo> <number> <head-sha>: print one
+# JSON document {"changed_files": <n>, "files": [...]} holding the pull
+# request's changed-file count and its complete changed-file list as the forge's
+# pulls/<n>/files endpoint reports it against the merge base (filename, status,
+# previous_filename, patch). The read counts only while the pull request's head
+# is <head-sha> both before and after it, so the list describes that head.
+# Returns 1, printing nothing, when a read fails or the head moved; a list
+# shorter than changed_files (the endpoint's cap) is the caller's to judge.
+fm_pr_github_files_at_head() {
+  local owner=$1 repo=$2 number=$3 head=$4 before after expected files
+  before=$(gh api "repos/$owner/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null) || return 1
+  [ "$before" = "$head" ] || return 1
+  expected=$(gh api "repos/$owner/$repo/pulls/$number" --jq '.changed_files' 2>/dev/null) || return 1
+  case "$expected" in ''|*[!0-9]*) return 1 ;; esac
+  files=$(gh api --paginate "repos/$owner/$repo/pulls/$number/files?per_page=100" 2>/dev/null) || return 1
+  after=$(gh api "repos/$owner/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null) || return 1
+  [ "$after" = "$head" ] || return 1
+  printf '%s' "$files" | jq -cs --argjson expected "$expected" \
+    '{changed_files: $expected, files: (map(if type == "array" then . else error("not a file list") end) | add // [])}' 2>/dev/null
+}
+
 # The one reading of a GitHub pull request's draft state. Prints "true" or
 # "false" for a boolean isDraft and nothing for anything else, so a caller can
 # tell a positive draft from an unreadable payload. bin/fm-pr-merge.sh refuses
@@ -429,6 +450,24 @@ fm_pr_sha256() {
   fi
 }
 
+# fm_merge_word_watch_name <task-id>: the name of the merge watch
+# bin/fm-merge-word.sh arms for the task. A when-watch name holds at most 59
+# characters, so an id too long for merge-word-<id> keeps its first 30
+# characters plus the first 12 hex digits of the id's SHA-256.
+fm_merge_word_watch_name() {
+  local id=$1 digest
+  if [ "${#id}" -le 48 ]; then
+    printf 'merge-word-%s\n' "$id"
+    return 0
+  fi
+  digest=$(printf '%s' "$id" | fm_pr_sha256 /dev/stdin) || return 1
+  case "$digest" in
+    *[!0-9a-f]*|'') return 1 ;;
+  esac
+  [ "${#digest}" -eq 64 ] || return 1
+  printf 'merge-word-%s-%s\n' "${id:0:30}" "${digest:0:12}"
+}
+
 # Callers pass the containing directory's device read in the same invocation,
 # never a persisted one, so this compares two live readings and survives a
 # remount that renumbers the volume. It refuses a file that is not on that
@@ -486,8 +525,8 @@ fm_pr_metadata_identity_parse() {
           fm_pr_head_valid "$value" || post_pr_invalid=1
         fi
         ;;
-      control_relaunch_tx=*|x_request=*|x_request_ts=*|x_followups=*|x_platform=*|x_reply_max_chars=*)
-        # Lifecycle and relay fields may be appended after the PR identity.
+      control_relaunch_tx=*|x_request=*|x_request_ts=*|x_followups=*|x_platform=*|x_reply_max_chars=*|merge_waived_red=*)
+        # Lifecycle, relay, and merge-waiver fields may be appended after the PR identity.
         ;;
       *)
         [ "$seen_pr" -eq 0 ] || post_pr_invalid=1
