@@ -3794,6 +3794,8 @@ With it present:
   A lane is not counted when it is held for the captain or `bin/fm-crew-state.sh` reads it as paused, parked, done, blocked, or unknown with no live endpoint; working lanes, failed lanes, and any lane the reader could not settle still count.
   `live-workers --explain` prints one `<id>: counted - <why>` or `<id>: not counted - <why>` line per lane before the count, and a spawn refused for the cap names the lanes it counted.
 
+Only with the flag present do the supervision branch's prompt (`bin/fm-branch-prompt.sh` "Postures") and away wake tail describe this landing and say that a yolo=on task's green, in-scope pull request stays covered by standing authority while away, so creating or removing the flag changes the branch's prompt prefix once.
+
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Environment variables
