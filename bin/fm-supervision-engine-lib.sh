@@ -360,6 +360,7 @@ _fm_engine_reap() {
 fm_supervision_engine_turn() {
   local engine=$1 model=$2 prompt=$3 message=$4 session=$5 mode=$6 timeout=$7 result=$8 errors=$9
   local pid_file=${10:-} bin grace i ledger watched rc home_phys root_phys state_phys identity recorded
+  local state_dir=${FM_STATE_OVERRIDE:-$FM_HOME/state}
   local -a args
   bin=$(fm_supervision_engine_bin "$engine" 2>"$errors") || return 127
   case "$timeout" in ''|0*|*[!0-9]*) timeout=1200 ;; esac
@@ -375,7 +376,7 @@ fm_supervision_engine_turn() {
         --model "$model" --output-format json)
       root_phys=$(cd "$FM_ROOT" 2>/dev/null && pwd -P) || root_phys=$FM_ROOT
       home_phys=$(cd "$FM_HOME" 2>/dev/null && pwd -P) || home_phys=$FM_HOME
-      state_phys=$(cd "$STATE" 2>/dev/null && pwd -P) || state_phys=$STATE
+      state_phys=$(cd "$state_dir" 2>/dev/null && pwd -P) || state_phys=$state_dir
       # Claude path-checks direct file reads against its working directories,
       # so a home or state directory outside the code root is added.
       [ "$home_phys" = "$root_phys" ] || args+=(--add-dir "$home_phys")
@@ -394,7 +395,7 @@ fm_supervision_engine_turn() {
       return 127
       ;;
   esac
-  ledger=$(mktemp "$STATE/.supervision-host-descendants.XXXXXX") || return 127
+  ledger=$(mktemp "$state_dir/.supervision-host-descendants.XXXXXX") || return 127
   (
     cd "$FM_ROOT" || exit 127
     fm_exec_timed "$timeout" "$grace" "$bin" "${args[@]}"
