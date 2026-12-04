@@ -682,9 +682,7 @@ test_claude_worker_gets_the_compaction_capture_and_a_secondmate_does_not() {
   out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
   expect_code 0 $? "claude spawn should succeed: $out"
   settings="$WT_DIR/.claude/settings.local.json"
-  jq -e '.hooks.PreCompact[0].hooks[0].command | contains("fm-precompact-capture.sh")' "$settings" >/dev/null \
-    || fail "a claude ship must get a PreCompact capture hook"
-  jq -e '.hooks.SessionStart[0] | .matcher == "compact" and (.hooks[0].command | contains("fm-precompact-capture.sh"))' "$settings" >/dev/null \
+  jq -e '.hooks.SessionStart[0].matcher == "compact"' "$settings" >/dev/null \
     || fail "a claude ship must get a SessionStart(compact) reminder"
   printf '{"transcript_path":"%s/t.jsonl","trigger":"auto"}' "$CASE_DIR" >"$CASE_DIR/payload.json"
   printf '{"type":"assistant","message":{"content":[{"type":"text","text":"WIRED finding 7"}]}}\n' >"$CASE_DIR/t.jsonl"

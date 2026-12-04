@@ -21,11 +21,12 @@ make_transcript() {
   } >"$1"
 }
 
-# run_hook <mode> <data> <id> <kind> <payload> [env assignments...]
+# run_hook <mode> <data> <id> <kind> <payload>: records kind= in the task's
+# meta under <data>/state, the way fm-spawn and fm-promote do, then runs the hook.
 run_hook() {
   local mode=$1 data=$2 id=$3 kind=$4 payload=$5
-  shift 5
-  printf '%s' "$payload" | env "$@" "$HOOK" "$mode" "$data" "$id" "$kind"
+  mkdir -p "$data/state" 2>/dev/null && printf 'kind=%s\n' "$kind" >"$data/state/$id.meta" 2>/dev/null
+  printf '%s' "$payload" | "$HOOK" "$mode" "$data/state" "$data" "$id"
 }
 
 test_snapshot_keeps_assistant_prose_and_steers_the_summary() {
@@ -48,18 +49,24 @@ test_snapshot_keeps_assistant_prose_and_steers_the_summary() {
 }
 
 test_snapshot_is_bounded_and_appends() {
-  local case_dir="$TMP_ROOT/bound" side
+  local case_dir="$TMP_ROOT/bound" side filler
   mkdir -p "$case_dir"
-  make_transcript "$case_dir/t.jsonl"
+  filler=$(head -c 70000 /dev/zero | tr '\0' 'x')
+  {
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"OLDEST finding"}]}}\n'
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$filler"
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"NEWEST: cache is stale"}]}}\n'
+  } >"$case_dir/t.jsonl"
   run_hook snapshot "$case_dir/data" ship-1 ship \
-    "{\"transcript_path\":\"$case_dir/t.jsonl\",\"trigger\":\"manual\"}" FM_PRECOMPACT_MAX_BYTES=40 >/dev/null \
+    "{\"transcript_path\":\"$case_dir/t.jsonl\",\"trigger\":\"manual\"}" >/dev/null \
     || fail "bounded snapshot must exit 0"
   run_hook snapshot "$case_dir/data" ship-1 ship \
-    "{\"transcript_path\":\"$case_dir/t.jsonl\",\"trigger\":\"auto\"}" FM_PRECOMPACT_MAX_BYTES=40 >/dev/null \
+    "{\"transcript_path\":\"$case_dir/t.jsonl\",\"trigger\":\"auto\"}" >/dev/null \
     || fail "second snapshot must exit 0"
   side="$case_dir/data/ship-1/precompact-capture.md"
   case "$(cat "$side")" in *"OLDEST"*) fail "the prose cap did not drop the oldest text" ;; esac
   assert_contains "$(cat "$side")" "cache is stale" "the cap must keep the newest text"
+  [ "$(wc -c <"$side")" -lt 140000 ] || fail "each snapshot must stay within the prose cap"
   [ "$(grep -c '^## precompact snapshot' "$side")" -eq 2 ] || fail "a second snapshot must append, not replace"
   pass "snapshot keeps only the newest prose within the cap and appends per compaction"
 }
@@ -76,6 +83,18 @@ test_remind_names_the_deliverable_per_kind() {
   pass "remind tells the model which file to merge into, report.md for scouts and precompact-notes.md for ships"
 }
 
+test_promoted_scout_is_pointed_at_the_ship_file() {
+  local data="$TMP_ROOT/promo" out
+  run_hook remind "$data" promo-1 scout '{}' >/dev/null || fail "scout remind must exit 0"
+  printf 'kind=scout\nmode=no-mistakes\nkind=ship\n' >"$data/state/promo-1.meta"
+  out=$(printf '{}' | "$HOOK" remind "$data/state" "$data" promo-1) || fail "promoted remind must exit 0"
+  assert_contains "$out" "$data/promo-1/precompact-notes.md" "a promoted scout must be pointed at precompact-notes.md"
+  case "$out" in *report.md*) fail "a promoted scout must not be pointed at report.md" ;; esac
+  out=$(printf '{}' | "$HOOK" snapshot "$data/state" "$data" promo-1) || fail "promoted snapshot must exit 0"
+  assert_contains "$out" "$data/promo-1/precompact-notes.md" "a promoted scout's summary steer must name precompact-notes.md"
+  pass "the hook reads the role from the task meta at run time, so a promoted scout writes ship notes"
+}
+
 test_bad_input_never_blocks() {
   local case_dir="$TMP_ROOT/bad" out
   mkdir -p "$case_dir"
@@ -86,7 +105,7 @@ test_bad_input_never_blocks() {
   done
   assert_present "$case_dir/data/bad-1/precompact-capture.md" "an unreadable transcript must still leave a sidecar entry"
   assert_contains "$(cat "$case_dir/data/bad-1/precompact-capture.md")" "none readable" "an unreadable transcript must be recorded as such"
-  run_hook snapshot /proc/forbidden bad-2 scout '{}' >/dev/null || fail "an unwritable data dir must not fail the hook"
+  printf '{}' | "$HOOK" snapshot /proc/forbidden /proc/forbidden bad-2 >/dev/null || fail "an unwritable data dir must not fail the hook"
   "$HOOK" bogus a b c >/dev/null 2>&1 && fail "an unknown mode must be a usage error"
   pass "unreadable payloads, transcripts, and data dirs never fail the hook"
 }
@@ -95,4 +114,5 @@ fm_test_run \
   test_snapshot_keeps_assistant_prose_and_steers_the_summary \
   test_snapshot_is_bounded_and_appends \
   test_remind_names_the_deliverable_per_kind \
+  test_promoted_scout_is_pointed_at_the_ship_file \
   test_bad_input_never_blocks

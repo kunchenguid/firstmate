@@ -3,7 +3,7 @@
 # ship and scout workers: keep what only the conversation holds from being
 # lost to context compaction.
 #
-# Usage: fm-precompact-capture.sh snapshot|remind <data-dir> <task-id> <ship|scout>
+# Usage: fm-precompact-capture.sh snapshot|remind <state-dir> <data-dir> <task-id>
 #
 # The hook payload is read on stdin. Both modes exit 0 and never block, so a
 # hook problem can never stop a compaction or a session start.
@@ -22,30 +22,28 @@
 #   scout, precompact-notes.md for a ship (a ship's deliverable is its PR, and
 #   fm-teardown.sh treats a report.md as a scout report).
 #
-# FM_PRECOMPACT_TAIL_BYTES (default 4194304) bounds the transcript read and
-# FM_PRECOMPACT_MAX_BYTES (default 60000) bounds the prose kept per snapshot.
-# Both fall back to the default when not a positive integer.
+# The role is read from kind= in <state-dir>/<task-id>.meta each time the hook
+# runs, so a scout promoted to a ship by fm-promote.sh is pointed at the ship's
+# file. The transcript read is bounded to its last 4 MiB and the prose kept per
+# snapshot to 60000 bytes.
 set -u
 set -o pipefail
 
 case "${1:-}" in
   snapshot | remind) mode=$1 ;;
   -h | --help)
-    echo "usage: fm-precompact-capture.sh snapshot|remind <data-dir> <task-id> <ship|scout>"
+    echo "usage: fm-precompact-capture.sh snapshot|remind <state-dir> <data-dir> <task-id>"
     exit 0
     ;;
-  *) echo "usage: fm-precompact-capture.sh snapshot|remind <data-dir> <task-id> <ship|scout>" >&2; exit 2 ;;
+  *) echo "usage: fm-precompact-capture.sh snapshot|remind <state-dir> <data-dir> <task-id>" >&2; exit 2 ;;
 esac
-[ $# -eq 4 ] || { echo "usage: fm-precompact-capture.sh snapshot|remind <data-dir> <task-id> <ship|scout>" >&2; exit 2; }
-data_dir=$2
-id=$3
-kind=$4
-
-positive_int() { case "${1:-}" in '' | *[!0-9]* | 0*) return 1 ;; *) return 0 ;; esac; }
-tail_bytes=${FM_PRECOMPACT_TAIL_BYTES:-4194304}
-positive_int "$tail_bytes" || tail_bytes=4194304
-max_bytes=${FM_PRECOMPACT_MAX_BYTES:-60000}
-positive_int "$max_bytes" || max_bytes=60000
+[ $# -eq 4 ] || { echo "usage: fm-precompact-capture.sh snapshot|remind <state-dir> <data-dir> <task-id>" >&2; exit 2; }
+state_dir=$2
+data_dir=$3
+id=$4
+kind=$(sed -n 's/^kind=//p' "$state_dir/$id.meta" 2>/dev/null | tail -n 1)
+tail_bytes=4194304
+max_bytes=60000
 
 task_dir="$data_dir/$id"
 side="$task_dir/precompact-capture.md"
