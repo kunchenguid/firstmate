@@ -25,8 +25,8 @@
 # auto-approves), and only as a clean fast-forward. A diverged branch needs a
 # rebase onto the default branch before landing. With config/local-rebase-landing,
 # a fresh ready report may then re-record the head when it is the same change on
-# a newer default branch (bin/fm-dod-lib.sh), and without it the content check
-# above lands a rebase whose tree matches. Revised work needs a new task/approval
+# a newer default branch (bin/fm-dod-lib.sh), and without a fresh report the
+# content check above lands a rebase whose tree matches. Revised work needs a new task/approval
 # record. See AGENTS.md prime directives,
 # project management, and task lifecycle.
 # The task's existing per-task control lock serializes the captain-hold check
