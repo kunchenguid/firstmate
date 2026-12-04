@@ -2864,6 +2864,90 @@ test_claude_worker_launch_covers_task_channel_dirs() {
   pass "claude worker launches cover the task-channel directories in bypass and auto modes"
 }
 
+# A Claude ship or scout worker's worktree .claude/settings.local.json must
+# grant read access to exactly this task's own /tmp/fm-<id> directory (via
+# permissions.additionalDirectories, which survives blockReadsOutsideWorkingDirectories
+# without triggering --add-dir's trust dialog) and nothing wider: no /tmp, no
+# Read allow globs, and no other task's dirs even when this task's id is a
+# delimited prefix of the other's (fix-login vs fix-login-2).
+test_claude_worker_settings_local_grants_task_scoped_tmp_only() {
+  local mode kind rec id out status settings tmp_real expected_ad
+  tmp_real=$(cd -P -- /tmp && pwd -P)
+  for mode in bypass auto; do
+    for kind in ship scout; do
+      id="fix-login-$mode-$kind"
+      rec=$(make_spawn_case "tmpscope-$mode-$kind" claude "$id")
+      read_case_record "$rec"
+      printf '%s\n' "$mode" > "$HOME_DIR/config/claude-permission-mode"
+
+      if [ "$kind" = ship ]; then
+        out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      else
+        out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+      fi
+      status=$?
+      expect_code 0 "$status" "claude $kind spawn under $mode should succeed"$'\n'"$out"
+      settings="$WT_DIR/.claude/settings.local.json"
+      assert_present "$settings" "claude $kind spawn under $mode must write .claude/settings.local.json"
+      jq -e '.hooks.UserPromptSubmit and .hooks.Stop and .hooks.StopFailure and .hooks.SessionEnd' "$settings" >/dev/null \
+        || fail "claude $kind settings under $mode must keep all four busy hooks"
+
+      if [ "$tmp_real" = /tmp ]; then
+        expected_ad=$(jq -cn --arg id "$id" '["/tmp/fm-\($id)"]')
+      else
+        expected_ad=$(jq -cn --arg id "$id" --arg tr "$tmp_real" '["/tmp/fm-\($id)", "\($tr)/fm-\($id)"]')
+      fi
+      [ "$(jq -c '.permissions | keys' "$settings")" = '["additionalDirectories"]' ] \
+        || fail "claude $kind ($mode) permissions must hold only additionalDirectories, got $(jq -c '.permissions' "$settings")"
+      [ "$(jq -c '.permissions.additionalDirectories' "$settings")" = "$expected_ad" ] \
+        || fail "claude $kind ($mode) additionalDirectories mismatch"$'\n'"expected: $expected_ad"$'\n'"actual:   $(jq -c '.permissions.additionalDirectories' "$settings")"
+
+      # Directory grants cover a path only when it sits inside the granted
+      # directory by whole path components; check the emitted grant that way.
+      # shellcheck disable=SC2016 # Single quotes are deliberate: ${...} belongs to the Node snippet.
+      node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const [file, id, tmpReal] = process.argv.slice(1);
+const dirs = JSON.parse(fs.readFileSync(file, "utf8")).permissions.additionalDirectories;
+const inside = (p) => dirs.some((d) => {
+  const rel = path.posix.relative(d, path.posix.normalize(p));
+  return rel !== "" && !rel.startsWith("..") && !path.posix.isAbsolute(rel);
+});
+const mustAllow = [
+  `/tmp/fm-${id}/shot.png`,
+  `/tmp/fm-${id}/verify/print-history-media.png`,
+  `${tmpReal}/fm-${id}/verify/print-history-media.png`,
+];
+const mustDeny = [
+  "/tmp/secret.txt",
+  "/tmp/other/print-history-media.png",
+  `/tmp/fm-${id}-2/gotmp/secret.txt`,
+  `/tmp/fm-${id}_2/secret.txt`,
+  `/tmp/fm-${id}other/secret.txt`,
+  `/tmp/fm-${id}+deadbeef/launch.1.sh`,
+  `/tmp/${id}-2-verify/print-history-media.png`,
+  `/tmp/${id}-verify/print-history-media.png`,
+  `/tmp/fm-${id}/../fm-${id}-2/secret.txt`,
+];
+for (const p of mustAllow) {
+  if (!inside(p)) { console.error(`expected allow for ${p}`); process.exit(1); }
+}
+for (const p of mustDeny) {
+  if (inside(p)) { console.error(`unexpected allow for ${p}`); process.exit(1); }
+}
+' "$settings" "$id" "$tmp_real" \
+        || fail "claude $kind ($mode) emitted /tmp grant reaches beyond this task's own /tmp/fm-$id"
+
+      # Task tmp must not be added to --add-dir (2.1.332 triggers an interactive
+      # "Adding a new directory" trust dialog on untrusted --add-dir paths).
+      assert_not_contains "$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")" "--add-dir '/tmp/fm-$id'" \
+        "claude $kind ($mode) must grant /tmp/fm-$id via settings.local.json, not --add-dir"
+    done
+  done
+  pass "claude ship and scout settings.local.json grant only the task's own /tmp/fm-<id>, not a delimited-prefix sibling task's"
+}
+
 test_claude_permission_mode_invalid_refuses_before_endpoint_or_metadata() {
   local rec id out status
   id=permmode-invalid-z22
@@ -3103,6 +3187,7 @@ test_claude_permission_mode_auto_opts_into_model_reviewed_launch
 test_claude_permission_mode_bypass_swaps_only_the_permission_flag
 test_claude_permission_mode_auto_reaches_scout_launch
 test_claude_worker_launch_covers_task_channel_dirs
+test_claude_worker_settings_local_grants_task_scoped_tmp_only
 test_claude_permission_mode_invalid_refuses_before_endpoint_or_metadata
 test_non_claude_harness_ignores_claude_permission_mode
 test_non_claude_harness_ignores_config_dir

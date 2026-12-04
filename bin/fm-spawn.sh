@@ -4069,6 +4069,35 @@ claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
   printf '%s' "$out"
 }
 
+# claude_worker_tmp_permissions_json <task-tmp>
+# Builds the "permissions":{...} JSON member written into a Claude ship or
+# scout worker's worktree .claude/settings.local.json alongside its busy hooks.
+# Claude Code path-checks Read/Glob/Grep against cwd plus working-directory
+# grants, and since 2.1.257 an outside read in --permission-mode auto parks on
+# a one-time interactive "Read outside the working directories" question.
+# Passing /tmp/fm-<id> via --add-dir instead triggers Claude Code 2.1.332's
+# separate "Adding a new directory" trust dialog on every fresh task temp dir,
+# whereas permissions.additionalDirectories in .claude/settings.local.json
+# avoids that dialog, merges across user, local, and CLI --settings scopes,
+# survives permissions.blockReadsOutsideWorkingDirectories=true, and reaches
+# both pane backends and t3code.
+# The grant covers only this task's own pre-created private 0700 temp root
+# (TASK_TMP=/tmp/fm-<id>) and whatever the worker nests inside it. It is a
+# whole-path-component directory grant, so a task whose id is a delimited
+# prefix of another's (fix-login vs fix-login-2) never reaches the other
+# task's /tmp/fm-fix-login-2. On hosts where /tmp is a symlink (such as macOS
+# /tmp -> /private/tmp), both the symlinked and resolved paths are emitted and
+# deduplicated when identical.
+claude_worker_tmp_permissions_json() {  # <task-tmp>
+  local task_tmp=$1 tmp_dir tmp_real tmp_base add_dirs_json=''
+  tmp_dir=$(dirname "$task_tmp")
+  tmp_base=$(basename "$task_tmp")
+  tmp_real=$(cd -P -- "$tmp_dir" 2>/dev/null && pwd -P) || tmp_real=$tmp_dir
+  add_dirs_json="\"$(json_escape "$task_tmp")\""
+  [ "$tmp_real" = "$tmp_dir" ] || add_dirs_json="$add_dirs_json,\"$(json_escape "$tmp_real/$tmp_base")\""
+  printf '"permissions":{"additionalDirectories":[%s]}' "$add_dirs_json"
+}
+
 resolved_existing_dir() {
   local path=$1
   [ -d "$path" ] || {
@@ -6608,7 +6637,8 @@ BUSY_GEN=
     # the ordinary Stop idle hook, without the parent turn-ended touch. Every
     # hook command tolerates a refused event (|| true) so a stale-gen writer
     # can never break Claude's own lifecycle.
-    # A crewmate writes those hooks into the disposable worktree's
+    # A crewmate writes those hooks - plus its task-scoped /tmp read grant from
+    # claude_worker_tmp_permissions_json above - into the disposable worktree's
     # .claude/settings.local.json. A secondmate does not: that file in a
     # persistent home is where Claude Code stores the captain's "don't ask
     # again" rules, and rewriting it drops them. The secondmate hooks go in
@@ -6648,7 +6678,8 @@ BUSY_GEN=
       printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
       mkdir -p "$WT/.claude"
-      printf '{%s}\n' "$hooks_json" >"$WT/.claude/settings.local.json"
+      tmp_perms_json=$(claude_worker_tmp_permissions_json "$TASK_TMP")
+      printf '{%s,%s}\n' "$hooks_json" "$tmp_perms_json" >"$WT/.claude/settings.local.json"
       exclude_path '.claude/settings.local.json'
     fi
     ;;

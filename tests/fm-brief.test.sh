@@ -1766,6 +1766,17 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   pass "fm-brief.sh: every crewmate scaffold forbids administering the shared worktree pool"
 }
 
+test_ship_brief_names_task_scoped_tmp_paths() {
+  local home="$TMP_ROOT/home-task-tmp" id="b6l6-tmp-check"
+  mkdir -p "$home/data"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" alpha --mode no-mistakes >/dev/null 2>&1 \
+    || fail "fm-brief.sh exited non-zero for task-scoped tmp check"
+  assert_grep "under \`$home/data/$id/\` or your task temporary directory \`/tmp/fm-$id/\` (create any scratch or screenshot subdirectories inside it)." \
+    "$home/data/$id/brief.md" \
+    "ship brief Rule 2 must point workers at their task-scoped /tmp paths"
+  pass "fm-brief.sh: ship scaffold points workers at their own /tmp/fm-<id>/"
+}
+
 test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
@@ -1809,3 +1820,4 @@ test_branch_prefix_is_refused_where_it_does_not_apply
 test_branch_prefix_value_is_validated
 test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
+test_ship_brief_names_task_scoped_tmp_paths
