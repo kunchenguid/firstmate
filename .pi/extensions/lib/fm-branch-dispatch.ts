@@ -213,7 +213,7 @@ const UNSAFE_SCOPE: UnreadWakeScope = {
 // the branch on whatever wake finds them unread. The two vetoes that describe
 // a broken queue rather than a routing choice - an unresolvable task-local row
 // and a structurally invalid or unknown row - stay vetoes in both postures.
-function statusLineVerb(line: string): string {
+export function statusLineVerb(line: string): string {
   const beforeColon = line.split(":", 1)[0].split("[", 1)[0].trim();
   const words = beforeColon.split(/\s+/);
   if (!words.some((word) => word.startsWith("corr="))) return beforeColon;

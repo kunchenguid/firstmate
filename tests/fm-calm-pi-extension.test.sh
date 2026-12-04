@@ -208,6 +208,8 @@ test_home_resolution() {
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$fixture/project/.pi/extensions/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$fixture/project/.pi/extensions/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
@@ -334,6 +336,8 @@ test_pi_compat_degraded_adapter() {
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$fixture/project/.pi/extensions/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$fixture/project/.pi/extensions/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
@@ -437,6 +441,8 @@ test_pi_compat_missing_adapter_exports() {
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$fixture/project/.pi/extensions/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$fixture/project/.pi/extensions/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   printf '%s\n' '{"type":"module"}' >"$fixture/project/package.json"
   printf '%s\n' \
@@ -819,6 +825,8 @@ test_builtin_gate_load_time() {
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$fixture/project/.pi/extensions/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$fixture/project/.pi/extensions/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
@@ -909,6 +917,8 @@ test_calm_activation_collision_and_regression_bound() {
   cp "$WORKING_SHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$fixture/project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$fixture/project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$fixture/project/.pi/extensions/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$fixture/project/.pi/extensions/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/project/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/project/node_modules/@earendil-works/pi-tui"
@@ -1853,6 +1863,8 @@ test_calm_mid_turn_working_notes() {
   cp "$WORKING_SHIP" "$fixture/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$fixture/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$fixture/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$fixture/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$fixture/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
@@ -2161,6 +2173,8 @@ test_operational_followup_turn_e2e() {
   cp "$WORKING_SHIP" "$project/.pi/extensions/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$project/.pi/extensions/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$project/.pi/extensions/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$project/.pi/extensions/lib/fm-operational-input.ts"
   printf '%s\n' '{"followUpMode":"all"}' >"$config/settings.json"
 
@@ -2531,6 +2545,8 @@ test_queued_operational_escape_e2e() {
   cp "$WORKING_SHIP" "$project/.pi/extensions/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$project/.pi/extensions/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$project/.pi/extensions/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$project/.pi/extensions/lib/fm-operational-input.ts"
   printf '%s\n' '{"followUpMode":"all"}' >"$config/settings.json"
 
@@ -2749,6 +2765,8 @@ test_hidden_block_geometry_e2e() {
   cp "$WORKING_SHIP" "$project/.pi/extensions/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$project/.pi/extensions/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$project/.pi/extensions/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$project/.pi/extensions/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$project/.pi/extensions/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$project/.pi/extensions/lib/fm-operational-input.ts"
   printf '%s\n' on >"$home/config/calm"
   printf '%s\n' '{"hideThinkingBlock":true,"terminal":{"clearOnShrink":false}}' >"$config/settings.json"
@@ -3002,6 +3020,8 @@ test_working_ship_geometry_and_lifecycle() {
   cp "$WORKING_SHIP" "$fixture/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$fixture/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$fixture/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$fixture/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$fixture/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
@@ -3970,6 +3990,8 @@ test_working_spaceship_modes_and_selection() {
   cp "$WORKING_SHIP" "$fixture/lib/fm-calm-working-ship.ts"
   cp "$WORKING_SHIP_SPRITE" "$fixture/lib/fm-calm-working-ship-sprite.ts"
   cp "$WORKING_SPACESHIP" "$fixture/lib/fm-calm-working-spaceship.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-branch-dispatch.ts" "$fixture/lib/fm-branch-dispatch.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-async-exec.ts" "$fixture/lib/fm-async-exec.ts"
   cp "$PI_OPERATIONAL_INPUT" "$fixture/lib/fm-operational-input.ts"
   ln -s "$PI_PACKAGE_DIR" "$fixture/node_modules/@earendil-works/pi-coding-agent"
   ln -s "$PI_PACKAGE_DIR/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
@@ -4331,12 +4353,33 @@ check(
     classify("done [at=1]: landed\ncaptain-held [key=x] [at=2]: held for the captain\n") === "inactive",
     "a captain-held annotation revived a concluded worker's marker",
   );
+  // An unbracketed corr token sits in the head the repo's status parser strips, so
+  // neither direction falls through to an older declaration.
+  check(
+    classify("working [at=1]: implementing\ndone corr=0123456789abcdef [key=api]: shipped\n") === "inactive",
+    "a concluded worker with an unbracketed corr token kept a mark",
+  );
+  check(
+    classify("done [at=1]: shipped\nworking corr=0123456789abcdef: resumed\n") === "live",
+    "a resumed worker with an unbracketed corr token lost its mark",
+  );
   // A bare legacy free-text line is the newest crew event too, so a concluded worker
   // does not keep a mark behind it.
   check(
     classify("working [at=1]: implementing\nmerged\n") === "inactive",
     "a legacy free-text line did not close a live worker's mark",
   );
+  const previousCaptainRe = process.env.FM_CAPTAIN_RE;
+  process.env.FM_CAPTAIN_RE = "handed-off";
+  try {
+    check(
+      classify("working [at=1]: implementing\nhanded-off\n") === "inactive",
+      "a configured legacy free-text token did not close a live worker's mark",
+    );
+  } finally {
+    if (previousCaptainRe === undefined) delete process.env.FM_CAPTAIN_RE;
+    else process.env.FM_CAPTAIN_RE = previousCaptainRe;
+  }
   // The supervisor annotation verbs are configurable, so neither override can become
   // the newest crew event and drop a live worker.
   const previousResolveVerb = process.env.FM_CLASSIFY_RESOLVE_VERB;
@@ -4363,6 +4406,19 @@ check(
     if (previousHeldVerb === undefined) delete process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB;
     else process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB = previousHeldVerb;
   }
+  // The bounded window falls back to the whole log when its tail holds no event, so an
+  // older live declaration still shows through a wall of prose and annotations.
+  const buried = `${process.cwd()}/presence-buried-state`;
+  mkdirSync(buried, { recursive: true });
+  writeFileSync(`${buried}/solo.meta`, "id=solo\n");
+  writeFileSync(
+    `${buried}/solo.status`,
+    `working [at=1]: implementing\n${Array.from({ length: 250 }, (_, index) => `continuation prose ${index}`).join("\n")}\nresolved [key=api] [at=2]: answered\n`,
+  );
+  check(
+    readCalmPresenceMarkerCount(buried) === 1,
+    "the reader did not fall back to the whole log when the bounded tail held no event",
+  );
   check(
     readCalmPresenceMarkerCount(`${process.cwd()}/no-such-state`) === 0,
     "a missing state directory did not yield an empty marker count",

@@ -56,9 +56,10 @@
 // state, including mid-drift and mid-warp. A fresh session or new extension lifetime
 // calls reset() and starts at the left edge. State is never a module-level or
 // process-global singleton.
-import { closeSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { Component, TUI } from "@earendil-works/pi-tui";
+import { statusLineVerb } from "./fm-branch-dispatch.ts";
 
 // The idle rest pose is two rows: the three-cell `(|)` saucer chevron over the
 // three-cell `|^|` hull. The `|` reads as the ship's dome/antenna; the pair are the
@@ -469,49 +470,82 @@ export function createCalmWorkingSpaceshipWidget(
 const CALM_WORKING_SPACESHIP_STATUS_TAIL_LINES = 200;
 /** Hard byte bound on the same tail read, so one pathological line cannot widen it. */
 const CALM_WORKING_SPACESHIP_STATUS_TAIL_BYTES = 16384;
-/** The leading word of a status line, used to name its declaration. */
-const STATUS_LEADING_WORD_RE = /^([A-Za-z][A-Za-z-]*)/;
-/** A status declaration's leading verb, up to its first colon past any bracketed tags. */
-const CREW_STATUS_HEAD_RE = /^([a-z][a-z-]*)(?:[ \t]+\[[^\]]*\])*[ \t]*:/;
-/** Legacy free-text tokens a captain-relevant status line may lead with. */
-const LEGACY_CAPTAIN_RE = /^(?:PR ready|checks green|ready in branch|merged)/i;
+/** The status verbs the repository recognizes as a crew declaration. */
+const CREW_STATUS_VERBS = new Set([
+  "working",
+  "needs-decision",
+  "blocked",
+  "done",
+  "failed",
+  "note",
+  "paused",
+]);
+/** A declaration's head: a lowercase verb, tagged tokens, and its first colon. */
+const CREW_DECLARATION_RE = /^[a-z][a-z-]*(?:[ \t]+(?:\[[^\]]*\]|corr=[0-9a-f]{16}))*[ \t]*:/;
+/** The legacy free-text tokens a captain-relevant status line may lead with. */
+const LEGACY_CAPTAIN_DEFAULT = "done:|needs-decision:|blocked:|failed:|PR ready|checks green|ready in branch|merged";
 
-/**
- * The newest crew-declared status event: the last event line of a worker's
- * `state/<id>.status` log past the supervisor's resolve and captain-held annotations,
- * read from a bounded tail rather than the whole append-only log. Continuation prose is
- * not a declaration and never hides the event it follows. A legacy free-text line is a
- * declaration too, so it supersedes an earlier live event instead of being skipped.
- */
-function lastCrewStatusEvent(stateDir: string, id: string): string {
-  let fd: number | undefined;
-  const resolveVerb = (process.env.FM_CLASSIFY_RESOLVE_VERB || "resolved").toLowerCase();
-  const heldVerb = (process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB || "captain-held").toLowerCase();
+function legacyCaptainRe(): RegExp {
+  const source = process.env.FM_CAPTAIN_RE || LEGACY_CAPTAIN_DEFAULT;
   try {
-    fd = openSync(join(stateDir, `${id}.status`), "r");
+    return new RegExp(`^(?:${source})`, "i");
+  } catch {
+    return new RegExp(`^(?:${LEGACY_CAPTAIN_DEFAULT})`, "i");
+  }
+}
+
+/** The lines in a status log's bounded tail, at most the repository's event window. */
+function readStatusTail(path: string): string[] {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
     const size = fstatSync(fd).size;
     const length = Math.min(size, CALM_WORKING_SPACESHIP_STATUS_TAIL_BYTES);
     const buffer = Buffer.alloc(length);
     if (length > 0) readSync(fd, buffer, 0, length, size - length);
-    const lines = buffer
-      .toString("utf8")
-      .split("\n")
-      .slice(-CALM_WORKING_SPACESHIP_STATUS_TAIL_LINES);
-    for (let index = lines.length - 1; index >= 0; index -= 1) {
-      const line = lines[index].trim();
-      if (line.length === 0) continue;
-      const leading = STATUS_LEADING_WORD_RE.exec(line);
-      const word = leading ? leading[1].toLowerCase() : "";
-      if (word === resolveVerb || word === heldVerb) continue;
-      const declared = CREW_STATUS_HEAD_RE.exec(line);
-      if (declared) return declared[1];
-      if (LEGACY_CAPTAIN_RE.test(line)) return word;
-    }
-    return "";
-  } catch {
-    return "";
+    const lines = buffer.toString("utf8").split("\n");
+    if (size > length) lines.shift();
+    return lines.slice(-CALM_WORKING_SPACESHIP_STATUS_TAIL_LINES);
   } finally {
     if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function newestCrewEvent(
+  lines: readonly string[],
+  resolveVerb: string,
+  heldVerb: string,
+  legacy: RegExp,
+): string {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index].trim();
+    if (line.length === 0) continue;
+    const verb = statusLineVerb(line);
+    if (verb === resolveVerb || verb === heldVerb) continue;
+    if (CREW_STATUS_VERBS.has(verb) || CREW_DECLARATION_RE.test(line) || legacy.test(line)) return verb;
+  }
+  return "";
+}
+
+/**
+ * The newest crew-declared status event: the last event line of a worker's
+ * `state/<id>.status` log past the supervisor's resolve and captain-held annotations,
+ * read from the bounded event window first and the whole log only when that window
+ * holds no event. Continuation prose is not a declaration and never hides the event it
+ * follows. A legacy free-text line is a declaration too, so it supersedes an earlier
+ * live event instead of being skipped.
+ */
+function lastCrewStatusEvent(stateDir: string, id: string): string {
+  const path = join(stateDir, `${id}.status`);
+  const resolveVerb = (process.env.FM_CLASSIFY_RESOLVE_VERB || "resolved").toLowerCase();
+  const heldVerb = (process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB || "captain-held").toLowerCase();
+  const legacy = legacyCaptainRe();
+  try {
+    const tail = newestCrewEvent(readStatusTail(path), resolveVerb, heldVerb, legacy);
+    if (tail !== "") return tail;
+    return newestCrewEvent(readFileSync(path, "utf8").split("\n"), resolveVerb, heldVerb, legacy);
+  } catch {
+    return "";
   }
 }
 
