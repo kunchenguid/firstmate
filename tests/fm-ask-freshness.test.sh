@@ -12,8 +12,16 @@ mkdir -p "$TMP_ROOT"
 # 2026-11-13T12:00:00Z
 NOW=1794571200
 
+# A home whose config enables the gate: every enforcement test runs against it,
+# while the off-by-default and --on tests use a home without the file.
+GATE_ON_HOME="$TMP_ROOT/home-on"
+mkdir -p "$GATE_ON_HOME/config"
+touch "$GATE_ON_HOME/config/fm-ask-freshness"
+GATE_OFF_HOME="$TMP_ROOT/home-off"
+mkdir -p "$GATE_OFF_HOME/config"
+
 run_gate() {  # <args...>: stdout and stderr together, with a fixed clock
-  env TZ=UTC FM_ASK_FRESHNESS_NOW="$NOW" "$GATE" "$@" 2>&1
+  env TZ=UTC FM_ASK_FRESHNESS_NOW="$NOW" FM_HOME="$GATE_ON_HOME" "$GATE" "$@" 2>&1
 }
 
 write_report() {  # <name> <table-rows...>: a triage report around one table
@@ -93,7 +101,7 @@ test_offsets_and_local_time_are_honoured() {
     '|---|---|' \
     '| a | 2026-11-13T12:30+01:00 |' \
     '| b | 2026-11-13 11:00 |')
-  out=$(env TZ=Asia/Kolkata FM_ASK_FRESHNESS_NOW="$NOW" "$GATE" "$report" 2>&1) || rc=$?
+  out=$(env TZ=Asia/Kolkata FM_ASK_FRESHNESS_NOW="$NOW" FM_HOME="$GATE_ON_HOME" "$GATE" "$report" 2>&1) || rc=$?
   expect_code 1 "$rc" "a local time read in a +05:30 zone is 6h30m old"$'\n'"$out"
   assert_contains "$out" "fresh age 30m (checked_at 2026-11-13T12:30+01:00)" "an explicit offset must be honoured"
   assert_contains "$out" "STALE age 6h30m (checked_at 2026-11-13 11:00)" "a time with no offset is local time"
@@ -447,6 +455,53 @@ test_a_closing_html_tag_ends_the_table_body() {
   pass "a closing HTML tag ends the table body"
 }
 
+# The gate is opt-in: without --on and without a config/fm-ask-freshness file
+# the script reads nothing, prints nothing, and exits 0, so an unconfigured
+# run behaves exactly as main does and a stale row still becomes the ask.
+test_off_by_default_is_a_silent_pass() {
+  local report out rc=0 before
+  report=$(write_report off-stale \
+    '| item | checked_at |' \
+    '|---|---|' \
+    '| a | 2026-11-13T02:00Z |')
+  before=$(cksum < "$report")
+  out=$(env TZ=UTC FM_ASK_FRESHNESS_NOW="$NOW" FM_HOME="$GATE_OFF_HOME" "$GATE" "$report" 2>&1) || rc=$?
+  expect_code 0 "$rc" "a 10h-old row must pass while the gate is off"$'\n'"$out"
+  [ -z "$out" ] || fail "an off gate must print nothing"$'\n'"$out"
+  [ "$(cksum < "$report")" = "$before" ] || fail "an off gate must not read or edit the report"
+  rc=0
+  out=$(env FM_HOME="$GATE_OFF_HOME" "$GATE" "$TMP_ROOT/absent.md" 2>&1) || rc=$?
+  expect_code 0 "$rc" "an off gate must not require the report to exist"$'\n'"$out"
+  pass "off by default the gate is a silent pass"
+}
+
+# --on enables the gate for one invocation without any config file.
+test_on_flag_enables_the_gate_without_config() {
+  local report out rc=0
+  report=$(write_report on-flag \
+    '| item | checked_at |' \
+    '|---|---|' \
+    '| a | 2026-11-13T02:00Z |')
+  out=$(env TZ=UTC FM_ASK_FRESHNESS_NOW="$NOW" FM_HOME="$GATE_OFF_HOME" "$GATE" "$report" --on 2>&1) || rc=$?
+  expect_code 1 "$rc" "--on must gate the 10h-old row without config"$'\n'"$out"
+  assert_contains "$out" "STALE age 10h00m" "the stale row must be named"
+  pass "--on enables the gate without config"
+}
+
+# A present config/fm-ask-freshness file enables the gate for every
+# invocation, with no flag.
+test_config_file_enables_the_gate() {
+  local report out rc=0
+  report=$(write_report config-on \
+    '| item | checked_at |' \
+    '|---|---|' \
+    '| a | 2026-11-13T02:00Z |')
+  out=$(env TZ=UTC FM_ASK_FRESHNESS_NOW="$NOW" FM_HOME="$GATE_ON_HOME" "$GATE" "$report" 2>&1) || rc=$?
+  expect_code 1 "$rc" "a config-enabled home must gate the 10h-old row"$'\n'"$out"
+  assert_contains "$out" "STALE age 10h00m" "the stale row must be named"
+  pass "config/fm-ask-freshness enables the gate"
+}
+
 fm_test_run test_fresh_rows_pass_and_every_row_is_printed_with_its_age \
   test_an_over_age_row_fails_and_is_named_without_editing_the_report \
   test_column_and_max_age_options \
@@ -464,4 +519,7 @@ fm_test_run test_fresh_rows_pass_and_every_row_is_printed_with_its_age \
   test_an_indented_fence_line_does_not_close_a_fence \
   test_a_fence_opened_on_a_list_marker_line_fails_closed \
   test_a_list_fence_closed_at_four_spaces_fails_closed \
-  test_a_closing_html_tag_ends_the_table_body
+  test_a_closing_html_tag_ends_the_table_body \
+  test_off_by_default_is_a_silent_pass \
+  test_on_flag_enables_the_gate_without_config \
+  test_config_file_enables_the_gate

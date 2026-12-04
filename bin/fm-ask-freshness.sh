@@ -3,8 +3,13 @@
 # triage list: before a row of a report is put to the captain, prove that what
 # the row says was checked recently enough to still be true.
 #
-# Usage: fm-ask-freshness.sh <report.md> [--column <name>] [--max-age <duration>]
+# Usage: fm-ask-freshness.sh <report.md> [--column <name>] [--max-age <duration>] [--on]
 #        fm-ask-freshness.sh -h | --help
+#
+# The gate is opt-in and off by default: without --on and without a
+# config/fm-ask-freshness file in the effective home, it prints nothing and
+# exits 0, so an unconfigured run behaves exactly as main does.
+# docs/configuration.md "Freshness gate" owns the config contract.
 #
 # Reads every markdown table in <report.md> (a header row, a `|---|` separator
 # row, then body rows) outside fenced code blocks, where an opening fence
@@ -29,6 +34,7 @@
 #   --max-age <duration>  oldest acceptable age (default 2h): a whole number of
 #                         seconds, or one or more <n><unit> parts with units
 #                         s, m, h, d, such as 90m or 1h30m
+#   --on                  enable the gate for this invocation (off by default)
 #
 # A timestamp is ISO 8601 date and time (`2026-11-13T09:30Z`,
 # `2026-11-13T09:30:00+01:00`, seconds and fractions optional) or
@@ -38,7 +44,7 @@
 # in the future.
 #
 # Prints every checked row with its age, then exits:
-#   0  every checked row is within --max-age
+#   0  every checked row is within --max-age, or the gate is disabled
 #   1  at least one row is older than --max-age or has an unreadable timestamp;
 #      those rows are named again on stderr - re-check them rather than
 #      presenting them
@@ -50,6 +56,9 @@
 # Environment:
 #   FM_ASK_FRESHNESS_NOW  epoch seconds to measure ages from (default: now);
 #                         for tests
+#   FM_HOME               effective home whose config/fm-ask-freshness file
+#                         enables the gate (default: the repository root;
+#                         FM_CONFIG_OVERRIDE overrides the config directory)
 set -eu
 
 usage() {
@@ -66,9 +75,11 @@ die_usage() {  # <message>
 REPORT=
 COLUMN=checked_at
 MAX_AGE=2h
+ON=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    --on) ON=1; shift ;;
     --column)
       [ "$#" -ge 2 ] || die_usage "--column requires a value"
       COLUMN=$2; shift 2 ;;
@@ -85,6 +96,16 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$REPORT" ] || die_usage "a report path is required"
 [ -n "$COLUMN" ] || die_usage "--column requires a non-empty value"
+
+FM_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_DEFAULT_ROOT="$(cd "$FM_SCRIPT_DIR/.." && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-${FM_ROOT:-$FM_DEFAULT_ROOT}}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+FM_CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+if [ "$ON" != 1 ] && [ ! -e "$FM_CONFIG_DIR/fm-ask-freshness" ]; then
+  exit 0
+fi
+
 [ -f "$REPORT" ] && [ -r "$REPORT" ] || { echo "error: report '$REPORT' is not a readable file" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "error: python3 is required to read the report's timestamps" >&2; exit 2; }
 

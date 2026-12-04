@@ -498,6 +498,16 @@ A compacted primary still picks up pending wakes and decisions from disk, becaus
 This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocompact setting.
 `bin/fm-warm-compact-lib.sh` owns the guards, with coverage in [`tests/fm-warm-compact.test.sh`](../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../tests/fm-warm-compact-herdr-live-e2e.test.sh).
 
+## Freshness gate (config/fm-ask-freshness)
+
+The captain-ask freshness gate is opt-in and off by default: a home with no `config/fm-ask-freshness` file behaves exactly as a home on main, and no triage-row freshness check runs.
+Create the empty, home-local, gitignored `config/fm-ask-freshness` file to enable the gate for that home.
+The file's presence turns the gate on; its content is not interpreted.
+`FM_CONFIG_OVERRIDE` overrides where the file is read, as for every other `config/` choice.
+The script's `--on` flag enables the gate for one invocation without touching config.
+While the gate is on, the AGENTS.md section 7 line applies and the script checks a triage report before a row from it becomes a captain ask.
+The script's own header and `--help` own its CLI, exit codes, and the checked table format.
+
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 
 The tracked `.tasks.toml` pins the default `tasks-axi` markdown backend to `data/backlog.md`, with `done_keep = 10`; it names no archive, so tasks-axi keeps `done-archive.md` beside whichever backlog it is writing, which is `data/done-archive.md` in the single-home layout and the active home's own `data/` everywhere else.
