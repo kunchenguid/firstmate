@@ -30,8 +30,10 @@ LAB=$(fm_test_tmproot fm-sh-hc)
 HOME_DIR="$LAB/fm"
 PROJECTS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 LAB_HELPER="$ROOT/bin/fm-hc-lab.sh"
+CLAUDE_TRUST="$ROOT/bin/fm-claude-trust.sh"
 SESSION=$("$LAB_HELPER" name handoff)
 POLL_LIMIT=${FM_SUPERVISION_HOST_HC_LIVE_POLLS:-900}
+TRUST_ATTEMPTED=0
 
 cleanup() {
   local rc=$? pid project
@@ -43,8 +45,10 @@ cleanup() {
     "$(cat "$HOME_DIR/state/.watch.lock/pid" 2>/dev/null || true)"; do
     [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
   done
-  if [ -d "$(hc_test_lab_dir)/$SESSION" ]; then
-    hc_test_safe_teardown "$ROOT" "$SESSION" || rc=1
+  if [ -d "$(hc_test_lab_dir)/$SESSION" ] && ! hc_test_safe_teardown "$ROOT" "$SESSION"; then
+    rc=1
+  elif [ "$TRUST_ATTEMPTED" = 1 ]; then
+    "$CLAUDE_TRUST" --forget-lab-home "$HOME_DIR" || rc=1
   fi
   project=$(printf '%s' "$HOME_DIR" | sed 's/[^A-Za-z0-9]/-/g')
   rm -rf "${PROJECTS_DIR:?}/${project:?}"
@@ -69,7 +73,8 @@ wait_until() {
   return 1
 }
 
-mkdir -p "$HOME_DIR"/{.claude,state,config,data} "$LAB/fakebin" "$LAB/claims"
+"$ROOT/bin/fm-lab-home.sh" create "$HOME_DIR" >/dev/null
+mkdir -p "$HOME_DIR/.claude" "$LAB/fakebin" "$LAB/claims"
 git -C "$HOME_DIR" init -q
 : > "$HOME_DIR/AGENTS.md"
 ln -s "$ROOT/bin" "$HOME_DIR/bin"
@@ -88,6 +93,8 @@ jq -e --arg lost "$LAB/lost" '
   | {hooks:{Stop:[{hooks:[$hooks[0] | .command |=
     ("(" + . + "); rc=$?; if [ \"$rc\" -eq 2 ]; then touch " + ($lost | @sh) + "; exit 0; fi; exit \"$rc\"")]}]}}
 ' "$ROOT/.claude/settings.json" > "$HOME_DIR/.claude/settings.json"
+TRUST_ATTEMPTED=1
+"$CLAUDE_TRUST" --lab-home "$HOME_DIR" || fail "could not register Claude trust for the scratch workspace"
 
 cat > "$LAB/launch" <<SH
 #!/usr/bin/env bash
