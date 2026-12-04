@@ -195,6 +195,33 @@ test_usage_limit_hands_wakes_back_without_latching() {
   pass "host: a usage-limit result hands each wake back as a usage limit, never latches the session, and leaves engine errors counted as before"
 }
 
+# A usage limit reached mid-turn, after the engine recorded a report and
+# acknowledged every granted row, is still a usage limit: the turn fails and
+# hands its wake back as one, and a probe that hits it leaves the latch as it
+# was, with no recovery recorded.
+test_usage_limit_after_a_report_neither_handles_nor_clears_the_latch() {
+  local home handled
+  home=$(make_home away-usage-limit-report away)
+  trip_latch "$home"
+  end_cooldown "$home"
+  echo usage-limit-after-report > "$home/stub-mode"
+  handled=$(handled_count "$home")
+  park_again "$home"
+  append_status "$home" 'the probe reports, then hits the limit'
+  wait_until_deadline 60 host_exited "$home" || fail "usage limit after a report: the wake was not handed back"
+  [ "$(engine_calls "$home")" -eq 3 ] || fail "the cooldown's end did not let one wake probe the engine"
+  assert_re '^supervision-host: the away session could not take this wake: the claude engine hit its usage limit; this wake is yours$' \
+    "$home/host.out" "a usage limit after a report must hand the wake back as a usage limit"
+  [ "$(handled_count "$home")" -eq "$handled" ] || fail "a usage limit after a report was logged as handled"
+  assert_re '	failed	.*	reports=[1-9][0-9]*	unacked=none	error=limit ' "$home/state/.supervision-host.log" \
+    "a usage limit after a report must be logged as a failed turn with its report"
+  assert_no_re '	recovered	' "$home/state/.supervision-host.log" "a usage limit after a report must not record a recovery"
+  assert_grep 'errors=2' "$home/state/.supervision-host-health" "a usage limit after a report must leave the error count as it was"
+  assert_grep 'cooldown=300' "$home/state/.supervision-host-health" "a usage limit after a report must not clear the latch"
+  main_drain_and_ack "$home"
+  pass "host: a usage limit after a report and a full acknowledgement hands the wake back as a usage limit, is logged failed, and leaves a tripped latch and its error count as they were"
+}
+
 test_engine_turn_is_bounded_and_its_descendants_reaped() {
   local home orphan
   home=$(make_home away-hang away)
@@ -711,6 +738,7 @@ fm_test_run \
   test_latch_keeps_attended_closes_on_main_and_skips_unopted_homes \
   test_attended_latch_keeps_closes_on_main_and_records_recovery_off_main \
   test_usage_limit_hands_wakes_back_without_latching \
+  test_usage_limit_after_a_report_neither_handles_nor_clears_the_latch \
   test_engine_turn_is_bounded_and_its_descendants_reaped \
   test_restarted_host_stops_what_a_killed_predecessor_left \
   test_idle_engine_conversation_is_compacted_once_across_hosts \
