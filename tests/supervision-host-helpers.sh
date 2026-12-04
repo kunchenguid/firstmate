@@ -67,6 +67,9 @@ FAKE_CLAUDE="$FAKEBIN/claude"
 #               the turn reports verdict captain
 #   fail        exit nonzero at once, with no result and no report (an engine
 #               error the latch counts)
+#   usage-limit print the captured Claude usage-limit result
+#               (tests/fixtures/claude-2.1.336-usage-limit-result.json) and
+#               exit 1 at once, as the real engine does, with no report
 #   hang        before anything else, start a descendant in a process group of
 #               its own, then block
 #   hold-marker the same as handle, but before the result a helper takes the
@@ -93,6 +96,10 @@ result() {
   printf '{"type":"result","subtype":"success","is_error":false,"num_turns":3,"total_cost_usd":%s,' "$(awk -v n="$n" 'BEGIN { print n * 0.25 }')"
   printf '"usage":{"input_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":10,"output_tokens":20},"session_id":"stub"}\n'
 }
+if [ "$mode" = usage-limit ]; then
+  cat "$FM_REPO/tests/fixtures/claude-2.1.336-usage-limit-result.json"
+  exit 1
+fi
 if [ "$mode" = hang ]; then
   perl -e 'setpgrp(0, 0); exec "sleep", $ARGV[0]' "$FM_TEST_STUB_MAX_BLOCK_SECONDS" &
   printf '%s\n' "$!" > "$FM_HOME/orphan-pid"
