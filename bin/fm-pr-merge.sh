@@ -1623,7 +1623,8 @@ low_risk_class_at() {  # <head>
   esac
   remote=$(fm_pr_url_parse "${remote%.git}/pull/1" && [ "$FM_PR_PROVIDER" = github ] \
     && printf '%s/%s' "$FM_PR_HOST" "$FM_PR_PATH") || remote=
-  if [ -z "$remote" ] || [ "${remote,,}" != "${PR_HOST,,}/${PR_PATH,,}" ]; then
+  if [ -z "$remote" ] || [ "$(printf '%s' "$remote" | tr '[:upper:]' '[:lower:]')" \
+    != "$(printf '%s/%s' "$PR_HOST" "$PR_PATH" | tr '[:upper:]' '[:lower:]')" ]; then
     echo "error: refusing a low-risk merge of $URL: it is not in the repository of task $ID's project ${project##*/}; nothing was merged" >&2
     return 1
   fi
