@@ -3766,6 +3766,21 @@ The two read files use different parsing rules:
 
 `FM_VOICE_RELAY` and `FM_VOICE_PYTHON` belong to the laptop rather than to a home, so they have no config file: `bin/fm-voice-client.py` requires the relay path as a flag or that variable and carries no default path.
 
+## Finished-and-parked stale alarm bound (config/finished-parked-stale-bound)
+
+The optional local, gitignored `config/finished-parked-stale-bound` presence flag opts this home into a bound on the stuck-worker alarm for a lane that is finished and parked.
+It is off by default: with the file absent, every redraw of a finished lane's idle pane is a new pane hash and re-alarms the same finished record, exactly as before.
+With it present, `bin/fm-watch.sh` alarms once per finished record and logs each later redraw of that same record to the triage log as parked.
+The bound applies only when all of these hold, and the triage log names whichever signal refused it:
+
+- the worker's own latest status record is a `done:` verdict, or a `failed:` one that the status log alone confirms, and `bin/fm-crew-state.sh` agrees;
+- the busy-state verdict (`bin/fm-busy-lib.sh`) is an exact idle;
+- the status log holds no open decision or blocker;
+- the pane shows no blocking background-work dialog.
+
+Any new status append starts a record over, and a turn the worker runs afterwards, seen busy or recorded by the harness's own busy-state events, gets its own alarm.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Environment variables
 
 Runtime tuning via environment variables (defaults shown):
