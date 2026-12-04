@@ -149,7 +149,8 @@ test_epoch_helper_handles_locale_decimal_separators() {
       || fail "simulated locale separators failed under $interpreter: $out"
     [ -z "$out" ] || fail "simulated locale separators differ under $interpreter:"$'\n'"$out"
     for loc in ar_EG.UTF-8 ar_SA.UTF-8 de_DE.UTF-8 fr_FR.UTF-8; do
-      locale -a 2>/dev/null | grep -qx "$loc" || continue
+      # locale -a spells the codeset ".UTF-8" or ".utf8" depending on the host.
+      locale -a 2>/dev/null | grep -qxiE "${loc%.UTF-8}\.utf-?8" || continue
       out=$(LC_ALL=$loc "$interpreter" "$script" "$ROOT" real 2>&1) \
         || fail "real $loc clock failed under $interpreter: $out"
       [ -z "$out" ] || fail "real $loc clock differs under $interpreter:"$'\n'"$out"
