@@ -79,6 +79,21 @@ In a home that loads both Firstmate Calm and the standalone Pi Calm extension, t
 The standalone boat takes the row during an agent run, so a selected spaceship returns at the next session start, or when Calm is turned back on.
 The banner is absent from that run's settle until the next session start or a Calm toggle.
 
+### Spaceship idle presence markers
+
+While the spaceship banner is idle, it can also show one `>` mark for each worker in this home whose work is on the go right now.
+The band rides the top row of the two-row resting pose, the row the saucer drifts along.
+It exists only when `config/calm-ship` selects the spaceship, so a home that never selected it sees nothing new.
+Each mark is one active worker rather than one per state: a working worker draws green, and a worker that is blocked, waiting on a decision, or failed draws red.
+A concluded job, a deliverable that merely awaits review, and a deliberately paused worker are not on the go, so they draw no mark, and a home with nothing running shows the plain banner.
+The marks are read from the home's own durable records: `state/<id>.meta` names each worker, and its `state/<id>.status` log says whether the work is on the go.
+That read runs on a slow background tick of about 11 seconds, never once per frame, so drawing a frame stays pure text with no filesystem, shell, or network access.
+The status log is append-only event history rather than a current-state field, so the mark is an at-a-glance signal.
+The band sits at the right edge of the row, drifts right about one column every 2.2 seconds on its own cadence rather than in lockstep with the saucer, and wraps marquee-style across the full width as it drifts.
+The saucer sweeps the full row and always passes in front of a mark it crosses.
+A row too narrow for every mark keeps the rightmost ones and drops the rest.
+The marks use standard bright ANSI foreground colours only, with no theme lookup and no truecolour, matching the banner's existing colour contract.
+
 ### What Calm hides on Pi
 
 Calm hides these rows:
@@ -180,7 +195,7 @@ How Calm handles that shared slot depends on whether Calm was already on when th
 - `.pi/extensions/lib/fm-calm-operational-user-layout.ts` owns the zero-height operational-user row adapter.
 - `.pi/extensions/lib/fm-calm-pending-operational-layout.ts` owns the queued-row adapter and its session capability check.
 - `.pi/extensions/lib/fm-calm-working-ship.ts` owns the default boat's animated working presentation over the sprite geometry both harnesses share in `.claude/mods/firstmate-calm/lib/fm-calm-working-ship-sprite.ts`.
-- `.pi/extensions/lib/fm-calm-working-spaceship.ts` owns the selectable ambient spaceship banner, its idle drift and settle, and its own warp geometry.
+- `.pi/extensions/lib/fm-calm-working-spaceship.ts` owns the selectable ambient spaceship banner, its idle drift and settle, its idle presence markers, and its own warp geometry.
 
 ### Pi regression entry points
 

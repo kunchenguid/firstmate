@@ -21,7 +21,9 @@
 //   left edge when it crosses the right edge, while the hull row's asymmetric `*`/`.`
 //   starfield streams one column every IDLE_TICKS_PER_PHASE ticks (~1.3 seconds), so
 //   the stars visibly move left past the chasing ship instead of just twinkling in
-//   place.
+//   place; and one `>` presence marker per working worker rides the same top row as
+//   a band that drifts right on its own cadence, so those markers flow right past the
+//   saucer instead of in lockstep with it.
 // - WORKING (a run is thinking): the sprite becomes the single-row compact `=( * )`
 //   saucer (yellow) on the banner row - the two-row pose is not rendered in warp - the
 //   saucer sweeps right one column every TICKS_PER_MOVE ticks (~880ms per column)
@@ -36,9 +38,16 @@
 //   column per move and never teleporting. The whole ease is bounded to
 //   SETTLE_EASE_MOVES moves, after which the marquee drift continues indefinitely.
 //
+// Presence markers are opt-in with the variant itself: they exist only on this
+// spaceship, which config/calm-ship must select, and a home that never selected it
+// renders nothing new. The marker source is the home's own durable state records,
+// read on a slow background tick (~11 seconds) rather than per frame, so rendering a
+// frame stays pure string building with no filesystem, shell, or network access. A
+// home with nothing running yields an empty list and the plain banner.
+//
 // Ticks, not wall-clock timestamps, drive every state change, so tests can seek time
-// exactly. One scheduler drives the star clock and the saucer clock; both stop
-// together when the widget is disposed.
+// exactly. One scheduler drives the star clock, the saucer clock, and the idle
+// presence read; all stop together when the widget is disposed.
 //
 // Continuity: one caller-owned animation instance survives hide/show within the same
 // Pi session and Calm extension lifetime. Disposing the widget freezes column,
@@ -47,6 +56,8 @@
 // state, including mid-drift and mid-warp. A fresh session or new extension lifetime
 // calls reset() and starts at the left edge. State is never a module-level or
 // process-global singleton.
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 
 // The idle rest pose is two rows: the three-cell `(|)` saucer chevron over the
@@ -73,9 +84,13 @@ const STAR_CYCLE = ["*", ".", " ", "."] as const;
 // streams two columns left per tick, past the sprite, while the saucer cruises right.
 const STREAK_CYCLE = [" ", "-", ".", "-"] as const;
 
-// Standard ANSI foreground codes only: no theme lookup, bright variant, or 256/RGB.
+// Standard ANSI foreground codes only: no theme lookup, 256-colour, or RGB.
 const BLUE = "\u001b[34m";
 const YELLOW = "\u001b[33m";
+// Presence markers use the standard bright green/red pair, so a live worker reads at a
+// glance against the banner's ordinary blue and yellow.
+const BRIGHT_GREEN = "\u001b[92m";
+const BRIGHT_RED = "\u001b[91m";
 // Restores the default foreground so color never bleeds into padding or later frames.
 const RESET = "\u001b[39m";
 
@@ -95,6 +110,23 @@ export const CALM_WORKING_SPACESHIP_TICKS_PER_MOVE = 4;
  * transition is bounded and never jumps.
  */
 export const CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES = 3;
+/**
+ * Presence refresh cadence: one read of the home's own state records every Nth tick
+ * (~11s at 220ms), so the banner never touches the filesystem per frame.
+ */
+export const CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS = 50;
+/** Blank cells between adjacent presence markers in the idle top row, so they spread out. */
+export const CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP = 2;
+/**
+ * Presence-band drift cadence: the band advances one column every Nth tick on its own
+ * clock, distinct from the saucer's idle sweep, so the markers flow right in a
+ * different rhythm than the saucer (~2.2s per column at 220ms).
+ */
+export const CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE = 10;
+
+/** Coarse worker state shown as one `>` marker, read from the home's own records. */
+export type CalmPresenceMarkerState = "working" | "attention";
+export type CalmPresenceMarker = { state: CalmPresenceMarkerState };
 
 export type CalmWorkingSpaceshipAnimation = {
   /** Render one frame that exactly fits `width`, clamping the track to it first. */
@@ -122,6 +154,11 @@ export type CalmWorkingSpaceshipAnimation = {
    * Settling starts the bounded pace ease back into the idle drift.
    */
   setWorking(active: boolean): void;
+  /**
+   * Replace the presence markers drawn in the idle top row: one `>` per worker whose
+   * work is on the go right now, coloured by a coarse state. Idle only.
+   */
+  setPresenceMarkers(markers: CalmPresenceMarker[]): void;
 };
 
 /** Longest sprite start column that still fits in `width` usable cells. */
@@ -142,6 +179,12 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
   let nextMoveIn = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
   let moveInterval = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
   let easeMovesRemaining = 0;
+  let presence: CalmPresenceMarker[] = [];
+  // Presence-band drift: the whole band slides right across the full row width, so the
+  // `>` markers flow right past the saucer instead of sitting pinned to the right
+  // edge. It keeps its own clock, independent of the saucer's track.
+  let presenceDrift = 0;
+  let presenceDriftTicks = 0;
   let width: number | undefined;
   let renderedPosition = position;
   let renderedSpan = span;
@@ -150,6 +193,8 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
   let renderedNextMoveIn = nextMoveIn;
   let renderedMoveInterval = moveInterval;
   let renderedEaseMovesRemaining = easeMovesRemaining;
+  let renderedPresenceDrift = presenceDrift;
+  let renderedPresenceDriftTicks = presenceDriftTicks;
 
   const applyWidth = (nextWidth: number): void => {
     width = nextWidth;
@@ -170,6 +215,8 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
     renderedNextMoveIn = nextMoveIn;
     renderedMoveInterval = moveInterval;
     renderedEaseMovesRemaining = easeMovesRemaining;
+    renderedPresenceDrift = presenceDrift;
+    renderedPresenceDriftTicks = presenceDriftTicks;
   };
 
   const restoreLastRenderedState = (): void => {
@@ -180,6 +227,8 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
     nextMoveIn = renderedNextMoveIn;
     moveInterval = renderedMoveInterval;
     easeMovesRemaining = renderedEaseMovesRemaining;
+    presenceDrift = renderedPresenceDrift;
+    presenceDriftTicks = renderedPresenceDriftTicks;
   };
 
   /** One colored field run covering absolute columns [from, from + count). */
@@ -195,14 +244,44 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
 
   const craft = (text: string): string => `${YELLOW}${text}${RESET}`;
 
+  const markerColor = (state: CalmPresenceMarkerState): string =>
+    state === "attention" ? BRIGHT_RED : BRIGHT_GREEN;
+
+  // Presence band, right-aligned at drift 0: marker[i] reads left to right, the whole
+  // band anchored to the right edge, then slid right by the current drift and wrapped
+  // across the full width, so the band flows right over time. When the row is too
+  // narrow for every marker, keep the rightmost ones and drop the excess.
+  const presenceMarkerColumns = (
+    width: number,
+  ): { column: number; state: CalmPresenceMarkerState }[] => {
+    const placed: { column: number; state: CalmPresenceMarkerState }[] = [];
+    if (presence.length === 0 || width <= 0) return placed;
+    const gap = CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP;
+    const kept = Math.min(presence.length, Math.max(0, Math.floor((width + gap) / (gap + 1))));
+    if (kept === 0) return placed;
+    const start = width - (kept + (kept - 1) * gap);
+    const tail = presence.slice(-kept);
+    for (let index = 0; index < kept; index += 1) {
+      placed.push({
+        column: (start + index * (gap + 1) + presenceDrift) % width,
+        state: tail[index].state,
+      });
+    }
+    return placed;
+  };
+
   // The idle top (saucer) row: a sparse blue dot field with the saucer drawn over it.
   // The dots sit on absolute columns, so the sparse pattern stays stable as the
   // saucer sweeps instead of sliding with it.
   const saucerRow = (width: number): string => {
+    const byColumn = new Map<number, CalmPresenceMarkerState>();
+    for (const marker of presenceMarkerColumns(width)) byColumn.set(marker.column, marker.state);
     let cells = "";
     for (let column = 0; column < width; column += 1) {
       if (column >= position && column < position + SAUCER_IDLE_WIDTH) {
         cells += YELLOW + SAUCER_IDLE[column - position] + RESET;
+      } else if (byColumn.has(column)) {
+        cells += markerColor(byColumn.get(column) as CalmPresenceMarkerState) + ">" + RESET;
       } else {
         cells += BLUE + (column % 3 === 0 ? "." : " ") + RESET;
       }
@@ -227,6 +306,8 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
       nextMoveIn = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
       moveInterval = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
       easeMovesRemaining = 0;
+      presenceDrift = 0;
+      presenceDriftTicks = 0;
       width = undefined;
       commitRenderedState();
     },
@@ -255,6 +336,10 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
       if (width !== undefined) applyWidth(width);
     },
 
+    setPresenceMarkers(markers: CalmPresenceMarker[]): void {
+      presence = markers;
+    },
+
     tick(): void {
       ticks += 1;
       if (working) {
@@ -274,6 +359,16 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
       // Idle and easing share the slow idle twinkle cadence.
       if (ticks % CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_PHASE === 0) {
         phase = (phase + 1) % STAR_CYCLE.length;
+      }
+      // The presence band drifts right on its own clock, distinct from the saucer's
+      // sweep, so the markers flow right in a different rhythm rather than in
+      // lockstep with it.
+      presenceDriftTicks += 1;
+      if (presenceDriftTicks >= CALM_WORKING_SPACESHIP_PRESENCE_DRIFT_TICKS_PER_MOVE) {
+        presenceDriftTicks = 0;
+        if (width !== undefined && width > 0) {
+          presenceDrift = (presenceDrift + 1) % width;
+        }
       }
       nextMoveIn -= 1;
       if (nextMoveIn > 0) return;
@@ -316,6 +411,8 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
         // `|^|` hull below keeps the streaming starfield (the asymmetric cycle slides,
         // so the stars visibly move left past the chasing ship). The saucer and hull
         // are both three cells wide, so the hull centers directly beneath the saucer.
+        // The presence markers overlay that same top row, drawn before the saucer so
+        // the sweeping saucer always passes in front of a marker it crosses.
         frame = [
           saucerRow(nextWidth),
           field(0, position) +
@@ -340,15 +437,34 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
  * cadences cannot outlive the widget or duplicate. Disposing freezes the shared
  * animation in place; the next widget bound to the same animation resumes without
  * applying hidden wall time.
+ * `presenceSource` is optional: without it the idle row keeps its plain dotted fill,
+ * and with it the source is called once at install and then only on the slow refresh
+ * tick, so no caller can put a state read in the render path.
  */
 export function createCalmWorkingSpaceshipWidget(
   tui: TUI,
   animation: CalmWorkingSpaceshipAnimation = createCalmWorkingSpaceshipAnimation(),
+  presenceSource?: () => CalmPresenceMarker[],
 ): Component & { dispose(): void } {
   let disposed = false;
+  let presenceTicks = 0;
+  // The slow state read is the only filesystem access in this presentation, and it
+  // happens here on the schedule tick, never inside render(). A failed read leaves the
+  // last markers in place rather than breaking the banner.
+  const refreshPresence = (): void => {
+    if (!presenceSource) return;
+    try {
+      animation.setPresenceMarkers(presenceSource());
+    } catch {
+      // Keep the last known markers; a state read must never break the banner.
+    }
+  };
+  refreshPresence();
   const timer = setInterval(() => {
     if (disposed) return;
     animation.tick();
+    presenceTicks += 1;
+    if (presenceTicks % CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS === 0) refreshPresence();
     tui.requestRender();
   }, CALM_WORKING_SPACESHIP_TICK_MS);
   // The animation must never keep Pi's process alive on its own.
@@ -365,4 +481,71 @@ export function createCalmWorkingSpaceshipWidget(
       animation.restoreLastRendered();
     },
   };
+}
+
+/**
+ * The last non-empty line of a worker's `state/<id>.status` log, split into its leading
+ * keyword and the full text. The status log is append-only event history rather than a
+ * current-state field, so this is an at-a-glance signal only.
+ */
+function lastStatusEvent(stateDir: string, id: string): { event: string; text: string } {
+  try {
+    const content = readFileSync(join(stateDir, `${id}.status`), "utf8");
+    const lines = content.split("\n").filter((line) => line.trim().length > 0);
+    const line = lines[lines.length - 1] ?? "";
+    const match = /^([A-Za-z-]+)/.exec(line.trim());
+    return { event: match ? match[1].toLowerCase() : "", text: line };
+  } catch {
+    return { event: "", text: "" };
+  }
+}
+
+/**
+ * A worker is live only while its work is on the go right now: actively working, or
+ * waiting on the captain through a blocker, a decision, or a failure. A concluded job,
+ * a deliverable that merely awaits review, and a deliberately paused worker are not
+ * live, so they show no marker.
+ */
+function statusEventIsLive(event: string): boolean {
+  switch (event) {
+    case "working":
+    case "blocked":
+    case "needs-decision":
+    case "failed":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Map a live status keyword onto the marker colour the banner shows. */
+function presenceStateFromEvent(event: string): CalmPresenceMarkerState {
+  return event === "working" ? "working" : "attention";
+}
+
+/**
+ * One marker per live worker, read from the home's own durable records: each
+ * `state/<id>.meta` names a worker, and its `state/<id>.status` log says whether the
+ * work is on the go. Cheap reads on a slow tick, backend-agnostic, with no shell-out or
+ * network access. A missing or unreadable state directory yields an empty marker list,
+ * so a home with nothing running shows the bare banner.
+ */
+export function readCalmPresenceMarkers(stateDir: string): CalmPresenceMarker[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(stateDir);
+  } catch {
+    return [];
+  }
+  const ids = entries
+    .filter((entry) => entry.endsWith(".meta"))
+    .map((entry) => entry.slice(0, -".meta".length))
+    .sort();
+  const markers: CalmPresenceMarker[] = [];
+  for (const id of ids) {
+    const { event } = lastStatusEvent(stateDir, id);
+    if (!statusEventIsLive(event)) continue;
+    markers.push({ state: presenceStateFromEvent(event) });
+  }
+  return markers;
 }
