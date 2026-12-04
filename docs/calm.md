@@ -84,16 +84,16 @@ The banner is absent from that run's settle until the next session start or a Ca
 While the spaceship banner is idle, it can also show one `>` mark for each worker in this home whose own semantic busy-state record says busy right now.
 The band rides the top row of the two-row resting pose, right-aligned, the row the saucer drifts along.
 It exists only when `config/calm-ship` selects the spaceship, so a home that never selected it sees nothing new.
-One mark means one live worker, with no colour of its own: the mark means exactly what that worker's `state=busy` record means, one live agent, so every worker with a `state=busy` record draws one mark and nothing else does.
+One mark means one live worker, the same single live agent that worker's own busy-state record reports, and the mark carries no colour of its own.
 A worker with no busy record, a missing or mismatched armed gen, or one reading idle or unknown, draws none, and a home with nothing running shows the plain banner.
-A worker classified from a rendered tail or an on-demand log has no `state/<id>.busy-state` record, so it draws no mark: that is grok and muse by design, and codex or Kimi until their semantic source is verified.
-The marks are read from the home's own per-worker busy record, the semantic busy-state contract `bin/fm-busy-lib.sh` owns: `state/<id>.busy-state` is one line, `v1 gen=<token> seq=<uint> state=<busy|idle|unknown> source=<token> event=<token> ts=<epoch>`, and a mark draws only when that record reads `state=busy` and its `gen=` token matches the worker's armed `state/<id>.busy-gen` token.
+A worker whose harness has no armed semantic writer draws no mark even while it is busy, because the classifier reads a rendered tail, a session log, a transcript, or a native backend verdict for it instead of a record; `bin/fm-busy-lib.sh`'s per-harness trust table owns which harnesses those are.
+The marks are read from the home's own per-worker busy record under the semantic busy-state contract [`bin/fm-busy-lib.sh`](../bin/fm-busy-lib.sh) owns ([architecture](architecture.md#busy-state-is-semantic-per-adapter) owns its boundaries): a mark draws only when `state/<id>.busy-state` reads `busy` and its gen matches the worker's armed `state/<id>.busy-gen`.
 That read runs on a slow background tick of about 11 seconds, never once per frame, and is one directory listing plus one small record read per tracked worker and one gen-sidecar read per busy record, with no shell-out and no network access, so drawing a frame stays pure text.
-A stale record is only as fresh as its own timestamp: the render loop reports the busy-state verdict it reads and can never prove more than that.
+A stale record is only as fresh as its own timestamp: the banner reports the busy-state verdict it last read and can never prove more than that.
 The band sits at the right edge of the row.
 The saucer sweeps the full row and always passes in front of a mark it crosses.
 A row too narrow for every mark keeps the rightmost ones and drops the rest.
-The marks use the terminal's default foreground only, with no theme lookup and no truecolour, matching the banner's existing colour contract.
+The marks use the terminal's default foreground only, with no theme lookup and no truecolor, matching the banner's existing colour contract.
 
 ### What Calm hides on Pi
 

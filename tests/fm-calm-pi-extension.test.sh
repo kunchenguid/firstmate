@@ -5102,11 +5102,20 @@ await fire("agent_settled");
 check(liveTimers === 0 && ui.widgets.size === 0, "the default-boat cycle did not clean up");
 
 // The idle banner draws its presence markers from this home's own semantic busy-state
-// records: one `>` per worker whose record reads busy, read once when the banner is
-// installed. Idle and unknown workers stay off it.
+// records: one `>` per worker whose record reads busy and is bound to that worker's
+// armed gen, read once when the banner is installed. Idle, unknown, gen-mismatched, and
+// unarmed workers stay off it. bin/fm-busy-lib.sh owns that binding: a record with no
+// armed gen or a different gen classifies unknown, so it draws no mark.
 reset();
 writeFileSync(`${process.env.FM_HOME}/config/calm-ship`, "spaceship\n");
 mkdirSync(`${process.env.FM_HOME}/state`, { recursive: true });
+const writeBusyState = (id, state, gen = `g-${id}`) => {
+  writeFileSync(
+    `${process.env.FM_HOME}/state/${id}.busy-state`,
+    `v1 gen=${gen} seq=1 state=${state} source=pi-ext event=agent_start ts=1700000000\n`,
+  );
+  writeFileSync(`${process.env.FM_HOME}/state/${id}.busy-gen`, `${gen}\n`);
+};
 for (const [id, state] of [
   ["alpha", "busy"],
   ["bravo", "busy"],
@@ -5114,17 +5123,22 @@ for (const [id, state] of [
   ["delta", "unknown"],
   ["echo", "busy"],
 ]) {
-  writeFileSync(
-    `${process.env.FM_HOME}/state/${id}.busy-state`,
-    `v1 gen=g-${id} seq=1 state=${state} source=pi-ext event=agent_start ts=1700000000\n`,
-  );
+  writeBusyState(id, state);
 }
+// A record whose gen no longer matches its armed gen, and one with no armed gen at all,
+// are both unbound and draw nothing.
+writeBusyState("golf", "busy");
+writeFileSync(`${process.env.FM_HOME}/state/golf.busy-gen`, "g-rearmed\n");
+writeFileSync(
+  `${process.env.FM_HOME}/state/hotel.busy-state`,
+  "v1 gen=g-hotel seq=1 state=busy source=pi-ext event=agent_start ts=1700000000\n",
+);
 await fire("session_start", { reason: "new" });
 const presenceFrame = widgetOf(boatKey).render(44);
 const wiredColumns = presenceColumns(presenceFrame[0]);
 check(
   wiredColumns.length === 3,
-  `the home's busy-state records produced ${wiredColumns.length} presence markers instead of one per busy worker`,
+  `the home's busy-state records produced ${wiredColumns.length} presence markers instead of one per armed busy worker`,
 );
 // FM_STATE_OVERRIDE moves the records: the banner reads the override directory, not
 // the home's own state directory.
@@ -5132,9 +5146,10 @@ const previousStateOverride = process.env.FM_STATE_OVERRIDE;
 const overrideState = `${process.cwd()}/presence-override-state`;
 mkdirSync(overrideState, { recursive: true });
 writeFileSync(
-  `${overrideState}/hotel.busy-state`,
-  "v1 gen=g-hotel seq=1 state=busy source=pi-ext event=agent_start ts=1700000000\n",
+  `${overrideState}/india.busy-state`,
+  "v1 gen=g-india seq=1 state=busy source=pi-ext event=agent_start ts=1700000000\n",
 );
+writeFileSync(`${overrideState}/india.busy-gen`, "g-india\n");
 process.env.FM_STATE_OVERRIDE = overrideState;
 await fire("session_shutdown", { reason: "new" });
 reset();

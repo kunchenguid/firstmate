@@ -141,8 +141,8 @@ export type CalmWorkingSpaceshipAnimation = {
    */
   setWorking(active: boolean): void;
   /**
-   * Set how many presence markers the idle top row draws: one `>` per worker whose
-   * work is on the go right now. Idle only.
+   * Set how many presence markers the idle top row draws: one `>` per live worker the
+   * caller counted. Idle only; the caller owns what counts as live.
    */
   setPresenceCount(count: number): void;
 };
