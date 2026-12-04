@@ -55,7 +55,7 @@
 # never be read again, such as a PR in a deleted repository. It records retired
 # with actor captain, a non-empty reason and the UTC time. It refuses any
 # other actor, a blank reason, and a task/url pair with no saved record or
-# with unacknowledged pending signals. A retired pair leaves known, rotation and coverage even while a
+# with unacknowledged pending signals. A retired pair leaves known, scheduling and coverage even while a
 # backlog link remains. Retiring a retired pair again is a no-op that keeps the
 # first provenance. Nothing un-retires a record, poll never retires one on its
 # own, and a later owner settled from a retired record is not retired. A
@@ -77,26 +77,37 @@
 # dependent waves: core, six independent reads (seven when FM_CONTRIBUTIONS_REPLY_AGE
 # is set), then the closing head read;
 # an issue has two waves. Before starting a URL, poll reserves the smaller of
-# the effective budget and 15 seconds for those waves. URLs needing forge
-# reads are sorted by URL and rotated by the current five-minute epoch bucket
-# modulo their count, without stored scheduling state or freshness-based
-# reordering. Terminal URLs settle separately before the forge budget starts
-# and consume no rotation slots.
+# the effective budget and 15 seconds for those waves. For forge reads, poll
+# starts with the oldest scheduling timestamp and breaks ties by URL.
+# Each URL's timestamp is the later of its most recent attempt and the newest
+# checked_at of an error-free observation among eligible owners. If both are
+# missing, poll uses the Unix epoch. Poll warns about owners whose saved files
+# fail validation and excludes them. URLs without eligible owners use no read
+# slots.
+# The scheduler owns state/contributions-poll.json. Its schema field is
+# fm-contributions-poll.v1 and its attempts field maps supported URLs to
+# ISO UTC timestamps. A missing file means no prior attempts.
+# For every attempted URL, poll atomically records the sweep's UTC timestamp
+# under the poll lock, including after a forge error or budget refusal. URLs
+# deferred before an attempt keep their prior timestamps.
+# Poll refuses unsafe or invalid scheduler state before contacting the forge.
 # A deliberately smaller configured budget remains bounded and may be
 # unmeasured, rather than being mislabeled unavailable. Each distinct supported
-# URL is attempted at most once per poll and its observation applied to every owner.
-# A supported URL's final observation applies
-# to every owner without another forge read. When the budget refuses a read
-# mid-observation, that URL's records stay untouched and the poll moves to the
-# next URL that still has a full observation reserve; only a genuine forge
-# failure, structural refusal or head change records an error.
+# URL is attempted at most once per poll and its observation applied to every
+# eligible owner. If budget alone cuts an attempt short, poll leaves the
+# owner records untouched and moves to the next URL if the full reserve remains.
+# Only a genuine forge failure, structural refusal or head change records an
+# error.
 # API failure leaves error evidence; an expired or absent observation is not
 # silence. The error and its unavailable line name the first failing step: a
 # read's label, exit status, budget seconds left and first line of its error
 # output (control characters dropped, at most 160 characters), or the
 # structural check that refused the observation. A later good read clears the
 # record's error, so the unavailable line is the copy that outlives it.
-# FM_CONTRIBUTIONS_MAX_AGE (default 900 seconds) bounds freshness.
+# Coverage determines freshness from owner observations. For live URLs,
+# FM_CONTRIBUTIONS_MAX_AGE (default 900 seconds) caps the observation age
+# that counts as fresh. A home with too many live URLs for its sweep capacity
+# can exceed that age between observations.
 # config/hold-pr-settle opts into applying declared captain-hold PR policies
 # after terminal observation, including retained final observations. The policy
 # and evidence transition are owned by fm-captain-hold.sh; a settlement prints
@@ -105,9 +116,10 @@
 # becomes one durable `closed` pending event per owner, acknowledged like a review.
 # With the flag absent, neither settlement nor this extra notification runs.
 #
-# A supported URL whose last good observation is merged or closed is final: it is
-# never re-read, stays fresh, and every owner's saved row converges on that
-# observation, with a stale error beside it cleared.
+# An eligible owner's error-free merged or closed observation makes a supported
+# URL final. Final observations stay fresh. Before the forge budget starts, poll
+# copies a retained final observation to eligible owners with a missing,
+# nonterminal or errored record, clearing any stale error without a forge read.
 # A genuine failure prints its unavailable line only when it starts an episode
 # (no prior owner has an error); a successful read ends the episode.
 # FM_CONTRIBUTIONS_NOW supplies an ISO UTC clock for tests, otherwise UTC now.
@@ -235,8 +247,9 @@ jq_lib() { # jq options/program via final argument
 
 read_saved() {
   local file dir task
-  local -a files=() tasks=()
+  local -a files=() tasks=() rejected=()
   ERRORS=0
+  printf '[]\n' > "$TMP/rejected.json"
   if [ -L "$DATA" ]; then
     ERRORS=1; printf '[]\n' > "$TMP/saved.json"; return 0
   fi
@@ -246,10 +259,14 @@ read_saved() {
     fm_basename_to task "$dir"
     if [ -L "$file" ] || [ -L "$dir" ] || [ ! -f "$file" ] || [ "$(wc -c < "$file")" -gt 1048576 ]; then
       ERRORS=$((ERRORS + 1))
+      rejected+=("$task")
       continue
     fi
     files+=("$file"); tasks+=("$task")
   done
+  if [ "${#rejected[@]}" -gt 0 ]; then
+    printf '%s\0' "${rejected[@]}" | jq -Rs 'split("\u0000")[:-1]' > "$TMP/rejected.json"
+  fi
   # Validate records in bounded jq batches: one process per file outgrows the
   # watcher's check timeout, and one process for all files outgrows ARG_MAX.
   [ "${#files[@]}" -gt 0 ] || { printf '[]\n' > "$TMP/saved.json"; return 0; }
@@ -267,14 +284,17 @@ read_saved() {
             and (try ($parsed[0] | valid_record) catch false)
             and $parsed[0].task == $tasks[0][$i]
           then $parsed[0] else null end] as $checked
-      | {records: [$checked[] | select(. != null)], errors: ($checked | map(select(. == null)) | length)}' \
+      | {records: [$checked[] | select(. != null)], errors: ($checked | map(select(. == null)) | length),
+          rejected: [range(0; $checked | length) as $i | select($checked[$i] == null) | $tasks[0][$i]]}' \
       > "$TMP/checked.$n.json"
     n=$((n + 1))
   done
-  jq -s '{records: (map(.records) | add), errors: (map(.errors) | add)}' "$TMP"/checked.*.json > "$TMP/checked.json"
+  jq -s --slurpfile rejected "$TMP/rejected.json" '{records: (map(.records) | add), errors: (map(.errors) | add),
+    rejected: ($rejected[0] + (map(.rejected) | add))}' "$TMP"/checked.*.json > "$TMP/checked.json"
   rm -f "$TMP"/checked.[0-9]*.json
   ERRORS=$((ERRORS + $(jq '.errors' "$TMP/checked.json")))
   jq '.records' "$TMP/checked.json" > "$TMP/saved.json"
+  jq '.rejected' "$TMP/checked.json" > "$TMP/rejected.json"
 }
 
 get_input() {
@@ -616,7 +636,7 @@ terminal_hold_event() { # task canonical-url
   publish_pending "$task" "$url" "$TMP/terminal-event.json"
 }
 
-settle_final() { # canonical-url task... : copy the URL's final observation to every owner
+settle_final() { # canonical-url eligible-task...
   local url=$1 task
   shift
   jq -n --slurpfile saved "$TMP/saved.json" --arg url "$url" '
@@ -655,6 +675,35 @@ clear_unsupported_errors() {
     | [$task,.url] | @tsv')
 }
 
+read_schedule() {
+  local file="$STATE/contributions-poll.json" device
+  device=$(fm_pr_file_device "$STATE")
+  fm_pr_regular_destination_on_device_or_absent "$file" "$device" || fail 'unsafe contribution scheduler state'
+  if [ -f "$file" ]; then
+    jq_lib -ne --slurpfile schedule "$file" 'select(($schedule | length) == 1) | $schedule[0]
+      | select(try (.schema == "fm-contributions-poll.v1"
+      and (.attempts | type == "object")
+      and all(.attempts | to_entries[]; (.key | supported_url)
+        and (.value | type == "string") and (.value | fromdateiso8601 | type == "number"))) catch false)' \
+      > "$TMP/schedule.json" || fail 'invalid contribution scheduler state'
+  else
+    printf '{"schema":"fm-contributions-poll.v1","attempts":{}}\n' > "$TMP/schedule.json"
+  fi
+}
+
+record_attempt() { # supported URL; scheduling evidence only
+  local file="$STATE/contributions-poll.json" device staged
+  device=$(fm_pr_file_device "$STATE")
+  fm_pr_regular_destination_on_device_or_absent "$file" "$device" || fail 'unsafe contribution scheduler destination'
+  jq --arg url "$1" --arg now "$NOW" '.attempts[$url]=$now' "$TMP/schedule.json" > "$TMP/next-schedule.json"
+  staged=$(umask 077; mktemp "$STATE/.contributions-poll.XXXXXX")
+  cp "$TMP/next-schedule.json" "$staged"
+  chmod 600 "$staged"
+  fm_pr_regular_destination_on_device_or_absent "$file" "$device" || fail 'contribution scheduler destination changed'
+  mv -f -- "$staged" "$file"
+  mv "$TMP/next-schedule.json" "$TMP/schedule.json"
+}
+
 poll() {
   local task url old error observed why unreported=$'\n'
   local -a row
@@ -663,13 +712,20 @@ poll() {
   read_saved
   [ "$ERRORS" -eq 0 ] || printf 'contributions: %s unreadable durable record(s)\n' "$ERRORS"
   clear_unsupported_errors
-  # Only supported URLs enter final settlement and the forge-read rotation.
-  # One line per distinct URL: its settlement, the URL, then every owning task.
-  # A contribution with a final observation is not re-read for any owner; it
-  # is settled once every owner holds that final observation without an error.
-  jq_lib -nr --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" '
+  read_schedule
+  # Each line gives one supported URL's settlement status, the URL itself,
+  # and its eligible owners.
+  jq_lib -nr --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" \
+    --slurpfile rejected "$TMP/rejected.json" --slurpfile schedule "$TMP/schedule.json" '
     known($input[0];$saved[0]) | map(select(.url | supported_url))
+    | map(select(.task as $task | ($rejected[0] | index($task)) == null))
     | group_by(.url) | map({url:.[0].url,tasks:(map(.task) | unique)})
+    | map(. as $known
+      | . + {scheduled: (([$saved[0][] | select(.task | IN($known.tasks[])) | .records[]
+          | select(.url == $known.url and .error == null and .observation != null) | .checked_at]
+          + [$schedule[0].attempts[$known.url]])
+          | map(select(. != null) | fromdateiso8601) | max // 0)})
+    | sort_by(.scheduled, .url)
     | .[] | . as $known
     | [$known.tasks[] as $task | [$saved[0][] | select(.task == $task) | .records[] | select(.url == $known.url)] | first
       | if . != null and (.observation.state | IN("merged","closed")) then .error == null else null end] as $final
@@ -703,9 +759,7 @@ poll() {
       *) (IFS=$'\t'; printf '%s\n' "${row[*]:1}") >> "$TMP/live.tsv" ;;
     esac
   done < "$TMP/known.tsv"
-  jq -Rnr --argjson bucket "$((EPOCH / 300))" '
-    [inputs] | if length == 0 then . else ($bucket % length) as $offset | .[$offset:] + .[:$offset] end
-    | .[]' < "$TMP/live.tsv" > "$TMP/known.tsv"
+  mv "$TMP/live.tsv" "$TMP/known.tsv"
   DEADLINE=$(( $(date +%s) + BUDGET ))
   OBSERVATION_RESERVE=$((BUDGET < 15 ? BUDGET : 15))
   while IFS=$'\t' read -r -a row; do
@@ -713,6 +767,7 @@ poll() {
     url=${row[0]}
     observed=0
     observe "$url" || observed=$?
+    record_attempt "$url"
     [ "$BUDGET_EXHAUSTED" -eq 0 ] || continue
     why='no failing step recorded'
     [ ! -s "$TMP/why" ] || IFS= read -r why < "$TMP/why"
