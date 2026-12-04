@@ -79,18 +79,17 @@
 # an issue has two waves. Before starting a URL, poll reserves the smaller of
 # the effective budget and 15 seconds for those waves. For forge reads, poll
 # starts with the oldest scheduling timestamp and breaks ties by URL.
-# Each URL's timestamp is the later of its most recent attempt and its latest
-# good observation among eligible owners. If both are missing, poll uses the
-# Unix epoch. Poll warns about owners whose saved files fail validation and
-# excludes them. URLs without eligible owners use no read slots. Terminal
-# URLs settle before the forge budget starts and also use no read slots.
+# Each URL's timestamp is the later of its most recent attempt and the newest
+# checked_at of an error-free observation among eligible owners. If both are
+# missing, poll uses the Unix epoch. Poll warns about owners whose saved files
+# fail validation and excludes them. URLs without eligible owners use no read
+# slots.
 # The scheduler owns state/contributions-poll.json. Its schema field is
 # fm-contributions-poll.v1 and its attempts field maps supported URLs to
 # ISO UTC timestamps. A missing file means no prior attempts.
-# Poll records each attempted URL atomically under the poll lock, including
-# attempts that end in a forge error or budget refusal. URLs deferred before
-# an attempt keep their prior timestamps. Coverage still uses owner
-# observations to determine freshness.
+# For every attempted URL, poll atomically records the sweep's UTC timestamp
+# under the poll lock, including after a forge error or budget refusal. URLs
+# deferred before an attempt keep their prior timestamps.
 # Poll refuses unsafe or invalid scheduler state before contacting the forge.
 # A deliberately smaller configured budget remains bounded and may be
 # unmeasured, rather than being mislabeled unavailable. Each distinct supported
@@ -105,8 +104,10 @@
 # output (control characters dropped, at most 160 characters), or the
 # structural check that refused the observation. A later good read clears the
 # record's error, so the unavailable line is the copy that outlives it.
-# FM_CONTRIBUTIONS_MAX_AGE (default 900 seconds) bounds projected freshness;
-# observing every live URL within that time still requires enough sweep capacity.
+# Coverage determines freshness from owner observations. For live URLs,
+# FM_CONTRIBUTIONS_MAX_AGE (default 900 seconds) caps the observation age
+# that counts as fresh. A home with too many live URLs for its sweep capacity
+# can exceed that age between observations.
 # config/hold-pr-settle opts into applying declared captain-hold PR policies
 # after terminal observation, including retained final observations. The policy
 # and evidence transition are owned by fm-captain-hold.sh; a settlement prints
@@ -115,9 +116,10 @@
 # becomes one durable `closed` pending event per owner, acknowledged like a review.
 # With the flag absent, neither settlement nor this extra notification runs.
 #
-# A supported URL whose last good observation is merged or closed is final: it is
-# never re-read, stays fresh, and every eligible owner's saved row converges on that
-# observation, with a stale error beside it cleared.
+# An eligible owner's error-free merged or closed observation makes a supported
+# URL final. Final observations stay fresh. Before the forge budget starts, poll
+# copies a retained final observation to eligible owners with a missing,
+# nonterminal or errored record, clearing any stale error without a forge read.
 # A genuine failure prints its unavailable line only when it starts an episode
 # (no prior owner has an error); a successful read ends the episode.
 # FM_CONTRIBUTIONS_NOW supplies an ISO UTC clock for tests, otherwise UTC now.
@@ -634,7 +636,7 @@ terminal_hold_event() { # task canonical-url
   publish_pending "$task" "$url" "$TMP/terminal-event.json"
 }
 
-settle_final() { # canonical-url task... : copy the URL's final observation to the supplied eligible owners
+settle_final() { # canonical-url eligible-task...
   local url=$1 task
   shift
   jq -n --slurpfile saved "$TMP/saved.json" --arg url "$url" '
@@ -711,10 +713,8 @@ poll() {
   [ "$ERRORS" -eq 0 ] || printf 'contributions: %s unreadable durable record(s)\n' "$ERRORS"
   clear_unsupported_errors
   read_schedule
-  # Only supported URLs with eligible owners enter settlement and scheduling.
-  # One line per distinct URL: its settlement, the URL, then every eligible owning task.
-  # A contribution with a final observation is not re-read for any owner; it
-  # is settled once every eligible owner holds that final observation without an error.
+  # Each line gives one supported URL's settlement status, the URL itself,
+  # and its eligible owners.
   jq_lib -nr --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" \
     --slurpfile rejected "$TMP/rejected.json" --slurpfile schedule "$TMP/schedule.json" '
     known($input[0];$saved[0]) | map(select(.url | supported_url))
