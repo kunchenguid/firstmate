@@ -73,9 +73,12 @@ fm_current_pid() {  # [output-variable]
 
 # Fork-free stand-in for `$(date +%s)` on the watcher, drain, and lock paths
 # that read the clock every cycle.
-# printf's %(...)T is a bash 4.2 builtin; stock macOS Bash 3.2 still forks date.
-if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then
-  fm_epoch_seconds_to() { printf -v "$1" '%(%s)T' -1; }
+# EPOCHREALTIME (Bash 5.0+) reads the realtime clock like date; printf's
+# %(%s)T -1 does not before Bash 5.3: it reads time(3), which lags file
+# mtimes just after a second boundary. Older Bash, stock macOS 3.2 included,
+# still forks date.
+if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then
+  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%[.,]*}"; }
 else
   fm_epoch_seconds_to() { printf -v "$1" '%s' "$(date +%s)"; }
 fi
