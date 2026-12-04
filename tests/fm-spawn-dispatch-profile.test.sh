@@ -2864,6 +2864,122 @@ test_claude_worker_launch_covers_task_channel_dirs() {
   pass "claude worker launches cover the task-channel directories in bypass and auto modes"
 }
 
+# A Claude ship or scout worker's worktree .claude/settings.local.json must
+# grant read access to this task's own /tmp/fm-<id> directory (via
+# permissions.additionalDirectories, which survives blockReadsOutsideWorkingDirectories
+# without triggering --add-dir's trust dialog) and to task-id-prefixed /tmp
+# subdirectories created after launch (via permissions.allow Read(//...) rules),
+# without widening to /tmp or sibling prefixes.
+test_claude_worker_settings_local_grants_task_scoped_tmp_only() {
+  local mode kind rec id out status settings tmp_real expected_ad expected_allow
+  tmp_real=$(cd -P -- /tmp && pwd -P)
+  for mode in bypass auto; do
+    for kind in ship scout; do
+      id="tmpscope-$mode-$kind"
+      rec=$(make_spawn_case "tmpscope-$mode-$kind" claude "$id")
+      read_case_record "$rec"
+      printf '%s\n' "$mode" > "$HOME_DIR/config/claude-permission-mode"
+
+      if [ "$kind" = ship ]; then
+        out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      else
+        out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+      fi
+      status=$?
+      expect_code 0 "$status" "claude $kind spawn under $mode should succeed"$'\n'"$out"
+      settings="$WT_DIR/.claude/settings.local.json"
+      assert_present "$settings" "claude $kind spawn under $mode must write .claude/settings.local.json"
+      jq -e '.hooks.UserPromptSubmit and .hooks.Stop and .hooks.StopFailure and .hooks.SessionEnd' "$settings" >/dev/null \
+        || fail "claude $kind settings under $mode must keep all four busy hooks"
+
+      if [ "$tmp_real" = /tmp ]; then
+        expected_ad=$(jq -cn --arg id "$id" '["/tmp/fm-\($id)"]')
+        expected_allow=$(jq -cn --arg id "$id" '[
+          "Read(//tmp/fm-\($id)/**)",
+          "Read(//tmp/fm-\($id)-*/**)",
+          "Read(//tmp/fm-\($id)_*/**)",
+          "Read(//tmp/\($id)/**)",
+          "Read(//tmp/\($id)-*/**)",
+          "Read(//tmp/\($id)_*/**)"
+        ]')
+      else
+        expected_ad=$(jq -cn --arg id "$id" --arg tr "$tmp_real" '["/tmp/fm-\($id)", "\($tr)/fm-\($id)"]')
+        expected_allow=$(jq -cn --arg id "$id" --arg tr "$tmp_real" '[
+          "Read(//tmp/fm-\($id)/**)",
+          "Read(//tmp/fm-\($id)-*/**)",
+          "Read(//tmp/fm-\($id)_*/**)",
+          "Read(//tmp/\($id)/**)",
+          "Read(//tmp/\($id)-*/**)",
+          "Read(//tmp/\($id)_*/**)",
+          "Read(/\($tr)/fm-\($id)/**)",
+          "Read(/\($tr)/fm-\($id)-*/**)",
+          "Read(/\($tr)/fm-\($id)_*/**)",
+          "Read(/\($tr)/\($id)/**)",
+          "Read(/\($tr)/\($id)-*/**)",
+          "Read(/\($tr)/\($id)_*/**)"
+        ]')
+      fi
+
+      [ "$(jq -c '.permissions.additionalDirectories' "$settings")" = "$expected_ad" ] \
+        || fail "claude $kind ($mode) additionalDirectories mismatch"$'\n'"expected: $expected_ad"$'\n'"actual:   $(jq -c '.permissions.additionalDirectories' "$settings")"
+      [ "$(jq -c '.permissions.allow' "$settings")" = "$expected_allow" ] \
+        || fail "claude $kind ($mode) allow rules mismatch"$'\n'"expected: $expected_allow"$'\n'"actual:   $(jq -c '.permissions.allow' "$settings")"
+
+      # Verify negative-scope boundaries directly against the emitted rules:
+      # whole /tmp, sibling prefixes without a delimiter, and the staged launch
+      # sibling (/tmp/fm-<id>+<hash>) must never match any emitted rule.
+      # shellcheck disable=SC2016 # Single quotes are deliberate: ${...} belongs to the Node snippet.
+      node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const [file, id, tmpReal] = process.argv.slice(1);
+const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+const allow = cfg.permissions.allow;
+const matchRule = (rule, target) => {
+  const m = /^Read\(\/(\/.*)\/\*\*\)$/.exec(rule);
+  if (!m) throw new Error(`unexpected rule syntax: ${rule}`);
+  const norm = path.posix.normalize(target);
+  const base = m[1];
+  const reStr = "^" + base.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*") + "/.+$";
+  return new RegExp(reStr).test(norm);
+};
+const allowed = (p) => allow.some((r) => matchRule(r, p));
+const mustAllow = [
+  `/tmp/fm-${id}/shot.png`,
+  `/tmp/fm-${id}/sub/print-history-media.png`,
+  `/tmp/fm-${id}-verify/print-history-media.png`,
+  `/tmp/fm-${id}_verify/print-history-media.png`,
+  `/tmp/${id}/print-history-media.png`,
+  `/tmp/${id}-verify/print-history-media.png`,
+  `/tmp/${id}_verify/print-history-media.png`,
+  `${tmpReal}/${id}-verify/print-history-media.png`,
+];
+const mustDeny = [
+  "/tmp/secret.txt",
+  "/tmp/other/print-history-media.png",
+  `/tmp/${id}other/print-history-media.png`,
+  `/tmp/fm-${id}other/print-history-media.png`,
+  `/tmp/fm-${id}+deadbeef/launch.1.sh`,
+  `/tmp/${id}-verify/../other/secret.txt`,
+];
+for (const p of mustAllow) {
+  if (!allowed(p)) { console.error(`expected allow for ${p}`); process.exit(1); }
+}
+for (const p of mustDeny) {
+  if (allowed(p)) { console.error(`unexpected allow for ${p}`); process.exit(1); }
+}
+' "$settings" "$id" "$tmp_real" \
+        || fail "claude $kind ($mode) emitted /tmp permission rules failed scope boundary check"
+
+      # Task tmp must not be added to --add-dir (2.1.332 triggers an interactive
+      # "Adding a new directory" trust dialog on untrusted --add-dir paths).
+      assert_not_contains "$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")" "--add-dir '/tmp/fm-$id'" \
+        "claude $kind ($mode) must grant /tmp/fm-$id via settings.local.json, not --add-dir"
+    done
+  done
+  pass "claude ship and scout settings.local.json grant task-scoped /tmp read access without widening to /tmp"
+}
+
 test_claude_permission_mode_invalid_refuses_before_endpoint_or_metadata() {
   local rec id out status
   id=permmode-invalid-z22
@@ -3103,6 +3219,7 @@ test_claude_permission_mode_auto_opts_into_model_reviewed_launch
 test_claude_permission_mode_bypass_swaps_only_the_permission_flag
 test_claude_permission_mode_auto_reaches_scout_launch
 test_claude_worker_launch_covers_task_channel_dirs
+test_claude_worker_settings_local_grants_task_scoped_tmp_only
 test_claude_permission_mode_invalid_refuses_before_endpoint_or_metadata
 test_non_claude_harness_ignores_claude_permission_mode
 test_non_claude_harness_ignores_config_dir
