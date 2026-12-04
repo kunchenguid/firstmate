@@ -844,11 +844,30 @@ With it present, the watcher's native push path checks that a surviving task rec
 A live task's window still alarms.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Codex done head latch (config/done-head-latch)
+
+The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.
+It is off by default: with the file absent, a Codex pane, which is unverified by design, keeps reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
+With it present, when the pane verdict is `unknown codex-unverified` and the worker's current status line is a ship `done:`, the reading runs the same named-head gate an idle pane runs: an accepted claim reads done from the status log, names the unverified pane, and latches a local-only lane's landing head, while a refused claim stays unknown and carries the refusal reason.
+Because the Codex pane cannot show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
+A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
+The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
+Every other line, an unreadable endpoint, and every other harness are unchanged.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Process-event publish once (config/procevent-publish-once)
 
 The optional local, gitignored `config/procevent-publish-once` presence flag opts this home into publishing a queued process-event result once.
 It is off by default: with the file absent, `bin/fm-procevent.sh reconcile` republishes every captured result without a handled acknowledgement on every call, as before.
 With it present, `reconcile` checks under the wake-queue lock for a `check` row with the same source, sequence, and payload and appends only when none is queued, so a duplicate never reopens the watcher-down recovery marker and a row that is gone is published again until the handled acknowledgement arrives.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Status-then-work brief opening (config/brief-status-first)
+
+The optional local, gitignored `config/brief-status-first` presence flag opts this home into a status-then-work opening in generated crewmate and scout briefs.
+It is off by default: with the file absent, generated briefs are unchanged.
+With it present, a ship or scout brief gains a second line telling the worker to append its `working:` status line and begin the first unit of work in the same turn, so an opening turn that ends after an announcement is a stall, not a finish.
+The ship Setup step that creates the branch then reads "Create your branch" instead of "First action: create your branch", so the opening line is the brief's only "first action".
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Steering-inbox busy time bound (config/task-inbox-busy-bound)
