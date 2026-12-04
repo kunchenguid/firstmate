@@ -61,6 +61,7 @@ The mid-turn pull warning in `bin/fm-guard.sh` judges watcher health differently
 ### Primary scope
 
 The guard first calls the shared primary scope.
+`FM_TASK_ID` makes it inert unconditionally first, because a firstmate-repo task worktree inherits every tracked hook registration from the primary checkout ([`tests/fm-primary-hook-scope.test.sh`](../tests/fm-primary-hook-scope.test.sh)).
 A secondmate home runs its own primary Firstmate session, so a genuine `.fm-secondmate-home` marker includes it whether the home is a linked worktree or plain clone.
 The marker must meet both of these conditions:
 
