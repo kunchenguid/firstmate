@@ -192,12 +192,31 @@ fm_supervision_host_outcomes_drained() {
 # and no conversation, latch, or dialog kept under an earlier key is reused.
 # Needs bin/fm-wake-lib.sh sourced first.
 fm_supervision_host_main_key() {
-  local pid identity
+  local pid identity session
   pid=$(sed -n '1p' "$1/.lock" 2>/dev/null)
   _fm_wake_require_session_lock
   identity=$(fm_session_pid_identity "$pid" 2>/dev/null) && [ -n "$identity" ] || return 1
+  session=$(fm_session_lock_recorded_session_id "$1" "$pid" 2>/dev/null || true)
+  [ "$(sed -n '1p' "$1/.lock" 2>/dev/null)" = "$pid" ] || return 1
   printf '%s:%s:%s\n' "$pid" "$(printf '%s\n' "$identity" | cksum | awk '{ print $1 }')" \
-    "$(sed -n '1p' "$1/.lock-session" 2>/dev/null | cksum | awk '{ print $1 }')"
+    "$(if [ -n "$session" ]; then printf '%s\n' "$session"; fi | cksum | awk '{ print $1 }')"
+}
+
+fm_supervision_host_quiesce() {
+  local state=$1 role pid identity i=0
+  if [ -f "$state/.supervision-host" ]; then
+    IFS="$(printf '\t')" read -r role pid identity < "$state/.supervision-host" || return 1
+    [ "$role" = host ] && [ -n "$identity" ] || return 1
+    if [ "$(_fm_engine_identity "$pid")" = "$identity" ]; then
+      kill -TERM "$pid" 2>/dev/null || true
+      while [ "$(_fm_engine_identity "$pid")" = "$identity" ]; do
+        [ "$i" -lt 600 ] || return 1
+        sleep 0.1
+        i=$((i + 1))
+      done
+    fi
+  fi
+  ! fm_wake_branch_owner_matches "$state/.branch-eligible-owner"
 }
 
 # fm_supervision_host_health_key <state-dir>: the key the host's

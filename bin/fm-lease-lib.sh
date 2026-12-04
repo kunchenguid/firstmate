@@ -231,7 +231,7 @@ fm_lease_live() {
 # the lease-command lock. Returns 1 when any matching lease could not be
 # rewritten.
 fm_lease_rekey_holder() {
-  local old=$1 new=$2 lease task tmp rc=0
+  local old=$1 new=$2 stage=${3:-} lease task tmp rc=0
   for lease in "$STATE"/.lease-*; do
     [ -e "$lease" ] || continue
     case "$lease" in *.lock) continue ;; esac
@@ -239,6 +239,13 @@ fm_lease_rekey_holder() {
     fm_lease_valid_id "$task" || continue
     fm_lease_read "$task" || continue
     [ -n "$FM_LEASE_ACTOR" ] && [ "$FM_LEASE_PID" = "$old" ] || continue
+    if [ -n "$stage" ]; then
+      [ -f "$lease" ] && [ ! -L "$lease" ] || return 1
+      tmp="$stage/new/${lease##*/}"
+      (umask 077; printf '%s\t%s\t%s\n' "$FM_LEASE_ACTOR" "$new" "$FM_LEASE_EPOCH" > "$tmp") \
+        && cp -pP "$lease" "$stage/${lease##*/}" || return 1
+      continue
+    fi
     tmp=$(mktemp "$STATE/.fm-lease-tmp.XXXXXX" 2>/dev/null) || { rc=1; continue; }
     if ! { printf '%s\t%s\t%s\n' "$FM_LEASE_ACTOR" "$new" "$FM_LEASE_EPOCH" > "$tmp" && mv -f -- "$tmp" "$lease"; } 2>/dev/null; then
       rm -f -- "$tmp"

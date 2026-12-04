@@ -2520,7 +2520,7 @@ fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
   lock_identity=$(fm_session_pid_identity "$lock_pid" 2>/dev/null || true)
   [ -n "$lock_identity" ] || session_id=
   fm_lock_try_acquire "$lock" || return 1
-  if [ "${4:-}" = require-helm ] && ! fm_session_lock_owned_by_self "$state"; then
+  if ! fm_session_lock_owned_by_self "$state"; then
     fm_lock_release "$lock"
     return 2
   fi
@@ -2646,6 +2646,13 @@ fm_autoarm_still_owner() {  # <state-dir> <gen> [<owner-pid>]
   [ "$pid" != 0 ] || return 1
   fm_autoarm_ledger_read "$state" || return 1
   [ "$FM_AUTOARM_GEN" = "$gen" ] && [ "$FM_AUTOARM_OWNER" = "$pid" ]
+}
+
+fm_watch_helm_current() {
+  if [ -n "${FM_SUPERVISION_HOST_AUTOARM_GEN:-}" ]; then
+    fm_autoarm_still_owner "$STATE" "$FM_SUPERVISION_HOST_AUTOARM_GEN" "${FM_SUPERVISION_HOST_OWNER_PID:-0}" || return 1
+  fi
+  [ "${FM_WATCH_HELM_BOUND:-0}" -eq 0 ] || [ "$STATE/.lock" -ef /dev/fd/9 ]
 }
 
 fm_autoarm_reset_owned() {  # <state-dir> <gen>

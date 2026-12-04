@@ -28,6 +28,7 @@ herdr workspace create --cwd "$FM_HOME" --label acting-fm
 ```
 
 In the new workspace, launch the chosen harness with that same `FM_HOME` exported.
+If the running primary sets `FM_STATE_OVERRIDE`, export the same absolute directory in the acting workspace before launching its harness.
 For example, for Grok 4.7, run `grok --trust` and select Grok 4.7 in that session.
 Give the acting session `/handover attend acting`, then use `/handover --to acting` from the running primary.
 
@@ -39,10 +40,9 @@ FM_HOME="$FM_HOME" bin/fm-lock.sh handover --to NAME
 FM_HOME="$FM_HOME" bin/fm-session-start.sh
 ```
 
-Attendance and handover print `home: <path>` before the result.
-That path is the home the words apply to.
-If it is not this session's operational home, stop.
-Do not treat a helm message for another path as this home's helm.
+Attendance and handover print the home and the effective lock file path before the result.
+Both paths must identify the same home and lock in both sessions.
+If either points elsewhere, stop and correct the workspace environment before transferring.
 
 ## Forms
 

@@ -73,10 +73,6 @@ ATTEND_DIR="$STATE/.lock-attend"
 
 LOCK_MODE=${1:-acquire}
 case "$LOCK_MODE" in
-  -h|--help)
-    sed -n '2,/^set -u$/p' "$0" | sed 's/^# \{0,1\}//; $d'
-    exit 0
-    ;;
   acquire) [ "$#" -eq 0 ] || LOCK_MODE=invalid ;;
   status) [ "$#" -eq 1 ] || LOCK_MODE=invalid ;;
   attend) { [ "$#" -eq 2 ] && [ -n "$2" ]; } || LOCK_MODE=invalid ;;
@@ -92,7 +88,7 @@ if [ "$LOCK_MODE" = attend ] || [ "$LOCK_MODE" = handover ]; then
     echo "error: FM_HOME is unset; set it to the home this session serves" >&2
     exit 1
   fi
-  printf 'home: %s\n' "$FM_HOME"
+  printf 'home: %s\nlock: %s\n' "$FM_HOME" "$LOCK"
 fi
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
@@ -148,7 +144,7 @@ AUTOARM_LOCK_HELD=0
 REANCHOR=
 # Set after supervision is stopped and cleared once the helm record changes.
 HANDOVER_NEEDS_REARM=0
-HANDOVER_FROM=
+HANDOVER_LEASE_STAGE=
 HANDOVER_PID=
 HANDOVER_NAME=
 HANDOVER_TMP=
@@ -203,11 +199,25 @@ on_lock_exit() {
     rc=0
   else
     restore_uncommitted_lock_session
+    if [ -n "$HANDOVER_LEASE_STAGE" ] && ! restore_handover_leases; then
+      echo "error: cannot restore task leases; recovery copies remain in $HANDOVER_LEASE_STAGE" >&2
+      HANDOVER_LEASE_STAGE=
+    fi
   fi
+  [ -z "$HANDOVER_LEASE_STAGE" ] || rm -rf "$HANDOVER_LEASE_STAGE"
   [ -z "$HANDOVER_TMP" ] || rm -f "$HANDOVER_TMP"
-  if [ -n "$ATTEND_FILE" ] && read_attend "$ATTEND_NAME" \
-    && [ "$ATTEND_WAIT_PID" = "$ATTEND_PROCESS" ]; then
-    rm -f "$ATTEND_FILE"
+  if [ -n "$ATTEND_FILE" ]; then
+    rc=1
+    if [ "$CLAIM_LOCK_HELD" -eq 1 ] || fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable; then
+      CLAIM_LOCK_HELD=1
+      if read_attend "$ATTEND_NAME" && [ "$ATTEND_WAIT_PID" = "$ATTEND_PROCESS" ]; then
+        rm -f "$ATTEND_FILE"
+        if [ "$(cat "$LOCK" 2>/dev/null)" = "$me" ]; then
+          echo "helm is yours (pid $me); run bin/fm-session-start.sh"
+          rc=0
+        fi
+      fi
+    fi
   fi
   [ -n "$LOCK_LINE_PRE" ] && rm -f "$LOCK_LINE_PRE"
   if [ "$HANDOVER_NEEDS_REARM" -eq 1 ]; then
@@ -257,6 +267,12 @@ hold_claim() {
 
 stop_home_supervision() {
   local out rc=0
+  # shellcheck source=bin/fm-supervision-engine-lib.sh
+  . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
+  if ! fm_supervision_host_quiesce "$STATE"; then
+    echo "error: supervision host or its branch grant is still active" >&2
+    return 1
+  fi
   out=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-watch-arm.sh" --stop 2>&1) || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   [ "$rc" -eq 0 ]
@@ -299,13 +315,6 @@ publish_lock_session_or_die() {
   publish_lock_session "$@" && return 0
   echo "error: cannot record the session identity beside the lock; operate read-only until resolved" >&2
   exit 1
-}
-
-abort_handover_for_test() {
-  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_LOCK_HANDOVER_ABORT:-}" = after-stop ]; then
-    echo "error: handover aborted before the helm changed" >&2
-    exit 1
-  fi
 }
 
 ATTEND_PID=
@@ -412,7 +421,6 @@ do_attend() {
   while true; do
     old=$(cat "$LOCK" 2>/dev/null || true)
     if [ "$old" = "$me" ]; then
-      echo "helm is yours (pid $me); run bin/fm-session-start.sh"
       exit 0
     fi
     if ! fm_session_lock_pid_blocks_reclaim "$old"; then
@@ -429,11 +437,32 @@ finish_handover() {
   fi
   HANDOVER_NEEDS_REARM=0
   commit_lock_session
-  if ! fm_lease_rekey_holder "$HANDOVER_FROM" "$HANDOVER_PID"; then
-    echo "warning: a task lease recorded against pid $HANDOVER_FROM could not be moved to pid $HANDOVER_PID, so it reads as stale" >&2
-  fi
   echo "handed helm to $HANDOVER_NAME pid $HANDOVER_PID"
   return 0
+}
+
+stage_handover_leases() {
+  HANDOVER_LEASE_STAGE=$(mktemp -d "$STATE/.lease-handover.XXXXXX") || return 1
+  mkdir "$HANDOVER_LEASE_STAGE/new" || return 1
+  fm_lease_rekey_holder "$1" "$2" "$HANDOVER_LEASE_STAGE"
+}
+
+replace_handover_leases() {
+  local next
+  for next in "$HANDOVER_LEASE_STAGE"/new/.lease-*; do
+    [ -f "$next" ] || continue
+    mv -f -- "$next" "$STATE/${next##*/}" || return 1
+  done
+}
+
+restore_handover_leases() {
+  local prior rc=0
+  for prior in "$HANDOVER_LEASE_STAGE"/.lease-*; do
+    [ -f "$prior" ] || continue
+    [ -f "$HANDOVER_LEASE_STAGE/new/${prior##*/}" ] && continue
+    mv -f -- "$prior" "$STATE/${prior##*/}" || rc=1
+  done
+  return "$rc"
 }
 
 do_handover_to() {  # <name>
@@ -456,11 +485,6 @@ do_handover_to() {  # <name>
     echo "error: the session waiting under that name is not a live harness with an active wait" >&2
     exit 1
   fi
-  if ! fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
-    echo "error: cannot lock task leases; the helm is unchanged" >&2
-    exit 1
-  fi
-  LEASE_LOCK_HELD=1
   if ! fm_lock_acquire_wait_max "$AUTOARM_LOCK" "$LEASE_LOCK_WAIT"; then
     echo "error: cannot lock Claude supervision; the helm is unchanged" >&2
     exit 1
@@ -471,19 +495,30 @@ do_handover_to() {  # <name>
   if ! stop_home_supervision; then
     exit 1
   fi
-  abort_handover_for_test
+  if ! fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
+    echo "error: cannot lock task leases; the helm is unchanged" >&2
+    exit 1
+  fi
+  LEASE_LOCK_HELD=1
+  if ! stage_handover_leases "$old" "$ATTEND_PID"; then
+    echo "error: cannot stage task leases; the helm is unchanged" >&2
+    exit 1
+  fi
   if ! publish_lock_session "$ATTEND_PID" "$ATTEND_SESSION"; then
     echo "error: cannot record the waiting session beside the lock; the helm is unchanged" >&2
     exit 1
   fi
   HANDOVER_TMP=$(mktemp "$STATE/.lock.new.XXXXXX") || exit 1
   printf '%s\n' "$ATTEND_PID" > "$HANDOVER_TMP" || exit 1
+  if ! replace_handover_leases; then
+    echo "error: cannot transfer task leases; the helm is unchanged" >&2
+    exit 1
+  fi
   if ! read_attend "$name" || ! waiter_ok; then
     echo "error: the session is no longer waiting; the helm is unchanged" >&2
     exit 1
   fi
   HANDOVER_PID=$ATTEND_PID
-  HANDOVER_FROM=$old
   HANDOVER_NAME=$name
   if ! mv -f "$HANDOVER_TMP" "$LOCK"; then
     echo "error: cannot replace the session lock" >&2
@@ -534,7 +569,7 @@ confirm_own_lock() {
 
 refuse_live_owner() {  # <recorded-pid>
   local recorded
-  if recorded=$(fm_session_lock_recorded_session_id "$STATE"); then
+  if recorded=$(fm_session_lock_recorded_session_id "$STATE" "$1"); then
     echo "error: another live firstmate session holds the lock (pid $1, session $recorded); operate read-only until resolved" >&2
   else
     echo "error: another live firstmate session holds the lock (pid $1); operate read-only until resolved" >&2

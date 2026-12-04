@@ -207,8 +207,6 @@ assert_out() {
 test_usage_does_not_acquire() {
   local home rc
   home=$(new_home usage)
-  FM_HOME="$home" "$LOCKBIN" --help >/dev/null
-  [ ! -e "$home/state/.lock" ] || fail "help acquired a lock"
   FM_HOME="$home" "$LOCKBIN" nosuch >/dev/null 2>&1
   rc=$?
   [ "$rc" -eq 2 ] || fail "unknown argument exited $rc"
@@ -221,13 +219,13 @@ test_usage_does_not_acquire() {
   [ "$rc" -eq 2 ] || fail "empty target exited $rc"
   [ ! -e "$home/state/.lock" ] || fail "invalid handover acquired a lock"
   wake_same "$home" "usage"
-  pass "help and unknown arguments do not acquire the lock"
+  pass "invalid commands and unnamed transfers do not acquire the lock"
 }
 
 # --- named hand, hand back, and refusals -------------------------------------
 
 test_named_hand_and_refusals() {
-  local home a b before
+  local home a b before host_pid
   home=$(new_home named)
   start_session "$home" holder claude
   start_session "$home" acting
@@ -303,10 +301,31 @@ EOF
   [ -f "$home/state/.lock-attend/acting" ] || fail "acting did not register"
   grep -q "^pid=$b$" "$home/state/.lock-attend/acting" || fail "acting registration is not acting"
 
+  cat > "$home/host-fixture" <<'SH'
+. "$1/bin/fm-wake-lib.sh"
+. "$1/bin/fm-supervision-engine-lib.sh"
+trap '"$1/bin/fm-wake-grant.sh" deactivate "$$" fixture || exit 90; touch "$STATE/host-ended"; exit 0' TERM
+printf 'host\t%s\t%s\n' "$$" "$(_fm_engine_identity "$$")" > "$STATE/.supervision-host"
+"$1/bin/fm-wake-grant.sh" activate "$$" fixture || exit 91
+touch "$STATE/host-ready"
+while :; do sleep 0.05; done
+SH
+  FM_HOME="$home" bash "$home/host-fixture" "$ROOT" &
+  host_pid=$!
+  printf '%s\n' "$host_pid" >> "$TMP_ROOT/live-pids"
+  i=0
+  while [ ! -e "$home/state/host-ready" ] && [ "$i" -lt 200 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -e "$home/state/host-ready" ] || fail "supervision host did not publish its grant"
   session_exec "$home" holder <<EOF
 "$LOCKBIN" handover --to acting
 EOF
   assert_rc 0 "named hand"
+  [ -e "$home/state/host-ended" ] || fail "the helm moved before the host finished cleaning up"
+  wait "$host_pid" || fail "host failed to release its grant"
+  [ ! -e "$home/state/.branch-eligible-owner" ] || fail "handover left the host grant active"
   assert_out "handed helm to acting pid $b"
   [ "$(lock_text "$home")" = "$b" ] || fail "named hand left pid $(lock_text "$home")"
   session_finish "$home" acting
@@ -316,6 +335,7 @@ EOF
   [ "$(cat "$home/state/.lease-task1")" = "$(printf 'main\t%s\t1' "$b")" ] || fail "lease did not follow the helm"
   [ ! -e "$home/state/.lock-session" ] || fail "Grok inherited the outgoing trusted id"
   assert_out "home: $home"
+  assert_out "lock: $home/state/.lock"
 
   session_exec "$home" holder <<EOF
 "$LOCKBIN"
@@ -338,9 +358,13 @@ EOF
   grep -q "^pid=$a$" "$home/state/.lock-attend/primary" || fail "primary did not register"
   cat > "$home/fakebin/mv" <<'SH'
 #!/usr/bin/env bash
-/bin/mv "$@" || exit $?
 if [ "$#" -eq 3 ] && [ "$3" = "$FM_HOME/state/.lock" ]; then
+  waiter=$(sed -n 's/^wait_pid=//p' "$FM_HOME/state/.lock-attend/primary")
+  kill -TERM "$waiter" || exit 90
+  /bin/mv "$@" || exit $?
   kill -TERM "$PPID"
+else
+  exec /bin/mv "$@"
 fi
 SH
   chmod +x "$home/fakebin/mv"
@@ -371,7 +395,7 @@ EOF
 test_abort_after_stop_leaves_holder() {
   local home a b
   home=$(new_home abort)
-  start_session "$home" holder
+  start_session "$home" holder claude
   start_session "$home" acting
   a=$(session_pid "$home" holder)
   b=$(session_pid "$home" acting)
@@ -389,13 +413,38 @@ EOF
     i=$((i + 1))
   done
   grep -q "^pid=$b$" "$home/state/.lock-attend/acting" || fail "abort waiter did not register"
+  printf 'main\t%s\t1\n' "$a" > "$home/state/.lease-first"
+  printf 'branch\t%s\t2\n' "$a" > "$home/state/.lease-second"
+  cat > "$home/fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *'/new/.lease-second '*) [ "${FAIL_SECOND_LEASE:-0}" -eq 0 ] || exit 1 ;;
+esac
+if [ "$#" -eq 3 ] && [ "$3" = "$FM_HOME/state/.lock" ]; then
+  kill -TERM "$PPID"
+  exit 1
+fi
+exec /bin/mv "$@"
+SH
+  chmod +x "$home/fakebin/mv"
   session_exec "$home" holder <<EOF
-FM_LOCK_HANDOVER_ABORT=after-stop "$LOCKBIN" handover --to acting
+FAIL_SECOND_LEASE=1 "$LOCKBIN" handover --to acting
 EOF
-  assert_rc 1 "aborted handover"
-  assert_out "handover aborted before the helm changed"
+  assert_rc 1 "partial lease migration refused"
+  assert_out "cannot transfer task leases"
+  [ "$(lock_text "$home")" = "$a" ] || fail "partial lease move changed the helm"
+  [ "$(cat "$home/state/.lease-first")" = "$(printf 'main\t%s\t1' "$a")" ] || fail "partial move lost the first lease"
+  [ "$(cat "$home/state/.lease-second")" = "$(printf 'branch\t%s\t2' "$a")" ] || fail "partial move lost the second lease"
+  session_exec "$home" holder <<EOF
+"$LOCKBIN" handover --to acting
+EOF
+  rm -f "$home/fakebin/mv"
+  assert_rc 1 "interrupted handover"
+  [ "$(cat "$home/state/.lease-first")" = "$(printf 'main\t%s\t1' "$a")" ] || fail "interruption lost the first lease"
+  [ "$(cat "$home/state/.lease-second")" = "$(printf 'branch\t%s\t2' "$a")" ] || fail "interruption lost the second lease"
   assert_out "re-arm with bin/fm-watch-arm.sh"
   [ "$(lock_text "$home")" = "$a" ] || fail "aborted handover changed the lock"
+  [ "$(cat "$home/state/.lock-session")" = holder-session ] || fail "interruption lost the original trusted session"
   session_exec "$home" holder <<EOF
 "$LOCKBIN"
 EOF
@@ -513,6 +562,16 @@ test_handover_requires_explicit_home() {
   out=$(env -u FM_HOME -u FM_STATE_OVERRIDE FM_ROOT_OVERRIDE="$wt" "$LOCKBIN" status 2>&1)
   rc=$?
   [ "$rc" -eq 0 ] && [ "$out" = "lock: free" ] || fail "ordinary status failed: $out"
+  out=$(FM_HOME="$wt" FM_STATE_OVERRIDE="$TMP_ROOT/runtime" "$LOCKBIN" handover --to acting 2>&1)
+  case "$out" in
+    *"home: $wt"*"lock: $TMP_ROOT/runtime/.lock"*) ;;
+    *) fail "handover hid the effective lock path: $out" ;;
+  esac
+  out=$(FM_HOME="$wt" FM_STATE_OVERRIDE="$TMP_ROOT/runtime" "$LOCKBIN" attend acting 2>&1)
+  case "$out" in
+    *"home: $wt"*"lock: $TMP_ROOT/runtime/.lock"*) ;;
+    *) fail "attendance hid the effective lock path: $out" ;;
+  esac
   pass "attendance and handover require an explicit home"
 }
 
