@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Codex 0.163.0 model-free supervision. Native SessionStart registers the
+# Codex >=0.163.0 model-free supervision. Native SessionStart registers the
 # session; asynchronous Stop owns one foreground arm and queues only a real
 # wake through `codex queue --thread`. This works in embedded CLI mode without
 # an app-server daemon. No terminal injection or separate event selector.
@@ -13,9 +13,13 @@
 # asynchronous Stop hook exits at once, and --capable fails.
 # Registration also requires the native transcript's codex-tui originator;
 # headless exec sessions have no persistent interactive input surface.
-# Homes without the opt-in, unsupported versions, manual session starts,
-# workers, and foreign session owners retain the existing foreground
-# checkpoint and turn-end guard.
+# A session resumed in a replaced Codex process (for example a restarted or
+# upgraded app-server) only gets the session-start nudge, so its registration
+# names this process's own lock anchor and takes effect once the requested
+# manual digest takes the lock there.
+# Homes without the opt-in, unsupported versions, manual session starts with
+# no native registration, workers, and foreign session owners retain the
+# existing foreground checkpoint and turn-end guard.
 #
 # state/.codex-park-session binds selection to the native session and fleet
 # lock PID. state/.codex-park.lock is the shared lock library's single-flight
@@ -64,6 +68,8 @@ CLAIM="$STATE/.codex-park.lock"
 RECORD="$STATE/.codex-park.json"
 FALLBACK="$STATE/.codex-park-fallback"
 DELIVERY_TIMEOUT=20
+# Bound on the session start's wait for the lock acquisition claim, in seconds.
+CLAIM_WAIT=3
 SESSION=
 CHILD=
 OUT=
@@ -72,8 +78,21 @@ CODEX_COMMAND=
 
 opted_in() { [ -f "$CONFIG/codex-stop-park" ]; }
 
+# Accept only canonical major.minor.patch releases, without prerelease/build
+# suffixes. Compare against 0.163.0 without overflowing on future components.
+# Version eligibility is a compatibility floor, not per-release live evidence.
+supported_release() {  # <codex --version output>
+  local major minor
+  [[ "$1" =~ ^codex-cli\ (0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 1
+  major=${BASH_REMATCH[1]}
+  minor=${BASH_REMATCH[2]}
+  [ "$major" != 0 ] && return 0
+  [ "${#minor}" -gt 3 ] && return 0
+  [ "$minor" -ge 163 ]
+}
+
 verified_cli() {
-  local pid executable
+  local pid executable version
   command -v jq >/dev/null 2>&1 || return 1
   [ "$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null)" = codex ] || return 1
   # Version the running native ancestor, not a possibly upgraded PATH shim.
@@ -85,7 +104,8 @@ verified_cli() {
     fi
     case "$executable" in */codex) ;; *) continue ;; esac
     [ -x "$executable" ] || return 1
-    [ "$("$executable" --version 2>/dev/null)" = 'codex-cli 0.163.0' ] || return 1
+    version=$("$executable" --version 2>/dev/null) || return 1
+    supported_release "$version" || return 1
     CODEX_COMMAND=$executable
     return 0
   done < <(fm_harness_ancestry_pids)
@@ -190,9 +210,29 @@ if [ "$MODE" = --session-start ]; then
   fi
   printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-sessionstart-run.sh"
   rc=$?
-  if [ -n "${FM_CODEX_PARK_SESSION:-}" ] && fm_session_lock_owned_by_self "$STATE"; then
-    printf '%s\n%s\n' "$SESSION" "$(cat "$STATE/.lock")" > "$SESSION_FILE.tmp.$$" \
-      && mv -f "$SESSION_FILE.tmp.$$" "$SESSION_FILE"
+  # Bind the session to the lock its digest took or, when this open only
+  # nudged, to this harness's own lock anchor: the requested manual digest then
+  # takes the lock under that same anchor. A live foreign owner is never bound.
+  # A lock this harness owns cannot be taken by another session, so binding it
+  # needs no claim. Binding the anchor holds the lock's acquisition claim, as
+  # bin/fm-lock.sh does, so a session that takes the lock meanwhile cannot have
+  # its registration replaced by this delayed resume. The claim wait is bounded
+  # (startup network checks hold it per stage); when it runs out, nothing is
+  # published and the session keeps the foreground checkpoint.
+  if [ -n "${FM_CODEX_PARK_SESSION:-}" ]; then
+    anchor=''
+    claimed=0
+    if fm_session_lock_owned_by_self "$STATE"; then
+      anchor=$(cat "$STATE/.lock")
+    elif fm_lock_acquire_wait_max "$STATE/.lock.acquire" "$CLAIM_WAIT"; then
+      claimed=1
+      fm_session_lock_foreign_owner_live "$STATE" || anchor=$(fm_session_lock_anchor_pid) || anchor=
+    fi
+    if [ -n "$anchor" ]; then
+      printf '%s\n%s\n' "$SESSION" "$anchor" > "$SESSION_FILE.tmp.$$" \
+        && mv -f "$SESSION_FILE.tmp.$$" "$SESSION_FILE"
+    fi
+    [ "$claimed" -eq 0 ] || fm_lock_release "$STATE/.lock.acquire"
   fi
   exit "$rc"
 fi

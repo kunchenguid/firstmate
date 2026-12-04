@@ -229,6 +229,21 @@ Both direct `start` and `reconcile` use a Perl launcher that forks the runner, c
 The private path verifies that the runner PID is also its process-group id before it records a claim, so neither entry point can inherit and claim the caller's process group.
 Without this launcher, reconcile would silently fail to start a runner on macOS and direct start could make retirement signal unrelated caller-group processes.
 
+Reading that process-group id is platform-specific too, both for this startup check and for the proof a stop makes before it signals the group.
+Git for Windows, MSYS2, and Cygwin share a `ps` that rejects `-o`, so where `uname -s` matches `MINGW*`, `MSYS*`, or `CYGWIN*` the runner reads the PGID column of `ps -p <pid>`, and every other platform keeps `ps -o pgid=`.
+Verified on 2026-12-01 under Git for Windows (`uname -s` reports `MINGW64_NT-10.0-26300`, `ps --version` reports `ps (cygwin) 3.6.10`):
+
+```sh
+$ ps -o pgid= -p $$
+ps: unknown option -- o
+Try `ps --help' for more information.
+$ ps -p $$ | head -1
+      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND
+```
+
+With only the `-o` read, every runner on that host refuses with `cannot inspect runner process group`, so no listener can start; with the table read, `bin/fm-procevent.sh start` for an unregistered source passes its group check and stops at `source is not registered`.
+[`tests/fm-procevent.test.sh`](../../tests/fm-procevent.test.sh) pins both reads with a stand-in `ps` for each platform family, and requires the startup check and the stop to refuse a group that cannot be read or that the runner does not lead.
+
 ## Scope
 
 The generic runner and external-adapter path remain domain-neutral and create no endpoint, task metadata, or backlog item, so they affect supported primary harnesses and runtime backends only through the existing `check` and status-signal wake paths they already consume.

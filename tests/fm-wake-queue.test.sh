@@ -1614,6 +1614,45 @@ test_branch_actor_scoped_ack_never_swallows_a_main_owned_row() {
   pass "a branch-actor scoped ack never swallows an unacked main-owned row, and main's later drain sees exactly what remains"
 }
 
+# A host publishes the branch's grant before its engine runs. Its branch tool
+# may not be allowed to inspect the host process through ps, but it must still
+# drain and acknowledge only the exact rows in that published snapshot.
+test_branch_actor_keeps_its_grant_when_ps_cannot_inspect_the_host() {
+  local dir state sequence generation
+  dir=$(make_case branch-ps-denied)
+  state="$dir/state"
+  mkdir -p "$dir/fakebin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$dir/fakebin/ps"
+  chmod +x "$dir/fakebin/ps"
+
+  append_wake "$state" check "main-only.check.sh" "check: main-only" || fail "main append failed"
+  append_wake "$state" signal "task-a.status" "signal: task-a" || fail "branch append failed"
+  FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" \
+    "$GRANT" activate "$$" ps-denied || fail "branch owner activation failed"
+  FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" \
+    "$GRANT" publish ps-denied 2 || fail "branch grant publication failed"
+
+  PATH="$dir/fakebin:$PATH" FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" \
+    FM_SUPERVISION_ACTOR=branch "$DRAIN" > "$dir/branch.out" 2> "$dir/branch.err" \
+    || fail "branch lost its live grant when ps was unavailable: $(cat "$dir/branch.err")"
+  grep -Fq "$(printf '\tsignal\ttask-a.status\t')" "$dir/branch.out" \
+    || fail "branch drain omitted its granted row"
+  ! grep -Fq "$(printf '\tcheck\tmain-only.check.sh\t')" "$dir/branch.out" \
+    || fail "branch drain presented the main-owned row"
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$dir/branch.err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$dir/branch.err")
+  [ "$sequence" = 2 ] && [ -n "$generation" ] || fail "branch drain omitted its exact acknowledgement"
+  PATH="$dir/fakebin:$PATH" FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" \
+    FM_SUPERVISION_ACTOR=branch "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
+    || fail "branch acknowledgement failed when ps was unavailable"
+  grep -Fq "$(printf '\tcheck\tmain-only.check.sh\t')" "$state/.wake-queue" \
+    || fail "branch acknowledgement swallowed the main-owned row"
+  ! grep -Fq "$(printf '\tsignal\ttask-a.status\t')" "$state/.wake-queue" \
+    || fail "branch acknowledgement left its granted row queued"
+
+  pass "branch drain and acknowledgement keep their published grant when ps cannot inspect the host"
+}
+
 test_main_drain_excludes_rows_already_granted_to_branch() {
   local dir state out err sequence generation
   dir=$(make_case main-excludes-branch-grant)
@@ -2825,7 +2864,19 @@ test_lock_wait_returns_when_its_directory_is_removed() {
     kill -TERM "$holder" 2>/dev/null || true
     fail "the waiter stopped waiting on a live hold while its directory still existed"
   fi
-  rm -rf "$state"
+  mv "$state" "$dir/state.removed" || fail "the lock directory could not be renamed away"
+  i=0
+  while [ -e "$dir/state.removed" ] && [ "$i" -lt 50 ]; do
+    rm -rf "$dir/state.removed" 2>/dev/null || sleep 0.02
+    i=$((i + 1))
+  done
+  if [ -e "$dir/state.removed" ]; then
+    kill -TERM "$holder" 2>/dev/null || true
+    kill -TERM "$waiter" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    wait "$waiter" 2>/dev/null || true
+    fail "the lock directory survived 50 removal retries"
+  fi
   i=0
   while [ "$i" -lt 20 ] && kill -0 "$waiter" 2>/dev/null; do
     sleep 0.1
@@ -3213,6 +3264,36 @@ test_historical_annotation_skips_announced_status() {
   grep -F 'scout.status: done: scout finished' "$out" >/dev/null \
     || fail "a direct status row lost its annotation"
   pass "historical annotations replay nothing already announced and keep everything new"
+}
+
+# The durable queue is the public persisted contract: pruning a retired task
+# must remove its gate notice, not another task's notice (teardown contract).
+test_wake_queue_prune_task_parked_gate() {
+  local dir state keys
+  dir=$(make_case prune-parked-gate); state="$dir/state"
+  append_wake "$state" check 'parked-gate-task-a-01RUN-ci-abc' 'check: ask-user gate parked: task=task-a run=01RUN step=ci'
+  append_wake "$state" check 'parked-gate-task-b-01RUN-ci-abc' 'check: ask-user gate parked: task=task-b run=01RUN step=ci'
+  FM_STATE_OVERRIDE="$state" bash -c '. "$0/bin/fm-wake-lib.sh"; fm_wake_queue_prune_task "$1" task-a' "$ROOT" "$state" \
+    || fail "parked-gate prune failed"
+  keys=$(awk -F '\t' '$3 == "check" { print $4 }' "$state/.wake-queue")
+  [ "$keys" = 'parked-gate-task-b-01RUN-ci-abc' ] \
+    || fail "prune did not remove only the retired task gate: $keys"
+  pass "task pruning removes its parked-gate notice and preserves another task's notice"
+}
+
+# Exact task ownership is the teardown oracle, even when notice keys share a prefix.
+# Prefix-only pruning would wrongly delete the live foo-bar notice.
+test_wake_queue_prune_task_parked_gate_prefix() {
+  local dir state keys
+  dir=$(make_case prune-parked-gate-prefix); state="$dir/state"
+  append_wake "$state" check 'parked-gate-foo-01RUN-ci-abc' 'check: ask-user gate parked: task=foo run=01RUN step=ci'
+  append_wake "$state" check 'parked-gate-foo-bar-01RUN-ci-abc' 'check: ask-user gate parked: task=foo-bar run=01RUN step=ci'
+  FM_STATE_OVERRIDE="$state" bash -c '. "$0/bin/fm-wake-lib.sh"; fm_wake_queue_prune_task "$1" foo' "$ROOT" "$state" \
+    || fail "prefix-related parked-gate prune failed"
+  keys=$(awk -F '\t' '$3 == "check" { print $4 }' "$state/.wake-queue")
+  [ "$keys" = 'parked-gate-foo-bar-01RUN-ci-abc' ] \
+    || fail "pruning foo must remove only foo's gate notice: $keys"
+  pass "pruning foo preserves foo-bar's parked-gate notice"
 }
 
 test_wake_queue_prune_task() {
@@ -3818,6 +3899,7 @@ test_structural_signal_enrichment_preserves_raw_rows
 test_enrichment_preserves_all_unread_lines_and_status_file_failures
 test_slow_annotation_does_not_block_append_and_deleted_file_fails_open
 test_branch_actor_scoped_ack_never_swallows_a_main_owned_row
+test_branch_actor_keeps_its_grant_when_ps_cannot_inspect_the_host
 test_main_drain_excludes_rows_already_granted_to_branch
 test_branch_ack_commits_secondmate_stall_receipts
 test_main_is_never_told_to_drain_rows_only_the_branch_owns
@@ -3840,6 +3922,8 @@ test_branch_stale_ack_that_consumes_nothing_names_its_granted_wake
 test_recovery_ack_failure_is_reported
 test_interruption_before_and_after_raw_commit
 test_wake_queue_prune_task
+test_wake_queue_prune_task_parked_gate
+test_wake_queue_prune_task_parked_gate_prefix
 test_drain_rotates_orphaned_scratch
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once
 test_secondmate_liveness_tick_relaunches_missing_endpoint
