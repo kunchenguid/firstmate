@@ -378,6 +378,58 @@ test_identical_reopen_between_main_drains_stays_in_the_standing_list() {
   pass "an identical reopen between two main drains is not flagged new and stays in the standing list"
 }
 
+# The NEW block's caps are byte caps (220 per item, newline included, and 1500
+# for the block) whatever the caller's locale. Under a UTF-8 locale a
+# character-counting cut lets a CJK note run about three times past both. The
+# decisions the block cap leaves out stay new, so the next main drain shows
+# them and the two drains together cover every new decision exactly once.
+test_multibyte_new_decisions_respect_byte_caps_and_overflow_to_next_drain() {
+  local dir state first second body line bytes total i seen=''
+  local note='決定が必要です決定が必要です決定が必要です決定が必要です決定が必要です決定が必要です決定が必要です決定が必要です決定が必要です決定が必要です'
+  dir=$(make_case new-decision-multibyte)
+  state="$dir/state"
+  first="$dir/first.out"; second="$dir/second.out"
+
+  printf 'working: quiet\n' > "$state/mate.status"
+  LC_ALL=C.UTF-8 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/baseline.out" || fail "baseline main drain failed"
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    printf 'needs-decision [key=k%s]: %s\n' "$i" "$note" >> "$state/mate.status"
+  done
+
+  LC_ALL=C.UTF-8 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$first" || fail "first multibyte drain failed"
+  grep -F 'NEW OPEN DECISIONS: 4 more omitted (byte cap); they stay new for the next drain' "$first" >/dev/null \
+    || fail "the 1500-byte block cap did not omit the decisions past it: $(cat "$first")"
+  body=$(new_block_body "$first" | grep -v '^NEW OPEN DECISIONS: ')
+  total=$(printf '%s\n' "$body" | LC_ALL=C wc -c | tr -d ' ')
+  [ "$total" -le 1500 ] || fail "the NEW block items ran $total bytes past the 1500-byte cap"
+  while IFS= read -r line; do
+    bytes=$(printf '%s\n' "$line" | LC_ALL=C wc -c | tr -d ' ')
+    [ "$bytes" -le 220 ] || fail "a NEW block item ran $bytes bytes past the 220-byte item cap: $line"
+    case "$line" in *' [truncated]') ;; *) fail "an over-long multibyte item lost its truncation marker: $line" ;; esac
+    printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+      || fail "the byte cut split a multibyte character: $line"
+    seen="$seen ${line#mate \[key=}"
+  done <<EOF
+$body
+EOF
+
+  LC_ALL=C.UTF-8 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$second" || fail "second multibyte drain failed"
+  if grep -F 'more omitted (byte cap)' "$second" >/dev/null; then
+    fail "the overflow drain omitted decisions again: $(cat "$second")"
+  fi
+  body=$(new_block_body "$second")
+  while IFS= read -r line; do
+    seen="$seen ${line#mate \[key=}"
+  done <<EOF
+$body
+EOF
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$(printf '%s' "$seen" | grep -o " k$i\]" | wc -l | tr -d ' ')" -eq 1 ] \
+      || fail "decision k$i was not shown exactly once across the two drains: $seen"
+  done
+  pass "multibyte NEW decisions stay inside the byte caps and the omitted ones are new on the next drain"
+}
+
 test_buried_decision_still_surfaces
 test_over_long_decision_note_is_capped_with_a_marker
 test_explicit_resolution_closes_it
@@ -392,3 +444,4 @@ test_branch_drain_cannot_consume_the_main_new_flag
 test_failed_output_does_not_record_the_new_decision_as_presented
 test_first_decision_after_an_empty_main_drain_is_flagged_new
 test_identical_reopen_between_main_drains_stays_in_the_standing_list
+test_multibyte_new_decisions_respect_byte_caps_and_overflow_to_next_drain

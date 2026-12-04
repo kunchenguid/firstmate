@@ -511,10 +511,9 @@ print_new_open_decisions_block() {  # <open-rows>
       case "$known" in
         *"$nl$id$nl"*) ;;
         *)
-          line="$task [key=$key] $verb: $note"
-          fm_cap_line_var "$line" $((item_bytes - 1))
-          line=$FM_LINE_CAP_LINE
-          bytes=$(( ${#line} + 1 ))
+          cap_outcome_line "$task [key=$key] $verb: $note" $((item_bytes - 1))
+          line=$OUTCOME_LINE
+          bytes=$(( OUTCOME_LINE_BYTES + 1 ))
           if [ $((used + bytes)) -gt "$global_bytes" ]; then
             omitted=$((omitted + 1))
             continue
