@@ -2433,7 +2433,7 @@ fm_autoarm_claim_open() {  # <state-dir> [grace] [claude-session]
     [ -n "$FM_AUTOARM_OWNER_LOCK_IDENTITY" ] || return 1
     lock_identity=$(fm_session_pid_identity "$lock_pid" 2>/dev/null) || return 1
     [ "$lock_identity" = "$FM_AUTOARM_OWNER_LOCK_IDENTITY" ] || return 1
-    recorded=$(fm_session_lock_recorded_session_id "$state" 2>/dev/null || true)
+    recorded=$(fm_session_lock_recorded_session_id "$state" "$lock_pid" 2>/dev/null || true)
     [ -n "$recorded" ] && [ "$recorded" = "$FM_AUTOARM_OWNER_SESSION_ID" ] || return 1
   fi
   if [ "$(fm_path_age "$epoch")" -ge "$grace" ] \
@@ -2488,10 +2488,10 @@ fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
   lock_pid=$(sed -n '1p' "$state/.lock" 2>/dev/null || true)
   current=$(fm_session_pid_identity "$lock_pid" 2>/dev/null) || return 1
   [ -n "$current" ] || return 1
-  recorded=$(fm_session_lock_recorded_session_id "$state" 2>/dev/null || true)
+  recorded=$(fm_session_lock_recorded_session_id "$state" "$lock_pid" 2>/dev/null || true)
   [ "$session_id" = "$recorded" ] || return 1
   [ "$identity" = "$current" ] && return 0
-  [ -n "$session_id" ] && fm_session_lock_same_session "$state"
+  [ -n "$session_id" ] && fm_session_lock_same_session "$state" "" "$lock_pid"
 }
 
 # Atomically publish this process as the owner of generation N+1, under one
@@ -2523,6 +2523,10 @@ fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
   lock_identity=$(fm_session_pid_identity "$lock_pid" 2>/dev/null || true)
   [ -n "$lock_identity" ] || session_id=
   fm_lock_try_acquire "$lock" || return 1
+  if ! fm_session_lock_owned_by_self "$state"; then
+    fm_lock_release "$lock"
+    return 2
+  fi
   if fm_autoarm_claim_open "$state" "$grace" "$claude_session"; then
     fm_lock_release "$lock"
     return 2
@@ -2625,14 +2629,33 @@ _fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] 
   return 0
 }
 
+fm_autoarm_retire() {  # <state-dir>
+  local epoch=$1/.claude-autoarm-epoch tmp
+  [ -e "$epoch" ] || return 0
+  fm_autoarm_ledger_read "$1" || return 0
+  tmp=$(mktemp "$epoch.XXXXXX") || return 1
+  if ! { printf 'epoch=%s owner_pid=0 outcome=clean updated_at=%s\n' "$FM_AUTOARM_GEN" "$(date +%s)" > "$tmp" \
+    && mv -f "$tmp" "$epoch"; }; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 # Lockless pre-side-effect ownership check: true while the ledger still names
 # <gen> owned by this process. A superseded owner must go silent instead of
 # arming, mutating shared state, or emitting.
-fm_autoarm_still_owner() {  # <state-dir> <gen>
-  local state=$1 gen=$2 pid
-  pid=${BASHPID:-$$}
+fm_autoarm_still_owner() {  # <state-dir> <gen> [<owner-pid>]
+  local state=$1 gen=$2 pid=${3:-${BASHPID:-$$}}
+  [ "$pid" != 0 ] || return 1
   fm_autoarm_ledger_read "$state" || return 1
   [ "$FM_AUTOARM_GEN" = "$gen" ] && [ "$FM_AUTOARM_OWNER" = "$pid" ]
+}
+
+fm_watch_helm_current() {
+  if [ -n "${FM_SUPERVISION_HOST_AUTOARM_GEN:-}" ]; then
+    fm_autoarm_still_owner "$STATE" "$FM_SUPERVISION_HOST_AUTOARM_GEN" "${FM_SUPERVISION_HOST_OWNER_PID:-0}" || return 1
+  fi
+  [ "${FM_WATCH_HELM_BOUND:-0}" -eq 0 ] || [ "$STATE/.lock" -ef /dev/fd/9 ]
 }
 
 fm_autoarm_reset_owned() {  # <state-dir> <gen>

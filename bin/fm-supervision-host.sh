@@ -375,7 +375,7 @@ release_branch_leases() {
 # auto-arm admits one generation at a time, so a predecessor still alive here
 # was superseded (its owner died or went stale) or crashed mid-cleanup.
 activate() {
-  local role pid identity
+  local role pid identity tmp
   mkdir -p "$STATE" || return 1
   if [ -f "$HOST_RECORD" ]; then
     # The predecessor host first, with room for its own cleanup (which stops
@@ -422,8 +422,11 @@ activate() {
       rm -f "$LEFT_RECORD"
     fi
   fi
-  printf 'host\t%s\t%s\n' "$HOST_PID" "$(identity_of "$HOST_PID")" > "$HOST_RECORD" || return 1
-  release_branch_leases
+  if ! tmp=$(mktemp "$HOST_RECORD.tmp.XXXXXX") \
+    || ! { printf 'host\t%s\t%s\n' "$HOST_PID" "$(identity_of "$HOST_PID")" > "$tmp" && mv -f "$tmp" "$HOST_RECORD"; }; then
+    [ -z "${tmp:-}" ] || rm -f "$tmp"
+    return 1
+  fi
 }
 
 # Stop a running engine turn: TERM the bounded process, whose watchdog passes
@@ -451,6 +454,7 @@ cleanup() {
   # A signal can land inside the handled-turn settle, which holds the queue and
   # marker locks; the grant release below needs the queue lock, so drop any of
   # them this process still owns first (fm_lock_release ignores foreign owners).
+  fm_lock_release "$STATE/.lock.acquire" 2>/dev/null || true
   fm_lock_release "$STATE/.watcher-down.lock" 2>/dev/null || true
   fm_lock_release "$FM_WAKE_QUEUE_LOCK" 2>/dev/null || true
   if [ "$ENGINE_RUNNING" -eq 1 ]; then
@@ -462,7 +466,9 @@ cleanup() {
     "$SCRIPT_DIR/fm-wake-grant.sh" release "$GEN" >/dev/null 2>&1 || true
     "$SCRIPT_DIR/fm-wake-grant.sh" deactivate "$HOST_PID" "$GEN" >/dev/null 2>&1 || true
   fi
-  release_branch_leases
+  if host_still_owner; then
+    release_branch_leases
+  fi
   rm -f "$TURN_FILE" "$ENGINE_PID_FILE" 2>/dev/null || true
   for f in "$TURN_RESULT" "$TURN_ERRORS"; do
     case "$f" in "$STATE"/.supervision-host-*) rm -f "$f" 2>/dev/null || true ;; esac
@@ -500,6 +506,7 @@ host_still_owner() {
 
 start_arm() {  # <predecessor-arm-pid or empty> [--restart]; sets the started pid/output
   local predecessor=$1 out pid
+  host_still_owner || return 1
   shift
   out=$(mktemp "$STATE/.supervision-host-arm.XXXXXX") || return 1
   # An arm left for main outlives this host, and Claude tears the hook's
@@ -1242,7 +1249,16 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 143' TERM
 trap 'exit 130' INT
-activate || { echo "supervision-host stood down: the host record could not be written"; exit 0; }
+if ! fm_lock_acquire_wait_max "$STATE/.lock.acquire" 120; then
+  stand_down "the session claim is busy"
+fi
+if ! host_still_owner || ! activate; then
+  stand_down "the host could not take ownership"
+fi
+fm_lock_release "$STATE/.lock.acquire"
+if host_still_owner; then
+  release_branch_leases
+fi
 log_line "start	gen=$GEN	primary=$PRIMARY"
 
 # The first cycle.

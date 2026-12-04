@@ -35,8 +35,9 @@
 #     sequence is the claim generation, every firing defers (exit 0) to a live
 #     open claim, and a stuck, dead, identity-mismatched, or finished claim -
 #     or one an earlier Claude session took, as the Stop payload's session_id
-#     tells - is superseded by taking the next generation instead of being
-#     unlocked or revoked. No mutex is ever held across arming or output - the owner lock
+#     tells - is superseded by taking the next generation during routine
+#     reclaim. See bin/fm-lock.sh for retirement on named helm transfer.
+#     No mutex is ever held across arming or output - the owner lock
 #     survives only as the micro-mutex serializing individual ledger writes -
 #     and a superseded owner goes completely silent: ownership is re-verified
 #     before every arm invocation, episode-state mutation, ledger write, and
@@ -284,7 +285,7 @@ fi
 # --- single-flight generation claim --------------------------------------------
 SESSION_PID=$(sed -n '1p' "$STATE/.lock" 2>/dev/null || true)
 SESSION_IDENTITY=$(fm_session_pid_identity "$SESSION_PID" 2>/dev/null || true)
-SESSION_ID=$(fm_session_lock_recorded_session_id "$STATE" 2>/dev/null || true)
+SESSION_ID=$(fm_session_lock_recorded_session_id "$STATE" "$SESSION_PID" 2>/dev/null || true)
 # Claude runs one background process per firing with no dedupe. Exactly one
 # generation owner arms and translates per event epoch: every firing defers to
 # a live open claim, and a stuck, dead, identity-mismatched, or finished claim
@@ -320,6 +321,7 @@ if [ "$CLAIM_RC" -ne 0 ]; then
 fi
 MY_GEN=$FM_AUTOARM_MY_GEN
 [ -n "$MY_GEN" ] || exit 0
+export FM_SUPERVISION_HOST_AUTOARM_GEN="$MY_GEN" FM_SUPERVISION_HOST_OWNER_PID="$$"
 
 # Commit <outcome> (optionally with the once-per-episode notice marker) for
 # this generation. Success means this generation's translation WINS and the
@@ -642,7 +644,7 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   # A superseded owner must not start or attach another watcher or mutate any
   # watcher/wake state: re-verify generation ownership before every arm
   # invocation, first attempt and retries alike.
-  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN" || ! fm_session_lock_owned_by_self "$STATE"; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 0
   fi
@@ -650,8 +652,7 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   OUT=$(mktemp "$STATE/.claude-autoarm-output.XXXXXX") || OUT=
   if [ "$HOST_MODE" -eq 1 ]; then
     HOST_RC=0
-    FM_SUPERVISION_HOST_AUTOARM_GEN=$MY_GEN FM_SUPERVISION_HOST_OWNER_PID=$$ \
-      FM_SUPERVISION_HOST_PRIMARY=claude FM_GUARD_GRACE="$GRACE" \
+    FM_SUPERVISION_HOST_PRIMARY=claude FM_GUARD_GRACE="$GRACE" \
       FM_WARM_COMPACT_TRANSCRIPT=$(printf '%s' "$PAYLOAD" | jq -r '.transcript_path // empty' 2>/dev/null) \
       "$SCRIPT_DIR/fm-supervision-host.sh" park >"${OUT:-/dev/null}" 2>&1 || HOST_RC=$?
   else
@@ -739,7 +740,7 @@ fi
 if [ "$ACTIONABLE" -eq 1 ]; then
   # Cheap early-out before composing the banner; the real commit decision is
   # the owned terminal write below.
-  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN" || ! fm_session_lock_owned_by_self "$STATE"; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 0
   fi
@@ -785,7 +786,7 @@ fi
 # failed write, so a losing generation can neither consume nor deliver it.
 # Later failures use autoarm_exit_suppressed's exhaustion decision below.
 if [ ! -e "$FAILURE_NOTICE" ]; then
-  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN" || ! fm_session_lock_owned_by_self "$STATE"; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 0
   fi
