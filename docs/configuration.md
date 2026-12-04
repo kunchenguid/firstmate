@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -509,6 +509,15 @@ A compacted primary still picks up pending wakes and decisions from disk, becaus
 This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocompact setting.
 `bin/fm-warm-compact-lib.sh` owns the guards, with coverage in [`tests/fm-warm-compact.test.sh`](../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../tests/fm-warm-compact-herdr-live-e2e.test.sh).
 
+## Freshness gate (config/fm-ask-freshness)
+
+The captain-ask freshness gate is opt-in and off by default: a home with no `config/fm-ask-freshness` file behaves exactly as a home on main, and no triage-row freshness check runs.
+Create the empty, home-local, gitignored `config/fm-ask-freshness` file to enable the gate for that home.
+The file's presence turns the gate on; its content is not interpreted.
+`FM_CONFIG_OVERRIDE` overrides where the file is read, as for every other `config/` choice.
+While the gate is on, the AGENTS.md section 7 line applies and the script checks a triage report before a row from it becomes a captain ask.
+The script's own header and `--help` own its CLI, exit codes, and the checked table format.
+
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 
 The tracked `.tasks.toml` pins the default `tasks-axi` markdown backend to `data/backlog.md`, with `done_keep = 10`; it names no archive, so tasks-axi keeps `done-archive.md` beside whichever backlog it is writing, which is `data/done-archive.md` in the single-home layout and the active home's own `data/` everywhere else.
@@ -877,6 +886,16 @@ Task-owned merges keep the existing merge, cleanup, and backlog path unchanged.
 Following a PR grants no ownership or authority to change it.
 Removing a follow stops only its direct notifications, not any task's existing monitoring.
 Removing the flag stops follow observation without deleting requests.
+
+
+## Shell history ignorespace (config/shell-history-ignorespace)
+
+The optional local, gitignored `config/shell-history-ignorespace` presence flag makes `bin/fm-spawn.sh` prefix every setup line and the launch source line it types into a pane shell with a single space.
+The cmux, paseo, and zellij backends prefix their `current_path` cwd probe line the same way; the t3code backend's literal send is left unprefixed.
+Shells and history tools that honor ignorespace, such as zsh `HIST_IGNORE_SPACE`, bash `HISTCONTROL=ignorespace`, and atuin, then keep those automated lines out of the operator's shell history.
+With the file absent, spawn sends the lines unchanged.
+Spawn reads the flag at each launch, so creating or removing it needs no restart.
+The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## PR health monitor (config/pr-health-monitor)
 
