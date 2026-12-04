@@ -2298,6 +2298,21 @@ spawn_refuse_if_away_spend_cap() {
   case "$cap" in
   '' | *[!0-9]* | 0) return 0 ;;
   esac
+  if [ ! -e "$CONFIG/away-landing-capacity" ]; then
+    # Without config/away-landing-capacity every ordinary task record counts.
+    live=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers 2>/dev/null || true)
+    case "$live" in
+    '' | *[!0-9]*)
+      echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and this home's live ordinary task count could not be read; task $ID stays queued (spend cap: bin/fm-afk-contract.sh)" >&2
+      exit 1
+      ;;
+    esac
+    if [ "$live" -ge "$cap" ]; then
+      echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and $live ordinary task(s) are live in this home; task $ID stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)" >&2
+      exit 1
+    fi
+    return 0
+  fi
   explain=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers --explain 2>/dev/null || true)
   live=$(printf '%s\n' "$explain" | tail -1)
   case "$live" in

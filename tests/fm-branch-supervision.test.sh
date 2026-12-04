@@ -30,6 +30,13 @@ else
 fi
 SH
 chmod +x "$FM_AFK_CONTRACT_CREW_STATE_BIN"
+
+# The away landing relocation and the working-lane spend cap are opt-in
+# (config/away-landing-capacity); each away case enables them in its home.
+away_landing_switch() {  # <home>
+  mkdir -p "$1/config"
+  : > "$1/config/away-landing-capacity"
+}
 fm_git_identity fmtest fmtest@example.invalid
 
 # --- byte-stable branch prompt ------------------------------------------------
@@ -1404,6 +1411,7 @@ test_branch_cannot_force_teardown_or_directly_relaunch() {
 test_away_record_relocates_main_owned_actions_to_the_branch() {
   local home root out status refusal
   home="$TMP_ROOT/away-home"
+  away_landing_switch "$home"
   root="$TMP_ROOT/away-root"
   mkdir -p "$home/state" "$root"
   git init -q -b main "$root"
@@ -1526,6 +1534,7 @@ WRAPPER
 test_away_branch_spawn_requires_queued_dispatchable_work() {
   local home root out status
   home="$TMP_ROOT/away-queued-home"
+  away_landing_switch "$home"
   root="$TMP_ROOT/away-queued-root"
   mkdir -p "$home/state" "$home/data" "$home/config" "$root"
   git init -q -b main "$root"
@@ -1610,6 +1619,7 @@ WRAPPER
 test_quiet_record_never_caps_a_present_captains_spawn() {
   local home root out
   home="$TMP_ROOT/quiet-spend-home"
+  away_landing_switch "$home"
   root="$TMP_ROOT/quiet-spend-root"
   mkdir -p "$home/state" "$root/bin"
   git init -q -b main "$root"
@@ -1628,6 +1638,7 @@ test_quiet_record_never_caps_a_present_captains_spawn() {
 test_away_spend_cap_is_rechecked_under_the_task_set_lock() {
   local home root out i
   home="$TMP_ROOT/away-cap-lock-home"
+  away_landing_switch "$home"
   root="$TMP_ROOT/away-cap-lock-root"
   mkdir -p "$home/state" "$home/data" "$home/config" "$root/bin"
   git init -q -b main "$root"
@@ -1715,6 +1726,37 @@ test_release_actor_drops_only_that_actors_leases
 test_branch_cannot_force_teardown_or_directly_relaunch
 test_away_record_relocates_main_owned_actions_to_the_branch
 test_away_branch_spawn_requires_queued_dispatchable_work
+# Without config/away-landing-capacity the away record relocates neither the
+# local-only landing nor changes the cap: the branch is still refused the
+# landing at the role partition, and the cap counts every ordinary record, so
+# parked records fill it as before.
+test_away_landing_and_cap_are_off_without_the_switch() {
+  local home root out status i
+  home="$TMP_ROOT/away-switch-off-home"
+  root="$TMP_ROOT/away-switch-off-root"
+  mkdir -p "$home/state/stub-crew-state" "$home/config" "$root"
+  git init -q -b main "$root"
+  git -C "$root" commit -q --allow-empty -m init
+  ln -s "$ROOT/bin" "$root/bin"
+  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 2 >/dev/null || fail "away entry failed"
+
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-merge-local.sh" task-x 2>&1)
+  status=$?
+  [ "$status" -eq 6 ] || fail "the branch local landing was relocated without the switch (exit $status): $out"
+  assert_contains "$out" "local-only landing (fm-merge-local) refused" "the switch-off local landing refusal lost its wording"
+
+  for i in 1 2; do
+    fm_write_meta "$home/state/parked-$i.meta" "window=fm-parked-$i" "kind=ship"
+    printf 'state: paused \302\267 source: status-log \302\267 waiting on upstream review\n' > "$home/state/stub-crew-state/parked-$i"
+  done
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" baseline-witness --mode no-mistakes --yolo off 2>&1)
+  status=$?
+  [ "$status" -eq 1 ] || fail "two parked records under a cap of two exited $status without the switch, not 1: $out"
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live" "the switch-off cap no longer counts every record"
+  [ ! -f "$home/state/baseline-witness.meta" ] || fail "a refused spawn published a record"
+  pass "without config/away-landing-capacity the branch is refused local landing and parked records still fill the cap"
+}
+
 # The cap counts lanes doing work, not records. This replays the fleet of 31
 # October 2026: a cap of eight and eight ordinary records, none working - four
 # watching upstream reviews, two finished local-only records waiting to land,
@@ -1724,6 +1766,7 @@ test_away_branch_spawn_requires_queued_dispatchable_work
 test_away_spend_cap_counts_only_lanes_doing_work() {
   local home root out status i
   home="$TMP_ROOT/away-cap-work-home"
+  away_landing_switch "$home"
   root="$TMP_ROOT/away-cap-work-root"
   mkdir -p "$home/state/stub-crew-state" "$root"
   git init -q -b main "$root"
@@ -1762,3 +1805,4 @@ test_away_spend_cap_counts_only_lanes_doing_work() {
 test_away_spend_cap_is_rechecked_under_the_task_set_lock
 test_quiet_record_never_caps_a_present_captains_spawn
 test_away_spend_cap_counts_only_lanes_doing_work
+test_away_landing_and_cap_are_off_without_the_switch

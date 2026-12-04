@@ -17,6 +17,9 @@ make_case() {
   HOME_DIR="$CASE/home"
   META="$HOME_DIR/state/local-task.meta"
   mkdir -p "$HOME_DIR/state" "$HOME_DIR/data" "$HOME_DIR/config" "$HOME_DIR/bin"
+  # The away landing is opt-in (config/away-landing-capacity); a case has it
+  # unless it names MAKE_CASE_SWITCH=off.
+  [ "${MAKE_CASE_SWITCH:-on}" = off ] || : > "$HOME_DIR/config/away-landing-capacity"
   printf '#!/bin/sh\nexit 0\n' > "$HOME_DIR/bin/fm-guard.sh"
   chmod +x "$HOME_DIR/bin/fm-guard.sh"
   fm_git_worktree "$PROJ" "$WT" fm/local-task
@@ -483,8 +486,36 @@ test_away_attended_override_lands_only_for_main() {
   pass 'while away main lands a captain-named yolo-off task with --attended-override, the branch never may, and no override still waits'
 }
 
+# Without config/away-landing-capacity there is no away gate, no relocation to
+# the branch, and no --attended-override: landing is exactly what it was.
+test_away_landing_is_off_without_the_switch() {
+  local out rc
+  MAKE_CASE_SWITCH=off make_case away-switch-off-yolo-on
+  printf 'yolo=on\n' >> "$META"
+  record_done || fail 'switch-off readiness was not accepted'
+  enter_away
+  rc=0
+  out=$(FM_SUPERVISION_ACTOR=branch land 2>&1) || rc=$?
+  [ "$rc" -eq 6 ] || fail "the branch was not refused at the role partition without the switch (rc=$rc): $out"
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'the switch-off branch refusal moved main'
+
+  rc=0
+  out=$(land_with_override 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || fail "--attended-override was not an invalid request without the switch (rc=$rc): $out"
+  assert_contains "$out" 'invalid local merge request' 'the switch-off override refusal changed'
+
+  MAKE_CASE_SWITCH=off make_case away-switch-off-yolo-off
+  printf 'yolo=off\n' >> "$META"
+  record_done || fail 'switch-off yolo-off readiness was not accepted'
+  enter_away
+  out=$(land 2>&1) || fail "a switch-off yolo-off landing by main hit an away gate that does not exist: $out"
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'the switch-off main landing did not land X'
+  pass 'without config/away-landing-capacity the branch is refused, --attended-override is invalid, and main lands as before'
+}
+
 fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_away_landing_matches_standing_authority test_away_attended_override_lands_only_for_main \
+  test_away_landing_is_off_without_the_switch \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \

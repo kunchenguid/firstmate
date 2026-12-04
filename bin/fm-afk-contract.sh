@@ -53,7 +53,9 @@
 #   reach_channels: none
 #   reach_announced: <the one-sentence reach announcement>
 #   spend_max_concurrent_workers: <n>   without --spend, the ordinary task
-#                                  lanes doing work in this home at entry,
+#                                  lanes doing work in this home at entry
+#                                  (every ordinary task record without
+#                                  config/away-landing-capacity),
 #                                  and never fewer than the default
 #                                  (SPEND CAP below)
 #   confirmed: <UTC ISO 8601>       when this mandate was recorded; /afk itself
@@ -104,7 +106,8 @@
 #   fm-afk-contract.sh validate [--path <record>]  exit 0 when the record is readable and complete
 #   fm-afk-contract.sh live-workers [--explain]
 #     Print how many ordinary task lanes in this home are doing work right now
-#     (SPEND CAP below). Reads no record, so it answers before an entry as well
+#     (SPEND CAP below; every ordinary task record unless the home has
+#     config/away-landing-capacity). Reads no record, so it answers before an entry as well
 #     as during one. --explain first prints one line per ordinary task record,
 #     `<id>: counted - <why>` or `<id>: not counted - <why>`, then the count as
 #     the last line, so a refusal built on the count can show what it counted.
@@ -132,8 +135,10 @@
 # both the number written at entry and the counting rule behind it).
 # The cap bounds how many ordinary workers this home runs concurrently while an
 # away record stands; bin/fm-spawn.sh enforces it by refusing a fresh ordinary
-# spawn once that many lanes are doing work. The count is of lanes doing work,
-# not of records: each state/*.meta whose kind is not secondmate is one lane,
+# spawn once that many lanes are doing work. In a home with
+# config/away-landing-capacity (docs/configuration.md; off by default, and
+# without it every ordinary task record counts) the count is of lanes doing
+# work, not of records: each state/*.meta whose kind is not secondmate is one lane,
 # and it counts unless it is proven parked - held for the captain (its declared
 # wait is a captain-held line), or read by bin/fm-crew-state.sh, the
 # current-state owner, as paused (a declared external wait such as an upstream
@@ -210,6 +215,12 @@ _FM_AFK_CONTRACT_LANE_READ_TIMEOUT=20
 # SPEND CAP): prints `counted - <why>` or `not counted - <why>`.
 fm_afk_contract_lane_verdict() {  # <state-dir> <task-id>
   local state=$1 id=$2 reader wait_line line word rest source detail rc=0
+  # Opt-in (config/away-landing-capacity, docs/configuration.md): without the
+  # file every ordinary task record is one counted lane, read from no state.
+  if [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/away-landing-capacity" ]; then
+    printf 'counted - ordinary task record\n'
+    return 0
+  fi
   wait_line=$(status_declared_wait_line "$state/$id.status")
   if status_is_captain_held "$wait_line"; then
     printf 'not counted - held for the captain\n'

@@ -3535,7 +3535,7 @@ The merge suite and the security suite dominate the wall time.
 
 The away-record owner, local landing, branch-supervision, PR merge, launch, return, captain-hold, Pi branch extension, and supervision-host drain suites were run serially on macOS 27.2 arm64 (Darwin 27.2.0), Node v26.13.0, after local-only landing relocated under the away record for a task recorded yolo=on, any other local landing became main-only through `--attended-override` for an explicit captain instruction, and the spend cap began counting only lanes doing work, failed lanes included.
 No model was selected or prompted, no provider call was made, and the captain's own Pi session was not changed.
-The 2026-09-18 entry above records local landing as never relocated and the cap as counting every ordinary task record; the lines below supersede it for both.
+The 2026-09-18 entry above records local landing as never relocated and the cap as counting every ordinary task record; the lines below supersede it for both in a home with `config/away-landing-capacity`, which this behaviour now requires (off by default); without that file the 2026-09-18 behaviour is unchanged.
 The cap regressions replay each lane's current state through a stub of `bin/fm-crew-state.sh` rather than live endpoints, plus one real-reader case for a lane whose worker copy is gone.
 
 ```sh

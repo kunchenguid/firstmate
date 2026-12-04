@@ -17,7 +17,10 @@ TMP_ROOT=$(fm_test_tmproot fm-afk-contract-tests)
 
 make_home() {  # <name> -> prints the home dir
   local dir="$TMP_ROOT/$1"
-  mkdir -p "$dir/state"
+  mkdir -p "$dir/state" "$dir/config"
+  # The lane-doing-work count is opt-in (config/away-landing-capacity); a home
+  # made here has it unless the case names MAKE_HOME_SWITCH=off.
+  [ "${MAKE_HOME_SWITCH:-on}" = off ] || : > "$dir/config/away-landing-capacity"
   printf '%s\n' "$dir"
 }
 
@@ -773,8 +776,30 @@ test_live_workers_counts_a_failed_lane_as_work() {
 
 test_readback_renders_words_verbatim_with_the_record_scalars
 test_words_preserve_final_newline_shape
+# Without config/away-landing-capacity the cap is unchanged: every ordinary
+# task record counts, whatever its current state, and nothing reads it.
+test_live_workers_counts_every_record_without_the_switch() {
+  local home out i
+  home=$(MAKE_HOME_SWITCH=off make_home live-switch-off)
+  for i in 1 2 3 4; do
+    lane "$home" "upstream-$i" \
+      "state: paused · source: status-log · waiting on upstream review of https://github.com/o/r/pull/$i" \
+      "paused [at=1793430000]: waiting on upstream review of https://github.com/o/r/pull/$i"
+  done
+  lane "$home" finished "state: done · source: run-step · checks-passed"
+  fm_write_meta "$home/state/mate-1.meta" "window=remote:mate-1" "kind=secondmate"
+  out=$(contract "$home" live-workers --explain)
+  [ "$(printf '%s\n' "$out" | tail -1)" = 5 ] || fail "the switch-off count was not every ordinary record: $out"
+  assert_contains "$out" 'upstream-1: counted - ordinary task record' 'the switch-off explanation did not name a plain record'
+  assert_not_contains "$out" 'mate-1' 'a secondmate appeared in the switch-off count'
+  : > "$home/config/away-landing-capacity"
+  [ "$(contract "$home" live-workers)" = 0 ] || fail "adding the switch did not stop counting parked and finished lanes"
+  pass "live-workers counts every ordinary task record without config/away-landing-capacity, and only lanes doing work with it"
+}
+
 test_live_workers_counts_only_lanes_doing_work
 test_live_workers_counts_a_failed_lane_as_work
+test_live_workers_counts_every_record_without_the_switch
 test_enter_writes_a_v2_record_in_one_step_and_announces_hold_for_return
 test_entry_without_spend_records_the_live_worker_count_never_below_the_floor
 test_retired_two_step_entry_is_refused_by_name
