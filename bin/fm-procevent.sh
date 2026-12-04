@@ -244,7 +244,7 @@
 # about the source side of the handoff.
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -942,6 +942,32 @@ isolate_process() {  # <wait|detach> <command> [argv...]
   perl -e "$program" "$mode" "$@" >/dev/null 2>&1 &
 }
 
+# Git for Windows, MSYS2 and Cygwin share a ps that rejects -o and prints a fixed
+# "PID PPID PGID ..." table instead.
+fm_procevent_ps_is_cygwin_family() {
+  case "$_FM_UNAME" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+  esac
+  return 1
+}
+
+# Print <pid>'s process group id. On the Cygwin-family table a row may open
+# with a one-letter status, such as S for a stopped process, that shifts every
+# column, so the PID column is located before PGID is read.
+# A failed ps or a missing row prints nothing, which callers refuse.
+fm_procevent_process_group() {  # <pid>
+  local table
+  if ! fm_procevent_ps_is_cygwin_family; then
+    ps -o pgid= -p "$1" 2>/dev/null | tr -d '[:space:]'
+    return
+  fi
+  table=$(ps -p "$1" 2>/dev/null) || return 1
+  printf '%s\n' "$table" | awk -v pid="$1" '
+    NR == 1 { next }
+    { first = ($1 ~ /^[0-9]+$/) ? 1 : 2 }
+    $first == pid { print $(first + 2); exit }'
+}
+
 isolate_runner() {  # <wait|detach> <source-id>
   isolate_process "$1" "$SCRIPT_DIR/fm-procevent.sh" _start "$2"
 }
@@ -950,7 +976,7 @@ require_isolated_group() {  # <role>
   local role=$1 pgid
   [ "${FM_PROCEVENT_RUNNER_GROUP:-}" = "$$" ] \
     || die "$role process group was not isolated"
-  pgid=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]') \
+  pgid=$(fm_procevent_process_group "$$") \
     || die "cannot inspect $role process group"
   [ -n "$pgid" ] || die "cannot inspect $role process group"
   [ "$pgid" = "$$" ] || die "$role does not lead its process group"
@@ -2058,7 +2084,7 @@ runner_group_signal() {  # <signal> <pid> <identity> [proved]
       1) fm_procevent_group_alive "$pid" && return 2; return 1 ;;
       *) return 2 ;;
     esac
-    pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]') || return 2
+    pgid=$(fm_procevent_process_group "$pid") || return 2
     [ "$pgid" = "$pid" ] || return 2
   fi
   # KNOWN LIMIT: portable shell cannot make this verification and signal atomic,

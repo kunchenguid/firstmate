@@ -132,8 +132,12 @@ case "$*" in
       {state:(if $state == "open" then "open" else "closed" end),user:{login:"author"},head:{sha:$head},draft:false,
        mergeable:(if $state == "open" then true else null end),
        merged_at:(if $state == "merged" then "2026-09-16T07:00:00Z" else null end)}' ;;
+  'api user') printf 'read\n' >> "$FORGE/viewer-reads"; printf '{"login":"HomeAccount"}\n' ;;
   'api repos/o/r/issues/9')
-    jq -n --slurpfile labels "$FORGE/labels.json" '{state:"open",user:{login:"author"},labels:$labels[0]}' ;;
+    printf 'read\n' >> "$FORGE/issue-reads"
+    jq -n --arg state "$(cat "$FORGE/issue-state" 2>/dev/null || printf open)" \
+      --arg opener "$(cat "$FORGE/issue-opener" 2>/dev/null || printf author)" \
+      --slurpfile labels "$FORGE/labels.json" '{state:$state,user:{login:$opener},labels:$labels[0]}' ;;
   'api repos/o/r/issues/'*'/events?'*) jq -s . "$FORGE/events.json" ;;
   'api repos/o/r/issues/'*'/comments?'*) jq -s . "$FORGE/comments.json" ;;
   'api repos/o/r/pulls/'*'/reviews?'*) jq -s . "$FORGE/reviews.json" ;;
@@ -228,6 +232,125 @@ test_fresh_issue_requires_maintainer() {
     and .contributions.complete == true and .contributions.proven_clear == true' >/dev/null \
     || fail 'a fresh open issue did not remain measured maintainer triage'
   pass 'a fresh open issue remains measured maintainer triage'
+}
+
+issue_comments() { # home url login:association...
+  local home=$1 url=$2
+  shift 2
+  printf '%s\n' "$@" | jq -R . | jq -s --arg url "$url" 'to_entries | map((.value | split(":")) as [$login, $assoc] | {
+    id:.key,user:{login:$login},author_association:$assoc,updated_at:"2026-09-16T08:01:00Z",
+    html_url:($url + "#issuecomment-" + (.key|tostring)),body:"Reply"})' > "$home/forge/comments.json"
+}
+
+test_enrolled_issue_replies() {
+  local home url=https://github.com/o/r/issues/9 tool="$ROOT/bin/fm-contributions.sh" record reads
+  home=$(new_home enrolled-issue)
+  forge_home "$home"
+  : > "$home/config/contribution-issue-replies"
+  printf 'HomeAccount\n' > "$home/forge/issue-opener"
+  record="$home/data/filed/contributions.json"
+  with_home "$home" "$tool" enroll filed "$url" || fail 'could not enroll the issue'
+  jq -e --arg url "$url" '.records | length == 1 and .[0].url == $url and .[0].kind == "issue"
+    and .[0].observation == null' "$record" >/dev/null || fail 'missing enrolled issue record'
+  with_home "$home" "$tool" owned | jq -e 'length == 1 and .[0].url == "https://github.com/o/r/pull/8"' >/dev/null \
+    || fail 'issue enrollment changed the PR health input'
+  with_home "$home" "$tool" poll >/dev/null || fail 'initial poll failed'
+
+  # The home opened this issue; an outsider without a maintainer association still replies.
+  issue_comments "$home" "$url" homeaccount:NONE outsider:NONE
+  with_home "$home" "$tool" poll >/dev/null || fail 'reply poll failed'
+  with_home "$home" "$tool" enroll filed "$url" || fail 'issue re-enrollment failed'
+  with_home "$home" "$tool" pending | jq -e --arg url "$url" 'length == 1 and
+    (.[0] | .task == "filed" and .url == $url and .author == "outsider" and .type == "comment")' >/dev/null \
+    || fail 'only the other account should have a pending issue reply'
+  [ "$(wc -l < "$home/state/.wake-queue")" -eq 1 ] || fail 'issue reply did not wake exactly once'
+  with_home "$home" "$ROOT/bin/fm-fleet-snapshot.sh" --contribution-input > "$home/input.json" || fail 'contribution input failed'
+  with_home "$home" "$tool" snapshot "$home/input.json" --all | jq -e --arg url "$url" \
+    'any(.rows[]; .url == $url and .actor == "fleet" and .reason == "incoming issue reply needs triage")' >/dev/null \
+    || fail 'the snapshot did not route the issue reply to the owning fleet'
+
+  printf 'closed\n' > "$home/forge/issue-state"
+  with_home "$home" "$tool" poll >/dev/null || fail 'closure poll failed'
+  jq -e --arg url "$url" 'any(.records[]; .url == $url and .error == null and .observation.state == "closed")' "$record" >/dev/null \
+    || fail 'closed issue was not recorded as final'
+  reads=$(wc -l < "$home/forge/issue-reads")
+  with_home "$home" "$tool" poll >/dev/null || fail 'final poll failed'
+  [ "$(wc -l < "$home/forge/issue-reads")" = "$reads" ] || fail 'final issue was polled again'
+  [ "$(wc -l < "$home/state/.wake-queue")" -eq 1 ] || fail 'the same issue reply woke twice'
+  pass 'an issue the home opened wakes once for another account and settles when closed'
+}
+
+test_issue_reply_opt_in_baseline() {
+  local home url=https://github.com/o/r/issues/9 tool="$ROOT/bin/fm-contributions.sh" token
+  home=$(new_home issue-reply-opt-in)
+  forge_home "$home"
+  # The fake forge shares comment pages with the fixture PR. Settle it so every wake is for this issue.
+  mutate_record "$home" delivery '.records[0].observation.state = "merged"'
+  printf 'HomeAccount\n' > "$home/forge/issue-opener"
+  with_home "$home" "$tool" enroll filed "$url" || fail 'could not enroll issue'
+  issue_comments "$home" "$url" older:NONE maintainer:MEMBER
+  with_home "$home" "$tool" poll >/dev/null || fail 'default poll failed'
+  [ ! -e "$home/forge/viewer-reads" ] || fail 'disabled watching fetched the authenticated account'
+  token=$(with_home "$home" "$tool" pending | jq -er 'select(length == 1 and .[0].author == "maintainer") | .[0].token') \
+    || fail 'default polling must report only the maintainer'
+  with_home "$home" "$tool" ack filed "$url" "$token" || fail 'could not acknowledge the default maintainer wake'
+
+  : > "$home/config/contribution-issue-replies"
+  issue_comments "$home" "$url" older:NONE maintainer:MEMBER another-old:NONE
+  with_home "$home" "$tool" poll >/dev/null || fail 'first enabled poll failed'
+  with_home "$home" "$tool" poll >/dev/null || fail 'repeated poll failed'
+  with_home "$home" "$tool" pending | jq -e 'length == 0' >/dev/null || fail 'old comments were replayed'
+  [ "$(wc -l < "$home/state/.wake-queue")" -eq 1 ] || fail 'enabling woke for old comments'
+
+  issue_comments "$home" "$url" older:NONE maintainer:MEMBER another-old:NONE new:NONE
+  with_home "$home" "$tool" poll >/dev/null || fail 'new reply poll failed'
+  with_home "$home" "$tool" pending | jq -e 'length == 1 and .[0].author == "new"' >/dev/null \
+    || fail 'only the new outside reply should be pending'
+  [ "$(wc -l < "$home/state/.wake-queue")" -eq 2 ] || fail 'new reply did not wake exactly once'
+  pass 'issue reply opt-in preserves default maintainer wakes and baselines old outside replies once'
+}
+
+test_linked_issue_keeps_maintainer_filter() {
+  local home url=https://github.com/o/r/issues/9 tool="$ROOT/bin/fm-contributions.sh"
+  home=$(new_home linked-issue)
+  forge_home "$home"
+  : > "$home/config/contribution-issue-replies"
+  with_home "$home" "$tool" enroll filed "$url" || fail 'could not enroll the linked issue'
+  with_home "$home" "$tool" poll >/dev/null || fail 'initial linked issue poll failed'
+  # Someone else opened this ticket: only maintainers other than its opener are signals.
+  issue_comments "$home" "$url" author:MEMBER outsider:NONE bot:NONE maintainer:MEMBER
+  with_home "$home" "$tool" poll >/dev/null || fail 'linked issue poll failed'
+  with_home "$home" "$tool" pending | jq -e --arg url "$url" 'map(select(.url == $url)) | length == 1 and
+    (.[0] | .author == "maintainer" and .type == "comment")' >/dev/null \
+    || fail 'a linked ticket admitted a non-maintainer or its opener'
+  pass 'a linked ticket opened by someone else wakes only for maintainer replies'
+}
+
+test_signal_key_without_shasum() {
+  local home toolbin dir tool key dirs token
+  home=$(new_home no-shasum)
+  forge_home "$home"
+  toolbin="$home/toolbin"
+  mkdir -p "$toolbin"
+  # Mirror PATH minus shasum, the layout of a Linux host that ships only sha256sum.
+  command -v sha256sum >/dev/null 2>&1 || { pass 'no sha256sum here; skipping the no-shasum key check'; return 0; }
+  IFS=: read -ra dirs <<< "$PATH"
+  for dir in "${dirs[@]}"; do
+    for tool in "$dir"/*; do
+      [ -x "$tool" ] && [ ! -e "$toolbin/${tool##*/}" ] && [ "${tool##*/}" != shasum ] && ln -s "$tool" "$toolbin/${tool##*/}"
+    done
+  done
+  PATH="$toolbin" with_home "$home" "$ROOT/bin/fm-pr-check.sh" delivery https://github.com/o/r/pull/8 >/dev/null \
+    || fail 'could not register the owned delivery'
+  PATH="$toolbin" registered_checks "$home" >/dev/null
+  printf '[{"id":12,"user":{"login":"maintainer"},"author_association":"OWNER","body":"x","html_url":"https://github.com/o/r/pull/8#issuecomment-12","updated_at":"2026-09-16T08:01:00Z"}]\n' \
+    > "$home/forge/comments.json"
+  PATH="$toolbin" registered_checks "$home" >/dev/null 2>&1
+  token=$(jq -r '.records[0].pending[0].token' "$home/data/delivery/contributions.json")
+  key=$(printf '%s\n%s\n' https://github.com/o/r/pull/8 "$token" | sha256sum | awk '{print $1}')
+  grep -F "contribution-$key" "$home/state/.wake-queue" >/dev/null \
+    || fail "without shasum the signal key was not the sha256 of url and token: $(cat "$home/state/.wake-queue" 2>/dev/null)"
+  pass 'a host without shasum keys contribution signals with sha256sum'
 }
 
 test_comment_wake() { test_incoming_signal comment; }
@@ -2322,7 +2445,7 @@ test_settled_task_gets_no_closed_event_for_its_other_pr() {
 }
 
 failures=0
-for test_name in test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
+for test_name in test_issue_reply_opt_in_baseline test_enrolled_issue_replies test_linked_issue_keeps_maintainer_filter test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_signal_key_without_shasum test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures contribution regressions"
