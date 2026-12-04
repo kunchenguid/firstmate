@@ -32,9 +32,10 @@
 #                          human the wait is on. Only when neither absorb class
 #                          applies does the log's latest recognized status event decide:
 #                          terminal (captain-relevant) or non-terminal (no verb),
-#                          both surfaced at once, except that a finished-and-parked
-#                          lane (finished_parked_stale_bound) alarms once per record
-#                          and logs later redraws as parked. A provably-working stale past the
+#                          both surfaced at once, except that, in a home with
+#                          config/finished-parked-stale-bound (off by default), a
+#                          finished-and-parked lane (finished_parked_stale_bound)
+#                          alarms once per record and logs later redraws as parked. A provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
 #                          count in the reason; at FM_WEDGE_DEMAND_INSPECT_COUNT
 #                          consecutive escalations on the SAME pane, the reason
@@ -3286,6 +3287,8 @@ captain_call_stale_bound() {  # <window-key> <task>
   stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION"
 }
 
+# Opt-in: only a home with config/finished-parked-stale-bound (docs/configuration.md)
+# runs this bound; without it every redraw of a finished lane alarms as before.
 # Bound a terminal stale alarm for a lane that is finished and parked, the one
 # shape whose repeated alarm is the success condition rather than a wedge: an
 # idle parked pane still churns its hash on every redraw, and each new hash used
@@ -4993,7 +4996,8 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (open captain call already surfaced for this status): $w"
-            elif [ -z "$STALE_WAIT_DECLARATION" ] && finished_parked_stale_bound "$key" "$task" "$tail40" "$crew_line" "$dialog"; then
+            elif [ -z "$STALE_WAIT_DECLARATION" ] && [ -e "$CONFIG/finished-parked-stale-bound" ] &&
+              finished_parked_stale_bound "$key" "$task" "$tail40" "$crew_line" "$dialog"; then
               # Finished and parked: this record's first sight already alarmed,
               # so a redraw of the idle pane has nothing new to report. The log
               # line is how a supervisor sees the lane parked, not missing.

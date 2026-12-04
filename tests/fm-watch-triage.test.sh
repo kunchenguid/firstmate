@@ -2353,6 +2353,10 @@ finished_parked_redraw_alarms() {  # <case> <status-line> <crew-state> <redraw-c
   local name=$1 status_line=$2 verdict=$3 redraw=$4 harness=$5 steer=${6-} dir state fakebin out capture_file window key pid rc gen source
   dir=$(make_case "$name"); state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  # The bound is opt-in: the case enables config/finished-parked-stale-bound
+  # unless FINISHED_PARKED_SWITCH=off.
+  mkdir -p "$dir/config"
+  [ "${FINISHED_PARKED_SWITCH:-on}" = off ] || : > "$dir/config/finished-parked-stale-bound"
   window="test:fm-parked"
   printf 'finished, sitting at the prompt' > "$capture_file"
   printf 'window=%s\nkind=%s\n' "$window" "${FINISHED_PARKED_KIND:-ship}" > "$state/parked.meta"
@@ -2372,7 +2376,7 @@ finished_parked_redraw_alarms() {  # <case> <status-line> <crew-state> <redraw-c
   key=$(watch_window_key "$window")
   printf '%s' "$(hash_text "$(cat "$capture_file")")" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
-  watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+  watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_FAKE_CREW_STATE="$verdict"
   pid=$!
   wait_for_exit "$pid" 100 || { reap "$pid"; fail "$name: the first sight of a terminal record did not alarm"; }
@@ -2394,7 +2398,7 @@ finished_parked_redraw_alarms() {  # <case> <status-line> <crew-state> <redraw-c
       printf 'working on the steer\nCtrl+c:cancel\n' > "$capture_file"
     fi
     : > "$out"
-    watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
       FM_FAKE_CREW_STATE="$verdict"
     pid=$!
     wait_poll_cycle "$state" "$pid" || fail "$name: the busy poll of the steered turn exited: $(cat "$out")"
@@ -2418,7 +2422,7 @@ finished_parked_redraw_alarms() {  # <case> <status-line> <crew-state> <redraw-c
   printf '%s' "$(hash_text "$(cat "$capture_file")")" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
   : > "$out"
-  watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+  watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_FAKE_CREW_STATE="$verdict"
   pid=$!
   if wait_poll_cycle "$state" "$pid"; then
@@ -2459,6 +2463,26 @@ test_finished_parked_redraw_absorbed() {
     fail "a lane parked on its own failed: verdict alarmed again on a redraw"
   fi
   pass "a finished-and-parked lane alarms once per record on any harness, then a redraw is absorbed with a visible log line"
+}
+
+test_finished_parked_is_off_without_the_switch() {
+  local harness redraw
+  redraw="$TMP_ROOT/finished-parked-off-redraw.txt"
+  printf 'finished, sitting at the prompt (redrawn)' > "$redraw"
+  # Without config/finished-parked-stale-bound the redraw of a finished, idle
+  # lane alarms again on every harness, exactly as before the bound existed;
+  # the identical case with the switch present is absorbed (the test above).
+  for harness in pi claude grok ''; do
+    if FINISHED_PARKED_SWITCH=off finished_parked_redraw_alarms "finished-parked-off-${harness:-none}" 'done: ready in branch fm/parked' \
+      'state: done · source: status-log · ready report accepted' "$redraw" "$harness"; then
+      :
+    else
+      fail "finished-parked off ($harness): the redraw was absorbed without the switch"
+    fi
+    ! grep -F "absorbed stale (finished and parked" "$FINISHED_PARKED_CASE_STATE/.watch-triage.log" >/dev/null 2>&1 \
+      || fail "finished-parked off ($harness): the triage log recorded a parked absorb without the switch"
+  done
+  pass "finished-parked: without config/finished-parked-stale-bound a redraw alarms as before"
 }
 
 test_finished_parked_wedges_still_alarm() {
@@ -4120,6 +4144,7 @@ fm_test_run \
   test_permission_recovery_surfaces_preserved_status \
   test_terminal_stale_surfaced \
   test_finished_parked_redraw_absorbed \
+  test_finished_parked_is_off_without_the_switch \
   test_finished_parked_wedges_still_alarm \
   test_finished_parked_refusals_name_their_signal \
   test_stale_terminal_status_overridden_by_active_run \
