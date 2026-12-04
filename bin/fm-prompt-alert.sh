@@ -20,8 +20,9 @@
 # Claude sends no per-prompt id, and its message repeats for each prompt on the
 # same tool. A repeat of one session_id + message pair therefore stays quiet only
 # for 5 seconds, which is shorter than the roughly 6 seconds Claude waits before
-# it notifies. The record is a directory under state/.primary-prompt-alert/,
-# created before the alert so two deliveries of one prompt do not both send.
+# it notifies. Each alert first claims the next numbered directory under
+# state/.primary-prompt-alert/<pair>/. No claim is removed or reused, so two
+# deliveries of one prompt cannot both send.
 #
 # Delivery is one executed call:
 #   fm-supervise-daemon.sh --emit-alarm <summary> <marker>
@@ -98,15 +99,23 @@ case "$ident" in
   ''|*[!0-9-]*) exit 0 ;;
 esac
 
-record="$STATE/.primary-prompt-alert"
+record="$STATE/.primary-prompt-alert/$ident"
 mkdir -p "$record" || exit 0
-if mtime=$(fm_lock_path_mtime "$record/$ident") && [ "$(($(date +%s) - mtime))" -ge 5 ]; then
-  rmdir "$record/$ident" 2>/dev/null || true
-fi
-if ! mkdir "$record/$ident" 2>/dev/null; then
+last=0
+for entry in "$record"/*; do
+  n=${entry##*/}
+  case "$n" in
+    ''|*[!0-9]*) continue ;;
+  esac
+  [ "$n" -le "$last" ] || last=$n
+done
+if mtime=$(fm_lock_path_mtime "$record/$last") && [ "$last" -gt 0 ] \
+  && [ "$(($(date +%s) - mtime))" -lt 5 ]; then
   exit 0
 fi
+claim="$record/$((last + 1))"
+mkdir "$claim" 2>/dev/null || exit 0
 
 summary='Claude primary is waiting on a permission prompt'
-"$SCRIPT_DIR/fm-supervise-daemon.sh" --emit-alarm "$summary" "$record/$ident" >/dev/null 2>&1 || true
+"$SCRIPT_DIR/fm-supervise-daemon.sh" --emit-alarm "$summary" "$claim" >/dev/null 2>&1 || true
 exit 0

@@ -99,7 +99,7 @@ test_enabled_sends_one_alert_per_prompt() {
   count=$(alert_count)
   [ "$count" -eq 1 ] || fail "repeat prompt sent a second alert: $(cat "$RECORD")"
 
-  touch -t 200001010000 "$CASE_STATE/.primary-prompt-alert"/*
+  touch -t 200001010000 "$CASE_STATE/.primary-prompt-alert"/*/*
   rc=0
   payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || rc=$?
   [ "$rc" -eq 0 ] || fail "later identical prompt must exit 0, got $rc"
@@ -113,6 +113,24 @@ test_enabled_sends_one_alert_per_prompt() {
   [ "$count" -eq 2 ] || fail "repeat of the later prompt alerted again: $(cat "$RECORD")"
   grep -q permissionDecision "$OUT" && fail "hook printed a permission decision: $(cat "$OUT")"
   pass "an enabled file sends one wedge-alarm alert per prompt and ignores file contents"
+}
+
+test_concurrent_deliveries_of_a_later_prompt_alert_once() {
+  local round i count
+  prepare_case concurrent
+  : > "$CASE_CONFIG/primary-prompt-alert"
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" || fail "first prompt failed"
+  for round in 1 2 3 4 5; do
+    touch -t 200001010000 "$CASE_STATE/.primary-prompt-alert"/*/*
+    : > "$RECORD"
+    for i in 1 2 3 4 5 6 7 8; do
+      payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" &
+    done
+    wait
+    count=$(alert_count)
+    [ "$count" -eq 1 ] || fail "round $round: concurrent deliveries sent $count alerts, want 1"
+  done
+  pass "concurrent deliveries of a later identical prompt send one alert"
 }
 
 assert_silent_output() {
@@ -203,6 +221,7 @@ test_tracked_notification_hook_is_primary_only() {
 fm_test_run \
   test_absent_config_sends_nothing \
   test_enabled_sends_one_alert_per_prompt \
+  test_concurrent_deliveries_of_a_later_prompt_alert_once \
   test_other_callers_stay_silent \
   test_alert_title_names_the_permission_prompt \
   test_tracked_notification_hook_is_primary_only
