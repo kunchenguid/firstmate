@@ -942,12 +942,15 @@ fm_dod_project_default_branch() {  # <project>
 # 0 when <new> is the recorded <old> head rebased onto a newer default branch
 # with the same change. The task's ship branch must point at <new>; <old>'s fork
 # point from the project's default branch must be a strict ancestor of <new>'s;
-# and the diff each head carries over its own fork point must have the same
-# stable patch id. Anything else is revised work and refuses: different content
-# (including a conflict resolved differently), an extra or amended commit on the
-# same base, a head the branch does not point at, or an empty change.
+# and <old> three-way merged onto <new>'s fork point (git merge-tree
+# --write-tree, the same tree-equality comparison bin/fm-merge-local.sh lands
+# by) must merge cleanly, differ from that fork point's tree, and equal <new>'s
+# tree exactly. Anything else is revised work and refuses: different content
+# (including whitespace-only edits or a conflict resolved by hand), an extra or
+# amended commit on the same base, a head the branch does not point at, or an
+# empty change.
 fm_dod_local_done_head_rebased() {  # <meta> <id> <old> <new>
-  local meta=$1 id=$2 old=$3 new=$4 project branch default tip old_base new_base old_id new_id
+  local meta=$1 id=$2 old=$3 new=$4 project branch default tip old_base new_base merged
   project=$(fm_dod_meta_value "$meta" project)
   [ -n "$project" ] && [ -d "$project" ] || return 1
   branch=$(fm_dod_meta_value "$meta" branch)
@@ -960,11 +963,11 @@ fm_dod_local_done_head_rebased() {  # <meta> <id> <old> <new>
   new_base=$(git -C "$project" merge-base "$new" "$tip" 2>/dev/null) || return 1
   [ "$old_base" != "$new_base" ] || return 1
   git -C "$project" merge-base --is-ancestor "$old_base" "$new_base" || return 1
-  old_id=$(git -C "$project" diff --binary --full-index "$old_base" "$old" | git patch-id --stable)
-  new_id=$(git -C "$project" diff --binary --full-index "$new_base" "$new" | git patch-id --stable)
-  old_id=${old_id%% *}
-  new_id=${new_id%% *}
-  [ -n "$old_id" ] && [ "$old_id" = "$new_id" ]
+  merged=$(git -C "$project" merge-tree --write-tree "$new_base" "$old" 2>/dev/null) || return 1
+  merged=$(printf '%s\n' "$merged" | head -1)
+  [ -n "$merged" ] || return 1
+  [ "$merged" != "$(git -C "$project" rev-parse --verify --quiet "$new_base^{tree}")" ] || return 1
+  [ "$merged" = "$(git -C "$project" rev-parse --verify --quiet "$new^{tree}")" ]
 }
 
 # Latch the head before reporting readiness, not at landing time. Snapshot

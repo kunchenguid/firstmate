@@ -115,6 +115,45 @@ test_rebased_revision_or_unbranched_head_refuses() {
   pass 'a rebase with different content, or a head off the ship branch, keeps the recorded head and refuses'
 }
 
+# patch-id --stable ignores whitespace; an indentation-only revision is still
+# different content and must not take over the recorded approval.
+test_rebased_indentation_change_refuses() {
+  make_case rebased-reindented
+  record_done || fail 'first ready report was not accepted'
+  move_main_and_rebase
+  printf '    approved X\n' > "$WT/approved.txt"
+  git -C "$WT" commit -q -a --amend -m X
+  record_done >/dev/null 2>&1 && fail 'an indentation-only revision replaced the record'
+  [ "$(fm_dod_local_done_head "$META")" = "$X" ] || fail 'an indentation-only revision moved the record'
+  assert_refused
+  pass 'a rebase that only re-indents the change keeps the recorded head and refuses'
+}
+
+# Main edits a line near the change; the clean rebase carries the same change
+# under different diff context and must still re-record.
+test_rebased_same_change_next_to_main_edit_replaces_recorded_head() {
+  make_case rebased-nearby
+  printf '1\n2\n3\n4\n5\n6\n7\n' > "$PROJ/lines.txt"
+  git -C "$PROJ" add lines.txt
+  git -C "$PROJ" commit -q -m 'lines'
+  git -C "$WT" reset -q --hard main
+  printf '1\n2\n3\n4\nfive\n6\n7\n' > "$WT/lines.txt"
+  git -C "$WT" commit -q -a -m X
+  X=$(git -C "$WT" rev-parse HEAD)
+  record_done || fail 'first ready report was not accepted'
+  printf '1\n2\nthree\n4\n5\n6\n7\n' > "$PROJ/lines.txt"
+  git -C "$PROJ" commit -q -a -m 'main edits a nearby line'
+  BASE=$(git -C "$PROJ" rev-parse HEAD)
+  git -C "$WT" rebase -q main
+  Y=$(git -C "$WT" rev-parse HEAD)
+  record_done || fail 'a clean rebase of the same change next to a main edit was refused'
+  [ "$(fm_dod_local_done_head "$META")" = "$Y" ] || fail 'the record still names the pre-rebase head'
+  land >/dev/null || fail 'the rebased head did not land'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$Y" ] || fail 'landing did not use the rebased head'
+  [ "$(cat "$PROJ/lines.txt")" = "$(printf '1\n2\nthree\n4\nfive\n6\n7')" ] || fail 'landing lost a side of the change'
+  pass 'a clean rebase of the same change next to a main edit re-records the head and lands it'
+}
+
 test_missing_and_malformed_head_refuse() {
   local value
   for value in missing empty abbreviated expression duplicate; do
@@ -579,6 +618,7 @@ fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_d
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
   test_control_locked_done_recording_takes_metadata_lock \
   test_rebased_same_change_replaces_recorded_head test_rebased_revision_or_unbranched_head_refuses \
+  test_rebased_indentation_change_refuses test_rebased_same_change_next_to_main_edit_replaces_recorded_head \
   test_stale_commit_name_lands_rebased_branch test_rebase_landing_is_off_without_the_switch test_content_equal_branch_lands \
   test_differing_tree_refuses_after_main_moves test_conflicting_change_refuses_after_main_moves \
   test_uncommitted_work_refuses_after_main_moves test_already_landed_content_not_landed_twice \

@@ -840,8 +840,8 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 The optional local, gitignored `config/local-rebase-landing` presence flag opts this home into landing a `local-only` lane that was rebased after its done head was recorded.
 It is off by default: with the file absent, the first accepted done head never moves, `bin/fm-merge-local.sh` lands only that exact commit, and a rebased branch refuses as diverged.
-With it present, a worker's later ready report replaces the recorded head when the new head is the same change rebased onto a newer default branch: the ship branch points at the new head, the old fork point is a strict ancestor of the new one, and both changes have the same stable patch id.
-A different change, an extra or amended commit on the same base, a head the ship branch does not point at, or an empty change still refuses.
+With it present, a worker's later ready report replaces the recorded head when the new head is the same change rebased onto a newer default branch: the ship branch points at the new head, the old fork point is a strict ancestor of the new one, and the recorded head three-way merged onto the new head's fork point (`git merge-tree --write-tree`, the same tree-equality comparison landing uses) merges cleanly, is not already that fork point's tree, and has exactly the new head's tree.
+A different change (including a whitespace-only one), an extra or amended commit on the same base, a head the ship branch does not point at, or an empty change still refuses.
 Landing also accepts the branch tip, without a fresh report, when the recorded head's change three-way merged onto the current default branch (Git 2.38 or newer) has exactly the tip's tree, the tip is a linear fast-forward of the default branch, and the change is not already on it; a conflict, a missing recorded commit, merge commits above the default branch, or a differing tree refuses.
 With the flag set, new local-only briefs also tell the worker to report done again after a rebase.
 The flag is a home-local preference and is not inherited by secondmate homes.
