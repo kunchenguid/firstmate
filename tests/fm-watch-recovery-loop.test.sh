@@ -176,6 +176,7 @@ run_repeated_rearm_case() {
   claims="$home/procevent-claims"
   fakebin="$dir/fakebin"
   mkdir -p "$home/state" "$home/config"
+  : > "$home/config/procevent-publish-once"
   fm_test_track_watcher_state "$home/state"
   fm_test_track_procevent_home "$home" "$claims"
   install_pi_watch_extension_fixture "$repo"

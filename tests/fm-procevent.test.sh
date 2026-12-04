@@ -468,6 +468,7 @@ pass "public start never claims an inherited caller process group"
 # retry if that row disappears. Only an explicit handled acknowledgement
 # stops publication after a drain.
 H2="$TMP_ROOT/h2"; new_home "$H2"
+mkdir -p "$H2/config"; : > "$H2/config/procevent-publish-once"
 future_status=0
 future_out=$(pe "$H2" handled src-cut 7 2>&1) || future_status=$?
 [ "$future_status" -ne 0 ] || fail "handled accepted a generation that has not been captured"
@@ -542,6 +543,16 @@ pe "$H2" reconcile >/dev/null
 [ "$(wc -l < "$H2/state/.wake-queue" | tr -d ' ')" = 4 ] \
   || fail "publication deduplicated a different identity/payload or generic append deduplicated repeated text"
 pass "only matching result identity and payload suppress publication; generic repeated wakes remain distinct"
+# Switch off (the default): a still-queued identical result is republished on
+# every reconcile, exactly as before the opt-in.
+H2OFF="$TMP_ROOT/h2-off"; new_home "$H2OFF"
+mkdir -p "$H2OFF/state/procevent-inbox"
+cp "$H2/state/procevent-inbox/src-cut.7."* "$H2OFF/state/procevent-inbox/" 2>/dev/null || true
+pe "$H2OFF" reconcile >/dev/null
+pe "$H2OFF" reconcile >/dev/null
+[ "$(wc -l < "$H2OFF/state/.wake-queue" | tr -d ' ')" = 2 ] \
+  || fail "without config/procevent-publish-once reconcile must republish a queued result every call: $(cat "$H2OFF/state/.wake-queue" 2>/dev/null)"
+pass "without config/procevent-publish-once reconcile republishes a queued result on every call"
 mv "$H2/state/.wake-queue" "$H2/state/.wake-queue.drained-1"
 out=$(pe "$H2" reconcile)
 assert_contains "$out" "published=1" "an unhandled result is re-announced when its prior queued row is absent"
