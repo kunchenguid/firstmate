@@ -157,7 +157,10 @@ handle_push_transition() {  # <backend> <session> <record>
   # task was torn down while the bounded wait was open, or the backend
   # streamed an edge for a pane outside the subscribed set. There is no
   # worker to recover, so the edge is only logged and never raises a stall.
-  if [ "$(fm_backend_target_of_meta "$STATE/$task.meta" 2>/dev/null)" != "$window" ]; then
+  # Opt-in: only a home with config/orphan-terminal-alarms (docs/configuration.md)
+  # gets this skip; without it every edge keeps the unchanged stall path.
+  if [ -n "${CONFIG:-}" ] && [ -e "$CONFIG/orphan-terminal-alarms" ] &&
+    [ "$(fm_backend_target_of_meta "$STATE/$task.meta" 2>/dev/null)" != "$window" ]; then
     triage_log "absorbed push $to (leftover endpoint, no task record): $window"
     fm_backend_commit_transition "$backend" "$STATE" "$session" "$record" || exit 1
     return

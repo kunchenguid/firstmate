@@ -87,6 +87,11 @@ stale_rows() {  # <window>
   awk -F '\t' -v w="$1" '$3 == "stale" && $4 == w' "$STATE_DIR/.wake-queue" 2>/dev/null
 }
 
+# The skip is opt-in: only a home with config/orphan-terminal-alarms gets it.
+CONFIG="$TMP/config"
+mkdir -p "$CONFIG"
+: > "$CONFIG/orphan-terminal-alarms"
+
 # Live-task path: the window a task record names still alarms as a stall.
 reset_state
 fm_write_meta "$STATE_DIR/live.meta" "window=default:wL:pL" "backend=herdr" "kind=ship"
@@ -111,6 +116,17 @@ handle_push_transition herdr default "$(mkrec wR:pR blocked)"
 [ ! -s "$STATE_DIR/.wake-queue" ] || fail "a later leftover edge must queue nothing: $(cat "$STATE_DIR/.wake-queue")"
 [ ! -s "$WAKE_LOG" ] || fail "a later leftover edge must not wake, got: $(cat "$WAKE_LOG")"
 pass "handle_push_transition: an endpoint with no task record is only logged, never a stall or a wake"
+
+# Switch off (the default): the same leftover endpoint raises a stall exactly as
+# before, so a home that does not set the flag sees no change.
+rm -f "$CONFIG/orphan-terminal-alarms"
+reset_state
+fm_write_meta "$STATE_DIR/live.meta" "window=default:wL:pL" "backend=herdr" "kind=ship"
+handle_push_transition herdr default "$(mkrec wR:pR blocked)"
+[ -n "$(stale_rows default:wR:pR)" ] || fail "with the switch off a leftover endpoint must still raise a stall: $(cat "$STATE_DIR/.wake-queue" 2>/dev/null)"
+[ "$(wc -l < "$WAKE_LOG" | tr -d '[:space:]')" = 1 ] || fail "with the switch off a leftover endpoint must wake once, got: $(cat "$WAKE_LOG")"
+pass "handle_push_transition: without config/orphan-terminal-alarms a leftover endpoint still stalls"
+: > "$CONFIG/orphan-terminal-alarms"
 
 # A task torn down while the wait was open: its endpoint's edge arrives after
 # the record is gone, and the fallback task name alone must not count as one.

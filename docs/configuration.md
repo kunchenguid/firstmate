@@ -836,6 +836,14 @@ With it present, ship and scout briefs gain the `# Waiting` section and the fore
 With the file absent, generated briefs omit the waiting section and the no-poll inbox line, the drive text backgrounds the call, recovery sends during an open decision, and a fire-and-forget steer is not owed a retry ring.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Orphan terminal alarms (config/orphan-terminal-alarms)
+
+The optional local, gitignored `config/orphan-terminal-alarms` presence flag opts this home into silencing stall alarms for leftover terminal windows of retired tasks.
+It is off by default: with the file absent, every blocked or question push edge on a mapped window raises a stall exactly as before.
+With it present, the watcher's native push path checks that a surviving task record owns the edge's endpoint; an edge for an endpoint no record owns is only logged to the triage log and committed, with no stall, queued wake, or pane check.
+A live task's window still alarms.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Steering-inbox busy time bound (config/task-inbox-busy-bound)
 
 Create the optional local, gitignored regular file `config/task-inbox-busy-bound` to defer stuck-busy alerts until `FM_BUSY_TURN_MAX_SECS` (default 3600 seconds).
