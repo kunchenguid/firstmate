@@ -659,7 +659,7 @@ print_branch_outcomes_section() {
   [ -n "$rows" ] || return 0
   if ! through=$(printf '%s\n' "$rows" | jq -s 'map(select(.unread) | .seq) | max // 0' 2>/dev/null) \
     || ! captain=$(printf '%s\n' "$rows" | jq -rs '
-      map(select(.verdict != "routine")) | sort_by(.seq)
+      map(select(.verdict == "main" or .verdict == "captain")) | sort_by(.seq)
       | def row($label; $tail): "[seq \(.seq)\(if .n > 1 then ", newest of \(.n) for this task" else "" end)\($label), recorded \(.recordedAgo) ago\($tail)] \(.task): \(.summary | gsub("[\t\n\r]"; " "))";
       reduce .[] as $r ({count: {}, latest: {}, lines: []};
           .count[$r.verdict][$r.task] += 1

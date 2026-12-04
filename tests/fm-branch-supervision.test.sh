@@ -656,6 +656,24 @@ test_outcome_rows_carry_their_recorded_age() {
   pass "outcome store: present and unprocessed name each captain row's recorded age without writing it"
 }
 
+test_outcome_unprocessed_excludes_notice_rows() {
+  local home out
+  home="$TMP_ROOT/store-unprocessed-notice-home"
+  mkdir -p "$home/state" "$home/config"
+  : > "$home/config/pr-follow"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append \
+    --task task-pr --verdict notice --wake 'pr:1:merged' --summary 'PR 1 merged' >/dev/null || fail "notice append failed"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append \
+    --task task-2 --verdict main --summary 'main second' >/dev/null || fail "main append failed"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append \
+    --task task-3 --verdict captain --summary 'captain third' >/dev/null || fail "captain append failed"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" mark-read --through 3 || fail "mark-read failed"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" unprocessed) || fail "unprocessed failed"
+  [ "$(printf '%s\n' "$out" | jq -r '.seq' | paste -sd, -)" = "2,3" ] \
+    || fail "unprocessed must list only the read main and captain rows, never a notice: $out"
+  pass "outcome store: unprocessed lists main and captain rows and never a notice"
+}
+
 test_outcome_processed_marker_is_sequence_bound() {
   local home marker out status
   home="$TMP_ROOT/store-processed-home"
@@ -1680,6 +1698,7 @@ test_cursor_advancement_refuses_ahead_processed_marker
 test_outcome_sequence_conflicts_fail_closed
 test_outcome_lookup_returns_exact_sequences_and_refuses_missing_rows
 test_outcome_non_jsonl_layout_fails_closed
+test_outcome_unprocessed_excludes_notice_rows
 test_outcome_processed_marker_is_sequence_bound
 test_outcome_present_reads_without_advancing
 test_outcome_rows_carry_their_recorded_age

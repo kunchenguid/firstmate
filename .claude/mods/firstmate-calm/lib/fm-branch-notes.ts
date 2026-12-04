@@ -98,7 +98,7 @@ export function replayOutcomeNotes(
 ): string[] {
   const shown = shownThrough > (rows[rows.length - 1]?.seq ?? 0) ? 0 : shownThrough;
   const due = rows.filter(
-    (row) => row.seq > shown && (row.verdict !== "routine" ? row.seq > processed : row.seq > cursor),
+    (row) => row.seq > shown && (row.verdict === "main" || row.verdict === "captain" ? row.seq > processed : row.seq > cursor),
   );
   const lines = due.map(outcomeNoteLine).filter((line): line is string => line !== undefined);
   if (lines.length <= BRANCH_NOTES_REPLAY_LIMIT) return lines;

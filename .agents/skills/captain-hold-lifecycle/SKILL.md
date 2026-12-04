@@ -78,7 +78,7 @@ The absence of a routed work item is not a divergence and the guard never requir
    Example for task `sample-start-state`, whose question shows the options `A: Off until checks pass.` and `B: On now.`, when the captain picks A:
 
    ```sh
-   bin/fm-captain-hold.sh hold sample-start-state --title "Choose the start state" \
+   bin/fm-captain-hold.sh hold sample-start-state --class design-pick --title "Choose the start state" \
      --reason "Should the feature start enabled? A: Off until checks pass. B: On now."
    printf 'sample-start-state\tA\tOff until checks pass.\n' \
      | bin/fm-captain-hold.sh answers --source "captain interview"

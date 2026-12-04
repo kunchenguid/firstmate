@@ -449,7 +449,7 @@ print_unprocessed() {
   [ -s "$STORE" ] || return 0
   jq -cn --argjson processed "$processed" --argjson cursor "$cursor" --argjson now "$(date +%s)" \
     "$RECORDED_AGO_JQ"'(reduce inputs as $row ([];
-        if length < 32 and $row.verdict != "routine" and $row.seq > $processed and $row.seq <= $cursor
+        if length < 32 and ($row.verdict == "main" or $row.verdict == "captain") and $row.seq > $processed and $row.seq <= $cursor
         then . + [$row] else . end))[]
       | ("… [summary abbreviated; read the full outcome with bin/fm-branch-outcome.sh lookup --seqs \(.seq)]") as $note
       | .summary |= (if length > 1024 then .[:(1024 - ($note | length))] + $note else . end)
