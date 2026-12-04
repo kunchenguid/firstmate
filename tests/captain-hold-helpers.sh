@@ -87,7 +87,7 @@ run_captain() {  # <home> <command args...>
 complete_through_sibling() {  # <home> <origin-id>
   local home=$1 id=$2
   run_captain "$home" hold "$id-call" --title "Sibling captain call for $id" \
-    --reason "captain must decide the sibling call" --repo sample --origin "$id" >/dev/null \
+    --class product-or-scope-expansion --reason "captain must decide the sibling call" --repo sample --origin "$id" >/dev/null \
     && run_captain "$home" complete "$id" "$id-call"
 }
 
@@ -312,7 +312,7 @@ retain_row_with_body() {  # <home> <id> <body>
   printf '# Sample body bytes\n\nOne captain choice remains.\n' > "$home/data/$id/report.md"
   tasks_in "$home" update "$id" --body "$body" >/dev/null \
     || fail "could not give $id a body carrying non-ASCII characters"
-  run_captain "$home" hold "$id" --reason "captain must choose" >/dev/null \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain must choose" >/dev/null \
     || fail "could not hold $id for the captain"
   complete_through_sibling "$home" "$id" >/dev/null \
     || fail "the completion gate failed for $id"
