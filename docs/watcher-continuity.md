@@ -261,6 +261,7 @@ An announced handling episode becomes pending downtime on the same generation be
 That handling republication gives a successor exactly one recovery presentation without orphaning the acknowledgement already printed for that generation.
 A watcher stopped so an arm can take its cycle over (`bin/fm-watch-arm.sh --take-over`) publishes downtime like any close, but the taking arm restores an acknowledged episode that stop reopened only when the taken-over arm's cycle-ledger row for that exact arm and watcher records the watcher ending by the take-over's TERM and no wake was appended in between.
 The taking arm waits within a short bound for that row; a missing row or any other signal leaves downtime for the fresh cycle's ordinary recovery wake, while take-over still proceeds.
+When that stop's cleanup could not take the marker lock within its bound and so retained its singleton instead of publishing downtime, the taking arm reaps that dead lock in the same restoration and under the same conditions, so the fresh cycle recovers nothing and opens no episode.
 Any other episode is left for the next cycle's arm check.
 
 ### What an acknowledgement retires

@@ -1344,7 +1344,10 @@ _fm_recovery_marker_reopen_announced() {
 # the marker token and the queue's append sequence under both locks before the
 # stop; handover-restore puts an acknowledged token back only while that
 # sequence is unchanged and the marker reads the fresh pending downtime the
-# stopped watcher's own close published.
+# stopped watcher's own close published. Given the watch lock and the stopped
+# pid, it also reaps the singleton that stop's cleanup retained because it
+# could not persist downtime within its bound, so the stop leaves neither a
+# downtime episode nor a stale lock for the fresh cycle to recover.
 FM_RECOVERY_HANDOVER_TOKEN=
 FM_RECOVERY_HANDOVER_SEQ=
 fm_recovery_marker_handover_snapshot() {  # <marker>
@@ -1368,7 +1371,7 @@ fm_recovery_marker_handover_snapshot() {  # <marker>
 }
 
 _fm_recovery_marker_handover_restore() {
-  local marker=$1 token=$2 seq=$3 lock status=0
+  local marker=$1 token=$2 seq=$3 watch_lock=${4:-} stopped_pid=${5:-} lock status=0
   case "$token" in acked:*) ;; *) return 0 ;; esac
   lock="${marker}.lock"
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
@@ -1385,6 +1388,18 @@ _fm_recovery_marker_handover_restore() {
         fi
         ;;
     esac
+    # A stop whose cleanup could not take the marker lock within its bound
+    # retains its singleton instead of publishing downtime (watcher_cleanup).
+    # With the acknowledged token intact and the queue unchanged, that dead
+    # lock is the only evidence the stop left, and recovering it would open the
+    # downtime episode the handover exists to avoid.
+    if [ "$status" -eq 0 ] && [ -n "$watch_lock" ] && [ -n "$stopped_pid" ] \
+      && [ "$(cat "$watch_lock/pid" 2>/dev/null || true)" = "$stopped_pid" ] \
+      && ! fm_pid_alive "$stopped_pid" \
+      && fm_recovery_marker_read "$marker" \
+      && [ "$FM_RECOVERY_MARKER_TOKEN" = "$token" ]; then
+      fm_lock_reap_dead_link "$watch_lock" || status=1
+    fi
   fi
   fm_lock_release "$lock"
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1395,7 +1410,7 @@ fm_recovery_transition() {
   local marker=$1 action=$2 target=${3:-} value=${4:-} bound=${5:-}
   case "$action" in
     handover-restore)
-      _fm_recovery_marker_handover_restore "$marker" "$target" "$value"
+      _fm_recovery_marker_handover_restore "$marker" "$target" "$value" "${6:-}" "${7:-}"
       ;;
     publish)
       _fm_recovery_marker_publish "$marker" "${target:-downtime}" "$bound"
@@ -1472,8 +1487,8 @@ fm_recovery_marker_reopen_announced() {
   fm_recovery_transition "$1" reopen-announced "" "" "${2:-}"
 }
 
-fm_recovery_marker_handover_restore() {  # <marker> <snapshot-token> <snapshot-seq>
-  fm_recovery_transition "$1" handover-restore "$2" "$3"
+fm_recovery_marker_handover_restore() {  # <marker> <snapshot-token> <snapshot-seq> [<watch-lock> <stopped-pid>]
+  fm_recovery_transition "$1" handover-restore "$2" "$3" "" "${4:-}" "${5:-}"
 }
 
 # fm_lock_reap_dead_link <lockdir>

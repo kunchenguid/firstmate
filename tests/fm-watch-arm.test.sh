@@ -133,6 +133,16 @@ wait_for_file_text() {  # <file> <fixed-text>
   return 1
 }
 
+wait_until_file() {  # <file>
+  local file=$1 i=0
+  while [ "$i" -lt 200 ]; do
+    [ -e "$file" ] && return 0
+    sleep 0.05
+    i=$((i + 1))
+  done
+  return 1
+}
+
 ack_wakes() {  # <state>
   local state=$1 sequence generation err
   err="$state/.test-ack.err"
@@ -1392,6 +1402,81 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
   pass "watch-arm: --take-over of a watcher inside its herdr event wait confirms the stop and resurfaces nothing"
 }
 
+# A take-over TERM can land while a foreign live process holds the recovery-marker
+# lock past the stopped watcher's cleanup bound. The watcher then retains its
+# singleton instead of publishing downtime, and the fresh cycle used to recover
+# that dead lock, open a downtime episode over what main had acknowledged, and
+# resurface it to main: with the supervision host passing every resurface
+# through, each park re-woke main with an empty queue, over and over. The take-over
+# must reap that retained lock itself, leave the acknowledgement intact, and
+# start a quiet cycle. The foreign holder takes the lock the moment the in-flight
+# check sees the stop's TERM, which is before the watcher's cleanup reaches the
+# marker lock.
+test_take_over_reaps_the_singleton_a_contended_stop_retained() {
+  local dir state fakebin armout owner watcher acknowledged holder
+  dir=$(make_case take-over-retained-lock)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  armout="$dir/arm.out"
+  cat > "$state/linger.check.sh" <<SH
+#!/usr/bin/env bash
+: > "$dir/check-started"
+trap ': > "$dir/term-seen"; sleep 2; exit 0' TERM
+sleep 60 &
+wait \$!
+SH
+  chmod 700 "$state/linger.check.sh"
+  printf 'fm-custom-check-v1\n%s\n' "$(sha256_file "$state/linger.check.sh")" > "$state/linger.check-trust"
+  chmod 600 "$state/linger.check-trust"
+  # The successor a pass-through leaves running for main, held inside a check;
+  # main acknowledged an empty drain.
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" FM_WATCHER_CLEANUP_LOCK_BOUND=1 \
+    FM_WATCH_PREDECESSOR_ARM_PID="$$" "$WATCH_ARM" --restart > "$dir/owner.out" &
+  owner=$!
+  wait_for_file_text "$dir/owner.out" 'watcher: started pid=' \
+    || fail "fixture: the successor did not start: $(cat "$dir/owner.out")"
+  wait_until_file "$dir/check-started" || fail "fixture: the successor never entered its check"
+  watcher=$(cat "$state/.watch.lock/pid")
+  append_wake "$state" signal take-over "signal: fixture handled by main"
+  ack_wakes "$state" >/dev/null || fail "fixture: main could not acknowledge the handled wake"
+  acknowledged=$(cat "$state/.watcher-down")
+  case "$acknowledged" in acked:*) ;; *) fail "fixture: the episode was not acknowledged: $acknowledged" ;; esac
+  holder="$dir/holder.sh"
+  cat > "$holder" <<SH
+#!/usr/bin/env bash
+while [ ! -e "$dir/term-seen" ]; do sleep 0.01; done
+FM_STATE_OVERRIDE="$state" bash -c '. "\$1"; fm_lock_acquire_wait "\$2" && sleep 3' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down.lock"
+SH
+  chmod +x "$holder"
+  "$holder" &
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
+    "$WATCH_ARM" --take-over "$owner" > "$armout" &
+  ARM_PID=$!
+  wait_for_file_text "$armout" 'watcher: started pid=' \
+    || fail "the take-over did not own a fresh cycle: $(cat "$armout")"
+  ! is_live_non_zombie "$watcher" || fail "the take-over left the watcher it stopped running"
+  [ -e "$dir/term-seen" ] || fail "fixture: the stopped watcher's check never saw the TERM, so the marker lock was never contended"
+  grep -q "^arm_pid=$owner	watcher_pid=$watcher	.*	lock_after=pid:$watcher|" "$state/.watch-cycle-exits.log" \
+    || fail "fixture: the contended stop did not retain the watcher's singleton: $(cat "$state/.watch-cycle-exits.log")"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null)" != "$watcher" ] || fail "the take-over left the retained singleton in place"
+  [ "$(cat "$state/.watcher-down")" = "$acknowledged" ] \
+    || fail "the take-over reopened an acknowledged episode: $(cat "$state/.watcher-down")"
+  sleep 3
+  is_live_non_zombie "$ARM_PID" || fail "the fresh cycle closed with no new work: $(cat "$armout")"
+  ! grep -q '^check: rearm-resurface' "$armout" || fail "the fresh cycle resurfaced an acknowledged episode: $(cat "$armout")"
+  [ "$(cat "$state/.watcher-down")" = "$acknowledged" ] \
+    || fail "the fresh cycle reopened an acknowledged episode: $(cat "$state/.watcher-down")"
+  kill -TERM "$ARM_PID" 2>/dev/null || true
+  wait_for_exit "$ARM_PID" 50 >/dev/null 2>&1 || true
+  wait_for_exit "$owner" 50 >/dev/null 2>&1 || true
+  wait 2>/dev/null || true
+  pass "watch-arm: --take-over reaps the singleton a contended stop retained and resurfaces nothing"
+}
+
 # Pause just after handover releases its snapshot locks, then fail the old
 # watcher's secondmate tick write so it exits through cleanup before TERM lands.
 # The ledger and recovery wake are public output contracts, not source probes.
@@ -1997,4 +2082,5 @@ test_take_over_attaches_to_a_cycle_the_named_arm_does_not_own
 test_take_over_owns_a_fresh_cycle_and_keeps_queued_work_surfacing
 test_take_over_preserves_downtime_from_watcher_self_exit
 test_take_over_confirms_a_watcher_stopped_inside_its_event_wait
+test_take_over_reaps_the_singleton_a_contended_stop_retained
 test_opencode_arm_plugin_decides_with_the_shared_predicate
