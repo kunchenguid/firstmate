@@ -88,7 +88,7 @@ One mark means one live worker, the same single live agent that worker's own bus
 A worker with no busy record, a missing or mismatched armed gen, or one reading idle or unknown, draws none, and a home with nothing running shows the plain banner.
 A worker whose harness has no armed semantic writer draws no mark even while it is busy, because the classifier reads a rendered tail, a session log, a transcript, or a native backend verdict for it instead of a record; `bin/fm-busy-lib.sh`'s per-harness trust table owns which harnesses those are.
 The marks are read from the home's own per-worker busy record under the semantic busy-state contract [`bin/fm-busy-lib.sh`](../bin/fm-busy-lib.sh) owns ([architecture](architecture.md#busy-state-is-semantic-per-adapter) owns its boundaries): a mark draws only when `state/<id>.busy-state` reads `busy` and its gen matches the worker's armed `state/<id>.busy-gen`.
-That read runs on a slow background tick of about 11 seconds, never once per frame, and is one directory listing plus one small record read per tracked worker and one gen-sidecar read per busy record, with no shell-out and no network access, so drawing a frame stays pure text.
+The marks are read at install and then on a slow background tick of about 11 seconds, never once per frame, and each read is one directory listing plus one small record read per tracked worker and one gen-sidecar read per busy record, with no shell-out and no network access, so drawing a frame stays pure text.
 A stale record is only as fresh as its own timestamp: the banner reports the busy-state verdict it last read and can never prove more than that.
 The band sits at the right edge of the row.
 The saucer sweeps the full row and always passes in front of a mark it crosses.

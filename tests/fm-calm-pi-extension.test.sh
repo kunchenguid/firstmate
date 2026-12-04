@@ -5103,9 +5103,10 @@ check(liveTimers === 0 && ui.widgets.size === 0, "the default-boat cycle did not
 
 // The idle banner draws its presence markers from this home's own semantic busy-state
 // records: one `>` per worker whose record reads busy and is bound to that worker's
-// armed gen, read once when the banner is installed. Idle, unknown, gen-mismatched, and
-// unarmed workers stay off it. bin/fm-busy-lib.sh owns that binding: a record with no
-// armed gen or a different gen classifies unknown, so it draws no mark.
+// armed gen, read at install and then on the slow refresh tick. Idle, unknown,
+// gen-mismatched, and unarmed workers stay off it. bin/fm-busy-lib.sh owns that
+// binding: a record with no armed gen or a different gen classifies unknown, so it
+// draws no mark.
 reset();
 writeFileSync(`${process.env.FM_HOME}/config/calm-ship`, "spaceship\n");
 mkdirSync(`${process.env.FM_HOME}/state`, { recursive: true });
