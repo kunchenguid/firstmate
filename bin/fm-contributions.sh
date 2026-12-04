@@ -265,7 +265,7 @@ read_saved() {
     files+=("$file"); tasks+=("$task")
   done
   if [ "${#rejected[@]}" -gt 0 ]; then
-    printf '%s\0' "${rejected[@]}" | jq -Rs 'split("\u0000")[:-1]' > "$TMP/rejected.json"
+    printf '%s\0' "${rejected[@]}" | jq -Rs 'split("\u0000") | map(select(. != ""))' > "$TMP/rejected.json"
   fi
   # Validate records in bounded jq batches: one process per file outgrows the
   # watcher's check timeout, and one process for all files outgrows ARG_MAX.

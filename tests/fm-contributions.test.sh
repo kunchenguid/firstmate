@@ -1107,14 +1107,18 @@ test_scheduler_attempts_preserve_owner_observations() {
 }
 
 test_rejected_sole_owner_never_uses_a_read_slot() {
-  local home task cycle at expected
-  home=$(new_home scheduler-rejected-owner)
+  local home task cycle at expected shape
+  for shape in malformed oversized; do
+  home=$(new_home "scheduler-rejected-owner-$shape")
   schedule_forge "$home"
   for task in 9 10 11 12 13; do
     record "$home" "task$task" "$task" open mergeable
     mutate_record "$home" "task$task" '.records[0].checked_at="2026-09-15T09:00:00Z"'
   done
-  printf '{broken\n' > "$home/data/delivery/contributions.json"
+  case "$shape" in
+    malformed) printf '{broken\n' > "$home/data/delivery/contributions.json" ;;
+    oversized) printf '%1048577s' '' > "$home/data/delivery/contributions.json" ;;
+  esac
   cp "$home/data/delivery/contributions.json" "$home/malformed-prior.json"
   for cycle in 0 1 2; do
     at=$(jq -nr --arg now "$NOW" --argjson cycle "$cycle" '(($now | fromdateiso8601) + $cycle * 300) | todateiso8601')
@@ -1131,6 +1135,7 @@ test_rejected_sole_owner_never_uses_a_read_slot() {
   done
   cmp -s "$home/malformed-prior.json" "$home/data/delivery/contributions.json" \
     || fail 'poll overwrote a rejected owner record'
+  done
   pass 'a rejected sole owner is not read and five eligible URLs rotate in three two-read sweeps'
 }
 
