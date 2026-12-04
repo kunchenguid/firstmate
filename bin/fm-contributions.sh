@@ -545,18 +545,21 @@ observe() { # canonical GitHub URL -> normalized JSON
         + [$reviews[] | select(.user.login == $c.user.login and ((.body // "") != "")) | .submitted_at]) as $replied_at
       | (([$issue_comments[] | select(.user.login != $c.user.login and .created_at != null
             and ((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) or (.user.login | IN($bots[]))))
-           | {author:.user.login, at:.created_at, source:(.html_url // ($c.html_url + "#issuecomment-" + (.id|tostring))), id:.id}]
+           | {author:.user.login, at:.created_at, source:(.html_url // ($c.html_url + "#issuecomment-" + (.id|tostring))), id:.id}
+               + (if ((.user.login // "") | IN($bots[])) then {review_bot:true} else {} end)]
          + [$inline_comments[] | select(.user.login != $c.user.login and .created_at != null
             and ((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) or (.user.login | IN($bots[]))))
            | . as $ic | (.in_reply_to_id // .id) as $root
            | select(($resolved | index($root)) == null)
            | select(any($inline_comments[]; .user.login == $c.user.login and (.in_reply_to_id // .id) == $root and .id > $ic.id) | not)
-           | {author:.user.login, at:.created_at, source:(.html_url // ($c.html_url + "#discussion_r" + (.id|tostring))), id:.id}]
+           | {author:.user.login, at:.created_at, source:(.html_url // ($c.html_url + "#discussion_r" + (.id|tostring))), id:.id}
+               + (if ((.user.login // "") | IN($bots[])) then {review_bot:true} else {} end)]
          + [$reviews[] | select(.user.login != $c.user.login and .submitted_at != null and ((.body // "") != "")
             and ((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) or (.user.login | IN($bots[]))))
            | . as $rev
            | select(any($reviews[]; .user.login == $rev.user.login and (.state | IN("APPROVED","DISMISSED")) and .id > $rev.id) | not)
-           | {author:.user.login, at:.submitted_at, source:(.html_url // ($c.html_url + "#pullrequestreview-" + (.id|tostring))), id:.id}])
+           | {author:.user.login, at:.submitted_at, source:(.html_url // ($c.html_url + "#pullrequestreview-" + (.id|tostring))), id:.id}
+               + (if ((.user.login // "") | IN($bots[])) then {review_bot:true} else {} end)])
          | sort_by([.at, .id]) | last // null) as $latest_external
       | ($c.pushed_at // $c.head.pushed_at // ($after[0].commits // [] | map(select(.oid == $c.head.sha)) | last | (.committedDate // .pushedDate)) // null) as $pushed_at
       | {head:$c.head.sha,state:(if $c.merged_at != null then "merged" else $c.state end),
@@ -862,8 +865,9 @@ poll() {
              then true else false end) as $unanswered_cond
           | ($old.unanswered // null) as $old_un
           | (([$old_un.acked, $old_un.raised] | map(select(. != null)) | max // null)) as $last_contact
-          | (if $reraise_interval > 0 and $unanswered_cond
-                 and (any($tracked[]; .source == $ext.source) | not) then
+          # The PR-level interval is independent of the thread reply age, so a
+          # thread-tracked source still gets its own PR-level reminder.
+          | (if $reraise_interval > 0 and $unanswered_cond then
               ($epoch - ($ext.at | fromdateiso8601)) as $ext_age
               | ($ext_age >= $reraise_interval) as $waited
               | ($last_contact == null or ($epoch - ($last_contact | fromdateiso8601)) >= $reraise_interval) as $interval_passed
@@ -873,7 +877,8 @@ poll() {
               duration_text($epoch - ($ext.at | fromdateiso8601)) as $age
               | [{token:("unanswered:pr:" + ($ext.id | tostring) + ":" + $now),type:"unanswered",thread:null,
                   source:$old.url,head:null,author:$ext.author,age:$age,
-                  body:("no reply on " + $old.url + " for " + $age)}]
+                  body:("no reply on " + $old.url + " for " + $age)}
+                 + (if $ext.review_bot == true then {review_bot:true} else {} end)]
              else [] end) as $pr_due_events
           | $old + {checked_at:$now,error:null,
             observation:($o + {pushed_at:$pushed_at, absent_checks:((($old.observation.absent_checks // []) + [($old.observation.checks // [])[] | .name]) - [$o.checks[].name] | unique)}),
