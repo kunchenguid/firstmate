@@ -1841,10 +1841,10 @@ test_killed_root_is_a_cut_off_sweep_not_findings() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "$ok"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$killed"
 
-  # A SIGKILL with no diagnostics is a cut-off in both postures: the unbounded
-  # opt-out (where the kill can only come from outside) and the default
-  # bounded envelope (where the per-root memory ceiling can refuse the root the
-  # same way). Neither may read as findings.
+  # A SIGKILL with no diagnostics is a cut-off in both postures: unbounded
+  # (where the kill can only come from outside) and bounded under
+  # FM_LINT_REQUIRE_BOUNDS=1 (where the per-root memory ceiling can refuse the
+  # root the same way). Neither may read as findings.
   for posture in opt-out bounded; do
     bounds_var=0
     [ "$posture" = opt-out ] || bounds_var=1

@@ -117,21 +117,22 @@
 #
 # The run's status distinguishes a sweep that was cut off from a sweep that
 # found issues. Every root whose final reason is cut-off, timeout, memory,
-# signal:<sig>, or limit-unavailable produced no verdict. When any root was cut
-# off the run is a cut-off: it prints a summary that counts every root that
-# produced no verdict - cut off, failed, still unfinished, or never begun - and
-# names them, then exits 75 (temporary failure: retry). A sweep whose selected
-# roots all produced a verdict and only found issues exits 1 with a
-# completed-sweep summary. When no root was cut off, a failed root or a root
-# whose worker died before recording its begin or end keeps the sweep from
-# reading as completed, so the sidecar records incomplete and no
-# completed-sweep summary is printed; an incomplete sweep exits with the
-# failing root or worker status. Exit 0 is a clean sweep, 75 is a cut-off
-# sweep that must be retried, 1 is a completed findings verdict, 2 is a usage
-# error, a required-bounds refusal, a root or shard worker that produced no
-# result, or a telemetry write failure, and any other nonzero code is a tool
-# failure that is neither a findings verdict nor a cut-off. The roots sidecar
-# records the same split in its shellcheck_sweep meta line, with the values ok,
+# signal:<sig>, or limit-unavailable produced no verdict. When any root produced
+# no verdict that way the run is a cut-off: it prints a summary that counts
+# every root that produced no verdict - cut off, failed, still unfinished, or
+# never begun - names up to four of them plus a count, then exits 75
+# (temporary failure: retry). A sweep whose selected roots all produced a
+# verdict and only found issues exits 1 with a completed-sweep summary.
+# Without such a root, a failed root or a root whose worker died before
+# recording its begin or end keeps the sweep from reading as completed, so the
+# sidecar records incomplete and no completed-sweep summary is printed; an
+# incomplete sweep exits with the failing root or worker status. Exit 0 is a
+# clean sweep, 75 is a cut-off sweep that must be retried, 1 is a completed
+# findings verdict, 2 is a usage error, a required-bounds refusal, a shard
+# worker that produced no result, a root failure ShellCheck itself reports as
+# 2, or a telemetry write failure, and any other nonzero code is a tool failure
+# that is neither a findings verdict nor a cut-off. The roots sidecar records
+# the same split in its shellcheck_sweep meta line, with the values ok,
 # findings, cut-off, or incomplete.
 #
 # Optional quiet telemetry writes one bounded TSV snapshot of content and source
@@ -285,7 +286,7 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
 # Split the recorded per-root lifecycle into the sweep's outcome counts: a
 # verdict (ok, findings, or memory-fallback), a cut-off that produced no
 # verdict (cut-off, timeout, memory, signal:*, limit-unavailable), or a plain
-# tool failure. prints "findings cut-off failed".
+# tool failure. Prints "findings cut-off failed".
 fm_lint_sweep_awk() {  # <roots-log>
   local log=$1
   LC_ALL=C awk -F '\t' '
