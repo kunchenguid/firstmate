@@ -2024,7 +2024,7 @@ const prelude = process.env.DRIVER_PRELUDE;
 await eval(`(async () => { ${prelude}; globalThis.__t = { fire, dispatch, settle, sentToMain, mainEntries, outcomeScript, defaultSessionCtx, home, realRoot, bus, approvedProject }; })()`);
 const { fire, dispatch, settle, sentToMain, mainEntries, outcomeScript, defaultSessionCtx, home, realRoot, bus, approvedProject } = globalThis.__t;
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const contract = (args) => {
   const result = spawnSync("bash", [`${realRoot}/bin/fm-afk-contract.sh`, ...args], {
@@ -2252,6 +2252,28 @@ finishPrompt();
 await awayOffer.settlement;
 globalThis.__fmOnBranchPrompt = undefined;
 const seq2 = JSON.parse(outcomeScript(["list", "--recent", "1"])).seq;
+
+// Toggling config/away-landing-capacity mid-session changes neither the branch
+// prompt nor the tail: the value captured when the branch was built serves both,
+// so they never disagree; the toggle takes effect at the next session.
+writeFileSync(`${home}/config/away-landing-capacity`, "");
+const toggledPromptCount = (globalThis.__fmPrompts ?? []).length;
+const toggledOffer = { ...awayOffer, message: "signal: away wake after toggle", accepted: false, settlement: Promise.resolve() };
+toggledOffer.accept = (settlement = Promise.resolve()) => { toggledOffer.accepted = true; toggledOffer.settlement = settlement; };
+globalThis.__fmOnBranchPrompt = () => new Promise((resolve) => { finishPrompt = resolve; });
+bus.emit("fm-branch-supervision:dispatch", toggledOffer);
+if (!toggledOffer.accepted) throw new Error("the wake after the flag toggle was refused");
+await settle(() => (globalThis.__fmPrompts ?? []).length === toggledPromptCount + 1, "wake after flag toggle");
+if (globalThis.__fmSessions.length !== 1) throw new Error("the flag toggle rebuilt the branch session mid-session");
+const toggledPrompt = globalThis.__fmPrompts[toggledPromptCount];
+if (toggledPrompt.includes("away-landing-capacity") || toggledPrompt.includes("keeps covering a yolo=on task")) {
+  throw new Error(`enabling the flag mid-session changed the tail while the prompt kept its build-time value: ${toggledPrompt}`);
+}
+await report.execute("toggle-routine", { task: "branch-driver", verdict: "routine", summary: "worker healthy" }, undefined, undefined, {});
+finishPrompt();
+await toggledOffer.settlement;
+globalThis.__fmOnBranchPrompt = undefined;
+rmSync(`${home}/config/away-landing-capacity`, { force: true });
 
 // 4. No processing turn under the record: not at report time, not at a run
 // boundary, not at session start. The visible entry still persists.

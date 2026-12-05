@@ -609,6 +609,11 @@ export default function (pi: ExtensionAPI) {
     selectionRevision: number;
   };
   let branch: BranchSession | null = null;
+  // Whether the home had config/away-landing-capacity when the branch prompt was
+  // last built. The wake tail uses this captured value, never a fresh read, so
+  // the system prompt and the tail cannot disagree after the flag is toggled
+  // mid-session; a toggle takes effect when the branch is next created.
+  let awayLandingAtBranchBuild = false;
   let branchBroken = "";
   let consecutiveProviderErrors = 0;
   let providerRecovery: ProviderRecovery | null = null;
@@ -1357,6 +1362,7 @@ export default function (pi: ExtensionAPI) {
     // captain's current choices authoritative on all of them.
     const pinned = await branchModelSelection();
     const effort = branchEffortSelection(pinned?.model);
+    awayLandingAtBranchBuild = existsSync(join(config, "away-landing-capacity"));
     const prompt = await runCommandAsync("bash", [promptScript], {
       cwd: fmRoot,
       env: scriptEnv,
@@ -1546,7 +1552,7 @@ ${context.command}
     } catch {
       readback = "";
     }
-    return awayPostureTailFor(readback, existsSync(join(config, "away-landing-capacity")));
+    return awayPostureTailFor(readback, awayLandingAtBranchBuild);
   }
 
   function enqueueWake(message: string, acceptedGeneration: number, recoveryProbe = false, acceptedAwayOnly = false): Promise<void> {
