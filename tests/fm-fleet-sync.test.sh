@@ -165,17 +165,16 @@ build_packed_prunable() {
 
 plant_packed_refs_lock() { : > "$1/.git/packed-refs.lock"; }
 
-# ps shim: this user's process table (the `-o pid=,command=` read the lock
-# proof uses) shows a login shell plus, with "git", one live `git fetch` (pid
-# 4242); every other ps call goes to the real ps. Pins the candidate set so the
+# ps shim: this user's process table (the `-o pid=,comm=` read the lock
+# proof uses) shows a login shell plus, with "git", one live git (pid 4242); every other ps call goes to the real ps. Pins the candidate set so the
 # host's own git processes never leak into a case.
 ps_user_table() {  # <fakebin> [git]
   local git_line=''
-  [ "${2:-}" = git ] && git_line='4242 git fetch origin --prune --quiet'
+  [ "${2:-}" = git ] && git_line='4242 /usr/bin/git'
   cat > "$1/ps" <<SH
 #!/usr/bin/env bash
 case " \$* " in
-  *" -o pid=,command= "*) printf '%s\\n' "1111 -bash" ${git_line:+"'$git_line'"}; exit 0 ;;
+  *" -o pid=,comm= "*) printf '%s\\n' "1111 -bash" ${git_line:+"'$git_line'"}; exit 0 ;;
 esac
 exec $(command -v ps) "\$@"
 SH

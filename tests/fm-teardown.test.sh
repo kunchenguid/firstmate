@@ -2305,7 +2305,7 @@ test_child_worktree_lock_held_by_git_process_is_kept() {
   child_wt="$case_dir/child-scout-wt"
   lock=$(git_index_lock_path "$child_wt")
   canon_lock="$(cd "$(dirname "$lock")" && pwd -P)/$(basename "$lock")"
-  add_fake_ps_user_processes "$case_dir" "git commit -m wip"
+  add_fake_ps_user_processes "$case_dir" "/usr/bin/git"
   write_lsof_stub "$case_dir" 'case " $* " in *" -d cwd "*) exit 0 ;; esac
 case " $* " in *" -p "*5151*) printf "p5151\nf4\nn%s\n" "'"$canon_lock"'"; exit 0 ;; esac
 exit 1'
@@ -3070,16 +3070,16 @@ test_stale_index_lock_cleared_and_teardown_succeeds() {
 }
 
 # fakebin/ps stub for the lock proof's own read of this user's processes
-# (`ps -U <user> -o pid=,command=`): a login shell plus, optionally, one git
-# process "5151 <command>". Every other ps call goes to the real ps, so the
+# (`ps -U <user> -o pid=,comm=`): a login shell plus, optionally, one git
+# process "5151 <executable path>". Every other ps call goes to the real ps, so the
 # task's own candidate table is still read for real.
-add_fake_ps_user_processes() {  # <case-dir> [git-command]
+add_fake_ps_user_processes() {  # <case-dir> [git-executable]
   local git_line=''
   [ -z "${2:-}" ] || git_line="5151 $2"
   cat > "$1/fakebin/ps" <<SH
 #!/usr/bin/env bash
 case " \$* " in
-  *" -o pid=,command= "*) printf '%s\\n' "1111 -bash" ${git_line:+"'$git_line'"}; exit 0 ;;
+  *" -o pid=,comm= "*) printf '%s\\n' "1111 -bash" ${git_line:+"'$git_line'"}; exit 0 ;;
 esac
 exec "$REAL_PS_FOR_TEST" "\$@"
 SH
@@ -3128,15 +3128,16 @@ test_stale_index_lock_without_candidates_is_recovered() {
   pass "an orphaned index.lock with no task process and no live git process is recovered without lsof"
 }
 
-# A git process outside the task tree (an operator's `git commit` from a shell in
-# the worktree) holds the old index.lock open: it is a candidate because it is a
-# git process, its open files show the lock, and the lock and work stay.
+# A git process outside the task tree (an operator's GitHub Desktop commit; its
+# bundled git lives under an app path with a space, which macOS ps reports whole
+# in the comm column) holds the old index.lock open: it is a candidate because
+# it is a git process, its open files show the lock, and the lock and work stay.
 test_unrelated_git_process_holding_index_lock_keeps_it() {
   local case_dir rc lock canon_lock
   case_dir=$(make_stale_index_lock_case stale-lock-git-holder)
   lock=$(git_index_lock_path "$case_dir/wt")
   canon_lock="$(cd "$(dirname "$lock")" && pwd -P)/$(basename "$lock")"
-  add_fake_ps_user_processes "$case_dir" "git commit -m wip"
+  add_fake_ps_user_processes "$case_dir" "/Applications/GitHub Desktop.app/Contents/Resources/app/git/bin/git"
   write_lsof_stub "$case_dir" 'case " $* " in *" -d cwd "*) exit 0 ;; esac
 case " $* " in *" -p "*5151*) printf "p5151\nf4\nn%s\n" "'"$canon_lock"'"; exit 0 ;; esac
 exit 1'
@@ -3164,7 +3165,7 @@ test_git_process_read_timeout_keeps_index_lock() {
   local case_dir rc lock start
   case_dir=$(make_stale_index_lock_case stale-lock-git-timeout)
   lock=$(git_index_lock_path "$case_dir/wt")
-  add_fake_ps_user_processes "$case_dir" "git status"
+  add_fake_ps_user_processes "$case_dir" "/opt/homebrew/bin/git"
   add_lsof_hangs_unless_narrowed "$case_dir"
 
   start=$SECONDS

@@ -36,14 +36,15 @@ fm_lock_path_mtime() {
   fi
 }
 
-# fm_lock_git_pids: this user's live git processes (command git or git-*), one
-# pid per line, read from the process table alone under a 5s bound. Fails when
-# the table cannot be read.
+# fm_lock_git_pids: this user's live git processes (executable named git or
+# git-*), one pid per line, read from the process table alone under a 5s bound.
+# The executable is ps's comm column taken whole, so a path with spaces (an app
+# bundle's git) still matches. Fails when the table cannot be read.
 fm_lock_git_pids() {
   local table
-  table=$(fm_run_timed 5 ps -U "$(id -un)" -o pid=,command= 2>/dev/null </dev/null) || return 1
+  table=$(fm_run_timed 5 ps -U "$(id -un)" -o pid=,comm= 2>/dev/null </dev/null) || return 1
   [ -n "$table" ] || return 1
-  printf '%s\n' "$table" | awk '$1 ~ /^[0-9]+$/ { n = split($2, part, "/"); if (part[n] ~ /^git(-|$)/) print $1 }'
+  printf '%s\n' "$table" | awk '$1 ~ /^[0-9]+$/ { exe = $0; sub(/^[ \t]*[0-9]+[ \t]+/, "", exe); n = split(exe, part, "/"); if (part[n] ~ /^git(-|$)/) print $1 }'
 }
 
 # fm_lock_has_live_holder <lock> <dir>: 0 if a candidate process holds $lock
