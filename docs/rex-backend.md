@@ -99,7 +99,7 @@ The reader subscribes first and the current program status of each block is reco
 A trusted `blocked` program status takes the immediate escalation path instead of waiting for the stale-pane timer; [push verification](verification/runtime-backends.md#push-events) records measured latency.
 It counts only when the process that reported it passes the same foreground-chain rule as native busy state, and its wake reason carries Rex's blocked kind (`permission`, `question`, or `auth`) and the program's message, cut at 160 characters.
 [`bin/fm-transition-lib.sh`](../bin/fm-transition-lib.sh) owns the shared policy and per-block escalation dedupe contract.
-The watcher skips secondmate endpoints, declared waits, and captain-held work exactly as it does for Herdr's push path.
+The watcher applies the same skips as [Herdr's push path](herdr-backend.md#push-events-and-polling-fallback).
 
 When a watched block's program exits or the block closes, the wait ends at once so the watcher's next poll reconciles that task immediately.
 That never wakes the supervisor by itself, because a routine cleanup closes blocks too.
@@ -175,7 +175,12 @@ Naming `rex` in `config/wedge-alarm` adds an opt-in wedge alarm on Firstmate's o
 - Rex is experimental and in beta, and the adapter refuses a CLI or server below API revision 5.
 - A Rex server stop kills every task's agent process.
   A restarted server restores the sessions themselves on the same endpoint and state directory, with each block returning as a fresh login shell preserving its working directory.
-  Liveness relaunches the dead agent into the restored session; when a session genuinely does not come back, recovery proves the task gone and reclaims it into a fresh tab.
+  Liveness relaunches the dead agent into the restored session.
+  When `config/rex-claude-resume` holds `on`, a Claude worker relaunched as Claude resumes with `claude --resume <session-id>` plus its normal launch line, so it keeps its conversation.
+  A relaunch from another harness never resumes, and every relaunch drops the old id from the record.
+  Spawn and relaunch record the live worker's id as `claude_session_id` in the task record, read from Claude's own `sessions/<pid>.json`.
+  When no id is recorded or Claude no longer holds the session transcript, the relaunch starts a fresh session as before.
+  When a session genuinely does not come back, recovery proves the task gone and reclaims it into a fresh tab.
 - The viewport is derived, not read directly, as described above.
 - Only harnesses that report OSC 7501 contribute native busy evidence; the others are classified from their own lifecycle and rendered footer.
 - Command Code is refused on Rex until it is live-verified there, and Cursor Agent is not yet live-verified on Rex.

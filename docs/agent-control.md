@@ -72,6 +72,7 @@ When relaunch uses a typed `exit` to stop the worker, the composer must be empty
 Devin on Herdr currently fails that composer check.
 T3 Code cannot host a fresh replacement agent in a thread, so `relaunch` refuses before stopping anything.
 A relaunch does take one session reference when the endpoint's own runtime recorded it - see [the relaunch transaction](#transactional-relaunch) - but that is a relaunch input, not a caller-facing verb.
+With `config/rex-claude-resume` set to `on`, a Claude worker relaunched on Rex resumes the `claude_session_id` its task record holds, when Claude still has that session's transcript; see [`rex-backend.md`](rex-backend.md#active-limits).
 
 ## Transactional relaunch
 

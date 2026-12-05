@@ -66,7 +66,9 @@
 #            registered until its owner concludes it with `handled`.
 # reconcile  Idempotent liveness entry the watcher calls on its ordinary cycle:
 #            republish every durably captured result with no handled
-#            acknowledgement yet - regardless of any earlier publication - and
+#            acknowledgement yet - regardless of any earlier publication, or,
+#            with config/procevent-publish-once, unless its identical wake is
+#            still queued - and
 #            start a runner for any registered source that has no live owner and
 #            no open task-owned round. This is liveness repair only - it never
 #            discovers results by
@@ -102,10 +104,12 @@
 #            "already-handled: id seq" on every repeat call, atomically
 #            deduplicated so a paired external effect is never authorized
 #            twice. Until this is called, the result stays eligible for
-#            bounded re-announcement on every reconcile. Marking a result
-#            handled does not retire its source registration or claim, with one
-#            exception: acknowledging the terminal round of a task-owned source
-#            is that board's conclude step, so it also drops the registration
+#            bounded re-announcement on every reconcile (with
+#            config/procevent-publish-once, whenever its wake is no longer
+#            queued). Marking a result handled does not retire its
+#            source registration or claim, with one exception: acknowledging
+#            the terminal round of a task-owned source is that board's
+#            conclude step, so it also drops the registration
 #            that kept the board with its owner, and reports `retired:` too.
 # retire     Drop a registration, stop a runner this home owns, release the claim.
 #            Idempotent, and still the supported explicit path after a source has
@@ -806,11 +810,13 @@ cmd_register_extension() {
 
 # Publish every durably captured result with no handled acknowledgement yet.
 # Capture already happened, so this only turns durable state into durable
-# events - and it republishes on every call regardless of any earlier
+# events. By default it republishes on every call regardless of any earlier
 # publication, so a result stays eligible for re-announcement across restarts
-# and drains until `fm_procevent_mark_handled` records it.
+# and drains until `fm_procevent_mark_handled` records it. With
+# config/procevent-publish-once, an identical queued wake makes publication a
+# no-op, while an absent row stays eligible for retry.
 publish_result() {  # <result-file>
-  local result=$1 id seq adapter line status=1 owner_task='' message='' record=''
+  local result=$1 id seq adapter line status=1 owner_task='' message='' record='' key payload
   local ring_backend ring_target ring_meta inbox_dir handled_dir pre_existing existing new_record
   id=$(fm_procevent_result_source_id "$result")
   seq=$(fm_procevent_result_sequence "$result")
@@ -892,8 +898,26 @@ EOF
       esac
     fi
     unset FM_PROCEVENT_CAPTURE_SOURCE_LOCK_HELD
-    if fm_wake_append check "procevent:$id:$seq" "check: $line"; then
-      status=0
+    key="procevent:$id:$seq"
+    payload="check: $line"
+    if [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/procevent-publish-once" ]; then
+      # Default: republish on every call, exactly as before the opt-in.
+      if fm_wake_append check "$key" "$payload"; then
+        status=0
+      fi
+    # Opt-in (config/procevent-publish-once, docs/configuration.md): a queued
+    # copy already owns delivery for this result. Check and append under the
+    # queue lock so publishers and drain acknowledgements cannot race, and a
+    # duplicate never reopens the recovery episode.
+    elif fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"; then
+      if awk -F '\t' -v key="$key" -v payload="$payload" '
+        $3 == "check" && $4 == key && $5 == payload { found=1 }
+        END { exit !found }
+      ' "$FM_WAKE_QUEUE" 2>/dev/null \
+        || fm_wake_append_locked check "$key" "$payload"; then
+        status=0
+      fi
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     fi
   fi
   fm_procevent_source_lock_release "$id"
