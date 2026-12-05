@@ -142,6 +142,43 @@ SH
   pass "session-lock: a harness that is pid 1 of its own namespace is examined, not skipped"
 }
 
+# On macOS's case-insensitive filesystem a primary started by typing `Claude`
+# runs with comm and args both exactly `Claude`, no path, so the harness name
+# match has to ignore case or the session can never take its own lock.
+test_capitalized_claude_launch_is_identified() {
+  local dir fakebin got
+  dir="$TMP_ROOT/capitalized-claude"
+  fakebin=$(fm_fakebin "$dir")
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field" in
+  700:comm=|700:args=) printf '%s\n' Claude ;;
+  700:ppid=) printf '%s\n' 1 ;;
+  *:comm=) printf '%s\n' bash ;;
+  *:args=) printf '%s\n' 'bash /repo/bin/fm-claude-stop-autoarm.sh' ;;
+  *:ppid=) printf '%s\n' 700 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  got=$(lib_eval "$fakebin" 'fm_harness_ancestry_pid') \
+    || fail "a primary launched as 'Claude' was not found in the ancestry at all"
+  [ "$got" = 700 ] || fail "ancestry resolved '$got', expected the 'Claude' session pid 700"
+  got=$(lib_eval "$fakebin" "fm_harness_process_matches Claude Claude && printf '%s' \"\$FM_HARNESS_IS_CLAUDE\"") \
+    || fail "a process named 'Claude' was not matched as a harness"
+  [ "$got" = 1 ] || fail "a process named 'Claude' was not classified as Claude (FM_HARNESS_IS_CLAUDE=$got)"
+  pass "session-lock: a primary launched as 'Claude' is identified and classified as Claude"
+}
+
 test_bun_run_omp_is_identified_on_both_platforms() {
   local comm fakebin
   fakebin=$(fm_fakebin "$TMP_ROOT/bun-omp")
@@ -1769,6 +1806,7 @@ SH
 
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
+test_capitalized_claude_launch_is_identified
 test_bun_run_omp_is_identified_on_both_platforms
 test_ordinary_paths_are_never_harness_processes
 test_harness_beyond_a_gap_never_owns_the_lock

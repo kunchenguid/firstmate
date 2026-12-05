@@ -1419,8 +1419,15 @@ try:
     assert not (lock / 'pid').exists(), 'reclamation was never attempted'
     assert child.poll() is None, 'ordinary wait returned without ownership'
     assert record.read_text() == 'preserve me\n'
+    # Hand the directory back and never touch it again. A missing pid proves a
+    # reclaim attempt started, not that it finished: the waiter removes the
+    # known files about a millisecond before its own rmdir, so re-aging the
+    # directory here raced that rmdir and died on a path the waiter had
+    # already reclaimed. Removing the residue is still the only thing that can
+    # let any rmdir succeed; whether the in-flight attempt takes it or the next
+    # one does after the empty-pid grace (max(FM_LOCK_STALE_AFTER, 2)s), the
+    # acquisition lands well inside the bound below.
     record.unlink()
-    os.utime(lock, (1, 1))
     out, err = child.communicate(timeout=10)
     assert child.returncode == 0, (out, err)
 finally:
