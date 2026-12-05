@@ -22,10 +22,13 @@ REASON_PREFIX='check: idle fleet with queued work: '
 # calls the suite cannot change what the watcher, drain, or backlog read: a
 # supervision role (FM_SUPERVISION_ACTOR=branch makes a drain acknowledge
 # nothing), a live FM_HOME, or any *_OVERRIDE. The two harness seams the shared
-# test helpers install are passed through explicitly.
+# test helpers install are passed through explicitly, as is tests/lib.sh's
+# FM_GATE_REFUSE_BYPASS, without which a run from a no-mistakes gate worktree
+# has fm-watch-arm.sh --stop refused and stop_watch waits on a live watcher.
 clean() {  # [VAR=value...] <command> [args...]
   env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" LANG=C \
-    FM_ROOT_OVERRIDE="$FM_ROOT_OVERRIDE" FM_WEDGE_ALARM_EXEC="$FM_WEDGE_ALARM_EXEC" "$@"
+    FM_ROOT_OVERRIDE="$FM_ROOT_OVERRIDE" FM_WEDGE_ALARM_EXEC="$FM_WEDGE_ALARM_EXEC" \
+    FM_GATE_REFUSE_BYPASS="${FM_GATE_REFUSE_BYPASS:-}" "$@"
 }
 
 make_home() {  # <name> -> prints the home path
