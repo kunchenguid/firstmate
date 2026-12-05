@@ -12,7 +12,8 @@ TMP_ROOT=$(fm_test_tmproot fm-infinitary-note)
 mkdir -p "$TMP_ROOT"
 
 # A stand-in for the captain's own command: it records each argument in its own
-# file, so a multi-line body is compared whole, and answers per FAKE_AXI_MODE.
+# file, so a multi-line body is compared whole, refuses an unknown '-' argument
+# before `--` as the app's parser does, and answers per FAKE_AXI_MODE.
 # The real command refuses a crewmate's shell, so no test here may call it.
 FAKEBIN=$(fm_fakebin "$TMP_ROOT")
 cat >"$FAKEBIN/infinitary-axi" <<'SH'
@@ -27,6 +28,16 @@ for arg in "$@"; do
   prev=$arg
 done
 printf '%s\n' "$i" >"$FAKE_AXI_CAPTURE/count"
+for arg in "$@"; do
+  case $arg in
+    --) break ;;
+    --json | --request-id | --source) ;;
+    -*)
+      printf 'error: Unknown flag: %s\n' "$arg"
+      exit 2
+      ;;
+  esac
+done
 case ${FAKE_AXI_MODE:-answer} in
   answer)
     printf '{"event": "ev-1", "recorded": true, "listening": 1}\n'
@@ -38,6 +49,10 @@ case ${FAKE_AXI_MODE:-answer} in
     ;;
   no-rules)
     printf '{"event": "ev-1", "recorded": true, "listening": 0}\n'
+    exit 0
+    ;;
+  unrecorded)
+    printf '{"event": "ev-1", "recorded": false, "listening": 1}\n'
     exit 0
     ;;
   garbled)
@@ -108,15 +123,29 @@ test_a_note_sends_the_flags_before_the_body_with_its_exact_words() {
   body=$'Estimator request from Jared\nExact words:\n"make the total bigger"'
   out=$(run_note --source hermes-estimator --request-id est-fb-1.2 - <<<"$body") || rc=$?
   expect_code 0 "$rc" "a delivered note must exit 0"$'\n'"$out"
-  assert_equals 7 "$(cat "$CAPTURE/count")" "the app must receive seven arguments: note, --json, the two flag pairs and the body"
+  assert_equals 8 "$(cat "$CAPTURE/count")" "the app must receive eight arguments: note, --json, the two flag pairs, -- and the body"
   assert_equals note "$(cat "$CAPTURE/1")" "the first argument must be the app's note verb"
   assert_equals --json "$(cat "$CAPTURE/2")" "the app must answer with its receipt, not prose"
   assert_equals --request-id "$(cat "$CAPTURE/3")" "the request id flag must come before the body"
   assert_equals est-fb-1.2 "$(cat "$CAPTURE/4")" "the request id must reach the app, so a retry records once"
   assert_equals --source "$(cat "$CAPTURE/5")" "the source flag must come before the body"
   assert_equals hermes-estimator "$(cat "$CAPTURE/6")" "the source must name where the event came from"
-  assert_equals "$body" "$(cat "$CAPTURE/7")" "the body must reach the app exactly, line breaks included"
+  assert_equals -- "$(cat "$CAPTURE/7")" "the options must end before the body"
+  assert_equals "$body" "$(cat "$CAPTURE/8")" "the body must reach the app exactly, line breaks included"
   pass "a note sends the flags before the body with its exact words"
+}
+
+test_a_body_that_starts_with_a_dash_reaches_the_app() {
+  local out rc=0 body
+  reset_run
+  body=$'- make the total bigger\n- add tax'
+  out=$(run_note - <<<"$body") || rc=$?
+  expect_code 0 "$rc" "a bulleted post from stdin must be delivered"
+  assert_equals "id ev-1 recorded yes listening 1" "$out" "the app must take a body that starts with a dash"
+  out=$(run_note "$body") || rc=$?
+  assert_equals "id ev-1 recorded yes listening 1" "$out" "the same body as an argument must be delivered"
+  assert_equals "$body" "$(cat "$CAPTURE/4")" "the dash body must reach the app exactly"
+  pass "a body that starts with a dash reaches the app"
 }
 
 test_the_app_answer_is_reported_and_logged_as_the_infinitary_lane() {
@@ -134,9 +163,13 @@ test_json_reports_the_lane_and_the_answer() {
   reset_run
   out=$(run_note --json --source hermes - <<<'words') || rc=$?
   expect_code 0 "$rc" "a delivered note must exit 0"
-  fields=$(printf '%s\n' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["outcome"], d["wake"], d["answer"].splitlines()[0])')
-  assert_equals "infinitary  id ev-1 recorded yes listening 1" "$fields" "the JSON answer must name the lane, no fallback wake, and the app's receipt"
+  fields=$(printf '%s\n' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["outcome"], d["lane"], d["wake"], d["answer"].splitlines()[0])')
+  assert_equals "infinitary infinitary  id ev-1 recorded yes listening 1" "$fields" "the JSON answer must name the lane, no fallback wake, and the app's receipt"
   pass "json reports the lane and the answer"
+}
+
+json_outcome() {  # <json>: outcome, lane and wake
+  printf '%s\n' "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["outcome"], d["lane"], d["wake"])'
 }
 
 test_a_duplicate_of_a_heard_delivery_stays_on_the_app_lane() {
@@ -145,7 +178,9 @@ test_a_duplicate_of_a_heard_delivery_stays_on_the_app_lane() {
   run_note --request-id est-fb-2 -- words >/dev/null || fail "the first delivery must succeed"
   out=$(FAKE_AXI_MODE=duplicate run_note --request-id est-fb-2 -- words) || rc=$?
   expect_code 0 "$rc" "a retry of a heard delivery must not fail the caller"
-  assert_equals "id ev-1 recorded no listening 1" "$out" "the retry must stay on the app's lane"
+  assert_equals "duplicate: lane infinitary: id ev-1 recorded no listening 1" "$out" "the retry must stay on the app's lane"
+  out=$(FAKE_AXI_MODE=duplicate run_note --json --request-id est-fb-2 -- words) || rc=$?
+  assert_equals "duplicate infinitary " "$(json_outcome "$out")" "the caller must be told to stop"
   assert_absent "$INBOX_CAPTURE/body" "a heard event must not be copied to the home inbox"
   pass "a duplicate of a heard delivery stays on the app lane"
 }
@@ -158,9 +193,16 @@ test_a_duplicate_of_an_unheard_delivery_falls_back_to_the_home_inbox() {
   rm -f "$INBOX_CAPTURE/body"
   out=$(FAKE_AXI_MODE=duplicate run_note --json --request-id est-fb-5 -- words) || rc=$?
   expect_code 0 "$rc" "a retry saved in the home inbox must not fail"
-  assert_contains "$out" '"outcome": "local"' "a duplicate nobody heard must not be reported as delivered"
-  assert_contains "$out" "duplicate" "the answer must say why the app did not deliver it"
+  assert_equals "duplicate local announced" "$(json_outcome "$out")" \
+    "a duplicate nobody heard must be terminal on the local lane"
   assert_present "$INBOX_CAPTURE/body" "the retry must reach the home inbox"
+  out=$(FAKE_AXI_MODE=duplicate run_note --request-id est-fb-5 -- words) || rc=$?
+  assert_contains "$out" "duplicate: lane local: saved to the home inbox" \
+    "a local duplicate must never count as an earlier app delivery"
+  rc=0
+  out=$(FAKE_AXI_MODE=duplicate FAKE_INBOX_RC=1 run_note --json --request-id est-fb-5 -- words) || rc=$?
+  expect_code 1 "$rc" "a duplicate that cannot be saved must not look finished"
+  assert_equals "failed  " "$(json_outcome "$out")" "an unsaved duplicate must stay retryable"
   pass "a duplicate of an unheard delivery falls back to the home inbox"
 }
 
@@ -182,6 +224,10 @@ test_an_answer_that_is_not_a_receipt_is_not_a_delivery() {
   expect_code 1 "$rc" "an unreadable answer must not be reported as delivered"
   assert_contains "$out" "answered without its receipt" "the failure must name what was missing"
   assert_contains "$out" "note recorded" "the failure must keep the app's own words"
+  rc=0
+  out=$(FAKE_AXI_MODE=unrecorded run_note --json -- words) || rc=$?
+  assert_equals "local local announced" "$(json_outcome "$out")" \
+    "an unrecorded answer that is no duplicate must stay retryable"
   pass "an answer that is not a receipt is not a delivery"
 }
 
@@ -278,6 +324,7 @@ test_no_words_is_a_malformed_ask() {
 
 fm_test_run \
   test_a_note_sends_the_flags_before_the_body_with_its_exact_words \
+  test_a_body_that_starts_with_a_dash_reaches_the_app \
   test_the_app_answer_is_reported_and_logged_as_the_infinitary_lane \
   test_json_reports_the_lane_and_the_answer \
   test_a_duplicate_of_a_heard_delivery_stays_on_the_app_lane \

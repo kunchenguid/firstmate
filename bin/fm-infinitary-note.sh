@@ -15,20 +15,26 @@
 #               its id, whether this drop recorded it, and how many rules
 #               listen. --request-id makes a retry record once. A receipt that
 #               counts no listening rule means nothing wakes the first mate, so
-#               that is not a delivery and the next lane is tried. A duplicate
-#               fires no rule, so it is a delivery only when the recent lines of
-#               state/infinitary-note.log already show that request id accepted
-#               with a listening rule.
+#               that is not a delivery and the next lane is tried.
 #   local       When the command is missing, the app is closed (NO_CHANNEL),
-#               the door refuses, no rule listens, or a duplicate has no such
-#               log line, the same words go to fm-inbox.sh note, which keeps a
+#               the door refuses, no rule listens, or a duplicate was never
+#               heard (below), the same words go to fm-inbox.sh note, which keeps a
 #               durable record under the home's state/inbox and appends one
 #               check wake, so a firstmate still draining that queue receives
 #               the ask. The line `[from <source>, not the captain]` and a blank
 #               line precede the words there, with `unknown source` when no
 #               --source was passed. This lane is a fallback record, not a
 #               second Inbox: under Infinitary the app's Inbox is what wakes the
-#               first mate, so a caller should keep retrying the infinitary lane.
+#               first mate, so a caller should keep retrying the infinitary lane
+#               unless the outcome is `duplicate`.
+#
+# A duplicate is terminal. When the app answers `recorded: false` with
+# `duplicate: true` it already holds the words and fires no rule, so retrying
+# the same request id cannot make it wake anyone and the caller must stop. The
+# outcome is `duplicate`, with lane `infinitary` when the recent lines of
+# state/infinitary-note.log show that request id already accepted with a
+# listening rule, and otherwise lane `local`, after the words are saved to the
+# home inbox. A caller that wants a fresh wake sends a new request id.
 #
 # A run that lands nowhere exits 1 and names what each lane said.
 #
@@ -45,10 +51,13 @@
 #                         lanes accept it and a repeat records once in either
 #   -                     read the words from stdin, which is how a multi-line
 #                         brief travels; without it the words are the arguments
-#   --json                one JSON object on stdout instead of the plain answer
+#   --json                one JSON object on stdout instead of the plain answer:
+#                         outcome (infinitary, local, duplicate or failed), lane
+#                         (infinitary, local or empty), reason, answer, wake.
+#                         Stop on infinitary or duplicate; retry local or failed
 #   -h, --help            this text
 #
-# The words are sent as one argument with the flags before it, so a body whose
+# The words are sent as one argument after the flags and `--`, so a body whose
 # first character is '-' stays a body, not an option. Every run appends one line
 # to state/infinitary-note.log naming the lane and the app's first answer line;
 # the app's answer is a receipt, never a secret.
@@ -136,13 +145,13 @@ infinitary_command() {
 # One JSON object, so a caller in any language reads the outcome without
 # splitting prose. python3 is the repository's JSON writer; fm-inbox.sh needs it
 # for the same job.
-emit_json() {  # <infinitary|local|failed> <reason> <answer> <wake>
+emit_json() {  # <outcome> <lane> <reason> <answer> <wake>
   python3 - "$@" <<'PY'
 import json
 import sys
 
-outcome, reason, answer, wake = sys.argv[1:5]
-print(json.dumps({"outcome": outcome, "reason": reason, "answer": answer, "wake": wake}))
+outcome, lane, reason, answer, wake = sys.argv[1:6]
+print(json.dumps({"outcome": outcome, "lane": lane, "reason": reason, "answer": answer, "wake": wake}))
 PY
 }
 
@@ -158,7 +167,10 @@ receipt_fields() {  # <stdout>
 import json, sys
 
 receipt = json.loads(sys.stdin.read())
-print("%s|%s|%d" % (receipt["event"], "yes" if receipt.get("recorded") else "no", int(receipt["listening"])))
+recorded = bool(receipt.get("recorded"))
+if not recorded and receipt.get("duplicate") is not True:
+    sys.exit(1)
+print("%s|%s|%d" % (receipt["event"], "yes" if recorded else "no", int(receipt["listening"])))
 ' 2>/dev/null
 }
 
@@ -189,8 +201,9 @@ if [ -z "$(printf '%s' "$WORDS" | tr -d '[:space:]')" ]; then
   die_usage 'a note needs words, as arguments or as - on stdin'
 fi
 
-# Lane one: the app's Inbox. Flags first, body last, so a body line starting
-# with '-' is never read as an option.
+# Lane one: the app's Inbox. The body follows `--`, so one starting with '-' is
+# never read as an option.
+repeat=''
 axi_reason=''
 axi_answer=''
 if [ -z "$AXI" ]; then
@@ -199,7 +212,7 @@ else
   set -- note --json
   [ -z "$REQUEST_ID" ] || set -- "$@" --request-id "$REQUEST_ID"
   [ -z "$SOURCE_LABEL" ] || set -- "$@" --source "$SOURCE_LABEL"
-  set -- "$@" "$WORDS"
+  set -- "$@" -- "$WORDS"
   axi_answer=$("$AXI" "$@" 2>&1)
   axi_rc=$?
   if [ "$axi_rc" -eq 0 ]; then
@@ -211,6 +224,7 @@ else
       recorded=${receipt#*|}
       recorded=${recorded%%|*}
       listening=${receipt##*|}
+      [ "$recorded" = yes ] || repeat=duplicate
       if [ "$recorded" = no ] && ! delivered_before; then
         axi_reason="the app called it a duplicate, which fires no rule, and this home logged no earlier delivery"
       elif [ "$recorded" = yes ] && [ "$listening" -eq 0 ]; then
@@ -219,9 +233,9 @@ else
         detail="id $event recorded $recorded listening $listening"
         log_line infinitary "$detail"
         if [ "$JSON" = 1 ]; then
-          emit_json infinitary '' "$detail" ''
+          emit_json "${repeat:-infinitary}" infinitary '' "$detail" ''
         else
-          printf '%s\n' "$detail"
+          printf '%s%s\n' "${repeat:+duplicate: lane infinitary: }" "$detail"
         fi
         exit 0
       fi
@@ -255,16 +269,17 @@ fi
 if [ -n "$local_wake" ]; then
   log_line local "wake=$local_wake app=${axi_reason:-refused}"
   if [ "$JSON" = 1 ]; then
-    emit_json local "$axi_reason" '' "$local_wake"
+    emit_json "${repeat:-local}" local "$axi_reason" '' "$local_wake"
   else
-    printf 'local: saved to the home inbox (wake %s); the app took it not: %s\n' "$local_wake" "$axi_reason"
+    printf '%slocal: saved to the home inbox (wake %s); the app took it not: %s\n' \
+      "${repeat:+duplicate: lane }" "$local_wake" "$axi_reason"
   fi
   exit 0
 fi
 
 log_line failed "app=${axi_reason:-refused} local=${local_reason:-unknown}"
 if [ "$JSON" = 1 ]; then
-  emit_json failed "app: ${axi_reason:-refused}; local: ${local_reason:-unknown}" '' ''
+  emit_json failed '' "app: ${axi_reason:-refused}; local: ${local_reason:-unknown}" '' ''
 else
   printf 'error: the note landed nowhere\n' >&2
   printf 'app: %s\n' "${axi_reason:-refused}" >&2
