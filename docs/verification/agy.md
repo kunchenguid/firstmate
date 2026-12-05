@@ -41,7 +41,7 @@ The brief submitted itself with no extra Enter, the turn ran, and the reply rend
 A second launch into the same directory answered a fresh prompt the same way, so the shape is repeatable, not a first-run accident.
 The footer rendered `Gemini 3.8 Flash · low`, proving both flags were accepted together.
 
-## Trust dialog: pre-registered before launch, gated on a busy turn as the backstop
+## Trust dialog and launch confirmation
 
 A first launch in a fresh worktree shows this dialog:
 
@@ -67,10 +67,13 @@ Isolated runs in untrusted `/tmp` directories never reached the workspace until 
 One run left unanswered for several minutes wrote its file to agy's scratch directory instead of the workspace once finally answered.
 The mechanism behind the difference was not established; path, backend, and latency were all varied across runs without isolating a single cause.
 The spawn therefore does not depend on it: after pre-registration, `bin/fm-spawn.sh` runs a post-launch readiness gate (`agy_wait_for_working`) in the rovo/kimi launch-then-confirm shape as the backstop.
-It polls the pane capture, answers the dialog with a single Enter the first time the `Do you trust the contents of this project?` text renders, and reports success only once `fm_busy_classify` returns a busy verdict for the pane (Herdr's native `working` status or the pinned `esc to cancel` status row).
+The original validation covered readiness through a busy verdict from `fm_busy_classify` (Herdr's native `working` status or the pinned `esc to cancel` status row).
+On 2026-12-05, a real agy 1.5.24 `--prompt-interactive` run in a trusted workspace appended a `working:` report while the rendered pane still showed `Choose your color scheme:`.
+Replaying that frame through `fm_busy_classify` without a native verdict returned `unknown agy-regex`.
+See the [adapter's trust section](../../.agents/skills/harness-adapters/references/harness/agy.md#trust-and-where-the-decision-persists) for the current readiness contract.
 Because Herdr's native `working` verdict is known to coexist with an unanswered dialog, the gate is strict about order: a busy verdict counts as ready only when the worktree was pre-registered before launch or the dialog has already been seen and answered; on an unregistered path it keeps polling for the dialog instead of accepting the early busy verdict.
-When the brief cannot be confirmed to run within the window (an answered dialog never turns busy, a pre-trusted pane never turns busy, or an unregistered pane never shows the dialog), the spawn fails, records `failed:` in the task status, and closes the endpoint so no orphan worker survives outside task control.
-`tests/fm-agy-harness.test.sh` covers the helper's registration and scope refusals against a throwaway store, and drives a fake pane whose dialog decision reads the store the spawn just wrote: the pre-trusted launch with no dialog, a dialog that renders anyway answered exactly once, the premature busy verdict on an unregistered path waiting for the dialog, and both fail-and-close paths.
+When the brief cannot be confirmed within the window, the spawn records `failed:` in the task status and closes the endpoint so no orphan worker survives outside task control.
+Run `bin/fm-test-run.sh tests/fm-agy-harness.test.sh` to check trust registration and refusal, dialog ordering, and startup with a fresh report while the pane still shows setup.
 
 ## Model and effort
 
