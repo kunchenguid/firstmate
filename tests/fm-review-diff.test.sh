@@ -380,6 +380,25 @@ test_forgejo_pr_url_falls_back_to_recorded_head() {
   pass "fm-review-diff falls back to a recorded Forgejo pr_head when the pull ref cannot be fetched"
 }
 
+# Nothing here fetches a merge request head, so a recorded one cannot be shown
+# current and the local branch stays the reviewed content, under the warning.
+test_gitlab_mr_url_ignores_recorded_head() {
+  local case_dir out
+  case_dir=$(make_case gitlab-recorded-head)
+  stale_and_pr_commits "$case_dir"
+  write_task_meta "$case_dir" \
+    "pr=https://gitlab.example/group/repo/-/merge_requests/9" \
+    "pr_head=$PR_SHA"
+
+  out=$(run_review_diff "$case_dir" task-x1 2> "$case_dir/stderr")
+
+  assert_contains "$out" 'stale-local' "gitlab-recorded-head: the local branch must be the reviewed content"
+  assert_not_contains "$out" '+pr-fixed' "gitlab-recorded-head: the recorded head must not be reviewed"
+  assert_contains "$(cat "$case_dir/stderr")" 'warning: PR head unavailable' \
+    "gitlab-recorded-head: the local-branch fallback must warn"
+  pass "fm-review-diff ignores a recorded GitLab pr_head and diffs the local branch with a warning"
+}
+
 # Without the opt-in a remote-backed project keeps the origin/<default> anchor
 # whatever the task's delivery, as before.
 test_default_review_stays_on_origin_without_the_opt_in() {
@@ -582,6 +601,7 @@ test_recorded_base_branch_is_the_review_base
 test_forgejo_pr_url_fetches_pull_head
 test_forgejo_repo_named_pulls_resolves_by_last_segment
 test_forgejo_pr_url_falls_back_to_recorded_head
+test_gitlab_mr_url_ignores_recorded_head
 test_default_review_stays_on_origin_without_the_opt_in
 test_opted_in_local_landing_reviews_against_the_local_default
 test_opted_in_publishing_mode_stays_on_origin
