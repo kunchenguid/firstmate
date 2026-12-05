@@ -213,10 +213,16 @@ fm_afk_contract_present() {  # [state-dir]
 # unverified rather than waited on.
 _FM_AFK_CONTRACT_LANE_READ_TIMEOUT=20
 
+# Seconds the whole live-workers scan may spend reading lanes. Once spent, each
+# remaining lane counts as busy without a read, the conservative way, so a
+# slow reader cannot stall a spawn (which scans while holding the task-set lock)
+# for lanes x the per-read limit.
+_FM_AFK_CONTRACT_SCAN_TIMEOUT=60
+
 # Why one ordinary task lane counts toward the spend cap or not (the header's
 # SPEND CAP): prints `counted - <why>` or `not counted - <why>`.
-fm_afk_contract_lane_verdict() {  # <state-dir> <task-id>
-  local state=$1 id=$2 reader wait_line line word rest source detail rc=0
+fm_afk_contract_lane_verdict() {  # <state-dir> <task-id> [read-timeout-seconds]
+  local state=$1 id=$2 read_timeout=${3:-$_FM_AFK_CONTRACT_LANE_READ_TIMEOUT} reader wait_line line word rest source detail rc=0
   # Opt-in (config/away-landing-capacity, docs/configuration.md): without the
   # file every ordinary task record is one counted lane, read from no state.
   if [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/away-landing-capacity" ]; then
@@ -229,7 +235,11 @@ fm_afk_contract_lane_verdict() {  # <state-dir> <task-id>
     return 0
   fi
   reader=${FM_AFK_CONTRACT_CREW_STATE_BIN:-$FM_AFK_CONTRACT_DIR/fm-crew-state.sh}
-  line=$(fm_run_timed "$_FM_AFK_CONTRACT_LANE_READ_TIMEOUT" env FM_HOME="$FM_HOME" \
+  if [ "$read_timeout" -le 0 ]; then
+    printf 'counted - scan time limit reached before this lane was read, so not proven parked\n'
+    return 0
+  fi
+  line=$(fm_run_timed "$read_timeout" env FM_HOME="$FM_HOME" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_NO_FORGE=1 "$reader" "$id" 2>/dev/null </dev/null) || rc=$?
   line=$(printf '%s\n' "$line" | grep '^state: ' | tail -1)
   if [ -z "$line" ]; then
@@ -264,12 +274,16 @@ fm_afk_contract_lane_verdict() {  # <state-dir> <task-id>
 # before the count.
 fm_afk_contract_live_ordinary_workers() {  # [state-dir] [--explain]
   local state=${1:-$FM_AFK_CONTRACT_STATE} explain=${2:-} meta id verdict live=0
+  local scan_limit=${FM_TEST_AFK_CONTRACT_SCAN_TIMEOUT:-$_FM_AFK_CONTRACT_SCAN_TIMEOUT} started=$SECONDS left read_timeout
   for meta in "$state"/*.meta; do
     [ -f "$meta" ] || continue
     [ "$(grep '^kind=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2-)" != secondmate ] || continue
     id=${meta##*/}
     id=${id%.meta}
-    verdict=$(fm_afk_contract_lane_verdict "$state" "$id")
+    left=$((scan_limit - (SECONDS - started)))
+    read_timeout=$_FM_AFK_CONTRACT_LANE_READ_TIMEOUT
+    [ "$left" -ge "$read_timeout" ] || read_timeout=$left
+    verdict=$(fm_afk_contract_lane_verdict "$state" "$id" "$read_timeout")
     case "$verdict" in counted*) live=$((live + 1)) ;; esac
     [ "$explain" != --explain ] || printf '%s: %s\n' "$id" "$verdict"
   done

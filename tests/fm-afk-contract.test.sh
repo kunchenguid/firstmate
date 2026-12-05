@@ -778,6 +778,28 @@ test_readback_renders_words_verbatim_with_the_record_scalars
 test_words_preserve_final_newline_shape
 # Without config/away-landing-capacity the cap is unchanged: every ordinary
 # task record counts, whatever its current state, and nothing reads it.
+# A whole-scan time limit bounds live-workers: once it is spent, each remaining
+# lane counts as busy without being read, so a slow reader cannot stall a spawn
+# for lanes x the per-read limit. A fake reader that takes two seconds per lane
+# against a three-second scan reads the first lane, cuts the second off at the
+# one second left (counted unverified), and counts the other three unread.
+test_live_workers_bounds_the_whole_scan() {
+  local home out i slow
+  home=$(make_home live-scan-limit)
+  slow="$home/slow-reader.sh"
+  printf '#!/usr/bin/env bash\nsleep 2\necho "state: paused · source: status-log · waiting on upstream review"\n' > "$slow"
+  chmod +x "$slow"
+  for i in 1 2 3 4 5; do
+    lane "$home" "slow-$i" "state: paused · source: status-log · waiting on upstream review" \
+      "paused [at=1793430000]: waiting on upstream review of https://github.com/o/r/pull/$i"
+  done
+  out=$(CREW_STATE_STUB=$slow FM_TEST_AFK_CONTRACT_SCAN_TIMEOUT=3 contract "$home" live-workers --explain)
+  [ "$(printf '%s\n' "$out" | tail -1)" = 4 ] || fail "the lanes past the scan limit were not counted busy: $out"
+  assert_contains "$out" 'scan time limit reached before this lane was read' 'the unread lanes did not say why they counted'
+  assert_contains "$out" 'slow-1: not counted - paused' 'a lane read inside the limit lost its verdict'
+  pass "live-workers stops reading at the whole-scan limit and counts the unread lanes busy"
+}
+
 test_live_workers_counts_every_record_without_the_switch() {
   local home out i
   home=$(MAKE_HOME_SWITCH=off make_home live-switch-off)
@@ -800,6 +822,7 @@ test_live_workers_counts_every_record_without_the_switch() {
 test_live_workers_counts_only_lanes_doing_work
 test_live_workers_counts_a_failed_lane_as_work
 test_live_workers_counts_every_record_without_the_switch
+test_live_workers_bounds_the_whole_scan
 test_enter_writes_a_v2_record_in_one_step_and_announces_hold_for_return
 test_entry_without_spend_records_the_live_worker_count_never_below_the_floor
 test_retired_two_step_entry_is_refused_by_name
