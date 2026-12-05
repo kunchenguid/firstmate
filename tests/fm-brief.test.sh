@@ -641,6 +641,13 @@ test_ship_project_memory_wording() {
     "project-memory contract still invites additions for durable knowledge"
   assert_grep "A correction edits only the wrong text: do not run \`$ROOT/bin/fm-ensure-agents-md.sh\`" "$brief" \
     "project-memory contract no longer forbids the ensure helper on a correction"
+  assert_grep "note [at=<epoch>]: proposed AGENTS.md addition: {one line}" "$brief" \
+    "ship project-memory contract lost the proposal channel"
+  assert_grep "almost every contributor would need" "$brief" "ship proposal channel lost its bar"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-memory-s1 some-proj --scout >/dev/null 2>&1
+  brief="$home/data/brief-memory-s1/brief.md"
+  assert_grep "Proposed AGENTS.md addition" "$brief" "scout brief lost the report proposal channel"
+  assert_grep "almost every contributor would need" "$brief" "scout proposal channel lost its bar"
   pass "fm-brief.sh: ship project-memory wording bounds edits to corrections of wrong information"
 }
 
