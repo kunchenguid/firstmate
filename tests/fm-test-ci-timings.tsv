@@ -7,6 +7,7 @@
 # refreshed: 2026-12-03
 # fm-mail-check carries its measured sample plus the budget timeouts its
 # new .env budget cases wait out, pending a refresh from green CI.
+# fm-waiting-on-you carries a provisional local measurement (40000 ms, above two macOS arm64 samples of 29477 and 25000 ms), pending a refresh from green CI.
 path	duration_ms
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
@@ -334,6 +335,7 @@ tests/fm-update.test.sh	16912
 tests/fm-usage-warner.test.sh	23928
 tests/fm-vendor-auth-probe.test.sh	43089
 tests/fm-voice-relay.test.sh	28334
+tests/fm-waiting-on-you.test.sh	40000
 tests/fm-wake-daemon-lifecycle-e2e.test.sh	8041
 tests/fm-wake-drain-open-decisions-cursor.test.sh	58959
 tests/fm-wake-drain-open-decisions.test.sh	8424
