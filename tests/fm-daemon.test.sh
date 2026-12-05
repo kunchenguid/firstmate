@@ -489,6 +489,40 @@ test_catchall_buffer_failure_preserves_position() {
   pass "catch-all markers advance only after escalation buffering succeeds"
 }
 
+# The away daemon drains main's wake queue but main never reads that output,
+# so it must not mark main's open decisions as presented: a decision that
+# opened while away stays NEW for main's next drain.
+test_durable_wakes_leave_main_new_decisions_unconsumed() {
+  local dir state wake_log record before main_out
+  dir=$(make_supercase durable-new-decisions); state="$dir/state"; wake_log="$dir/handled"
+  record="$state/.open-decisions-presented"
+  printf 'working: quiet\n' > "$state/lane.status"
+  printf 'needs-decision [key=seen]: shown before going away\n' > "$state/mate.status"
+  FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-wake-drain.sh" > "$dir/baseline.out" \
+    || fail "baseline main drain failed"
+  [ -f "$record" ] || fail "the baseline main drain did not create the presented record"
+  before=$(cat "$record")
+
+  printf 'needs-decision [key=away]: opened while main was away\n' >> "$state/mate.status"
+  append_wake "$state" signal lane.status 'signal: lane.status' || fail "could not queue main's wake"
+  (
+    FM_DAEMON_DIR="$ROOT/bin"
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
+    handle_wake() { printf '%s\n' "$1" >> "$wake_log"; }
+    FM_STATE_OVERRIDE="$state" handle_durable_wakes fallback "$state"
+  ) || fail "the daemon did not drain and acknowledge main's wake"
+  [ "$(cat "$wake_log")" = 'signal: lane.status' ] \
+    || fail "the daemon did not handle main's wake row: $(cat "$wake_log" 2>/dev/null)"
+  [ "$(cat "$record")" = "$before" ] || fail "the daemon's drain changed main's presented-decision record"
+
+  main_out=$(FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-wake-drain.sh") || fail "main drain after the daemon failed"
+  assert_not_contains "$main_out" 'signal: lane.status' "the daemon left main's wake row unacknowledged"
+  assert_contains "$(printf '%s\n' "$main_out" | sed -n '/^NEW OPEN DECISIONS (/,/^OPEN DECISIONS/p')" \
+    'mate [key=away] needs-decision: opened while main was away' \
+    "the daemon's drain consumed the NEW flag for a decision main never saw"
+  pass "the away daemon drains main's wakes without consuming main's NEW open decisions"
+}
+
 test_durable_wake_failure_retains_entire_batch() {
   local dir state fakebin attempts
   dir=$(make_supercase durable-failure); state="$dir/state"; fakebin="$dir/daemon-bin"; attempts="$dir/attempts"
@@ -4216,3 +4250,4 @@ test_dialog_name_survives_away_self_handle
 test_seen_terminal_dialog_stale_clears_like_a_plain_stale
 test_dialog_name_joins_unseen_status_escalation
 test_dialog_name_after_demand_deep_inspection_still_escalates
+test_durable_wakes_leave_main_new_decisions_unconsumed
