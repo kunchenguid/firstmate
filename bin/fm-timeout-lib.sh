@@ -271,7 +271,7 @@ $caller_trap"
         if (!$pid) {
           $SIG{$_} = "DEFAULT" for qw(INT HUP TERM);
           setpgid(0, 0);
-          exec @ARGV;
+          exec { $ARGV[0] } @ARGV;
           exit 127;
         }
         # Both sides establish the group before the parent can signal it.
@@ -369,7 +369,7 @@ fm_exec_timed() {  # <seconds> <grace-seconds> <command...>
       if ($child == 0) {
         $SIG{$_} = "DEFAULT" for qw(TERM INT HUP);
         setpgid(0, 0);
-        exec @ARGV;
+        exec { $ARGV[0] } @ARGV;
         exit 127;
       }
       setpgid($child, $child);

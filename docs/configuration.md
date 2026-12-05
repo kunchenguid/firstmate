@@ -2404,15 +2404,16 @@ OpenRouter, `systemone`, and OpenAI each require their explicit `FM_DISPATCH_PRO
 `systemone` also requires `FM_DISPATCH_BASE_URL`, an `http://` or `https://` base such as a local llama.cpp server or a hosted System One-compatible service, and posts to `<base>/v1/systemone`; a missing or scheme-less base URL is an actionable configuration error.
 With no provider setting and a valid base, TypeSafe uses `jev-latest` when `TYPESAFE_API_KEY` is available, ignores `FM_DISPATCH_MODEL`, and is off when no key is available and no `typesafe` credential source is declared.
 Explicit `FM_DISPATCH_PROVIDER=typesafe` also uses `jev-latest` when no model is set.
-`TYPESAFE_BASE` optionally selects a different base for the TypeSafe request, from the environment or `.env` with the same non-empty-environment precedence.
-If neither source supplies a non-empty value, the base defaults to `https://api.typesafe.ai`.
-It must be an `http://` or `https://` URL with a host and no userinfo, query, fragment, whitespace, or backslash.
+`TYPESAFE_BASE` optionally selects a different base for the TypeSafe request, from the environment or `.env` with the same non-empty-environment precedence, defaulting to `https://api.typesafe.ai`.
+`OPENAI_BASE` does the same for the `openai` provider, defaulting to `https://api.openai.com` and appending `/v1/decisions`.
+Do not include a trailing `/v1` in `OPENAI_BASE`, because `/v1/decisions` is always appended.
+Either base must be an `http://` or `https://` URL with a host and no userinfo, query, fragment, whitespace, or backslash.
 An explicit port must be between 1 and 65535, and a bracketed host must be a valid IPv6 address.
-Its path must not contain literal `[` or `]` characters; IPv6 host brackets remain supported.
+Neither base's path may contain literal `[` or `]` characters; IPv6 host brackets remain supported.
 An invalid value exits 2 before credential lookup and sends nothing, even when no key is available.
-Trailing slashes are removed before appending `/v1/systemone`, so `TYPESAFE_BASE=https://ai-gateway.vercel.sh/typesafe/` sends to `https://ai-gateway.vercel.sh/typesafe/v1/systemone`.
+Trailing slashes are removed before appending the provider path, so `TYPESAFE_BASE=https://ai-gateway.vercel.sh/typesafe/` sends to `https://ai-gateway.vercel.sh/typesafe/v1/systemone`.
 To select a gateway-specific model ID, set `FM_DISPATCH_PROVIDER=typesafe` and `FM_DISPATCH_MODEL` to that ID.
-The selected provider needs a non-empty key from the environment, else `.env`, else, for `typesafe` and `openrouter` only, the credential source the home declares for that provider; `systemone` is the exception, where an absent `FM_DISPATCH_API_KEY` means the request carries no `Authorization` header.
+The selected provider needs a non-empty key from the environment, else `.env`, else, for `typesafe`, `openrouter`, and `openai`, the credential source the home declares for that provider; `systemone` is the exception, where an absent `FM_DISPATCH_API_KEY` means the request carries no `Authorization` header.
 
 Off means one `dispatch-resolve: off` line on stderr, nothing on stdout, exit 0, and no network call, so firstmate dispatches exactly as it does without the tool.
 A declared credential source that cannot supply its key is not off; see "Credential source declaration" below.
@@ -2514,7 +2515,7 @@ No qualifying option, or two equally probable qualifying options, produces `ambi
 Every result above exits 0.
 
 - Response probabilities must contain exactly every offered choice, use numeric values from 0 through 1, and sum to approximately 1 within 0.01.
-- Only a usage or configuration error exits 2: an unreadable brief, an existing but unreadable or malformed canonical rules file, an unreadable or invalid credential source declaration, a missing `jq`, an unknown provider, a non-typesafe provider without a model, an invalid `TYPESAFE_BASE` for TypeSafe, or `systemone` without a valid base URL, each reported and never selected around.
+- Only a usage or configuration error exits 2: an unreadable brief, an existing but unreadable or malformed canonical rules file, an unreadable or invalid credential source declaration, a missing `jq`, an unknown provider, a non-typesafe provider without a model, an invalid `TYPESAFE_BASE` for TypeSafe or `OPENAI_BASE` for OpenAI, or `systemone` without a valid base URL, each reported and never selected around.
 - Missing `curl` is a normal structured `error` outcome with exit 0 so firstmate uses today's routing.
 
 **Firstmate retains the dispatch decision**
@@ -2541,21 +2542,25 @@ It names a source and never holds a key.
 It is read from the effective config directory, which is `FM_CONFIG_OVERRIDE` when set and `$FM_HOME/config` otherwise, so each home reads only its own file.
 It is not among the settings `bin/fm-config-inherit-lib.sh` propagates, so a secondmate home that wants a declared source keeps its own file.
 A home without the file behaves exactly as it did before the file existed.
-It covers the `typesafe` and `openrouter` keys only; the `systemone` and OpenAI keys still come from the environment or `.env`.
+It covers the `typesafe`, `openrouter`, and `openai` keys; the `systemone` key still comes from the environment or `.env`.
 
-The file is one JSON object keyed by provider, `typesafe` or `openrouter`, and each value says where that provider's key is:
+The file is one JSON object keyed by provider, `typesafe`, `openrouter`, or `openai`, and each value says where that provider's key is:
 
 ```json
 {
-  "typesafe": { "source": "macos-keychain", "service": "typesafe-api-key", "account": "me" }
+  "typesafe": { "source": "macos-keychain", "service": "typesafe-api-key", "account": "me" },
+  "openai": { "source": "helper", "path": "/usr/local/bin/openai-token" }
 }
 ```
 
-`source` is required and names the adapter, and `macos-keychain` is the first.
-It requires `service`, accepts an optional `account`, and reads that generic-password item with `security find-generic-password -s <service> [-a <account>] -w`.
+`source` is required and names the adapter; `macos-keychain` and `helper` are supported.
+`macos-keychain` requires `service`, accepts an optional `account`, and reads that generic-password item with `security find-generic-password -s <service> [-a <account>] -w`.
 Store the item with `security add-generic-password -s <service> [-a <account>] -w`, which prompts for the key and lets `security` read it back without an access dialog.
 Only the service and account reach `security`'s argument list, and the key comes back on a pipe.
-No other field is accepted, so the file has nowhere to put a key.
+`helper` requires `path`, an absolute path to an executable regular file, runs it directly with no arguments, `/dev/null` on stdin, and stderr discarded, and reads the key from the first line of stdout.
+The helper runs on every dispatch under the 5-second bound, so a helper that mints a key over the network or prompts for SSO should cache the key between calls.
+Both the declaration file and the helper executable must be owned by the current user or root and not group- or world-writable.
+No shell is invoked and no other field is accepted, so the file has nowhere to put a key.
 `bin/fm-credential-source-lib.sh` owns the schema and the adapters, so a further source adds an adapter there rather than a special case in the resolver.
 
 The resolver reads the file only after the environment and `.env` have supplied no key for the selected provider, and it uses only that provider's entry.
@@ -2586,7 +2591,7 @@ An installer should treat any status other than 0 as a refusal, because a resolv
 - The resolver copies every environment-provided key into a non-exported private variable and unsets `TYPESAFE_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, and `FM_DISPATCH_API_KEY` before launching child processes; bootstrap also protects the typesafe key.
 - A key read from a declared source is captured into the same private variable, so it is never exported either.
 - The resolver sends only the selected key to `curl` as a header read from a file descriptor, never on argv, and never prints, logs, or writes any key.
-- TypeSafe endpoint selection follows `TYPESAFE_BASE` above; the OpenRouter endpoint is `https://openrouter.ai/api/alpha/decisions`, the OpenAI endpoint is `https://api.openai.com/v1/decisions`, and the `systemone` endpoint is `<FM_DISPATCH_BASE_URL>/v1/systemone`.
+- TypeSafe endpoint selection follows `TYPESAFE_BASE` above, OpenAI endpoint selection follows `OPENAI_BASE` above, the OpenRouter endpoint is `https://openrouter.ai/api/alpha/decisions`, and the `systemone` endpoint is `<FM_DISPATCH_BASE_URL>/v1/systemone`.
 - The default confidence floor remains 0.6; request timeouts are 5 seconds for typesafe.ai and 10 seconds for OpenRouter, `systemone`, and OpenAI.
 - A CPU-only local `systemone` host may not answer within its 10-second timeout; that is an ordinary `error` outcome, and firstmate keeps its existing intake.
 
@@ -3893,7 +3898,8 @@ FM_DISPATCH_API_KEY=    # optional systemone key; absent sends no Authorization 
 TYPESAFE_API_KEY=       # typesafe dispatch key, from the environment, .env, or the declared credential source ("Typed dispatch resolution")
 TYPESAFE_BASE=          # optional TypeSafe base; see "Typed dispatch resolution"
 OPENROUTER_API_KEY=     # OpenRouter dispatch key, from the environment, .env, or the declared credential source
-OPENAI_API_KEY=         # OpenAI dispatch key, from the environment or .env
+OPENAI_API_KEY=         # OpenAI dispatch key, from the environment, .env, or the declared credential source
+OPENAI_BASE=            # optional OpenAI base; see "Typed dispatch resolution"
 FMX_DISCORD_REPLY_MAX_CHARS=1900   # Discord reply per-message split budget; values below 50 clamp to 50, values above 2000 reset to 1900
 FMX_X_THREAD_MAX=25     # maximum messages in one auto-split reply thread
 FMX_FOLLOWUP_MAX_AGE_SECS=604800   # local window for posting Relay completion follow-ups (7 days)
