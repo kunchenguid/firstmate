@@ -108,6 +108,25 @@ fm_supervision_status() {
   return 0
 }
 
+# fm_idle_fleet_idle <state-dir>
+# Exit 0 exactly when the opt-in switch (config/idle-fleet-queue-wake) exists,
+# no away or quiet record (state/.afk) does, and no task lane does: no
+# state/*.meta other than a persistent secondmate's. Cheap: no backlog read.
+fm_idle_fleet_idle() {
+  local state=$1 meta home
+  home=$(cd "$state/.." 2>/dev/null && pwd) || return 1
+  # Opt-in (config/idle-fleet-queue-wake, docs/configuration.md): without the
+  # presence flag an idle fleet needs no supervision, exactly as before.
+  [ -e "${FM_CONFIG_OVERRIDE:-$home/config}/idle-fleet-queue-wake" ] || return 1
+  [ -e "$state/.afk" ] && return 1
+  for meta in "$state"/*.meta; do
+    [ -e "$meta" ] || continue
+    grep -qx 'kind=secondmate' "$meta" 2>/dev/null && continue
+    return 1
+  done
+  return 0
+}
+
 # fm_idle_fleet_ready_count <state-dir>
 # Prints how many backlog items `tasks-axi ready` lists as dispatchable now
 # when the fleet is idle, and 0 otherwise. Idle means no task lane: no
@@ -123,25 +142,13 @@ fm_supervision_status() {
 # 0: those homes keep today's behavior, and backlog health has other owners.
 # The whole check is opt-in: it prints 0 unless config/idle-fleet-queue-wake exists.
 fm_idle_fleet_ready_count() {
-  local state=$1 meta home data out count bound=${FM_IDLE_QUEUE_READ_TIMEOUT:-10}
+  local state=$1 home data out count bound=${FM_IDLE_QUEUE_READ_TIMEOUT:-10}
   case "$bound" in ''|*[!0-9]*|0) bound=10 ;; esac
+  if ! fm_idle_fleet_idle "$state"; then
+    echo 0
+    return 0
+  fi
   home=$(cd "$state/.." 2>/dev/null && pwd) || { echo 0; return 0; }
-  # Opt-in (config/idle-fleet-queue-wake, docs/configuration.md): without the
-  # presence flag an idle fleet needs no supervision, exactly as before.
-  if [ ! -e "${FM_CONFIG_OVERRIDE:-$home/config}/idle-fleet-queue-wake" ]; then
-    echo 0
-    return 0
-  fi
-  if [ -e "$state/.afk" ]; then
-    echo 0
-    return 0
-  fi
-  for meta in "$state"/*.meta; do
-    [ -e "$meta" ] || continue
-    grep -qx 'kind=secondmate' "$meta" 2>/dev/null && continue
-    echo 0
-    return 0
-  done
   data=${FM_DATA_OVERRIDE:-$home/data}
   if [ ! -d "$data" ] || ! command -v tasks-axi >/dev/null 2>&1 \
     || [ "$(tr -d '[:space:]' 2>/dev/null < "${FM_CONFIG_OVERRIDE:-$home/config}/backlog-backend")" = manual ]; then

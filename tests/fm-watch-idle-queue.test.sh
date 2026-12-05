@@ -236,6 +236,39 @@ test_repeat_is_bounded() {
   pass "the idle-fleet wake waits out its grace and repeats only on its long cadence"
 }
 
+# A lane that comes and goes between two backlog reads still ends the idle
+# episode: lanes are checked on every poll, so the next idle period opens its
+# own episode, waits its own grace, and is not held back by the old repeat stamp.
+test_episode_does_not_carry_across_idle_periods() {
+  local home past
+  home=$(make_home episodes)
+  IDLE_WAKES=0
+  add_item "$home" job-e
+  # An old episode that opened long ago and woke just now.
+  expect_no_idle_wake "$home" old-episode FM_IDLE_QUEUE_GRACE_SECS=3600
+  past=$(( $(date +%s) - 7200 ))
+  fm_touch_epoch "$past" "$home/state/.idle-queue-since"
+  touch "$home/state/.idle-queue-woken"
+  # A parked lane appears while the backlog timer has not elapsed.
+  fm_write_meta "$home/state/lane.meta" kind=ship mode=no-mistakes yolo=off
+  printf 'done [at=1000]: ready in https://example.invalid/pr/1\npaused [at=1001]: parked for review\n' \
+    > "$home/state/lane.status"
+  printf '%s' "$(seen_sig "$home/state/lane.status")" > "$home/state/.seen-lane_status"
+  touch "$home/state/.idle-queue-tick"
+  expect_no_idle_wake "$home" lane-between-ticks FM_IDLE_QUEUE_CHECK_SECS=999999
+  [ ! -e "$home/state/.idle-queue-since" ] && [ ! -e "$home/state/.idle-queue-woken" ] \
+    || fail "a lane seen between backlog reads did not end the idle episode"
+  # The lane goes; the new idle period waits out its own grace.
+  rm -f "$home/state/lane.meta" "$home/state/lane.status" "$home/state/.seen-lane_status"
+  expect_no_idle_wake "$home" new-in-grace FM_IDLE_QUEUE_GRACE_SECS=3600
+  [ -e "$home/state/.idle-queue-since" ] || fail "the new idle period did not open its own episode"
+  past=$(( $(date +%s) - 3600 - 60 ))
+  fm_touch_epoch "$past" "$home/state/.idle-queue-since"
+  expect_idle_wake "$home" new-after-grace FM_IDLE_QUEUE_GRACE_SECS=3600
+  [ "$IDLE_WAKES" = 1 ] || fail "the new idle period did not wake exactly once after its grace ($IDLE_WAKES)"
+  pass "a lane between backlog reads ends the episode; the next idle period waits its own grace"
+}
+
 # Without config/idle-fleet-queue-wake an idle fleet with ready queued work
 # needs no supervision and never wakes: today's behaviour, byte for byte.
 test_idle_fleet_wake_is_off_without_the_switch() {
@@ -260,4 +293,5 @@ fm_test_run \
   test_parked_finished_lane_is_not_a_stall \
   test_secondmate_is_not_a_task_lane \
   test_away_and_quiet_postures_unchanged \
-  test_repeat_is_bounded
+  test_repeat_is_bounded \
+  test_episode_does_not_carry_across_idle_periods

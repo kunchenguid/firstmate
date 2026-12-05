@@ -1325,8 +1325,10 @@ secondmate_liveness_tick() {
 # wake firstmate: no status log grows and the heartbeat absorbs an unchanged
 # fleet. fm_idle_fleet_ready_count (bin/fm-supervision-lib.sh) owns what idle
 # and ready mean, including silence for any lane - live or parked holding a
-# finished result - and for the away and quiet postures. The backlog is read at
-# most every IDLE_QUEUE_CHECK_SECS. The episode starts at the first idle-and-
+# finished result - and for the away and quiet postures. Lanes and postures
+# (fm_idle_fleet_idle) are checked on every poll, so any lane or posture ends
+# the episode at once; only the backlog is read at most every
+# IDLE_QUEUE_CHECK_SECS. The episode starts at the first idle-and-
 # ready read (state/.idle-queue-since) and wakes once IDLE_QUEUE_GRACE_SECS
 # later, so the ordinary gap between one teardown and the next dispatch stays
 # quiet, then at most once per IDLE_QUEUE_RESURFACE_SECS
@@ -1339,6 +1341,10 @@ secondmate_liveness_tick() {
 idle_queue_tick() {
   local tick="$STATE/.idle-queue-tick" since="$STATE/.idle-queue-since" woken="$STATE/.idle-queue-woken"
   local ready idle reason
+  if ! fm_idle_fleet_idle "$STATE"; then
+    rm -f "$since" "$woken"
+    return 0
+  fi
   [ "$(age_of "$tick")" -ge "$IDLE_QUEUE_CHECK_SECS" ] || return 0
   touch "$tick" 2>/dev/null || return 0
   ready=$(fm_idle_fleet_ready_count "$STATE")
