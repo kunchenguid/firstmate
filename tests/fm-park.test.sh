@@ -597,6 +597,47 @@ test_park_accepts_a_stopped_agent_with_a_gone_endpoint() {
   pass "park accepts a ready stopped worker when crew state reports a gone endpoint"
 }
 
+# Oracle: a ready worker with an endpoint proven absent may park just like a
+# stopped worker. Rex and forge replies are deterministic external-CLI fakes,
+# not live evidence; the backend classifier and shared stop proof remain real.
+# Unlike the surviving-shell fixture above, this must produce gone, not dead.
+test_park_accepts_a_ready_worker_with_a_proven_gone_rex_endpoint() (
+  local w target head proof out rc=0
+  w=$(make_world park-proven-gone-rex "$GH_URL")
+  # shellcheck source=tests/rex-fake-fixture.sh
+  . "$ROOT/tests/rex-fake-fixture.sh"
+  make_rex_fake "$w"
+  export FM_REX_FAKE_DIR="$w/fake" REX_BIN_DIR="$w/bin" \
+    FM_BACKEND_REX_BUNDLE_BIN="$w/no-bundle/rex"
+  unset REX_SERVER
+  # An empty server inventory cannot contain these recorded, non-reusable IDs.
+  printf '{"sessions":[]}\n' > "$w/fake/state.json"
+  target=00000001-0000-7000-8000-000000000001:00000002-0000-7000-8000-000000000002
+  fm_write_meta "$w/state/lane.meta" \
+    "backend=rex" "window=$target" "rex_server=unix:///fake/rex.sock" \
+    "endpoint_task_id=lane" "worktree=$w/root/.treehouse/repo-1/3/repo" \
+    "project=$w/project" "kind=ship" "mode=no-mistakes" "harness=claude" \
+    "branch=fm/lane" "pr=$GH_URL"
+  rm -f "$w/state/lane.busy-state"
+  printf 'state: unknown · source: none · backend target gone: %s\n' "$target" > "$w/crew-state"
+  gh_fixture "$w/gh.1.json"
+  proof=$(FM_HOME="$w" bash -c '
+    . "$1/bin/fm-backend.sh"
+    . "$1/bin/fm-control-lib.sh"
+    fm_control_agent_stop_proof rex "$2" "$3"
+  ' _ "$ROOT" "$target" "$w/state/lane.meta") || fail "gone-rex: stop proof failed"
+  [ "$proof" = $'gone\tmissing\t' ] || fail "gone-rex: expected gone from missing endpoint, got $proof"
+  head=$(cat "$w/head")
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "gone-rex: exit $rc: $out"
+  [ "$out" = "parked lane: PR $GH_URL clean at ${head:0:12}; agent stopped" ] || fail "gone-rex: output $out"
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "gone-rex: expected exactly one control exit"
+  grep -qx "head=$head" "$w/state/lane.review-park" || fail "gone-rex: record lacks parked head"
+  ! grep -q '^pending=' "$w/state/lane.review-park" || fail "gone-rex: record still pending"
+  tail -1 "$w/state/lane.status" | grep -q '^paused .*parked on review:' || fail "gone-rex: no declared wait"
+  pass "park accepts a ready worker with a proven gone Rex endpoint (deterministic CLI fakes; shared proof gone/missing)"
+)
+
 expect_park_refused() {  # <world> <label> <reason-substring>
   local out rc=0
   rm -f "$1/gh.count"
@@ -1534,6 +1575,7 @@ fm_test_run \
   test_park_refuses_when_the_lane_is_steered_before_the_stop \
   test_park_accepts_an_agent_proven_stopped \
   test_park_accepts_a_stopped_agent_with_a_gone_endpoint \
+  test_park_accepts_a_ready_worker_with_a_proven_gone_rex_endpoint \
   test_park_refuses_a_live_or_unproven_agent \
   test_park_refuses_a_stopped_agent_with_unresolved_crew_state \
   test_park_refuses_a_stopped_agent_that_has_not_finished \
