@@ -3047,10 +3047,8 @@ launch_template() {
   # runs in agy's own scratch directory instead of the worktree, so the
   # worktree is pre-registered in the captain's own
   # ~/.gemini/antigravity-cli/settings.json trustedWorkspaces before launch
-  # (bin/fm-agy-trust.sh, the claude shape), and the post-launch gate
-  # (agy_wait_for_working) answers the preselected safe default ("Yes, I
-  # trust this folder") with a single Enter if the dialog renders anyway,
-  # then requires the busy signature before the spawn reports success.
+  # (bin/fm-agy-trust.sh, the claude shape). See agy_wait_for_working for
+  # the dialog fallback and the evidence required to confirm startup.
   # The foreign primary markers are cleared for the same
   # reason cursor clears them: agy publishes no marker of its own and does not
   # clear an inherited CLAUDECODE (verified in the /proc environ of a live 1.2.0
@@ -5963,15 +5961,48 @@ opencode2_wait_for_delivery() {
 # (bin/fm-agy-trust.sh, verified to remove the dialog), and this gate is the
 # backstop in the rovo/kimi launch-then-confirm shape: answer the dialog once
 # with the preselected safe default if it renders anyway, then require
-# positive proof that the brief is being processed - the same verdict the
-# supervisor reads (Herdr's native working state or the pinned `esc to cancel`
-# status row through fm_busy_classify) - before the spawn reports success.
-# The gate is strict about ordering because on Herdr the native working
-# verdict is known to coexist with an unanswered dialog: a busy verdict counts
-# only when the path was pre-registered or the dialog has been seen and
-# answered; on an unregistered path it keeps polling for the dialog instead.
+# positive proof that the brief started before the spawn reports success.
+# A worker report appended since launch also qualifies: agy can run the brief
+# while setup UI hides the busy footer, or finish a turn between pane captures.
+# Count either signal only after trust registration or a dialog answer, since
+# agy can start the brief while the dialog is still unanswered.
 AGY_TRUST_DIALOG='Do you trust the contents of this project?'
 AGY_TRUST_ANSWERED=0
+AGY_LAUNCH_STATUS_OFFSET=
+AGY_LAUNCH_STATUS_IDENTITY=
+
+agy_snapshot_launch_status() {
+  local path="$STATE/$ID.status"
+  [ ! -L "$path" ] || return 0
+  if [ ! -e "$path" ]; then
+    AGY_LAUNCH_STATUS_OFFSET=0
+  elif [ -f "$path" ] && _fm_status_read_ident_size "$path"; then
+    AGY_LAUNCH_STATUS_OFFSET=$_FM_STAT_SIZE
+    AGY_LAUNCH_STATUS_IDENTITY=$_FM_STAT_IDENTITY
+  fi
+}
+
+agy_worker_reported_start() {
+  local path="$STATE/$ID.status" offset=$AGY_LAUNCH_STATUS_OFFSET identity size line verb
+  [ -n "$offset" ] && [ ! -L "$path" ] && [ -f "$path" ] || return 1
+  _fm_status_read_ident_size "$path" || return 1
+  identity=$_FM_STAT_IDENTITY
+  size=$_FM_STAT_SIZE
+  [ -z "$AGY_LAUNCH_STATUS_IDENTITY" ] || [ "$identity" = "$AGY_LAUNCH_STATUS_IDENTITY" ] || return 1
+  [ "$size" -gt "$offset" ] || return 1
+
+  while IFS= read -r line; do
+    _fm_status_unstamped "$line" line
+    case "$line" in *:*) status_line_verb "$line" verb ;; *) continue ;; esac
+    case "$verb" in
+      working|done)
+        [ "$(_fm_open_decisions_file_ident "$path")" = "$identity" ]
+        return
+        ;;
+    esac
+  done < <(_fm_status_read_span "$path" "$offset" "$((size - offset))" 2>/dev/null)
+  return 1
+}
 
 agy_capture() {
   fm_backend_rendered_capture "$BACKEND" "$T" 120 "$W" 2>/dev/null || true
@@ -5998,7 +6029,9 @@ agy_wait_for_working() {
         AGY_TRUST_ANSWERED=1
       fi
     elif [ "$AGY_TRUST_PREREGISTERED" -eq 1 ] || [ "$AGY_TRUST_ANSWERED" -eq 1 ]; then
-      agy_pane_is_working "$pane" && return 0
+      if agy_pane_is_working "$pane" || agy_worker_reported_start; then
+        return 0
+      fi
     fi
     i=$((i + 1))
     [ "$i" -ge "$max" ] || sleep "$interval"
@@ -6288,8 +6321,7 @@ spawn_assert_agent_worktree
 # (bin/fm-agy-trust.sh), so the same pre-registration removes the dialog for it.
 # Unlike claude's dialog, agy's preselects the safe answer, so a failed
 # registration is not fatal here: the post-launch gate (agy_wait_for_working)
-# answers the dialog itself and, on a path that was not pre-registered, refuses
-# to count a busy turn as ready until it has done so.
+# handles trust and readiness after launch.
 AGY_TRUST_PREREGISTERED=0
 case "$HARNESS" in
 claude*)
@@ -8163,6 +8195,10 @@ else
   sleep 0.3
   if [ "${HERDR_PROJECTED:-0}" -eq 1 ]; then
     HERDR_PROJECTION_ABORT_CLEANUP=0
+  fi
+  if [ "$HARNESS" = agy ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+    # The launch Enter can start the brief immediately, before the first poll.
+    agy_snapshot_launch_status
   fi
   if ! spawn_send_key "$T" Enter; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
