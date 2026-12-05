@@ -12,12 +12,11 @@
 #
 # Automatic delivery is restricted to the inherited pane on Claude, proven
 # through the transport the pane itself declares: TMUX_PANE for tmux, or
-# HERDR_ENV+HERDR_PANE_ID+HERDR_SESSION for herdr (a named session's pane,
-# including the fm-remote session remote homes run under). On tmux the pane's
-# pid must be an ancestor of the pinned session-lock pid and that session must
-# still be in the terminal's foreground group; on herdr the pane's own
-# process-info must show the same ancestor-or-self and foreground-group facts
-# for the pinned pid, and the pane's registered agent identity must be claude.
+# HERDR_ENV+HERDR_PANE_ID for herdr (HERDR_SESSION defaults to "default").
+# On tmux the pane's pid must be an ancestor of the pinned session-lock pid
+# and that session must still be in the terminal's foreground group. On herdr
+# the pane's process-info must show the same ancestor-or-self and foreground
+# group facts for the pinned pid, and its registered agent must be claude.
 # In both transports the agent must read idle and the composer must be
 # positively empty. All other endpoints retain the queued wake and keep
 # watching but need a normal turn or human message to resume main. No terminal
@@ -48,10 +47,10 @@ TRANSPORT=
 HERDR_TARGET=
 if [ -n "${TMUX_PANE:-}" ]; then
   TRANSPORT=tmux
-elif [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ] && [ -n "${HERDR_SESSION:-}" ]; then
+elif [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ]; then
   fm_backend_source herdr || exit 1
   TRANSPORT=herdr
-  HERDR_TARGET="$HERDR_SESSION:$HERDR_PANE_ID"
+  HERDR_TARGET="$(fm_backend_herdr_session):$HERDR_PANE_ID"
 fi
 TOKEN=${1:-}
 PREDECESSOR=${2:-}
@@ -64,16 +63,19 @@ LOG="$STATE/.supervision-handoff.log"
 GRACE=${FM_GUARD_GRACE:-$(fm_poll_derived_grace)}
 RETRY=${FM_SUPERVISION_HANDOFF_RETRY_SECONDS:-300}
 case "$RETRY" in ''|0*|*[!0-9]*) RETRY=300 ;; esac
-fm_session_lock_owned_by_self "$STATE" || exit 1
-[ "$(cat "$PENDING" 2>/dev/null)" = "$TOKEN" ] || exit 1
-SESSION=$(cat "$STATE/.lock" 2>/dev/null) || exit 1
-SESSION_ID=$(fm_pid_identity "$SESSION") || exit 1
-[ -n "$SESSION_ID" ] || exit 1
+startup_failed() {
+  printf 'supervision-handoff: %s\n' "$1" >&2
+  exit 1
+}
+fm_session_lock_owned_by_self "$STATE" || startup_failed 'owner could not verify session-lock ownership'
+[ "$(cat "$PENDING" 2>/dev/null)" = "$TOKEN" ] || startup_failed 'pending hand-back token did not match'
+SESSION=$(cat "$STATE/.lock") || exit 1
+SESSION_ID=$(fm_pid_identity "$SESSION") && [ -n "$SESSION_ID" ] || startup_failed 'could not identify the session-lock process'
 ARM=
 OUT=
 ARM_RECORDED=0
 READY_PRINTED=0
-IDENTITY=$(fm_pid_identity "$$") || exit 1
+IDENTITY=$(fm_pid_identity "$$") || startup_failed 'could not identify the hand-back owner'
 tmp=$(mktemp "$OWNER.XXXXXX") || exit 1
 printf '%s\t%s\n' "$$" "$IDENTITY" > "$tmp" && mv -f "$tmp" "$OWNER" || exit 1
 
@@ -160,6 +162,7 @@ retry_delivery() {
 }
 
 NEXT_RETRY=$((SECONDS + RETRY))
+printf 'supervision-handoff: owner initialized, awaiting first watcher arm\n' >&2
 while session_owned && [ -e "$CONFIG/supervision-handoff-ack" ] && [ ! -e "$STATE/.afk" ]; do
   OUT=$(mktemp "$STATE/.supervision-handoff-arm.XXXXXX") || exit 1
   # The arm must survive both this owner and the original hook's process group.
@@ -174,6 +177,9 @@ while session_owned && [ -e "$CONFIG/supervision-handoff-ack" ] && [ ! -e "$STAT
     if ! fm_pid_alive "$ARM" || [ "$SECONDS" -ge "$deadline" ]; then
       kill -TERM "$ARM" 2>/dev/null || true
       wait "$ARM" 2>/dev/null || true
+      if [ "$READY_PRINTED" -eq 0 ]; then
+        printf 'supervision-handoff: first watcher arm failed readiness verification\n' >&2
+      fi
       exit 1
     fi
     sleep 0.2

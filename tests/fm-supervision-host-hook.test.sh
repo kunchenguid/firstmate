@@ -135,20 +135,8 @@ SH
 }
 
 
-# The herdr transport twin of the tmux case above: the detached owner inherits
-# HERDR_ENV/HERDR_PANE_ID/HERDR_SESSION from a Claude primary's pane and must
-# reach that exact pane through the real herdr adapter - only after proving the
-# pane's shell pid is an ancestor of the pinned session owner, the session is
-# the pane's foreground group, the native agent state is not submit-busy, the
-# rendered busy footer is idle, and the composer is empty. A typed draft, a
-# foreign pane, a different foreground conversation, a working agent, or an
-# unreachable server each defer without touching the queued check.
-test_handoff_retry_reaches_the_receiving_herdr_pane() {
-  local home doorbell record
-  home=$(make_primary_home handoff-herdr-doorbell)
-  : > "$home/config/supervision-handoff-ack"
-  printf '❯ human draft\n' > "$home/screen"
-  printf 'idle\n' > "$home/herdr-status"
+write_handoff_herdr_stub() {  # <home>
+  local home=$1
   cat > "$home/fakebin/herdr" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -186,6 +174,7 @@ case "${1:-}" in
       read) cat "$FM_HOME/screen" ;;
       send-text)
         # pane send-text <pane> <text> --session <s>
+        printf '%s %s\n' "$(arg_value --session "$@")" "$3" > "$FM_HOME/submit-target"
         shift 3
         text=$1
         printf 'send-text %s\n' "$text" >> "$FM_HOME/submits"
@@ -207,6 +196,75 @@ esac
 exit 0
 SH
   chmod +x "$home/fakebin/herdr"
+}
+
+
+test_handoff_retry_reaches_default_herdr_session() {
+  local home
+  home=$(make_primary_home handoff-herdr-default)
+  : > "$home/config/supervision-handoff-ack"
+  : > "$home/submits"
+  printf '❯ \n' > "$home/screen"
+  write_handoff_herdr_stub "$home"
+  (
+    unset HERDR_SESSION TMUX_PANE
+    HERDR_ENV=1 HERDR_PANE_ID=w1:p1 FM_SUPERVISION_HANDOFF_RETRY_SECONDS=1 start_hook_session "$home"
+  )
+  turn_end "$home"
+  wait_until 150 watcher_live "$home" || fail "default herdr session: no initial watcher"
+  append_status "$home" 'which export format?' needs-decision
+  wait_until_deadline 60 hook_exited "$home" || fail "default herdr session: no hand-back"
+  wait_until 150 grep -q 'send-keys enter' "$home/submits" || fail "default herdr session: no retry submission"
+  assert_grep 'default w1:p1' "$home/submit-target" "retry must reach the inherited pane in the default session"
+  stop_home_processes "$home"
+  pass "hand-back retry reaches the inherited herdr pane when HERDR_SESSION is unset"
+}
+
+
+test_failed_handoff_preserves_owner_output() {
+  local home log real_mktemp
+  home=$(make_home failed-handoff attended)
+  : > "$home/config/supervision-handoff-ack"
+  real_mktemp=$(command -v mktemp)
+  cat > "$home/fakebin/mktemp" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  */.supervision-handoff-owner.XXXXXX)
+    head -c 20000 /dev/zero | tr '\000' x >&2
+    printf '\nowner record creation failed in fixture\n' >&2
+    exit 1 ;;
+esac
+exec "$REAL_MKTEMP" "$@"
+SH
+  chmod +x "$home/fakebin/mktemp"
+  REAL_MKTEMP="$real_mktemp" start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "failed hand-back: no initial watcher"
+  append_status "$home" 'which export format?' needs-decision
+  wait_until_deadline 60 host_exited "$home" || fail "failed hand-back: host never returned"
+  expect_code 1 "$(cat "$home/host.rc")" "unverified owner must fail the hand-back"
+  log="$home/state/.supervision-handoff-start.log"
+  assert_grep "successor could not be verified; owner output: $log" "$home/host.out" "host must identify the saved output"
+  assert_grep 'owner record creation failed in fixture' "$log" "the owner's own final diagnostic must survive host exit"
+  [ "$(wc -c < "$log")" -eq 16384 ] || fail "expected the last 16 KiB of owner output"
+  pass "a failed hand-back preserves a bounded copy of the owner's start output"
+}
+
+
+# The herdr transport twin of the tmux case above: the detached owner inherits
+# HERDR_ENV/HERDR_PANE_ID/HERDR_SESSION from a Claude primary's pane and must
+# reach that exact pane through the real herdr adapter - only after proving the
+# pane's shell pid is an ancestor of the pinned session owner, the session is
+# the pane's foreground group, the native agent state is not submit-busy, the
+# rendered busy footer is idle, and the composer is empty. A typed draft, a
+# foreign pane, a different foreground conversation, a working agent, or an
+# unreachable server each defer without touching the queued check.
+test_handoff_retry_reaches_the_receiving_herdr_pane() {
+  local home doorbell record
+  home=$(make_primary_home handoff-herdr-doorbell)
+  : > "$home/config/supervision-handoff-ack"
+  printf '❯ human draft\n' > "$home/screen"
+  printf 'idle\n' > "$home/herdr-status"
+  write_handoff_herdr_stub "$home"
   HERDR_ENV=1 HERDR_PANE_ID=w1:p1 HERDR_SESSION=fm-lab-doorbell \
     FM_SUPERVISION_HANDOFF_RETRY_SECONDS=3 start_hook_session "$home"
   turn_end "$home"
@@ -697,6 +755,8 @@ fm_test_run \
   test_acknowledged_handoff_at_the_turn_keeps_the_pass_through_row \
   test_handoff_retry_respects_the_receiving_pane \
   test_handoff_retry_reaches_the_receiving_herdr_pane \
+  test_handoff_retry_reaches_default_herdr_session \
+  test_failed_handoff_preserves_owner_output \
   test_claude_stop_hook_restores_handoff_when_successor_closed_before_exit_to_main \
   test_claude_stop_hook_restores_handoff_when_successor_closed_mid_engine_turn \
   test_claude_stop_hook_notifies_when_closed_successor_downtime_restore_fails \
