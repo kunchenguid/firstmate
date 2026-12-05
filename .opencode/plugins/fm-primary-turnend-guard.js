@@ -6,10 +6,11 @@ import { contextDirectory, createTurnEndLatch, promptSession, setupEventSubscrip
 
 const COORDINATOR_KEY = "__firstmateOpenCodeWatchArm";
 
-function runProcess(command, args, input = "") {
+function runProcess(command, args, input = "", env = null) {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       stdio: ["pipe", "pipe", "pipe"],
+      ...(env ? { env } : {}),
     });
     let stdout = "";
     let stderr = "";
@@ -46,7 +47,14 @@ function resolvePath(anchor) {
 
 function runGuard(root) {
   if (!root) return Promise.resolve({ code: 0, stderr: "" });
-  return runProcess(`${root}/bin/fm-turnend-guard.sh`, [], '{"stop_hook_active":false}');
+  // Pin FM_HOME to the guarded checkout: a host process started with another
+  // home's FM_HOME would otherwise make the guard read that home's state while
+  // comparing it against this repo's watcher path, and report a live watcher as
+  // missing (learnings: turn-end guard false alarm, 2026-12-02).
+  return runProcess(`${root}/bin/fm-turnend-guard.sh`, [], '{"stop_hook_active":false}', {
+    ...process.env,
+    FM_HOME: root,
+  });
 }
 
 async function letWatchArmRun(sessionID, client) {
