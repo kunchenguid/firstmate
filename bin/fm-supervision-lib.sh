@@ -173,6 +173,7 @@ fm_idle_fleet_ready_count() {
     echo 0
     return 0
   fi
+  # shellcheck source=bin/fm-tasks-axi-lib.sh
   if root=$(cd "$data" 2>/dev/null && pwd) \
     && backend=$(. "$FM_SUPERVISION_LIB_DIR/fm-tasks-axi-lib.sh" && fm_tasks_axi_backend "${root%/*}/" 2>/dev/null) \
     && [ "$backend" = markdown ]; then
