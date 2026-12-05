@@ -397,9 +397,10 @@ fi
 # Between stopping the old agent and confirming the new one, a secondmate's
 # endpoint reads dead on purpose, which is exactly what the watcher's liveness
 # tick and the session-start sweep relaunch on. Hold the per-mate lock they
-# serialize on from before the record is first read until the transaction
-# ends, so they skip this mate instead of racing a second replacement spawn,
-# and the relaunch never acts on a record an episode replaced under it.
+# serialize on from before the record's endpoint and harness are consumed until
+# the transaction ends, so they skip this mate instead of racing a second
+# replacement spawn, and the relaunch never acts on a record an episode replaced
+# under it.
 if [ "$VERB" = relaunch ] && [ "$(fm_meta_get "$META" kind)" = secondmate ]; then
   fm_lock_try_acquire "$STATE/.secondmate-liveness-$ID.lock" \
     || die "a secondmate liveness check is in progress for $ID; nothing was changed - retry the relaunch"
