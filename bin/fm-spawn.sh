@@ -3969,6 +3969,7 @@ relaunch_fresh_session_args() {  # <harness> <backend> <target>
   agent=${entry#*$'\t'}
   fm_backend_herdr_parse_target "$target" || return 0
   new_id=$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')
+  [ -n "$new_id" ] || new_id=$(node -e 'process.stdout.write(require("node:crypto").randomUUID())' 2>/dev/null) || new_id=
   [ -n "$new_id" ] || {
     echo "warning: could not generate a session id for the $harness replacement; Herdr may keep showing the previous session for $target" >&2
     return 0

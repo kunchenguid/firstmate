@@ -2813,6 +2813,15 @@ case "${1:-} ${2:-}" in
     [ -f "$D/herdr-screen" ] || exit 0
     cat "$D/herdr-screen"
     exit 0 ;;
+  'pane report-agent-session')
+    # Like Herdr, record the reported session id so a later agent get shows it.
+    sid=$(printf '%s\n' "$@" | sed -n '/^--agent-session-id$/{n;p;}')
+    if [ -n "$sid" ] && [ -f "$D/herdr-agent-registration" ]; then
+      jq -c --arg sid "$sid" '.result.agent.agent_session = {kind: "id", value: $sid}' \
+        "$D/herdr-agent-registration" > "$D/herdr-agent-registration.tmp" &&
+        mv "$D/herdr-agent-registration.tmp" "$D/herdr-agent-registration"
+    fi
+    exit 0 ;;
   'agent get')
     if [ -f "$D/herdr-agent-registration" ]; then
       cat "$D/herdr-agent-registration"
@@ -3051,6 +3060,37 @@ test_herdr_raw_claude_relaunch_leaves_the_bound_session_alone() {
     rc=0
   done
   pass "fm-spawn --relaunch: only a generated Claude launch moves Herdr's bound session"
+}
+
+# uuidgen is not a required tool. Without it, a generated Claude relaunch must
+# still get a fresh id from Node, start on it with --session-id, and move the
+# pane's Herdr binding to that same id.
+test_herdr_claude_relaunch_without_uuidgen_still_moves_the_bound_session() {
+  local dir out rc=0 sent log new_id
+  herdr_case_or_skip no-uuidgen no-uuidgen || {
+    echo "skip - herdr relaunch needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  command -v node >/dev/null 2>&1 || { echo "skip - needs node"; return 0; }
+  dir=$HERDR_CASE_DIR
+  rm -f "$dir/fake/herdr-stopped"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/claude"
+  # Shadow the system uuidgen the way a missing command fails: no output, 127.
+  printf '#!/usr/bin/env bash\nexit 127\n' > "$dir/fakebin/uuidgen"
+  chmod +x "$dir/fakebin/claude" "$dir/fakebin/uuidgen"
+  printf '{"result":{"agent":{"agent":"claude","agent_status":"idle","agent_session":{"kind":"id","value":"31d009bf-1111-4222-8333-444444444444"}}}}\n' \
+    > "$dir/fake/herdr-agent-registration"
+  out=$(run_spawn "$dir" no-uuidgen --relaunch --harness claude) || rc=$?
+  expect_code 0 "$rc" "Herdr Claude relaunch without uuidgen should complete"$'\n'"$out"
+  sent=$(cat "$dir/fake/sent-text")
+  new_id=$(printf '%s\n' "$sent" | sed -n "s/.*--session-id '\{0,1\}\([0-9a-f-]\{36\}\).*/\1/p" | head -n 1)
+  [ -n "$new_id" ] || fail "the replacement must start with a --session-id even without uuidgen: $sent"
+  log=$(cat "$dir/fake/herdr-log")
+  assert_contains "$log" "pane report-agent-session %7" \
+    "the pane's bound session must move even without uuidgen"
+  assert_contains "$log" "$new_id" \
+    "Herdr must be bound to the same id the replacement starts on"
+  pass "fm-spawn --relaunch: without uuidgen, Node supplies the id and the Herdr binding still moves"
 }
 
 # A relaunch whose recorded pane is gone re-creates the endpoint in its bound
@@ -3756,6 +3796,7 @@ test_reclaim_refuses_an_unreadable_endpoint
 test_herdr_relaunch_refuses_codex_hook_dialogs_without_input
 test_herdr_relaunch_resumes_only_the_registered_pi_session
 test_herdr_raw_claude_relaunch_leaves_the_bound_session_alone
+test_herdr_claude_relaunch_without_uuidgen_still_moves_the_bound_session
 test_herdr_aborted_projection_rebind_restores_the_journal
 test_herdr_projection_rebind_releases_the_presentation_lock_before_launch
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server
