@@ -108,7 +108,7 @@ fm_supervision_status() {
   return 0
 }
 
-# fm_idle_fleet_ready_count <state-dir>
+# fm_idle_fleet_ready_count <state-dir> [fresh]
 # Prints how many backlog items `tasks-axi ready` lists as dispatchable now
 # when the fleet is idle, and 0 otherwise. Idle means no task lane: no
 # state/*.meta other than a persistent secondmate's. A lane, live or parked
@@ -121,10 +121,17 @@ fm_supervision_status() {
 # FM_IDLE_QUEUE_READ_TIMEOUT bound (default 10s). A manual backend, a missing
 # tasks-axi, a missing data directory, or a read that fails or times out prints
 # 0: those homes keep today's behavior, and backlog health has other owners.
+# A successful read is kept in state/.idle-queue-ready-cache and reused while
+# it is younger than FM_IDLE_QUEUE_CHECK_SECS (default 300), so callers that
+# poll this predicate do not each start a backlog read; a second argument of
+# `fresh` skips the reuse and reads now (the watcher's own rate-limited tick).
 # The whole check is opt-in: it prints 0 unless config/idle-fleet-queue-wake exists.
 fm_idle_fleet_ready_count() {
-  local state=$1 meta home data out count bound=${FM_IDLE_QUEUE_READ_TIMEOUT:-10}
+  local state=$1 mode=${2:-} meta home data out count m cached
+  local bound=${FM_IDLE_QUEUE_READ_TIMEOUT:-10} window=${FM_IDLE_QUEUE_CHECK_SECS:-300}
+  local cache="$1/.idle-queue-ready-cache"
   case "$bound" in ''|*[!0-9]*|0) bound=10 ;; esac
+  case "$window" in ''|*[!0-9]*|0) window=300 ;; esac
   home=$(cd "$state/.." 2>/dev/null && pwd) || { echo 0; return 0; }
   # Opt-in (config/idle-fleet-queue-wake, docs/configuration.md): without the
   # presence flag an idle fleet needs no supervision, exactly as before.
@@ -148,6 +155,12 @@ fm_idle_fleet_ready_count() {
     echo 0
     return 0
   fi
+  if [ "$mode" != fresh ] && m=$(fm_sup_stat_mtime "$cache") && [ -n "$m" ] \
+    && [ $(( $(date +%s) - m )) -lt "$window" ] \
+    && cached=$(cat "$cache" 2>/dev/null) && case "$cached" in ''|*[!0-9]*) false ;; esac; then
+    echo "$cached"
+    return 0
+  fi
   if ! command -v fm_run_timed >/dev/null 2>&1; then
     # shellcheck source=bin/fm-timeout-lib.sh
     . "$FM_SUPERVISION_LIB_DIR/fm-timeout-lib.sh"
@@ -156,7 +169,9 @@ fm_idle_fleet_ready_count() {
     fm_run_timed "$bound" "$FM_SUPERVISION_LIB_DIR/fm-tasks-axi.sh" ready 2>/dev/null </dev/null) \
     || { echo 0; return 0; }
   count=$(printf '%s\n' "$out" | sed -n 's/^count: \([0-9][0-9]*\)$/\1/p' | head -1)
-  echo "${count:-0}"
+  count=${count:-0}
+  printf '%s\n' "$count" 2>/dev/null > "$cache" || true
+  echo "$count"
 }
 
 # fm_supervision_needed <state-dir> [grace-seconds]
