@@ -2329,6 +2329,7 @@ test_forge_settles_only_declared_holds() {
     forge_home "$home"
     rm "$home/state/delivery.meta"
     touch "$home/config/hold-pr-settle"
+    touch "$home/config/hold-answer-words"
     for action in close release; do
       id="question-$action"
       with_home "$home" "$ROOT/bin/fm-tasks-axi.sh" add "$id" 'Decide this PR' --pr https://github.com/o/r/pull/8 >/dev/null || fail 'add failed'
@@ -2347,6 +2348,10 @@ test_forge_settles_only_declared_holds() {
       body=$(with_home "$home" "$ROOT/bin/fm-tasks-axi.sh" show "$id" --full)
       printf '%s\n' "$body" | grep -F 'Reconciliation evidence:' >/dev/null || fail 'forge evidence missing'
       printf '%s\n' "$body" | grep -F "Forge PR $mode: https://github.com/o/r/pull/8" >/dev/null || fail 'terminal event missing'
+      assert_contains "$body" 'Source kind: mechanical' 'forge settlement lost its mechanical source'
+      assert_contains "$body" 'Source reference: fm-captain-hold settle-pr: https://github.com/o/r/pull/8' 'forge settlement lost its evidence reference'
+      assert_contains "$body" 'Source message UTC:' 'forge settlement lost its observation time'
+      assert_not_contains "$body" 'Selected answer:' 'forge settlement was labelled as a selected answer'
       printf '%s\n' "$body" | grep -F 'Captain decision:' >/dev/null && fail 'forge event claimed a captain answer'
       state=$(printf '%s\n' "$body" | sed -n 's/^  state: //p')
       if [ "$action" = close ]; then [ "$state" = "done" ] || fail 'decision-only row stayed unfinished'

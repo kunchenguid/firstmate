@@ -77,9 +77,19 @@ tasks_in() {  # <home> <tasks-axi args...>
 run_captain() {  # <home> <command args...>
   local home=$1
   shift
+  local command=$1 id
+  shift
+  case "$command" in
+    answer)
+      id=$1; shift
+      set -- "$id" --source-kind user --source "lifecycle fixture message" \
+        --source-time 2026-11-05T12:00:00Z "$@"
+      ;;
+    answers) set -- --source-kind user --source-time 2026-11-05T12:00:00Z "$@" ;;
+  esac
   PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" \
     FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
-    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" "$@"
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" "$command" "$@"
 }
 
 # Completes <id>'s captain-call inventory through a separate held task, because
@@ -193,9 +203,18 @@ SH
 run_shim() {  # <home> <command args...>
   local home=$1
   shift
+  local command=$1 origin key
+  shift
+  case "$command" in
+    resolve|answer|decline|repair)
+      origin=$1; key=$2; shift 2
+      set -- "$origin" "$key" --source-kind user --source "lifecycle fixture message" \
+        --source-time 2026-11-05T12:00:00Z "$@"
+      ;;
+  esac
   PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" \
     FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
-    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-decision-hold.sh" "$@"
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-decision-hold.sh" "$command" "$@"
 }
 
 write_origin_meta() {  # <home> <id> [kind]
