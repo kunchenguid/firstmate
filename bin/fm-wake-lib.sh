@@ -76,9 +76,10 @@ fm_current_pid() {  # [output-variable]
 # EPOCHREALTIME (Bash 5.0+) reads the realtime clock like date; printf's
 # %(%s)T -1 does not before Bash 5.3: it reads time(3), which lags file
 # mtimes just after a second boundary. Older Bash, stock macOS 3.2 included,
-# still forks date.
+# still forks date. EPOCHREALTIME's decimal separator follows the locale
+# (".", ",", or the multibyte Arabic U+066B), so keep only the leading digits.
 if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then
-  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%[.,]*}"; }
+  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%%[!0-9]*}"; }
 else
   fm_epoch_seconds_to() { printf -v "$1" '%s' "$(date +%s)"; }
 fi
