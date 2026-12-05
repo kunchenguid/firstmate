@@ -211,6 +211,29 @@ case "$probe_env" in
 esac
 pass "holder processes expose their environment to the owner library"
 
+# A hung lsof (an unresponsive network volume) must be bounded and read as
+# "owner cannot be resolved" (2), never as "no owner".
+HUNG="$TMP_ROOT/hung"
+mkdir -p "$HUNG"
+printf '#!/usr/bin/env bash\nsleep 60\n' > "$HUNG/lsof"
+chmod +x "$HUNG/lsof"
+hung_start=$SECONDS
+PATH="$HUNG:$PATH" FM_LSOF_TIMEOUT_SECS=1 fm_remote_herdr_socket_owner /tmp/fm-bounded-lsof/none.sock >/dev/null
+hung_rc=$?
+expect_code 2 "$hung_rc" "a hung lsof must read as an unresolvable owner"
+[ $((SECONDS - hung_start)) -lt 30 ] || fail "a hung lsof was not bounded"
+pass "a hung lsof is bounded and reads as an unresolvable socket owner"
+
+# The shared lock-staleness proof must treat a timed-out lsof as "cannot prove
+# no holder" (live), never as a provably abandoned lock.
+: > "$HUNG/lock"
+lock_start=$SECONDS
+PATH="$HUNG:$PATH" FM_LSOF_TIMEOUT_SECS=1 bash -c '. "$1/bin/fm-lock-lib.sh"; fm_lock_has_live_holder "$2" ""' _ "$ROOT" "$HUNG/lock" 2>/dev/null
+lock_rc=$?
+expect_code 0 "$lock_rc" "a timed-out lsof must read as a live lock holder"
+[ $((SECONDS - lock_start)) -lt 30 ] || fail "the lock holder check was not bounded"
+pass "a hung lsof reads as a live holder in the lock staleness proof"
+
 # --- no server: the guard becomes the server ---------------------------------
 
 new_case stopped
