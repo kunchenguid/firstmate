@@ -97,7 +97,7 @@ if [ "$MODE" = keep ]; then
   tmp=$(mktemp "$KEEPER_RECORD.XXXXXX") || exit 1
   printf '%s\t%s\t%s\t%s\n' "$$" "$identity" "$GEN" "$SESSION_PID" > "$tmp" && mv -f "$tmp" "$KEEPER_RECORD" || exit 1
   i=0
-  while [ "$i" -lt 30 ] && fm_pid_alive "$SESSION_PID"; do
+  while [ "$i" -lt 30 ] && fm_session_pid_alive "$SESSION_PID"; do
     sleep 1
     i=$((i + 1))
   done

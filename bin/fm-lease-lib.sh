@@ -326,14 +326,17 @@ fm_lease_session_end_relocated() {
   gen=$(printf '%s\n' "$record" | cut -f3)
   session=$(printf '%s\n' "$record" | cut -f4)
   [ -n "$keeper" ] && [ -n "$session" ] || return 1
-  case "$keeper$session" in *[!0-9]*) return 1 ;; esac
+  case "$keeper" in *[!0-9]*) return 1 ;; esac
   kill -0 "$keeper" 2>/dev/null || return 1
-  ! kill -0 "$session" 2>/dev/null || return 1
   (
     # shellcheck source=/dev/null
     . "$FM_LEASE_LIB_DIR/fm-wake-lib.sh"
     # shellcheck source=/dev/null
+    . "$FM_LEASE_LIB_DIR/fm-session-lock-lib.sh"
+    # shellcheck source=/dev/null
     . "$FM_LEASE_LIB_DIR/fm-supervision-engine-lib.sh"
+    fm_session_pid_valid "$session" || exit 1
+    ! fm_session_pid_alive "$session" || exit 1
     fm_supervision_host_session_end_owned "$STATE" "$gen" "$session"
   ) >/dev/null 2>&1
 }
