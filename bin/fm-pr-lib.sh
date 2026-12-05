@@ -1317,7 +1317,8 @@ github_read_required_producers() {  # <head>
     || ! FM_PR_GITHUB_PRODUCERS=$(printf '%s' "$runs" | jq -sc --arg head "$head" '
       [ .[] | if (.check_runs | type) == "array" then .check_runs[] else error("invalid check runs") end
         | if (.name | type) == "string" and (.app.id | type) == "number" and .head_sha == $head
-          then . else error("invalid check producer") end ]' 2>/dev/null); then
+          then {name, app: {id: .app.id}} else error("invalid check producer") end ]
+      | unique_by([.name, .app.id])' 2>/dev/null); then
     # shellcheck disable=SC2034 # read by the callers
     FM_PR_GITHUB_PRODUCERS='[]'
     return 1
