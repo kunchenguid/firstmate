@@ -3782,6 +3782,26 @@ The bound applies only when all of these hold, and the triage log names whicheve
 Any new status append starts a record over, and a turn the worker runs afterwards, seen busy or recorded by the harness's own busy-state events, gets its own alarm.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Away landing and working-lane spend cap (config/away-landing-capacity)
+
+The optional local, gitignored `config/away-landing-capacity` presence flag opts this home into two away-posture behaviours that are otherwise absent.
+It is off by default: with the file absent, local-only landing never relocates to the supervision branch and `bin/fm-merge-local.sh` has no away gate or `--attended-override` option, and the away spend cap counts every ordinary task record in `state/`.
+With it present:
+
+- While an away record exists (never quiet mode's, whose captain is present), `bin/fm-merge-local.sh` lands a local-only task whose recorded merge posture is `yolo=on` for either actor, through the same guarded fast-forward as attended.
+  Any other task lands only for main with `--attended-override`, passed for an explicit captain instruction naming that landing; with no such word it waits for the return, and the supervision branch is refused the override because it cannot hear the captain.
+  An unreadable away record refuses the landing rather than skipping the gate.
+- The away spend cap (`bin/fm-afk-contract.sh` "SPEND CAP", the count `live-workers` prints and entry records by default) counts only ordinary task lanes doing work.
+  A lane is not counted when it is held for the captain or `bin/fm-crew-state.sh` reads it as paused, parked, done, blocked, or unknown with no live endpoint; working lanes, failed lanes, and any lane the reader could not settle still count.
+  `live-workers --explain` prints one `<id>: counted - <why>` or `<id>: not counted - <why>` line per lane before the count, and a spawn refused for the cap names the lanes it counted.
+  The scan is bounded: once about a minute has passed, each lane not yet read counts as working without a read, the conservative way, so a slow reader cannot stall a spawn.
+
+Only with the flag present do the supervision branch's prompt (`bin/fm-branch-prompt.sh` "Postures") and away wake tail describe this landing and say that a yolo=on task's green, in-scope pull request stays covered by standing authority while away, so creating or removing the flag changes the branch's prompt prefix once.
+
+The Pi supervision branch reads the flag once when the branch is created and uses that one value for both its prompt and its wake tail, so toggling the file takes effect the next time the branch is built (the next session, or a branch rebuild after a model or effort change), not on the running branch.
+
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Environment variables
 
 Runtime tuning via environment variables (defaults shown):

@@ -12,6 +12,31 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-branch-supervision)
+
+# The away spend cap counts lanes doing work through bin/fm-crew-state.sh
+# (bin/fm-afk-contract.sh SPEND CAP). These fixtures have no live endpoints, so
+# a stub replays a recorded current-state line per task from
+# <state>/stub-crew-state/<id>; a task with no recorded line reads as a busy
+# worker, which is what every bare ordinary task record here stands for.
+FM_AFK_CONTRACT_CREW_STATE_BIN="$TMP_ROOT/stub-crew-state.sh"
+export FM_AFK_CONTRACT_CREW_STATE_BIN
+cat > "$FM_AFK_CONTRACT_CREW_STATE_BIN" <<'SH'
+#!/usr/bin/env bash
+f="$FM_STATE_OVERRIDE/stub-crew-state/$1"
+if [ -f "$f" ]; then
+  cat "$f"
+else
+  echo 'state: working · source: pane · harness busy (stub)'
+fi
+SH
+chmod +x "$FM_AFK_CONTRACT_CREW_STATE_BIN"
+
+# The away landing relocation and the working-lane spend cap are opt-in
+# (config/away-landing-capacity); each away case enables them in its home.
+away_landing_switch() {  # <home>
+  mkdir -p "$1/config"
+  : > "$1/config/away-landing-capacity"
+}
 fm_git_identity fmtest fmtest@example.invalid
 
 # --- byte-stable branch prompt ------------------------------------------------
@@ -114,6 +139,43 @@ test_branch_prompt_home_include_is_appended_last() {
   out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh" 2>&1 >/dev/null)
   assert_contains "$out" "branch-prompt-include.md must be a readable regular file" "unusable include refusal did not name the file"
   pass "fm-branch-prompt.sh: the home prompt include lands last, verbatim, and refuses an unusable path"
+}
+
+# Opt-in config/away-landing-capacity (docs/configuration.md) is the only
+# switch that changes the Postures wording for fm-pr-merge.sh and
+# fm-merge-local.sh. Absent, the two bullets read exactly as before the switch
+# existed; present, they carry the reviewed standing-authority and local-landing
+# wording; either way the prompt is byte-stable for that home.
+test_branch_prompt_away_landing_wording_follows_the_switch() {
+  local home off on on_again changed
+  home="$TMP_ROOT/prompt-away-landing"
+  mkdir -p "$home/config"
+  off=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed without the switch"
+  # shellcheck disable=SC2016 # Literal prompt text.
+  assert_contains "$off" '- `bin/fm-pr-merge.sh`: a merge the words call for proceeds when the pull request is green at its live head, synchronously, under the record lock;' "switch-off merge bullet changed"
+  # shellcheck disable=SC2016 # Literal prompt text.
+  printf '%s\n' "$off" | grep -Fxq -- '- `bin/fm-merge-local.sh` still refuses you: local-only landing waits for the captain in both postures.' \
+    || fail "switch-off local-landing bullet changed"
+  assert_not_contains "$off" "standing authority already covers attended" "switch-off prompt carried the standing-authority merge wording"
+  assert_not_contains "$off" "away-landing-capacity" "switch-off prompt named the switch"
+
+  : > "$home/config/away-landing-capacity"
+  on=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed with the switch"
+  on_again=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed on re-run with the switch"
+  [ "$on" = "$on_again" ] || fail "branch prompt with the switch is not byte-stable across runs"
+  # shellcheck disable=SC2016 # Literal prompt text.
+  assert_contains "$on" '- `bin/fm-pr-merge.sh`: a merge the words call for, or one MAIN'"'"'s standing authority already covers attended (a green, in-scope pull request of a task whose recorded merge posture is yolo=on), proceeds when the pull request is green at its live head' "switch-on merge bullet lost the reviewed wording"
+  # shellcheck disable=SC2016 # Literal prompt text.
+  assert_contains "$on" '- `bin/fm-merge-local.sh` still refuses you: local-only landing waits for the captain in both postures, except in a home with `config/away-landing-capacity`, where a finished, verified, in-scope local-only task whose recorded merge posture is yolo=on lands exactly as MAIN would land it attended;' "switch-on local-landing bullet lost the reviewed wording"
+  changed=$(diff <(printf '%s\n' "$off") <(printf '%s\n' "$on") | grep -c '^[<>]' || true)
+  [ "$changed" -eq 4 ] || fail "the switch must change exactly the two bullets, got $changed differing lines"
+
+  rm -f "$home/config/away-landing-capacity"
+  mkdir -p "$TMP_ROOT/prompt-away-landing-override"
+  : > "$TMP_ROOT/prompt-away-landing-override/away-landing-capacity"
+  [ "$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$TMP_ROOT/prompt-away-landing-override" "$ROOT/bin/fm-branch-prompt.sh")" = "$on" ] \
+    || fail "FM_CONFIG_OVERRIDE did not select the switch's config directory"
+  pass "fm-branch-prompt.sh: away-landing wording appears only with config/away-landing-capacity"
 }
 
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup() {
@@ -1378,14 +1440,15 @@ test_branch_cannot_force_teardown_or_directly_relaunch() {
 # --- away posture: main parked, standing authority relocated -----------------
 
 # The relocation is exactly bin/fm-lease-lib.sh's role-partition paragraph:
-# the branch passes the main-only partition for the PR merge and a fresh spawn
-# ONLY while a confirmed, live away-posture record exists; local-only landing
-# is never relocated; the record's spend cap binds a fresh ordinary spawn for
+# the branch passes the main-only partition for the PR merge, local-only
+# landing, and a fresh spawn ONLY while a confirmed, live away-posture record
+# exists; the record's spend cap binds a fresh ordinary spawn for
 # either actor; and an unconfirmed, archived, or invalid record is absence,
 # restoring the attended refusal byte for byte.
 test_away_record_relocates_main_owned_actions_to_the_branch() {
   local home root out status refusal
   home="$TMP_ROOT/away-home"
+  away_landing_switch "$home"
   root="$TMP_ROOT/away-root"
   mkdir -p "$home/state" "$root"
   git init -q -b main "$root"
@@ -1410,11 +1473,14 @@ test_away_record_relocates_main_owned_actions_to_the_branch() {
   assert_contains "$out" "main is parked" "the relocation did not announce itself"
   assert_contains "$out" "task metadata is unavailable" "the merge did not reach its own gate under the record"
 
-  # Local-only landing is never relocated: it has no record-side gate.
+  # Local-only landing relocates too, and reaches its own gate (no task
+  # record here); that gate lands only a task whose recorded posture already
+  # lets firstmate land it (tests/fm-merge-local.test.sh).
   out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-merge-local.sh" task-x 2>&1)
   status=$?
-  [ "$status" -eq 6 ] || fail "branch fm-merge-local was relocated under the record (exit $status): $out"
-  assert_contains "$out" "local-only landing (fm-merge-local) refused" "merge-local refusal lost its wording under the record"
+  [ "$status" -ne 6 ] || fail "branch fm-merge-local still hit the partition under the record: $out"
+  assert_contains "$out" "main is parked" "the local landing relocation did not announce itself"
+  assert_contains "$out" "no meta for task task-x" "the local landing did not reach its own gate under the record"
 
   # A fresh spawn passes the partition and meets the spend cap: one ordinary
   # task record against a cap of 2, then a second ordinary record refuses.
@@ -1434,7 +1500,7 @@ test_away_record_relocates_main_owned_actions_to_the_branch() {
     "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
   status=$?
   [ "$status" -eq 1 ] || fail "spend-cap refusal exited $status, not 1: $out"
-  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live" "spend-cap refusal lost its count"
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are doing work" "spend-cap refusal lost its count"
   # The cap binds main too: the posture, not the actor, is what caps spend.
   out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
   status=$?
@@ -1474,6 +1540,10 @@ WRAPPER
   [ "$status" -eq 6 ] || fail "an archived record still relocated the merge (exit $status): $out"
   assert_contains "$out" "$refusal" "the attended refusal changed after archive"
   assert_not_contains "$out" "main is parked" "an archived record still announced a relocation"
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-merge-local.sh" task-x 2>&1)
+  status=$?
+  [ "$status" -eq 6 ] || fail "an archived record still relocated the local landing (exit $status): $out"
+  assert_contains "$out" "local-only landing (fm-merge-local) refused" "the attended local landing refusal changed after archive"
   out=$(FM_HOME="$home" "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
   assert_not_contains "$out" "caps concurrent workers" "the spend cap outlived the record"
   # A record that no longer validates is absence too.
@@ -1495,12 +1565,13 @@ WRAPPER
   [ "$status" -eq 6 ] || fail "quiet mode's record relocated the merge to the branch (exit $status): $out"
   assert_contains "$out" "$refusal" "the attended refusal changed under quiet mode's record"
   assert_not_contains "$out" "main is parked" "quiet mode's record announced a relocation"
-  pass "the away-posture record relocates the PR merge and a spawn under the spend cap to the branch, never local landing, and only while confirmed, valid, and away"
+  pass "the away-posture record relocates the PR merge, local landing, and a spawn under the spend cap to the branch, and only while confirmed, valid, and away"
 }
 
 test_away_branch_spawn_requires_queued_dispatchable_work() {
   local home root out status
   home="$TMP_ROOT/away-queued-home"
+  away_landing_switch "$home"
   root="$TMP_ROOT/away-queued-root"
   mkdir -p "$home/state" "$home/data" "$home/config" "$root"
   git init -q -b main "$root"
@@ -1585,6 +1656,7 @@ WRAPPER
 test_quiet_record_never_caps_a_present_captains_spawn() {
   local home root out
   home="$TMP_ROOT/quiet-spend-home"
+  away_landing_switch "$home"
   root="$TMP_ROOT/quiet-spend-root"
   mkdir -p "$home/state" "$root/bin"
   git init -q -b main "$root"
@@ -1596,13 +1668,14 @@ test_quiet_record_never_caps_a_present_captains_spawn() {
   assert_not_contains "$out" "caps concurrent workers" "a quiet record capped a present captain's spawn"
   FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null 2>&1 || fail "away entry over quiet failed"
   out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
-  assert_contains "$out" "caps concurrent workers at 1 and 2 ordinary task(s) are live" "the away record's cap no longer binds"
+  assert_contains "$out" "caps concurrent workers at 1 and 2 ordinary task(s) are doing work" "the away record's cap no longer binds"
   pass "a quiet-mode record never caps a present captain's spawn, while the away record's cap still binds"
 }
 
 test_away_spend_cap_is_rechecked_under_the_task_set_lock() {
   local home root out i
   home="$TMP_ROOT/away-cap-lock-home"
+  away_landing_switch "$home"
   root="$TMP_ROOT/away-cap-lock-root"
   mkdir -p "$home/state" "$home/data" "$home/config" "$root/bin"
   git init -q -b main "$root"
@@ -1649,7 +1722,7 @@ WRAPPER
   : > "$home/competitor-published"
   wait || true
   out=$(cat "$home/q1.out" 2>/dev/null || true)
-  assert_contains "$out" "caps concurrent workers at 1 and 1 ordinary task(s) are live" \
+  assert_contains "$out" "caps concurrent workers at 1 and 1 ordinary task(s) are doing work" \
     "the paused spawn did not recheck the cap after the competitor published: $out"
   [ ! -f "$home/state/task-q1.meta" ] || fail "the stale-count spawn published after a competitor landed"
   pass "the away spend cap is rechecked under the task-set lock so concurrent spawns cannot both publish"
@@ -1657,6 +1730,7 @@ WRAPPER
 
 test_branch_prompt_is_byte_stable_and_above_cache_floor
 test_branch_prompt_home_include_is_appended_last
+test_branch_prompt_away_landing_wording_follows_the_switch
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup
 test_outcome_store_is_append_only_with_cursor_reads
 test_outcome_append_keeps_a_bounded_display_tail
@@ -1690,5 +1764,83 @@ test_release_actor_drops_only_that_actors_leases
 test_branch_cannot_force_teardown_or_directly_relaunch
 test_away_record_relocates_main_owned_actions_to_the_branch
 test_away_branch_spawn_requires_queued_dispatchable_work
+# Without config/away-landing-capacity the away record relocates neither the
+# local-only landing nor changes the cap: the branch is still refused the
+# landing at the role partition, and the cap counts every ordinary record, so
+# parked records fill it as before.
+test_away_landing_and_cap_are_off_without_the_switch() {
+  local home root out status i
+  home="$TMP_ROOT/away-switch-off-home"
+  root="$TMP_ROOT/away-switch-off-root"
+  mkdir -p "$home/state/stub-crew-state" "$home/config" "$root"
+  git init -q -b main "$root"
+  git -C "$root" commit -q --allow-empty -m init
+  ln -s "$ROOT/bin" "$root/bin"
+  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 2 >/dev/null || fail "away entry failed"
+
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-merge-local.sh" task-x 2>&1)
+  status=$?
+  [ "$status" -eq 6 ] || fail "the branch local landing was relocated without the switch (exit $status): $out"
+  assert_contains "$out" "local-only landing (fm-merge-local) refused" "the switch-off local landing refusal lost its wording"
+
+  for i in 1 2; do
+    fm_write_meta "$home/state/parked-$i.meta" "window=fm-parked-$i" "kind=ship"
+    printf 'state: paused \302\267 source: status-log \302\267 waiting on upstream review\n' > "$home/state/stub-crew-state/parked-$i"
+  done
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" baseline-witness --mode no-mistakes --yolo off 2>&1)
+  status=$?
+  [ "$status" -eq 1 ] || fail "two parked records under a cap of two exited $status without the switch, not 1: $out"
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live" "the switch-off cap no longer counts every record"
+  [ ! -f "$home/state/baseline-witness.meta" ] || fail "a refused spawn published a record"
+  pass "without config/away-landing-capacity the branch is refused local landing and parked records still fill the cap"
+}
+
+# The cap counts lanes doing work, not records. This replays the fleet of 31
+# October 2026: a cap of eight and eight ordinary records, none working - four
+# watching upstream reviews, two finished local-only records waiting to land,
+# one held for the captain, and the job that had just finished - which refused
+# three spawns with no slot doing work. Eight genuinely working lanes still
+# refuse, with the count and its per-lane reasons in the refusal.
+test_away_spend_cap_counts_only_lanes_doing_work() {
+  local home root out status i
+  home="$TMP_ROOT/away-cap-work-home"
+  away_landing_switch "$home"
+  root="$TMP_ROOT/away-cap-work-root"
+  mkdir -p "$home/state/stub-crew-state" "$root"
+  git init -q -b main "$root"
+  git -C "$root" commit -q --allow-empty -m init
+  ln -s "$ROOT/bin" "$root/bin"
+  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 8 >/dev/null || fail "away entry failed"
+  parked() {  # <id> <crew-state line> [status line]
+    fm_write_meta "$home/state/$1.meta" "window=fm-$1" "kind=ship"
+    printf '%s\n' "$2" > "$home/state/stub-crew-state/$1"
+    [ -z "${3:-}" ] || printf '%s\n' "$3" > "$home/state/$1.status"
+  }
+  for i in 1 2 3 4; do
+    parked "upstream-$i" "state: paused · source: status-log · waiting on upstream review" \
+      "paused [at=1793430000]: waiting on upstream review of https://github.com/o/r/pull/$i"
+  done
+  parked catch-toggles-visit "state: done · source: status-log · ready in branch" 'done [at=1793430000]: ready in branch'
+  parked throw-family "state: done · source: status-log · ready in branch" 'done [at=1793430000]: ready in branch'
+  parked visit-adapter "state: unknown · source: none · no current-state source available" \
+    'captain-held [at=1793430000] [key=adapter-call]: tracked by visit-adapter-call'
+  parked just-finished "state: done · source: run-step · checks-passed"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" baseline-witness --mode no-mistakes --yolo off 2>&1)
+  assert_not_contains "$out" "caps concurrent workers" "eight parked records with nothing working refused a spawn"
+
+  # The same eight lanes, now all genuinely working.
+  rm -f "$home/state/stub-crew-state"/* "$home/state"/*.status
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" baseline-witness --mode no-mistakes --yolo off 2>&1)
+  status=$?
+  [ "$status" -eq 1 ] || fail "eight working lanes under a cap of eight exited $status, not 1: $out"
+  assert_contains "$out" "caps concurrent workers at 8 and 8 ordinary task(s) are doing work" "the full-cap refusal lost its count"
+  assert_contains "$out" "upstream-1: counted - working" "the refusal did not show which lanes it counted"
+  assert_contains "$out" "live-workers --explain" "the refusal did not name how to inspect the count"
+  [ ! -f "$home/state/baseline-witness.meta" ] || fail "a refused spawn published a record"
+  pass "the away spend cap admits a spawn over eight parked records and still refuses eight working lanes, naming its count"
+}
+
 test_away_spend_cap_is_rechecked_under_the_task_set_lock
 test_quiet_record_never_caps_a_present_captains_spawn
+test_away_spend_cap_counts_only_lanes_doing_work
+test_away_landing_and_cap_are_off_without_the_switch

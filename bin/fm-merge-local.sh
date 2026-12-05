@@ -9,7 +9,8 @@
 # locally instead of via a GitHub PR). It is the one sanctioned exception to hard
 # rule #1 "never run state-changing git in projects/", and it is narrow: it only
 # runs for mode=local-only tasks, only after the captain approves (or yolo=on
-# auto-approves), and only as a clean fast-forward. A diverged branch needs a
+# auto-approves; while away, per the away gate below), and only as a clean
+# fast-forward. A diverged branch needs a
 # rebase and a new task/approval record under bin/fm-dod-lib.sh's head-latching
 # contract before landing. See AGENTS.md prime directives,
 # project management, and task lifecycle.
@@ -21,20 +22,38 @@
 # A per-checkout lock in the project's Git directory serializes different
 # tasks across the checks, checkout update, ref transaction, and rollback.
 # tests/fm-merge-local.test.sh covers pinned-head landing and race refusals.
-# Usage: fm-merge-local.sh <task-id>
+# Usage: fm-merge-local.sh <task-id> [--attended-override]
+#   --attended-override: only in a home with config/away-landing-capacity
+#   (docs/configuration.md, off by default); without it the option is an
+#   invalid request. Pass it only for an explicit captain instruction naming
+#   this landing. While away it lets main land a task whose recorded merge
+#   posture is not yolo=on; the supervision branch is refused it, because it
+#   cannot hear the captain. It skips no other check.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+# Opt-in away landing (config/away-landing-capacity, docs/configuration.md):
+# without the file the away gate, the --attended-override option, and the
+# relocation of this action to the supervision branch do not exist.
+AWAY_LANDING=false
+[ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/away-landing-capacity" ] || AWAY_LANDING=true
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
-if [ "$#" -ne 1 ] || ! fm_pr_task_id_valid "$1"; then
+ATTENDED_OVERRIDE=false
+if [ "$AWAY_LANDING" = true ] && [ "$#" -eq 2 ] && [ "$2" = --attended-override ]; then
+  ATTENDED_OVERRIDE=true
+elif [ "$#" -ne 1 ]; then
+  echo "error: invalid local merge request" >&2
+  exit 2
+fi
+if ! fm_pr_task_id_valid "$1"; then
   echo "error: invalid local merge request" >&2
   exit 2
 fi
@@ -48,16 +67,55 @@ META="$STATE/$ID.meta"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 "$FM_ROOT/bin/fm-guard.sh" || true
-# Role partition: landing local-only work is MAIN-owned; the Pi supervision
-# branch reports readiness and never lands (contract: bin/fm-lease-lib.sh;
-# no-op in homes without a branch actor). This action is deliberately NOT
-# relocated under the away-posture record: unlike the PR merge it has no
-# record-side grant gate of its own, so a parked main keeps it held for the
-# captain's return. This precedes reading the task record, because the wrong
-# actor is refused for its role whatever it says.
+# Role partition: landing local-only work is MAIN-owned; attended, the Pi
+# supervision branch reports readiness and never lands (contract:
+# bin/fm-lease-lib.sh; no-op in homes without a branch actor). In a home with
+# config/away-landing-capacity, while the away-posture record exists main is
+# parked and this action relocates to the branch, held by the away gate below -
+# the same gate main meets in that posture. Without the file the branch is
+# refused in both postures. This precedes reading the task record, because the
+# wrong actor is refused for its role whatever it says.
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
-fm_lease_forbid_branch "local-only landing (fm-merge-local)"
+if [ "$AWAY_LANDING" = true ]; then
+  fm_lease_forbid_branch "local-only landing (fm-merge-local)" --away-relocated
+  # shellcheck source=bin/fm-afk-contract.sh
+  . "$SCRIPT_DIR/fm-afk-contract.sh"
+else
+  fm_lease_forbid_branch "local-only landing (fm-merge-local)"
+fi
+
+# Away gate (only with config/away-landing-capacity): the away posture never approves less than the standing authority
+# the captain already granted, and never more. While an away record exists (a
+# quiet-mode record is a present captain, so its landings stay attended:
+# bin/fm-afk-contract.sh mode) a task whose recorded merge posture is yolo=on -
+# firstmate's standing authority to land green, in-scope work - lands for
+# either actor. Any other task lands only for main with --attended-override,
+# passed for an explicit captain instruction naming this landing, as
+# bin/fm-pr-merge.sh's attended override; with no such word it waits for the
+# return. The supervision branch is refused the override in every posture,
+# because it cannot hear the captain. An unreadable record refuses rather than
+# being skipped. Checked under the task and project locks while holding the
+# away record's own lock (bin/fm-afk-contract.sh CROSS-SUBSYSTEM LOCK) through
+# the fast-forward, so a record archived while this landing waited restores
+# the attended role partition for the branch, and none is archived mid-landing.
+merge_local_require_away_standing_authority() {
+  fm_lease_forbid_branch "local-only landing (fm-merge-local)" --away-relocated
+  if [ "$ATTENDED_OVERRIDE" = true ] && [ "$(fm_lease_actor)" = branch ]; then
+    echo "error: local merge refused - --attended-override carries an explicit captain instruction, which the supervision branch cannot hear; nothing was landed" >&2
+    exit 1
+  fi
+  [ -f "$STATE/.afk-contract" ] || return 0
+  if ! FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1; then
+    echo "error: local merge refused - the away-posture record could not be read; nothing was landed" >&2
+    exit 1
+  fi
+  fm_afk_contract_away_present "$STATE" || return 0
+  [ "$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2-)" = on ] && return 0
+  [ "$ATTENDED_OVERRIDE" = true ] && return 0
+  echo "error: local merge refused while away - task $ID's recorded merge posture is not yolo=on, so its landing waits for the captain's word; pass --attended-override only for an explicit captain instruction naming this landing; nothing was landed" >&2
+  exit 1
+}
 
 [ -f "$META" ] || { echo "error: no meta for task $ID at $META" >&2; exit 1; }
 if ! fm_backlog_meta_spawn_gen_optional "$META" "$STATE"; then
@@ -74,6 +132,7 @@ MERGE_CONTROL_LOCK=
 MERGE_META_LOCK=
 MERGE_PROJECT_LOCK=
 merge_control_cleanup() {
+  [ "$AWAY_LANDING" != true ] || fm_afk_contract_lock_release || true
   [ -z "$MERGE_PROJECT_LOCK" ] || fm_lock_release "$MERGE_PROJECT_LOCK" || true
   [ -z "$MERGE_META_LOCK" ] || fm_lock_release "$MERGE_META_LOCK" || true
   [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
@@ -135,6 +194,13 @@ project_git_dir=$(git -C "$PROJ" rev-parse --absolute-git-dir) || {
 }
 MERGE_PROJECT_LOCK="$project_git_dir/fm-local-landing.lock"
 fm_lock_acquire_wait "$MERGE_PROJECT_LOCK"
+if [ "$AWAY_LANDING" = true ]; then
+  fm_afk_contract_lock_hold "$STATE" || {
+    echo "error: local merge refused - the away-posture record could not be locked for the landing; nothing was landed" >&2
+    exit 1
+  }
+  merge_local_require_away_standing_authority
+fi
 local_head_matches || { echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2; exit 1; }
 
 DEFAULT=$(default_branch) || { echo "error: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master" >&2; exit 1; }
@@ -195,6 +261,7 @@ if [ "$merge_status" -ne 0 ]; then
     exit 1
   }
 fi
+[ "$AWAY_LANDING" != true ] || fm_afk_contract_lock_release || true
 fm_lock_release "$MERGE_META_LOCK" || true
 MERGE_META_LOCK=
 fm_lock_release "$MERGE_CONTROL_LOCK" || true

@@ -2024,7 +2024,7 @@ const prelude = process.env.DRIVER_PRELUDE;
 await eval(`(async () => { ${prelude}; globalThis.__t = { fire, dispatch, settle, sentToMain, mainEntries, outcomeScript, defaultSessionCtx, home, realRoot, bus, approvedProject }; })()`);
 const { fire, dispatch, settle, sentToMain, mainEntries, outcomeScript, defaultSessionCtx, home, realRoot, bus, approvedProject } = globalThis.__t;
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const contract = (args) => {
   const result = spawnSync("bash", [`${realRoot}/bin/fm-afk-contract.sh`, ...args], {
@@ -2241,6 +2241,8 @@ const readback = contract(["readback"]);
 if (!readback.endsWith("    merge task-d when green, then cut the prerelease\n    \n")) throw new Error(`the read-back lost the captain's words or their trailing blank line: ${JSON.stringify(readback)}`);
 if (!awayPrompt.includes("act on them by your own judgment")) throw new Error(`the away tail lost the words-execution rule: ${awayPrompt}`);
 if (awayPrompt.includes("does not execute them")) throw new Error(`the away tail still calls the words inert: ${awayPrompt}`);
+if (!awayPrompt.includes("and refuses a red one or --allow-red; bin/fm-spawn.sh dispatches") || !awayPrompt.includes("bin/fm-merge-local.sh still refuses you. Never by analogy")) throw new Error(`without config/away-landing-capacity the away tail must keep its switch-off merge wording: ${awayPrompt}`);
+if (awayPrompt.includes("away-landing-capacity") || awayPrompt.includes("keeps covering a yolo=on task")) throw new Error(`without config/away-landing-capacity the away tail carried the opt-in wording: ${awayPrompt}`);
 if (!awayPrompt.endsWith(`The record, verbatim:\n${readback}`)) throw new Error(`the tail does not end with the record's read-back verbatim, trailing whitespace included: ${JSON.stringify(awayPrompt)}`);
 const snapshot = readFileSync(`${home}/state/.branch-eligible-rows`, "utf8").trim().split("\n").join(",");
 if (snapshot !== "1,2,3") throw new Error(`the away wake claimed rows ${snapshot}, not every row`);
@@ -2250,6 +2252,54 @@ finishPrompt();
 await awayOffer.settlement;
 globalThis.__fmOnBranchPrompt = undefined;
 const seq2 = JSON.parse(outcomeScript(["list", "--recent", "1"])).seq;
+
+// Toggling config/away-landing-capacity mid-session changes neither the branch
+// prompt nor the tail: the value captured when the branch was built serves both,
+// so they never disagree; the toggle takes effect at the next branch build.
+writeFileSync(`${home}/config/away-landing-capacity`, "");
+const toggledPromptCount = (globalThis.__fmPrompts ?? []).length;
+const toggledOffer = { ...awayOffer, message: "signal: away wake after toggle", accepted: false, settlement: Promise.resolve() };
+toggledOffer.accept = (settlement = Promise.resolve()) => { toggledOffer.accepted = true; toggledOffer.settlement = settlement; };
+globalThis.__fmOnBranchPrompt = () => new Promise((resolve) => { finishPrompt = resolve; });
+bus.emit("fm-branch-supervision:dispatch", toggledOffer);
+if (!toggledOffer.accepted) throw new Error("the wake after the flag toggle was refused");
+await settle(() => (globalThis.__fmPrompts ?? []).length === toggledPromptCount + 1, "wake after flag toggle");
+if (globalThis.__fmSessions.length !== 1) throw new Error("the flag toggle rebuilt the branch session mid-session");
+const toggledPrompt = globalThis.__fmPrompts[toggledPromptCount];
+if (toggledPrompt.includes("away-landing-capacity") || toggledPrompt.includes("keeps covering a yolo=on task")) {
+  throw new Error(`enabling the flag mid-session changed the tail while the prompt kept its build-time value: ${toggledPrompt}`);
+}
+await report.execute("toggle-routine", { task: "branch-driver", verdict: "routine", summary: "worker healthy" }, undefined, undefined, {});
+finishPrompt();
+await toggledOffer.settlement;
+globalThis.__fmOnBranchPrompt = undefined;
+
+// The next branch build reads the flag that is now present, so the rebuilt
+// branch's prompt and its away tail both carry the opt-in wording.
+await fire("thinking_level_select", { level: "high", previousLevel: "medium" });
+await settle(() => globalThis.__fmSessions[0].disposed, "branch release for the flag-on rebuild");
+const rebuiltPromptCount = (globalThis.__fmPrompts ?? []).length;
+const rebuiltOffer = { ...awayOffer, message: "signal: away wake after rebuild", accepted: false, settlement: Promise.resolve() };
+rebuiltOffer.accept = (settlement = Promise.resolve()) => { rebuiltOffer.accepted = true; rebuiltOffer.settlement = settlement; };
+globalThis.__fmOnBranchPrompt = () => new Promise((resolve) => { finishPrompt = resolve; });
+bus.emit("fm-branch-supervision:dispatch", rebuiltOffer);
+if (!rebuiltOffer.accepted) throw new Error("the wake after the flag-on rebuild was refused");
+await settle(() => (globalThis.__fmPrompts ?? []).length === rebuiltPromptCount + 1, "wake after flag-on rebuild");
+if (globalThis.__fmSessions.length !== 2) throw new Error("the effort change did not rebuild the branch");
+const rebuiltPrompt = globalThis.__fmPrompts[rebuiltPromptCount];
+if (!rebuiltPrompt.includes("keeps covering a yolo=on task")) {
+  throw new Error(`a branch built with the flag present did not carry the opt-in tail: ${rebuiltPrompt}`);
+}
+const rebuiltSystemPrompt = (globalThis.__fmLoaders ?? []).at(-1)?.options?.systemPrompt ?? "";
+if (!rebuiltSystemPrompt.includes("config/away-landing-capacity")) {
+  throw new Error("a branch built with the flag present did not carry the opt-in prompt wording");
+}
+const rebuiltReport = globalThis.__fmSessions[1].options.customTools.find((tool) => tool.name === "fm_branch_report");
+await rebuiltReport.execute("rebuilt-routine", { task: "branch-driver", verdict: "routine", summary: "worker healthy" }, undefined, undefined, {});
+finishPrompt();
+await rebuiltOffer.settlement;
+globalThis.__fmOnBranchPrompt = undefined;
+rmSync(`${home}/config/away-landing-capacity`, { force: true });
 
 // 4. No processing turn under the record: not at report time, not at a run
 // boundary, not at session start. The visible entry still persists.
