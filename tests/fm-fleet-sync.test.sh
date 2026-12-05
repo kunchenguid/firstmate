@@ -20,13 +20,14 @@
 #
 # It also pins the orphaned .git/packed-refs.lock recovery in the fetch step
 # (fetch_with_packed_refs_lock_guard, backed by bin/fm-lock-lib.sh's shared
-# staleness proof): a lock that outlasts the retries is kept, named, and the sync
-# fails loudly without ever running lsof (fleet-sync has no process set to scope
-# a holder check to, and a whole-system lsof can hang unkillably on a dead
-# network volume); a transient lock that self-clears is retried (with a
-# "recovered:" summary on stdout so a session-start refresh, which discards
-# stderr, still surfaces it); and any non-packed-refs.lock fetch failure keeps
-# today's behavior with no retry.
+# staleness proof): a lock no live git process holds is retried then removed and
+# the clone syncs (with a "recovered:" summary on stdout so a session-start
+# refresh, which discards stderr, still surfaces it); a lock a live git process
+# holds open is never removed and the sync fails loudly; a live git process
+# merely holding the clone worktree dir as its cwd also blocks removal (the
+# clone-dir liveness check); a
+# transient lock that self-clears is retried without a force-remove; and any
+# non-packed-refs.lock fetch failure keeps today's behavior with no retry.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -164,12 +165,41 @@ build_packed_prunable() {
 
 plant_packed_refs_lock() { : > "$1/.git/packed-refs.lock"; }
 
-# lsof shim that records every call: fleet-sync must never run lsof at all.
-lsof_records_calls() {
-  cat > "$1/lsof" <<SH
+# ps shim: this user's process table (the `-o pid=,command=` read the lock
+# proof uses) shows a login shell plus, with "git", one live `git fetch` (pid
+# 4242); every other ps call goes to the real ps. Pins the candidate set so the
+# host's own git processes never leak into a case.
+ps_user_table() {  # <fakebin> [git]
+  local git_line=''
+  [ "${2:-}" = git ] && git_line='4242 git fetch origin --prune --quiet'
+  cat > "$1/ps" <<SH
 #!/usr/bin/env bash
-printf '%s\\n' "\$*" >> "$1/lsof-calls"
-exit 0
+case " \$* " in
+  *" -o pid=,command= "*) printf '%s\\n' "1111 -bash" ${git_line:+"'$git_line'"}; exit 0 ;;
+esac
+exec $(command -v ps) "\$@"
+SH
+  chmod +x "$1/ps"
+}
+
+# lsof shim. Real lsof cannot look up a named file under -b (lsof(8): "-b ...
+# cannot locate named files"; lsof 4.91 on macOS fails with a status error and
+# exit 1 even while the file is held open), so the shim fails the same way. A
+# per-pid listing shows pid 4242 holding $FLEET_TEST_HELD (on fd
+# $FLEET_TEST_HELD_FD, default 5) or, with nothing held, only a cwd elsewhere.
+lsof_git_holds() {  # <fakebin>
+  cat > "$1/lsof" <<'SH'
+#!/usr/bin/env bash
+skip=; has_b=; has_name=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in -p|-d) skip=1 ;; -b) has_b=1 ;; --|-*) ;; *) has_name=1 ;; esac
+done
+if [ -n "$has_b" ] && [ -n "$has_name" ]; then
+  echo "lsof: status error on ${!#}: Resource temporarily unavailable" >&2
+  exit 1
+fi
+printf 'p4242\nf%s\nn%s\n' "${FLEET_TEST_HELD_FD:-5}" "${FLEET_TEST_HELD:-/elsewhere}"
 SH
   chmod +x "$1/lsof"
 }
@@ -512,30 +542,91 @@ test_bootstrap_relays_recovered_and_stuck() {
 
 # --- packed-refs.lock guard tests -------------------------------------------
 
-test_orphaned_packed_refs_lock_is_kept_without_lsof() {
-  local home fakebin clone out err before
+test_orphaned_stale_packed_refs_lock_recovers() {
+  local home fakebin clone out err
   home=$(new_home)
-  fakebin="$home/fb-lockkept"; rm -rf "$fakebin"; mkdir -p "$fakebin"
-  clone=$(build_packed_prunable "$home" lockkept)
+  fakebin="$home/fb-lockstale"; rm -rf "$fakebin"; mkdir -p "$fakebin"
+  clone=$(build_packed_prunable "$home" lockstale)
   plant_packed_refs_lock "$clone"
-  touch -t 200001010000 "$clone/.git/packed-refs.lock"
-  lsof_records_calls "$fakebin"
-  before=$(head_sha "$clone")
-  out="$home/out-lockkept"; err="$home/err-lockkept"
+  ps_user_table "$fakebin"            # the fetch that left the lock is dead: no git process
+  lsof_git_holds "$fakebin"
+  out="$home/out-lockstale"; err="$home/err-lockstale"
 
   set +e
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=2 \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
-    run_sync_guarded "$home" "$fakebin" "$out" "$err" lockkept
+  FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=0 \
+    run_sync_guarded "$home" "$fakebin" "$out" "$err" lockstale
   set -e
 
-  assert_grep "/.git/packed-refs.lock that persisted across 2 retries and cannot be proven stale" "$err" \
-    "kept lock: guard did not name the lock it left in place"
-  assert_contains "$(cat "$out")" "lockkept: skipped: fetch failed" "kept lock: fleet-sync did not skip"
-  assert_present "$clone/.git/packed-refs.lock" "kept lock: an old orphaned lock was removed without a holder proof"
-  assert_absent "$fakebin/lsof-calls" "kept lock: fleet-sync ran lsof"
-  [ "$(head_sha "$clone")" = "$before" ] || fail "kept lock: clone was advanced despite the refusal"
-  pass "an old packed-refs.lock that outlasts the retries is kept and named, and lsof never runs"
+  assert_grep "removed provably-stale packed-refs lock" "$err" \
+    "stale lock: guard did not force-remove the provably-stale lock"
+  assert_grep "fetch succeeded after stale packed-refs lock cleanup" "$err" \
+    "stale lock: fetch did not succeed after cleanup"
+  assert_contains "$(cat "$out")" "lockstale: synced" "stale lock: clone did not sync after recovery"
+  assert_grep "recovered: removed a stale packed-refs lock" "$out" \
+    "stale lock: recovery summary not emitted on stdout (bootstrap relays stdout, discards stderr)"
+  assert_absent "$clone/.git/packed-refs.lock" "stale lock: lock should be gone after removal"
+  [ "$(git -C "$clone" rev-parse HEAD)" = "$(git -C "$clone" rev-parse origin/main)" ] \
+    || fail "stale lock: clone HEAD not at origin/main after recovery"
+  pass "orphaned provably-stale packed-refs.lock is cleared and the clone syncs"
+}
+
+test_live_packed_refs_lock_is_never_removed() {
+  local home fakebin clone out err before
+  home=$(new_home)
+  fakebin="$home/fb-locklive"; rm -rf "$fakebin"; mkdir -p "$fakebin"
+  clone=$(build_packed_prunable "$home" locklive)
+  plant_packed_refs_lock "$clone"
+  ps_user_table "$fakebin" git        # a live git process holds the lock open
+  lsof_git_holds "$fakebin"
+  before=$(head_sha "$clone")
+  out="$home/out-locklive"; err="$home/err-locklive"
+
+  set +e
+  FLEET_TEST_HELD="$(cd "$clone/.git" && pwd -P)/packed-refs.lock" \
+  FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=2 \
+  FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
+  FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=0 \
+    run_sync_guarded "$home" "$fakebin" "$out" "$err" locklive
+  set -e
+
+  assert_grep "is not provably stale" "$err" "live lock: guard did not explain the refusal"
+  assert_no_grep "removed provably-stale packed-refs lock" "$err" \
+    "live lock: guard force-removed a live lock"
+  assert_contains "$(cat "$out")" "locklive: skipped: fetch failed" "live lock: fleet-sync did not skip"
+  assert_present "$clone/.git/packed-refs.lock" "live lock: lock must never be removed"
+  [ "$(head_sha "$clone")" = "$before" ] || fail "live lock: clone was advanced despite the refusal"
+  pass "a live packed-refs.lock is never removed and the sync fails loudly"
+}
+
+test_live_git_cwd_in_clone_dir_blocks_removal() {
+  local home fakebin clone out err before
+  home=$(new_home)
+  fakebin="$home/fb-lockcwd"; rm -rf "$fakebin"; mkdir -p "$fakebin"
+  clone=$(build_packed_prunable "$home" lockcwd)
+  plant_packed_refs_lock "$clone"
+  # Nobody holds the lock file, but a live process holds the clone worktree as its
+  # cwd - the narrow race where git closed packed-refs.lock but has not yet exited.
+  ps_user_table "$fakebin" git
+  lsof_git_holds "$fakebin"
+  before=$(head_sha "$clone")
+  out="$home/out-lockcwd"; err="$home/err-lockcwd"
+
+  set +e
+  FLEET_TEST_HELD="$(cd "$clone" && pwd -P)" FLEET_TEST_HELD_FD=cwd \
+  FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=2 \
+  FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
+  FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=0 \
+    run_sync_guarded "$home" "$fakebin" "$out" "$err" lockcwd
+  set -e
+
+  assert_grep "is not provably stale" "$err" "clone-cwd holder: guard did not refuse"
+  assert_no_grep "removed provably-stale packed-refs lock" "$err" \
+    "clone-cwd holder: guard removed a lock while a live process held the clone dir"
+  assert_present "$clone/.git/packed-refs.lock" "clone-cwd holder: lock must not be removed"
+  [ "$(head_sha "$clone")" = "$before" ] || fail "clone-cwd holder: clone was advanced despite the refusal"
+  pass "a live process holding the clone worktree dir blocks lock removal (clone-dir liveness)"
 }
 
 test_transient_packed_refs_lock_self_clears() {
@@ -687,7 +778,9 @@ test_single_project_by_projects_relative_name_ignores_cwd_shadow
 test_single_project_unresolvable_name_still_skips
 test_whole_fleet_form
 test_bootstrap_relays_recovered_and_stuck
-test_orphaned_packed_refs_lock_is_kept_without_lsof
+test_orphaned_stale_packed_refs_lock_recovers
+test_live_packed_refs_lock_is_never_removed
+test_live_git_cwd_in_clone_dir_blocks_removal
 test_transient_packed_refs_lock_self_clears
 test_non_signature_fetch_failure_is_not_retried
 test_non_clone_dir_never_syncs_the_enclosing_repo

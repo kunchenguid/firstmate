@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # Shared "is this git lock file provably abandoned?" decision procedure.
 #
-# ONE owner for the staleness proof fm-teardown.sh relies on for a worktree
-# index.lock: a lock is provably stale iff ALL of the following hold -
+# ONE owner for the staleness proof that fm-teardown.sh (a worktree index.lock)
+# and fm-fleet-sync.sh (a clone's .git/packed-refs.lock) both rely on: a lock is
+# provably stale iff ALL of the following hold -
 #   1. the lock file still exists;
-#   2. none of the caller's known processes (FM_LOCK_HOLDER_PIDS) holds the lock
-#      file open, and none holds the companion directory (the worktree) open as
-#      cwd or an fd - a live git process keeps its own lock open for the whole
-#      operation. No whole-system lsof is ever run, so a caller with no known
-#      process set can never prove a lock stale;
+#   2. no candidate process holds the lock file open, and none holds a companion
+#      directory (the worktree, or the clone) open as cwd or an fd. A git lock's
+#      holder is a git process, which keeps its own lock open for the whole
+#      operation, so the candidates are this user's live git processes plus any
+#      the caller names (FM_LOCK_HOLDER_PIDS), chosen from ps alone; only their
+#      open files are read, never the whole system's;
 #   3. its mtime age is at least a caller-supplied threshold - a freshly created
 #      lock might belong to a process lsof has not yet reflected.
-# ANY uncertainty - no process set, lsof missing, an lsof error or timeout, an
-# unreadable mtime - returns non-zero (NOT stale): fail safe, never remove a lock
+# ANY uncertainty - an unreadable process table, lsof missing, an lsof error or
+# timeout, an unreadable mtime - returns non-zero (NOT stale): fail safe, never remove a lock
 # that cannot be proven dead.
 # Diagnostics print to stderr prefixed by ${FM_LOCK_LOG_PREFIX:-fm-lock} so each
 # caller's output stays recognizable.
@@ -34,22 +36,34 @@ fm_lock_path_mtime() {
   fi
 }
 
-# fm_lock_has_live_holder <lock> <dir>: 0 if a live process holds $lock open or
-# holds the companion $dir open (as cwd or an fd), OR if the answer is uncertain;
-# 1 only when the holder is provably absent. Only the processes named in
-# FM_LOCK_HOLDER_PIDS (comma-separated) are inspected, never the whole system:
-# their open files are listed (lsof -b -w -a -p, under an 8s bound, so a stalled
-# network volume can never hang the check) and compared with the canonical lock
-# and dir paths. An unset or empty process set cannot account for the holder, so
-# it is uncertain too, as is a missing lsof, an lsof error or timeout, or an
-# empty answer while a named process is still alive.
+# fm_lock_git_pids: this user's live git processes (command git or git-*), one
+# pid per line, read from the process table alone under a 5s bound. Fails when
+# the table cannot be read.
+fm_lock_git_pids() {
+  local table
+  table=$(fm_run_timed 5 ps -U "$(id -un)" -o pid=,command= 2>/dev/null </dev/null) || return 1
+  [ -n "$table" ] || return 1
+  printf '%s\n' "$table" | awk '$1 ~ /^[0-9]+$/ { n = split($2, part, "/"); if (part[n] ~ /^git(-|$)/) print $1 }'
+}
+
+# fm_lock_has_live_holder <lock> <dir>: 0 if a candidate process holds $lock
+# open or holds the companion $dir open (as cwd or an fd), OR if the answer is
+# uncertain; 1 only when no candidate holds either. Candidates are this user's
+# live git processes plus FM_LOCK_HOLDER_PIDS (comma-separated, optional); with
+# none there is no git holder. Their open files are listed (lsof -b -w -a -p,
+# under an 8s bound, so a stalled network volume can never hang the check) and
+# compared with the canonical lock and dir paths. An unreadable process table, a
+# missing lsof, an lsof error or timeout, or an empty answer while a candidate is
+# still alive is uncertain.
 fm_lock_has_live_holder() {
-  local lock=$1 dir=$2 pids=${FM_LOCK_HOLDER_PIDS:-} canon_lock='' canon_dir='' out rc alive line
-  pids=${pids%,}
-  if [ -z "$pids" ]; then
-    fm_lock_log "cannot prove git lock $lock has no live holder: no known process set accounts for it and no whole-system lsof is ever run; leaving it in place"
+  local lock=$1 dir=$2 git_pids pids canon_lock='' canon_dir='' out rc alive line
+  if ! git_pids=$(fm_lock_git_pids); then
+    fm_lock_log "cannot read the process table to check git lock $lock; leaving it in place"
     return 0
   fi
+  pids=$(printf '%s\n%s\n' "${FM_LOCK_HOLDER_PIDS:-}" "$git_pids" | tr ',' '\n' | grep -E '^[0-9]+$' | tr '\n' ',')
+  pids=${pids%,}
+  [ -n "$pids" ] || return 1
   command -v lsof >/dev/null 2>&1 || return 0
   if [ -n "$lock" ]; then
     canon_lock=$(cd "$(dirname "$lock")" 2>/dev/null && pwd -P) || return 0

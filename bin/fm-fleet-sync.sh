@@ -24,7 +24,7 @@
 # worktree, so it cannot discard unlanded work; set FM_FLEET_PRUNE=0 to disable it.
 # When the fetch fails on an orphaned .git/packed-refs.lock (left by a ref rewrite
 # killed mid-write - e.g. a timed-out bootstrap sync or a teardown process kill),
-# it is retried with a bounded wait and otherwise left in place; see
+# it is retried with a bounded wait and removed only when provably stale; see
 # fetch_with_packed_refs_lock_guard and the FM_FLEET_SYNC_PACKED_REFS_LOCK_* knobs.
 # Usage: fm-fleet-sync.sh [<project-dir-or-name>]
 # The single-project form accepts either a path (absolute, or relative to the
@@ -40,9 +40,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
+# shellcheck source=bin/fm-lock-lib.sh
+. "$SCRIPT_DIR/fm-lock-lib.sh"
 # Inert unless FM_TIMING_LOG names a file; only the deferred network stage sets it.
 # shellcheck source=bin/fm-timing-lib.sh
 . "$SCRIPT_DIR/fm-timing-lib.sh"
+FM_LOCK_LOG_PREFIX=fleet-sync
 "$FM_ROOT/bin/fm-guard.sh" || true
 
 # Bounded recovery for an orphaned .git/packed-refs.lock. A git ref rewrite
@@ -50,10 +53,12 @@ PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 # renaming it - e.g. bootstrap's fleet-sync timeout kill, or teardown's process
 # kills - leaves a lock that makes the next sync's fetch fail with Git's
 # "Unable to create '...packed-refs.lock': File exists". These knobs bound the
-# patience-only recovery; see fetch_with_packed_refs_lock_guard.
+# patience-then-provably-stale-clear recovery; see fetch_with_packed_refs_lock_guard.
 FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=${FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES:-3}
 FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=${FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS:-1}
+FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=${FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS:-30}
 case "$FLEET_SYNC_PACKED_REFS_LOCK_RETRIES" in ''|*[!0-9]*) FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=3 ;; esac
+case "$FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS" in ''|*[!0-9]*) FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=30 ;; esac
 if ! [[ "$FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
   echo "fleet-sync: invalid packed-refs lock retry wait '$FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS'; using 1s" >&2
   FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=1
@@ -157,14 +162,14 @@ packed_refs_lock_path() {
 # packed-refs.lock left by a killed ref rewrite. Sets FETCH_OUTPUT to the git
 # command's combined output and returns its exit status. On the packed-refs.lock
 # signature ONLY: retry up to FLEET_SYNC_PACKED_REFS_LOCK_RETRIES times (a
-# transient lock self-clears as the owning process exits). A lock that outlasts
-# the retries is left in place and named: fleet-sync knows no process set that
-# could account for its holder, and no whole-system lsof is ever run to find one
-# (an unresponsive network volume stalls lsof unkillably), so it is never proven
-# stale. Any other failure keeps today's behavior. Every wait and retry prints to
-# stderr, and a successful recovery also prints one "$label: recovered: ..."
-# summary to stdout so a session-start refresh (which discards fleet-sync stderr)
-# still surfaces it.
+# transient lock self-clears as the owning process exits), then - only if the lock
+# is provably stale per fm-lock-lib.sh (still present, mtime age past the
+# threshold, and no live git process of this user holds the lock or the clone
+# worktree $PROJ open; no whole-system lsof is ever run) - remove it
+# and retry once more. A live lock, an unprovable one, or any other failure keeps
+# today's behavior. Every wait, retry, and removal prints to stderr, and a
+# successful recovery also prints one "$label: recovered: ..." summary to stdout so
+# a session-start refresh (which discards fleet-sync stderr) still surfaces it.
 fetch_with_packed_refs_lock_guard() {
   local rc attempt=0 lock lock_desc
   FETCH_OUTPUT=$(git -C "$PROJ" fetch origin --prune --quiet 2>&1); rc=$?
@@ -188,9 +193,28 @@ fetch_with_packed_refs_lock_guard() {
     is_packed_refs_lock_error "$FETCH_OUTPUT" || return "$rc"
   done
 
+  # Retries exhausted and still the lock signature. Clear ONLY if provably stale.
+  # The companion liveness dir is $PROJ (the clone worktree): a live `git -C "$PROJ"`
+  # keeps its cwd there even in the narrow window after it closes packed-refs.lock
+  # and before it exits, so checking $PROJ still catches a holder the lock-file
+  # check alone would miss.
   lock=$(packed_refs_lock_path) || lock=""
   if [ -n "$lock" ] && [ -e "$lock" ]; then
-    echo "$label: fetch blocked by packed-refs lock $lock that persisted across ${FLEET_SYNC_PACKED_REFS_LOCK_RETRIES} retries and cannot be proven stale (no known process set accounts for its holder); leaving it in place" >&2
+    if fm_lock_is_provably_stale "$lock" "$PROJ" "$FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS"; then
+      if ! rm -f "$lock"; then
+        echo "$label: failed to remove provably-stale packed-refs lock $lock; leaving it in place" >&2
+        return "$rc"
+      fi
+      echo "$label: removed provably-stale packed-refs lock $lock (age >= ${FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS}s, no live holder) and retrying fetch" >&2
+      FETCH_OUTPUT=$(git -C "$PROJ" fetch origin --prune --quiet 2>&1); rc=$?
+      if [ "$rc" -eq 0 ]; then
+        echo "$label: fetch succeeded after stale packed-refs lock cleanup" >&2
+        echo "$label: recovered: removed a stale packed-refs lock (no live holder)"
+        return 0
+      fi
+      return "$rc"
+    fi
+    echo "$label: fetch blocked by packed-refs lock $lock that persisted across ${FLEET_SYNC_PACKED_REFS_LOCK_RETRIES} retries and is not provably stale (may belong to a live process); leaving it in place" >&2
     return "$rc"
   fi
   echo "$label: fetch packed-refs lock signature persisted across ${FLEET_SYNC_PACKED_REFS_LOCK_RETRIES} retries even after the lock file disappeared" >&2

@@ -3015,7 +3015,6 @@ test_stale_index_lock_cleared_and_teardown_succeeds() {
 
   add_lock_aware_treehouse "$case_dir"
   add_lsof_no_holder "$case_dir"
-  add_fake_ps_candidate "$case_dir"
 
   lock=$(git_index_lock_path "$case_dir/wt")
   mkdir -p "$(dirname "$lock")"
@@ -3035,25 +3034,77 @@ test_stale_index_lock_cleared_and_teardown_succeeds() {
   pass "provably-stale worktree index.lock (old, no live holder) is cleared and teardown succeeds"
 }
 
-# With no candidate process at all (no pane leader, nothing naming the
-# worktree), nothing read can account for who holds an old index.lock - an
-# operator's `git commit` from a shell in the worktree would be invisible - so
-# the lock is kept, named, and teardown refuses with the work in place.
-test_stale_index_lock_without_candidates_is_kept() {
-  local case_dir rc lock
-  case_dir=$(make_case stale-lock-no-candidates)
+# fakebin/ps stub for the lock proof's own read of this user's processes
+# (`ps -U <user> -o pid=,command=`): a login shell plus, optionally, one git
+# process "5151 <command>". Every other ps call goes to the real ps, so the
+# task's own candidate table is still read for real.
+add_fake_ps_user_processes() {  # <case-dir> [git-command]
+  local git_line=''
+  [ -z "${2:-}" ] || git_line="5151 $2"
+  cat > "$1/fakebin/ps" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" -o pid=,command= "*) printf '%s\\n' "1111 -bash" ${git_line:+"'$git_line'"}; exit 0 ;;
+esac
+exec "$REAL_PS_FOR_TEST" "\$@"
+SH
+  chmod +x "$1/fakebin/ps"
+}
+
+make_stale_index_lock_case() {  # <case-name>; prints the case dir
+  local case_dir lock
+  case_dir=$(make_case "$1")
   write_meta "$case_dir" no-mistakes ship
   wt_commit "$case_dir" "shippable work"
   git -C "$case_dir/wt" push -q origin fm/task-x1
   git -C "$case_dir/project" fetch -q origin
-
   add_lock_aware_treehouse "$case_dir"
-  add_lsof_no_holder "$case_dir"
-
   lock=$(git_index_lock_path "$case_dir/wt")
   mkdir -p "$(dirname "$lock")"
   : > "$lock"
   touch -t 200001010000 "$lock"
+  printf '%s\n' "$case_dir"
+}
+
+# After the pane closes and the crew is reaped, the task has no candidate process
+# left. A git lock's holder is a git process, so with no live git process an old
+# index.lock is provably orphaned and is recovered - without any lsof at all:
+# every lsof here hangs, and teardown still completes promptly.
+test_stale_index_lock_without_candidates_is_recovered() {
+  local case_dir rc lock start
+  case_dir=$(make_stale_index_lock_case stale-lock-no-candidates)
+  lock=$(git_index_lock_path "$case_dir/wt")
+  add_fake_ps_user_processes "$case_dir"
+  add_lsof_hangs_unless_narrowed "$case_dir"
+
+  start=$SECONDS
+  set +e
+  FM_FAKE_LSOF_ALWAYS_HANG=1 FM_LSOF_TIMEOUT_SECS=2 \
+  FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  [ $((SECONDS - start)) -lt 30 ] || fail "stale-lock-no-candidates: teardown was not prompt"
+  expect_code 0 "$rc" "stale-lock-no-candidates: teardown should recover the orphaned lock: $(cat "$case_dir/stderr")"
+  assert_grep "removed provably-stale git lock $lock" "$case_dir/stderr" \
+    "stale-lock-no-candidates: teardown did not clear the orphaned lock"
+  assert_absent "$lock" "stale-lock-no-candidates: orphaned lock file was kept"
+  pass "an orphaned index.lock with no task process and no live git process is recovered without lsof"
+}
+
+# A git process outside the task tree (an operator's `git commit` from a shell in
+# the worktree) holds the old index.lock open: it is a candidate because it is a
+# git process, its open files show the lock, and the lock and work stay.
+test_unrelated_git_process_holding_index_lock_keeps_it() {
+  local case_dir rc lock canon_lock
+  case_dir=$(make_stale_index_lock_case stale-lock-git-holder)
+  lock=$(git_index_lock_path "$case_dir/wt")
+  canon_lock="$(cd "$(dirname "$lock")" && pwd -P)/$(basename "$lock")"
+  add_fake_ps_user_processes "$case_dir" "git commit -m wip"
+  write_lsof_stub "$case_dir" 'case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -p "*5151*) printf "p5151\nf4\nn%s\n" "'"$canon_lock"'"; exit 0 ;; esac
+exit 1'
 
   set +e
   FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
@@ -3061,15 +3112,43 @@ test_stale_index_lock_without_candidates_is_kept() {
   rc=$?
   set -e
 
-  [ "$rc" -ne 0 ] || fail "stale-lock-no-candidates: teardown succeeded without accounting for the lock holder"
-  assert_grep "cannot prove git lock $lock has no live holder" "$case_dir/stderr" \
-    "stale-lock-no-candidates: teardown did not name the lock it could not account for"
+  [ "$rc" -ne 0 ] || fail "stale-lock-git-holder: teardown succeeded while a git process held the lock"
+  assert_grep "not provably stale" "$case_dir/stderr" \
+    "stale-lock-git-holder: teardown did not explain keeping the lock"
   assert_not_contains "$(cat "$case_dir/stderr")" "removed provably-stale git lock" \
-    "stale-lock-no-candidates: teardown removed a lock on age alone"
-  [ -e "$lock" ] || fail "stale-lock-no-candidates: lock file was removed"
-  [ -d "$case_dir/wt" ] || fail "stale-lock-no-candidates: worktree was removed"
-  [ -f "$case_dir/state/task-x1.meta" ] || fail "stale-lock-no-candidates: task metadata was removed"
-  pass "an old index.lock with no candidate process to account for it is kept and teardown refuses"
+    "stale-lock-git-holder: teardown removed a lock a live git process held"
+  [ -e "$lock" ] || fail "stale-lock-git-holder: held lock file was removed"
+  [ -d "$case_dir/wt" ] || fail "stale-lock-git-holder: worktree was removed"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "stale-lock-git-holder: task metadata was removed"
+  pass "an old index.lock held open by a live git process outside the task is kept and teardown refuses"
+}
+
+# A live git process whose open files cannot be read in time (a stalled network
+# volume) is not proven to be no holder: the lock and work stay, promptly.
+test_git_process_read_timeout_keeps_index_lock() {
+  local case_dir rc lock start
+  case_dir=$(make_stale_index_lock_case stale-lock-git-timeout)
+  lock=$(git_index_lock_path "$case_dir/wt")
+  add_fake_ps_user_processes "$case_dir" "git status"
+  add_lsof_hangs_unless_narrowed "$case_dir"
+
+  start=$SECONDS
+  set +e
+  FM_FAKE_LSOF_ALWAYS_HANG=1 FM_LSOF_TIMEOUT_SECS=1 \
+  FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  [ $((SECONDS - start)) -lt 30 ] || fail "stale-lock-git-timeout: the git process read was not bounded"
+  [ "$rc" -ne 0 ] || fail "stale-lock-git-timeout: teardown succeeded after the holder read timed out"
+  assert_grep "lsof check failed for git lock $lock" "$case_dir/stderr" \
+    "stale-lock-git-timeout: teardown did not report the timed-out holder read"
+  assert_not_contains "$(cat "$case_dir/stderr")" "removed provably-stale git lock" \
+    "stale-lock-git-timeout: teardown removed a lock it could not check"
+  [ -e "$lock" ] || fail "stale-lock-git-timeout: lock file was removed"
+  [ -d "$case_dir/wt" ] || fail "stale-lock-git-timeout: worktree was removed"
+  pass "a timed-out read of a live git process keeps the index.lock and the work in place"
 }
 
 test_live_index_lock_is_never_removed_and_teardown_refuses() {
@@ -3330,7 +3409,6 @@ test_stale_index_lock_cleanup_rechecks_dirty_worktree() {
 
   add_lock_aware_treehouse "$case_dir"
   add_lsof_no_holder "$case_dir"
-  add_fake_ps_candidate "$case_dir"
   add_git_status_lock_failure "$case_dir"
 
   lock=$(git_index_lock_path "$case_dir/wt")
@@ -3367,7 +3445,6 @@ test_non_linked_index_lock_path_is_checked_from_worktree() {
 
   add_lock_aware_treehouse "$case_dir"
   add_lsof_no_holder "$case_dir"
-  add_fake_ps_candidate "$case_dir"
 
   lock=$(git_index_lock_path "$case_dir/wt")
   mkdir -p "$(dirname "$lock")"
@@ -3404,7 +3481,6 @@ test_index_lock_mtime_read_failure_refuses() {
 
   add_lock_aware_treehouse "$case_dir"
   add_lsof_no_holder "$case_dir"
-  add_fake_ps_candidate "$case_dir"
   add_stat_error "$case_dir"
 
   lock=$(git_index_lock_path "$case_dir/wt")
@@ -7201,7 +7277,9 @@ test_legacy_record_never_accepts_a_corrupt_spawn_gen
 test_stale_index_lock_cleared_and_teardown_succeeds
 test_live_index_lock_is_never_removed_and_teardown_refuses
 test_lsof_error_never_clears_index_lock
-test_stale_index_lock_without_candidates_is_kept
+test_stale_index_lock_without_candidates_is_recovered
+test_unrelated_git_process_holding_index_lock_keeps_it
+test_git_process_read_timeout_keeps_index_lock
 test_teardown_completes_while_a_network_volume_hangs_lsof
 test_hung_candidate_cwd_read_keeps_work_in_place
 test_stale_lock_proof_never_runs_a_whole_system_lsof

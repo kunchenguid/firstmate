@@ -260,7 +260,7 @@
 #      and the return tried once more ONLY when the lock is provably stale per
 #      task_lock_is_provably_stale, which runs bin/fm-lock-lib.sh's
 #      fm_lock_is_provably_stale with the holder check narrowed to this task's own
-#      candidate processes, passing the worktree dir as the companion directory and
+#      candidate processes and this user's live git processes, passing the worktree dir as the companion directory and
 #      FM_STALE_WORKTREE_LOCK_AGE_SECS (default 30s) as the age threshold. That shared
 #      proof owns the exact lsof-holder, mtime-age, and fail-safe rules. A lock in a
 #      child lane's worktree or home is never provably stale here: this task's
@@ -2521,10 +2521,10 @@ task_candidate_pids_from_table() {
 }
 
 # task_lock_is_provably_stale <lock> <dir> <min_age_secs>: fm_lock_is_provably_stale
-# with the holder check narrowed to this task's candidate processes, so no
-# whole-system lsof ever runs. An unreadable process table is not proven stale,
-# and neither is a lock when the task has no candidate process, or a lock outside
-# this task's own worktree or home (a child lane's copy): nothing read can prove
+# with the holder check narrowed to this task's candidate processes plus this
+# user's live git processes, so no whole-system lsof ever runs. An unreadable
+# process table is not proven stale, and neither is a lock outside this task's
+# own worktree or home (a child lane's copy): this task's processes cannot prove
 # who holds it.
 task_lock_is_provably_stale() {
   local lock=$1 dir=$2 min_age=$3 candidates canon
