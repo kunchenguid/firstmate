@@ -3975,8 +3975,10 @@ The smoke test uses detached processes to check that a worker with the same stee
 It runs the relaunch cases on Linux and macOS and leaves the ordinary backend smoke checks enabled on Windows.
 On GitHub-hosted Linux, it runs the smoke test and hc lab as the CI user in a private PID namespace with a fresh procfs and a private `XDG_RUNTIME_DIR` so the core and terminal holders share the same process inventory as the relaunch check.
 
-On 2026-12-05, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the relaunch probe on Linux aarch64 with Python 3.14.10 and a simulated process table.
-The test covers live and finished terminals, an unreadable user manager and its direct PAM helper under cgroup v1 and v2, and processes that still block relaunch.
+On 2026-12-05, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the relaunch probe on Linux aarch64 with Python 3.14.10.
+For both live and finished terminals, it simulated unreadable manager and PAM helper processes and checked that an unidentified process in the same scope still blocked relaunch.
+The test used simulated process, cgroup v1 and v2, and `systemctl` responses.
+The December 1 real-core smoke predates this systemd exception.
 
 ```text
 ok - hc: relaunch skips a verified user manager and its PAM helper and blocks possible workers

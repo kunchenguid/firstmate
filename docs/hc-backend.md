@@ -110,7 +110,8 @@ An input, capture, or close that carries the task label refuses a terminal whose
 
 Stop the previous worker before running `bin/fm-control.sh <task-id> relaunch --note '<progress>'`.
 Both that command and `bin/fm-spawn.sh <task-id> --relaunch` require Python 3 on Linux or macOS.
-They connect to the recorded core without starting it and check the terminal's task and home labels and the local process table before sending any input.
+Before sending input, both commands check the terminal's task and home labels and the local process table.
+The check connects to the recorded core without starting it.
 The separate `exit` verb requires a recovery-grade classifier, so it refuses on hc.
 
 A live terminal can be reused only when it holds a proven idle shell already in the recorded worktree.
@@ -119,14 +120,22 @@ For a pooled Treehouse worktree, replacement requires proof that the task still 
 A retry can reuse an idle replacement terminal left by an earlier attempt.
 Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
 
-A surviving process blocks relaunch if it belongs to the old terminal's OS session, names the task's exact steering inbox, or carries both the recorded core socket and terminal address.
+Any process in the old terminal's OS session outside a verified idle shell and its terminal parent chain blocks relaunch.
+Other processes also block relaunch if they name the task's exact steering inbox or carry both the recorded core socket and terminal address.
 Another home's worker can share the task ID without matching that identity.
 An unavailable core, a missing terminal record, or mismatched labels also block relaunch.
-An unreadable process owned by the current user blocks relaunch because a worker can detach from its terminal.
-On Linux, relaunch can proceed past the unreadable systemd user manager registered by the system service manager and its direct PAM helper when their process identities, parentage, and exact manager control group place them outside the terminal and core.
+
+On Linux, the process check can tolerate permission errors for the same user's systemd manager and its direct PAM helper.
+The manager must be a direct child of PID 1 and match the `MainPID` that `systemctl --system` reports for `user@<uid>.service`.
+The manager must belong to the exact control group `/user.slice/user-<uid>.slice/user@<uid>.service/init.scope` in cgroup v2 or the cgroup v1 `name=systemd` hierarchy.
+The helper must be named `(sd-pam)`, share its parent's session and exact scope, and still carry the kernel flag for a fork that never called `exec`.
+The exception applies to live and finished terminals.
+The terminal session and the core process remain outside the exception.
+An unreadable process owned by the current user still blocks relaunch if Firstmate cannot prove this exception, because a worker can detach from its terminal.
+
 Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
 If submission cannot be confirmed, inspect the terminal named in the error before retrying.
-See the [real-core smoke results](verification/runtime-backends.md#relaunch) for coverage of refusal, idle-shell reuse, and replacement of finished terminals.
+See the [relaunch verification record](verification/runtime-backends.md#relaunch) for the real-core smoke and simulated systemd coverage.
 
 ## Limits
 
