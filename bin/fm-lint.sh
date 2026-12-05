@@ -1099,9 +1099,6 @@ else
 
   if [ "$full_lint" -eq 1 ]; then
     ROOTS=(bin/*.sh bin/backends/*.sh tests/*.sh)
-    if [ "${FM_LINT_CONSUMERS_ONLY:-0}" = 1 ]; then
-      printf 'fm-lint.sh: full canonical lint (%s roots)\n' "${#ROOTS[@]}" >&2
-    fi
   elif [ "$consumer_lint" -eq 0 ]; then
     CHANGED_MODE=1
     fm_lint_collect_changed_roots "$merge_base"

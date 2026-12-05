@@ -1316,8 +1316,9 @@ test_consumer_lint_keeps_full_lint_elsewhere() {
   fm_lint_consumer_fixture "$tmp"
   listed=$(fm_lint_consumer_list "$tmp" 1 --changed)
   [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] || fail "--changed was narrowed: $listed"
-  listed=$(env CI=true FM_LINT_CONSUMERS_ONLY=1 "$tmp/bin/fm-lint.sh" --list-files 2>/dev/null)
+  listed=$(env CI=true FM_LINT_CONSUMERS_ONLY=1 "$tmp/bin/fm-lint.sh" --list-files 2>"$tmp/err")
   [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] || fail "a CI run was narrowed: $listed"
+  [ ! -s "$tmp/err" ] || fail "the setting added CI diagnostics: $(cat "$tmp/err")"
   printf '# definition change\n' >> "$tmp/bin/fm-lint.sh"
   listed=$(fm_lint_consumer_list "$tmp" 1)
   [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] || fail "a lint definition change was narrowed: $listed"
