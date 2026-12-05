@@ -26,8 +26,9 @@
 # recorded before captain-hold classes existed shows [unclassed]. A hold past
 # the aged threshold (FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS) is still counted: the
 # header says how many and the oldest hold date, and each named one says its
-# own. When a secondmate is registered, its holds are not counted here and the
-# line says so rather than staying silent, for example
+# own. When a secondmate is registered, or the registry is unreadable or cut
+# off by its read limit, its holds are not counted here and the line says so
+# rather than staying silent, for example
 #   Waiting on you: 0 (secondmate holds not counted)
 # When the holds cannot be read the line says so instead of printing a false
 # zero:
