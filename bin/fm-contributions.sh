@@ -154,7 +154,9 @@
 # interval (opt-in; off unless FM_CONTRIBUTIONS_RERAISE_INTERVAL or
 # config/contribution-reraise-interval is set; 0 or off disables), even if an
 # earlier signal was acknowledged; ack restarts the snooze until the next
-# interval from the acknowledgement.
+# interval from the acknowledgement. Disabling the interval (0 or off) also
+# withdraws a reminder that is already pending, so a contribution with no
+# pending reminder stops needing triage.
 # Review-thread and pull-request reminders keep separate snoozes, and a poll
 # emits each one that is due, so a due review-thread reminder never holds back
 # the pull-request reminder.
@@ -865,6 +867,8 @@ poll() {
              then true else false end) as $unanswered_cond
           | ($old.unanswered // null) as $old_un
           | (([$old_un.acked, $old_un.raised] | map(select(. != null)) | max // null)) as $last_contact
+          # A disabled interval withdraws an already pending PR reminder on the next
+          # poll, exactly as unset thread tracking withdraws its thread reminders.
           # The PR-level interval is independent of the thread reply age, so a
           # thread-tracked source still gets its own PR-level reminder.
           | (if $reraise_interval > 0 and $unanswered_cond then
@@ -887,7 +891,7 @@ poll() {
                 | map(select(
                     if .type != "unanswered" then true
                     elif .source == $old.url then
-                      $unanswered_cond and ($pr_unanswered_due | not)
+                      $reraise_interval > 0 and $unanswered_cond and ($pr_unanswered_due | not)
                     else
                       (.thread as $k | ($live | index($k)) != null and ($due_keys | index($k)) == null)
                     end)))

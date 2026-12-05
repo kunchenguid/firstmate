@@ -643,9 +643,34 @@ test_review_bot_pr_reminder_keeps_review_bot_flag() {
   pass 'a PR reminder for a review bot keeps review_bot:true'
 }
 
+test_disabling_interval_withdraws_pending_pr_reminder() {
+  local home out
+  home=$(new_home withdraw-pending-pr-reminder)
+  jq -n '[{id:301,user:{login:"maintainer"},author_association:"OWNER",
+    body:"Please rebase this",html_url:"https://github.com/o/r/pull/8#issuecomment-301",
+    created_at:"2026-09-16T08:00:00Z",updated_at:"2026-09-16T08:00:00Z"}]' > "$home/forge/comments.json"
+  out=$(with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T08:01:00Z "$ROOT/bin/fm-contributions.sh" poll) \
+    || fail 'initial poll failed'
+  ack_pending "$home"
+  # The interval elapses, so a PR-level reminder is pending.
+  with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T12:05:00Z "$ROOT/bin/fm-contributions.sh" poll >/dev/null \
+    || fail 'reminder poll failed'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" pending \
+    | jq -e 'any(.[]; .token | startswith("unanswered:pr:301:"))' >/dev/null \
+    || fail 'no PR reminder was pending to withdraw'
+  # Turning the interval off withdraws that reminder on the next poll instead of
+  # leaving it pending forever while the comment stays unanswered.
+  with_home "$home" env FM_CONTRIBUTIONS_NOW=2026-09-16T12:10:00Z FM_CONTRIBUTIONS_RERAISE_INTERVAL=off \
+    "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'poll with the interval off failed'
+  out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" pending) || fail 'pending failed'
+  [ -z "$(printf '%s' "$out" | jq -c '.[]')" ] \
+    || fail "disabling the interval left a reminder pending: $out"
+  pass 'disabling the re-raise interval withdraws an already pending PR reminder'
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   failures=0
-  for test_name in test_reraise_after_ack test_clear_on_our_reply test_clear_on_no_action_verdict test_no_reraise_when_we_spoke_last test_clear_on_our_push test_ack_restarts_snooze test_reraise_is_opt_in test_reraise_interval_configurable test_reminder_waits_full_interval_not_every_poll test_push_does_not_clear_subsequent_comment test_ack_matches_exact_thread_key test_excluded_bot_does_not_cause_unanswered_wake test_push_after_comment_clears_via_forge_commit_time test_ack_of_source_comment_records_ack test_old_pr_reminder_ack_does_not_snooze_newer_comment test_thread_reminders_do_not_delay_pr_reminder test_due_thread_reminder_does_not_suppress_pr_reminder test_tracked_review_pr_reminder_uses_own_interval test_review_bot_pr_reminder_keeps_review_bot_flag; do
+  for test_name in test_disabling_interval_withdraws_pending_pr_reminder test_reraise_after_ack test_clear_on_our_reply test_clear_on_no_action_verdict test_no_reraise_when_we_spoke_last test_clear_on_our_push test_ack_restarts_snooze test_reraise_is_opt_in test_reraise_interval_configurable test_reminder_waits_full_interval_not_every_poll test_push_does_not_clear_subsequent_comment test_ack_matches_exact_thread_key test_excluded_bot_does_not_cause_unanswered_wake test_push_after_comment_clears_via_forge_commit_time test_ack_of_source_comment_records_ack test_old_pr_reminder_ack_does_not_snooze_newer_comment test_thread_reminders_do_not_delay_pr_reminder test_due_thread_reminder_does_not_suppress_pr_reminder test_tracked_review_pr_reminder_uses_own_interval test_review_bot_pr_reminder_keeps_review_bot_flag; do
     ( "$test_name" ) || failures=$((failures + 1))
   done
   [ "$failures" -eq 0 ] || exit 1
