@@ -209,15 +209,20 @@ test_agy_busy_signatures_are_harness_scoped() {
 }
 
 test_agy_classify_reports_unknown_when_the_marker_scrolls_out() {
-  local statedir busy idle
+  local statedir busy partial idle typed rule
   statedir="$TMP_ROOT/classify"; mkdir -p "$statedir"
+  rule='──────────────────────────────────────────────────────────────────────────────'
   busy=$(fm_busy_classify tmux fake:win agy agy-case-1 "$statedir" 'turn running
-esc to cancel                                                           Gemini 3.8 Flash · low')
+… esc to cancel      auto · Gemini 4 Neon · xhigh')
   [ "$busy" = "busy agy-regex" ] || fail "a busy tail must classify busy agy-regex, got '$busy'"
-  idle=$(fm_busy_classify tmux fake:win agy agy-case-2 "$statedir" 'reply landed
+  partial=$(fm_busy_classify tmux fake:win agy agy-case-2 "$statedir" 'reply landed
 ? for shortcuts                                                         Gemini 3.8 Flash · low')
-  [ "$idle" = "unknown agy-regex" ] || fail "a scrolled-out marker must classify unknown, got '$idle'"
-  pass "fm-busy-lib: agy classifies busy on its marker and unknown without it"
+  [ "$partial" = "unknown agy-regex" ] || fail "a partial/scrolled tail must classify unknown, got '$partial'"
+  idle=$(fm_busy_classify tmux fake:win agy agy-case-3 "$statedir" "$(printf 'reply landed\n%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")")
+  [ "$idle" = "idle agy-regex" ] || fail "a full empty idle agy pane must classify idle agy-regex, got '$idle'"
+  typed=$(fm_busy_classify tmux fake:win agy agy-case-4 "$statedir" "$(printf 'reply landed\n%s\n> draft text\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")")
+  [ "$typed" = "unknown agy-regex" ] || fail "an agy composer holding text must classify unknown agy-regex, got '$typed'"
+  pass "fm-busy-lib: agy classifies busy, positive idle, and unknown on partial or text-bearing tails"
 }
 
 test_agy_tmux_names_the_native_binary_an_agent() {
