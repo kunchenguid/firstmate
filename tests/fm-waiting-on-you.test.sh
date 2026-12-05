@@ -132,6 +132,20 @@ test_a_registered_secondmate_says_its_holds_are_not_counted() {
   pass "a registered secondmate makes the line say its holds are not counted"
 }
 
+# A registry cut off by its read limit before any entry appears yields no
+# records, yet the secondmates behind it are unknown: the line must not read
+# as a complete zero.
+test_a_truncated_registry_says_holds_are_not_counted() {
+  local home out
+  home=$(make_primary_home truncated-registry)
+  printf '%s\n' "- mate-one - sample mate (home: $TMP_ROOT/mate-one-home; scope: sample work; projects: sample; added 2026-10-01)" \
+    > "$home/data/secondmates.md"
+  out=$(FM_SNAPSHOT_REGISTRY_BYTES=16 run_line "$home") || fail "the line failed with a truncated registry"
+  assert_equals "$out" "Waiting on you: 0 (secondmate holds not counted)" \
+    "a registry truncated before any entry left the zero looking complete"
+  pass "a truncated registry makes the line say secondmate holds are not counted"
+}
+
 test_an_unreadable_backlog_never_reads_as_zero() {
   local home out
   home=$(make_primary_home unreadable)
@@ -345,6 +359,7 @@ fm_test_run \
   test_many_holds_name_three_and_count_the_rest \
   test_an_aged_hold_still_counts_and_is_marked \
   test_a_registered_secondmate_says_its_holds_are_not_counted \
+  test_a_truncated_registry_says_holds_are_not_counted \
   test_an_unreadable_backlog_never_reads_as_zero \
   test_a_missing_or_dangling_backlog_never_reads_as_zero \
   test_a_non_markdown_backend_never_prints_a_zero \

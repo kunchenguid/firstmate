@@ -127,7 +127,8 @@
 # drops off for having waited long - as
 # {count,aged,calls:[{id,title,class,aged,since}],secondmates_uncounted}, where
 # since is an aged hold's YYYY-MM-DD hold date and secondmates_uncounted says a
-# secondmate is registered (or the registry is unreadable) whose holds are not
+# secondmate is registered (or the registry is unreadable or cut off by its read
+# limit) whose holds are not
 # counted. It reads only the backlog and the local registry table, so a
 # per-turn reader (bin/fm-waiting-on-you.sh) stays cheap. Only the markdown
 # backlog is read: when the home's tasks-axi backend is another one (Beads, for
@@ -2049,7 +2050,7 @@ if [ "$OUTPUT_MODE" = captain-calls ]; then
      | {id, title, class:(.hold_class // null), aged:$aged,
         since:(if $aged then ((.hold_set // .since // "")[:10] | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))) // null else null end)}]
     | {count:length, aged:(map(select(.aged)) | length), calls:.,
-       secondmates_uncounted:($registry.present and ($registry.available != true or ($registry.records | length) > 0))}' \
+       secondmates_uncounted:($registry.present and ($registry.available != true or $registry.complete != true or ($registry.records | length) > 0))}' \
     || { echo "fm-fleet-snapshot: captain-call projection failed" >&2; exit 1; }
   exit 0
 fi
