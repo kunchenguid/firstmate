@@ -486,6 +486,22 @@
 #   The selector is not inherited into secondmate homes. This is not a
 #   filesystem sandbox; project and harness sandbox
 #   settings still own access to personal credential files.
+# Worker browser relay:
+#   Every ship and scout launch, fresh or relaunched, exports PI_BROWSER_RELAY=0,
+#   omp's kill switch for its relay into the operator's signed-in Chrome; the
+#   variable overrides omp's browser.relay setting, so an operator who enabled
+#   the relay for their own sessions does not hand it to unattended workers.
+#   The export precedes the agent in the launch command, so it reaches every
+#   pane backend, template, raw, and compound raw launch commands, the
+#   launch-env-allowlist cleared environment, and any omp process the worker
+#   itself starts, whatever its own harness. T3 Code carries the same value in
+#   the per-directory harness environment, and a T3 Codex ship or scout whose
+#   project trust cannot be confirmed is refused, because Codex would ignore
+#   that environment. The primary session and secondmates are not launched
+#   with it; every other launch kind is, so a relaunch record naming an
+#   unexpected kind is denied too. A raw launch command that sets or clears the
+#   variable itself (env -i, env -u, unset) is the operator's explicit choice
+#   and runs as written. Firstmate provides no setting to change it.
 # Codex permission mode: docs/configuration.md owns config/codex-permission-mode.
 #
 # Claude permission mode (config/claude-permission-mode):
@@ -5546,7 +5562,15 @@ EOF
       "$SCRIPT_DIR/fm-t3code-codex-env.sh" check "$PROJ_ABS" || exit 1
     fi
     if [ "$HARNESS" = codex ] && ! fm_backend_t3code_codex_trusted "$PROJ_ABS" "$KIND"; then
-      echo "warning: could not confirm that ${CODEX_HOME:-$HOME/.codex}/config.toml trusts $PROJ_ABS; Codex ignores an untrusted project's .codex/config.toml, so this T3 Codex thread would run without FM_TASK_ID, FM_TASK_INBOX, GOTMPDIR, and the core.hooksPath push guard Firstmate writes there; trust the project in the Codex configuration T3 uses ([projects.\"<main checkout>\"] trust_level = \"trusted\", see docs/t3code-backend.md#setup)" >&2
+      if [ "$KIND" = secondmate ]; then
+        echo "warning: could not confirm that ${CODEX_HOME:-$HOME/.codex}/config.toml trusts $PROJ_ABS; Codex ignores an untrusted project's .codex/config.toml, so this T3 Codex thread would run without FM_TASK_ID, FM_TASK_INBOX, GOTMPDIR, and the core.hooksPath push guard Firstmate writes there; trust the project in the Codex configuration T3 uses ([projects.\"<main checkout>\"] trust_level = \"trusted\", see docs/t3code-backend.md#setup)" >&2
+      else
+        # That file is the only channel for a worker's browser relay denial
+        # (header "Worker browser relay"), so a ship or scout it may not reach
+        # is refused rather than started with the operator's relay in reach.
+        echo "error: could not confirm that ${CODEX_HOME:-$HOME/.codex}/config.toml trusts $PROJ_ABS; Codex ignores an untrusted project's .codex/config.toml, so this T3 Codex $KIND would run without the PI_BROWSER_RELAY=0 browser relay denial, FM_TASK_ID, FM_TASK_INBOX, GOTMPDIR, and the core.hooksPath push guard Firstmate writes there; refusing to start it; trust the project in the Codex configuration T3 uses ([projects.\"<main checkout>\"] trust_level = \"trusted\", see docs/t3code-backend.md#setup), and set CODEX_HOME for the spawn when that configuration is not ${CODEX_HOME:-$HOME/.codex}" >&2
+        exit 1
+      fi
     fi
     if [ "$HARNESS" = claude ] && [ "$KIND" != secondmate ] && git -C "$PROJ_ABS" ls-files --error-unmatch CLAUDE.local.md >/dev/null 2>&1; then
       echo "error: $PROJ_ABS tracks CLAUDE.local.md, which backend=t3code writes as the Claude task-worker channel statement; refusing to overwrite project instructions" >&2
@@ -7993,6 +8017,13 @@ fi
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
+# Ship and scout workers never inherit the operator's browser relay (header
+# "Worker browser relay"); an export statement, like the two above, survives a
+# compound raw launch and the launch-env-allowlist `env -i` wrapper. Only a
+# secondmate is exempt, so no other kind a relaunch record names slips past it.
+if [ "$KIND" != secondmate ]; then
+  LAUNCH="export PI_BROWSER_RELAY=0; $LAUNCH"
+fi
 # When the live-harness gate has exported DISABLE_AUTOUPDATER into this spawn's
 # own environment, carry it into the launch command text so Claude Code's
 # auto-updater cannot rewrite the shared binary during a live run. Embedding the
@@ -8047,7 +8078,7 @@ if [ "$BACKEND" = t3code ]; then
     T3CODE_ENV+=("LAVISH_AXI_HOST=$LAVISH_AXI_HOST")
   fi
   if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
-    T3CODE_ENV+=("FM_TASK_ID=$ID" "FM_HOME=$FM_HOME")
+    T3CODE_ENV+=("FM_TASK_ID=$ID" "FM_HOME=$FM_HOME" PI_BROWSER_RELAY=0)
   fi
   if [ -n "$SPAWN_TRACEPARENT" ] && spawn_record_traceparent; then
     T3CODE_ENV+=("TRACEPARENT=$SPAWN_TRACEPARENT")

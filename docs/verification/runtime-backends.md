@@ -3688,6 +3688,32 @@ Two `bin/fm-send.sh fm-<id>` steers, one before and one after the relaunch, were
 Retirement removes the remote home, and with it the route state that holds the busy records omp arms, so the host-local teardown skips retiring those records once that state directory is gone.
 `tests/fm-remote-secondmate-omp.test.sh` is the portable regression for the remote gates and retirement; repeat the commands above after an omp or Herdr upgrade to refresh this record.
 
+## Worker browser relay denial
+
+Verified on 2026-11-30 with omp 19.4.0 on tmux 3.8, macOS 27.2.1 arm64.
+[Configuration](../configuration.md#worker-browser-relay) owns the contract: ship and scout launches carry `PI_BROWSER_RELAY=0`, and omp reads that value before its `browser.relay` setting.
+
+The live guard starts a private tmux server under `env -i` with an isolated HOME whose omp settings turn `browser.relay` on, and the server environment carries `PI_BROWSER_RELAY=1`.
+The real `bin/fm-spawn.sh` then starts a ship and a scout there with the real omp binary, and the guard reads the environment of each started omp process.
+No model credentials exist in that HOME, and omp reports that no model is selected, so the brief never reaches a model and no tool call runs.
+
+```sh
+FM_SPAWN_BROWSER_RELAY_LIVE=1 bin/fm-test-run.sh tests/fm-spawn-browser-relay-live-e2e.test.sh
+```
+
+Observed output:
+
+```text
+# ship worker: omp omp/19.4.0 started by bin/fm-spawn.sh on tmux 3.8 has PI_BROWSER_RELAY=0
+# scout worker: omp omp/19.4.0 started by bin/fm-spawn.sh on tmux 3.8 has PI_BROWSER_RELAY=0
+# operator control: omp started directly in the same server has PI_BROWSER_RELAY=1
+ok - real ship and scout omp workers start with the browser relay denied while the operator's own omp keeps it
+```
+
+The same guard run against the tree before this denial reported the ship worker with `PI_BROWSER_RELAY=1`.
+`tests/fm-spawn-browser-relay.test.sh` is the portable regression for allowlisted launches, relaunch, compound raw launches, and secondmates, and `tests/fm-backend-t3code.test.sh` covers the T3 Code environment.
+Repeat the guard after an omp or tmux upgrade to refresh this record.
+
 ## Busy inbox escalation
 
 Verified at `2026-10-03T19:20:07Z` on commit `23b0232908a5adc7fbf7339ef48c34a091a7a799` with Claude Code `2.1.288 (Claude Code)` on Herdr `0.9.1`, protocol `22`, in a named isolated lab session through `bin/fm-herdr-lab.sh`.
