@@ -24,7 +24,8 @@ The failure repeated across harnesses and homes, and the workaround (remember to
 - **Per-backend capability**: which named keys a runtime backend can deliver, and whether it has a recovery-grade agent-state classifier able to prove an agent stopped.
   These are the backend's answers in the capability table that `fm_backend_capability` in `bin/fm-backend.sh` owns.
 
-The [endpoint-absence proof](#reclaiming-a-task-whose-endpoint-is-gone) below is the only function here that runs backend reads; sourcing the file is still free.
+The stop-proof readers run backend reads; sourcing the file is still free.
+`fm_control_agent_stop_proof` in [`bin/fm-control-lib.sh`](../bin/fm-control-lib.sh) owns the stopped-agent verdict shared by `exit` and [review parking](configuration.md#park-on-review), using the [endpoint-absence proof](#reclaiming-a-task-whose-endpoint-is-gone) below when needed.
 
 A recorded `harness=` is not always an exact adapter name: a task launched from a raw command records that command's basename instead.
 `fm_control_harness_family` is the one place that prefix rule is stated, and an unrecognized value resolves to no adapter rather than being guessed into one.

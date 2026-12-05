@@ -717,52 +717,44 @@ retire_busy_incarnation() {
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
-  local state cmd hazard verdict composer_state cancel absence interrupt_result=not-needed dialog
+  local state cmd hazard verdict composer_state cancel proof proof_rest interrupt_result=not-needed dialog
   require_state_verified_backend exit
   fm_control_backend_exit_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, whose T3 Orchestrator V2 tools have no session stop, so 'exit' cannot stop its agent; 'interrupt' ends the running turn and teardown archives the thread"
-  state=$(agent_state)
-  case "$state" in
+  # `missing` on its own is not a finding about the endpoint: it conflates
+  # "destroyed" with "unreachable from this seat", so the shared stop proof
+  # routes it through the control plane's one absence proof - the same one the
+  # relaunch gate uses - and reports what that proof actually established.
+  proof=$(fm_control_agent_stop_proof "$BACKEND" "$T" "$META")
+  proof_rest=${proof#*$'\t'}
+  state=${proof_rest%%$'\t'*}
+  case "${proof%%$'\t'*}" in
     dead)
+      # No agent in the endpoint. When only an absence recheck found the
+      # endpoint there after all - a herdr pane whose session server was merely
+      # stopped is the common case - nothing is gone either, so this is the
+      # ordinary already-stopped outcome.
       printf 'already-stopped'
       return 0
       ;;
-    alive) ;;
+    gone)
+      # Proven gone, so the agent that lived in it went with it: exit's
+      # postcondition already holds and there is nothing to send. Its own
+      # outcome rather than `already-stopped`, because the endpoint this verb
+      # normally preserves did not survive. The worktree and every uncommitted
+      # change are untouched, and `relaunch` re-creates the endpoint from here.
+      printf 'endpoint-gone'
+      return 0
+      ;;
+    alive)
+      # Alive outright, or back with its endpoint: interrupt if busy, then the
+      # harness's exit command.
+      ;;
+    unproven)
+      die "task $ID's endpoint $T reads '$state', but ${proof_rest#*$'\t'}; exit will not claim an agent stopped at an address it cannot trust, nor send lifecycle input to one"
+      ;;
     *)
-      fm_control_absence_recheck_applies "$BACKEND" "$state" \
-        || die "task $ID's endpoint reads '$state' rather than a positively classified state; refusing to send a lifecycle command into an unattributed endpoint"
-      # `missing` on its own is not a finding about the endpoint: it conflates
-      # "destroyed" with "unreachable from this seat". Route it through the
-      # control plane's one absence proof - the same one the relaunch gate uses
-      # - and report what that proof actually established, never more.
-      absence=$(fm_control_endpoint_absence_verdict "$BACKEND" "$T" "$META")
-      case "${absence%%$'\t'*}" in
-        gone)
-          # Proven gone, so the agent that lived in it went with it: exit's
-          # postcondition already holds and there is nothing to send. Its own
-          # outcome rather than `already-stopped`, because the endpoint this
-          # verb normally preserves did not survive. The worktree and every
-          # uncommitted change are untouched, and `relaunch` re-creates the
-          # endpoint from here.
-          printf 'endpoint-gone'
-          return 0
-          ;;
-        dead)
-          # The endpoint was only unreachable and is there after all, holding
-          # no agent - a herdr pane whose session server was merely stopped is
-          # the common case. Nothing is gone, so this is the ordinary
-          # already-stopped outcome.
-          printf 'already-stopped'
-          return 0
-          ;;
-        alive)
-          # The agent came back with its endpoint. Fall through to the ordinary
-          # alive path: interrupt if busy, then the harness's exit command.
-          ;;
-        *)
-          die "task $ID's endpoint $T reads '$state', but ${absence#*$'\t'}; exit will not claim an agent stopped at an address it cannot trust, nor send lifecycle input to one"
-          ;;
-      esac
+      die "task $ID's endpoint reads '$state' rather than a positively classified state; refusing to send a lifecycle command into an unattributed endpoint"
       ;;
   esac
   # A busy agent is interrupted first before the exit command is submitted.
