@@ -228,7 +228,7 @@ pass "a hung lsof is bounded and reads as an unresolvable socket owner"
 # no holder" (live), never as a provably abandoned lock.
 : > "$HUNG/lock"
 lock_start=$SECONDS
-PATH="$HUNG:$PATH" FM_LSOF_TIMEOUT_SECS=1 bash -c '. "$1/bin/fm-lock-lib.sh"; fm_lock_has_live_holder "$2" ""' _ "$ROOT" "$HUNG/lock" 2>/dev/null
+PATH="$HUNG:$PATH" FM_LSOF_TIMEOUT_SECS=1 FM_LOCK_HOLDER_PIDS=$$ bash -c '. "$1/bin/fm-lock-lib.sh"; fm_lock_has_live_holder "$2" ""' _ "$ROOT" "$HUNG/lock" 2>/dev/null
 lock_rc=$?
 expect_code 0 "$lock_rc" "a timed-out lsof must read as a live lock holder"
 [ $((SECONDS - lock_start)) -lt 30 ] || fail "the lock holder check was not bounded"

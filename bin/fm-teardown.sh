@@ -2523,8 +2523,9 @@ task_candidate_pids_from_table() {
 # task_lock_is_provably_stale <lock> <dir> <min_age_secs>: fm_lock_is_provably_stale
 # with the holder check narrowed to this task's candidate processes, so no
 # whole-system lsof ever runs. An unreadable process table is not proven stale,
-# and neither is a lock outside this task's own worktree or home (a child lane's
-# copy): this task's processes cannot prove who holds it.
+# and neither is a lock when the task has no candidate process, or a lock outside
+# this task's own worktree or home (a child lane's copy): nothing read can prove
+# who holds it.
 task_lock_is_provably_stale() {
   local lock=$1 dir=$2 min_age=$3 candidates canon
   canon=$(canonical_existing_dir "$dir") || canon=

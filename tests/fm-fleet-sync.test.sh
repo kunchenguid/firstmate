@@ -20,13 +20,13 @@
 #
 # It also pins the orphaned .git/packed-refs.lock recovery in the fetch step
 # (fetch_with_packed_refs_lock_guard, backed by bin/fm-lock-lib.sh's shared
-# staleness proof): a provably-stale lock is retried then removed and the clone
-# syncs (with a "recovered:" summary on stdout so a session-start refresh, which
-# discards stderr, still surfaces it); a live lock (fake lsof holder) is never
-# removed and the sync fails loudly; a live process merely holding the clone
-# worktree dir as its cwd also blocks removal (the clone-dir liveness check); a
-# transient lock that self-clears is retried without a force-remove; and any
-# non-packed-refs.lock fetch failure keeps today's behavior with no retry.
+# staleness proof): a lock that outlasts the retries is kept, named, and the sync
+# fails loudly without ever running lsof (fleet-sync has no process set to scope
+# a holder check to, and a whole-system lsof can hang unkillably on a dead
+# network volume); a transient lock that self-clears is retried (with a
+# "recovered:" summary on stdout so a session-start refresh, which discards
+# stderr, still surfaces it); and any non-packed-refs.lock fetch failure keeps
+# today's behavior with no retry.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -164,33 +164,12 @@ build_packed_prunable() {
 
 plant_packed_refs_lock() { : > "$1/.git/packed-refs.lock"; }
 
-# lsof shims mirror tests/fm-teardown.test.sh: no-holder (provably free), a live
-# holder, and an lsof error. Written into a per-home fakebin/ prepended to PATH.
-lsof_no_holder() {
-  cat > "$1/lsof" <<'SH'
+# lsof shim that records every call: fleet-sync must never run lsof at all.
+lsof_records_calls() {
+  cat > "$1/lsof" <<SH
 #!/usr/bin/env bash
-exit 1
-SH
-  chmod +x "$1/lsof"
-}
-lsof_live_holder() {
-  cat > "$1/lsof" <<'SH'
-#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$1/lsof-calls"
 exit 0
-SH
-  chmod +x "$1/lsof"
-}
-
-# lsof shim: a holder ONLY for $FLEET_TEST_LIVE_DIR (a live `git -C <clone>` keeping
-# its cwd there), and no holder of the lock file itself - the exact window the
-# clone-dir liveness check must cover.
-lsof_holds_only_live_dir() {
-  cat > "$1/lsof" <<'SH'
-#!/usr/bin/env bash
-target=
-for a in "$@"; do case "$a" in --|-*) ;; *) target=$a ;; esac; done
-[ -n "${FLEET_TEST_LIVE_DIR:-}" ] && [ "$target" = "$FLEET_TEST_LIVE_DIR" ] && exit 0
-exit 1
 SH
   chmod +x "$1/lsof"
 }
@@ -533,87 +512,30 @@ test_bootstrap_relays_recovered_and_stuck() {
 
 # --- packed-refs.lock guard tests -------------------------------------------
 
-test_orphaned_stale_packed_refs_lock_recovers() {
-  local home fakebin clone out err
-  home=$(new_home)
-  fakebin="$home/fb-lockstale"; rm -rf "$fakebin"; mkdir -p "$fakebin"
-  clone=$(build_packed_prunable "$home" lockstale)
-  plant_packed_refs_lock "$clone"
-  lsof_no_holder "$fakebin"           # provably no live holder
-  out="$home/out-lockstale"; err="$home/err-lockstale"
-
-  set +e
-  FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=2 \
-  FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
-  FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=0 \
-    run_sync_guarded "$home" "$fakebin" "$out" "$err" lockstale
-  set -e
-
-  assert_grep "removed provably-stale packed-refs lock" "$err" \
-    "stale lock: guard did not force-remove the provably-stale lock"
-  assert_grep "fetch succeeded after stale packed-refs lock cleanup" "$err" \
-    "stale lock: fetch did not succeed after cleanup"
-  assert_contains "$(cat "$out")" "lockstale: synced" "stale lock: clone did not sync after recovery"
-  assert_grep "recovered: removed a stale packed-refs lock" "$out" \
-    "stale lock: recovery summary not emitted on stdout (bootstrap relays stdout, discards stderr)"
-  assert_absent "$clone/.git/packed-refs.lock" "stale lock: lock should be gone after removal"
-  [ "$(git -C "$clone" rev-parse HEAD)" = "$(git -C "$clone" rev-parse origin/main)" ] \
-    || fail "stale lock: clone HEAD not at origin/main after recovery"
-  pass "orphaned provably-stale packed-refs.lock is cleared and the clone syncs"
-}
-
-test_live_packed_refs_lock_is_never_removed() {
+test_orphaned_packed_refs_lock_is_kept_without_lsof() {
   local home fakebin clone out err before
   home=$(new_home)
-  fakebin="$home/fb-locklive"; rm -rf "$fakebin"; mkdir -p "$fakebin"
-  clone=$(build_packed_prunable "$home" locklive)
+  fakebin="$home/fb-lockkept"; rm -rf "$fakebin"; mkdir -p "$fakebin"
+  clone=$(build_packed_prunable "$home" lockkept)
   plant_packed_refs_lock "$clone"
-  lsof_live_holder "$fakebin"         # a live process holds the lock/.git open
+  touch -t 200001010000 "$clone/.git/packed-refs.lock"
+  lsof_records_calls "$fakebin"
   before=$(head_sha "$clone")
-  out="$home/out-locklive"; err="$home/err-locklive"
+  out="$home/out-lockkept"; err="$home/err-lockkept"
 
   set +e
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=2 \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
-  FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=0 \
-    run_sync_guarded "$home" "$fakebin" "$out" "$err" locklive
+    run_sync_guarded "$home" "$fakebin" "$out" "$err" lockkept
   set -e
 
-  assert_grep "is not provably stale" "$err" "live lock: guard did not explain the refusal"
-  assert_no_grep "removed provably-stale packed-refs lock" "$err" \
-    "live lock: guard force-removed a live lock"
-  assert_contains "$(cat "$out")" "locklive: skipped: fetch failed" "live lock: fleet-sync did not skip"
-  assert_present "$clone/.git/packed-refs.lock" "live lock: lock must never be removed"
-  [ "$(head_sha "$clone")" = "$before" ] || fail "live lock: clone was advanced despite the refusal"
-  pass "a live packed-refs.lock is never removed and the sync fails loudly"
-}
-
-test_live_git_cwd_in_clone_dir_blocks_removal() {
-  local home fakebin clone out err before
-  home=$(new_home)
-  fakebin="$home/fb-lockcwd"; rm -rf "$fakebin"; mkdir -p "$fakebin"
-  clone=$(build_packed_prunable "$home" lockcwd)
-  plant_packed_refs_lock "$clone"
-  # Nobody holds the lock file, but a live process holds the clone worktree as its
-  # cwd - the narrow race where git closed packed-refs.lock but has not yet exited.
-  lsof_holds_only_live_dir "$fakebin"
-  before=$(head_sha "$clone")
-  out="$home/out-lockcwd"; err="$home/err-lockcwd"
-
-  set +e
-  FLEET_TEST_LIVE_DIR="$clone" \
-  FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=2 \
-  FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
-  FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=0 \
-    run_sync_guarded "$home" "$fakebin" "$out" "$err" lockcwd
-  set -e
-
-  assert_grep "is not provably stale" "$err" "clone-cwd holder: guard did not refuse"
-  assert_no_grep "removed provably-stale packed-refs lock" "$err" \
-    "clone-cwd holder: guard removed a lock while a live process held the clone dir"
-  assert_present "$clone/.git/packed-refs.lock" "clone-cwd holder: lock must not be removed"
-  [ "$(head_sha "$clone")" = "$before" ] || fail "clone-cwd holder: clone was advanced despite the refusal"
-  pass "a live process holding the clone worktree dir blocks lock removal (clone-dir liveness)"
+  assert_grep "/.git/packed-refs.lock that persisted across 2 retries and cannot be proven stale" "$err" \
+    "kept lock: guard did not name the lock it left in place"
+  assert_contains "$(cat "$out")" "lockkept: skipped: fetch failed" "kept lock: fleet-sync did not skip"
+  assert_present "$clone/.git/packed-refs.lock" "kept lock: an old orphaned lock was removed without a holder proof"
+  assert_absent "$fakebin/lsof-calls" "kept lock: fleet-sync ran lsof"
+  [ "$(head_sha "$clone")" = "$before" ] || fail "kept lock: clone was advanced despite the refusal"
+  pass "an old packed-refs.lock that outlasts the retries is kept and named, and lsof never runs"
 }
 
 test_transient_packed_refs_lock_self_clears() {
@@ -765,9 +687,7 @@ test_single_project_by_projects_relative_name_ignores_cwd_shadow
 test_single_project_unresolvable_name_still_skips
 test_whole_fleet_form
 test_bootstrap_relays_recovered_and_stuck
-test_orphaned_stale_packed_refs_lock_recovers
-test_live_packed_refs_lock_is_never_removed
-test_live_git_cwd_in_clone_dir_blocks_removal
+test_orphaned_packed_refs_lock_is_kept_without_lsof
 test_transient_packed_refs_lock_self_clears
 test_non_signature_fetch_failure_is_not_retried
 test_non_clone_dir_never_syncs_the_enclosing_repo

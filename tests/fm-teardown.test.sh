@@ -602,40 +602,50 @@ git_index_lock_path() {
   esac
 }
 
-# fakebin/lsof stub: no process ever holds anything open (lsof's not-found exit
-# code), so a lock's staleness is decided by age alone. The cwd scan is a
-# separate successful empty query.
-add_lsof_no_holder() {
-  local case_dir=$1
-  cat > "$case_dir/fakebin/lsof" <<'SH'
+# write_lsof_stub starts every lsof stub with a prelude modelling lsof's documented
+# contract (lsof(8): "-b ... cannot locate named files") as real lsof 4.91 shows
+# it on macOS: a named-file lookup under -b fails with a status error and exit 1,
+# even while the file is held open, so a check that names the lock under -b can
+# never prove anything.
+write_lsof_stub() {  # <case-dir> <body>
+  {
+    cat <<'SH'
 #!/usr/bin/env bash
-case " $* " in
-  *" -d cwd "*) exit 0 ;;
-esac
-exit 1
+skip=; has_b=; has_name=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in -p|-d) skip=1 ;; -b) has_b=1 ;; --|-*) ;; *) has_name=1 ;; esac
+done
+if [ -n "$has_b" ] && [ -n "$has_name" ]; then
+  echo "lsof: status error on ${!#}: Resource temporarily unavailable" >&2
+  exit 1
+fi
 SH
-  chmod +x "$case_dir/fakebin/lsof"
+    printf '%s\n' "$2"
+  } > "$1/fakebin/lsof"
+  chmod +x "$1/fakebin/lsof"
 }
 
-# fakebin/lsof stub: a live process holds every queried path open, so a lock is
+# fakebin/lsof stub: the inspected process holds nothing in the task's tree open
+# (its only open file is its cwd, elsewhere), so a lock's staleness is decided by
+# age alone.
+add_lsof_no_holder() {
+  write_lsof_stub "$1" 'printf "p4242\nfcwd\nn/elsewhere\n"'
+}
+
+# fakebin/lsof stub: the inspected process holds the task worktree open on an
+# fd (not as its cwd, so the leaked-process scan never targets it), so a lock is
 # never judged stale regardless of its age.
 add_lsof_live_holder() {
-  local case_dir=$1
-  cat > "$case_dir/fakebin/lsof" <<'SH'
-#!/usr/bin/env bash
-exit 0
-SH
-  chmod +x "$case_dir/fakebin/lsof"
+  local canon
+  canon=$(cd "$1/wt" && pwd -P)
+  write_lsof_stub "$1" 'case " $* " in *" -d cwd "*) exit 0 ;; esac
+printf "p4242\nf5\nn%s\n" "'"$canon"'"'
 }
 
 add_lsof_error() {
-  local case_dir=$1
-  cat > "$case_dir/fakebin/lsof" <<'SH'
-#!/usr/bin/env bash
-echo "lsof: simulated failure for ${1:-unknown}" >&2
-exit 2
-SH
-  chmod +x "$case_dir/fakebin/lsof"
+  write_lsof_stub "$1" 'echo "lsof: simulated failure for ${1:-unknown}" >&2
+exit 2'
 }
 
 add_stat_error() {
@@ -3005,6 +3015,7 @@ test_stale_index_lock_cleared_and_teardown_succeeds() {
 
   add_lock_aware_treehouse "$case_dir"
   add_lsof_no_holder "$case_dir"
+  add_fake_ps_candidate "$case_dir"
 
   lock=$(git_index_lock_path "$case_dir/wt")
   mkdir -p "$(dirname "$lock")"
@@ -3022,6 +3033,43 @@ test_stale_index_lock_cleared_and_teardown_succeeds() {
     "stale-index-lock: teardown did not report clearing the stale lock"
   assert_absent "$lock" "stale-index-lock: stale lock file should have been removed"
   pass "provably-stale worktree index.lock (old, no live holder) is cleared and teardown succeeds"
+}
+
+# With no candidate process at all (no pane leader, nothing naming the
+# worktree), nothing read can account for who holds an old index.lock - an
+# operator's `git commit` from a shell in the worktree would be invisible - so
+# the lock is kept, named, and teardown refuses with the work in place.
+test_stale_index_lock_without_candidates_is_kept() {
+  local case_dir rc lock
+  case_dir=$(make_case stale-lock-no-candidates)
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit "$case_dir" "shippable work"
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  git -C "$case_dir/project" fetch -q origin
+
+  add_lock_aware_treehouse "$case_dir"
+  add_lsof_no_holder "$case_dir"
+
+  lock=$(git_index_lock_path "$case_dir/wt")
+  mkdir -p "$(dirname "$lock")"
+  : > "$lock"
+  touch -t 200001010000 "$lock"
+
+  set +e
+  FM_STALE_WORKTREE_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  [ "$rc" -ne 0 ] || fail "stale-lock-no-candidates: teardown succeeded without accounting for the lock holder"
+  assert_grep "cannot prove git lock $lock has no live holder" "$case_dir/stderr" \
+    "stale-lock-no-candidates: teardown did not name the lock it could not account for"
+  assert_not_contains "$(cat "$case_dir/stderr")" "removed provably-stale git lock" \
+    "stale-lock-no-candidates: teardown removed a lock on age alone"
+  [ -e "$lock" ] || fail "stale-lock-no-candidates: lock file was removed"
+  [ -d "$case_dir/wt" ] || fail "stale-lock-no-candidates: worktree was removed"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "stale-lock-no-candidates: task metadata was removed"
+  pass "an old index.lock with no candidate process to account for it is kept and teardown refuses"
 }
 
 test_live_index_lock_is_never_removed_and_teardown_refuses() {
@@ -3102,21 +3150,13 @@ add_fake_ps_candidate() {  # <case-dir> [unreadable]
 }
 
 # fakebin/lsof stub modelling an unresponsive network volume: any scan that is
-# not narrowed to explicit pids (-p) hangs in the "kernel"; a narrowed cwd read
-# answers with a process whose cwd is elsewhere, and a narrowed file lookup
-# finds no holder.
+# not narrowed to explicit pids (-p) hangs in the "kernel"; a narrowed read
+# answers with a process whose only open file is its cwd, elsewhere.
 add_lsof_hangs_unless_narrowed() {  # <case-dir>
-  cat > "$1/fakebin/lsof" <<'SH'
-#!/usr/bin/env bash
-[ "${FM_FAKE_LSOF_ALWAYS_HANG:-}" = 1 ] || case " $* " in
-  *" -p "*)
-    case " $* " in *" -d cwd "*) printf "p4242\nfcwd\nn/elsewhere\n"; exit 0 ;; esac
-    exit 1
-    ;;
+  write_lsof_stub "$1" '[ "${FM_FAKE_LSOF_ALWAYS_HANG:-}" = 1 ] || case " $* " in
+  *" -p "*) printf "p4242\nfcwd\nn/elsewhere\n"; exit 0 ;;
 esac
-sleep 60
-SH
-  chmod +x "$1/fakebin/lsof"
+sleep 60'
 }
 
 # A hung lsof (an unresponsive network volume stalls it in the kernel) must not
@@ -3290,6 +3330,7 @@ test_stale_index_lock_cleanup_rechecks_dirty_worktree() {
 
   add_lock_aware_treehouse "$case_dir"
   add_lsof_no_holder "$case_dir"
+  add_fake_ps_candidate "$case_dir"
   add_git_status_lock_failure "$case_dir"
 
   lock=$(git_index_lock_path "$case_dir/wt")
@@ -3326,6 +3367,7 @@ test_non_linked_index_lock_path_is_checked_from_worktree() {
 
   add_lock_aware_treehouse "$case_dir"
   add_lsof_no_holder "$case_dir"
+  add_fake_ps_candidate "$case_dir"
 
   lock=$(git_index_lock_path "$case_dir/wt")
   mkdir -p "$(dirname "$lock")"
@@ -3362,6 +3404,7 @@ test_index_lock_mtime_read_failure_refuses() {
 
   add_lock_aware_treehouse "$case_dir"
   add_lsof_no_holder "$case_dir"
+  add_fake_ps_candidate "$case_dir"
   add_stat_error "$case_dir"
 
   lock=$(git_index_lock_path "$case_dir/wt")
@@ -7158,6 +7201,7 @@ test_legacy_record_never_accepts_a_corrupt_spawn_gen
 test_stale_index_lock_cleared_and_teardown_succeeds
 test_live_index_lock_is_never_removed_and_teardown_refuses
 test_lsof_error_never_clears_index_lock
+test_stale_index_lock_without_candidates_is_kept
 test_teardown_completes_while_a_network_volume_hangs_lsof
 test_hung_candidate_cwd_read_keeps_work_in_place
 test_stale_lock_proof_never_runs_a_whole_system_lsof
