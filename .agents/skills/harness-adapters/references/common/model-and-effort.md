@@ -22,6 +22,21 @@ The explicit native `ultra` value follows the model-scoped refusal contract in `
 [`configuration.md`](../../../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson) owns backend-specific refusal or omission behavior for other effort values, including harnesses with no verified interactive effort flag.
 Polytoken uses its [model-scoped selectable-reference contract](../harness/polytoken.md) instead of record-and-omit.
 
+## Model tier by task complexity
+
+Model follows the same precedence as effort: a per-task captain instruction, then applicable dispatch profile or secondmate pin, then the fallback below.
+Never replace either higher-precedence value, and never let the fallback downgrade a profile's declared strongest-reasoning class.
+Use the fallback only when neither specifies a model.
+
+Name tiers, never model versions: pick the concrete model from the selected harness's own catalog under the Discovery rules below.
+- Light tier (fastest, cheapest): well-understood work with an explicit bounded path, such as a small scoped edit, a mechanical rename, a lookup, or a status check.
+- Standard tier: ordinary implementation, bug fixes with a known cause, and routine test work.
+- Strongest tier: ambiguous investigation or design, unfamiliar or cross-cutting code, security-sensitive or hard-to-reverse changes, and work whose failure is costly to detect.
+
+Raise the tier as complexity, uncertainty, blast radius, or open-ended reasoning rises, and lower it only with a reason you can state.
+When a harness offers a single model or no tiers, record that and rely on effort alone.
+Pair the tier with the effort fallback above rather than choosing either axis in isolation.
+
 ## Harness and provider identity
 
 Harness identity is independent of model provider.
