@@ -117,6 +117,20 @@
 #   without a valid base URL), which is actionable, never selected around.
 #   The capability probe is the one other exit: 1 for an unsupported source.
 #
+# Per-task record: when the brief is <data>/<task>/brief.md ($FM_DATA_OVERRIDE,
+#   else $FM_HOME/data), every printed block - clear, ambiguous, escalate, or
+#   error - is also saved as <data>/<task>/dispatch-resolve.txt, atomically
+#   replacing the previous answer for that brief, so the answer outlives the
+#   supervisor transcript. The file is the printed block, byte for byte, after
+#   this header:
+#     dispatch-resolve-record:
+#       task: <task>
+#       recorded_at: <UTC ISO-8601 time>
+#       project: <--project value, or empty>
+#       rules: <rules path> sha256=<hex of the rules snapshot applied> | absent
+#   Off paths print no block and save nothing. A brief anywhere else saves
+#   nothing. A failed save warns on stderr and never changes the outcome.
+#
 # Environment:
 #   FM_DISPATCH_PROVIDER, FM_DISPATCH_MODEL, FM_DISPATCH_BASE_URL,
 #   FM_DISPATCH_API_KEY, TYPESAFE_API_KEY, TYPESAFE_BASE, OPENROUTER_API_KEY, and
@@ -180,6 +194,44 @@ record_task() {
     return 1
   fi
 }
+# record_task_dir prints the task directory when BRIEF is <data>/<task>/brief.md.
+# Builtins only, so the minimal-PATH error paths stay quiet.
+record_task_dir() {
+  local dir data
+  [ "${BRIEF##*/}" = brief.md ] || return 1
+  case "$BRIEF" in */*) dir=${BRIEF%/*} ;; *) dir=. ;; esac
+  dir=$(CDPATH='' cd -P -- "${dir:-/}" 2>/dev/null && pwd -P) || return 1
+  data=$(CDPATH='' cd -P -- "${FM_DATA_OVERRIDE:-$FM_HOME/data}" 2>/dev/null && pwd -P) || return 1
+  [ "${dir%/*}" = "$data" ] || return 1
+  printf '%s\n' "$dir"
+}
+rules_version() {
+  local src=${RULES:-$RULES_PATH} sum=''
+  [ -f "$src" ] || { printf '%s absent' "$RULES_PATH"; return; }
+  if command -v shasum >/dev/null 2>&1; then
+    sum=$(shasum -a 256 < "$src" 2>/dev/null) || sum=''
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sum=$(sha256sum < "$src" 2>/dev/null) || sum=''
+  fi
+  sum=${sum%% *}
+  printf '%s sha256=%s' "$RULES_PATH" "${sum:-unavailable}"
+}
+# emit_block prints one answer block on stdout, then saves it for the task.
+emit_block() {
+  local block=$1 dir tmp at
+  printf '%s\n' "$block"
+  dir=$(record_task_dir) || return 0
+  at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || at=unknown
+  if tmp=$(mktemp "$dir/.dispatch-resolve.XXXXXX" 2>/dev/null) &&
+    printf 'dispatch-resolve-record:\n  task: %s\n  recorded_at: %s\n  project: %s\n  rules: %s\n%s\n' \
+      "${dir##*/}" "$at" "${PROJECT//$'\n'/ }" "$(rules_version)" "$block" > "$tmp" &&
+    [ ! -d "$dir/dispatch-resolve.txt" ] &&
+    mv -f -- "$tmp" "$dir/dispatch-resolve.txt" 2>/dev/null; then
+    return 0
+  fi
+  [ -z "${tmp:-}" ] || rm -f -- "$tmp"
+  echo "dispatch-resolve: warning (could not save the answer to $dir/dispatch-resolve.txt)" >&2
+}
 resolver_off() {
   echo "dispatch-resolve: off ($1)" >&2
   record_task off || true
@@ -187,14 +239,14 @@ resolver_off() {
 }
 no_rules() {
   record_task escalate || true
-  printf 'dispatch-resolve:\n  status: escalate\n  reason: no rules to match\n'
+  emit_block $'dispatch-resolve:\n  status: escalate\n  reason: no rules to match'
   exit 0
 }
 emit_error() {
   local reason=$1
   record_task error || true
   echo "dispatch-resolve: error ($reason)" >&2
-  printf 'dispatch-resolve:\n  status: error\n  reason: %s\n' "$reason"
+  emit_block "$(printf 'dispatch-resolve:\n  status: error\n  reason: %s' "$reason")"
   exit 0
 }
 usage() {
@@ -827,5 +879,5 @@ STATUS=$(jq -r '.status' <<<"$RESULT") || emit_error "status rendering failed"
 PROFILE=$(jq -c 'if .chosen then .chosen.profile | {harness, model: (.model // null), effort: (.effort // null)} else null end' <<<"$RESULT") \
   || emit_error "profile rendering failed"
 record_task "$STATUS" "$PROFILE" || emit_error "could not record the dispatch resolution"
-printf '%s\n' "$TEXT"
+emit_block "$TEXT"
 exit 0
