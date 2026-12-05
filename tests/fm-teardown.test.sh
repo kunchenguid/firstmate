@@ -644,6 +644,7 @@ printf "p4242\nf5\nn%s\n" "'"$canon"'"'
 }
 
 add_lsof_error() {
+  # shellcheck disable=SC2016 # expands when the lsof stub runs.
   write_lsof_stub "$1" 'echo "lsof: simulated failure for ${1:-unknown}" >&2
 exit 2'
 }
@@ -3268,6 +3269,7 @@ add_fake_ps_candidate() {  # <case-dir> [unreadable]
 # not narrowed to explicit pids (-p) hangs in the "kernel"; a narrowed read
 # answers with a process whose only open file is its cwd, elsewhere.
 add_lsof_hangs_unless_narrowed() {  # <case-dir>
+  # shellcheck disable=SC2016 # expands when the lsof stub runs.
   write_lsof_stub "$1" '[ "${FM_FAKE_LSOF_ALWAYS_HANG:-}" = 1 ] || case " $* " in
   *" -p "*) printf "p4242\nfcwd\nn/elsewhere\n"; exit 0 ;;
 esac
