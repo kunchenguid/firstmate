@@ -7,7 +7,7 @@
 # shell included (the app's docs/axi-commands.md, "Never the crew's"). So this
 # script belongs to a program the captain's own account runs outside Infinitary,
 # such as a Slack front end watching a channel, a launchd job, or the captain's
-# shell; a crewmate never calls it, and `--check` says so here.
+# shell; a crewmate never calls it.
 #
 # Two lanes, in order:
 #
@@ -15,34 +15,37 @@
 #               its id, whether this drop recorded it, and how many rules
 #               listen. --request-id makes a retry record once. A receipt that
 #               counts no listening rule means nothing wakes the first mate, so
-#               that is not a delivery and the next lane is tried.
+#               that is not a delivery and the next lane is tried. A duplicate
+#               fires no rule, so it is a delivery only when the recent lines of
+#               state/infinitary-note.log already show that request id accepted
+#               with a listening rule.
 #   local       When the command is missing, the app is closed (NO_CHANNEL),
-#               the door refuses, or no rule listens, the same words go to
-#               fm-inbox.sh note, which keeps a durable record under the home's
-#               data/inbox and appends one check wake, so a firstmate still
-#               draining that queue receives the ask. This lane is a fallback
-#               record, not a second Inbox: under Infinitary the app's Inbox is
-#               what wakes the first mate, so a caller should keep retrying the
-#               infinitary lane.
+#               the door refuses, no rule listens, or a duplicate has no such
+#               log line, the same words go to fm-inbox.sh note, which keeps a
+#               durable record under the home's state/inbox and appends one
+#               check wake, so a firstmate still draining that queue receives
+#               the ask. The line `[from <source>, not the captain]` and a blank
+#               line precede the words there, with `unknown source` when no
+#               --source was passed. This lane is a fallback record, not a
+#               second Inbox: under Infinitary the app's Inbox is what wakes the
+#               first mate, so a caller should keep retrying the infinitary lane.
 #
 # A run that lands nowhere exits 1 and names what each lane said.
 #
 # Usage:
 #   fm-infinitary-note.sh [--source <label>] [--request-id <id>] [--json] [--] <text>...
 #   fm-infinitary-note.sh [--source <label>] [--request-id <id>] [--json] -
-#   fm-infinitary-note.sh [--json] --check
 #   fm-infinitary-note.sh -h | --help
 #
 #   --source <label>      where the event came from, one word of letters,
 #                         digits and ._:@/+- (the app's rule), at most 128
-#   --request-id <id>     the caller's id for this event, same character rule;
-#                         a repeat records once in either lane
+#   --request-id <id>     the caller's id for this event: letters, digits and
+#                         ._:- with no leading dot, at most 128. This is
+#                         fm-inbox.sh's rule, narrower than the app's, so both
+#                         lanes accept it and a repeat records once in either
 #   -                     read the words from stdin, which is how a multi-line
 #                         brief travels; without it the words are the arguments
 #   --json                one JSON object on stdout instead of the plain answer
-#   --check               send nothing; report whether the command and the app's
-#                         local door are readable here, exit 0 ready and 3
-#                         closed, so a caller can warn before a real event
 #   -h, --help            this text
 #
 # The words are sent as one argument with the flags before it, so a body whose
@@ -51,8 +54,8 @@
 # the app's answer is a receipt, never a secret.
 #
 # Exit codes: 0 landed in one of the two lanes, 1 landed nowhere, 2 a malformed
-# ask, 3 closed for --check. A run's log line names the lane, and for the app the
-# event id and how many rules received it.
+# ask. A run's log line names the lane, and for the app the event id and how
+# many rules listen.
 
 set -u
 
@@ -70,7 +73,6 @@ die_usage() {
 SOURCE_LABEL=''
 REQUEST_ID=''
 JSON=0
-CHECK=0
 while [ "$#" -gt 0 ]; do
   case $1 in
     --source)
@@ -78,25 +80,13 @@ while [ "$#" -gt 0 ]; do
       SOURCE_LABEL=$2
       shift 2
       ;;
-    --source=*)
-      SOURCE_LABEL=${1#*=}
-      shift
-      ;;
     --request-id)
-      [ "$#" -ge 2 ] || die_usage '--request-id needs a value'
+      [ -n "${2:-}" ] || die_usage '--request-id needs a value'
       REQUEST_ID=$2
       shift 2
       ;;
-    --request-id=*)
-      REQUEST_ID=${1#*=}
-      shift
-      ;;
     --json)
       JSON=1
-      shift
-      ;;
-    --check)
-      CHECK=1
       shift
       ;;
     --)
@@ -116,17 +106,16 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-# The app's own character rule for these two fields, so a bad id fails here with
-# a clear message instead of deep inside the app, and one log line stays one line.
-check_word() {  # <value> <label>
-  case $1 in
-    '') return 0 ;;
-    *[!A-Za-z0-9._:@/+-]*) die_usage "$2 must be letters, digits and ._:@/+-, with no spaces" ;;
-  esac
-  [ "${#1}" -le 128 ] || die_usage "$2 is longer than 128 characters"
-}
-check_word "$SOURCE_LABEL" --source
-check_word "$REQUEST_ID" --request-id
+# A bad field fails here with a clear message instead of deep inside a lane, and
+# one log line stays one line.
+case $SOURCE_LABEL in
+  *[!A-Za-z0-9._:@/+-]*) die_usage "--source must be letters, digits and ._:@/+-, with no spaces (the app's rule)" ;;
+esac
+[ "${#SOURCE_LABEL}" -le 128 ] || die_usage "--source is longer than 128 characters (the app's rule)"
+case $REQUEST_ID in
+  .* | *[!A-Za-z0-9._:-]*) die_usage "--request-id must be letters, digits and ._:- with no spaces or leading dot (fm-inbox.sh's rule for the fallback lane)" ;;
+esac
+[ "${#REQUEST_ID}" -le 128 ] || die_usage "--request-id is longer than 128 characters (fm-inbox.sh's rule for the fallback lane)"
 
 FM_SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FM_DEFAULT_ROOT=$(cd "$FM_SCRIPT_DIR/.." && pwd)
@@ -135,9 +124,6 @@ FM_HOME=${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}
 STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 LOG=$STATE/infinitary-note.log
 
-# The launcher and the door decide who may ask; these two readers only preflight
-# and never send. The launcher owns the environment names, read here in the same
-# order it reads them: INFINITARY_DATA, else the release's own data folder.
 infinitary_command() {
   if [ -n "${FM_INFINITARY_AXI:-}" ]; then
     [ -x "$FM_INFINITARY_AXI" ] || return 1
@@ -147,30 +133,16 @@ infinitary_command() {
   command -v infinitary-axi 2>/dev/null || return 1
 }
 
-infinitary_data_dir() {
-  if [ -n "${INFINITARY_DATA:-}" ]; then
-    printf '%s\n' "$INFINITARY_DATA"
-    return 0
-  fi
-  case $(uname -s) in
-    Darwin) printf '%s\n' "$HOME/Library/Application Support/infinitary" ;;
-    *) printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/infinitary" ;;
-  esac
-}
-
 # One JSON object, so a caller in any language reads the outcome without
 # splitting prose. python3 is the repository's JSON writer; fm-inbox.sh needs it
 # for the same job.
-emit_json() {  # <ready|closed|infinitary|local|failed> <reason> <answer> <wake>
+emit_json() {  # <infinitary|local|failed> <reason> <answer> <wake>
   python3 - "$@" <<'PY'
 import json
 import sys
 
-outcome, reason, answer, wake = (list(sys.argv[1:]) + [""] * 4)[:4]
-if outcome in ("ready", "closed"):
-    print(json.dumps({"check": outcome, "reason": reason}))
-else:
-    print(json.dumps({"outcome": outcome, "reason": reason, "answer": answer, "wake": wake}))
+outcome, reason, answer, wake = sys.argv[1:5]
+print(json.dumps({"outcome": outcome, "reason": reason, "answer": answer, "wake": wake}))
 PY
 }
 
@@ -193,34 +165,17 @@ print("%s|%s|%d" % (receipt["event"], "yes" if receipt.get("recorded") else "no"
 log_line() {  # <outcome> <detail>
   mkdir -p "$STATE" 2>/dev/null || return 0
   printf '%s source=%s request_id=%s outcome=%s detail=%s\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SOURCE_LABEL:--}" "${REQUEST_ID:--}" "$1" "${2:--}" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SOURCE_LABEL:--}" "$REQUEST_ID" "$1" "${2:--}" \
     >>"$LOG" 2>/dev/null || return 0
 }
 
-AXI=$(infinitary_command) || AXI=''
+delivered_before() {  # the log already shows this request id on the app's lane
+  [ -n "$REQUEST_ID" ] || return 1
+  tail -n 1000 "$LOG" 2>/dev/null |
+    awk -v want="request_id=$REQUEST_ID" '$3 == want && $4 == "outcome=infinitary" { found = 1 } END { exit !found }'
+}
 
-if [ "$CHECK" = 1 ]; then
-  reason=''
-  if [ -n "${INFINITARY_AXI_KEY:-}" ]; then
-    reason='this is a crewmate shell, where the app refuses the captain command'
-  elif [ -z "$AXI" ]; then
-    reason='no infinitary-axi command on PATH'
-  else
-    data=$(infinitary_data_dir)
-    for door_file in address pin key; do
-      if [ ! -r "$data/local-door/$door_file" ]; then
-        reason="no readable $door_file in $data/local-door, so the app is closed"
-        break
-      fi
-    done
-  fi
-  if [ -z "$reason" ]; then
-    if [ "$JSON" = 1 ]; then emit_json ready '' '' ''; else printf 'ready\n'; fi
-    exit 0
-  fi
-  if [ "$JSON" = 1 ]; then emit_json closed "$reason" '' ''; else printf 'closed: %s\n' "$reason"; fi
-  exit 3
-fi
+AXI=$(infinitary_command) || AXI=''
 
 if [ "$#" -eq 0 ]; then
   die_usage 'a note needs words, as arguments or as - on stdin'
@@ -241,17 +196,12 @@ axi_answer=''
 if [ -z "$AXI" ]; then
   axi_reason='no infinitary-axi command on PATH'
 else
-  axi_out=$(mktemp "${TMPDIR:-/tmp}/fm-infinitary-note.XXXXXX") || die_usage 'cannot make a temp file'
-  trap 'rm -f "$axi_out"' EXIT
   set -- note --json
   [ -z "$REQUEST_ID" ] || set -- "$@" --request-id "$REQUEST_ID"
   [ -z "$SOURCE_LABEL" ] || set -- "$@" --source "$SOURCE_LABEL"
   set -- "$@" "$WORDS"
-  "$AXI" "$@" >"$axi_out" 2>&1
+  axi_answer=$("$AXI" "$@" 2>&1)
   axi_rc=$?
-  axi_answer=$(cat "$axi_out")
-  rm -f "$axi_out"
-  trap - EXIT
   if [ "$axi_rc" -eq 0 ]; then
     receipt=$(receipt_fields "$axi_answer")
     if [ -z "$receipt" ]; then
@@ -261,7 +211,9 @@ else
       recorded=${receipt#*|}
       recorded=${recorded%%|*}
       listening=${receipt##*|}
-      if [ "$listening" -eq 0 ]; then
+      if [ "$recorded" = no ] && ! delivered_before; then
+        axi_reason="the app called it a duplicate, which fires no rule, and this home logged no earlier delivery"
+      elif [ "$recorded" = yes ] && [ "$listening" -eq 0 ]; then
         axi_reason="the app recorded it, but no turned-on rule listens, so nothing wakes the first mate"
       else
         detail="id $event recorded $recorded listening $listening"
@@ -289,7 +241,8 @@ else
   local_args=(note)
   [ -z "$REQUEST_ID" ] || local_args+=(--request-id "$REQUEST_ID")
   local_args+=(--json -)
-  local_out=$(printf '%s\n' "$WORDS" | "$FM_ROOT/bin/fm-inbox.sh" "${local_args[@]}" 2>&1)
+  local_out=$(printf '[from %s, not the captain]\n\n%s\n' "${SOURCE_LABEL:-unknown source}" "$WORDS" |
+    "$FM_ROOT/bin/fm-inbox.sh" "${local_args[@]}" 2>&1)
   local_rc=$?
   case $local_rc in
     0) local_wake=announced ;;

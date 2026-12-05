@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # fm-infinitary-note.sh: one outside program's event reaches the running app's
-# Inbox with its flags and its exact words, a closed app keeps the ask in the
-# home's own inbox instead of losing it, and --check reports readiness without
-# asking anything.
+# Inbox with its flags and its exact words, and a closed, deaf or duplicate-only
+# app keeps the ask in the home's own inbox instead of losing it.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -76,26 +75,20 @@ SH
 chmod +x "$FIXTURE_ROOT/bin/fm-inbox.sh"
 
 HOME_DIR="$TMP_ROOT/home"
-DATA_DIR="$TMP_ROOT/data"
 CAPTURE="$TMP_ROOT/capture"
 INBOX_CAPTURE="$TMP_ROOT/inbox-capture"
 STATE_DIR="$TMP_ROOT/state"
 
 reset_run() {
   rm -rf "$CAPTURE" "$INBOX_CAPTURE" "$STATE_DIR"
-  mkdir -p "$CAPTURE" "$INBOX_CAPTURE" "$HOME_DIR" "$DATA_DIR/local-door"
-  : >"$DATA_DIR/local-door/address"
-  : >"$DATA_DIR/local-door/pin"
-  : >"$DATA_DIR/local-door/key"
+  mkdir -p "$CAPTURE" "$INBOX_CAPTURE" "$HOME_DIR"
 }
 
 # The bridge under test, with the captain's command and both lanes pointed at
-# fixtures, and no crewmate marker unless a case sets one.
+# fixtures.
 run_note() {  # <args...>
-  env -u INFINITARY_AXI_KEY \
-    INFINITARY_DATA="$DATA_DIR" \
-    FM_INFINITARY_AXI="$FAKEBIN/infinitary-axi" \
-    FM_ROOT_OVERRIDE="$FIXTURE_ROOT" \
+  env FM_INFINITARY_AXI="$FAKEBIN/infinitary-axi" \
+    FM_ROOT_OVERRIDE="${NOTE_ROOT:-$FIXTURE_ROOT}" \
     FM_HOME="$HOME_DIR" \
     FM_STATE_OVERRIDE="$STATE_DIR" \
     FAKE_AXI_CAPTURE="$CAPTURE" \
@@ -131,7 +124,7 @@ test_the_app_answer_is_reported_and_logged_as_the_infinitary_lane() {
   reset_run
   out=$(run_note --request-id est-fb-3 -- words) || rc=$?
   expect_code 0 "$rc" "a delivered note must exit 0"
-  assert_equals "id ev-1 recorded yes listening 1" "$out" "the answer must name the event and how many rules received it"
+  assert_equals "id ev-1 recorded yes listening 1" "$out" "the answer must name the event and how many rules listen"
   assert_contains "$(log_text)" "source=- request_id=est-fb-3 outcome=infinitary" "the log must name the lane and the request id"
   pass "the app answer is reported and logged as the infinitary lane"
 }
@@ -146,14 +139,29 @@ test_json_reports_the_lane_and_the_answer() {
   pass "json reports the lane and the answer"
 }
 
-test_a_repeated_request_id_is_still_delivered() {
+test_a_duplicate_of_a_heard_delivery_stays_on_the_app_lane() {
   local out rc=0
   reset_run
-  out=$(FAKE_AXI_MODE=duplicate run_note -- words) || rc=$?
-  expect_code 0 "$rc" "a repeat that the app answered once must not fail the caller"
-  assert_contains "$out" "recorded no" "the answer must say the app already had this event"
-  assert_contains "$(log_text)" "outcome=infinitary" "a repeat still counts in the app's lane"
-  pass "a repeated request id is still delivered"
+  run_note --request-id est-fb-2 -- words >/dev/null || fail "the first delivery must succeed"
+  out=$(FAKE_AXI_MODE=duplicate run_note --request-id est-fb-2 -- words) || rc=$?
+  expect_code 0 "$rc" "a retry of a heard delivery must not fail the caller"
+  assert_equals "id ev-1 recorded no listening 1" "$out" "the retry must stay on the app's lane"
+  assert_absent "$INBOX_CAPTURE/body" "a heard event must not be copied to the home inbox"
+  pass "a duplicate of a heard delivery stays on the app lane"
+}
+
+test_a_duplicate_of_an_unheard_delivery_falls_back_to_the_home_inbox() {
+  local out rc=0
+  reset_run
+  run_note --request-id other-id -- words >/dev/null || fail "an unrelated delivery must succeed"
+  FAKE_AXI_MODE=no-rules run_note --request-id est-fb-5 -- words >/dev/null || fail "the fallback must succeed"
+  rm -f "$INBOX_CAPTURE/body"
+  out=$(FAKE_AXI_MODE=duplicate run_note --json --request-id est-fb-5 -- words) || rc=$?
+  expect_code 0 "$rc" "a retry saved in the home inbox must not fail"
+  assert_contains "$out" '"outcome": "local"' "a duplicate nobody heard must not be reported as delivered"
+  assert_contains "$out" "duplicate" "the answer must say why the app did not deliver it"
+  assert_present "$INBOX_CAPTURE/body" "the retry must reach the home inbox"
+  pass "a duplicate of an unheard delivery falls back to the home inbox"
 }
 
 test_a_receipt_with_no_listening_rule_falls_through_to_the_home_inbox() {
@@ -185,7 +193,8 @@ test_a_closed_app_keeps_the_same_words_in_the_home_inbox() {
   expect_code 0 "$rc" "an ask saved in the home inbox must not fail"$'\n'"$out"
   assert_contains "$out" '"outcome": "local"' "the answer must name the local lane"
   assert_contains "$out" '"wake": "announced"' "the fallback must report that its wake was announced"
-  assert_equals "$body" "$(cat "$INBOX_CAPTURE/body")" "the same words must reach the home inbox"
+  assert_equals $'[from hermes, not the captain]\n\n'"$body" "$(cat "$INBOX_CAPTURE/body")" \
+    "the home inbox must get the origin line, then the same words"
   assert_contains "$(cat "$INBOX_CAPTURE/args")" "--request-id" "the home inbox must get the same idempotency key"
   assert_contains "$(log_text)" "outcome=local" "the log must name the fallback lane"
   assert_contains "$(log_text)" "NO_CHANNEL" "the log must keep why the app took it not"
@@ -199,6 +208,8 @@ test_a_saved_fallback_with_no_wake_still_counts_as_delivered() {
   expect_code 0 "$rc" "a note saved without its wake is still not lost"
   assert_contains "$out" '"outcome": "local"' "the answer must name the local lane"
   assert_contains "$out" '"wake": "unannounced"' "the answer must say the wake was not announced"
+  assert_equals $'[from unknown source, not the captain]\n\nwords' "$(cat "$INBOX_CAPTURE/body")" \
+    "words with no source must still be marked as not the captain's"
   pass "a saved fallback with no wake still counts as delivered"
 }
 
@@ -211,47 +222,6 @@ test_a_note_that_lands_nowhere_exits_one_and_names_both_lanes() {
   assert_contains "$out" "local: error: the home inbox is not writable" "the failure must name the home inbox's answer"
   assert_contains "$(log_text)" "outcome=failed" "the log must record the failed run"
   pass "a note that lands nowhere exits one and names both lanes"
-}
-
-test_check_is_ready_without_asking_the_app() {
-  local out rc=0
-  reset_run
-  out=$(run_note --check) || rc=$?
-  expect_code 0 "$rc" "a readable command and door must be ready"$'\n'"$out"
-  assert_equals ready "$out" "the check must say ready"
-  assert_absent "$CAPTURE/count" "the check must never ask the app"
-  pass "check is ready without asking the app"
-}
-
-test_check_is_closed_when_the_door_is_unreadable_or_the_command_is_missing() {
-  local out rc=0
-  reset_run
-  rm -f "$DATA_DIR/local-door/pin"
-  out=$(run_note --check) || rc=$?
-  expect_code 3 "$rc" "an unreadable door must be closed"
-  assert_contains "$out" "closed: no readable pin in" "the check must name the missing door file"
-
-  reset_run
-  rc=0
-  out=$(env -u INFINITARY_AXI_KEY INFINITARY_DATA="$DATA_DIR" FM_INFINITARY_AXI="$TMP_ROOT/absent" \
-    FM_ROOT_OVERRIDE="$FIXTURE_ROOT" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE_DIR" \
-    PATH=/usr/bin:/bin "$NOTE_SH" --check 2>&1) || rc=$?
-  expect_code 3 "$rc" "a missing command must be closed"
-  assert_contains "$out" "closed: no infinitary-axi command on PATH" "the check must name the missing command"
-  pass "check is closed when the door is unreadable or the command is missing"
-}
-
-test_check_refuses_a_crewmate_shell_without_asking_the_app() {
-  local out rc=0
-  reset_run
-  out=$(env INFINITARY_AXI_KEY=/tmp/task.key INFINITARY_DATA="$DATA_DIR" \
-    FM_INFINITARY_AXI="$FAKEBIN/infinitary-axi" FM_ROOT_OVERRIDE="$FIXTURE_ROOT" \
-    FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE_DIR" FAKE_AXI_CAPTURE="$CAPTURE" \
-    "$NOTE_SH" --check 2>&1) || rc=$?
-  expect_code 3 "$rc" "a crewmate shell must be closed"
-  assert_contains "$out" "closed: this is a crewmate shell" "the check must name the crew boundary"
-  assert_absent "$CAPTURE/count" "the check must never ask the app from a crewmate shell"
-  pass "check refuses a crewmate shell without asking the app"
 }
 
 test_a_malformed_request_id_or_source_exits_two_before_asking() {
@@ -267,6 +237,29 @@ test_a_malformed_request_id_or_source_exits_two_before_asking() {
   assert_absent "$CAPTURE/count" "a malformed ask must reach neither lane"
   assert_absent "$STATE_DIR/infinitary-note.log" "a malformed ask must not be logged as a run"
   pass "a malformed request id or source exits two before asking"
+}
+
+test_request_ids_follow_the_home_inbox_rule() {
+  local out rc id long
+  long=$(printf '%0129d' 0)
+  reset_run
+  for id in slack/C01/123 +x a@b .x "$long" ''; do
+    rc=0
+    env FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE_DIR" \
+      "$ROOT/bin/fm-inbox.sh" note --request-id "$id" -- words >/dev/null 2>&1 || rc=$?
+    expect_code 1 "$rc" "the real home inbox must refuse request id '$id'"
+    rc=0
+    out=$(run_note --request-id "$id" -- words) || rc=$?
+    expect_code 2 "$rc" "request id '$id' has no fallback, so it must be a malformed ask"
+  done
+  assert_absent "$CAPTURE/count" "a refused id must not reach the app"
+
+  rc=0
+  id=est-fb_1.2:3
+  out=$(FAKE_AXI_MODE=closed NOTE_ROOT="$ROOT" run_note --json --request-id "$id" -- words) || rc=$?
+  expect_code 0 "$rc" "an accepted id must be saved by the real home inbox"$'\n'"$out"
+  assert_contains "$out" '"outcome": "local"' "the real home inbox must take the accepted id"
+  pass "request ids follow the home inbox rule"
 }
 
 test_no_words_is_a_malformed_ask() {
@@ -287,14 +280,13 @@ fm_test_run \
   test_a_note_sends_the_flags_before_the_body_with_its_exact_words \
   test_the_app_answer_is_reported_and_logged_as_the_infinitary_lane \
   test_json_reports_the_lane_and_the_answer \
-  test_a_repeated_request_id_is_still_delivered \
+  test_a_duplicate_of_a_heard_delivery_stays_on_the_app_lane \
+  test_a_duplicate_of_an_unheard_delivery_falls_back_to_the_home_inbox \
   test_a_receipt_with_no_listening_rule_falls_through_to_the_home_inbox \
   test_an_answer_that_is_not_a_receipt_is_not_a_delivery \
   test_a_closed_app_keeps_the_same_words_in_the_home_inbox \
   test_a_saved_fallback_with_no_wake_still_counts_as_delivered \
   test_a_note_that_lands_nowhere_exits_one_and_names_both_lanes \
-  test_check_is_ready_without_asking_the_app \
-  test_check_is_closed_when_the_door_is_unreadable_or_the_command_is_missing \
-  test_check_refuses_a_crewmate_shell_without_asking_the_app \
   test_a_malformed_request_id_or_source_exits_two_before_asking \
+  test_request_ids_follow_the_home_inbox_rule \
   test_no_words_is_a_malformed_ask
