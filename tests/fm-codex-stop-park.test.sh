@@ -792,7 +792,7 @@ test_gap_event_after_an_expired_checkpoint_reenters_the_session_once() {
     "no wake may reach another session: $log"
   assert_equals 1 "$(grep -c "	needs-decision: .*/qitt.status$" "$home/drain1.out")" \
     "the durable queue must hold the gap event as one actionable wake: $(cat "$home/drain1.out")"
-  assert_equals 1 "$(grep -c '^qitt \[key=default\] needs-decision: review ready for the captain$' "$home/drain1.out")" \
+  assert_equals 1 "$(sed -n '/^OPEN DECISIONS (still open/,$p' "$home/drain1.out" | grep -c '^qitt \[key=default\] needs-decision: review ready for the captain$')" \
     "the drain must present the gap event once as an open captain decision: $(cat "$home/drain1.out")"
   assert_contains "$out" "acked=0" "the presented wake must be acknowledged: $(cat "$home/drain1.out")"
   assert_equals 0 "$(grep -c "	needs-decision: .*/qitt.status$" "$home/drain2.out")" "an acknowledged gap event must not be queued again: $(cat "$home/drain2.out")"
