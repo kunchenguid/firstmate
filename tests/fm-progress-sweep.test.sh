@@ -42,8 +42,10 @@ case "${1:-}" in
     exit 0
     ;;
   list-windows)
-    [ -n "${FM_FAKE_WINDOWS:-}" ] || exit 1
-    for w in $FM_FAKE_WINDOWS; do printf '%s\n' "$w"; done
+    # FM_FAKE_INVENTORY_DOWN=1 is a tmux that cannot answer at all; otherwise
+    # the inventory answers, with a placeholder window when none is named.
+    [ "${FM_FAKE_INVENTORY_DOWN:-}" != 1 ] || exit 1
+    for w in ${FM_FAKE_WINDOWS:-unrelated-window}; do printf '%s\n' "$w"; done
     exit 0
     ;;
   display-message)
@@ -208,6 +210,59 @@ test_sweep_worker_exited_to_shell_is_an_orphan() {
     "FM_FAKE_CREW_STATE_exited=state: working · source: status-log · reading") || fail "sweep failed: $out"
   assert_equals "progressing idle-watched" "$(row_of "$out" exited)" "a live idle agent in the same pane is idle-watched"
   pass "sweep: a worker that exited to its shell is an orphan, not idle-watched"
+}
+
+# A failed endpoint read is not a death. When the backend cannot answer at all
+# (the tmux server briefly refuses its window inventory), a healthy task past
+# its grace window must not become worker-dead and wake the captain's
+# firstmate; the same task with the inventory answering and the window absent
+# is the real death.
+test_sweep_unreadable_endpoint_is_not_a_dead_worker() {
+  local home out
+  home=$(make_home pred-unreadable)
+  add_inflight "$home" flaky fm:flaky "working [at=$OLD]: reading"
+  out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1 \
+    "FM_FAKE_CREW_STATE_flaky=state: unknown · source: none · tmux did not answer") || fail "sweep failed: $out"
+  assert_equals "progressing endpoint-unreadable" "$(row_of "$out" flaky)" "an endpoint the backend cannot read must be reported unreadable, not worker-dead"
+  out=$(run_sweep "$home" \
+    "FM_FAKE_CREW_STATE_flaky=state: unknown · source: none · window gone") || fail "sweep failed: $out"
+  assert_equals "orphan worker-dead" "$(row_of "$out" flaky)" "an answered inventory that omits the window is a dead worker"
+  add_inflight "$home" nowhere fm:nowhere "working [at=$OLD]: reading"
+  fm_write_meta "$home/state/nowhere.meta" backend=tmux kind=ship mode=no-mistakes yolo=off
+  age_anchors "$home" nowhere
+  out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1) || fail "sweep failed: $out"
+  assert_equals "orphan worker-dead" "$(row_of "$out" nowhere)" "a task record that names no endpoint is a dead worker, not an unreadable one"
+  pass "sweep: an unreadable endpoint is not reported as a dead worker"
+}
+
+# The listing quotes a value that holds a comma ("demo,tools"); the repo must
+# come back whole, not cut at the comma, or capacity is looked up for the wrong
+# project. The project "demo,tools" declares capacity 1 and one task record
+# holds that place, so its dispatchable Queued row waits on capacity; when only
+# the unrelated project "demo" is full, the same row is an orphan.
+make_capacity_project() {  # <home> <name>
+  local dir="$1/projects/$2"
+  mkdir -p "$dir"
+  git -C "$dir" init -q
+  printf '%s\n' "$dir"
+}
+
+test_sweep_quoted_comma_values_are_read_whole() {
+  local home out comma_dir demo_dir
+  home=$(make_home pred-comma)
+  comma_dir=$(make_capacity_project "$home" 'demo,tools')
+  demo_dir=$(make_capacity_project "$home" demo)
+  axi "$home" add comma-unit 'A title, with "quotes", and commas' --repo 'demo,tools'
+  out=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" ready)
+  assert_contains "$out" '"demo,tools"' "the fixture must hold a quoted comma repo"
+  printf '%s\n' 'demo,tools 1' 'demo 1' > "$home/config/project-capacity"
+  fm_write_meta "$home/state/holder.meta" window=%30 backend=tmux kind=ship "project=$comma_dir"
+  out=$(run_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "progressing project-capacity-full" "$(row_of "$out" comma-unit)" "a full \"demo,tools\" project must hold its queued row"
+  fm_write_meta "$home/state/holder.meta" window=%30 backend=tmux kind=ship "project=$demo_dir"
+  out=$(run_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "orphan queued-ready" "$(row_of "$out" comma-unit)" "a full \"demo\" project must not hold a \"demo,tools\" row"
+  pass "sweep: quoted values holding commas are read whole"
 }
 
 # An unanswered keyed question survives a later unrelated resolved or working
@@ -505,6 +560,8 @@ fm_test_run \
   test_sweep_finished_and_unanswered_live_workers \
   test_sweep_worker_exited_to_shell_is_an_orphan \
   test_sweep_unanswered_or_stopped_work_is_an_orphan \
+  test_sweep_unreadable_endpoint_is_not_a_dead_worker \
+  test_sweep_quoted_comma_values_are_read_whole \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_ignores_ready_public_followups \
   test_sweep_unquotes_numeric_and_boolean_ids \
