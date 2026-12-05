@@ -2376,6 +2376,17 @@ finished_parked_redraw_alarms() {  # <case> <status-line> <crew-state> <redraw-c
   key=$(watch_window_key "$window")
   printf '%s' "$(hash_text "$(cat "$capture_file")")" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
+  if [[ $status_line == done:* && $verdict == 'state: parked · source: run-step · '* ]]; then
+    watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+      FM_FAKE_CREW_STATE="$verdict"
+    pid=$!
+    wait_for_exit "$pid" 100 || { reap "$pid"; fail "$name: the parked gate did not wake"; }
+    grep -F "check: validation gate after done: parked ${verdict#*source: run-step · }" "$out" >/dev/null \
+      || fail "$name: the parked gate did not print its wake: $(cat "$out")"
+    ack_stopped_cycle "$state" || fail "$name: could not acknowledge the gate wake"
+    touch "$state/.last-check" "$state/.last-heartbeat"
+    : > "$out"
+  fi
   watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_FAKE_CREW_STATE="$verdict"
   pid=$!
