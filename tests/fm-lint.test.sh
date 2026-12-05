@@ -1310,6 +1310,20 @@ test_consumer_lint_falls_back_on_an_unresolved_source() {
   pass "fm-lint.sh consumer lint falls back to the full set on an unresolved source"
 }
 
+test_consumer_lint_falls_back_when_the_only_consumer_is_unsupported() {
+  local tmp listed
+  tmp=$(fm_test_tmproot fm-lint-consumers-only-unsupported)
+  fm_lint_consumer_fixture "$tmp" '# shellcheck disable=SC1091 source=bin/backends/unused.sh'
+  git -C "$tmp" checkout -q -- bin/helper.sh
+  printf 'false\n' > "$tmp/bin/backends/unused.sh"
+  listed=$(fm_lint_consumer_list "$tmp" 1)
+  [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] \
+    || fail "an unsupported only consumer did not fall back to the full set: $listed"
+  assert_contains "$(cat "$tmp/err")" "source target is unresolved (bin/other.sh: unsupported directive form)" \
+    "the fallback did not explain the unsupported only consumer"
+  pass "fm-lint.sh consumer lint falls back when a helper's only consumer is unsupported"
+}
+
 test_consumer_lint_keeps_full_lint_elsewhere() {
   local tmp listed
   tmp=$(fm_test_tmproot fm-lint-consumers-full)
@@ -2632,6 +2646,7 @@ test_consumer_lint_is_off_by_default
 test_consumer_lint_selects_changed_files_and_transitive_consumers
 test_consumer_lint_keeps_source_following
 test_consumer_lint_falls_back_on_an_unresolved_source
+test_consumer_lint_falls_back_when_the_only_consumer_is_unsupported
 test_consumer_lint_keeps_full_lint_elsewhere
 test_consumer_lint_resolves_the_real_tree
 test_empty_changed_partition_is_a_successful_noop

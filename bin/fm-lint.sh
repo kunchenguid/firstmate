@@ -50,8 +50,9 @@
 #     The graph is the `# shellcheck source=` directives only; a `source` line
 #     without one adds no consumer. A directive target that is not an existing
 #     or changed canonical root (or /dev/null), or a directive that does not
-#     start with source=, keeps the full set. CI, main, --changed, and
-#     lint-definition changes ignore the setting.
+#     start with source=, keeps the full set, even when the walk saw no changed
+#     helper. CI, main, --changed, and lint-definition changes ignore the
+#     setting.
 # Explicit paths always bypass this file-set selection and lint exactly the
 # given paths, matching the same config, without the workflow YAML check.
 # Explicit core bin/ and bin/backends/ scripts still receive the
@@ -1069,12 +1070,13 @@ else
         full_lint=1
       elif [ "${FM_LINT_CONSUMERS_ONLY:-0}" = 1 ] && [ "$FORCE_CHANGED" -eq 0 ]; then
         edges=$(mktemp "${TMPDIR:-/tmp}/fm-lint-edges.XXXXXX") || exit 1
-        if ! fm_lint_sourced_helper_changed "$merge_base" "$edges"; then
-          full_lint=0
-        elif unresolved=$(awk -F '\t' '$1 == "!" { print $2 ": " $3; found=1; exit } END { exit !found }' "$edges"); then
-          printf 'fm-lint.sh: a sourced helper changed and a source target is unresolved (%s); using full canonical lint\n' \
-            "$unresolved" >&2
+        helper_changed=0
+        ! fm_lint_sourced_helper_changed "$merge_base" "$edges" || helper_changed=1
+        if unresolved=$(awk -F '\t' '$1 == "!" { print $2 ": " $3; found=1; exit } END { exit !found }' "$edges"); then
+          printf 'fm-lint.sh: a source target is unresolved (%s); using full canonical lint\n' "$unresolved" >&2
           full_lint=1
+        elif [ "$helper_changed" -eq 0 ]; then
+          full_lint=0
         else
           consumer_lint=1
           ROOTS=()
