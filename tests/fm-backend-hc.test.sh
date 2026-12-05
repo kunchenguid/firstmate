@@ -453,6 +453,80 @@ test_required_tool_check_uses_the_adapter_resolver() {
   pass "hc: the bootstrap tool check resolves hc exactly as the adapter does"
 }
 
+test_relaunch_scopes_unreadable_processes() {
+  [ "$(uname -s)" = Linux ] || return 0
+  python3 - "$FM_TEST_ROOT/bin/fm-hc-relaunch.py" <<'PY' || fail "hc relaunch misclassified an unreadable process"
+import contextlib
+import errno
+import io
+import json
+import os
+import runpy
+import struct
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+probe = sys.argv[1]
+uid = os.geteuid()
+core, terminal, unreadable = 100, 200, 300
+socket_path = "/fixture/core.sock"
+markers = b"HC_TERMINAL_ID=t1\0HC_TERMINAL_SOCKET=/fixture/core.sock\0"
+terminal_record = dict(address="t1", state="live", pid=terminal, foreground={"pid": terminal},
+                       labels={"firstmate.task": "fm-test", "firstmate.home": "fixture"})
+manager_cgroup = f"0::/user.slice/user-{uid}.slice/user@{uid}.service/init.scope\n".encode()
+
+
+def verdict(session, parent, cgroup, record=terminal_record):
+    pids = f"0 1 0 S\n{uid} {os.getpid()} 1 S\n{uid} {core} 1 S\n{uid} {unreadable} {parent} S\n"
+    if record["state"] == "live":
+        pids += f"{uid} {terminal} {core} S\n"
+
+    def read_proc(path):
+        if path == Path(f"/proc/{unreadable}/environ"):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        if path == Path(f"/proc/{unreadable}/stat"):
+            return b"300 (fixture) S"
+        if path == Path(f"/proc/{unreadable}/cgroup"):
+            return cgroup
+        if path == Path(f"/proc/{terminal}/environ"):
+            return markers
+        if path == Path(f"/proc/{terminal}/cmdline"):
+            return b"/bin/sh\0"
+        return b""
+
+    replies = [{"id": 1, "result": {"generation": 1}}, {"id": 2, "result": record}]
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.makefile.return_value = io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in replies))
+    client.getsockopt.return_value = struct.pack("=3i", core, uid, os.getegid())
+    args = [probe, socket_path, "t1", "fixture", "test", "/fixture/test.inbox", "probe"]
+    stdout = io.StringIO()
+    with patch.object(sys, "argv", args), patch.object(subprocess, "check_output", return_value=pids.encode()), \
+         patch("socket.socket", return_value=client), patch.object(Path, "read_bytes", read_proc), \
+         patch.object(os, "getsid", side_effect=lambda pid: session if pid == unreadable else pid), \
+         patch.object(os, "getpgid", return_value=terminal), patch.object(os, "readlink", return_value=b"/bin/sh"), \
+         contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+        runpy.run_path(probe, run_name="__main__")
+    return stdout.getvalue().strip()
+
+
+finished_record = dict(terminal_record, state="finished", foreground=None, finished_ms=1)
+for reason, actual, expected in (
+    ("unrelated user manager", verdict(unreadable, 1, manager_cgroup), "idle"),
+    ("unrelated user manager after terminal exit", verdict(unreadable, 1, manager_cgroup, finished_record), "finished"),
+    ("terminal session", verdict(terminal, 1, manager_cgroup), "occupied"),
+    ("terminal descendant in a new session", verdict(unreadable, terminal, manager_cgroup), "unreadable"),
+    ("core descendant in a new session", verdict(unreadable, core, manager_cgroup), "unreadable"),
+    ("unknown detached process", verdict(unreadable, 1, b"0::/another.scope\n"), "unreadable"),
+):
+    if actual != expected:
+        raise SystemExit(f"{reason}: expected {expected}, got {actual}")
+PY
+  pass "hc: relaunch skips an unrelated user manager and blocks possible workers"
+}
+
 fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
@@ -471,4 +545,5 @@ fm_test_run \
   test_endpoint_validation_binds_hc_meta \
   test_container_ensure_gates_binary_version_and_generation \
   test_send_text_submit_confirms_through_send_wait \
-  test_send_delimiters_and_binary_socket_pins
+  test_send_delimiters_and_binary_socket_pins \
+  test_relaunch_scopes_unreadable_processes

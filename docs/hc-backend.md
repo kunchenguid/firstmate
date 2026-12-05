@@ -121,8 +121,9 @@ Both paths preserve the recorded worktree, branch, commits, and uncommitted chan
 
 A surviving process blocks relaunch if it belongs to the old terminal's OS session, names the task's exact steering inbox, or carries both the recorded core socket and terminal address.
 Another home's worker can share the task ID without matching that identity.
-An unavailable core, a missing terminal record, mismatched labels, or an unreadable process check also blocks relaunch.
-The check must be able to inspect other processes owned by the current user to rule out a worker that detached from its terminal.
+An unavailable core, a missing terminal record, or mismatched labels also block relaunch.
+An unreadable process owned by the current user blocks relaunch because a worker can detach from its terminal.
+On Linux, relaunch can proceed past an unreadable systemd user manager if its control group and process tree place it outside the terminal and core.
 Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
 If submission cannot be confirmed, inspect the terminal named in the error before retrying.
 See the [real-core smoke results](verification/runtime-backends.md#relaunch) for coverage of refusal, idle-shell reuse, and replacement of finished terminals.

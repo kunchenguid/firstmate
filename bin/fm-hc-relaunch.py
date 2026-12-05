@@ -18,6 +18,7 @@ from pathlib import Path
 
 SHELLS = {b"ash", b"bash", b"csh", b"dash", b"fish", b"ksh", b"mksh", b"sh", b"tcsh", b"zsh"}
 FRAME = struct.Struct("<IBI")
+PEERCRED = struct.Struct("=3i")
 DATA, CLOSE = 0, 2
 
 
@@ -67,7 +68,25 @@ def read_environment(read_process, pid):
             time.sleep(0.02)
 
 
-def process_state(terminal, socket_path, inbox):
+def unrelated_user_manager(pid, parent, terminal_pid, sock):
+    # PID 1 starts the user manager in init.scope. A worker can detach from
+    # its terminal and be reparented to PID 1, so require the manager's cgroup
+    # too. The direct parent also rules out descendants of the terminal or core.
+    if sys.platform != "linux" or parent != 1 or terminal_pid in {1, pid}:
+        return False
+    uid = os.geteuid()
+    scope = f"/user.slice/user-{uid}.slice/user@{uid}.service/init.scope".encode()
+    memberships = Path("/proc", str(pid), "cgroup").read_bytes().splitlines()
+    if b"0::" + scope not in memberships and not any(
+        entry.partition(b":")[2] == b"name=systemd:" + scope for entry in memberships
+    ):
+        return False
+    credentials = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEERCRED.size)
+    core_pid, _, _ = PEERCRED.unpack(credentials)
+    return core_pid > 1 and core_pid != pid
+
+
+def process_state(terminal, sock, socket_path, inbox):
     snapshot = subprocess.check_output(
         ["ps", "-axo", "uid=,pid=,ppid=,stat="], timeout=5,
         env={**os.environ, "LC_ALL": "C"},
@@ -99,11 +118,10 @@ def process_state(terminal, socket_path, inbox):
     inbox_marker = b"FM_TASK_INBOX=" + os.fsencode(inbox)
 
     shell_chain = set()
-    session = None
+    root_pid = terminal["pid"]
     if terminal["state"] == "live":
         foreground = terminal.get("foreground") or {}
         pid = foreground.get("pid")
-        root_pid = terminal["pid"]
         if not isinstance(pid, int) or pid <= 0 or not isinstance(root_pid, int) or root_pid <= 0:
             return "unreadable"
         session = os.getsid(root_pid)
@@ -132,11 +150,11 @@ def process_state(terminal, socket_path, inbox):
             return "unreadable"
         # hc retains the old program PID in finished records. Its eventual
         # reuse as a session ID can only make this check refuse recovery.
-        session = terminal["pid"]
+        session = root_pid
         if session is not None and (not isinstance(session, int) or session <= 0):
             return "unreadable"
 
-    for pid, (uid, _) in processes.items():
+    for pid, (uid, parent) in processes.items():
         if pid in shell_chain:
             continue
         try:
@@ -144,7 +162,12 @@ def process_state(terminal, socket_path, inbox):
                 return "occupied"
             if uid != os.geteuid():
                 continue
-            env = read_environment(read_process, pid)
+            try:
+                env = read_environment(read_process, pid)
+            except PermissionError:
+                if unrelated_user_manager(pid, parent, root_pid, sock):
+                    continue
+                raise
         except ProcessLookupError:
             continue
         except OSError as error:
@@ -175,7 +198,7 @@ def run(sock, socket_path, address, home, task, inbox, line):
         if (terminal["address"] != address or labels.get("firstmate.task") != f"fm-{task}"
                 or labels.get("firstmate.home") != home):
             return "foreign"
-        return process_state(terminal, socket_path, inbox)
+        return process_state(terminal, sock, socket_path, inbox)
 
     deadline = time.monotonic() + 15
 

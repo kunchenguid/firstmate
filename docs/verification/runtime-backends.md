@@ -3975,6 +3975,13 @@ The smoke test uses detached processes to check that a worker with the same stee
 It runs the relaunch cases on Linux and macOS and leaves the ordinary backend smoke checks enabled on Windows.
 On GitHub-hosted Linux, it runs the smoke test and hc lab as the CI user in a private PID namespace with a fresh procfs and a private `XDG_RUNTIME_DIR` so the core and terminal holders share the same process inventory as the relaunch check.
 
+On 2026-12-05, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the relaunch probe on Linux aarch64 with Python 3.14.10 and a simulated process table.
+The test covers live and finished terminals, an unreadable user manager, and processes that still block relaunch.
+
+```text
+ok - hc: relaunch skips an unrelated user manager and blocks possible workers
+```
+
 ### Runtime auto-detection (Herdr app signals)
 
 Measured on 2026-11-01 inside a `bin/fm-hc-lab.sh` session (`fm-hclab-s3det-*`, hc 0.1.14) and against herdr-app 0.1.11 source plus its release binary, never against a running user app or core:
