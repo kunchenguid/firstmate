@@ -28,13 +28,16 @@
 #               first mate, so a caller should keep retrying the infinitary lane
 #               unless the outcome is `duplicate`.
 #
-# A duplicate is terminal. When the app answers `recorded: false` with
-# `duplicate: true` it already holds the words and fires no rule, so retrying
-# the same request id cannot make it wake anyone and the caller must stop. The
-# outcome is `duplicate`, with lane `infinitary` when the recent lines of
+# Duplicates. When the app answers `recorded: false` with `duplicate: true` it
+# already holds the words and fires no rule, so retrying the same request id
+# cannot make the app wake anyone. The outcome `duplicate` is terminal and the
+# caller must stop: lane `infinitary` when the recent lines of
 # state/infinitary-note.log show that request id already accepted with a
-# listening rule, and otherwise lane `local`, after the words are saved to the
-# home inbox. A caller that wants a fresh wake sends a new request id.
+# listening rule, and otherwise lane `local`, once the words are saved to the
+# home inbox and their wake is announced. A caller that wants a fresh wake sends
+# a new request id. When the home inbox saves the words but cannot announce the
+# wake, the outcome is `local` instead, and rerunning the same request id
+# announces the saved note.
 #
 # A run that lands nowhere exits 1 and names what each lane said.
 #
@@ -54,7 +57,8 @@
 #   --json                one JSON object on stdout instead of the plain answer:
 #                         outcome (infinitary, local, duplicate or failed), lane
 #                         (infinitary, local or empty), reason, answer, wake.
-#                         Stop on infinitary or duplicate; retry local or failed
+#                         Stop on infinitary or duplicate; retry local or failed.
+#                         A duplicate saved locally with no wake is local
 #   -h, --help            this text
 #
 # The words are sent as one argument after the flags and `--`, so a body whose
@@ -267,6 +271,7 @@ else
 fi
 
 if [ -n "$local_wake" ]; then
+  [ "$local_wake" = announced ] || repeat=''
   log_line local "wake=$local_wake app=${axi_reason:-refused}"
   if [ "$JSON" = 1 ]; then
     emit_json "${repeat:-local}" local "$axi_reason" '' "$local_wake"

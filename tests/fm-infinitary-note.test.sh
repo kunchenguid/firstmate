@@ -206,6 +206,19 @@ test_a_duplicate_of_an_unheard_delivery_falls_back_to_the_home_inbox() {
   pass "a duplicate of an unheard delivery falls back to the home inbox"
 }
 
+test_a_duplicate_saved_with_no_wake_stays_retryable() {
+  local out rc=0
+  reset_run
+  out=$(FAKE_AXI_MODE=duplicate FAKE_INBOX_RC=3 run_note --json --request-id est-fb-6 -- words) || rc=$?
+  expect_code 0 "$rc" "a duplicate saved without its wake is still not lost"
+  assert_equals "local local unannounced" "$(json_outcome "$out")" \
+    "a duplicate that woke nobody must not tell the caller to stop"
+  assert_contains "$out" "duplicate" "the reason must still say the app had the event"
+  out=$(FAKE_AXI_MODE=duplicate FAKE_INBOX_RC=3 run_note --request-id est-fb-6 -- words) || rc=$?
+  assert_equals "local: saved" "${out%% to the home inbox*}" "the plain answer must not report a terminal duplicate"
+  pass "a duplicate saved with no wake stays retryable"
+}
+
 test_a_receipt_with_no_listening_rule_falls_through_to_the_home_inbox() {
   local out rc=0
   reset_run
@@ -329,6 +342,7 @@ fm_test_run \
   test_json_reports_the_lane_and_the_answer \
   test_a_duplicate_of_a_heard_delivery_stays_on_the_app_lane \
   test_a_duplicate_of_an_unheard_delivery_falls_back_to_the_home_inbox \
+  test_a_duplicate_saved_with_no_wake_stays_retryable \
   test_a_receipt_with_no_listening_rule_falls_through_to_the_home_inbox \
   test_an_answer_that_is_not_a_receipt_is_not_a_delivery \
   test_a_closed_app_keeps_the_same_words_in_the_home_inbox \
