@@ -227,20 +227,41 @@ test_sweep_unreadable_endpoint_is_not_a_dead_worker() {
   out=$(run_sweep "$home" \
     "FM_FAKE_CREW_STATE_flaky=state: unknown · source: none · window gone") || fail "sweep failed: $out"
   assert_equals "orphan worker-dead" "$(row_of "$out" flaky)" "an answered inventory that omits the window is a dead worker"
+  add_inflight "$home" nowhere fm:nowhere "working [at=$OLD]: reading"
+  fm_write_meta "$home/state/nowhere.meta" backend=tmux kind=ship mode=no-mistakes yolo=off
+  age_anchors "$home" nowhere
+  out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1) || fail "sweep failed: $out"
+  assert_equals "orphan worker-dead" "$(row_of "$out" nowhere)" "a task record that names no endpoint is a dead worker, not an unreadable one"
   pass "sweep: an unreadable endpoint is not reported as a dead worker"
 }
 
 # The listing quotes a value that holds a comma ("demo,tools"); the repo must
 # come back whole, not cut at the comma, or capacity is looked up for the wrong
-# project and a full project's queued row is reported as an orphan.
+# project. The project "demo,tools" declares capacity 1 and one task record
+# holds that place, so its dispatchable Queued row waits on capacity; when only
+# the unrelated project "demo" is full, the same row is an orphan.
+make_capacity_project() {  # <home> <name>
+  local dir="$1/projects/$2"
+  mkdir -p "$dir"
+  git -C "$dir" init -q
+  printf '%s\n' "$dir"
+}
+
 test_sweep_quoted_comma_values_are_read_whole() {
-  local home out
+  local home out comma_dir demo_dir
   home=$(make_home pred-comma)
+  comma_dir=$(make_capacity_project "$home" 'demo,tools')
+  demo_dir=$(make_capacity_project "$home" demo)
   axi "$home" add comma-unit 'A title, with "quotes", and commas' --repo 'demo,tools'
-  out=$(env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" ready)
+  out=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" ready)
   assert_contains "$out" '"demo,tools"' "the fixture must hold a quoted comma repo"
-  out=$(printf '%s\n' "$out" | (eval "$(sed -n '/^listing_rows()/,/^}/p' "$SWEEP")"; listing_rows ready 1))
-  assert_equals "comma-unit	task	demo,tools" "$(printf '%s\n' "$out" | cut -f1-3)" "a quoted repo holding a comma must be one field"
+  printf '%s\n' 'demo,tools 1' 'demo 1' > "$home/config/project-capacity"
+  fm_write_meta "$home/state/holder.meta" window=%30 backend=tmux kind=ship "project=$comma_dir"
+  out=$(run_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "progressing project-capacity-full" "$(row_of "$out" comma-unit)" "a full \"demo,tools\" project must hold its queued row"
+  fm_write_meta "$home/state/holder.meta" window=%30 backend=tmux kind=ship "project=$demo_dir"
+  out=$(run_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "orphan queued-ready" "$(row_of "$out" comma-unit)" "a full \"demo\" project must not hold a \"demo,tools\" row"
   pass "sweep: quoted values holding commas are read whole"
 }
 

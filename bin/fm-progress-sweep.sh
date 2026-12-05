@@ -41,6 +41,10 @@
 #   working         bin/fm-crew-state.sh reports the worker working from a
 #                   run step or the pane (never from the status log alone)
 #   paused          bin/fm-crew-state.sh reports a paused run step or pane
+#   endpoint-unreadable
+#                   the backend cannot answer the recorded endpoint's read
+#                   (such as a failed tmux window inventory), so the next
+#                   sweep looks again rather than calling the worker dead
 #   idle-watched    a live, idle worker whose current declaration is not
 #                   terminal; stale-pane supervision in bin/fm-watch.sh owns it
 # Orphan reasons for an In-flight row, past every typed reason above:
@@ -253,7 +257,7 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
     # tmux pane id is answered by the pane list itself, so there a failed
     # lookup stays the authoritative "gone".
     target=$(fm_backend_target_of_meta "$meta")
-    if [ "${target#%}" = "$target" ] \
+    if [ -n "$target" ] && [ "${target#%}" = "$target" ] \
       && [ "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$target")" = unreadable ]; then
       emit progressing "$id" endpoint-unreadable
       continue
