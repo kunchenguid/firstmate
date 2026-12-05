@@ -423,8 +423,14 @@ test_heartbeat_sweep_is_off_without_the_switch() {
   start_heartbeat_watcher "$home" "$out"
   pid=$!
   i=0
-  while [ "$i" -lt 100 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  while [ "$i" -lt 300 ]; do
+    kill -0 "$pid" 2>/dev/null || break
+    [ "$(cat "$home/state/.heartbeat-streak" 2>/dev/null || echo 0)" -ge 4 ] && break
+    sleep 0.1
+    i=$((i + 1))
+  done
   reap "$pid"
+  [ "$(cat "$home/state/.heartbeat-streak")" -ge 4 ] || fail "the heartbeat did not run and absorb with the switch off: $(cat "$out")"
   if grep -q 'progress-orphan\|progress-sweep' "$out" 2>/dev/null \
     || awk -F '\t' '$4 ~ /^progress-/ { f = 1 } END { exit !f }' "$home/state/.wake-queue" 2>/dev/null; then
     fail "the heartbeat swept for orphans without the switch: $(cat "$out" "$home/state/.wake-queue" 2>/dev/null)"
