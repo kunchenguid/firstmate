@@ -5052,6 +5052,71 @@ test_app_bound_required_status_context_matches_by_name() {
   pass "fm-pr-merge matches an app-bound required commit status by name"
 }
 
+test_required_producer_large_check_runs_payload_cannot_hit_arg_max() {
+  local case_dir head
+  head=a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9
+  case_dir=$(make_case "required-producer-large-payload")
+  add_gh_mocks "$case_dir" "$head"
+  write_github_required "$case_dir" "ruleset:ci"
+  jq '.[1].parameters.required_status_checks[0].integration_id = 15368' \
+    "$case_dir/github-required-rules.json" > "$case_dir/updated.json"
+  mv "$case_dir/updated.json" "$case_dir/github-required-rules.json"
+  python3 -c '
+import json, sys
+head = sys.argv[1]
+padding = "X" * 65536
+runs = [
+    {
+        "name": "ci" if i == 0 else f"check-{i}",
+        "head_sha": head,
+        "app": {"id": 15368 if i == 0 else 42, "name": "GitHub Actions"},
+        "output": {"title": "run", "summary": padding, "text": padding},
+        "details_url": f"https://example.test/runs/{i}",
+        "check_suite": {"id": 1000 + i}
+    }
+    for i in range(40)
+]
+with open(sys.argv[2], "w") as f:
+    json.dump({"check_runs": runs}, f)
+' "$head" "$case_dir/github-runs.json"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run ci COMPLETED SUCCESS)"
+  run_required_case "$case_dir" 112 --attended-override -- --admin
+  expect_code 0 "$RC" "large check-runs payload must not hit ARG_MAX: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" "accepted producer under large payload did not merge"
+  assert_no_grep 'the GitHub pull request check rollup could not be read' "$case_dir/stderr" \
+    "ARG_MAX failure should not occur"
+
+  # Mismatched app id must still refuse without an ARG_MAX failure.
+  python3 -c '
+import json, sys
+head = sys.argv[1]
+padding = "X" * 65536
+runs = [
+    {
+        "name": "ci" if i == 0 else f"check-{i}",
+        "head_sha": head,
+        "app": {"id": 99999 if i == 0 else 42, "name": "Wrong App"},
+        "output": {"title": "run", "summary": padding, "text": padding},
+        "details_url": f"https://example.test/runs/{i}",
+        "check_suite": {"id": 1000 + i}
+    }
+    for i in range(40)
+]
+with open(sys.argv[2], "w") as f:
+    json.dump({"check_runs": runs}, f)
+' "$head" "$case_dir/github-runs.json"
+  : > "$case_dir/gh.log"
+  run_required_case "$case_dir" 112 --attended-override -- --admin
+  expect_code 1 "$RC" "mismatched app must refuse: $(cat "$case_dir/stderr")"
+  assert_grep "required check 'ci' has not reported" "$case_dir/stderr" "mismatched producer not reported"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "mismatched producer merged"
+  assert_no_grep 'the GitHub pull request check rollup could not be read' "$case_dir/stderr" \
+    "ARG_MAX failure should not occur"
+
+  pass "fm-pr-merge: large check-run payload does not hit ARG_MAX and required producer matching still works"
+}
+
 test_required_partial_reads_report_all_failures() {
   local case_dir head variant
   head=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
@@ -5545,6 +5610,7 @@ test_allow_missing_follows_the_allow_red_rules
 
 test_required_producer_identity
 test_app_bound_required_status_context_matches_by_name
+test_required_producer_large_check_runs_payload_cannot_hit_arg_max
 test_required_partial_reads_report_all_failures
 test_allow_red_refused_on_forgejo
 test_allow_missing_refused_on_forgejo
