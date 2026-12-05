@@ -23,7 +23,6 @@ command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 TMP_ROOT=$(fm_test_tmproot fm-progress-sweep)
 fm_git_identity fmtest fmtest@example.invalid
 SWEEP="$ROOT/bin/fm-progress-sweep.sh"
-WATCH="$ROOT/bin/fm-watch.sh"
 OLD=$(( $(date +%s) - 7200 ))
 
 reap() { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
