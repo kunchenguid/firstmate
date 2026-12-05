@@ -1,0 +1,32 @@
+$ bash tests/fm-worker-account.test.sh     # real bin/fm-spawn.sh, fake claude runner
+ok - a list refuses a missing, undeclared, signed-out, wrong-runner,
+     raw-override, doubled, or malformed choice
+ok - a declared Codex account named with --account is checked, launched on its
+     CODEX_HOME, and recorded
+ok - a declared setup-token account launches with the token for that worker
+     only, and the token reaches no output or record
+ok - a declared setup-token account refuses a loose, missing, empty,
+     multi-token, non-file, rejected, overridden, or malformed entry
+     without printing the token
+ok - the exec helper exports the token to its command alone and refuses
+     without printing it
+# all fm-worker-account tests passed
+
+$ bash tests/fm-spawn-dispatch-profile.test.sh
+# all fm-spawn-dispatch-profile tests passed
+
+$ bash tests/fm-claude-account-quota.test.sh
+ok - a setup-token account is reported unmeasured without running quota-axi
+     or reading its token
+# all fm-claude-account-quota tests passed
+
+$ bash tests/fm-worker-account-live-e2e.test.sh   # real installed runners
+ok - claude 2.1.336 (Claude Code): the pin check accepts a signed-in root and
+     refuses an empty one despite an ambient API key
+ok - claude 2.1.336 (Claude Code): the setup-token check accepts a token
+     claude reports as oauth_token, a method an API key does not report
+ok - codex-cli 0.144.1: the account check accepts a signed-in CODEX_HOME and
+     refuses an empty one despite an ambient API key
+ok - pi 1.7.0: the pin check reads auth check and the model listing, and
+     refuses what only an ambient credential signs in
+# worker account live guard checked: claude codex pi
