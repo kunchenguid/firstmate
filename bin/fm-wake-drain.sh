@@ -476,7 +476,10 @@ EOF
 # decisions already open, so an upgrade never replays the whole standing list
 # as new. The supervision engine's drains
 # (branch actor) never read or write the record, so an engine turn can never
-# consume what main has not seen.
+# consume what main has not seen. A main-queue drain whose output never reaches
+# main (the away daemon's handle_durable_wakes) sets
+# FM_WAKE_DRAIN_SKIP_OPEN_DECISIONS_PRESENTED=1 so it neither prints the block
+# nor creates, updates or prunes the record.
 OPEN_DECISIONS_PRESENTED_FILE="$STATE/.open-decisions-presented"
 OPEN_DECISIONS_PRESENTED_NEXT=
 OPEN_DECISIONS_PRESENTED_COMMIT=false
@@ -496,6 +499,7 @@ print_new_open_decisions_block() {  # <open-rows>
   OPEN_DECISIONS_PRESENTED_NEXT=
   OPEN_DECISIONS_PRESENTED_COMMIT=false
   [ "$ACTOR" = main ] || return 0
+  [ "${FM_WAKE_DRAIN_SKIP_OPEN_DECISIONS_PRESENTED:-}" != 1 ] || return 0
   if [ -e "$OPEN_DECISIONS_PRESENTED_FILE" ] || [ -L "$OPEN_DECISIONS_PRESENTED_FILE" ]; then
     [ -f "$OPEN_DECISIONS_PRESENTED_FILE" ] && [ -r "$OPEN_DECISIONS_PRESENTED_FILE" ] \
       && [ ! -L "$OPEN_DECISIONS_PRESENTED_FILE" ] || return 0

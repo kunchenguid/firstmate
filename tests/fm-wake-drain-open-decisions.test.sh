@@ -430,6 +430,61 @@ EOF
   pass "multibyte NEW decisions stay inside the byte caps and the omitted ones are new on the next drain"
 }
 
+# A main-queue drain whose output never reaches main (the away daemon) opts
+# out of the presented-decision record. Oracle: the record is main's own
+# "already shown" ledger, so a drain main never reads must leave it byte-for-byte
+# as it was, while its wake rows are still drained and acknowledged.
+skip_drain_and_ack() {  # <state> <out> <err>
+  local state=$1 out=$2 err=$3 sequence generation
+  FM_STATE_OVERRIDE="$state" FM_WAKE_DRAIN_SKIP_OPEN_DECISIONS_PRESENTED=1 "$DRAIN" > "$out" 2> "$err" \
+    || fail "opted-out main drain failed: $(cat "$err")"
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$err")
+  [ -n "$sequence" ] && [ -n "$generation" ] || fail "opted-out drain omitted its acknowledgement boundary: $(cat "$err")"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
+    || fail "opted-out drain acknowledgement failed"
+}
+
+test_opted_out_drain_leaves_the_presented_record_alone() {
+  local dir state out err main_out record before body
+  dir=$(make_case new-decision-skip-record)
+  state="$dir/state"
+  out="$dir/skip.out"; err="$dir/skip.err"; main_out="$dir/main.out"
+  record="$state/.open-decisions-presented"
+
+  printf 'working: quiet\n' > "$state/lane.status"
+  printf 'needs-decision [key=early]: opened before any main drain\n' > "$state/mate.status"
+  append_wake "$state" signal lane.status 'signal: lane.status' || fail "could not queue the first wake"
+  skip_drain_and_ack "$state" "$out" "$err"
+  grep -F 'signal: lane.status' "$out" >/dev/null || fail "the opted-out drain did not deliver main's wake row: $(cat "$out")"
+  if grep -F 'NEW OPEN DECISIONS (' "$out" >/dev/null; then
+    fail "the opted-out drain printed the new-decision block: $(cat "$out")"
+  fi
+  [ ! -e "$record" ] || fail "the opted-out drain baselined the presented record: $(cat "$record")"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/baseline.out" || fail "baseline main drain failed"
+  if grep -F 'signal: lane.status' "$dir/baseline.out" >/dev/null; then
+    fail "the acknowledged wake row was delivered again: $(cat "$dir/baseline.out")"
+  fi
+  [ -f "$record" ] || fail "the normal main drain did not create the presented record"
+  before=$(cat "$record")
+
+  printf 'needs-decision [key=fresh]: opened while main was away\n' >> "$state/mate.status"
+  printf 'resolved [key=early]: answered\n' >> "$state/mate.status"
+  append_wake "$state" signal lane.status 'signal: lane.status again' || fail "could not queue the second wake"
+  skip_drain_and_ack "$state" "$out" "$err"
+  grep -F 'signal: lane.status again' "$out" >/dev/null || fail "the opted-out drain did not deliver the second wake: $(cat "$out")"
+  [ "$(cat "$record")" = "$before" ] || fail "the opted-out drain changed the presented record"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$main_out" || fail "main drain after the opted-out drain failed"
+  if grep -F 'signal: lane.status again' "$main_out" >/dev/null; then
+    fail "the acknowledged second wake row was delivered again: $(cat "$main_out")"
+  fi
+  body=$(new_block_body "$main_out")
+  case "$body" in *'mate [key=fresh] needs-decision: opened while main was away'*) ;; *) fail "the opted-out drain consumed the new-decision flag: $(cat "$main_out")" ;; esac
+  pass "an opted-out main drain delivers and acknowledges wakes without touching the presented-decision record"
+}
+
 test_buried_decision_still_surfaces
 test_over_long_decision_note_is_capped_with_a_marker
 test_explicit_resolution_closes_it
@@ -445,3 +500,4 @@ test_failed_output_does_not_record_the_new_decision_as_presented
 test_first_decision_after_an_empty_main_drain_is_flagged_new
 test_identical_reopen_between_main_drains_stays_in_the_standing_list
 test_multibyte_new_decisions_respect_byte_caps_and_overflow_to_next_drain
+test_opted_out_drain_leaves_the_presented_record_alone
