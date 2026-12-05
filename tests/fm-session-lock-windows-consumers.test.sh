@@ -176,6 +176,21 @@ test_autoarm_midturn_health_follows_a_windows_lock_holder() {
   pass "auto-arm: mid-turn health accepts a rewake bound to a live win:<pid> holder and drops it when that holder exits"
 }
 
+test_session_end_allowance_reads_a_windows_session() {
+  local home out
+  home=$(make_home session-end win:7204)
+  out=$(lib_eval windows "$home" '
+    . "$FM_ROOT_OVERRIDE/bin/fm-lease-lib.sh" || exit 99
+    STATE=$FM_STATE_OVERRIDE
+    printf "%s\tkeeper\t\twin:7204\n" "$$" > "$STATE/.supervision-session-end"
+    if fm_lease_session_end_relocated; then echo live-relocated; else echo live-refused; fi
+    if FM_TEST_WIN_TABLE=$1 fm_lease_session_end_relocated; then echo gone-relocated; else echo gone-refused; fi
+  ' _ "$GONE_TABLE")
+  [ "$out" = "$(printf 'live-refused\ngone-relocated')" ] \
+    || fail "the session-end allowance did not follow the win:7204 session: $out"
+  pass "session end: the spawn allowance opens for a win:<pid> session only once that Windows process has exited"
+}
+
 test_untagged_values_reach_the_numeric_helpers_unchanged() {
   local home live dead out
   home=$(make_home parity 1)
@@ -207,3 +222,4 @@ test_untagged_values_reach_the_numeric_helpers_unchanged
 test_supervision_main_key_reads_a_windows_session_lock
 test_autoarm_claim_pins_a_windows_lock_holder_and_reads_it_back
 test_autoarm_midturn_health_follows_a_windows_lock_holder
+test_session_end_allowance_reads_a_windows_session
