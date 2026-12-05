@@ -394,6 +394,18 @@ if [ -n "$(fm_meta_get "$META" remote_host)" ]; then
   die "task $ID is a remotely placed secondmate on $(fm_meta_get "$META" remote_host); its agent runs outside this home, so no lifecycle action here could verify that it interrupted, stopped, or came back. Drive its lifecycle on that host, and reconcile it through the secondmate recovery path rather than this plane"
 fi
 
+# Between stopping the old agent and confirming the new one, a secondmate's
+# endpoint reads dead on purpose, which is exactly what the watcher's liveness
+# tick and the session-start sweep relaunch on. Hold the per-mate lock they
+# serialize on from before the record is first read until the transaction
+# ends, so they skip this mate instead of racing a second replacement spawn,
+# and the relaunch never acts on a record an episode replaced under it.
+if [ "$VERB" = relaunch ] && [ "$(fm_meta_get "$META" kind)" = secondmate ]; then
+  fm_lock_try_acquire "$STATE/.secondmate-liveness-$ID.lock" \
+    || die "a secondmate liveness check is in progress for $ID; nothing was changed - retry the relaunch"
+  SM_LIVENESS_LOCK="$STATE/.secondmate-liveness-$ID.lock"
+fi
+
 fm_backend_validate_task_endpoint "$META" "$ID" || exit 1
 BACKEND=$FM_BACKEND_VALIDATED_BACKEND
 T=$FM_BACKEND_VALIDATED_TARGET
@@ -1256,17 +1268,6 @@ do_relaunch() {
       die "task $ID records kind '$KIND', which has no defined relaunch shape"
       ;;
   esac
-
-  # Between stopping the old agent and confirming the new one, this mate's
-  # endpoint reads dead on purpose, which is exactly what the watcher's
-  # liveness tick and the session-start sweep relaunch on. Hold the per-mate
-  # lock they serialize on until the transaction ends, so they skip this mate
-  # instead of killing its endpoint and racing a second replacement spawn.
-  if [ "$KIND" = secondmate ]; then
-    fm_lock_try_acquire "$STATE/.secondmate-liveness-$ID.lock" \
-      || die "a secondmate liveness check is in progress for $ID; nothing was changed - retry the relaunch"
-    SM_LIVENESS_LOCK="$STATE/.secondmate-liveness-$ID.lock"
-  fi
 
   if [ -n "$NOTE" ]; then
     note_line="note_file=$NOTE_FILE"
