@@ -1021,7 +1021,7 @@ This never touches a secondmate home's own pool, a slot leased by another task, 
 
 ## Park on review
 
-The optional local, gitignored `config/park-on-review` presence flag opts this home into stopping the idle agent of a ship lane whose PR or merge request only awaits human review.
+The optional local, gitignored `config/park-on-review` presence flag opts this home into parking a ship lane whose PR or merge request only awaits human review, stopping its idle agent or accepting one positively proven stopped.
 `config/auto-land` opts into merge-time cleanup of unparked ship lanes.
 Either flag also lets `bin/fm-teardown.sh` accept a merged GitLab merge request, including a squash or merge-train merge, as landed work when the merge request's head contains the lane's work; with neither flag, teardown does not read GitLab merge requests.
 Both flags are home-local and not inherited by secondmate homes.
@@ -1372,6 +1372,18 @@ Captain-held transfers are not affected.
 With the flag absent, every recheck wakes as before.
 The flag is a home-local supervision-noise preference and is not inherited by secondmate homes.
 `bin/fm-watch.sh`'s `handle_paused_stale` owns the exact condition.
+
+## Silent done stale panes (config/done-stale-silent)
+
+The optional local, gitignored `config/done-stale-silent` presence flag opts this home into a default-off quiet form of the watcher's stale handling for finished workers.
+With it present, a stale pane queues no wake when the task's latest status event is `done:` and its steering inbox holds no unhandled message, so a finished worker idling while its PR waits on an outside reviewer, or a pane left as a bare shell by a machine restart, stops waking firstmate on every pane change.
+An unhandled steering message keeps the wake, and the steering-inbox doorbell and its own stale reasons are unchanged.
+The same condition suppresses away-mode stale hand-offs and retained wedge timers, including over-age busy panes.
+When the latest status ceases to be `done:`, an unread steering message arrives, or the flag is removed, ordinary stale handling re-arms even if the pane content has not changed.
+
+With the flag absent, this preference reads neither status nor inbox, and stale handling is unchanged.
+The flag is a home-local supervision-noise preference and is not inherited by secondmate homes.
+`bin/fm-watch.sh`'s `done_stale_silent` owns the exact condition.
 
 ## Open-decision reminders (config/open-decision-reminders)
 
@@ -4014,7 +4026,7 @@ It does not cover the first-sight stale surfaces, so a pane that renders a new h
 That re-classification is itself an episode end, so it also releases the markers: a hash-churning pane is not capped across its own churn either, because every first sight after the cap fired re-opens that window. The away-posture first sight releases the markers without ending the episode, because the away daemon owns the one-shot per stale hash and the episode it was already in resumes on that same hash once the away-posture record goes.
 The consecutive-escalation count the ceiling is computed from is written before the escalation it counts is published, except for an opted-in foreground model-stream observation, which writes its count only after that guarded publication attempt resolves, so a close, progress, or replacement during the publication lock wait is never counted; where a configured state dir refuses that write, the wedge path rolls back and silences itself through `FM_ROLLBACK_SENTINEL_TTL_SECS` instead of leaving an unenforceable ceiling that restarts at 1 on every poll; with the cap off the count is only what the wake reason reports, so the failure is logged and the unconfigured schedule is unchanged.
 The three cap settings are all bounded above at 999999999999999999, the largest value the watcher's own comparisons can carry, so a value that is not a whole number in range takes that setting's documented default instead: an out-of-range ceiling reads as unset and leaves the ladder uncapped rather than gaining a ceiling the watcher cannot enforce, while an out-of-range horizon or sentinel TTL falls back to its own default.
-Apart from a first-sight classification, only a pane that leaves the stale path, an opted-in model-stream episode whose evidence changes, a declared wait (`paused:` or a verified captain-held transfer) as it starts or is lifted, and the turn-end churn absorb clear the markers, and all of them clear them through the one episode-ending reset, which drops the wedge timer and, wherever a cap is configured, the escalation count the cap was counting in the same call.
+Apart from a first-sight classification, a pane that leaves the stale path, an opted-in model-stream episode whose evidence changes, a declared wait (`paused:` or a verified captain-held transfer) as it starts or is lifted, the turn-end churn absorb, and the [silent-done preference](#silent-done-stale-panes-configdone-stale-silent) clear the markers through the one episode-ending reset, which drops the wedge timer and, wherever a cap is configured, the escalation count the cap was counting in the same call.
 That shared reset is what makes the release structural rather than a list of sites to keep in step.
 At the first-sight routes the reset is also opt-in per site: under a configured cap the count restarts with the released episode, while with the cap at its default 0 the count survives those routes exactly as the pre-cap watcher's did - the timer dropped and re-armed (or dropped alone), the escalation count standing - so a home that has not set anything keeps today's ladder, including the `demand-deep-inspection` prompt for a stuck pane.
 An operator can re-engage a capped window at once by deleting its `state/.wedge-permanent-<key>` marker, and a window silenced by a failed cap-state write by deleting its `state/.wedge-rollback-failed-<key>` sentinel; both files are safe to delete, and the window then escalates on the ordinary schedule again.
