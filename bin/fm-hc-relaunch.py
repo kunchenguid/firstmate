@@ -20,6 +20,7 @@ SHELLS = {b"ash", b"bash", b"csh", b"dash", b"fish", b"ksh", b"mksh", b"sh", b"t
 FRAME = struct.Struct("<IBI")
 PEERCRED = struct.Struct("=3i")
 DATA, CLOSE = 0, 2
+PF_FORKNOEXEC = 0x40  # Linux task flag for a fork that has not called exec.
 
 
 def linux_process(pid, command=False):
@@ -77,9 +78,6 @@ def user_manager_memberships(pid, uid):
 
 
 def unrelated_user_manager(pid, parent, terminal_pid, sock, processes):
-    # The user manager is a direct child of PID 1 in init.scope. Its PAM
-    # helper can be unreadable too, but must be a direct child in that same
-    # cgroup. Neither process may be part of the terminal or core tree.
     if sys.platform != "linux":
         return False
     uid = os.geteuid()
@@ -91,7 +89,28 @@ def unrelated_user_manager(pid, parent, terminal_pid, sock, processes):
     if core_pid <= 1 or core_pid in {pid, manager}:
         return False
     memberships = user_manager_memberships(manager, uid)
-    return bool(memberships and (pid == manager or memberships & user_manager_memberships(pid, uid)))
+    if not memberships:
+        return False
+    if pid != manager:
+        if not memberships & user_manager_memberships(pid, uid):
+            return False
+        # systemd forks the PAM helper before executing the user manager.
+        # It keeps the same session and never execs a program.
+        identity, fields = Path("/proc", str(pid), "stat").read_bytes().rsplit(b") ", 1)
+        _, ppid, _, session, _, _, flags = fields.split()[:7]
+        if (identity != f"{pid} ((sd-pam)".encode() or int(ppid) != manager
+                or int(session) != manager or not int(flags) & PF_FORKNOEXEC):
+            return False
+
+    # init.scope is delegated to the user, so membership cannot identify its
+    # manager. Ask the system service manager over the default system bus.
+    env = {**os.environ}
+    env.pop("DBUS_SYSTEM_BUS_ADDRESS", None)
+    main_pid = subprocess.check_output(
+        ["systemctl", "--system", "show", "--property=MainPID", "--value", f"user@{uid}.service"],
+        env=env, stderr=subprocess.DEVNULL, timeout=5,
+    )
+    return main_pid.strip() == str(manager).encode()
 
 
 def process_state(terminal, sock, socket_path, inbox):
