@@ -23,6 +23,18 @@ fm_sup_stat_mtime() {
   fi
 }
 
+# Newest mtime (epoch seconds) of <path> and everything under it; fails when
+# any of them cannot be read.
+fm_sup_newest_mtime() {
+  local times
+  if [ "$(uname)" = Darwin ]; then
+    times=$(find "$1" -exec /usr/bin/stat -f %m {} + 2>/dev/null) || return 1
+  else
+    times=$(find "$1" -exec stat -c %Y {} + 2>/dev/null) || return 1
+  fi
+  printf '%s\n' "$times" | awk '/^[0-9]+$/ { if (m == "" || $1 > m) m = $1; next } { bad = 1 } END { if (bad || m == "") exit 1; print m }'
+}
+
 # fm_supervision_status <state-dir> [grace-seconds]
 # Populates, for the state dir at $1:
 #   FM_SUP_IN_FLIGHT      count of state/*.meta (in-flight tasks)
@@ -122,12 +134,14 @@ fm_supervision_status() {
 # tasks-axi, a missing data directory, or a read that fails or times out prints
 # 0: those homes keep today's behavior, and backlog health has other owners.
 # A successful read is kept in state/.idle-queue-ready-cache and reused while
-# it is younger than FM_IDLE_QUEUE_CHECK_SECS (default 300), so callers that
+# it is younger than FM_IDLE_QUEUE_CHECK_SECS (default 300) and than every
+# file in the backlog data directory (the ready list is read from nothing
+# else; the lane and posture checks above run live on every call), so callers that
 # poll this predicate do not each start a backlog read; a second argument of
 # `fresh` skips the reuse and reads now (the watcher's own rate-limited tick).
 # The whole check is opt-in: it prints 0 unless config/idle-fleet-queue-wake exists.
 fm_idle_fleet_ready_count() {
-  local state=$1 mode=${2:-} meta home data out count m cached
+  local state=$1 mode=${2:-} meta home data out count m cached newest
   local bound=${FM_IDLE_QUEUE_READ_TIMEOUT:-10} window=${FM_IDLE_QUEUE_CHECK_SECS:-300}
   local cache="$1/.idle-queue-ready-cache"
   case "$bound" in ''|*[!0-9]*|0) bound=10 ;; esac
@@ -157,6 +171,7 @@ fm_idle_fleet_ready_count() {
   fi
   if [ "$mode" != fresh ] && m=$(fm_sup_stat_mtime "$cache") && [ -n "$m" ] \
     && [ $(( $(date +%s) - m )) -lt "$window" ] \
+    && newest=$(fm_sup_newest_mtime "$data") && [ "$newest" -lt "$m" ] \
     && cached=$(cat "$cache" 2>/dev/null) && case "$cached" in ''|*[!0-9]*) false ;; esac; then
     echo "$cached"
     return 0

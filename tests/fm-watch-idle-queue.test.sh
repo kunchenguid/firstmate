@@ -165,7 +165,6 @@ test_empty_queue_stays_silent() {
     || fail "an empty backlog counted as supervision need: $(needed "$home")"
   add_item "$home" job-held
   hold_item "$home" job-held
-  rm -f "$home/state/.idle-queue-ready-cache"
   [ "$(needed "$home")" = "false 0" ] \
     || fail "held-only work still counted as supervision need: $(needed "$home")"
   expect_no_idle_wake "$home" held-only
@@ -274,39 +273,70 @@ reads_of() {  # <dir>
   if [ -e "$1/reads" ]; then grep -c . "$1/reads"; else echo 0; fi
 }
 
+backdate_data() {  # <home> <seconds-ago>: age every backlog file as if last written then
+  local files
+  files=$(find "$1/data")
+  # shellcheck disable=SC2086 # One path per line; test paths carry no spaces.
+  fm_touch_epoch "$(( $(date +%s) - $2 ))" $files
+}
+
 test_ready_count_is_cached_between_polls() {
-  local home dir path cache past
+  local home dir path cache
   home=$(make_home cached)
   dir="$TMP_ROOT/counting"
   cache="$home/state/.idle-queue-ready-cache"
   add_item "$home" job-c
+  backdate_data "$home" 120
   path=$(counting_path "$dir")
   [ "$(counted_ready "$path" "$home")" = 1 ] || fail "the first read did not report the ready item"
   [ "$(reads_of "$dir")" = 1 ] || fail "the first call did not read the backlog ($(reads_of "$dir"))"
-  add_item "$home" job-d
-  [ "$(counted_ready "$path" "$home")" = 1 ] || fail "a call inside the window did not reuse the cached count"
+  [ "$(counted_ready "$path" "$home")" = 1 ] || fail "a call inside the window did not report the cached count"
   [ "$(reads_of "$dir")" = 1 ] || fail "a call inside the window read the backlog again ($(reads_of "$dir"))"
-  [ "$(counted_ready "$path" "$home" fresh)" = 2 ] || fail "a fresh call did not report the current count"
+  [ "$(counted_ready "$path" "$home" fresh)" = 1 ] || fail "a fresh call did not report the current count"
   [ "$(reads_of "$dir")" = 2 ] || fail "a fresh call did not read the backlog ($(reads_of "$dir"))"
-  past=$(( $(date +%s) - 300 - 60 ))
-  fm_touch_epoch "$past" "$cache"
+  add_item "$home" job-d
+  [ "$(counted_ready "$path" "$home")" = 2 ] || fail "a backlog change inside the window kept the cached count"
+  [ "$(reads_of "$dir")" = 3 ] || fail "a backlog change inside the window did not read again ($(reads_of "$dir"))"
+  backdate_data "$home" 600
+  fm_touch_epoch "$(( $(date +%s) - 300 - 60 ))" "$cache"
   [ "$(counted_ready "$path" "$home")" = 2 ] || fail "a call after the window did not report the current count"
-  [ "$(reads_of "$dir")" = 3 ] || fail "a call after the window did not read again ($(reads_of "$dir"))"
+  [ "$(reads_of "$dir")" = 4 ] || fail "a call after the window did not read again ($(reads_of "$dir"))"
+  [ "$(counted_ready "$path" "$home")" = 2 ] || fail "the refreshed cache did not report the count"
+  [ "$(reads_of "$dir")" = 4 ] || fail "the refreshed cache was not reused ($(reads_of "$dir"))"
   rm -f "$cache"
   [ "$(counted_ready "$path" "$home")" = 2 ] || fail "a missing cache did not report the current count"
-  [ "$(reads_of "$dir")" = 4 ] || fail "a missing cache did not read fresh ($(reads_of "$dir"))"
+  [ "$(reads_of "$dir")" = 5 ] || fail "a missing cache did not read fresh ($(reads_of "$dir"))"
   printf 'garbage\n' > "$cache"
   [ "$(counted_ready "$path" "$home")" = 2 ] || fail "a non-integer cache was trusted"
-  [ "$(reads_of "$dir")" = 5 ] || fail "a non-integer cache did not read fresh ($(reads_of "$dir"))"
+  [ "$(reads_of "$dir")" = 6 ] || fail "a non-integer cache did not read fresh ($(reads_of "$dir"))"
   rm -f "$cache"
   mkdir "$cache"
   [ "$(counted_ready "$path" "$home")" = 2 ] || fail "an unreadable, unwritable cache did not report the current count"
-  [ "$(reads_of "$dir")" = 6 ] || fail "an unreadable cache did not read fresh ($(reads_of "$dir"))"
-  pass "the ready count is reused inside FM_IDLE_QUEUE_CHECK_SECS and read again when stale, missing, or unreadable"
+  [ "$(reads_of "$dir")" = 7 ] || fail "an unreadable cache did not read fresh ($(reads_of "$dir"))"
+  pass "the ready count is reused inside FM_IDLE_QUEUE_CHECK_SECS until the backlog changes, and read again when stale, missing, or unreadable"
+}
+
+# A cached zero must not hide work that becomes ready inside the window: the
+# supervision need this feature reports would otherwise go unseen.
+test_cached_zero_does_not_hide_newly_ready_work() {
+  local home dir path
+  home=$(make_home cached-zero)
+  dir="$TMP_ROOT/counting-zero"
+  add_item "$home" job-h
+  hold_item "$home" job-h
+  backdate_data "$home" 120
+  path=$(counting_path "$dir")
+  [ "$(counted_ready "$path" "$home")" = 0 ] || fail "held-only work reported a ready count"
+  [ "$(counted_ready "$path" "$home")" = 0 ] || fail "the cached zero was not reported"
+  [ "$(reads_of "$dir")" = 1 ] || fail "the zero was not cached ($(reads_of "$dir"))"
+  clean FM_HOME="$home" "$TASKS_AXI" unhold job-h >/dev/null 2>&1 || fail "could not unhold job-h"
+  [ "$(counted_ready "$path" "$home")" = 1 ] || fail "an unheld item stayed hidden behind the cached zero"
+  pass "a cached zero gives way to work made ready inside the window"
 }
 
 fm_test_run \
   test_ready_count_is_cached_between_polls \
+  test_cached_zero_does_not_hide_newly_ready_work \
   test_idle_fleet_wake_is_off_without_the_switch \
   test_idle_fleet_with_queued_work_wakes \
   test_empty_queue_stays_silent \
