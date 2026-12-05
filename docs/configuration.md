@@ -77,7 +77,7 @@ Other transient consumers retain their existing shell-relative behavior.
 | tern | `FM_HOME` determines the readable home prefix used with the shared home-tag session label (via `bin/fm-backend-hometag-lib.sh`); the full home label also includes a short hash of the resolved `FM_ROOT` path. |
 | hc | `FM_HOME` determines the home tag in each task terminal's `firstmate.home` label and the default Herdr.app space (via `bin/fm-backend-hometag-lib.sh`); `HC_SESSION` selects the core. |
 
-`fm-spawn.sh` explicitly sets `FM_HOME` in the worker's environment on launch and relaunch, because a pane-owning daemon may not inherit the spawning process's current environment.
+`fm-spawn.sh` explicitly exports `FM_HOME` in the worker pane and launch environment on launch and relaunch, so a worker never depends on or inherits another home's value from a shared tmux session or pane-owning daemon.
 Ship and scout workers receive the spawning process's resolved active home, including when `FM_HOME` is supplied only for that invocation; secondmates receive their own operational home.
 
 ## Contribution review bots (config/contribution-review-bots)
