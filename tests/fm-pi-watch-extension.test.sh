@@ -6347,15 +6347,23 @@ EOF
   pass "OpenCode close handler verifies session-lock ownership before successor launch"
 }
 
-test_opencode_watch_arm_coordinates_with_turnend_guard() {
-  local arm_plugin guard_plugin repo home log guard_log out status
+# The idle refusal after a successful arm is opt-in (config/progress-turnend-guard
+# plus config/progress-sweep). Case <on> has both flags and expects the guard to
+# run exactly once, after the arm; case <off> has neither and expects the guard
+# not to run at all after the arm, exactly as before.
+opencode_arm_guard_case() {  # <on|off>
+  local switch=$1 arm_plugin guard_plugin repo home log guard_log out status
   arm_plugin="$ROOT/.opencode/plugins/fm-primary-watch-arm.js"
   guard_plugin="$ROOT/.opencode/plugins/fm-primary-turnend-guard.js"
-  repo="$TMP_ROOT/opencode-coordinate-root"
-  home="$TMP_ROOT/opencode-coordinate-home"
-  log="$TMP_ROOT/opencode-coordinate-arm.log"
-  guard_log="$TMP_ROOT/opencode-coordinate-guard.log"
+  repo="$TMP_ROOT/opencode-coordinate-root-$switch"
+  home="$TMP_ROOT/opencode-coordinate-home-$switch"
+  log="$TMP_ROOT/opencode-coordinate-arm-$switch.log"
+  guard_log="$TMP_ROOT/opencode-coordinate-guard-$switch.log"
   mkdir -p "$repo/bin" "$home/state" "$home/config"
+  if [ "$switch" = on ]; then
+    : > "$home/config/progress-sweep"
+    : > "$home/config/progress-turnend-guard"
+  fi
   git init -q "$repo"
   : > "$repo/AGENTS.md"
   cp "$ROOT/bin/fm-supervision-lib.sh" "$repo/bin/fm-supervision-lib.sh"
@@ -6365,15 +6373,21 @@ test_opencode_watch_arm_coordinates_with_turnend_guard() {
 printf 'arm\n' >> "${FM_ARM_LOG:?}"
 printf 'watcher: started pid=1 (beacon fresh)\n'
 SH
+  # The guard still runs after a successful arm (its idle refusal must fire),
+  # but never before the arm: it records whether the arm had already run.
   cat > "$repo/bin/fm-turnend-guard.sh" <<'SH'
 #!/usr/bin/env bash
-printf 'guard\n' >> "${FM_GUARD_LOG:?}"
-printf 'guard should not run\n' >&2
+if [ -e "${FM_ARM_LOG:?}" ]; then
+  printf 'guard-after-arm\n' >> "${FM_GUARD_LOG:?}"
+  exit 0
+fi
+printf 'guard-before-arm\n' >> "${FM_GUARD_LOG:?}"
+printf 'guard ran before the arm\n' >&2
 exit 2
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh" "$repo/bin/fm-turnend-guard.sh"
-  out=$(ARM_PLUGIN="$arm_plugin" GUARD_PLUGIN="$guard_plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_GUARD_LOG="$guard_log" node 2>&1 <<'EOF'
-import { existsSync, writeFileSync } from "node:fs";
+  out=$(FM_IDLE_SWITCH="$switch" ARM_PLUGIN="$arm_plugin" GUARD_PLUGIN="$guard_plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_GUARD_LOG="$guard_log" node 2>&1 <<'EOF'
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const armMod = await import(pathToFileURL(process.env.ARM_PLUGIN).href);
@@ -6405,8 +6419,13 @@ if (!existsSync(process.env.FM_ARM_LOG)) {
   console.error("watch arm did not run");
   process.exit(1);
 }
-if (existsSync(process.env.FM_GUARD_LOG)) {
-  console.error("turn-end guard ran before the watch arm could establish supervision");
+if (process.env.FM_IDLE_SWITCH === "on") {
+  if (!existsSync(process.env.FM_GUARD_LOG) || readFileSync(process.env.FM_GUARD_LOG, "utf8") !== "guard-after-arm\n") {
+    console.error("turn-end guard did not run exactly once, after the watch arm established supervision");
+    process.exit(1);
+  }
+} else if (existsSync(process.env.FM_GUARD_LOG)) {
+  console.error("turn-end guard ran after the arm without the idle switch");
   process.exit(1);
 }
 if (promptBody) {
@@ -6416,9 +6435,18 @@ if (promptBody) {
 EOF
 )
   status=$?
-  expect_code 0 "$status" "OpenCode turn-end guard must let the auto-arm plugin establish supervision first"
+  expect_code 0 "$status" "OpenCode turn-end guard must let the auto-arm plugin establish supervision first ($switch)"
   [ -z "$out" ] || fail "OpenCode coordination test printed output: $out"
-  pass "OpenCode watcher plugin coordinates with the turn-end guard"
+}
+
+test_opencode_watch_arm_coordinates_with_turnend_guard() {
+  opencode_arm_guard_case on
+  pass "OpenCode watcher plugin coordinates with the turn-end guard: with the idle switch the guard runs once after the arm"
+}
+
+test_opencode_guard_after_arm_is_off_without_the_idle_switch() {
+  opencode_arm_guard_case off
+  pass "without config/progress-turnend-guard the OpenCode guard does not run after a successful arm"
 }
 
 test_opencode_healthy_arm_output_does_not_suppress_guard() {
@@ -6629,6 +6657,7 @@ test_opencode_empty_close_retries_instead_of_disappearing
 test_opencode_established_empty_close_honors_retry_limit
 test_opencode_actionable_close_rechecks_session_lock
 test_opencode_watch_arm_coordinates_with_turnend_guard
+test_opencode_guard_after_arm_is_off_without_the_idle_switch
 test_opencode_healthy_arm_output_does_not_suppress_guard
 test_opencode_turnend_guard_survives_an_encoder_that_never_reads_stdin
 test_pi_suite_leaves_no_orphaned_processes

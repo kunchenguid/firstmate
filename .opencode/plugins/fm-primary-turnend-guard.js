@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { encodeFirstmateOperationalInput } from "./lib/fm-operational-input.js";
 import { contextDirectory, createTurnEndLatch, promptSession, setupEventSubscription } from "./lib/fm-opencode2.js";
 
@@ -44,16 +44,40 @@ function resolvePath(anchor) {
   }
 }
 
+// bin/fm-turnend-guard.sh refuses a turn end for one of two reasons. Its
+// TURN WOULD END IDLE banner (supervision healthy, but orphaned items) is
+// self-describing and must not be framed as a supervision outage; every other
+// refusal is the BLIND repair case.
+function guardFollowupText(stderr) {
+  if (stderr.includes("TURN WOULD END IDLE")) return stderr;
+  return "TURN WOULD END BLIND - supervision is off. " +
+    "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
+    stderr;
+}
+
 function runGuard(root) {
   if (!root) return Promise.resolve({ code: 0, stderr: "" });
   return runProcess(`${root}/bin/fm-turnend-guard.sh`, [], '{"stop_hook_active":false}');
 }
 
-async function letWatchArmRun(sessionID, client) {
+// True when the watch-arm coordinator already owns this turn end's follow-up:
+// a delivered wake, or a failure it surfaces through its own retry path. A
+// successful arm ("armed") settles supervision only, so the guard still runs
+// and its TURN WOULD END IDLE refusal can fire for orphaned items.
+// The idle refusal is opt-in (config/progress-turnend-guard, which also needs
+// config/progress-sweep; docs/configuration.md): without both presence flags a
+// successful arm still ends the turn's guard work, exactly as before.
+function idleGuardEnabled(root) {
+  const config = process.env.FM_CONFIG_OVERRIDE || join(process.env.FM_HOME || root, "config");
+  return existsSync(join(config, "progress-turnend-guard")) && existsSync(join(config, "progress-sweep"));
+}
+
+async function letWatchArmRun(sessionID, client, root) {
   const coordinator = globalThis[COORDINATOR_KEY];
   if (!coordinator?.ensureArmed) return false;
   const status = await coordinator.ensureArmed(sessionID, client);
-  return status === "armed" || status === "wake" || status === "failed";
+  if (status === "armed") return !idleGuardEnabled(root);
+  return status === "wake" || status === "failed";
 }
 
 export const FmPrimaryTurnendGuard = async ({ client, directory, worktree }) => {
@@ -70,7 +94,7 @@ export const FmPrimaryTurnendGuard = async ({ client, directory, worktree }) => 
 
       if (latch.consume(sessionID)) return;
 
-      if (await letWatchArmRun(sessionID, client)) return;
+      if (await letWatchArmRun(sessionID, client, root)) return;
 
       const result = await runGuard(root);
       if (result.code !== 2) return;
@@ -79,9 +103,7 @@ export const FmPrimaryTurnendGuard = async ({ client, directory, worktree }) => 
         const text = await encodeFirstmateOperationalInput(
           root,
           "turn-end-guard",
-          "TURN WOULD END BLIND - supervision is off. " +
-            "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
-            result.stderr,
+          guardFollowupText(result.stderr),
         );
         await client.session.promptAsync({
           path: { id: sessionID },
@@ -109,9 +131,9 @@ function installTurnendGuard(ctx) {
 
     if (latch.consume(sessionID)) return;
 
-    if (await letWatchArmRun(sessionID, null)) return;
-
     const root = await getRoot();
+    if (await letWatchArmRun(sessionID, null, root)) return;
+
     const result = await runGuard(root);
     if (result.code !== 2) return;
 
@@ -119,9 +141,7 @@ function installTurnendGuard(ctx) {
       const text = await encodeFirstmateOperationalInput(
         root,
         "turn-end-guard",
-        "TURN WOULD END BLIND - supervision is off. " +
-          "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
-          result.stderr,
+        guardFollowupText(result.stderr),
       );
       await promptSession(ctx, null, sessionID, text);
       latch.exempt(sessionID);
