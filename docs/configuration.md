@@ -3789,7 +3789,7 @@ With it present, a home with no task lane (a persistent secondmate is not one), 
 `bin/fm-watch.sh` then raises one `check: idle fleet with queued work` wake after `FM_IDLE_QUEUE_GRACE_SECS` (default 1800) of that state and repeats it at most once per `FM_IDLE_QUEUE_RESURFACE_SECS` (default 14400) while it lasts, reading the backlog at most every `FM_IDLE_QUEUE_CHECK_SECS` (default 300) under an `FM_IDLE_QUEUE_READ_TIMEOUT` bound (default 10 seconds).
 Any lane, live or parked holding a finished result, keeps it silent, and no other wake changes meaning; a manual backlog backend, a missing `tasks-axi`, or a read that fails or times out also keeps it silent.
 `fm_idle_fleet_ready_count` in `bin/fm-supervision-lib.sh` owns the condition, so the watcher, the guard, and the turn-end guard agree.
-Outside the watcher's own tick, which always reads fresh, those checks reuse the last successful ready count from `state/.idle-queue-ready-cache` while it is younger than both `FM_IDLE_QUEUE_CHECK_SECS` and every change to the backlog data directory, so a caller that polls supervision need does not start a backlog read each time.
+On a markdown backlog, those checks outside the watcher's own tick (which always reads fresh) reuse the last successful ready count from `state/.idle-queue-ready-cache` while it is younger than both `FM_IDLE_QUEUE_CHECK_SECS` and every change to the backlog data directory, so a caller that polls supervision need does not start a backlog read each time; any other tasks-axi adapter, such as Beads, keeps its store outside `data/` and reads fresh on every call.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Environment variables

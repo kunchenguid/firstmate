@@ -334,9 +334,34 @@ test_cached_zero_does_not_hide_newly_ready_work() {
   pass "a cached zero gives way to work made ready inside the window"
 }
 
+# Another tasks-axi adapter keeps its store outside data/, so data/ mtimes say
+# nothing about its ready list: a stamp that would be valid on a markdown home
+# must be ignored, and every call reads the adapter. The shim stands in for the
+# adapter and is the oracle for the count.
+test_non_markdown_backend_never_uses_the_cache() {
+  local home dir cache
+  home=$(make_home adapter)
+  dir="$TMP_ROOT/counting-adapter"
+  cache="$home/state/.idle-queue-ready-cache"
+  printf 'backend = "beads"\n' > "$home/.tasks.toml"
+  mkdir -p "$dir/shim"
+  printf '#!/usr/bin/env bash\necho read >> %q\n[ "${1:-}" = ready ] && echo "count: 3"\nexit 0\n' "$dir/reads" \
+    > "$dir/shim/tasks-axi"
+  chmod +x "$dir/shim/tasks-axi"
+  backdate_data "$home" 600
+  printf '0\n' > "$cache"
+  fm_touch_epoch "$(( $(date +%s) - 60 ))" "$cache"
+  [ "$(counted_ready "$dir/shim:$PATH" "$home")" = 3 ] || fail "a non-markdown backend was served the cached count"
+  [ "$(counted_ready "$dir/shim:$PATH" "$home")" = 3 ] || fail "a repeat call on a non-markdown backend did not report the adapter's count"
+  [ "$(reads_of "$dir")" = 2 ] || fail "a non-markdown backend did not read the adapter on every call ($(reads_of "$dir"))"
+  [ "$(cat "$cache")" = 0 ] || fail "a non-markdown read rewrote the markdown-only cache"
+  pass "a non-markdown tasks-axi adapter reads fresh on every call and leaves the cache alone"
+}
+
 fm_test_run \
   test_ready_count_is_cached_between_polls \
   test_cached_zero_does_not_hide_newly_ready_work \
+  test_non_markdown_backend_never_uses_the_cache \
   test_idle_fleet_wake_is_off_without_the_switch \
   test_idle_fleet_with_queued_work_wakes \
   test_empty_queue_stays_silent \

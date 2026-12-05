@@ -133,15 +133,19 @@ fm_supervision_status() {
 # FM_IDLE_QUEUE_READ_TIMEOUT bound (default 10s). A manual backend, a missing
 # tasks-axi, a missing data directory, or a read that fails or times out prints
 # 0: those homes keep today's behavior, and backlog health has other owners.
-# A successful read is kept in state/.idle-queue-ready-cache and reused while
-# it is younger than FM_IDLE_QUEUE_CHECK_SECS (default 300) and than every
-# file in the backlog data directory (the ready list is read from nothing
-# else; the lane and posture checks above run live on every call), so callers that
-# poll this predicate do not each start a backlog read; a second argument of
-# `fresh` skips the reuse and reads now (the watcher's own rate-limited tick).
+# On a markdown backlog (the tasks-axi backend resolved from the data
+# directory's parent, as bin/fm-tasks-axi.sh addresses it), a successful read
+# is kept in state/.idle-queue-ready-cache and reused while it is younger than
+# FM_IDLE_QUEUE_CHECK_SECS (default 300) and than every file in the data
+# directory, which is that backend's whole store (the lane and posture checks
+# above run live on every call), so callers that poll this predicate do not
+# each start a backlog read. Any other adapter keeps its store outside data/,
+# so it neither reads nor writes the cache and reads fresh on every call. A
+# second argument of `fresh` skips the reuse and reads now (the watcher's own
+# rate-limited tick).
 # The whole check is opt-in: it prints 0 unless config/idle-fleet-queue-wake exists.
 fm_idle_fleet_ready_count() {
-  local state=$1 mode=${2:-} meta home data out count m cached newest
+  local state=$1 mode=${2:-} meta home data out count m cached newest root backend markdown=false
   local bound=${FM_IDLE_QUEUE_READ_TIMEOUT:-10} window=${FM_IDLE_QUEUE_CHECK_SECS:-300}
   local cache="$1/.idle-queue-ready-cache"
   case "$bound" in ''|*[!0-9]*|0) bound=10 ;; esac
@@ -169,7 +173,12 @@ fm_idle_fleet_ready_count() {
     echo 0
     return 0
   fi
-  if [ "$mode" != fresh ] && m=$(fm_sup_stat_mtime "$cache") && [ -n "$m" ] \
+  if root=$(cd "$data" 2>/dev/null && pwd) \
+    && backend=$(. "$FM_SUPERVISION_LIB_DIR/fm-tasks-axi-lib.sh" && fm_tasks_axi_backend "${root%/*}/" 2>/dev/null) \
+    && [ "$backend" = markdown ]; then
+    markdown=true
+  fi
+  if [ "$markdown" = true ] && [ "$mode" != fresh ] && m=$(fm_sup_stat_mtime "$cache") && [ -n "$m" ] \
     && [ $(( $(date +%s) - m )) -lt "$window" ] \
     && newest=$(fm_sup_newest_mtime "$data") && [ "$newest" -lt "$m" ] \
     && cached=$(cat "$cache" 2>/dev/null) && case "$cached" in ''|*[!0-9]*) false ;; esac; then
@@ -185,7 +194,7 @@ fm_idle_fleet_ready_count() {
     || { echo 0; return 0; }
   count=$(printf '%s\n' "$out" | sed -n 's/^count: \([0-9][0-9]*\)$/\1/p' | head -1)
   count=${count:-0}
-  printf '%s\n' "$count" 2>/dev/null > "$cache" || true
+  [ "$markdown" = false ] || printf '%s\n' "$count" 2>/dev/null > "$cache" || true
   echo "$count"
 }
 
