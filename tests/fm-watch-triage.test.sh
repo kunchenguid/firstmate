@@ -4012,7 +4012,7 @@ EOF
 
 test_parked_gate_wake_is_off_without_its_flag() {
   local dir r
-  dir=$(gate_wake_case gate-wake-unarmed 'paused [at=1]: waiting on CI' unarmed)
+  dir=$(gate_wake_case gate-wake-unarmed 'working [at=1]: waiting on CI' unarmed)
   r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
   [ "$r" = quiet ] || fail "an unarmed home woke on a parked gate: $(cat "$dir/watch.out")"
   [ ! -e "$dir/state/.parked-gate-wake-gate-task" ] \
