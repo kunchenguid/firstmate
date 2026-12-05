@@ -2764,6 +2764,7 @@ wait_gate_check() {  # <window> <task>
   gate_file="$STATE/.wait-gate-$key"
   checked_file="$STATE/.wait-gate-checked-$key"
   statusf="$STATE/$task.status"
+  [ ! -L "$statusf" ] || return 0
   if [ "$(status_line_verb "$(last_status_line "$statusf")")" = "done" ]; then
     wait="done"
   elif status_is_paused "$(status_declared_wait_line "$statusf")"; then
