@@ -168,7 +168,6 @@ test_empty_queue_stays_silent() {
     || fail "an empty backlog counted as supervision need: $(needed "$home")"
   add_item "$home" job-held
   hold_item "$home" job-held
-  rm -f "$home/state/.idle-queue-ready-cache"
   [ "$(needed "$home")" = "false 0" ] \
     || fail "held-only work still counted as supervision need: $(needed "$home")"
   expect_no_idle_wake "$home" held-only
@@ -254,62 +253,7 @@ test_idle_fleet_wake_is_off_without_the_switch() {
   pass "without config/idle-fleet-queue-wake an idle fleet with queued work needs no supervision and never wakes"
 }
 
-# Polling callers of the supervision-need predicate (the Codex park loop checks
-# every second) must not each start a backlog read: a successful ready count is
-# reused for FM_IDLE_QUEUE_CHECK_SECS (default 300), and a stale, missing, or
-# unreadable cache reads again. A tasks-axi shim first on PATH logs every read.
-counting_path() {  # <dir> -> prints a PATH whose tasks-axi logs each call to <dir>/reads
-  local dir=$1 real
-  real=$(command -v tasks-axi)
-  mkdir -p "$dir/shim"
-  printf '#!/usr/bin/env bash\necho read >> %q\nexec %q "$@"\n' "$dir/reads" "$real" > "$dir/shim/tasks-axi"
-  chmod +x "$dir/shim/tasks-axi"
-  printf '%s:%s\n' "$dir/shim" "$PATH"
-}
-
-# shellcheck disable=SC2016 # Expanded by the inner bash.
-counted_ready() {  # <path> <home> [fresh] -> ready count with tasks-axi from <path>
-  clean PATH="$1" bash -c '. "$1/bin/fm-supervision-lib.sh"; fm_idle_fleet_ready_count "$2/state" ${3:+"$3"}' \
-    _ "$ROOT" "$2" "${3:-}"
-}
-
-reads_of() {  # <dir>
-  if [ -e "$1/reads" ]; then grep -c . "$1/reads"; else echo 0; fi
-}
-
-test_ready_count_is_cached_between_polls() {
-  local home dir path cache past
-  home=$(make_home cached)
-  dir="$TMP_ROOT/counting"
-  cache="$home/state/.idle-queue-ready-cache"
-  add_item "$home" job-c
-  path=$(counting_path "$dir")
-  [ "$(counted_ready "$path" "$home")" = 1 ] || fail "the first read did not report the ready item"
-  [ "$(reads_of "$dir")" = 1 ] || fail "the first call did not read the backlog ($(reads_of "$dir"))"
-  add_item "$home" job-d
-  [ "$(counted_ready "$path" "$home")" = 1 ] || fail "a call inside the window did not reuse the cached count"
-  [ "$(reads_of "$dir")" = 1 ] || fail "a call inside the window read the backlog again ($(reads_of "$dir"))"
-  [ "$(counted_ready "$path" "$home" fresh)" = 2 ] || fail "a fresh call did not report the current count"
-  [ "$(reads_of "$dir")" = 2 ] || fail "a fresh call did not read the backlog ($(reads_of "$dir"))"
-  past=$(( $(date +%s) - 300 - 60 ))
-  fm_touch_epoch "$past" "$cache"
-  [ "$(counted_ready "$path" "$home")" = 2 ] || fail "a call after the window did not report the current count"
-  [ "$(reads_of "$dir")" = 3 ] || fail "a call after the window did not read again ($(reads_of "$dir"))"
-  rm -f "$cache"
-  [ "$(counted_ready "$path" "$home")" = 2 ] || fail "a missing cache did not report the current count"
-  [ "$(reads_of "$dir")" = 4 ] || fail "a missing cache did not read fresh ($(reads_of "$dir"))"
-  printf 'garbage\n' > "$cache"
-  [ "$(counted_ready "$path" "$home")" = 2 ] || fail "a non-integer cache was trusted"
-  [ "$(reads_of "$dir")" = 5 ] || fail "a non-integer cache did not read fresh ($(reads_of "$dir"))"
-  rm -f "$cache"
-  mkdir "$cache"
-  [ "$(counted_ready "$path" "$home")" = 2 ] || fail "an unreadable, unwritable cache did not report the current count"
-  [ "$(reads_of "$dir")" = 6 ] || fail "an unreadable cache did not read fresh ($(reads_of "$dir"))"
-  pass "the ready count is reused inside FM_IDLE_QUEUE_CHECK_SECS and read again when stale, missing, or unreadable"
-}
-
 fm_test_run \
-  test_ready_count_is_cached_between_polls \
   test_idle_fleet_wake_is_off_without_the_switch \
   test_idle_fleet_with_queued_work_wakes \
   test_empty_queue_stays_silent \

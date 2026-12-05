@@ -1341,7 +1341,7 @@ idle_queue_tick() {
   local ready idle reason
   [ "$(age_of "$tick")" -ge "$IDLE_QUEUE_CHECK_SECS" ] || return 0
   touch "$tick" 2>/dev/null || return 0
-  ready=$(fm_idle_fleet_ready_count "$STATE" fresh)
+  ready=$(fm_idle_fleet_ready_count "$STATE")
   if [ "$ready" -eq 0 ]; then
     rm -f "$since" "$woken"
     return 0
