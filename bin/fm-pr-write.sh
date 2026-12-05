@@ -86,12 +86,14 @@ fi
 
 export GH_HOST=$FM_PR_HOST
 if [ -n "$THREAD" ]; then
+  # shellcheck disable=SC2016 # GraphQL variables are literal query syntax.
   thread_pr=$(gh api graphql -f query='query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread { pullRequest { url } } } }' \
     -f id="$THREAD" --jq .data.node.pullRequest.url 2>/dev/null) || thread_pr=
   if [ "$thread_pr" != "$URL" ]; then
     printf 'fm-pr-write: refused: thread %s does not belong to %s; park this write as an owner decision\n' "$THREAD" "$URL" >&2
     exit 3
   fi
+  # shellcheck disable=SC2016 # GraphQL variables are literal query syntax.
   exec gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }' -f id="$THREAD"
 fi
 exec "${CMD[@]}"

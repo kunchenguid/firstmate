@@ -1111,6 +1111,7 @@ fm_pr_github_read_record() {  # <host> <owner> <repo> <number>
 # whose author is the account gh is signed in as on that host. Every other PR,
 # including one whose author or account cannot be read, is refused and
 # FM_PR_WRITE_REFUSAL names why.
+# shellcheck disable=SC2034 # FM_PR_WRITE_REFUSAL is read by the callers
 fm_pr_write_author_check() {  # <pr-url>
   local url=${1-} home=${FM_HOME:-$_FM_PR_LIB_ROOT} meta line account author
   FM_PR_WRITE_REFUSAL=
