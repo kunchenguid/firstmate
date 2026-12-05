@@ -7,6 +7,8 @@
 # refreshed: 2026-12-03
 # fm-mail-check carries its measured sample plus the budget timeouts its
 # new .env budget cases wait out, pending a refresh from green CI.
+# fm-supervision-session-end (40000, local macOS) and its live guard (75, skip
+# value) are provisional, pending a refresh from green CI.
 path	duration_ms
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
@@ -308,6 +310,8 @@ tests/fm-supervision-host-live-e2e.test.sh	166
 tests/fm-supervision-host-park.test.sh	195054
 tests/fm-supervision-host.test.sh	285227
 tests/fm-supervision-instructions.test.sh	1591
+tests/fm-supervision-session-end-live-e2e.test.sh	75
+tests/fm-supervision-session-end.test.sh	40000
 tests/fm-t3-mcp.test.sh	27453
 tests/fm-tangle-guard.test.sh	10361
 tests/fm-task-delivery.test.sh	58740

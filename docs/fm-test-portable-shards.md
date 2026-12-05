@@ -24,7 +24,7 @@ A timed-out shard may upload no artifact, so a complete green run is what keeps 
 
 The new `tests/fm-ask-freshness.test.sh` serial hint is provisionally 1000 ms, above the slowest of five successful local macOS arm64 `bin/fm-test-run.sh` samples (613-635 ms) on 2026-11-13, until the next CI refresh replaces it with an Ubuntu timing-artifact median.
 
-The 2026-11-13 `tests/fm-supervision-session-end.test.sh` serial hint is a provisional local measurement of 40000 ms, above the slower of two `bin/fm-test-run.sh` samples (31001-34148 ms) on a macOS arm64 host, until the next CI refresh replaces it with an Ubuntu timing-artifact maximum.
+The 2026-11-13 `tests/fm-supervision-session-end.test.sh` serial hint is a provisional local measurement of 40000 ms, above the slower of two `bin/fm-test-run.sh` samples (31001-34148 ms) on a macOS arm64 host, until the next CI refresh replaces it with an Ubuntu timing-artifact median.
 Its live guard, `tests/fm-supervision-session-end-live-e2e.test.sh`, carries a provisional 75 ms skip, the value of the other Claude live guards that skip where `claude` is absent, until the next CI refresh replaces it with an Ubuntu measurement.
 
 ## Parallel lanes

@@ -729,10 +729,6 @@ list_portable_serial() {
 # balance rather than coverage. docs/fm-test-portable-shards.md owns refresh.
 portable_serial_weight_hints() {
   portable_ci_weight_hints
-  cat <<'EOF'
-tests/fm-supervision-session-end-live-e2e.test.sh 75
-tests/fm-supervision-session-end.test.sh 40000
-EOF
 }
 
 # The portable-serial scripts with no measured hint, one per line. These fall
