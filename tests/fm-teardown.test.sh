@@ -3071,7 +3071,7 @@ test_stale_index_lock_cleared_and_teardown_succeeds() {
 }
 
 # fakebin/ps stub for the lock proof's own read of this user's processes
-# (`ps -U <user> -o pid=,comm=`): a login shell plus, optionally, one git
+# (`ps -ww -U <user> -o pid=,comm=`): a login shell plus, optionally, one git
 # process "5151 <executable path>". Every other ps call goes to the real ps, so the
 # task's own candidate table is still read for real.
 add_fake_ps_user_processes() {  # <case-dir> [git-executable]
@@ -3324,6 +3324,78 @@ test_hung_candidate_cwd_read_keeps_work_in_place() {
     "hung-candidate: teardown did not refuse"
   [ -d "$case_dir/wt" ] || fail "hung-candidate: worktree was removed"
   pass "a timed-out read of a task process's cwd refuses teardown and keeps the work"
+}
+
+# The pre-close snapshot is the only record tying the pane's strays to the task
+# once the pane closes. A process-table read that times out at snapshot time is
+# not proven safe: teardown refuses before closing the pane and keeps the work.
+test_snapshot_ps_timeout_refuses_before_pane_close() {
+  local case_dir rc start
+  case_dir=$(make_case snapshot-ps-timeout)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  cat > "$case_dir/fakebin/tmux" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = display-message ] && [ "\${*: -1}" = '#{pane_pid}' ]; then
+  printf '7777\n'; exit 0
+fi
+printf '%s\n' "\$*" >> '$case_dir/tmux.log'
+exit 0
+EOF
+  cat > "$case_dir/fakebin/ps" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" pid=,ppid=,pgid=,command= "*) exec sleep 60 ;; esac
+exec "$REAL_PS_FOR_TEST" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/tmux" "$case_dir/fakebin/ps"
+
+  start=$SECONDS
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  [ $((SECONDS - start)) -lt 30 ] || fail "snapshot-ps-timeout: the snapshot read was not bounded"
+  expect_code 1 "$rc" "snapshot-ps-timeout: teardown should refuse when the snapshot times out"
+  assert_grep "REFUSED: cannot snapshot task-x1's pane processes" "$case_dir/stderr" \
+    "snapshot-ps-timeout: teardown did not name the snapshot failure"
+  if [ -f "$case_dir/tmux.log" ] && grep -q kill "$case_dir/tmux.log"; then
+    fail "snapshot-ps-timeout: the pane was closed after the snapshot failed: $(cat "$case_dir/tmux.log")"
+  fi
+  assert_present "$case_dir/wt" "snapshot-ps-timeout: worktree was removed"
+  assert_present "$case_dir/state/task-x1.meta" "snapshot-ps-timeout: task metadata was removed"
+  pass "a timed-out pre-close snapshot refuses teardown before the pane closes and keeps the work"
+}
+
+# A narrow caller COLUMNS must not cut the worktree path off a candidate's
+# command line. The ps stub models procps: without -ww it truncates each line to
+# COLUMNS. The process named only by that path must still have its cwd checked.
+test_narrow_columns_still_finds_command_line_candidate() {
+  local case_dir rc
+  case_dir=$(make_case narrow-columns-candidate)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  cat > "$case_dir/fakebin/ps" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" pid=,ppid=,pgid=,command= "*)
+    line="4242 1 4242 /usr/bin/some-tool --watch --verbose $case_dir/wt"
+    case " \$* " in *" -ww "*) ;; *) [ -z "\${COLUMNS:-}" ] || line=\${line:0:\$COLUMNS} ;; esac
+    printf '%s\n' "\$line"; exit 0 ;;
+esac
+exec "$REAL_PS_FOR_TEST" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/ps"
+  # shellcheck disable=SC2016 # expands when the lsof stub runs.
+  write_lsof_stub "$case_dir" 'printf "%s\n" "$*" >> "'"$case_dir"'/lsof.log"
+case " $* " in *" -p "*) printf "p4242\nfcwd\nn/elsewhere\n"; exit 0 ;; esac
+exit 1'
+
+  rc=0
+  COLUMNS=40 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "narrow-columns-candidate: teardown should succeed: $(cat "$case_dir/stderr")"
+  assert_grep "-p 4242" "$case_dir/lsof.log" \
+    "narrow-columns-candidate: the process named by the worktree path was never checked"
+  pass "a narrow COLUMNS does not hide a process whose command line names the worktree"
 }
 
 # With the process table unreadable there is no way to enumerate the task's
@@ -6283,10 +6355,10 @@ if [ "${1:-}" = -p ] && [ "${2:-}" = "${FM_FAKE_PERSISTENT_PID:-}" ] \
   exit 0
 fi
 # The candidate listing: the fake pid is the only process naming the worktree.
-if [ "${1:-}" = -U ]; then
+case " $* " in *" -U "*)
   echo "${FM_FAKE_PERSISTENT_PID:-} 1 ${FM_FAKE_PERSISTENT_PID:-} leaked:${FM_FAKE_PERSISTENT_WT:-}"
-  exit 0
-fi
+  exit 0 ;;
+esac
 exec "$REAL_PS_FOR_TEST" "$@"
 SH
   chmod +x "$case_dir/fakebin/lsof" "$case_dir/fakebin/ps"
@@ -7321,6 +7393,8 @@ test_unrelated_git_process_holding_index_lock_keeps_it
 test_git_process_read_timeout_keeps_index_lock
 test_teardown_completes_while_a_network_volume_hangs_lsof
 test_hung_candidate_cwd_read_keeps_work_in_place
+test_snapshot_ps_timeout_refuses_before_pane_close
+test_narrow_columns_still_finds_command_line_candidate
 test_stale_lock_proof_never_runs_a_whole_system_lsof
 test_unrelated_orphan_is_never_a_candidate
 test_hung_lsof_is_bounded_and_keeps_work_in_place

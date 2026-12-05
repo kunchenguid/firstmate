@@ -42,7 +42,7 @@ fm_lock_path_mtime() {
 # bundle's git) still matches. Fails when the table cannot be read.
 fm_lock_git_pids() {
   local table
-  table=$(fm_run_timed 5 ps -U "$(id -un)" -o pid=,comm= 2>/dev/null </dev/null) || return 1
+  table=$(fm_run_timed 5 ps -ww -U "$(id -un)" -o pid=,comm= 2>/dev/null </dev/null) || return 1
   [ -n "$table" ] || return 1
   printf '%s\n' "$table" | awk '$1 ~ /^[0-9]+$/ { exe = $0; sub(/^[ \t]*[0-9]+[ \t]+/, "", exe); n = split(exe, part, "/"); if (part[n] ~ /^git(-|$)/) print $1 }'
 }

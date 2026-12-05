@@ -2488,7 +2488,7 @@ task_snapshot_pane_tree() {  # prints the pane's processes and their tree/group,
 task_candidate_pids_from_table() {
   local leader=$1 dir=$2 extra=${3:-} canon='' table
   [ -z "$dir" ] || canon=$(cd "$dir" 2>/dev/null && pwd -P) || canon=''
-  table=$(fm_run_timed 5 ps -U "$(id -un)" -o pid=,ppid=,pgid=,command= 2>/dev/null </dev/null) || return 1
+  table=$(fm_run_timed 5 ps -ww -U "$(id -un)" -o pid=,ppid=,pgid=,command= 2>/dev/null </dev/null) || return 1
   [ -n "$table" ] || return 1
   printf '%s\n' "$table" | awk -v leaders="$(printf '%s' "$leader" | tr '\n' ',')" -v dir="$dir" -v canon="$canon" -v self="$$" -v extra="$(printf '%s' "$extra" | tr '\n' ',')" -v base="$(printf '%s' "${TASK_BASELINE_PIDS:-}" | tr '\n' ',')" -v hgrps="$(printf '%s' "${TASK_HOLDER_PGIDS:-}" | tr '\n' ',')" '
     BEGIN {
@@ -4050,7 +4050,11 @@ fi
 # only this record still ties them to the task (see pids_with_cwd_under).
 task_backend_names_pane_leader "${BACKEND:-}" \
   || echo "teardown: backend ${BACKEND:-<none>} cannot name $ID's pane leader; only command-line and recorded roots are checked for live processes" >&2
-TASK_SNAPSHOT_PIDS=$(task_snapshot_pane_tree 2>/dev/null) || TASK_SNAPSHOT_PIDS=
+# An unreadable snapshot is not proven safe: refuse before the pane closes.
+if ! TASK_SNAPSHOT_PIDS=$(task_snapshot_pane_tree 2>/dev/null); then
+  echo "REFUSED: cannot snapshot $ID's pane processes before closing its pane (process table unreadable or timed out); leaving the pane and work in place" >&2
+  exit 1
+fi
 
 # A Herdr pane's top-level shell lives in its leased copy, so the reap and the
 # Treehouse return below would end it and Herdr would remove the pane outside
