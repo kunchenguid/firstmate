@@ -713,6 +713,67 @@ test_herdr_lab_omission_is_loud_for_ship_and_scout() {
   pass "fm-brief.sh: ship and scout scaffolds make omitted Herdr intent fail-visible"
 }
 
+# The worker's opening turn must not end at an announcement: the first
+# instruction after the identity line tells it to append its status line and
+# then begin work, and points at rule 4 rather than duplicating the command.
+# It is the brief's only "first action", so the ship Setup steps cannot claim
+# a competing one.
+test_crewmate_scaffolds_open_with_status_then_work() {
+  local home id brief second lead next count
+  home="$TMP_ROOT/opening-home"
+  mkdir -p "$home/data" "$home/config"
+  : > "$home/config/brief-status-first"
+  for kind in ship scout; do
+    id="brief-opening-$kind"
+    if [ "$kind" = scout ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --scout >/dev/null 2>&1
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode no-mistakes >/dev/null 2>&1
+    fi
+    brief="$home/data/$id/brief.md"
+    second=$(sed -n 2p "$brief")
+    lead='Your first action'
+    next='then begin the first unit of work'
+    if [ "$kind" = ship ]; then
+      lead='Once the Setup isolation check passes, your first action'
+      next='then run the numbered Setup steps and begin the first unit of work'
+    fi
+    # shellcheck disable=SC2016 # The backticks are literal brief text.
+    case "$second" in
+      "$lead is to append a \`working:\` status line with the rule 4 command under Rules, $next in the same turn; ending this opening turn with no work product is a stall, not a finish.") ;;
+      *) fail "$kind scaffold does not open with the status-then-work instruction (got: $second)" ;;
+    esac
+    count=$(grep -ci 'first action' "$brief")
+    [ "$count" = 1 ] || fail "$kind scaffold names $count first actions, want only the opening line"
+    assert_grep "4. Report status by appending one line:" "$brief" \
+      "$kind scaffold lost the rule 4 status protocol the opening points to"
+  done
+  pass "fm-brief.sh: ship and scout scaffolds open with status-then-work"
+}
+
+# Without config/brief-status-first the scaffolds are the unchanged upstream
+# text: no status-then-work line, and the ship Setup step 1 keeps its original
+# "First action" wording.
+test_status_first_opening_is_off_by_default() {
+  local home id brief
+  home="$TMP_ROOT/opening-off-home"
+  mkdir -p "$home/data"
+  for kind in ship scout; do
+    id="brief-opening-off-$kind"
+    if [ "$kind" = scout ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --scout >/dev/null 2>&1
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode no-mistakes >/dev/null 2>&1
+    fi
+    brief="$home/data/$id/brief.md"
+    [ -z "$(sed -n 2p "$brief")" ] || fail "$kind scaffold gained a second line with the switch off (got: $(sed -n 2p "$brief"))"
+    assert_no_grep "stall, not a finish" "$brief" "$kind scaffold carries the status-then-work line with the switch off"
+  done
+  assert_grep '1. First action: create your branch: ' "$home/data/brief-opening-off-ship/brief.md" \
+    "ship Setup step 1 lost its upstream wording with the switch off"
+  pass "fm-brief.sh: status-then-work opening is off without config/brief-status-first"
+}
+
 # Regression (issue #2575): AGENTS.md section 11 and this script's own help tell
 # firstmate to fill `{TASK}` and `{FIRSTMATE_SPEC}`. The unguarded Herdr gate used
 # to quote `{TASK}` in its own prose, so that documented global replace spliced
@@ -1809,3 +1870,5 @@ test_branch_prefix_is_refused_where_it_does_not_apply
 test_branch_prefix_value_is_validated
 test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
+test_crewmate_scaffolds_open_with_status_then_work
+test_status_first_opening_is_off_by_default

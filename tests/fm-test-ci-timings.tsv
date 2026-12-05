@@ -5,6 +5,8 @@
 # bin/fm-test-run.sh reads this file to pack portable parallel and serial shards.
 # source_runs: 47097184207 47088910373 47083511760 46952505319 46917905059 46836205214 46804713521
 # refreshed: 2026-12-03
+# fm-mail-check carries its measured sample plus the budget timeouts its
+# new .env budget cases wait out, pending a refresh from green CI.
 path	duration_ms
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
@@ -18,6 +20,7 @@ tests/fm-agy-primary.test.sh	92180
 tests/fm-agy-signals-live-e2e.test.sh	107
 tests/fm-approval-failover.test.sh	9149
 tests/fm-arm-pretool-check.test.sh	31116
+tests/fm-ask-freshness.test.sh	1000
 tests/fm-ask-user-authority.test.sh	252
 tests/fm-assertions.test.sh	157
 tests/fm-backend-autodetect-smoke.test.sh	5866
@@ -170,7 +173,7 @@ tests/fm-live-gate.test.sh	13972
 tests/fm-live-lab-isolation.test.sh	3344
 tests/fm-live-lab-up-mate.test.sh	17541
 tests/fm-live-lab.test.sh	77721
-tests/fm-mail-check.test.sh	7201
+tests/fm-mail-check.test.sh	24500
 tests/fm-mail.test.sh	8154
 tests/fm-merge-local.test.sh	6597
 tests/fm-muse-harness.test.sh	52587
