@@ -19,8 +19,8 @@
 #                                             recorded blocked-by edges through tasks-axi; an
 #                                             exact replay of a pre-collapse routed record reuses
 #                                             its historical digest and text before clearing edges
-#   answer|decline|repair <origin> <key> --decision-file <f>
-#                                          -> answer <origin>-decision-<key> --decision-file <f>
+#   answer|decline|repair <origin> <key> --decision-file <f> (--starts <id> | --no-work <reason>)
+#                                          -> answer <origin>-decision-<key> with the same flags
 #   answers (<origin> | --any-origin) --source <p>
 #                                          -> answers with the same positional (the intake resolves
 #                                             task ids first and legacy identities second)
@@ -161,7 +161,7 @@ command_resolve() {
   fi
   answer_file=$tmp
   [ "$legacy_replay" = 0 ] || answer_file=$decision_file
-  if ! "$CAPTAIN_HOLD" answer "$id" --decision-file "$answer_file"; then
+  if ! FM_CAPTAIN_HOLD_INTAKE=legacy-routed "$CAPTAIN_HOLD" answer "$id" --decision-file "$answer_file"; then
     rm -f -- "$tmp"
     exit 1
   fi
@@ -198,14 +198,16 @@ command_close() {  # <origin> <key> <flag-args...>
   id=$(compose "$origin" "$key")
   shift 2
   local decision_file=''
+  local -a work=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --decision-file) shift; decision_file=${1:-} ;;
+      --starts|--no-work) work+=("$1" "${2:-}"); shift ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
-  exec "$CAPTAIN_HOLD" answer "$id" --decision-file "$decision_file"
+  exec "$CAPTAIN_HOLD" answer "$id" --decision-file "$decision_file" "${work[@]+"${work[@]}"}"
 }
 
 command_hold() {

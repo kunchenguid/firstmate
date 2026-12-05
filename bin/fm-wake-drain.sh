@@ -583,7 +583,7 @@ EOF
   # captain ruled: a call can dissolve, or turn out to have been a question of
   # fact. Reconcile with what actually happened - never by closing on the
   # strength of this line.
-  printf 'RECORD DIVERGENCE: reconcile each one - record the captain'"'"'s own words with bin/fm-captain-hold.sh answer <task> --decision-file <path>, or re-open the status decision when that resolution was not the captain'"'"'s word.\n' || return 1
+  printf 'RECORD DIVERGENCE: reconcile each one - record the captain'"'"'s own words with bin/fm-captain-hold.sh answer <task> --decision-file <path> (--starts <work-task-id> | --no-work <reason>), or re-open the status decision when that resolution was not the captain'"'"'s word.\n' || return 1
 }
 
 # Print BRANCH OUTCOMES: what the supervision host's session recorded since
