@@ -59,7 +59,7 @@ The composer read is one bounded tail of the live terminal and never pages backw
 A bare shell row is `unknown`, not an empty agent composer, and plain-text captures degrade a glyph row carrying trailing text to `unknown` rather than a false `pending`.
 The watcher has no native Orca busy signal, so each harness adapter's semantic lifecycle supplies worker state.
 Grok retains its isolated rendered-tail fallback.
-AGY's readiness gate and busy reads use Orca's rendered screen rather than its output stream; [`verification/agy.md`](verification/agy.md) "Orca startup and busy reads" owns the evidence.
+For agy, Firstmate checks the rendered screen for the trust dialog and busy footer. See [Orca startup and busy reads](verification/agy.md#orca-startup-and-busy-reads).
 
 Cleanup keeps all shared Firstmate safety checks.
 A scout still requires its report and completed decision inventory.

@@ -3047,10 +3047,8 @@ launch_template() {
   # runs in agy's own scratch directory instead of the worktree, so the
   # worktree is pre-registered in the captain's own
   # ~/.gemini/antigravity-cli/settings.json trustedWorkspaces before launch
-  # (bin/fm-agy-trust.sh, the claude shape), and the post-launch gate
-  # (agy_wait_for_working) answers the preselected safe default ("Yes, I
-  # trust this folder") with a single Enter if the dialog renders anyway,
-  # then requires the busy signature before the spawn reports success.
+  # (bin/fm-agy-trust.sh, the claude shape). See agy_wait_for_working for
+  # the dialog fallback and the evidence required to confirm startup.
   # The foreign primary markers are cleared for the same
   # reason cursor clears them: agy publishes no marker of its own and does not
   # clear an inherited CLAUDECODE (verified in the /proc environ of a live 1.2.0
@@ -6323,8 +6321,7 @@ spawn_assert_agent_worktree
 # (bin/fm-agy-trust.sh), so the same pre-registration removes the dialog for it.
 # Unlike claude's dialog, agy's preselects the safe answer, so a failed
 # registration is not fatal here: the post-launch gate (agy_wait_for_working)
-# answers the dialog itself and, on a path that was not pre-registered, refuses
-# to count a busy turn as ready until it has done so.
+# handles trust and readiness after launch.
 AGY_TRUST_PREREGISTERED=0
 case "$HARNESS" in
 claude*)
