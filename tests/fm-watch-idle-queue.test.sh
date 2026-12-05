@@ -348,7 +348,6 @@ test_non_markdown_backend_never_uses_the_cache() {
   cache="$home/state/.idle-queue-ready-cache"
   printf 'backend = "beads"\n' > "$home/.tasks.toml"
   mkdir -p "$dir/shim"
-  # shellcheck disable=SC2016 # the single-quoted stub body expands when the stub runs
   printf '#!/usr/bin/env bash\necho read >> %q\n[ "${1:-}" = ready ] && echo "count: 3"\nexit 0\n' "$dir/reads" \
     > "$dir/shim/tasks-axi"
   chmod +x "$dir/shim/tasks-axi"
