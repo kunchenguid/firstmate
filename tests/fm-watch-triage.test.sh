@@ -4051,6 +4051,26 @@ test_parked_human_gate_wakes_once_per_gate() {
   pass "a parked human-owed gate wakes once per run, step and findings checksum, past a paused: line"
 }
 
+test_parked_gate_reopened_in_an_armed_home_wakes_again() {
+  local dir state r
+  dir=$(gate_wake_case gate-wake-reopen 'paused [at=1]: waiting on CI' armed); state="$dir/state"
+  r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
+  [ "$r" = woke ] || fail "the first gate opening did not wake: $(cat "$dir/watch.out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first gate wake"
+  r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
+  [ "$r" = quiet ] || fail "one gate opening woke twice: $(cat "$dir/watch.out")"
+
+  rm -f "$state"/.wait-gate-checked-*
+  r=$(gate_wake_round "$dir" 'state: working · source: run-step · ci running · run: 01RUNA')
+  [ "$r" = quiet ] || fail "a resumed run woke: $(cat "$dir/watch.out")"
+  rm -f "$state"/.wait-gate-checked-*
+  r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
+  [ "$r" = woke ] || fail "a reopened gate stayed silent"
+  grep -F 'check: validation gate after paused: gate-task' "$dir/watch.out" >/dev/null \
+    || fail "the reopened gate wake did not name the task: $(cat "$dir/watch.out")"
+  pass "an armed home wakes once per gate opening, including an identical reopening"
+}
+
 test_parked_gate_wake_keeps_a_durable_row_when_delivery_is_lost() {
   local dir state r key wakes
   dir=$(gate_wake_case gate-wake-durable 'paused [at=1]: waiting on CI' armed); state="$dir/state"
@@ -4400,6 +4420,7 @@ fm_test_run \
   test_parked_gate_partial_budget_is_fair_across_cycles_and_restarts \
   test_parked_gate_wake_is_off_without_its_flag \
   test_parked_human_gate_wakes_once_per_gate \
+  test_parked_gate_reopened_in_an_armed_home_wakes_again \
   test_parked_gate_wake_keeps_a_durable_row_when_delivery_is_lost \
   test_parked_gate_wake_without_a_status_log_still_wakes \
   test_parked_gate_wake_skips_an_existing_symlinked_status \

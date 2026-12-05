@@ -225,7 +225,8 @@
 #                          has its no-mistakes run parked at a new gate; one
 #                          wake per distinct gate (wait_gate_check); with
 #                          config/paused-wait-supersession present, never for
-#                          paused
+#                          paused; a gate the ask-user notice above already
+#                          reported does not wake again until it reopens
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock. A live holder whose beacon is stale
@@ -2801,10 +2802,33 @@ wait_gate_check() {  # <window> <task>
     [ -z "$opened" ] || [ -n "$saved_opened" ] || printf '%s\n%s\n' "$line" "$opened" > "$gate_file"
     return 0
   fi
+  if wait_gate_take_parked_report "$key" "$task" "$line"; then
+    printf '%s\n%s\n' "$line" "$opened" > "$gate_file"
+    return 0
+  fi
   reason="check: validation gate after $wait: $task ${line#*source: run-step · }"
   fm_wake_append check "wait-gate-$task" "$reason" || exit 1
   printf '%s\n%s\n' "$line" "$opened" > "$gate_file"
   wake "$reason"
+}
+
+# 0 once for each gate parked_gate_tick already reported, so one opening wakes
+# once in a home that armed config/parked-gate-wake. A later reopening of the
+# same gate finds the report taken and wakes from wait_gate_check, because
+# parked_gate_tick stays quiet for an unchanged run, step and findings checksum.
+wait_gate_take_parked_report() {  # <key> <task> <state-line>
+  local taken="$STATE/.wait-gate-taken-$1" line="$3" report run step checksum
+  [ -e "$CONFIG/parked-gate-wake" ] || return 1
+  report=$(cat "$STATE/.parked-gate-wake-$2" 2>/dev/null) || return 1
+  IFS='|' read -r run step checksum <<EOF
+$report
+EOF
+  case "$line" in
+    *" · parked at $step:"*" · $FM_GATE_FINDINGS_CHECKSUM_PREFIX$checksum · "*"run: $run") ;;
+    *) return 1 ;;
+  esac
+  [ "$(cat "$taken" 2>/dev/null || true)" != "$report" ] || return 1
+  printf '%s\n' "$report" > "$taken"
 }
 
 # A busy poll means the worker may have answered the gate. A saved gate that
