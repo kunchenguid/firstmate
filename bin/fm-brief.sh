@@ -142,6 +142,12 @@
 # Every scaffold also carries the steering-inbox receive-and-ack section:
 # process state/<id>.inbox/*.msg in order and acknowledge each by moving it to
 # handled/ (record, doorbell, and ladder owned by bin/fm-task-inbox-lib.sh).
+# Read worker-writing-style.md from ${FM_CONFIG_OVERRIDE:-$FM_HOME/config}.
+# With non-blank content, each new scaffold includes that content under one
+# Worker writing style heading; see docs/configuration.md "Worker writing style"
+# for scope. An absent file and one with no non-blank content both stay silent,
+# so the scaffold keeps its pre-writing-style bytes; a present path that is not a
+# readable regular file stops the scaffold before anything is written.
 # Ship tasks include a project-memory section bounding crewmate edits to a
 # project's AGENTS.md/CLAUDE.md: only corrections of factually wrong
 # information, including wrong information the task itself introduced - never
@@ -462,6 +468,18 @@ append_brief_include() {
     "$BRIEF_INCLUDE_BODY" >> "$BRIEF"
 }
 
+# The optional writing style is read before anything is written too, so a
+# present file that cannot be read stops the scaffold instead of dropping rules.
+WRITING_STYLE_FILE="$CONFIG/worker-writing-style.md"
+WRITING_STYLE_CONTENT=
+if [ -e "$WRITING_STYLE_FILE" ] || [ -L "$WRITING_STYLE_FILE" ]; then
+  { [ -f "$WRITING_STYLE_FILE" ] && WRITING_STYLE_CONTENT=$(cat "$WRITING_STYLE_FILE" 2>/dev/null); } || {
+    echo "error: $WRITING_STYLE_FILE must be a readable regular file" >&2
+    exit 1
+  }
+  [ -n "$(printf '%s' "$WRITING_STYLE_CONTENT" | tr -d '[:space:]')" ] || WRITING_STYLE_CONTENT=
+fi
+
 BRIEF="$DATA/$ID/brief.md"
 [ -e "$BRIEF" ] && { echo "error: $BRIEF already exists" >&2; exit 1; }
 mkdir -p "$DATA/$ID"
@@ -523,6 +541,20 @@ if [ -e "$CONFIG/wait-no-turns" ]; then
 fi
 INBOX_SECTION=${INBOX_SECTION%$'\n'}
 
+WRITING_STYLE_SECTION=
+if [ -n "$WRITING_STYLE_CONTENT" ]; then
+  IFS= read -r -d '' WRITING_STYLE_SECTION <<EOF || true
+# Worker writing style
+$WRITING_STYLE_CONTENT
+EOF
+  if [ "$KIND" = secondmate ]; then
+    WRITING_STYLE_SECTION="$WRITING_STYLE_SECTION
+
+At every intake, read \`\$FM_HOME/config/worker-writing-style.md\` and apply its current contents. If the file is absent, use the embedded rules above as the fallback."
+  fi
+  WRITING_STYLE_SECTION=${WRITING_STYLE_SECTION%$'\n'}
+fi
+
 # How a crewmate or scout waits. Every model turn resends the whole context, so
 # a wait must cost no turns: a decision wait ends the turn, and an external
 # wait sleeps in one bounded blocking shell command sized to the harness.
@@ -576,7 +608,10 @@ fi
 cat > "$BRIEF" <<EOF
 You are a persistent second mate managed by the main firstmate. Work on your own; do not wait for a human.
 
-# Charter
+${WRITING_STYLE_SECTION:+$WRITING_STYLE_SECTION
+
+
+}# Charter
 $SECONDMATE_CHARTER
 
 # Routing scope
@@ -751,7 +786,10 @@ fi
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.${STATUS_FIRST_SCOUT}
 
-$TASK_SECTION
+${WRITING_STYLE_SECTION:+$WRITING_STYLE_SECTION
+
+
+}$TASK_SECTION
 
 $HERDR_SECTION
 
@@ -827,7 +865,10 @@ DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CO
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.${STATUS_FIRST_SHIP}
 
-$TASK_SECTION
+${WRITING_STYLE_SECTION:+$WRITING_STYLE_SECTION
+
+
+}$TASK_SECTION
 
 $HERDR_SECTION
 
