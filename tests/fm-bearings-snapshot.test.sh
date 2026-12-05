@@ -271,7 +271,7 @@ make_remote_ledger_fleet() {  # <parent-home> <count>
 }
 
 make_remote_ledger_ssh() {  # <dir>
-  local dir=$1 fb="$1/fakebin"
+  local fb="$1/fakebin"
   mkdir -p "$fb"
   cat > "$fb/fake-ssh" <<'SH'
 #!/usr/bin/env bash
@@ -3515,7 +3515,102 @@ test_supplied_secondmate_questions_and_legacy_optional_fields() {
   pass "supplied secondmate questions preserve text with missing optional fields"
 }
 
+test_inflight_chains_decisions_and_event_time() {
+  local home fb out
+  home=$(make_home inflight)
+  fb=$(make_fakebin "$home")
+  mkdir -p "$home/projects/sample"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] service - Install the service (repo: sample) (kind: program)
+- [ ] build-a - Build the service (repo: sample) (kind: ship) (since 2026-11-11)
+- [ ] choose-a - Choose the rollout (repo: sample) (hold: Which region should launch first?) (hold-kind: captain)
+  Captain hold set: 2026-11-11T10:00:00Z
+- [ ] later - Retire the old service blocked-by: build-a (repo: sample) (hold: Review after the trial) (hold-kind: captain) (hold-until: 2026-11-22)
+  Captain hold set: 2026-11-11T11:00:00Z
+## Queued
+- [ ] install-a - Install the service blocked-by: build-a blocked-by: previous (repo: sample) (since 2026-11-11)
+- [ ] check-a - Check the result blocked-by: install-a (repo: sample)
+- [ ] missing-a - Check earlier work blocked-by: build-a blocked-by: absent-work (repo: sample)
+- [ ] cycle-a - First cyclic step blocked-by: build-a blocked-by: cycle-b (repo: sample)
+- [ ] cycle-b - Second cyclic step blocked-by: cycle-a (repo: sample)
+## Done
+- [x] previous - Prepare the service (repo: sample) (done 2026-11-10)
+- [x] today - Finish the report (repo: sample) (done 2026-11-11)
+- [x] unrelated - Old unrelated work (repo: sample) (done 2026-10-01)
+EOF
+  fm_write_meta "$home/state/build-a.meta" "window=firstmate:fm-build-a" \
+    "worktree=$home/projects/sample" "project=sample" "harness=claude" "kind=ship" "mode=local-only"
+  record_claude_state "$home/state" build-a busy
+  printf 'working [at=1794400000]: started\nresolved [at=1794400200]: earlier answer\nworking [at=1794400400]: progressing\n' > "$home/state/build-a.status"
+  # The board day is the local date; pin the zone so "today" is 2026-11-11.
+  out=$(PATH="$fb:$PATH" NET_LOG="$home/network" FM_HOME="$home" TZ=UTC \
+    FM_BEARINGS_NOW=2026-11-11T20:00:00Z "$BEARINGS" --inflight) || fail "in-flight snapshot failed"
+  printf '%s' "$out" | jq -e '
+    (.items | any(.id == "build-a" and .state == "working" and .since == 1794400000))
+    and (.items | any(.id == "service" and .title == "Install the service"))
+    and (.items | any(.id == "install-a" and .state == "dependent" and .deps == ["build-a","previous"]))
+    and ([.items[] | select(.id == "cycle-a" or .id == "cycle-b") | .id] == ["cycle-a","cycle-b"])
+    and (.items | any(.id == "previous" and .state == "finished"))
+    and (.items | any(.id == "today" and .state == "finished"))
+    and (.items | all(.id != "unrelated"))
+    and (.items | any(.id == "later" and .state == "dated" and .until == "2026-11-22"))
+    and (.items | any(.id == "absent-work" and .state == "unknown" and .title == "Earlier work (details unavailable)"))
+    and .needs_you == []
+    and (.rechecks | map(.id) == ["choose-a"])
+    and (.rechecks[0].reason == "Which region should launch first?")
+  ' >/dev/null || fail "in-flight state, chains or event time wrong: $out"
+  [ ! -s "$home/network" ] || fail "local in-flight snapshot made a network call"
+  printf 'working: legacy event\nworking [at=1794400400]: still working\n' > "$home/state/build-a.status"
+  out=$(PATH="$fb:$PATH" NET_LOG="$home/network" FM_HOME="$home" \
+    FM_BEARINGS_NOW=2026-11-11T20:00:00Z "$BEARINGS" --inflight) || fail "legacy-time snapshot failed"
+  printf '%s' "$out" | jq -e '.items | any(.id == "build-a" and .since == null)' >/dev/null \
+    || fail "a later progress stamp invented a state start for a legacy event"
+  pass "in-flight projection keeps dependencies, completions, choice-less rechecks and honest event time"
+}
+
+# Deferral follows the structured hold bucket, never the question's wording, and
+# every waiting task stays listed once in Charted Next with its recorded wait.
+test_inflight_waiting_work_and_structured_deferral() {
+  local home fb out
+  home=$(make_home inflight-waiting)
+  fb=$(make_fakebin "$home")
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+## Queued
+- [ ] ready-a - Start the ready work (repo: sample) (since 2026-11-10)
+- [ ] after-a - Follow the ready work blocked-by: ready-a (repo: sample)
+- [ ] live-park - Decide the release (repo: sample) (hold: Park it or ship it? A. Ship B. Park) (hold-kind: captain)
+  Captain hold set: 2026-11-10T10:00:00Z
+- [ ] dated-a - Revisit the vendor (repo: sample) (hold: Ask the vendor again) (hold-kind: captain) (hold-until: 2026-11-20)
+  Captain hold set: 2026-11-10T10:00:00Z
+- [ ] aged-a - Consider the redesign (repo: sample) (hold: Ship the redesign? A. Yes B. No) (hold-kind: captain)
+  Captain hold set: 2026-10-01T10:00:00Z
+- [ ] recheck-a - Confirm the mirror (repo: sample) (hold: Confirm the mirror is current) (hold-kind: captain)
+  Captain hold set: 2026-11-10T10:00:00Z
+## Done
+EOF
+  out=$(PATH="$fb:$PATH" NET_LOG="$home/network" FM_HOME="$home" TZ=UTC \
+    FM_BEARINGS_NOW=2026-11-11T20:00:00Z "$BEARINGS" --inflight) || fail "in-flight snapshot failed"
+  printf '%s' "$out" | jq -e '
+    def row($id): [.charted[] | select(.id == $id)];
+    ([.calls[] | .key] == ["live-park"])
+    and (.calls[0].options | map(.label) == ["Ship","Park"])
+    and (.calls | all(.id != "aged-a"))
+    and ([.charted[].id] | length == (unique | length))
+    and (row("ready-a") == [{id:"ready-a",repo:"sample",title:"Start the ready work",dispatchable:true,reason:"",filed:"2026-11-10"}])
+    and (row("after-a")[0] | .dispatchable == false and .reason == "Waiting on Start the ready work")
+    and (row("dated-a")[0] | .dispatchable == false and .reason == "Until 2026-11-20: Ask the vendor again")
+    and (row("aged-a")[0] | .dispatchable == false and .reason == "Parked: Ship the redesign? A. Yes B. No")
+    and (row("recheck-a")[0] | .dispatchable == false and .reason == "Confirm the mirror is current")
+    and (.local_ids | index("ready-a") != null and index("live-park") != null)
+  ' >/dev/null || fail "waiting work or deferral did not follow the recorded fields: $out"
+  pass "in-flight projection keeps waiting work once and defers only by the structured hold bucket"
+}
+
 fm_test_run \
+  test_inflight_chains_decisions_and_event_time \
+  test_inflight_waiting_work_and_structured_deferral \
   test_full_captain_questions_survive_local_and_secondmate_projection \
   test_supplied_secondmate_questions_and_legacy_optional_fields \
   test_task_teardown_during_metadata_capture_does_not_abort_snapshot \

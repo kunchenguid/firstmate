@@ -82,6 +82,10 @@
 # Flags:
 #   (default)        compact projection with bounded remote-ledger collection, TOON
 #   --json           the same projected model as JSON (machine/debug; parity form)
+#   --inflight       JSON in-flight board projection of local backlog and workers;
+#                    no cross-home reads, cache writes, or digest changes.
+#                    bin/fm-bearings-board.sh owns its payload contract and
+#                    passes FM_BEARINGS_MERGE_ACCESS, its known repository merge access.
 #   --include-prs    ALSO do live GitHub open-PR discovery + checks
 #   --fields <list>  opt in to dropped surfaces: bodies,paths,actions,endpoints,gate-text
 #   --all-in-flight  include every in-flight task
@@ -176,10 +180,12 @@ Opt-in surfaces: --fields bodies|paths|actions|endpoints|gate-text
   --all-decisions (all open decisions and captain holds in the bounded snapshot),
   --all-secondmates, --all-landed, --all-reports, --all-queued, --all-recorded-prs,
   --all-unhealthy, --all-pr-repos, --include-prs (adds candidate_prs).
+For the board, --inflight emits a JSON view of local workers, calls, and backlog.
 Raise FM_BEARINGS_PR_LIMIT to expand per-repository open-PR results.
 EOF
 }
 
+INFLIGHT=0
 FORMAT=toon
 INCLUDE_PRS=0
 ALL_REPORTS=0
@@ -195,6 +201,7 @@ FIELDS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --json) FORMAT=json ;;
+    --inflight) INFLIGHT=1 ;;
     --include-prs) INCLUDE_PRS=1 ;;
     --all-reports) ALL_REPORTS=1 ;;
     --all-queued) ALL_QUEUED=1 ;;
@@ -214,6 +221,18 @@ while [ $# -gt 0 ]; do
 done
 
 command -v jq >/dev/null 2>&1 || { echo "fm-bearings-snapshot: jq not found" >&2; exit 1; }
+
+# The generated page refresh is observational, including during away posture;
+# the unchanged digest path below retains its own away-return behavior.
+NOW=${FM_BEARINGS_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+if [ "$INFLIGHT" = 1 ]; then
+  set -o pipefail
+  merge_access=${FM_BEARINGS_MERGE_ACCESS:-}
+  [ -n "$merge_access" ] || merge_access='{}'
+  FM_SNAPSHOT_NOW="$NOW" "$FLEET" --local-json \
+    | jq --argjson merge_access "$merge_access" -f "$SCRIPT_DIR/fm-bearings-inflight.jq"
+  exit $?
+fi
 
 # The shared read-only away-return owner is consulted, not obeyed. An active
 # away window still refuses here: the correct answer to a bearings request then
@@ -239,7 +258,6 @@ if [ "$GUARD_RC" -eq 4 ]; then
     '{pending:true,blockers:$blockers,reason:$reason}')
 fi
 
-NOW=${FM_BEARINGS_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 if [ "$ALL_LANDED" = 1 ] || [ "$ALL_SECONDMATES" = 1 ]; then
   if [ "$ALL_LANDED" = 1 ]; then
     SNAP=$(FM_SNAPSHOT_NOW="$NOW" FM_SNAPSHOT_SECONDMATES=0 FM_SNAPSHOT_SECONDMATE_LANDED_PER_HOME=0 "$FLEET" --json) || exit $?

@@ -4,8 +4,11 @@
 //
 // Usage: node board-render-harness.mjs <built-board.html>
 // Prints one JSON document:
-//   { stats:[{n,label}], captains_call:[text], underway:[{title,sub,badges}],
-//     charted:[{title,sub,badges,pickable}], empty, more, error }
+//   { stats:[{n,label}], captains_call:[text],
+//     underway:[{title,sub,badges,lines}], landed:[{title,sub,pr}],
+//     charted:[{title,sub,badges,pickable}], empty, more, queued, error }
+// Usage with a choice label: node board-render-harness.mjs <board> <label>
+// picks that option on the first card and queues the answer.
 import { readFileSync } from "node:fs";
 
 const html = readFileSync(process.argv[2], "utf8");
@@ -24,8 +27,10 @@ class Node {
     this.type = "";
     this.value = "";
     this.checked = false;
+    this.listeners = {};
     this.classList = {
       add: (c) => { this.className = (this.className + " " + c).trim(); },
+      remove: (c) => { this.className = this.className.split(/\s+/).filter((x) => x !== c).join(" "); },
       contains: (c) => this.className.split(/\s+/).includes(c),
       toggle: (c, force) => {
         const classes = new Set(this.className.split(/\s+/).filter(Boolean));
@@ -44,7 +49,7 @@ class Node {
   set textContent(v) { this._text = String(v); this.children = []; }
   appendChild(n) { n.parentNode = this; this.children.push(n); return n; }
   setAttribute(k, v) { this.attributes[k] = v; }
-  addEventListener() {}
+  addEventListener(type, callback) { this.listeners[type] = callback; }
   querySelectorAll(sel) {
     const want = sel.replace(/^\./, "").replace(/:checked$/, "");
     const checkedOnly = sel.endsWith(":checked");
@@ -66,6 +71,9 @@ dataNode.textContent = html
   .split('<script id="bearings-data" type="application/json">')[1]
   .split("</script>")[0];
 byId.set("bearings-data", dataNode);
+// Render at capture time so checks for elapsed time and overdue promises are reproducible.
+const capturedAt = JSON.parse(dataNode.textContent).inflight?.generated;
+if (capturedAt) Date.now = () => Date.parse(capturedAt);
 
 globalThis.document = {
   createElement: (tag) => new Node(tag),
@@ -85,11 +93,41 @@ globalThis.document = {
     return byId.get(id);
   },
 };
-globalThis.window = {};
+const queued = [];
+globalThis.window = { lavish: { queuePrompt: (prompt, {tag, text, data}) => queued.push({prompt, tag, text, data}) } };
 globalThis.TextEncoder = TextEncoder;
 
 const script = html.slice(html.indexOf("<script>") + "<script>".length, html.lastIndexOf("</script>"));
 new Function(script)();
+
+const hasClass = (n, c) => n.className.split(/\s+/).includes(c);
+const find = (n, pred) => {
+  for (const c of n.children) {
+    if (pred(c)) return c;
+    const hit = find(c, pred);
+    if (hit) return hit;
+  }
+  return null;
+};
+const all = (n, pred, out = []) => {
+  for (const c of n.children) {
+    if (pred(c)) out.push(c);
+    else all(c, pred, out);
+  }
+  return out;
+};
+
+const deck = byId.get("bb-call") || new Node("div");
+const cardsOf = () => deck.children.filter((n) => hasClass(n, "bb-decision"));
+if (process.argv[3]) {
+  const card = cardsOf().find((c) => !c.hidden);
+  if (!card) throw new Error("No open card to answer");
+  const option = all(card, (n) => hasClass(n, "bb-opt"))
+    .find((n) => find(n, (c) => hasClass(c, "bb-opt__label"))?.textContent === process.argv[3]);
+  if (!option) throw new Error("Missing card choice: " + process.argv[3]);
+  option.children.find((c) => c.tagName === "input").checked = true;
+  find(card, (n) => n.tagName === "form").listeners.submit({ preventDefault() {} });
+}
 
 const badgesOf = (row) =>
   row.children
@@ -102,35 +140,39 @@ const stats = strip.children.map((t) => ({
   label: t.children.find((c) => c.className.includes("bb-stat__label"))?.textContent,
 }));
 
+// Rows may sit inside an "N more" fold or open to recorded lines.
 const rowsOf = (container) =>
-  container.children
-    .filter((r) => r.className.split(/\s+/).includes("bb-row"))
+  all(container, (n) => hasClass(n, "bb-row") && n.children.some((c) => hasClass(c, "bb-row__main")))
     .map((row) => {
-      const main = row.children.find((c) => c.className.includes("bb-row__main"));
+      const main = row.children.find((c) => hasClass(c, "bb-row__main"));
+      const box = row.parentNode && hasClass(row.parentNode, "bb-rowd") ? row.parentNode : null;
       return {
-        title: main?.children.find((c) => c.className.includes("bb-row__title"))?.textContent ?? "",
-        sub: main?.children.find((c) => c.className.includes("bb-row__sub"))?.textContent ?? "",
+        title: main.children.find((c) => hasClass(c, "bb-row__title"))?.textContent ?? "",
+        sub: main.children.find((c) => c.className.includes("bb-row__sub"))?.textContent ?? "",
         badges: badgesOf(row),
-        pickable: row.children.some((c) => c.className.includes("bb-pick") && !c.className.includes("spacer")),
+        pickable: row.children.some((c) => hasClass(c, "bb-pick")),
+        pr: row.children.find((c) => hasClass(c, "bb-row__pr"))?.href,
+        lines: box?.children.find((c) => hasClass(c, "bb-lines"))?.textContent,
       };
     });
 
-const uw = byId.get("bb-underway") || new Node("div");
-const underway = rowsOf(uw);
-const captains_call = (byId.get("bb-call") || new Node("div")).children
-  .filter((n) => n.className.split(/\s+/).includes("bb-decision"))
-  .map((n) => n.textContent);
-
 const ch = byId.get("bb-charted") || new Node("div");
-const charted = rowsOf(ch);
 // A fail-closed render replaces the page body instead of the board sections, so
 // surface it rather than reporting an empty board as a successful render.
 const errorText = [...byId.entries()]
   .filter(([k]) => k.startsWith("sel:"))
   .flatMap(([, n]) => n.children.map((c) => c.textContent))
   .join(" ");
-const empty = ch.children.filter((c) => c.className.includes("bb-empty")).map((c) => c.textContent);
-const more = ch.children.filter((c) => c.className.includes("bb-morechip")).map((c) => c.textContent);
 
 process.stdout.write(
-  JSON.stringify({ stats, captains_call, underway, charted, empty, more, error: errorText }) + "\n");
+  JSON.stringify({
+    stats,
+    captains_call: cardsOf().map((n) => n.textContent),
+    underway: rowsOf(byId.get("bb-underway") || new Node("div")),
+    landed: rowsOf(byId.get("bb-landed") || new Node("div")),
+    charted: rowsOf(ch),
+    empty: all(ch, (c) => hasClass(c, "bb-empty")).map((c) => c.textContent),
+    more: all(ch, (c) => hasClass(c, "bb-morechip")).map((c) => c.textContent),
+    queued,
+    error: errorText,
+  }) + "\n");
