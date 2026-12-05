@@ -149,7 +149,8 @@
 # worker copy or endpoint is gone). Working lanes count, failed lanes count
 # (a failed run's worker may be fixing it before a new run starts), and so
 # does every lane the reader could not settle - one still starting, an
-# unreadable endpoint, a read that timed out - so an unverified lane can never
+# unreadable endpoint, a read that timed out, a lane the whole-scan time limit
+# (_FM_AFK_CONTRACT_SCAN_TIMEOUT) left unread - so an unverified lane can never
 # let the cap overshoot. A parked lane that resumes can briefly put the home
 # one or more over the cap; the cap only refuses fresh spawns, it never stops
 # a running lane. fm_afk_contract_live_ordinary_workers implements this and is
