@@ -616,6 +616,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Unreadable hook input remains fail-open.
 - No harness adapter uses a shell ampersand to manufacture supervision.
 - Cursor and Antigravity consult the guard only after their hook-owned park fails to establish supervision, so they never receive the idle refusal; their watcher heartbeat still raises each orphan as a wake.
+- A Codex primary whose capable native watcher park is alive never receives the idle refusal either, because `bin/fm-codex-stop-park.sh --guard` accepts the park and exits before the guard runs; its watcher heartbeat still raises each orphan as a wake.
 
 ## Regression coverage
 
