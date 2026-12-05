@@ -3793,6 +3793,16 @@ The sweep is a read-only pure read of structured state (backlog rows, task recor
 Rows owned by secondmate homes and remote task records are out of scope.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Turn-end idle refusal (config/progress-turnend-guard)
+
+The optional local, gitignored `config/progress-turnend-guard` presence flag opts this home into the turn-end guard's idle refusal.
+It depends on the heartbeat sweep's switch: the refusal runs only in a home that has both `config/progress-turnend-guard` and `config/progress-sweep`, and with either absent the guard behaves exactly as before, including after a successful watcher arm.
+It is off by default.
+With both present, `bin/fm-turnend-guard.sh` runs `bin/fm-progress-sweep.sh` wherever it would otherwise let a primary turn end and refuses one turn end per turn with a `TURN WOULD END IDLE` banner while any backlog item is orphaned, meaning idle with no typed reason (see "Heartbeat progress sweep").
+A blind turn still gets the blind banner first; a read-only session, and Cursor and Antigravity, are never refused for idle items; and an absent, failing, or slow sweep (bounded by `FM_PROGRESS_SWEEP_TIMEOUT_SECS`) lets the turn end.
+The Pi, OpenCode, omp, and Grok adapters relay the idle banner as written, and OpenCode runs the guard after a successful arm only in such a home.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Environment variables
 
 Runtime tuning via environment variables (defaults shown):

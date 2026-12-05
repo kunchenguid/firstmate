@@ -6,7 +6,9 @@
 # not progressing. An item with none is an orphan, and firstmate must act on it.
 # This command is the single owner of that predicate: the watcher's heartbeat
 # (bin/fm-watch.sh) turns each orphan into a `check: progress-orphan` wake in a
-# home with the opt-in config/progress-sweep flag.
+# home with the opt-in config/progress-sweep flag, and the turn-end guard
+# (bin/fm-turnend-guard.sh) refuses to let a primary turn end idle while one
+# exists in a home that also has config/progress-turnend-guard.
 #
 # It is a pure read of structured state only, and never parses prose:
 #   - this home's backlog rows, through bin/fm-tasks-axi.sh `list` and `ready`
@@ -72,7 +74,7 @@
 # Rows owned by secondmate homes are out of scope: only this home's backlog is
 # read, and a row or task record of kind secondmate, or a task record naming a
 # remote_host, is skipped. A teardown or merge refusal is never an orphan to
-# clear by force; the wake text says so, and the clearing action for
+# clear by force; the guard and wake text say so, and the clearing action for
 # it is a captain hold.
 #
 # Home resolution: FM_STATE_OVERRIDE, else $FM_HOME/state. The data and config
