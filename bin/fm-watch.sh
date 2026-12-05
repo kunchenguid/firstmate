@@ -2802,7 +2802,7 @@ wait_gate_check() {  # <window> <task>
     [ -z "$opened" ] || [ -n "$saved_opened" ] || printf '%s\n%s\n' "$line" "$opened" > "$gate_file"
     return 0
   fi
-  if wait_gate_take_parked_report "$key" "$task" "$line"; then
+  if wait_gate_take_parked_report "$key" "$task" "$line" "$opened"; then
     printf '%s\n%s\n' "$line" "$opened" > "$gate_file"
     return 0
   fi
@@ -2814,12 +2814,15 @@ wait_gate_check() {  # <window> <task>
 
 # 0 once for each gate parked_gate_tick already reported, so one opening wakes
 # once in a home that armed config/parked-gate-wake. A later reopening of the
-# same gate finds the report taken and wakes from wait_gate_check, because
-# parked_gate_tick stays quiet for an unchanged run, step and findings checksum.
-wait_gate_take_parked_report() {  # <key> <task> <state-line>
-  local taken="$STATE/.wait-gate-taken-$1" line="$3" report run step checksum
+# same gate wakes from wait_gate_check, because parked_gate_tick stays quiet for
+# an unchanged run, step and findings checksum. A report covers only an opening
+# stamped no later than the report was written; without a stamp, it is taken once.
+wait_gate_take_parked_report() {  # <key> <task> <state-line> <opened>
+  local taken="$STATE/.wait-gate-taken-$1" marker="$STATE/.parked-gate-wake-$2"
+  local line="$3" opened=$4 report run step checksum
   [ -e "$CONFIG/parked-gate-wake" ] || return 1
-  report=$(cat "$STATE/.parked-gate-wake-$2" 2>/dev/null) || return 1
+  report=$(cat "$marker" 2>/dev/null) || return 1
+  [ -z "$opened" ] || [ "$opened" -le "$(stat_mtime "$marker")" ] || return 1
   IFS='|' read -r run step checksum <<EOF
 $report
 EOF

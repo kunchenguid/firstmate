@@ -3296,6 +3296,19 @@ test_wake_queue_prune_task_parked_gate_prefix() {
   pass "pruning foo preserves foo-bar's parked-gate notice"
 }
 
+test_wake_queue_prune_task_wait_gate() {
+  local dir state keys
+  dir=$(make_case prune-wait-gate); state="$dir/state"
+  append_wake "$state" check 'wait-gate-foo' 'check: validation gate after done: foo parked at ci'
+  append_wake "$state" check 'wait-gate-foo-bar' 'check: validation gate after done: foo-bar parked at ci'
+  FM_STATE_OVERRIDE="$state" bash -c '. "$0/bin/fm-wake-lib.sh"; fm_wake_queue_prune_task "$1" foo' "$ROOT" "$state" \
+    || fail "wait-gate prune failed"
+  keys=$(awk -F '\t' '$3 == "check" { print $4 }' "$state/.wake-queue")
+  [ "$keys" = 'wait-gate-foo-bar' ] \
+    || fail "pruning foo must remove only foo's wait-gate notice: $keys"
+  pass "task pruning removes its wait-gate notice and preserves another task's notice"
+}
+
 test_wake_queue_prune_task() {
   local dir state queue
   dir=$(make_case prune)
@@ -3924,6 +3937,7 @@ test_interruption_before_and_after_raw_commit
 test_wake_queue_prune_task
 test_wake_queue_prune_task_parked_gate
 test_wake_queue_prune_task_parked_gate_prefix
+test_wake_queue_prune_task_wait_gate
 test_drain_rotates_orphaned_scratch
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once
 test_secondmate_liveness_tick_relaunches_missing_endpoint
