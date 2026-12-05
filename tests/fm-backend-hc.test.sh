@@ -411,6 +411,14 @@ test_send_text_submit_confirms_through_send_wait() {
   printf '{"started":null,"wait":{"status":"idle","timed_out":true}}\n' > "$D/send.json"
   out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "deploy now" 3 0.4 0 fm-a1')
   assert_equals "$out" unknown "a silent program falls back to the composer screen, which cannot prove empty on a plain pane"
+  jq '.status = {state:"done"}' "$D/t1.json" > "$D/settled.json"
+  mv "$D/settled.json" "$D/t1.json"
+  printf '{"status":"done","started":true}\n' > "$D/send.json"
+  out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "wake" 1 0.2 0 fm-a1 done')
+  assert_equals "$out" empty "a send confirmed from done must be accepted"
+  printf '{"status":"working","started":true}\n' > "$D/send.json"
+  out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "wake" 1 0.2 0 fm-a1 done')
+  assert_equals "$out" unknown "a late change to working must not confirm the hand-back"
   pass "hc: send_text_submit proves the turn through send --wait and never forces a blocked terminal"
 }
 
