@@ -223,7 +223,9 @@
 #   check: validation gate after <done|paused>: <task> <gate detail>
 #                          an idle ship whose newest status says done or paused
 #                          has its no-mistakes run parked at a new gate; one
-#                          wake per distinct gate (wait_gate_check)
+#                          wake per distinct gate (wait_gate_check); with
+#                          config/paused-wait-supersession present, never for
+#                          paused
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock. A live holder whose beacon is stale
