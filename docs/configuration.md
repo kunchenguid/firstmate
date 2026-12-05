@@ -3797,7 +3797,7 @@ With it present:
 
 Only with the flag present do the supervision branch's prompt (`bin/fm-branch-prompt.sh` "Postures") and away wake tail describe this landing and say that a yolo=on task's green, in-scope pull request stays covered by standing authority while away, so creating or removing the flag changes the branch's prompt prefix once.
 
-The Pi supervision branch reads the flag once when the branch is created and uses that one value for both its prompt and its wake tail, so toggling the file takes effect at the next session (the next branch creation), never mid-session.
+The Pi supervision branch reads the flag once when the branch is created and uses that one value for both its prompt and its wake tail, so toggling the file takes effect the next time the branch is built (the next session, or a branch rebuild after a model or effort change), not on the running branch.
 
 The flag is a home-local preference and is not inherited by secondmate homes.
 

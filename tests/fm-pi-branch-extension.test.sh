@@ -2255,7 +2255,7 @@ const seq2 = JSON.parse(outcomeScript(["list", "--recent", "1"])).seq;
 
 // Toggling config/away-landing-capacity mid-session changes neither the branch
 // prompt nor the tail: the value captured when the branch was built serves both,
-// so they never disagree; the toggle takes effect at the next session.
+// so they never disagree; the toggle takes effect at the next branch build.
 writeFileSync(`${home}/config/away-landing-capacity`, "");
 const toggledPromptCount = (globalThis.__fmPrompts ?? []).length;
 const toggledOffer = { ...awayOffer, message: "signal: away wake after toggle", accepted: false, settlement: Promise.resolve() };
@@ -2272,6 +2272,32 @@ if (toggledPrompt.includes("away-landing-capacity") || toggledPrompt.includes("k
 await report.execute("toggle-routine", { task: "branch-driver", verdict: "routine", summary: "worker healthy" }, undefined, undefined, {});
 finishPrompt();
 await toggledOffer.settlement;
+globalThis.__fmOnBranchPrompt = undefined;
+
+// The next branch build reads the flag that is now present, so the rebuilt
+// branch's prompt and its away tail both carry the opt-in wording.
+await fire("thinking_level_select", { level: "high", previousLevel: "medium" });
+await settle(() => globalThis.__fmSessions[0].disposed, "branch release for the flag-on rebuild");
+const rebuiltPromptCount = (globalThis.__fmPrompts ?? []).length;
+const rebuiltOffer = { ...awayOffer, message: "signal: away wake after rebuild", accepted: false, settlement: Promise.resolve() };
+rebuiltOffer.accept = (settlement = Promise.resolve()) => { rebuiltOffer.accepted = true; rebuiltOffer.settlement = settlement; };
+globalThis.__fmOnBranchPrompt = () => new Promise((resolve) => { finishPrompt = resolve; });
+bus.emit("fm-branch-supervision:dispatch", rebuiltOffer);
+if (!rebuiltOffer.accepted) throw new Error("the wake after the flag-on rebuild was refused");
+await settle(() => (globalThis.__fmPrompts ?? []).length === rebuiltPromptCount + 1, "wake after flag-on rebuild");
+if (globalThis.__fmSessions.length !== 2) throw new Error("the effort change did not rebuild the branch");
+const rebuiltPrompt = globalThis.__fmPrompts[rebuiltPromptCount];
+if (!rebuiltPrompt.includes("keeps covering a yolo=on task")) {
+  throw new Error(`a branch built with the flag present did not carry the opt-in tail: ${rebuiltPrompt}`);
+}
+const rebuiltSystemPrompt = (globalThis.__fmLoaders ?? []).at(-1)?.options?.systemPrompt ?? "";
+if (!rebuiltSystemPrompt.includes("config/away-landing-capacity")) {
+  throw new Error("a branch built with the flag present did not carry the opt-in prompt wording");
+}
+const rebuiltReport = globalThis.__fmSessions[1].options.customTools.find((tool) => tool.name === "fm_branch_report");
+await rebuiltReport.execute("rebuilt-routine", { task: "branch-driver", verdict: "routine", summary: "worker healthy" }, undefined, undefined, {});
+finishPrompt();
+await rebuiltOffer.settlement;
 globalThis.__fmOnBranchPrompt = undefined;
 rmSync(`${home}/config/away-landing-capacity`, { force: true });
 

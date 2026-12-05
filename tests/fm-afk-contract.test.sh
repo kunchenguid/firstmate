@@ -776,8 +776,6 @@ test_live_workers_counts_a_failed_lane_as_work() {
 
 test_readback_renders_words_verbatim_with_the_record_scalars
 test_words_preserve_final_newline_shape
-# Without config/away-landing-capacity the cap is unchanged: every ordinary
-# task record counts, whatever its current state, and nothing reads it.
 # A whole-scan time limit bounds live-workers: once it is spent, each remaining
 # lane counts as busy without being read, so a slow reader cannot stall a spawn
 # for lanes x the per-read limit. A fake reader that takes two seconds per lane
@@ -800,6 +798,8 @@ test_live_workers_bounds_the_whole_scan() {
   pass "live-workers stops reading at the whole-scan limit and counts the unread lanes busy"
 }
 
+# Without config/away-landing-capacity the cap is unchanged: every ordinary
+# task record counts, whatever its current state, and nothing reads it.
 test_live_workers_counts_every_record_without_the_switch() {
   local home out i
   home=$(MAKE_HOME_SWITCH=off make_home live-switch-off)
