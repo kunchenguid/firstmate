@@ -26,11 +26,19 @@
 #   fm-inbox.sh reply [--json] <id> <text>... | reply [--json] <id> -
 #   fm-inbox.sh receipts [--after <cursor>] [--all-pending] [--all-handled] [--all-replies]
 #   fm-inbox.sh ready
+#   fm-inbox.sh subscribe | unsubscribe | input-receipts
 #   fm-inbox.sh say  [<file.wav>]       (default: audio on stdin)
 #   fm-inbox.sh status
 #   fm-inbox.sh ask  <question>...
 #   fm-inbox.sh list
 #   fm-inbox.sh drain [--ack <id>...]
+#
+# subscribe explicitly enables continuous, default-off input demand for this
+# home, using state/.captain-input. Only the session-lock owner may change it.
+# No listener is launched here: the existing supervision owner arms normally.
+# input-receipts is a body-free, read-only projection of the queue sequence,
+# Claude handoff generation (a committed request, not proof of delivery), and
+# post-handling acknowledgement. fm-wake-lib.sh owns those records.
 #
 # `note --request-id` is the idempotent capture path: a repeat of the same
 # request id returns the original note instead of creating a second one, and
@@ -1117,25 +1125,128 @@ cmd_drain() {
   if [ "${1:-}" = "--ack" ]; then
     shift
     [ "$#" -gt 0 ] || die "usage: fm-inbox.sh drain --ack <id>..."
+    local input_locked=0 need_owner=0 id f
+    local -a input_pending=()
+    if [ -f "$STATE/.captain-input" ] || [ -d "$STATE/.input-handoff" ] \
+      || [ -f "$STATE/.input-handoff-pending" ] \
+      || compgen -G "$STATE/.input-handoff-pending.*.rows" >/dev/null; then
+      for id in "$@"; do valid_note_id "$id" || die "invalid note id"; done
+      load_wake_lib || return 1
+      fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+      input_locked=1
+      _fm_input_handoff_replay_locked "$STATE" || true
+      # A note handed off while subscribed, or still waiting on a deferred
+      # handoff, stays owner-only after unsubscription.
+      [ ! -f "$STATE/.captain-input" ] || need_owner=1
+      for id in "$@"; do
+        [ ! -f "$STATE/.input-handoff/$id" ] || need_owner=1
+      done
+      for f in "$STATE/.input-handoff-pending" "$STATE"/.input-handoff-pending.*.rows; do
+        [ ! -f "$f" ] || input_pending+=("$f")
+      done
+      if [ "$need_owner" -eq 0 ] && [ "${#input_pending[@]}" -gt 0 ] \
+        && awk -F '\t' -v ids="$*" '
+          BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+          $2 in want { found = 1; exit }
+          END { exit !found }
+        ' "${input_pending[@]}"; then
+        need_owner=1
+      fi
+      if [ "$need_owner" -eq 1 ]; then
+        # shellcheck source=bin/fm-session-lock-lib.sh
+        . "$SELF_DIR/fm-session-lock-lib.sh"
+        if ! fm_session_lock_owned_by_self "$STATE"; then
+          fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+          die "only the owning session may handle subscribed input"
+        fi
+      fi
+    fi
     mkdir -p "$INBOX/handled"
-    local id
     for id in "$@"; do
       if [ -f "$INBOX/$id.note" ]; then
-        mv "$INBOX/$id.note" "$INBOX/handled/$id.note"
+        if ! mv "$INBOX/$id.note" "$INBOX/handled/$id.note"; then
+          [ "$input_locked" -eq 0 ] || fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+          return 1
+        fi
         printf 'acked %s\n' "$id"
       else
         printf 'already-acked %s\n' "$id"
       fi
     done
+    [ "$input_locked" -eq 0 ] || fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 0
   fi
   cmd_list
   printf '\nAck with: fm-inbox.sh drain --ack <id>...\n'
 }
 
+# Continuous demand is an explicit owner operation, never implicit in note.
+cmd_subscription() {
+  # shellcheck source=bin/fm-session-lock-lib.sh
+  . "$SELF_DIR/fm-session-lock-lib.sh"
+  fm_session_lock_owned_by_self "$STATE" || die "only the owning session may change the input subscription"
+  load_wake_lib || return 1
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if [ "$1" = subscribe ]; then
+    printf 'v1\n' > "$STATE/.captain-input"
+  else
+    rm -f "$STATE/.captain-input"
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+}
+
+cmd_input_receipts() {
+  need_python
+  python3 - "$STATE" <<'PYRECEIPTS'
+import json, sys
+from pathlib import Path
+state = Path(sys.argv[1])
+records = {}
+registered = (state / ".captain-input").is_file()
+try:
+    queued = {}
+    for line in (state / ".wake-queue").read_text().splitlines():
+        row = line.split("\t")
+        if len(row) >= 5 and row[2] == "check" and row[3].startswith("inbox:"):
+            queued.setdefault(row[3][6:], row[1])
+except OSError:
+    queued = None
+# A waiting note is visible with its queue sequence before any handoff exists.
+if registered:
+    for note_id, sequence in (queued or {}).items():
+        records[note_id] = {"note_id": note_id, "queued": {"sequence": sequence}}
+for kind, fields in [("handoff", ["sequence", "generation", "session_pid", "recovery_generation"]),
+                     ("ack", ["sequence", "recovery_generation"])]:
+    for path in sorted((state / (".input-" + kind)).glob("*")):
+        try:
+            values = path.read_text().strip().split("\t")
+        except OSError:
+            continue
+        if len(values) != len(fields):
+            continue
+        if path.name.endswith(".tmp"):
+            continue
+        rec = records.setdefault(path.name, {"note_id": path.name})
+        rec[kind] = dict(zip(fields, values))
+        if kind == "handoff":
+            try:
+                commit = (state / ".input-commit" / values[1]).read_text().strip()
+            except OSError:
+                commit = ""
+            rec[kind]["committed"] = commit == "\t".join(values[2:])
+for rec in records.values():
+    rec["queue_acknowledged"] = None if queued is None else "ack" in rec and rec["note_id"] not in queued
+    rec["note_handled"] = (state / "inbox/handled" / (rec["note_id"] + ".note")).is_file()
+print(json.dumps({"schema": "fm-input-receipts.v1", "registered": registered,
+                  "records": list(records.values())}))
+PYRECEIPTS
+}
+
 # ---------------------------------------------------------------- dispatch
 
 case "${1:-}" in
+  subscribe|unsubscribe) cmd_subscription "$1" ;;
+  input-receipts) cmd_input_receipts ;;
   note)     shift; cmd_note "$@" ;;
   announce) shift; cmd_announce "$@" ;;
   reply)    shift; cmd_reply "$@" ;;

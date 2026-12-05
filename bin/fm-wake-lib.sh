@@ -2606,6 +2606,10 @@ _fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] 
   if [ -n "$marker_identity" ] && ! fm_autoarm_session_matches "$state" "$marker_identity" "$marker_session"; then
     return 2
   fi
+  # The handoff is a receipt, not the wake authority: a queue lock that stays
+  # busy past its bound defers that receipt but never cancels the rewake, so the
+  # queued note still gets its handling turn.
+  [ "$outcome" != rewake ] || fm_input_handoff "$state" "$gen" "$session" "$recovery" || true
   tmp="$epoch.tmp.$pid"
   if ! {
       printf 'epoch=%s owner_pid=%s outcome=%s updated_at=%s' \
@@ -2618,6 +2622,12 @@ _fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] 
     } > "$tmp" 2>/dev/null || ! mv -f "$tmp" "$epoch" 2>/dev/null; then
     rm -f "$tmp" 2>/dev/null || true
     return 1
+  fi
+  # Like the handoff, the commit record is a receipt: once the ledger holds the
+  # rewake, failing to write it never cancels the handling turn.
+  if [ "$outcome" = rewake ] && [ -f "$state/.captain-input" ]; then
+    { mkdir -p "$state/.input-commit" \
+      && printf '%s\t%s\n' "$session" "$recovery" > "$state/.input-commit/$gen"; } 2>/dev/null || true
   fi
   marker_content=
   [ -z "$marker_identity" ] || printf -v marker_content 'session_identity=%s\nsession_id=%s\n' "$marker_identity" "$marker_session"
@@ -2843,6 +2853,11 @@ fm_wake_append_locked() {
   esac
 
   clean_key=$(printf '%s' "$key" | fm_wake_clean_field)
+  # Registered input uses the ordinary queue and recovery episode, with no
+  # user text in any internal banner or durable notification.
+  if [ -f "$STATE/.captain-input" ] && [ "$kind" = check ]; then
+    case "$key" in inbox:*) payload="check: captain inbox note ${key#inbox:}" ;; esac
+  fi
   clean_payload=$(printf '%s' "$payload" | fm_wake_clean_field)
   epoch=$(date +%s)
   seq_file="$STATE/.wake-queue.seq"
@@ -2879,7 +2894,110 @@ fm_wake_append_locked() {
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
     FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
   fi
+  if [ "$status" -eq 0 ] && [ -f "$STATE/.captain-input" ] && [ "$kind" = check ]; then
+    case "$clean_key" in
+      inbox:*)
+        # This is only a doorbell: the already committed queue is the authority.
+        # A failed hint write leaves ordinary recovery/polling intact.
+        printf '%s\t%s\n' "$seq" "${clean_key#inbox:}" > "$STATE/.captain-input-notify.tmp" \
+          && mv -f "$STATE/.captain-input-notify.tmp" "$STATE/.captain-input-notify" || true
+        ;;
+    esac
+  fi
   return "$status"
+}
+
+# Input receipts share the queue lock and its exact sequence identities. A
+# handoff records the winning Claude generation's request, not vendor delivery.
+# An ack is published only after the note is handled, before queue retirement;
+# retries overwrite the same identity, never create a second receipt.
+fm_input_handoff() { # <state> <generation> <session-pid> <recovery-generation>
+  local state=$1 gen=$2 session=$3 recovery=$4 rc=0
+  [ -f "$state/.captain-input" ] || return 0
+  [ -f "$state/.wake-queue" ] || return 0
+  if fm_lock_acquire_wait_max "$state/.wake-queue.lock" 2; then
+    _fm_input_handoff_defer "$state" "$gen" "$session" "$recovery" || rc=1
+    _fm_input_handoff_replay_locked "$state" || rc=1
+    fm_lock_release "$state/.wake-queue.lock"
+    return "$rc"
+  fi
+  # A busy lock still keeps each committed request durable as explicit
+  # (sequence, note) rows in a new file that only a locked replay merges, so
+  # any later queue acknowledgement or handoff replays it after the queue row
+  # itself has retired.
+  _fm_input_handoff_defer "$state" "$gen" "$session" "$recovery" || true
+  return 1
+}
+
+_fm_input_handoff_defer() { # <state> <generation> <session-pid> <recovery-generation>
+  local state=$1 rows name
+  rows=$(awk -F '\t' -v gen="$2" -v session="$3" -v recovery="$4" '
+    NF >= 5 && $3 == "check" && $4 ~ /^inbox:/ { print $2 "\t" substr($4, 7) "\t" gen "\t" session "\t" recovery }
+  ' "$state/.wake-queue") || return 1
+  [ -n "$rows" ] || return 0
+  name="$state/.input-handoff-pending.$(date +%s).$$"
+  printf '%s\n' "$rows" > "$name.tmp" && mv -f "$name.tmp" "$name.rows"
+}
+
+_fm_input_handoff_replay_locked() { # <state>
+  local state=$1 seq id gen session recovery tmp kept f
+  local -a input_sources=() input_deferred=()
+  [ ! -f "$state/.input-handoff-pending" ] || input_sources+=("$state/.input-handoff-pending")
+  for f in "$state"/.input-handoff-pending.*.rows; do
+    [ -f "$f" ] || continue
+    input_sources+=("$f")
+    input_deferred+=("$f")
+  done
+  [ "${#input_sources[@]}" -gt 0 ] || return 0
+  kept="$state/.input-handoff-pending.tmp"
+  : > "$kept" || return 1
+  mkdir -p "$state/.input-handoff" || true
+  while IFS=$'\t' read -r seq id gen session recovery; do
+    case "$seq" in ''|*[!0-9]*) continue ;; esac
+    case "$id" in ''|*..*|*[!A-Za-z0-9._-]*) continue ;; esac
+    tmp="$state/.input-handoff/$id.tmp"
+    { printf '%s\t%s\t%s\t%s\n' "$seq" "$gen" "$session" "$recovery" > "$tmp" \
+      && mv -f "$tmp" "$state/.input-handoff/$id"; } 2>/dev/null \
+      || printf '%s\t%s\t%s\t%s\t%s\n' "$seq" "$id" "$gen" "$session" "$recovery" >> "$kept" || return 1
+  done < <(awk -F '\t' '
+    !($2 in last) { order[++n] = $2 }
+    { last[$2] = $0 }
+    END { for (i = 1; i <= n; i++) print last[order[i]] }
+  ' "${input_sources[@]}")
+  if [ -s "$kept" ]; then
+    mv -f "$kept" "$state/.input-handoff-pending" || return 1
+    rm -f ${input_deferred[@]+"${input_deferred[@]}"}
+    return 1
+  fi
+  rm -f "$kept" "$state/.input-handoff-pending" ${input_deferred[@]+"${input_deferred[@]}"}
+}
+
+fm_input_ack_locked() { # <cutoff> <owned-sequence-file> <recovery-generation>
+  local cutoff=$1 rows=$2 recovery=$3 epoch seq kind key payload id tmp
+  _fm_input_handoff_replay_locked "$STATE" || true
+  [ -f "$STATE/.captain-input" ] || [ -d "$STATE/.input-handoff" ] || return 0
+  while IFS=$'\t' read -r epoch seq kind key payload; do
+    [ "$kind" = check ] || continue
+    case "$key" in inbox:*) id=${key#inbox:} ;; *) continue ;; esac
+    [ "$seq" -le "$cutoff" ] || continue
+    # A note handed off while subscribed keeps its receipt after unsubscribe.
+    [ -f "$STATE/.captain-input" ] || [ -f "$STATE/.input-handoff/$id" ] || continue
+    grep -qx "$seq" "$rows" || continue
+    # Scope ownership to input acknowledgement: branch/daemon drains of other
+    # event kinds keep their existing authority and presentation contract.
+    # shellcheck source=bin/fm-session-lock-lib.sh
+    . "${BASH_SOURCE[0]%/*}/fm-session-lock-lib.sh"
+    fm_session_lock_owned_by_self "$STATE" || return 0
+    case "$id" in ''|*..*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+    if [ ! -f "$STATE/inbox/handled/$id.note" ]; then
+      printf 'wake drain: handle inbox note %s before acknowledging its wake\n' "$id" >&2
+      return 1
+    fi
+    mkdir -p "$STATE/.input-ack" || return 1
+    tmp="$STATE/.input-ack/$id.tmp"
+    printf '%s\t%s\n' "$seq" "$recovery" > "$tmp" \
+      && mv -f "$tmp" "$STATE/.input-ack/$id" || return 1
+  done < "$FM_WAKE_QUEUE"
 }
 
 # fm_wake_queued_keys <kind>

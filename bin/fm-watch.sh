@@ -3901,6 +3901,36 @@ heartbeat_scan_finds_actionable() {
   return "$found"
 }
 
+# Input demand has no separate watcher. Check the body-free durable doorbell
+# between scan units and in otherwise blind sleeps. Backend event waits retain
+# their existing bounded budget and ordinary polling remains the backstop.
+INPUT_OBSERVED=$(cat "$STATE/.captain-input-notify" 2>/dev/null || true)
+input_checkpoint() {
+  local current seq id rest
+  [ -f "$STATE/.captain-input" ] || return 0
+  current=$(cat "$STATE/.captain-input-notify" 2>/dev/null || true)
+  [ "$current" != "$INPUT_OBSERVED" ] || return 0
+  INPUT_OBSERVED=$current
+  IFS=$'\t' read -r seq id rest <<< "$current"
+  case "$seq" in ''|*[!0-9]*) return 0 ;; esac
+  case "$id" in ''|*..*|*[!A-Za-z0-9._-]*) return 0 ;; esac
+  [ -z "$rest" ] || return 0
+  [ -f "$STATE/inbox/$id.note" ] || return 0
+  # The append already made the ordinary recovery episode pending. Do not
+  # append another row or mark the note handled merely for ringing the bell.
+  wake "check: captain-input $seq $id"
+}
+
+input_wait() { # <seconds>
+  if [ -f "$STATE/.captain-input" ]; then
+    python3 "$SCRIPT_DIR/fm-input-wait.py" "$STATE/.captain-input-notify" "$INPUT_OBSERVED" "$1" \
+      || sleep "$1"
+    input_checkpoint
+  else
+    sleep "$1"
+  fi
+}
+
 # event_wait_or_sleep: the terminal wait of each supervision cycle. For a home
 # with push-capable windows (herdr, rex), it replaces the blind `sleep POLL` with a
 # bounded wait on the backend's native transition stream, so a crew going
@@ -3946,7 +3976,7 @@ event_wait_or_sleep() {
   fi
 
   if [ "${#windows[@]}" -eq 0 ]; then
-    sleep "$POLL"
+    input_wait "$POLL"
     return
   fi
 
@@ -3962,7 +3992,7 @@ event_wait_or_sleep() {
     _event_cap_fails=0
   fi
   if [ "$_event_cap_ok" != 1 ]; then
-    sleep "$POLL"
+    input_wait "$POLL"
     return
   fi
 
@@ -3986,7 +4016,7 @@ event_wait_or_sleep() {
       # pure polling for the rest of this watcher process.
       _event_cap_fails=$((_event_cap_fails + 1))
       [ "$_event_cap_fails" -ge "$EVENT_CAP_FAIL_MAX" ] && _event_cap_ok=0
-      sleep "$POLL"
+      input_wait "$POLL"
       ;;
     *)
       # 1: a clean full-budget wait with no actionable edge - the reader already
@@ -4413,6 +4443,7 @@ while :; do
   # Snapshot the window->meta index once per cycle (bin/fm-backend.sh) so the
   # many per-window lookups below stop rescanning every meta file each time.
   fm_backend_meta_index_build "$STATE"
+  input_checkpoint
 
   # Opt-in fleet activity ledger (docs/fleet-ledger.md): pick up newly appended
   # status lines before this cycle can exit on a wake. Off costs one file test.
@@ -4450,6 +4481,7 @@ while :; do
   # No conversation scraping; unresolved records are never silently expired.
   fm_pending_reply_tick "$STATE" watcher_checkpoint || true
   watcher_checkpoint
+  input_checkpoint
 
   open_decision_reminder_tick || {
     echo 'watcher: open-decision reminder check failed' >&2
@@ -4474,6 +4506,8 @@ while :; do
     exit 1
   }
 
+  input_checkpoint
+
   # A live secondmate endpoint does not prove that its own wake loop is alive.
   # Observe the foreign queue before the rest of this cycle so an aged row wakes
   # the parent without consuming or rewriting the receiving home's record.
@@ -4483,6 +4517,8 @@ while :; do
     exit 1
   }
 
+  input_checkpoint
+
   # Process-to-event liveness repair. This never discovers a result by polling:
   # each registered source has its own child blocking on that source, and this
   # only republishes results already captured durably and restarts a source
@@ -4491,6 +4527,7 @@ while :; do
     FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-procevent.sh" reconcile >/dev/null 2>&1 || true
     watcher_checkpoint
   fi
+  input_checkpoint
   # Then deliver any queued-but-unsurfaced result, including one a runner
   # published while this watcher was between cycles.
   procevent_surface_queued
@@ -4518,6 +4555,8 @@ while :; do
   fi
   watcher_checkpoint
 
+  input_checkpoint
+
   # Slow per-task checks (firstmate writes these, e.g. a merged-PR poll).
   # Time-based via .last-check mtime so the cadence survives watcher restarts.
   # Evaluated BEFORE the signal scan: wake() exits the cycle, so a check placed
@@ -4540,6 +4579,7 @@ while :; do
     fi
     for c in "$STATE"/*.check.sh; do
       watcher_checkpoint
+      input_checkpoint
       [ -e "$c" ] || continue
       is_pr_poll=0
       if [ "$(basename "$c")" = x-watch.check.sh ]; then
@@ -4765,7 +4805,7 @@ EOF
   reconcile_overdue_pauses
   pending=$(scan_signals)
   if [ -n "$pending" ]; then
-    sleep "$SIGNAL_GRACE"
+    input_wait "$SIGNAL_GRACE"
     reconcile_overdue_pauses
     pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
     # The final coalesced signal set is the watcher-carried status-change
@@ -5260,5 +5300,6 @@ EOF
   # Terminal wait: a bounded native-event wait for push-capable homes (herdr, rex),
   # else the blind poll sleep. See event_wait_or_sleep.
   watcher_checkpoint
+  input_checkpoint
   event_wait_or_sleep
 done
