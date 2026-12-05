@@ -246,6 +246,9 @@ budget_reset() {
 # the home lock is read-only and is never refused here.
 # Cursor and Antigravity consult this guard only after their hook-owned park
 # failed to establish supervision, so the idle refusal never runs for them.
+# Likewise a Codex primary whose capable native watcher park is alive is
+# exempt: bin/fm-codex-stop-park.sh accepts that park and exits before it
+# would run this guard, so only its non-park paths reach the idle check.
 # The sweep is time-bounded, and an absent, failing, or slow sweep lets the
 # turn end, so a session can never be wedged here; the heartbeat still queues
 # a progress-sweep failure as its own wake.
@@ -256,13 +259,14 @@ if [ "$IDLE_GUARD" = true ] && [ "$CLAUDE_MODE" -eq 1 ] && [ -e "$IDLE_MARKER" ]
   IDLE_FOLLOWUP=1
 fi
 idle_check() {
-  local out count=0 cls id reason lines='' rule
+  local out count=0 cls id reason lines='' rule bound=${FM_PROGRESS_SWEEP_TIMEOUT_SECS:-20}
   [ "$IDLE_GUARD" = true ] || return 0
   [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ] && [ "$IDLE_FOLLOWUP" -eq 0 ] || return 0
   [ -x "$SCRIPT_DIR/fm-progress-sweep.sh" ] || return 0
   ! fm_session_lock_foreign_owner_live "$STATE" || return 0
   _fm_wake_require_timeout 2>/dev/null || return 0
-  out=$(fm_run_timed "${FM_PROGRESS_SWEEP_TIMEOUT_SECS:-20}" \
+  case "$bound" in ''|*[!0-9]*|0) bound=20 ;; esac
+  out=$(fm_run_timed "$bound" \
     env FM_STATE_OVERRIDE="$STATE" FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-progress-sweep.sh" 2>/dev/null) || return 0
   while IFS=$'\t' read -r cls id reason; do
     [ "$cls" = orphan ] && [ -n "$id" ] || continue

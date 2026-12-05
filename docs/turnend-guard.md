@@ -182,6 +182,8 @@ Wherever the guard would otherwise let a turn end, it runs `bin/fm-progress-swee
 When any exist, the guard refuses that turn end with a `TURN WOULD END IDLE` banner naming each item and its reason.
 A blind turn still gets the blind banner first, because the idle check runs only on the paths that would allow the stop.
 The same bounded one-forced-follow-up rule applies: Codex and Grok allow a `stop_hook_active` stop, the passive adapters allow their own follow-up's stop, and `--claude` keeps a per-session marker so that session's next stop after an idle refusal always ends.
+Cursor and Antigravity are never refused for idle items, because they consult the guard only after their hook-owned park failed to establish supervision.
+A Codex primary whose capable native watcher park is alive is exempt too: `bin/fm-codex-stop-park.sh --guard` accepts that park, or its queued-wake handoff, and exits before it would run this guard, so only Codex's non-park paths reach the idle check.
 A read-only session, whose home lock a different live session owns, is never refused for idle items.
 An absent, failing, or slow sweep lets the turn end, so this refusal can never wedge a session; the watcher heartbeat queues a sweep failure as its own wake instead.
 The banner's clearing actions never include `--force`: a teardown or merge refusal needs the captain's word and becomes a captain hold.

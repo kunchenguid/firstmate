@@ -400,6 +400,29 @@ test_guard_idle_refusal_is_off_without_the_switches() {
   pass "without config/progress-turnend-guard and config/progress-sweep the guard never refuses an idle turn end"
 }
 
+# A zero sweep bound must not disable the bound: the guard falls back to its
+# 20s default, so a sweep that hangs past it still lets the turn end silently.
+test_guard_zero_sweep_timeout_still_bounds_a_hung_sweep() {
+  local home out rc start elapsed
+  home=$(make_guard_home guard-zero-timeout)
+  arm_fake_watcher "$home"
+  cat > "$home/bin/fm-progress-sweep.sh" <<'SH'
+#!/usr/bin/env bash
+sleep 30
+printf 'orphan\tlate\tworker-dead\n'
+SH
+  chmod +x "$home/bin/fm-progress-sweep.sh"
+  start=$(date +%s)
+  rc=0
+  out=$(FM_PROGRESS_SWEEP_TIMEOUT_SECS=0 run_guard "$home" '{"stop_hook_active":false}') || rc=$?
+  elapsed=$(( $(date +%s) - start ))
+  reap "$GUARD_WATCHER_PID"
+  expect_code 0 "$rc" "a hung sweep under a zero bound must let the turn end: $out"
+  assert_not_contains "$out" "TURN WOULD END IDLE" "a sweep killed by its bound must not refuse the turn"
+  [ "$elapsed" -lt 28 ] || fail "a zero bound left the hung sweep unbounded (${elapsed}s)"
+  pass "turn-end guard: FM_PROGRESS_SWEEP_TIMEOUT_SECS=0 still bounds a hung sweep"
+}
+
 fm_test_run \
   test_guard_refuses_idle_turn_on_oct31_state \
   test_guard_silent_for_paused_held_blocked_rows \
@@ -410,4 +433,5 @@ fm_test_run \
   test_guard_readonly_session_not_refused_idle \
   test_pi_adapter_relays_idle_banner_unframed \
   test_opencode_adapter_runs_idle_guard_after_arming \
-  test_guard_idle_refusal_is_off_without_the_switches
+  test_guard_idle_refusal_is_off_without_the_switches \
+  test_guard_zero_sweep_timeout_still_bounds_a_hung_sweep
