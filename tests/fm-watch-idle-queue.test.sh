@@ -31,6 +31,9 @@ clean() {  # [VAR=value...] <command> [args...]
 make_home() {  # <name> -> prints the home path
   local home="$TMP_ROOT/$1"
   mkdir -p "$home/state" "$home/config" "$home/data"
+  # The idle-fleet wake is opt-in (config/idle-fleet-queue-wake); a home has it
+  # unless the case names MAKE_HOME_SWITCH=off.
+  [ "${MAKE_HOME_SWITCH:-on}" = off ] || : > "$home/config/idle-fleet-queue-wake"
   fm_test_tasks_toml "$home/.tasks.toml"
   # The heartbeat is not under test; a fresh schedule keeps it from firing.
   touch "$home/state/.last-heartbeat"
@@ -230,7 +233,25 @@ test_repeat_is_bounded() {
   pass "the idle-fleet wake waits out its grace and repeats only on its long cadence"
 }
 
+# Without config/idle-fleet-queue-wake an idle fleet with ready queued work
+# needs no supervision and never wakes: today's behaviour, byte for byte.
+test_idle_fleet_wake_is_off_without_the_switch() {
+  local home
+  home=$(MAKE_HOME_SWITCH=off make_home switch-off)
+  IDLE_WAKES=0
+  add_item "$home" job-a
+  [ "$(needed "$home")" = "false 0" ] \
+    || fail "an idle fleet needed supervision without the switch: $(needed "$home")"
+  expect_no_idle_wake "$home" switch-off
+  [ "$IDLE_WAKES" = 0 ] || fail "the idle-fleet check woke without the switch ($IDLE_WAKES)"
+  : > "$home/config/idle-fleet-queue-wake"
+  [ "$(needed "$home")" = "true 1" ] \
+    || fail "adding the switch did not turn the idle-fleet check on: $(needed "$home")"
+  pass "without config/idle-fleet-queue-wake an idle fleet with queued work needs no supervision and never wakes"
+}
+
 fm_test_run \
+  test_idle_fleet_wake_is_off_without_the_switch \
   test_idle_fleet_with_queued_work_wakes \
   test_empty_queue_stays_silent \
   test_parked_finished_lane_is_not_a_stall \

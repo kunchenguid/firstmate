@@ -191,7 +191,8 @@
 #                          sustained past FM_IDLE_QUEUE_GRACE_SECS (default 1800)
 #                          and repeated at most once per
 #                          FM_IDLE_QUEUE_RESURFACE_SECS (default 14400); silent
-#                          while any lane exists or state/.afk does
+#                          while any lane exists or state/.afk does; opt-in:
+#                          only in a home with config/idle-fleet-queue-wake
 #                          (idle_queue_tick)
 #   check: secondmate wake-loop stalled: mate=<id> row=<seq> idle=<seconds>s
 #                          an actionable row in an endpoint-recorded local

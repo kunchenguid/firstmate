@@ -121,9 +121,17 @@ fm_supervision_status() {
 # FM_IDLE_QUEUE_READ_TIMEOUT bound (default 10s). A manual backend, a missing
 # tasks-axi, a missing data directory, or a read that fails or times out prints
 # 0: those homes keep today's behavior, and backlog health has other owners.
+# The whole check is opt-in: it prints 0 unless config/idle-fleet-queue-wake exists.
 fm_idle_fleet_ready_count() {
   local state=$1 meta home data out count bound=${FM_IDLE_QUEUE_READ_TIMEOUT:-10}
   case "$bound" in ''|*[!0-9]*|0) bound=10 ;; esac
+  home=$(cd "$state/.." 2>/dev/null && pwd) || { echo 0; return 0; }
+  # Opt-in (config/idle-fleet-queue-wake, docs/configuration.md): without the
+  # presence flag an idle fleet needs no supervision, exactly as before.
+  if [ ! -e "${FM_CONFIG_OVERRIDE:-$home/config}/idle-fleet-queue-wake" ]; then
+    echo 0
+    return 0
+  fi
   if [ -e "$state/.afk" ]; then
     echo 0
     return 0
@@ -134,7 +142,6 @@ fm_idle_fleet_ready_count() {
     echo 0
     return 0
   done
-  home=$(cd "$state/.." 2>/dev/null && pwd) || { echo 0; return 0; }
   data=${FM_DATA_OVERRIDE:-$home/data}
   if [ ! -d "$data" ] || ! command -v tasks-axi >/dev/null 2>&1 \
     || [ "$(tr -d '[:space:]' 2>/dev/null < "${FM_CONFIG_OVERRIDE:-$home/config}/backlog-backend")" = manual ]; then

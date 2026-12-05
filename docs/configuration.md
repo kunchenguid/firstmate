@@ -3781,6 +3781,16 @@ The bound applies only when all of these hold, and the triage log names whicheve
 Any new status append starts a record over, and a turn the worker runs afterwards, seen busy or recorded by the harness's own busy-state events, gets its own alarm.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Idle-fleet queued-work wake (config/idle-fleet-queue-wake)
+
+The optional local, gitignored `config/idle-fleet-queue-wake` presence flag opts this home into a wake for an idle fleet with ready queued work.
+It is off by default: with the file absent, a home with no task lane needs no supervision and nothing wakes firstmate for queued work, exactly as before.
+With it present, a home with no task lane (a persistent secondmate is not one), no away or quiet record, and at least one item `tasks-axi ready` lists keeps the one watcher cycle armed.
+`bin/fm-watch.sh` then raises one `check: idle fleet with queued work` wake after `FM_IDLE_QUEUE_GRACE_SECS` (default 1800) of that state and repeats it at most once per `FM_IDLE_QUEUE_RESURFACE_SECS` (default 14400) while it lasts, reading the backlog at most every `FM_IDLE_QUEUE_CHECK_SECS` (default 300) under an `FM_IDLE_QUEUE_READ_TIMEOUT` bound (default 10 seconds).
+Any lane, live or parked holding a finished result, keeps it silent, and no other wake changes meaning; a manual backlog backend, a missing `tasks-axi`, or a read that fails or times out also keeps it silent.
+`fm_idle_fleet_ready_count` in `bin/fm-supervision-lib.sh` owns the condition, so the watcher, the guard, and the turn-end guard agree.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Environment variables
 
 Runtime tuning via environment variables (defaults shown):
