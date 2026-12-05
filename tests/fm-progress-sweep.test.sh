@@ -28,16 +28,30 @@ OLD=$(( $(date +%s) - 7200 ))
 reap() { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
 
 # A fake tmux that reports FM_FAKE_LIVE_PANES (space-separated %ids) as the
-# only live panes, and a canned crew-state that answers FM_FAKE_CREW_STATE_<id>.
+# only live panes, FM_FAKE_WINDOWS (space-separated names) as every session's
+# windows, and FM_FAKE_PANE_CMD as each pane's current command; and a canned
+# crew-state that answers FM_FAKE_CREW_STATE_<id>.
 make_fakebin() {  # <dir>
   local fb="$1/fakebin"
   mkdir -p "$fb"
   cat > "$fb/tmux" <<'SH'
 #!/usr/bin/env bash
-if [ "${1:-}" = list-panes ]; then
-  for p in ${FM_FAKE_LIVE_PANES:-}; do printf '%s\n' "$p"; done
-  exit 0
-fi
+case "${1:-}" in
+  list-panes)
+    for p in ${FM_FAKE_LIVE_PANES:-}; do printf '%s\n' "$p"; done
+    exit 0
+    ;;
+  list-windows)
+    [ -n "${FM_FAKE_WINDOWS:-}" ] || exit 1
+    for w in $FM_FAKE_WINDOWS; do printf '%s\n' "$w"; done
+    exit 0
+    ;;
+  display-message)
+    case "${*: -1}" in
+      '#{pane_current_command}') [ -n "${FM_FAKE_PANE_CMD:-}" ] && printf '%s\n' "$FM_FAKE_PANE_CMD" && exit 0 ;;
+    esac
+    ;;
+esac
 exit 1
 SH
   cat > "$fb/fm-crew-state.sh" <<'SH'
@@ -176,6 +190,52 @@ test_sweep_finished_and_unanswered_live_workers() {
   assert_equals "orphan terminal-needs-decision" "$(row_of "$out" asking)" "an unanswered decision past grace is an orphan"
   assert_equals "progressing idle-watched" "$(row_of "$out" idle)" "a live idle worker whose working comes only from the status log is not working"
   pass "sweep: finished and unanswered work with a live worker is orphaned"
+}
+
+# A worker that exited to its shell without writing a terminal status event
+# leaves its pane behind. The pane existing is not the worker being alive: the
+# backend's agent-state probe (fm_backend_agent_state) reads a shell in the
+# foreground as dead, so the row is an orphan, while the same pane running a
+# harness agent stays idle-watched.
+test_sweep_worker_exited_to_shell_is_an_orphan() {
+  local home out
+  home=$(make_home pred-shell)
+  add_inflight "$home" exited fm:exited "working [at=$OLD]: reading"
+  out=$(run_sweep "$home" FM_FAKE_WINDOWS=exited FM_FAKE_PANE_CMD=zsh \
+    "FM_FAKE_CREW_STATE_exited=state: working · source: status-log · reading") || fail "sweep failed: $out"
+  assert_equals "orphan worker-dead" "$(row_of "$out" exited)" "a worker that exited to its shell must stay an orphan though its pane exists"
+  out=$(run_sweep "$home" FM_FAKE_WINDOWS=exited FM_FAKE_PANE_CMD=claude \
+    "FM_FAKE_CREW_STATE_exited=state: working · source: status-log · reading") || fail "sweep failed: $out"
+  assert_equals "progressing idle-watched" "$(row_of "$out" exited)" "a live idle agent in the same pane is idle-watched"
+  pass "sweep: a worker that exited to its shell is an orphan, not idle-watched"
+}
+
+# An unanswered keyed question survives a later unrelated resolved or working
+# event: the status-log fold still holds it open, so the row is an orphan. A
+# worker that bin/fm-crew-state.sh reports stopped (parked at a gate, blocked,
+# or failed) behind a non-terminal last event is an orphan too.
+test_sweep_unanswered_or_stopped_work_is_an_orphan() {
+  local home out id
+  home=$(make_home pred-masked)
+  add_inflight "$home" masked %40 "needs-decision [at=$OLD] [key=route]: which route"
+  printf '%s\n' "resolved [at=$OLD] [key=other]: unrelated question settled" \
+    "working [at=$OLD]: carrying on" >> "$home/state/masked.status"
+  add_inflight "$home" walled %41 "blocked [at=$OLD] [key=creds]: need the token"
+  printf '%s\n' "working [at=$OLD]: reading the docs meanwhile" >> "$home/state/walled.status"
+  add_inflight "$home" gated %42 "working [at=$OLD]: validating"
+  add_inflight "$home" crashed %43 "working [at=$OLD]: validating"
+  add_inflight "$home" answered %44 "needs-decision [at=$OLD] [key=route]: which route"
+  printf '%s\n' "resolved [at=$OLD] [key=route]: go left" "working [at=$OLD]: going left" >> "$home/state/answered.status"
+  for id in masked walled gated crashed answered; do age_anchors "$home" "$id"; done
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%40 %41 %42 %43 %44" \
+    "FM_FAKE_CREW_STATE_gated=state: parked · source: run-step · parked at review" \
+    "FM_FAKE_CREW_STATE_crashed=state: failed · source: run-step · run failed") || fail "sweep failed: $out"
+  assert_equals "orphan terminal-needs-decision" "$(row_of "$out" masked)" "an open question behind an unrelated resolved and working event is unanswered"
+  assert_equals "orphan terminal-blocked" "$(row_of "$out" walled)" "an open blocker behind a later working event is unanswered"
+  assert_equals "orphan stopped-parked" "$(row_of "$out" gated)" "a worker parked at a gate is stopped"
+  assert_equals "orphan stopped-failed" "$(row_of "$out" crashed)" "a worker whose run failed is stopped"
+  assert_equals "progressing idle-watched" "$(row_of "$out" answered)" "a question resolved by its own key no longer holds the row"
+  pass "sweep: unanswered keyed questions and stopped workers are orphans"
 }
 
 test_sweep_queued_and_out_of_scope_rows() {
@@ -443,6 +503,8 @@ fm_test_run \
   test_sweep_paused_held_blocked_rows_have_reasons \
   test_sweep_grace_and_live_worker_reasons \
   test_sweep_finished_and_unanswered_live_workers \
+  test_sweep_worker_exited_to_shell_is_an_orphan \
+  test_sweep_unanswered_or_stopped_work_is_an_orphan \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_ignores_ready_public_followups \
   test_sweep_unquotes_numeric_and_boolean_ids \

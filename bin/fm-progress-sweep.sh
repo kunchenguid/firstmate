@@ -15,7 +15,10 @@
 #   - the current-state verb from bin/fm-crew-state.sh (FM_CREW_STATE_BIN
 #     overrides it, as for bin/fm-classify-lib.sh);
 #   - the status-log folds bin/fm-classify-lib.sh owns (the declared-wait line
-#     and the latest event's verb);
+#     and the folded current declaration, where a still-open needs-decision or
+#     blocked outranks any later unrelated event);
+#   - the backend's agent-state probe (fm_backend_agent_state), since a pane
+#     that still exists can hold a worker that exited to its shell;
 #   - captain holds, which are backlog holds of kind captain;
 #   - the project-capacity declaration (bin/fm-project-capacity-lib.sh), the
 #     away-posture spend cap (bin/fm-afk-contract.sh), and, only when
@@ -38,19 +41,24 @@
 #   working         bin/fm-crew-state.sh reports the worker working from a
 #                   run step or the pane (never from the status log alone)
 #   paused          bin/fm-crew-state.sh reports a paused run step or pane
-#   idle-watched    a live, idle worker whose latest event is not terminal;
-#                   stale-pane supervision in bin/fm-watch.sh owns that one
+#   idle-watched    a live, idle worker whose current declaration is not
+#                   terminal; stale-pane supervision in bin/fm-watch.sh owns it
 # Orphan reasons for an In-flight row, past every typed reason above:
 #   no-task-record  the backlog says In flight but state/<id>.meta is absent
 #   worker-dead     the recorded endpoint is gone, or none is recorded
-#                   (worker-dead-after-done when its latest event is done:
-#                   finished work nobody has landed)
+#                   (worker-dead-after-done when its current declaration is
+#                   done: finished work nobody has landed); also a pane that
+#                   remains while the backend reports its agent dead or missing
 #   ready-to-land   the finished work is within firstmate's merge authority
 #                   (the task record says yolo=on)
 #   finished-needs-landing-call
 #                   finished work whose landing needs the captain's word
 #   terminal-<verb> the worker is idle on a done, blocked, needs-decision, or
-#                   failed event that nobody answered within the grace window
+#                   failed declaration that nobody answered within the grace
+#                   window (an open keyed question or blocker counts even after
+#                   a later unrelated event)
+#   stopped-<verb>  bin/fm-crew-state.sh reports the worker parked, blocked,
+#                   or failed
 # A Queued row that `tasks-axi ready` lists (unblocked, unheld, no active date
 # gate) is progressing only while capacity is genuinely full:
 #   away-capacity-full     the away-posture spend cap is reached
@@ -223,7 +231,7 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
     working) emit progressing "$id" working; continue ;;
     paused) emit progressing "$id" paused; continue ;;
   esac
-  last=$(last_status_line "$STATE/$id.status")
+  last=$(status_current_line "$STATE/$id.status" "$(fm_meta_get "$meta" kind)")
   if ! endpoint_alive "$meta"; then
     if [ "$(status_line_verb "$last")" = "done" ]; then
       emit orphan "$id" worker-dead-after-done
@@ -244,6 +252,12 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
     emit orphan "$id" "terminal-$(status_line_verb "$last")"
     continue
   fi
+  case "$verb" in
+    parked|blocked|failed) emit orphan "$id" "stopped-$verb"; continue ;;
+  esac
+  case "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")")" in
+    dead|missing) emit orphan "$id" worker-dead; continue ;;
+  esac
   emit progressing "$id" idle-watched
 done < <(printf '%s\n' "$inflight_out" | listing_rows tasks 3)
 
