@@ -95,9 +95,10 @@ fi
 # bin/fm-pr-merge.sh's attended override; with no such word it waits for the
 # return. The supervision branch is refused the override in every posture,
 # because it cannot hear the captain. An unreadable record refuses rather than
-# being skipped. Rechecked under the task locks, after the record is read and
-# before the fast-forward, so a record archived meanwhile restores the
-# attended role partition for the branch.
+# being skipped. Checked under the task and project locks while holding the
+# away record's own lock (bin/fm-afk-contract.sh CROSS-SUBSYSTEM LOCK) through
+# the fast-forward, so a record archived while this landing waited restores
+# the attended role partition for the branch, and none is archived mid-landing.
 merge_local_require_away_standing_authority() {
   fm_lease_forbid_branch "local-only landing (fm-merge-local)" --away-relocated
   if [ "$ATTENDED_OVERRIDE" = true ] && [ "$(fm_lease_actor)" = branch ]; then
@@ -131,6 +132,7 @@ MERGE_CONTROL_LOCK=
 MERGE_META_LOCK=
 MERGE_PROJECT_LOCK=
 merge_control_cleanup() {
+  [ "$AWAY_LANDING" != true ] || fm_afk_contract_lock_release || true
   [ -z "$MERGE_PROJECT_LOCK" ] || fm_lock_release "$MERGE_PROJECT_LOCK" || true
   [ -z "$MERGE_META_LOCK" ] || fm_lock_release "$MERGE_META_LOCK" || true
   [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
@@ -160,7 +162,6 @@ MERGE_HEAD=$(fm_dod_local_done_head "$META") || {
 PROJ=$(grep '^project=' "$META" | cut -d= -f2-)
 MODE=$(grep '^mode=' "$META" | cut -d= -f2- || true)
 [ "$MODE" = local-only ] || { echo "error: task $ID is mode=$MODE, not local-only; merge PR tasks with bin/fm-pr-merge.sh <id> <PR url> after approval" >&2; exit 1; }
-[ "$AWAY_LANDING" != true ] || merge_local_require_away_standing_authority
 
 default_branch() {
   local ref branch
@@ -193,6 +194,13 @@ project_git_dir=$(git -C "$PROJ" rev-parse --absolute-git-dir) || {
 }
 MERGE_PROJECT_LOCK="$project_git_dir/fm-local-landing.lock"
 fm_lock_acquire_wait "$MERGE_PROJECT_LOCK"
+if [ "$AWAY_LANDING" = true ]; then
+  fm_afk_contract_lock_hold "$STATE" || {
+    echo "error: local merge refused - the away-posture record could not be locked for the landing; nothing was landed" >&2
+    exit 1
+  }
+  merge_local_require_away_standing_authority
+fi
 local_head_matches || { echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2; exit 1; }
 
 DEFAULT=$(default_branch) || { echo "error: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master" >&2; exit 1; }
@@ -253,6 +261,7 @@ if [ "$merge_status" -ne 0 ]; then
     exit 1
   }
 fi
+[ "$AWAY_LANDING" != true ] || fm_afk_contract_lock_release || true
 fm_lock_release "$MERGE_META_LOCK" || true
 MERGE_META_LOCK=
 fm_lock_release "$MERGE_CONTROL_LOCK" || true

@@ -117,7 +117,9 @@
 # CROSS-SUBSYSTEM LOCK (state/.afk-contract.lock; this script is its one owner).
 # This record is authority another subsystem reads and then ACTS on outside this
 # script: bin/fm-pr-merge.sh reads an away record as away merge authority
-# and afterwards hands a merge to the forge. A publication, replacement, or
+# and afterwards hands a merge to the forge, and in a home with
+# config/away-landing-capacity bin/fm-merge-local.sh reads it as away landing
+# authority and afterwards fast-forwards the project. A publication, replacement, or
 # archive landing between that read and the forge handoff would land a merge on
 # authority that no longer holds, so the two subsystems share one lock instead of
 # each locking its own records: the record-mutating subcommands (enter,

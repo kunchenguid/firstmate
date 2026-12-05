@@ -443,6 +443,56 @@ test_away_landing_matches_standing_authority() {
   pass 'while away a yolo-on local-only task lands for main and the branch, and a task whose posture needs the captain waits'
 }
 
+# The away gate holds through the landing: a branch landing that found the
+# captain away when it started, then waited behind another landing on the
+# project lock while the captain returned and the record was archived, must
+# meet the attended role partition after the wait and refuse, leaving main and
+# the archived record exactly as they were.
+test_away_landing_refuses_when_the_captain_returns_while_it_waits() {
+  local archive_dir before_archive out rc
+  make_case away-return-while-waiting
+  printf 'yolo=on\n' >> "$META"
+  record_done || fail 'away return readiness was not accepted'
+  enter_away
+  archive_dir="$HOME_DIR/state/afk-contracts"
+  (
+    # shellcheck disable=SC2030 # The fixture environment stays inside this isolated subshell.
+    local FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state"
+    # shellcheck source=bin/fm-wake-lib.sh
+    . "$ROOT/bin/fm-wake-lib.sh"
+    project_lock="$(git -C "$PROJ" rev-parse --absolute-git-dir)/fm-local-landing.lock"
+    meta_lock=$(fm_meta_lock_path "$META") || exit 1
+    fm_lock_try_acquire "$project_lock" || exit 1
+    trap 'fm_lock_release "$project_lock" 2>/dev/null || true' EXIT
+    FM_SUPERVISION_ACTOR=branch land > "$CASE/land.out" 2>&1 &
+    pid=$!
+    for _ in $(seq 1 100); do
+      [ ! -f "$meta_lock/pid" ] || break
+      sleep 0.1
+    done
+    [ -f "$meta_lock/pid" ] || exit 1
+    # Let the landing run on to its wait on the project lock, then return.
+    sleep 2
+    FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+      "$ROOT/bin/fm-afk-contract.sh" archive >/dev/null || exit 1
+    (cd "$archive_dir" && ls -l && cat ./*) > "$CASE/archive.before"
+    fm_lock_release "$project_lock" || exit 1
+    rc=0
+    wait "$pid" || rc=$?
+    printf '%s\n' "$rc" > "$CASE/land.rc"
+  ) || fail 'the return-while-waiting fixture failed'
+  rc=$(cat "$CASE/land.rc")
+  out=$(cat "$CASE/land.out")
+  before_archive=$(cat "$CASE/archive.before")
+  [ "$rc" -ne 0 ] || fail "the branch landed after the captain returned: $out"
+  assert_contains "$out" 'the supervision branch never performs this action' 'the refusal did not name the attended role partition'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'the refused landing moved main'
+  [ ! -e "$PROJ/approved.txt" ] || fail 'the refused landing left approved files behind'
+  [ ! -e "$HOME_DIR/state/.afk-contract" ] || fail 'the refused landing recreated the away record'
+  [ "$(cd "$archive_dir" && ls -l && cat ./*)" = "$before_archive" ] || fail 'the refused landing changed the archived record'
+  pass 'a branch landing that waits while the captain returns refuses after the wait and leaves main and the record untouched'
+}
+
 land_with_override() {
   FM_ROOT_OVERRIDE="$HOME_DIR" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
     bash "$ROOT/bin/fm-merge-local.sh" local-task --attended-override
@@ -514,7 +564,8 @@ test_away_landing_is_off_without_the_switch() {
 }
 
 fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
-  test_away_landing_matches_standing_authority test_away_attended_override_lands_only_for_main \
+  test_away_landing_matches_standing_authority test_away_landing_refuses_when_the_captain_returns_while_it_waits \
+  test_away_attended_override_lands_only_for_main \
   test_away_landing_is_off_without_the_switch \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
