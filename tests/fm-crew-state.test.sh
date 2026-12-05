@@ -6692,6 +6692,76 @@ branch_sync:
   pass 'same-head run with an unverified ULID timestamp reports unknown'
 }
 
+# A green-CI release ends a run with the terminal status `checks_passed`, and an
+# `axi handoff` ends it with `handed_off`. Every reader of the run-status word
+# must treat both as it treats `completed`.
+test_checks_passed_run_status_reads_like_completed() {
+  assert_open_pr_success_status checks_passed checks-passed
+  assert_open_pr_success_status handed_off handed-off
+}
+
+assert_open_pr_success_status() {  # <status-word> <outcome-word>
+  local status=$1 outcome=$2
+  reset_fakes
+  local d head short out released url=https://github.com/o/r/pull/9
+  local old_id=01M00000000000000000000000 new_id=01M10000000000000000000000
+  d=$(new_case "$outcome-status")
+  make_repo_on_branch "$d/wt" fm/released
+  head=$(git -C "$d/wt" rev-parse HEAD)
+  short=${head:0:8}
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/released.meta" "window=fm:fm-released" "worktree=$d/wt" "kind=ship"
+  released=$(run_passed_with_pr fm/released "$url" | sed "s/status: completed/status: $status/; s/outcome: passed/outcome: $outcome/")
+  FM_FAKE_AXI_HOME="count: 1 of 1 total
+runs[1]{id,branch,status,head,pr}:
+  \"01RUN\",fm/released,$status,$head,\"$url\""
+  FM_FAKE_AXI_STATUS=$released
+  FM_FAKE_AXI_STATUS_RUN=$released
+  FM_FAKE_RUNS_LIST="  $status fm/released $short 2026-12-01 12:00 $url"
+  out=$(run_crew_state "$d" released)
+  assert_contains "$out" 'state: done' 'a released run reads done'
+  assert_contains "$out" 'checks green: PR ready for review' 'the release outcome supplies the detail'
+  assert_contains "$out" "pr=$url" 'a released run publishes its pull request'
+
+  FM_FAKE_AXI_STATUS=$(printf '%s\n' "$released" | sed '/^outcome:/d')
+  FM_FAKE_AXI_STATUS_RUN=$FM_FAKE_AXI_STATUS
+  out=$(run_crew_state "$d" released)
+  assert_contains "$out" 'state: done' 'the status word alone is terminal success'
+  assert_contains "$out" 'run completed' 'the status word alone reads like completed'
+
+  FM_FAKE_AXI_HOME=
+  FM_FAKE_AXI_STATUS=$(run_running fm/other-crew)
+  out=$(run_crew_state "$d" released)
+  assert_contains "$out" 'state: done' 'a released ledger row reads done'
+  assert_contains "$out" 'run completed' 'a released ledger row reads like completed'
+  assert_contains "$out" "pr=$url" 'a released ledger row publishes its pull request'
+
+  FM_FAKE_AXI_HOME="count: 1 of 1 total
+runs[1]{id,branch,status,head,pr}:
+  \"01RUN\",fm/released,failed,$head,\"\""
+  FM_FAKE_AXI_STATUS=$(run_failed fm/released)
+  FM_FAKE_AXI_STATUS_RUN=$FM_FAKE_AXI_STATUS
+  out=$(run_crew_state "$d" released)
+  assert_contains "$out" 'state: done' 'a newer released ledger row supersedes a failed reading'
+  assert_contains "$out" 'superseded by a newer completed run' 'the supersession reads like completed'
+
+  # The bare status names a newer live run than the released inventory row.
+  FM_FAKE_AXI_HOME="count: 2 of 2 total
+runs[2]{id,branch,status,head,pr}:
+  \"$old_id\",fm/released,$status,$head,\"\"
+  \"$new_id\",fm/released,running,$head,\"\""
+  FM_FAKE_AXI_STATUS=$(run_running fm/released | sed "s/01RUN/$new_id/")
+  FM_FAKE_AXI_STATUS_RUN=$(printf '%s\n' "$released" | sed "s/01RUN/$old_id/")
+  export "FM_FAKE_AXI_STATUS_RUN_$new_id=$FM_FAKE_AXI_STATUS"
+  FM_FAKE_RUNS_LIST="  running fm/released $short 2026-12-01 12:00
+  $status fm/released $short 2026-12-01 11:00"
+  out=$(run_crew_state "$d" released)
+  assert_contains "$out" 'state: working' 'a newer live run replaces a released inventory row'
+  assert_contains "$out" "$new_id" 'the live replacement is identified'
+  unset "FM_FAKE_AXI_STATUS_RUN_$new_id"
+  pass "$status run status reads like completed"
+}
+
 # Overview order B (recorded newer-first): a bare AXI status can lag the
 # creation-ordered overview and name an older live run. That historical
 # identity must not hide the overview's newer completed result, including when
@@ -7220,6 +7290,7 @@ test_current_active_run_beats_stale_failed_overview_row
 test_current_active_run_beats_same_head_stale_failed_overview_row
 test_same_head_run_with_unverifiable_timestamp_reports_unknown
 test_older_live_status_does_not_hide_newer_completed_run
+test_checks_passed_run_status_reads_like_completed
 test_failed_selected_detail_read_is_not_attributed
 test_live_run_newer_than_selection_does_not_hide_newer_failed_run
 test_newer_failed_run_is_not_hidden_by_older_live_run
