@@ -662,6 +662,65 @@ if run_inbox "$home" drain --ack "$id" >/dev/null 2>&1; then fail "non-owner mus
 assert_equals "acked $id" "$(owned "$INBOX_BIN" drain --ack "$id" 2>/dev/null)" "owner handles a deferred note after unsubscribe"
 pass "a deferred handoff keeps owner-only handling after unsubscription"
 
+# A raw non-UTF-8 queue row cannot stop the receipt projection.
+home=$(make_home receipts-bytes)
+owned "$INBOX_BIN" subscribe
+id=$(run_inbox "$home" note --request-id bytes-1 --json 'bytes' | json_get id)
+printf '1\t99\tcheck\tother\tcheck: raw \377\376 bytes\n' >> "$home/state/.wake-queue"
+receipts=$(run_inbox "$home" input-receipts) || fail "input-receipts must survive a non-UTF-8 queue row"
+assert_equals "$id" "$(printf '%s' "$receipts" | python3 -c 'import json,sys; print(" ".join(r["note_id"] for r in json.load(sys.stdin)["records"]))')" \
+  "input-receipts prints valid JSON beside a non-UTF-8 row"
+pass "input-receipts decodes a non-UTF-8 queue row with replacement"
+
+# A failed ack receipt write never blocks the owner's acknowledgement.
+home=$(make_home ack-receipt-fails)
+owned "$INBOX_BIN" subscribe
+id=$(run_inbox "$home" note --request-id ackfail-1 --json 'handled' | json_get id)
+FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_wake_append check ordinary "check: ordinary"' check "$ROOT"
+: > "$home/state/.input-ack"
+owned "$ROOT/bin/fm-wake-drain.sh" > "$home/drain.out" 2> "$home/drain.err"
+seq=$(awk -F '\t' 'NF == 5 {print $2}' "$home/drain.out" | tail -1)
+gen=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation //p' "$home/drain.err")
+owned "$INBOX_BIN" drain --ack "$id" >/dev/null || fail "owner handling failed"
+owned "$ROOT/bin/fm-wake-drain.sh" --ack-through "$seq" --recovery-generation "$gen" \
+  || fail "a failed ack receipt write must not fail the acknowledgement"
+assert_equals 0 "$(count_wakes "$home")" "acknowledgement retires input and ordinary wakes despite the receipt failure"
+pass "a failed ack receipt write never blocks handled wakes"
+
+# Ownership lost while waiting for the queue lock refuses the subscription change.
+home=$(make_home subscription-owner-moved)
+owned "$INBOX_BIN" subscribe
+perl -e '$0="claude"; sleep 60' &
+new_owner=$!
+# shellcheck disable=SC2016 # The holder expands its own positional arguments.
+bash -c '
+  . "$1/bin/fm-wake-lib.sh"
+  fm_lock_acquire_wait "$2/state/.wake-queue.lock" || exit 1
+  : > "$2/queue-held"
+  for _ in $(seq 600); do [ ! -e "$2/queue-release" ] || break; sleep 0.1; done
+  fm_lock_release "$2/state/.wake-queue.lock"
+' holder "$ROOT" "$home" &
+holder=$!
+until [ -e "$home/queue-held" ]; do
+  kill -0 "$holder" 2>/dev/null || fail "could not hold the wake-queue lock"
+  sleep 0.1
+done
+owned "$INBOX_BIN" unsubscribe > "$home/unsub.out" 2>&1 &
+unsub=$!
+# Let the old owner pass its first check and block on the queue lock.
+sleep 1
+printf '%s\n' "$new_owner" > "$home/state/.lock"
+: > "$home/queue-release"
+wait "$holder" || fail "could not release the wake-queue lock"
+unsub_status=0
+wait "$unsub" || unsub_status=$?
+kill "$new_owner" 2>/dev/null || true
+wait "$new_owner" 2>/dev/null || true
+[ "$unsub_status" -ne 0 ] || fail "an old owner must not unsubscribe after ownership moved"
+assert_present "$home/state/.captain-input" "the new owner's subscription stays registered"
+[ ! -e "$home/state/.wake-queue.lock" ] && [ ! -L "$home/state/.wake-queue.lock" ] || fail "refused subscription change must release the queue lock"
+pass "a subscription change re-checks ownership under the queue lock"
+
 # Real watcher, no fake fleet tasks: a thirty-second poll is interrupted by
 # input; simultaneous ordinary events stay durable for the same drain.
 home=$(make_home input-watch)

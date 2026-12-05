@@ -1187,6 +1187,10 @@ cmd_subscription() {
   fm_session_lock_owned_by_self "$STATE" || die "only the owning session may change the input subscription"
   load_wake_lib || return 1
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if ! fm_session_lock_owned_by_self "$STATE"; then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    die "only the owning session may change the input subscription"
+  fi
   if [ "$1" = subscribe ]; then
     printf 'v1\n' > "$STATE/.captain-input"
   else
@@ -1205,7 +1209,7 @@ records = {}
 registered = (state / ".captain-input").is_file()
 try:
     queued = {}
-    for line in (state / ".wake-queue").read_text().splitlines():
+    for line in (state / ".wake-queue").read_text(encoding="utf-8", errors="replace").splitlines():
         row = line.split("\t")
         if len(row) >= 5 and row[2] == "check" and row[3].startswith("inbox:"):
             queued.setdefault(row[3][6:], row[1])

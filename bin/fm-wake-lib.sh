@@ -2994,10 +2994,10 @@ fm_input_ack_locked() { # <cutoff> <owned-sequence-file> <recovery-generation>
       printf 'wake drain: handle inbox note %s before acknowledging its wake\n' "$id" >&2
       return 1
     fi
-    mkdir -p "$STATE/.input-ack" || return 1
+    # The ack receipt is best effort: a failed write never blocks the ack.
     tmp="$STATE/.input-ack/$id.tmp"
-    printf '%s\t%s\n' "$seq" "$recovery" > "$tmp" \
-      && mv -f "$tmp" "$STATE/.input-ack/$id" || return 1
+    { mkdir -p "$STATE/.input-ack" && printf '%s\t%s\n' "$seq" "$recovery" > "$tmp" \
+      && mv -f "$tmp" "$STATE/.input-ack/$id"; } 2>/dev/null || true
   done < "$FM_WAKE_QUEUE"
 }
 
