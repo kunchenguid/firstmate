@@ -3990,6 +3990,9 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 
 ### Away-mode supervisor
 
+[`tests/fm-daemon.test.sh`](../../tests/fm-daemon.test.sh) covers hc target identity, core liveness, busy and composer deferral, and submit confirmation with a fake core.
+The live smoke below requires `python3` for the socket probe in addition to the [hc smoke prerequisites](../hc-backend.md#tests).
+
 Measured on 2026-11-15 with `hc 0.1.14` (installed by `bin/fm-install-hc.sh`) on Linux aarch64, inside `bin/fm-hc-lab.sh` sessions whose fleet-state tripwire passed at teardown.
 See [Away-mode supervisor backend](../configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) for the configuration contract.
 
