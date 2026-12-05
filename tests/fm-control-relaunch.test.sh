@@ -1826,7 +1826,7 @@ test_secondmate_relaunch_refuses_while_a_liveness_episode_holds_the_lock() {
   add_relaunch_secondmate "$dir" sml2
   lock="$dir/home/state/.secondmate-liveness-sml2.lock"
   ( STATE="$dir/home/state" bash -c \
-      '. "$1" && fm_lock_acquire_wait "$2" && sleep 30' \
+      '. "$1" && fm_lock_acquire_wait "$2" && exec sleep 30' \
       _ "$ROOT/bin/fm-wake-lib.sh" "$lock" ) &
   holder=$!
   while [ ! -e "$lock" ] && [ "$i" -lt 100 ]; do
