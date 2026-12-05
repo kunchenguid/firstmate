@@ -2249,12 +2249,12 @@ SH
   pass "a dirty return is reported even when a later teardown step refuses"
 }
 
-# A child lane's copy is not this task's: its old index.lock cannot be proven
-# abandoned from the parent's processes, so it is never removed and the child
-# return refuses, keeping the lock and the copy.
-test_child_worktree_stale_lock_is_never_proven_from_parent_processes() {
-  local case_dir home child_wt lock rc
-  case_dir=$(make_case secondmate-child-stale-lock)
+# A secondmate whose child lane's copy holds an old index.lock: prints the case
+# dir. The child copy is not the parent's own, but its lock's holder would be a
+# live git process all the same, so the same git-process proof applies to it.
+make_secondmate_child_lock_case() {  # <case-name>
+  local case_dir home child_wt lock
+  case_dir=$(make_case "$1")
   write_meta "$case_dir" local-only secondmate
   home="$case_dir/secondmate-home"
   mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
@@ -2270,21 +2270,56 @@ test_child_worktree_stale_lock_is_never_proven_from_parent_processes() {
     "kind=scout" \
     "mode=local-only"
   add_lock_aware_treehouse "$case_dir"
-  add_lsof_no_holder "$case_dir"
   lock=$(git_index_lock_path "$child_wt")
   : > "$lock"
   touch -t 200001010000 "$lock"
+  printf '%s\n' "$case_dir"
+}
+
+# The killed crew git process that left the child's index.lock is gone: no git
+# process holds it, so it is recovered and the child copy returns.
+test_child_worktree_orphaned_lock_is_recovered() {
+  local case_dir child_wt lock rc
+  case_dir=$(make_secondmate_child_lock_case secondmate-child-orphan-lock)
+  child_wt="$case_dir/child-scout-wt"
+  lock=$(git_index_lock_path "$child_wt")
+  add_fake_ps_user_processes "$case_dir"
+  add_lsof_no_holder "$case_dir"
 
   rc=0
   FM_TREEHOUSE_RETURN_LOCK_RETRIES=1 FM_TREEHOUSE_RETURN_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
     run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
-  expect_code 2 "$rc" "secondmate-child-stale-lock: the child return should refuse as a lock refusal: $(cat "$case_dir/stderr")"
-  [ -e "$lock" ] || fail "secondmate-child-stale-lock: the child's lock was removed on the parent's process proof"
-  [ -d "$child_wt" ] || fail "secondmate-child-stale-lock: the child copy was removed"
-  assert_grep "$child_wt is not task-x1's own worktree" "$case_dir/stderr" \
-    "secondmate-child-stale-lock: the refusal did not name the child directory"
-  pass "a child worktree's stale lock is kept and its return refused, never proven from the parent's processes"
+  expect_code 0 "$rc" "secondmate-child-orphan-lock: teardown should recover the child's orphaned lock: $(cat "$case_dir/stderr")"
+  assert_grep "removed provably-stale git lock $lock" "$case_dir/stderr" \
+    "secondmate-child-orphan-lock: the child's orphaned lock was not cleared"
+  [ ! -e "$lock" ] || fail "secondmate-child-orphan-lock: the child's orphaned lock was kept"
+  pass "a child worktree's orphaned index.lock with no live git holder is recovered"
+}
+
+# A live git process (pid 5151) holds the child's old index.lock open: the lock
+# is kept, the child return refuses as a lock refusal, and the copy stays.
+test_child_worktree_lock_held_by_git_process_is_kept() {
+  local case_dir child_wt lock canon_lock rc
+  case_dir=$(make_secondmate_child_lock_case secondmate-child-held-lock)
+  child_wt="$case_dir/child-scout-wt"
+  lock=$(git_index_lock_path "$child_wt")
+  canon_lock="$(cd "$(dirname "$lock")" && pwd -P)/$(basename "$lock")"
+  add_fake_ps_user_processes "$case_dir" "git commit -m wip"
+  write_lsof_stub "$case_dir" 'case " $* " in *" -d cwd "*) exit 0 ;; esac
+case " $* " in *" -p "*5151*) printf "p5151\nf4\nn%s\n" "'"$canon_lock"'"; exit 0 ;; esac
+exit 1'
+
+  rc=0
+  FM_TREEHOUSE_RETURN_LOCK_RETRIES=1 FM_TREEHOUSE_RETURN_LOCK_RETRY_WAIT_SECS=0 FM_STALE_WORKTREE_LOCK_AGE_SECS=1 \
+    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 2 "$rc" "secondmate-child-held-lock: the child return should refuse as a lock refusal: $(cat "$case_dir/stderr")"
+  [ -e "$lock" ] || fail "secondmate-child-held-lock: a lock a live git process held was removed"
+  [ -d "$child_wt" ] || fail "secondmate-child-held-lock: the child copy was removed"
+  assert_grep "not provably stale" "$case_dir/stderr" \
+    "secondmate-child-held-lock: the refusal did not explain keeping the lock"
+  pass "a child worktree's index.lock held by a live git process is kept and its return refused"
 }
 
 test_forced_secondmate_child_scout_nested_clone_returns_clean() {
@@ -7253,7 +7288,8 @@ test_ship_nested_clone_is_refused_and_bytes_stay
 test_dirty_return_warns_which_slot_was_lost
 test_dirty_return_warns_even_when_a_later_step_refuses
 test_forced_secondmate_child_scout_nested_clone_returns_clean
-test_child_worktree_stale_lock_is_never_proven_from_parent_processes
+test_child_worktree_orphaned_lock_is_recovered
+test_child_worktree_lock_held_by_git_process_is_kept
 test_returned_pool_slot_is_destroyed_when_opted_in
 test_unmerged_pool_slot_is_kept_after_destroy_skip
 test_pool_slot_is_kept_by_default_without_opt_in

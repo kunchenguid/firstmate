@@ -262,9 +262,9 @@
 #      fm_lock_is_provably_stale with the holder check narrowed to this task's own
 #      candidate processes and this user's live git processes, passing the worktree dir as the companion directory and
 #      FM_STALE_WORKTREE_LOCK_AGE_SECS (default 30s) as the age threshold. That shared
-#      proof owns the exact lsof-holder, mtime-age, and fail-safe rules. A lock in a
-#      child lane's worktree or home is never provably stale here: this task's
-#      processes cannot account for it.
+#      proof owns the exact lsof-holder, mtime-age, and fail-safe rules. A child
+#      lane's worktree or home gets the same proof: its holder would be a live git
+#      process too.
 #   4. If retries exhaust and the lock is not provably stale, teardown fails as loudly
 #      as a normal return failure and notes that the lock persisted across the retry
 #      window. A missing `lsof`, or a lock that fails any stale check, is treated as
@@ -2522,18 +2522,11 @@ task_candidate_pids_from_table() {
 
 # task_lock_is_provably_stale <lock> <dir> <min_age_secs>: fm_lock_is_provably_stale
 # with the holder check narrowed to this task's candidate processes plus this
-# user's live git processes, so no whole-system lsof ever runs. An unreadable
-# process table is not proven stale, and neither is a lock outside this task's
-# own worktree or home (a child lane's copy): this task's processes cannot prove
-# who holds it.
+# user's live git processes, so no whole-system lsof ever runs. It serves this
+# task's own copy and a child lane's alike. An unreadable process table is not
+# proven stale.
 task_lock_is_provably_stale() {
-  local lock=$1 dir=$2 min_age=$3 candidates canon
-  canon=$(canonical_existing_dir "$dir") || canon=
-  if [ -z "$canon" ] || { [ "$canon" != "$(canonical_existing_dir "${WT:-}" || true)" ] \
-       && [ "$canon" != "$(canonical_existing_dir "${HOME_PATH:-}" || true)" ]; }; then
-    fm_lock_log "cannot prove git lock $lock in $dir has no live holder: $dir is not $ID's own worktree, so $ID's processes cannot account for it; leaving it in place"
-    return 1
-  fi
+  local lock=$1 dir=$2 min_age=$3 candidates
   if ! candidates=$(task_candidate_pids_from_table "$(task_pane_leader_pids)" "$dir" "${TASK_SNAPSHOT_PIDS:-}"); then
     fm_lock_log "cannot enumerate this task's processes to check git lock $lock; leaving it in place"
     return 1
