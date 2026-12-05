@@ -43,6 +43,16 @@
 #     SC2034, SC2153, and SC2329. A branch with zero matching changed files
 #     skips ShellCheck and prints a "no changed lint targets" note, then
 #     still runs the backend-purity check and validates workflows.
+#   - FM_LINT_CONSUMERS_ONLY=1 (off by default) narrows one case of that local
+#     branch run: when a sourced helper changed, it lints the changed files plus
+#     every canonical root that sources one, directly or transitively, with
+#     --external-sources and full dataflow, instead of the full canonical set.
+#     The graph is the `# shellcheck source=` directives only; a `source` line
+#     without one adds no consumer. A directive target that is not an existing
+#     or changed canonical root (or /dev/null), or a directive that does not
+#     start with source=, keeps the full set, even when the walk saw no changed
+#     helper. CI, main, --changed, and lint-definition changes ignore the
+#     setting.
 # Explicit paths always bypass this file-set selection and lint exactly the
 # given paths, matching the same config, without the workflow YAML check.
 # Explicit core bin/ and bin/backends/ scripts still receive the
@@ -962,8 +972,11 @@ fm_lint_source_targets_from_text() {
   '
 }
 
-fm_lint_sourced_helper_changed() {  # <merge-base>
-  local merge_base=$1 consumer target resolved changed consumers body
+# With <edges-file>, walk every consumer and record the source graph there as
+# "<target> TAB <consumer>" lines, plus "! TAB <consumer> TAB <target>" for each
+# directive the walk cannot resolve.
+fm_lint_sourced_helper_changed() {  # <merge-base> [edges-file]
+  local merge_base=$1 edges=${2:-} consumer target resolved changed consumers body found=1
   changed=$(fm_lint_changed_paths "$merge_base") || return 1
   [ -n "$changed" ] || return 1
   consumers=$(git ls-tree -r --name-only "$merge_base" 2>/dev/null \
@@ -977,16 +990,59 @@ fm_lint_sourced_helper_changed() {  # <merge-base>
       [ -f "$consumer" ] || continue
       body=$(cat "$consumer")
     fi
+    if [ -n "$edges" ] && printf '%s\n' "$body" \
+      | grep -E '^[[:space:]]*#[[:space:]]*shellcheck[[:space:]]([^#]*[[:space:]])?source(-path)?=' \
+      | grep -qvE '^[[:space:]]*# shellcheck source='; then
+      printf '!\t%s\t%s\n' "$consumer" 'unsupported directive form' >> "$edges"
+    fi
     while IFS= read -r target; do
-      resolved=$(fm_lint_resolve_source_target "$consumer" "$target") || continue
+      if ! resolved=$(fm_lint_resolve_source_target "$consumer" "$target"); then
+        [ -z "$edges" ] || [ "$target" = /dev/null ] \
+          || printf '!\t%s\t%s\n' "$consumer" "$target" >> "$edges"
+        continue
+      fi
       [ "$resolved" != "$consumer" ] || continue
+      if [ -n "$edges" ]; then
+        if fm_lint_is_canonical_root "$resolved" \
+          && { [ -f "$resolved" ] || printf '%s\n' "$changed" | grep -Fxq "$resolved"; }; then
+          printf '%s\t%s\n' "$resolved" "$consumer" >> "$edges"
+        else
+          printf '!\t%s\t%s\n' "$consumer" "$target" >> "$edges"
+        fi
+      fi
       printf '%s\n' "$changed" | grep -Fxq "$resolved" || continue
-      return 0
+      [ -n "$edges" ] || return 0
+      found=0
     done < <(printf '%s\n' "$body" | fm_lint_source_targets_from_text)
   done <<EOF
 $consumers
 EOF
-  return 1
+  return "$found"
+}
+
+# Print the changed paths plus every transitive consumer of one that still
+# exists as a canonical root.
+fm_lint_consumer_closure() {  # <merge-base> <edges-file>
+  local path
+  while IFS= read -r path; do
+    if fm_lint_is_canonical_root "$path" && [ -f "$path" ]; then
+      printf '%s\n' "$path"
+    fi
+  done < <(
+    awk -F '\t' '
+      NR == FNR { if (!($0 in seen)) { seen[$0]=1; queue[++tail]=$0 } next }
+      $1 != "!" { consumers[$1]=consumers[$1] $2 "\t" }
+      END {
+        for (head=1; head<=tail; head++) {
+          print queue[head]
+          count=split(consumers[queue[head]], list, "\t")
+          for (i=1; i<count; i++) {
+            if (!(list[i] in seen)) { seen[list[i]]=1; queue[++tail]=list[i] }
+          }
+        }
+      }
+    ' <(fm_lint_changed_paths "$1") "$2" | LC_ALL=C sort
+  )
 }
 
 if [ "$#" -gt 0 ]; then
@@ -994,6 +1050,7 @@ if [ "$#" -gt 0 ]; then
   ROOTS=("$@")
 else
   full_lint=1
+  consumer_lint=0
   merge_base=
   want_changed=0
   if [ "$FORCE_CHANGED" -eq 1 ]; then
@@ -1011,6 +1068,25 @@ else
       if fm_lint_definition_changed "$merge_base"; then
         printf 'fm-lint.sh: lint definition files changed; using full canonical lint\n' >&2
         full_lint=1
+      elif [ "${FM_LINT_CONSUMERS_ONLY:-0}" = 1 ] && [ "$FORCE_CHANGED" -eq 0 ]; then
+        edges=$(mktemp "${TMPDIR:-/tmp}/fm-lint-edges.XXXXXX") || exit 1
+        helper_changed=0
+        ! fm_lint_sourced_helper_changed "$merge_base" "$edges" || helper_changed=1
+        if unresolved=$(awk -F '\t' '$1 == "!" { print $2 ": " $3; found=1; exit } END { exit !found }' "$edges"); then
+          printf 'fm-lint.sh: a source target is unresolved (%s); using full canonical lint\n' "$unresolved" >&2
+          full_lint=1
+        elif [ "$helper_changed" -eq 0 ]; then
+          full_lint=0
+        else
+          consumer_lint=1
+          ROOTS=()
+          while IFS= read -r path; do
+            ROOTS+=("$path")
+          done < <(fm_lint_consumer_closure "$merge_base" "$edges")
+          printf 'fm-lint.sh: a sourced helper changed; using consumer lint (%s roots)\n' "${#ROOTS[@]}" >&2
+          full_lint=0
+        fi
+        rm -f "$edges"
       elif fm_lint_sourced_helper_changed "$merge_base"; then
         printf 'fm-lint.sh: a sourced helper changed; using full canonical lint\n' >&2
         full_lint=1
@@ -1025,7 +1101,7 @@ else
 
   if [ "$full_lint" -eq 1 ]; then
     ROOTS=(bin/*.sh bin/backends/*.sh tests/*.sh)
-  else
+  elif [ "$consumer_lint" -eq 0 ]; then
     CHANGED_MODE=1
     fm_lint_collect_changed_roots "$merge_base"
   fi
