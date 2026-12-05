@@ -157,6 +157,16 @@ test_dispatch_entry_scopes_rows_and_renders_the_away_tail() {
   assert_contains "$out" "finish with the bin/fm-branch-report.sh command." "the wake prompt must name the host's report surface"
   assert_contains "$out" "POSTURE: AWAY." "an away wake prompt must carry the posture tail"
   assert_contains "$out" "    merge nothing" "the away tail must carry the record's read-back verbatim"
+  assert_contains "$out" "and refuses a red one or --allow-red; bin/fm-spawn.sh dispatches" "without config/away-landing-capacity the away tail must keep its switch-off merge wording"
+  assert_contains "$out" "bin/fm-merge-local.sh still refuses you. Never by analogy" "without config/away-landing-capacity the away tail must keep its switch-off landing wording"
+  assert_not_contains "$out" "away-landing-capacity" "without the switch the away tail must not name it"
+  mkdir -p "$home/config"
+  : > "$home/config/away-landing-capacity"
+  out=$(printf 'signal: demo.status\n' | FM_HOME="$home" node "$DISPATCH" wake-prompt --report 'the bin/fm-branch-report.sh command' --away --readback-file "$home/readback")
+  assert_contains "$out" "and refuses a red one or --allow-red, and MAIN's standing authority keeps covering a yolo=on task's green, in-scope pull request as when attended; bin/fm-spawn.sh" "with config/away-landing-capacity the away tail must carry the standing-authority merge wording"
+  assert_contains "$out" "bin/fm-merge-local.sh still refuses you, except in a home with config/away-landing-capacity, where it lands a finished local-only task whose recorded merge posture is yolo=on exactly as MAIN would attended" "with config/away-landing-capacity the away tail must carry the local-landing wording"
+  assert_contains "$out" "    merge nothing" "the switch-on away tail must still carry the read-back verbatim"
+  rm -f "$home/config/away-landing-capacity"
   pass "dispatch entry: the host reads branch eligibility, the offer rule, and the wake prompt from the Pi branch's own owner"
 }
 
