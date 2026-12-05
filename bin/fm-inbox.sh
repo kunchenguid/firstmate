@@ -9,6 +9,8 @@
 #           note survives a crash and is presented at firstmate's next drain.
 #           `announce` may append that same wake for an already-saved note.
 #           These two are the only subcommands that touch firstmate's wake queue.
+#           fm-infinitary-note.sh also queues outside programs' words here, which
+#           are not the captain's; its header owns the body line that marks them.
 #   say     Same as `note`, but the body comes from spoken audio on stdin.
 #           Speech is an INPUT METHOD here, not an architecture: it transcribes
 #           and then takes exactly the `note` path.

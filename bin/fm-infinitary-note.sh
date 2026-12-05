@@ -62,9 +62,12 @@
 #   -h, --help            this text
 #
 # The words are sent as one argument after the flags and `--`, so a body whose
-# first character is '-' stays a body, not an option. Every run appends one line
-# to state/infinitary-note.log naming the lane and the app's first answer line;
-# the app's answer is a receipt, never a secret.
+# first character is '-' stays a body, not an option. Every run that tries the
+# lanes appends one line to state/infinitary-note.log naming the lane and the
+# app's first answer line; the app's answer is a receipt, never a secret.
+#
+# FM_INFINITARY_AXI names the app's command by path; unset, infinitary-axi is
+# found on PATH. FM_HOME selects the home whose log and inbox are used.
 #
 # Exit codes: 0 landed in one of the two lanes, 1 landed nowhere, 2 a malformed
 # ask. A run's log line names the lane, and for the app the event id and how
