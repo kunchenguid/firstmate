@@ -470,16 +470,20 @@ from unittest.mock import MagicMock, patch
 
 probe = sys.argv[1]
 uid = os.geteuid()
-core, terminal, unreadable = 100, 200, 300
+core, terminal, unreadable, manager = 100, 200, 300, 400
 socket_path = "/fixture/core.sock"
 markers = b"HC_TERMINAL_ID=t1\0HC_TERMINAL_SOCKET=/fixture/core.sock\0"
 terminal_record = dict(address="t1", state="live", pid=terminal, foreground={"pid": terminal},
                        labels={"firstmate.task": "fm-test", "firstmate.home": "fixture"})
 manager_cgroup = f"0::/user.slice/user-{uid}.slice/user@{uid}.service/init.scope\n".encode()
+manager_cgroup_v1 = manager_cgroup.replace(b"0::", b"1:name=systemd:", 1)
 
 
-def verdict(session, parent, cgroup, record=terminal_record):
+def verdict(session, parent, cgroup, record=terminal_record, *,
+            manager_membership=manager_cgroup, manager_parent=1):
     pids = f"0 1 0 S\n{uid} {os.getpid()} 1 S\n{uid} {core} 1 S\n{uid} {unreadable} {parent} S\n"
+    if parent == manager:
+        pids += f"{uid} {manager} {manager_parent} S\n"
     if record["state"] == "live":
         pids += f"{uid} {terminal} {core} S\n"
 
@@ -487,9 +491,13 @@ def verdict(session, parent, cgroup, record=terminal_record):
         if path == Path(f"/proc/{unreadable}/environ"):
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
         if path == Path(f"/proc/{unreadable}/stat"):
-            return b"300 (fixture) S"
+            return b"300 (sd-pam) S"
         if path == Path(f"/proc/{unreadable}/cgroup"):
             return cgroup
+        if path == Path(f"/proc/{manager}/cgroup"):
+            return manager_membership
+        if path == Path(f"/proc/{core}/cgroup"):
+            return manager_cgroup
         if path == Path(f"/proc/{terminal}/environ"):
             return markers
         if path == Path(f"/proc/{terminal}/cmdline"):
@@ -516,6 +524,18 @@ finished_record = dict(terminal_record, state="finished", foreground=None, finis
 for reason, actual, expected in (
     ("unrelated user manager", verdict(unreadable, 1, manager_cgroup), "idle"),
     ("unrelated user manager after terminal exit", verdict(unreadable, 1, manager_cgroup, finished_record), "finished"),
+    ("PAM helper of a verified manager", verdict(unreadable, manager, manager_cgroup), "idle"),
+    ("PAM helper in a cgroup v1 systemd scope",
+     verdict(unreadable, manager, manager_cgroup_v1, manager_membership=manager_cgroup_v1), "idle"),
+    ("child in a different cgroup hierarchy",
+     verdict(unreadable, manager, manager_cgroup_v1), "unreadable"),
+    ("PAM helper after terminal exit", verdict(unreadable, manager, manager_cgroup, finished_record), "finished"),
+    ("PAM helper in the terminal session", verdict(terminal, manager, manager_cgroup), "occupied"),
+    ("child outside the manager scope", verdict(unreadable, manager, b"0::/another.scope\n"), "unreadable"),
+    ("child of a parent outside the manager scope",
+     verdict(unreadable, manager, manager_cgroup, manager_membership=b"0::/another.scope\n"), "unreadable"),
+    ("child of an unverified manager",
+     verdict(unreadable, manager, manager_cgroup, manager_parent=core), "unreadable"),
     ("terminal session", verdict(terminal, 1, manager_cgroup), "occupied"),
     ("terminal descendant in a new session", verdict(unreadable, terminal, manager_cgroup), "unreadable"),
     ("core descendant in a new session", verdict(unreadable, core, manager_cgroup), "unreadable"),
@@ -524,7 +544,7 @@ for reason, actual, expected in (
     if actual != expected:
         raise SystemExit(f"{reason}: expected {expected}, got {actual}")
 PY
-  pass "hc: relaunch skips an unrelated user manager and blocks possible workers"
+  pass "hc: relaunch skips a verified user manager and its PAM helper and blocks possible workers"
 }
 
 fm_test_run \

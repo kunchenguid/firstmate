@@ -68,22 +68,30 @@ def read_environment(read_process, pid):
             time.sleep(0.02)
 
 
-def unrelated_user_manager(pid, parent, terminal_pid, sock):
-    # PID 1 starts the user manager in init.scope. A worker can detach from
-    # its terminal and be reparented to PID 1, so require the manager's cgroup
-    # too. The direct parent also rules out descendants of the terminal or core.
-    if sys.platform != "linux" or parent != 1 or terminal_pid in {1, pid}:
+def user_manager_memberships(pid, uid):
+    scope = f"/user.slice/user-{uid}.slice/user@{uid}.service/init.scope".encode()
+    return {
+        entry for entry in Path("/proc", str(pid), "cgroup").read_bytes().splitlines()
+        if entry == b"0::" + scope or entry.partition(b":")[2] == b"name=systemd:" + scope
+    }
+
+
+def unrelated_user_manager(pid, parent, terminal_pid, sock, processes):
+    # The user manager is a direct child of PID 1 in init.scope. Its PAM
+    # helper can be unreadable too, but must be a direct child in that same
+    # cgroup. Neither process may be part of the terminal or core tree.
+    if sys.platform != "linux":
         return False
     uid = os.geteuid()
-    scope = f"/user.slice/user-{uid}.slice/user@{uid}.service/init.scope".encode()
-    memberships = Path("/proc", str(pid), "cgroup").read_bytes().splitlines()
-    if b"0::" + scope not in memberships and not any(
-        entry.partition(b":")[2] == b"name=systemd:" + scope for entry in memberships
-    ):
+    manager = pid if parent == 1 else parent
+    if processes.get(manager) != (uid, 1) or terminal_pid in {1, pid, manager}:
         return False
     credentials = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEERCRED.size)
     core_pid, _, _ = PEERCRED.unpack(credentials)
-    return core_pid > 1 and core_pid != pid
+    if core_pid <= 1 or core_pid in {pid, manager}:
+        return False
+    memberships = user_manager_memberships(manager, uid)
+    return bool(memberships and (pid == manager or memberships & user_manager_memberships(pid, uid)))
 
 
 def process_state(terminal, sock, socket_path, inbox):
@@ -165,7 +173,7 @@ def process_state(terminal, sock, socket_path, inbox):
             try:
                 env = read_environment(read_process, pid)
             except PermissionError:
-                if unrelated_user_manager(pid, parent, root_pid, sock):
+                if unrelated_user_manager(pid, parent, root_pid, sock, processes):
                     continue
                 raise
         except ProcessLookupError:

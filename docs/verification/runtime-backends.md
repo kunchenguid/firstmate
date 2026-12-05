@@ -3976,10 +3976,10 @@ It runs the relaunch cases on Linux and macOS and leaves the ordinary backend sm
 On GitHub-hosted Linux, it runs the smoke test and hc lab as the CI user in a private PID namespace with a fresh procfs and a private `XDG_RUNTIME_DIR` so the core and terminal holders share the same process inventory as the relaunch check.
 
 On 2026-12-05, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the relaunch probe on Linux aarch64 with Python 3.14.10 and a simulated process table.
-The test covers live and finished terminals, an unreadable user manager, and processes that still block relaunch.
+The test covers live and finished terminals, an unreadable user manager and its direct PAM helper under cgroup v1 and v2, and processes that still block relaunch.
 
 ```text
-ok - hc: relaunch skips an unrelated user manager and blocks possible workers
+ok - hc: relaunch skips a verified user manager and its PAM helper and blocks possible workers
 ```
 
 ### Runtime auto-detection (Herdr app signals)

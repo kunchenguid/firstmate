@@ -123,7 +123,7 @@ A surviving process blocks relaunch if it belongs to the old terminal's OS sessi
 Another home's worker can share the task ID without matching that identity.
 An unavailable core, a missing terminal record, or mismatched labels also block relaunch.
 An unreadable process owned by the current user blocks relaunch because a worker can detach from its terminal.
-On Linux, relaunch can proceed past an unreadable systemd user manager if its control group and process tree place it outside the terminal and core.
+On Linux, relaunch can proceed past an unreadable systemd user manager or its direct child in the same manager control group, such as the PAM helper, when the process tree places them outside the terminal and core.
 Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
 If submission cannot be confirmed, inspect the terminal named in the error before retrying.
 See the [real-core smoke results](verification/runtime-backends.md#relaunch) for coverage of refusal, idle-shell reuse, and replacement of finished terminals.
