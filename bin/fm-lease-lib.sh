@@ -330,9 +330,9 @@ fm_lease_session_end_relocated() {
   kill -0 "$keeper" 2>/dev/null || return 1
   ! kill -0 "$session" 2>/dev/null || return 1
   (
-    # shellcheck source=bin/fm-wake-lib.sh
+    # shellcheck source=/dev/null
     . "$FM_LEASE_LIB_DIR/fm-wake-lib.sh"
-    # shellcheck source=bin/fm-supervision-engine-lib.sh
+    # shellcheck source=/dev/null
     . "$FM_LEASE_LIB_DIR/fm-supervision-engine-lib.sh"
     fm_supervision_host_session_end_owned "$STATE" "$gen" "$session"
   ) >/dev/null 2>&1
