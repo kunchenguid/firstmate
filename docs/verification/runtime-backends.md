@@ -3984,6 +3984,24 @@ The December 1 real-core smoke predates this systemd exception.
 ok - hc: relaunch skips a verified user manager and its PAM helper and blocks possible workers
 ```
 
+On 2026-12-05, a live Debian 13 systemd user session ran herdr-core 0.1.14 and Codex CLI 0.173.0.
+The test used `systemd-run --user` to drive `bin/fm-control.sh <id> relaunch` and `bin/fm-spawn.sh <id> --relaunch`.
+Both paths passed with an unreadable systemd user manager and its direct PAM helper present.
+Relaunch reused the idle terminal and replaced the finished terminal, preserving the checkout in both cases.
+Both terminal states also passed refusal checks for an unidentified process in `init.scope`, an unreadable process outside it, and a readable surviving worker.
+The test reported verdict `go`, and the test service and VM exited cleanly.
+
+```text
+RESULT idle-manager pass
+RESULT finished-manager pass
+RESULT idle-scope pass
+RESULT finished-scope pass
+RESULT idle-outside pass
+RESULT finished-outside pass
+RESULT idle-readable pass
+RESULT finished-readable pass
+```
+
 ### Runtime auto-detection (Herdr app signals)
 
 Measured on 2026-11-01 inside a `bin/fm-hc-lab.sh` session (`fm-hclab-s3det-*`, hc 0.1.14) and against herdr-app 0.1.11 source plus its release binary, never against a running user app or core:

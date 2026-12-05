@@ -135,7 +135,7 @@ An unreadable process owned by the current user still blocks relaunch if Firstma
 
 Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
 If submission cannot be confirmed, inspect the terminal named in the error before retrying.
-See the [relaunch verification record](verification/runtime-backends.md#relaunch) for the real-core smoke and simulated systemd coverage.
+See the [relaunch verification record](verification/runtime-backends.md#relaunch) for smoke, simulated, and live systemd results.
 
 ## Limits
 
