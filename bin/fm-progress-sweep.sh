@@ -173,17 +173,31 @@ endpoint_alive() {  # <meta>
 # Read the rows of the one tasks-axi table labelled <label>; any other table in
 # the listing (such as `ready`'s never-dispatchable ready_public_followups) is
 # skipped. Prints `<id>\t<kind>\t<repo>\t<tail...>` where <tail> is the last
-# <n> comma-separated fields; the title in between is never read.
+# <n> comma-separated fields; the title in between is never read. A field the
+# listing quotes (a repo or title holding a comma, as in "demo,tools") is one
+# field: commas inside its quotes do not split it, and a backslash escapes the
+# next character inside the quotes.
 listing_rows() {  # <label> <tail-field-count>
   awk -v label="$1" -v n="$2" '
+    function split_fields(s, out,    i, ch, cur, q, k) {
+      k = 0; cur = ""; q = 0
+      for (i = 1; i <= length(s); i++) {
+        ch = substr(s, i, 1)
+        if (q && ch == "\\") { i++; cur = cur substr(s, i, 1); continue }
+        if (ch == "\"") { q = !q; continue }
+        if (!q && ch == ",") { out[++k] = cur; cur = ""; continue }
+        cur = cur ch
+      }
+      out[++k] = cur
+      return k
+    }
     index($0, label "[") == 1 { inrows = 1; next }
     inrows && /^  [^ ]/ {
       line = substr($0, 3)
-      c = split(line, f, ",")
+      c = split_fields(line, f)
       if (c < 4 + n) next
-      gsub(/"/, "", f[1]); gsub(/"/, "", f[3]); gsub(/"/, "", f[4])
       out = f[1] "\t" f[3] "\t" f[4]
-      for (i = c - n + 1; i <= c; i++) { v = f[i]; gsub(/"/, "", v); out = out "\t" v }
+      for (i = c - n + 1; i <= c; i++) out = out "\t" f[i]
       print out
       next
     }
@@ -233,6 +247,17 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   esac
   last=$(status_current_line "$STATE/$id.status" "$(fm_meta_get "$meta" kind)")
   if ! endpoint_alive "$meta"; then
+    # A failed read is not a death: when the backend says the endpoint is
+    # unreadable (tmux or its server briefly cannot answer), report that and
+    # let the next sweep look again instead of claiming the worker died. A bare
+    # tmux pane id is answered by the pane list itself, so there a failed
+    # lookup stays the authoritative "gone".
+    target=$(fm_backend_target_of_meta "$meta")
+    if [ "${target#%}" = "$target" ] \
+      && [ "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$target")" = unreadable ]; then
+      emit progressing "$id" endpoint-unreadable
+      continue
+    fi
     if [ "$(status_line_verb "$last")" = "done" ]; then
       emit orphan "$id" worker-dead-after-done
     else
