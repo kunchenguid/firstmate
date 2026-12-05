@@ -34,6 +34,7 @@ done
 argv=$6
 # tr runs inside the pipeline because command substitution drops NUL bytes.
 command=$(printf '%s' "$argv" | base64 --decode 2>/dev/null | tr '\000' '\n' | head -1)
+[ -z "${FM_FAKE_SSH_LOG:-}" ] || printf '%s\n' "$command" >> "$FM_FAKE_SSH_LOG"
 case "${FM_FAKE_SSH_MODE:-normal}" in
   unreachable) exit 255 ;;
   hang) sleep 45; exit 0 ;;
@@ -44,6 +45,11 @@ case "$command" in
     ;;
   fm-remote-secondmate-control.sh)
     printf '%s\n' "${FM_FAKE_REMOTE_AGENT_STATE:-alive}"
+    ;;
+  fm-stow-cascade.sh)
+    # Unset stands for a remote code root that predates --last-pass.
+    [ -n "${FM_FAKE_REMOTE_LAST_PASS:-}" ] || exit 2
+    printf 'last_stow=%s\n' "$FM_FAKE_REMOTE_LAST_PASS"
     ;;
   *) exit 91 ;;
 esac
@@ -99,14 +105,25 @@ remote_record() { # <id> <host> <root> <home>
 run_cascade() { # <primary-home> [env assignments...]
   local home=$1
   shift
+  run_cascade_args "$home" "$@" --
+}
+
+run_cascade_args() { # <home> [env assignments...] -- [cascade args...]
+  local home=$1 envs=()
+  shift
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    envs+=("$1")
+    shift
+  done
+  shift
   env -i \
     PATH="$FAKEBIN:$BASE_PATH" \
     HOME="${HOME:-/tmp}" \
     TMPDIR="${TMPDIR:-/tmp}" \
     FM_HOME="$home" \
     FM_SSH_BIN="$FAKEBIN/fake-ssh" \
-    "$@" \
-    "$CASCADE"
+    ${envs[@]+"${envs[@]}"} \
+    "$CASCADE" "$@"
 }
 
 # stanza <output> <id>: the block of key=value lines for one secondmate.
@@ -307,11 +324,14 @@ test_a_slow_remote_is_bounded_and_the_rest_still_report() {
   out=$(run_cascade "$primary" \
     FM_STOW_CASCADE_TIMEOUT=2 \
     FM_FAKE_SSH_MODE=hang \
+    FM_FAKE_SSH_LOG="$TMP_ROOT/bounded-ssh.log" \
     FM_FAKE_REMOTE_BUDGET="$TMP_ROOT/remote-budget.txt")
   rc=$?
   set -e
   elapsed=$(( $(date +%s) - started ))
   [ "$elapsed" -lt 30 ] || fail "the sweep waited $elapsed s on a host that never answered"
+  [ "$(wc -l < "$TMP_ROOT/bounded-ssh.log" | tr -d ' ')" = 1 ] \
+    || fail "a host that never answered was given a second bounded step"
   s=$(stanza "$out" bounded-remote)
   [ "$(value_in "$s" budget_report)" = timeout ] \
     || fail "an unanswered home did not report a bounded exception"
@@ -337,6 +357,80 @@ test_a_slow_remote_is_bounded_and_the_rest_still_report() {
     || fail "an unreachable host blocked the healthy home"
   expect_code 3 "$rc" "an unreachable host should still finish the sweep"
   pass "one slow or unreachable home is bounded and every other home still reports"
+}
+
+# The overview shows each home's last recorded /stow pass, so a home already
+# stowed today is visible before the cascade asks it again.
+test_last_stow_date_is_shown_per_home() {
+  local primary stamped fresh broken remote out rc s stamp today
+  primary=$(new_primary laststow)
+  stamped=$(new_home stamped-local)
+  fresh=$(new_home fresh-local)
+  broken=$(new_home broken-local)
+  printf 'not-a-date\n' > "$broken/state/.stow-last-pass"
+  remote="$TMP_ROOT/homes/laststow-remote"
+  {
+    local_record stamped-local "$stamped"
+    local_record fresh-local "$fresh"
+    local_record broken-local "$broken"
+    remote_record laststow-remote remote-mac "$TMP_ROOT/remote-root" "$remote"
+  } > "$primary/data/secondmates.md"
+  fm_write_secondmate_meta "$primary/state/laststow-remote.meta" "$remote" 'fm-remote:fm-laststow-remote'
+  printf 'role=secondmate\n' > "$TMP_ROOT/remote-budget.txt"
+  today=$(date -u +%Y-%m-%d)
+
+  # The primary stamps a home it curated directly; the secondmate stamps itself.
+  out=$(run_cascade_args "$primary" -- --record-pass stamped-local) \
+    || fail "recording a directly curated pass failed"
+  stamp=$(value_in "$out" last_stow)
+  case "$stamp" in "$today"T*Z) ;; *) fail "the recorded pass is not today's UTC time: $out" ;; esac
+  out=$(run_cascade_args "$fresh" -- --last-pass) || fail "reading a never-stowed home failed"
+  [ "$out" = 'last_stow=never' ] || fail "a never-stowed home did not say never: $out"
+  run_cascade_args "$fresh" -- --record-pass >/dev/null || fail "a secondmate could not record its own pass"
+  out=$(run_cascade_args "$fresh" -- --last-pass)
+  case "$out" in "last_stow=$today"T*Z) ;; *) fail "a secondmate's own pass was not readable back: $out" ;; esac
+  rm -f "$fresh/state/.stow-last-pass"
+  mkdir "$fresh/state/.stow-last-pass"
+  set +e
+  out=$(run_cascade_args "$fresh" -- --record-pass 2>&1)
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "recording over a directory stamp must fail, not report a saved date"
+  case "$out" in *last_stow=*) fail "a refused record still printed a saved date: $out" ;; esac
+  [ -z "$(ls -A "$fresh/state/.stow-last-pass")" ] || fail "a refused record left a file inside the directory"
+  rmdir "$fresh/state/.stow-last-pass"
+  set +e
+  run_cascade_args "$primary" -- --record-pass laststow-remote >/dev/null 2>&1
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "the primary must refuse to stamp a remote home it cannot curate"
+
+  set +e
+  out=$(run_cascade "$primary" \
+    FM_FAKE_REMOTE_BUDGET="$TMP_ROOT/remote-budget.txt" \
+    FM_FAKE_REMOTE_LAST_PASS=2026-11-28T09:15:00Z)
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "last-pass dates must not turn a clean sweep into an exception"
+  [ "$(value_in "$(stanza "$out" stamped-local)" last_stow)" = "$stamp" ] \
+    || fail "a stamped local home did not show its last pass: $(stanza "$out" stamped-local)"
+  [ "$(value_in "$(stanza "$out" fresh-local)" last_stow)" = never ] \
+    || fail "a never-stowed local home did not show never"
+  [ "$(value_in "$(stanza "$out" broken-local)" last_stow)" = unknown ] \
+    || fail "an unreadable stamp was not shown as unknown"
+  [ "$(value_in "$(stanza "$out" laststow-remote)" last_stow)" = 2026-11-28T09:15:00Z ] \
+    || fail "a remote home did not show its own last pass"
+
+  # A remote code root that predates the stamp shows unknown, not an exception.
+  set +e
+  out=$(run_cascade "$primary" FM_FAKE_REMOTE_BUDGET="$TMP_ROOT/remote-budget.txt")
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "an older remote code root must not become a cascade exception"
+  s=$(stanza "$out" laststow-remote)
+  [ "$(value_in "$s" last_stow)" = unknown ] || fail "an older remote root did not show unknown: $s"
+  [ "$(value_in "$s" budget_report)" = ok ] || fail "an older remote root lost its budget report: $s"
+  pass "the cascade shows each home's last recorded /stow pass, and an unreadable one is unknown, never an exception"
 }
 
 test_no_cascade_without_secondmates_or_from_a_secondmate_home() {
@@ -367,4 +461,5 @@ test_every_registered_home_is_enumerated_exactly_once
 test_transport_routes_by_placement_and_liveness
 test_receipt_facts_are_complete_and_show_before_and_after
 test_a_slow_remote_is_bounded_and_the_rest_still_report
+test_last_stow_date_is_shown_per_home
 test_no_cascade_without_secondmates_or_from_a_secondmate_home

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Enumerate this home's registered secondmates for an internal /stow cascade.
 # Usage: fm-stow-cascade.sh [--help]
+#        fm-stow-cascade.sh --record-pass [<secondmate-id>]
+#        fm-stow-cascade.sh --last-pass
 #
 # The internal /stow skill owns curation judgement; this command owns only the
 # mechanical inputs a cascade needs: which homes exist, what each home's own
@@ -16,6 +18,7 @@
 #   secondmate=<id>
 #   placement=local|remote            (host=<alias> on a remote route)
 #   home=<path>
+#   last_stow=<UTC timestamp>|never|unknown
 #   budget_report=ok|error|timeout    (report lines follow on ok)
 #   transport=agent|direct|deferred|unavailable
 #   reason=<one line>                 (whenever a step did not complete)
@@ -42,21 +45,32 @@
 # A secondmate home never cascades: secondmates do not own secondmates, so this
 # command reports the empty cascade there rather than reaching for a registry.
 #
+# last_stow is when that home last recorded a completed /stow pass, so a home
+# already stowed today is visible before it is asked again. --record-pass
+# stamps this home's state/.stow-last-pass with the current UTC time; with a
+# registered local secondmate id it stamps that home instead, for a pass the
+# primary curated directly. --last-pass prints this home's last_stow line.
+# never means no pass was ever recorded; unknown means the stamp could not be
+# read (including a remote code root that predates it), which is shown but is
+# not a cascade exception.
+#
 # Exit status: 0 every home reported cleanly (or there were none); 3 at least
 # one home reported an exception and every home was still reported; 1 the
 # cascade input itself is unusable; 2 invalid use.
 set -u
 
 usage() {
-  sed -n '2,47{s/^# \{0,1\}//;p;}' "$0"
+  sed -n '2,59{s/^# \{0,1\}//;p;}' "$0"
 }
 
+MODE=cascade
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  "") ;;
+  "") [ "$#" -eq 0 ] || { usage >&2; exit 2; } ;;
+  --record-pass) MODE=record; [ "$#" -le 2 ] || { usage >&2; exit 2; } ;;
+  --last-pass) MODE=show; [ "$#" -eq 1 ] || { usage >&2; exit 2; } ;;
   *) usage >&2; exit 2 ;;
 esac
-[ "$#" -le 1 ] || { usage >&2; exit 2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -83,6 +97,62 @@ esac
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 emit() { printf '%s\n' "$1"; }
+
+LAST_PASS_FILE=.stow-last-pass
+LAST_PASS_SHAPE='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
+last_pass_valid() { # <value>
+  # shellcheck disable=SC2254
+  case "$1" in never|$LAST_PASS_SHAPE) return 0 ;; *) return 1 ;; esac
+}
+last_pass_of() { # <state-dir> -> UTC stamp, never, or unknown
+  local file="$1/$LAST_PASS_FILE" stamp=
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    printf 'never\n'
+    return 0
+  fi
+  if [ -f "$file" ] && [ ! -L "$file" ]; then
+    IFS= read -r stamp < "$file" || true
+  fi
+  if [ "$stamp" != never ] && last_pass_valid "$stamp"; then
+    printf '%s\n' "$stamp"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+record_pass() { # <state-dir>
+  local dir=$1 stamp tmp
+  [ -d "$dir" ] && [ ! -L "$dir" ] || die "state directory is missing: $dir"
+  if [ -L "$dir/$LAST_PASS_FILE" ] || { [ -e "$dir/$LAST_PASS_FILE" ] && [ ! -f "$dir/$LAST_PASS_FILE" ]; }; then
+    die "refusing $dir/$LAST_PASS_FILE: it is not a regular file"
+  fi
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || die "the clock could not be read"
+  tmp=$(mktemp "$dir/$LAST_PASS_FILE.XXXXXX") || die "cannot write under $dir"
+  if ! { printf '%s\n' "$stamp" > "$tmp" && mv -f "$tmp" "$dir/$LAST_PASS_FILE"; }; then
+    rm -f "$tmp"
+    die "cannot record the pass under $dir"
+  fi
+  emit "last_stow=$stamp"
+}
+
+if [ "$MODE" = show ]; then
+  emit "last_stow=$(last_pass_of "$STATE")"
+  exit 0
+fi
+if [ "$MODE" = record ]; then
+  if [ -z "${2:-}" ]; then
+    record_pass "$STATE"
+    exit 0
+  fi
+  secondmate_registry_line_for_id "$REGISTRY" "$2" \
+    || die "no single registered secondmate $2 in $REGISTRY"
+  [ "$SECONDMATE_REGISTRY_REMOTE" -eq 0 ] \
+    || die "secondmate $2 is remote; it records its own pass"
+  validate_secondmate_home "$2" "$SECONDMATE_REGISTRY_HOME" \
+    || die "secondmate $2 home is unusable: $VALIDATION_ERROR"
+  record_pass "$VALIDATED_HOME/state"
+  exit 0
+fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-stow-cascade.XXXXXX") || exit 1
 # shellcheck disable=SC2317,SC2329 # Invoked by the EXIT trap.
@@ -195,11 +265,22 @@ while IFS= read -r line || [ -n "$line" ]; do
     emit 'placement=remote'
     emit "host=$host"
     emit "home=$home"
-    run_step "$SCRIPT_DIR/fm-on.sh" "$id" "$BUDGET_CMD" report || rc=$?
+    last=unknown
+    run_step "$SCRIPT_DIR/fm-on.sh" "$id" fm-stow-cascade.sh --last-pass || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      last=$(sed -n 's/^last_stow=//p' "$STEP_OUT" | head -1)
+      last_pass_valid "$last" || last=unknown
+    fi
+    emit "last_stow=$last"
+    if [ "$rc" -ne 124 ]; then
+      rc=0
+      run_step "$SCRIPT_DIR/fm-on.sh" "$id" "$BUDGET_CMD" report || rc=$?
+    fi
   else
     emit 'placement=local'
     if ! validate_secondmate_home "$id" "$home"; then
       emit "home=$home"
+      emit 'last_stow=unknown'
       emit 'budget_report=error'
       emit 'transport=unavailable'
       emit "reason=$VALIDATION_ERROR"
@@ -208,6 +289,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     fi
     resolved=$VALIDATED_HOME
     emit "home=$resolved"
+    emit "last_stow=$(last_pass_of "$resolved/state")"
     # Every FM_*_OVERRIDE is restated so a caller's own override cannot leak
     # this home's memory files into the accounting of another home.
     run_step env \
@@ -221,7 +303,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   if [ "$rc" -eq 124 ]; then
     emit 'budget_report=timeout'
     emit 'transport=unavailable'
-    emit "reason=this home's own accounting exceeded the ${BOUND}s bound"
+    emit "reason=this home exceeded the ${BOUND}s bound"
     exceptions=$((exceptions + 1))
     continue
   fi
