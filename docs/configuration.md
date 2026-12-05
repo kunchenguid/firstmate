@@ -1456,6 +1456,14 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for the firstmate-specific local test 
 
 Portable shard evidence and coverage rules are in [fm-test-portable-shards.md](fm-test-portable-shards.md); [herdr-backend.md](herdr-backend.md#destructive-lab-safety) owns the real-Herdr lane's isolation boundary, and [runtime-backends.md](verification/runtime-backends.md#herdr) owns active evidence.
 
+### Consumer lint for a changed sourced helper (FM_LINT_CONSUMERS_ONLY)
+
+By default, a local branch lint that finds a changed sourced helper lints the whole canonical set.
+`FM_LINT_CONSUMERS_ONLY=1` narrows that run to the changed files and the scripts that source them, directly or transitively.
+It is an environment variable like the other lint settings, so set it in the environment that runs the lint; for the gate's lint step that is the environment of the `no-mistakes` daemon.
+It trades coverage for time: a consumer that sources a helper without a `# shellcheck source=` directive is left to CI.
+The [`fm-lint.sh` header](../bin/fm-lint.sh) owns the exact selection and fallback rules.
+
 ## Captain Preferences (data/captain.md / data/captain-shared.md)
 
 Domain-local preferences for one captain's fleet live locally in each home's `data/captain.md`; it is gitignored and printed in the session-start context digest after `data/projects.md` and optional `data/secondmates.md`.
