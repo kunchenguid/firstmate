@@ -57,6 +57,8 @@ cp -R "$HOME/.gemini" "$AGY_HOME/.gemini" || fail "could not stage the throwaway
 . "$ROOT/bin/fm-busy-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-timeout-lib.sh"
 
 "$REAL_TMUX" -L "$SOCKET" new-session -d -s "$SESSION" -n control -c "$WORKSPACE" \
   || fail "could not start the isolated tmux server"
@@ -212,7 +214,7 @@ mv "$LAB/cap-settings.json" "$AGY_SETTINGS" \
   || fail "could not stage trust for the rule-cap workspace"
 AGY_MODEL_ARGS=()
 [ -z "${FM_AGY_LIVE_MODEL:-}" ] || AGY_MODEL_ARGS=(--model "$FM_AGY_LIVE_MODEL")
-answer=$(cd "$LAB/cap" && HOME="$AGY_HOME" timeout 240 "$AGY_BIN" -p \
+answer=$(cd "$LAB/cap" && HOME="$AGY_HOME" fm_run_timed 240 "$AGY_BIN" -p \
   "Without running any tool or reading any file, reply with only LAST=<number>, the highest RULE-LINE number visible in your rules." \
   ${AGY_MODEL_ARGS[@]+"${AGY_MODEL_ARGS[@]}"} </dev/null 2>"$LAB/cap-stderr.log") || true
 last=$(printf '%s\n' "$answer" | sed -n 's/.*LAST=0*\([0-9][0-9]*\).*/\1/p' | tail -1)
