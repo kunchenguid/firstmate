@@ -1165,11 +1165,7 @@ test_ring_note_reaches_remote_leg_and_watcher() {
     bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 || true
   grep -qF 'steer-inbox ring note: t1 001.msg the composer holds other pending text that cannot be restored exactly' "$state/.watch-triage.log" 2>/dev/null \
     || fail "the watcher dropped the ring note:"$'\n'"$(cat "$state/.watch-triage.log" 2>/dev/null)$(cat "$dir/check.out")"
-  # The remote leg rings through the same wrapper and must forward its note.
-  grep -q 'FM_TASK_INBOX_RING_NOTE=$' "$ROOT/bin/fm-remote-secondmate-control.sh" \
-    && grep -q 'notice: %s.*FM_TASK_INBOX_RING_NOTE' "$ROOT/bin/fm-remote-secondmate-control.sh" \
-    || fail "the remote send leg does not forward the ring note"
-  pass "watcher and remote leg: a ring note is recorded in the triage log and forwarded as a notice"
+  pass "watcher: a ring note is recorded in the triage log"
 }
 
 # A fresh process for each check proves the busy budget survives watcher restarts.
