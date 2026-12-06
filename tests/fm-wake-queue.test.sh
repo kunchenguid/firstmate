@@ -1881,6 +1881,37 @@ test_new_session_after_unacked_presentation_gets_the_drain_warning() {
   pass "a new session after an unacknowledged presentation gets the drain warning, and its own drain re-presents the rows"
 }
 
+# A resumed conversation can share the session lock of the conversation that
+# saw the WAKE_ACK_REQUIRED line, so its session stamp still matches and the
+# guard reports the rows as awaiting acknowledgement. The notice must still
+# give it a way to see them: a drain re-presents main's claimed rows.
+test_resumed_conversation_with_matching_stamp_can_re_present_the_rows() {
+  local dir state err
+  dir=$(make_case presented-rows-resumed)
+  state="$dir/state"
+  printf 'window=test:fm-x\nkind=ship\n' > "$state/x.meta"
+  printf '%s\n' 424242 > "$state/.lock"
+  printf '%s\n' first-session > "$state/.lock-session"
+  append_wake "$state" check "merge-poll" "check: merge landed" || fail "check append failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$dir/drain.err" \
+    || fail "drain failed: $(cat "$dir/drain.err")"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$dir/drain.err" || fail "drain printed no acknowledgement command"
+
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-resumed.err" || fail "guard failed in the resumed conversation"
+  grep -Fq '1 presented wake row(s) await acknowledgement' "$dir/guard-resumed.err" \
+    || fail "the matching session stamp did not keep the acknowledgement notice"
+  grep -Fq 'bin/fm-wake-drain.sh' "$dir/guard-resumed.err" \
+    || fail "the notice gave a conversation that never saw the rows no way to present them again"
+
+  err="$dir/drain-resumed.err"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain-resumed.out" 2> "$err" \
+    || fail "resumed drain failed: $(cat "$err")"
+  grep -Fq "$(printf '\tcheck\tmerge-poll\t')" "$dir/drain-resumed.out" \
+    || fail "the resumed drain did not present the claimed row again"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$err" || fail "the resumed drain printed no acknowledgement command"
+  pass "a resumed conversation with a matching session stamp is told how to re-present the rows, and its drain does"
+}
+
 # The drain claims rows for main before it prints them and their
 # WAKE_ACK_REQUIRED line. A drain that stops in between leaves a claim for rows
 # main never saw, so the claim alone must keep the drain warning.
@@ -4015,6 +4046,7 @@ test_branch_ack_commits_secondmate_stall_receipts
 test_main_is_never_told_to_drain_rows_only_the_branch_owns
 test_presented_rows_await_acknowledgement_not_a_drain
 test_new_session_after_unacked_presentation_gets_the_drain_warning
+test_resumed_conversation_with_matching_stamp_can_re_present_the_rows
 test_claimed_but_unpresented_rows_still_earn_the_drain_warning
 test_uncountable_queue_still_raises_the_pending_alarm
 test_unconsumable_rows_are_retired_instead_of_wedging_the_queue

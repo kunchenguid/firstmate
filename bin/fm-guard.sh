@@ -306,7 +306,7 @@ if "$queue_pending"; then
   fi
 elif [ "$queue_presented" -gt 0 ]; then
   [ "${FM_GUARD_CALLER:-}" = wake-drain ] \
-    || echo "NOTICE: $queue_presented presented wake row(s) await acknowledgement - finish handling them, then run the WAKE_ACK_REQUIRED command the drain printed." >&2
+    || echo "NOTICE: $queue_presented presented wake row(s) await acknowledgement - finish handling them, then run the WAKE_ACK_REQUIRED command the drain printed; if this conversation did not see them, run bin/fm-wake-drain.sh to present them again." >&2
 elif "$queue_branch_held"; then
   echo "NOTICE: wake rows held by the live supervision branch - it presents and acknowledges them; do not drain them from here." >&2
 fi
