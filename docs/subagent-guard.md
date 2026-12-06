@@ -59,6 +59,13 @@ Three exclusions keep the shape test from producing false positives.
 Both exclusion lists match the whole normalized name, never a substring, so neither can widen by accident: `TaskCreateAgent` and `RemoteTaskCreate` stay denied.
 Folding the two lists together would be the drift risk, because the observe-or-stop rationale is not true of a tool that writes.
 
+One further exemption lets a subagent that is already running return its report.
+A Claude subagent hands its report back through the `SubagentHandback` tool, which only returns text to the caller and creates no work, but whose name carries the `subagent` and `agent` stems.
+The same PreToolUse hook runs for a subagent's own tool calls, and Claude Code adds `agent_id` to the hook payload only when the call comes from inside a subagent (see "Subagent hand-back, 2026-12-06" below).
+So in Claude's stdin transport (`--claude` with no `--tool`), a call whose tool name is exactly `SubagentHandback` and whose payload carries a non-empty string `agent_id` is allowed.
+The same name without `agent_id`, a near-miss name such as `SubagentHandbackX`, CLI `--tool` mode, other harnesses, and `SendMessage` keep the shape verdict.
+This exemption launches nothing: the subagent itself still had to pass the guard, through the escape hatch or another allowance.
+
 The shipped guard fires on every delegation-shaped name that reaches it, including future names that no deny list knows about yet.
 That future-name behavior is the reason the tracked matcher must match all tools and let the script filter.
 
@@ -356,10 +363,31 @@ A Claude deny is honored only when the hook's stdout is empty.
 `tests/fm-subagent-pretool-check.test.sh` asserts stdout is empty on every `--claude` deny and that default mode still emits the Grok object on stdout.
 The live consequence is confirmed by the shipped-guard result above: Claude honored the deny and reported the reason text.
 
+### Subagent hand-back, 2026-12-06
+
+Harness version: `2.1.337 (Claude Code)`.
+The Claude Code hook input schema in that release describes `agent_id` as present only when the hook fires from within a subagent and absent for the main thread.
+A scratch project outside any firstmate home registered one PreToolUse hook, matcher `.*`, that appended each stdin payload to a log, and ran:
+
+```sh
+claude -p --settings "$SCRATCH/settings.json" --permission-mode auto 'Use the Agent tool with subagent_type "web-fetch" to read https://example.com and tell me the page title. Do nothing else.' < /dev/null
+```
+
+The logged payloads, reduced to `tool_name`, `agent_id`, and `agent_type`:
+
+```text
+Agent agent_id=None agent_type=None
+WebFetch agent_id='aec9ce5eb5745e0a8' agent_type=web-fetch
+SubagentHandback agent_id='aec9ce5eb5745e0a8' agent_type=web-fetch
+```
+
+The same run with `--permission-mode bypassPermissions` logged no `SubagentHandback` call, so the hand-back tool appeared only in auto mode in this release.
+Fed the captured `SubagentHandback` payload with `--claude` in a primary-home fixture, the guard before this exemption exited 2 (deny) and the guard with it exited 0.
+
 ## Automated validation
 
 `tests/fm-subagent-pretool-check.test.sh` owns the acceptance matrix and is registered in the `pure-contract-unit` family in `bin/fm-test-run.sh`.
-It covers the tracked Claude settings boundary that forbids a `permissions` key; the match-all Claude hook registration; denial of every work-creating delegation tool by shape; denial of hypothetical future tool names that appear on no list; the observe-or-stop, plan-only, and MCP exclusions; the exactness of the plan-only exclusion against six near-miss names a substring or shorter-stem widening would release; the scout-present and scout-absent message variants; the escape hatch including its fail-closed values; inertness in a linked task worktree and in a non-firstmate repo; in-scope enforcement for a marked secondmate home; both stdin transports; the empty-stdout requirement; fail-open transport behavior; and the preserved `Bash` seatbelts and `Stop` guard.
+It covers the tracked Claude settings boundary that forbids a `permissions` key; the match-all Claude hook registration; denial of every work-creating delegation tool by shape; denial of hypothetical future tool names that appear on no list; the observe-or-stop, plan-only, and MCP exclusions; the Claude-only in-subagent `SubagentHandback` exemption and its missing-`agent_id`, near-miss, `SendMessage`, and other-transport denials; the exactness of the plan-only exclusion against six near-miss names a substring or shorter-stem widening would release; the scout-present and scout-absent message variants; the escape hatch including its fail-closed values; inertness in a linked task worktree and in a non-firstmate repo; in-scope enforcement for a marked secondmate home; both stdin transports; the empty-stdout requirement; fail-open transport behavior; and the preserved `Bash` seatbelts and `Stop` guard.
 
 Run:
 
