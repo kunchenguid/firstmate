@@ -648,6 +648,12 @@ test_no_mistakes_dod_starts_run_without_handoff_done() {
     assert_no_grep '{summary}' "$out" "$variant: DoD must not offer a pre-validation done: handoff"
     assert_no_grep 'Firstmate will then instruct you' "$out" "$variant: DoD must not wait for firstmate to start the run"
   done
+  # A linked issue renders its closing instruction alongside the start-the-run instruction.
+  fm_dod_block no-mistakes dod-start-task '' none '' '' auto 123 > "$TMP_ROOT/dod-nm-start-closes.md"
+  assert_grep 'start the no-mistakes run yourself in that same turn' "$TMP_ROOT/dod-nm-start-closes.md" \
+    "closes: DoD must still tell the worker to start its own run after committing"
+  assert_grep 'This task closes issue #123' "$TMP_ROOT/dod-nm-start-closes.md" \
+    "closes: DoD must still carry the linked-issue instruction"
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   assert_grep 'append `done [at=<epoch>]: PR {url} checks green`' "$TMP_ROOT/dod-nm-start-none.md" \
     "the CI-ready done: naming the PR must remain"
