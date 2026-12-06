@@ -24,9 +24,9 @@
 # local material through bin/fm-remote-inherit-push.sh, the same push script
 # and copy policy a fresh bin/fm-spawn.sh launch uses, in live mode like a local
 # relaunch. A failed or unknown push is reported as a warning carrying the
-# push's exit status, printed after the relaunch's own output, and the relaunch still runs on the host's current copy,
-# because a mate left with no agent is worse than one on stale material; the
-# exit status follows the relaunch alone.
+# push's exit status, printed after the relaunch's own output, and the relaunch
+# still runs on the host's current copy, because a mate left with no agent is
+# worse than one on stale material; the exit status follows the relaunch alone.
 #
 # The push can change files the still-running agent reads, so it follows the
 # write-ahead reread record of bin/fm-secondmate-nudge-lib.sh: the reread is
