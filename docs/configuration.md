@@ -1024,6 +1024,14 @@ This never touches a secondmate home's own pool, a slot leased by another task, 
 
 The optional local, gitignored `config/park-on-review` presence flag opts this home into stopping the idle agent of a ship lane whose PR or merge request only awaits human review.
 `config/auto-land` opts into merge-time cleanup of unparked ship lanes.
+The optional `config/park-release-slot` presence flag, off by default, also returns a parked lane's Treehouse pool slot once its copy is clean at the PR head.
+A review comment, a merge conflict, or a due rebase leases a new copy for the relaunched lane from the same Treehouse pool that `fm-spawn.sh` uses for this home, including a secondmate home's own pool; when the pool has no free copy, the lane stays parked and a later tick retries.
+A tick retries a release that was refused, and releases the slot of a park it settles.
+A tick's release first takes the task's lifecycle lock without waiting and reads the recorded endpoint's agent; it keeps the copy unless the task's `spawn_gen` still equals the one saved at the park and that agent reads stopped, so a worker relaunched by `fm-control.sh` is never cut off, even after it stops; a new park lifts the refusal.
+Only returning the slot is limited to Herdr and Rex workers; a tmux worker keeps its pool slot while parked, because its relaunch cannot move into a new copy.
+With the flag on, a due rebase relaunches any parked lane: a lane that kept its copy relaunches in that copy, and only a lane that returned its slot leases a new one.
+A lane also keeps its copy when it is on another branch than its ship branch, or when its ship branch is not at the parked head.
+A release cut short before the copy is returned is not retried, so that lane keeps its copy until review activity relaunches it or someone cleans it up by hand.
 Either flag also lets `bin/fm-teardown.sh` accept a merged GitLab merge request, including a squash or merge-train merge, as landed work when the merge request's head contains the lane's work; with neither flag, teardown does not read GitLab merge requests.
 Both flags are home-local and not inherited by secondmate homes.
 Parking never stops a worker whose newest declared wait is `paused [wait=job]` (the tag counts before the first colon or at the start of the note), the tag the generated instructions tell a worker to put on a wait for its own background job; a `paused:` line without the tag, and a `done: PR <url>` line, stay parkable.
