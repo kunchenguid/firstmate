@@ -2813,6 +2813,15 @@ case "${1:-} ${2:-}" in
     [ -f "$D/herdr-screen" ] || exit 0
     cat "$D/herdr-screen"
     exit 0 ;;
+  'pane report-agent-session')
+    # Like Herdr, record the reported session id so a later agent get shows it.
+    sid=$(printf '%s\n' "$@" | sed -n '/^--agent-session-id$/{n;p;}')
+    if [ -n "$sid" ] && [ -f "$D/herdr-agent-registration" ]; then
+      jq -c --arg sid "$sid" '.result.agent.agent_session = {kind: "id", value: $sid}' \
+        "$D/herdr-agent-registration" > "$D/herdr-agent-registration.tmp" &&
+        mv "$D/herdr-agent-registration.tmp" "$D/herdr-agent-registration"
+    fi
+    exit 0 ;;
   'agent get')
     if [ -f "$D/herdr-agent-registration" ]; then
       cat "$D/herdr-agent-registration"
@@ -2849,6 +2858,7 @@ case "${1:-} ${2:-}" in
     case "$payload" in
       ". '"*"'") staged=${payload#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || payload=$(cat "$staged") ;;
     esac
+    printf '%s\n' "$payload" >> "$D/sent-text"
     case "$payload" in
       *'encode launch-brief'* | *'Firstmate operational input waiting: read'*)
         printf '%s\n' "$payload" > "$D/launched-command"
@@ -2993,7 +3003,10 @@ test_herdr_relaunch_resumes_only_the_registered_pi_session() {
     }
     dir=$HERDR_CASE_DIR
     rm -f "$dir/fake/herdr-stopped"
-    sed -i 's/^harness=claude$/harness=pi/' "$dir/home/state/resume-$registered.meta"
+    printf '#!/usr/bin/env bash\nprintf "Options: --tui-mode\\n"\n' > "$dir/fakebin/pi"
+    chmod +x "$dir/fakebin/pi"
+    sed -i.bak 's/^harness=claude$/harness=pi/' "$dir/home/state/resume-$registered.meta" &&
+      rm -f "$dir/home/state/resume-$registered.meta.bak"
     # Keep the pane's status authority registered to an existing Pi session,
     # while process-info proves that its previous agent has exited.
     printf '{"result":{"agent":{"agent":"%s","agent_status":"idle","agent_session":{"kind":"path","value":"/tmp/pi-bound-session.jsonl"}}}}\n' \
@@ -3011,6 +3024,210 @@ test_herdr_relaunch_resumes_only_the_registered_pi_session() {
     rc=0
   done
   pass "fm-spawn --relaunch: resumes the bound Pi session only for a Pi registration"
+}
+
+# A Claude relaunch moves the pane's bound session to an id it chose only when
+# its launch carries that id with --session-id. A raw command has no slot for
+# the id, so moving the binding there would leave Herdr naming a session the
+# replacement never starts.
+test_herdr_raw_claude_relaunch_leaves_the_bound_session_alone() {
+  local dir out rc=0 harness log
+  for harness in claude 'claude --verbose'; do
+    herdr_case_or_skip fresh-session fresh-session || {
+      echo "skip - herdr relaunch needs jq (the herdr adapter parses JSON with it)"
+      return 0
+    }
+    dir=$HERDR_CASE_DIR
+    rm -f "$dir/fake/herdr-stopped"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/claude"
+    chmod +x "$dir/fakebin/claude"
+    printf '{"result":{"agent":{"agent":"claude","agent_status":"idle","agent_session":{"kind":"id","value":"31d009bf-1111-4222-8333-444444444444"}}}}\n' \
+      > "$dir/fake/herdr-agent-registration"
+    out=$(run_spawn "$dir" fresh-session --relaunch --harness "$harness") || rc=$?
+    expect_code 0 "$rc" "Herdr Claude relaunch should complete ($harness)"$'\n'"$out"
+    log=$(cat "$dir/fake/herdr-log")
+    if [ "$harness" = claude ]; then
+      assert_contains "$log" "pane report-agent-session %7" \
+        "a generated Claude relaunch should move the pane's bound session"
+    else
+      assert_not_contains "$log" "report-agent-session" \
+        "a raw Claude command cannot take the chosen id, so the bound session must stay"
+      assert_contains "$(cat "$dir/fake/sent-text")" "claude --verbose" \
+        "the raw Claude command was not launched"
+      assert_not_contains "$(cat "$dir/fake/sent-text")" "--session-id" \
+        "a raw Claude command must launch unchanged"
+    fi
+    rc=0
+  done
+  pass "fm-spawn --relaunch: only a generated Claude launch moves Herdr's bound session"
+}
+
+# uuidgen is not a required tool. Without it, a generated Claude relaunch must
+# still get a fresh id from Node, start on it with --session-id, and move the
+# pane's Herdr binding to that same id.
+test_herdr_claude_relaunch_without_uuidgen_still_moves_the_bound_session() {
+  local dir out rc=0 sent log new_id
+  herdr_case_or_skip no-uuidgen no-uuidgen || {
+    echo "skip - herdr relaunch needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  command -v node >/dev/null 2>&1 || { echo "skip - needs node"; return 0; }
+  dir=$HERDR_CASE_DIR
+  rm -f "$dir/fake/herdr-stopped"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/claude"
+  # Shadow the system uuidgen the way a missing command fails: no output, 127.
+  printf '#!/usr/bin/env bash\nexit 127\n' > "$dir/fakebin/uuidgen"
+  chmod +x "$dir/fakebin/claude" "$dir/fakebin/uuidgen"
+  printf '{"result":{"agent":{"agent":"claude","agent_status":"idle","agent_session":{"kind":"id","value":"31d009bf-1111-4222-8333-444444444444"}}}}\n' \
+    > "$dir/fake/herdr-agent-registration"
+  out=$(run_spawn "$dir" no-uuidgen --relaunch --harness claude) || rc=$?
+  expect_code 0 "$rc" "Herdr Claude relaunch without uuidgen should complete"$'\n'"$out"
+  sent=$(cat "$dir/fake/sent-text")
+  new_id=$(printf '%s\n' "$sent" | sed -n "s/.*--session-id '\{0,1\}\([0-9a-f-]\{36\}\).*/\1/p" | head -n 1)
+  [ -n "$new_id" ] || fail "the replacement must start with a --session-id even without uuidgen: $sent"
+  log=$(cat "$dir/fake/herdr-log")
+  assert_contains "$log" "pane report-agent-session %7" \
+    "the pane's bound session must move even without uuidgen"
+  assert_contains "$log" "$new_id" \
+    "Herdr must be bound to the same id the replacement starts on"
+  pass "fm-spawn --relaunch: without uuidgen, Node supplies the id and the Herdr binding still moves"
+}
+
+# A relaunch whose recorded pane is gone re-creates the endpoint in its bound
+# projection workspace and points the presentation journal at the new pane.
+# When the relaunch then aborts before the new task record is published, the
+# abort closes that pane, so the journal must name the recorded endpoint again;
+# otherwise the next reclaim finds a journal that disagrees with the record and
+# falls back to the launcher's workspace while the projection still lives.
+#
+# Canned/stateful fake only - never a real herdr session.
+make_herdr_projection_stub() {  # <case-dir>
+  local fb="$1/fakebin"
+  mkdir -p "$fb"
+  rm -f "$fb/sleep"
+  cat > "$fb/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+D=$FM_FAKE_DIR
+printf '%s\n' "$*" >> "$D/herdr-log"
+if [ -s "$D/lock-path" ] && [ -e "$(cat "$D/lock-path")" ]; then
+  printf '%s\n' "$*" >> "$D/herdr-locked-log"
+fi
+if [ "${1:-}" = status ] && [ "${2:-}" = --json ]; then
+  printf '{"client":{"version":"0.9.0","protocol":22},"server":{"running":true}}\n'
+  exit 0
+fi
+[ "${1:-}" != server ] || exit 0
+case "${1:-} ${2:-}" in
+  'session list')
+    printf '{"sessions":[{"name":"fmlab","running":true,"socket_path":"%s/herdr.sock"}]}\n' "$D"
+    exit 0 ;;
+  'pane get')
+    if [ "${3:-}" = '%9' ] && [ -f "$D/new-pane-alive" ]; then
+      printf '{"result":{"pane":{"pane_id":"%%9","tab_id":"tabnew","workspace_id":"ws1","cwd":"%s","foreground_cwd":"%s"}}}\n' \
+        "$(cat "$D/cwd")" "$(cat "$D/cwd")"
+    else
+      printf '{"error":{"code":"pane_not_found"}}\n'
+    fi
+    exit 0 ;;
+  'agent get') printf '{"error":{"code":"agent_not_found"}}\n'; exit 0 ;;
+  'pane process-info')
+    printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[]}}}\n' "${3:-}"
+    exit 0 ;;
+  'pane run' | 'pane send-text')
+    case "${4:-}" in
+      'cd -- '*) [ ! -f "$D/cd-fails" ] || exit 1 ;;
+    esac
+    exit 0 ;;
+  'pane close')
+    [ "${3:-}" != '%9' ] || rm -f "$D/new-pane-alive"
+    exit 0 ;;
+  'workspace list')
+    printf '{"result":{"workspaces":[{"workspace_id":"wsp","label":"firstmate","focused":true,"active_tab_id":"ptab"},{"workspace_id":"ws1","label":"%s","focused":false,"active_tab_id":"keep"}]}}\n' \
+      "$(cat "$D/projection-label")"
+    exit 0 ;;
+  'tab list')
+    if [ "${4:-}" = wsp ]; then
+      printf '{"result":{"tabs":[{"tab_id":"ptab","focused":true}]}}\n'
+    elif [ -f "$D/new-pane-alive" ]; then
+      printf '{"result":{"tabs":[{"tab_id":"keep","focused":true},{"tab_id":"tabnew","focused":false}]}}\n'
+    else
+      printf '{"result":{"tabs":[{"tab_id":"keep","focused":true}]}}\n'
+    fi
+    exit 0 ;;
+  'tab create')
+    : > "$D/new-pane-alive"
+    printf '{"result":{"tab":{"tab_id":"tabnew"},"root_pane":{"pane_id":"%%9"}}}\n'
+    exit 0 ;;
+  'terminal title') printf '{"result":{"reason":"no_foreground_client"}}\n'; exit 0 ;;
+esac
+exit 0
+SH
+  chmod +x "$fb/herdr"
+}
+
+test_herdr_aborted_projection_rebind_restores_the_journal() {
+  local dir out rc=0 id=rbabort token=abcdefghijklmnopqrstuv label journal
+  command -v jq >/dev/null 2>&1 || {
+    echo "skip - herdr relaunch needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  dir=$(new_case rebind-abort "$id")
+  add_herdr_ship_task "$dir" "$id" fmlab '%gone'
+  make_herdr_projection_stub "$dir"
+  rm -f "$dir/fake/herdr-stopped"
+  mkdir -p "$dir/home/config"
+  printf 'on\n' > "$dir/home/config/herdr-presentation-spaces"
+  label="└ $id · p:$token"
+  printf '%s' "$label" > "$dir/fake/projection-label"
+  journal="$dir/home/state/$id.herdr-presentation"
+  printf 'version=2\ntask_id=%s\nprojection_id=%s\nhome=%s\nsession=fmlab\nworkspace_id=ws1\ntab_id=tab1\npane_id=%%7\nparent_workspace_id=wsp\nparent_label=firstmate\nworkspace_label=%s\ntask_label=fm-%s\n' \
+    "$id" "$token" "$(cd "$dir/home" && pwd -P)" "$label" "$id" > "$journal"
+  : > "$dir/fake/cd-fails"
+  out=$(run_spawn "$dir" "$id" --relaunch --harness claude) || rc=$?
+  [ "$rc" -ne 0 ] || fail "the relaunch should stop when the new endpoint cannot enter the worktree"$'\n'"$out"
+  assert_grep "tab create --workspace ws1" "$dir/fake/herdr-log" \
+    "the relaunch did not re-create the endpoint in its bound projection workspace"$'\n'"$out"
+  assert_grep "pane close %9" "$dir/fake/herdr-log" "the abort did not close the replacement pane"$'\n'"$out"
+  grep -qx 'tab_id=tab1' "$journal" || fail "the journal still names the closed replacement tab: $(cat "$journal")"
+  grep -qx 'pane_id=%7' "$journal" || fail "the journal still names the closed replacement pane: $(cat "$journal")"
+  grep -qx 'herdr_pane_id=%7' "$dir/home/state/$id.meta" || fail "the aborted relaunch changed the task record"
+  pass "fm-spawn --relaunch: an aborted projection rebind points the journal back at the recorded endpoint"
+}
+
+# A projected relaunch places its endpoint under the session presentation
+# lock and then releases it, exactly as a fresh spawn does. Holding it through
+# the launch would make a concurrent spawn in the same session fall back to
+# the flat layout, the very misplacement the projection exists to prevent.
+test_herdr_projection_rebind_releases_the_presentation_lock_before_launch() {
+  local dir out id=rblock token=abcdefghijklmnopqrstuv label journal lock
+  command -v jq >/dev/null 2>&1 || {
+    echo "skip - herdr relaunch needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  dir=$(new_case rebind-lock "$id")
+  add_herdr_ship_task "$dir" "$id" fmlab '%gone'
+  make_herdr_projection_stub "$dir"
+  rm -f "$dir/fake/herdr-stopped"
+  mkdir -p "$dir/home/config"
+  printf 'on\n' > "$dir/home/config/herdr-presentation-spaces"
+  label="└ $id · p:$token"
+  printf '%s' "$label" > "$dir/fake/projection-label"
+  journal="$dir/home/state/$id.herdr-presentation"
+  printf 'version=2\ntask_id=%s\nprojection_id=%s\nhome=%s\nsession=fmlab\nworkspace_id=ws1\ntab_id=tab1\npane_id=%%7\nparent_workspace_id=wsp\nparent_label=firstmate\nworkspace_label=%s\ntask_label=fm-%s\n' \
+    "$id" "$token" "$(cd "$dir/home" && pwd -P)" "$label" "$id" > "$journal"
+  lock=$(PATH="$dir/fakebin:$PATH" FM_FAKE_DIR="$dir/fake" bash -c \
+    '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/backends/herdr.sh"; fm_backend_herdr_presentation_session_lock_path fmlab' _ "$ROOT") ||
+    fail "could not resolve the fmlab presentation lock path"
+  printf '%s' "$lock" > "$dir/fake/lock-path"
+  out=$(run_spawn "$dir" "$id" --relaunch --harness claude) ||
+    fail "the projected relaunch should succeed"$'\n'"$out"
+  assert_grep "tab create --workspace ws1" "$dir/fake/herdr-locked-log" \
+    "the relaunch did not place the endpoint under the presentation lock"$'\n'"$out"
+  assert_grep "pane send-text %9" "$dir/fake/herdr-log" "the relaunch did not launch the agent"$'\n'"$out"
+  ! grep -q "pane send-text %9" "$dir/fake/herdr-locked-log" ||
+    fail "the relaunch still held the presentation lock while launching: $(cat "$dir/fake/herdr-locked-log")"
+  pass "fm-spawn --relaunch: a projection rebind releases the presentation lock before launching"
 }
 
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server() {
@@ -3578,6 +3795,10 @@ test_tmux_refuses_when_the_server_is_gone
 test_reclaim_refuses_an_unreadable_endpoint
 test_herdr_relaunch_refuses_codex_hook_dialogs_without_input
 test_herdr_relaunch_resumes_only_the_registered_pi_session
+test_herdr_raw_claude_relaunch_leaves_the_bound_session_alone
+test_herdr_claude_relaunch_without_uuidgen_still_moves_the_bound_session
+test_herdr_aborted_projection_rebind_restores_the_journal
+test_herdr_projection_rebind_releases_the_presentation_lock_before_launch
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server
 test_herdr_exit_reports_already_stopped_when_the_pane_outlived_its_server
 test_herdr_rebind_stays_in_the_recorded_session
