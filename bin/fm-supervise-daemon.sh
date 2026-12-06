@@ -77,7 +77,14 @@
 #
 # Usage: fm-supervise-daemon.sh
 #          Long-lived background loop. Normally started by the /afk skill, which
-#          sets state/.afk first. Env knobs:
+#          sets state/.afk first.
+#          --emit-alarm <summary> <marker>
+#                                Post one summary through wedge_alarm_notify,
+#                                titled as a primary permission prompt, and
+#                                exit. Does not start the loop. bin/fm-prompt-alert.sh
+#                                is the caller. The marker is only named in the
+#                                no-channel log line; this mode does not write it.
+#          Env knobs:
 #          FM_SUPERVISOR_TARGET     supervisor endpoint target (override; otherwise
 #                                   auto-discovered per backend - $TMUX_PANE
 #                                   under tmux, "<session>:<pane-id>" from
@@ -1047,6 +1054,8 @@ escalate_flush() {  # <state>
 # purpose is to remain visible, so the reachable OS channel fires unless
 # explicitly disabled; sound:off keeps the banner without sound.
 
+WEDGE_ALARM_TITLE="firstmate: away-mode escalations WEDGED"
+
 # Print the configured channel directives, one per line. FM_WEDGE_ALARM_CHANNEL
 # wins (a single directive); else each non-empty, non-comment line of
 # config/wedge-alarm; "auto" follows when only sound:off (or nothing) was set.
@@ -1150,17 +1159,18 @@ wedge_alarm_os_notifier_override() {  # <channel> <summary>
 }
 
 # Post a macOS Notification Center banner. `display notification` is OS-level,
-# independent of any terminal pane or multiplexer status-line. The summary is
-# passed as an argv item (never interpolated into the AppleScript source) so its
-# text can never break the script. sound:off omits the `sound name` clause
-# entirely, because macOS still treats an empty `sound name ""` as a sounding
-# notification. Best-effort: logs and returns 1 on failure.
+# independent of any terminal pane or multiplexer status-line. The summary and
+# title are passed as argv items (never interpolated into the AppleScript
+# source) so their text can never break the script. sound:off omits the
+# `sound name` clause entirely, because macOS still treats an empty
+# `sound name ""` as a sounding notification; otherwise the sound name is
+# also an argv item. Best-effort: logs and returns 1 on failure.
 wedge_alarm_via_osascript() {  # <summary>
   local summary=$1 rc sound=${WEDGE_ALARM_SOUND:-Basso}
-  local script='display notification (item 1 of argv) with title "firstmate: away-mode escalations WEDGED"'
-  local -a args=("$summary")
+  local script='display notification (item 1 of argv) with title (item 2 of argv)'
+  local -a args=("$summary" "$WEDGE_ALARM_TITLE")
   if [ "$sound" != off ]; then
-    script="$script sound name (item 2 of argv)"
+    script="$script sound name (item 3 of argv)"
     args+=("$sound")
   fi
   wedge_alarm_os_notifier_override osascript "$summary"
@@ -1190,7 +1200,7 @@ wedge_alarm_via_herdr() {  # <summary>
   esac
   command -v herdr >/dev/null 2>&1 || {
     log "wedge alarm: herdr not found; cannot post a herdr notification"; return 1; }
-  wedge_alarm_run_bounded herdr herdr notification show "firstmate: away-mode escalations WEDGED" \
+  wedge_alarm_run_bounded herdr herdr notification show "$WEDGE_ALARM_TITLE" \
     --body "$summary" --sound request >/dev/null 2>&1 && return 0
   log "wedge alarm: herdr notification failed"
   return 1
@@ -1216,7 +1226,7 @@ wedge_alarm_via_rex() {  # <summary>
     log "wedge alarm: rex channel needs a Rex supervisor pane (supervisor backend is ${backend:-unset})"; return 1; }
   fm_backend_source rex >/dev/null 2>&1 || {
     log "wedge alarm: the rex adapter could not be loaded"; return 1; }
-  if wedge_alarm_run_bounded rex fm_backend_rex_alert "$target" "firstmate: away-mode escalations WEDGED" "$summary" >/dev/null 2>&1; then
+  if wedge_alarm_run_bounded rex fm_backend_rex_alert "$target" "$WEDGE_ALARM_TITLE" "$summary" >/dev/null 2>&1; then
     WEDGE_ALARM_REX_RAISED=1
     return 0
   fi
@@ -1275,8 +1285,11 @@ wedge_alarm_emit() {  # <channel> <summary>
 # `off` directive disables the alert, regardless of position; an unresolvable
 # `auto` (no OS channel on this platform) logs that the durable marker is the
 # only signal. Every notifier routes through the test-forced recorder seam.
-wedge_alarm_notify() {  # <summary> <marker>
-  local summary=$1 marker=$2 ch WEDGE_ALARM_SOUND=Basso
+# Optional title overrides the default away-mode WEDGED title for this call
+# (e.g. the primary permission-prompt alert) without mutating the global.
+wedge_alarm_notify() {  # <summary> <marker> [title]
+  local summary=$1 marker=$2 ch title=${3:-$WEDGE_ALARM_TITLE} WEDGE_ALARM_SOUND=Basso
+  local WEDGE_ALARM_TITLE=$title
   local -a channels=()
   while IFS= read -r ch; do
     [ -n "$ch" ] || continue
@@ -2332,6 +2345,18 @@ fm_super_main() {
 
 # Run only when executed, not when sourced (tests source the classifiers).
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+  if [ "${1:-}" = --emit-alarm ]; then
+    summary=${2:-}
+    marker=${3:-}
+    [ -n "$summary" ] || { echo "usage: fm-supervise-daemon.sh --emit-alarm <summary> <marker>" >&2; exit 2; }
+    STATE="$(_state_root)"
+    mkdir -p "$STATE"
+    LOG="$STATE/.supervise-daemon.log"
+    FM_SUPERVISOR_BACKEND=$(discover_supervisor_backend) || true
+    FM_SUPERVISOR_TARGET=$(discover_supervisor_target) || true
+    wedge_alarm_notify "$summary" "$marker" "firstmate: primary permission prompt"
+    exit 0
+  fi
   fm_super_main "$@"
 else
   # Library mode: these functions were SOURCED (only tests do this - production
