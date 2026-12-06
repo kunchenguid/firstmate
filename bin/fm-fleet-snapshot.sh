@@ -366,6 +366,7 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
 
 status_event_json() {  # <observed-status-log> [<contract-path>]
   local log=$1 path=${2:-$1} present=0 raw='' verb='' note='' epoch=null age=null
+  local event_arg_dir raw_file verb_file note_file event_rc=0
   if [ -f "$log" ]; then
     present=1
     raw=$(last_nonempty_line "$log" || true)
@@ -376,14 +377,30 @@ status_event_json() {  # <observed-status-log> [<contract-path>]
       age=$((SNAPSHOT_EPOCH - epoch))
     fi
   fi
+  # A raw status line is worker-written and unbounded, so it rides files via
+  # --rawfile: one argv entry is capped at MAX_ARG_STRLEN (128 KiB).
+  event_arg_dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-fleet-event.XXXXXX") || return 1
+  raw_file="$event_arg_dir/raw"
+  verb_file="$event_arg_dir/verb"
+  note_file="$event_arg_dir/note"
+  printf '%s' "$raw" > "$raw_file" || event_rc=1
+  printf '%s' "$verb" > "$verb_file" || event_rc=1
+  printf '%s' "$note" > "$note_file" || event_rc=1
+  if [ "$event_rc" -ne 0 ]; then
+    rm -rf -- "$event_arg_dir"
+    return 1
+  fi
   jq -n \
     --arg path "$path" \
-    --arg raw "$raw" \
-    --arg verb "$verb" \
-    --arg note "$note" \
+    --rawfile raw "$raw_file" \
+    --rawfile verb "$verb_file" \
+    --rawfile note "$note_file" \
     --argjson age "$age" \
     --argjson present "$(bool_json "$present")" \
     '{path:$path,present:$present,kind:"event_history",last_event:{state:$verb,note:$note,raw:$raw,age_seconds:$age}}'
+  event_rc=$?
+  rm -rf -- "$event_arg_dir"
+  return "$event_rc"
 }
 
 first_pr_url_in_file() {  # <file>
@@ -768,8 +785,9 @@ prefetch_task_current_states() {
 task_json_row() {  # <captured-meta> <id>
   local meta=$1 id=$2 original_meta kind harness mode yolo project worktree home projects spawn_gen branch backend target status_log report_path
   local remote_host remote_root current_file endpoint_file observation_line
-  local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
-  local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
+  local pr pr_source event_json current_json endpoint_exists agent_alive meta_json report_json worktree_json home_json
+  local current_state current_source pending_decision blocked_event report_present=0 pr_from_status
+  local event_file
   local open_decisions_tsv open_decisions_json
 
   original_meta="$STATE/$id.meta"
@@ -810,7 +828,10 @@ task_json_row() {  # <captured-meta> <id>
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
   current_json=$(<"$current_file") || return 1
   event_json=$(status_event_json "$status_log" "$STATE/$id.status")
-  last_event_raw=$(printf '%s' "$event_json" | jq -r '.last_event.raw // ""')
+  # The event JSON carries the unbounded raw status line, so it rides a file
+  # via --slurpfile below: one argv entry is capped at MAX_ARG_STRLEN (128 KiB).
+  event_file="$SNAPSHOT_TASK_DIR/$id.event"
+  printf '%s' "$event_json" > "$event_file" || return 1
   read -r current_state current_source < <(
     printf '%s' "$current_json" | jq -r '[.state // "", .source // ""] | @tsv'
   )
@@ -857,7 +878,6 @@ task_json_row() {  # <captured-meta> <id>
   done < "$endpoint_file" || return 1
   [ -f "$report_path" ] && report_present=1 || report_present=0
   meta_json=$(path_present_json "$original_meta" "$meta")
-  status_json=$event_json
   report_json=$(path_present_json "$DATA/$id/report.md" "$report_path")
   if [ -n "$worktree" ]; then worktree_json=$(path_present_json "$worktree"); else worktree_json=$(jq -n '{path:null,present:false}'); fi
   if [ -n "$home" ] && [ -n "$remote_host" ]; then
@@ -889,10 +909,9 @@ task_json_row() {  # <captured-meta> <id>
     --arg pr_head "$(meta_value "$meta" pr_head)" \
     --arg agent_alive "$agent_alive" \
     --arg observed_at "$SNAPSHOT_NOW" \
-    --arg last_event_raw "$last_event_raw" \
-    --argjson current_state "$current_json" \
+    --slurpfile current_state "$current_file" \
     --argjson meta_path "$meta_json" \
-    --argjson status_log "$status_json" \
+    --slurpfile status_log "$event_file" \
     --argjson report "$report_json" \
     --argjson worktree_path "$worktree_json" \
     --argjson home_path "$home_json" \
@@ -914,13 +933,13 @@ task_json_row() {  # <captured-meta> <id>
       remote:(if $remote_host == "" then null else {host:$remote_host,root:$remote_root} end),
       paths:{
         meta:$meta_path,
-        status_log:$status_log,
+        status_log:$status_log[0],
         worktree:$worktree_path,
         home:$home_path,
         report:$report
       },
       secondmate_projects:($projects | if . == "" then [] else split(",") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(. != "")) end),
-      current_state:($current_state + {observed_at:$observed_at,freshness:"fresh"}),
+      current_state:($current_state[0] + {observed_at:$observed_at,freshness:"fresh"}),
       endpoint:{target:($target | if . == "" then null else . end),exists:$endpoint_exists,agent_alive:$agent_alive,
         status:(if $endpoint_exists == false then "absent"
                 elif $agent_alive == "alive" or $agent_alive == "dead" then $agent_alive
@@ -932,7 +951,7 @@ task_json_row() {  # <captured-meta> <id>
         blocked_event:$blocked_event,
         open_decisions:$open_decisions,
         scout_report_present:$report_present,
-        last_event_text:$last_event_raw
+        last_event_text:($status_log[0].last_event.raw // "")
       },
       actions:(
         if $kind == "secondmate" then

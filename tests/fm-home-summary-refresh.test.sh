@@ -720,15 +720,15 @@ seed_fleet_home() {
 }
 
 # Stand in for each task row's composition cost at the one jq call that
-# receives that task's current state: hang it, or hold every row until all of
-# them are being composed at once.
+# receives that task's current state (by value or by file): hang it, or hold
+# every row until all of them are being composed at once.
 COMPOSEBIN="$TMP_ROOT/composebin"
 mkdir -p "$COMPOSEBIN"
 cat > "$COMPOSEBIN/jq" <<'SH'
 #!/usr/bin/env bash
 prev=
 for arg in "$@"; do
-  if [ "$prev" = --argjson ] && [ "$arg" = current_state ]; then
+  if { [ "$prev" = --argjson ] || [ "$prev" = --slurpfile ]; } && [ "$arg" = current_state ]; then
     case "${FM_TEST_COMPOSE_MODE:-}" in
       hang) sleep 30 ;;
       rendezvous)
