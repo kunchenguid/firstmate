@@ -288,9 +288,14 @@ fm_backend_hc_windows_host() {
 # into any parent. fm-spawn types bash into the terminal, so on a Windows host
 # the program is the host's /usr/bin/bash (Git Bash under Git for Windows) as a
 # login shell; elsewhere hc's default shell runs.
+# The terminal is named after the task (hc names: 1-32 of a-z 0-9 - _, unique
+# among live terminals) so `hc ls` shows it. When the named run fails, the
+# duplicate check runs again: a terminal for this task that now exists (the run
+# created it and then failed) is returned, otherwise the run is retried once
+# unnamed, for a name another home's live terminal holds.
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
-  local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path
-  local -a program=()
+  local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path name
+  local -a program=() named=()
   if fm_backend_hc_windows_host; then
     bash_path=$(cygpath -w /usr/bin/bash 2>/dev/null) || bash_path=""
     [ -n "$bash_path" ] || {
@@ -307,12 +312,21 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
     echo "error: hc terminal for $label already exists in session '$session'" >&2
     return 1
   fi
-  out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
-    --cwd "$cwd" \
-    --label "firstmate.task=$label" --label "firstmate.home=$home" \
-    --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" \
-    ${program[@]+"${program[@]}"} 2>&1) \
-    || { echo "error: hc run failed for $label: $out" >&2; return 1; }
+  name=$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | cut -c1-32)
+  [ -z "$name" ] || named=(--name "$name")
+  while :; do
+    out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
+      --cwd "$cwd" ${named[@]+"${named[@]}"} \
+      --label "firstmate.task=$label" --label "firstmate.home=$home" \
+      --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" \
+      ${program[@]+"${program[@]}"} 2>&1) && break
+    [ ${#named[@]} -gt 0 ] || { echo "error: hc run failed for $label: $out" >&2; return 1; }
+    named=()
+    dup=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.task=$label" --label "firstmate.home=$home" 2>/dev/null) \
+      || { echo "error: 'hc ls' failed for session '$session' after hc run failed for $label: $out" >&2; return 1; }
+    dup=$(printf '%s' "$dup" | jq -c 'first(.terminals[]?) // empty' 2>/dev/null)
+    [ -z "$dup" ] || { out=$dup; break; }
+  done
   address=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
   fm_backend_hc_address_valid "$address" || { echo "error: hc run did not return a terminal address for $label (got: $out)" >&2; return 1; }
   printf '%s\n' "$address"
