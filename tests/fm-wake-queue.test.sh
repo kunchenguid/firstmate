@@ -1840,6 +1840,47 @@ test_presented_rows_await_acknowledgement_not_a_drain() {
   pass "presented rows are reported as awaiting acknowledgement, while an unpresented row still earns the drain warning"
 }
 
+# The presented record belongs to the session that saw the WAKE_ACK_REQUIRED
+# line. When main dies after a drain and before the acknowledgement, a new
+# session never saw that command, so its guarded commands must get the ordinary
+# drain warning, and its drain must present the rows again.
+test_new_session_after_unacked_presentation_gets_the_drain_warning() {
+  local dir state err
+  dir=$(make_case presented-rows-new-session)
+  state="$dir/state"
+  printf 'window=test:fm-x\nkind=ship\n' > "$state/x.meta"
+  printf '%s\n' 424242 > "$state/.lock"
+  printf '%s\n' first-session > "$state/.lock-session"
+  append_wake "$state" check "merge-poll" "check: merge landed" || fail "check append failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$dir/drain.err" \
+    || fail "drain failed: $(cat "$dir/drain.err")"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$dir/drain.err" || fail "drain printed no acknowledgement command"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-same.err" || fail "guard failed in the presenting session"
+  grep -Fq '1 presented wake row(s) await acknowledgement' "$dir/guard-same.err" \
+    || fail "the presenting session lost its acknowledgement reminder"
+
+  printf '%s\n' first-session-cleared > "$state/.lock-session"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-cleared.err" || fail "guard failed after a cleared session"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard-cleared.err" \
+    || fail "a cleared session that never saw the acknowledgement command lost the drain warning"
+
+  printf '%s\n' 434343 > "$state/.lock"
+  printf '%s\n' second-session > "$state/.lock-session"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-new.err" || fail "guard failed in the new session"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard-new.err" \
+    || fail "a new session was not told to drain rows it was never shown"
+  ! grep -Fq 'await acknowledgement' "$dir/guard-new.err" \
+    || fail "a new session was told to run an acknowledgement command it never saw"
+
+  err="$dir/drain-new.err"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain-new.out" 2> "$err" || fail "new-session drain failed: $(cat "$err")"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$err" || fail "the new session's drain did not present the rows again"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-new-presented.err" || fail "guard failed after the new drain"
+  grep -Fq '1 presented wake row(s) await acknowledgement' "$dir/guard-new-presented.err" \
+    || fail "rows presented to the new session were not reported as awaiting its acknowledgement"
+  pass "a new session after an unacknowledged presentation gets the drain warning, and its own drain re-presents the rows"
+}
+
 # The drain claims rows for main before it prints them and their
 # WAKE_ACK_REQUIRED line. A drain that stops in between leaves a claim for rows
 # main never saw, so the claim alone must keep the drain warning.
@@ -3973,6 +4014,7 @@ test_main_drain_excludes_rows_already_granted_to_branch
 test_branch_ack_commits_secondmate_stall_receipts
 test_main_is_never_told_to_drain_rows_only_the_branch_owns
 test_presented_rows_await_acknowledgement_not_a_drain
+test_new_session_after_unacked_presentation_gets_the_drain_warning
 test_claimed_but_unpresented_rows_still_earn_the_drain_warning
 test_uncountable_queue_still_raises_the_pending_alarm
 test_unconsumable_rows_are_retired_instead_of_wedging_the_queue

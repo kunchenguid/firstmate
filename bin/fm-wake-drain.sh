@@ -10,7 +10,7 @@
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
 # Every scratch file this script mints (.main-eligible-rows.tmp.*,
-# .main-presented-rows.tmp.*,
+# .main-presented-rows.tmp.*, .main-presented-session.tmp.*,
 # .wake-rows.consume.*, .wake-queue.retire.*, .wake-queue.ack.*,
 # .wake-queue.actor-view.*) is created and removed under the queue lock, so one
 # found while taking that lock was left by a drain that died mid-write; each
@@ -82,6 +82,9 @@ MAIN_ROWS_FILE="$STATE/.main-eligible-rows"
 # The rows main was actually shown with their WAKE_ACK_REQUIRED line. The claim
 # above is written before presentation, so only this record proves main saw them.
 MAIN_PRESENTED_FILE="$STATE/.main-presented-rows"
+# The session those rows were shown to; fm_wake_main_presented_count ignores the
+# record once the session lock names another session.
+MAIN_PRESENTED_SESSION_FILE="$STATE/.main-presented-session"
 
 rows_file_valid() { fm_wake_grant_rows_valid "$1"; }
 
@@ -89,6 +92,7 @@ rows_file_valid() { fm_wake_grant_rows_valid "$1"; }
 rotate_scratch_locked() {
   local scratch
   for scratch in "$STATE"/.main-eligible-rows.tmp.* "$STATE"/.main-presented-rows.tmp.* \
+    "$STATE"/.main-presented-session.tmp.* \
     "$STATE"/.wake-rows.consume.* \
     "$STATE"/.wake-queue.retire.* "$STATE"/.wake-queue.ack.* "$STATE"/.wake-queue.actor-view.*; do
     [ -e "$scratch" ] || [ -L "$scratch" ] || continue
@@ -189,9 +193,15 @@ claim_main_rows_locked() {
 }
 
 # record_main_presented_rows_locked: after main's WAKE_ACK_REQUIRED line is
-# printed, record the claimed rows as presented. Until then a claim proves
-# nothing, so the guard keeps its drain warning for rows main never saw.
+# printed, record the claimed rows as presented to the current session. Until
+# then a claim proves nothing, so the guard keeps its drain warning for rows
+# main never saw. The session stamp is written first, so a record never pairs
+# these rows with an earlier session's stamp.
 record_main_presented_rows_locked() {
+  DRAIN_TMP=$(mktemp "$STATE/.main-presented-session.tmp.XXXXXX") || return 1
+  fm_wake_main_session_stamp > "$DRAIN_TMP" || return 1
+  chmod 0600 "$DRAIN_TMP" || return 1
+  _fm_atomic_replace "$DRAIN_TMP" "$MAIN_PRESENTED_SESSION_FILE" || return 1
   DRAIN_TMP=$(mktemp "$STATE/.main-presented-rows.tmp.XXXXXX") || return 1
   cat -- "$MAIN_ROWS_FILE" > "$DRAIN_TMP" || return 1
   write_rows_file_locked "$MAIN_PRESENTED_FILE" "$DRAIN_TMP" || return 1
