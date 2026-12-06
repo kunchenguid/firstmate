@@ -597,11 +597,14 @@ observe() { # canonical GitHub URL -> normalized JSON
                 and ((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) or (.user.login | IN($bots[]))
                   or (bot_inline and open_thread)))
               | (.created_at // .submitted_at // "") as $at | . as $e
-              | {token:((._signal + ":") + (.id|tostring) + ":"
-                   + (if bot_inline then ":" else (.updated_at // .submitted_at // "") + ":" + (.state // "") end)),
+              | ((.updated_at // .submitted_at // "") + ":" + (.state // "")) as $edit
+              | {token:((._signal + ":") + (.id|tostring) + ":" + (if bot_inline then ":" else $edit end)),
                  type:._signal,source:.html_url,head:.commit_id,
                  author:.user.login,body:(.body // "" | .[:500])}
                  + (if (.user.login | IN($bots[])) or bot_inline then {review_bot:true} else {} end)
+                 # Kept in seen beside the id-only token, so removing the any-bot
+                 # flag does not raise an already seen bot comment again.
+                 + (if bot_inline then {edit_token:("review-comment:" + (.id|tostring) + ":" + $edit)} else {} end)
                  + (if $track then {at:$at,
                    unanswered:(if ._signal == "review-comment" then $e | open_thread
                      elif ._signal == "review" and .state == "CHANGES_REQUESTED" and (.body // "") != "" then
@@ -907,8 +910,8 @@ poll() {
              else [] end) as $pr_due_events
           | $old + {checked_at:$now,error:null,
             observation:($o + {pushed_at:$pushed_at, absent_checks:((($old.observation.absent_checks // []) + [($old.observation.checks // [])[] | .name]) - [$o.checks[].name] | unique)}),
-            seen:((($old.seen // []) + ($events | map(.token))) | unique),
-            pending:((($old.pending // []) + $arrived
+            seen:((($old.seen // []) + ($events | map(.token, (.edit_token // empty)))) | unique),
+            pending:((($old.pending // []) + ($arrived | map(del(.edit_token)))
                 | map(select(
                     if .type != "unanswered" then true
                     elif .source == $old.url then
