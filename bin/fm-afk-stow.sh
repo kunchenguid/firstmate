@@ -46,9 +46,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
-HOME_DIR=$(dirname "$STATE")
-DATA="${FM_DATA_OVERRIDE:-$HOME_DIR/data}"
-CONFIG="${FM_CONFIG_OVERRIDE:-$HOME_DIR/config}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 FM_WAKE_QUEUE="${FM_WAKE_QUEUE:-$STATE/.wake-queue}"
 
 # shellcheck source=bin/fm-afk-contract.sh
@@ -90,7 +89,7 @@ check_due() {
     [ ! -s "$FM_WAKE_QUEUE" ] || not_due "the wake queue holds a row" || return 1
   fi
   fm_backlog_backend_manual "$CONFIG" && { not_due "the backlog is manual, so queued work cannot be read"; return 1; }
-  ready=$(FM_HOME="$HOME_DIR" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-tasks-axi.sh" ready 2>/dev/null) \
+  ready=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-tasks-axi.sh" ready 2>/dev/null) \
     || not_due "the backlog could not be read" || return 1
   printf '%s\n' "$ready" | grep -q '^ready: 0 ' || not_due "queued work is dispatchable" || return 1
 }

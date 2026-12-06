@@ -2110,12 +2110,14 @@ printf 'signal: fixture.status\n'
 printf 'supervision-host: branch-outcome: fixture\n'
 SH
         ;;
-      outcome-ended-fleet|boundary-ended-fleet)
+      outcome-ended-fleet|boundary-ended-fleet|stow-ended-fleet)
         cat <<'SH'
 printf 'pending:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
 rm -f "$FM_HOME/state/task.meta"
 SH
-        if [ "$kind" = outcome-ended-fleet ]; then
+        if [ "$kind" = stow-ended-fleet ]; then
+          printf "printf 'supervision-host: away-stow: fixture\\\\n'\\n"
+        elif [ "$kind" = outcome-ended-fleet ]; then
           printf "printf 'supervision-host: branch-outcome: fixture\\\\n'\\n"
         else
           printf "printf 'supervision-host: cycle boundary - fixture\\\\n'\\n"
@@ -2315,6 +2317,21 @@ test_host_branch_outcome_rewakes_after_the_need_vanished() {
   pass "auto-arm: a branch-outcome hand-back rewakes main after its turn ended the need, and nothing else does"
 }
 
+# The window's stow claim is spent by the host, so the away-stow hand-off must
+# still reach main after the last worker ended the supervision need.
+test_host_away_stow_rewakes_after_the_need_vanished() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/host-away-stow-ended-fleet")
+  rm -f "$dir/config/supervision-host-off"
+  : > "$dir/state/task.meta"
+  write_host_fixture "$dir" stow-ended-fleet
+  out=$(run_autoarm "$dir" '{"session_id":"sess-autoarm","stop_hook_active":false}' 2>/dev/null); status=$?
+  assert_absent "$dir/state/task.meta" "fixture: the host left the task in flight"
+  expect_code 2 "$status" "an away-stow hand-off must rewake main after the need vanished"
+  assert_contains "$out" "supervision-host: away-stow: fixture" "the rewake must carry the hand-off"
+  pass "auto-arm: an away-stow hand-off rewakes main after its turn ended the need"
+}
+
 # Main already drained and acknowledged the wake, so the rewake is refused on a
 # marker that is no longer downtime: that refusal stays silent and opens no
 # failure episode.
@@ -2501,6 +2518,7 @@ test_plain_arm_banner_keeps_its_wake_line_cap
 test_host_handback_carries_every_host_line
 test_host_stand_down_is_silent
 test_host_branch_outcome_rewakes_after_the_need_vanished
+test_host_away_stow_rewakes_after_the_need_vanished
 test_host_benign_rewake_refusal_opens_no_failure_episode
 test_host_lost_handback_notifies_once_per_episode
 test_host_lost_announced_handback_notifies_once_per_episode
