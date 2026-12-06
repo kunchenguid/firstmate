@@ -2302,6 +2302,7 @@ This section is the single owner of the canonical schema and its per-field seman
 | Profile `model` and `effort`; rule `why` | Optional. |
 | Top-level `preferred_provider` | Optional provider-family preference, applied after eligibility checks under `quota-array-dispatch`. |
 | Top-level `shared_quota` | Optional; see "Shared-quota opt-out" below. |
+| Top-level and profile `credit_floor_usd` | Optional; see "Credit-pool floor" below. |
 
 **Preferred provider**
 
@@ -2320,6 +2321,19 @@ With it set, typed dispatch resolution makes no `quota-axi` call, applies no quo
 Firstmate's own `quota-array-dispatch` intake honors the same declaration.
 Without the setting, or with `"shared_quota": false`, behavior is unchanged.
 The declared value must be a boolean; anything else is an actionable configuration error reported like any other malformed rule.
+
+**Credit-pool floor**
+
+A profile with no `floor` or `quota_scope` can use a credit pool when its matched account row has no effective quota rows, has only credit windows or no windows, and reports a dollar balance.
+For Venice, add the available `credits.venice` amounts in `usd`, `diem`, `bundledUsd`, and `earnedUsd`.
+For other providers, sum the USD entries in `credits.balances`, or use the top-level USD wallet in `credits.remaining` when no USD entries are present; the resolver reports these in dollars only, and shows a credit count only for Venice.
+Use each balance once.
+Set `credit_floor_usd` on a profile to opt it into credit-pool ranking, or at the top level to enable it for all applicable profiles.
+The value is a nonnegative number in dollars, and a profile's value overrides the top-level value.
+For example, `"credit_floor_usd": 0` allows a positive balance to rank.
+When neither value is set, the credit-only profile stays eligible and unranked regardless of its balance.
+A balance at or below a configured floor makes the profile ineligible.
+The [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority) owns how eligible credit pools rank.
 
 **Fields applied only by typed resolution**
 
@@ -2472,7 +2486,7 @@ After the answer, code applies all remaining checks and ranking:
 - Each candidate's `provider`, `quota_scope`, and `floor`.
 - Every applicable account-wide and model/product row from one `quota-axi --json` snapshot.
 - The optional `preferred_provider` restriction under the [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority).
-- The numeric `spendPriority` argmax within that candidate pool, using each candidate's limiting row.
+- Within that family restriction, the highest positive numeric `spendPriority` using each candidate's limiting row; with none positive, the first eligible credit pool in declared order; otherwise the highest numeric `spendPriority`.
 - With the home's `shared_quota: true` declaration ("Crew dispatch profiles"), the quota snapshot, floors, runway gates, and `spendPriority` argmax are skipped entirely; resolution is the matched rule's declared profile order (`preferred_provider` still narrows the pool; declared order then picks within it).
 
 The resolver prints its preferred-family decision while retaining evidence for every candidate.

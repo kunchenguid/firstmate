@@ -59,7 +59,7 @@ Start each intake by running `quota-axi` once with no `--json`, and reuse that T
 Post-consolidation quota-axi (the floor owned by `bin/fm-quota-axi-lib.sh`) puts `spendPriority` in the default `quota[]` block beside `effectivePercentRemaining`, `runway`, `confidence`, `limitedBy`, and `resetsAt`.
 Sparse `exhaustion[]` carries finite-runway seconds only for `projected_exhaustion` and `exhausted_now`.
 Sparse `attention[]` names auth, stale, and unmeasurable facts.
-`spendPriority` is THE quota-perspective ranker.
+`spendPriority` ranks subscription windows.
 It already computes the economics that older instructions reconstructed by hand from headroom, pace, reserve, and window-id lists; do not recompute those.
 Do not read `--json` on the normal path, and do not reach for `--full` to rebuild that economics.
 
@@ -140,7 +140,11 @@ When no matched profile belongs to the preferred family, preserve the rule's can
 With the field absent, keep the existing candidate set unchanged.
 Print the preferred-family decision, including the reason for any fallback.
 
-Within the resulting candidate set, pick the highest known `spendPriority`.
+When the profile or home sets `credit_floor_usd`, apply the [credit-pool floor](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson) during eligibility, before narrowing to the preferred provider.
+Within the resulting candidate set, pick the highest known positive `spendPriority` first, because that subscription allowance would otherwise reach reset unused.
+A credit-only profile with neither setting stays eligible and unranked regardless of balance.
+When no candidate has positive `spendPriority`, choose the first opted-in eligible credit pool in declared order.
+Otherwise, pick the highest known `spendPriority`.
 A higher known scalar is better: positive means paid allowance is on track to reach reset unused, `0` is exact utilization, and negative means overdrawn against the reset clock.
 Rank only from comparable known scalars.
 Never treat absent, `unknown`, or unmeasurable `spendPriority` as zero or as healthy; `0` means exact utilization, a different claim from unknown.
