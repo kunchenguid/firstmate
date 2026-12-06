@@ -26,6 +26,7 @@ Herdr provides the terminal session while Treehouse continues to provide task wo
 | What task metadata records for a Herdr endpoint | [Endpoint metadata](#endpoint-metadata) |
 | How text and keys reach a worker and how delivery is confirmed | [Current transport behavior](#current-transport-behavior) and [Composer and injection safety](#composer-and-injection-safety) |
 | What happens after a Herdr server restart and how liveness is judged | [Restart and liveness behavior](#restart-and-liveness-behavior) |
+| Restore a Claude primary and monitoring after Linux boots | [Opt-in primary startup after boot](#opt-in-primary-startup-after-boot) |
 | Keeping Firstmate from starting a server a service manager owns | [Externally managed servers](#externally-managed-servers) |
 | How blocked transitions arrive and what happens without protocol 16 | [Push events and polling fallback](#push-events-and-polling-fallback) |
 | Where the away daemon runs and how it stops | [Away-mode supervisor support](#away-mode-supervisor-support) |
@@ -749,7 +750,7 @@ A missed native transition falls through to the composer verdict rather than rep
 
 `pane read --lines N` can return empty output when N is below the viewport height.
 The capture owner requests at least 200 lines from Herdr and trims locally to the caller's bound.
-This generous floor is required for the small bounded reads that remain: peek and watch tails, the rendered busy-footer read, and the shared steering-inbox pending-line read.
+This generous floor is required for the small bounded reads that remain: peek and watch tails, the rendered busy-footer read, and the shared steering-inbox pending-line and busy-check reads.
 The adapter's own composer reads are exempt because they read the visible viewport instead, which takes no line count (see [Claude composer proof](#claude-composer-proof)).
 
 ### Native idle state
@@ -803,6 +804,27 @@ Claude Code itself then removes it from the submitted prompt, so a Claude Code p
 No Herdr-specific copy of that protocol exists.
 
 ## Restart and liveness behavior
+
+### Opt-in primary startup after boot
+
+A Linux home can opt in to starting its Claude Code primary in a named Herdr session after boot.
+The home must pass the shared [primary scope check](turnend-guard.md#primary-scope) and explicitly select `herdr` in `config/backend`.
+Use the same user account that runs the home interactively, with Claude Code signed in, the project's native hooks enabled, and `claude`, `herdr`, `jq`, and `flock` available to the service.
+
+Install a private executable copy of the launcher in the home and configure a user oneshot service to call that copy with the absolute Firstmate home and the Herdr session name.
+The [launcher header](../bin/fm-primary-boot.sh) gives the install path, arguments, and service settings.
+For unattended startup, enable the service for boot and ensure the user service manager starts without an interactive login.
+
+The launcher stands down successfully when the home's session lock names a live harness or another boot activation is already running, and refuses an unclassifiable lock.
+It follows the [server ownership rules below](#externally-managed-servers) and records the boot's attempt before creating a fresh `firstmate-boot` workspace.
+That record blocks another launch in the same boot, including after an ambiguous workspace response.
+The launcher leaves existing panes and workspaces in place.
+
+Claude acquires the home lock through the normal [SessionStart hook](sessionstart-nudge.md#claude) and uses the startup digest to reconcile recorded work.
+The normal [Stop hook](watcher-continuity.md#claude-stop-hook) arms monitoring, including registered checks.
+A new launch reports `ready` only after it observes a live primary and a watcher that passes the [strict health check](turnend-guard.md#strict-watcher-check-at-the-turn-boundary).
+If readiness times out, inspect the service output, the `attempt` record beside the installed launcher, and the primary pane before authorizing another attempt.
+The focused [boot regression](../tests/fm-primary-boot.test.sh) exercises the launcher with a stubbed Herdr boundary, including duplicate-activation protection and watcher handoff during readiness.
 
 ### Externally managed servers
 
@@ -912,6 +934,8 @@ The Herdr adapter subscribes before reconciling current levels, buffers edges du
 
 The watcher maps the pane back to the task and skips these:
 
+- With `config/orphan-terminal-alarms` set, leftover endpoints that no surviving task record owns, such as a retired task's window.
+  The edge is only logged, because there is no worker to recover; see [configuration](configuration.md#orphan-terminal-alarms-configorphan-terminal-alarms).
 - Secondmate endpoints.
 - Declared `paused:` waits, because the worker's declared wait already accounts for its quiet.
   It is left to the watcher's own bounded pause cadence.

@@ -1568,12 +1568,13 @@ test_overdue_open_decision_without_marker_is_not_repeated() {
 }
 
 test_housekeeping_overdue_queue_failure_resume_discards() {
-  local event wake_route dir state fakebin task win pane statusf original_enqueue original_append undated
+  local event route dir state fakebin task win pane statusf original_enqueue original_append undated
   original_enqueue=$(declare -f escalate_add)
   for event in working paused; do
-    for wake_route in housekeeping signal stale; do
+    for route in housekeeping signal stale; do
+      # shellcheck disable=SC2031 # route is only read after the subshell; the loop sets it in this shell.
       (
-        dir=$(make_supercase "overdue-resume-$event-$wake_route")
+        dir=$(make_supercase "overdue-resume-$event-$route")
         arm_pause_ceiling "$dir"
         state="$dir/state"; fakebin="$dir/fakebin"
         task=overdue-resume; win="sess:fm-$task"; pane="$dir/pane.txt"; statusf="$state/$task.status"
@@ -1590,34 +1591,34 @@ test_housekeeping_overdue_queue_failure_resume_discards() {
         fixture() { PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
           FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_PAUSE_UNDATED_MAX_SECS=$undated FM_ESCALATE_BATCH_SECS=999999 "$@"; }
         original_append=$(declare -f fm_wake_status_append_self_announced)
-        # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
+        # shellcheck disable=SC2329 # Invoked indirectly by the sourced daemon code under test.
         escalate_add() { return 1; }
         fixture housekeeping "$state"
         [ -e "$state/.paused-overdue-$task" ] || fail "failed queue lost the overdue marker"
         undated=86400
         printf '%s: worker changed wait\n' "$event" >> "$statusf"
         eval "$original_enqueue"
-        # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
+        # shellcheck disable=SC2329 # Invoked indirectly by the sourced daemon code under test.
         fm_wake_status_append_self_announced() { return 2; }
-        case "$wake_route" in
+        case "$route" in
           housekeeping) fixture housekeeping "$state" ;;
           signal) fixture handle_wake "signal: $statusf" "$state" ;;
           stale) fixture handle_wake "stale: $win" "$state" ;;
         esac
-        [ -e "$state/.paused-overdue-$task" ] || fail "failed resolution lost the overdue marker ($event/$wake_route)"
+        [ -e "$state/.paused-overdue-$task" ] || fail "failed resolution lost the overdue marker ($event/$route)"
         : > "$state/.subsuper-escalations"
         eval "$original_append"
-        case "$wake_route" in
+        case "$route" in
           housekeeping) fixture housekeeping "$state" ;;
           signal) fixture handle_wake "signal: $statusf" "$state"; fixture housekeeping "$state" ;;
           stale) fixture handle_wake "stale: $win" "$state"; fixture housekeeping "$state" ;;
         esac
-        [ ! -s "$state/.subsuper-escalations" ] || fail "resumed worker queued an obsolete alert ($event/$wake_route)"
+        [ ! -s "$state/.subsuper-escalations" ] || fail "resumed worker queued an obsolete alert ($event/$route)"
         [ ! -e "$state/.paused-overdue-$task" ] || fail "resume retained the overdue marker"
         FM_HOME="$dir" status_open_decisions "$statusf" | grep -F "paused-overdue-$task" >/dev/null \
-          && fail "resume left the overdue decision open ($event/$wake_route)"
+          && fail "resume left the overdue decision open ($event/$route)"
         grep -Fq "resolved [key=paused-overdue-$task]" "$statusf" || fail "resume did not record resolution"
-      ) || fail "pending resume reconciliation failed ($event/$wake_route)"
+      ) || fail "pending resume reconciliation failed ($event/$route)"
     done
   done
   pass "failed enqueue followed by a worker event closes without an obsolete alert, retaining failed resolutions"
@@ -3171,6 +3172,65 @@ test_wedge_alarm_direct_notifiers_honor_discard_seam() {
   pass "direct notifier helpers honor the discard seam, including command:"
 }
 
+test_wedge_alarm_banner_sound_preference() {
+  local dir cfgdir mode
+  dir=$(make_wedge_case wedge-banner-sound)
+  cfgdir="$dir/config"
+  mkdir -p "$cfgdir"
+  cat > "$dir/fakebin/osascript" <<'SH'
+#!/usr/bin/env bash
+printf '<%s>\n' "$@" >> "$FM_WEDGE_ALARM_REAL_LOG"
+SH
+  for mode in default off; do
+    rm -f "$cfgdir/wedge-alarm"
+    [ "$mode" = default ] || printf '  sound:%s  \n' "$mode" > "$cfgdir/wedge-alarm"
+    : > "$dir/real.log"
+    PATH="$dir/fakebin:$PATH" FM_CONFIG_OVERRIDE="$cfgdir" FM_WEDGE_ALARM_CHANNEL='' \
+      FM_WEDGE_ALARM_EXEC='' FM_WEDGE_ALARM_REAL_LOG="$dir/real.log" \
+      wedge_alarm_notify 'same summary "quoted"' '/s/.marker'
+    assert_grep 'same summary "quoted"' "$dir/real.log" "sound preference preserves summary"
+    assert_grep 'firstmate: away-mode escalations WEDGED' "$dir/real.log" "sound preference preserves title"
+    if [ "$mode" = off ]; then
+      # macOS treats an empty `sound name ""` as sounding, so silence means no clause.
+      grep -q 'sound name' "$dir/real.log" && fail "silent wedge banner passed a sound name clause"
+      grep -qx '<>' "$dir/real.log" && fail "silent wedge banner passed an empty sound argument"
+      grep -q Basso "$dir/real.log" && fail "silent wedge banner requested Basso"
+    else
+      assert_grep 'sound name (item 2 of argv)' "$dir/real.log" "default banner keeps its sound clause"
+      grep -qx '<Basso>' "$dir/real.log" || fail "default wedge banner lost Basso"
+    fi
+  done
+  pass "wedge banners support silent delivery and preserve default Basso"
+}
+
+test_wedge_alarm_env_sound_off_keeps_banner() {
+  local dir mode
+  dir=$(make_wedge_case wedge-env-sound)
+  cat > "$dir/fakebin/osascript" <<'SH'
+#!/usr/bin/env bash
+printf 'call\n' >> "$FM_WEDGE_ALARM_REAL_LOG"
+printf '<%s>\n' "$@" >> "$FM_WEDGE_ALARM_REAL_LOG"
+SH
+  # No config file: only the environment override decides the channels.
+  for mode in sound:off ''; do
+    : > "$dir/real.log"
+    PATH="$dir/fakebin:$PATH" FM_CONFIG_OVERRIDE="$dir/no-config" FM_WEDGE_ALARM_CHANNEL="$mode" \
+      FM_WEDGE_ALARM_EXEC='' FM_WEDGE_ALARM_REAL_LOG="$dir/real.log" \
+      wedge_alarm_notify 'env summary' '/s/.marker'
+    [ "$(grep -cx call "$dir/real.log")" = 1 ] \
+      || fail "FM_WEDGE_ALARM_CHANNEL='$mode' did not post exactly one banner: $(cat "$dir/real.log")"
+    assert_grep 'env summary' "$dir/real.log" "env override banner keeps its summary"
+    if [ "$mode" = sound:off ]; then
+      grep -q 'sound name' "$dir/real.log" && fail "env sound:off banner passed a sound name clause"
+      grep -q Basso "$dir/real.log" && fail "env sound:off banner requested Basso"
+    else
+      assert_grep 'sound name (item 2 of argv)' "$dir/real.log" "empty env override keeps the default sound clause"
+      grep -qx '<Basso>' "$dir/real.log" || fail "empty env override lost the default Basso banner"
+    fi
+  done
+  pass "FM_WEDGE_ALARM_CHANNEL=sound:off keeps the banner silent; empty override falls back to auto"
+}
+
 test_wedge_alarm_osascript_channel_selected() {
   local dir log
   dir=$(make_wedge_case wedge-osascript); log="$dir/alert.log"
@@ -4002,6 +4062,8 @@ test_wedge_alarm_library_mode_defaults_to_discard
 test_wake_helpers_replace_inherited_notifier_override
 test_wedge_alarm_discard_seam_fires_nothing
 test_wedge_alarm_direct_notifiers_honor_discard_seam
+test_wedge_alarm_banner_sound_preference
+test_wedge_alarm_env_sound_off_keeps_banner
 test_wedge_alarm_osascript_channel_selected
 test_wedge_alarm_herdr_channel_selected
 test_wedge_alarm_rex_channel_selected

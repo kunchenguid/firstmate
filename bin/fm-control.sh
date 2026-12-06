@@ -452,7 +452,11 @@ require_state_verified_backend() {  # <verb>
 # answer. Name it and stop. Do not type Escape or an option: both dismiss
 # or choose.
 refuse_blocking_prompt() {  # <dialog-name>
-  die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it."
+  case "$1" in
+    'Codex hook review picker'|'Codex hook browser')
+      die "task $ID is blocked on a prompt: $1. Refusing further input. Resolve the dialog in Codex, then retry '$VERB'." ;;
+    *) die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it." ;;
+  esac
 }
 
 # rendered_matches <ere>: whether any row of the visible viewport matches.
