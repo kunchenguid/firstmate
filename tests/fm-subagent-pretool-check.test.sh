@@ -245,6 +245,46 @@ test_stdin_transports_and_output_shapes() {
   pass "both stdin transports classify correctly and Claude's deny keeps stdout empty"
 }
 
+run_claude_stdin() {
+  local payload=$1 rc=0
+  shift
+  : > "$OUT"; : > "$ERR"
+  printf '%s' "$payload" \
+    | env FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" \
+      "$CHECK" "$@" > "$OUT" 2> "$ERR" || rc=$?
+  return "$rc"
+}
+
+test_subagent_handback_is_allowed_only_inside_a_claude_subagent() {
+  local payload rc=0
+  run_claude_stdin '{"tool_name":"SubagentHandback","agent_id":"a1b2","agent_type":"web-fetch","tool_input":{"report":"page text"}}' --claude || rc=$?
+  [ "$rc" -eq 0 ] || fail "Claude SubagentHandback from inside a subagent must allow, got exit $rc: $(cat "$ERR")"
+  [ ! -s "$OUT" ] && [ ! -s "$ERR" ] || fail "SubagentHandback allow wrote output"
+
+  for payload in \
+    '{"tool_name":"SubagentHandback","tool_input":{"report":"x"}}' \
+    '{"tool_name":"SubagentHandback","agent_id":"","tool_input":{"report":"x"}}' \
+    '{"tool_name":"SubagentHandback","agent_id":42,"tool_input":{"report":"x"}}' \
+    '{"tool_name":"SubagentHandbackX","agent_id":"a1b2","tool_input":{}}' \
+    '{"tool_name":"subagenthandback","agent_id":"a1b2","tool_input":{}}' \
+    '{"tool_name":"SendMessage","agent_id":"a1b2","tool_input":{"to":"main"}}' \
+    '{"tool_name":"SendMessage","tool_input":{"to":"a1b2"}}' \
+    '{"tool_name":"Agent","agent_id":"a1b2","tool_input":{"subagent_type":"general-purpose"}}'; do
+    rc=0
+    run_claude_stdin "$payload" --claude || rc=$?
+    [ "$rc" -eq 2 ] || fail "Claude payload must still deny, got exit $rc: $payload"
+    [ ! -s "$OUT" ] || fail "Claude deny wrote stdout for payload: $payload"
+  done
+
+  # Claude stdin only: Grok-shaped stdin without --claude and CLI --tool mode
+  # keep their delegation verdict.
+  rc=0
+  run_claude_stdin '{"tool_name":"SubagentHandback","agent_id":"a1b2"}' || rc=$?
+  [ "$rc" -eq 2 ] || fail "non-Claude stdin SubagentHandback must still deny, got exit $rc"
+  expect_deny "CLI tool mode has no caller agent id" SubagentHandback
+  pass "only a Claude subagent's own SubagentHandback is exempt; near misses, SendMessage, and other transports still deny"
+}
+
 test_malformed_transport_fails_open() {
   local rc payload
   for payload in '{not-json' '' '{}' '{"tool_name":null}'; do
@@ -287,5 +327,6 @@ test_escape_hatch_allows_deliberate_use
 test_task_worktree_and_non_firstmate_repo_are_inert
 test_secondmate_home_is_in_scope
 test_stdin_transports_and_output_shapes
+test_subagent_handback_is_allowed_only_inside_a_claude_subagent
 test_malformed_transport_fails_open
 test_missing_jq_stdin_transport_fails_open
