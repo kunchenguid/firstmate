@@ -252,4 +252,41 @@ for mode in refuse:1 unreachable:255; do
 done
 pass "a failed inheritance push is reported and the relaunch still runs"
 
+# --- a push that changed the home owes the still-running agent a reread ------
+# Contract: the write-ahead reread record in bin/fm-secondmate-nudge-lib.sh.
+# A refused relaunch leaves the old agent running on files the push changed.
+MARKER="$HOME_DIR/state/.secondmate-nudge-pending/ios.pending"
+reset_meta
+printf -- '- a line the running agent has not read\n' >> "$HOME_DIR/data/captain-shared.md"
+FM_FAKE_RELAUNCH_MODE=refuse
+OUT=$(run_relaunch ios notaharness - -); RC=$?
+unset FM_FAKE_RELAUNCH_MODE
+[ "$RC" -ne 0 ] || fail "a refused host relaunch must not be reported as successful"
+cmp -s "$HOME_DIR/data/captain-shared.md" "$REMOTE_HOME/data/captain-shared.md" \
+  || fail "the push before the refused relaunch should have changed the remote home"
+( . "$ROOT/bin/fm-secondmate-nudge-lib.sh"; fm_secondmate_remote_nudge_owed "$HOME_DIR/state" ios ) \
+  || fail "a refused relaunch after a changing push must leave a reread owed"$'\n'"$OUT"
+pass "a refused relaunch after a changing push leaves the reread owed"
+
+# An unchanged retry that is refused again must not forget the owed reread.
+FM_FAKE_RELAUNCH_MODE=refuse
+OUT=$(run_relaunch ios notaharness - -); RC=$?
+unset FM_FAKE_RELAUNCH_MODE
+( . "$ROOT/bin/fm-secondmate-nudge-lib.sh"; fm_secondmate_remote_nudge_owed "$HOME_DIR/state" ios ) \
+  || fail "an owed reread must survive an unchanged push and a second refused relaunch"$'\n'"$OUT"
+pass "an owed reread survives an unchanged retry"
+
+OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+expect_code 0 "$RC" "a confirmed relaunch should succeed with a reread owed"$'\n'"$OUT"
+assert_absent "$MARKER" "a successful relaunch replaces the agent, so no reread stays pending"
+pass "a successful relaunch clears the pending reread"
+
+# A refused relaunch after a push that changed nothing owes no reread.
+FM_FAKE_RELAUNCH_MODE=refuse
+OUT=$(run_relaunch ios notaharness - -); RC=$?
+unset FM_FAKE_RELAUNCH_MODE
+( . "$ROOT/bin/fm-secondmate-nudge-lib.sh"; ! fm_secondmate_remote_nudge_owed "$HOME_DIR/state" ios ) \
+  || fail "a refused relaunch after an unchanged push must not owe a reread"$'\n'"$OUT"
+pass "a refused relaunch after an unchanged push owes no reread"
+
 echo "ALL TESTS PASSED"

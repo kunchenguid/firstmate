@@ -21,11 +21,18 @@
 #
 # The host-local relaunch skips its own inheritance leg because the parent owns
 # it, so before the relaunch this wrapper pushes this home's current inherited
-# local material through bin/fm-remote-inherit-push.sh, the same push a fresh
-# bin/fm-spawn.sh launch makes. A failed or unknown push is reported as a
-# warning carrying the push's exit status, and the relaunch still runs on the
-# host's current copy, because a mate left with no agent is worse than one on
-# stale material; the exit status follows the relaunch alone.
+# local material through bin/fm-remote-inherit-push.sh, the same push script
+# and copy policy a fresh bin/fm-spawn.sh launch uses, in live mode like a local
+# relaunch. A failed or unknown push is reported as a warning carrying the
+# push's exit status, and the relaunch still runs on the host's current copy,
+# because a mate left with no agent is worse than one on stale material; the
+# exit status follows the relaunch alone.
+#
+# The push can change files the still-running agent reads, so it follows the
+# write-ahead reread record of bin/fm-secondmate-nudge-lib.sh: the reread is
+# recorded as owed before the push, a successful relaunch clears it because the
+# replacement agent reads the fresh files at launch, and a failed relaunch
+# leaves it owed whenever the push changed the home or its outcome is unknown.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,6 +65,9 @@ REMOTE_HOST=$(fm_meta_get "$META" remote_host)
 
 INHERIT_RC=0
 INHERIT_ERR=
+REREAD_MARKER=
+REREAD_OWED=0
+REMOTE_HOME=$(fm_meta_get "$META" home)
 INHERIT_LOCK=$(fm_remote_inherit_transaction_lock_path "$STATE" "$ID") \
   || die "inheritance transaction lock path is invalid for $ID"
 if ! fm_lock_acquire_wait "$INHERIT_LOCK"; then
@@ -68,10 +78,24 @@ elif ! GENERATION=$(fm_remote_inherit_generation_next "$STATE" "$ID" 2>/dev/null
   INHERIT_RC=1
   INHERIT_ERR="error: the inheritance generation could not be published"
 else
-  # Live, like a local relaunch's own inheritance: the host relaunch hands the new
-  # agent no fresh trace-context decision, so session-scoped items stay as they are.
-  INHERIT_ERR=$(FM_CONFIG_INHERIT_LIVE=1 "$SCRIPT_DIR/fm-remote-inherit-push.sh" \
-    "$ID" "$GENERATION" </dev/null 2>&1 >/dev/null) || INHERIT_RC=$?
+  if fm_secondmate_remote_nudge_owed "$STATE" "$ID"; then REREAD_OWED=1; fi
+  # Write-ahead: the reread is owed before the push can change the home, so
+  # a kill at any point leaves it owed (bin/fm-secondmate-nudge-lib.sh).
+  if ! fm_secondmate_nudge_write "$STATE" "$ID" "$REMOTE_HOME" "" remote \
+    "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
+    INHERIT_RC=1
+    INHERIT_ERR="error: the reread marker could not be written, so nothing was pushed"
+  else
+    REREAD_MARKER=$(fm_secondmate_nudge_marker_path "$STATE" "$ID")
+    # Live, like a local relaunch's own inheritance: the host relaunch hands the new
+    # agent no fresh trace-context decision, so session-scoped items stay as they are.
+    INHERIT_OUT=$(FM_CONFIG_INHERIT_LIVE=1 "$SCRIPT_DIR/fm-remote-inherit-push.sh" \
+      "$ID" "$GENERATION" </dev/null 2>&1) || INHERIT_RC=$?
+    if [ "$INHERIT_RC" -eq 255 ] || printf '%s\n' "$INHERIT_OUT" | grep -Eq '^(pushed|removed):'; then
+      REREAD_OWED=1
+    fi
+    [ "$INHERIT_RC" -eq 0 ] || INHERIT_ERR=$INHERIT_OUT
+  fi
 fi
 if [ "$INHERIT_RC" -ne 0 ]; then
   printf "warning: remote secondmate %s inheritance push failed (exit %s); relaunching on the host's current copy\n" \
@@ -82,10 +106,21 @@ fi
 RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?
+  # The old agent may still be running on whatever the push changed.
+  if [ -n "$REREAD_MARKER" ] && [ "$REREAD_OWED" -eq 0 ]; then
+    if [ "$INHERIT_RC" -eq 0 ]; then
+      rm -f -- "$REREAD_MARKER"
+    else
+      fm_secondmate_nudge_write "$STATE" "$ID" "$REMOTE_HOME" "" remote \
+        "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 0 \
+        || printf 'warning: remote secondmate %s reread marker could not be updated\n' "$ID" >&2
+    fi
+  fi
   [ -z "$INHERIT_LOCK" ] || fm_lock_release "$INHERIT_LOCK"
   printf '%s\n' "$RELAUNCH_OUT" >&2
   exit "$rc"
 }
+[ -z "$REREAD_MARKER" ] || rm -f -- "$REREAD_MARKER"
 [ -z "$INHERIT_LOCK" ] || fm_lock_release "$INHERIT_LOCK"
 printf '%s\n' "$RELAUNCH_OUT"
 
