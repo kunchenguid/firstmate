@@ -332,13 +332,13 @@ fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<
   fi
   case "$mode" in
     direct-PR)
-      printf '%s\n' "1. Never push to $target (push only your \`$branch\` branch). Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. Then write the exact done: line required by your Definition of done as your final status event."
+      printf '%s\n' "1. Never push to $target (push only your \`$branch\` branch). Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If your task is ready under its Definition of done, write its exact done: line as your final status event. Otherwise continue your current work without writing a done: line."
       ;;
     local-only)
       printf '%s\n' "1. Never push to any remote and never open a PR. Work only on your \`$branch\` branch; firstmate handles the merge into local \`main\`."
       ;;
     no-mistakes)
-      printf '%s\n' "1. Never push to $target. Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. Then write the exact done: line required by your Definition of done as your final status event."
+      printf '%s\n' "1. Never push to $target. Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If your task is ready under its Definition of done, write its exact done: line as your final status event. Otherwise continue your current work without writing a done: line."
       ;;
     *)
       echo "error: fm_ship_rule_one: unknown delivery mode '$mode'" >&2
