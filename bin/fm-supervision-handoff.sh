@@ -10,19 +10,23 @@
 # host stops it before taking over the arm recorded in .supervision-host-left.
 # Ack and TERM both leave that verified arm for the next park, not a second arm.
 #
-# Automatic delivery is restricted to the inherited pane on Claude, proven
-# through the transport the pane itself declares: TMUX_PANE for tmux, or
+# Automatic delivery is restricted to the inherited terminal on Claude, proven
+# through the transport the terminal itself declares: TMUX_PANE for tmux,
 # HERDR_ENV+HERDR_PANE_ID+HERDR_SESSION for herdr (a named session's pane,
-# including the fm-remote session remote homes run under). On tmux the pane's
+# including the fm-remote session remote homes run under), or
+# HC_SESSION+HC_TERMINAL_ID+HC_TERMINAL_SOCKET for hc. On tmux the pane's
 # pid must be an ancestor of the pinned session-lock pid and that session must
 # still be in the terminal's foreground group; on herdr the pane's own
 # process-info must show the same ancestor-or-self and foreground-group facts
 # for the pinned pid, and the pane's registered agent identity must be claude.
-# In both transports the agent must read idle and the composer must be
+# On hc the inherited socket must be the live socket of the named core, and
+# the pinned Claude process must share the reported foreground process group.
+# The agent must be idle (hc reports idle or done) and the composer must be
 # positively empty. All other endpoints retain the queued wake and keep
 # watching but need a normal turn or human message to resume main. No terminal
-# text proves acknowledgement. Busy, unknown, or pending input is never
-# overwritten. The existing backend submit primitive owns Enter retries.
+# text proves acknowledgement. Busy, unknown, or pending input defers the
+# send. The hc adapter rechecks the native state and never retries Enter after
+# an unconfirmed hand-back submission.
 # Removing the opt-in, losing the pinned session, or entering daemon-backed
 # away mode stops retries and leaves the current arm for its next owner.
 set -u
@@ -41,17 +45,26 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 fm_backend_source tmux || exit 1
 # Delivery transport: only the pane identity the pane runtime injected is
-# trusted, mirroring bin/fm-supervisor-target-lib.sh's discovery order. An
+# trusted, following bin/fm-supervisor-target-lib.sh's nesting order. An
 # explicit target variable is deliberately NOT honored - the handoff must
 # never deliver to a pane another home or a stray environment configured.
 TRANSPORT=
 HERDR_TARGET=
+HC_TARGET=
 if [ -n "${TMUX_PANE:-}" ]; then
   TRANSPORT=tmux
-elif [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ] && [ -n "${HERDR_SESSION:-}" ]; then
-  fm_backend_source herdr || exit 1
-  TRANSPORT=herdr
-  HERDR_TARGET="$HERDR_SESSION:$HERDR_PANE_ID"
+elif [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ]; then
+  if [ -n "${HERDR_SESSION:-}" ]; then
+    fm_backend_source herdr || exit 1
+    TRANSPORT=herdr
+    HERDR_TARGET="$HERDR_SESSION:$HERDR_PANE_ID"
+  fi
+elif [ "${TERM_PROGRAM:-}" = rex ] && [ -n "${REX_BLOCK:-}" ]; then
+  : # Rex may itself be nested inside an hc terminal.
+elif [ -n "${HC_SESSION:-}" ] && [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "${HC_TERMINAL_SOCKET:-}" ]; then
+  fm_backend_source hc || exit 1
+  TRANSPORT=hc
+  HC_TARGET="$HC_SESSION:$HC_TERMINAL_ID"
 fi
 TOKEN=${1:-}
 PREDECESSOR=${2:-}
@@ -99,9 +112,27 @@ session_owned() {
     && [ "$(fm_pid_identity "$SESSION" 2>/dev/null)" = "$SESSION_ID" ]
 }
 
+hc_delivery_ready() {  # <target> -> native settled status, against the pinned $SESSION
+  local target=$1 record fields native foreground pgid tpgid fg_pgid
+  fm_harness_pid_alive "$SESSION" && [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || return 1
+  record=$(fm_backend_hc_get "$target") || return 1
+  fields=$(jq -er --arg address "${target#*:}" '
+    select(.address == $address and .state == "live")
+    | [(.status.state | strings), (.foreground.pid | select(type == "number" and . > 0 and floor == .))]
+    | select(length == 2) | @tsv
+  ' <<< "$record" 2>/dev/null) || return 1
+  IFS=$'\t' read -r native foreground <<< "$fields"
+  [ "$(fm_backend_hc_classify_status "$native")" = idle ] || return 1
+  read -r pgid tpgid < <(LC_ALL=C ps -o pgid=,tpgid= -p "$SESSION" 2>/dev/null) || return 1
+  read -r fg_pgid < <(LC_ALL=C ps -o pgid= -p "$foreground" 2>/dev/null) || return 1
+  [ "$pgid" -gt 0 ] 2>/dev/null && [ "$pgid" = "$tpgid" ] && [ "$pgid" = "$fg_pgid" ] || return 1
+  [ "$(fm_backend_hc_composer_state "$target" 2>/dev/null)" = empty ] || return 1
+  printf '%s' "$native"
+}
+
 retry_delivery() {
   local pane_pid ancestor message verdict=deferred tmp pgid tpgid
-  local target proven=0 agent_out h_session h_pane
+  local target proven=0 agent_out h_session h_pane hc_socket hc_status
   # No fallback target: a guessed pane can belong to another home.
   if session_owned; then
     case "$TRANSPORT" in
@@ -143,13 +174,32 @@ retry_delivery() {
           fi
         fi
         ;;
+      hc)
+        target=$HC_TARGET
+        # The same address can name different terminals on different cores.
+        # Check routing before the first CLI call, then pin the verified socket
+        # for all reads and the send, including any reads inside the adapter.
+        if fm_backend_hc_parse_target "$target"; then
+          hc_socket=$(fm_backend_detect_hc_core_sock)
+          if [[ "$HC_TERMINAL_SOCKET" = /* && "$HC_TERMINAL_SOCKET" -ef "$hc_socket" ]]; then
+            if hc_status=$(FM_HC_SOCKET="$HC_TERMINAL_SOCKET" FM_BACKEND_HC_LIVE_ONLY=1 hc_delivery_ready "$target"); then
+              proven=1
+            fi
+          fi
+        fi
+        ;;
     esac
   fi
   if [ "$proven" -eq 1 ] \
     && session_owned && [ "$(cat "$PENDING" 2>/dev/null)" = "$TOKEN" ]; then
     if fm_operational_record_write "$STATE" watcher \
       'check: supervision-handoff - the host hand-back is still unacknowledged. Run bin/fm-wake-drain.sh, handle its queued work, and run its exact WAKE_ACK_REQUIRED command. This is automatic supervision, not a captain return.' message; then
-      verdict=$(fm_backend_send_text_submit "$TRANSPORT" "$target" "$message" 2 0.2 0.2 2>/dev/null) || verdict=unconfirmed
+      if [ "$TRANSPORT" = hc ]; then
+        verdict=$(FM_HC_SOCKET="$HC_TERMINAL_SOCKET" FM_BACKEND_HC_LIVE_ONLY=1 \
+          fm_backend_hc_send_text_submit "$target" "$message" 1 0.2 0.2 "" "$hc_status" 2>/dev/null) || verdict=unconfirmed
+      else
+        verdict=$(fm_backend_send_text_submit "$TRANSPORT" "$target" "$message" 2 0.2 0.2 2>/dev/null) || verdict=unconfirmed
+      fi
     fi
   fi
   printf '%s\tretry\t%s\t%s\n' "$(date +%s)" "$TOKEN" "$verdict" >> "$LOG"
