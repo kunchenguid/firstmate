@@ -290,6 +290,73 @@ test_sessionstart_agy_primary_secondmate_and_worktree_scope() {
   pass "fm-sessionstart-agy: runs in primary and seeded secondmate homes, stands down with {} in crewmate worktree"
 }
 
+# agy loads the first 24,000 bytes of a rule file, cut on a line boundary, so
+# the hook must inject exactly the lines it drops: no repeat, no gap.
+run_agy_sessionstart_steps() {
+  local dir=$1
+  AGY_CHILD_CMD='"$FM_HOME/bin/fm-sessionstart-agy.sh"'
+  printf '{"source":"new"}' | run_under_agy FM_HOME="$dir" 2>/dev/null
+}
+
+# write_rule_lines <file> <count> <pad> [tail]: numbered lines of <pad> 2-byte
+# "é" characters plus an optional ASCII tail, so a byte cut and a character cut
+# disagree. A line is 7 + 2*<pad> + length(tail) bytes with its newline.
+write_rule_lines() {
+  local file=$1 count=$2 pad=$3 tail=${4:-} i p=
+  for i in $(seq 1 "$pad"); do p="${p}é"; done
+  for i in $(seq 1 "$count"); do
+    printf 'L%04d %s%s\n' "$i" "$p" "$tail"
+  done > "$file"
+}
+
+test_sessionstart_agy_injects_exact_agents_remainder() {
+  local dir out rest first last n
+  dir=$(make_primary_dir "$TMP_ROOT/session-long")
+  install_digest_fixture "$dir"
+  # Each line is 7 + 2*47 = 101 bytes; 237 lines is 23,937 bytes, so line
+  # 238 is the first to end past 24,000 and the cut falls short of the limit.
+  write_rule_lines "$dir/AGENTS.md" 300 47
+  out=$(run_agy_sessionstart_steps "$dir")
+  assert_equals 2 "$(printf '%s' "$out" | jq '.injectSteps | length')" \
+    "a long AGENTS.md must add exactly one step beside the digest"
+  rest=$(printf '%s' "$out" | jq -r '.injectSteps[0].systemMessage.systemMessage')
+  assert_contains "$rest" "L0238 " "the continuation lost the first line agy dropped"
+  assert_not_contains "$rest" "L0237 " "the continuation repeated a line agy already loads"
+  assert_contains "$rest" "L0300 " "the continuation lost the end of AGENTS.md"
+  n=$(printf '%s\n' "$rest" | grep -c '^L[0-9]')
+  assert_equals 63 "$n" "the continuation must hold exactly lines 238 to 300 once each"
+  assert_equals 1 "$(printf '%s\n' "$rest" | grep -c '^L0300 ')" "a line was injected twice"
+  assert_contains "$(printf '%s' "$out" | jq -r '.injectSteps[1].systemMessage.systemMessage')" \
+    "SUPERVISION OPERATING INSTRUCTIONS - primary harness: agy" "the digest must follow the continuation"
+
+  # A line that ends exactly on the limit is still loaded by agy: 100-byte
+  # lines put line 240 on it, so the continuation starts at line 241.
+  write_rule_lines "$dir/AGENTS.md" 300 46 x
+  out=$(run_agy_sessionstart_steps "$dir")
+  rest=$(printf '%s' "$out" | jq -r '.injectSteps[0].systemMessage.systemMessage')
+  first=$(printf '%s\n' "$rest" | grep -m1 '^L[0-9]' | cut -c1-5)
+  last=$(printf '%s\n' "$rest" | grep '^L[0-9]' | tail -1 | cut -c1-5)
+  assert_equals L0241 "$first" "the continuation must start at the first line ending past 24,000"
+  assert_equals L0300 "$last" "the continuation lost the end of AGENTS.md"
+
+  pass "fm-sessionstart-agy: injects exactly the part of AGENTS.md past agy's rule-file cap"
+}
+
+test_sessionstart_agy_injects_nothing_when_agents_fits() {
+  local dir out
+  dir=$(make_primary_dir "$TMP_ROOT/session-fits")
+  install_digest_fixture "$dir"
+  # 24,000 bytes exactly: agy loads all of it.
+  write_rule_lines "$dir/AGENTS.md" 240 46 x
+  [ "$(wc -c < "$dir/AGENTS.md")" -eq 24000 ] || fail "fixture is not exactly 24,000 bytes"
+  out=$(run_agy_sessionstart_steps "$dir")
+  assert_equals 1 "$(printf '%s' "$out" | jq '.injectSteps | length')" \
+    "an AGENTS.md that fits must add no continuation"
+  assert_not_contains "$out" "AGENTS.md, continued" "an AGENTS.md that fits was continued"
+
+  pass "fm-sessionstart-agy: injects nothing when AGENTS.md fits agy's rule-file cap"
+}
+
 # --- 3. bin/fm-turnend-guard-agy.sh & bin/fm-turnend-guard.sh --agy ----------
 
 run_agy_stop() {
@@ -970,6 +1037,8 @@ test_session_lock_agy_ancestry_and_supervision_model() {
 fm_test_run \
   test_agents_hooks_json_registration_and_cwd_contract \
   test_sessionstart_agy_primary_secondmate_and_worktree_scope \
+  test_sessionstart_agy_injects_exact_agents_remainder \
+  test_sessionstart_agy_injects_nothing_when_agents_fits \
   test_turnend_guard_agy_actionable_wake_followup \
   test_turnend_guard_agy_supervision_host_park \
   test_turnend_guard_agy_park_timeout_rearms \

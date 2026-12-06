@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Live drift guard for the Antigravity CLI adapter's vendor-controlled surface:
-# process name, trust dialog, rendered busy/interrupt/exit behavior.
+# process name, trust dialog, rendered busy/interrupt/exit behavior, and how much
+# of an AGENTS.md agy loads as a rule.
 # Opt-in because it submits real prompts (no echo provider exists for agy).
 set -u
 
@@ -188,6 +189,22 @@ for _ in $(seq 1 60); do
 done
 [ -n "$gone" ] || fail "/quit never stopped the real agy process"
 pass "/quit stops the real agy process"
+
+# bin/fm-sessionstart-agy.sh supplies every AGENTS.md line past the first 24,000
+# bytes, so a real agy must load every whole line within that limit. 400 lines of
+# 100 bytes put line 240 exactly on it.
+mkdir -p "$LAB/cap" || fail "could not create the rule-cap workspace"
+git -C "$LAB/cap" init -q || fail "could not initialize the rule-cap workspace"
+for n in $(seq 1 400); do
+  printf 'RULE-LINE-%04d %084d\n' "$n" 0
+done > "$LAB/cap/AGENTS.md"
+answer=$(cd "$LAB/cap" && HOME="$AGY_HOME" timeout 240 "$AGY_BIN" -p \
+  "Without running any tool or reading any file, reply with only LAST=<number>, the highest RULE-LINE number visible in your rules." </dev/null 2>/dev/null) || true
+last=$(printf '%s\n' "$answer" | sed -n 's/.*LAST=0*\([0-9][0-9]*\).*/\1/p' | tail -1)
+[ -n "$last" ] || fail "agy $("$AGY_BIN" --version) did not report the last rule line it loaded: $answer"
+[ "$last" -ge 240 ] \
+  || fail "agy $("$AGY_BIN" --version) loaded only $last lines of 100 bytes, below the 24,000 bytes bin/fm-sessionstart-agy.sh assumes"
+pass "agy loads the part of AGENTS.md the session-start hook does not supply"
 
 cleanup
 trap - EXIT
