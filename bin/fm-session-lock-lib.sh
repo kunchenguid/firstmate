@@ -14,6 +14,8 @@
 # A second decision is owned here too: fm_session_lock_pid_blocks_reclaim
 # answers whether a recorded owner may be reclaimed, so recovery callers
 # delegate that question instead of re-deriving liveness from the fields.
+# Given the state dir, it also treats a pid that state/.lock-start shows was
+# reused by another process as reclaimable (fm_session_lock_pid_reused).
 # This file is sourced by scripts and has no side effects on source.
 
 # Cursor process identity is NOT expressible as a command-name pattern and is
@@ -784,6 +786,42 @@ fm_session_pid_identity() {  # <value>
   fm_pid_identity "$1"
 }
 
+# --- recorded owner start time ------------------------------------------------
+# Line 1 of state/.lock is a bare pid, and a pid names a process only for that
+# process's life: after a reboot the previous boot's owner pid is handed to
+# whatever the new boot starts, often within seconds of a new session's start,
+# when that session's own startup processes take the low pids. Judged by the pid
+# alone, such a process read as a live owner and refused the new session's lock
+# (another live firstmate session holds the lock), or, exiting between the
+# liveness and identity reads, as a live owner whose identity is unreadable.
+# bin/fm-lock.sh therefore records the owner's start time (fm_pid_start_time in
+# bin/fm-wake-lib.sh) beside the lock, in state/.lock-start, as
+# "<pid> <start-time>". A live pid whose start time differs is another process:
+# the recorded owner is gone. No sidecar, a sidecar for another pid, or a start
+# time that cannot be read leaves the verdict to the pid alone, exactly as before.
+# Only the proc-starttime=<ticks> form of fm_pid_start_time is compared: it
+# counts from boot, so it is stable for a process's whole life. Its ps lstart
+# fallback (no readable /proc: macOS, hidepid, another user) is a wall-clock date
+# that can change for the same live process after a clock adjustment, which
+# would make a live owner's lock reclaimable. When either side is not the
+# proc-starttime form, the verdict is left to the pid alone, as with no record.
+
+# True when state dir $1's lock recorded pid $2 with a start time that the live
+# process now holding pid $2 does not have.
+fm_session_lock_pid_reused() {  # <state> <pid>
+  local state=$1 pid=$2 rec rec_pid rec_start now
+  command -v fm_pid_start_time >/dev/null 2>&1 || return 1
+  [ -f "$state/.lock-start" ] && [ ! -L "$state/.lock-start" ] || return 1
+  IFS= read -r rec < "$state/.lock-start" 2>/dev/null || [ -n "${rec:-}" ] || return 1
+  rec_pid=${rec%% *}
+  rec_start=${rec#* }
+  [ -n "$rec_pid" ] && [ "$rec_pid" = "$pid" ] && [ "$rec_start" != "$rec" ] && [ -n "$rec_start" ] || return 1
+  case "$rec_start" in proc-starttime=?*) ;; *) return 1 ;; esac
+  now=$(fm_pid_start_time "$pid") || return 1
+  case "$now" in proc-starttime=?*) ;; *) return 1 ;; esac
+  [ "$now" != "$rec_start" ]
+}
+
 # True when session-lock pid $1 must not be reclaimed: a readable harness owner
 # that still matches holds the lock, and an unreadable-but-live owner is refused
 # rather than guessed at. A dead record, a reused pid whose readable identity is
@@ -798,13 +836,17 @@ fm_session_pid_identity() {  # <value>
 # string-only on purpose - arithmetic or numeric normalization would let octal
 # interpretation, integer overflow, or an arbitrarily long digit string change a
 # verdict.
-fm_session_lock_pid_blocks_reclaim() {
+#
+# Given the lock's state dir as $2, a pid that state/.lock-start records with a
+# start time the live process does not have is reclaimable: the pid was reused.
+fm_session_lock_pid_blocks_reclaim() {  # <pid> [<state>]
   fm_session_pid_valid "$1" || return 1
   case "$1" in
     "$FM_WIN_PID_PREFIX"*) ;;
     *[1-9]*) ;;
     *) return 1 ;;
   esac
+  [ -n "${2:-}" ] && fm_session_lock_pid_reused "$2" "$1" && return 1
   fm_session_lock_pid_verdict "$1"
   case "$FM_SESSION_LOCK_PID_VERDICT" in
     dead) return 1 ;;
@@ -996,7 +1038,7 @@ fm_session_lock_foreign_owner_live() {
   [ -f "$state/.lock" ] && [ ! -L "$state/.lock" ] || return 1
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
-  fm_session_lock_pid_blocks_reclaim "$lock_pid" || return 1
+  fm_session_lock_pid_blocks_reclaim "$lock_pid" "$state" || return 1
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 1
   fm_session_lock_same_session "$state" "$pids" && return 1
@@ -1015,7 +1057,8 @@ fm_session_lock_foreign_owner_live() {
 #   FM_LOCK_INSPECT_LIVE_HARNESS  true|false|unknown
 #
 # held: the recorded pid is a live verified harness.
-# stale: the recorded pid is gone.
+# stale: the recorded pid is gone, or state/.lock-start shows it now names
+# another process.
 # unknown: the file or pid cannot be classified without guessing, including a
 # live process that is not a verified harness. Existence of a lock file, a
 # session record, or a pane is never treated as liveness.
@@ -1049,6 +1092,13 @@ fm_session_lock_inspect() {  # <state>
   # shellcheck disable=SC2034 # Output global, read by lock status and inbox ready.
   FM_LOCK_INSPECT_PID=$pid
   fm_session_pid_valid "$pid" || return 0
+  if fm_session_lock_pid_reused "$state" "$pid"; then
+    # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
+    FM_LOCK_INSPECT_STATE=stale
+    # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
+    FM_LOCK_INSPECT_LIVE_HARNESS=false
+    return 0
+  fi
   # One verdict for every identity form. A tagged Windows pid is resolved by
   # this same call through the Windows table, so the match below is the single
   # place "live verified harness" is decided; deciding it a second time ahead
