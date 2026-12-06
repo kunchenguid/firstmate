@@ -312,6 +312,7 @@ report_stuck() {
 FF_TERM_PENDING=0
 run_fast_forward() {
   local out pid seen rc=0
+  merge_output=""
   out=$(mktemp "${TMPDIR:-/tmp}/fm-fleet-sync-ff.XXXXXX") || return 1
   trap 'FF_TERM_PENDING=$((FF_TERM_PENDING + 1))' TERM
   set -m 2>/dev/null || true

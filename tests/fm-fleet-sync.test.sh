@@ -511,6 +511,24 @@ test_whole_fleet_form() {
   pass "whole-fleet form processes every clone under projects/"
 }
 
+# A fast-forward that cannot create its output temp file must be reported for
+# that project and must not abort the rest of the run.
+test_fast_forward_temp_file_failure_is_reported_and_run_continues() {
+  local home first second out
+  home=$(new_home)
+  first=$(build_pair "$home" tmpfail-a)
+  advance_origin "$home" tmpfail-a C1
+  second=$(build_pair "$home" tmpfail-b)
+  advance_origin "$home" tmpfail-b C1
+
+  out=$(TMPDIR="$home/no-such-tmpdir" run_sync "$home")
+
+  assert_contains "$out" "tmpfail-a: skipped: fast-forward failed" "first project reports the failed fast-forward"
+  assert_contains "$out" "tmpfail-b: skipped: fast-forward failed" "run continues to the next project"
+  : "$first $second"
+  pass "a fast-forward temp-file failure is reported per project and the run continues"
+}
+
 test_bootstrap_relays_recovered_and_stuck() {
   local home stuck rec out
   home=$(new_home)
@@ -887,6 +905,7 @@ test_single_project_by_projects_relative_name_resolves
 test_single_project_by_projects_relative_name_ignores_cwd_shadow
 test_single_project_unresolvable_name_still_skips
 test_whole_fleet_form
+test_fast_forward_temp_file_failure_is_reported_and_run_continues
 test_bootstrap_relays_recovered_and_stuck
 test_bootstrap_group_kill_lets_started_fast_forward_finish
 test_interrupted_fast_forward_is_reported_with_recovery
