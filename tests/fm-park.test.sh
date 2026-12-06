@@ -56,6 +56,7 @@ make_world() {
 # The base branch's required checks: gh.branch.json (unprotected by default,
 # gh.branch.fail fails the read), with no rulesets.
 case "\$*" in
+  *"/check-runs"*) echo '{"check_runs":[]}'; exit 0 ;;
   *"/rules/branches/"*) echo '[]'; exit 0 ;;
   *"/branches/"*) [ ! -e "$world/gh.branch.fail" ] || exit 1; cat "$world/gh.branch.json" 2>/dev/null || echo '{"protected":false}'; exit 0 ;;
 esac
@@ -162,9 +163,10 @@ run_park() {  # <world> <args...>
 gh_fixture() {  # <out> [key=value...]
   local out=$1 kv
   shift
-  local state=OPEN draft=false head mergeable=MERGEABLE mss=BLOCKED decision=REVIEW_REQUIRED
+  local state=OPEN draft=false cross=false head mergeable=MERGEABLE mss=BLOCKED decision=REVIEW_REQUIRED
   local rollup='"SUCCESS"' completed=$OLD_ISO committed=$OLD_ISO threads='[]' total=0 contexts='' check_status=COMPLETED
   local review_oid bot_at=$OLD_ISO comments='[]' extra_reviews='' pushed='' comment_count review_count
+  local suites='' suite_count=''
   head=$(cat "$(dirname "$out")/head")
   review_oid=$head
   for kv in "$@"; do
@@ -174,23 +176,25 @@ gh_fixture() {  # <out> [key=value...]
       rollup=*) rollup=${kv#*=} ;; completed=*) completed=${kv#*=} ;; committed=*) committed=${kv#*=} ;;
       threads=*) threads=${kv#*=} ;; total=*) total=${kv#*=} ;; review_oid=*) review_oid=${kv#*=} ;;
       bot_at=*) bot_at=${kv#*=} ;; comments=*) comments=${kv#*=} ;; extra_reviews=*) extra_reviews=${kv#*=} ;;
-      pushed=*) pushed=${kv#*=} ;; contexts=*) contexts=${kv#*=} ;;
+      pushed=*) pushed=${kv#*=} ;; contexts=*) contexts=${kv#*=} ;; cross=*) cross=${kv#*=} ;;
+      suites=*) suites=${kv#*=} ;; suite_count=*) suite_count=${kv#*=} ;;
     esac
   done
   comment_count=$(printf '%s' "$comments" | jq 'length')
   review_count=$(( 1 + $(printf '%s' "[${extra_reviews#,}]" | jq 'length') ))
   threads=$(printf '%s' "$threads" | jq 'map(.comments.totalCount = (.comments.nodes | length))')
-  local suites="[{\"createdAt\":\"${pushed:-$committed}\"}]"
+  [ -n "$suites" ] || suites="[{\"createdAt\":\"${pushed:-$committed}\"}]"
   [ "$pushed" != none ] || suites='[]'
+  [ -n "$suite_count" ] || suite_count=$(printf '%s' "$suites" | jq length)
   local rollup_obj=null
   [ "$rollup" != '"PENDING"' ] || check_status=IN_PROGRESS
   [ -n "$contexts" ] || contexts="[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"$check_status\",\"conclusion\":$rollup,\"startedAt\":\"$committed\",\"completedAt\":\"$completed\"}]"
   [ "$rollup" = null ] || rollup_obj="{\"state\":$rollup,\"contexts\":{\"nodes\":$contexts,\"pageInfo\":{\"hasNextPage\":false}}}"
   cat > "$out" <<JSON
 {"data":{"repository":{"pullRequest":{
-  "state":"$state","isDraft":$draft,"headRefOid":"$head","baseRefName":"main","mergeable":"$mergeable",
+  "state":"$state","isDraft":$draft,"isCrossRepository":$cross,"headRefOid":"$head","baseRefName":"main","mergeable":"$mergeable",
   "mergeStateStatus":"$mss","reviewDecision":"$decision",
-  "commits":{"nodes":[{"commit":{"oid":"$head","committedDate":"$committed","checkSuites":{"nodes":$suites},"statusCheckRollup":$rollup_obj}}]},
+  "commits":{"nodes":[{"commit":{"oid":"$head","committedDate":"$committed","checkSuites":{"totalCount":$suite_count,"nodes":$suites},"statusCheckRollup":$rollup_obj}}]},
   "reviewThreads":{"totalCount":$total,"nodes":$threads},
   "reviews":{"totalCount":$review_count,"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"state":"COMMENTED","body":"lgtm",
     "submittedAt":"$bot_at","updatedAt":"$bot_at","commit":{"oid":"$review_oid"}}$extra_reviews]},
@@ -303,6 +307,49 @@ test_github_gate_uses_merge_guard_check_supersession() {
     "$w/gh.1.json" > "$w/truncated.json" && mv "$w/truncated.json" "$w/gh.1.json"
   expect_unclean "$w" reruns-truncated "CI is failure"
   pass "github gate and merge guard agree on reruns, keeping unfinished, undated, tied, unrelated, and unread failures unclean"
+}
+
+test_github_fork_awaiting_workflow_approval() {
+  local w held other
+  w=$(make_world gh-fork "$GH_URL")
+  held='{"status":"COMPLETED","conclusion":"ACTION_REQUIRED","workflowRun":{"event":"pull_request"},"app":{"databaseId":123}}'
+  # GitHub creates the suites before approval, but the required jobs have no rollup yet.
+  printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"contexts":["ci"],"checks":[{"context":"lint","app_id":123}]}}}' > "$w/gh.branch.json"
+  gh_fixture "$w/gh.1.json" cross=true rollup=null "suites=[$held,$held]"
+  cp "$w/gh.1.json" "$w/gh.2.json" # park reads the head twice
+  run_park "$w" park lane >/dev/null || fail "the fork awaiting approval did not park"
+  [ -s "$w/state/lane.review-park" ] || fail "the stopped fork lane has no watch record"
+  printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"checks":[{"context":"external","app_id":456}]}}}' > "$w/gh.branch.json"
+  expect_unclean "$w" other-required-app "required check(s) external have not reported"
+  rm "$w/gh.branch.json"
+  : > "$w/gh.branch.fail"
+  expect_unclean "$w" unreadable-rules "required checks of the base branch could not be read"
+  rm "$w/gh.branch.fail"
+  other='{"status":"COMPLETED","conclusion":"SUCCESS","workflowRun":null}'
+  gh_fixture "$w/gh.1.json" cross=true rollup=null "suites=[$held,$other]"
+  expect_clean "$w" completed-external-suite
+  other='{"status":"COMPLETED","conclusion":"ACTION_REQUIRED","workflowRun":{"event":"push"}}'
+  gh_fixture "$w/gh.1.json" cross=true rollup=null "suites=[$other]"
+  expect_unclean "$w" wrong-workflow-event "CI is none"
+  for other in '{"status":"COMPLETED","conclusion":"FAILURE"}' \
+               '{"status":"COMPLETED","conclusion":"CANCELLED"}' \
+               '{"status":"IN_PROGRESS","conclusion":null}'; do
+    gh_fixture "$w/gh.1.json" cross=true 'rollup="SUCCESS"' "suites=[$held,$other]"
+    expect_unclean "$w" mixed-suites "CI is unsettled"
+  done
+  gh_fixture "$w/gh.1.json" cross=true 'rollup="FAILURE"' "suites=[$held]"
+  expect_unclean "$w" failing-check "CI is failure"
+  gh_fixture "$w/gh.1.json" cross=true 'rollup="PENDING"' "suites=[$held]"
+  expect_unclean "$w" running-check "CI is pending"
+  gh_fixture "$w/gh.1.json" cross=true rollup=null "suites=[$held]" suite_count=2
+  expect_unclean "$w" incomplete-suites "CI is"
+  gh_fixture "$w/gh.1.json" cross=true rollup=null 'suites=[]'
+  expect_unclean "$w" no-suites "CI is none"
+  gh_fixture "$w/gh.1.json" cross=false rollup=null "suites=[$held]"
+  expect_unclean "$w" same-repo "CI is none"
+  gh_fixture "$w/gh.1.json" cross=true rollup=null "suites=[$held]" review_oid=old committed="$NOW_ISO"
+  expect_unclean "$w" approval-quiet-window "quiet window"
+  pass "only a confirmed fork workflow approval wait can park before required jobs report"
 }
 
 test_github_gate_refuses_until_every_required_check_reports() {
@@ -1331,6 +1378,7 @@ test_land_waits_for_an_action_under_way() {
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
   test_github_gate_uses_merge_guard_check_supersession \
+  test_github_fork_awaiting_workflow_approval \
   test_github_gate_refuses_until_every_required_check_reports \
   test_github_gate_waits_for_review_bots_or_quiet_window \
   test_gitlab_gate_clean_and_unclean_conditions \
