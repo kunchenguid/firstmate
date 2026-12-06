@@ -7,6 +7,8 @@
 # refreshed: 2026-12-03
 # fm-mail-check carries its measured sample plus the budget timeouts its
 # new .env budget cases wait out, pending a refresh from green CI.
+# fm-claude-add-dir-trust-live uses the Linux skip duration measured with
+# PATH=/usr/bin:/bin and Claude absent on 2026-11-17, pending green CI timings.
 path	duration_ms
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
@@ -85,6 +87,7 @@ tests/fm-ci-workflow.test.sh	12720
 tests/fm-classify-corr-token.test.sh	23401
 tests/fm-classify-decision-key.test.sh	3759
 tests/fm-claude-account-quota.test.sh	4565
+tests/fm-claude-add-dir-trust-live.test.sh	83
 tests/fm-claude-stop-autoarm-live-e2e.test.sh	87
 tests/fm-claude-stop-autoarm.test.sh	78599
 tests/fm-claude-tool-exclude-live.test.sh	101

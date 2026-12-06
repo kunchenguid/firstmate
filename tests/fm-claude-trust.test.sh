@@ -151,12 +151,56 @@ run_home_trust() {
 # launch to <case-dir>/launch.log. Echoes the spawn output.
 spawn_secondmate_claude() {
   local case_dir=$1 home=$2 id=$3 primary fakebin
+  local channel_trust=${4:-off}
   primary="$case_dir/primary"
   mkdir -p "$case_dir/claude-config"
   fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
   fm_test_spawn_home "$primary" claude
+  [ "$channel_trust" != on ] || printf on > "$primary/config/claude-channel-trust"
   FM_TEST_CLAUDE_CONFIG_DIR="$case_dir/claude-config" FM_FAKE_LAUNCH_LOG="$case_dir/launch.log" \
     fm_test_run_spawn "$primary" "$home" "$fakebin" "$id" "$home" claude --secondmate
+}
+
+test_task_channels_are_narrow_and_atomic() {
+  local out d before
+  read_case "$(make_case task-channels)"
+  mkdir -p "$CASE_DIR/state/operational-inbox" "$CASE_DIR/state/task.inbox" \
+    "$CASE_DIR/data/task" "$CASE_DIR/code/.agents/skills"
+  out=$(CLAUDE_CONFIG_DIR="$CONFIG" HOME="$CONFIG" "$TRUST" "$WT" "$PROJ" \
+    --task-channels "$CASE_DIR/state" "$CASE_DIR/data" "$CASE_DIR/code" task 2>&1)
+  expect_code 0 $? "task channel registration failed: $out"
+  for d in "$CASE_DIR/state/operational-inbox" "$CASE_DIR/state/task.inbox" \
+    "$CASE_DIR/data/task" "$CASE_DIR/code/.agents/skills"; do
+    assert_trust_only_no_import_consent "$CONFIG/.claude.json" "$d" "channel not trusted: $d"
+  done
+  for d in "$CASE_DIR/state" "$CASE_DIR/data" "$CASE_DIR/code"; do
+    assert_not_trusted "$CONFIG/.claude.json" "$d" "registration broadened trust to $d"
+  done
+  before=$(cat "$CONFIG/.claude.json")
+  mkdir -p "$CASE_DIR/state/claude-config.inbox"
+  out=$(CLAUDE_CONFIG_DIR="$CONFIG" HOME="$CONFIG" "$TRUST" "$WT" "$PROJ" \
+    --task-channels "$CASE_DIR/state" "$CASE_DIR" "$CASE_DIR/code" claude-config 2>&1)
+  expect_code 1 $? "a channel must not trust the config directory: $out"
+  assert_contains "$out" "Claude config directory" "the protected-channel refusal was unclear"
+  [ "$(cat "$CONFIG/.claude.json")" = "$before" ] || fail "protected-channel refusal changed the store"
+  rmdir "$CASE_DIR/data/task"
+  ln -s "$CASE_DIR/code" "$CASE_DIR/data/task"
+  out=$(CLAUDE_CONFIG_DIR="$CONFIG" HOME="$CONFIG" "$TRUST" "$WT" "$PROJ" \
+    --task-channels "$CASE_DIR/state" "$CASE_DIR/data" "$CASE_DIR/code" task 2>&1)
+  expect_code 1 $? "an escaped channel must be refused: $out"
+  [ "$(cat "$CONFIG/.claude.json")" = "$before" ] || fail "refused channels changed the store"
+  out=$(CLAUDE_CONFIG_DIR="$CONFIG" HOME="$CONFIG" "$TRUST" "$WT" "$PROJ" \
+    --task-channels "$CASE_DIR/state" "$CASE_DIR/data" "$CASE_DIR/code" ../task 2>&1)
+  expect_code 1 $? "a traversal channel id must be refused: $out"
+  rm "$CASE_DIR/data/task"
+  mkdir "$CASE_DIR/data/task"
+  node -e 'const fs=require("fs"),p=process.argv[1],j=JSON.parse(fs.readFileSync(p));j.projects[process.argv[2]].hasClaudeMdExternalIncludesApproved=false;j.projects[process.argv[2]].hasClaudeMdExternalIncludesWarningShown=true;fs.writeFileSync(p,JSON.stringify(j));' "$CONFIG/.claude.json" "$PROJ"
+  before=$(cat "$CONFIG/.claude.json")
+  out=$(CLAUDE_CONFIG_DIR="$CONFIG" HOME="$CONFIG" "$TRUST" "$WT" "$PROJ" \
+    --task-channels "$CASE_DIR/state" "$CASE_DIR/data" "$CASE_DIR/code" task 2>&1)
+  expect_code 1 $? "channel registration must preserve the import-consent refusal: $out"
+  [ "$(cat "$CONFIG/.claude.json")" = "$before" ] || fail "declined consent changed the store"
+  pass "fm-claude-trust.sh: task channels are narrow and escapes refuse atomically"
 }
 
 test_fresh_worktree_is_trusted() {
@@ -625,6 +669,34 @@ test_refused_spawn_leaves_no_task_state() {
   pass "fm-spawn.sh: a trust-refused claude spawn leaves no task state behind"
 }
 
+test_opted_in_spawn_does_not_prepare_a_redirected_inbox() {
+  local case_dir home proj wt config target fakebin out id
+  case_dir="$TMP_ROOT/redirected-inbox"
+  home="$case_dir/home"
+  proj="$case_dir/project"
+  wt="$case_dir/wt"
+  config="$case_dir/claude-config"
+  target="$case_dir/outside-state"
+  id="trust-redirect-$$"
+  mkdir -p "$config" "$target"
+  printf '{}\n' > "$config/.claude.json"
+  fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
+  fm_test_spawn_home "$home" claude
+  printf 'on\n' > "$home/config/claude-channel-trust"
+  fm_git_worktree "$proj" "$wt" wt-redirected
+  fm_test_spawn_brief "$home" "$id"
+  ln -s "$target" "$home/state/$id.inbox"
+
+  out=$(FM_TEST_CLAUDE_CONFIG_DIR="$config" FM_FAKE_LAUNCH_LOG="$case_dir/launch.log" \
+    fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" claude \
+    --mode no-mistakes --yolo off)
+  expect_code 1 $? "a spawn with a redirected inbox must fail: $out"
+  [ ! -e "$target/handled" ] || fail "directory preparation wrote through the inbox symlink"
+  [ "$(cat "$config/.claude.json")" = '{}' ] || fail "the trust store changed"
+  [ ! -s "$case_dir/launch.log" ] || fail "Claude launched with the redirected inbox"
+  pass "fm-spawn.sh: opted-in channel preparation refuses a redirected inbox before writing"
+}
+
 # Resolve the final prompt argument using the same shell argument splitting the
 # pane sees after the leading export statements.
 claude_launch_doorbell() {  # <launch command>
@@ -640,8 +712,8 @@ claude_launch_doorbell() {  # <launch command>
 # worktree AND deliver a record-backed doorbell for the brief, with no dialog to
 # answer and no human in the loop.
 test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief() {
-  local case_dir home proj wt config fakebin launch_log out launch doorbell record
-  case_dir="$TMP_ROOT/spawn"
+  local case_dir home proj wt config fakebin launch_log out launch doorbell record channel_trust=${1:-off}
+  case_dir="$TMP_ROOT/spawn-$channel_trust"
   home="$case_dir/home"
   proj="$case_dir/project"
   wt="$case_dir/wt"
@@ -650,6 +722,7 @@ test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief() {
   mkdir -p "$config"
   fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
   fm_test_spawn_home "$home" claude
+  [ "$channel_trust" != on ] || printf on > "$home/config/claude-channel-trust"
   fm_git_worktree "$proj" "$wt" wt-spawn
   fm_test_spawn_brief "$home" trustspawn
   out=$(FM_TEST_CLAUDE_CONFIG_DIR="$config" FM_FAKE_LAUNCH_LOG="$launch_log" \
@@ -658,6 +731,16 @@ test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief() {
   expect_code 0 $? "the claude spawn must succeed: $out"
   assert_trusted "$config/.claude.json" "$wt" \
     "the claude spawn did not pre-register trust for its worktree"
+  local channel
+  for channel in "$home/state/operational-inbox" "$home/state/trustspawn.inbox" \
+    "$home/data/trustspawn" "$ROOT/.agents/skills"; do
+    if [ "$channel_trust" = on ]; then
+      assert_trusted "$config/.claude.json" "$channel" "spawn did not trust channel $channel"
+    else
+      assert_not_trusted "$config/.claude.json" "$channel" "default spawn trusted channel $channel"
+    fi
+  done
+  assert_not_trusted "$config/.claude.json" "$home" "spawn trusted the whole operational home"
   assert_present "$launch_log" "the claude spawn sent no launch command"
   assert_grep 'claude --dangerously-skip-permissions' "$launch_log" \
     "the launch command was not the claude worker launch"
@@ -682,14 +765,20 @@ test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief() {
 # nothing was registered and the pane stopped on the dialog before it read its
 # charter.
 test_secondmate_standalone_clone_home_is_trusted() {
-  local case_dir home out launch doorbell record
-  case_dir="$TMP_ROOT/sm-clone-spawn"
+  local case_dir home out launch doorbell record channel_trust=${1:-off}
+  case_dir="$TMP_ROOT/sm-clone-spawn-$channel_trust"
   home="$case_dir/fm-homes/nomistakes-n1"
   seed_secondmate_home "$home" nomistakes-n1 clone
-  out=$(spawn_secondmate_claude "$case_dir" "$home" nomistakes-n1)
+  out=$(spawn_secondmate_claude "$case_dir" "$home" nomistakes-n1 "$channel_trust")
   expect_code 0 $? "a claude secondmate spawn into a standalone-clone home must succeed: $out"
   assert_trusted "$case_dir/claude-config/.claude.json" "$home" \
     "the claude secondmate spawn did not pre-register trust for its standalone-clone home"
+  if [ "$channel_trust" = on ]; then
+    assert_trust_only_no_import_consent "$case_dir/claude-config/.claude.json" "$case_dir/primary/state/nomistakes-n1.inbox" "secondmate inbox was not trusted"
+  else
+    assert_not_trusted "$case_dir/claude-config/.claude.json" "$case_dir/primary/state/nomistakes-n1.inbox" "default secondmate trusted inbox"
+  fi
+  assert_not_trusted "$case_dir/claude-config/.claude.json" "$case_dir/primary" "parent home was trusted"
   assert_present "$case_dir/launch.log" "the claude secondmate spawn sent no launch command"
   assert_grep 'claude --dangerously-skip-permissions' "$case_dir/launch.log" \
     "the launch command was not the claude secondmate launch"
@@ -838,6 +927,7 @@ test_secondmate_spawn_fails_closed_when_home_trust_cannot_be_recorded() {
   pass "fm-spawn.sh: a claude secondmate spawn refuses when home trust cannot be recorded"
 }
 
+test_task_channels_are_narrow_and_atomic
 test_fresh_worktree_is_trusted
 test_fresh_worktree_also_trusts_the_project_root_without_import_consent
 test_registration_carries_forward_existing_import_consent
@@ -862,9 +952,12 @@ test_symlinked_store_to_an_owned_target_is_accepted
 test_corrupt_store_fails_closed
 test_missing_node_is_refused
 test_scope_refusal_stays_fail_closed_without_node
-test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief
+test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief off
+test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief on
 test_refused_spawn_leaves_no_task_state
-test_secondmate_standalone_clone_home_is_trusted
+test_opted_in_spawn_does_not_prepare_a_redirected_inbox
+test_secondmate_standalone_clone_home_is_trusted off
+test_secondmate_standalone_clone_home_is_trusted on
 test_secondmate_leased_worktree_home_is_trusted
 test_secondmate_home_trust_refuses_everything_unseeded
 test_worktree_mode_still_refuses_a_secondmate_home
