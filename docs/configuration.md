@@ -17,7 +17,21 @@ Start with the directory layout, then use the setting reference for the behavior
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
+| Local commit and log drafts | [Local text helper](#local-text-helper-configlocal-llmjson) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
+
+## Local text helper (config/local-llm.json)
+
+`bin/fm-local-llm.py` is optional help for workers drafting a commit message or summarising a test log before reading it in full.
+It does not make implementation or safety decisions, and workers review its output before use.
+Create the private, gitignored `local-llm.json` in the effective config directory, which is `FM_CONFIG_OVERRIDE` when set and otherwise `config/` under the operational home selected as described in [FM_HOME](#fm_home) and [Root and directory overrides](#root-and-directory-overrides):
+
+```json
+{"base_url":"http://llm-box:8000/v1","model":"nvidia/Qwen3.8-27B-NVFP4"}
+```
+
+Use `bin/fm-local-llm.py` to draft a conventional commit message from a diff or to summarise a test log; its command help owns the input forms and exact commands.
+The helper requires Python 3, sends its input, trimmed to fit the model context, to `<base_url>/chat/completions` without an API key, disables model thinking, and exits unsuccessfully without stdout when configuration, the endpoint, or a complete valid response is unavailable.
 
 ## FM_HOME
 
