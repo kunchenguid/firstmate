@@ -98,6 +98,11 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND
 # can find the CLI; a case that verifies detection sets these itself.
 unset REX_SESSION REX_BLOCK
 
+# Clear the contributions reply-age override an operator shell exports; a
+# positive value adds a read to the contributions poll and changes the poll
+# cases' results. tests/fm-contributions.test.sh sets it in the cases that need it.
+unset FM_CONTRIBUTIONS_REPLY_AGE
+
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
 # there (for example a beads backend at its live backlog), so a copy points the
@@ -109,7 +114,6 @@ backend = "markdown"
 
 [markdown]
 path = "data/backlog.md"
-archive = "data/done-archive.md"
 done_keep = 10
 TOML
 }
@@ -453,6 +457,9 @@ trap 'fm_test_cleanup; exit 143' TERM
 trap 'fm_test_cleanup; exit 129' HUP
 trap 'fm_test_cleanup; exit 131' QUIT
 
+TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool)
+export TREEHOUSE_ROOT
+
 # fm_test_reap_orphans: best-effort sweep for fixture roots left behind by a
 # prior run that was killed hard enough to skip the traps above (e.g. a
 # SIGKILL timeout). Only removes directories carrying the .fm-test-fixture
@@ -649,6 +656,50 @@ fm_fakebin() {
   local dir=$1 fakebin="$1/fakebin"
   mkdir -p "$fakebin"
   printf '%s\n' "$fakebin"
+}
+
+# fm_fake_gnu_stat <fakebin>
+# Drops a `stat` that answers GNU `-c FORMAT` on a BSD host. A fixture that fakes
+# a non-Darwin uname steers product mtime readers to GNU `stat -c`, which BSD
+# stat rejects; on a GNU host the shim simply runs the real stat.
+fm_fake_gnu_stat() {
+  local fakebin=$1 real
+  real=$(command -v stat) || return 1
+  cat > "$fakebin/stat" <<SH
+#!/usr/bin/env bash
+real='$real'
+SH
+  cat >> "$fakebin/stat" <<'SH'
+"$real" -c %Y / >/dev/null 2>&1 && exec "$real" "$@"
+args=()
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -c ] && [ "$#" -ge 2 ]; then
+    gnu=$2 bsd= i=0
+    while [ "$i" -lt "${#gnu}" ]; do
+      c=${gnu:i:1}
+      if [ "$c" = % ]; then
+        i=$((i + 1))
+        case ${gnu:i:1} in
+          Y) bsd+=%m ;; s) bsd+=%z ;;
+          d) bsd+=%d ;; i) bsd+=%i ;;
+          u) bsd+=%u ;; a) bsd+=%Lp ;; h) bsd+=%l ;;
+          *) printf 'unsupported stat specifier: %%%s\n' "${gnu:i:1}" >&2; exit 1 ;;
+        esac
+      else
+        bsd+=$c
+      fi
+      i=$((i + 1))
+    done
+    args+=(-f "$bsd")
+    shift 2
+  else
+    args+=("$1")
+    shift
+  fi
+done
+exec "$real" "${args[@]}"
+SH
+  chmod +x "$fakebin/stat"
 }
 
 fm_fake_exit0() {

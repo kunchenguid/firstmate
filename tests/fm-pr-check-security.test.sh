@@ -42,7 +42,7 @@ ack_watcher_cycle() {  # <state>
 
 file_mode() {
   if [ "$(uname)" = Darwin ]; then
-    stat -f %Lp "$1"
+    /usr/bin/stat -f %Lp "$1"
   else
     stat -c %a "$1"
   fi
@@ -1172,6 +1172,55 @@ test_scan_reads_the_ready_line_past_supervisor_annotations() {
   grep -qxF 'pr=https://gitlab.example/group/project/-/merge_requests/9' "$state/task-gitlab.meta" \
     || fail "a GitLab ready line was not registered: $(cat "$dir/stdout")"
   pass "the scan reads the ready line past supervisor annotations, on each ready shape"
+}
+
+# A worker may declare its review wait right after reporting ready. A paused
+# line naming only the ready PR keeps that report, while one naming another PR,
+# or a later working line, still withdraws it.
+test_scan_reads_the_ready_line_past_a_wait_on_the_same_pr() {
+  local dir state id
+  dir=$(make_case scan-paused-same-pr)
+  state="$dir/home/state"
+  write_task_meta "$dir" task-same
+  printf '%s\n' \
+    'done [at=2]: PR https://github.com/o/r/pull/7 checks green' \
+    'paused [at=2]: waiting for review on PR https://github.com/o/r/pull/7 until 2026-12-01T00:00Z' \
+    'paused [at=93]: still waiting on https://github.com/o/r/pull/7 until 2026-12-02T00:00Z' > "$state/task-same.status"
+  write_task_meta "$dir" task-other
+  printf '%s\n' \
+    'done [at=2]: PR https://github.com/o/r/pull/8 checks green' \
+    'paused [at=3]: waiting for review on https://github.com/o/r/pull/9 until 2026-12-01T00:00Z' > "$state/task-other.status"
+  write_task_meta "$dir" task-both
+  printf '%s\n' \
+    'done [at=2]: PR https://github.com/o/r/pull/10 checks green' \
+    'paused [at=3]: https://github.com/o/r/pull/10 waits on https://github.com/o/r/pull/11 until 2026-12-01T00:00Z' > "$state/task-both.status"
+  write_task_meta "$dir" task-punct
+  printf '%s\n' \
+    'done [at=2]: PR https://github.com/o/r/pull/13 checks green' \
+    'paused [at=3]: run starting for https://github.com/o/r/pull/13, waiting on drive call' \
+    'paused [at=4]: waiting for review (https://github.com/o/r/pull/13#issuecomment-1) on "https://github.com/o/r/pull/13".' > "$state/task-punct.status"
+  write_task_meta "$dir" task-other-punct
+  printf '%s\n' \
+    'done [at=2]: PR https://github.com/o/r/pull/14 checks green' \
+    'paused [at=3]: https://github.com/o/r/pull/14 waits on https://github.com/o/r/pull/15, until 2026-12-01T00:00Z' > "$state/task-other-punct.status"
+  write_task_meta "$dir" task-working
+  printf '%s\n' \
+    'done [at=2]: PR https://github.com/o/r/pull/12 checks green' \
+    'paused [at=3]: waiting for review on https://github.com/o/r/pull/12 until 2026-12-01T00:00Z' \
+    'working [at=4]: fixing review notes on https://github.com/o/r/pull/12' > "$state/task-working.status"
+
+  run_check_entry "$dir" scan > "$dir/stdout" 2> "$dir/stderr" || fail "the scan failed: $(cat "$dir/stderr")"
+  grep -qxF 'pr=https://github.com/o/r/pull/7' "$state/task-same.meta" \
+    || fail "a wait on the same PR withdrew the ready line: $(cat "$dir/stdout")"
+  fm_pr_poll_artifacts_valid "$state" task-same "$POLL" || fail "the PR behind a wait on it armed no merge poll"
+  grep -qxF 'pr=https://github.com/o/r/pull/13' "$state/task-punct.meta" \
+    || fail "a wait naming the same PR beside punctuation withdrew the ready line: $(cat "$dir/stdout")"
+  fm_pr_poll_artifacts_valid "$state" task-punct "$POLL" || fail "the PR behind a punctuated wait on it armed no merge poll"
+  for id in task-other task-other-punct task-both task-working; do
+    ! grep -q '^pr=' "$state/$id.meta" || fail "$id registered a PR a later line withdrew"
+    [ ! -e "$state/$id.check.sh" ] || fail "$id armed a poll a later line withdrew"
+  done
+  pass "the scan reads the ready line past a wait on the same PR, and only that wait"
 }
 
 # A lane that closes one PR and opens a replacement moves its watch: the log
@@ -5133,7 +5182,7 @@ SH
 }
 
 test_teardown_cannot_race_authority_consumption() {
-  local dir state url watcher_pid rc i
+  local dir state url watcher_pid rc
   url=https://github.com/o/r/pull/1
   dir=$(make_case merge-authority-teardown-race)
   state="$dir/home/state"
@@ -5155,15 +5204,16 @@ test_teardown_cannot_race_authority_consumption() {
     run_watcher_bounded "$dir/home" "$dir/fakebin" \
       > "$dir/watch.out" 2> "$dir/watch.err" &
   watcher_pid=$!
-  i=0
+  # Readiness waits on the watcher, not a sleep count: run_watcher_bounded's
+  # wall-clock bound ends a watcher that never reaches the poll, so a slow start
+  # passes and a stuck or dead watcher still fails in bounded time.
   while [ ! -e "$dir/poll-started" ]; do
-    sleep 0.01
-    i=$((i + 1))
-    if [ "$i" -ge 500 ]; then
-      kill "$watcher_pid" 2>/dev/null || true
-      wait "$watcher_pid" 2>/dev/null || true
-      fail "teardown race: watcher did not begin its validated poll"
+    if ! kill -0 "$watcher_pid" 2>/dev/null; then
+      [ -e "$dir/poll-started" ] \
+        || fail "teardown race: watcher did not begin its validated poll: $(cat "$dir/watch.out" "$dir/watch.err")"
+      break
     fi
+    sleep 0.01
   done
   set +e
   FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" PATH="$dir/fakebin:$BASE_PATH" \
@@ -5710,6 +5760,7 @@ test_scan_does_not_rearm_a_retired_merged_poll
 test_scan_arms_a_replacement_pr_despite_an_old_merge_marker
 test_scan_ignores_non_canonical_done_lines
 test_scan_reads_the_ready_line_past_supervisor_annotations
+test_scan_reads_the_ready_line_past_a_wait_on_the_same_pr
 test_scan_replaces_a_recorded_pr_named_by_an_older_line
 test_scan_failed_replacement_restores_previous_watch
 test_scan_keeps_a_recorded_pr_the_log_never_named
