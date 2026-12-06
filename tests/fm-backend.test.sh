@@ -928,10 +928,8 @@ test_backend_validate_refuses_unknown() {
   pass "fm_backend_validate: implemented adapters accepted, unknown and blocked codex-app backends refused loudly"
 }
 
-# The capability table must give every built-in backend exactly the answer the
-# per-name lists it replaced gave. Each expected set below is one of those
-# lists, copied from the call site that used to hold it.
-test_backend_capability_table_matches_prior_name_lists() {
+# Check the current capability contract for every built-in backend.
+test_backend_capability_table_matches_expected_contract() {
   local backend cap yes_list want got rc keys tools
   local flag_caps="visible-capture push state-verified exit relaunch secondmate remote-secondmate supervisor"
   for backend in $FM_BACKEND_KNOWN; do
@@ -941,7 +939,7 @@ test_backend_capability_table_matches_prior_name_lists() {
         push) yes_list="herdr rex t3code" ;;
         state-verified) yes_list="tmux herdr rex t3code" ;;
         exit) yes_list="tmux herdr zellij orca cmux paseo rex tern hc" ;;
-        relaunch) yes_list="tmux herdr rex" ;;
+        relaunch) yes_list="tmux herdr rex hc" ;;
         secondmate) yes_list="tmux herdr zellij rex t3code" ;;
         remote-secondmate) yes_list="herdr rex" ;;
         supervisor) yes_list="tmux herdr rex t3code" ;;
@@ -958,7 +956,7 @@ test_backend_capability_table_matches_prior_name_lists() {
       tmux|herdr|zellij|cmux|paseo|rex|tern|hc) keys='Escape Enter C-c C-u' ;;
       orca) keys='Enter C-c' ;;
       t3code) keys='Escape Enter C-c' ;;
-      *) fail "no prior key list for known backend $backend" ;;
+      *) fail "no expected key list for known backend $backend" ;;
     esac
     case "$backend" in
       tmux) tools='tmux treehouse' ;;
@@ -971,7 +969,7 @@ test_backend_capability_table_matches_prior_name_lists() {
       hc) tools='hc jq treehouse' ;;
       orca) tools='orca' ;;
       t3code) tools='node treehouse' ;;
-      *) fail "no prior required-tools set for known backend $backend" ;;
+      *) fail "no expected required-tools set for known backend $backend" ;;
     esac
     got=$(fm_backend_capability "$backend" keys) || fail "fm_backend_capability refused $backend keys"
     [ "$got" = "$keys" ] || fail "$backend keys should be '$keys', got '$got'"
@@ -983,7 +981,7 @@ test_backend_capability_table_matches_prior_name_lists() {
     got=$(fm_backend_capability "$backend" required-tools) || fail "fm_backend_capability refused $backend required-tools"
     [ "$got" = "$tools" ] || fail "$backend required-tools should be '$tools', got '$got'"
   done
-  pass "fm_backend_capability: every built-in backend answers every capability exactly as the name lists it replaced did"
+  pass "fm_backend_capability: every built-in backend answers according to the current capability contract"
 }
 
 test_backend_capability_refuses_unknown_names() {
@@ -1870,7 +1868,7 @@ test_backend_tern_is_never_autodetected
 test_backend_dispatch_tables_include_tern
 test_backend_name_explicit_beats_detection
 test_backend_validate_refuses_unknown
-test_backend_capability_table_matches_prior_name_lists
+test_backend_capability_table_matches_expected_contract
 test_backend_capability_refuses_unknown_names
 test_backend_source_shell_portable
 test_backend_source_requires_missing_adapter_file

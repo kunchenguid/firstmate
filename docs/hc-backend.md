@@ -106,10 +106,42 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
 
+## Relaunch
+
+Stop the previous worker before running `bin/fm-control.sh <task-id> relaunch --note '<progress>'`.
+Both that command and `bin/fm-spawn.sh <task-id> --relaunch` require Python 3 on Linux or macOS.
+Before sending input, both commands check the terminal's task and home labels and the local process table.
+The check connects to the recorded core without starting it.
+The separate `exit` verb requires a recovery-grade classifier, so it refuses on hc.
+
+A live terminal can be reused only when it holds a proven idle shell already in the recorded worktree.
+If the recorded terminal is finished, the task gets a replacement terminal in the same core and worktree.
+For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
+A retry can reuse an idle replacement terminal left by an earlier attempt.
+Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
+
+Any process in the old terminal's OS session outside a verified idle shell and its terminal parent chain blocks relaunch.
+Other processes also block relaunch if they name the task's exact steering inbox or carry both the recorded core socket and terminal address.
+Another home's worker can share the task ID without matching that identity.
+An unavailable core, a missing terminal record, or mismatched labels also block relaunch.
+
+On Linux, the process check can tolerate permission errors for the same user's systemd manager and its direct PAM helper.
+The manager must be a direct child of PID 1 and match the `MainPID` that `systemctl --system` reports for `user@<uid>.service`.
+The manager must belong to the exact control group `/user.slice/user-<uid>.slice/user@<uid>.service/init.scope` in cgroup v2 or the cgroup v1 `name=systemd` hierarchy.
+The helper must be named `(sd-pam)`, share the manager's exact scope in the same cgroup hierarchy, and have a session ID equal to the manager's PID.
+It must also carry the kernel flag for a fork that never called `exec`.
+The exception applies to live and finished terminals.
+The exception excludes processes in the terminal's OS session, the recorded terminal PID, and the peer PID of the core socket.
+An unreadable process owned by the current user still blocks relaunch if Firstmate cannot prove this exception, because a worker can detach from its terminal.
+
+Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
+If submission cannot be confirmed, inspect the terminal named in the error before retrying.
+See the [relaunch verification record](verification/runtime-backends.md#relaunch) for smoke, simulated, and live systemd results.
+
 ## Limits
 
 - `hc send` always presses Enter, so hc cannot type without submitting.
-  `bin/fm-spawn.sh` pastes and submits the spawn launch line with `hc send` and consumes the Enter that follows it.
+  A fresh spawn submits its launch line with `hc send` and consumes the Enter that follows it.
 - Submitting a message uses one bounded `hc send --wait`.
   A started turn or a still-working wait confirms it natively; otherwise the adapter falls back to the composer screen, with Enter retries only for a proven pending composer.
   A blocked terminal (exit 9) returns `unknown` without typing or retrying and is never forced.

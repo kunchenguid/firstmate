@@ -3956,6 +3956,52 @@ ok - hc liveness: grok grok 1.0.41 (4220f3b224a6) [stable] classifies alive in h
 
 Teardown swept the session's serve/hold daemons plus the harness processes they held, and the fleet-state tripwire confirmed the recorded real-core file metadata inventory unchanged.
 
+### Relaunch
+
+On 2026-12-01, the real-core smoke ran on Linux aarch64 with hc 0.1.14 and a stand-in worker in a private lab.
+
+```sh
+bin/fm-install-hc.sh "$scratch/bin"
+FM_HC_BIN="$scratch/bin/herdr-core" bin/fm-test-run.sh tests/fm-backend-hc-smoke.test.sh
+```
+
+```text
+ok - hc smoke: relaunch input executes with stale TUI keyboard modes
+ok - hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place
+ok - hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout
+```
+
+The smoke test uses detached processes to check that a worker with the same steering inbox blocks both relaunch entry points and that a worker in another home with the same task ID permits relaunch.
+It runs the relaunch cases on Linux and macOS and leaves the ordinary backend smoke checks enabled on Windows.
+On GitHub-hosted Linux, it runs the smoke test and hc lab as the CI user in a private PID namespace with a fresh procfs and a private `XDG_RUNTIME_DIR` so the core and terminal holders share the same process inventory as the relaunch check.
+
+On 2026-12-05, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the relaunch probe on Linux aarch64 with Python 3.14.10.
+For both live and finished terminals, it simulated unreadable manager and PAM helper processes and checked that an unidentified process in the same scope still blocked relaunch.
+The test used simulated process, cgroup v1 and v2, and `systemctl` responses.
+The December 1 real-core smoke predates this systemd exception.
+
+```text
+ok - hc: relaunch skips a verified user manager and its PAM helper and blocks possible workers
+```
+
+On 2026-12-05, a live Debian 13 systemd user session ran herdr-core 0.1.14 and Codex CLI 0.173.0.
+The test used `systemd-run --user` to drive `bin/fm-control.sh <id> relaunch` and `bin/fm-spawn.sh <id> --relaunch`.
+Both paths passed with an unreadable systemd user manager and its direct PAM helper present.
+Relaunch reused the idle terminal and replaced the finished terminal, preserving the checkout in both cases.
+Both terminal states also passed refusal checks for an unidentified process in `init.scope`, an unreadable process outside it, and a readable surviving worker.
+The test reported verdict `go`, and the test service and VM exited cleanly.
+
+```text
+RESULT idle-manager pass
+RESULT finished-manager pass
+RESULT idle-scope pass
+RESULT finished-scope pass
+RESULT idle-outside pass
+RESULT finished-outside pass
+RESULT idle-readable pass
+RESULT finished-readable pass
+```
+
 ### Runtime auto-detection (Herdr app signals)
 
 Measured on 2026-11-01 inside a `bin/fm-hc-lab.sh` session (`fm-hclab-s3det-*`, hc 0.1.14) and against herdr-app 0.1.11 source plus its release binary, never against a running user app or core:
