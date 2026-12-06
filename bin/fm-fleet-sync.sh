@@ -339,8 +339,9 @@ run_fast_forward() {
 # ORIG_HEAD, nothing is staged, and every changed, deleted, or untracked path
 # already matches a fetched origin/<default> commit that descends from HEAD.
 # One file may hold a prefix of its target content (the file being written when
-# git died). Under those conditions resetting to that commit loses nothing, but
-# this only reports; any other dirty state is left to the ordinary STUCK report.
+# git died), so a hand truncation can also match: this only reports, asking for
+# a git status / git diff check before the reset; any other dirty state is left
+# to the ordinary STUCK report.
 # Candidates are recent origin/<default> reflog entries, newest first, since
 # origin may have moved since the interrupted run.
 interrupted_ff_target() {
@@ -407,7 +408,7 @@ interrupted_ff_target() {
 report_interrupted_ff() {
   local target=$1 behind
   behind=$(git -C "$PROJ" rev-list --count "HEAD..$BASE" 2>/dev/null) || behind="?"
-  echo "$label: STUCK: interrupted fast-forward on $DEFAULT: every uncommitted change matches $(git -C "$PROJ" rev-parse --short "$target"), $behind commits behind $BASE - finish it with: git -C $(printf '%q' "$proj_abs") reset --hard $target"
+  echo "$label: STUCK: interrupted fast-forward on $DEFAULT: the working tree looks like a cut-off fast-forward to $(git -C "$PROJ" rev-parse --short "$target"), $behind commits behind $BASE - check git status and git diff, then finish it with: git -C $(printf '%q' "$proj_abs") reset --hard $target"
 }
 
 sync_project() {
