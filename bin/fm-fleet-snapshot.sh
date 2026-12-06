@@ -378,8 +378,10 @@ status_event_json() {  # <observed-status-log> [<contract-path>]
     fi
   fi
   # A raw status line is worker-written and unbounded, so it rides files via
-  # --rawfile: one argv entry is capped at MAX_ARG_STRLEN (128 KiB).
-  event_arg_dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-fleet-event.XXXXXX") || return 1
+  # --rawfile: one argv entry is capped at MAX_ARG_STRLEN (128 KiB). Nest the
+  # scratch dir under SNAPSHOT_TASK_DIR so snapshot_task_cleanup reclaims it
+  # even if this worker is stopped between mktemp and its own rm.
+  event_arg_dir=$(mktemp -d "$SNAPSHOT_TASK_DIR/fm-fleet-event.XXXXXX") || return 1
   raw_file="$event_arg_dir/raw"
   verb_file="$event_arg_dir/verb"
   note_file="$event_arg_dir/note"
