@@ -42,7 +42,7 @@ test_teardown_never_closes_a_captain_held_task() {
   printf '# Sample attachment evidence\n\nThe captain must choose inline or by-reference attachments.\n' \
     > "$home/data/$id/report.md"
   run_captain "$home" hold "$id" \
-    --reason "captain must choose inline or by-reference attachments" >/dev/null \
+    --class product-or-scope-expansion --reason "captain must choose inline or by-reference attachments" >/dev/null \
     || fail "could not hold the originating work item for the captain"
   complete_through_sibling "$home" "$id" >/dev/null \
     || fail "completion gate failed with the origin as its own captain call"
@@ -92,7 +92,7 @@ test_teardown_never_closes_a_captain_held_task() {
   write_origin_meta "$home" "$forced"
   printf 'done: report complete\n' > "$home/state/$forced.status"
   printf '# Sample forced path\n\nOne captain choice remains.\n' > "$home/data/$forced/report.md"
-  run_captain "$home" hold "$forced" --reason "captain must choose the sample forced path" >/dev/null \
+  run_captain "$home" hold "$forced" --class product-or-scope-expansion --reason "captain must choose the sample forced path" >/dev/null \
     || fail "could not hold the forced fixture for the captain"
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
@@ -133,7 +133,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   printf 'done: report complete\n' > "$home/state/$retained_id.status"
   printf '# Retained report\n\nThe captain must choose the follow-up.\n' \
     > "$home/data/$retained_id/report.md"
-  run_captain "$home" hold "$retained_id" --reason "captain must choose the report follow-up" \
+  run_captain "$home" hold "$retained_id" --class product-or-scope-expansion --reason "captain must choose the report follow-up" \
     >/dev/null || fail "could not hold the retained report"
   complete_through_sibling "$home" "$retained_id" >/dev/null \
     || fail "completion gate failed for the retained report"
@@ -154,7 +154,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   printf '# Retained report with pull request context\n' \
     > "$home/data/$precedence_id/report.md"
   run_captain "$home" hold "$precedence_id" \
-    --reason "captain must choose the report follow-up" >/dev/null \
+    --class product-or-scope-expansion --reason "captain must choose the report follow-up" >/dev/null \
     || fail "could not hold the report precedence fixture"
   complete_through_sibling "$home" "$precedence_id" >/dev/null \
     || fail "completion gate failed for the report precedence fixture"
@@ -176,7 +176,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   rejected_pr="https://github.com/sample/sample/pull/22"
   tasks_in "$home" add "$rejected_id" "Decide whether $rejected_pr may merge" --kind ship \
     --repo sample --start >/dev/null || fail "could not create the rejected merge fixture"
-  run_captain "$home" hold "$rejected_id" --reason "captain merge approval pending" \
+  run_captain "$home" hold "$rejected_id" --class product-or-scope-expansion --reason "captain merge approval pending" \
     >/dev/null || fail "could not hold the rejected merge"
   printf 'Do not merge this pull request.\n' > "$home/rejected-answer.txt"
   run_captain "$home" answer "$rejected_id" --decision-file "$home/rejected-answer.txt" \
@@ -188,7 +188,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   rejected_local_id=sample-rejected-local
   tasks_in "$home" add "$rejected_local_id" "Decide whether to land local main" --kind ship \
     --repo sample --start >/dev/null || fail "could not create the rejected local fixture"
-  run_captain "$home" hold "$rejected_local_id" --reason "captain local merge approval pending" \
+  run_captain "$home" hold "$rejected_local_id" --class product-or-scope-expansion --reason "captain local merge approval pending" \
     >/dev/null || fail "could not hold the rejected local merge"
   printf 'Do not land this change locally.\n' > "$home/rejected-local-answer.txt"
   run_captain "$home" answer "$rejected_local_id" \
@@ -205,7 +205,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     "Decide whether data/$report_question_id/report.md should be published" --kind ship \
     --repo sample --start >/dev/null || fail "could not create the report-path question fixture"
   run_captain "$home" hold "$report_question_id" \
-    --reason "captain report publication decision pending" >/dev/null \
+    --class product-or-scope-expansion --reason "captain report publication decision pending" >/dev/null \
     || fail "could not hold the report-path question"
   printf 'Do not publish this report.\n' > "$home/report-question-answer.txt"
   run_captain "$home" answer "$report_question_id" \
@@ -229,7 +229,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
     "pr=$approved_pr" "spawn_gen=fixture-$approved_id"
   printf 'done: PR %s merged\n' "$approved_pr" > "$home/state/$approved_id.status"
-  run_captain "$home" hold "$approved_id" --reason "captain merge approval pending" \
+  run_captain "$home" hold "$approved_id" --class product-or-scope-expansion --reason "captain merge approval pending" \
     >/dev/null || fail "could not hold the approved merge"
   printf 'Merge the approved pull request.\n' > "$home/approved-answer.txt"
   run_captain "$home" answer "$approved_id" --release \
@@ -257,7 +257,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     "spawn_gen=fixture-$local_id"
   printf 'done: local merge ready\n' > "$home/state/$local_id.status"
   printf 'local_done_head=%s\n' "$(git -C "$local_wt" rev-parse HEAD)" >> "$home/state/$local_id.meta"
-  run_captain "$home" hold "$local_id" --reason "captain local merge approval pending" \
+  run_captain "$home" hold "$local_id" --class product-or-scope-expansion --reason "captain local merge approval pending" \
     >/dev/null || fail "could not hold the released local merge"
   printf 'Land the approved change locally.\n' > "$home/local-answer.txt"
   run_captain "$home" answer "$local_id" --release \
@@ -283,7 +283,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   write_origin_meta "$home" "$released_id"
   printf 'done: report complete\n' > "$home/state/$released_id.status"
   printf '# Released report\n' > "$home/data/$released_id/report.md"
-  run_captain "$home" hold "$released_id" --reason "captain report release pending" \
+  run_captain "$home" hold "$released_id" --class product-or-scope-expansion --reason "captain report release pending" \
     >/dev/null || fail "could not hold the released report"
   complete_through_sibling "$home" "$released_id" >/dev/null \
     || fail "completion gate failed for the released report"
@@ -298,7 +298,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   answered_id=sample-artifactless-captain-answer
   tasks_in "$home" add "$answered_id" "Choose the artifactless route" --kind captain \
     --repo sample --start >/dev/null || fail "could not create the artifactless captain call"
-  run_captain "$home" hold "$answered_id" --reason "captain route choice pending" \
+  run_captain "$home" hold "$answered_id" --class product-or-scope-expansion --reason "captain route choice pending" \
     >/dev/null || fail "could not hold the artifactless captain call"
   printf 'Continue without a delivery artifact.\n' > "$home/artifactless-answer.txt"
   run_captain "$home" answer "$answered_id" --release \
@@ -311,7 +311,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   tasks_in "$home" add "$decision_local_id" "Land the reviewed change" --kind ship \
     --repo sample --start >/dev/null \
     || fail "could not create the local-worded decision fixture"
-  run_captain "$home" hold "$decision_local_id" --reason "captain landing route pending" \
+  run_captain "$home" hold "$decision_local_id" --class product-or-scope-expansion --reason "captain landing route pending" \
     >/dev/null || fail "could not hold the local-worded decision fixture"
   printf 'local main\n' > "$home/local-worded-answer.txt"
   run_captain "$home" answer "$decision_local_id" --release \
@@ -388,7 +388,7 @@ test_interrupted_cleanup_keeps_the_captain_call_recoverable() {
     "harness=codex" "kind=scout" "mode=scout" "spawn_gen=fixture-$id"
   printf 'done: report complete\n' > "$home/state/$id.status"
   printf '# Failed cleanup\n\nThe captain call remains open.\n' > "$home/data/$id/report.md"
-  run_captain "$home" hold "$id" --reason "captain must choose after cleanup retry" >/dev/null \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain must choose after cleanup retry" >/dev/null \
     || fail "could not hold the cleanup-failure fixture"
   complete_through_sibling "$home" "$id" >/dev/null \
     || fail "completion gate failed for the cleanup-failure fixture"
@@ -447,7 +447,7 @@ test_answer_before_cleanup_replay_preserves_the_retained_report() {
     "harness=codex" "kind=scout" "mode=scout" "spawn_gen=fixture-$id"
   printf 'done: report complete\n' > "$home/state/$id.status"
   printf '# Interrupted cleanup\n\nThe captain call remains open.\n' > "$home/data/$id/report.md"
-  run_captain "$home" hold "$id" --reason "captain must choose after interrupted cleanup" \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain must choose after interrupted cleanup" \
     >/dev/null || fail "could not hold the answer-before-replay fixture"
   complete_through_sibling "$home" "$id" >/dev/null \
     || fail "completion gate failed for the answer-before-replay fixture"
@@ -501,7 +501,7 @@ test_answer_before_cleanup_replay_notes_a_retained_gerrit_change() {
     "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
     "pr=$gerrit_url" "spawn_gen=fixture-$id"
   printf 'done: change landed\n' > "$home/state/$id.status"
-  run_captain "$home" hold "$id" --reason "captain must choose the follow-up" >/dev/null \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain must choose the follow-up" >/dev/null \
     || fail "could not hold the landed Gerrit task for the captain"
   real_tasks_axi=$(command -v tasks-axi)
   cat > "$home/fakebin/tasks-axi" <<SH
@@ -558,7 +558,7 @@ test_unusable_pending_close_record_names_its_reason() {
     "harness=codex" "kind=scout" "mode=scout" "spawn_gen=fixture-$id"
   printf 'done: report complete\n' > "$home/state/$id.status"
   printf '# Unusable pending close\n\nThe captain call remains open.\n' > "$home/data/$id/report.md"
-  run_captain "$home" hold "$id" --reason "captain must choose after interrupted cleanup" \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain must choose after interrupted cleanup" \
     >/dev/null || fail "could not hold the unusable pending-close fixture"
   complete_through_sibling "$home" "$id" >/dev/null \
     || fail "completion gate failed for the unusable pending-close fixture"
@@ -620,12 +620,12 @@ EOF
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$home/config" \
     "$ROOT/bin/fm-captain-hold.sh" hold "$id" \
-    --reason "captain must choose after relocated interrupted cleanup" >/dev/null \
+    --class product-or-scope-expansion --reason "captain must choose after relocated interrupted cleanup" >/dev/null \
     || fail "could not hold the relocated answer-before-replay fixture"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$home/config" \
     "$ROOT/bin/fm-captain-hold.sh" hold "$id-call" --title "Sibling captain call" \
-    --reason "captain must decide the sibling call" --repo sample --origin "$id" >/dev/null \
+    --class product-or-scope-expansion --reason "captain must decide the sibling call" --repo sample --origin "$id" >/dev/null \
     || fail "could not hold the sibling captain call"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$home/config" \
@@ -702,12 +702,12 @@ EOF
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$home/config" \
     "$ROOT/bin/fm-captain-hold.sh" hold "$id" \
-    --reason "captain must choose the relocated sample outcome" >/dev/null \
+    --class product-or-scope-expansion --reason "captain must choose the relocated sample outcome" >/dev/null \
     || fail "could not hold the relocated work item"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$home/config" \
     "$ROOT/bin/fm-captain-hold.sh" hold "$id-call" --title "Sibling captain call" \
-    --reason "captain must decide the sibling call" --repo sample --origin "$id" >/dev/null \
+    --class product-or-scope-expansion --reason "captain must decide the sibling call" --repo sample --origin "$id" >/dev/null \
     || fail "could not hold the sibling captain call"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$home/config" \
@@ -746,7 +746,7 @@ test_teardown_retains_a_gerrit_captain_call_with_its_change_url() {
     "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
     "pr=$gerrit_url" "spawn_gen=fixture-$id"
   printf 'done: change landed\n' > "$home/state/$id.status"
-  run_captain "$home" hold "$id" --reason "captain must choose the follow-up" >/dev/null \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain must choose the follow-up" >/dev/null \
     || fail "could not hold the landed Gerrit task for the captain"
   # Pin the refusal tasks-axi applies to a --pr link that is not a canonical
   # GitHub pull request, so this case keeps reproducing whatever the installed
@@ -797,7 +797,7 @@ test_merge_approval_releases_before_zero_done_retention() {
     "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
     "pr=$pr" "spawn_gen=fixture-$id"
   printf 'done: merge ready\n' > "$home/state/$id.status"
-  run_captain "$home" hold "$id" --reason "captain merge approval pending" >/dev/null \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain merge approval pending" >/dev/null \
     || fail "could not hold the zero-retention merge"
   printf 'Merge the approved change.\n' > "$home/merge-answer.txt"
   run_captain "$home" answer "$id" --release \
@@ -838,7 +838,7 @@ test_pr_merge_entrypoint_refuses_a_captain_held_task() {
     "window=firstmate:fm-$pr_id" "endpoint_task_id=$pr_id" "worktree=$wt" \
     "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
     "pr=$pr" "spawn_gen=fixture-$pr_id"
-  run_captain "$home" hold "$pr_id" --reason "captain merge approval pending" >/dev/null \
+  run_captain "$home" hold "$pr_id" --class product-or-scope-expansion --reason "captain merge approval pending" >/dev/null \
     || fail "could not hold the PR entrypoint fixture"
 
   # Without the entrypoint guard, this run reaches gh and returns success even
@@ -875,7 +875,7 @@ test_local_merge_entrypoint_refuses_a_captain_held_task() {
     "project=$local_repo" "harness=codex" "kind=ship" "mode=local-only" \
     "spawn_gen=fixture-$local_id"
   printf 'local_done_head=%s\n' "$(git -C "$local_wt" rev-parse HEAD)" >> "$home/state/$local_id.meta"
-  run_captain "$home" hold "$local_id" --reason "captain local merge approval pending" \
+  run_captain "$home" hold "$local_id" --class product-or-scope-expansion --reason "captain local merge approval pending" \
     >/dev/null || fail "could not hold the local entrypoint fixture"
   before=$(git -C "$local_repo" rev-parse main)
 
@@ -1255,7 +1255,7 @@ test_merge_entrypoints_serialize_forced_teardown_before_task_reads() {
     "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
     "spawn_gen=fixture-$id"
   printf 'done: merge ready\n' > "$home/state/$id.status"
-  run_captain "$home" hold "$id" --reason "captain merge approval pending" >/dev/null \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain merge approval pending" >/dev/null \
     || fail "could not hold the PR teardown-race fixture"
   printf 'Merge the released pull request.\n' > "$home/race-answer.txt"
   run_captain "$home" answer "$id" --release --decision-file "$home/race-answer.txt" \
@@ -1334,7 +1334,7 @@ SH
   printf 'local_done_head=%s\n' "$(git -C "$local_wt" rev-parse HEAD)" >> "$local_home/state/$local_id.meta"
   printf 'done: local merge ready\n' > "$local_home/state/$local_id.status"
   run_captain "$local_home" hold "$local_id" \
-    --reason "captain local merge approval pending" >/dev/null \
+    --class product-or-scope-expansion --reason "captain local merge approval pending" >/dev/null \
     || fail "could not hold the local teardown-race fixture"
   printf 'Land the released local change.\n' > "$local_home/race-answer.txt"
   run_captain "$local_home" answer "$local_id" --release \
@@ -1424,7 +1424,7 @@ test_released_merge_passes_the_entrypoint_and_lands() {
     "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
     "pr=$pr" "spawn_gen=fixture-$id"
   printf 'done: merge ready\n' > "$home/state/$id.status"
-  run_captain "$home" hold "$id" --reason "captain merge approval pending" >/dev/null \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain merge approval pending" >/dev/null \
     || fail "could not hold the released merge fixture"
   printf 'Merge the approved pull request.\n' > "$home/merge-answer.txt"
   run_captain "$home" answer "$id" --release \
@@ -1461,7 +1461,7 @@ test_teardown_refuses_a_ship_when_the_captain_hold_cannot_be_read() {
     "project=$home/projects/sample" "harness=codex" "kind=ship" "mode=direct-PR" \
     "spawn_gen=fixture-$id"
   printf 'done: PR https://github.com/sample/sample/pull/7\n' > "$home/state/$id.status"
-  run_captain "$home" hold "$id" --reason "captain must approve the sample change" >/dev/null \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain must approve the sample change" >/dev/null \
     || fail "could not hold the ship fixture for the captain"
   cat > "$home/fakebin/tasks-axi" <<'SH'
 #!/usr/bin/env bash
@@ -1528,7 +1528,7 @@ PM
     --body 'First line of the plan.' >/dev/null \
     || fail "could not create the task carrying a body"
   PERL5LIB="$shim" PERL5OPT=-MFmNoNonrefDefault \
-    run_captain "$home" hold "$id" --reason "captain go needed" >/dev/null \
+    run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain go needed" >/dev/null \
     || fail "a captain hold failed where allow_nonref is not on by default"
   show=$(tasks_in "$home" show "$id" --full) || fail "the held row disappeared"
   assert_contains "$show" "hold_kind: captain" "the hold lost its captain kind"
@@ -1544,7 +1544,7 @@ PM
   printf 'done: report complete\n' > "$home/state/$scout.status"
   printf '# Sample body decode\n\nOne captain choice remains.\n' \
     > "$home/data/$scout/report.md"
-  run_captain "$home" hold "$scout" --reason "captain must choose" >/dev/null \
+  run_captain "$home" hold "$scout" --class product-or-scope-expansion --reason "captain must choose" >/dev/null \
     || fail "could not hold the investigation for the captain"
   complete_through_sibling "$home" "$scout" >/dev/null \
     || fail "the completion gate failed with the origin as its own captain call"
@@ -1604,7 +1604,7 @@ test_origin_is_never_its_own_inventory_entry() {
     || fail "could not create the investigation fixture"
   write_origin_meta "$home" "$id"
   printf 'done: report complete\n' > "$home/state/$id.status"
-  if run_captain "$home" hold "$id" --reason "" >/dev/null 2> "$home/hold.err"; then
+  if run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "" >/dev/null 2> "$home/hold.err"; then
     fail "hold accepted an empty reason"
   fi
   if run_captain "$home" complete "$id" "$id" > "$home/self.out" 2> "$home/self.err"; then
@@ -1616,7 +1616,7 @@ test_origin_is_never_its_own_inventory_entry() {
     "the refused completion recorded an inventory attestation"
 
   # Holding the origin row itself must not let it vouch for itself either.
-  run_captain "$home" hold "$id" --reason "captain must choose" >/dev/null \
+  run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "captain must choose" >/dev/null \
     || fail "could not hold the origin row"
   if run_captain "$home" complete "$id" "$id" > "$home/held.out" 2> "$home/held.err"; then
     fail "complete accepted a held origin row as its own inventory"
@@ -1640,7 +1640,7 @@ test_complete_refuses_an_entry_held_for_another_origin() {
     printf 'done: report complete\n' > "$home/state/$o.status"
   done
   run_captain "$home" hold sample-other-call --title "Call for the second review" \
-    --reason "captain must decide" --repo sample --origin "$other" >/dev/null \
+    --class product-or-scope-expansion --reason "captain must decide" --repo sample --origin "$other" >/dev/null \
     || fail "could not hold the call recorded for the second review"
   if run_captain "$home" complete "$id" sample-other-call > "$home/mismatch.out" 2> "$home/mismatch.err"; then
     fail "complete accepted an entry held for a different origin"
@@ -1651,7 +1651,7 @@ test_complete_refuses_an_entry_held_for_another_origin() {
     "the refused completion recorded an inventory attestation"
 
   run_captain "$home" hold sample-own-call --title "Call for the first review" \
-    --reason "captain must decide" --repo sample --origin "$id" >/dev/null \
+    --class product-or-scope-expansion --reason "captain must decide" --repo sample --origin "$id" >/dev/null \
     || fail "could not hold the call recorded for the first review"
   out=$(run_captain "$home" complete "$id" sample-own-call) \
     || fail "complete refused an entry held for its own origin"
@@ -1685,7 +1685,7 @@ test_hold_origins_follow_backend_holds() {
         write_origin_meta "$home" "$origin"
       done
       if [ "$phase" != new ]; then
-        run_captain "$home" hold "$id" --title "Separate call" --reason "Choose for A" \
+        run_captain "$home" hold "$id" --title "Separate call" --class product-or-scope-expansion --reason "Choose for A" \
           --origin origin-a >/dev/null || fail "could not establish the original association"
       fi
       if [ "$phase" = released ]; then
@@ -1730,7 +1730,7 @@ exec "$REAL_TASKS_AXI" "$@"
 SH
       chmod +x "$home/fakebin/tasks-axi"
       until_args=()
-      [ "$timing" != dated ] || until_args=(--until 2099-01-01)
+      [ "$timing" != dated ] || until_args=(--class deferred-by-captain --until 2099-01-01)
       for failure in lookup hold write; do
         if [ "$failure" = write ]; then
           printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
@@ -1738,7 +1738,7 @@ SH
           printf 'origin-mate\n' > "$home/.fm-secondmate-home"
         fi
         : > "$home/fail-$failure"
-        if run_captain "$home" hold "$id" --title "Separate call" --reason "Choose for B" \
+        if run_captain "$home" hold "$id" --title "Separate call" --class product-or-scope-expansion --reason "Choose for B" \
           --origin origin-b ${until_args[@]+"${until_args[@]}"} > "$home/hold.out" 2> "$home/hold.err"; then
           fail "$phase $timing hold succeeded despite an origin $failure failure"
         fi
@@ -1803,7 +1803,7 @@ SH
             || fail "$phase $timing origin $failure failure invalidated verification for A"
         fi
       done
-      run_captain "$home" hold "$id" --reason "Choose for B" --origin origin-b \
+      run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "Choose for B" --origin origin-b \
         ${until_args[@]+"${until_args[@]}"} >/dev/null || fail "$phase $timing successful retry failed"
       assert_present "$home/before-backend-hold" "the successful retry did not reach the backend hold"
       shown=$(cat "$home/before-backend-hold")
@@ -1839,16 +1839,16 @@ test_interrupted_origin_move_does_not_inherit_the_previous_answer() {
           || fail "could not create $o"
         write_origin_meta "$home" "$o"
       done
-      run_captain "$home" hold "$id" --title "Separate call" --reason "Choose for A" \
+      run_captain "$home" hold "$id" --title "Separate call" --class product-or-scope-expansion --reason "Choose for A" \
         --origin origin-a >/dev/null || fail "could not hold the call for A"
       printf 'Release this work.\n' > "$home/answer.txt"
       run_captain "$home" answer "$id" --release --decision-file "$home/answer.txt" >/dev/null \
         || fail "could not release the call for A"
       until_args=()
-      [ "$phase" != expired ] || until_args=(--until 2000-01-01)
+      [ "$phase" != expired ] || until_args=(--class deferred-by-captain --until 2000-01-01)
       case "$phase" in
         active|expired)
-          run_captain "$home" hold "$id" --reason "Choose again for A" --origin origin-a \
+          run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "Choose again for A" --origin origin-a \
             ${until_args[@]+"${until_args[@]}"} >/dev/null || fail "could not re-hold the call for A"
           ;;
       esac
@@ -1879,12 +1879,12 @@ SH
           FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
           FM_CONFIG_OVERRIDE="$home/config" bash -c \
           'printf "%s\n" "$$" > "$FM_HOME/hold-pid"; exec "$@"' _ \
-          "$ROOT/bin/fm-captain-hold.sh" hold "$id" --reason "Choose for B" --origin origin-b \
+          "$ROOT/bin/fm-captain-hold.sh" hold "$id" --class product-or-scope-expansion --reason "Choose for B" --origin origin-b \
           > "$home/hold.out" 2> "$home/hold.err" || rc=$?
         [ "$rc" -eq 143 ] || fail "the hold was not interrupted by TERM: $rc"
         assert_absent "$home/restore-refused" "an interrupted hold attempted restoration"
       else
-        run_captain "$home" hold "$id" --reason "Choose for B" --origin origin-b \
+        run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "Choose for B" --origin origin-b \
           > "$home/hold.out" 2> "$home/hold.err" || rc=$?
         [ "$rc" -ne 0 ] || fail "the hold succeeded although the backend refused it"
         assert_present "$home/restore-refused" "the refused hold did not attempt restoration"
@@ -1947,7 +1947,7 @@ SH
       run_captain "$home" verify origin-a >/dev/null || fail "the surviving call could not verify A"
       [ "$phase" != released-done ] || continue
 
-      run_captain "$home" hold "$id" --reason "Choose for B" --origin origin-b >/dev/null \
+      run_captain "$home" hold "$id" --class product-or-scope-expansion --reason "Choose for B" --origin origin-b >/dev/null \
         || fail "the interrupted move could not be completed"
       run_captain "$home" complete origin-b "$id" >/dev/null \
         || fail "a held call for B did not complete B"
@@ -1966,11 +1966,11 @@ SH
 test_historical_self_inventory_has_workable_repair() {
   local home origin=sample-review keep=retained-call replacement=repair-call meta before out
   home=$(make_home historical-self-inventory)
-  run_captain "$home" hold "$origin" --title "Old review call" --reason "Choose" >/dev/null \
+  run_captain "$home" hold "$origin" --title "Old review call" --class product-or-scope-expansion --reason "Choose" >/dev/null \
     || fail "could not create the historical origin"
   write_origin_meta "$home" "$origin"
   for out in "$keep" "$replacement"; do
-    run_captain "$home" hold "$out" --title "Call $out" --reason "Choose" --origin "$origin" >/dev/null \
+    run_captain "$home" hold "$out" --title "Call $out" --class product-or-scope-expansion --reason "Choose" --origin "$origin" >/dev/null \
       || fail "could not create $out"
   done
   meta="$home/state/$origin.meta"
@@ -2006,7 +2006,7 @@ test_historical_self_inventory_has_workable_repair() {
 test_inventory_compares_backend_identities() {
   local home origin entry shown before
   home=$(make_home backend-identities)
-  run_captain "$home" hold fm-o --title "Origin" --reason "Choose" >/dev/null \
+  run_captain "$home" hold fm-o --title "Origin" --class product-or-scope-expansion --reason "Choose" >/dev/null \
     || fail "could not create the canonical origin"
   tasks_in "$home" add fm-other "Other origin" --kind scout --repo sample >/dev/null \
     || fail "could not create the other origin"
@@ -2040,7 +2040,7 @@ SH
     done
     write_origin_meta "$home" "$origin"
   done
-  run_captain "$home" hold fm-call --title "Separate call" --reason "Choose" --origin o >/dev/null \
+  run_captain "$home" hold fm-call --title "Separate call" --class product-or-scope-expansion --reason "Choose" --origin o >/dev/null \
     || fail "could not hold a call using the origin alias"
   shown=$(tasks_in "$home" show fm-call --full)
   assert_contains "$shown" 'Captain hold origin: fm-o' "hold did not store the backend origin identity"
@@ -2076,7 +2076,7 @@ SH
   assert_equals "$before" "$(cat "$home/state/o.meta")" "a failed identity read changed the inventory"
   rm "$home/fail-identity"
   write_origin_meta "$home" report-only
-  run_captain "$home" hold report-call --title "Report call" --reason "Choose" --origin report-only >/dev/null \
+  run_captain "$home" hold report-call --title "Report call" --class product-or-scope-expansion --reason "Choose" --origin report-only >/dev/null \
     || fail "an origin with metadata but no backlog row could not record a call"
   run_captain "$home" complete report-only report-call >/dev/null \
     || fail "an origin with metadata but no backlog row could not complete"
@@ -2101,7 +2101,7 @@ test_archived_answered_hold_still_satisfies_the_gate() {
   printf 'done: report complete\n' > "$home/state/$id.status"
   printf '# Archived sample review\n\nOne captain choice remains.\n' > "$home/data/$id/report.md"
   run_captain "$home" hold sample-archived-call --title "Choose the archived option" \
-    --reason "captain archived choice pending" --repo sample --origin "$id" >/dev/null \
+    --class product-or-scope-expansion --reason "captain archived choice pending" --repo sample --origin "$id" >/dev/null \
     || fail "could not register the captain-held task"
   run_captain "$home" complete "$id" sample-archived-call >/dev/null \
     || fail "completion failed before the answer"
@@ -2133,7 +2133,7 @@ test_archived_answered_hold_still_satisfies_the_gate() {
   write_origin_meta "$home" "$id"
   printf 'done: report complete\n' > "$home/state/$id.status"
   run_captain "$home" hold sample-archived-unanswered-call --title "Choose the unanswered option" \
-    --reason "captain unanswered choice pending" --repo sample --origin "$id" >/dev/null \
+    --class product-or-scope-expansion --reason "captain unanswered choice pending" --repo sample --origin "$id" >/dev/null \
     || fail "could not register the unanswered captain-held task"
   run_captain "$home" complete "$id" sample-archived-unanswered-call >/dev/null \
     || fail "completion failed for the unanswered hold"
@@ -2189,7 +2189,7 @@ EOF
   printf 'done: report complete\n' > "$home/state/$id.status"
   printf '# User-config sample review\n\nOne captain choice remains.\n' > "$home/data/$id/report.md"
   HOME="$axi_home" run_captain "$home" hold sample-userconfig-call --title "Choose the relocated option" \
-    --reason "captain relocated choice pending" --repo sample --origin "$id" >/dev/null \
+    --class product-or-scope-expansion --reason "captain relocated choice pending" --repo sample --origin "$id" >/dev/null \
     || fail "could not register the captain-held task"
   HOME="$axi_home" run_captain "$home" complete "$id" sample-userconfig-call >/dev/null \
     || fail "completion failed before the answer"
