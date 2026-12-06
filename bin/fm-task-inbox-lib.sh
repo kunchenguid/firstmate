@@ -587,9 +587,10 @@ fm_task_inbox_composer_text() {  # <backend> <target> [expected-label]
 # backend's literal send could read it as an option. Any other read fails, so
 # the ring defers.
 fm_task_inbox_composer_draft() {  # <backend> <target> [expected-label]
-  local cap out held rows raw blank after
+  local cap out held rows raw blank after total
   fm_backend_source "$1" || return 1
-  cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${3:-}" 2>/dev/null) || return 1
+  cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${3:-}" 2>/dev/null && printf x) || return 1
+  cap=${cap%x}
   out=$(fm_composer_extract_selected_content styled=0 "$cap" \
     && printf '\n%s' "$FM_COMPOSER_EXTRACT_ROWS") || return 1
   held=${out%$'\n'*}
@@ -600,6 +601,11 @@ fm_task_inbox_composer_draft() {  # <backend> <target> [expected-label]
   blank=$(_fm_composer_screen_row $((rows + 1)) "$cap" | fm_composer_strip_ansi | tr -d '[:space:]')
   after=$(_fm_composer_screen_row $((rows + 2)) "$cap" | fm_composer_strip_ansi | tr -d '[:space:]')
   [ -n "$blank" ] || [ -z "$after" ] || return 1
+  # The same blank row as the capture's final row has nothing after it to
+  # tell it from a newline, so it is read as one; padding below a draft
+  # always spans more than one row.
+  total=$(printf '%s' "$cap" | wc -l | tr -d '[:space:]')
+  [ "$blank" ] || [ "$total" -ne $((rows + 2)) ] || return 1
   case "$held" in ''|-*) return 1 ;; esac
   raw=$(_fm_composer_screen_row "$rows" "$cap" | fm_composer_strip_ansi)
   case "$raw" in *"$held"*) printf '%s' "$held" ;; *) return 1 ;; esac
