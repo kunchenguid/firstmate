@@ -24,7 +24,7 @@
 # local material through bin/fm-remote-inherit-push.sh, the same push script
 # and copy policy a fresh bin/fm-spawn.sh launch uses, in live mode like a local
 # relaunch. A failed or unknown push is reported as a warning carrying the
-# push's exit status, and the relaunch still runs on the host's current copy,
+# push's exit status, printed after the relaunch's own output, and the relaunch still runs on the host's current copy,
 # because a mate left with no agent is worse than one on stale material; the
 # exit status follows the relaunch alone.
 #
@@ -97,15 +97,19 @@ else
     [ "$INHERIT_RC" -eq 0 ] || INHERIT_ERR=$INHERIT_OUT
   fi
 fi
-if [ "$INHERIT_RC" -ne 0 ]; then
-  printf "warning: remote secondmate %s inheritance push failed (exit %s); relaunching on the host's current copy\n" \
+# Printed after the relaunch's own output, so the first line a caller reads from
+# a failed relaunch is the relaunch's error and not this warning.
+warn_failed_push() {
+  [ "$INHERIT_RC" -ne 0 ] || return 0
+  printf "warning: remote secondmate %s inheritance push failed (exit %s); the relaunch used the host's current copy\n" \
     "$ID" "$INHERIT_RC" >&2
   [ -z "$INHERIT_ERR" ] || printf '%s\n' "$INHERIT_ERR" >&2
-fi
+}
 
 RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?
+  printf '%s\n' "$RELAUNCH_OUT" >&2
   # The old agent may still be running on whatever the push changed.
   if [ -n "$REREAD_MARKER" ] && [ "$REREAD_OWED" -eq 0 ]; then
     if [ "$INHERIT_RC" -eq 0 ]; then
@@ -117,12 +121,13 @@ RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
     fi
   fi
   [ -z "$INHERIT_LOCK" ] || fm_lock_release "$INHERIT_LOCK"
-  printf '%s\n' "$RELAUNCH_OUT" >&2
+  warn_failed_push
   exit "$rc"
 }
 [ -z "$REREAD_MARKER" ] || rm -f -- "$REREAD_MARKER"
 [ -z "$INHERIT_LOCK" ] || fm_lock_release "$INHERIT_LOCK"
 printf '%s\n' "$RELAUNCH_OUT"
+warn_failed_push
 
 # The confirmed identity comes from the route block the host prints after a
 # successful relaunch, never from the human-readable "relaunched ..." summary

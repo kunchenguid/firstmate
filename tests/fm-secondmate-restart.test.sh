@@ -474,7 +474,9 @@ case "${FM_FAKE_SSH_MODE:-ok}" in
 esac
 if [ "${rargs[0]:-}" = fm-remote-inherit.sh ]; then
   # A receiver with no committed generation that accepts every transfer.
-  [ "${FM_FAKE_SSH_MODE:-ok}" != inherit-refuse ] || { echo 'error: receiver refused the transfer' >&2; exit 1; }
+  case "${FM_FAKE_SSH_MODE:-ok}" in
+    inherit-refuse|both-refuse) echo 'error: receiver refused the transfer' >&2; exit 1 ;;
+  esac
   [ "${rargs[1]:-}" != generation ] || printf '0\n'
   exit 0
 fi
@@ -490,6 +492,7 @@ case "${rargs[1]:-}" in
     ;;
   relaunch)
     case "${FM_FAKE_SSH_MODE:-ok}" in
+      both-refuse) echo 'error: host refused the relaunch' >&2; exit 1 ;;
       slow-relaunch)
         : > "$FM_FAKE_DIR/remote-relaunch-start"
         /bin/sleep 2
@@ -566,6 +569,22 @@ test_remote_restart_reports_a_failed_inheritance_push() {
   assert_contains "$out" "warning: remote secondmate sm2 inheritance push failed (exit 1)" \
     "the restart report must carry the failed inheritance push"
   pass "T6e a failed inheritance push is reported and the remote restart still runs"
+}
+
+# --- T6f: a failed restart names the relaunch failure, not the push warning ---
+test_remote_restart_failure_reports_the_relaunch_error() {
+  local dir out rc
+  dir=$(new_case bothfail)
+  setup_remote_case "$dir" sm2 both-refuse
+  export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm2.status"
+  printf 'codex big-model high\n' > "$dir/home/config/secondmate-harness"
+
+  out=$(run_restart "$dir" sm2); rc=$?
+  unset FM_FAKE_ANSWER_STATUS
+
+  assert_contains "$out" "unreached: sm2: the restart outcome is unknown: host refused the relaunch" \
+    "a failed restart must be reported with the relaunch's own error"$'\n'"rc=$rc"
+  pass "T6f a failed push followed by a failed relaunch reports the relaunch error"
 }
 
 # --- T6b: a per-mate override decides which runtime that mate lands on -------
@@ -1032,6 +1051,7 @@ test_local_restart_uses_the_home_pin_and_reports_what_ran
 test_native_ultra_restart_keeps_local_and_remote_profiles
 test_remote_mate_restarts_over_the_transport_hop
 test_remote_restart_reports_a_failed_inheritance_push
+test_remote_restart_failure_reports_the_relaunch_error
 test_remote_restart_lands_on_the_per_mate_pin
 test_remote_restart_uses_the_default_for_an_unpinned_mate
 test_remote_restart_with_a_legacy_pin_file_uses_the_first_line
