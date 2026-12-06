@@ -1578,8 +1578,8 @@ fm_backend_send_key() {  # <backend> <target> <key> [expected-label]
 
 # fm_backend_send_literal: type <text> as literal, UNSUBMITTED input through the
 # selected adapter, so the caller can restore a composer draft it cleared. Only
-# tmux and paseo, the backends the draft rescue runs on, type; every other
-# backend declines (nonzero), never types lines.
+# tmux and paseo type; every other backend declines (nonzero), never types
+# lines. The draft rescue itself runs on tmux only (fm_task_inbox_ring).
 fm_backend_send_literal() {  # <backend> <target> <text> [expected-label]
   local backend=$1
   shift
