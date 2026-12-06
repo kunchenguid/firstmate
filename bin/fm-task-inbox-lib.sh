@@ -513,6 +513,22 @@ fm_task_inbox_composer_clear() {  # <backend> <target> <held-text> [expected-lab
 # never run together; a failed restore is reported in the note, which never
 # carries the draft text.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
+  local lock dir rc=0
+  case "$1" in tmux|paseo) ;; *) _fm_task_inbox_ring_rescue "$@"; return $? ;; esac
+  # Rings to one endpoint run one at a time across the whole clear, ring and
+  # restore sequence, or a second ring could read the cleared composer as
+  # empty and submit the first ring's restored draft with its doorbell. The
+  # lock sits in the record's inbox, which every ring to that task shares.
+  dir=${3%/*}
+  dir=${dir%/handled}
+  lock="$dir/.ring.lock"
+  fm_task_inbox_lock_acquire "$lock" || return 1
+  _fm_task_inbox_ring_rescue "$@" || rc=$?
+  fm_lock_release "$lock"
+  return "$rc"
+}
+
+_fm_task_inbox_ring_rescue() {  # <backend> <target> <record-path> [expected-label]
   local backend=$1 target=$2 rec=$3 label=${4:-} rc=0 held line left bell
   fm_task_inbox_ring_core "$@" || rc=$?
   [ "$rc" = 1 ] || return "$rc"
@@ -565,13 +581,13 @@ fm_task_inbox_composer_text() {  # <backend> <target> [expected-label]
 }
 
 # The composer's draft only when typing it back reproduces it exactly: it was
-# read from one visible row (not wrapped, not multi-line, nothing scrolled off
+# read from one visible row (not wrapped, not multi-line, no blank extra row, nothing scrolled off
 # onto other rows), and that row shows it verbatim, so the extractor's space
 # normalization changed nothing. A draft starting with '-' also fails, since a
 # backend's literal send could read it as an option. Any other read fails, so
 # the ring defers.
 fm_task_inbox_composer_draft() {  # <backend> <target> [expected-label]
-  local cap out held rows raw
+  local cap out held rows raw blank after
   fm_backend_source "$1" || return 1
   cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${3:-}" 2>/dev/null) || return 1
   out=$(fm_composer_extract_selected_content styled=0 "$cap" \
@@ -579,6 +595,11 @@ fm_task_inbox_composer_draft() {  # <backend> <target> [expected-label]
   held=${out%$'\n'*}
   rows=${out##*$'\n'}
   case "$rows" in ''|*[!0-9]*) return 1 ;; esac
+  # A blank row between the draft and the next content is the draft's own
+  # trailing newline: the extractor skips it, but typing back would lose it.
+  blank=$(_fm_composer_screen_row $((rows + 1)) "$cap" | fm_composer_strip_ansi | tr -d '[:space:]')
+  after=$(_fm_composer_screen_row $((rows + 2)) "$cap" | fm_composer_strip_ansi | tr -d '[:space:]')
+  [ -n "$blank" ] || [ -z "$after" ] || return 1
   case "$held" in ''|-*) return 1 ;; esac
   raw=$(_fm_composer_screen_row "$rows" "$cap" | fm_composer_strip_ansi)
   case "$raw" in *"$held"*) printf '%s' "$held" ;; *) return 1 ;; esac

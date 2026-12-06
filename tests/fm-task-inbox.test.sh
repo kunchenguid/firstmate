@@ -487,11 +487,11 @@ test_ring_clears_rings_and_restores_stray_text() {
   [ ! -s "$log" ] || fail "nothing may be submitted when the composer cannot be cleared"
 
   # Drafts the one-row read cannot reproduce exactly defer, left untouched.
-  for other in $'first line\nsecond line' 'two  spaces'; do
+  for other in $'first line\nsecond line' $'hello\n\n' 'two  spaces'; do
     : > "$log"; printf '%s' "$other" > "$composer"
     out=$(ring_note) || true
     [ ! -s "$log" ] || fail "nothing may be submitted over an inexact draft: $other"
-    [ "$(cat "$composer")" = "$other" ] || fail "an inexact draft must be left untouched: $(cat "$composer")"
+    printf '%s' "$other" | cmp -s - "$composer" || fail "an inexact draft must be left untouched: $(cat "$composer")"
     assert_contains "$out" "rc=1" "an inexact draft should defer the ring"
     assert_contains "$out" "cannot be restored exactly" "the note should say the draft was left in place"
   done
