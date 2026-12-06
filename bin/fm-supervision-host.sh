@@ -95,7 +95,11 @@
 # without the host. Whenever the captain returned during an away engine turn
 # that recorded visible outcomes, handled or not, the return brief was rendered
 # before they existed, so the host exits with the close, one "supervision-host:"
-# line naming them, and one line per visible outcome, for main to relay. The
+# line naming them, and one line per visible outcome, for main to relay. With
+# the opt-in config/afk-stow, a handled away wake that leaves the window idle
+# (bin/fm-afk-stow.sh owns the test and the once-per-window claim) exits with one
+# "supervision-host: away-stow:" line instead of parking, so main runs the one
+# end-of-window stow. The
 # default host injects nothing and has no delivery path of its own; the owner's
 # existing wake path delivers it, unless ACKNOWLEDGED HAND-BACK below adds
 # retries through its detached owner. The default fallback is
@@ -1377,6 +1381,15 @@ while :; do
       exit_to_main "branch-outcome: the supervision session handled this wake and recorded captain outcomes for you (store rows $CAPTAIN_SEQS); run bin/fm-wake-drain.sh, act on its BRANCH OUTCOMES section, and acknowledge them as it prints" \
         "$HEALTH_NOTE"
     fi
+  fi
+
+  # The away window's work is finished (opt-in config/afk-stow): hand main the
+  # one end-of-window stow while its prompt cache is warm. The claim is the
+  # once-per-window guard (bin/fm-afk-stow.sh).
+  if fm_afk_contract_away_present "$STATE" \
+    && FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-afk-stow.sh" claim >/dev/null 2>&1; then
+    ARM_TEXT=
+    exit_to_main "away-stow: the away window's work has finished; run the stow skill once, record its outcome with bin/fm-afk-stow.sh record, and end the turn"
   fi
 
   # Handled: park on the successor.

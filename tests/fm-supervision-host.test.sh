@@ -682,6 +682,42 @@ test_away_wake_is_handled_on_the_engine_and_never_reaches_main() {
   pass "host: an away wake is handled on the engine through the branch contract and never reaches main"
 }
 
+test_idle_away_window_hands_main_one_stow() {
+  local home epoch
+  home=$(make_home away-stow away)
+  mkdir -p "$home/data"
+  : > "$home/config/afk-stow"
+  # captain-last leaves nothing in flight, so the handled wake leaves the window idle.
+  echo captain-last > "$home/stub-mode"
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "stow: the host never started a watcher cycle"
+  append_status "$home" 'scout finished' 'done'
+  wait_until_deadline 60 host_exited "$home" || fail "stow: the host did not hand the idle window to main: $(cat "$home/host.out")"
+  expect_code 0 "$(cat "$home/host.rc")" "the end-of-window stow hand-off must exit 0 for the owner to deliver"
+  assert_re '^supervision-host: away-stow: ' "$home/host.out" "the hand-off must name the stow"
+  assert_no_re '^signal: ' "$home/host.out" "the handled close must not reach main beside the stow line"
+  epoch=$(FM_HOME="$home" "$CONTRACT" field entered_epoch)
+  assert_present "$home/state/.afk-stow-$epoch" "the hand-off must claim the window's stow"
+  watcher_live "$home" && fail "stow: the host left its successor cycle running when it handed main the stow"
+  FM_HOME="$home" "$ROOT/bin/fm-afk-stow.sh" claim >/dev/null 2>&1 && fail "a window must never stow twice"
+  pass "host: an idle away window hands main one stow and never a second"
+}
+
+test_away_window_with_live_work_or_no_flag_keeps_parking() {
+  local home
+  # The default fixture keeps a live worker record, so the window is not idle.
+  home=$(make_home away-stow-busy away)
+  mkdir -p "$home/data"
+  : > "$home/config/afk-stow"
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "stow-busy: the host never started a watcher cycle"
+  append_status "$home" 'still going'
+  wait_until 250 handled_at_least "$home" 1 || fail "stow-busy: the wake was not handled"
+  [ ! -s "$home/host.rc" ] || fail "a live worker must keep the host parked: $(cat "$home/host.out")"
+  assert_no_grep 'away-stow' "$home/host.out" "no stow may be handed over while a worker is live"
+  pass "host: an away window with live work keeps parking"
+}
+
 test_away_turn_without_a_report_hands_the_wake_to_main() {
   local home token
   home=$(make_home away-noreport away)
@@ -936,6 +972,8 @@ fm_test_run \
   test_undelivered_dialog_is_fed_again_on_the_next_turn \
   test_attended_wake_with_an_unreadable_mirror_reaches_main \
   test_away_wake_is_handled_on_the_engine_and_never_reaches_main \
+  test_idle_away_window_hands_main_one_stow \
+  test_away_window_with_live_work_or_no_flag_keeps_parking \
   test_away_turn_without_a_report_hands_the_wake_to_main \
   test_return_during_an_engine_turn_hands_its_outcomes_to_main \
   test_silent_outcomes_are_not_relayed_when_the_captain_returns \
