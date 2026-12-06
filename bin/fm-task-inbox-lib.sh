@@ -53,8 +53,8 @@
 # FM_TASK_INBOX_GRACE_SECS is due one delivery attempt per grace period; an
 # attempt may ring or be skipped to protect another draft in a proven pending
 # composer; an unsubmitted copy of this doorbell, or a prefix of it, is
-# retried. After
-# FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it escalates. The
+# retried. After FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it
+# escalates. The
 # caller owns the busy and recovery-grade endpoint checks: due actions deferred
 # by the caller's delivery guard consume a separate durable consecutive-poll budget,
 # FM_TASK_INBOX_BUSY_MAX. At that bound the same escalation path surfaces a
@@ -473,8 +473,8 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
 # line or a prefix of it, compared with all whitespace removed so a wrapped
 # line matches. A prefix is the shape left when only the line's first wrapped
 # rows remain (observed on a narrow Herdr Claude pane, where every later ring
-# then skipped), and it is still only our constant text. The
-# prefix must cover at least FM_TASK_INBOX_DOORBELL_HEAD, so a shorter fragment
+# then skipped), and it is still only our constant text. The prefix must
+# cover at least FM_TASK_INBOX_DOORBELL_HEAD, so a shorter fragment
 # proves nothing, and any other byte before, inside, or after it (someone's
 # draft) fails the proof, so such text is never submitted.
 fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
