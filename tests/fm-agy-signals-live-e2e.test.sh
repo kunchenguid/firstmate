@@ -3,6 +3,8 @@
 # process name, trust dialog, rendered busy/interrupt/exit behavior, and how much
 # of an AGENTS.md agy loads as a rule.
 # Opt-in because it submits real prompts (no echo provider exists for agy).
+# FM_AGY_LIVE_MODEL selects the rule-cap probe's model; without it agy uses its
+# own default (agy -p rejects --effort for some models, so none is pinned).
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -208,9 +210,11 @@ jq --arg logical "$LAB/cap" --arg real "$CAP_REAL" \
   || fail "could not prepare trust for the rule-cap workspace"
 mv "$LAB/cap-settings.json" "$AGY_SETTINGS" \
   || fail "could not stage trust for the rule-cap workspace"
+AGY_MODEL_ARGS=()
+[ -z "${FM_AGY_LIVE_MODEL:-}" ] || AGY_MODEL_ARGS=(--model "$FM_AGY_LIVE_MODEL")
 answer=$(cd "$LAB/cap" && HOME="$AGY_HOME" timeout 240 "$AGY_BIN" -p \
   "Without running any tool or reading any file, reply with only LAST=<number>, the highest RULE-LINE number visible in your rules." \
-  --model gemini-3.8-flash-low --effort low </dev/null 2>"$LAB/cap-stderr.log") || true
+  ${AGY_MODEL_ARGS[@]+"${AGY_MODEL_ARGS[@]}"} </dev/null 2>"$LAB/cap-stderr.log") || true
 last=$(printf '%s\n' "$answer" | sed -n 's/.*LAST=0*\([0-9][0-9]*\).*/\1/p' | tail -1)
 [ -n "$last" ] || fail "agy $("$AGY_BIN" --version) did not report the last rule line it loaded: $answer $(cat "$LAB/cap-stderr.log" 2>/dev/null)"
 [ "$last" -ge 240 ] \
