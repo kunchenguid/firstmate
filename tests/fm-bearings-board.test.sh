@@ -323,16 +323,16 @@ test_build_injects_binds_then_arms() {
   assert_contains "$out" "armed: " "the first build did not arm the board source: $out"
   assert_present "$board" "build reported success without a board"
 
-  # Round-trip: apart from the reconcile choice the build adds to every
-  # decision card, the payload extracted from the built page is the same JSON
+  # Round-trip: apart from the generated in-flight view and reconcile choice
+  # the build adds to every decision card, the payload extracted from the built page is the same JSON
   # document, and the escaped </script> string can no longer terminate the
   # data block.
   extract_payload "$board" | jq -S . > "$home/extracted.json" \
     || fail "the built board does not carry parseable payload JSON"
-  jq -S '.captains_call = [.captains_call[]
+  jq -S 'del(.inflight) | .captains_call = [.captains_call[]
       | .options = [.options[] | select(.value != "reconcile")]]' \
     "$home/extracted.json" > "$home/stripped.json"
-  jq -S '.captains_call = [.captains_call[]
+  jq -S 'del(.inflight) | .captains_call = [.captains_call[]
       | .options = [.options[] | select(.value != "reconcile")]]' \
     "$data" > "$home/expected.json"
   diff -u "$home/expected.json" "$home/stripped.json" >/dev/null \
@@ -769,6 +769,197 @@ test_build_refuses_a_nondecision_reconcile_value() {
   pass "build reserves reconcile across non-decision cards"
 }
 
+test_render_is_artifact_only() {
+  local home data board
+  home=$(make_home flight-render)
+  data="$home/payload.json"
+  board="$home/.lavish/bearings-board.html"
+  write_valid_payload "$data"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+## Queued
+- [ ] trial - Trial the service (repo: sample) (since 2026-11-11)
+## Done
+EOF
+  run_board "$home" render "$data" "$board" >/dev/null || fail "read-only board render failed"
+  extract_payload "$board" | jq -e '.inflight.charted | any(.id == "trial")' >/dev/null \
+    || fail "render did not draw the in-flight view from the records"
+  assert_absent "$home/lavish-open" "render opened a Lavish session"
+  assert_absent "$home/state/procevent" "render armed an answer source"
+  pass "render is artifact-only and draws the in-flight view from the records"
+}
+
+test_inflight_payload_validation() {
+  local home data invalid
+  home=$(make_home flight-validation)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  for invalid in \
+    '{"generated":"bad","items":[],"needs_you":[]}' \
+    '{"generated":"2026-11-11T20:00:00Z","items":[{"id":"x","title":"x","repo":null,"state":"invented","deps":[],"since":null,"until":null,"detail":""}],"needs_you":[]}' \
+    '{"generated":"2026-11-11T20:00:00Z","items":[],"needs_you":[{"id":"x","title":"x","question":"","until":null}]}'; do
+    jq --argjson flight "$invalid" '.inflight=$flight' "$data" > "$home/invalid.json"
+    if run_board "$home" render "$home/invalid.json" "$home/proof.html" >/dev/null 2>&1; then
+      fail "invalid in-flight payload accepted"
+    fi
+    assert_absent "$home/proof.html" "invalid payload replaced the board"
+  done
+  pass "in-flight payload validates dates, states and questions before publication"
+}
+
+# A gh-axi stub answering the batched repository-permission query: the repo
+# named "open" is writable, "locked" read-only, and any other repo absent from
+# the answer. A gh-fail marker makes the whole lookup fail. Each call is logged.
+# Like gh-axi, it refuses flags outside its api interface, and it answers only
+# when GH_HOST names github.com.
+write_permission_stub() {  # <home>
+  cat > "$1/fakebin/gh-axi" <<'SH'
+#!/usr/bin/env bash
+set -u
+home=${FM_HOME:?}
+echo "call $*" >> "$home/gh-calls"
+[ ! -e "$home/gh-fail" ] || exit 1
+[ "${GH_HOST-}" = github.com ] || exit 1
+for arg in "$@"; do case "$arg" in --hostname|--hostname=*) exit 1 ;; esac; done
+query=''
+for arg in "$@"; do case "$arg" in query=*) query=${arg#query=} ;; esac; done
+printf '%s' "$query" | grep -oE 'r[0-9]+:repository\(owner:"[^"]*",name:"[^"]*"\)' \
+  | sed -E 's/^(r[0-9]+):repository\(owner:"[^"]*",name:"([^"]*)"\)$/\1 \2/' \
+  | jq -R -s -r '[split("\n")[] | select(length > 0) | split(" ") | {key:.[0],name:.[1]}
+      | if .name == "open" then {(.key):{viewerPermission:"WRITE"}}
+        elif .name == "locked" then {(.key):{viewerPermission:"READ"}} else {(.key):null} end]
+    | add // {} | @base64'
+SH
+  chmod +x "$1/fakebin/gh-axi"
+}
+
+# A ship worker whose PR is recorded in its metadata and whose last report is
+# "PR <url> checks green". <current> is idle (the report reconciles to a
+# current state of done), busy (the worker resumed: working), or rejected (no
+# recorded forge head, so the report cannot become current done).
+write_green_worker() {  # <home> <id> <pr-url> <idle|busy|rejected>
+  local home=$1 id=$2 url=$3 current=$4 wt="$1/projects/$2" gen head=pr_head=abc event=stop busy=idle
+  if [ ! -x "$home/fakebin/tmux" ]; then
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$home/fakebin/no-mistakes"
+    cat > "$home/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  display-message) printf '%%1\n' ;;
+  list-windows) sed -n 's/^window=[^:]*://p' "${FM_HOME:?}"/state/*.meta 2>/dev/null ;;
+  capture-pane) printf 'all quiet\n> \n' ;;
+esac
+exit 0
+SH
+    chmod +x "$home/fakebin/no-mistakes" "$home/fakebin/tmux"
+  fi
+  mkdir -p "$wt"
+  git -C "$wt" init -q && git -C "$wt" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+  case "$current" in
+    busy) event=user-prompt-submit; busy=busy ;;
+    rejected) head=pr_head= ;;
+  esac
+  fm_write_meta "$home/state/$id.meta" "window=firstmate:fm-$id" "kind=ship" "harness=claude" "mode=no-mistakes" \
+    "yolo=off" "worktree=$wt" "project=sample" "pr=$url" "$head"
+  printf 'done [at=1794400000]: PR %s checks green\n' "$url" > "$home/state/$id.status"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$home/state" "$id") || fail "could not arm the $id busy fixture"
+  "$ROOT/bin/fm-busy-event.sh" apply "$home/state" "$id" "$busy" --gen "$gen" --source claude-hook --event "$event" \
+    || fail "could not record the $id busy fixture"
+}
+
+test_merge_cards_follow_repository_permissions() {
+  local home data board payload id url
+  home=$(make_home merge-access)
+  data="$home/payload.json"
+  board="$home/.lavish/bearings-board.html"
+  write_valid_payload "$data"
+  write_permission_stub "$home"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] writable - Ship the writable fix (repo: open) (kind: ship) (hold: Merge after review) (hold-kind: captain)
+- [ ] readonly - Ship the upstream fix (repo: locked) (kind: ship) (hold: Merge after review) (hold-kind: captain)
+- [ ] unknown - Ship the unknown fix (repo: mystery) (kind: ship) (hold: Merge after review) (hold-kind: captain)
+## Done
+EOF
+  for id in writable readonly unknown; do
+    case "$id" in
+      writable) url=https://github.com/acme/open/pull/1 ;;
+      readonly) url=https://github.com/upstream/locked/pull/2 ;;
+      unknown) url=https://github.com/other/mystery/pull/3 ;;
+    esac
+    write_green_worker "$home" "$id" "$url" idle
+  done
+
+  run_board "$home" render "$data" "$board" >/dev/null || fail "merge-access render failed"
+  payload=$(extract_payload "$board")
+  printf '%s' "$payload" | jq -e '
+    ([.inflight.calls[] | select(.type == "merge") | .id] | sort) == ["unknown","writable"]
+    and (.inflight.workers[] | select(.id == "readonly")
+      | .state == "Waiting"
+        and (.doing | contains("waiting on the repository owner"))
+        and .pr_url == "https://github.com/upstream/locked/pull/2")
+    and (.inflight.workers[] | select(.id == "writable") | .state == "Needs you")
+  ' >/dev/null || fail "merge cards did not follow repository access: $payload"
+  [ "$(grep -c viewerPermission "$home/gh-calls")" -eq 1 ] || fail "the permission lookup was not one batched call"
+
+  : > "$home/gh-fail"
+  run_board "$home" render "$data" "$board" >/dev/null || fail "render with an unreadable permission failed"
+  extract_payload "$board" | jq -e '([.inflight.calls[] | select(.type == "merge") | .id] | sort)
+    == ["readonly","unknown","writable"]' >/dev/null \
+    || fail "an unreadable permission hid a merge card"
+  rm -f "$home/gh-fail"
+
+  pass "merge cards appear for writable or unreadable repositories and a read-only one waits on its owner"
+}
+
+# A merge card is offered only when the merge ruling can act on it: the task
+# carries a live captain hold that `answer --release` records, and its green
+# report is corroborated by a reconciled current state of done. The answer
+# contract is exercised through the real intake; no merge runs.
+test_merge_cards_need_a_held_task_and_current_done() {
+  local home data board payload id
+  home=$(make_home merge-ready)
+  data="$home/payload.json"
+  board="$home/.lavish/bearings-board.html"
+  write_valid_payload "$data"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] held-done - Ship the reviewed fix (repo: sample) (kind: ship) (hold: Merge after review) (hold-kind: captain)
+- [ ] unheld-done - Ship the unheld fix (repo: sample) (kind: ship)
+- [ ] held-working - Ship the resumed fix (repo: sample) (kind: ship) (hold: Merge after review) (hold-kind: captain)
+- [ ] held-rejected - Ship the unverified fix (repo: sample) (kind: ship) (hold: Merge after review) (hold-kind: captain)
+## Done
+EOF
+  write_green_worker "$home" held-done https://example.org/sample/pull/1 idle
+  write_green_worker "$home" unheld-done https://example.org/sample/pull/2 idle
+  write_green_worker "$home" held-working https://example.org/sample/pull/3 busy
+  write_green_worker "$home" held-rejected https://example.org/sample/pull/4 rejected
+
+  run_board "$home" render "$data" "$board" >/dev/null || fail "merge-readiness render failed"
+  payload=$(extract_payload "$board")
+  printf '%s' "$payload" | jq -e '
+    ([.inflight.calls[] | select(.type == "merge") | .key] == ["merge.held-done"])
+    and (.inflight.workers[] | select(.id == "unheld-done")
+      | .state == "Ready" and .pr_url == "https://example.org/sample/pull/2"
+        and (.doing | contains("checks green")))
+    and (.inflight.workers[] | select(.id == "held-working") | .state == "Working")
+    and (.inflight.workers[] | select(.id == "held-rejected") | .state != "Needs you")
+  ' >/dev/null || fail "a merge card ignored the hold or the current state: $payload"
+
+  # The merge ruling records the exact answer before merging: it succeeds on the
+  # carded task and is refused on the unheld one that received no card.
+  printf 'merge\n' > "$home/merge.txt"
+  for id in held-done unheld-done; do
+    if PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+      FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer "$id" \
+      --decision-file "$home/merge.txt" --release >/dev/null 2>&1; then
+      [ "$id" = held-done ] || fail "answer --release recorded a merge on the unheld task"
+    else
+      [ "$id" = unheld-done ] || fail "answer --release refused the carded merge"
+    fi
+  done
+  pass "merge cards need a live captain hold and a current done; an old green report alone stays in Underway"
+}
+
 test_path_is_stable_and_home_scoped
 test_build_refuses_malformed_payloads_before_touching_the_board
 test_charted_kind_is_optional_and_accepts_both_values
@@ -787,3 +978,8 @@ test_build_fails_when_reconcile_cannot_establish_a_listener
 test_every_decision_card_carries_the_reconcile_choice
 test_build_refuses_a_payload_that_occupies_the_reconcile_value
 test_build_refuses_a_nondecision_reconcile_value
+
+test_render_is_artifact_only
+test_inflight_payload_validation
+test_merge_cards_follow_repository_permissions
+test_merge_cards_need_a_held_task_and_current_done
