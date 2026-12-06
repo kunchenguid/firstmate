@@ -859,7 +859,7 @@ poll() {
         // ($url | unobserved_record)' > "$old"
       if [ "$observed" -eq 0 ]; then
         jq_lib -n --arg now "$NOW" --argjson epoch "$EPOCH" --argjson reply_age "$REPLY_AGE" --argjson track "$TRACK_THREADS" \
-          --argjson reraise_interval "$RERAISE_INTERVAL" \
+          --argjson any_bot "$ANY_BOT" --argjson reraise_interval "$RERAISE_INTERVAL" \
           --slurpfile old "$old" --slurpfile observation "$TMP/observation.json" '
           $old[0] as $old | $observation[0] as $o
           | ($o.events + (if $o.ready == true and $old.observation.ready != true and (any($o.events[]; .type == "ready-for-pr") | not) then
@@ -867,7 +867,11 @@ poll() {
               else [] end)) as $events
           # The first enabled read seeds seen for outside replies. Existing maintainer and label signals still arrive.
           | [$events[] | select(.outside_reply != true or $old.observation.watch_issue_replies == true)
-             | select(.token as $t | ($old.seen // [] | index($t)) == null)] as $arrived
+             | select(.token as $t | ($old.seen // [] | index($t)) == null
+                 # Turning the any-bot flag on shortens a bot inline token to its id;
+                 # a comment already seen under its edit-bearing token is not new.
+                 and (($any_bot and .type == "review-comment" and ($t | endswith("::"))
+                   and any($old.seen // [] | .[]; startswith($t[:-1]))) | not))] as $arrived
           # An acknowledgement removes the signal, not the thread: a thread
           # with no author reply or resolution is raised again after reply_age.
           | (if $track and $o.state == "open" then tracked_threads($old.threads; $o.events; $arrived | map(.token); $now) else [] end) as $tracked
