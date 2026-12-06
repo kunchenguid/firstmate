@@ -10,7 +10,7 @@
 # unique commits, a dirty tree, or a diverged default - may hold real work, so it
 # is left untouched and reported as a quantified, loud "STUCK: ... N commits behind
 # ... - needs attention" warning rather than a quiet drift. Nothing is ever forced,
-# stashed, or discarded. A dirty default branch that is exactly the leftover of a
+# stashed, or discarded. A dirty default branch that looks like the leftover of a
 # fast-forward cut off mid-checkout is reported as "STUCK: interrupted
 # fast-forward" with the reset that finishes it (see interrupted_ff_target), and
 # a started fast-forward defers TERM until it completes (see run_fast_forward).
