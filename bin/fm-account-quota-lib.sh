@@ -14,7 +14,10 @@
 # each row is that account's own quota and never the ambient account's; a root
 # quota-axi cannot read there, such as an `ordinary` Claude login kept in the
 # macOS Keychain, is reported unmeasured. QUOTA_AXI_SNAPSHOT is removed from
-# each read so a fixture for one account cannot answer for all. quota-axi exits
+# each read so a fixture for one account cannot answer for all. A Claude
+# `token:<file>` entry has no config root, and --profile-only reads only a
+# root's credential file, so it is reported unmeasured without running
+# quota-axi and without reading the token file. quota-axi exits
 # nonzero when it cannot measure a provider, for example when the vendor
 # rate-limits the quota endpoint, yet still prints a valid snapshot naming that
 # state; such a snapshot is kept, so the account is reported unmeasured with the
@@ -86,7 +89,15 @@ fm_account_quota_report() {
     root=$entry
     [ "$entry" != ordinary ] || root="${HOME:?HOME is required to measure the ordinary account}/.$harness"
     error=
-    if fm_run_timed "$seconds" env -u QUOTA_AXI_SNAPSHOT "$var=$root" \
+    case "$entry" in
+    token:*)
+      root=-
+      error="setup-token account has no config root for quota-axi to read"
+      ;;
+    esac
+    if [ -n "$error" ]; then
+      :
+    elif fm_run_timed "$seconds" env -u QUOTA_AXI_SNAPSHOT "$var=$root" \
         quota-axi --provider "$harness" --profile-only --json > "$work/snapshot.json" 2>/dev/null </dev/null; then
       fm_quota_json_valid < "$work/snapshot.json" || error="quota-axi returned an invalid snapshot"
     elif ! fm_quota_json_valid < "$work/snapshot.json"; then
