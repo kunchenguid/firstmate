@@ -390,7 +390,8 @@ Branch acknowledgement retiring the check-row receipts of exactly its granted se
 
 ## Arm-layer cycle contract
 
-`bin/fm-watch-arm.sh` never returns a clean empty success.
+An arm that detects it has lost the helm stands down silently, with a successful exit and no wake output.
+The close rules below apply while the arm still owns its cycle.
 
 ### How an arm resolves a close
 

@@ -325,7 +325,7 @@ async function followTail($: EngineInterface, current: NotesState): Promise<void
     current.lastSeen = fresh.lastSeen;
   }
   for (const line of lines) $.ui.log(line);
-  const ownsNotices = await ownsFollowSurface($, current);
+  const ownsNotices = (await followSurfaceOwner($, current)) !== undefined;
   if (ownsNotices) {
     const path = `${current.state}/.branch-notices-cursor`;
     const raw = (await readText($, path))?.trim() ?? "0";
@@ -373,19 +373,23 @@ async function rememberShown($: EngineInterface, current: NotesState): Promise<v
   }
 }
 
-async function ownsFollowSurface($: EngineInterface, current: NotesState): Promise<boolean> {
-  if (!preferencePath || !(await $.fs.exists(`${preferencePath.slice(0, -4)}pr-follow`))) return false;
-  const session = (await readText($, `${current.state}/.lock-session`))?.trim();
-  return Boolean(session && session === current.sessionId);
+async function followSurfaceOwner($: EngineInterface, current: NotesState): Promise<string | undefined> {
+  if (!preferencePath || !(await $.fs.exists(`${preferencePath.slice(0, -4)}pr-follow`))) return;
+  const record = await readText($, `${current.state}/.lock-session`);
+  if (record === undefined) return;
+  const [session, binding, ...extra] = record.replace(/\n+$/, "").split("\n");
+  if (!session || session !== current.sessionId || extra.length > 0) return;
+
+  const owner = (await readText($, `${current.state}/.lock`))?.trim();
+  if (!owner || (binding !== undefined && binding !== `pid=${owner}`)) return;
+  return owner;
 }
 
 async function publishFollowSurface($: EngineInterface, current: NotesState): Promise<void> {
-  if (!(await ownsFollowSurface($, current))) return;
-  const session = current.sessionId;
-  const owner = (await readText($, `${current.state}/.lock`))?.trim();
-  if (!owner) return;
+  const owner = await followSurfaceOwner($, current);
+  if (owner === undefined) return;
   await $.fs.write(`${current.state}/.pr-follow-surface`, JSON.stringify({
-    surface: "claude-calm", owner, session, epoch: Math.floor((await $.clock.now()) / 1000),
+    surface: "claude-calm", owner, session: current.sessionId, epoch: Math.floor((await $.clock.now()) / 1000),
   }));
 }
 
