@@ -1123,6 +1123,55 @@ test_watcher_rerings_idle_pane_quietly() {
   pass "watcher: an unhandled aged message on an idle pane re-rings without waking firstmate, and the ack silences it"
 }
 
+# A draft's trailing newline renders as a blank row. Where that row is the
+# capture's last, nothing below tells it from padding, so it is read as a
+# newline and the draft is left alone; padding of several rows is not.
+test_draft_blank_row_at_capture_end_defers() {
+  local dir cap out
+  dir="$TMP_ROOT/draft-capture-end"
+  mkdir -p "$dir/fakebin"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = capture-pane ] && { cat "$FM_FAKE_CAPTURE"; exit 0; }
+exit 0
+SH
+  chmod +x "$dir/fakebin/tmux"
+  cap="$dir/capture"
+  draft() {
+    PATH="$dir/fakebin:$PATH" FM_FAKE_CAPTURE="$cap" inbox_lib "$dir" \
+      fm_task_inbox_composer_draft tmux sess:fm-t1 fm-t1
+  }
+  rule=$(printf '─%.0s' $(seq 64))
+  printf '● done\n%s\n❯ hello\n\n' "$rule" > "$cap"
+  if out=$(draft); then fail "a draft whose blank row ends the capture must be rejected, got: $out"; fi
+  printf '● done\n%s\n❯ hello\n\n\n\n' "$rule" > "$cap"
+  out=$(draft) || fail "a draft followed by several blank rows of padding should be accepted"
+  [ "$out" = hello ] || fail "the padded draft was read as: $out"
+  pass "inbox: a draft whose blank row ends the capture is rejected as a lost newline, padded drafts are not"
+}
+
+test_ring_note_reaches_remote_leg_and_watcher() {
+  local dir state rec log
+  dir=$(setup_watch_case note)
+  state="$dir/state"; log="$dir/send.log"; : > "$log"
+  mkdir -p "$dir/composer-stub"
+  make_composer_stub "$dir/composer-stub"
+  printf 'first line\nsecond line' > "$dir/composer"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  age_path "$rec"
+  PATH="$dir/composer-stub/fakebin:$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$dir/composer" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_TASK_INBOX_GRACE_SECS=0 \
+    bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 || true
+  grep -qF 'steer-inbox ring note: t1 001.msg the composer holds other pending text that cannot be restored exactly' "$state/.watch-triage.log" 2>/dev/null \
+    || fail "the watcher dropped the ring note:"$'\n'"$(cat "$state/.watch-triage.log" 2>/dev/null)$(cat "$dir/check.out")"
+  # The remote leg rings through the same wrapper and must forward its note.
+  grep -q 'FM_TASK_INBOX_RING_NOTE=$' "$ROOT/bin/fm-remote-secondmate-control.sh" \
+    && grep -q 'notice: %s.*FM_TASK_INBOX_RING_NOTE' "$ROOT/bin/fm-remote-secondmate-control.sh" \
+    || fail "the remote send leg does not forward the ring note"
+  pass "watcher and remote leg: a ring note is recorded in the triage log and forwarded as a notice"
+}
+
 # A fresh process for each check proves the busy budget survives watcher restarts.
 busy_steer_check() {  # <case-dir> [capture] [busy-max] [busy-turn-max-secs]
   PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
@@ -1722,6 +1771,7 @@ test_ring_submits_its_own_stuck_doorbell
 test_ring_stuck_doorbell_needs_native_and_recorded_busy
 test_ring_clears_rings_and_restores_stray_text
 test_ring_defers_untouched_off_tmux_and_paseo
+test_draft_blank_row_at_capture_end_defers
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies
@@ -1738,6 +1788,7 @@ test_fire_and_forget_retry_is_quiet_without_the_flag
 test_ring_ladder_policy
 test_watcher_rerings_idle_pane_quietly
 test_watcher_waits_on_busy_pane
+test_ring_note_reaches_remote_leg_and_watcher
 test_watcher_busy_bound_poll_loop
 test_watcher_busy_time_bound
 test_watcher_busy_time_bound 60 99
