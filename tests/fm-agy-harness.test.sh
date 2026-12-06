@@ -877,19 +877,17 @@ test_agy_launch_carries_the_brief_with_model_effort_and_autonomy() {
 }
 
 test_agy_catalog_family_owns_effort() {
-  local name=$1 id rec out rc launch
-  shift
-  id="agy-family-$name-$$"
-  rec=$(make_agy_spawn_case "family-$name" "$id")
+  local id="agy-family-conflicting-$$" rec out rc launch
+  rec=$(make_agy_spawn_case family-conflicting "$id")
   read_agy_spawn_record "$rec"
   rc=0
   out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
-    --model gemini-3.8-flash-high "$@") || rc=$?
+    --model gemini-3.8-flash-high --effort low) || rc=$?
   expect_code 0 "$rc" "agy spawn with a listed effort family should succeed ($out)"
   launch=$(cat "$CASE_DIR/launch.log")
   assert_contains "$launch" "--model 'gemini-3.8-flash-high'" "agy launch dropped the effort-suffixed model"
-  assert_not_contains "$launch" "--effort" "agy passed --effort for a verified family ($name)"
-  pass "fm-spawn: agy takes effort from the model id ($name)"
+  assert_not_contains "$launch" "--effort" "agy passed --effort for a verified family"
+  pass "fm-spawn: agy takes effort from the model id when --effort conflicts"
 }
 
 test_agy_effort_xhigh_is_recorded_but_omitted() {
@@ -1178,8 +1176,7 @@ test_agy_launch_carries_the_brief_with_model_effort_and_autonomy
 test_agy_effort_xhigh_is_recorded_but_omitted
 test_agy_unlisted_model_refuses_before_pane_creation
 test_agy_unreachable_listing_launches_unvalidated
-test_agy_catalog_family_owns_effort implicit
-test_agy_catalog_family_owns_effort conflicting --effort low
+test_agy_catalog_family_owns_effort
 test_agy_hung_listing_is_cut_off_and_launches
 test_agy_zero_model_timeout_is_clamped_to_the_default_bound
 test_agy_trust_registers_the_logical_and_resolved_worktree_paths

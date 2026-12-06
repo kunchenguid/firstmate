@@ -75,7 +75,7 @@ agy_live_stage_home "$AGY_HOME" || fail "could not stage the throwaway agy HOME"
 # reply token would false-positive on the shell echo (including across tmux
 # wrapped rows).
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l \
-  "HOME=\"$AGY_HOME\" AGY_CLI_HIDE_ACCOUNT_INFO=true \"$AGY_BIN\" --prompt-interactive \"Add 12345 and 67890. Reply with exactly the sum and nothing else\" --model gemini-3.8-flash-low --effort low --dangerously-skip-permissions" \
+  "HOME=\"$AGY_HOME\" AGY_CLI_HIDE_ACCOUNT_INFO=true \"$AGY_BIN\" --prompt-interactive \"Add 12345 and 67890. Reply with exactly the sum and nothing else\" --model gemini-3.8-flash-low --dangerously-skip-permissions" \
   || fail "could not type the agy launch line"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter \
   || fail "could not submit the agy launch line"

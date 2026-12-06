@@ -3,11 +3,16 @@
 
 agy_live_stage_home() {  # <throwaway HOME>
   local agy_home=$1 login_keychain="$HOME/Library/Keychains/login.keychain-db"
-  local settings="$HOME/.gemini/antigravity-cli/settings.json"
-  local settings_dir="$agy_home/.gemini/antigravity-cli"
+  local source_dir="$HOME/.gemini/antigravity-cli"
+  local settings_dir="$agy_home/.gemini/antigravity-cli" auth_file
   mkdir -p "$settings_dir" || return 1
-  if [ -f "$settings" ]; then
-    jq -e '{colorScheme}' "$settings" > "$settings_dir/settings.json" 2>/dev/null || return 1
+  for auth_file in antigravity-oauth-token installation_id jetski_state.pbtxt; do
+    if [ -f "$source_dir/$auth_file" ]; then
+      cp "$source_dir/$auth_file" "$settings_dir/$auth_file" || return 1
+    fi
+  done
+  if [ -f "$source_dir/settings.json" ]; then
+    jq -e '{colorScheme}' "$source_dir/settings.json" > "$settings_dir/settings.json" 2>/dev/null || return 1
   fi
   # macOS searches for the login Keychain under HOME. A link lets agy use
   # the native account session while its trust and settings stay in the lab.

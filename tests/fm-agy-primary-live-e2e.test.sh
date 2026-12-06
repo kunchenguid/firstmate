@@ -53,8 +53,11 @@ AGY_VERSION=$("$AGY_BIN" --version) || fail "could not read the installed agy ve
 LIVE_SOCKET="$LAB/agy.sock"
 LIVE_TARGET=agy:0.0
 
-AGY_MODEL_ARGS=()
-[ -z "${FM_AGY_LIVE_MODEL:-}" ] || AGY_MODEL_ARGS=(--model "$FM_AGY_LIVE_MODEL")
+if [ -n "${FM_AGY_LIVE_MODEL:-}" ]; then
+  AGY_MODEL_ARGS=(--model "$FM_AGY_LIVE_MODEL")
+else
+  AGY_MODEL_ARGS=(--effort low)
+fi
 
 stop_watchers() {
   local home
@@ -77,9 +80,8 @@ run_agy() {  # <home> <prompt> [env...]
   AGY_EXIT=0
   OUT=$(
     cd "$home" 2>&1 && env HOME="$AGY_LOGIN_HOME" FM_HOME="$home" AGY_CLI_HIDE_ACCOUNT_INFO=true "$@" \
-      timeout 600 "$AGY_BIN" -p "$prompt" ${AGY_MODEL_ARGS[@]+"${AGY_MODEL_ARGS[@]}"} \
-      --settings "$AGY_SETTINGS" \
-      --effort low --dangerously-skip-permissions 2>&1
+      timeout 600 "$AGY_BIN" -p "$prompt" "${AGY_MODEL_ARGS[@]}" \
+      --settings "$AGY_SETTINGS" --dangerously-skip-permissions 2>&1
   ) || AGY_EXIT=$?
 }
 
@@ -162,7 +164,7 @@ rm -f "$HOME_DIR/state/.lock"
   printf -v launch '%q ' "$AGY_BIN" --prompt-interactive \
     'Reply with the single word formed by joining FMAGY and FIRST. If you later receive a firstmate watcher wake, handle and acknowledge it as instructed, then reply with the single word formed by joining FMAGY and WOKE.' \
     --settings "$AGY_SETTINGS" \
-    ${AGY_MODEL_ARGS[@]+"${AGY_MODEL_ARGS[@]}"} --effort low --dangerously-skip-permissions
+    "${AGY_MODEL_ARGS[@]}" --dangerously-skip-permissions
   tmux -S "$LIVE_SOCKET" -f /dev/null new-session -d -s agy -x 120 -y 36 -c "$HOME_DIR" "exec $launch"
 ) || fail "agy $AGY_VERSION could not start its isolated interactive session"
 wait_for_pane FMAGYFIRST
