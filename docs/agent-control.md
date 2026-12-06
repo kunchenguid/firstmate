@@ -206,7 +206,8 @@ The worktree and the task's records are unaffected either way.
 - `fm-spawn --relaunch` independently requires proof that the endpoint is free of the previous agent.
   It uses the backend's state classifier and any applicable [absence proof](#reclaiming-a-task-whose-endpoint-is-gone), or the [hc relaunch checks](hc-backend.md#relaunch).
   For a ship or scout it also refuses, by name, a recorded worktree that is the home, the code root, or the recorded project repository's primary checkout (the worktree's git dir is the recorded project's common git dir - the same boundary fresh spawn's isolation check draws, so a standalone clone passes this isolation check), so a worker only ever comes back in its own task worktree.
-  This check lives only in the launch owner, so on the `relaunch` verb it fires after the old agent has stopped and the transaction ends as a failed launch.
+  The launch owner runs this check after the transaction records proof that the old agent stopped.
+  A refusal at this stage ends the transaction as a failed launch.
   On supported pane backends, the launch owner checks that the shell is in the recorded worktree before it starts the harness.
   Herdr can resend the directory change if its shell starts slowly.
   For hc, see the [relaunch rules for the shell and its working directory](hc-backend.md#relaunch).

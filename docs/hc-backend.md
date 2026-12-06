@@ -128,9 +128,10 @@ An unavailable core, a missing terminal record, or mismatched labels also block 
 On Linux, the process check can tolerate permission errors for the same user's systemd manager and its direct PAM helper.
 The manager must be a direct child of PID 1 and match the `MainPID` that `systemctl --system` reports for `user@<uid>.service`.
 The manager must belong to the exact control group `/user.slice/user-<uid>.slice/user@<uid>.service/init.scope` in cgroup v2 or the cgroup v1 `name=systemd` hierarchy.
-The helper must be named `(sd-pam)`, share its parent's session and exact scope, and still carry the kernel flag for a fork that never called `exec`.
+The helper must be named `(sd-pam)`, share the manager's exact scope in the same cgroup hierarchy, and have a session ID equal to the manager's PID.
+It must also carry the kernel flag for a fork that never called `exec`.
 The exception applies to live and finished terminals.
-The terminal session and the core process remain outside the exception.
+The exception excludes processes in the terminal's OS session, the recorded terminal PID, and the peer PID of the core socket.
 An unreadable process owned by the current user still blocks relaunch if Firstmate cannot prove this exception, because a worker can detach from its terminal.
 
 Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
