@@ -1840,6 +1840,25 @@ test_presented_rows_await_acknowledgement_not_a_drain() {
   pass "presented rows are reported as awaiting acknowledgement, while an unpresented row still earns the drain warning"
 }
 
+# The drain claims rows for main before it prints them and their
+# WAKE_ACK_REQUIRED line. A drain that stops in between leaves a claim for rows
+# main never saw, so the claim alone must keep the drain warning.
+test_claimed_but_unpresented_rows_still_earn_the_drain_warning() {
+  local dir state seq
+  dir=$(make_case claimed-unpresented-rows)
+  state="$dir/state"
+  printf 'window=test:fm-x\nkind=ship\n' > "$state/x.meta"
+  append_wake "$state" check "merge-poll" "check: merge landed" || fail "check append failed"
+  seq=$(awk -F '\t' '{ print $2 }' "$state/.wake-queue")
+  printf '%s\n' "$seq" > "$state/.main-eligible-rows"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard.err" || fail "guard failed"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard.err" \
+    || fail "a claimed row main was never shown lost its drain warning"
+  ! grep -Fq 'await acknowledgement' "$dir/guard.err" \
+    || fail "a claimed row main was never shown was reported as awaiting acknowledgement"
+  pass "a row claimed by a drain that never presented it still earns the drain warning"
+}
+
 # The pending-warning condition must also survive a queue nobody could read: a
 # queue that exists but cannot be counted is not evidence that it was drained.
 # The per-actor count runs awk over the queue, and awk implementations differ on
@@ -3954,6 +3973,7 @@ test_main_drain_excludes_rows_already_granted_to_branch
 test_branch_ack_commits_secondmate_stall_receipts
 test_main_is_never_told_to_drain_rows_only_the_branch_owns
 test_presented_rows_await_acknowledgement_not_a_drain
+test_claimed_but_unpresented_rows_still_earn_the_drain_warning
 test_uncountable_queue_still_raises_the_pending_alarm
 test_unconsumable_rows_are_retired_instead_of_wedging_the_queue
 test_branch_grant_refuses_rows_already_claimed_by_main

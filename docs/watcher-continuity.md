@@ -313,6 +313,7 @@ Acknowledgement invocations and every other mutation-critical queue-lock acquire
 Because the main drain's exclusion makes branch-granted rows invisible to main, `bin/fm-guard.sh`'s queued-wake warning counts only the rows the calling actor can itself present or retire.
 So an actor is never sent to a drain that provably has nothing for it.
 Rows main already presented and has not yet acknowledged are not undrained, so when they are all main has queued the guard reports them as awaiting the `WAKE_ACK_REQUIRED` command instead of the drain warning, and the drain's own guard call stays silent about them.
+A row counts as presented only after the drain has printed its `WAKE_ACK_REQUIRED` line, because main's claim is written before presentation and a drain that stops in between leaves a claim main never saw.
 `bin/fm-wake-lib.sh` owns that per-actor count (`fm_wake_actor_pending_count`) alongside the grant row-list and owner-record reads that the drain and `bin/fm-wake-grant.sh` share.
 
 A row a live grant reserves is therefore never counted as drainable for main.
