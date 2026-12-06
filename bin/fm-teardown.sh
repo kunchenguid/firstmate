@@ -258,10 +258,13 @@
 #   2. Other treehouse return failures still abort immediately and loudly (no retry).
 #   3. If every retry still hits the lock signature and the lock remains, it is removed
 #      and the return tried once more ONLY when the lock is provably stale per
-#      bin/fm-lock-lib.sh's fm_lock_is_provably_stale, passing the worktree dir as the
-#      companion directory and FM_STALE_WORKTREE_LOCK_AGE_SECS (default 30s) as the age
-#      threshold. That shared proof owns the exact lsof-holder, mtime-age, and fail-safe
-#      rules.
+#      task_lock_is_provably_stale, which runs bin/fm-lock-lib.sh's
+#      fm_lock_is_provably_stale with the holder check narrowed to this task's own
+#      candidate processes and this user's live git processes, passing the worktree dir as the companion directory and
+#      FM_STALE_WORKTREE_LOCK_AGE_SECS (default 30s) as the age threshold. That shared
+#      proof owns the exact lsof-holder, mtime-age, and fail-safe rules. A child
+#      lane's worktree or home gets the same proof: its holder would be a live git
+#      process too.
 #   4. If retries exhaust and the lock is not provably stale, teardown fails as loudly
 #      as a normal return failure and notes that the lock persisted across the retry
 #      window. A missing `lsof`, or a lock that fails any stale check, is treated as
@@ -307,13 +310,18 @@
 #     process group, so it survives reparented to init (observed 2026-08-03:
 #     two `go test` binaries, deadlines blown past by ~100x, pinning CPU for
 #     hours with no live task meta to attribute them to once teardown had
-#     already removed it). reap_task_worktree_processes finds every process
-#     whose CURRENT WORKING DIRECTORY is this task's own worktree or tasktmp
-#     root via `lsof -a -d cwd` (cheap: bounded by process count, not by
-#     walking the worktree's file tree) and sends TERM, then KILL after a short
-#     grace period to any survivor whose process identity still matches. Both
-#     roots are unique per task and never
-#     shared, so this can never reach another task's or the primary's
+#     already removed it). reap_task_worktree_processes inspects the task's
+#     own processes - its tmux pane tree and process group (snapshotted before
+#     the pane closes) and any process whose command line names the worktree
+#     or tasktmp root - and reads the cwd of just those pids with a bounded
+#     non-blocking `lsof -a -d cwd -p` (see pids_with_cwd_under). It never runs
+#     a whole-system lsof: that reads every process's cwd, so one process on an
+#     unresponsive network share hangs it unkillably. Those that sit under a
+#     root get TERM, then KILL after a short grace period to any survivor whose
+#     process identity still matches. A task with nothing to inspect proceeds
+#     on the ordinary landed-work proof; an unreadable process table or a
+#     timed-out cwd read refuses and keeps the work. Both roots are unique per
+#     task and never shared, so this can never reach another task's or the primary's
 #     processes. Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
@@ -2004,7 +2012,8 @@ worktree_git_lock_path() {
 
 # The lock-staleness proof (lsof holder check, mtime age, fail-safe defaults)
 # is owned by bin/fm-lock-lib.sh's fm_lock_is_provably_stale, sourced above.
-# Teardown passes the worktree dir as the companion directory and its own
+# Teardown reaches it through task_lock_is_provably_stale (task-scoped holders),
+# passing the worktree dir as the companion directory and its own
 # STALE_WORKTREE_LOCK_AGE_SECS threshold.
 
 worktree_safety_blocked_by_lock() {
@@ -2028,7 +2037,7 @@ cleanup_stale_lock_for_safety_check() {
     return 0
   fi
 
-  if fm_lock_is_provably_stale "$lock" "$dir" "$STALE_WORKTREE_LOCK_AGE_SECS"; then
+  if task_lock_is_provably_stale "$lock" "$dir" "$STALE_WORKTREE_LOCK_AGE_SECS"; then
     rm -f "$lock"
     echo "teardown: removed provably-stale git lock $lock (age >= ${STALE_WORKTREE_LOCK_AGE_SECS}s, no live holder) and retrying worktree safety checks" >&2
     return 0
@@ -2089,7 +2098,7 @@ teardown_treehouse_return() {
   lock=$(worktree_git_lock_path "$dir") || lock=""
   if [ -n "$lock" ] && [ -e "$lock" ]; then
     lock_desc=$lock
-    if fm_lock_is_provably_stale "$lock" "$dir" "$STALE_WORKTREE_LOCK_AGE_SECS"; then
+    if task_lock_is_provably_stale "$lock" "$dir" "$STALE_WORKTREE_LOCK_AGE_SECS"; then
       rm -f "$lock"
       echo "teardown: removed provably-stale git lock $lock (age >= ${STALE_WORKTREE_LOCK_AGE_SECS}s, no live holder) and retrying $label return" >&2
       if [ -n "$post_cleanup_check" ]; then
@@ -2419,15 +2428,135 @@ conclude_task_no_mistakes_run() {  # <worktree>
 }
 
 # Fix 2 (see script header): pids of every process whose CURRENT WORKING
-# DIRECTORY is exactly $1 or under it, from one bounded system-wide `lsof -a
-# -d cwd` scan (never the recursive +D file-tree walk, which lsof itself
-# documents as slow). Never $$ (this script's own pid). Empty output when
-# nothing matches; failure means the scan could not establish a safe result.
+# DIRECTORY is exactly $1 or under it. Never the recursive +D file-tree walk and
+# NEVER a whole-system lsof, bounded or not: lsof reads the cwd of every process,
+# so one process sitting on a dead network share hangs the scan unkillably in the
+# kernel, and a time limit only abandons the stuck lsof. Candidates are chosen
+# without touching any file (`ps` reads kernel tables), and lsof then reads the
+# cwd of just those pids (-p), under the time bound and non-blocking (-b -w).
+# Candidates: the task's pane processes, their descendants and process groups
+# (re-read now, plus the snapshot taken before the pane was closed, because a
+# closed pane reparents its strays to init), and this user's processes whose
+# command line names the directory. A task with no live candidate has nothing to
+# scan. Empty output when nothing matches. Failure - an unreadable process table
+# or a timeout or error reading a candidate's cwd - means the check could not
+# establish a safe result: the caller treats the work as still in use (NOT
+# proven safe), never as "no holders". Never $$ (this script's own pid).
+# task_pane_leader_pids: the pane's own process ids, one per line, from the
+# backend's existing process-info path: tmux's pane_pid, herdr's `pane
+# process-info` (fm_backend_herdr_pane_process_pids). A backend with no such
+# helper (every other pane backend today) names no leader, so only the
+# command-line roots apply there; a missing leader is never made up for with a
+# whole-system scan. teardown says so once (task_backend_names_pane_leader).
+task_backend_names_pane_leader() {  # <backend>
+  case "${1:-}" in tmux|herdr) return 0 ;; esac
+  return 1
+}
+
+task_pane_leader_pids() {
+  local session pane
+  case "${BACKEND:-}" in
+    tmux)
+      [ -n "${T:-}" ] || return 0
+      tmux display-message -p -t "$T" '#{pane_pid}' 2>/dev/null | grep -E '^[0-9]+$' || true
+      ;;
+    herdr)
+      session=$(meta_value "$META" herdr_session)
+      pane=$(meta_value "$META" herdr_pane_id)
+      [ -n "$session" ] && [ -n "$pane" ] || return 0
+      fm_backend_source herdr >/dev/null 2>&1 || return 0
+      fm_backend_herdr_pane_process_pids "$session" "$pane" 2>/dev/null | grep -E '^[0-9]+$' || true
+      ;;
+  esac
+}
+
+task_snapshot_pane_tree() {  # prints the pane's processes and their tree/group, one pid per line
+  local leaders
+  leaders=$(task_pane_leader_pids)
+  [ -n "$leaders" ] || return 0
+  task_candidate_pids_from_table "$leaders" ""
+}
+
+# task_candidate_pids_from_table <leader-pids, newline-separated, or empty> <dir-or-empty> [<extra-root-pids, newline-separated>]
+# Roots are the pane leader, its process group, any process whose command line
+# names <dir> (as given or canonical), and the extra roots. With
+# TASK_BASELINE_PIDS set (the user's pids when the reaper began), an orphan born
+# since then in the process group of a holder the reaper already found
+# (TASK_HOLDER_PGIDS) is a root too: it is how a task process that spawned a
+# child while being stopped leaves that child. Every descendant of a root is a
+# candidate too. Unrelated processes are never adopted.
+task_candidate_pids_from_table() {
+  local leader=$1 dir=$2 extra=${3:-} canon='' table
+  [ -z "$dir" ] || canon=$(cd "$dir" 2>/dev/null && pwd -P) || canon=''
+  table=$(fm_run_timed 5 ps -ww -U "$(id -un)" -o pid=,ppid=,pgid=,command= 2>/dev/null </dev/null) || return 1
+  [ -n "$table" ] || return 1
+  printf '%s\n' "$table" | awk -v leaders="$(printf '%s' "$leader" | tr '\n' ',')" -v dir="$dir" -v canon="$canon" -v self="$$" -v extra="$(printf '%s' "$extra" | tr '\n' ',')" -v base="$(printf '%s' "${TASK_BASELINE_PIDS:-}" | tr '\n' ',')" -v hgrps="$(printf '%s' "${TASK_HOLDER_PGIDS:-}" | tr '\n' ',')" '
+    BEGIN {
+      m = split(leaders, ld, ","); for (j = 1; j <= m; j++) if (ld[j] != "") isleader[ld[j]] = 1
+      m = split(extra, ex, ","); for (j = 1; j <= m; j++) if (ex[j] != "") root[ex[j]] = 1
+      m = split(base, bs, ","); for (j = 1; j <= m; j++) if (bs[j] != "") known[bs[j]] = 1
+      m = split(hgrps, hg, ","); for (j = 1; j <= m; j++) if (hg[j] != "") hgrp[hg[j]] = 1
+    }
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {
+      n++; pid[n] = $1; par[$1] = $2; grp[n] = $3; line[n] = $0
+      if ($1 in isleader) lgrp[$3] = 1
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (dir != "" && index(line[i], dir) > 0) root[pid[i]] = 1
+        if (canon != "" && index(line[i], canon) > 0) root[pid[i]] = 1
+        if ((pid[i] in isleader) || (grp[i] in lgrp)) root[pid[i]] = 1
+        if (base != "" && par[pid[i]] == 1 && !(pid[i] in known) && (grp[i] in hgrp)) root[pid[i]] = 1
+      }
+      for (i = 1; i <= n; i++) {
+        if (pid[i] == self || pid[i] == 1) continue
+        p = pid[i]; depth = 0; hit = 0
+        while (p != "" && p != 0 && p != 1 && depth++ < 64) {
+          if (p in root) { hit = 1; break }
+          p = par[p]
+        }
+        if (hit) print pid[i]
+      }
+    }'
+}
+
+# task_lock_is_provably_stale <lock> <dir> <min_age_secs>: fm_lock_is_provably_stale
+# with the holder check narrowed to this task's candidate processes plus this
+# user's live git processes, so no whole-system lsof ever runs. It serves this
+# task's own copy and a child lane's alike. An unreadable process table is not
+# proven stale.
+task_lock_is_provably_stale() {
+  local lock=$1 dir=$2 min_age=$3 candidates
+  if ! candidates=$(task_candidate_pids_from_table "$(task_pane_leader_pids)" "$dir" "${TASK_SNAPSHOT_PIDS:-}"); then
+    fm_lock_log "cannot enumerate this task's processes to check git lock $lock; leaving it in place"
+    return 1
+  fi
+  FM_LOCK_HOLDER_PIDS=$(printf '%s' "$candidates" | tr '\n' ',') \
+    fm_lock_is_provably_stale "$lock" "$dir" "$min_age"
+}
+
 pids_with_cwd_under() {  # <dir>
-  local dir=$1 out pid path line
+  local dir=$1 out pid path line leader='' candidates rc alive secs=${FM_LSOF_TIMEOUT_SECS:-8}
   [ -n "$dir" ] && [ -d "$dir" ] || return 0
+  leader=$(task_pane_leader_pids)
+  # The pre-close snapshot roots join the live pane: only those still alive count.
+  candidates=$(task_candidate_pids_from_table "$leader" "$dir" "${TASK_SNAPSHOT_PIDS:-}") || return 1
   dir=$(cd "$dir" && pwd -P) || return 1
-  out=$(lsof -a -d cwd -Fpn 2>/dev/null) || return 1
+  [ -n "$candidates" ] || return 0
+  out=$(fm_run_timed "$secs" lsof -b -w -a -d cwd -p "$(printf '%s' "$candidates" | tr '\n' ',')" -Fpn 2>/dev/null </dev/null)
+  rc=$?
+  case "$rc" in
+    0) ;;
+    # 1: some candidate exited since it was listed; the survivors are still printed.
+    # With nothing printed, it is only "nothing to find" if no candidate is alive.
+    1)
+      if [ -z "$out" ]; then
+        alive=$(ps -p "$(printf '%s' "$candidates" | tr '\n' ',')" -o pid= 2>/dev/null | tr -d ' ') || alive=''
+        [ -z "$alive" ] || return 1
+      fi
+      ;;
+    *) return 1 ;;
+  esac
   [ -n "$out" ] || return 0
   pid=
   while IFS= read -r line; do
@@ -2554,6 +2683,8 @@ reap_task_worktree_processes() {  # <label> <dir>...
   local label=$1 pids pid identity current_pids i pass=1 max_passes=3
   local -a tracked_pids tracked_identities remaining_pids remaining_identities
   shift
+  TASK_BASELINE_PIDS=$(fm_run_timed 5 ps -U "$(id -un)" -o pid= 2>/dev/null </dev/null | tr -d ' ') || TASK_BASELINE_PIDS=
+  TASK_HOLDER_PGIDS=
   if ! command -v lsof >/dev/null 2>&1; then
     reap_task_backend_process_group "$label"
     return 0
@@ -2565,6 +2696,8 @@ reap_task_worktree_processes() {  # <label> <dir>...
     fi
     pids=$TASK_PIDS
     [ -n "$pids" ] || return 0
+    TASK_HOLDER_PGIDS="$TASK_HOLDER_PGIDS
+$(ps -o pgid= -p "$(printf '%s' "$pids" | tr '\n' ',')" 2>/dev/null | tr -d ' ' || true)"
     tracked_pids=()
     tracked_identities=()
     while IFS= read -r pid; do
@@ -3012,10 +3145,12 @@ EOF
 # Claude or Codex process, and anything it started, can still be running in
 # the home after the proven archive. Worker teardown's worktree reaper never
 # runs for a secondmate, so the same structural reaper runs here, over the
-# home, before it is returned or removed; without lsof nothing can prove the
-# home is quiet, and the home and its records are kept.
+# home, before it is returned or removed. t3code cannot name the provider's
+# pane leader, so the reaper keeps its other roots and says so; without lsof
+# nothing can read a candidate's cwd, and the home and its records are kept.
 t3code_secondmate_home_shutdown_barrier() {  # <home> <task-id>
   t3code_secondmate_lsof_check "$2" "$1" || return 1
+  echo "teardown: backend t3code cannot name T3 secondmate $2's pane leader; only command-line and recorded roots are checked for live processes in $1" >&2
   reap_task_worktree_processes "secondmate home" "$1"
 }
 
@@ -3909,6 +4044,16 @@ fi
 # not by task-worktree cleanup.
 if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
   conclude_task_no_mistakes_run "$WT"
+fi
+
+# Taken before any close: once the pane is gone its strays reparent to init and
+# only this record still ties them to the task (see pids_with_cwd_under).
+task_backend_names_pane_leader "${BACKEND:-}" \
+  || echo "teardown: backend ${BACKEND:-<none>} cannot name $ID's pane leader; only command-line and recorded roots are checked for live processes" >&2
+# An unreadable snapshot is not proven safe: refuse before the pane closes.
+if ! TASK_SNAPSHOT_PIDS=$(task_snapshot_pane_tree 2>/dev/null); then
+  echo "REFUSED: cannot snapshot $ID's pane processes before closing its pane (process table unreadable or timed out); leaving the pane and work in place" >&2
+  exit 1
 fi
 
 # A Herdr pane's top-level shell lives in its leased copy, so the reap and the

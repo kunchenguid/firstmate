@@ -20,11 +20,12 @@
 #
 # It also pins the orphaned .git/packed-refs.lock recovery in the fetch step
 # (fetch_with_packed_refs_lock_guard, backed by bin/fm-lock-lib.sh's shared
-# staleness proof): a provably-stale lock is retried then removed and the clone
-# syncs (with a "recovered:" summary on stdout so a session-start refresh, which
-# discards stderr, still surfaces it); a live lock (fake lsof holder) is never
-# removed and the sync fails loudly; a live process merely holding the clone
-# worktree dir as its cwd also blocks removal (the clone-dir liveness check); a
+# staleness proof): a lock no live git process holds is retried then removed and
+# the clone syncs (with a "recovered:" summary on stdout so a session-start
+# refresh, which discards stderr, still surfaces it); a lock a live git process
+# holds open is never removed and the sync fails loudly; a live git process
+# merely holding the clone worktree dir as its cwd also blocks removal (the
+# clone-dir liveness check); a
 # transient lock that self-clears is retried without a force-remove; and any
 # non-packed-refs.lock fetch failure keeps today's behavior with no retry.
 set -u
@@ -164,33 +165,40 @@ build_packed_prunable() {
 
 plant_packed_refs_lock() { : > "$1/.git/packed-refs.lock"; }
 
-# lsof shims mirror tests/fm-teardown.test.sh: no-holder (provably free), a live
-# holder, and an lsof error. Written into a per-home fakebin/ prepended to PATH.
-lsof_no_holder() {
-  cat > "$1/lsof" <<'SH'
+# ps shim: this user's process table (the `-o pid=,comm=` read the lock
+# proof uses) shows a login shell plus, with "git", one live git (pid 4242); every other ps call goes to the real ps. Pins the candidate set so the
+# host's own git processes never leak into a case.
+ps_user_table() {  # <fakebin> [git]
+  local git_line=''
+  [ "${2:-}" = git ] && git_line='4242 /usr/bin/git'
+  cat > "$1/ps" <<SH
 #!/usr/bin/env bash
-exit 1
+case " \$* " in
+  *" -o pid=,comm= "*) printf '%s\\n' "1111 -bash" ${git_line:+"'$git_line'"}; exit 0 ;;
+esac
+exec $(command -v ps) "\$@"
 SH
-  chmod +x "$1/lsof"
-}
-lsof_live_holder() {
-  cat > "$1/lsof" <<'SH'
-#!/usr/bin/env bash
-exit 0
-SH
-  chmod +x "$1/lsof"
+  chmod +x "$1/ps"
 }
 
-# lsof shim: a holder ONLY for $FLEET_TEST_LIVE_DIR (a live `git -C <clone>` keeping
-# its cwd there), and no holder of the lock file itself - the exact window the
-# clone-dir liveness check must cover.
-lsof_holds_only_live_dir() {
+# lsof shim. Real lsof cannot look up a named file under -b (lsof(8): "-b ...
+# cannot locate named files"; lsof 4.91 on macOS fails with a status error and
+# exit 1 even while the file is held open), so the shim fails the same way. A
+# per-pid listing shows pid 4242 holding $FLEET_TEST_HELD (on fd
+# $FLEET_TEST_HELD_FD, default 5) or, with nothing held, only a cwd elsewhere.
+lsof_git_holds() {  # <fakebin>
   cat > "$1/lsof" <<'SH'
 #!/usr/bin/env bash
-target=
-for a in "$@"; do case "$a" in --|-*) ;; *) target=$a ;; esac; done
-[ -n "${FLEET_TEST_LIVE_DIR:-}" ] && [ "$target" = "$FLEET_TEST_LIVE_DIR" ] && exit 0
-exit 1
+skip=; has_b=; has_name=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in -p|-d) skip=1 ;; -b) has_b=1 ;; --|-*) ;; *) has_name=1 ;; esac
+done
+if [ -n "$has_b" ] && [ -n "$has_name" ]; then
+  echo "lsof: status error on ${!#}: Resource temporarily unavailable" >&2
+  exit 1
+fi
+printf 'p4242\nf%s\nn%s\n' "${FLEET_TEST_HELD_FD:-5}" "${FLEET_TEST_HELD:-/elsewhere}"
 SH
   chmod +x "$1/lsof"
 }
@@ -539,7 +547,8 @@ test_orphaned_stale_packed_refs_lock_recovers() {
   fakebin="$home/fb-lockstale"; rm -rf "$fakebin"; mkdir -p "$fakebin"
   clone=$(build_packed_prunable "$home" lockstale)
   plant_packed_refs_lock "$clone"
-  lsof_no_holder "$fakebin"           # provably no live holder
+  ps_user_table "$fakebin"            # the fetch that left the lock is dead: no git process
+  lsof_git_holds "$fakebin"
   out="$home/out-lockstale"; err="$home/err-lockstale"
 
   set +e
@@ -568,11 +577,13 @@ test_live_packed_refs_lock_is_never_removed() {
   fakebin="$home/fb-locklive"; rm -rf "$fakebin"; mkdir -p "$fakebin"
   clone=$(build_packed_prunable "$home" locklive)
   plant_packed_refs_lock "$clone"
-  lsof_live_holder "$fakebin"         # a live process holds the lock/.git open
+  ps_user_table "$fakebin" git        # a live git process holds the lock open
+  lsof_git_holds "$fakebin"
   before=$(head_sha "$clone")
   out="$home/out-locklive"; err="$home/err-locklive"
 
   set +e
+  FLEET_TEST_HELD="$(cd "$clone/.git" && pwd -P)/packed-refs.lock" \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=2 \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=0 \
@@ -596,12 +607,13 @@ test_live_git_cwd_in_clone_dir_blocks_removal() {
   plant_packed_refs_lock "$clone"
   # Nobody holds the lock file, but a live process holds the clone worktree as its
   # cwd - the narrow race where git closed packed-refs.lock but has not yet exited.
-  lsof_holds_only_live_dir "$fakebin"
+  ps_user_table "$fakebin" git
+  lsof_git_holds "$fakebin"
   before=$(head_sha "$clone")
   out="$home/out-lockcwd"; err="$home/err-lockcwd"
 
   set +e
-  FLEET_TEST_LIVE_DIR="$clone" \
+  FLEET_TEST_HELD="$(cd "$clone" && pwd -P)" FLEET_TEST_HELD_FD=cwd \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=2 \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=0 \
