@@ -109,6 +109,10 @@
 #              the prior durable record in place and reports the concrete
 #              state; it never leaves a half-transitioned task claiming to be
 #              running.
+#              A secondmate relaunch holds that mate's liveness lock
+#              (bin/fm-secondmate-liveness-lib.sh) for the whole transaction,
+#              and refuses before anything is touched while a liveness episode
+#              holds it.
 #
 # Teardown and discard are NOT verbs here and never will be. `exit` stops an
 # agent and preserves everything else; removing a worktree, killing an
@@ -222,6 +226,7 @@ die() {  # <message>
 
 CONTROL_LOCK=
 CONTROL_LOCK_HELD=0
+SM_LIVENESS_LOCK=
 RELAUNCH_ACTIVE=0
 RELAUNCH_PHASE=start
 
@@ -230,6 +235,10 @@ control_cleanup() {
   if [ "$RELAUNCH_ACTIVE" = 1 ] \
      && declare -F relaunch_rollback >/dev/null 2>&1; then
     relaunch_rollback || true
+  fi
+  if [ -n "$SM_LIVENESS_LOCK" ]; then
+    fm_lock_release "$SM_LIVENESS_LOCK" || true
+    SM_LIVENESS_LOCK=
   fi
   # Remove the dialog file while the lock is still held: once it is released,
   # the next lifecycle command for this task writes the same path.
@@ -383,6 +392,19 @@ fi
 # instead, using the same `remote_host` signal bin/fm-send.sh routes on.
 if [ -n "$(fm_meta_get "$META" remote_host)" ]; then
   die "task $ID is a remotely placed secondmate on $(fm_meta_get "$META" remote_host); its agent runs outside this home, so no lifecycle action here could verify that it interrupted, stopped, or came back. Drive its lifecycle on that host, and reconcile it through the secondmate recovery path rather than this plane"
+fi
+
+# Between stopping the old agent and confirming the new one, a secondmate's
+# endpoint reads dead on purpose, which is exactly what the watcher's liveness
+# tick and the session-start sweep relaunch on. Hold the per-mate lock they
+# serialize on from before the record's endpoint and harness are consumed until
+# the transaction ends, so they skip this mate instead of racing a second
+# replacement spawn, and the relaunch never acts on a record an episode replaced
+# under it.
+if [ "$VERB" = relaunch ] && [ "$(fm_meta_get "$META" kind)" = secondmate ]; then
+  fm_lock_try_acquire "$STATE/.secondmate-liveness-$ID.lock" \
+    || die "a secondmate liveness check is in progress for $ID; nothing was changed - retry the relaunch"
+  SM_LIVENESS_LOCK="$STATE/.secondmate-liveness-$ID.lock"
 fi
 
 fm_backend_validate_task_endpoint "$META" "$ID" || exit 1
