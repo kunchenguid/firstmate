@@ -394,9 +394,10 @@ interrupted_ff_target() {
       path=${written[partial]}
       if [ ! -f "$PROJ/$path" ] || [ -L "$PROJ/$path" ]; then continue; fi
       plen=$(wc -c <"$PROJ/$path" | tr -d ' ') || continue
-      tlen=$(git -C "$PROJ" cat-file -s "${expect[partial]}" 2>/dev/null) || continue
-      [ "$plen" -lt "$tlen" ] || continue
-      cmp -s -n "$plen" "$PROJ/$path" <(git -C "$PROJ" cat-file blob "${expect[partial]}") || continue
+      # Compare in checkout form so eol/autocrlf conversion matches what git wrote.
+      tlen=$(git -C "$PROJ" cat-file --filters "$cand:$path" 2>/dev/null | wc -c | tr -d ' ')
+      [ -n "$tlen" ] && [ "$plen" -lt "$tlen" ] || continue
+      cmp -s -n "$plen" "$PROJ/$path" <(git -C "$PROJ" cat-file --filters "$cand:$path" 2>/dev/null) || continue
     fi
     printf '%s\n' "$cand"
     return 0

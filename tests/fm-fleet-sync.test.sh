@@ -658,6 +658,29 @@ test_interrupted_fast_forward_is_reported_with_recovery() {
   pass "interrupted fast-forward is reported with its recovery command and left untouched"
 }
 
+test_interrupted_fast_forward_with_crlf_checkout_is_reported() {
+  local home clone work out target
+  home=$(new_home)
+  clone=$(build_pair "$home" iffcrlf)
+  work="$home/work-iffcrlf"
+  printf '* text eol=crlf\n' > "$clone/.git/info/attributes"
+  printf 'one\ntwo\nthree\n' > "$work/b.txt"
+  git -C "$work" add b.txt
+  git -C "$work" commit -qm C2
+  git -C "$work" push -q origin main
+  git -C "$clone" fetch -q origin
+  target=$(git -C "$clone" rev-parse origin/main)
+  git -C "$clone" update-ref ORIG_HEAD HEAD
+  # Cut off mid-file after a CRLF line ending, as git writes it in checkout form.
+  printf 'one\r\ntwo\r\n' > "$clone/b.txt"
+
+  out=$(run_sync "$home" "$clone")
+
+  assert_contains "$out" "iffcrlf: STUCK: interrupted fast-forward on main" "a CRLF partial write is named an interrupted fast-forward"
+  assert_contains "$out" "reset --hard $target" "CRLF report gives the recovery command"
+  pass "an interrupted fast-forward under CRLF checkout rules is reported with its recovery command"
+}
+
 test_interrupted_fast_forward_with_real_edit_stays_dirty() {
   local home clone out
   home=$(new_home)
@@ -909,6 +932,7 @@ test_fast_forward_temp_file_failure_is_reported_and_run_continues
 test_bootstrap_relays_recovered_and_stuck
 test_bootstrap_group_kill_lets_started_fast_forward_finish
 test_interrupted_fast_forward_is_reported_with_recovery
+test_interrupted_fast_forward_with_crlf_checkout_is_reported
 test_interrupted_fast_forward_with_real_edit_stays_dirty
 test_orphaned_stale_packed_refs_lock_recovers
 test_live_packed_refs_lock_is_never_removed
