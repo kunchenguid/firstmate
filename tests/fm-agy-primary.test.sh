@@ -352,7 +352,10 @@ test_sessionstart_agy_injects_nothing_when_agents_fits() {
   out=$(run_agy_sessionstart_steps "$dir")
   assert_equals 1 "$(printf '%s' "$out" | jq '.injectSteps | length')" \
     "an AGENTS.md that fits must add no continuation"
-  assert_not_contains "$out" "AGENTS.md, continued" "an AGENTS.md that fits was continued"
+  # The digest itself names the continuation message, so check that no step
+  # opens as one rather than searching the whole payload for the phrase.
+  assert_equals 0 "$(printf '%s' "$out" | jq '[.injectSteps[].systemMessage.systemMessage | select(startswith("AGENTS.md, continued"))] | length')" \
+    "an AGENTS.md that fits was continued"
 
   pass "fm-sessionstart-agy: injects nothing when AGENTS.md fits agy's rule-file cap"
 }
