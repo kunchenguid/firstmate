@@ -605,11 +605,13 @@ rows = [
 
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", { token = "$fm_group", bold = true }, "$fm_state", "$fm_task"],
+  ["state_icon", "agent", { token = "$fm_group", bold = true }, "$fm_state", "$fm_task"],
 ]
 ```
 
-Run `herdr server reload-config` afterwards to apply them.
+The `agent` token keeps agent names visible even when an agent has no Firstmate task metadata.
+For an existing sidebar configuration, manually add `"agent"` immediately after `"state_icon"` in the agents row, then run `herdr server reload-config`.
+For a newly applied configuration, run `herdr server reload-config` afterwards to apply it.
 Colors can be added with Herdr's inline token styles.
 
 ### Placement inside the group
