@@ -1729,10 +1729,10 @@ SH
   chmod +x "$fakebin/security"
   : > "$case_dir/security.log"
   cred="$case_dir/home/config/dispatch-credential-sources.json"
-  printf '%s\n' '{"typesafe":{"source":"macos-keychain","service":"typesafe-api-key"}}' > "$cred"
+  printf '%s\n' '{"typesafe":{"source":"macos-keychain","service":"typesafe-api-key"},"openai":{"source":"helper","path":"/usr/local/bin/openai-token"}}' > "$cred"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_TEST_SECURITY_LOG="$case_dir/security.log" FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
-  [ -z "$out" ] || fail "a declared typesafe source should add verified Gemini crewmate routing, got: $out"
+  [ -z "$out" ] || fail "a declared typesafe source beside an openai helper should keep verified Gemini crewmate routing, got: $out"
   printf '%s\n' '{"rules":[{"when":"hard design","approval":"Captain","use":{"harness":"claude"}}]}' > "$case_dir/home/config/crew-dispatch.json"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_TEST_SECURITY_LOG="$case_dir/security.log" FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
@@ -1741,6 +1741,7 @@ SH
   printf '%s\n' '{"rules":[{"when":"gemini work","use":{"harness":"gemini","model":"gemini-3.8-flash-high","provider":"google"}}]}' > "$case_dir/home/config/crew-dispatch.json"
   for declaration in \
     '{"openrouter":{"source":"macos-keychain","service":"openrouter-api-key"}}' \
+    '{"openai":{"source":"helper","path":"/usr/local/bin/openai-token"}}' \
     '{"typesafe":{"source":"macos-keychain","service":"typesafe-api-key","key":"inline"}}'; do
     printf '%s\n' "$declaration" > "$cred"
     out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
