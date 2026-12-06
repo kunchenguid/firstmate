@@ -224,9 +224,10 @@ No slash-skill invocation form was verified, so skill invocation stays natural l
 
 Run the portable suite and the live guard after any agy upgrade, because the process name, marker set, trust dialog text, and rendered busy/interrupt text are all vendor-controlled surfaces that the spawn gate and the busy fallback match verbatim:
 
-The live guard also fails when agy loads fewer whole lines of an `AGENTS.md` than `bin/fm-sessionstart-agy.sh` assumes, since a lower cap would silently drop contract text.
-
 ```
 bin/fm-test-run.sh tests/fm-agy-harness.test.sh
 FM_AGY_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-agy-signals-live-e2e.test.sh
 ```
+
+The live guard also fails when agy loads fewer whole lines of an `AGENTS.md` than `bin/fm-sessionstart-agy.sh` assumes, since a lower cap would silently drop contract text.
+That rule-cap probe runs on agy's default model, because `agy -p` rejects `--effort` for some models; set `FM_AGY_LIVE_MODEL` to choose another.
