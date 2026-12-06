@@ -545,6 +545,114 @@ Ctrl+c:cancel')
   pass "the grok fallback is regex-scoped to grok and classifies only grok tasks"
 }
 
+test_agy_regex_positive_idle_and_ambiguous_cases() {
+  local state out rule idle_neon idle_flash busy_neon busy_flash scrolled_busy pad i h nbsp
+  state=$(new_state_dir agy-arm)
+  rule='──────────────────────────────────────────────────────────────────────────────'
+  nbsp=$(printf '\302\240')
+
+  # Real captured idle panes (agy 1.5.20 and agy 1.2.0).
+  idle_neon=$(printf 'done on branch\n%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
+  idle_flash=$(printf 'reply landed\n%s\n>   \n%s\n? for shortcuts                                                         Gemini 3.8 Flash · low\n\n' "$rule" "$rule")
+
+  # Real captured busy panes (agy 1.5.20 and agy 1.2.0).
+  busy_neon=$(printf 'Generating...\n%s\n>\n%s\n… esc to cancel      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
+  busy_flash=$(printf 'Generating...\n└ Tip: press f to see the full diff.\n\nesc to cancel                                                           Gemini 3.8 Flash · low')
+
+  out=$(fm_busy_classify tmux w1 agy t1 "$state" "$idle_neon")
+  [ "$out" = "idle agy-regex" ] || fail "agy captured idle pane (Neon) must classify 'idle agy-regex', got '$out'"
+  out=$(fm_busy_classify tmux w1 agy t1 "$state" "$idle_flash")
+  [ "$out" = "idle agy-regex" ] || fail "agy captured idle pane (Flash, trailing spaces/blanks) must classify 'idle agy-regex', got '$out'"
+  out=$(fm_busy_classify tmux w1 agy t1 "$state" "$(printf '%s\n>%s\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$nbsp" "$rule")")
+  [ "$out" = "idle agy-regex" ] || fail "agy idle prompt with NBSP must classify 'idle agy-regex', got '$out'"
+
+  out=$(fm_busy_classify tmux w1 agy t1 "$state" "$busy_neon")
+  [ "$out" = "busy agy-regex" ] || fail "agy captured busy pane (Neon) must classify 'busy agy-regex', got '$out'"
+  out=$(fm_busy_classify tmux w1 agy t1 "$state" "$busy_flash")
+  [ "$out" = "busy agy-regex" ] || fail "agy captured busy pane (Flash) must classify 'busy agy-regex', got '$out'"
+
+  # Conflict: `esc to cancel` in the last 12 non-blank lines must classify busy
+  # even if the bottom rows look idle.
+  local conflict
+  conflict=$(printf '… esc to cancel      auto · Gemini 4 Neon · xhigh\n%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
+  out=$(fm_busy_classify tmux w1 agy t1 "$state" "$conflict")
+  [ "$out" = "busy agy-regex" ] || fail "agy tail with esc to cancel in window must classify 'busy agy-regex', got '$out'"
+  local same_row_conflict
+  same_row_conflict=$(printf '%s\n>\n%s\n? for shortcuts · esc to cancel' "$rule" "$rule")
+  out=$(fm_busy_classify tmux w1 agy t1 "$state" "$same_row_conflict")
+  [ "$out" = "busy agy-regex" ] || fail "same-row esc to cancel must classify busy, got '$out'"
+
+  # Stale `esc to cancel` scrolled more than 12 non-blank lines above a settled
+  # idle composer does not block idle (consistent with the 12-line tail window).
+  pad=''
+  for i in 1 2 3 4 5 6 7 8 9; do
+    pad="${pad}output line ${i}"$'\n'
+  done
+  scrolled_busy=$(printf '… esc to cancel      auto · Gemini 4 Neon · xhigh\n%s%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$pad" "$rule" "$rule")
+  out=$(fm_busy_classify tmux w1 agy t1 "$state" "$scrolled_busy")
+  [ "$out" = "idle agy-regex" ] || fail "esc to cancel scrolled >12 non-blank lines above idle composer must classify idle, got '$out'"
+
+  # Ambiguous cases: text in composer, wrapped/blank composer rows, partial or
+  # scrolled tails, short/titled rules, non-> glyphs, trailing shell/output,
+  # and empty captures must ALL stay 'unknown agy-regex'.
+  local case_label case_tail
+  while IFS='|' read -r case_label case_tail; do
+    [ -n "$case_label" ] || continue
+    out=$(fm_busy_classify tmux w1 agy t1 "$state" "$(printf '%b' "$case_tail")")
+    [ "$out" = "unknown agy-regex" ] \
+      || fail "ambiguous agy tail ($case_label) must classify 'unknown agy-regex', got '$out'"
+  done <<EOF
+text in composer|${rule}\\n> fix the bug\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+slash command in composer|${rule}\\n> /quit\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+multiline typed text|${rule}\\n> first line\\nsecond line\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+wrapped text under empty prompt|${rule}\\n>\\nsecond line\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+blank line inside composer|${rule}\\n>\\n\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+blank composer without glyph|${rule}\\n\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+scrolled partial status row only|reply landed\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+missing top rule|reply landed\\n>\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+missing bottom rule|${rule}\\n>\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+missing status row|${rule}\\n>\\n${rule}
+short dashes under 8 cols|───────\\n>\\n───────\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+ascii dashes not box rule|--------------------\\n>\\n--------------------\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+titled rule|──────── session ────────\\n>\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+shell dollar glyph|${rule}\\n\$\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+claude chevron glyph|${rule}\\n❯\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh
+trailing dead shell below footer|${rule}\\n>\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh\\n\$\\040
+trailing output below footer|${rule}\\n>\\n${rule}\\n? for shortcuts      auto · Gemini 4 Neon · xhigh\\nmore output
+blank capture|\\040\\040\\040\\n\\040\\040\\040
+EOF
+
+  # Capture failure with no pre-captured tail must classify unknown capture-failed.
+  # shellcheck disable=SC2329 # invoked indirectly through fm_busy_classify
+  fm_backend_capture() { return 1; }
+  out=$(fm_busy_classify tmux w1 agy t1 "$state")
+  [ "$out" = "unknown capture-failed" ] || fail "agy capture failure must classify 'unknown capture-failed', got '$out'"
+  unset -f fm_backend_capture
+
+  # Herdr native idle falls through to agy-regex positive idle; native busy wins.
+  # shellcheck disable=SC2329 # invoked indirectly through fm_busy_classify
+  fm_backend_busy_state() { printf '%s' "$FAKE_NATIVE"; }
+  FAKE_NATIVE=idle
+  out=$(fm_busy_classify herdr s:p agy t1 "$state" "$idle_neon")
+  [ "$out" = "idle agy-regex" ] || fail "herdr native idle with agy idle pane must classify 'idle agy-regex', got '$out'"
+  FAKE_NATIVE=busy
+  out=$(fm_busy_classify herdr s:p agy t1 "$state" "$idle_neon")
+  [ "$out" = "busy herdr-native" ] || fail "herdr native busy must still outrank agy-regex, got '$out'"
+  unset -f fm_backend_busy_state
+
+  # No environment override can alter fm_busy_agy_tail_idle.
+  FM_BUSY_AGY_IDLE_REGEX='anything' bash -c '. "$0/bin/fm-busy-lib.sh"; printf "anything\n" | fm_busy_agy_tail_idle' "$ROOT" \
+    && fail "an environment override must not change fm_busy_agy_tail_idle" || true
+
+  # Adapter isolation: other harnesses never classify from agy's idle pane.
+  for h in claude rovo; do
+    out=$(fm_busy_classify tmux w1 "$h" t1 "$state" "$idle_neon")
+    [ "$out" != "idle agy-regex" ] && [ "${out%% *}" = unknown ] \
+      || fail "$h must never classify idle from agy's idle pane, got '$out'"
+  done
+  pass "agy classifies positive idle on its empty composer + shortcuts footer and stays unknown on ambiguity"
+}
+
 # --- kimi verification gate -----------------------------------------------------
 
 test_codex_unverified_gate() {
@@ -848,6 +956,7 @@ test_launch_prompt_scoped_to_armed_harnesses
 test_launch_prompt_never_reclassifies_an_advanced_record
 test_launch_prompt_requires_a_captured_tail
 test_grok_regex_isolated
+test_agy_regex_positive_idle_and_ambiguous_cases
 test_codex_unverified_gate
 test_kimi_unverified_gate
 test_pi_stream_version_floor_accepts_verified_rejects_unverified
