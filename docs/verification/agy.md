@@ -41,7 +41,7 @@ The brief submitted itself with no extra Enter, the turn ran, and the reply rend
 A second launch into the same directory answered a fresh prompt the same way, so the shape is repeatable, not a first-run accident.
 The footer rendered `Gemini 3.8 Flash · low`, proving both flags were accepted together.
 
-## Trust dialog: pre-registered before launch, gated on a busy turn as the backstop
+## Trust dialog and launch confirmation
 
 A first launch in a fresh worktree shows this dialog:
 
@@ -66,11 +66,13 @@ Two supervised Herdr runs in treehouse worktrees completed file-writing turns wh
 Isolated runs in untrusted `/tmp` directories never reached the workspace until Enter: the turn spun through exploratory tool calls in agy's own scratch directory instead, and only the queued prompt ran after the answer.
 One run left unanswered for several minutes wrote its file to agy's scratch directory instead of the workspace once finally answered.
 The mechanism behind the difference was not established; path, backend, and latency were all varied across runs without isolating a single cause.
-The spawn therefore does not depend on it: after pre-registration, `bin/fm-spawn.sh` runs a post-launch readiness gate (`agy_wait_for_working`) in the rovo/kimi launch-then-confirm shape as the backstop.
-It polls the pane capture, answers the dialog with a single Enter the first time the `Do you trust the contents of this project?` text renders, and reports success only once `fm_busy_classify` returns a busy verdict for the pane (Herdr's native `working` status or the pinned `esc to cancel` status row).
-Because Herdr's native `working` verdict is known to coexist with an unanswered dialog, the gate is strict about order: a busy verdict counts as ready only when the worktree was pre-registered before launch or the dialog has already been seen and answered; on an unregistered path it keeps polling for the dialog instead of accepting the early busy verdict.
-When the brief cannot be confirmed to run within the window (an answered dialog never turns busy, a pre-trusted pane never turns busy, or an unregistered pane never shows the dialog), the spawn fails, records `failed:` in the task status, and closes the endpoint so no orphan worker survives outside task control.
-`tests/fm-agy-harness.test.sh` covers the helper's registration and scope refusals against a throwaway store, and drives a fake pane whose dialog decision reads the store the spawn just wrote: the pre-trusted launch with no dialog, a dialog that renders anyway answered exactly once, the premature busy verdict on an unregistered path waiting for the dialog, and both fail-and-close paths.
+
+On 2026-12-05, a real agy 1.5.24 `--prompt-interactive` run in a trusted workspace appended a `working:` report while the rendered pane still showed `Choose your color scheme:`.
+Replaying that frame through `fm_busy_classify` without a native verdict returned `unknown agy-regex`.
+See the [adapter's trust section](../../.agents/skills/harness-adapters/references/harness/agy.md#trust-and-where-the-decision-persists) for the current readiness contract.
+
+Run `bin/fm-test-run.sh tests/fm-agy-harness.test.sh` to verify trust registration, dialog ordering, and cleanup after a startup timeout.
+The suite also covers fresh reports during setup, old reports from a previous launch, and fresh reports on an untrusted path.
 
 ## Model and effort
 
@@ -108,17 +110,16 @@ The completed turn showed the reply, then the idle composer:
 ? for shortcuts                                                         Gemini 3.8 Flash · low
 ```
 
-`fm_busy_agy_tail_busy` and the delivery guard in `bin/fm-composer-lib.sh` match the `esc to cancel` token alone: the TUI pins that status row to the bottom of the pane for the whole turn, and the idle row replaces it with `? for shortcuts`.
+`fm_busy_agy_tail_busy` and the delivery guard in `bin/fm-composer-lib.sh` match `esc to cancel`.
 The `Generating...` spinner word is deliberately not a signal: it is a free-floating output line, so ordinary worker output such as `Generating report...` would otherwise classify an idle worker as busy or acknowledge a submit that did not land.
-No busy phase without the status row was observed live; every captured mid-turn frame carried it.
+Every mid-turn frame in the agy 1.2.0 probe carried the status row.
 `fm_busy_classify` reports `unknown agy-regex` when the token is absent, because a long turn can scroll the marker out of the captured tail.
 The signature is hardcoded with no environment override, so a stray variable can never change worker-state classification.
 Herdr's own registry agreed throughout: `agent get` reported `agent_status=working` mid-turn and `idle` after, so on Herdr the native verdict carries busy with no new code.
 
 ## Orca startup and busy reads
 
-For agy on Orca, the readiness gate and the busy classifier read the rendered frame.
-Orca's accumulated output stream can omit the pinned footer, and a screen request with `source=screen-unavailable` cannot establish readiness or busy state.
+Orca's accumulated output stream can omit the pinned footer.
 On 2026-12-02, a live capture comparison on macOS with Orca 1.4.286 and agy 1.5.22 showed `esc to cancel` on the rendered screen during a busy turn and `? for shortcuts` when idle.
 Neither footer was present in the corresponding accumulated output.
 
@@ -130,7 +131,7 @@ orca terminal read --terminal "$terminal" --limit 2000 --json
 The first command returned `result.terminal.source=screen` with the footer in `result.terminal.tail`.
 The second returned `result.terminal.source=stream` with no footer and `truncated=false`.
 The portable regression runs the real `bin/fm-spawn.sh` with a fake Orca CLI and passes the stream to `fm_busy_classify` as the supervisor does.
-It verifies that a footer present only in the rendered frame confirms startup and classifies busy, and that a fallback stream carrying a busy footer is refused by both paths.
+Both paths accept the busy footer from `source=screen` and reject a footer from the stream when the screen reports `source=screen-unavailable`.
 
 ```text
 $ bash tests/fm-spawn-orca-worktree.test.sh

@@ -487,6 +487,9 @@ fake_screen() {
     busy)
       printf 'Generating...\n└ Tip: press f to see the full diff.\n\nesc to cancel                                Gemini 3.8 Flash · low\n'
       ;;
+    status-only)
+      printf 'Welcome to Antigravity CLI!\nChoose your color scheme:\nGemini 4 Neon · medium\n'
+      ;;
     racing)
       printf 'esc to cancel                                Gemini 3.8 Flash · low\n'
       printf 'dialog\n' > "$FM_FAKE_AGY_STATE"
@@ -545,7 +548,14 @@ case "${1:-}" in
         case "$state" in
           launched)
             if fake_path_trusted; then
-              printf 'busy\n' > "$FM_FAKE_AGY_STATE"
+              if [ "${FM_FAKE_AGY_STATUS_LINE+x}" ]; then
+                if [ -n "$FM_FAKE_AGY_STATUS_LINE" ]; then
+                  printf '%s\n' "$FM_FAKE_AGY_STATUS_LINE" >> "$FM_FAKE_AGY_STATUS_FILE"
+                fi
+                printf 'status-only\n' > "$FM_FAKE_AGY_STATE"
+              else
+                printf 'busy\n' > "$FM_FAKE_AGY_STATE"
+              fi
             elif [ "${FM_FAKE_AGY_RACE:-0}" = 1 ]; then
               printf 'racing\n' > "$FM_FAKE_AGY_STATE"
             else
@@ -638,6 +648,7 @@ run_agy_spawn() {
     FM_FAKE_LAUNCH_LOG="$case_dir/launch.log" \
     FM_FAKE_TMUX_CALL_LOG="$case_dir/tmux-calls.log" \
     FM_FAKE_AGY_STATE="$case_dir/agy.state" \
+    FM_FAKE_AGY_STATUS_FILE="$home/state/$id.status" \
     FM_FAKE_AGY_SETTINGS="$home/.gemini/antigravity-cli/settings.json" \
     FM_FAKE_AGY_MODELS_FAIL="${FM_FAKE_AGY_MODELS_FAIL:-0}" \
     FM_FAKE_AGY_MODELS_HANG="${FM_FAKE_AGY_MODELS_HANG:-0}" \
@@ -789,6 +800,57 @@ test_agy_fresh_worktree_is_pre_trusted_and_launches_without_a_dialog() {
   assert_not_contains "$(cat "$CASE_DIR/tmux-calls.log")" "kill-window" \
     "a successful agy spawn must never tear down the endpoint it just launched"
   pass "fm-spawn: agy pre-registers the worktree and launches straight into a busy turn"
+}
+
+test_agy_worker_status_confirms_launch_with_no_busy_footer() {
+  local verb id rec out rc
+  for verb in working 'done'; do
+    id="agy-reported-$verb-$$"
+    rec=$(make_agy_spawn_case "reported-$verb" "$id")
+    read_agy_spawn_record "$rec"
+    if [ "$verb" = 'done' ]; then
+      printf 'note: existing task history\n' > "$HOME_DIR/state/$id.status"
+    fi
+    rc=0
+    out=$(FM_FAKE_AGY_STATUS_LINE="$verb [at=1796430000]: scratch turn ran" \
+      run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+    expect_code 0 "$rc" "a fresh $verb report should confirm launch despite the setup screen ($out)"
+    assert_contains "$out" "spawned $id harness=agy" "agy spawn did not report success"
+    [ "$(cat "$CASE_DIR/agy.state")" = status-only ] || fail "the test exposed a busy footer"
+    assert_not_contains "$(cat "$CASE_DIR/tmux-calls.log")" "kill-window" \
+      "an agy with a fresh status report was closed"
+  done
+  pass "fm-spawn: fresh working and done reports confirm agy launch without the busy footer"
+}
+
+test_agy_old_status_and_fresh_notes_do_not_confirm_launch() {
+  local id rec out rc
+  id="agy-stale-report-$$"
+  rec=$(make_agy_spawn_case stale-report "$id")
+  read_agy_spawn_record "$rec"
+  printf 'working [at=%s]: previous launch\n' "$(date +%s)" > "$HOME_DIR/state/$id.status"
+  rc=0
+  out=$(FM_FAKE_AGY_STATUS_LINE='note: launch diagnostic' \
+    run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+  [ "$rc" -ne 0 ] || fail "an old working report and a new note must not confirm launch"
+  assert_contains "$out" "did not start processing its brief in the pre-trusted worktree" \
+    "the stale report scenario missed the agy readiness gate"
+  pass "fm-spawn: old working reports and new diagnostics do not prove agy launch"
+}
+
+test_agy_fresh_status_does_not_bypass_workspace_trust() {
+  local id rec out rc
+  id="agy-untrusted-report-$$"
+  rec=$(make_agy_spawn_case untrusted-report "$id")
+  read_agy_spawn_record "$rec"
+  printf '%s\n' '{not json' > "$HOME_DIR/.gemini/antigravity-cli/settings.json"
+  rc=0
+  out=$(FM_FAKE_AGY_ASSUME_TRUSTED=1 FM_FAKE_AGY_STATUS_LINE='working: scratch turn ran' \
+    run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+  [ "$rc" -ne 0 ] || fail "a fresh working report must not bypass workspace trust"
+  assert_contains "$out" "never showed its folder-trust dialog on an unregistered worktree" \
+    "the untrusted report scenario missed the agy trust gate"
+  pass "fm-spawn: a new worker report does not bypass workspace trust"
 }
 
 test_agy_dialog_despite_registration_is_answered_once() {
@@ -963,6 +1025,9 @@ test_agy_trust_registers_the_logical_and_resolved_worktree_paths
 test_agy_trust_creates_a_missing_store
 test_agy_trust_refuses_out_of_scope_paths
 test_agy_fresh_worktree_is_pre_trusted_and_launches_without_a_dialog
+test_agy_worker_status_confirms_launch_with_no_busy_footer
+test_agy_old_status_and_fresh_notes_do_not_confirm_launch
+test_agy_fresh_status_does_not_bypass_workspace_trust
 test_agy_dialog_despite_registration_is_answered_once
 test_agy_unregistered_path_ignores_busy_until_the_dialog_is_answered
 test_agy_unregistered_path_without_a_dialog_fails_the_spawn
