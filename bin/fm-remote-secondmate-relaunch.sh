@@ -18,6 +18,14 @@
 # already uses when it first records a remote route - and republishes this
 # home's own metadata to match. A failed or refused relaunch leaves this
 # parent's record untouched.
+#
+# The host-local relaunch skips its own inheritance leg because the parent owns
+# it, so before the relaunch this wrapper pushes this home's current inherited
+# local material through bin/fm-remote-inherit-push.sh, the same push a fresh
+# bin/fm-spawn.sh launch makes. A failed or unknown push is reported as a
+# warning carrying the push's exit status, and the relaunch still runs on the
+# host's current copy, because a mate left with no agent is worse than one on
+# stale material; the exit status follows the relaunch alone.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,6 +37,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-secondmate-nudge-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -46,12 +56,37 @@ REMOTE_HOST=$(fm_meta_get "$META" remote_host)
 [ -n "$REMOTE_HOST" ] \
   || die "task $ID is not a remotely placed secondmate; use bin/fm-control.sh $ID relaunch instead"
 
+INHERIT_RC=0
+INHERIT_ERR=
+INHERIT_LOCK=$(fm_remote_inherit_transaction_lock_path "$STATE" "$ID") \
+  || die "inheritance transaction lock path is invalid for $ID"
+if ! fm_lock_acquire_wait "$INHERIT_LOCK"; then
+  INHERIT_LOCK=
+  INHERIT_RC=1
+  INHERIT_ERR="error: the inheritance transaction could not be locked"
+elif ! GENERATION=$(fm_remote_inherit_generation_next "$STATE" "$ID" 2>/dev/null); then
+  INHERIT_RC=1
+  INHERIT_ERR="error: the inheritance generation could not be published"
+else
+  # Live, like a local relaunch's own inheritance: the host relaunch hands the new
+  # agent no fresh trace-context decision, so session-scoped items stay as they are.
+  INHERIT_ERR=$(FM_CONFIG_INHERIT_LIVE=1 "$SCRIPT_DIR/fm-remote-inherit-push.sh" \
+    "$ID" "$GENERATION" </dev/null 2>&1 >/dev/null) || INHERIT_RC=$?
+fi
+if [ "$INHERIT_RC" -ne 0 ]; then
+  printf "warning: remote secondmate %s inheritance push failed (exit %s); relaunching on the host's current copy\n" \
+    "$ID" "$INHERIT_RC" >&2
+  [ -z "$INHERIT_ERR" ] || printf '%s\n' "$INHERIT_ERR" >&2
+fi
+
 RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?
+  [ -z "$INHERIT_LOCK" ] || fm_lock_release "$INHERIT_LOCK"
   printf '%s\n' "$RELAUNCH_OUT" >&2
   exit "$rc"
 }
+[ -z "$INHERIT_LOCK" ] || fm_lock_release "$INHERIT_LOCK"
 printf '%s\n' "$RELAUNCH_OUT"
 
 # The confirmed identity comes from the route block the host prints after a

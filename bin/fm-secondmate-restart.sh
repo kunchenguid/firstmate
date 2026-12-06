@@ -180,6 +180,9 @@ restart_mate() {  # <array-index>
     [ -n "$ran_on" ] || ran_on=${HARNESS[i]}
     if [ "${PLACEMENT[i]}" = remote ]; then
       printf 'restarted: %s on %s (%s)\n' "$id" "${HOST[i]}" "$ran_on"
+      # A relaunch that could not deliver inherited material still succeeds, so
+      # its warning would otherwise be lost with the rest of the captured output.
+      printf '%s\n' "$restart_out" | grep '^warning: .* inheritance push failed' || true
     else
       printf 'restarted: %s (%s)\n' "$id" "$ran_on"
     fi

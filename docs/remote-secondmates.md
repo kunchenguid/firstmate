@@ -677,6 +677,7 @@ It passes them explicitly because `config/secondmate-harness` is not inherited i
 Letting the far side re-resolve it would silently move the mate onto another runtime.
 SSH exit 255 leaves completion unknown and the route preserved, exactly as every other verb here.
 Move a live remote second mate onto a newly pinned harness, model, or effort with [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly: the host-local relaunch it drives can only rewrite the host's own endpoint record, so this wrapper reads the confirmed identity back from that record afterward and republishes the primary's own route metadata to match, the same way launch already records a fresh route.
+Before that relaunch, the wrapper pushes the primary's current inherited material through the same allowlisted transfer, because the host-local relaunch leaves that leg to the primary; a failed or unknown transfer is reported as a warning with its exit status, and the relaunch still runs on the host's current copy.
 
 ### Firstmate code convergence
 

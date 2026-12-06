@@ -472,6 +472,12 @@ printf '%s\n' "${rargs[*]}" >> "$FM_FAKE_SSH_LOG"
 case "${FM_FAKE_SSH_MODE:-ok}" in
   unreachable) exit 255 ;;
 esac
+if [ "${rargs[0]:-}" = fm-remote-inherit.sh ]; then
+  # A receiver with no committed generation that accepts every transfer.
+  [ "${FM_FAKE_SSH_MODE:-ok}" != inherit-refuse ] || { echo 'error: receiver refused the transfer' >&2; exit 1; }
+  [ "${rargs[1]:-}" != generation ] || printf '0\n'
+  exit 0
+fi
 case "${rargs[1]:-}" in
   send-stdin)
     # Model the live remote mate: act on the instruction and report back on the
@@ -518,6 +524,9 @@ test_remote_mate_restarts_over_the_transport_hop() {
   # The parent's own pin is what the replacement must run on; the remote home's
   # copy of config/secondmate-harness is a different home's file.
   printf 'codex big-model high\n' > "$dir/home/config/secondmate-harness"
+  printf '%s\n' 'main-authoritative; read-only in secondmate homes and must not be edited there.' \
+    'Ask the main firstmate through marked status or a document pointer.' \
+    > "$dir/home/data/captain-shared.md"
 
   out=$(run_restart "$dir" fm-sm2); rc=$?
   unset FM_FAKE_ANSWER_STATUS
@@ -533,7 +542,30 @@ test_remote_mate_restarts_over_the_transport_hop() {
   [ "$(grep -n '^fm-remote-secondmate-control.sh send-stdin' "$dir/ssh.log" | head -1 | cut -d: -f1)" \
      -lt "$(grep -n '^fm-remote-secondmate-control.sh relaunch' "$dir/ssh.log" | head -1 | cut -d: -f1)" ] \
     || fail "the remote mate was restarted before it was asked to persist"$'\n'"$(cat "$dir/ssh.log")"
+  # Inherited material reached the host before the relaunch that reads it.
+  [ "$(grep -n '^fm-remote-inherit.sh put data/captain-shared.md' "$dir/ssh.log" | head -1 | cut -d: -f1)" \
+     -lt "$(grep -n '^fm-remote-secondmate-control.sh relaunch' "$dir/ssh.log" | head -1 | cut -d: -f1)" ] \
+    || fail "the remote mate was restarted before inherited material was pushed"$'\n'"$(cat "$dir/ssh.log")"
   pass "T6 a remote mate restarts through the host-local control plane over the fm-on hop"
+}
+
+# --- T6e: a failed inherited-material push is reported, the restart still runs -
+test_remote_restart_reports_a_failed_inheritance_push() {
+  local dir out rc
+  dir=$(new_case inheritfail)
+  setup_remote_case "$dir" sm2 inherit-refuse
+  export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm2.status"
+  printf 'codex big-model high\n' > "$dir/home/config/secondmate-harness"
+
+  out=$(run_restart "$dir" sm2); rc=$?
+  unset FM_FAKE_ANSWER_STATUS
+
+  expect_code 0 "$rc" "a failed inheritance push must not stop the restart"$'\n'"$out"
+  assert_contains "$out" "restarted: sm2 on remote-mac (codex)" \
+    "the remote mate should still be restarted after a failed inheritance push"
+  assert_contains "$out" "warning: remote secondmate sm2 inheritance push failed (exit 1)" \
+    "the restart report must carry the failed inheritance push"
+  pass "T6e a failed inheritance push is reported and the remote restart still runs"
 }
 
 # --- T6b: a per-mate override decides which runtime that mate lands on -------
@@ -785,7 +817,9 @@ test_unpublished_worker_result_is_accounted_for() {
   driver=$!
   result_dir=
   i=0
-  while [ "$i" -lt 200 ]; do
+  # The bound covers the persist gate and the inherited-material push that both
+  # cross the fake hop before the relaunch starts; it ends early once it does.
+  while [ "$i" -lt 3000 ]; do
     result_dir=$(find "$dir/home/state" -maxdepth 1 -type d -name '.secondmate-restart.*' -print -quit)
     [ -e "$dir/fake/remote-relaunch-start" ] && [ -n "$result_dir" ] && break
     /bin/sleep 0.01
@@ -997,6 +1031,7 @@ test_refused_restart_falls_back_without_claiming_a_reload
 test_local_restart_uses_the_home_pin_and_reports_what_ran
 test_native_ultra_restart_keeps_local_and_remote_profiles
 test_remote_mate_restarts_over_the_transport_hop
+test_remote_restart_reports_a_failed_inheritance_push
 test_remote_restart_lands_on_the_per_mate_pin
 test_remote_restart_uses_the_default_for_an_unpinned_mate
 test_remote_restart_with_a_legacy_pin_file_uses_the_first_line

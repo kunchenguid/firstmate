@@ -27,8 +27,11 @@ HOME_DIR="$TMP/home"
 FAKEBIN=$(fm_fakebin "$TMP/fake")
 mkdir -p "$HOME_DIR/data" "$HOME_DIR/state" "$HOME_DIR/config"
 
-printf -- '- ios - iOS delivery (host: remote-mac; root: /srv/fm; home: /srv/fm-home; scope: iOS; projects: alpha; added 2026-08-01)\n' \
-  > "$HOME_DIR/data/secondmates.md"
+REMOTE_HOME="$TMP/remote-home"
+mkdir -p "$REMOTE_HOME/config" "$REMOTE_HOME/data"
+CALLS="$TMP/remote-calls.log"
+printf -- '- ios - iOS delivery (host: remote-mac; root: %s; home: %s; scope: iOS; projects: alpha; added 2026-08-01)\n' \
+  "$ROOT" "$REMOTE_HOME" > "$HOME_DIR/data/secondmates.md"
 
 reset_meta() {
   fm_write_meta "$HOME_DIR/state/ios.meta" \
@@ -61,15 +64,18 @@ entry=$2
 shift 2
 [ "$host" = remote-mac ] || exit 91
 [ "$entry" = fm-remote-entrypoint.sh ] || exit 92
-argv_b64=$4
-command_fields=$(perl -MMIME::Base64=decode_base64 -e '
-  my $data=decode_base64($ARGV[0]);
-  my @args=split(/\0/, $data);
-  print join("\t", map { defined $_ ? $_ : "" } @args[0..5]);
-' "$argv_b64")
-IFS=$'\t' read -r cmd action id harness model effort <<EOF
-$command_fields
-EOF
+decode() { perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$1"; }
+args=()
+while IFS= read -r -d '' arg; do args+=("$arg"); done < <(decode "$4")
+printf '%s\n' "${args[*]:0:3}" >> "$FM_FAKE_CALLS"
+# Inheritance commands run the real receiver inside the synthetic remote home,
+# so the test reads exactly what a relaunch delivered there.
+if [ "${args[0]}" = fm-remote-inherit.sh ]; then
+  [ "${FM_FAKE_INHERIT_MODE:-}" != refuse ] || { echo 'error: receiver refused the transfer' >&2; exit 1; }
+  [ "${FM_FAKE_INHERIT_MODE:-}" != unreachable ] || exit 255
+  exec env FM_HOME="$(decode "$3")" bash "$(decode "$2")/bin/${args[0]}" "${args[@]:1}"
+fi
+cmd=${args[0]} action=${args[1]} id=${args[2]} harness=${args[3]} model=${args[4]} effort=${args[5]}
 [ "$cmd" = fm-remote-secondmate-control.sh ] || exit 93
 [ "$action" = relaunch ] || exit 94
 case "$FM_FAKE_RELAUNCH_MODE" in
@@ -96,8 +102,9 @@ SH
 chmod +x "$FAKEBIN/fake-ssh"
 
 run_relaunch() {  # <args...>
-  env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
+  env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" FM_FAKE_CALLS="$CALLS" \
     FM_FAKE_RELAUNCH_MODE="${FM_FAKE_RELAUNCH_MODE:-}" \
+    FM_FAKE_INHERIT_MODE="${FM_FAKE_INHERIT_MODE:-}" \
     "$ROOT/bin/fm-remote-secondmate-relaunch.sh" "$@" 2>&1
 }
 
@@ -188,5 +195,61 @@ expect_code 0 "$RC" "a confirmed remote relaunch should succeed with an armed PR
 fm_pr_poll_artifacts_valid "$HOME_DIR/state" ios "$ROOT/bin/fm-pr-poll.sh" \
   || fail "a remote relaunch broke PR poll authentication by writing harness/model/effort after pr="
 pass "a remote relaunch keeps an already-armed PR poll authenticating"
+
+# --- a relaunch delivers current inherited material before the host relaunch -
+# The host-side relaunch skips its own inheritance leg because the parent owns
+# it, so the parent must push its current material first (issue #8689).
+reset_meta
+cat > "$HOME_DIR/data/captain-shared.md" <<'EOF'
+# Shared captain preferences
+main-authoritative; read-only in secondmate homes and must not be edited there.
+Ask the main firstmate through marked status or a document pointer.
+- prefer the changed shared line
+EOF
+printf '{"profiles":{"changed":{}}}\n' > "$HOME_DIR/config/crew-dispatch.json"
+# Credentials and machine-local items the push policy must keep on this machine.
+printf 'SECRET_TOKEN=do-not-send\n' > "$HOME_DIR/.env"
+printf 'personal\n' > "$HOME_DIR/config/claude-account"
+printf 'codex\n' > "$HOME_DIR/config/secondmate-harness"
+printf '2\n' > "$HOME_DIR/config/project-capacity"
+: > "$CALLS"
+OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+expect_code 0 "$RC" "a relaunch with current inherited material should succeed"$'\n'"$OUT"
+cmp -s "$HOME_DIR/data/captain-shared.md" "$REMOTE_HOME/data/captain-shared.md" \
+  || fail "the relaunch did not deliver the parent's current data/captain-shared.md"
+cmp -s "$HOME_DIR/config/crew-dispatch.json" "$REMOTE_HOME/config/crew-dispatch.json" \
+  || fail "the relaunch did not deliver the parent's current config/crew-dispatch.json"
+last_push=$(grep -n '^fm-remote-inherit.sh put' "$CALLS" | tail -1 | cut -d: -f1)
+relaunch_line=$(grep -n '^fm-remote-secondmate-control.sh relaunch' "$CALLS" | cut -d: -f1)
+[ -n "$last_push" ] && [ -n "$relaunch_line" ] && [ "$last_push" -lt "$relaunch_line" ] \
+  || fail "inherited material must reach the host before the host relaunch"$'\n'"$(cat "$CALLS")"
+pass "a remote relaunch pushes current inherited material before the host relaunch"
+
+for item in .env config/claude-account config/secondmate-harness config/project-capacity; do
+  assert_no_regex " ${item//./[.]}\$" "$CALLS" "the relaunch push sent machine-local or credential item $item"
+  [ ! -e "$REMOTE_HOME/$item" ] || fail "machine-local or credential item $item reached the remote home"
+done
+pass "a remote relaunch push still keeps credentials and machine-local items on this machine"
+
+# --- a failed delivery is reported and the relaunch still runs ---------------
+# A mate left with no agent is worse than one on stale material, so the push
+# failure is a warning and the exit status follows the relaunch alone.
+for mode in refuse:1 unreachable:255; do
+  push_rc=${mode#*:}
+  mode=${mode%%:*}
+  reset_meta
+  : > "$CALLS"
+  FM_FAKE_INHERIT_MODE=$mode
+  OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+  unset FM_FAKE_INHERIT_MODE
+  expect_code 0 "$RC" "a successful relaunch after a failed push ($mode) should still succeed"$'\n'"$OUT"
+  assert_contains "$OUT" "warning: remote secondmate ios inheritance push failed (exit $push_rc)" \
+    "the failed delivery ($mode) should be reported with its exit status"
+  grep -Eq '^fm-remote-secondmate-control[.]sh relaunch ' "$CALLS" \
+    || fail "the host relaunch should still run after a failed inheritance push ($mode)"$'\n'"$(cat "$CALLS")"
+  assert_grep 'harness=claude' "$HOME_DIR/state/ios.meta" \
+    "the parent record should follow the relaunch after a failed push ($mode)"
+done
+pass "a failed inheritance push is reported and the relaunch still runs"
 
 echo "ALL TESTS PASSED"
