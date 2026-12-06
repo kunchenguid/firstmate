@@ -531,6 +531,129 @@ test_bootstrap_relays_recovered_and_stuck() {
   pass "bootstrap relays recovered: and STUCK: fleet-sync outcomes"
 }
 
+# --- interrupted fast-forward tests -----------------------------------------
+
+# git_slow_merge <fakebin>: git shim that marks $FF_STARTED_MARKER when a merge
+# starts and then holds it for a while before running it, so a test can deliver
+# bootstrap's process-group TERM while the fast-forward is in progress.
+git_slow_merge() {
+  cat > "$1/git" <<'SH'
+#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = merge ]; then
+    : > "${FF_STARTED_MARKER:?}"
+    sleep 2
+    break
+  fi
+done
+exec "${REAL_GIT_FOR_TEST:?}" "$@"
+SH
+  chmod +x "$1/git"
+}
+
+test_bootstrap_group_kill_lets_started_fast_forward_finish() {
+  local home fakebin clone marker out pid rc=0 tries=0 realgit
+  home=$(new_home)
+  fakebin="$home/fb-slowmerge"; mkdir -p "$fakebin"
+  git_slow_merge "$fakebin"
+  clone=$(build_pair "$home" ffkill)
+  advance_origin "$home" ffkill C1
+  marker="$home/ff-started"
+  out="$home/ffkill.out"
+  realgit=$(command -v git)
+
+  # Same shape as bin/fm-bootstrap.sh fleet_sync: a job-control background run
+  # whose whole process group gets TERM once the timeout passes.
+  set -m
+  PATH="$fakebin:$PATH" REAL_GIT_FOR_TEST="$realgit" FF_STARTED_MARKER="$marker" \
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$ROOT/bin/fm-fleet-sync.sh" "$clone" >"$out" 2>/dev/null &
+  pid=$!
+  set +m
+  while [ ! -e "$marker" ] && [ "$tries" -lt 500 ]; do
+    sleep 0.02
+    tries=$((tries + 1))
+  done
+  [ -e "$marker" ] || fail "fast-forward never started"
+  kill -TERM "-$pid" 2>/dev/null || fail "could not signal the fleet-sync process group"
+  wait "$pid" || rc=$?
+
+  [ "$rc" -eq 143 ] || fail "expected fleet-sync to honor the deferred TERM (exit 143), got $rc"
+  assert_contains "$(cat "$out")" "ffkill: synced" "the started fast-forward is reported"
+  [ "$(head_sha "$clone")" = "$(git -C "$clone" rev-parse origin/main)" ] \
+    || fail "fast-forward did not complete after the group TERM"
+  [ -z "$(git -C "$clone" status --porcelain)" ] || fail "clone left dirty after the group TERM"
+  pass "a group TERM during a started fast-forward lets it finish and leaves the clone consistent"
+}
+
+# build_interrupted_ff <home> <name>: a clone whose working tree was left part way
+# through `git merge --ff-only` to origin/main: ORIG_HEAD written, HEAD and index
+# still old, one file deleted, one changed and one new file written, and one new
+# file only partly written. Echoes the clone path; the target is origin/main.
+build_interrupted_ff() {
+  local home=$1 name=$2 work clone target
+  clone=$(build_pair "$home" "$name")
+  work="$home/work-$name"
+  commit_file "$work" old.txt old "add old"
+  git -C "$work" push -q origin main
+  git -C "$clone" pull -q --ff-only
+  printf 'v1\n' > "$work/file.txt"
+  printf 'aaa\n' > "$work/a.txt"
+  printf 'bbbbbbbbbb\n' > "$work/b.txt"
+  git -C "$work" rm -q old.txt
+  git -C "$work" add file.txt a.txt b.txt
+  git -C "$work" commit -qm C2
+  git -C "$work" push -q origin main
+  git -C "$clone" fetch -q origin
+  target=$(git -C "$clone" rev-parse origin/main)
+  git -C "$clone" update-ref ORIG_HEAD HEAD
+  rm "$clone/old.txt"
+  git -C "$clone" show "$target:a.txt" > "$clone/a.txt"
+  printf 'bbb' > "$clone/b.txt"
+  git -C "$clone" show "$target:file.txt" > "$clone/file.txt"
+  printf '%s\n' "$clone"
+}
+
+test_interrupted_fast_forward_is_reported_with_recovery() {
+  local home clone out target before cmd
+  home=$(new_home)
+  clone=$(build_interrupted_ff "$home" iff)
+  target=$(git -C "$clone" rev-parse origin/main)
+  before=$(head_sha "$clone")
+  # Origin moves on after the interruption; the report must still name the
+  # commit the interrupted run was moving to.
+  advance_origin "$home" iff C3
+
+  out=$(run_sync "$home" "$clone")
+
+  assert_contains "$out" "iff: STUCK: interrupted fast-forward on main" "interrupted fast-forward is named"
+  assert_contains "$out" "reset --hard $target" "report gives the recovery command for the interrupted target"
+  assert_contains "$out" "2 commits behind origin/main" "report stays quantified"
+  assert_not_contains "$out" "uncommitted changes" "interrupted fast-forward is not reported as ordinary dirty work"
+  [ "$(head_sha "$clone")" = "$before" ] || fail "interrupted clone HEAD was moved"
+  [ "$(cat "$clone/b.txt")" = bbb ] || fail "partly written file was touched"
+
+  cmd=${out##*finish it with: }
+  eval "$cmd" >/dev/null
+  [ "$(head_sha "$clone")" = "$target" ] || fail "recovery command did not land on the interrupted target"
+  [ -z "$(git -C "$clone" status --porcelain)" ] || fail "recovery command left the clone dirty"
+  pass "interrupted fast-forward is reported with its recovery command and left untouched"
+}
+
+test_interrupted_fast_forward_with_real_edit_stays_dirty() {
+  local home clone out
+  home=$(new_home)
+  clone=$(build_interrupted_ff "$home" iffedit)
+  printf 'hand edit\n' >> "$clone/a.txt"
+
+  out=$(run_sync "$home" "$clone")
+
+  assert_contains "$out" "iffedit: STUCK: on branch main with uncommitted changes" "a real edit keeps the ordinary dirty report"
+  assert_not_contains "$out" "interrupted fast-forward" "a real edit is never offered the reset recovery"
+  grep -q "hand edit" "$clone/a.txt" || fail "hand edit was discarded"
+  pass "an interrupted-looking tree with a real edit is still reported as dirty work"
+}
+
 # --- packed-refs.lock guard tests -------------------------------------------
 
 test_orphaned_stale_packed_refs_lock_recovers() {
@@ -765,6 +888,9 @@ test_single_project_by_projects_relative_name_ignores_cwd_shadow
 test_single_project_unresolvable_name_still_skips
 test_whole_fleet_form
 test_bootstrap_relays_recovered_and_stuck
+test_bootstrap_group_kill_lets_started_fast_forward_finish
+test_interrupted_fast_forward_is_reported_with_recovery
+test_interrupted_fast_forward_with_real_edit_stays_dirty
 test_orphaned_stale_packed_refs_lock_recovers
 test_live_packed_refs_lock_is_never_removed
 test_live_git_cwd_in_clone_dir_blocks_removal
