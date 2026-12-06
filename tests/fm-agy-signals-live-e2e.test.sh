@@ -210,9 +210,9 @@ mv "$LAB/cap-settings.json" "$AGY_SETTINGS" \
   || fail "could not stage trust for the rule-cap workspace"
 answer=$(cd "$LAB/cap" && HOME="$AGY_HOME" timeout 240 "$AGY_BIN" -p \
   "Without running any tool or reading any file, reply with only LAST=<number>, the highest RULE-LINE number visible in your rules." \
-  --model gemini-3.8-flash-low --effort low </dev/null 2>/dev/null) || true
+  --model gemini-3.8-flash-low --effort low </dev/null 2>"$LAB/cap-stderr.log") || true
 last=$(printf '%s\n' "$answer" | sed -n 's/.*LAST=0*\([0-9][0-9]*\).*/\1/p' | tail -1)
-[ -n "$last" ] || fail "agy $("$AGY_BIN" --version) did not report the last rule line it loaded: $answer"
+[ -n "$last" ] || fail "agy $("$AGY_BIN" --version) did not report the last rule line it loaded: $answer $(cat "$LAB/cap-stderr.log" 2>/dev/null)"
 [ "$last" -ge 240 ] \
   || fail "agy $("$AGY_BIN" --version) loaded only $last lines of 100 bytes, below the 24,000 bytes bin/fm-sessionstart-agy.sh assumes"
 pass "agy loads the part of AGENTS.md the session-start hook does not supply"
