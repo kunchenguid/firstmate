@@ -404,7 +404,7 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # a lost first Enter gets one confirmed retry. "Busy" there needs a native busy
 # verdict that the recorded task's shared classifier does not overrule
 # (fm_task_inbox_ring_busy).
-# fm_task_inbox_ring wraps this so, on tmux and paseo, a one-row foreign draft
+# fm_task_inbox_ring wraps this so, on tmux, a one-row foreign draft
 # does not block a ring.
 fm_task_inbox_ring_core() {  # <backend> <target> <record-path> [expected-label]
   local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
@@ -466,7 +466,7 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
   fm_busy_is_busy "$1" "$2" "$harness" "$task" "$state" "$tail40" 2>/dev/null
 }
 
-# Clear the composer's draft on tmux or paseo, the backends whose C-e and BSpace
+# Clear the composer's draft on tmux, the backend whose C-e and BSpace
 # key names are verified: C-e first so Ctrl-U, which deletes back from the
 # cursor, takes the whole line; then Ctrl-U presses sized from the draft length
 # (one wrapped row per press on some harnesses), then Backspace presses for a
@@ -499,8 +499,10 @@ fm_task_inbox_composer_clear() {  # <backend> <target> <held-text> [expected-lab
 # that text is captured, the composer cleared, the doorbell rung, and the text
 # typed back unsubmitted, so a half-typed draft survives the ring and the
 # worker still hears the bell. Local and remote endpoints share this path (the
-# remote leg rings through its host's backend). The rescue runs only on tmux
-# and paseo, whose clear keys are verified; every other backend defers exactly
+# remote leg rings through its host's backend). The rescue runs only on tmux,
+# whose clear keys are verified and whose styled capture proves a draft has no
+# ghost text; every other backend (paseo included, which has no styled
+# capture) defers exactly
 # as before, with no key sent. Only a draft that is certain to round-trip
 # exactly is cleared (fm_task_inbox_composer_draft); when the draft cannot be
 # read that way or the clear fails, the ring still defers as before and sets
@@ -514,7 +516,7 @@ fm_task_inbox_composer_clear() {  # <backend> <target> <held-text> [expected-lab
 # carries the draft text.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   local lock dir rc=0
-  case "$1" in tmux|paseo) ;; *) _fm_task_inbox_ring_rescue "$@"; return $? ;; esac
+  case "$1" in tmux) ;; *) _fm_task_inbox_ring_rescue "$@"; return $? ;; esac
   # Rings to one endpoint run one at a time across the whole clear, ring and
   # restore sequence, or a second ring could read the cleared composer as
   # empty and submit the first ring's restored draft with its doorbell. The
@@ -532,7 +534,7 @@ _fm_task_inbox_ring_rescue() {  # <backend> <target> <record-path> [expected-lab
   local backend=$1 target=$2 rec=$3 label=${4:-} rc=0 held line left bell
   fm_task_inbox_ring_core "$@" || rc=$?
   [ "$rc" = 1 ] || return "$rc"
-  case "$backend" in tmux|paseo) ;; *) return 1 ;; esac
+  case "$backend" in tmux) ;; *) return 1 ;; esac
   fm_backend_source "$backend" || return 1
   line=$(fm_task_inbox_doorbell_line "$rec") || return 1
   fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" && return 1

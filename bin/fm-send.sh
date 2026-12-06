@@ -53,7 +53,7 @@
 # bin/fm-task-inbox-lib.sh owns the record format, doorbell line, and retry and
 # escalation policy for ordinary and fire-and-forget records.
 # On pane backends, the composer pre-check before the ring is ADVISORY only: when
-# the composer visibly holds pending text on tmux or paseo, the ring captures
+# the composer visibly holds pending text on tmux, the ring captures
 # it, clears the composer, rings, and types the text back (fm_task_inbox_ring);
 # on any other backend, or when the draft is not a single visible row that can
 # be typed back exactly, or the clear fails, the ring is skipped with a notice

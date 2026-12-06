@@ -615,16 +615,16 @@ test_ring_stuck_doorbell_needs_native_and_recorded_busy() {
   pass "inbox: the stuck-doorbell submit defers only to a native busy the recorded verdict does not overrule"
 }
 
-# The draft rescue is verified only on tmux and paseo; every other backend
+# The draft rescue is verified only on tmux; every other backend
 # defers exactly as before, sending no key at all over a pending draft.
-test_ring_defers_untouched_off_tmux_and_paseo() {
+test_ring_defers_untouched_off_tmux() {
   local dir state rec log backend out
   dir="$TMP_ROOT/ring-other-backends"
   state="$dir/state"
   mkdir -p "$state"
   rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
   log="$dir/keys.log"
-  for backend in herdr zellij cmux tern rex orca; do
+  for backend in herdr zellij cmux tern rex orca paseo; do
     : > "$log"
     out=$(FM_STATE_OVERRIDE="$state" FM_KEYS_LOG="$log" bash -c '
       . "$1"
@@ -641,7 +641,7 @@ test_ring_defers_untouched_off_tmux_and_paseo() {
     assert_contains "$out" "rc=1" "$backend should defer the ring over a pending draft"
     [ ! -s "$log" ] || fail "$backend must send no key over a pending draft:"$'\n'"$(cat "$log")"
   done
-  pass "inbox: off tmux and paseo the ring defers over a pending draft without sending a key"
+  pass "inbox: off tmux the ring defers over a pending draft without sending a key"
 }
 
 test_idempotent_write_dedups_exact_body() {
@@ -1797,7 +1797,7 @@ test_ring_skips_dead_agent
 test_ring_submits_its_own_stuck_doorbell
 test_ring_stuck_doorbell_needs_native_and_recorded_busy
 test_ring_clears_rings_and_restores_stray_text
-test_ring_defers_untouched_off_tmux_and_paseo
+test_ring_defers_untouched_off_tmux
 test_draft_blank_row_at_capture_end_defers
 test_draft_with_ghost_text_defers
 test_idempotent_write_dedups_exact_body
