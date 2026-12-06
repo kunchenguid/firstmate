@@ -39,6 +39,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/agy-live-helpers.sh
+. "$ROOT/tests/agy-live-helpers.sh"
 
 # bin/fm-harness.sh checks verified ENV markers before ancestry. A suite run
 # from inside another harness inherits those markers, which outrank the fake
@@ -76,6 +78,51 @@ assert_agy_trusted() {  # <store> <path> <msg>
 assert_agy_not_trusted() {  # <store> <path> <msg>
   agy_trusted_paths "$1" | grep -Fqx "$2" && fail "$3"
   return 0
+}
+
+test_agy_live_stage_home_preserves_colour_and_legacy_files() {
+  local source_home="$TMP_ROOT/live-source" lab_home="$TMP_ROOT/live-lab"
+  local source_dir="$source_home/.gemini/antigravity-cli"
+  local staged_dir="$lab_home/.gemini/antigravity-cli" auth_file
+  local auth_files=(antigravity-oauth-token installation_id jetski_state.pbtxt)
+
+  mkdir -p "$source_dir" || fail "could not create the synthetic agy settings directory"
+  printf '%s\n' '{"colorScheme":"dark","trustedWorkspaces":["/synthetic/workspace"]}' \
+    > "$source_dir/settings.json" || fail "could not write synthetic agy settings"
+  for auth_file in "${auth_files[@]}"; do
+    printf 'synthetic fixture for %s\n' "$auth_file" > "$source_dir/$auth_file" \
+      || fail "could not write the synthetic $auth_file fixture"
+  done
+
+  HOME="$source_home" agy_live_stage_home "$lab_home" || fail "could not stage the synthetic agy home"
+  # The staged settings contract carries the colour scheme alone.
+  jq -es '. == [{"colorScheme":"dark"}]' "$staged_dir/settings.json" >/dev/null \
+    || fail "staged settings must preserve the colour scheme and exclude workspace trust"
+  for auth_file in "${auth_files[@]}"; do
+    cmp -s "$source_dir/$auth_file" "$staged_dir/$auth_file" \
+      || fail "staged $auth_file must match its synthetic fixture"
+  done
+  pass "agy live helpers: staging preserves the colour scheme and legacy files without workspace trust"
+}
+
+test_agy_live_failure_tail_preserves_the_diagnostic_and_redacts_credentials() {
+  local diagnostic='SessionStart hook not observed' output credential
+  local url_value=synthetic-url-code bearer_value=synthetic-bearer
+  local oauth_value=ya29.synthetic-oauth field_value=synthetic-field
+  local opaque_value=synthetic-opaque-value-0123456789abcdef
+
+  output=$(printf '%s\n' "$diagnostic" \
+    "Sign in at https://example.invalid/auth?code=$url_value" \
+    "Authorization: Bearer $bearer_value" \
+    "Stored credential: $oauth_value" \
+    "{\"refresh_token\":\"$field_value\"}" \
+    "Opaque credential: $opaque_value" | agy_live_failure_tail) \
+    || fail "could not redact the synthetic agy failure tail"
+  assert_contains "$output" "$diagnostic" "redacted agy failure tail must keep the diagnostic"
+  for credential in "$url_value" "$bearer_value" "$oauth_value" "$field_value" "$opaque_value"; do
+    assert_not_contains "$output" "$credential" "agy failure tail leaked a synthetic credential"
+  done
+  pass "agy live helpers: the failure tail keeps the diagnostic and redacts credentials"
 }
 
 test_agy_ancestry_detects_the_native_command_name() {
@@ -1154,6 +1201,8 @@ test_agy_spawn_arms_no_busy_wiring() {
   pass "fm-spawn: agy arms no busy wiring and writes no sidecar"
 }
 
+test_agy_live_stage_home_preserves_colour_and_legacy_files
+test_agy_live_failure_tail_preserves_the_diagnostic_and_redacts_credentials
 test_agy_ancestry_detects_the_native_command_name
 test_agy_ancestry_detects_the_antigravity_binary_and_sandbox_init
 test_agy_ancestry_detects_the_antigravity_command_name
