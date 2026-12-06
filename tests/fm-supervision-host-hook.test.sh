@@ -70,6 +70,32 @@ test_acknowledged_handoff_at_the_turn_keeps_the_pass_through_row() {
 }
 
 
+# The live failure (2026-12-03, upstream issue #8844): a real Claude Stop hook
+# environment carries no exported FM_HOME - the hook and host derive the home
+# from their own root - but the hand-back owner's first guard requires it, so
+# the owner aborted at startup and every hand-back reported an unverifiable
+# successor. The session here knows its home but exports none, like Claude.
+test_acknowledged_handoff_owner_starts_without_exported_fm_home() {
+  local home owner_pid
+  home=$(make_primary_home hook-handoff-home-unexported)
+  : > "$home/config/supervision-handoff-ack"
+  start_hook_session "$home" home-unexported
+  turn_end "$home"
+  wait_until 150 watcher_live "$home" || fail "home-unexported: the Stop hook never started a watcher cycle: $(cat "$home/hook.err" 2>/dev/null)"
+  append_status "$home" 'which export format?' needs-decision
+  wait_until_deadline 60 hook_exited "$home" || fail "home-unexported: the Stop hook never closed: $(cat "$home/state/.supervision-host.log")"
+  assert_no_grep 'could not be verified' "$home/hook.err" "home-unexported: the host could not verify its hand-back owner"
+  wait_until 150 test -s "$home/state/.supervision-handoff-owner" || fail "home-unexported: the hand-back owner recorded no owner file: $(cat "$home/hook.err" 2>/dev/null)"
+  owner_pid=$(cut -f1 "$home/state/.supervision-handoff-owner")
+  kill -0 "$owner_pid" 2>/dev/null || fail "home-unexported: the recorded hand-back owner (pid $owner_pid) is not alive"
+  [ -f "$home/state/.supervision-handoff-pending" ] || fail "home-unexported: the close was not handed back for acknowledgement"
+  assert_rewoke_main "$home" "home-unexported"
+  wait_until 150 watcher_live "$home" || fail "home-unexported: the hand-back left no watcher"
+  stop_home_processes "$home"
+  pass "host+hook: the hand-back owner starts and records itself from a session environment with no exported FM_HOME"
+}
+
+
 # The transport fixture exercises the existing busy/composer/submit readers,
 # not a Claude run: live continuation acceptance remains a documented limit.
 test_handoff_retry_respects_the_receiving_pane() {
@@ -725,6 +751,7 @@ fm_test_run \
   test_lost_boundary_handoff \
   test_lost_pass_through_handoff \
   test_acknowledged_handoff_at_the_turn_keeps_the_pass_through_row \
+  test_acknowledged_handoff_owner_starts_without_exported_fm_home \
   test_handoff_retry_respects_the_receiving_pane \
   test_handoff_retry_reaches_the_receiving_herdr_pane \
   test_claude_stop_hook_restores_handoff_when_successor_closed_before_exit_to_main \

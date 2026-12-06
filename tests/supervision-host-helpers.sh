@@ -483,10 +483,16 @@ make_primary_home() {  # <name>
 # One Claude main session under the fake harness. Each turn_end fires the real
 # Stop hook as the tracked asyncRewake registration does, and records its exit
 # status and stderr (the rewake banner Claude delivers on exit 2).
-start_hook_session() {  # <home>
+# "home-unexported" models a real Claude environment: the session itself knows
+# its home, but nothing exports FM_HOME to the hook, host, or their children,
+# which must derive it from their root (FM_ROOT_OVERRIDE stands in for the
+# primary checkout their bin lives in) and pass it explicitly to any child
+# that requires it.
+start_hook_session() {  # <home> [home-unexported]
   local home=$1
   FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
-    PATH="$home/fakebin:$PATH" "$FAKE_CLAUDE" -c '
+    PATH="$home/fakebin:$PATH" FM_TEST_HOOK_HOME_UNEXPORTED="${2:-}" "$FAKE_CLAUDE" -c '
+      [ -z "$FM_TEST_HOOK_HOME_UNEXPORTED" ] || export -n FM_HOME FM_TEST_HOOK_HOME_UNEXPORTED
       printf "%s\n" "$$" > "$FM_HOME/state/.lock"
       printf "%s\n" "$$" >> "$FM_HOME/claude-pids"
       for seed in "$FM_HOME"/mirror-seed.*; do
