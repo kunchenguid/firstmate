@@ -1150,6 +1150,37 @@ SH
   pass "inbox: a draft whose blank row ends the capture is rejected as a lost newline, padded drafts are not"
 }
 
+# A dim completion after typed words is a suggestion, not input. It reads as
+# plain text in an unstyled capture, so the draft is read styled and a row
+# carrying dim text is rejected: the ring defers instead of typing the
+# suggestion back as real input.
+test_draft_with_ghost_text_defers() {
+  local dir cap out rule
+  dir="$TMP_ROOT/draft-ghost"
+  mkdir -p "$dir/fakebin"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = capture-pane ] && { cat "$FM_FAKE_CAPTURE"; exit 0; }
+exit 0
+SH
+  chmod +x "$dir/fakebin/tmux"
+  cap="$dir/capture"
+  draft() {
+    PATH="$dir/fakebin:$PATH" FM_FAKE_CAPTURE="$cap" inbox_lib "$dir" \
+      fm_task_inbox_composer_draft tmux sess:fm-t1 fm-t1
+  }
+  rule=$(printf '─%.0s' $(seq 64))
+  printf '● done\n%s\n❯ deploy\033[2m to staging\033[0m\n\n\n\n' "$rule" > "$cap"
+  if out=$(draft); then fail "a draft followed by a dim suggestion must be rejected, got: $out"; fi
+  printf '● done\n%s\n❯ deploy\n\n\n\n' "$rule" > "$cap"
+  out=$(draft) || fail "a plain typed draft should still be accepted"
+  [ "$out" = deploy ] || fail "the plain draft was read as: $out"
+  printf '● done\n%s\n❯ \033[1mdeploy\033[0m\n\n\n\n' "$rule" > "$cap"
+  out=$(draft) || fail "a bold typed draft is not ghost text and should be accepted"
+  [ "$out" = deploy ] || fail "the bold draft was read as: $out"
+  pass "inbox: a draft row carrying dim suggestion text is rejected, typed drafts are not"
+}
+
 test_ring_note_reaches_remote_leg_and_watcher() {
   local dir state rec log
   dir=$(setup_watch_case note)
@@ -1768,6 +1799,7 @@ test_ring_stuck_doorbell_needs_native_and_recorded_busy
 test_ring_clears_rings_and_restores_stray_text
 test_ring_defers_untouched_off_tmux_and_paseo
 test_draft_blank_row_at_capture_end_defers
+test_draft_with_ghost_text_defers
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies
