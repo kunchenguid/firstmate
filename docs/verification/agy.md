@@ -242,15 +242,8 @@ A custom-check event woke the conversation, which ran `bin/fm-wake-drain.sh` and
 Closing agy stopped the rewaker and its watcher arm.
 A separate direct `agy agentapi send-message` probe without the tool-provided credential returned `rpc error: code = Unauthenticated desc = unauthenticated: missing CSRF token`.
 
-Refresh both the default synchronous park and the opt-in interactive background path with this prompt-submitting guard:
-
-```sh
-FM_AGY_PRIMARY_LIVE_E2E=1 bin/fm-test-run.sh tests/fm-agy-primary-live-e2e.test.sh
-```
-
-When agy requires its signed-in user home, also set `FM_AGY_LIVE_USE_LOGIN_HOME=1`.
-The guard supplies workspace trust through session-only settings and runs the Firstmate hooks in temporary project homes.
-On macOS with agy 1.5.20, running the guard with that option printed `ok - agy 1.5.20 live: background supervision leaves the composer idle, accepts typing, and delivers a watcher wake`.
+The [primary live guard](#refreshing-this-record) checks both the default synchronous park and opt-in interactive background supervision.
+On macOS with agy 1.5.20, running that guard with `FM_AGY_LIVE_USE_LOGIN_HOME=1` printed `ok - agy 1.5.20 live: background supervision leaves the composer idle, accepts typing, and delivers a watcher wake`.
 
 ## What is still unproven
 
@@ -271,5 +264,7 @@ FM_AGY_PRIMARY_LIVE=1 bin/fm-test-run.sh tests/fm-agy-primary-live-e2e.test.sh
 
 On macOS, both live guards link the login keychain into a throwaway `HOME` when the keychain file exists.
 They copy only `colorScheme` from the operator's agy settings and keep workspace trust in the temporary settings store.
-On a failed assertion after an agy invocation, the primary guard reports the invocation's exit status and redacted output tail.
+If agy requires its signed-in user home, set `FM_AGY_LIVE_USE_LOGIN_HOME=1` for the primary guard.
+The primary guard supplies workspace trust through session-only settings and runs the Firstmate hooks in temporary project homes.
+When a print-mode check fails, the primary guard reports agy's exit status and a redacted tail of any captured output.
 The signals guard reports a redacted pane tail when available before closing the lab pane.
