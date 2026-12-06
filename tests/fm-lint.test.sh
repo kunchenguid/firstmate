@@ -480,6 +480,26 @@ case "$target" in
     printf 'shellcheck: out of memory (requested 1048576 bytes)\n' >&2
     kill -KILL "$$"
     ;;
+  *killed*)
+    # A silent SIGKILL with no diagnostics at all, exactly what an OOM killer
+    # leaves behind: no verdict was produced, so this must never read as
+    # findings.
+    kill -KILL "$$"
+    ;;
+  *broken*)
+    # A root that cannot be checked at all: ShellCheck reports the file error
+    # and exits 2, which is a tool failure, not a verdict.
+    printf 'shellcheck: %s: openBinaryFile: does not exist (No such file or directory)\n' "$target" >&2
+    exit 2
+    ;;
+  *orphan*)
+    # A worker killed mid-root: this root's begin record is already in the roots
+    # log, but the worker dies here and never records its end, leaving the sweep
+    # unfinished. The unbounded posture keeps this stub a direct child of the
+    # shard worker, so $PPID is that worker.
+    kill -KILL "$PPID"
+    exit 0
+    ;;
   *oom-text-findings*)
     printf '\nIn %s line 2:\nshellcheck: out of memory $x\n                          ^-- SC2086 (info): Double quote to prevent globbing and word splitting.\n' "$target"
     exit 1
@@ -489,6 +509,23 @@ printf '%s\n' "$target" >> "${FM_TEST_STUB_LOG:-/dev/null}"
 exit 0
 SH
   chmod +x "$fakebin/shellcheck"
+}
+
+# fm_lint_stub_skip_shard_worker <fakebin-dir> <shard>: a fake env that exits
+# before the named shard's worker can write any lifecycle record.
+fm_lint_stub_skip_shard_worker() {
+  local fakebin=$1 shard=$2 real_env
+  real_env=$(command -v env)
+  cat > "$fakebin/env" <<SH
+#!/usr/bin/env bash
+[ "\${!#}" = $shard ] || exec "$real_env" "\$@"
+for arg in "\$@"; do
+  [ "\$arg" = --internal-worker ] || continue
+  exit 2
+done
+exec "$real_env" "\$@"
+SH
+  chmod +x "$fakebin/env"
 }
 
 test_fast_mode_disables_extended_analysis() {
@@ -1915,10 +1952,10 @@ test_root_memory_limit_reports_a_named_death() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "$hoarder"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$ok"
 
-  # Control: with no memory limit the same allocator succeeds, so a memory
+  # Control: with bounds opted out the same allocator succeeds, so a memory
   # death below can only come from the enforced cap.
   rc=0
-  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 \
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
     FM_TEST_STUB_LOG="$stub_log" \
     "$LINT" --telemetry "$tmp/control.tsv" "$ok" "$hoarder" 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || fail "the allocator failed without any memory limit"$'\n'"$out"
@@ -1948,6 +1985,251 @@ test_root_memory_limit_reports_a_named_death() {
   awk -F '\t' '$1 == "end" && $3 ~ /ok\.sh$/ && $10 == "ok" { found=1 } END { exit !found }' \
     "$roots_log" || fail "the sidecar lost the clean root's record"
   pass "a root refused by its enforced memory limit fails by name with a memory reason"
+}
+
+test_killed_root_is_a_cut_off_sweep_not_findings() {
+  local tmp fakebin stub_log ok killed out rc reason posture bounds_var roots_log
+  tmp=$(fm_test_tmproot fm-lint-sigkill)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_reactive_shellcheck "$fakebin"
+  stub_log="$tmp/stub.log"
+  ok="$tmp/ok.sh"
+  killed="$tmp/killed.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$ok"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$killed"
+
+  # A SIGKILL with no diagnostics is a cut-off in both postures: unbounded
+  # (where the kill can only come from outside) and bounded under
+  # FM_LINT_REQUIRE_BOUNDS=1 (where the per-root memory ceiling can refuse the
+  # root the same way). Neither may read as findings.
+  for posture in opt-out bounded; do
+    bounds_var=0
+    [ "$posture" = opt-out ] || bounds_var=1
+    if [ "$posture" = bounded ] && ! fm_lint_bounds_supported; then
+      continue
+    fi
+    roots_log="$tmp/$posture.roots.tsv"
+    rc=0
+    out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_TEST_STUB_LOG="$stub_log" \
+      FM_LINT_REQUIRE_BOUNDS="$bounds_var" \
+      "$LINT" --telemetry "$tmp/$posture.tsv" "$ok" "$killed" 2>&1) || rc=$?
+    [ "$rc" -eq 75 ] \
+      || fail "a killed root did not report a cut-off sweep ($posture exit $rc, expected 75)"$'\n'"$out"
+    assert_contains "$out" "killed.sh" "the killed root was not named ($posture)"
+    assert_contains "$out" "SIGKILL" "the killed root's signal was not recorded ($posture)"
+    assert_contains "$out" "exit 137" "the killed root's exit status was not recorded ($posture)"
+    assert_contains "$out" "produced no lint verdict" \
+      "the cut-off did not say the root produced no verdict ($posture)"
+    assert_contains "$out" "sweep cut off: 1 of 2 root(s)" \
+      "the run summary did not report the cut-off sweep ($posture)"
+    assert_not_contains "$out" "SC2086" "a killed root produced diagnostics ($posture)"
+    reason=$(awk -F '\t' '$1 == "end" && $3 ~ /killed\.sh$/ { print $10 }' "$roots_log")
+    [ "$reason" = cut-off ] \
+      || fail "the killed root was classified '$reason', expected cut-off ($posture)"$'\n'"$out"
+    awk -F '\t' '$1 == "end" && $3 ~ /ok\.sh$/ && $10 == "ok" { found=1 } END { exit !found }' \
+      "$roots_log" || fail "the cut-off swallowed the clean root's verdict ($posture)"
+    assert_grep $'meta\tshellcheck_sweep\tcut-off' "$roots_log" \
+      "the sidecar did not record the cut-off sweep ($posture)"
+    assert_grep $'meta\tresult_exit\t75' "$roots_log" \
+      "the sidecar did not record the cut-off exit status ($posture)"
+  done
+  pass "a silent SIGKILL is reported as a cut-off sweep to retry, never as findings"
+}
+
+test_cut_off_sweep_is_distinct_from_a_findings_sweep() {
+  local tmp fakebin findings killed out rc roots_log
+  tmp=$(fm_test_tmproot fm-lint-cut-off-vs-findings)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_reactive_shellcheck "$fakebin"
+  findings="$tmp/oom-text-findings.sh"
+  killed="$tmp/killed.sh"
+  # shellcheck disable=SC2016 # The fixture intentionally contains an unexpanded parameter.
+  printf '#!/usr/bin/env bash\nx=$1\n' > "$findings"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$killed"
+
+  # A sweep that only found issues is a finished verdict: exit 1.
+  roots_log="$tmp/findings.roots.tsv"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
+    "$LINT" --telemetry "$tmp/findings.tsv" "$findings" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "a findings-only sweep exited $rc, expected 1"$'\n'"$out"
+  assert_contains "$out" "sweep complete: findings in 1 of 1 root(s)" \
+    "a findings sweep did not report a completed sweep"$'\n'"$out"
+  assert_contains "$out" "not a cut-off" "the findings summary did not separate itself from a cut-off"
+  assert_grep $'meta\tshellcheck_sweep\tfindings' "$roots_log" \
+    "the sidecar did not record a findings sweep"
+  assert_grep $'meta\tresult_exit\t1' "$roots_log" \
+    "the sidecar did not record the findings exit status"
+
+  # A sweep with one killed root did not finish, so it is a cut-off even though
+  # another root did report findings: retry, never open a fix round on it.
+  roots_log="$tmp/mixed.roots.tsv"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
+    "$LINT" --telemetry "$tmp/mixed.tsv" "$findings" "$killed" 2>&1) || rc=$?
+  [ "$rc" -eq 75 ] || fail "a mixed cut-off sweep exited $rc, expected 75"$'\n'"$out"
+  assert_contains "$out" "sweep cut off: 1 of 2 root(s) produced no lint verdict" \
+    "the mixed run did not report the cut-off"$'\n'"$out"
+  assert_contains "$out" "killed.sh" "the cut-off summary did not name the killed root"
+  assert_contains "$out" "SC2086" "the cut-off run hid the finding another root reported"
+  assert_not_contains "$out" "sweep complete" "a cut-off sweep also claimed a completed sweep"
+  assert_grep $'meta\tshellcheck_sweep\tcut-off' "$roots_log" \
+    "the sidecar recorded a cut-off sweep as something else"
+  pass "the run status and summary separate a cut-off sweep from a findings verdict"
+}
+
+test_findings_do_not_mask_a_root_without_a_verdict() {
+  local tmp fakebin findings broken out rc roots_log
+  tmp=$(fm_test_tmproot fm-lint-incomplete-vs-findings)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_reactive_shellcheck "$fakebin"
+  findings="$tmp/oom-text-findings.sh"
+  broken="$tmp/broken.sh"
+  # shellcheck disable=SC2016 # The fixture intentionally contains an unexpanded parameter.
+  printf '#!/usr/bin/env bash\nx=$1\n' > "$findings"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$broken"
+
+  # One root reports a real finding while the other cannot be checked at all.
+  # The finding must not turn the sweep into a completed findings verdict: a
+  # root that produced no verdict keeps the sweep incomplete.
+  roots_log="$tmp/lint.roots.tsv"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
+    "$LINT" --telemetry "$tmp/lint.tsv" "$findings" "$broken" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a sweep with an uncheckable root passed"$'\n'"$out"
+  [ "$rc" -ne 75 ] || fail "a failed root was reported as a cut-off sweep"$'\n'"$out"
+  assert_contains "$out" "SC2086" "the finding another root reported was hidden"
+  assert_contains "$out" "reason=error:2" "the uncheckable root was not named as a tool failure"
+  assert_not_contains "$out" "sweep complete" \
+    "a sweep with a root that produced no verdict claimed a completed sweep"
+  assert_grep $'meta\tshellcheck_sweep\tincomplete' "$roots_log" \
+    "the sidecar recorded a partially finished sweep as a completed verdict"
+  awk -F '\t' '$1 == "end" && $3 ~ /broken\.sh$/ && $10 == "error:2" { found=1 } END { exit !found }' \
+    "$roots_log" || fail "the sidecar lost the uncheckable root's record"$'\n'"$out"
+  pass "a findings root does not mask a root that produced no verdict"
+}
+
+test_never_begun_root_never_records_a_clean_sweep() {
+  local tmp fakebin stub_log ok unstarted out rc roots_log
+  tmp=$(fm_test_tmproot fm-lint-never-begun-root)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_reactive_shellcheck "$fakebin"
+  stub_log="$tmp/stub.log"
+  ok="$tmp/ok.sh"
+  unstarted="$tmp/unstarted.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$ok"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$unstarted"
+
+  # The second shard's worker dies before it can record even a begin, so one
+  # selected root is never linted and has no lifecycle record at all. The root
+  # that did complete must not turn that into a clean sweep.
+  roots_log="$tmp/lint.roots.tsv"
+  fm_lint_stub_skip_shard_worker "$fakebin" 1
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
+    FM_TEST_STUB_LOG="$stub_log" \
+    "$LINT" --telemetry "$tmp/lint.tsv" "$ok" "$unstarted" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] \
+    || fail "a run whose shard worker never started exited $rc, expected the worker-failure status 2"$'\n'"$out"
+  assert_contains "$out" "worker produced no result" "the dead worker was not reported"
+  assert_grep $'meta\troots_completed\t1' "$roots_log" \
+    "the sidecar lost the root the surviving worker completed"
+  assert_grep $'meta\troots_unfinished\t0' "$roots_log" \
+    "a root that was never begun was miscounted as unfinished"
+  assert_grep $'meta\tshellcheck_sweep\tincomplete' "$roots_log" \
+    "a selected root that was never linted was recorded as a clean sweep"
+  assert_grep $'shellcheck_sweep\tincomplete' "$tmp/lint.tsv" \
+    "telemetry recorded a selected root that was never linted as a clean sweep"
+  assert_not_contains "$out" "sweep complete" \
+    "a sweep with a selected root that was never linted claimed a completed sweep"
+  pass "a root whose worker died before its begin record is never a clean sweep"
+}
+
+test_cut_off_summary_counts_every_unchecked_root() {
+  local tmp fakebin stub_log killed broken unstarted out rc roots_log
+  tmp=$(fm_test_tmproot fm-lint-cut-off-accounting)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_reactive_shellcheck "$fakebin"
+  stub_log="$tmp/stub.log"
+  killed="$tmp/killed.sh"
+  broken="$tmp/broken.sh"
+  unstarted="$tmp/unstarted.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$killed"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$broken"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$unstarted"
+
+  # A cut-off root plus a failed root both produced no verdict, so the cut-off
+  # summary must count and name both, not just the killed root.
+  roots_log="$tmp/failed.roots.tsv"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
+    FM_TEST_STUB_LOG="$stub_log" \
+    "$LINT" --telemetry "$tmp/failed.tsv" "$killed" "$broken" 2>&1) || rc=$?
+  [ "$rc" -eq 75 ] \
+    || fail "a mixed cut-off and failed sweep exited $rc, expected 75"$'\n'"$out"
+  assert_contains "$out" "sweep cut off: 2 of 2 root(s) produced no lint verdict" \
+    "the cut-off summary did not count the failed root"$'\n'"$out"
+  assert_contains "$out" "killed.sh" "the cut-off summary did not name the killed root"
+  assert_contains "$out" "broken.sh" "the cut-off summary did not name the failed root"
+  assert_not_contains "$out" "never checked" \
+    "the cut-off summary claimed a failed root was never checked"
+  assert_grep $'meta\tshellcheck_sweep\tcut-off' "$roots_log" \
+    "the sidecar did not keep the mixed sweep a cut-off"
+  assert_grep $'meta\troots_completed\t2' "$roots_log" \
+    "the sidecar lost a completed root in the mixed sweep"
+
+  # A cut-off root plus a selected root whose worker never began: the root with
+  # no lifecycle record is still a root that produced no verdict.
+  fm_lint_stub_skip_shard_worker "$fakebin" 1
+  roots_log="$tmp/never-begun.roots.tsv"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
+    FM_TEST_STUB_LOG="$stub_log" \
+    "$LINT" --telemetry "$tmp/never-begun.tsv" "$killed" "$unstarted" 2>&1) || rc=$?
+  [ "$rc" -eq 75 ] \
+    || fail "a mixed cut-off and never-begun sweep exited $rc, expected 75"$'\n'"$out"
+  assert_contains "$out" "sweep cut off: 2 of 2 root(s) produced no lint verdict" \
+    "the cut-off summary did not count the root whose worker never began"$'\n'"$out"
+  assert_contains "$out" "killed.sh" "the cut-off summary did not name the killed root"
+  assert_contains "$out" "unstarted.sh" "the cut-off summary did not name the never-begun root"
+  assert_grep $'meta\tshellcheck_sweep\tcut-off' "$roots_log" \
+    "the sidecar did not keep the mixed never-begun sweep a cut-off"
+  assert_grep $'meta\troots_completed\t1' "$roots_log" \
+    "the sidecar lost the cut-off root's completion in the mixed sweep"
+  pass "a cut-off summary counts and names every root that produced no verdict"
+}
+
+test_unfinished_root_never_records_a_clean_sweep() {
+  local tmp fakebin stub_log ok orphan out rc roots_log
+  tmp=$(fm_test_tmproot fm-lint-unfinished-root)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_reactive_shellcheck "$fakebin"
+  stub_log="$tmp/stub.log"
+  ok="$tmp/ok.sh"
+  orphan="$tmp/orphan.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$ok"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$orphan"
+
+  # The orphan root's worker dies before it can record that root's end, so the
+  # root stays begun-but-unfinished while the other shard completes cleanly -
+  # the state that must never be recorded as a clean sweep.
+  roots_log="$tmp/lint.roots.tsv"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
+    FM_TEST_STUB_LOG="$stub_log" \
+    "$LINT" --telemetry "$tmp/lint.tsv" "$ok" "$orphan" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] \
+    || fail "a run whose worker died exited $rc, expected the worker-failure status 2"$'\n'"$out"
+  assert_contains "$out" "worker produced no result" "the dead worker was not reported"
+  assert_grep $'meta\troots_unfinished\t1' "$roots_log" \
+    "the sidecar did not record the root whose worker died"
+  assert_grep $'meta\troots_completed\t1' "$roots_log" \
+    "the sidecar lost the root the surviving worker completed"
+  assert_grep $'meta\tshellcheck_sweep\tincomplete' "$roots_log" \
+    "an unfinished root was recorded as a clean sweep"
+  assert_not_contains "$out" "sweep complete" \
+    "a sweep with an unfinished root claimed a completed sweep"
+  pass "a root whose worker died before its end record is never a clean sweep"
 }
 
 test_memory_failure_retries_without_external_sources() {
@@ -2008,7 +2290,13 @@ SH
     if [ "$mode" -eq 1 ]; then
       assert_grep $'meta\tbounds_enforced\t1' "$tmp/pass.$mode.roots.tsv" \
         "the bounded fallback did not enforce bounds"
-      case "$rss_kib" in ''|*[!0-9]*) fail "the fallback attempts lost per-root RSS reporting: $rss_kib" ;; esac
+      if [ -x /usr/bin/time ]; then
+        case "$rss_kib" in ''|*[!0-9]*) fail "the fallback attempts lost per-root RSS reporting: $rss_kib" ;; esac
+      else
+        # Per-root RSS needs /usr/bin/time; a host without it reports the
+        # measurement as unavailable rather than losing the record.
+        [ "$rss_kib" = unavailable ] || fail "RSS was reported without a measurement mechanism: $rss_kib"
+      fi
     else
       assert_grep $'meta\tbounds_enforced\t0' "$tmp/pass.$mode.roots.tsv" \
         "the unbounded fallback unexpectedly enforced bounds"
@@ -2143,7 +2431,7 @@ test_memory_evidence_outranks_findings_and_signal_reasons() {
       out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 \
         "$LINT" --telemetry "$tmp/lint.$bounded.tsv" "${roots[@]}" 2>&1) || rc=$?
     else
-      out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 \
+      out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
         "$LINT" --telemetry "$tmp/lint.$bounded.tsv" "${roots[@]}" 2>&1) || rc=$?
     fi
     [ "$rc" -ne 0 ] || fail "memory deaths unexpectedly passed (bounded=$bounded)"
@@ -2354,7 +2642,7 @@ test_roots_sidecar_records_per_root_lifecycle() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "$gamma"
 
   rc=0
-  out=$(PATH="$fakebin:$PATH" FM_TEST_STUB_LOG="$stub_log" \
+  out=$(PATH="$fakebin:$PATH" FM_TEST_STUB_LOG="$stub_log" FM_LINT_REQUIRE_BOUNDS=0 \
     "$LINT" --telemetry "$telemetry" "$alpha" "$beta" "$gamma" 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || fail "a clean bounded run failed"$'\n'"$out"
   [ -f "$roots_log" ] || fail "the run wrote no per-root sidecar beside telemetry"
@@ -2472,6 +2760,12 @@ test_jobs_are_deterministic_and_complete
 test_worker_trees_stop_on_signal
 test_root_deadline_names_the_root_and_reaps_the_tree
 test_root_memory_limit_reports_a_named_death
+test_killed_root_is_a_cut_off_sweep_not_findings
+test_cut_off_sweep_is_distinct_from_a_findings_sweep
+test_findings_do_not_mask_a_root_without_a_verdict
+test_never_begun_root_never_records_a_clean_sweep
+test_cut_off_summary_counts_every_unchecked_root
+test_unfinished_root_never_records_a_clean_sweep
 test_memory_failure_retries_without_external_sources
 test_memory_fallback_spends_only_the_remaining_root_deadline
 test_memory_evidence_outranks_findings_and_signal_reasons
