@@ -582,16 +582,26 @@ fm_task_inbox_composer_text() {  # <backend> <target> [expected-label]
 
 # The composer's draft only when typing it back reproduces it exactly: it was
 # read from one visible row (not wrapped, not multi-line, no blank extra row, nothing scrolled off
-# onto other rows), and that row shows it verbatim, so the extractor's space
-# normalization changed nothing. A draft starting with '-' also fails, since a
-# backend's literal send could read it as an option. Any other read fails, so
-# the ring defers.
+# onto other rows), that row shows it verbatim so the extractor's space
+# normalization changed nothing, and the row carries no ghost text. Ghost text
+# (a dim completion or suggestion after the typed words) is not input, but it
+# reads as plain text in an unstyled capture, so the draft is read from the
+# styled capture and a row whose dim text would change it is rejected, never
+# typed back as real input. A backend with no styled capture cannot prove the
+# row is free of ghost text, so it never yields a draft. A draft starting
+# with '-' also fails, since a backend's literal send could read it as an
+# option. Any other read fails, so the ring defers.
 fm_task_inbox_composer_draft() {  # <backend> <target> [expected-label]
-  local cap out held rows raw blank after total
+  local cap caps out held rows raw real blank after total
   fm_backend_source "$1" || return 1
-  cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${3:-}" 2>/dev/null && printf x) || return 1
+  case "$1" in
+    tmux)
+      cap=$(fm_tmux_composer_capture "$2" && printf x) || return 1
+      caps=$(fm_tmux_composer_caps) ;;
+    *) return 1 ;;
+  esac
   cap=${cap%x}
-  out=$(fm_composer_extract_selected_content styled=0 "$cap" \
+  out=$(fm_composer_extract_selected_content "$caps" "$cap" \
     && printf '\n%s' "$FM_COMPOSER_EXTRACT_ROWS") || return 1
   held=${out%$'\n'*}
   rows=${out##*$'\n'}
@@ -607,7 +617,11 @@ fm_task_inbox_composer_draft() {  # <backend> <target> [expected-label]
   total=$(printf '%s' "$cap" | wc -l | tr -d '[:space:]')
   [ "$blank" ] || [ "$total" -ne $((rows + 2)) ] || return 1
   case "$held" in ''|-*) return 1 ;; esac
-  raw=$(_fm_composer_screen_row "$rows" "$cap" | fm_composer_strip_ansi)
+  raw=$(_fm_composer_screen_row "$rows" "$cap")
+  # Any dim text on the draft's row is a suggestion the user did not type.
+  real=$(printf '%s\n' "$raw" | fm_composer_strip_ghost | fm_composer_strip_ansi | tr -d '[:space:]')
+  [ "$real" = "$(printf '%s\n' "$raw" | fm_composer_strip_ansi | tr -d '[:space:]')" ] || return 1
+  raw=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
   case "$raw" in *"$held"*) printf '%s' "$held" ;; *) return 1 ;; esac
 }
 
