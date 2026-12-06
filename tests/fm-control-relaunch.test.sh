@@ -1926,11 +1926,11 @@ test_promoted_scout_relaunch_receives_the_current_delivery_contract() {
       "$mode: the replacement launch left the stale scout prohibition readable at face value"
     case "$mode" in
       direct-PR)
-        rule="1. Never push to the default branch (push only your \`fm/$id\` branch). Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If your task is ready under its Definition of done, write its exact done: line as your final status event. Otherwise continue your current work without writing a done: line." ;;
+        rule="1. Never push to the default branch (push only your \`fm/$id\` branch). Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If implementation is incomplete, continue working without a done: line. If implementation is complete, follow the Definition of done's handoff instructions even if the PR is not ready. When the PR is ready under its Definition of done, write its exact ready done: line as your final status event." ;;
       local-only)
         rule="1. Never push to any remote and never open a PR. Work only on your \`fm/$id\` branch; firstmate handles the merge into local \`main\`." ;;
       *)
-        rule='1. Never push to the default branch. Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If your task is ready under its Definition of done, write its exact done: line as your final status event. Otherwise continue your current work without writing a done: line.' ;;
+        rule="1. Never push to the default branch. Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If implementation is incomplete, continue working without a done: line. If implementation is complete, follow the Definition of done's handoff instructions even if the PR is not ready. When the PR is ready under its Definition of done, write its exact ready done: line as your final status event." ;;
     esac
     assert_grep "$rule" "$launch" \
       "$mode: the replacement launch did not receive the current ship push and merge safety rule"

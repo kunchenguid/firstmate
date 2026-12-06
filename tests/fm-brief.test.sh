@@ -266,8 +266,8 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep "# Definition of done" "$brief" "$id: brief missing Definition of done section"
     if [ "$mode" != local-only ]; then
       assert_grep 'Never merge a PR yourself' "$brief" "$id: brief must prohibit worker merges"
-      assert_grep 'If instructed to merge, first report the merge request on a separate note line for firstmate. If your task is ready under its Definition of done, write its exact done: line as your final status event. Otherwise continue your current work without writing a done: line.' "$brief" \
-        "$id: brief must require the merge note before the final ready report"
+      assert_grep "If instructed to merge, first report the merge request on a separate note line for firstmate. If implementation is incomplete, continue working without a done: line. If implementation is complete, follow the Definition of done's handoff instructions even if the PR is not ready. When the PR is ready under its Definition of done, write its exact ready done: line as your final status event." "$brief" \
+        "$id: brief must preserve the handoff and require the merge note before the final ready report"
       ready='PR https://github.com/example/repo/pull/123'
       [ "$mode" != no-mistakes ] || ready="$ready checks green"
       parsed=$(bash -c '. "$1"; fm_dod_ready_note_url "$2"' _ "$ROOT/bin/fm-dod-lib.sh" "$ready") \

@@ -332,13 +332,13 @@ fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<
   fi
   case "$mode" in
     direct-PR)
-      printf '%s\n' "1. Never push to $target (push only your \`$branch\` branch). Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If your task is ready under its Definition of done, write its exact done: line as your final status event. Otherwise continue your current work without writing a done: line."
+      printf '%s\n' "1. Never push to $target (push only your \`$branch\` branch). Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If implementation is incomplete, continue working without a done: line. If implementation is complete, follow the Definition of done's handoff instructions even if the PR is not ready. When the PR is ready under its Definition of done, write its exact ready done: line as your final status event."
       ;;
     local-only)
       printf '%s\n' "1. Never push to any remote and never open a PR. Work only on your \`$branch\` branch; firstmate handles the merge into local \`main\`."
       ;;
     no-mistakes)
-      printf '%s\n' "1. Never push to $target. Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If your task is ready under its Definition of done, write its exact done: line as your final status event. Otherwise continue your current work without writing a done: line."
+      printf '%s\n' "1. Never push to $target. Never merge a PR yourself. If instructed to merge, first report the merge request on a separate note line for firstmate. If implementation is incomplete, continue working without a done: line. If implementation is complete, follow the Definition of done's handoff instructions even if the PR is not ready. When the PR is ready under its Definition of done, write its exact ready done: line as your final status event."
       ;;
     *)
       echo "error: fm_ship_rule_one: unknown delivery mode '$mode'" >&2
