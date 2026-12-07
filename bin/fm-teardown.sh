@@ -3587,10 +3587,9 @@ preflight_firstmate_home_herdr_children() {  # <home>
 # than override it, and would contradict the adjacent Herdr child gate that
 # stops forced cleanup for this same hazard.
 #
-# What is retained is this run's records, not a durable guarantee: a task
-# carrying a backlog transition already wrote its pending-close marker, and the
-# next session start replays that marker and removes the retained record. The
-# message says so rather than promising a retention teardown does not own.
+# A pending-close marker can cause the next session start to remove retained
+# records. The message says so rather than promising a retention teardown does
+# not own.
 endpoint_close_refusal() {  # <subject> <backend> <target> <honors-force>
   local subject=$1 backend=$2 target=$3 honors_force=$4
   echo "error: the $backend endpoint $target for $subject could not be closed, so it may still be live." >&2
@@ -3599,7 +3598,7 @@ endpoint_close_refusal() {  # <subject> <backend> <target> <honors-force>
     return 0
   fi
   echo "error: stopping this cleanup without removing the task's records, so the record naming $target is still here to reconcile from." >&2
-  echo "error: that retention is not durable across a session start: if this task carries a backlog transition, the next session replays its pending close and removes the retained record, so reconcile the surviving endpoint yourself rather than trusting the retention." >&2
+  echo "error: if a pending backlog close is already recorded for this task, the next session start can replay it and remove the retained record. Reconcile the surviving endpoint before then." >&2
   if [ "$honors_force" = 1 ]; then
     echo "error: rerun teardown once the close can succeed, or rerun with --force to discard this task's records deliberately." >&2
   fi
@@ -4017,6 +4016,17 @@ if [ "$BACKEND" = herdr ]; then
   fi
 fi
 
+# Close a kept hc terminal before reaping processes in its worktree or
+# recording a pending backlog close. A refused close must preserve the
+# running terminal and its lease, even under --force.
+HC_KEEP_CLOSED=0
+if [ "$BACKEND" = hc ] && [ "$TEARDOWN_WINDOWLESS" != 1 ] &&
+   [ "$(meta_value "$META" hc_keep)" = 1 ]; then
+  fm_backend_kill hc "$T" "" "fm-$ID" \
+    || { endpoint_close_refusal "$ID" hc "$T" 0; exit 1; }
+  HC_KEEP_CLOSED=1
+fi
+
 if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
 elif [ "$KIND" != secondmate ]; then
@@ -4124,15 +4134,6 @@ if [ "$BACKEND" = t3code ]; then
     echo "error: could not stop and archive T3 thread $T for $ID; start T3 Code (or archive the thread there) and re-run teardown" >&2
     endpoint_close_refusal "$ID" t3code "$T" 0 || exit 1
   }
-fi
-# A kept hc terminal can reopen in this worktree. Prove it gone before the
-# slot can be handed to another task, even for a forced teardown.
-HC_KEEP_CLOSED=0
-if [ "$BACKEND" = hc ] && [ "$TEARDOWN_WINDOWLESS" != 1 ] &&
-   [ "$(meta_value "$META" hc_keep)" = 1 ]; then
-  fm_backend_kill hc "$T" "" "fm-$ID" \
-    || { endpoint_close_refusal "$ID" hc "$T" 0; exit 1; }
-  HC_KEEP_CLOSED=1
 fi
 # Best-effort: drop the local task branch so the shared repo does not accumulate refs.
 if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
