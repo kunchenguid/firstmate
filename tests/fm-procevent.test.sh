@@ -3612,6 +3612,33 @@ cat > "$READ" <<'EOF'
 session:
   file: /review.html
   status: feedback
+prompts[1]{uid,prompt,selector,tag,text}:
+  "el-choice","Pick: B\n\nContext data: {\"schema\":\"fm-bearings-answer.v1\",\"question\":\"hero-pick\",\"selection\":\"b\",\"note\":\"but keep the old headline\"}","form#hero",choice,"Option B"
+EOF
+out=$(read_out) || fail "read failed on a choice capture with a note"
+assert_contains "$out" $'| Option B\nnote:\n| but keep the old headline' \
+  "read dropped the note attached to a choice"
+assert_not_contains "$out" "Context data:" \
+  "a noted choice surfaced machine-generated context"
+pass "read prints the note attached to a choice"
+
+# The note is decoded from JSON while every other field is the result file's
+# own bytes, so a non-ASCII note must still come out as the UTF-8 it went in as.
+printf '%s\n' 'session:' '  file: /review.html' '  status: feedback' \
+  'prompts[1]{uid,prompt,selector,tag,text}:' \
+  $'  "el-choice","Pick: B\\n\\nContext data: {\\"schema\\":\\"fm-bearings-answer.v1\\",\\"question\\":\\"hero-pick\\",\\"selection\\":\\"b\\",\\"note\\":\\"keep the caf\xc3\xa9 line\\"}","form#hero",choice,"Opci\xc3\xb3n B"' \
+  > "$READ"
+out=$(read_out 2>"$TMP_ROOT/read-note.err") || fail "read failed on a choice capture with a non-ASCII note"
+assert_contains "$out" $'| Opci\xc3\xb3n B\nnote:\n| keep the caf\xc3\xa9 line\n' \
+  "read did not print a non-ASCII choice note as the UTF-8 it was written in"
+[ ! -s "$TMP_ROOT/read-note.err" ] \
+  || fail "read warned while printing a non-ASCII choice note: $(cat "$TMP_ROOT/read-note.err")"
+pass "read prints a non-ASCII choice note byte for byte"
+
+cat > "$READ" <<'EOF'
+session:
+  file: /review.html
+  status: feedback
   session_ended: true
   ended_by: user
 prompts[1]{uid,prompt,selector,tag,text}:
