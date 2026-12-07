@@ -12,6 +12,72 @@ EXT="$ROOT/.pi/extensions/fm-primary-pi-watch.ts"
 # unrelated to plugin output, which the assertions intentionally require empty.
 export NODE_NO_WARNINGS=1
 
+# Every case drives a plugin through node, and the plugin starts arm stubs that
+# can leave background pollers behind when a case fails or is interrupted. Those
+# pollers reparent to init, so removing TMP_ROOT alone never stops them: a
+# poller waiting for a file under the removed root then spins forever. Each node
+# run therefore gets its own process group, led by a perl wrapper whose argv
+# names TMP_ROOT, and teardown signals every recorded group that still has a
+# member naming TMP_ROOT before the root is removed. That membership test keeps
+# a group number the kernel reused for an unrelated process out of reach.
+# Every blocking stub loop also ends once its own script ("$0") is gone, so a
+# poller that escapes the reap (a runner killed with SIGKILL) stops within one
+# sleep of the root's later removal by fm_test_reap_orphans.
+PI_PROCESS_GROUPS="$TMP_ROOT/.pi-process-groups"
+
+node() {
+  local leader
+  perl -e '
+    setpgrp(0, 0) or exit 125;
+    shift;
+    my $pid = fork() // exit 125;
+    if (!$pid) { exec { $ARGV[0] } @ARGV or exit 127; }
+    waitpid($pid, 0);
+    exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+  ' "$TMP_ROOT/" node "$@" <&0 &
+  leader=$!
+  printf '%s\n' "$leader" >> "$PI_PROCESS_GROUPS"
+  wait "$leader"
+}
+
+pi_owned_group_live() {  # <pgid>
+  ps -eo pgid=,args= 2>/dev/null \
+    | awk -v group="$1" -v root="$TMP_ROOT/" '$1 == group && index($0, root) { found = 1 } END { exit !found }'
+}
+
+pi_reap_process_groups() {
+  local signal pgid i live
+  [ -f "$PI_PROCESS_GROUPS" ] || return 0
+  for signal in TERM KILL; do
+    while IFS= read -r pgid; do
+      case "$pgid" in ''|*[!0-9]*) continue ;; esac
+      pi_owned_group_live "$pgid" && kill -s "$signal" -- "-$pgid" 2>/dev/null
+    done < "$PI_PROCESS_GROUPS"
+    i=0
+    while [ "$i" -lt 20 ]; do
+      live=0
+      while IFS= read -r pgid; do
+        case "$pgid" in ''|*[!0-9]*) continue ;; esac
+        pi_owned_group_live "$pgid" && live=1 && break
+      done < "$PI_PROCESS_GROUPS"
+      [ "$live" -eq 1 ] || return 0
+      sleep 0.1
+      i=$((i + 1))
+    done
+  done
+}
+
+pi_teardown() {
+  pi_reap_process_groups
+  fm_test_cleanup
+}
+
+trap pi_teardown EXIT
+trap 'pi_teardown; exit 130' INT
+trap 'pi_teardown; exit 143' TERM
+trap 'pi_teardown; exit 129' HUP
+trap 'pi_teardown; exit 131' QUIT
+
 # One owner for the readiness budget every unready-successor test below spends
 # on purpose. Both plugins start a successor arm through a login shell and
 # SIGTERM it when it stays silent past this budget, so the budget has to outlast
@@ -20,9 +86,36 @@ export NODE_NO_WARNINGS=1
 # too small a budget reports a lost successor instead of the bounded recovery
 # under test. A stock login shell already costs about 200ms on an idle
 # workstation, and a loaded CI runner is slower, so keep an order of magnitude
-# over that rather than a value that only holds locally. The wait loops in those
-# tests are sized against this number.
+# over that rather than a value that only holds locally.
 ARM_READY_TIMEOUT_MS=2000
+
+# One owner for how long every node poll below waits for an expected signal
+# before it falls through to its named assertion. A heavily loaded machine has
+# delivered signals tens of seconds late, so the deadline sits far above that
+# and above any sum of the readiness budgets a test spends. A signal that never
+# arrives still fails its case well inside the CI job cap instead of hanging the
+# shard.
+export FM_PI_TEST_WAIT_MS=120000
+
+# pi_rerun_until_started <file-prefix> <scenario-function>
+# Runs a scenario that exits 75 when its successor never started, up to five
+# attempts, leaving the final attempt's output and exit code in out and status.
+# A rerun attempt can leave a successor alive that already ignores TERM, so each
+# attempt gets its own log and release files and the process group of a rerun
+# attempt is killed before the next one starts.
+pi_rerun_until_started() {
+  local _attempt pgid
+  for _attempt in 1 2 3 4 5; do
+    log="$1-$_attempt.log"
+    release="$1-$_attempt.release"
+    rm -f "$log" "$release"
+    out=$("$2" 2>&1)
+    status=$?
+    [ "$status" -eq 75 ] || return 0
+    pgid=$(tail -n 1 "$PI_PROCESS_GROUPS")
+    pi_owned_group_live "$pgid" && kill -s KILL -- "-$pgid" 2>/dev/null
+  done
+}
 
 install_pi_watch_extension_fixture() {
   local repo=$1
@@ -125,7 +218,7 @@ if (!notification.includes("started Pi extension arm child")) {
   console.error(notification);
   process.exit(1);
 }
-for (let i = 0; i < 250 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!prompt.startsWith("\u2063FIRSTMATE_OP: v1 watcher: ")) {
@@ -228,7 +321,7 @@ test_pi_redundant_tool_call_is_owned_noop() {
 printf 'arm\n' >> "${FM_ARM_LOG:?}"
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" node --input-type=module 2>&1 <<'EOF'
@@ -261,7 +354,7 @@ if (/^watcher: healthy\b/.test(redundant.content[0]?.text)) {
 if (!redundant.content[0]?.text.includes("only after a later notification says the cycle is missing, failed, or unhealthy")) {
   throw new Error(`redundant call omitted the repair-only condition: ${redundant.content[0]?.text}`);
 }
-for (let i = 0; i < 100 && !existsSync(process.env.FM_ARM_LOG); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 if (!existsSync(process.env.FM_ARM_LOG)) throw new Error("initial arm child did not start");
@@ -309,7 +402,7 @@ const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-first", {}, undefined, undefined, {});
 let redundant = null;
-for (let i = 0; i < 100; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
   redundant = await tool.execute("tool-call-during-retry", {}, undefined, undefined, {});
   if (redundant.content[0]?.text.includes("scheduled continuity retry")) break;
@@ -358,7 +451,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" node --input-type=module 2>&1 <<'EOF'
@@ -390,7 +483,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-continuity", {}, undefined, undefined, {});
-for (let i = 0; i < 250; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   const rows = existsSync(process.env.FM_ARM_LOG)
     ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
     : [];
@@ -455,7 +548,7 @@ if [ "$count" -eq 1 ]; then
   exit 0
 fi
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" node --input-type=module 2>&1 <<'EOF'
@@ -485,10 +578,15 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("initial-arm", {}, undefined, undefined, {});
-await new Promise((resolve) => setTimeout(resolve, 1200));
-const rows = existsSync(process.env.FM_ARM_LOG)
+const readRows = () => existsSync(process.env.FM_ARM_LOG)
   ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
   : [];
+// The wake delivery is the last event under test, so wait for it rather than
+// for a fixed interval that a loaded machine can outrun.
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !readRows().includes("delivery") && performance.now() < end;) {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+const rows = readRows();
 const armIndexes = rows.map((row, index) => row.startsWith("arm=") ? index : -1).filter((index) => index >= 0);
 const closeIndex = rows.indexOf("predecessor-closed");
 const deliveryIndex = rows.indexOf("delivery");
@@ -507,6 +605,350 @@ EOF
   expect_code 0 "$status" "Pi actionable output must wait for predecessor close before successor restoration"
   [ -z "$out" ] || fail "Pi actionable-before-close test printed output: $out"
   pass "Pi actionable output waits for predecessor close before successor restoration"
+}
+
+# A successor can print readiness after its arm process has already exited when
+# a descendant retains the stdout pipe and emits the line. Readiness alone must
+# not let the original wake reach Pi while no arm child is alive: restoration
+# has to start a live successor inside its existing retry bound first.
+test_pi_dead_ready_successor_is_retried_before_delivery() {
+  local repo home plugin log stop release holder out status
+  repo="$TMP_ROOT/pi-dead-ready-successor-root"
+  home="$TMP_ROOT/pi-dead-ready-successor-home"
+  log="$TMP_ROOT/pi-dead-ready-successor.log"
+  stop="$TMP_ROOT/pi-dead-ready-successor.stop"
+  release="$TMP_ROOT/pi-dead-ready-successor.release"
+  holder="$TMP_ROOT/pi-dead-ready-successor-holder.sh"
+  mkdir -p "$repo/bin" "$home/state" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
+  cat > "$holder" <<'SH'
+#!/usr/bin/env bash
+parent=$1
+release=$2
+while kill -0 "$parent" 2>/dev/null; do sleep 0.01; done
+printf 'watcher: started pid=%s (beacon fresh) recovery-generation=dead-ready\n' "$parent"
+while [ ! -e "$release" ]; do sleep 0.02; done
+SH
+  chmod +x "$holder"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --handling-delivered ]; then exit 0; fi
+printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
+count=$(grep -c '^arm=' "$FM_ARM_LOG")
+if [ "$count" -eq 1 ]; then
+  printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+  printf 'signal: wake before dead-ready successor\n'
+  exit 0
+fi
+if [ "$count" -eq 2 ]; then
+  ("${FM_HOLDER:?}" "$$" "${FM_RELEASE_FILE:?}" >&1 2>/dev/null &)
+  exit 0
+fi
+printf 'watcher: started pid=%s (beacon fresh) recovery-generation=live-successor\n' "$$"
+trap 'exit 0' TERM INT
+while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_RELEASE_FILE="$release" FM_HOLDER="$holder" FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+let tool = null;
+let prompt = "";
+let armsAtDelivery = 0;
+const armRows = () => existsSync(process.env.FM_ARM_LOG)
+  ? readFileSync(process.env.FM_ARM_LOG, "utf8").split("\n").filter((row) => row.startsWith("arm="))
+  : [];
+const pi = {
+  on() {},
+  registerCommand() {},
+  registerTool(candidate) {
+    if (candidate.name === "fm_watch_arm_pi") tool = candidate;
+  },
+  sendUserMessage: async (message) => {
+    armsAtDelivery = armRows().length;
+    prompt += message;
+  },
+};
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+await tool.execute("initial-dead-ready-arm", {}, undefined, undefined, {});
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+let failure = "";
+if (!prompt.includes("signal: wake before dead-ready successor")) {
+  failure = `original wake was not delivered: ${prompt}`;
+} else if (armsAtDelivery < 3) {
+  failure = `wake reached Pi with no live successor; arms at delivery=${armsAtDelivery}: ${armRows().join(" | ")}`;
+}
+writeFileSync(process.env.FM_STOP_FILE, "stop\n");
+writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
+await new Promise((resolve) => setTimeout(resolve, 100));
+if (failure) throw new Error(failure);
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "Pi restoration must retry a dead-but-ready successor before delivering the wake: $out"
+  [ -z "$out" ] || fail "Pi dead-ready successor test printed output: $out"
+  pass "Pi restoration retries a dead-but-ready successor before delivering the wake"
+}
+
+# A verified successor can die just after restoration accepts it while a
+# descendant still holds its stdio pipes, so Node never reports close. The
+# arm's exit alone must still route into the bounded retry instead of leaving
+# the home unwatched until the descendant lets go.
+test_pi_successor_exit_with_held_pipe_schedules_retry() {
+  local repo home plugin log stop release delivered out status
+  repo="$TMP_ROOT/pi-held-pipe-successor-root"
+  home="$TMP_ROOT/pi-held-pipe-successor-home"
+  log="$TMP_ROOT/pi-held-pipe-successor.log"
+  stop="$TMP_ROOT/pi-held-pipe-successor.stop"
+  release="$TMP_ROOT/pi-held-pipe-successor.release"
+  delivered="$TMP_ROOT/pi-held-pipe-successor.delivered"
+  mkdir -p "$repo/bin" "$home/state" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --handling-delivered ]; then exit 0; fi
+printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
+count=$(grep -c '^arm=' "$FM_ARM_LOG")
+if [ "$count" -eq 1 ]; then
+  printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+  printf 'signal: wake before held-pipe successor\n'
+  exit 0
+fi
+if [ "$count" -eq 2 ]; then
+  printf 'watcher: started pid=%s (beacon fresh) recovery-generation=held-pipe\n' "$$"
+  (while [ ! -e "${FM_RELEASE_FILE:?}" ]; do sleep 0.02; done &)
+  while [ ! -e "${FM_DELIVERED_FILE:?}" ]; do sleep 0.02; done
+  exit 0
+fi
+printf 'watcher: started pid=%s (beacon fresh) recovery-generation=retry-successor\n' "$$"
+trap 'exit 0' TERM INT
+while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_RELEASE_FILE="$release" FM_DELIVERED_FILE="$delivered" FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+let tool = null;
+let prompt = "";
+const armRows = () => existsSync(process.env.FM_ARM_LOG)
+  ? readFileSync(process.env.FM_ARM_LOG, "utf8").split("\n").filter((row) => row.startsWith("arm="))
+  : [];
+const pi = {
+  on() {},
+  registerCommand() {},
+  registerTool(candidate) {
+    if (candidate.name === "fm_watch_arm_pi") tool = candidate;
+  },
+  sendUserMessage: async (message) => {
+    prompt += message;
+    writeFileSync(process.env.FM_DELIVERED_FILE, "delivered\n");
+  },
+};
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+await tool.execute("initial-held-pipe-arm", {}, undefined, undefined, {});
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); armRows().length < 3 && performance.now() < end;) {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+let failure = "";
+if (!prompt.includes("signal: wake before held-pipe successor")) {
+  failure = `original wake was not delivered: ${prompt}`;
+} else if (armRows().length < 3) {
+  failure = `successor exit with a held pipe left no retry: ${armRows().join(" | ")}`;
+}
+writeFileSync(process.env.FM_STOP_FILE, "stop\n");
+writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
+await new Promise((resolve) => setTimeout(resolve, 100));
+if (failure) throw new Error(failure);
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "Pi successor exit with a held pipe must schedule the bounded retry: $out"
+  [ -z "$out" ] || fail "Pi held-pipe successor test printed output: $out"
+  pass "Pi successor exit with a held pipe schedules the bounded retry"
+}
+
+# Node can report the arm process exit before its stdout pipe drains. Delay the
+# arm's own final output behind a descendant-held FIFO so the actionable line
+# reaches the extension after exit; it must still become the wake, not a retry.
+test_pi_actionable_line_draining_after_exit_stays_actionable() {
+  local repo home plugin log fifo stop out status
+  repo="$TMP_ROOT/pi-actionable-after-exit-root"
+  home="$TMP_ROOT/pi-actionable-after-exit-home"
+  log="$TMP_ROOT/pi-actionable-after-exit.log"
+  fifo="$TMP_ROOT/pi-actionable-after-exit.fifo"
+  stop="$TMP_ROOT/pi-actionable-after-exit.stop"
+  mkdir -p "$repo/bin" "$home/state" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --handling-delivered ]; then exit 0; fi
+printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
+count=$(grep -c '^arm=' "$FM_ARM_LOG")
+if [ "$count" -eq 1 ]; then
+  mkfifo "${FM_DELAY_FIFO:?}"
+  exec 3>&1
+  (
+    exec 4<"$FM_DELAY_FIFO"
+    sleep 0.1
+    cat <&4 >&3
+  ) &
+  exec 3>&-
+  exec >"$FM_DELAY_FIFO"
+  printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+  printf 'signal: actionable output drained after exit\n'
+  exit 0
+fi
+printf 'watcher: started pid=%s (beacon fresh) recovery-generation=drained-actionable\n' "$$"
+trap 'exit 0' TERM INT
+while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_DELAY_FIFO="$fifo" FM_STOP_FILE="$stop" FM_WATCH_REARM_RETRY_BASE_MS=2000 node --input-type=module 2>&1 <<'EOF'
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+let tool = null;
+let prompt = "";
+const armRows = () => existsSync(process.env.FM_ARM_LOG)
+  ? readFileSync(process.env.FM_ARM_LOG, "utf8").split("\n").filter((row) => row.startsWith("arm="))
+  : [];
+const pi = {
+  on() {},
+  registerCommand() {},
+  registerTool(candidate) {
+    if (candidate.name === "fm_watch_arm_pi") tool = candidate;
+  },
+  sendUserMessage: async (message) => {
+    prompt += message;
+  },
+};
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+await tool.execute("initial-delayed-drain-arm", {}, undefined, undefined, {});
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+let failure = "";
+if (!prompt.includes("signal: actionable output drained after exit")) {
+  failure = `late actionable line was lost: ${prompt || "no wake delivered"}`;
+} else if (armRows().length !== 2) {
+  failure = `late actionable line started the wrong number of successors: ${armRows().join(" | ")}`;
+}
+writeFileSync(process.env.FM_STOP_FILE, "stop\n");
+await new Promise((resolve) => setTimeout(resolve, 100));
+if (failure) throw new Error(failure);
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "Pi actionable output draining after exit must stay actionable: $out"
+  [ -z "$out" ] || fail "Pi actionable-after-exit test printed output: $out"
+  pass "Pi actionable output draining after exit stays actionable"
+}
+
+# Node can fire the arm child's `exit` before its stdout pipe drains, and the
+# exit-path settlement must then count only newline-terminated lines, as the
+# data handler does. The split case leaves `signal: /some/pa` buffered at exit
+# and sends `th\n` afterwards; settling on the cut-off buffer would deliver it
+# and then deliver the completed line as a second wake. The whole and drain
+# cases keep an ordinary single wake, and a full line that only drains after
+# exit, delivered exactly once.
+test_pi_exit_settlement_delivers_each_wake_once() {  # split|whole|drain
+  local case=$1 repo home plugin log stop out status
+  repo="$TMP_ROOT/pi-exit-once-$case-root"
+  home="$TMP_ROOT/pi-exit-once-$case-home"
+  log="$TMP_ROOT/pi-exit-once-$case.log"
+  stop="$TMP_ROOT/pi-exit-once-$case.stop"
+  mkdir -p "$repo/bin" "$home/state" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --handling-delivered ]; then exit 0; fi
+printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
+count=$(grep -c '^arm=' "$FM_ARM_LOG")
+if [ "$count" -eq 1 ]; then
+  printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+  case "${FM_EXIT_CASE:?}" in
+    split)
+      printf 'signal: /some/pa'
+      ( sleep 0.3; printf 'th\n' ) &
+      ;;
+    whole)
+      printf 'signal: /some/path\n'
+      ;;
+    drain)
+      ( sleep 0.3; printf 'signal: /some/path\n' ) &
+      ;;
+  esac
+  exit 0
+fi
+printf 'watcher: started pid=%s (beacon fresh) recovery-generation=exit-once\n' "$$"
+trap 'exit 0' TERM INT
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_EXIT_CASE="$case" FM_WATCH_REARM_RETRY_BASE_MS=2000 node --input-type=module 2>&1 <<'EOF'
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+let tool = null;
+const prompts = [];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const armRows = () => existsSync(process.env.FM_ARM_LOG)
+  ? readFileSync(process.env.FM_ARM_LOG, "utf8").split("\n").filter((row) => row.startsWith("arm="))
+  : [];
+const pi = {
+  on() {},
+  registerCommand() {},
+  registerTool(candidate) {
+    if (candidate.name === "fm_watch_arm_pi") tool = candidate;
+  },
+  sendUserMessage: async (message) => {
+    prompts.push(String(message));
+  },
+};
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+await tool.execute("exit-once-arm", {}, undefined, undefined, {});
+for (let i = 0; i < 150 && prompts.length === 0; i += 1) await sleep(20);
+// The split tail and the drained line both land 300ms after exit; wait well
+// past that so a second delivery has time to show up.
+await sleep(1000);
+const wakes = prompts.filter((prompt) => prompt.includes("FIRSTMATE WATCHER WAKE"));
+let failure = "";
+if (wakes.length !== 1) {
+  failure = `expected one wake, got ${wakes.length}: ${JSON.stringify(wakes)}`;
+} else if (!/FIRSTMATE WATCHER WAKE: signal: \/some\/path(\n|$)/.test(wakes[0])) {
+  failure = `wake did not carry the full line: ${JSON.stringify(wakes[0])}`;
+} else if (armRows().length !== 2) {
+  failure = `expected two arms, got: ${armRows().join(" | ")}`;
+}
+writeFileSync(process.env.FM_STOP_FILE, "stop\n");
+await sleep(100);
+if (failure) throw new Error(failure);
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "Pi exit settlement must deliver one full wake ($case): $out"
+  [ -z "$out" ] || fail "Pi exit-once test ($case) printed output: $out"
+  pass "Pi exit settlement delivers one full wake ($case)"
 }
 
 test_pi_branch_offer_owns_actionable_wake() {
@@ -533,7 +975,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" node --input-type=module 2>&1 <<'EOF'
@@ -579,7 +1021,7 @@ async function runScenario(withAcceptor) {
   const mod = await import(`${pathToFileURL(process.env.PLUGIN).href}?scenario=${withAcceptor}`);
   mod.default(pi);
   await tool.execute("tool-call-branch-offer", {}, undefined, undefined, {});
-  for (let i = 0; i < 250; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     const settled = withAcceptor ? offers.length > 0 : mainPrompt !== "";
     if (settled) break;
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -645,7 +1087,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   # A bare heartbeat is the real wake emitted after the cheap bash scan flags
@@ -685,7 +1127,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.wake-queue`, "1\t1\theartbeat\thear
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-branch-heartbeat", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && offers.length === 0; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); offers.length === 0 && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 if (offers.length !== 1) throw new Error(`expected one branch offer, got ${offers.length}`);
@@ -727,7 +1169,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" node --input-type=module 2>&1 <<'EOF'
@@ -772,7 +1214,7 @@ mod.default(pi);
 await tool.execute("tool-call-heartbeat-mixed-queue", {}, undefined, undefined, {});
 // The offer is what this asserts on, so wait for it and then give any
 // erroneous main delivery a real chance to land before calling it absent.
-for (let i = 0; i < 250 && offers.length === 0; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); offers.length === 0 && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 for (let i = 0; i < 25 && !prompt; i += 1) {
@@ -820,7 +1262,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   while IFS='|' read -r label reason; do
@@ -870,7 +1312,7 @@ writeFileSync(
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-main-only-check", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 if (offers.length !== 1 || offers[0].eligible !== false) {
@@ -920,7 +1362,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" \
@@ -965,7 +1407,7 @@ writeFileSync(
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-captain-held-signal", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 if (offers.length !== 1 || offers[0].eligible !== false) {
@@ -1010,7 +1452,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" \
@@ -1055,10 +1497,10 @@ writeFileSync(
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-later-stale-alias", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && offers.length === 0; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); offers.length === 0 && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
-for (let i = 0; i < 250 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 if (offers.length !== 1 || offers[0].eligible !== false) {
@@ -1108,7 +1550,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" \
@@ -1153,10 +1595,10 @@ writeFileSync(
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-distinct-mixed-batch", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && offers.length === 0; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); offers.length === 0 && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
-for (let i = 0; i < 250 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 if (offers.length !== 1 || offers[0].eligible !== false) {
@@ -1200,7 +1642,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" node --input-type=module 2>&1 <<'EOF'
@@ -1243,7 +1685,7 @@ writeFileSync(
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-heartbeat-needs-decision", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && offers.length === 0; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); offers.length === 0 && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 for (let i = 0; i < 25 && !prompt; i += 1) {
@@ -1322,7 +1764,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-heartbeat-restoration-failure", {}, undefined, undefined, {});
-for (let i = 0; i < 500 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 if (offers.length !== 0) {
@@ -1395,7 +1837,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await handler("", { ui: { notify() {} } });
-for (let i = 0; i < 250 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!prompt.includes("external healthy watcher")) {
@@ -1440,7 +1882,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   while IFS='|' read -r label expect reason queue; do
@@ -1488,7 +1930,7 @@ writeFileSync(
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-away", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && offers.length === 0 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); offers.length === 0 && !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 // Give a wrongly-routed main follow-up time to show up before asserting its absence.
@@ -1570,7 +2012,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await handler("", { ui: { notify() {} } });
-for (let i = 0; i < 250 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!prompt.includes("external healthy watcher")) {
@@ -1611,7 +2053,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" node --input-type=module 2>&1 <<'EOF'
@@ -1634,7 +2076,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-handling-fail", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && !prompt.includes("handling delivery confirmation was rejected"); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt.includes("handling delivery confirmation was rejected") && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!prompt.includes("FIRSTMATE WATCHER WAKE")) throw new Error(`missing follow-up: ${prompt}`);
@@ -1687,7 +2129,7 @@ sleep 0.02 & dead=$!; wait "$dead" 2>/dev/null || true
 if [ "$dead" = "$$" ]; then dead=1; fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-distinct\n' "$dead"
 trap 'printf "retired\n" > "${FM_RETIRED_FILE:?}"; exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_RETIRED_FILE="$retired" node --input-type=module 2>&1 <<'EOF'
@@ -1710,14 +2152,14 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-confirm-distinct", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && !prompt.includes("handling delivery confirmation was rejected"); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt.includes("handling delivery confirmation was rejected") && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!prompt.includes("handling delivery confirmation was rejected")) {
   throw new Error(`failed handshake was swallowed: ${prompt}`);
 }
 let retired = false;
-for (let i = 0; i < 250 && !retired; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !retired && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
   retired = existsSync(process.env.FM_RETIRED_FILE);
 }
@@ -1777,15 +2219,15 @@ fi
 if [ "$count" -eq 2 ]; then
   sleep 0 & dead=$!; wait "$dead" 2>/dev/null || true
   (
-    while [ ! -e "${FM_GO_FILE:?}" ]; do sleep 0.02; done
+    while [ ! -e "${FM_GO_FILE:?}" ] && [ -e "$0" ]; do sleep 0.02; done
     printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-stale\n' "$dead"
-    while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.05; done
+    while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.05; done
   ) &
   exit 0
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-newer\n' "$$"
 trap 'printf "retired\n" > "${FM_RETIRED_FILE:?}"; exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_GO_FILE="$go" FM_RETIRED_FILE="$retired" node --input-type=module 2>&1 <<'EOF'
@@ -1812,11 +2254,11 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-confirm-newer-first", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && armRows().length < 2; i += 1) await sleep(20);
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); armRows().length < 2 && performance.now() < end;) await sleep(20);
 if (armRows().length < 2) throw new Error("restoration never started a successor");
 const successorPid = Number(armRows()[1].slice("arm=".length));
 let dead = false;
-for (let i = 0; i < 250 && !dead; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !dead && performance.now() < end;) {
   try {
     process.kill(successorPid, 0);
     await sleep(20);
@@ -1829,11 +2271,11 @@ const repair = await tool.execute("tool-call-confirm-newer-repair", {}, undefine
 if (!repair.content[0].text.includes("started Pi extension arm child")) {
   throw new Error(`repair did not start a newer arm: ${repair.content[0].text}`);
 }
-for (let i = 0; i < 250 && armRows().length < 3; i += 1) await sleep(20);
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); armRows().length < 3 && performance.now() < end;) await sleep(20);
 if (armRows().length !== 3) throw new Error(`expected a newer third arm: ${armRows().join(" | ")}`);
 const newerPid = Number(armRows()[2].slice("arm=".length));
 writeFileSync(process.env.FM_GO_FILE, "go\n");
-for (let i = 0; i < 250 && !prompt.includes("handling delivery confirmation was rejected"); i += 1) await sleep(20);
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt.includes("handling delivery confirmation was rejected") && performance.now() < end;) await sleep(20);
 if (!prompt.includes("handling delivery confirmation was rejected")) {
   throw new Error(`the stale successor's confirmation never failed: ${prompt}`);
 }
@@ -1884,7 +2326,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_WATCH_EXTENSION_LOG_KEEP_LINES=50 node --input-type=module 2>&1 <<'EOF'
@@ -1907,7 +2349,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-handling-superseded", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && !prompt.includes("FIRSTMATE WATCHER WAKE"); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt.includes("FIRSTMATE WATCHER WAKE") && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!prompt.includes("FIRSTMATE WATCHER WAKE")) throw new Error(`missing follow-up: ${prompt}`);
@@ -1966,7 +2408,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" node --input-type=module 2>&1 <<'EOF'
@@ -2007,7 +2449,7 @@ async function runScenario(confirmStatus) {
   const mod = await import(`${pathToFileURL(process.env.PLUGIN).href}?confirm=${confirmStatus}`);
   mod.default(pi);
   await tool.execute(`tool-call-superseded-branch-${confirmStatus}`, {}, undefined, undefined, {});
-  for (let i = 0; i < 250 && offers.length === 0 && mainPrompt === ""; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); offers.length === 0 && mainPrompt === "" && performance.now() < end;) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   const rows = readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n");
@@ -2072,7 +2514,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   cat > "$driver" <<'EOF'
@@ -2095,7 +2537,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-handling-superseded", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && !prompt.includes("FIRSTMATE WATCHER WAKE"); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt.includes("FIRSTMATE WATCHER WAKE") && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!prompt.includes("FIRSTMATE WATCHER WAKE")) throw new Error(`missing follow-up: ${prompt}`);
@@ -2137,8 +2579,8 @@ EOF
 # A repair call must not no-op on an arm child whose process is already dead
 # while its close event is still pending (stdio pipe held): the first arm
 # below exits at once but leaves a pipe holder behind, so the extension still
-# holds the handle with no close fired. The repair must start a fresh arm
-# rather than answer unchanged.
+# holds the handle with no close fired. The repair must not fail over the dead
+# arm, and a second arm follows without another call.
 test_pi_repair_starts_fresh_arm_over_dead_child() {
   local repo home plugin log stop holder out status
   repo="$TMP_ROOT/pi-stale-child-root"
@@ -2151,7 +2593,7 @@ test_pi_repair_starts_fresh_arm_over_dead_child() {
   plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
   cat > "$holder" <<'SH'
 #!/usr/bin/env bash
-while [ ! -e "${1:?}" ]; do sleep 0.05; done
+while [ ! -e "${1:?}" ] && [ -e "$0" ]; do sleep 0.05; done
 SH
   chmod +x "$holder"
   cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
@@ -2165,7 +2607,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_HOLDER="$holder" node --input-type=module 2>&1 <<'EOF'
@@ -2192,14 +2634,14 @@ const armRows = () => existsSync(process.env.FM_ARM_LOG)
   ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
   : [];
 let armPid = "";
-for (let i = 0; i < 250 && !armPid; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !armPid && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
   const row = armRows().find((line) => line.startsWith("arm="));
   if (row) armPid = row.split(" ")[0].slice("arm=".length);
 }
 if (!armPid) throw new Error("first arm never logged its pid");
 let dead = false;
-for (let i = 0; i < 250 && !dead; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !dead && performance.now() < end;) {
   try {
     process.kill(Number(armPid), 0);
   } catch {
@@ -2210,14 +2652,11 @@ for (let i = 0; i < 250 && !dead; i += 1) {
 if (!dead) throw new Error(`first arm pid ${armPid} never exited`);
 const second = await tool.execute("tool-call-repair", {}, undefined, undefined, {});
 const text = second.content[0].text;
-if (!text.includes("started Pi extension arm child")) {
-  throw new Error(`repair did not start a fresh arm: ${text}`);
-}
-if (text.includes("unchanged")) {
-  throw new Error(`repair no-opped on a dead child: ${text}`);
+if (text.includes("FAILED")) {
+  throw new Error(`repair failed over a dead child: ${text}`);
 }
 let rearmed = false;
-for (let i = 0; i < 250 && !rearmed; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !rearmed && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
   rearmed = armRows().filter((line) => line.startsWith("arm=")).length >= 2;
 }
@@ -2235,10 +2674,9 @@ EOF
 }
 
 # A scheduled continuity retry must not stall behind a dead-but-unclosed arm
-# child. The first arm exits with its stdout held open, a manual repair starts
-# a second arm that does the same, and then the first arm's close finally
-# fires: its retry must see the dead second arm as an empty slot and start a
-# fresh arm.
+# child. The first arm exits with its stdout held open, the next arm (from the
+# exit's retry or a manual repair) does the same, and then the first arm's
+# close finally fires: continuity must still reach a fresh live arm.
 test_pi_scheduled_retry_starts_fresh_arm_over_dead_child() {
   local repo home plugin log stop release out status
   repo="$TMP_ROOT/pi-retry-dead-root"
@@ -2255,15 +2693,15 @@ printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
 count=$(grep -c '^arm=' "$FM_ARM_LOG")
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 if [ "$count" -eq 1 ]; then
-  (while [ ! -e "${FM_RELEASE_FILE:?}" ]; do sleep 0.02; done) &
+  (while [ ! -e "${FM_RELEASE_FILE:?}" ] && [ -e "$0" ]; do sleep 0.02; done) &
   exit 0
 fi
 if [ "$count" -eq 2 ]; then
-  (while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.05; done) &
+  (while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.05; done) &
   exit 0
 fi
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_RELEASE_FILE="$release" FM_WATCH_REARM_RETRY_BASE_MS=20 node --input-type=module 2>&1 <<'EOF'
@@ -2284,12 +2722,12 @@ const armRows = () => existsSync(process.env.FM_ARM_LOG)
   : [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitForArms(count) {
-  for (let i = 0; i < 250 && armRows().length < count; i += 1) await sleep(20);
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); armRows().length < count && performance.now() < end;) await sleep(20);
   if (armRows().length < count) throw new Error(`expected ${count} arms: ${armRows().join(" | ")}`);
   return Number(armRows()[count - 1].slice("arm=".length));
 }
 async function waitForExit(pid) {
-  for (let i = 0; i < 250; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     try {
       process.kill(pid, 0);
     } catch {
@@ -2305,12 +2743,12 @@ mod.default(pi);
 await tool.execute("tool-call-retry-dead-first", {}, undefined, undefined, {});
 await waitForExit(await waitForArms(1));
 const repair = await tool.execute("tool-call-retry-dead-repair", {}, undefined, undefined, {});
-if (!repair.content[0].text.includes("started Pi extension arm child")) {
-  throw new Error(`repair did not start a second arm: ${repair.content[0].text}`);
+if (repair.content[0].text.includes("FAILED")) {
+  throw new Error(`repair failed over the dead first arm: ${repair.content[0].text}`);
 }
 await waitForExit(await waitForArms(2));
 writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
-for (let i = 0; i < 250 && armRows().length < 3; i += 1) await sleep(20);
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); armRows().length < 3 && performance.now() < end;) await sleep(20);
 if (armRows().length !== 3) {
   throw new Error(`the first arm's close scheduled no retry over the dead second arm: ${armRows().join(" | ")}`);
 }
@@ -2352,16 +2790,16 @@ if [ "$count" -eq 1 ]; then
 fi
 if [ "$count" -eq 2 ]; then
   printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
-  while [ ! -e "${FM_RELEASE_FILE:?}" ]; do sleep 0.02; done
+  while [ ! -e "${FM_RELEASE_FILE:?}" ] && [ -e "$0" ]; do sleep 0.02; done
   exit 0
 fi
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 if [ "$count" -eq 3 ]; then
-  (while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.05; done) &
+  (while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.05; done) &
   exit 0
 fi
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_RELEASE_FILE="$release" FM_WATCH_REARM_RETRY_BASE_MS=20 node --input-type=module 2>&1 <<'EOF'
@@ -2390,12 +2828,12 @@ const armRows = () => existsSync(process.env.FM_ARM_LOG)
   : [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitForArms(count) {
-  for (let i = 0; i < 250 && armRows().length < count; i += 1) await sleep(20);
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); armRows().length < count && performance.now() < end;) await sleep(20);
   if (armRows().length < count) throw new Error(`expected ${count} arms: ${armRows().join(" | ")}`);
   return Number(armRows()[count - 1].slice("arm=".length));
 }
 async function waitForExit(pid) {
-  for (let i = 0; i < 250; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     try {
       process.kill(pid, 0);
     } catch {
@@ -2410,7 +2848,7 @@ const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-deferred-dead-first", {}, undefined, undefined, {});
 const successorPid = await waitForArms(2);
-for (let i = 0; i < 250 && !deliveryStarted; i += 1) await sleep(20);
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !deliveryStarted && performance.now() < end;) await sleep(20);
 if (!deliveryStarted) throw new Error("the restored wake was never delivered");
 writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
 await waitForExit(successorPid);
@@ -2421,7 +2859,7 @@ if (!repair.content[0].text.includes("started Pi extension arm child")) {
 }
 await waitForExit(await waitForArms(3));
 finishDelivery();
-for (let i = 0; i < 250 && armRows().length < 4; i += 1) await sleep(20);
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); armRows().length < 4 && performance.now() < end;) await sleep(20);
 if (armRows().length !== 4) {
   throw new Error(`the deferred close started no retry over the dead repair arm: ${armRows().join(" | ")}`);
 }
@@ -2453,16 +2891,28 @@ if [ "$count" -eq 1 ]; then
   exit 0
 fi
 trap 'exit 0' TERM INT
-while :; do sleep 0.02; done
+while [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_PI_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+
+// Each restoration attempt spawns one arm, so counting those spawns gives the
+// exact attempt count even when a starved login shell never reaches its row.
+const originalSpawn = childProcess.spawn;
+let armSpawns = 0;
+childProcess.spawn = function(command, args, ...rest) {
+  if (command === "bash" && Array.isArray(args) && String(args.at(-1)).endsWith(" --restart")) armSpawns += 1;
+  return originalSpawn.call(this, command, args, ...rest);
+};
+syncBuiltinESMExports();
 
 let tool = null;
 let prompt = "";
-let rowsAtPrompt = 0;
+let spawnsAtPrompt = 0;
 const pi = {
   on() {},
   registerCommand() {},
@@ -2471,9 +2921,7 @@ const pi = {
   },
   sendUserMessage: async (message) => {
     prompt += message;
-    rowsAtPrompt = existsSync(process.env.FM_ARM_LOG)
-      ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n").length
-      : 0;
+    spawnsAtPrompt = armSpawns;
   },
 };
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
@@ -2482,19 +2930,19 @@ mod.default(pi);
 await tool.execute("tool-call-hung-successor", {}, undefined, undefined, {});
 // Three unready successors each cost the full readiness budget, so wait well
 // past their sum. The wait ends as soon as the wake lands.
-for (let i = 0; i < 1500 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
-const rows = existsSync(process.env.FM_ARM_LOG)
-  ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
-  : [];
-if (rows.length !== 4) throw new Error(`expected one successor plus two retries, got ${rows.length}: ${rows.join(" | ")}`);
-if (rowsAtPrompt !== 4) throw new Error(`wake arrived before restoration exhausted (${rowsAtPrompt} arm rows)`);
+// A silent successor is SIGTERMed when the readiness budget (counted from its
+// spawn) runs out, so a starved login shell can lose a successor before its
+// first statement appends an arm row. The typed failure text names the
+// configured retry limit, not the attempts that ran, so the spawn count is what
+// proves the initial arm plus one successor and two retries.
+if (spawnsAtPrompt !== 4) throw new Error(`expected one successor plus two retries before the wake, got ${spawnsAtPrompt} arm spawns`);
 if (!prompt.includes("signal: synthetic wake")) throw new Error(`original wake was lost: ${prompt}`);
 if (!prompt.includes("could not restore watcher continuity after 2 retries")) throw new Error(`missing typed restoration failure: ${prompt}`);
 await new Promise((resolve) => setTimeout(resolve, 100));
-const stableRows = readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n");
-if (stableRows.length !== 4) throw new Error(`single-flight recovery launched ${stableRows.length} arms`);
+if (armSpawns !== 4) throw new Error(`single-flight recovery launched ${armSpawns} arms`);
 EOF
 )
   status=$?
@@ -2503,12 +2951,55 @@ EOF
   pass "Pi hung successor falls back to one typed actionable wake"
 }
 
+test_pi_rerun_stops_a_term_ignoring_successor_before_retrying() {
+  local prefix pidfile log release out status
+  prefix="$TMP_ROOT/pi-rerun-isolation"
+  pidfile="$prefix.child-pid"
+  # Attempt 1 leaves a successor that ignores TERM and keeps appending arm rows,
+  # then asks for a rerun. Its argv names TMP_ROOT, as an exec'd arm stub does.
+  # Attempt 2 passes only once that successor is gone
+  # with no row of it in attempt 2's own log.
+  pi_rerun_isolation_attempt() {
+    local child stat end
+    if [ ! -e "$pidfile" ]; then
+      FM_ARM_LOG="$log" FM_CHILD_PID_FILE="$pidfile" FM_TMP_ROOT="$TMP_ROOT" node --input-type=module <<'EOF'
+import { spawn } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+
+const child = spawn("bash", ["-c", 'trap "" TERM INT; while [ -d "$FM_TMP_ROOT" ]; do printf "arm=%s\\n" "$$" >> "$FM_ARM_LOG"; sleep 0.02; done', `${process.env.FM_TMP_ROOT}/rerun-successor`], { stdio: "ignore" });
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+child.kill("SIGTERM");
+writeFileSync(process.env.FM_CHILD_PID_FILE, `${child.pid}\n`);
+process.exit(75);
+EOF
+      return
+    fi
+    child=$(cat "$pidfile")
+    end=$((SECONDS + FM_PI_TEST_WAIT_MS / 1000))
+    while [ "$SECONDS" -lt "$end" ]; do
+      if [ -s "$log" ]; then
+        echo "attempt 2 log has rows from attempt 1's successor: $(cat "$log")"
+        return 1
+      fi
+      stat=$(ps -o stat= -p "$child" 2>/dev/null)
+      case "$stat" in ''|Z*) return 0 ;; esac
+      sleep 0.02
+    done
+    echo "attempt 1 successor $child survived into attempt 2"
+    return 1
+  }
+  pi_rerun_until_started "$prefix" pi_rerun_isolation_attempt
+  expect_code 0 "$status" "a rerun must not reach the next attempt through a surviving successor"
+  [ -z "$out" ] || fail "rerun-isolation test printed output: $out"
+  pass "Pi rerun stops a TERM-ignoring successor before retrying"
+}
+
 test_pi_unretired_successor_falls_back_without_retry() {
   local repo home plugin log release out status
   repo="$TMP_ROOT/pi-unretired-successor-root"
   home="$TMP_ROOT/pi-unretired-successor-home"
-  log="$TMP_ROOT/pi-unretired-successor.log"
-  release="$TMP_ROOT/pi-unretired-successor.release"
   mkdir -p "$repo/bin" "$home/state" "$home/config"
   install_pi_watch_extension_fixture "$repo"
   plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
@@ -2527,10 +3018,11 @@ if [ "$count" -eq 0 ]; then
 fi
 trap '' TERM INT
 printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
-while [ ! -e "$FM_RELEASE_FILE" ]; do sleep 0.1; done
+while [ ! -e "$FM_RELEASE_FILE" ] && [ -e "$0" ]; do sleep 0.1; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
-  out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_RELEASE_FILE="$release" FM_PI_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
+  pi_unretired_successor_attempt() {
+    PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_RELEASE_FILE="$release" FM_PI_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -2554,9 +3046,15 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-unretired-successor", {}, undefined, undefined, {});
-for (let i = 0; i < 500 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
+// A starved login shell can SIGTERM the silent successor before it starts
+// ignoring TERM, which is a different path from the one under test, and the
+// 20ms retirement message is printed for that lost successor too. The
+// arm row of the successor proves it ran, so without that row exit 75 asks the
+// shell to rerun the scenario.
+if (prompt && rowsAtPrompt < 2) process.exit(75);
 const rows = existsSync(process.env.FM_ARM_LOG)
   ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
   : [];
@@ -2567,8 +3065,8 @@ if (!prompt.includes("unready successor arm did not exit within 20ms")) throw ne
 writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
 await new Promise((resolve) => setTimeout(resolve, 80));
 EOF
-)
-  status=$?
+  }
+  pi_rerun_until_started "$TMP_ROOT/pi-unretired-successor" pi_unretired_successor_attempt
   expect_code 0 "$status" "Pi must fall back without overlapping an unretired successor"
   [ -z "$out" ] || fail "Pi unretired-successor test printed output: $out"
   pass "Pi unretired successor falls back without an overlapping retry"
@@ -2579,11 +3077,6 @@ test_pi_late_unretired_close_resumes_supervision() {
   for kind in actionable non-actionable; do
     repo="$TMP_ROOT/pi-late-$kind-root"
     home="$TMP_ROOT/pi-late-$kind-home"
-    log="$TMP_ROOT/pi-late-$kind.log"
-    ready="$TMP_ROOT/pi-late-$kind.ready"
-    retired="$TMP_ROOT/pi-late-$kind.retired"
-    release="$TMP_ROOT/pi-late-$kind.release"
-    stop="$TMP_ROOT/pi-late-$kind.stop"
     mkdir -p "$repo/bin" "$home/state" "$home/config"
     install_pi_watch_extension_fixture "$repo"
     plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
@@ -2599,18 +3092,41 @@ fi
 if [ "$count" -eq 2 ]; then
   trap 'printf "retired\\n" > "${FM_UNRETIRED_RETIRE_FILE:?}"' TERM INT
   printf 'ready\n' > "${FM_UNRETIRED_READY_FILE:?}"
-  while [ ! -e "$FM_RELEASE_FILE" ]; do sleep 0.02; done
+  while [ ! -e "$FM_RELEASE_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
   [ "$FM_LATE_KIND" = actionable ] && printf 'signal: late wake\n'
   exit 0
 fi
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
     chmod +x "$repo/bin/fm-watch-arm.sh"
+    for _attempt in 1 2 3 4 5; do
+      # A stub left from a rerun attempt can still be starting, so each
+      # attempt gets its own files.
+      log="$TMP_ROOT/pi-late-$kind-$_attempt.log"
+      ready="$TMP_ROOT/pi-late-$kind-$_attempt.ready"
+      retired="$TMP_ROOT/pi-late-$kind-$_attempt.retired"
+      release="$TMP_ROOT/pi-late-$kind-$_attempt.release"
+      stop="$TMP_ROOT/pi-late-$kind-$_attempt.stop"
+      rm -f "$log" "$ready" "$retired" "$release" "$stop"
     out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_UNRETIRED_READY_FILE="$ready" FM_UNRETIRED_RETIRE_FILE="$retired" FM_RELEASE_FILE="$release" FM_STOP_FILE="$stop" FM_LATE_KIND="$kind" FM_PI_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+
+// Record each arm child so a successor that a starved login shell lost to the
+// readiness SIGTERM, before it could install its TERM trap, can be told apart
+// from the unretired path under test.
+const originalSpawn = childProcess.spawn;
+const armChildren = [];
+childProcess.spawn = function(command, args, ...rest) {
+  const child = originalSpawn.call(this, command, args, ...rest);
+  if (command === "bash" && Array.isArray(args) && String(args.at(-1)).endsWith(" --restart")) armChildren.push(child);
+  return child;
+};
+syncBuiltinESMExports();
 
 let tool = null;
 const prompts = [];
@@ -2632,7 +3148,7 @@ const rows = () => existsSync(process.env.FM_ARM_LOG)
   ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
   : [];
 async function waitFor(predicate, message) {
-  for (let i = 0; i < 500; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -2642,11 +3158,15 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-late-close", {}, undefined, undefined, {});
+await waitFor(() => prompts.length >= 1, "original fallback was not delivered");
+// The successor ignores TERM once its trap is in place, so a successor killed
+// by SIGTERM never wrote its ready file or reached the unretired path, and
+// exit 75 asks the shell to rerun the scenario.
 await waitFor(
-  () => existsSync(process.env.FM_UNRETIRED_READY_FILE),
+  () => existsSync(process.env.FM_UNRETIRED_READY_FILE) || armChildren[1]?.signalCode === "SIGTERM",
   "unretired successor did not enter its retirement wait",
 );
-await waitFor(() => prompts.length >= 1, "original fallback was not delivered");
+if (!existsSync(process.env.FM_UNRETIRED_READY_FILE)) process.exit(75);
 await waitFor(
   () => existsSync(process.env.FM_UNRETIRED_RETIRE_FILE),
   "unretired successor was not asked to retire before fallback",
@@ -2654,7 +3174,7 @@ await waitFor(
 if (rows().length !== 2) throw new Error(`unretired arm overlapped before fallback: ${rows().join(" | ")}`);
 if (!prompts[0]?.includes("original wake")) throw new Error(`missing original fallback: ${prompts.join(" | ")}`);
 writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
-for (let i = 0; i < 500; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   if (rows().length >= 3 && (process.env.FM_LATE_KIND !== "actionable" || prompts.some((message) => message.includes("late wake")))) break;
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
@@ -2669,6 +3189,8 @@ await new Promise((resolve) => setTimeout(resolve, 80));
 EOF
 )
     status=$?
+      [ "$status" -eq 75 ] || break
+    done
     expect_code 0 "$status" "Pi late $kind close must remain supervised after fallback"
     [ -z "$out" ] || fail "Pi late-$kind test printed output: $out"
   done
@@ -2691,7 +3213,7 @@ count=$(wc -l < "$FM_ARM_LOG" | tr -d '[:space:]')
 if [ "$count" -eq 1 ]; then exit 0; fi
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
@@ -2714,7 +3236,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-empty", {}, undefined, undefined, {});
-for (let i = 0; i < 250; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   const rows = existsSync(process.env.FM_ARM_LOG)
     ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
     : [];
@@ -2769,7 +3291,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-established-empty", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 const rows = existsSync(process.env.FM_ARM_LOG)
@@ -2797,7 +3319,7 @@ test_pi_actionable_close_rechecks_session_lock() {
   cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
-while [ ! -e "$FM_RELEASE_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_RELEASE_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 printf 'signal: lock handoff\n'
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
@@ -2827,7 +3349,7 @@ const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { s
 try {
   writeFileSync(lock, `${other.pid}\n`);
   writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
-  for (let i = 0; i < 250 && !prompt.includes("no longer owns the lock"); i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt.includes("no longer owns the lock") && performance.now() < end;) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   const rows = readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n");
@@ -2894,6 +3416,13 @@ if (existsSync(lock)) unlinkSync(lock);
 assertMissingLock(await callArm(), "absent lock");
 writeFileSync(lock, "999999\n");
 assertMissingLock(await callArm(), "dead lock holder");
+for (const value of ["unknown\n", "1\n", "2\n3\n"]) {
+  writeFileSync(lock, value);
+  const unknown = await callArm();
+  if (unknown.details?.ok !== false || !unknown.details.message.includes("read-only")) {
+    throw new Error(`unknown ownership unexpectedly armed: ${JSON.stringify(unknown.details)}`);
+  }
+}
 
 const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
 try {
@@ -2913,7 +3442,7 @@ const owned = await callArm();
 if (owned.details?.ok !== true || !owned.details.message.includes("started Pi extension arm child")) {
   throw new Error(`owned lock did not arm: ${JSON.stringify(owned.details)}`);
 }
-for (let i = 0; i < 250 && !existsSync(process.env.FM_ARM_LOG); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!existsSync(process.env.FM_ARM_LOG)) throw new Error("owned lock did not run the watcher arm");
@@ -2923,6 +3452,190 @@ EOF
   expect_code 0 "$status" "Pi watcher arm must distinguish owned, live-other, and missing or dead session locks"
   [ -z "$out" ] || fail "Pi lock-ownership arm test printed output: $out"
   pass "Pi watcher arm distinguishes all session lock ownership states"
+}
+
+# On Windows the session lock may hold a tagged win:<pid> (bin/fm-session-lock-lib.sh),
+# and native Node sees that Windows pid directly, so the arm reads a tagged holder
+# by its digits. A malformed tag, and any tag off Windows, stays no identity. The
+# platform is set per call so every host exercises both sides.
+test_pi_arm_reads_a_windows_tagged_session_lock() {
+  local repo home plugin log out status
+  repo="$TMP_ROOT/pi-tagged-lock-root"
+  home="$TMP_ROOT/pi-tagged-lock-home"
+  log="$TMP_ROOT/pi-tagged-lock.log"
+  mkdir -p "$repo/bin" "$home/state" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'arm\n' >> "${FM_ARM_LOG:?}"
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" node --input-type=module 2>&1 <<'EOF'
+import { existsSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+
+let tool = null;
+const pi = {
+  on() {},
+  registerCommand() {},
+  registerTool(candidate) {
+    if (candidate.name === "fm_watch_arm_pi") tool = candidate;
+  },
+  sendUserMessage: async () => {},
+};
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+if (!tool) throw new Error("Pi watch tool was not registered");
+
+const lock = `${process.env.FM_HOME}/state/.lock`;
+const platform = Object.getOwnPropertyDescriptor(process, "platform");
+async function armOn(name, value) {
+  writeFileSync(lock, `${value}\n`);
+  Object.defineProperty(process, "platform", { ...platform, value: name });
+  try {
+    return await tool.execute("tool-call-tagged-lock", {}, undefined, undefined, {});
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+}
+const otherHolder = "watcher: read-only - session lock is held by another firstmate session";
+const expectRefused = (result, label, message) => {
+  if (result.details?.ok !== false) throw new Error(`${label} unexpectedly armed: ${JSON.stringify(result.details)}`);
+  if (!result.details.message.includes(message)) throw new Error(`${label} gave the wrong refusal: ${result.details.message}`);
+};
+
+const dead = spawnSync(process.execPath, ["-e", "0"], { stdio: "ignore" }).pid;
+expectRefused(await armOn("win32", `win:${dead}`), "a dead tagged holder", "no live session holds the lock");
+const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+try {
+  expectRefused(await armOn("win32", `win:${other.pid}`), "a live other tagged holder", otherHolder);
+} finally {
+  other.kill("SIGTERM");
+}
+for (const value of ["win:", `win:${process.pid}x`, `WIN:${process.pid}`, "win:1"]) {
+  expectRefused(await armOn("win32", value), `the malformed tagged lock ${value}`, otherHolder);
+}
+expectRefused(await armOn("linux", `win:${process.pid}`), "a tagged lock off Windows", otherHolder);
+if (existsSync(process.env.FM_ARM_LOG)) throw new Error("watcher arm ran without owning the tagged lock");
+
+const owned = await armOn("win32", `win:${process.pid}`);
+if (owned.details?.ok !== true || !owned.details.message.includes("started Pi extension arm child")) {
+  throw new Error(`an owned tagged lock did not arm: ${JSON.stringify(owned.details)}`);
+}
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+if (!existsSync(process.env.FM_ARM_LOG)) throw new Error("an owned tagged lock did not run the watcher arm");
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "Pi watcher arm must read a Windows-tagged session lock only on Windows"
+  [ -z "$out" ] || fail "Pi tagged-lock arm test printed output: $out"
+  pass "Pi watcher arm reads a Windows-tagged session lock only on Windows"
+}
+
+# A Pi command started from inside the live session, such as the `pi --help`
+# capability probe, auto-loads this extension too and passes the ancestor walk
+# in lockOwnership. Its pid dies at once, so the marker must stay on the live
+# session above it, generation line included, while a dead or foreign marker pid
+# is still replaced.
+test_pi_extension_keeps_marker_of_live_ancestor_session() {
+  local repo home plugin marker_case out status
+  repo="$TMP_ROOT/pi-marker-guard-root"
+  home="$TMP_ROOT/pi-marker-guard-home"
+  mkdir -p "$repo/bin" "$home/state" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
+  for marker_case in nested dead foreign fresh; do
+    rm -f "$home/state/.pi-watch-extension-loaded"
+    out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" MARKER_CASE="$marker_case" node --input-type=module 2>&1 <<'EOF'
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const marker = `${process.env.FM_HOME}/state/.pi-watch-extension-loaded`;
+const version = `sha256:${createHash("sha256").update(readFileSync(process.env.PLUGIN)).digest("hex")}`;
+// The lock names the parent of this process: a live strict ancestor, exactly where
+// the real session sits above a nested `pi --help`.
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.ppid}\n`);
+
+const pi = {
+  on() {},
+  registerCommand() {},
+  registerTool() {},
+  sendUserMessage: async () => {},
+};
+async function load() {
+  const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+  mod.default(pi);
+}
+function expectBoundToThisProcess(label) {
+  const lines = readFileSync(marker, "utf8").split("\n");
+  if (
+    lines.length !== 4 || lines[3] !== "" ||
+    lines[0] !== version ||
+    lines[1] !== String(process.pid) ||
+    !/^generation=[1-9][0-9]* phase=active$/.test(lines[2])
+  ) {
+    throw new Error(`${label}: marker was not bound to this process: ${JSON.stringify(lines.join("\n"))}`);
+  }
+}
+function pidAlive(pid) {
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+switch (process.env.MARKER_CASE) {
+  case "nested": {
+    const before = `${version}\n${process.ppid}\ngeneration=7 phase=active\n`;
+    writeFileSync(marker, before);
+    await load();
+    const after = readFileSync(marker, "utf8");
+    if (after !== before) throw new Error(`nested load replaced the marker of the live session: ${JSON.stringify(after)}`);
+    break;
+  }
+  case "dead": {
+    const dead = spawnSync(process.execPath, ["-e", "0"], { stdio: "ignore" }).pid;
+    if (!dead || pidAlive(dead)) throw new Error(`could not produce a dead pid (got ${dead})`);
+    writeFileSync(marker, `${version}\n${dead}\ngeneration=7 phase=active\n`);
+    await load();
+    expectBoundToThisProcess("marker on a dead pid");
+    break;
+  }
+  case "foreign": {
+    const foreign = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      writeFileSync(marker, `${version}\n${foreign.pid}\ngeneration=7 phase=active\n`);
+      await load();
+      expectBoundToThisProcess("marker on a live non-ancestor pid");
+    } finally {
+      foreign.kill("SIGTERM");
+    }
+    break;
+  }
+  case "fresh": {
+    if (existsSync(marker)) throw new Error("fresh case started with a marker present");
+    await load();
+    expectBoundToThisProcess("fresh load");
+    break;
+  }
+  default:
+    throw new Error(`unknown marker case: ${process.env.MARKER_CASE}`);
+}
+EOF
+)
+    status=$?
+    [ "$status" = 0 ] || fail "Pi watch marker guard failed for the '$marker_case' case (exit $status): $out"
+    [ -z "$out" ] || fail "Pi watch marker guard '$marker_case' case printed output: $out"
+  done
+  pass "Pi watch extension: a nested load keeps the live session's watch marker"
 }
 
 test_pi_session_transition_generation_owner() {
@@ -2960,7 +3673,7 @@ printf 'watcher: started pid=%s\n' "$$"
 printf '%s\n' "$$" > "${FM_CHILD_PID_FILE:?}"
 printf '%s\n' "$marker" > "${FM_CHILD_MARKER_FILE:?}"
 printf 'arm pid=%s marker=%s\n' "$$" "$marker" >> "${FM_ARM_LOG:?}"
-while :; do sleep 0.2; done
+while [ -e "$0" ]; do sleep 0.2; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_CHILD_PID_FILE="$child_pid_file" FM_CHILD_MARKER_FILE="$child_marker_file" FM_MARKER_ROOT="$marker_root" FM_ARM_LOG="$arm_log" FM_FAIL_ONCE="$fail_once" FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
@@ -3204,6 +3917,13 @@ trap cleanup EXIT
 trap 'exit 0' TERM INT
 printf 'arm pid=%s marker=%s\n' "$$" "$marker" >> "${FM_ARM_LOG:?}"
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=replacement-fixture\n' "$$"
+# Model --restart taking over the retained predecessor after successor commit.
+previous=$(sed -n '1p' "$FM_ARM_LOG.pid" 2>/dev/null || true)
+previous_marker=$(sed -n '2p' "$FM_ARM_LOG.pid" 2>/dev/null || true)
+printf '%s\n%s\n' "$$" "$marker" > "$FM_ARM_LOG.pid"
+if [ -n "$previous" ] && [ -f "$previous_marker" ]; then
+  kill -TERM "$previous" 2>/dev/null || true
+fi
 while :; do
   if [ -e "$FM_TRIGGER_FILE" ]; then
     outcome=$(cat "$FM_TRIGGER_FILE")
@@ -3312,10 +4032,13 @@ if (previous.prompts.length !== 0) {
 }
 await waitFor(() => liveArms().length === 1 && armRows().length >= 2, "old-session successor");
 writeFileSync(process.env.FM_TRIGGER_FILE, "replacement-successor actionable outcome\n");
-await waitFor(() => liveArms().length === 0, "mid-delivery successor actionable close");
+await waitFor(() => liveArms().length === 1 && armRows().length === 3, "mid-delivery successor restored before replacement");
+const handoffArm = liveArms()[0];
 
 await previous.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "new" }, {});
-await waitFor(() => liveArms().length === 0, "retired old-session successor");
+if (!existsSync(handoffArm.marker) || !pidAlive(handoffArm.pid)) {
+  throw new Error("replacement shutdown retired the restored predecessor before the new owner committed");
+}
 
 const replacement = makePi(false);
 const replacementMod = await import(`${pathToFileURL(process.env.PLUGIN).href}?replacement=durable-handoff`);
@@ -3326,7 +4049,7 @@ const replacementStart = replacement.handlers.get("session_start")?.({
   previousSessionFile: "/tmp/previous.jsonl",
 }, {});
 await new Promise((resolve) => setTimeout(resolve, 50));
-await waitFor(() => liveArms().length === 1 && armRows().length >= 3, "replacement arm before old delivery settlement");
+await waitFor(() => liveArms().length === 1 && armRows().length === 4 && !existsSync(handoffArm.marker), "replacement arm before old delivery settlement");
 if (replacement.prompts.some((message) => message.includes("signal: replacement-race actionable outcome"))) {
   throw new Error(`replacement raced the accepted old-session delivery: ${replacement.prompts.join(" | ")}`);
 }
@@ -3368,7 +4091,7 @@ process.exit(0);
 EOF
 )
   status=$?
-  expect_code 0 "$status" "Pi session replacement must auto-arm and carry an in-flight actionable close"
+  expect_code 0 "$status" "Pi session replacement must auto-arm and carry an in-flight actionable close: $out"
   [ -z "$out" ] || fail "Pi session-replacement handoff test printed output: $out"
   pass "Pi session replacement auto-arms and carries its in-flight actionable close"
 }
@@ -3420,7 +4143,7 @@ function makePi() {
 }
 
 async function waitFor(pred, label) {
-  for (let i = 0; i < 500; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (pred()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -3451,6 +4174,10 @@ await waitFor(
 if (replacement.prompts.filter((message) => message.includes("signal: streaming queued actionable outcome")).length !== 1) {
   throw new Error(`replacement did not replay the unconsumed follow-up exactly once: ${replacement.prompts.join(" | ")}`);
 }
+replacement.handlers.get("before_agent_start")?.({
+  messageType: "custom",
+  message: { role: "custom", customType: "fixture", content: replacement.prompts[0], display: true },
+}, {});
 await replacement.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "new" }, {});
 
 const finalMod = await import(`${pathToFileURL(process.env.PLUGIN).href}?replacement=idle-followup`);
@@ -3470,8 +4197,15 @@ await waitFor(
 if (finalSession.prompts.filter((message) => message.includes("signal: streaming queued actionable outcome")).length !== 1) {
   throw new Error(`second replacement did not replay the idle queued follow-up exactly once: ${finalSession.prompts.join(" | ")}`);
 }
-finalSession.handlers.get("before_agent_start")?.({ prompt: finalSession.prompts[0] }, {});
+finalSession.handlers.get("before_agent_start")?.({ messageType: "user", prompt: finalSession.prompts[0] }, {});
 await new Promise((resolve) => setTimeout(resolve, 20));
+await finalSession.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "new" }, {});
+const consumedMod = await import(`${pathToFileURL(process.env.PLUGIN).href}?replacement=consumed-user`);
+const consumed = makePi();
+consumedMod.default(consumed.pi);
+await consumed.handlers.get("session_start")?.({ type: "session_start", reason: "new" }, {});
+if (consumed.prompts.length !== 0) throw new Error("a consumed user wake replayed after replacement");
+await consumed.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "exit" }, {});
 process.exit(0);
 EOF
 )
@@ -3504,7 +4238,7 @@ printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
 count=$(grep -c '^arm=' "$FM_ARM_LOG")
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=chain-%s\n' "$$" "$count"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_TRIGGER_FILE.$count" ]; do sleep 0.02; done
+while [ ! -e "$FM_TRIGGER_FILE.$count" ] && [ -e "$0" ]; do sleep 0.02; done
 printf 'signal: streaming chain wake %s\n' "$count"
 exit 0
 SH
@@ -3530,7 +4264,7 @@ const pi = {
     prompts.push(message);
     if (streaming) return;
     beforeAgentStarts += 1;
-    handlers.get("before_agent_start")?.({ prompt: message }, {});
+    handlers.get("before_agent_start")?.({ messageType: "user", prompt: message }, {});
   },
   events: { on() {}, emit() {} },
 };
@@ -3541,7 +4275,7 @@ const arms = () => existsSync(process.env.FM_ARM_LOG)
   ? readFileSync(process.env.FM_ARM_LOG, "utf8").split("\n").filter((row) => row.startsWith("arm=")).length
   : 0;
 async function waitFor(pred, label) {
-  for (let i = 0; i < 500; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (pred()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -3565,6 +4299,17 @@ if (wakes("signal: streaming chain wake 2") !== 1) throw new Error(`wrong second
 await waitFor(() => arms() === 3, "successor after the second streaming-time delivery");
 if (beforeAgentStarts !== 0) throw new Error(`streaming follow-ups raised before_agent_start ${beforeAgentStarts} times`);
 
+// Pi 1.2 emits an idle custom-message trigger without prompt. Its content
+// matching a queued user wake must not mark that wake consumed.
+await handlers.get("before_agent_start")?.({
+  type: "before_agent_start",
+  messageType: "custom",
+  message: {
+    role: "custom", customType: "fixture", content: prompts[1],
+    display: false, timestamp: Date.now(),
+  },
+  systemPrompt: "fixture", systemPromptOptions: {},
+}, {});
 // The run reaches the first queued follow-up; the second is still queued when
 // the captain replaces the session, so only the second rides the handoff.
 consumeQueued(prompts[0]);
@@ -3599,6 +4344,286 @@ EOF
 # while the pipeline is busy, so the ordinary retry path must be deferred to
 # the end of that delivery rather than skipped, or the live generation is left
 # with no watcher and no retry.
+# Issue 7032 restores per-close succession while keeping branch settlement
+# serialized. Real arm processes expose the ordering; Pi callbacks are mocked.
+test_pi_actionable_closes_restore_while_branch_delivery_is_held() {
+  local repo home plugin log trigger out status mode
+  mode=${1:-serial}
+  repo="$TMP_ROOT/pi-held-branch-$mode-root"
+  home="$TMP_ROOT/pi-held-branch-$mode-home"
+  log="$TMP_ROOT/pi-held-branch-$mode.log"
+  trigger="$TMP_ROOT/pi-held-branch-$mode.close"
+  mkdir -p "$repo/bin" "$home/state" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
+count=$(grep -c '^arm=' "$FM_ARM_LOG")
+live="$FM_CLOSE_PREFIX.live.$$"
+touch "$live"
+trap 'rm -f "$live"' EXIT
+trap 'exit 0' TERM INT
+previous=$(sed -n '1p' "$FM_ARM_LOG.pid" 2>/dev/null || true)
+previous_marker=$(sed -n '2p' "$FM_ARM_LOG.pid" 2>/dev/null || true)
+printf '%s\n%s\n' "$$" "$live" > "$FM_ARM_LOG.pid"
+if [ -n "$previous" ] && [ -f "$previous_marker" ]; then kill -TERM "$previous" 2>/dev/null || true; fi
+if [ "$FM_HELD_CLOSE_CASE" = replacement ] && [ "$count" -eq 3 ]; then
+  printf 'waiting=3\n' >> "$FM_ARM_LOG"
+  while :; do sleep 0.02; done
+fi
+printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+printf 'ready=%s\n' "$count" >> "$FM_ARM_LOG"
+while [ "$count" -ne 1 ] && [ ! -e "$FM_CLOSE_PREFIX.$count" ]; do sleep 0.02; done
+printf 'signal: held branch close %s\n' "$count"
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_CLOSE_PREFIX="$trigger" FM_HELD_CLOSE_CASE="$mode" node --input-type=module 2>&1 <<'EOF'
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const handlers = new Map();
+const offers = [];
+const releases = [];
+let tool;
+let activeDeliveries = 0;
+let maxDeliveries = 0;
+let firstSettled = false;
+const rows = () => existsSync(process.env.FM_ARM_LOG) ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n") : [];
+const arms = () => rows().filter((row) => row.startsWith("arm="));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function waitFor(predicate, label) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`timeout waiting for ${label}; arms=${arms().length} offers=${offers.length}`);
+}
+const pi = {
+  on(event, handler) { handlers.set(event, handler); },
+  registerCommand() {},
+  registerTool(candidate) { if (candidate.name === "fm_watch_arm_pi") tool = candidate; },
+  sendUserMessage: async () => { throw new Error("eligible branch wake unexpectedly fell back to main"); },
+  events: {
+    on() {},
+    emit(event, offer) {
+      if (event !== "fm-branch-supervision:dispatch") return;
+      offers.push(offer.message);
+      activeDeliveries += 1;
+      maxDeliveries = Math.max(maxDeliveries, activeDeliveries);
+      const index = offers.length;
+      const held = new Promise((resolve) => releases.push(resolve));
+      offer.accept(held.then(() => {
+        activeDeliveries -= 1;
+        if (index === 1) firstSettled = true;
+      }));
+    },
+  },
+};
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+writeFileSync(`${process.env.FM_HOME}/state/held.meta`, "project=/projects/held\nwindow=fm-held\n");
+writeFileSync(`${process.env.FM_HOME}/state/.wake-queue`, "1\t1\tsignal\theld.status\tsignal: held branch close 1\n");
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+const mode = process.env.FM_HELD_CLOSE_CASE;
+const expectedOffers = mode === "quit" ? 1 : mode === "replacement" ? 2 : 3;
+try {
+  await tool.execute("held-initial", {}, undefined, undefined, {});
+  await waitFor(() => offers.length === 1 && rows().includes("ready=2"), "delivery A behind ready B");
+  writeFileSync(`${process.env.FM_CLOSE_PREFIX}.2`, "close\n");
+  if (mode === "replacement") {
+    await waitFor(() => rows().includes("waiting=3"), "restoration held on C readiness");
+    const predecessor = Number(arms()[2].slice(4));
+    await handlers.get("session_shutdown")({ type: "session_shutdown", reason: "new" }, {});
+    if (!alive(predecessor)) throw new Error("replacement retired the predecessor before successor commit");
+    await handlers.get("session_start")({ type: "session_start", reason: "new" }, {});
+    await waitFor(() => !alive(predecessor), "replacement committed before retained C retirement");
+  } else {
+    await waitFor(() => rows().includes("ready=3"), "ready C while A remains held");
+    writeFileSync(`${process.env.FM_CLOSE_PREFIX}.3`, "close\n");
+  }
+  await waitFor(() => rows().includes("ready=4"), "further successor while A remains held");
+  if (firstSettled || offers.length !== 1 || maxDeliveries !== 1) {
+    throw new Error(`delivery escaped its hold/serialization: ${JSON.stringify({ firstSettled, offers, maxDeliveries })}`);
+  }
+  const redundant = await tool.execute("held-manual", {}, undefined, undefined, {});
+  if (!redundant.details.ok || !redundant.details.message.includes("unchanged") || arms().length !== 4) {
+    throw new Error("manual arm duplicated the held-delivery successor");
+  }
+  if (mode === "quit") await handlers.get("session_shutdown")({ type: "session_shutdown", reason: "quit" }, {});
+  for (let index = 0; index < expectedOffers; index += 1) {
+    await waitFor(() => offers.length === index + 1, `serialized delivery ${index + 1}`);
+    if (offers[index] !== `signal: held branch close ${index + 1}`) throw new Error(`lost/reordered close: ${offers}`);
+    releases[index]();
+  }
+  await waitFor(() => activeDeliveries === 0, "all admitted deliveries settled");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  if (offers.length !== expectedOffers || maxDeliveries !== 1 || arms().length !== 4) throw new Error("duplicate delivery or arm after settlement");
+} finally {
+  await handlers.get("session_shutdown")({ type: "session_shutdown", reason: "quit" }, {});
+  for (const release of releases) release();
+  await waitFor(() => arms().every((row) => !alive(Number(row.slice(4)))), "all owned arm PIDs stopped");
+}
+const afterQuit = await tool.execute("held-after-quit", {}, undefined, undefined, {});
+if (afterQuit.details.ok || arms().length !== 4 || offers.length !== expectedOffers) throw new Error("terminal callbacks rearmed or replayed");
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "Pi must restore every actionable close while branch delivery remains held: $out"
+  [ -z "$out" ] || fail "Pi held-branch test printed output: $out"
+  pass "Pi restores successors during held branch delivery with serialized settlement ($mode)"
+}
+
+# A close whose delivery waits behind an earlier held delivery must not be
+# confirmed against a successor that a later close already replaced. The
+# handoff is confirmed inside the continuity operation, while that successor is
+# still the live arm, and the delivery reads the cached outcome. Without that,
+# the queued close is confirmed against a dead watcher pid and the healthy
+# newer successor is reported to main as a restoration failure.
+test_pi_repeated_close_under_a_held_delivery_keeps_its_confirmed_handoff() {
+  local repo home plugin log trigger out status
+  repo="$TMP_ROOT/pi-repeated-close-root"
+  home="$TMP_ROOT/pi-repeated-close-home"
+  log="$TMP_ROOT/pi-repeated-close.log"
+  trigger="$TMP_ROOT/pi-repeated-close.close"
+  mkdir -p "$repo/bin" "$home/state" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  plugin="$repo/.pi/extensions/fm-primary-pi-watch.ts"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --handling-delivered ]; then
+  gen=${2:-} pid=${4:-}
+  # The real script checks the named watcher pid before the episode
+  # generation, so a successor that a later close already replaced is
+  # rejected rather than reported as superseded. A confirmation of a token
+  # whose generation no longer matches the current one is superseded.
+  if ! kill -0 "$pid" 2>/dev/null; then
+    printf 'rejected-dead generation=%s watcher=%s\n' "$gen" "$pid" >> "${FM_ARM_LOG:?}"
+    exit 1
+  fi
+  current=$(cat "${FM_ARM_LOG}.gen" 2>/dev/null || true)
+  if [ -n "$current" ] && [ "$current" != "$gen" ]; then
+    printf 'superseded generation=%s watcher=%s current=%s\n' "$gen" "$pid" "$current" >> "${FM_ARM_LOG:?}"
+    exit 3
+  fi
+  printf 'confirmed generation=%s watcher=%s\n' "$gen" "$pid" >> "${FM_ARM_LOG:?}"
+  exit 0
+fi
+printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
+count=$(grep -c '^arm=' "$FM_ARM_LOG")
+live="$FM_CLOSE_PREFIX.live.$$"
+touch "$live"
+trap 'rm -f "$live"' EXIT
+trap 'exit 0' TERM INT
+# Each arm carries its own recovery generation and records it as the current
+# one, so a confirmation of a token from an earlier arm is a generation
+# mismatch rather than an accidental match.
+printf 'gen-%s\n' "$count" > "${FM_ARM_LOG}.gen"
+printf 'watcher: started pid=%s (beacon fresh) recovery-generation=gen-%s\n' "$$" "$count"
+printf 'ready=%s\n' "$count" >> "$FM_ARM_LOG"
+while [ "$count" -ne 1 ] && [ ! -e "$FM_CLOSE_PREFIX.$count" ]; do sleep 0.02; done
+printf 'signal: repeated close %s\n' "$count"
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_CLOSE_PREFIX="$trigger" FM_WATCH_EXTENSION_LOG_KEEP_LINES=200 node --input-type=module 2>&1 <<'EOF'
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const handlers = new Map();
+const offers = [];
+const releases = [];
+const prompts = [];
+let tool;
+let activeDeliveries = 0;
+let maxDeliveries = 0;
+const rows = () => existsSync(process.env.FM_ARM_LOG) ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n") : [];
+const arms = () => rows().filter((row) => row.startsWith("arm="));
+const confirmations = () => rows().filter((row) => row.startsWith("confirmed generation="));
+const rejections = () => rows().filter((row) => row.startsWith("rejected-dead"));
+const supersessions = () => rows().filter((row) => row.startsWith("superseded generation="));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function waitFor(predicate, label) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`timeout waiting for ${label}; rows=${rows().join(" | ")}; extlog=${existsSync(`${process.env.FM_HOME}/state/.watch-extension.log`) ? readFileSync(`${process.env.FM_HOME}/state/.watch-extension.log`, "utf8").replace(/\n/g, " | ") : "none"}`);
+}
+const pi = {
+  on(event, handler) { handlers.set(event, handler); },
+  registerCommand() {},
+  registerTool(candidate) { if (candidate.name === "fm_watch_arm_pi") tool = candidate; },
+  sendUserMessage: async (message) => { prompts.push(message); },
+  events: {
+    on() {},
+    emit(event, offer) {
+      if (event !== "fm-branch-supervision:dispatch") return;
+      offers.push(offer.message);
+      activeDeliveries += 1;
+      maxDeliveries = Math.max(maxDeliveries, activeDeliveries);
+      const index = offers.length;
+      const held = new Promise((resolve) => releases.push(resolve));
+      offer.accept(held.then(() => { activeDeliveries -= 1; }));
+    },
+  },
+};
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+writeFileSync(`${process.env.FM_HOME}/state/held.meta`, "project=/projects/held\nwindow=fm-held\n");
+writeFileSync(`${process.env.FM_HOME}/state/.wake-queue`, "1\t1\tsignal\theld.status\tsignal: repeated close 1\n");
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default(pi);
+try {
+  await tool.execute("repeated-initial", {}, undefined, undefined, {});
+  await waitFor(() => offers.length === 1 && confirmations().length === 1, "first handoff confirmed");
+  // The successor closes while the first delivery is still held, and so does
+  // its own successor: each queued close replaces the arm the previous one
+  // confirmed.
+  writeFileSync(`${process.env.FM_CLOSE_PREFIX}.2`, "close\n");
+  await waitFor(() => arms().length === 3 && confirmations().length === 2, "second handoff confirmed");
+  writeFileSync(`${process.env.FM_CLOSE_PREFIX}.3`, "close\n");
+  await waitFor(() => arms().length === 4 && confirmations().length === 3, "third handoff confirmed");
+  // Let the held first delivery settle: the queued closes deliver in order,
+  // and each of them releases the next one.
+  for (let index = 0; index < 3; index += 1) {
+    await waitFor(() => offers.length === index + 1, `serialized delivery ${index + 1}`);
+    releases[index]();
+  }
+  await waitFor(() => offers.length === 3, "every queued close delivered");
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  if (prompts.length !== 0) {
+    throw new Error(`a queued close reached main instead of the branch: ${prompts.join(" | ")}`);
+  }
+  if (maxDeliveries !== 1) throw new Error(`delivery escaped its serialization: ${maxDeliveries}`);
+  if (rejections().length !== 0) {
+    throw new Error(`a live handoff was rejected: ${rows().join(" | ")}`);
+  }
+  if (supersessions().length !== 0) {
+    throw new Error(`a live handoff was reported as superseded: ${rows().join(" | ")}`);
+  }
+  const generations = confirmations().map((row) => row.split(" ")[1]);
+  if (generations.join(",") !== "generation=gen-2,generation=gen-3,generation=gen-4") {
+    throw new Error(`each close was confirmed against its own successor: ${generations.join(" | ")}`);
+  }
+  const order = offers.map((message) => message.trim());
+  const expected = ["signal: repeated close 1", "signal: repeated close 2", "signal: repeated close 3"];
+  if (order.join("|") !== expected.join("|")) {
+    throw new Error(`queued closes lost or changed their order: ${order.join(" | ")}`);
+  }
+} finally {
+  await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, {});
+  for (const release of releases) release();
+  await waitFor(() => arms().every((row) => !alive(Number(row.slice(4)))), "all owned arm PIDs stopped");
+}
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "Pi must confirm a queued close's handoff while its own successor is still live: $out"
+  [ -z "$out" ] || fail "Pi repeated-close test printed output: $out"
+  pass "Pi confirms a queued close's handoff inside the continuity operation"
+}
+
+# The former after-delivery expectation conflicts with the approved restore
+# contract: a verified failure keeps its bounded retry during held delivery.
 test_pi_successor_failure_during_delivery_is_retried_after_delivery() {
   local repo home plugin log stop out status
   repo="$TMP_ROOT/pi-successor-dies-mid-delivery-root"
@@ -3623,7 +4648,7 @@ if [ "$count" -eq 2 ]; then
   exit 3
 fi
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node --input-type=module 2>&1 <<'EOF'
@@ -3659,7 +4684,7 @@ const arms = () => existsSync(process.env.FM_ARM_LOG)
   ? readFileSync(process.env.FM_ARM_LOG, "utf8").split("\n").filter((row) => row.startsWith("arm=")).length
   : 0;
 async function waitFor(pred, label) {
-  for (let i = 0; i < 500; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (pred()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -3716,7 +4741,7 @@ late_close() {
 }
 trap late_close TERM INT
 printf 'watcher: started pid=%s\n' "$$"
-while :; do sleep 0.02; done
+while [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_COUNT="$count" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 node --input-type=module 2>&1 <<'EOF'
@@ -3744,7 +4769,7 @@ function makePi() {
 }
 
 async function waitFor(pred, label) {
-  for (let i = 0; i < 500; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (pred()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -3824,7 +4849,7 @@ late_close() {
 }
 trap late_close TERM INT
 printf 'watcher: started pid=%s\n' "$$"
-while :; do sleep 0.02; done
+while [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_COUNT="$count" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=10 node --input-type=module 2>&1 <<'EOF'
@@ -3851,7 +4876,7 @@ function makePi() {
 }
 
 async function waitFor(pred, label) {
-  for (let i = 0; i < 500; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (pred()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -3934,7 +4959,7 @@ trap cleanup EXIT
 trap 'exit 0' TERM INT
 printf '%s\n' "$$" > "$FM_CHILD_MARKER"
 printf 'watcher: started pid=%s\n' "$$"
-while :; do sleep 0.02; done
+while [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_COUNT="$count" FM_CHILD_MARKER="$marker" node --input-type=module 2>&1 <<'EOF'
@@ -3961,7 +4986,7 @@ const pi = {
 };
 
 async function waitFor(pred, label) {
-  for (let i = 0; i < 500; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (pred()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -3991,7 +5016,7 @@ if (!prompts[1].includes("signal: persistence failure actionable outcome")) {
 if (!prompts[1].includes("could not persist a replacement-session actionable wake")) {
   throw new Error(`replacement did not surface the persistence failure: ${prompts[1]}`);
 }
-handlers.get("before_agent_start")?.({ prompt: prompts[1] }, {});
+handlers.get("before_agent_start")?.({ messageType: "user", prompt: prompts[1] }, {});
 process.exit(0);
 EOF
 )
@@ -4044,6 +5069,59 @@ EOF
   pass "Pi process-exit cleanup listener remains singular across session replacement"
 }
 
+# A case that fails before writing its stop file leaves its arm stub's poller
+# behind, reparented away from the case. The stub here is the unguarded shape of
+# the pollers that once outlived this suite: only the process-group reap that
+# teardown runs can stop it, and once reaped nothing from its root survives.
+test_pi_failed_case_poller_is_reaped_as_a_group() {
+  local repo stop pid_file out status poller i
+  repo="$TMP_ROOT/pi-failed-case-root"
+  stop="$TMP_ROOT/pi-failed-case.stop"
+  pid_file="$TMP_ROOT/pi-failed-case.poller"
+  mkdir -p "$repo/bin"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+(while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.05; done) &
+printf '%s\n' "$!" > "$FM_POLLER_PID_FILE"
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(FM_ARM="$repo/bin/fm-watch-arm.sh" FM_STOP_FILE="$stop" FM_POLLER_PID_FILE="$pid_file" node --input-type=module 2>&1 <<'EOF'
+import { spawnSync } from "node:child_process";
+spawnSync("bash", [process.env.FM_ARM], { stdio: "ignore" });
+throw new Error("injected case failure before the stop file");
+EOF
+)
+  status=$?
+  [ "$status" -ne 0 ] || fail "the injected case failure did not fail: $out"
+  poller=$(cat "$pid_file" 2>/dev/null || true)
+  if [ -z "$poller" ] || ! kill -0 "$poller" 2>/dev/null; then
+    fail "the failed case left no live poller, so the reap below would prove nothing"
+  fi
+  pi_reap_process_groups
+  i=0
+  while [ "$i" -lt 20 ] && kill -0 "$poller" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "$poller" 2>/dev/null; then
+    kill -KILL "$poller" 2>/dev/null || true
+    fail "the process-group reap left the failed case's poller pid $poller running"
+  fi
+  out=$(ps -eo ppid=,args= 2>/dev/null | awk -v root="$repo/" '$1 == 1 && index($0, root)')
+  [ -z "$out" ] || fail "orphans from the failed case survived the reap: $out"
+  pass "Pi teardown reaps a failed case's orphaned poller as a process group"
+}
+
+# Run last: after the teardown reap, nothing this suite started may be left
+# running under init from its temporary root.
+test_pi_suite_leaves_no_orphaned_processes() {
+  local out
+  pi_reap_process_groups
+  out=$(ps -eo ppid=,args= 2>/dev/null | awk -v root="$TMP_ROOT/" '$1 == 1 && index($0, root)')
+  [ -z "$out" ] || fail "processes from this suite's temporary root outlived the teardown reap: $out"
+  pass "Pi suite leaves no orphaned process from its temporary root"
+}
+
 test_pi_process_exit_cleanup_stops_arm_child() {
   local repo home plugin cleanup_log pid_file out status pid i
   repo="$TMP_ROOT/pi-process-exit-root"
@@ -4057,7 +5135,7 @@ test_pi_process_exit_cleanup_stops_arm_child() {
 #!/usr/bin/env bash
 trap 'printf "%s\n" "$$" >> "$FM_CLEANUP_LOG"; exit 0' TERM
 printf '%s\n' "$$" > "$FM_CHILD_PID_FILE"
-while :; do sleep 1; done
+while [ -e "$0" ]; do sleep 1; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_CLEANUP_LOG="$cleanup_log" FM_CHILD_PID_FILE="$pid_file" node --input-type=module 2>&1 <<'EOF'
@@ -4080,7 +5158,7 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 mod.default(pi);
 await tool.execute("tool-call-exit", {}, undefined, undefined, {});
-for (let i = 0; i < 250 && !existsSync(process.env.FM_CHILD_PID_FILE); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_CHILD_PID_FILE) && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!existsSync(process.env.FM_CHILD_PID_FILE)) throw new Error("arm child did not start");
@@ -4088,7 +5166,7 @@ const firstChild = readFileSync(process.env.FM_CHILD_PID_FILE, "utf8").trim();
 await handlers.get("session_shutdown")?.({ type: "session_shutdown" }, {});
 await handlers.get("session_start")?.({ type: "session_start" }, {});
 await tool.execute("tool-call-replacement", {}, undefined, undefined, {});
-for (let i = 0; i < 250; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   const currentChild = readFileSync(process.env.FM_CHILD_PID_FILE, "utf8").trim();
   if (currentChild !== firstChild) break;
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -4125,6 +5203,7 @@ test_opencode_plugin_package_boundary_is_explicit_esm() {
   cp "$ROOT/.opencode/plugins/package.json" "$fixture/plugins/package.json"
   cp "$ROOT/.opencode/plugins/fm-primary-watch-arm.js" "$plugin"
   cp "$ROOT/.opencode/plugins/lib/fm-operational-input.js" "$fixture/plugins/lib/fm-operational-input.js"
+  cp "$ROOT/.opencode/plugins/lib/fm-opencode2.js" "$fixture/plugins/lib/fm-opencode2.js"
   out=$(PLUGIN="$plugin" node --input-type=module 2>&1 <<'EOF'
 import { pathToFileURL } from "node:url";
 await import(pathToFileURL(process.env.PLUGIN).href);
@@ -4166,7 +5245,7 @@ const hooks = await mod.FmPrimaryWatchArm({
 });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 250 && !existsSync(process.env.FM_ARM_LOG); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!existsSync(process.env.FM_ARM_LOG)) {
@@ -4185,6 +5264,193 @@ EOF
   expect_code 0 "$status" "OpenCode watch plugin must use FM_HOME state outside the repo root"
   [ -z "$out" ] || fail "OpenCode effective-state test printed output: $out"
   pass "OpenCode watcher plugin uses the effective FM_HOME state"
+}
+
+test_opencode2_watch_plugin_arms_on_interrupted_turn_but_not_shutdown() {
+  local plugin repo home log out status
+  plugin="$ROOT/.opencode/plugins/fm-primary-watch-arm.js"
+  repo="$TMP_ROOT/opencode2-terminal-root"
+  home="$TMP_ROOT/opencode2-terminal-home"
+  log="$TMP_ROOT/opencode2-terminal.log"
+  mkdir -p "$repo/bin" "$home/state" "$home/config"
+  git init -q "$repo"
+  : > "$repo/AGENTS.md"
+  cp "$ROOT/bin/fm-supervision-lib.sh" "$repo/bin/fm-supervision-lib.sh"
+  : > "$home/state/task.meta"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'armed\n' >> "${FM_ARM_LOG:?}"
+printf 'watcher: healthy pid=1 (beacon 0s)\n'
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  # The OpenCode 2.0.x plugin context carries the project only as
+  # ctx.location.project.directory, so this fixture deliberately omits every
+  # other directory field.
+  out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" node 2>&1 <<'EOF'
+import { existsSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const queue = [];
+let wake = null;
+const push = (event) => { queue.push(event); if (wake) { wake(); wake = null; } };
+async function* stream() {
+  for (;;) {
+    while (queue.length) yield queue.shift();
+    await new Promise((resolve) => { wake = resolve; });
+  }
+}
+const ctx = {
+  location: { project: { directory: process.env.WORKTREE } },
+  event: { subscribe: () => stream() },
+  session: { prompt: async () => {} },
+};
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default.setup(ctx);
+push({ type: "session.execution.interrupted", data: { sessionID: "ses-shutdown", reason: "shutdown" } });
+await sleep(1000);
+if (existsSync(process.env.FM_ARM_LOG)) {
+  console.error("a shutdown terminal event armed the watcher");
+  process.exit(1);
+}
+push({ type: "session.execution.interrupted", data: { sessionID: "ses-root" } });
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) await sleep(20);
+if (!existsSync(process.env.FM_ARM_LOG)) {
+  console.error("an interrupted turn did not arm the watcher");
+  process.exit(1);
+}
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "OpenCode 2 watch plugin must arm on an interrupted turn and ignore shutdown: $out"
+  [ -z "$out" ] || fail "OpenCode 2 terminal-event test printed output: $out"
+  pass "OpenCode 2 watch plugin arms on an interrupted turn from the project location and ignores shutdown"
+}
+
+test_opencode2_sessionstart_nudge_prompts_with_flat_session_shape() {
+  local plugin repo home out status
+  plugin="$ROOT/.opencode/plugins/fm-primary-sessionstart-nudge.js"
+  repo="$TMP_ROOT/opencode2-nudge-root"
+  home="$TMP_ROOT/opencode2-nudge-home"
+  mkdir -p "$repo/bin" "$home/state"
+  git init -q "$repo"
+  cat > "$repo/bin/fm-sessionstart-nudge.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'NUDGE_TEXT\n'
+SH
+  chmod +x "$repo/bin/fm-sessionstart-nudge.sh"
+  out=$(PLUGIN="$plugin" WORKTREE="$repo" node 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+
+const calls = [];
+async function* stream() {
+  yield { type: "session.created", data: { sessionID: "ses-1" } };
+  await new Promise(() => {});
+}
+const ctx = {
+  location: { project: { directory: process.env.WORKTREE } },
+  event: { subscribe: () => stream() },
+  session: { prompt: async (arg) => { calls.push(arg); } },
+};
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default.setup(ctx);
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); calls.length === 0 && performance.now() < end;) await new Promise((r) => setTimeout(r, 20));
+const first = calls[0];
+if (!first || first.sessionID !== "ses-1" || first.text !== "NUDGE_TEXT") {
+  console.error(JSON.stringify(calls));
+  process.exit(1);
+}
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "OpenCode 2 session-start nudge must prompt with { sessionID, text }: $out"
+  pass "OpenCode 2 session-start nudge resolves the project location and prompts with the flat session shape"
+}
+
+test_opencode2_seatbelts_block_only_the_shell_tool() {
+  local repo out status plugin owner
+  repo="$TMP_ROOT/opencode2-seatbelt-root"
+  mkdir -p "$repo/bin"
+  git init -q "$repo"
+  for owner in fm-cd-pretool-check.sh fm-arm-pretool-check.sh; do
+    cat > "$repo/bin/$owner" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = --command ] || exit 0
+case "${2:-}" in
+  *DENY_ME*) printf 'seatbelt denied\n' >&2; exit 2 ;;
+esac
+exit 0
+SH
+    chmod +x "$repo/bin/$owner"
+  done
+  for plugin in fm-primary-cd-check.js fm-primary-pretool-check.js; do
+    out=$(PLUGIN="$ROOT/.opencode/plugins/$plugin" WORKTREE="$repo" node 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+
+let hook = null;
+const ctx = {
+  location: { project: { directory: process.env.WORKTREE } },
+  tool: { hook: (name, fn) => { if (name === "execute.before") hook = fn; } },
+};
+const mod = await import(pathToFileURL(process.env.PLUGIN).href);
+mod.default.setup(ctx);
+const call = (tool, command) => hook({ tool, sessionID: "ses-1", id: "call-1", input: { command } });
+let blocked = false;
+try {
+  await call("shell", "echo DENY_ME");
+} catch (error) {
+  blocked = String(error.message).includes("seatbelt denied");
+}
+if (!blocked) {
+  console.error("the shell tool was not blocked");
+  process.exit(1);
+}
+await call("shell", "echo allowed");
+await call("mcp_runner", "echo DENY_ME");
+await call("read", "echo DENY_ME");
+process.exit(0);
+EOF
+)
+    status=$?
+    expect_code 0 "$status" "OpenCode 2 $plugin must block the shell tool and never a non-shell tool carrying a command: $out"
+  done
+  pass "OpenCode 2 seatbelts block only the shell tool, never a non-shell or MCP tool carrying a command"
+}
+
+test_opencode2_prompt_session_never_resends_after_a_failed_attempt() {
+  local out status
+  out=$(LIB="$ROOT/.opencode/plugins/lib/fm-opencode2.js" node 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+
+const { promptSession } = await import(pathToFileURL(process.env.LIB).href);
+const calls = [];
+const ctx = { session: { prompt: async (arg) => { calls.push(["prompt", arg]); throw new Error("timeout after delivery"); } } };
+const client = { session: { promptAsync: async (arg) => { calls.push(["promptAsync", arg]); } } };
+let threw = false;
+try {
+  await promptSession(ctx, client, "ses-1", "wake");
+} catch {
+  threw = true;
+}
+if (!threw || calls.length !== 1 || calls[0][1].sessionID !== "ses-1" || calls[0][1].text !== "wake") {
+  console.error(JSON.stringify(calls));
+  process.exit(1);
+}
+calls.length = 0;
+await promptSession(null, client, "ses-2", "wake");
+if (calls.length !== 1 || calls[0][1].path.id !== "ses-2" || calls[0][1].body.parts[0].text !== "wake") {
+  console.error(JSON.stringify(calls));
+  process.exit(1);
+}
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "OpenCode promptSession must send once and never retry another shape: $out"
+  pass "OpenCode promptSession sends one prompt shape and never resends after a failed attempt"
 }
 
 test_opencode_primary_watch_plugin_sources_effective_config() {
@@ -4216,7 +5482,7 @@ const hooks = await mod.FmPrimaryWatchArm({
 });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 250 && !existsSync(process.env.FM_ARM_LOG); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!existsSync(process.env.FM_ARM_LOG)) {
@@ -4283,7 +5549,7 @@ if (existsSync(process.env.FM_ARM_LOG)) {
 }
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event(event);
-for (let i = 0; i < 250 && !existsSync(process.env.FM_ARM_LOG); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!existsSync(process.env.FM_ARM_LOG)) {
@@ -4372,7 +5638,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" node 2>&1 <<'EOF'
@@ -4405,7 +5671,7 @@ const hooks = await mod.FmPrimaryWatchArm({
 const event = { event: { type: "session.idle", properties: { sessionID: "session-test" } } };
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event(event);
-for (let i = 0; i < 250; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   const rows = existsSync(process.env.FM_ARM_LOG)
     ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
     : [];
@@ -4488,7 +5754,7 @@ if [ "$count" -eq 1 ]; then
 fi
 printf 'watcher: started pid=%s (beacon fresh) recovery-generation=fixture-generation\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh" "$repo/bin/fm-supervision-host.sh"
   out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" RECORD_KIND="$kind" node 2>&1 <<'EOF'
@@ -4501,7 +5767,7 @@ const client = { session: { promptAsync: async (request) => { prompts.push(reque
 const hooks = await mod.FmPrimaryWatchArm({ client, directory: process.env.WORKTREE, worktree: process.env.WORKTREE });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 400 && prompts.length < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); prompts.length < 1 && performance.now() < end;) await new Promise((resolve) => setTimeout(resolve, 10));
 const rows = existsSync(process.env.FM_ARM_LOG) ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n") : [];
 writeFileSync(process.env.FM_STOP_FILE, "stop\n");
 if (rows.some((row) => row.startsWith("plain-arm="))) throw new Error(`an opted-in home ran the plain arm: ${rows.join(" | ")}`);
@@ -4558,12 +5824,12 @@ fi
 if [ "$count" -eq 2 ]; then
   printf 'signal: pre-ready successor wake\n'
   trap 'printf "retired\\n" > "${FM_PRE_READY_RETIRED_FILE:?}"; exit 0' TERM INT
-  while [ ! -e "$FM_PRE_READY_RELEASE_FILE" ]; do sleep 0.02; done
+  while [ ! -e "$FM_PRE_READY_RELEASE_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
   exit 0
 fi
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_PRE_READY_RELEASE_FILE="$release" FM_PRE_READY_RETIRED_FILE="$retired" FM_STOP_FILE="$stop" FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node 2>&1 <<'EOF'
@@ -4586,7 +5852,7 @@ const hooks = await mod.FmPrimaryWatchArm({
 });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 500; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   const rows = existsSync(process.env.FM_ARM_LOG)
     ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
     : [];
@@ -4599,7 +5865,7 @@ if (!prompts.some((message) => message.includes("original wake"))) throw new Err
 await new Promise((resolve) => setTimeout(resolve, 150));
 if (existsSync(process.env.FM_PRE_READY_RETIRED_FILE)) throw new Error("pre-ready actionable successor was retired before its close");
 writeFileSync(process.env.FM_PRE_READY_RELEASE_FILE, "release\n");
-for (let i = 0; i < 500; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   const successorRows = readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n");
   if (successorRows.length >= 3 && prompts.some((message) => message.includes("pre-ready successor wake"))) break;
   await new Promise((resolve) => setTimeout(resolve, 10));
@@ -4637,23 +5903,33 @@ if [ "$count" -eq 1 ]; then
   exit 0
 fi
 trap 'exit 0' TERM INT
-while :; do sleep 0.02; done
+while [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_OPENCODE_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node 2>&1 <<'EOF'
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+
+// Each restoration attempt spawns one arm, so counting those spawns gives the
+// exact attempt count even when a starved login shell never reaches its row.
+const originalSpawn = childProcess.spawn;
+let armSpawns = 0;
+childProcess.spawn = function(command, args, ...rest) {
+  if (command === "bash" && Array.isArray(args) && String(args.at(-1)).endsWith(" --restart")) armSpawns += 1;
+  return originalSpawn.call(this, command, args, ...rest);
+};
+syncBuiltinESMExports();
 
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 let prompt = "";
-let rowsAtPrompt = 0;
+let spawnsAtPrompt = 0;
 const client = {
   session: {
     promptAsync: async (request) => {
       prompt += request.body.parts[0].text;
-      rowsAtPrompt = existsSync(process.env.FM_ARM_LOG)
-        ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n").length
-        : 0;
+      spawnsAtPrompt = armSpawns;
     },
   },
 };
@@ -4666,19 +5942,19 @@ writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
 // Three unready successors each cost the full readiness budget, so wait well
 // past their sum. The wait ends as soon as the wake lands.
-for (let i = 0; i < 1500 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
-const rows = existsSync(process.env.FM_ARM_LOG)
-  ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
-  : [];
-if (rows.length !== 4) throw new Error(`expected one successor plus two retries, got ${rows.length}: ${rows.join(" | ")}`);
-if (rowsAtPrompt !== 4) throw new Error(`wake arrived before restoration exhausted (${rowsAtPrompt} arm rows)`);
+// A silent successor is SIGTERMed when the readiness budget (counted from its
+// spawn) runs out, so a starved login shell can lose a successor before its
+// first statement appends an arm row. The typed failure text names the
+// configured retry limit, not the attempts that ran, so the spawn count is what
+// proves the initial arm plus one successor and two retries.
+if (spawnsAtPrompt !== 4) throw new Error(`expected one successor plus two retries before the wake, got ${spawnsAtPrompt} arm spawns`);
 if (!prompt.includes("signal: synthetic wake")) throw new Error(`original wake was lost: ${prompt}`);
 if (!prompt.includes("could not restore watcher continuity after 2 retries")) throw new Error(`missing typed restoration failure: ${prompt}`);
 await new Promise((resolve) => setTimeout(resolve, 100));
-const stableRows = readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n");
-if (stableRows.length !== 4) throw new Error(`single-flight recovery launched ${stableRows.length} arms`);
+if (armSpawns !== 4) throw new Error(`single-flight recovery launched ${armSpawns} arms`);
 EOF
 )
   status=$?
@@ -4692,8 +5968,6 @@ test_opencode_unretired_successor_falls_back_without_retry() {
   plugin="$ROOT/.opencode/plugins/fm-primary-watch-arm.js"
   repo="$TMP_ROOT/opencode-unretired-successor-root"
   home="$TMP_ROOT/opencode-unretired-successor-home"
-  log="$TMP_ROOT/opencode-unretired-successor.log"
-  release="$TMP_ROOT/opencode-unretired-successor.release"
   mkdir -p "$repo/bin" "$home/state" "$home/config"
   git init -q "$repo"
   : > "$repo/AGENTS.md"
@@ -4714,10 +5988,11 @@ if [ "$count" -eq 0 ]; then
 fi
 trap '' TERM INT
 printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
-while [ ! -e "$FM_RELEASE_FILE" ]; do sleep 0.1; done
+while [ ! -e "$FM_RELEASE_FILE" ] && [ -e "$0" ]; do sleep 0.1; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
-  out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_RELEASE_FILE="$release" FM_OPENCODE_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node 2>&1 <<'EOF'
+  opencode_unretired_successor_attempt() {
+    PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_RELEASE_FILE="$release" FM_OPENCODE_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node 2>&1 <<'EOF'
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -4741,9 +6016,15 @@ const hooks = await mod.FmPrimaryWatchArm({
 });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 500 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
+// A starved login shell can SIGTERM the silent successor before it starts
+// ignoring TERM, which is a different path from the one under test, and the
+// 20ms retirement message is printed for that lost successor too. The
+// arm row of the successor proves it ran, so without that row exit 75 asks the
+// shell to rerun the scenario.
+if (prompt && rowsAtPrompt < 2) process.exit(75);
 const rows = existsSync(process.env.FM_ARM_LOG)
   ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
   : [];
@@ -4754,8 +6035,8 @@ if (!prompt.includes("unready successor arm did not exit within 20ms")) throw ne
 writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
 await new Promise((resolve) => setTimeout(resolve, 80));
 EOF
-)
-  status=$?
+  }
+  pi_rerun_until_started "$TMP_ROOT/opencode-unretired-successor" opencode_unretired_successor_attempt
   expect_code 0 "$status" "OpenCode must fall back without overlapping an unretired successor"
   [ -z "$out" ] || fail "OpenCode unretired-successor test printed output: $out"
   pass "OpenCode unretired successor falls back without an overlapping retry"
@@ -4767,11 +6048,6 @@ test_opencode_late_unretired_close_resumes_supervision() {
     plugin="$ROOT/.opencode/plugins/fm-primary-watch-arm.js"
     repo="$TMP_ROOT/opencode-late-$kind-root"
     home="$TMP_ROOT/opencode-late-$kind-home"
-    log="$TMP_ROOT/opencode-late-$kind.log"
-    ready="$TMP_ROOT/opencode-late-$kind.ready"
-    retired="$TMP_ROOT/opencode-late-$kind.retired"
-    release="$TMP_ROOT/opencode-late-$kind.release"
-    stop="$TMP_ROOT/opencode-late-$kind.stop"
     mkdir -p "$repo/bin" "$home/state" "$home/config"
     git init -q "$repo"
     : > "$repo/AGENTS.md"
@@ -4789,18 +6065,41 @@ fi
 if [ "$count" -eq 2 ]; then
   trap 'printf "retired\\n" > "${FM_UNRETIRED_RETIRE_FILE:?}"' TERM INT
   printf 'ready\n' > "${FM_UNRETIRED_READY_FILE:?}"
-  while [ ! -e "$FM_RELEASE_FILE" ]; do sleep 0.02; done
+  while [ ! -e "$FM_RELEASE_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
   [ "$FM_LATE_KIND" = actionable ] && printf 'signal: late wake\n'
   exit 0
 fi
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
     chmod +x "$repo/bin/fm-watch-arm.sh"
+    for _attempt in 1 2 3 4 5; do
+      # A stub left from a rerun attempt can still be starting, so each
+      # attempt gets its own files.
+      log="$TMP_ROOT/opencode-late-$kind-$_attempt.log"
+      ready="$TMP_ROOT/opencode-late-$kind-$_attempt.ready"
+      retired="$TMP_ROOT/opencode-late-$kind-$_attempt.retired"
+      release="$TMP_ROOT/opencode-late-$kind-$_attempt.release"
+      stop="$TMP_ROOT/opencode-late-$kind-$_attempt.stop"
+      rm -f "$log" "$ready" "$retired" "$release" "$stop"
     out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_UNRETIRED_READY_FILE="$ready" FM_UNRETIRED_RETIRE_FILE="$retired" FM_RELEASE_FILE="$release" FM_STOP_FILE="$stop" FM_LATE_KIND="$kind" FM_OPENCODE_ARM_READY_TIMEOUT_MS="$ARM_READY_TIMEOUT_MS" FM_WATCH_ARM_RETIRE_TIMEOUT_MS=20 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node 2>&1 <<'EOF'
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+
+// Record each arm child so a successor that a starved login shell lost to the
+// readiness SIGTERM, before it could install its TERM trap, can be told apart
+// from the unretired path under test.
+const originalSpawn = childProcess.spawn;
+const armChildren = [];
+childProcess.spawn = function(command, args, ...rest) {
+  const child = originalSpawn.call(this, command, args, ...rest);
+  if (command === "bash" && Array.isArray(args) && String(args.at(-1)).endsWith(" --restart")) armChildren.push(child);
+  return child;
+};
+syncBuiltinESMExports();
 
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);
 const prompts = [];
@@ -4815,7 +6114,7 @@ const rows = () => existsSync(process.env.FM_ARM_LOG)
   ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
   : [];
 async function waitFor(predicate, message) {
-  for (let i = 0; i < 500; i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -4828,11 +6127,15 @@ const hooks = await mod.FmPrimaryWatchArm({
 });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
+await waitFor(() => prompts.length >= 1, "original fallback was not delivered");
+// The successor ignores TERM once its trap is in place, so a successor killed
+// by SIGTERM never wrote its ready file or reached the unretired path, and
+// exit 75 asks the shell to rerun the scenario.
 await waitFor(
-  () => existsSync(process.env.FM_UNRETIRED_READY_FILE),
+  () => existsSync(process.env.FM_UNRETIRED_READY_FILE) || armChildren[1]?.signalCode === "SIGTERM",
   "unretired successor did not enter its retirement wait",
 );
-await waitFor(() => prompts.length >= 1, "original fallback was not delivered");
+if (!existsSync(process.env.FM_UNRETIRED_READY_FILE)) process.exit(75);
 await waitFor(
   () => existsSync(process.env.FM_UNRETIRED_RETIRE_FILE),
   "unretired successor was not asked to retire before fallback",
@@ -4840,7 +6143,7 @@ await waitFor(
 if (rows().length !== 2) throw new Error(`unretired arm overlapped before fallback: ${rows().join(" | ")}`);
 if (!prompts[0]?.includes("original wake")) throw new Error(`missing original fallback: ${prompts.join(" | ")}`);
 writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
-for (let i = 0; i < 500; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   if (rows().length >= 3 && (process.env.FM_LATE_KIND !== "actionable" || prompts.some((message) => message.includes("late wake")))) break;
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
@@ -4855,6 +6158,8 @@ await new Promise((resolve) => setTimeout(resolve, 80));
 EOF
 )
     status=$?
+      [ "$status" -eq 75 ] || break
+    done
     expect_code 0 "$status" "OpenCode late $kind close must remain supervised after fallback"
     [ -z "$out" ] || fail "OpenCode late-$kind test printed output: $out"
   done
@@ -4880,7 +6185,7 @@ count=$(wc -l < "$FM_ARM_LOG" | tr -d '[:space:]')
 if [ "$count" -eq 1 ]; then exit 0; fi
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 trap 'exit 0' TERM INT
-while [ ! -e "$FM_STOP_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_STOP_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(PLUGIN="$plugin" WORKTREE="$repo" FM_HOME="$home" FM_ARM_LOG="$log" FM_STOP_FILE="$stop" FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 FM_WATCH_REARM_RETRY_LIMIT=2 node 2>&1 <<'EOF'
@@ -4903,7 +6208,7 @@ const hooks = await mod.FmPrimaryWatchArm({
 });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 250; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
   const rows = existsSync(process.env.FM_ARM_LOG)
     ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n")
     : [];
@@ -4960,7 +6265,7 @@ const hooks = await mod.FmPrimaryWatchArm({
 });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 250 && !prompt; i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 const rows = existsSync(process.env.FM_ARM_LOG)
@@ -4991,7 +6296,7 @@ test_opencode_actionable_close_rechecks_session_lock() {
   cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
-while [ ! -e "$FM_RELEASE_FILE" ]; do sleep 0.02; done
+while [ ! -e "$FM_RELEASE_FILE" ] && [ -e "$0" ]; do sleep 0.02; done
 printf 'signal: lock handoff\n'
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
@@ -5017,7 +6322,7 @@ const hooks = await mod.FmPrimaryWatchArm({
 const lock = `${process.env.FM_HOME}/state/.lock`;
 writeFileSync(lock, `${process.pid}\n`);
 const eventPromise = hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 250 && !existsSync(process.env.FM_ARM_LOG); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 10));
 }
 const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
@@ -5025,7 +6330,7 @@ try {
   writeFileSync(lock, `${other.pid}\n`);
   writeFileSync(process.env.FM_RELEASE_FILE, "release\n");
   await eventPromise;
-  for (let i = 0; i < 250 && !prompt.includes("no longer owns the lock"); i += 1) {
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !prompt.includes("no longer owns the lock") && performance.now() < end;) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   const rows = readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n");
@@ -5093,7 +6398,7 @@ const guardHooks = await guardMod.FmPrimaryTurnendGuard({
 });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await guardHooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 250 && !existsSync(process.env.FM_ARM_LOG); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_ARM_LOG) && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!existsSync(process.env.FM_ARM_LOG)) {
@@ -5167,7 +6472,7 @@ const guardHooks = await guardMod.FmPrimaryTurnendGuard({
 });
 writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
 await guardHooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
-for (let i = 0; i < 250 && !existsSync(process.env.FM_GUARD_LOG); i += 1) {
+for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); !existsSync(process.env.FM_GUARD_LOG) && performance.now() < end;) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (!existsSync(process.env.FM_ARM_LOG)) {
@@ -5194,12 +6499,71 @@ EOF
   pass "OpenCode healthy arm output does not suppress the turn-end guard"
 }
 
+# Both OpenCode plugin writes to a child's stdin can fail with EPIPE, because
+# the child is free to exit without reading. An unhandled stdin error is a
+# thrown 'error' event that takes the whole host process down with it. Here the
+# guard's own blind-turn text is larger than a pipe buffer, so the write to an
+# encoder that exits without reading cannot complete: the guard must report the
+# encoder's refusal by staying silent, not by killing the session.
+test_opencode_turnend_guard_survives_an_encoder_that_never_reads_stdin() {
+  local guard_plugin repo guard_log out status
+  guard_plugin="$ROOT/.opencode/plugins/fm-primary-turnend-guard.js"
+  repo="$TMP_ROOT/opencode-guard-encoder-root"
+  guard_log="$TMP_ROOT/opencode-guard-encoder-guard.log"
+  mkdir -p "$repo/bin"
+  cat > "$repo/bin/fm-turnend-guard.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'guard\n' >> "${FM_GUARD_LOG:?}"
+printf 'watcher: FAILED - %s\n' "$(head -c 200000 /dev/zero | tr '\0' 'x')" >&2
+exit 2
+SH
+  cat > "$repo/bin/fm-operational-input.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'operational-input: refused\n' >&2
+exit 1
+SH
+  chmod +x "$repo/bin/fm-turnend-guard.sh" "$repo/bin/fm-operational-input.sh"
+  out=$(GUARD_PLUGIN="$guard_plugin" WORKTREE="$repo" FM_GUARD_LOG="$guard_log" node 2>&1 <<'EOF'
+import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const guardMod = await import(pathToFileURL(process.env.GUARD_PLUGIN).href);
+let prompts = 0;
+const client = { session: { promptAsync: async () => { prompts += 1; } } };
+const guardHooks = await guardMod.FmPrimaryTurnendGuard({
+  client,
+  directory: process.env.WORKTREE,
+  worktree: process.env.WORKTREE,
+});
+await guardHooks.event({ event: { type: "session.idle", properties: { sessionID: "session-test" } } });
+if (!existsSync(process.env.FM_GUARD_LOG)) {
+  console.error("turn-end guard did not run");
+  process.exit(1);
+}
+if (prompts !== 0) {
+  console.error(`guard prompted ${prompts} times despite an encoder that refused the input`);
+  process.exit(1);
+}
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "OpenCode turn-end guard must survive an encoder that never reads its stdin ($out)"
+  [ -z "$out" ] || fail "OpenCode guard encoder test printed output: $out"
+  pass "OpenCode turn-end guard survives an encoder that never reads stdin"
+}
+
 test_pi_extension_reports_external_healthy_watcher
 test_pi_tool_returns_agent_tool_result
 test_pi_redundant_tool_call_is_owned_noop
 test_pi_scheduled_retry_call_is_owned_noop
 test_pi_actionable_close_starts_single_successor_before_delivery
 test_pi_actionable_output_waits_for_predecessor_close
+test_pi_dead_ready_successor_is_retried_before_delivery
+test_pi_successor_exit_with_held_pipe_schedules_retry
+test_pi_actionable_line_draining_after_exit_stays_actionable
+test_pi_exit_settlement_delivers_each_wake_once split
+test_pi_exit_settlement_delivers_each_wake_once whole
+test_pi_exit_settlement_delivers_each_wake_once drain
 test_pi_branch_offer_owns_actionable_wake
 test_pi_branch_offer_flags_heartbeat
 test_pi_heartbeat_is_not_ridden_into_main_by_a_co_present_check
@@ -5220,17 +6584,25 @@ test_pi_extension_log_stays_off_unless_opted_in
 test_pi_repair_starts_fresh_arm_over_dead_child
 test_pi_scheduled_retry_starts_fresh_arm_over_dead_child
 test_pi_deferred_close_starts_fresh_arm_over_dead_child
+test_pi_failed_case_poller_is_reaped_as_a_group
 test_pi_hung_successor_falls_back_to_typed_wake
+test_pi_rerun_stops_a_term_ignoring_successor_before_retrying
 test_pi_unretired_successor_falls_back_without_retry
 test_pi_late_unretired_close_resumes_supervision
 test_pi_empty_close_retries_instead_of_disappearing
 test_pi_established_empty_close_honors_retry_limit
 test_pi_actionable_close_rechecks_session_lock
 test_pi_arm_distinguishes_session_lock_ownership
+test_pi_arm_reads_a_windows_tagged_session_lock
+test_pi_extension_keeps_marker_of_live_ancestor_session
 test_pi_session_transition_generation_owner
 test_pi_session_replacement_carries_inflight_actionable_close
 test_pi_streaming_followup_is_replayed_after_replacement
 test_pi_streaming_time_delivery_keeps_the_successor_chain
+test_pi_actionable_closes_restore_while_branch_delivery_is_held
+test_pi_actionable_closes_restore_while_branch_delivery_is_held replacement
+test_pi_actionable_closes_restore_while_branch_delivery_is_held quit
+test_pi_repeated_close_under_a_held_delivery_keeps_its_confirmed_handoff
 test_pi_successor_failure_during_delivery_is_retried_after_delivery
 test_pi_late_retiring_actionable_reaches_replacement
 test_pi_replacement_tokens_are_process_unique
@@ -5239,6 +6611,10 @@ test_pi_process_exit_cleanup_listener_lifecycle
 test_pi_process_exit_cleanup_stops_arm_child
 test_opencode_plugin_package_boundary_is_explicit_esm
 test_opencode_primary_watch_plugin_uses_effective_state_home
+test_opencode2_watch_plugin_arms_on_interrupted_turn_but_not_shutdown
+test_opencode2_sessionstart_nudge_prompts_with_flat_session_shape
+test_opencode2_seatbelts_block_only_the_shell_tool
+test_opencode2_prompt_session_never_resends_after_a_failed_attempt
 test_opencode_primary_watch_plugin_sources_effective_config
 test_opencode_primary_watch_plugin_requires_session_lock
 test_opencode_watch_arm_coordinator_respects_primary_scope
@@ -5254,3 +6630,5 @@ test_opencode_established_empty_close_honors_retry_limit
 test_opencode_actionable_close_rechecks_session_lock
 test_opencode_watch_arm_coordinates_with_turnend_guard
 test_opencode_healthy_arm_output_does_not_suppress_guard
+test_opencode_turnend_guard_survives_an_encoder_that_never_reads_stdin
+test_pi_suite_leaves_no_orphaned_processes

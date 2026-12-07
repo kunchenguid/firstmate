@@ -20,8 +20,10 @@ TMP_ROOT=$(fm_test_tmproot fm-spawn-compact-adviser)
 
 # A synthetic pane value the launch must override rather than inherit: the
 # switch is a floor, so a pane that already carries the wrong value still has to
-# start its agent with 1.
+# start its agent with 1. Likewise a shared tmux session may carry another
+# home's FM_HOME, which the worker pane and launch must both override.
 CONTRARY=0
+FOREIGN_HOME="$TMP_ROOT/foreign-main-home"
 
 # make_case <name> <harness> <id>...
 # Echoes "<case-dir>|<home>|<project>|<worktree>|<fakebin>|<launch-log>|<pane-log>".
@@ -79,7 +81,7 @@ emitted_launch_env() {
   # what the pane holds, and dropping them would test a pane that never existed.
   preamble=$(grep '^export ' "$panelog")
   env -i HOME="$TMP_ROOT/pane-home" PATH="$fakebin:$PATH" TERM=xterm \
-    TMUX=synthetic-pane COMPACT_ADVISER_DISABLE="$CONTRARY" \
+    TMUX=synthetic-pane COMPACT_ADVISER_DISABLE="$CONTRARY" FM_HOME="$FOREIGN_HOME" \
     /bin/sh -c "$preamble
 $launch"
 }
@@ -225,6 +227,69 @@ test_launch_exports_task_inbox() {
   pass "ship and secondmate launches export their absolute steering inbox as FM_TASK_INBOX"
 }
 
+# A shared tmux session or pane-owning daemon may carry another home's FM_HOME
+# (or none at all), so every launch must export FM_HOME into both the pane shell
+# and the launch command: ships and scouts get the spawner's active home, which
+# here differs from both the code root and FOREIGN_HOME, and a secondmate gets
+# its own home. Without it a worker's pane or bin/*.sh scripts would inherit a
+# foreign home or fall back to their code root.
+test_launch_exports_active_home() {
+  local setting kind rec id sm out status seen pane_seen nopane_seen want gotmp fmhome launch preamble
+  for setting in absent enabled; do
+    for kind in ship scout secondmate; do
+      id="home-$setting-$kind-a1"
+      rec=$(make_case "home-$setting-$kind" codex "$id")
+      read_case "$rec"
+      [ "$setting" = absent ] || : > "$HOME_DIR/config/launch-env-allowlist"
+      want=$HOME_DIR
+      case "$kind" in
+      ship) out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off) ;;
+      scout) out=$(run_case_spawn "$id" "$PROJ_DIR" --scout) ;;
+      secondmate)
+        sm="$CASE_DIR/secondmate-home"
+        mkdir -p "$sm/bin" "$sm/data"
+        printf '# Firstmate\n' > "$sm/AGENTS.md"
+        printf '%s\n' "$id" > "$sm/.fm-secondmate-home"
+        printf 'charter for %s\n' "$id" > "$sm/data/charter.md"
+        printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$sm/.gitignore"
+        git -C "$sm" init -q -b main
+        want=$sm
+        out=$(run_case_spawn "$id" "$sm" --secondmate)
+        ;;
+      esac
+      status=$?
+      expect_code 0 "$status" "$kind (allowlist=$setting) spawn should succeed: $out"
+      gotmp=$(grep -n '^export GOTMPDIR=' "$PANE_LOG" | tail -1 | cut -d: -f1)
+      fmhome=$(grep -n '^export FM_HOME=' "$PANE_LOG" | tail -1 | cut -d: -f1)
+      [ -n "$gotmp" ] && [ -n "$fmhome" ] \
+        || fail "$kind (allowlist=$setting): pane log is missing pre-launch FM_HOME export"
+      [ "$fmhome" -gt "$gotmp" ] \
+        || fail "$kind (allowlist=$setting): FM_HOME export must ride the GOTMPDIR pre-launch site (gotmp=$gotmp fmhome=$fmhome)"
+      preamble=$(grep '^export ' "$PANE_LOG")
+      pane_seen=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm \
+        TMUX=synthetic-pane FM_HOME="$FOREIGN_HOME" \
+        /bin/sh -c "$preamble
+printf '%s\n' \"\${FM_HOME-unset}\"") \
+        || fail "$kind (allowlist=$setting): pane pre-launch exports failed to run"
+      assert_equals "$want" "$pane_seen" \
+        "a $kind pane shell (allowlist=$setting) must override an inherited foreign FM_HOME before launch"
+      install_env_probe "$FAKEBIN_DIR" codex FM_HOME
+      seen=$(emitted_launch_env "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
+        || fail "$kind (allowlist=$setting): the emitted launch failed to run"
+      [ "$seen" != "$ROOT" ] || fail "$kind (allowlist=$setting): FM_HOME must not be the code root"
+      assert_equals "$want" "$seen" "a $kind agent (allowlist=$setting) must start with FM_HOME set to its home"
+      launch=$(cat "$LAUNCH_LOG")
+      nopane_seen=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm \
+        TMUX=synthetic-pane COMPACT_ADVISER_DISABLE="$CONTRARY" FM_HOME="$FOREIGN_HOME" \
+        /bin/sh -c "$launch") \
+        || fail "$kind (allowlist=$setting): launch alone failed without pane exports"
+      assert_equals "$want" "$nopane_seen" \
+        "a $kind launch alone (allowlist=$setting) must still override an inherited foreign FM_HOME"
+    done
+  done
+  pass "ship, scout, and secondmate launches export FM_HOME into the pane and launch environment, overriding any inherited value"
+}
+
 # --- relaunch ---------------------------------------------------------------
 #
 # bin/fm-control.sh relaunch stops the agent and rebuilds the launch through
@@ -256,7 +321,7 @@ case "${1:-}" in
         ". '"*"'")
           staged=${payload#". '"}
           staged=${staged%"'"}
-          [ ! -f "$staged" ] || payload=$(cat "$staged")
+          [ ! -f "$staged" ] || { payload=$(cat "$staged"); printf '%s\n' "$payload" > "$D/launch"; }
           ;;
       esac
       printf '%s\n' "$payload" >> "$D/literal"
@@ -333,37 +398,46 @@ test_relaunch_rebuilds_the_switch() {
 
     grep -qx 'export COMPACT_ADVISER_DISABLE=1' "$dir/fake/keys" \
       || fail "relaunch with allowlist=$setting did not re-export the compact-adviser switch into the pane"
-    launch=$(grep 'encode launch-brief' "$dir/fake/literal" | tail -1)
+    grep -Fqx -- "export FM_HOME='$home'" "$dir/fake/keys" \
+      || fail "relaunch with allowlist=$setting did not re-export FM_HOME into the pane"
+    launch=$(cat "$dir/fake/launch" 2>/dev/null)
     [ -n "$launch" ] || fail "relaunch with allowlist=$setting sent no replacement launch command"
-    install_env_probe "$dir/fakebin" codex
+    cat > "$dir/fakebin/codex" <<'SH'
+#!/bin/sh
+printf '%s\n%s\n' "${COMPACT_ADVISER_DISABLE-unset}" "${FM_HOME-unset}"
+SH
+    chmod +x "$dir/fakebin/codex"
     preamble=$(grep '^export ' "$dir/fake/keys")
     seen=$(env -i HOME="$dir/user-home" PATH="$dir/fakebin:$PATH" TERM=xterm \
-      TMUX=synthetic-pane COMPACT_ADVISER_DISABLE="$CONTRARY" \
+      TMUX=synthetic-pane COMPACT_ADVISER_DISABLE="$CONTRARY" FM_HOME="$FOREIGN_HOME" \
       /bin/sh -c "$preamble
 $launch") \
       || fail "relaunch with allowlist=$setting: the replacement launch failed to run"
-    assert_equals 1 "$seen" \
-      "a relaunched agent with allowlist=$setting must start with the compact adviser disabled, exactly as a fresh spawn does"
+    assert_equals "1
+$home" "$seen" \
+      "a relaunched agent with allowlist=$setting must start with COMPACT_ADVISER_DISABLE=1 and active FM_HOME, overriding any inherited value"
   done
   pass "relaunch rebuilds the compact-adviser switch for the replacement agent in both allowlist postures"
 }
 
 # A command-prefix assignment only covers the first simple command. A raw
 # compound launch such as `cd <dir> && <probe>` must still start the probe with
-# the switch on, so this drives that escape hatch and executes the pane's
-# launch under a contrary ambient value.
+# both required environment values, so execute the pane's launch under a
+# contrary ambient compact-adviser value.
 test_raw_compound_launch_command_carries_the_switch() {
   local rec out status seen launch probe_dir
   rec=$(make_case raw-compound claude raw-compound-a1)
   read_case "$rec"
   printf '%s\n' '{"rules":[{"when":"current events","use":{"harness":"grok","model":"grok-4","effort":"high"}}],"default":{"harness":"codex","model":"gpt-5","effort":"medium"}}' \
     > "$HOME_DIR/config/crew-dispatch.json"
+  mkdir -p "$HOME_DIR/data/raw-compound-a1"
+  printf '%s\n' '{"task":"raw-compound-a1","status":"off","profile":null}' > "$HOME_DIR/data/raw-compound-a1/dispatch-resolution.json"
 
   probe_dir="$CASE_DIR/agent-cwd"
   mkdir -p "$probe_dir"
   cat > "$probe_dir/probe" <<'SH'
 #!/bin/sh
-printf '%s\n' "${COMPACT_ADVISER_DISABLE-unset}"
+printf '%s\n%s\n' "${COMPACT_ADVISER_DISABLE-unset}" "${FM_HOME-unset}"
 SH
   chmod +x "$probe_dir/probe"
 
@@ -377,15 +451,49 @@ SH
     TMUX=synthetic-pane COMPACT_ADVISER_DISABLE="$CONTRARY" \
     /bin/sh -c "$launch") \
     || fail "raw compound launch: the emitted launch failed to run"
-  assert_equals 1 "$seen" \
-    "a raw compound launch must start its agent with the compact adviser disabled, even after cd"
-  pass "a compound raw launch-command still starts its agent with the compact-adviser switch on"
+  assert_equals "1
+$HOME_DIR" "$seen" \
+    "a raw compound launch must start with COMPACT_ADVISER_DISABLE=1 and active FM_HOME, even after cd"
+  pass "a compound raw launch carries COMPACT_ADVISER_DISABLE=1 and active FM_HOME"
 }
 
+test_launch_preserves_literal_home_and_brief_paths() {
+  local name rec id out status seen want brief
+  for name in normal literal; do
+    id="path-$name-a1"
+    rec=$(make_case "path-$name" codex "$id")
+    read_case "$rec"
+    if [ "$name" = literal ]; then
+      mv "$HOME_DIR" "$CASE_DIR/R&D \"double\" 'single' home"
+      HOME_DIR="$CASE_DIR/R&D \"double\" 'single' home"
+    fi
+    out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+    status=$?
+    expect_code 0 "$status" "$name path spawn should succeed: $out"
+    # Capture the environment and final prompt received by the fake agent.
+    cat > "$FAKEBIN_DIR/codex" <<'SH'
+#!/bin/sh
+printf '%s\n' "$FM_TASK_INBOX"
+for arg do :; done
+printf '%s\n' "$arg"
+SH
+    chmod +x "$FAKEBIN_DIR/codex"
+    seen=$(emitted_launch_env "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
+      || fail "$name path: the emitted launch failed to run"
+    brief=$("$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$HOME_DIR/data/$id/launch-brief.md")
+    want="$(cd "$HOME_DIR/state" && pwd -P)/$id.inbox
+$brief"
+    assert_equals "$want" "$seen" "$name path: launch changed the home or brief bytes"
+  done
+  pass "launch preserves literal ampersands, quotes and spaces in home and brief paths"
+}
+
+test_launch_preserves_literal_home_and_brief_paths
 test_ship_allowlist_absent
 test_ship_allowlist_enabled
 test_launch_command_carries_the_switch_without_the_pane_export
 test_secondmate_launch
 test_launch_exports_task_inbox
+test_launch_exports_active_home
 test_relaunch_rebuilds_the_switch
 test_raw_compound_launch_command_carries_the_switch

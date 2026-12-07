@@ -89,9 +89,11 @@ triage_log() {
 }
 
 # Exit after reporting one actionable wake. Tests override this callback.
+# An optional cadence kind lets actionable work retain heartbeat delivery while
+# resetting idle backoff; omitted kinds keep the wake reason's existing accounting.
 wake() {
   local output_status=0
-  case "$1" in
+  case "${2:-$1}" in
     heartbeat*) echo $(( $(cat "$STATE/.heartbeat-streak" 2>/dev/null || echo 0) + 1 )) > "$STATE/.heartbeat-streak" ;;
     *) echo 0 > "$STATE/.heartbeat-streak" ;;
   esac
@@ -144,12 +146,25 @@ mark_surface_reported() {  # <status-file> <reported-signature>
 
 # Act on a fresh actionable transition from a push-capable backend.
 handle_push_transition() {  # <backend> <session> <record>
-  local backend=$1 session=$2 record=$3 pane_id to window task reason span_record rest surface_end='' surface_ident=''
+  local backend=$1 session=$2 record=$3 pane_id to detail window task reason span_record rest surface_end='' surface_ident='' note
   pane_id=$(fm_transition_pane_id "$record")
   to=$(fm_transition_to_status "$record")
+  detail=$(fm_transition_detail "$record")
   [ -n "$pane_id" ] || { sleep 1; return; }
-  window="$session:$pane_id"
+  window=$(fm_backend_transition_target "$backend" "$session" "$pane_id")
   task=$(window_to_task "$window" "$STATE")
+  # An endpoint no surviving task record owns belongs to retired work: its
+  # task was torn down while the bounded wait was open, or the backend
+  # streamed an edge for a pane outside the subscribed set. There is no
+  # worker to recover, so the edge is only logged and never raises a stall.
+  # Opt-in: only a home with config/orphan-terminal-alarms (docs/configuration.md)
+  # gets this skip; without it every edge keeps the unchanged stall path.
+  if [ -n "${CONFIG:-}" ] && [ -e "$CONFIG/orphan-terminal-alarms" ] &&
+    [ "$(fm_backend_target_of_meta "$STATE/$task.meta" 2>/dev/null)" != "$window" ]; then
+    triage_log "absorbed push $to (leftover endpoint, no task record): $window"
+    fm_backend_commit_transition "$backend" "$STATE" "$session" "$record" || exit 1
+    return
+  fi
   # A declared wait already names the human this transition would report: an
   # external dependency, or the captain a verified hold transferred the work to.
   # Either way the wait is durably recorded, so absorb the immediate escalation
@@ -164,7 +179,8 @@ handle_push_transition() {  # <backend> <session> <record>
   case $? in
     0|1) surface_end=${span_record%%$'\t'*}; rest=${span_record#*$'\t'}; surface_ident=${rest%%$'\t'*} ;;
   esac
-  reason="stale: $window (herdr: agent $to - waiting on human, escalated immediately, not via wedge timer)"
+  note=$(fm_backend_transition_note "$backend" "$record" 2>/dev/null || true)
+  reason="stale: $window ($backend: agent $to${detail:+ ($detail)} - waiting on human${note:+: $note}, escalated immediately, not via wedge timer)"
   fm_wake_append stale "$window" "$reason" || exit 1
   fm_backend_commit_transition "$backend" "$STATE" "$session" "$record" || exit 1
   mark_surfaced "$STATE/$task.status" "$surface_end" "$surface_ident"

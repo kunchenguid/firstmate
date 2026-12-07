@@ -90,13 +90,73 @@ SH
     'case "$now" in ""|*[!0-9]*) printf "not epoch seconds: %q\n" "$now" ;; esac' \
     '[ "$now" -ge "$before" ] && [ "$now" -le "$after" ] || printf "%s outside [%s, %s]\n" "$now" "$before" "$after"' \
     'forks=$(grep -c . "$3" || true)' \
-    'if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then' \
+    'if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then' \
     '  [ "$forks" -eq 0 ] || printf "bash %s ran date %s times\n" "$BASH_VERSION" "$forks"' \
     'else' \
     '  [ "$forks" -eq 1 ] || printf "bash %s ran date %s times, not exactly once\n" "$BASH_VERSION" "$forks"' \
     'fi' > "$script"
   run_everywhere "epoch helper" "$script" "$shim" "$log"
   pass "fm_epoch_seconds_to reads the clock like date +%s and forks date at most as often"
+}
+
+# Bash before 5.3 serves printf's %(%s)T -1 from time(3), which lags the realtime
+# clock (and so a file stamped a moment earlier) for up to a tick after each
+# second boundary; the watcher then aged a just-written marker as 999999.
+# Read just after three boundaries, where that lag shows; Bash without
+# EPOCHREALTIME forks date, which reads the realtime clock itself.
+test_epoch_helper_never_reads_behind_the_realtime_clock() {
+  local script="$TMP_ROOT/epoch-boundary.sh"
+  # shellcheck disable=SC2016 # Expanded by the child shell.
+  printf '%s\n' '. "$1/bin/fm-wake-lib.sh"' \
+    '[ -n "${EPOCHREALTIME:-}" ] || exit 0' \
+    'for _ in 1 2 3; do' \
+    '  start=${EPOCHREALTIME%%[!0-9]*}' \
+    '  while :; do fine=$EPOCHREALTIME; [ "${fine%%[!0-9]*}" = "$start" ] || break; done' \
+    '  fm_epoch_seconds_to now' \
+    '  [ "$now" -ge "${fine%%[!0-9]*}" ] || printf "read %s just after the realtime clock reached %s\n" "$now" "$fine"' \
+    'done' > "$script"
+  run_everywhere "epoch boundary" "$script"
+  pass "fm_epoch_seconds_to never reads a second earlier than the realtime clock"
+}
+
+# EPOCHREALTIME's decimal separator follows the locale: ".", ",", or the
+# multibyte Arabic U+066B. A helper that strips only "." and "," left the
+# separator and fraction in place, so every arithmetic use of it failed and
+# supervision read as down. Check both a simulated separator (Bash ignores
+# assignments to EPOCHREALTIME until it is unset) and a real locale that
+# renders one, wherever the host has it installed.
+test_epoch_helper_handles_locale_decimal_separators() {
+  local script="$TMP_ROOT/epoch-locale.sh" loc out interpreter
+  # shellcheck disable=SC2016 # Expanded by the child shell.
+  printf '%s\n' '. "$1/bin/fm-wake-lib.sh"' \
+    '[ "${BASH_VERSINFO[0]}" -ge 5 ] || exit 0' \
+    'if [ "$2" = simulated ]; then' \
+    '  unset EPOCHREALTIME' \
+    '  for sep in . , "$(printf "\\331\\253")"; do' \
+    '    EPOCHREALTIME="1796210564${sep}099754"' \
+    '    fm_epoch_seconds_to now' \
+    '    [ "$now" = 1796210564 ] || printf "separator %q gave %q\n" "$sep" "$now"' \
+    '  done' \
+    'else' \
+    '  before=$(/bin/date +%s)' \
+    '  fm_epoch_seconds_to now' \
+    '  after=$(/bin/date +%s)' \
+    '  case "$now" in ""|*[!0-9]*) printf "real clock %q gave non-integer %q\n" "$EPOCHREALTIME" "$now"; exit 0 ;; esac' \
+    '  { [ "$now" -ge "$before" ] && [ "$now" -le "$after" ]; } || printf "real clock %q gave %q outside %s..%s\n" "$EPOCHREALTIME" "$now" "$before" "$after"' \
+    'fi' > "$script"
+  while IFS= read -r interpreter; do
+    out=$(LC_ALL=C "$interpreter" "$script" "$ROOT" simulated 2>&1) \
+      || fail "simulated locale separators failed under $interpreter: $out"
+    [ -z "$out" ] || fail "simulated locale separators differ under $interpreter:"$'\n'"$out"
+    for loc in ar_EG.UTF-8 ar_SA.UTF-8 de_DE.UTF-8 fr_FR.UTF-8; do
+      # locale -a spells the codeset ".UTF-8" or ".utf8" depending on the host.
+      locale -a 2>/dev/null | grep -qxiE "${loc%.UTF-8}\.utf-?8" || continue
+      out=$(LC_ALL=$loc "$interpreter" "$script" "$ROOT" real 2>&1) \
+        || fail "real $loc clock failed under $interpreter: $out"
+      [ -z "$out" ] || fail "real $loc clock differs under $interpreter:"$'\n'"$out"
+    done
+  done < <(test_interpreters)
+  pass "fm_epoch_seconds_to yields integer seconds for dot, comma, and Arabic decimal separators"
 }
 
 test_signal_seen_path_and_lock_abs_path_are_unchanged() {
@@ -225,13 +285,67 @@ SH
   pass "classify stat helpers resolve the kernel name once per process"
 }
 
+test_status_identity_and_size_read_with_one_stat() {
+  local script="$TMP_ROOT/ident-size.sh" shim="$TMP_ROOT/stat-shim" log="$TMP_ROOT/stat.log" file="$TMP_ROOT/ident-sized"
+  local weak_shim="$TMP_ROOT/stat-weak-shim"
+  mkdir -p "$shim" "$weak_shim"
+  cat > "$shim/stat" <<SH
+#!/bin/sh
+printf 'stat\n' >> "$log"
+exec $(command -v stat) "\$@"
+SH
+  chmod +x "$shim/stat"
+
+  # Reports birth epoch 0 in the third tab field, as a filesystem without birth times does.
+  cat > "$weak_shim/stat" <<SH
+#!/bin/sh
+$(command -v stat) "\$@" | awk -F '\t' -v OFS='\t' 'NF >= 3 { \$3 = 0 } 1'
+SH
+  chmod +x "$weak_shim/stat"
+  printf 'caf\303\251 bytes\n' > "$file"
+  cat > "$script" <<'SH'
+PATH="$2:$PATH"
+. "$1/bin/fm-classify-lib.sh"
+ident=$(_fm_open_decisions_file_ident "$4") || printf 'identity unreadable\n'
+size=$(_fm_status_file_size "$4")
+case "$ident" in strong:*:*:*|weak:*:*) ;; *) printf 'identity %q\n' "$ident" ;; esac
+: > "$3"
+_fm_status_read_ident_size "$4" || printf 'paired read failed\n'
+[ "$_FM_STAT_IDENTITY" = "$ident" ] || printf 'paired identity %q, single %q\n' "$_FM_STAT_IDENTITY" "$ident"
+[ "$_FM_STAT_SIZE" = "$size" ] || printf 'paired size %q, single %q\n' "$_FM_STAT_SIZE" "$size"
+if [ "$(uname -s)" != Darwin ]; then
+  calls=$(grep -c . "$3" || true)
+  [ "$calls" -eq 1 ] || printf 'paired read ran stat %s times\n' "$calls"
+fi
+_fm_status_read_ident_size "$4.missing" && printf 'missing file read succeeded\n'
+FM_STATUS_IDENTITY_READER=echo FM_STATUS_SIZE_READER=echo _fm_status_read_ident_size "$4" \
+  || printf 'injected read failed\n'
+[ "$_FM_STAT_IDENTITY:$_FM_STAT_SIZE" = "$4:$4" ] || printf 'injected readers ignored\n'
+if [ "$(uname -s)" != Darwin ]; then
+  want="weak:$(stat -c '%d:%i' "$4")"
+  PATH="$5:$PATH"
+  ident=$(_fm_open_decisions_file_ident "$4") || printf 'weak identity unreadable\n'
+  [ "$ident" = "$want" ] || printf 'weak identity %q, want %q\n' "$ident" "$want"
+  _fm_status_read_ident_size "$4" || printf 'weak paired read failed\n'
+  [ "$_FM_STAT_IDENTITY" = "$want" ] || printf 'weak paired identity %q, want %q\n' "$_FM_STAT_IDENTITY" "$want"
+  [ "$_FM_STAT_SIZE" = "$size" ] || printf 'weak paired size %q, want %q\n' "$_FM_STAT_SIZE" "$size"
+fi
+SH
+  run_everywhere "status identity and size read" "$script" "$shim" "$log" "$file" "$weak_shim"
+  pass "status identity and size come from one stat read and match the single helpers"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
 else
-  test_path_helpers_match_dirname_and_basename
-  test_epoch_helper_matches_date_and_never_forks_more
-  test_signal_seen_path_and_lock_abs_path_are_unchanged
-  test_recovery_marker_read_accepts_exactly_one_newline
-  test_window_to_task_matches_the_meta_pipeline
-  test_classify_stat_helpers_read_the_kernel_name_once
+  fm_test_run \
+    test_path_helpers_match_dirname_and_basename \
+    test_epoch_helper_matches_date_and_never_forks_more \
+    test_epoch_helper_never_reads_behind_the_realtime_clock \
+    test_epoch_helper_handles_locale_decimal_separators \
+    test_signal_seen_path_and_lock_abs_path_are_unchanged \
+    test_recovery_marker_read_accepts_exactly_one_newline \
+    test_window_to_task_matches_the_meta_pipeline \
+    test_classify_stat_helpers_read_the_kernel_name_once \
+    test_status_identity_and_size_read_with_one_stat
 fi
