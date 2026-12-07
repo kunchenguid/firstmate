@@ -27,10 +27,15 @@ fm_control_harness_supports_kind hermes scout || fail 'scout refused'
 ! fm_control_harness_supports_kind hermes secondmate || fail 'secondmate accepted'
 ! fm_control_harness_supports_kind hermes primary || fail 'primary accepted'
 ! "$ROOT/bin/fm-supervision-instructions.sh" --harness hermes >/dev/null 2>&1 || fail 'primary supervision accepted'
-for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui'; do
+for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui' \
+  '/usr/bin/python3 -I -c import os, re, sys; from hermes_bootstrap import launch' ; do
   fm_hermes_process_matches "$args" || fail "structural identity lost: $args"
 done
-for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -c tui_gateway.entry' 'node -e hermes' 'hermes-helper'; do
+for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -c tui_gateway.entry' 'node -e hermes' 'hermes-helper' \
+  'python3 -I -c import os, sys; print(1)' \
+  'python3 -c print("from hermes_bootstrap import launch")' \
+  'python3 -c import os -- note from hermes_bootstrap import launch' \
+  'python3 -I -c import os, re; from hermes_bootstrap import launch' ; do
   ! fm_hermes_process_matches "$args" || fail "false identity: $args"
 done
 ! fm_hermes_process_matches '' || fail 'empty args matched under set -u'
