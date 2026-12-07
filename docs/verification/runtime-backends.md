@@ -3978,7 +3978,7 @@ On GitHub-hosted Linux, it runs the smoke test and hc lab as the CI user in a pr
 On 2026-12-05, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the relaunch probe on Linux aarch64 with Python 3.14.10.
 For both live and finished terminals, it simulated unreadable manager and PAM helper processes and checked that an unidentified process in the same scope still blocked relaunch.
 The test used simulated process, cgroup v1 and v2, and `systemctl` responses.
-The December 1 real-core smoke predates this systemd exception.
+The December 1 real-core smoke predates the systemd checks.
 
 ```text
 ok - hc: relaunch skips a verified user manager and its PAM helper and blocks possible workers
@@ -4001,6 +4001,11 @@ RESULT finished-outside pass
 RESULT idle-readable pass
 RESULT finished-readable pass
 ```
+
+The [Linux regression](../../tests/fm-backend-hc.test.sh) also simulates an unreadable OpenSSH agent for both live and finished terminals.
+It expects the probe to allow relaunch for the verified agent.
+It expects the probe to block relaunch when an unreadable process in the same service control group has a different PID from the registered main process.
+The OpenSSH agent cases still need a live systemd user session run for both terminal states.
 
 ### Runtime auto-detection (Herdr app signals)
 

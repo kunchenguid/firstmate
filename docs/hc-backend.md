@@ -125,13 +125,15 @@ Other processes also block relaunch if they name the task's exact steering inbox
 Another home's worker can share the task ID without matching that identity.
 An unavailable core, a missing terminal record, or mismatched labels also block relaunch.
 
-On Linux, the process check can tolerate permission errors for the same user's systemd manager, its direct PAM helper, and a systemd-managed OpenSSH agent.
+On Linux, the process check can skip an unreadable environment for the same user's systemd manager, its direct PAM helper, or a verified OpenSSH agent.
 The manager must be a direct child of PID 1 and match the `MainPID` that `systemctl --system` reports for `user@<uid>.service`.
 The manager must belong to the exact control group `/user.slice/user-<uid>.slice/user@<uid>.service/init.scope` in cgroup v2 or the cgroup v1 `name=systemd` hierarchy.
 The helper must be named `(sd-pam)`, share the manager's exact scope in the same cgroup hierarchy, and have a session ID equal to the manager's PID.
 It must also carry the kernel flag for a fork that never called `exec`.
-An OpenSSH agent must be a direct child of the verified manager and run `/usr/bin/ssh-agent -D`.
-The user manager must identify that process as the main process it started for a service in the same control group.
+The OpenSSH agent must be a direct child of the verified manager, have the process name `ssh-agent`, and run `/usr/bin/ssh-agent -D`.
+It must have exactly one matching service control group under `user@<uid>.service` in a cgroup hierarchy shared with the manager.
+On the user's local bus, `systemctl --user` must report that exact control group and the agent's PID as both `MainPID` and `ExecMainPID`.
+The service must be type `simple` or `exec` and list `/usr/bin/ssh-agent` as its `ExecStart` executable.
 The exception applies to live and finished terminals.
 The exception excludes processes in the terminal's OS session, the recorded terminal PID, and the peer PID of the core socket.
 An unreadable process owned by the current user still blocks relaunch if Firstmate cannot prove this exception, because a worker can detach from its terminal.
