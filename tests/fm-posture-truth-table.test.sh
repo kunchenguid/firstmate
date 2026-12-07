@@ -38,6 +38,13 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+# "Host on" rows need fm_supervision_host_attended_ready, which requires these tools.
+for tool in node jq; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "skip: $tool not found (host-on rows need it)"; exit 0; }
+done
+command -v perl >/dev/null 2>&1 || command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1 \
+  || { echo "skip: none of perl, timeout, gtimeout found (host-on rows need one)"; exit 0; }
+
 TMP=$(fm_test_tmproot fm-posture-table)
 SLEEPER=
 cleanup() {
