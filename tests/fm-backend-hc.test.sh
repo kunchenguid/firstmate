@@ -462,7 +462,6 @@ import io
 import json
 import os
 import runpy
-import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -470,148 +469,81 @@ from unittest.mock import MagicMock, patch
 
 probe = sys.argv[1]
 uid = os.geteuid()
-core, terminal, unreadable, manager = 100, 200, 300, 400
+terminal, worker, parent = 200, 300, 400
 socket_path = "/fixture/core.sock"
+inbox = "/fixture/test.inbox"
+worktree = "/fixture/slots/my task"
 markers = b"HC_TERMINAL_ID=t1\0HC_TERMINAL_SOCKET=/fixture/core.sock\0"
-terminal_record = dict(address="t1", state="live", pid=terminal, foreground={"pid": terminal},
-                       labels={"firstmate.task": "fm-test", "firstmate.home": "fixture"})
-manager_cgroup = f"0::/user.slice/user-{uid}.slice/user@{uid}.service/init.scope\n".encode()
-manager_cgroup_v1 = manager_cgroup.replace(b"0::", b"1:name=systemd:", 1)
-ssh_cgroup = manager_cgroup.replace(b"init.scope", b"app.slice/ssh-agent.service")
-ssh_scope = ssh_cgroup.split(b":", 2)[2].strip()
+idle = dict(address="t1", state="live", pid=terminal, foreground={"pid": terminal},
+            labels={"firstmate.task": "fm-test", "firstmate.home": "fixture"})
+finished = dict(idle, state="finished", foreground=None, finished_ms=1)
+
+# The slot binds the checkout from a separate host filesystem and has its own root.
+root_mount = b"20 1 8:1 / / rw - ext4 /dev/root rw\n"
+checkout_fs = b"23 20 8:2 /projects /fixture/slots rw - ext4 /dev/work rw\n"
+container_root = b"40 1 0:42 / / rw - overlay overlay rw\n"
+checkout_bind = rb"41 40 8:2 /projects/my\040task /workspaces/task rw - ext4 /dev/work rw" + b"\n"
 
 
-def verdict(session, parent, cgroup, record=terminal_record, *,
-            manager_membership=manager_cgroup, manager_parent=1, main_pid=None,
-            comm=b"(sd-pam)", flags=64, cmdline=b"", service=None):
-    pids = f"0 1 0 S\n{uid} {os.getpid()} 1 S\n{uid} {core} 1 S\n{uid} {unreadable} {parent} S\n"
-    if parent == manager:
-        pids += f"{uid} {manager} {manager_parent} S\n"
+def verdict(record=idle, *, parent_pid=1, session=worker,
+            mounts=root_mount + checkout_fs, environment=None, recorded_worktree=worktree):
+    rows = f"0 1 0 S\n{uid} {os.getpid()} 1 S\n{uid} {worker} {parent} S\n{uid} {parent} {parent_pid} S\n"
     if record["state"] == "live":
-        pids += f"{uid} {terminal} {core} S\n"
+        rows += f"{uid} {terminal} 1 S\n"
 
     def read_proc(path):
-        if path == Path(f"/proc/{unreadable}/environ"):
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-        if path == Path(f"/proc/{unreadable}/stat"):
-            return b"%d (%s) S %d %d %d 0 -1 %d" % (
-                unreadable, comm, parent, session, session, flags)
-        if path == Path(f"/proc/{unreadable}/cgroup"):
-            return cgroup
-        if path == Path(f"/proc/{unreadable}/comm"):
-            return comm + b"\n"
-        if path == Path(f"/proc/{unreadable}/cmdline"):
-            return cmdline
-        if path == Path(f"/proc/{manager}/cgroup"):
-            return manager_membership
-        if path == Path(f"/proc/{core}/cgroup"):
-            return manager_cgroup
+        if path == Path(f"/proc/{worker}/environ"):
+            if environment is None:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            return environment
+        if path == Path(f"/proc/{worker}/stat"):
+            return f"{worker} (sshd-session) S {parent}".encode()
+        if path == Path("/proc/self/mountinfo"):
+            return root_mount + checkout_fs
+        if path == Path(f"/proc/{worker}/mountinfo"):
+            return mounts
         if path == Path(f"/proc/{terminal}/environ"):
             return markers
         if path == Path(f"/proc/{terminal}/cmdline"):
             return b"/bin/sh\0"
         return b""
 
-    def command_output(command, **kwargs):
-        if command[0] == "ps":
-            return pids.encode()
-        if command == ["systemctl", "--system", "show", "--property=MainPID",
-                       "--value", f"user@{uid}.service"]:
-            registered = (manager if parent == manager else unreadable) if main_pid is None else main_pid
-            return f"{registered}\n".encode()
-        if command == ["systemctl", "--user", "show", "--property=MainPID,ExecMainPID,ControlGroup,Type,ExecStart",
-                       "--", "ssh-agent.service"]:
-            assert kwargs["env"]["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path=/run/user/{uid}/bus"
-            if service is None:
-                raise subprocess.CalledProcessError(1, command)
-            return b"\n".join(key + b"=" + value for key, value in service.items())
-        raise AssertionError(f"unexpected command: {command}")
-
     replies = [{"id": 1, "result": {"generation": 1}}, {"id": 2, "result": record}]
     client = MagicMock()
     client.__enter__.return_value = client
     client.makefile.return_value = io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in replies))
-    client.getsockopt.return_value = struct.pack("=3i", core, uid, os.getegid())
-    args = [probe, socket_path, "t1", "fixture", "test", "/fixture/test.inbox", "probe"]
+    args = [probe, socket_path, "t1", "fixture", "test", inbox, "probe", recorded_worktree]
     stdout = io.StringIO()
-    with patch.object(sys, "argv", args), patch.object(subprocess, "check_output", side_effect=command_output), \
+    with patch.object(sys, "argv", args), patch.object(subprocess, "check_output", return_value=rows.encode()), \
          patch("socket.socket", return_value=client), patch.object(Path, "read_bytes", read_proc), \
-         patch.object(os, "getsid", side_effect=lambda pid: session if pid == unreadable else pid), \
+         patch.object(os, "getsid", side_effect=lambda pid: session if pid == worker else pid), \
          patch.object(os, "getpgid", return_value=terminal), patch.object(os, "readlink", return_value=b"/bin/sh"), \
          contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
         runpy.run_path(probe, run_name="__main__")
     return stdout.getvalue().strip()
 
 
-finished_record = dict(terminal_record, state="finished", foreground=None, finished_ms=1)
-ssh_pid = str(unreadable).encode()
-ssh_service = {b"Type": b"simple", b"ControlGroup": ssh_scope, b"MainPID": ssh_pid,
-               b"ExecMainPID": ssh_pid,
-               b"ExecStart": b"{ path=/usr/bin/ssh-agent ; argv[]=/usr/bin/ssh-agent -D ; pid=" + ssh_pid + b" }"}
-ssh_identity = dict(comm=b"ssh-agent", cmdline=b"/usr/bin/ssh-agent\0-D\0", flags=0)
-failures = []
-for record in (terminal_record, finished_record):
-    actual = verdict(unreadable, manager, manager_cgroup, record, comm=b"python3", flags=0)
-    if actual != "unreadable":
-        failures.append(f'{record["state"]}: unidentified worker in init.scope must block relaunch, got {actual}')
-    expected = "idle" if record["state"] == "live" else "finished"
-    actual = verdict(unreadable, manager, ssh_cgroup, record, service=ssh_service, **ssh_identity)
-    if actual != expected:
-        failures.append(f'{record["state"]}: verified SSH agent must allow {expected}, got {actual}')
-    actual = verdict(unreadable, manager, ssh_cgroup, record, service={**ssh_service, b"MainPID": b"999"},
-                     **ssh_identity)
-    if actual != "unreadable":
-        failures.append(f'{record["state"]}: unreadable worker in SSH agent scope must block relaunch, got {actual}')
-if failures:
-    raise SystemExit("\n".join(failures))
-
-for reason, actual, expected in (
-    ("unrelated user manager", verdict(unreadable, 1, manager_cgroup), "idle"),
-    ("unrelated user manager after terminal exit", verdict(unreadable, 1, manager_cgroup, finished_record), "finished"),
-    ("PAM helper of a verified manager", verdict(manager, manager, manager_cgroup), "idle"),
-    ("PAM helper in a cgroup v1 systemd scope",
-     verdict(manager, manager, manager_cgroup_v1, manager_membership=manager_cgroup_v1), "idle"),
-    ("child in a different cgroup hierarchy",
-     verdict(unreadable, manager, manager_cgroup_v1), "unreadable"),
-    ("SSH agent in a different cgroup hierarchy",
-     verdict(unreadable, manager, ssh_cgroup.replace(b"0::", b"1:name=systemd:", 1),
-             service=ssh_service, **ssh_identity), "unreadable"),
-    ("SSH agent in the terminal session",
-     verdict(terminal, manager, ssh_cgroup, service=ssh_service, **ssh_identity), "occupied"),
-    ("SSH agent with unavailable user service data",
-     verdict(unreadable, manager, ssh_cgroup, **ssh_identity), "unreadable"),
-    ("SSH agent cgroup does not match registered service",
-     verdict(unreadable, manager, ssh_cgroup, service={**ssh_service, b"ControlGroup": ssh_scope + b"/other"},
-             **ssh_identity), "unreadable"),
-    ("SSH agent label with a different service executable",
-     verdict(unreadable, manager, ssh_cgroup, service={**ssh_service, b"ExecStart": b"{ path=/usr/bin/python3 ; }"},
-             **ssh_identity), "unreadable"),
-    ("unidentified child in a different service scope",
-     verdict(unreadable, manager, ssh_cgroup, comm=b"python3", service=ssh_service), "unreadable"),
-    ("PAM helper after terminal exit", verdict(manager, manager, manager_cgroup, finished_record), "finished"),
-    ("PAM helper in the terminal session", verdict(terminal, manager, manager_cgroup), "occupied"),
-    ("child outside the manager scope", verdict(unreadable, manager, b"0::/another.scope\n"), "unreadable"),
-    ("child of a parent outside the manager scope",
-     verdict(unreadable, manager, manager_cgroup, manager_membership=b"0::/another.scope\n"), "unreadable"),
-    ("child of an unverified manager",
-     verdict(unreadable, manager, manager_cgroup, manager_parent=core), "unreadable"),
-    ("PID 1 child in the scope with a different registered MainPID",
-     verdict(unreadable, 1, manager_cgroup, main_pid=manager), "unreadable"),
-    ("PAM name without the inherited session",
-     verdict(unreadable, manager, manager_cgroup), "unreadable"),
-    ("PAM name and session on a process that executed a program",
-     verdict(manager, manager, manager_cgroup, flags=0), "unreadable"),
-    ("unnamed fork in the manager session and scope",
-     verdict(manager, manager, manager_cgroup, comm=b"python3"), "unreadable"),
-    ("terminal session", verdict(terminal, 1, manager_cgroup), "occupied"),
-    ("terminal descendant in a new session", verdict(unreadable, terminal, manager_cgroup), "unreadable"),
-    ("core descendant in a new session", verdict(unreadable, core, manager_cgroup), "unreadable"),
-    ("unknown detached process", verdict(unreadable, 1, b"0::/another.scope\n"), "unreadable"),
-):
-    if actual != expected:
-        raise SystemExit(f"{reason}: expected {expected}, got {actual}")
+for record, ready in ((idle, "idle"), (finished, "finished")):
+    for reason, expected, params in (
+        ("unreadable SSH client outside the task tree and slot", ready, {}),
+        ("unreadable process in another slot", ready,
+         dict(mounts=container_root + checkout_bind.replace(rb"my\040task", b"another-task"))),
+        ("unreadable process in the task slot", "unreadable", dict(mounts=container_root + checkout_bind)),
+        ("unreadable process in the task terminal session", "occupied", dict(session=terminal)),
+        ("unreadable task subprocess in a new session", "occupied", dict(parent_pid=terminal)),
+        ("detached process with the task's exact inbox", "occupied", dict(environment=b"FM_TASK_INBOX=" + inbox.encode())),
+        ("detached process with a matching terminal and core socket", "occupied", dict(environment=markers)),
+        ("same task ID in another home", ready, dict(environment=b"FM_TASK_INBOX=/another/test.inbox")),
+        ("same terminal address on another core", ready,
+         dict(environment=markers.replace(b"/fixture/core.sock", b"/another/core.sock"))),
+        ("host without a recorded slot", ready, dict(recorded_worktree="")),
+    ):
+        actual = verdict(record, **params)
+        if actual != expected:
+            raise SystemExit(f'{record["state"]}: {reason}: expected {expected}, got {actual}')
 PY
-  pass "hc: relaunch skips the verified user manager, PAM helper, and SSH agent and blocks possible workers"
+  pass "hc: relaunch refuses surviving task processes and ignores unreadable processes outside the task"
+
 }
 
 fm_test_run \

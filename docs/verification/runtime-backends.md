@@ -3975,43 +3975,14 @@ The smoke test uses detached processes to check that a worker with the same stee
 It runs the relaunch cases on Linux and macOS and leaves the ordinary backend smoke checks enabled on Windows.
 On GitHub-hosted Linux, it runs the smoke test and hc lab as the CI user in a private PID namespace with a fresh procfs and a private `XDG_RUNTIME_DIR` so the core and terminal holders share the same process inventory as the relaunch check.
 
-On 2026-12-05, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the relaunch probe on Linux aarch64 with Python 3.14.10.
-For both live and finished terminals, it simulated unreadable manager and PAM helper processes and checked that an unidentified process in the same scope still blocked relaunch.
-The test used simulated process, cgroup v1 and v2, and `systemctl` responses.
-The December 1 real-core smoke predates the systemd checks.
+On 2026-12-07, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the task-boundary check on Linux aarch64 with Python 3.14.10.
+The simulated process and mount records cover both live and finished terminals.
+The probe permits relaunch past an unreadable host process or a process in another slot.
+It still refuses for an unreadable process in the terminal's tree or session, an unreadable process in the task's slot, or a readable process carrying the exact task markers.
 
 ```text
-ok - hc: relaunch skips a verified user manager and its PAM helper and blocks possible workers
+ok - hc: relaunch refuses surviving task processes and ignores unreadable processes outside the task
 ```
-
-On 2026-12-05, a live Debian 13 systemd user session ran herdr-core 0.1.14 and Codex CLI 0.173.0.
-The test used `systemd-run --user` to drive `bin/fm-control.sh <id> relaunch` and `bin/fm-spawn.sh <id> --relaunch`.
-Both paths passed with an unreadable systemd user manager and its direct PAM helper present.
-Relaunch reused the idle terminal and replaced the finished terminal, preserving the checkout in both cases.
-Both terminal states also passed refusal checks for an unidentified process in `init.scope`, an unreadable process outside it, and a readable surviving worker.
-The test reported verdict `go`, and the test service and VM exited cleanly.
-
-```text
-RESULT idle-manager pass
-RESULT finished-manager pass
-RESULT idle-scope pass
-RESULT finished-scope pass
-RESULT idle-outside pass
-RESULT finished-outside pass
-RESULT idle-readable pass
-RESULT finished-readable pass
-```
-
-The [Linux regression](../../tests/fm-backend-hc.test.sh) also simulates an unreadable OpenSSH agent for both live and finished terminals.
-It expects the probe to allow relaunch for the verified agent.
-It expects the probe to block relaunch when an unreadable process in the same service control group has a different PID from the registered main process.
-
-On 2026-12-07, the portable hc suites passed and a live Debian systemd user session ran hc 0.1.14 with stock OpenSSH.
-The previous probe refused relaunch because it could not read the registered agent's environment.
-With the updated probe, `bin/fm-control.sh <id> relaunch` reused the idle terminal and `bin/fm-spawn.sh <id> --relaunch` replaced the finished terminal.
-Both commands preserved the checkout and still refused relaunch when a worker survived.
-Both also refused when a second unreadable OpenSSH process shared the service control group with the registered main process.
-The session exited cleanly, and the test reported verdict `go`.
 
 ### Runtime auto-detection (Herdr app signals)
 

@@ -8,6 +8,7 @@ generation 1. The stream is used only for the relaunch command.
 
 import json
 import os
+import re
 import runpy
 import socket
 import struct
@@ -18,9 +19,7 @@ from pathlib import Path
 
 SHELLS = {b"ash", b"bash", b"csh", b"dash", b"fish", b"ksh", b"mksh", b"sh", b"tcsh", b"zsh"}
 FRAME = struct.Struct("<IBI")
-PEERCRED = struct.Struct("=3i")
 DATA, CLOSE = 0, 2
-PF_FORKNOEXEC = 0x40  # Linux task flag for a fork that has not called exec.
 
 
 def linux_process(pid, command=False):
@@ -69,90 +68,53 @@ def read_environment(read_process, pid):
             time.sleep(0.02)
 
 
-def systemd_cgroups(pid):
-    groups = set()
-    for entry in Path("/proc", str(pid), "cgroup").read_bytes().splitlines():
-        hierarchy, controllers, group = entry.split(b":", 2)
-        if (hierarchy == b"0" and not controllers) or controllers == b"name=systemd":
-            groups.add((controllers, group))
-    return groups
+def terminal_processes(root, processes):
+    children = {}
+    for pid, (_, parent) in processes.items():
+        children.setdefault(parent, []).append(pid)
+    tree = set()
+    pending = [root] if root is not None else []
+    while pending:
+        pid = pending.pop()
+        if pid not in tree:
+            tree.add(pid)
+            pending.extend(children.get(pid, ()))
+    return tree
 
 
-def user_ssh_agent(pid, uid, service_root, groups, manager_groups):
-    # A detached worker can be reparented or placed in a different cgroup.
-    # Require the user manager to identify this exact process as the SSH service it started.
-    scopes = {group for controller, group in groups
-              if (controller, service_root + b"init.scope") in manager_groups
-              and group.startswith(service_root) and group.endswith(b".service")}
-    if len(scopes) != 1:
-        return False
-    (scope,) = scopes
-    proc = Path("/proc", str(pid))
-    if ((proc / "comm").read_bytes().rstrip(b"\n") != b"ssh-agent"
-            or (proc / "cmdline").read_bytes().split(b"\0")[:2] != [b"/usr/bin/ssh-agent", b"-D"]):
-        return False
-
-    # Select this user's local bus even if the caller inherited a different session bus.
-    runtime_dir = f"/run/user/{uid}"
-    env = {**os.environ, "XDG_RUNTIME_DIR": runtime_dir,
-           "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime_dir}/bus"}
-    unit = os.fsdecode(scope.rsplit(b"/", 1)[1])
-    try:
-        output = subprocess.check_output(
-            ["systemctl", "--user", "show", "--property=MainPID,ExecMainPID,ControlGroup,Type,ExecStart",
-             "--", unit], env=env, stderr=subprocess.DEVNULL, timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    properties = dict(line.split(b"=", 1) for line in output.splitlines() if b"=" in line)
-    expected_pid = str(pid).encode()
-    return (properties.get(b"MainPID") == properties.get(b"ExecMainPID") == expected_pid
-            and properties.get(b"ControlGroup") == scope
-            and properties.get(b"Type") in {b"simple", b"exec"}
-            and properties.get(b"ExecStart", b"").partition(b" ; ")[0] == b"{ path=/usr/bin/ssh-agent")
+def linux_mounts(pid):
+    mounts = {}
+    for line in Path("/proc", str(pid), "mountinfo").read_bytes().splitlines():
+        device, source, target = line.split(b" ")[2:5]
+        mounts[unescape_mount_path(target)] = (device, unescape_mount_path(source))
+    return mounts
 
 
-def unrelated_systemd_process(pid, parent, terminal_pid, sock, processes):
-    if sys.platform != "linux":
-        return False
-    uid = os.geteuid()
-    manager = pid if parent == 1 else parent
-    if processes.get(manager) != (uid, 1) or terminal_pid in {1, pid, manager}:
-        return False
-    credentials = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEERCRED.size)
-    core_pid, _, _ = PEERCRED.unpack(credentials)
-    if core_pid <= 1 or core_pid in {pid, manager}:
-        return False
-    service_root = f"/user.slice/user-{uid}.slice/user@{uid}.service/".encode()
-    manager_scope = service_root + b"init.scope"
-    memberships = {entry for entry in systemd_cgroups(manager) if entry[1] == manager_scope}
-    if not memberships:
-        return False
-    if pid != manager:
-        groups = systemd_cgroups(pid)
-        if memberships & groups:
-            # systemd forks the PAM helper before executing the user manager.
-            # It keeps the same session and never execs a program.
-            identity, fields = Path("/proc", str(pid), "stat").read_bytes().rsplit(b") ", 1)
-            _, ppid, _, session, _, _, flags = fields.split()[:7]
-            if (identity != f"{pid} ((sd-pam)".encode() or int(ppid) != manager
-                    or int(session) != manager or not int(flags) & PF_FORKNOEXEC):
-                return False
-        elif not user_ssh_agent(pid, uid, service_root, groups, memberships):
-            return False
-
-    # init.scope is delegated to the user, so membership cannot identify its
-    # manager. Ask the system service manager over the default system bus.
-    env = {**os.environ}
-    env.pop("DBUS_SYSTEM_BUS_ADDRESS", None)
-    main_pid = subprocess.check_output(
-        ["systemctl", "--system", "show", "--property=MainPID", "--value", f"user@{uid}.service"],
-        env=env, stderr=subprocess.DEVNULL, timeout=5,
-    )
-    return main_pid.strip() == str(manager).encode()
+def unescape_mount_path(path):
+    return re.sub(rb"\\([0-7]{3})", lambda match: bytes([int(match[1], 8)]), path)
 
 
-def process_state(terminal, sock, socket_path, inbox):
+def worktree_mount(worktree):
+    # Identify the recorded checkout by its kernel mount device and root,
+    # even when the host stores the checkout on a separate filesystem.
+    path = os.fsencode(os.path.realpath(worktree))
+    mounts = linux_mounts("self")
+    ancestor = max((target for target in mounts
+                    if path == target or path.startswith(target.rstrip(b"/") + b"/")), key=len)
+    device, source = mounts[ancestor]
+    suffix = path[len(ancestor):].lstrip(b"/")
+    return (device, os.path.join(source, suffix).rstrip(b"/") or b"/"), mounts[b"/"]
+
+
+def in_worktree_container(pid, scope):
+    worktree, host_root = scope
+    mounts = linux_mounts(pid)
+    # A slot bind-mounts the recorded checkout into a different root filesystem.
+    # A host-wide mount visible in the probe's own root does not identify a slot.
+    return mounts.get(b"/") != host_root and worktree in mounts.values()
+
+
+def process_state(terminal, socket_path, inbox, worktree):
     snapshot = subprocess.check_output(
         ["ps", "-axo", "uid=,pid=,ppid=,stat="], timeout=5,
         env={**os.environ, "LC_ALL": "C"},
@@ -220,24 +182,30 @@ def process_state(terminal, sock, socket_path, inbox):
         if session is not None and (not isinstance(session, int) or session <= 0):
             return "unreadable"
 
-    for pid, (uid, parent) in processes.items():
+    tree = terminal_processes(root_pid, processes)
+    slot = worktree_mount(worktree) if sys.platform == "linux" and worktree else None
+    for pid, (uid, _) in processes.items():
         if pid in shell_chain:
             continue
         try:
-            if session is not None and os.getsid(pid) == session:
+            if pid in tree or (session is not None and os.getsid(pid) == session):
                 return "occupied"
-            if uid != os.geteuid():
-                continue
-            try:
-                env = read_environment(read_process, pid)
-            except PermissionError:
-                if unrelated_systemd_process(pid, parent, root_pid, sock, processes):
-                    continue
-                raise
+        except ProcessLookupError:
+            continue
+        if uid != os.geteuid():
+            continue
+        try:
+            env = read_environment(read_process, pid)
         except ProcessLookupError:
             continue
         except OSError as error:
-            print(f"error: hc relaunch could not inspect local process {pid} ({error.strerror or 'unavailable'})",
+            try:
+                if slot is None or not in_worktree_container(pid, slot):
+                    continue
+            except FileNotFoundError:
+                continue
+            print(f"error: hc relaunch could not inspect process {pid} in the task's slot "
+                  f"({error.strerror or 'unavailable'})",
                   file=sys.stderr)
             return "unreadable"
         if inbox_marker in env or (address_marker in env and socket_marker in env):
@@ -250,7 +218,7 @@ def request(number, method, **params):
     return json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params}).encode()
 
 
-def run(sock, socket_path, address, home, task, inbox, line):
+def run(sock, socket_path, address, home, task, inbox, line, worktree):
     def send(channel, kind, payload):
         sock.sendall(FRAME.pack(channel, kind, len(payload)) + payload)
 
@@ -264,7 +232,7 @@ def run(sock, socket_path, address, home, task, inbox, line):
         if (terminal["address"] != address or labels.get("firstmate.task") != f"fm-{task}"
                 or labels.get("firstmate.home") != home):
             return "foreign"
-        return process_state(terminal, sock, socket_path, inbox)
+        return process_state(terminal, socket_path, inbox, worktree)
 
     deadline = time.monotonic() + 15
 
@@ -329,11 +297,11 @@ def run(sock, socket_path, address, home, task, inbox, line):
 
 if __name__ == "__main__":
     try:
-        socket_path, address, home, task, inbox, operation = sys.argv[1:]
+        socket_path, address, home, task, inbox, operation, worktree = sys.argv[1:]
         line = sys.stdin.buffer.read(4096) if operation == "submit" else None
         if line is not None and (not line or len(line) >= 4096 or any(byte < 32 for byte in line)):
             raise ValueError("invalid shell line")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            print(run(client, socket_path, address, home, task, inbox, line))
+            print(run(client, socket_path, address, home, task, inbox, line, worktree))
     except (OSError, AttributeError, KeyError, TypeError, ValueError, struct.error, subprocess.SubprocessError):
         print("unreadable")

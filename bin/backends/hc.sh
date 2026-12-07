@@ -202,9 +202,10 @@ fm_backend_hc_get() {  # <target>
 # Passive liveness is too weak to authorize relaunch. This check binds the
 # exact terminal and home and proves process absence before any launch input.
 fm_backend_hc_relaunch_probe() {  # <target> <task-id> <state-dir> [shell-line]
-  local sock state operation=probe
+  local sock state worktree operation=probe
   fm_backend_hc_parse_target "$1" || { printf 'unreadable\n'; return 0; }
   state=$(cd "$3" && pwd -P) || { printf 'unreadable\n'; return 0; }
+  worktree=$(fm_meta_get "$state/$2.meta" worktree)
   sock=$(HC_SESSION="$FM_BACKEND_HC_SESSION" fm_backend_detect_hc_core_sock)
   if ! command -v python3 >/dev/null 2>&1; then
     echo 'error: hc relaunch needs python3 to verify the old worker and reach the shell without terminal key encoding' >&2
@@ -213,7 +214,7 @@ fm_backend_hc_relaunch_probe() {  # <target> <task-id> <state-dir> [shell-line]
   fi
   [ "$#" -lt 4 ] || operation=submit
   printf '%s' "${4-}" | python3 "$FM_BACKEND_LIB_DIR/fm-hc-relaunch.py" \
-    "$sock" "$FM_BACKEND_HC_ADDRESS" "$(fm_backend_hometag)" "$2" "$state/$2.inbox" "$operation"
+    "$sock" "$FM_BACKEND_HC_ADDRESS" "$(fm_backend_hometag)" "$2" "$state/$2.inbox" "$operation" "$worktree"
 }
 
 # fm_backend_hc_endpoint_state: classify <target> against a fresh `hc get`.
