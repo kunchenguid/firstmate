@@ -1761,6 +1761,30 @@ test_reanchor_keeps_autoarm_midturn_healthy() {
 # one project directory, so it outlives sessions and its parent is whichever
 # omp started it. Recording it as the lock owner pinned a home's lock for days
 # (omp 18.8.0-18.8.4). The table is: tool shell 900 -> broker 800 -> session 700.
+
+test_e2e_hermes_bootstrap_session_claims_the_home() {
+  local home out rc
+  home="$TMP_ROOT/home-hermes-bootstrap"
+  mkdir -p "$home/state"
+  # A real process tree whose ancestor carries the 0.23 launcher's argv shape:
+  # `python -I -c <program>` where the program begins with an import and names
+  # hermes_bootstrap. Without the structural rule this session cannot locate
+  # itself and the fleet lock is refused as read-only.
+  out=$(cd "$ROOT" && python3 -I -c "import os, subprocess, sys; _hermes_token = 'hermes_bootstrap'; rc = subprocess.run(['bash','bin/fm-lock.sh'], env=dict(os.environ, FM_HOME='$home'), cwd='.').returncode; sys.exit(rc)" 2>&1)
+  rc=$?
+  [ "$rc" = 0 ] || fail "a Hermes 0.23 bootstrap session was refused the fleet lock: $out"
+  case "$out" in *"lock acquired"*) ;; *) fail "the lock was not reported as acquired: $out" ;; esac
+}
+
+test_hermes_install_path_in_an_unrelated_argv_is_not_a_harness() {
+  local out
+  out=$(cd "$ROOT" && bash -c '. bin/fm-session-lock-lib.sh
+    for a in "python3 /Users/x/.hermes/cache/scratch/probe.py" "node /Users/x/.hermes/hermes-agent/tools/probe.js"; do
+      fm_harness_process_matches "${a%% *}" "$a" && printf "%s\n" "claimed:$a"
+    done; :')
+  [ -z "$out" ] || fail "a ~/.hermes path in an unrelated argv claimed the harness anchor: $out"
+}
+
 test_omp_daemon_worker_is_never_the_session() {
   local dir fakebin got
   dir="$TMP_ROOT/omp-daemon-worker"
@@ -1896,5 +1920,7 @@ test_failed_lock_write_removes_new_sidecar_when_none_existed
 test_verified_reclaim_keeps_new_sidecar
 test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
+test_e2e_hermes_bootstrap_session_claims_the_home
+test_hermes_install_path_in_an_unrelated_argv_is_not_a_harness
 test_omp_daemon_worker_is_never_the_session
 test_e2e_fm_lock_under_omp_daemon_worker

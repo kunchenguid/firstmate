@@ -151,3 +151,36 @@ The portable guard exercises idle, mid-turn, draining, stale, and malformed stat
 The tested native surfaces were `hermes -p <profile> config get model.default --json`, `config get model.provider --json`, CLI help, and the actual provider response.
 Firstmate leaves model and reasoning selection with the profile rather than hardcoding that account's catalog.
 No primary hook, watcher protocol, secondmate integration, or Herdr lifecycle was verified; executable primary/secondmate/backend refusals and their portable regressions enforce that boundary.
+
+## Hermes 0.23.6 launcher and TUI frame, 2026-12-07
+
+Measured on macOS 27.3 with `Hermes Agent v0.23.6 (2026.9.24) · stable · local a6d60eda2aa6`, herdr 0.9.5, and a pane started through `herdr agent start`.
+
+Hermes 0.23.6 launches its TUI as an interpreter running one long inline bootstrap program, not as a script or module path:
+
+    $ ps -o args= -p <hermes-tui-pid>
+    /Users/<user>/.hermes/tools/python-3.14.9/bin/python3 -I -c import os, re, sys ... from hermes_bootstrap import ...
+
+The pre-0.23 structural identity rule rejected every `-c` payload, so it matched no live Hermes 0.23.6 process: `bin/fm-harness.sh ancestry <pid>` printed nothing, a tmux or Herdr pane carried no Hermes identity, and `bin/fm-lock.sh` refused a Hermes session with `cannot locate harness process in ancestry`, which leaves the session read-only.
+The rule now accepts a `-c` payload only when it begins with an import and carries a Hermes import token, and the `ps` fallback additionally requires the interpreter's own `-c import` prefix:
+
+    $ fm_hermes_process_matches "$(ps -o args= -p <pid>)" <pid>      # live 0.23.6 process
+    matched
+    $ bin/fm-harness.sh ancestry <pid>
+    comm hermes
+    $ fm_hermes_process_matches 'python3 -c print("from hermes_bootstrap import launch")'
+    rejected
+
+The 0.23.6 TUI frame also moved the composer: the `❯` prompt sits above a model and status footer on the pane's last row, where 0.21.7 put the prompt on the last row beneath a status rule.
+`bin/fm-composer-lib.sh`'s Hermes classifier therefore answers `unknown` for a live 0.23.6 pane, so no steer is proven deliverable and Hermes workers stay refused on every backend but tmux, as `bin/fm-spawn.sh` still enforces.
+
+herdr does not register this build as an agent either, on the same measurement:
+
+    $ herdr agent get w1:p1
+    {"error":{"code":"agent_not_found","message":"agent target w1:p1 not found"}}
+    $ herdr agent start fm-hermes --kind hermes --pane w1:p1 --timeout 90000
+    {"error":{"code":"timeout","message":"timed out waiting for agent startup"}}
+
+The TUI reached its composer inside the pane while both commands failed, so a Herdr Hermes worker needs a composer-shape rule for the 0.23 frame and an identity probe that does not depend on `agent get` before the tmux-only refusal can be lifted.
+
+What this section does not claim: that a Hermes primary's watcher wake cycle completes, that a Hermes worker's steer, interrupt, or exit was driven live on 0.23.6, or that any Herdr Hermes lifecycle works.

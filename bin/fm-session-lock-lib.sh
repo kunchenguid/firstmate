@@ -29,6 +29,8 @@ _FM_SESSION_LOCK_LIB_DIR=${BASH_SOURCE[0]%/*}
 . "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-omp-process-lib.sh"
 # shellcheck source=bin/fm-agy-process-lib.sh
 . "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-agy-process-lib.sh"
+# shellcheck source=bin/fm-hermes-process-lib.sh
+. "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-hermes-process-lib.sh"
 unset _FM_SESSION_LOCK_LIB_DIR
 
 # Known harness command names; extend when a new adapter is verified. omp and
@@ -172,6 +174,12 @@ fm_harness_process_matches() {  # <comm> <args> [argv0]
       fi
       ;;
   esac
+  # Hermes: its own owner decides, because a name test is unsafe here - `hermes`
+  # is the standard install directory (~/.hermes), so any Python or Node process
+  # whose argv merely carries such a path would claim the anchor and outrank the
+  # real session. The structural rule accepts a bare `hermes` executable, a TUI
+  # script path, an exact `-m` module, or the 0.23 `-c` bootstrap payload.
+  fm_hermes_process_matches "$args" && return 0
   # Cursor: its own owner decides, from Cursor's name or versioned install tree
   # in the command path or argv[0]. Without this a Cursor primary can never
   # locate its own harness in the ancestry, so every session start refuses the
