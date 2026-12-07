@@ -17,3 +17,4 @@ When this session owns supervision:
    Run `bin/fm-afk-return.sh check` and work its blockers until the gate clears; the next `Stop` (or `bin/fm-devin-primary.sh ensure`) then puts the home back under quiet daemon supervision.
 5. The `Stop` hook refuses a turn end while the daemon is unhealthy and tries to restart it itself.
    Manual repair is `bin/fm-devin-primary.sh ensure`; if that fails, tell the captain plainly rather than improvising another watcher.
+   If `ensure` reports the daemon running while Stop still blocks, the daemon is stuck and `ensure` cannot fix it, so tell the captain instead of retrying.

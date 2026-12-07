@@ -336,6 +336,7 @@ test_devin_quiet_daemon_block() {
 
   out=$(FM_HOME="$home" "$RENDER" --harness devin --repair-line)
   assert_contains "$out" "bin/fm-devin-primary.sh ensure" "devin repair line lost the ensure command"
+  assert_contains "$out" "if ensure reports the daemon running while Stop still blocks, the daemon is stuck and ensure cannot fix it, so tell the captain" "devin repair line must send a stuck live daemon to the captain"
   assert_contains "$out" "never run fm-watch.sh or fm-watch-arm.sh yourself" "devin repair line must forbid manual watcher supervision"
   assert_not_contains "$out" "load /afk" "devin repair line must not defer to the generic away text"
 
