@@ -3975,16 +3975,18 @@ The smoke test uses detached processes to check that a worker with the same stee
 It runs the relaunch cases on Linux and macOS and leaves the ordinary backend smoke checks enabled on Windows.
 On GitHub-hosted Linux, it runs the smoke test and hc lab as the CI user in a private PID namespace with a fresh procfs and a private `XDG_RUNTIME_DIR` so the core and terminal holders share the same process inventory as the relaunch check.
 
+The December 1 smoke predates the task-boundary probe.
 On 2026-12-07, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the task-boundary check on Linux aarch64 with Python 3.14.10.
 The simulated process and mount records cover both live and finished terminals.
 The probe permits relaunch past an unreadable host process or a process in another slot.
 It still refuses for an unreadable process in the terminal's tree or session, an unreadable process in the task's slot, or a readable process carrying the exact task markers.
-The simulated foreign-UID process blocks relaunch when its mount records show the task's bind.
-An unrelated foreign-UID host process permits relaunch with either readable or unavailable mount records.
 
 ```text
 ok - hc: relaunch refuses surviving task processes and ignores unreadable processes outside the task
 ```
+
+The [portable regression](../../tests/fm-backend-hc.test.sh) also checks processes running under another user ID in both terminal states.
+Its fixtures expect a refusal for a matching worktree bind and allow relaunch when the mount records show a host process or are unavailable.
 
 ### Runtime auto-detection (Herdr app signals)
 

@@ -121,12 +121,13 @@ A retry can reuse an idle replacement terminal left by an earlier attempt.
 Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
 
 Any process in the old terminal's process tree or OS session blocks relaunch, apart from the verified idle shell and its terminal parent chain.
-Outside that tree and session, a readable process blocks if its environment carries the task's exact steering inbox or both the recorded core socket and terminal address.
+Outside that tree and session, a process running as the relaunching user blocks if its readable environment carries the task's exact steering inbox or both the recorded core socket and terminal address.
 Another home's worker can share the task ID without matching that identity.
-On Linux, a process in a separate container that binds the recorded worktree blocks relaunch even if it runs as another user.
+
+On Linux, for a live process outside the terminal's tree and session that runs as the relaunching user and has an unreadable environment, relaunch requires mount records that rule out a container binding the recorded worktree.
+For a process running as another user outside the terminal's tree and session, relaunch blocks only if its readable mount records identify that container bind.
 The probe checks the bind mount's device and filesystem root, so a host-wide mount or a different slot does not establish ownership.
-Outside the task's tree and session, a process owned by another user needs readable mount records that prove it binds the worktree.
-Other unreadable environments outside the task boundary allow relaunch.
+On macOS, relaunch can proceed past unreadable environments outside the terminal's tree and session.
 An unavailable core, a missing terminal record, or mismatched labels still block relaunch.
 
 Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
