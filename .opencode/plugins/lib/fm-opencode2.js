@@ -170,7 +170,12 @@ const MAX_SESSION_DEPTH = 16;
 //              consumer may act for
 //   own-child  a subagent session under one of this location's sessions
 //   foreign    a session of another location on the same server
-//   unknown    the session or its location cannot be determined; never act
+//   unknown    the session or its location cannot be read
+// Only a positively read foreign location, or a known subagent for a root-only
+// consumer, is skipped: an unknown session keeps the behavior from before this
+// scope existed, so a server whose session records carry no location (or that
+// offers no ctx.session.get) still runs every consumer as it did unscoped.
+// Consumers decide through actsForOwnRoot and actsForOwnSession below.
 export function createSessionScope(ctx) {
   const own = locationIdentity(ctx?.location);
   const sessions = new Map();
@@ -213,7 +218,13 @@ export function createSessionScope(ctx) {
     return child ? "own-child" : "own-root";
   };
 
-  return { observe, classify };
+  // A turn-end consumer (guard, watcher arm, startup nudge) acts for this
+  // location's root sessions and for sessions it cannot place.
+  const actsForOwnRoot = (verdict) => verdict === "own-root" || verdict === "unknown";
+  // A whole-session consumer (the worker busy plugin) also follows subagents.
+  const actsForOwnSession = (verdict) => verdict !== "foreign";
+
+  return { observe, classify, actsForOwnRoot, actsForOwnSession };
 }
 
 // OpenCode 2's execute.before event carries the model-visible tool name and

@@ -34,6 +34,7 @@ async function resolveRoot(anchor) {
 }
 
 export const FmPrimarySessionstartNudge = async ({ client, directory, worktree }) => {
+  if (process.env.FM_TASK_ID) return {};
   const root = worktree ? resolvePath(worktree) : await resolveRoot(directory);
 
   return {
@@ -71,7 +72,7 @@ function installSessionstartNudge(ctx) {
     if (eventType(event) !== "session.created") return;
     const sessionID = eventSessionID(event) || eventProperties(event).info?.id;
     if (!sessionID || handledSessions.has(sessionID)) return;
-    if ((await scope.classify(sessionID)) !== "own-root") return;
+    if (!scope.actsForOwnRoot(await scope.classify(sessionID))) return;
     const root = await getRoot();
     if (!root) return;
     handledSessions.add(sessionID);
@@ -91,6 +92,7 @@ export default {
   id: "fm.primary.sessionstart-nudge",
   server: FmPrimarySessionstartNudge,
   setup(ctx) {
+    if (process.env.FM_TASK_ID) return;
     installSessionstartNudge(ctx);
   },
 };

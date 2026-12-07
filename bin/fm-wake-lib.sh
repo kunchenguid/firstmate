@@ -16,7 +16,7 @@ FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
 # confirm and 0.5s attach polls, and forking uname per call is a measurable cost on
 # the platform (Git Bash/MSYS) that already pays the highest fork price.
 _FM_UNAME=$(uname 2>/dev/null || echo unknown)
-mkdir -p "$STATE"
+[ -d "$STATE" ] || mkdir -p "$STATE"
 
 # Most wake-library consumers need only queue and lock primitives, including
 # deliberately minimal recovery fixtures and remote installations.
@@ -44,6 +44,20 @@ _fm_wake_require_session_lock() {
   . "$FM_WAKE_LIB_DIR/fm-session-lock-lib.sh"
 }
 
+# `rm -f <path>...` that skips the exec when no path exists, for per-poll
+# clean-ups of markers that are normally absent. Same status as rm -f: 0 when
+# nothing exists, otherwise rm's own. A dangling symlink still counts as present.
+fm_rm_present() {  # <path>...
+  local fm_rm_path
+  for fm_rm_path in "$@"; do
+    if [ -e "$fm_rm_path" ] || [ -L "$fm_rm_path" ]; then
+      rm -f "$@"
+      return
+    fi
+  done
+  return 0
+}
+
 # Pass a variable name to capture this frame's pid without forking it in $().
 # On Bash 3.2, exec a child shell so its PPID identifies this frame, unlike $$.
 fm_current_pid() {  # [output-variable]
@@ -59,9 +73,13 @@ fm_current_pid() {  # [output-variable]
 
 # Fork-free stand-in for `$(date +%s)` on the watcher, drain, and lock paths
 # that read the clock every cycle.
-# printf's %(...)T is a bash 4.2 builtin; stock macOS Bash 3.2 still forks date.
-if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then
-  fm_epoch_seconds_to() { printf -v "$1" '%(%s)T' -1; }
+# EPOCHREALTIME (Bash 5.0+) reads the realtime clock like date; printf's
+# %(%s)T -1 does not before Bash 5.3: it reads time(3), which lags file
+# mtimes just after a second boundary. Older Bash, stock macOS 3.2 included,
+# still forks date. EPOCHREALTIME's decimal separator follows the locale
+# (".", ",", or the multibyte Arabic U+066B), so keep only the leading digits.
+if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then
+  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%%[!0-9]*}"; }
 else
   fm_epoch_seconds_to() { printf -v "$1" '%s' "$(date +%s)"; }
 fi
@@ -176,10 +194,11 @@ fm_path_age() {
 
 # fm_poll_derived_grace [poll-seconds]
 # Default guard-grace derivation: max(300, poll + 60). A watcher touches its
-# liveness beacon once per poll cycle, so a fixed 300s grace stops correctly
-# bounding staleness once the poll cadence reaches or exceeds it; growing the
-# default with the cadence while keeping the historical 300s floor for the
-# common short-poll case fixes that without a caller-specific constant.
+# liveness beacon at least once per poll cycle, with optional mid-cycle
+# checkpoints, so a fixed 300s grace stops correctly bounding staleness once the
+# poll cadence reaches or exceeds it; growing the default with the cadence while
+# keeping the historical 300s floor for the common short-poll case fixes that
+# without a caller-specific constant.
 # Defaults to $FM_POLL (fm-watch.sh's own poll env var) when no argument is
 # given, so a caller with no independent notion of the poll cadence still
 # derives the same default fm-watch.sh itself would use.
@@ -236,22 +255,28 @@ fm_watcher_lock_matches_pid() {
 
 FM_WATCHER_HEALTHY_PID=
 FM_WATCHER_HEALTHY_IDENTITY=
+FM_WATCHER_HEALTHY_BEAT_EPOCH=
 fm_watcher_healthy() {
-  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir beat pid identity age
+  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir pid identity beat_epoch now
   FM_WATCHER_HEALTHY_PID=
   FM_WATCHER_HEALTHY_IDENTITY=
+  FM_WATCHER_HEALTHY_BEAT_EPOCH=
   lockdir="$state/.watch.lock"
-  beat="$state/.last-watcher-beat"
   pid=$(cat "$lockdir/pid" 2>/dev/null || true)
   fm_pid_alive "$pid" || return 1
   fm_watcher_lock_matches_pid "$state" "$watch_path" "$pid" "$home" || return 1
   identity=$FM_WATCHER_MATCHED_IDENTITY
-  age=$(fm_path_age "$beat")
-  [ "$age" -lt "$grace" ] || return 1
+  beat_epoch=$(fm_path_mtime "$state/.last-watcher-beat") || return 1
+  [ "$(cat "$lockdir/pid" 2>/dev/null)" = "$pid" ] || return 1
+  [ "$(cat "$lockdir/pid-identity" 2>/dev/null)" = "$identity" ] || return 1
+  fm_epoch_seconds_to now
+  [ "$((now - beat_epoch))" -lt "$grace" ] || return 1
   # shellcheck disable=SC2034 # Read by callers after fm_watcher_healthy returns.
   FM_WATCHER_HEALTHY_PID=$pid
   # shellcheck disable=SC2034 # Read by callers after fm_watcher_healthy returns.
   FM_WATCHER_HEALTHY_IDENTITY=$identity
+  # shellcheck disable=SC2034
+  FM_WATCHER_HEALTHY_BEAT_EPOCH=$beat_epoch
   return 0
 }
 
@@ -512,6 +537,8 @@ fm_watcher_supervision_verdict() {
   FM_WATCHER_VERDICT_REASON=stale-beacon
   beat="$state/.last-watcher-beat"
   age=$(fm_path_age "$beat")
+  # A beacon stamped slightly ahead of this clock read is fresh, as in fm_watcher_healthy.
+  case "$age" in -[0-9]*) age=0 ;; esac
   case "$age" in
     ''|*[!0-9]*) ;;
     *) [ "$age" -lt "$grace" ] && fresh=true ;;
@@ -627,7 +654,7 @@ fm_lock_holder_alive() {
   local lockdir=$1 pid=$2
   fm_pid_alive "$pid" || return 1
   _fm_lock_record_matches "$lockdir" "$pid" pid-start fm_pid_start_time || return 1
-  [ "$lockdir" = "$STATE/.watch.lock" ] || return 0
+  [ "$lockdir" -ef "$STATE/.watch.lock" ] || return 0
   _fm_lock_record_matches "$lockdir" "$pid" pid-identity fm_pid_identity
 }
 
@@ -754,7 +781,7 @@ fm_lock_wait_pending_mutation() {
 }
 
 fm_lock_try_create() {
-  local lockdir=$1 allowed_steal_owner=${2:-} ownerdir
+  local lockdir=$1 allowed_steal_owner=${2:-} ownerdir=
   local FM_LOCK_PENDING_PREVIOUS_PID FM_LOCK_PENDING_PID=
   FM_LOCK_OWNER_DIR=
   if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
@@ -762,14 +789,23 @@ fm_lock_try_create() {
     FM_LOCK_PENDING_PREVIOUS_PID=$(set +u; printf '%s' "$!")
     # Bash 3.2 defers fatal signals until command substitutions finish, and
     # does not expose a process substitution's pid through $!.
-    ownerdir=$(fm_lock_owner_dir "$lockdir") || return 1
+    if ! ownerdir=$(fm_lock_owner_dir "$lockdir"); then
+      fm_lock_discard_owner "$ownerdir"
+      return 1
+    fi
   else
     FM_LOCK_PENDING_PREVIOUS_PID=${!:-}
     # Newer bash can enter EXIT before the child finishes. A process
     # substitution exposes its pid even before read returns the owner path.
-    IFS= read -r ownerdir < <(fm_lock_owner_dir "$lockdir") || return 1
+    if ! IFS= read -r ownerdir < <(fm_lock_owner_dir "$lockdir"); then
+      fm_lock_discard_owner "$ownerdir"
+      return 1
+    fi
     FM_LOCK_PENDING_PID=$!
-    wait "$FM_LOCK_PENDING_PID" 2>/dev/null || return 1
+    if ! wait "$FM_LOCK_PENDING_PID" 2>/dev/null; then
+      fm_lock_discard_owner "$ownerdir"
+      return 1
+    fi
     FM_LOCK_PENDING_PREVIOUS_PID=$FM_LOCK_PENDING_PID
     FM_LOCK_PENDING_PID=
   fi
@@ -800,6 +836,10 @@ fm_lock_try_create() {
 
 fm_lock_remove_path() {
   local lockdir=$1 ownerdir
+  if [ "${2:-}" = stale ] && [ -d "$lockdir" ] && [ ! -L "$lockdir" ]; then
+    fm_lock_reap_dead_directory "$lockdir"
+    return
+  fi
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
     rm -f "$lockdir" 2>/dev/null || return 1
@@ -823,6 +863,64 @@ fm_lock_mid_acquire_is_fresh() {
   return 1
 }
 
+# A real directory can contain owner records left inside it instead of being
+# the symlink to one owner record. Age never overrides a live nested holder.
+fm_lock_nested_owners_stale() {
+  local lockdir=$1 base=${2:-${1##*/}} owner pid
+  for owner in "$lockdir/$base.owner."*; do
+    [ -d "$owner" ] && [ ! -L "$owner" ] || continue
+    pid=$(cat "$owner/pid" 2>/dev/null || true)
+    fm_lock_holder_alive "$owner" "$pid" && return 1
+    fm_lock_mid_acquire_is_fresh "$owner" "$pid" && return 1
+  done
+  return 0
+}
+
+# Pin cleanup to the real directory through cwd. Competing reapers may remove
+# its name and publish a successor symlink, but cleanup cannot follow that
+# successor and rmdir cannot unlink it. Unknown contents remain untouched.
+fm_lock_reap_dead_directory() {
+  local lockdir=$1 lock_abs base rc directory_pid nested_owner
+  lock_abs=$(fm_lock_abs_path "$lockdir") || return 1
+  base=${lock_abs##*/}
+  if (
+    # A failed cd is permanent only while the same real directory remains.
+    # A concurrent reaper's removal or replacement must stay retriable.
+    if [ "$_FM_UNAME" = Darwin ]; then
+      identity_stat=(/usr/bin/stat -f '%d:%i')
+    else
+      identity_stat=(stat -c '%d:%i')
+    fi
+    directory_identity=$("${identity_stat[@]}" "$lock_abs" 2>/dev/null) || exit 1
+    if ! cd -- "$lock_abs" 2>/dev/null; then
+      [ ! -L "$lock_abs" ] && [ -d "$lock_abs" ] \
+        && [ "$directory_identity" = "$("${identity_stat[@]}" "$lock_abs" 2>/dev/null)" ] && exit 2
+      exit 1
+    fi
+    [ ! -L "$lock_abs" ] && [ . -ef "$lock_abs" ] || exit 1
+    directory_pid=$(cat ./pid 2>/dev/null || true)
+    fm_lock_holder_alive "$lock_abs" "$directory_pid" && exit 1
+    fm_lock_mid_acquire_is_fresh . "$directory_pid" && exit 1
+    fm_lock_nested_owners_stale . "$base" || exit 1
+    for nested_owner in "./$base.owner."*; do
+      [ -d "$nested_owner" ] && [ ! -L "$nested_owner" ] || continue
+      fm_lock_discard_owner "$nested_owner"
+    done
+    fm_lock_clean_known_files .
+    rmdir -- "$lock_abs" 2>/dev/null && exit 0
+    [ . -ef "$lock_abs" ] || exit 1
+    exit 2
+  ); then
+    return 0
+  else
+    rc=$?
+  fi
+  if [ "$rc" -eq 2 ]; then
+    FM_LOCK_RECLAIM_FAILED_PATH=$lockdir
+  fi
+  return 1
+}
+
 fm_lock_recheck_stale_owner() {
   local lockdir=$1 expected_owner=$2 expected_pid=$3 actual_pid
   if [ -n "$expected_owner" ]; then
@@ -837,6 +935,9 @@ fm_lock_recheck_stale_owner() {
   fi
   if fm_lock_mid_acquire_is_fresh "$lockdir" "$actual_pid"; then
     return 1
+  fi
+  if [ -d "$lockdir" ] && [ ! -L "$lockdir" ]; then
+    fm_lock_nested_owners_stale "$lockdir" || return 1
   fi
   return 0
 }
@@ -1376,7 +1477,8 @@ fm_recovery_marker_handover_restore() {  # <marker> <snapshot-token> <snapshot-s
 }
 
 # fm_lock_reap_dead_link <lockdir>
-# Remove a link lock whose owner is dead without a nested mutex. Renaming the
+# Remove a dead real-directory lock, or a link lock without a nested mutex.
+# For links, renaming the
 # dead owner directory to this process's tombstone elects exactly one reaper,
 # so a competing reaper that verified the same dead owner cannot remove a
 # successor's link. A reaper that died after winning leaves its tombstone; a
@@ -1388,6 +1490,10 @@ fm_recovery_marker_handover_restore() {  # <marker> <snapshot-token> <snapshot-s
 # probes keep the PID-only answer; only a proven mismatch permits takeover.
 fm_lock_reap_dead_link() {
   local lockdir=$1 owner pid token tomb current reaper recorded start
+  if [ -d "$lockdir" ] && [ ! -L "$lockdir" ]; then
+    fm_lock_remove_path "$lockdir" stale
+    return
+  fi
   [ -L "$lockdir" ] || return 1
   owner=$(fm_lock_link_owner "$lockdir" 2>/dev/null) || return 1
   fm_current_pid current || return 1
@@ -1456,6 +1562,7 @@ fm_lock_try_acquire() {
   FM_LOCK_HELD_PATH=
   FM_LOCK_OWNER_DIR=
   FM_LOCK_RECOVERED_PID=
+  FM_LOCK_RECLAIM_FAILED_PATH=
 
   if fm_lock_try_create "$lockdir"; then
     return 0
@@ -1543,7 +1650,7 @@ fm_lock_try_acquire() {
     FM_LOCK_OWNER_DIR=
     return 1
   fi
-  fm_lock_remove_path "$lockdir" || true
+  fm_lock_remove_path "$lockdir" stale || true
   rc=1
   if fm_lock_try_create "$lockdir" "$steal_owner"; then
     rc=0
@@ -1575,14 +1682,20 @@ fm_lock_parent_gone() {  # <lockdir>
   [ ! -d "$parent" ]
 }
 
-# Wait for a lock. The 0.1s retry serves live contention on short critical
-# sections, where a wider interval would delay every handoff between the
-# watcher and its writers. The wait is unbounded only while the lock can still
-# be taken: it returns 1 within 0.2s of its parent directory's removal
+# Wait for a lock without a contention deadline. The 0.1s retry serves short
+# critical sections, where a wider interval would delay every handoff between
+# the watcher and its writers. It returns 1 within 0.2s of its parent's removal
 # (fm_lock_parent_gone) instead of polling for a lock that can never exist.
+# Callers that handle failure may opt into --refuse-unreapable to refuse a
+# stale real directory that cannot be removed, naming its exact path. The
+# ordinary wait and live contention retain their behavior without a deadline.
 fm_lock_acquire_wait() {
-  local lockdir=$1
+  local lockdir=$1 refuse_unreapable=${2:-}
   while ! fm_lock_try_acquire "$lockdir"; do
+    if [ "$refuse_unreapable" = --refuse-unreapable ] && [ -n "${FM_LOCK_RECLAIM_FAILED_PATH:-}" ]; then
+      echo "error: cannot reclaim lock directory $FM_LOCK_RECLAIM_FAILED_PATH; inspect its contents and permissions" >&2
+      return 1
+    fi
     ! fm_lock_parent_gone "$lockdir" || return 1
     sleep 0.1
   done
@@ -1667,8 +1780,8 @@ _fm_lock_acquire_wait_handoff() {  # <lockdir> <caller-pid>
 # fm_lock_acquire_wait_bounded <lockdir> <positive-seconds>
 #
 # Bounded acquire variant. It preserves the ordinary wait/reclaim behavior
-# until fm-timeout-lib.sh's hard deadline, returns 124 when a live holder still
-# owns the lock, and leaves FM_LOCK_HELD_PID naming that holder.
+# until fm-timeout-lib.sh's hard deadline, returns 124 for retriable contention,
+# and leaves FM_LOCK_HELD_PID naming a live holder when one is known.
 # Use it where a caller must refuse rather than block: wake presentation, and
 # the guarded remote link clear, whose whole contract is to return a
 # reconciliation refusal instead of wedging an unattended close.
@@ -1708,18 +1821,21 @@ fm_lock_acquire_wait_bounded() {
   fi
   if [ "$rc" -eq 124 ]; then
     owner_pid=$(cat "$lockdir/pid" 2>/dev/null || true)
+    # shellcheck disable=SC2034 # Output read by callers after bounded acquisition.
+    FM_LOCK_HELD_PID=
     case "$owner_pid" in
-      ''|*[!0-9]*|0) ;;
+      '')
+        fm_lock_parent_gone "$lockdir" && return 1
+        if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then [ -d "$lockdir" ] || return 1; fi
+        ;;
+      *[!0-9]*|0) return 1 ;;
       *)
         if [ "$owner_pid" -gt 0 ] 2>/dev/null && fm_pid_alive "$owner_pid"; then
           FM_LOCK_HELD_PID=$owner_pid
-          return 124
         fi
         ;;
     esac
-    # shellcheck disable=SC2034 # Output read by callers after bounded acquisition.
-    FM_LOCK_HELD_PID=
-    return 1
+    return 124
   fi
   return "$rc"
 }
@@ -1881,16 +1997,18 @@ fm_local_firstmate_state_dirs() {  # <first-state>
   done
 }
 
-# The one lock serializing Treehouse slot allocation and return for a project,
-# and project capacity admission (bin/fm-project-capacity-lib.sh), which a
-# fresh spawn evaluates under it on every backend.
+# The one lock serializing Treehouse slot allocation and return within
+# whichever pool a home uses, and project capacity admission across homes
+# (bin/fm-project-capacity-lib.sh). A fresh spawn evaluates both under it on
+# every backend that takes a Treehouse slot; capacity admission uses it on
+# every backend.
 #
 # It is anchored in the local root home's state directory so that every home on
-# this machine that can reach the same pool - the root, and each secondmate home
-# below it, including a remote-seeded home and its own local descendants -
-# derives the identical path. Its identity is the project's resolved origin, so
-# separate clones of one origin share a single lock; an origin-less local-only
-# project falls back to its own worktree top instead of failing to resolve.
+# this machine - the root, and each secondmate home below it, including a
+# remote-seeded home and its own local descendants - derives the identical
+# path. Its identity is the project's resolved origin, so separate clones of
+# one origin share a single lock; an origin-less local-only project falls back
+# to its own worktree top instead of failing to resolve.
 fm_treehouse_project_lock_path() {  # <project-dir>
   local project=$1 root origin identity hash top
   [ -d "$project" ] || return 1
@@ -1911,6 +2029,45 @@ fm_treehouse_project_lock_path() {  # <project-dir>
   hash=$(printf '%s' "$identity" | git hash-object --stdin 2>/dev/null) || return 1
   [ -d "$root/state" ] || return 1
   printf '%s/.treehouse-project-%s.lock\n' "$root/state" "$hash"
+}
+
+# The Treehouse root a task spawn from <home> passes to `treehouse get`, or
+# nothing for Treehouse's own default root.
+#
+# Treehouse names a pool from the repository basename and its origin URL alone,
+# so every clone of one origin on this machine resolves to the same default
+# pool, and each slot in it is a linked worktree of whichever clone grew it. A
+# secondmate home keeps standalone clones of its projects (bin/fm-home-seed.sh),
+# so a slot from that shared pool is a worktree of another home's clone, and the
+# spawn's worktree-of-project checks correctly refuse it. The root home keeps
+# the default pool unchanged; every other local home roots its pools at
+# ${TREEHOUSE_ROOT:-$HOME/.treehouse}/fm-secondmate/<home-id>, outside the
+# Firstmate home, so a slot's ancestors never include that home's CLAUDE.md or
+# AGENTS.md. A relative TREEHOUSE_ROOT is ignored in favor of $HOME/.treehouse;
+# a root equal to the home, or under it, is refused. <home-id> is the git
+# object id of the resolved home path. A remote home is the root of its own
+# machine and keeps the default.
+fm_treehouse_spawn_root() {  # <home>
+  local home=$1 resolved root id base printed
+  resolved=$(CDPATH='' cd -- "$home" 2>/dev/null && pwd -P) || return 1
+  root=$(fm_firstmate_root_home "$resolved") || return 1
+  [ "$root" != "$resolved" ] || return 0
+  id=$(printf '%s' "$resolved" | git hash-object --stdin 2>/dev/null) || return 1
+  [ -n "$id" ] || return 1
+  base=
+  case "${TREEHOUSE_ROOT:-}" in
+    /*) base=$TREEHOUSE_ROOT ;;
+  esac
+  [ -n "$base" ] || [ -z "${HOME:-}" ] || base=$HOME/.treehouse
+  [ -n "$base" ] || return 1
+  if [ -d "$base" ]; then
+    base=$(CDPATH='' cd -- "$base" && pwd -P) || return 1
+  fi
+  printed="$base/fm-secondmate/$id"
+  case "$printed" in
+    "$resolved"|"$resolved"/*) return 1 ;;
+  esac
+  printf '%s\n' "$printed"
 }
 
 # A Treehouse slot has the managed pool's fixed <pool>/<slot>/<repo> layout.
@@ -1935,8 +2092,9 @@ fm_treehouse_pool_slot() {  # <project-dir> <worktree>
 # Treehouse can record ownership durably: `treehouse get --lease --lease-holder`
 # reserves a slot under a label until `treehouse return --if-lease-holder`
 # releases it, and Firstmate uses exactly that for secondmate homes
-# (bin/fm-home-seed.sh). Crewmate spawns do not take that path: they acquire
-# their slot through the interactive pane-driven `treehouse get`, whose state
+# (bin/fm-home-seed.sh). Herdr crewmate spawns take that path too; the other
+# crewmate spawns acquire their slot through the interactive pane-driven
+# `treehouse get`, whose state
 # entry is a live process lease (owner_pid plus owner_started_at, and `treehouse
 # status` reports in-use from the processes actually running under the path).
 # That answers "is anything running here", never "which task owns this", and it
@@ -1946,7 +2104,7 @@ fm_treehouse_pool_slot() {  # <project-dir> <worktree>
 # its own claim on top: one file naming the task that took the slot, written by
 # bin/fm-spawn.sh under the same project lock that allocates the slot and
 # released by bin/fm-teardown.sh when the slot goes back to the pool. Moving
-# crewmate spawns onto the durable lease is separate follow-up work.
+# the remaining crewmate spawns onto the durable lease is separate follow-up work.
 #
 # The claim lives at <pool>/<slot>/.fm-slot-owner - a sibling of the repo
 # checkout rather than a file inside it - so claiming a slot can never dirty the
@@ -2076,7 +2234,9 @@ fm_failure_episode_reset() {
 #     also records "session_pid=S recovery_generation=G", binding that
 #     handling turn to its live session-lock owner and watcher recovery episode.
 #     A same-session re-anchor of state/.lock moves S with lock line 1
-#     (fm_autoarm_rekey_session).
+#     (fm_autoarm_rekey_session). A claim taken by a Stop firing whose payload
+#     named its Claude session also records "claude_session=C", which every
+#     later owned write of that generation keeps.
 #     Line 2 is the claiming process's pid-identity, the same identity every other
 #     supervision lock in this repo records (fm_pid_identity above). The
 #     identity is MANDATORY: a claimant that cannot record it does not claim
@@ -2116,11 +2276,19 @@ fm_failure_episode_reset() {
 #     whichever id the sidecar carries after lock recovery. An entry written by
 #     a build before these fields existed records neither and falls back to the
 #     descent signal alone.
+#     For a firing that names its Claude session, a claim recorded under a
+#     different claude_session is not open either: Claude delivers a hook's
+#     exit-2 rewake to the session that launched it, so a claim from a session
+#     Claude has since continued under a new id (a backgrounded session's
+#     --fork-session resume, still under the lock-holding front end) can only
+#     wake a conversation nobody runs. A claim or a caller without a session
+#     is judged as before.
 #   - Every firing DEFERS (exits 0) to an open claim; anything else - a
 #     terminal outcome, a dead or identity-mismatched owner, a stuck owner, an
-#     identityless entry, or no claim at all - lets the next firing take
-#     generation N+1 (fm_autoarm_claim_next). Taking a newer generation IS the
-#     reclaim: a steady-state predecessor is never signalled or revoked.
+#     identityless entry, an earlier session's claim, or no claim at all - lets
+#     the next firing take generation N+1 (fm_autoarm_claim_next). Taking a
+#     newer generation IS the reclaim: a steady-state predecessor is never
+#     signalled or revoked.
 #   - NO mutex is ever held across a blocking step. The owner lock
 #     state/.claude-autoarm.lock survives only as a micro-mutex serializing
 #     individual ledger reads-then-writes (a few non-blocking file
@@ -2185,7 +2353,8 @@ _fm_autoarm_epoch_field() {  # <epoch-file> <field>
 
 # Parse the current ledger claim. Sets FM_AUTOARM_GEN, FM_AUTOARM_OWNER,
 # FM_AUTOARM_OUTCOME, FM_AUTOARM_SESSION, FM_AUTOARM_RECOVERY,
-# FM_AUTOARM_OWNER_SESSION_ID, FM_AUTOARM_OWNER_LOCK_IDENTITY (line 3 of the
+# FM_AUTOARM_OWNER_SESSION_ID, FM_AUTOARM_CLAUDE_SESSION (empty for an entry
+# that recorded none), FM_AUTOARM_OWNER_LOCK_IDENTITY (line 3 of the
 # entry: the session-lock identity of the holder as the claim was taken), and
 # FM_AUTOARM_IDENTITY (line 2 of the entry, and ONLY
 # line 2 - identity is never substituted from a lock, so a transient
@@ -2199,6 +2368,7 @@ fm_autoarm_ledger_read() {  # <state-dir>
   FM_AUTOARM_SESSION=
   FM_AUTOARM_RECOVERY=
   FM_AUTOARM_OWNER_SESSION_ID=
+  FM_AUTOARM_CLAUDE_SESSION=
   FM_AUTOARM_OWNER_LOCK_IDENTITY=
   FM_AUTOARM_IDENTITY=
   FM_AUTOARM_GEN=$(_fm_autoarm_epoch_field "$epoch" epoch) || return 1
@@ -2207,6 +2377,7 @@ fm_autoarm_ledger_read() {  # <state-dir>
   FM_AUTOARM_SESSION=$(_fm_autoarm_epoch_field "$epoch" session_pid 2>/dev/null || true)
   FM_AUTOARM_RECOVERY=$(_fm_autoarm_epoch_field "$epoch" recovery_generation 2>/dev/null || true)
   FM_AUTOARM_OWNER_SESSION_ID=$(_fm_autoarm_epoch_field "$epoch" owner_session_id 2>/dev/null || true)
+  FM_AUTOARM_CLAUDE_SESSION=$(_fm_autoarm_epoch_field "$epoch" claude_session 2>/dev/null || true)
   case "$FM_AUTOARM_GEN" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -2235,15 +2406,21 @@ fm_pid_descends_from() {  # <pid> <ancestor>
 # window without producing a first beat is the same hang. An identityless
 # entry is never open: real generation claims always record identity, a legacy
 # build's entry gets its deference from its held role-carrying lock through
-# the legacy shim, and anything else must not defer.
-fm_autoarm_claim_open() {  # <state-dir> [grace]
-  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} epoch current lock_pid lock_identity recorded
+# the legacy shim, and anything else must not defer. A caller that names its
+# Claude session (the Stop payload's session_id) also finds a claim recorded
+# under another session not open.
+fm_autoarm_claim_open() {  # <state-dir> [grace] [claude-session]
+  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} session=${3:-} epoch current lock_pid lock_identity recorded
   epoch="$state/.claude-autoarm-epoch"
   case "$grace" in
     ''|*[!0-9]*|0) grace=300 ;;
   esac
   fm_autoarm_ledger_read "$state" || return 1
   [ "$FM_AUTOARM_OUTCOME" = arming ] || return 1
+  if [ -n "$session" ] && [ -n "$FM_AUTOARM_CLAUDE_SESSION" ] \
+    && [ "$session" != "$FM_AUTOARM_CLAUDE_SESSION" ]; then
+    return 1
+  fi
   fm_pid_alive "$FM_AUTOARM_OWNER" || return 1
   [ -n "$FM_AUTOARM_IDENTITY" ] || return 1
   current=$(fm_pid_identity "$FM_AUTOARM_OWNER" 2>/dev/null) || return 1
@@ -2302,16 +2479,36 @@ fm_autoarm_midturn_healthy() {  # <state-dir> [grace]
   [ "$epoch_mtime" -ge "$beacon_mtime" ]
 }
 
+# Match an interrupted episode to the current lock's process identity AND
+# recorded session id. A changed anchor is still the same session only when
+# the existing trusted-session ownership proof verifies that recorded id.
+fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
+  local state=$1 identity=$2 session_id=${3:-} lock_pid current recorded
+  [ -n "$identity" ] || return 1
+  _fm_wake_require_session_lock
+  lock_pid=$(sed -n '1p' "$state/.lock" 2>/dev/null || true)
+  current=$(fm_session_pid_identity "$lock_pid" 2>/dev/null) || return 1
+  [ -n "$current" ] || return 1
+  recorded=$(fm_session_lock_recorded_session_id "$state" 2>/dev/null || true)
+  [ "$session_id" = "$recorded" ] || return 1
+  [ "$identity" = "$current" ] && return 0
+  [ -n "$session_id" ] && fm_session_lock_same_session "$state"
+}
+
 # Atomically publish this process as the owner of generation N+1, under one
-# short micro-mutex hold. Returns 0 with FM_AUTOARM_MY_GEN set on success, 2
-# when a competing claimant won the race (the ledger holds an open claim), and
-# 1 when the micro-mutex is contended, the mandatory identity cannot be
-# computed, or the write failed.
-fm_autoarm_claim_next() {  # <state-dir> [grace]
-  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} lock epoch pid gen identity session_id lock_pid lock_identity tmp
+# short micro-mutex hold, recording the claimant's Claude session when it names
+# one (an id outside [A-Za-z0-9._-] is recorded as none). Returns 0 with
+# FM_AUTOARM_MY_GEN set on success, 2 when a competing claimant won the race
+# (the ledger holds a claim open to this session), and 1 when the micro-mutex
+# is contended, the mandatory identity cannot be computed, or the write failed.
+fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
+  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} claude_session=${3:-} lock epoch pid gen identity session_id lock_pid lock_identity tmp interrupted_identity interrupted_session
   lock="$state/.claude-autoarm.lock"
   epoch="$state/.claude-autoarm-epoch"
   FM_AUTOARM_MY_GEN=
+  case "$claude_session" in
+    *[!A-Za-z0-9._-]*) claude_session= ;;
+  esac
   # Resolve the pid into a variable FIRST: expanding ${BASHPID:-$$} inside a
   # command substitution would resolve it in that subshell, recording the
   # identity of a process that exits immediately.
@@ -2327,9 +2524,21 @@ fm_autoarm_claim_next() {  # <state-dir> [grace]
   lock_identity=$(fm_session_pid_identity "$lock_pid" 2>/dev/null || true)
   [ -n "$lock_identity" ] || session_id=
   fm_lock_try_acquire "$lock" || return 1
-  if fm_autoarm_claim_open "$state" "$grace"; then
+  if fm_autoarm_claim_open "$state" "$grace" "$claude_session"; then
     fm_lock_release "$lock"
     return 2
+  fi
+  # Only interrupted hooks bind their notice to a session. A new lock holder
+  # retires that episode before its first claim, so a teardown cannot consume
+  # the replacement's real failure notice. Empty legacy markers stay unchanged.
+  interrupted_identity=$(sed -n 's/^session_identity=//p' "$state/.claude-autoarm-failure-notified" 2>/dev/null || true)
+  interrupted_session=$(sed -n 's/^session_id=//p' "$state/.claude-autoarm-failure-notified" 2>/dev/null || true)
+  if [ -n "$interrupted_identity" ] && [ -n "$lock_identity" ] \
+    && ! fm_autoarm_session_matches "$state" "$interrupted_identity" "$interrupted_session"; then
+    if ! fm_failure_episode_reset "$state"; then
+      fm_lock_release "$lock"
+      return 1
+    fi
   fi
   gen=$(_fm_autoarm_epoch_field "$epoch" epoch 2>/dev/null || true)
   case "$gen" in
@@ -2341,6 +2550,7 @@ fm_autoarm_claim_next() {  # <state-dir> [grace]
       printf 'epoch=%s owner_pid=%s outcome=arming updated_at=%s' \
         "$gen" "$pid" "$(date +%s)"
       [ -z "$session_id" ] || printf ' owner_session_id=%s' "$session_id"
+      [ -z "$claude_session" ] || printf ' claude_session=%s' "$claude_session"
       printf '\n%s\n' "$identity"
       [ -z "$session_id" ] || printf '%s\n' "$lock_identity"
     } > "$tmp" 2>/dev/null || ! mv -f "$tmp" "$epoch" 2>/dev/null; then
@@ -2360,10 +2570,13 @@ fm_autoarm_claim_next() {  # <state-dir> [grace]
 # owned critical section (the once-per-episode failure notice). A marker failure
 # refuses the commit even though its terminal ledger entry remains; marker-first
 # ordering could permanently suppress a notice whose ledger write never won.
+# The optional interrupted-session identity and recorded id are checked under
+# the hold and written into the marker, allowing claim_next to retire it when
+# another session takes the lock without resetting a verified same-session move.
 # Returns 0 committed, 2 refused (superseded or required-marker failure), and 1
 # unable (bounded contention or ledger-write failure).
-fm_autoarm_write_owned() {  # <state-dir> <gen> <outcome> [marker-file] [session-pid] [recovery-generation]
-  local state=$1 gen=$2 outcome=$3 marker=${4:-} session=${5:-} recovery=${6:-} lock i rc
+fm_autoarm_write_owned() {  # <state-dir> <gen> <outcome> [marker-file] [session-pid] [recovery-generation] [interrupted-session-identity] [interrupted-session-id]
+  local state=$1 gen=$2 outcome=$3 marker=${4:-} session=${5:-} recovery=${6:-} marker_identity=${7:-} marker_session=${8:-} lock i rc
   lock="$state/.claude-autoarm.lock"
   i=0
   while ! fm_lock_try_acquire "$lock"; do
@@ -2371,7 +2584,7 @@ fm_autoarm_write_owned() {  # <state-dir> <gen> <outcome> [marker-file] [session
     sleep 0.02
     i=$((i + 1))
   done
-  _fm_autoarm_write_owned_locked "$state" "$gen" "$outcome" "$marker" "$session" "$recovery"
+  _fm_autoarm_write_owned_locked "$state" "$gen" "$outcome" "$marker" "$session" "$recovery" "$marker_identity" "$marker_session"
   rc=$?
   fm_lock_release "$lock"
   return "$rc"
@@ -2382,8 +2595,8 @@ fm_autoarm_write_owned() {  # <state-dir> <gen> <outcome> [marker-file] [session
 # ledger write and marker create share one owned critical section with
 # whatever the caller already serialized. Returns 0 on commit, 1 on a failed
 # write, 2 on refusal (superseded generation or failed required marker).
-_fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] [session-pid] [recovery-generation]
-  local state=$1 gen=$2 outcome=$3 marker=${4:-} session=${5:-} recovery=${6:-} epoch pid identity tmp
+_fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] [session-pid] [recovery-generation] [interrupted-session-identity] [interrupted-session-id]
+  local state=$1 gen=$2 outcome=$3 marker=${4:-} session=${5:-} recovery=${6:-} marker_identity=${7:-} marker_session=${8:-} epoch pid identity tmp marker_content
   epoch="$state/.claude-autoarm-epoch"
   pid=${BASHPID:-$$}
   if ! fm_autoarm_ledger_read "$state" \
@@ -2391,19 +2604,25 @@ _fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] 
     return 2
   fi
   identity=$FM_AUTOARM_IDENTITY
+  if [ -n "$marker_identity" ] && ! fm_autoarm_session_matches "$state" "$marker_identity" "$marker_session"; then
+    return 2
+  fi
   tmp="$epoch.tmp.$pid"
   if ! {
       printf 'epoch=%s owner_pid=%s outcome=%s updated_at=%s' \
         "$gen" "$pid" "$outcome" "$(date +%s)"
       [ -z "$session" ] || printf ' session_pid=%s' "$session"
       [ -z "$recovery" ] || printf ' recovery_generation=%s' "$recovery"
+      [ -z "$FM_AUTOARM_CLAUDE_SESSION" ] || printf ' claude_session=%s' "$FM_AUTOARM_CLAUDE_SESSION"
       printf '\n'
       [ -z "$identity" ] || printf '%s\n' "$identity"
     } > "$tmp" 2>/dev/null || ! mv -f "$tmp" "$epoch" 2>/dev/null; then
     rm -f "$tmp" 2>/dev/null || true
     return 1
   fi
-  [ -z "$marker" ] || : > "$marker" 2>/dev/null || return 2
+  marker_content=
+  [ -z "$marker_identity" ] || printf -v marker_content 'session_identity=%s\nsession_id=%s\n' "$marker_identity" "$marker_session"
+  [ -z "$marker" ] || printf '%s' "$marker_content" > "$marker" 2>/dev/null || return 2
   return 0
 }
 
@@ -2826,7 +3045,7 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
     NF >= 5 {
       if ($3 == "stale" && target != "" && $4 == target) next
       if ($3 == "signal" && ($4 == task || $4 == task ".status" || $4 == task ".turn-ended" || $4 == state "/" task ".status" || $4 == state "/" task ".turn-ended")) next
-      if ($3 == "check" && $4 == state "/" task ".check.sh") next
+      if ($3 == "check" && ($4 == state "/" task ".check.sh" || (index($4, "parked-gate-" task "-") == 1 && index($5, "task=" task " run=") > 0))) next
     }
     { print }
   ' "$queue" > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
@@ -2845,6 +3064,12 @@ fm_wake_print_deduped() {
       dedupe = $3 SUBSEP $4
       if ($3 == "heartbeat") {
         dedupe = "heartbeat"
+      }
+      # A check payload is the event itself, not a newer view of one state,
+      # and the acknowledgement consumes every row it hides: collapse only
+      # identical check rows.
+      if ($3 == "check") {
+        dedupe = dedupe SUBSEP $5
       }
       if (!(dedupe in seen)) {
         order[++count] = dedupe
@@ -2940,6 +3165,57 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   printf '%s\n' "$count"
 }
 
+# The session-lock identity a main presentation is bound to: line 1 of
+# state/.lock (the owning session's anchor pid) and the trusted session id in
+# state/.lock-session (see bin/fm-lock.sh). A new session rewrites one or both,
+# including a /clear that keeps the process but drops the conversation, so a
+# stamp written by an earlier session no longer matches. An absent file reads
+# as empty on both sides of the comparison.
+fm_wake_main_session_stamp() {
+  local lock_pid='' session_id=''
+  [ ! -f "$STATE/.lock" ] || IFS= read -r lock_pid < "$STATE/.lock" || true
+  [ ! -f "$STATE/.lock-session" ] || IFS= read -r session_id < "$STATE/.lock-session" || true
+  printf 'lock=%s\nsession=%s\n' "$lock_pid" "$session_id"
+}
+
+# 0 when state/.main-presented-session holds the stamp of the current session.
+fm_wake_main_presented_session_current() {
+  local recorded
+  [ -f "$STATE/.main-presented-session" ] || return 1
+  recorded=$(cat -- "$STATE/.main-presented-session" 2>/dev/null) || return 1
+  [ "$recorded" = "$(fm_wake_main_session_stamp)" ]
+}
+
+# How many still-queued rows main has already been shown and not yet
+# acknowledged: rows in both main's claim (state/.main-eligible-rows) and the
+# record fm-wake-drain.sh writes only after printing their WAKE_ACK_REQUIRED
+# line (state/.main-presented-rows). The claim alone is written before
+# presentation, so it is not proof main saw a row. A drain would only present
+# these rows again, so callers report them as awaiting acknowledgement rather
+# than as undrained. The record counts only for the session that saw it: its
+# stamp (state/.main-presented-session, see fm_wake_main_session_stamp) must
+# still match the current session lock, so a new main session after an
+# unacknowledged presentation gets the ordinary drain warning, and that drain
+# presents the rows to it again. An absent, malformed, unreadable, or
+# mismatched file counts 0, which keeps callers on the ordinary drain warning.
+fm_wake_main_presented_count() {  # [<main-rows-file> <presented-rows-file>]
+  local rows=${1:-$STATE/.main-eligible-rows} shown=${2:-$STATE/.main-presented-rows} count=''
+  [ -f "$FM_WAKE_QUEUE" ] || { printf '0\n'; return 0; }
+  fm_wake_main_presented_session_current || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$rows" 2>/dev/null || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$shown" 2>/dev/null || { printf '0\n'; return 0; }
+  count=$(awk -F '\t' -v seqs="$rows" -v shown="$shown" '
+    BEGIN {
+      while ((getline line < seqs) > 0) claimed[line] = 1
+      while ((getline line < shown) > 0) if (line in claimed) keep[line] = 1
+    }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in keep) { n++ }
+    END { print n + 0 }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null) || count=''
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  printf '%s\n' "$count"
+}
+
 # Print which of the given sequence numbers are still queued, one per line.
 # Read without the queue lock, like the count above, so it answers for a
 # caller that asks only after the actor that could consume those rows is done.
@@ -3010,9 +3286,11 @@ fm_wake_signal_seen_size() {  # <state> <file>
 # This predicate never consults the owned-append ledger, which is what makes it
 # the safe gate for a captain-facing surface: a line must never be withheld from
 # presentation merely because this home is the writer that appended it.
-fm_wake_signal_reported_current() {  # <state> <file>
-  local sig marker
-  sig=$(fm_wake_signal_sig "$2") || return 1
+# A caller that has just computed <file>'s signature may pass it as <sig> so the
+# file is not signed twice in one check.
+fm_wake_signal_reported_current() {  # <state> <file> [<sig>]
+  local sig=${3-} marker
+  [ -n "$sig" ] || sig=$(fm_wake_signal_sig "$2") || return 1
   [ -n "$sig" ] || return 1
   marker=$(fm_wake_signal_seen_path "$1" "$2")
   case "$2" in
@@ -3032,10 +3310,10 @@ fm_wake_signal_reported_current() {  # <state> <file>
 # without owned growth is not a match, so uncertainty still reads as unreported.
 # This is the wake-scan predicate and answers only "should this wake the home?".
 # Presentation asks the different question and uses
-# fm_wake_signal_reported_current.
-fm_wake_signal_seen_current() {  # <state> <file>
+# fm_wake_signal_reported_current. An optional <sig> is passed through to it.
+fm_wake_signal_seen_current() {  # <state> <file> [<sig>]
   local classified size
-  fm_wake_signal_reported_current "$1" "$2" && return 0
+  fm_wake_signal_reported_current "$1" "$2" "${3-}" && return 0
   case "$2" in *.status) ;; *) return 1 ;; esac
   _fm_wake_require_classify || return 1
   classified=$(fm_wake_signal_seen_size "$1" "$2")

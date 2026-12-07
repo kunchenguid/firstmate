@@ -29,6 +29,8 @@ set -u
 . "$ROOT/bin/fm-trace-context-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-tasks-axi-lib.sh"
+# shellcheck source=tests/rex-fake-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/rex-fake-fixture.sh"
 
 CONTROL="$ROOT/bin/fm-control.sh"
 SPAWN="$ROOT/bin/fm-spawn.sh"
@@ -372,6 +374,7 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   add_ship_task "$dir" rl1 claude
   gen_before=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" rl1)
   printf 'busy_gen=%s\n' "$gen_before" >> "$dir/home/state/rl1.meta"
+  printf 'claude_session_id=0a1b2c3d-1111-4222-8333-444455556666\n' >> "$dir/home/state/rl1.meta"
   out=$(run_control "$dir" rl1 relaunch --note "stopped mid-refactor"); rc=$?
   expect_code 0 "$rc" "a same-harness relaunch should succeed"$'\n'"$out"
   assert_contains "$out" "relaunched rl1 harness=claude from=claude" "the outcome should name the transition"
@@ -384,12 +387,44 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   gen_after=$(meta_field "$dir" rl1 busy_gen)
   [ -n "$gen_after" ] && [ "$gen_after" != "$gen_before" ] \
     || fail "a relaunch must arm a fresh busy generation, got '$gen_after'"
+  [ -z "$(meta_field "$dir" rl1 claude_session_id)" ] \
+    || fail "a relaunch must not carry a recorded claude session id forward"
   [ "$(journal_field "$dir" rl1 phase)" = complete ] \
     || fail "the transaction journal should end complete"
   assert_grep "/exit" "$dir/fake/literal" "the previous agent should have been exited"
   assert_grep "cd -- '$dir/wt'" "$dir/fake/keys" "the replacement launch must enter the recorded worktree"
   assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
   pass "fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree"
+}
+
+# A lane relaunched after its PR was recorded keeps that PR as its record's
+# tail, so the armed merge poll still validates against it.
+test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll() {
+  local dir out rc url=https://github.com/example/repo/pull/7 check
+  dir=$(new_case keeps-pr rl44)
+  add_ship_task "$dir" rl44 claude
+  cat > "$dir/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *headRefOid*) printf '%s\n' 0123456789abcdef0123456789abcdef01234567 ;;
+  *isDraft*) printf '%s\n' '{"isDraft":false}' ;;
+  *state*) printf '%s\n' MERGED ;;
+  *) exit 2 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/gh"
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$dir/home/state" "$ROOT/bin/fm-pr-check.sh" rl44 "$url" 2>&1); rc=$?
+  expect_code 0 "$rc" "the executable merge-poll registration should succeed"$'\n'"$out"
+  check="$dir/home/state/rl44.check.sh"
+  [ -f "$check" ] || fail "fm-pr-check did not arm the merge poll: $out"
+
+  out=$(run_control "$dir" rl44 relaunch --note "address review"); rc=$?
+  expect_code 0 "$rc" "a relaunch of a lane with a recorded PR should succeed"$'\\n'"$out"
+  [ -n "$(meta_field "$dir" rl44 control_relaunch_tx)" ] || fail "the relaunch transaction id was not recorded"
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" bash "$check")
+  [ "$out" = merged ] || fail "the armed merge poll stopped accepting the relaunched record: '$out'"
+  pass "fm-control relaunch: a recorded PR stays valid to the armed merge poll"
 }
 
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
@@ -466,6 +501,63 @@ test_relaunch_from_linked_home_preserves_recorded_worktree() {
   assert_grep 'unfinished task work' "$dir/wt/task.txt" "relaunch discarded unfinished task work"
   [ ! -e "$fetch_head" ] || fail "relaunch fetched instead of preserving the recorded copy"
   pass "fm-control relaunch: a linked spawning home preserves committed and unfinished work in the recorded copy"
+}
+
+# A standalone clone is a legitimate task copy: fresh spawn's isolation check
+# (spawn_worktree_isolated) accepts it because its git dir is not the recorded
+# project's common git dir, even though its own --git-dir and --git-common-dir
+# are equal. The relaunch isolation check must draw the same boundary, or every
+# clone-layout task starts once and can never be restarted. The fixture drives
+# a codex task because Claude's own launch-time trust pre-registration refuses
+# any path that is not a linked worktree of the project (bin/fm-claude-trust.sh).
+test_relaunch_accepts_a_standalone_clone_worktree() {
+  local dir out rc
+  dir=$(new_case clone-wt rl45)
+  add_ship_task "$dir" rl45 codex
+  printf 'codex' > "$dir/fake/command"
+  printf 'codex' > "$dir/fake/becomes"
+  git -C "$dir/proj" worktree remove --force "$dir/wt"
+  git clone -q "$dir/proj" "$dir/wt"
+  [ "$(git -C "$dir/wt" rev-parse --path-format=absolute --git-dir --git-common-dir | sort -u | wc -l | tr -d ' ')" = 1 ] \
+    || fail "fixture broken: the clone's git-dir and git-common-dir must be equal"
+  [ "$(git -C "$dir/wt" rev-parse --path-format=absolute --git-common-dir)" != \
+    "$(git -C "$dir/proj" rev-parse --path-format=absolute --git-common-dir)" ] \
+    || fail "fixture broken: the clone must not share the recorded project's common git dir"
+
+  out=$(run_control "$dir" rl45 relaunch --note "continue in the clone"); rc=$?
+  expect_code 0 "$rc" "a standalone clone worktree should relaunch"$'\n'"$out"
+  assert_contains "$out" "relaunched rl45 harness=codex" "the outcome should name the transition"
+  [ "$(meta_field "$dir" rl45 worktree)" = "$dir/wt" ] \
+    || fail "the recorded copy must be reused, not reallocated"
+  [ "$(meta_field "$dir" rl45 window)" = "fmses:fm-rl45" ] \
+    || fail "the endpoint must be reused, not recreated"
+  [ "$(journal_field "$dir" rl45 phase)" = complete ] \
+    || fail "the transaction journal should end complete"
+  assert_grep "/quit" "$dir/fake/literal" "the previous agent should have been exited"
+  assert_grep "encode launch-brief" "$dir/fake/literal" "the replacement should have been launched"
+  pass "fm-control relaunch: a recorded worktree that is a standalone clone relaunches"
+}
+
+# The remaining refused case still stops the old agent first: the isolation
+# check lives only in the launch owner, so on the `relaunch` verb a refusal
+# ends as a failed launch with no replacement running.
+test_relaunch_refusal_of_the_project_primary_checkout_still_leaves_no_replacement() {
+  local dir out rc
+  dir=$(new_case projwt-stop rl46)
+  add_ship_task "$dir" rl46 claude
+  sed -i.bak "s#^worktree=.*#worktree=$dir/proj#" "$dir/home/state/rl46.meta"
+  printf '%s' "$dir/proj" > "$dir/fake/cwd"
+
+  out=$(run_control "$dir" rl46 relaunch --note "x"); rc=$?
+  expect_code 1 "$rc" "a worktree that is the project primary checkout should refuse"
+  assert_contains "$out" "primary home or checkout" "the refusal should name the primary checkout"
+  [ "$(cat "$dir/fake/command")" = zsh ] \
+    || fail "the launch-owner refusal fires after the old agent has stopped"
+  assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" \
+    "a refused relaunch must leave no replacement launched"
+  [ "$(journal_field "$dir" rl46 phase)" = "failed:launching" ] \
+    || fail "the journal should record the failed launch, got '$(journal_field "$dir" rl46 phase)'"
+  pass "fm-control relaunch: the project primary checkout is refused after stop, leaving no replacement"
 }
 
 test_relaunch_preserves_durable_task_metadata() {
@@ -997,6 +1089,132 @@ test_worker_account_pin_follows_the_relaunch() {
   pass "fm-control relaunch: the replacement follows the home's current worker account pin"
 }
 
+# add_listed_task <case-dir> <id> <recorded-account>: a live Claude ship
+# recorded on <recorded-account> in a home declaring two signed-in accounts,
+# first and second, plus a signed-out one.
+add_listed_task() {
+  local dir=$1 id=$2 recorded=$3
+  add_ship_task "$dir" "$id" claude
+  make_claude_auth_stub "$dir"
+  mkdir -p "$dir/home/config" "$dir/first" "$dir/second" "$dir/signed-out"
+  : > "$dir/first/.credentials.json"
+  : > "$dir/second/.credentials.json"
+  printf '%s\n' "$dir/first" "$dir/second" "$dir/signed-out" > "$dir/home/config/claude-accounts"
+  [ -z "$recorded" ] || echo "account=$recorded" >> "$dir/home/state/$id.meta"
+}
+
+test_account_list_relaunch_reuses_the_recorded_account() {
+  local dir out rc id=rl-list
+  dir=$(new_case list-reuse "$id")
+  add_listed_task "$dir" "$id" "$dir/first"
+  out=$(run_control "$dir" "$id" relaunch --note "same account"); rc=$?
+  expect_code 0 "$rc" "a relaunch under a list should reuse the recorded account"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/first" ] || fail "the relaunched record should keep the recorded account"
+  assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CONFIG_DIR='$dir/first'" \
+    "the replacement should launch under the recorded account"
+  : > "$dir/fake/literal"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" "$id" --relaunch); rc=$?
+  expect_code 0 "$rc" "a direct fm-spawn --relaunch under a list should reuse the recorded account"$'\n'"$out"
+  assert_contains "$out" "account=$dir/first" "the direct relaunch should report the recorded account"
+  pass "fm-control relaunch: a declared account list keeps the account the task records"
+}
+
+test_account_list_relaunch_moves_only_on_explicit_account() {
+  local dir out rc id=rl-list-move
+  dir=$(new_case list-move "$id")
+  add_listed_task "$dir" "$id" "$dir/first"
+  out=$(run_control "$dir" "$id" relaunch --account "$dir/second" --note "first is exhausted"); rc=$?
+  expect_code 0 "$rc" "an explicit --account relaunch should move the task"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/second" ] || fail "the relaunched record should name the new account"
+  assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CONFIG_DIR='$dir/second'" \
+    "the replacement should launch under the explicitly chosen account"
+  : > "$dir/fake/literal"
+  out=$(run_control "$dir" "$id" relaunch --note "stay"); rc=$?
+  expect_code 0 "$rc" "a later plain relaunch should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/second" ] || fail "a later relaunch should keep the moved account"
+  pass "fm-control relaunch: only an explicit --account moves a task to another declared account"
+}
+
+test_account_list_relaunch_refusals_happen_before_stop() {
+  local dir out rc id=rl-list-refuse case_name recorded flag needle
+  for case_name in undeclared newline signed-out unrecorded removed wrong-harness; do
+    dir=$(new_case "list-refuse-$case_name" "$id")
+    recorded="$dir/first"
+    flag=()
+    case "$case_name" in
+      undeclared)
+        flag=(--account "$dir/elsewhere")
+        needle="account '$dir/elsewhere' is not declared in config/claude-accounts" ;;
+      newline)
+        flag=(--account "$dir/elsewhere"$'\n'"$dir/second")
+        needle="--account must name one config/claude-accounts entry exactly, with no control characters" ;;
+      signed-out)
+        flag=(--account "$dir/signed-out")
+        needle="config/claude-accounts pins Claude workers to $dir/signed-out, which is not signed in" ;;
+      unrecorded)
+        recorded=
+        needle="must name one with --account" ;;
+      removed)
+        recorded="$dir/retired"
+        needle="account '$dir/retired' is not declared in config/claude-accounts" ;;
+      wrong-harness)
+        flag=(--harness codex --account "$dir/second")
+        needle="needs config/codex-accounts, which this home does not declare" ;;
+    esac
+    add_listed_task "$dir" "$id" "$recorded"
+    cp "$dir/home/state/$id.meta" "$dir/meta-before"
+    out=$(run_control "$dir" "$id" relaunch ${flag[@]+"${flag[@]}"} --note "refuse $case_name"); rc=$?
+    expect_code 1 "$rc" "the $case_name relaunch must refuse"$'\n'"$out"
+    assert_contains "$out" "$needle" "the $case_name refusal should say why"
+    [ "$(cat "$dir/fake/command")" = claude ] || fail "the $case_name refusal must happen before the running agent stops"
+    [ ! -s "$dir/fake/literal" ] || fail "the $case_name refusal must send no lifecycle input"
+    cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "the $case_name refusal must leave the task record untouched"
+  done
+  pass "fm-control relaunch: undeclared, newline-split, signed-out, unrecorded, retired, and wrong-runner accounts refuse before the old agent stops"
+}
+
+make_codex_auth_stub() {  # <case-dir>
+  cat > "$1/fakebin/codex" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = login ] && [ "${2:-}" = status ] || exit 0
+[ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ]
+SH
+  chmod +x "$1/fakebin/codex"
+}
+
+test_codex_account_list_relaunch_keeps_or_moves_the_recorded_account() {
+  local dir out rc id=rl-codex-list
+  dir=$(new_case codex-list "$id")
+  add_ship_task "$dir" "$id" codex
+  printf 'codex' > "$dir/fake/command"
+  printf 'codex' > "$dir/fake/becomes"
+  make_codex_auth_stub "$dir"
+  mkdir -p "$dir/home/config" "$dir/first" "$dir/second" "$dir/signed-out"
+  : > "$dir/first/auth.json"
+  : > "$dir/second/auth.json"
+  printf '%s\n' "$dir/first" "$dir/second" "$dir/signed-out" > "$dir/home/config/codex-accounts"
+  echo "account=$dir/first" >> "$dir/home/state/$id.meta"
+  out=$(run_control "$dir" "$id" relaunch --note "same account"); rc=$?
+  expect_code 0 "$rc" "a Codex relaunch under a list should reuse the recorded account"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/first" ] || fail "the relaunched record should keep the recorded Codex account"
+  assert_contains "$(cat "$dir/fake/literal")" "CODEX_HOME='$dir/first'" \
+    "the replacement should launch under the recorded Codex home"
+  : > "$dir/fake/literal"
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  out=$(run_control "$dir" "$id" relaunch --account "$dir/signed-out" --note "refuse"); rc=$?
+  expect_code 1 "$rc" "a signed-out Codex account must refuse"$'\n'"$out"
+  assert_contains "$out" "config/codex-accounts pins Codex workers to $dir/signed-out, which is not signed in" "the refusal should say why"
+  [ "$(cat "$dir/fake/command")" = codex ] || fail "the refusal must happen before the running agent stops"
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "the refusal must leave the task record untouched"
+  out=$(run_control "$dir" "$id" relaunch --account "$dir/second" --note "first is exhausted"); rc=$?
+  expect_code 0 "$rc" "an explicit --account relaunch should move the Codex task"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/second" ] || fail "the relaunched record should name the new Codex account"
+  assert_contains "$(cat "$dir/fake/literal")" "CODEX_HOME='$dir/second'" \
+    "the replacement should launch under the explicitly chosen Codex home"
+  pass "fm-control relaunch: a Codex task keeps its recorded account, refuses a signed-out one before stopping, and moves only on --account"
+}
+
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop() {
   local dir out rc id=rl-sm-acct harness file variable pin
   for harness in claude pi; do
@@ -1093,6 +1311,28 @@ test_pi_exclude_tools_follow_the_relaunch() {
   assert_not_contains "$(cat "$dir/fake/literal")" "--exclude-tools" \
     "a relaunch without the file must launch with no exclusions"
   pass "fm-control relaunch: a Pi replacement keeps the home's tool exclusions"
+}
+
+test_claude_exclude_tools_follow_the_relaunch() {
+  local dir out rc id=rl-claude-excl
+  dir=$(new_case claude-exclude "$id")
+  add_ship_task "$dir" "$id" claude
+  printf claude > "$dir/fake/command"
+  printf claude > "$dir/fake/becomes"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' '# hide unused schemas' 'Workflow' 'mcp__srv' > "$dir/home/config/crew-exclude-tools"
+  out=$(run_control "$dir" "$id" relaunch --note "keep exclusions"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch with exclusions should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" "--disallowedTools 'Workflow,mcp__srv' --append-system-prompt " \
+    "the relaunched Claude worker must keep the home's tool exclusions"
+  rm "$dir/home/config/crew-exclude-tools"
+  : > "$dir/fake/literal"
+  printf claude > "$dir/fake/command"
+  out=$(run_control "$dir" "$id" relaunch --note "exclusions removed"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch after the file is removed should succeed"$'\n'"$out"
+  assert_not_contains "$(cat "$dir/fake/literal")" "--disallowedTools" \
+    "a relaunch without the file must launch with no exclusions"
+  pass "fm-control relaunch: a Claude replacement keeps the home's tool exclusions"
 }
 
 test_exclude_tools_refusals_happen_before_the_agent_stops() {
@@ -1777,6 +2017,51 @@ test_missing_worktree_refuses_before_stopping_anything() {
   [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused relaunch must not stop the agent"
   [ -z "$(cat "$dir/fake/literal")" ] || fail "a refused relaunch must send nothing"
   pass "fm-control relaunch: an unaccountable local copy refuses before the agent is touched"
+}
+
+# A restart must never put a worker back in a primary home or a
+# repository's primary checkout; the recorded worktree is the only launch cwd.
+test_relaunch_refuses_a_recorded_worktree_that_is_the_primary_home() {
+  local dir out rc
+  dir=$(new_case homewt rl11)
+  add_ship_task "$dir" rl11 claude
+  sed -i.bak "s#^worktree=.*#worktree=$dir/home#" "$dir/home/state/rl11.meta"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" rl11 --relaunch 2>&1); rc=$?
+  expect_code 1 "$rc" "a worktree that is the primary home should refuse"
+  assert_contains "$out" "primary home or checkout" "the refusal should name the primary home"
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "a refused relaunch must launch nothing"
+  pass "fm-spawn --relaunch: a recorded worktree that is the primary home refuses"
+}
+
+test_relaunch_refuses_a_recorded_worktree_that_is_the_project_primary_checkout() {
+  local dir out rc
+  dir=$(new_case projwt rl12)
+  add_ship_task "$dir" rl12 claude
+  sed -i.bak "s#^worktree=.*#worktree=$dir/proj#" "$dir/home/state/rl12.meta"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" rl12 --relaunch 2>&1); rc=$?
+  expect_code 1 "$rc" "a worktree that is the project primary checkout should refuse"
+  assert_contains "$out" "primary home or checkout" "the refusal should name the primary checkout"
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "a refused relaunch must launch nothing"
+  pass "fm-spawn --relaunch: a recorded worktree that is the project primary checkout refuses"
+}
+
+# Inherited Git location overrides must not disguise the primary checkout:
+# a linked worktree's GIT_DIR plus the primary checkout as GIT_WORK_TREE would
+# make the git-dir and common-dir probes disagree.
+test_relaunch_refuses_the_primary_checkout_under_inherited_git_overrides() {
+  local dir out rc linked_gd
+  dir=$(new_case projwtenv rl13)
+  add_ship_task "$dir" rl13 claude
+  linked_gd=$(git -C "$dir/wt" rev-parse --absolute-git-dir)
+  sed -i.bak "s#^worktree=.*#worktree=$dir/proj#" "$dir/home/state/rl13.meta"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(GIT_DIR="$linked_gd" GIT_WORK_TREE="$dir/proj" run_spawn "$dir" rl13 --relaunch 2>&1); rc=$?
+  expect_code 1 "$rc" "the primary checkout should refuse even under inherited GIT_DIR/GIT_WORK_TREE"
+  assert_contains "$out" "primary home or checkout" "the refusal should name the primary checkout"
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "a refused relaunch must launch nothing"
+  pass "fm-spawn --relaunch: inherited Git overrides do not hide the project primary checkout"
 }
 
 test_missing_instructions_refuse_before_stopping_anything() {
@@ -2524,6 +2809,10 @@ case "${1:-} ${2:-}" in
       printf '{"error":{"code":"pane_not_found"}}\n'
     fi
     exit 0 ;;
+  'pane read')
+    [ -f "$D/herdr-screen" ] || exit 0
+    cat "$D/herdr-screen"
+    exit 0 ;;
   'agent get')
     if [ -f "$D/herdr-agent-registration" ]; then
       cat "$D/herdr-agent-registration"
@@ -2538,7 +2827,10 @@ case "${1:-} ${2:-}" in
   'pane process-info')
     # A retained registration with a shell-only pane models an exited agent
     # whose Herdr status authority still belongs to its previous session.
-    if [ -f "$D/herdr-agent-registration" ]; then
+    if [ -f "$D/herdr-screen" ]; then
+      printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[{"pid":4243,"name":"codex","argv":["codex"],"cmdline":"codex"}]}}}\n' \
+        "$(cat "$D/herdr-pane")"
+    elif [ -f "$D/herdr-agent-registration" ]; then
       printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[]}}}\n' \
         "$(cat "$D/herdr-pane")"
     else
@@ -2661,6 +2953,37 @@ herdr_case_or_skip() {  # <name> <id> [session] [surviving-pane]
   return 0
 }
 
+test_herdr_relaunch_refuses_codex_hook_dialogs_without_input() {
+  local dir id=rl-codex-hooks view name out rc
+  herdr_case_or_skip codex-hook-dialogs "$id" || return 0
+  dir=$HERDR_CASE_DIR
+  awk '{sub(/^harness=claude$/, "harness=codex"); print}' "$dir/home/state/$id.meta" > "$dir/codex-meta"
+  mv "$dir/codex-meta" "$dir/home/state/$id.meta"
+  rm "$dir/fake/herdr-stopped"
+  printf '%s\n' '{"result":{"agent":{"agent":"codex","agent_status":"idle"}}}' > "$dir/fake/herdr-agent-registration"
+  for view in picker browser; do
+    case "$view" in
+      picker) name='Codex hook review picker' ;;
+      browser) name='Codex hook browser' ;;
+    esac
+    cp "$ROOT/tests/fixtures/codex-0.172.0-hooks/$view.txt" "$dir/fake/herdr-screen"
+    : > "$dir/fake/herdr-log"
+    out=$(run_control "$dir" "$id" relaunch --note 'preserve any hidden draft'); rc=$?
+    expect_code 1 "$rc" "guarded relaunch must refuse at the Codex $view: $out"
+    assert_contains "$out" "blocked on a prompt: $name" "the refusal must name the Codex dialog"
+    assert_contains "$out" 'Resolve the dialog in Codex' "the refusal must leave the decision with the operator"
+    # shellcheck disable=SC2016 # $1 expands in the child shell, not this test shell.
+    out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+      bash -c '. "$1/bin/fm-backend.sh"; fm_backend_send_text_submit herdr fmlab:%7 "sample text" 2 0 0' \
+      _ "$ROOT" 2>&1); rc=$?
+    expect_code 1 "$rc" "a shared submit must also refuse at the Codex $view: $out"
+    assert_contains "$out" "blocked on a prompt: $name" "the submit preflight must name the dialog"
+    assert_no_regex '^pane send([ -]|$)' "$dir/fake/herdr-log" "no input may reach the blocked pane"
+    [ ! -e "$dir/fake/launched-command" ] || fail 'the replacement agent must not launch'
+  done
+  pass 'fm-control relaunch and shared submit: the Codex picker and hook browser both stop before any input'
+}
+
 test_herdr_relaunch_resumes_only_the_registered_pi_session() {
   local dir out rc=0 command registered
   for registered in pi claude; do
@@ -2772,6 +3095,159 @@ test_herdr_rebind_stays_in_the_recorded_session() {
   [ "$(meta_field "$dir" rl73 herdr_pane_id)" = '%9' ] \
     || fail "the rebound record should name the pane the reclaim minted, got $(meta_field "$dir" rl73 herdr_pane_id)"
   pass "reclaim: a herdr rebind is created in the session the record names, never the ambient one"
+}
+
+# A Rex Server stop discards the session, so the recorded block reads gone and
+# the relaunch rebinds into a fresh block. Runs against the shared stateful rex
+# fake (tests/rex-fake-fixture.sh); the real rex CLI is never called.
+REX_CLAUDE_SESSION=0a1b2c3d-1111-4222-8333-444455556666
+REX_CLAUDE_LIVE_SESSION=9f8e7d6c-5555-4444-8333-222211110000
+
+rex_claude_case() {  # <name> <id> <recorded-harness> <recorded-claude-session-id|-> <transcript yes|no> <live-session-id|->
+  local dir id=$2 harness=$3 recorded=$4 n uuid ids sess win blk
+  dir=$(new_case "$1" "$id")
+  make_rex_fake "$dir/rex"
+  ids=$(fake_rex "$dir/rex" new fmlab)
+  sess=$(jq -r '.session_id' <<<"$ids")
+  win=$(jq -r '.initial_windows[0].window_id' <<<"$ids")
+  blk=$(jq -r '.initial_windows[0].block_ids[0]' <<<"$ids")
+  fm_git_worktree "$dir/proj" "$dir/wt" "task-$id"
+  mkdir -p "$dir/home/data/$id"
+  printf '# Task\n## Captain'"'"'s intent\nExercise rex claude relaunch.\n\n## Firstmate spec\nKeep the conversation.\n' > "$dir/home/data/$id/brief.md"
+  {
+    echo "window=${sess#session:}:${blk#block:}"
+    echo "endpoint_task_id=$id"
+    echo "worktree=$dir/wt"
+    echo "project=$dir/proj"
+    echo "harness=$harness"
+    echo "kind=ship"
+    echo "mode=no-mistakes"
+    echo "yolo=off"
+    echo "tasktmp=/tmp/fm-$id"
+    echo "model=default"
+    echo "effort=default"
+    echo "backend=rex"
+    echo "rex_server=unix:///fake/rex.sock"
+    echo "rex_session_id=$sess"
+    echo "rex_window_id=$win"
+    echo "rex_block_id=$blk"
+    [ "$recorded" = - ] || echo "claude_session_id=$recorded"
+  } > "$dir/home/state/$id.meta"
+  TASK_TMPS+=("/tmp/fm-$id")
+  mkdir -p "$dir/home/config"
+  [ "${REX_CLAUDE_RESUME_KEY-on}" = absent ] || printf '%s\n' "${REX_CLAUDE_RESUME_KEY-on}" > "$dir/home/config/rex-claude-resume"
+  if [ "$5" = yes ]; then
+    mkdir -p "$dir/user-home/.claude/projects/p"
+    : > "$dir/user-home/.claude/projects/p/$recorded.jsonl"
+  fi
+  # The replacement block gets the next ids the fake mints; its foreground
+  # process is this test shell, which is alive.
+  for n in 4 5 6 7 8 9 10 11 12; do
+    uuid=$(printf '%08x-0000-7000-8000-%012x' "$n" "$n")
+    printf '{"foreground":{"pid":%s,"name":"claude","path":"/usr/bin/claude","argv0":"claude","cwd":"%s"},"ancestors":[],"last_exit":null}\n' \
+      "$$" "$dir/wt" > "$dir/rex/fake/process/$uuid.json"
+  done
+  if [ "$6" != - ]; then
+    mkdir -p "$dir/user-home/.claude/sessions"
+    printf '{"pid":%s,"cwd":"%s","sessionId":"%s"}\n' "$$" "$dir/wt" "$6" \
+      > "$dir/user-home/.claude/sessions/$$.json"
+  fi
+  mv "$dir/rex/bin/rex" "$dir/rex/bin/rex-fake"
+  cat > "$dir/rex/bin/rex" <<'SH'
+#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in
+    ". '"*"'") staged=${a#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || cat "$staged" >> "$FM_REX_FAKE_DIR/launched" ;;
+  esac
+done
+exec "$(dirname "$0")/rex-fake" "$@"
+SH
+  chmod +x "$dir/rex/bin/rex"
+  fake_rex "$dir/rex" server stop
+  printf '%s' "$dir"
+}
+
+run_rex_spawn() {  # <case-dir> <args...>
+  local dir=$1; shift
+  env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
+    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID -u TERM_PROGRAM -u REX_SESSION -u REX_BLOCK -u REX_SERVER \
+    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    REX_BIN_DIR="$dir/rex/bin" FM_REX_FAKE_DIR="$dir/rex/fake" FM_REX_FAKE_DEAD_PID=99999999 \
+    HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
+    FM_SPAWN_NO_GUARD=1 GROK_HOME="$dir/grokhome" \
+    "$SPAWN" "$@" 2>&1
+}
+
+test_rex_claude_relaunch_resumes_the_recorded_conversation() {
+  local dir out rc=0 launched
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(rex_claude_case rex-resume rx1 claude "$REX_CLAUDE_SESSION" yes "$REX_CLAUDE_LIVE_SESSION")
+  out=$(run_rex_spawn "$dir" rx1 --relaunch --harness claude) || rc=$?
+  expect_code 0 "$rc" "a Rex claude relaunch should succeed"$'\n'"$out"$'\n'"$(cat "$dir/rex/fake/log")"
+  launched=$(cat "$dir/rex/fake/launched")
+  assert_contains "$launched" "claude --resume '$REX_CLAUDE_SESSION' --dangerously-skip-permissions" \
+    "a claude worker whose conversation is on disk must reopen it, keeping the rest of the launch line"
+  assert_contains "$launched" "--settings" "the resumed launch must keep its full flag set"
+  [ "$(meta_field "$dir" rx1 claude_session_id)" = "$REX_CLAUDE_LIVE_SESSION" ] \
+    || fail "the record must hold the session the replacement reports, got '$(meta_field "$dir" rx1 claude_session_id)'"
+  pass "fm-spawn --relaunch: a Rex claude worker resumes its recorded conversation and records the live session"
+}
+
+test_rex_claude_relaunch_keeps_the_recorded_pr_identity() {
+  local dir out rc=0 url=https://github.com/example/repo/pull/7
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(rex_claude_case rex-pr rx5 claude "$REX_CLAUDE_SESSION" yes "$REX_CLAUDE_LIVE_SESSION")
+  printf 'pr=%s\n' "$url" >> "$dir/home/state/rx5.meta"
+  out=$(run_rex_spawn "$dir" rx5 --relaunch --harness claude) || rc=$?
+  expect_code 0 "$rc" "a Rex claude relaunch with a recorded PR should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" rx5 claude_session_id)" = "$REX_CLAUDE_LIVE_SESSION" ] \
+    || fail "the relaunch must record the live session"
+  fm_pr_metadata_identity_parse "$dir/home/state/rx5.meta" \
+    || fail "the relaunched record must keep a valid PR identity"$'\n'"$(cat "$dir/home/state/rx5.meta")"
+  [ "$FM_PR_META_URL" = "$url" ] || fail "the PR identity changed to '$FM_PR_META_URL'"
+  pass "fm-spawn --relaunch: a Rex claude relaunch keeps the recorded PR identity valid"
+}
+
+test_rex_pi_to_claude_relaunch_does_not_resume_an_old_claude_session() {
+  local dir out rc=0 launched
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(rex_claude_case rex-pi-claude rx2 pi "$REX_CLAUDE_SESSION" yes "$REX_CLAUDE_LIVE_SESSION")
+  out=$(run_rex_spawn "$dir" rx2 --relaunch --harness claude) || rc=$?
+  expect_code 0 "$rc" "a pi to claude Rex relaunch should succeed"$'\n'"$out"$'\n'"$(cat "$dir/rex/fake/log")"
+  launched=$(cat "$dir/rex/fake/launched")
+  assert_contains "$launched" "claude --dangerously-skip-permissions" "the replacement claude must launch"
+  assert_not_contains "$launched" "--resume" \
+    "a claude session id left from before the pi work must not be reopened"
+  pass "fm-spawn --relaunch: a pi to claude Rex relaunch starts a fresh claude session"
+}
+
+test_rex_claude_relaunch_without_a_live_session_file_drops_the_old_id() {
+  local dir out rc=0
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(rex_claude_case rex-no-record rx3 claude "$REX_CLAUDE_SESSION" yes -)
+  out=$(run_rex_spawn "$dir" rx3 --relaunch --harness claude) || rc=$?
+  expect_code 0 "$rc" "a Rex claude relaunch should succeed without a session file"$'\n'"$out"$'\n'"$(cat "$dir/rex/fake/log")"
+  [ -z "$(meta_field "$dir" rx3 claude_session_id)" ] \
+    || fail "a relaunch whose record step finds no session must not keep the old id, got '$(meta_field "$dir" rx3 claude_session_id)'"
+  pass "fm-spawn --relaunch: a Rex claude relaunch that records no session leaves no stale id"
+}
+
+test_rex_claude_resume_is_off_unless_the_home_opts_in() {
+  local dir out rc launched key
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  for key in absent off; do
+    rc=0
+    dir=$(REX_CLAUDE_RESUME_KEY=$key rex_claude_case "rex-optout-$key" "rx4$key" claude "$REX_CLAUDE_SESSION" yes "$REX_CLAUDE_LIVE_SESSION")
+    out=$(run_rex_spawn "$dir" "rx4$key" --relaunch --harness claude) || rc=$?
+    expect_code 0 "$rc" "a Rex claude relaunch should succeed with the key $key"$'\n'"$out"
+    assert_not_contains "$out" "rex-claude-resume" "with the key $key the opt-in read must print nothing"
+    launched=$(cat "$dir/rex/fake/launched")
+    assert_contains "$launched" "claude --dangerously-skip-permissions" "the replacement claude must launch"
+    assert_not_contains "$launched" "--resume" "with the key $key a recorded conversation must not be reopened"
+    [ -z "$(meta_field "$dir" "rx4$key" claude_session_id)" ] \
+      || fail "with the key $key no session id may be recorded, got '$(meta_field "$dir" "rx4$key" claude_session_id)'"
+  done
+  pass "fm-spawn --relaunch: Rex claude resume stays off unless config/rex-claude-resume is on"
 }
 
 test_herdr_reclaim_refuses_an_agent_that_came_back() {
@@ -3015,9 +3491,12 @@ test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
+test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree
+test_relaunch_accepts_a_standalone_clone_worktree
+test_relaunch_refusal_of_the_project_primary_checkout_still_leaves_no_replacement
 test_relaunch_preserves_durable_task_metadata
 test_traced_relaunch_keeps_an_armed_pr_poll_authenticated
 test_relaunch_serializes_concurrent_durable_metadata_publication
@@ -3036,8 +3515,13 @@ test_same_harness_relaunch_keeps_the_profile_axes
 test_native_ultra_relaunch_preserves_profile_and_rejects_before_stop
 test_signed_out_worker_account_pin_refuses_before_stop
 test_worker_account_pin_follows_the_relaunch
+test_account_list_relaunch_reuses_the_recorded_account
+test_account_list_relaunch_moves_only_on_explicit_account
+test_account_list_relaunch_refusals_happen_before_stop
+test_codex_account_list_relaunch_keeps_or_moves_the_recorded_account
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
+test_claude_exclude_tools_follow_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops
 test_explicit_model_wins_over_the_recorded_one
 test_relaunch_onto_an_unverified_harness_is_refused
@@ -3061,6 +3545,9 @@ test_prefixed_prior_harness_wiring_is_still_retired
 test_muse_session_binding_is_retired_on_a_harness_switch
 test_cursor_session_binding_is_retired_on_a_harness_switch
 test_missing_worktree_refuses_before_stopping_anything
+test_relaunch_refuses_a_recorded_worktree_that_is_the_primary_home
+test_relaunch_refuses_a_recorded_worktree_that_is_the_project_primary_checkout
+test_relaunch_refuses_the_primary_checkout_under_inherited_git_overrides
 test_missing_instructions_refuse_before_stopping_anything
 test_checkpoint_refusal_leaves_the_record_byte_identical
 test_checkpoint_refuses_uninspectable_head_and_status
@@ -3089,11 +3576,17 @@ test_tmux_refuses_a_window_missing_from_its_session
 test_tmux_refuses_a_session_that_cannot_be_found
 test_tmux_refuses_when_the_server_is_gone
 test_reclaim_refuses_an_unreadable_endpoint
+test_herdr_relaunch_refuses_codex_hook_dialogs_without_input
 test_herdr_relaunch_resumes_only_the_registered_pi_session
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server
 test_herdr_exit_reports_already_stopped_when_the_pane_outlived_its_server
 test_herdr_rebind_stays_in_the_recorded_session
 test_herdr_reclaim_refuses_an_agent_that_came_back
+test_rex_claude_relaunch_resumes_the_recorded_conversation
+test_rex_claude_relaunch_keeps_the_recorded_pr_identity
+test_rex_pi_to_claude_relaunch_does_not_resume_an_old_claude_session
+test_rex_claude_relaunch_without_a_live_session_file_drops_the_old_id
+test_rex_claude_resume_is_off_unless_the_home_opts_in
 test_herdr_reclaim_keeps_the_task_whole
 test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause

@@ -64,6 +64,7 @@ async function letWatchArmRun(key, sessionID, client) {
 }
 
 export const FmPrimaryTurnendGuard = async ({ client, directory, worktree }) => {
+  if (process.env.FM_TASK_ID) return {};
   const root = worktree ? resolvePath(worktree) : await resolveRoot(directory);
   const key = locationKey({ directory: worktree || directory });
   const latch = createTurnEndLatch();
@@ -119,7 +120,7 @@ function installTurnendGuard(ctx) {
 
     // Another location's turn, or an unresolvable one, never runs this home's
     // guard or reaches any session: only this location's root sessions do.
-    if ((await scope.classify(sessionID)) !== "own-root") return;
+    if (!scope.actsForOwnRoot(await scope.classify(sessionID))) return;
 
     if (latch.consume(sessionID)) return;
 
@@ -150,6 +151,7 @@ export default {
   id: "fm.primary.turnend-guard",
   server: FmPrimaryTurnendGuard,
   setup(ctx) {
+    if (process.env.FM_TASK_ID) return;
     installTurnendGuard(ctx);
   },
 };

@@ -602,6 +602,7 @@ async function ensureArm(paths, sessionID, client, predecessorArmPid = "", inclu
 }
 
 export const FmPrimaryWatchArm = async ({ client, directory, worktree }) => {
+  if (process.env.FM_TASK_ID) return {};
   const root = worktree ? resolvePath(worktree) : await resolveRoot(directory);
   const paths = effectivePaths(root);
   const key = locationKey({ directory: worktree || directory });
@@ -641,7 +642,7 @@ function installWatchArm(ctx) {
     if (!sessionID) return;
     // Arm only for this location's own root sessions: a turn on another
     // location sharing the server must never arm or bind this home's watcher.
-    if ((await scope.classify(sessionID)) !== "own-root") return;
+    if (!scope.actsForOwnRoot(await scope.classify(sessionID))) return;
     void ensureArm(await getPaths(), sessionID, transport);
   });
 }
@@ -650,6 +651,7 @@ export default {
   id: "fm.primary.watch-arm",
   server: FmPrimaryWatchArm,
   setup(ctx) {
+    if (process.env.FM_TASK_ID) return;
     installWatchArm(ctx);
   },
 };

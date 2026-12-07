@@ -195,7 +195,7 @@ test_stale_enqueue_before_suppressor() {
   # stale wake with a signal wake.
   printf 'done: ready in branch fm/stale\n' > "$state/stale.status"
   prime_status_seen "$state" "$state/stale.status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(watch_window_key "$window")
   pane_hash=$(hash_text "idle prompt")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -227,7 +227,7 @@ test_not_working_stale_enqueue_before_suppressor() {
   # signal scan does not pre-empt the stale path.
   printf 'working: implementing\n' > "$state/stopped.status"
   prime_status_seen "$state" "$state/stopped.status"
-  key=$(printf '%s' "$window" | tr ':/.' '___')
+  key=$(watch_window_key "$window")
   pane_hash=$(hash_text "idle prompt, finished")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
@@ -268,6 +268,34 @@ SH
   grep "$(printf '\tcheck\t')" "$drain_out" | grep -F "$check_file" | grep -F 'merged: https://example.test/pr/1' >/dev/null || fail "check wake was not queued"
   [ -e "$state/.last-check" ] || fail "check cadence marker was not written after queue append"
   pass "registered custom check output is queued before cadence suppression"
+}
+
+test_multiline_check_output_wakes_as_one_line() {
+  local dir state fakebin out drain_out check_file
+  dir=$(make_case check-multiline)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  drain_out="$dir/drain.out"
+  check_file="$state/task.check.sh"
+  cat > "$check_file" <<'SH'
+#!/usr/bin/env bash
+printf 'first event\nsecond event\nthird event\n'
+SH
+  chmod 0700 "$check_file"
+  FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" task >/dev/null \
+    || fail "could not register multi-line custom check"
+  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+  wait_for_exit "$!" 40 || fail "watcher did not exit for multi-line check output"
+  # Wake consumers keep only lines carrying a wake prefix, so every check line
+  # must ride the one prefixed line, matching the queued row's payload.
+  [ "$(grep -c '' "$out")" -eq 1 ] || fail "multi-line check wake spanned more than one output line"
+  grep -Fx "check: $check_file: first event second event third event" "$out" >/dev/null \
+    || fail "watcher wake line did not carry every check output line"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" || fail "drain after multi-line check wake failed"
+  grep "$(printf '\tcheck\t')" "$drain_out" | grep -F 'first event second event third event' >/dev/null \
+    || fail "multi-line check wake was not queued in full"
+  pass "multi-line check output wakes as one line matching its queued row"
 }
 
 test_atomic_double_drain() {
@@ -317,6 +345,22 @@ test_drain_dedupes_obvious_duplicates() {
   grep "$(printf '\theartbeat\theartbeat\theartbeat')" "$out" >/dev/null || fail "heartbeat was not preserved"
   grep "$(printf '\tsignal\ttask.status\t')" "$out" | grep -F "$state/task.turn-ended" >/dev/null || fail "latest signal payload was not preserved"
   pass "drain collapses obvious duplicate heartbeat and signal records"
+}
+
+test_drain_presents_every_distinct_check_payload() {
+  local dir state out
+  dir=$(make_case dedupe-check)
+  state="$dir/state"
+  out="$dir/drain.out"
+  append_wake "$state" check "$state/task.check.sh" "check: $state/task.check.sh: first event" || fail "first check append failed"
+  append_wake "$state" check "$state/task.check.sh" "check: $state/task.check.sh: second event" || fail "second check append failed"
+  append_wake "$state" check "$state/task.check.sh" "check: $state/task.check.sh: second event" || fail "repeated check append failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "check dedupe drain failed"
+  # The acknowledgement consumes every row through the newest sequence, so an
+  # earlier distinct payload hidden here would be lost unread.
+  grep -F "$state/task.check.sh: first event" "$out" >/dev/null || fail "earlier check payload was not presented"
+  [ "$(grep -cF "$state/task.check.sh: second event" "$out")" -eq 1 ] || fail "repeated identical check row was not collapsed"
+  pass "drain presents every distinct payload from one check and collapses identical repeats"
 }
 
 # Run one watcher leg of the foreign-stall case at fake time <now>. Each leg
@@ -1570,6 +1614,45 @@ test_branch_actor_scoped_ack_never_swallows_a_main_owned_row() {
   pass "a branch-actor scoped ack never swallows an unacked main-owned row, and main's later drain sees exactly what remains"
 }
 
+# A host publishes the branch's grant before its engine runs. Its branch tool
+# may not be allowed to inspect the host process through ps, but it must still
+# drain and acknowledge only the exact rows in that published snapshot.
+test_branch_actor_keeps_its_grant_when_ps_cannot_inspect_the_host() {
+  local dir state sequence generation
+  dir=$(make_case branch-ps-denied)
+  state="$dir/state"
+  mkdir -p "$dir/fakebin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$dir/fakebin/ps"
+  chmod +x "$dir/fakebin/ps"
+
+  append_wake "$state" check "main-only.check.sh" "check: main-only" || fail "main append failed"
+  append_wake "$state" signal "task-a.status" "signal: task-a" || fail "branch append failed"
+  FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" \
+    "$GRANT" activate "$$" ps-denied || fail "branch owner activation failed"
+  FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" \
+    "$GRANT" publish ps-denied 2 || fail "branch grant publication failed"
+
+  PATH="$dir/fakebin:$PATH" FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" \
+    FM_SUPERVISION_ACTOR=branch "$DRAIN" > "$dir/branch.out" 2> "$dir/branch.err" \
+    || fail "branch lost its live grant when ps was unavailable: $(cat "$dir/branch.err")"
+  grep -Fq "$(printf '\tsignal\ttask-a.status\t')" "$dir/branch.out" \
+    || fail "branch drain omitted its granted row"
+  ! grep -Fq "$(printf '\tcheck\tmain-only.check.sh\t')" "$dir/branch.out" \
+    || fail "branch drain presented the main-owned row"
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$dir/branch.err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$dir/branch.err")
+  [ "$sequence" = 2 ] && [ -n "$generation" ] || fail "branch drain omitted its exact acknowledgement"
+  PATH="$dir/fakebin:$PATH" FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" \
+    FM_SUPERVISION_ACTOR=branch "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
+    || fail "branch acknowledgement failed when ps was unavailable"
+  grep -Fq "$(printf '\tcheck\tmain-only.check.sh\t')" "$state/.wake-queue" \
+    || fail "branch acknowledgement swallowed the main-owned row"
+  ! grep -Fq "$(printf '\tsignal\ttask-a.status\t')" "$state/.wake-queue" \
+    || fail "branch acknowledgement left its granted row queued"
+
+  pass "branch drain and acknowledgement keep their published grant when ps cannot inspect the host"
+}
+
 test_main_drain_excludes_rows_already_granted_to_branch() {
   local dir state out err sequence generation
   dir=$(make_case main-excludes-branch-grant)
@@ -1697,14 +1780,155 @@ test_main_is_never_told_to_drain_rows_only_the_branch_owns() {
   sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$err")
   generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$err")
   [ -n "$sequence" ] && [ -n "$generation" ] || fail "the released row was presented without an acknowledgement command"
-  grep -Fq 'queued wakes pending' "$err" || fail "guard stopped warning about a row main can actually drain"
+  ! grep -Fq 'queued wakes pending' "$err" \
+    || fail "the drain told main to drain the row it had just presented"
   ! grep -Fq 'wake rows held by the live supervision branch' "$err" \
     || fail "guard kept advising about a hold that was already released"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-presented.err" || fail "guard failed after the release"
+  grep -Fq '1 presented wake row(s) await acknowledgement' "$dir/guard-presented.err" \
+    || fail "guard went quiet about a presented row main still has to acknowledge"
   FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
     || fail "acknowledgement of the released row failed"
   [ ! -s "$state/.wake-queue" ] || fail "the acknowledged row stayed queued"
 
   pass "a branch-held row raises no queued-wake warning for main, and the same row is presented and acknowledged once the grant clears"
+}
+
+# A drain presents rows and leaves them queued until the post-handling
+# acknowledgement. Those rows are not undrained: a warning to drain them before
+# anything else contradicts the WAKE_ACK_REQUIRED line printed just above it, and
+# the guarded commands run while handling them repeated it. Only a row that
+# arrived after the presentation is undrained and still earns the warning.
+test_presented_rows_await_acknowledgement_not_a_drain() {
+  local dir state out err sequence generation
+  dir=$(make_case presented-rows-await-ack)
+  state="$dir/state"
+  printf 'window=test:fm-x\nkind=ship\n' > "$state/x.meta"
+  append_wake "$state" stale "fleet:w2:p3" "stale: fleet:w2:p3 (idle 400s, possible wedge, escalation 1)" \
+    || fail "stale append failed"
+  append_wake "$state" check "merge-poll" "check: merge landed" || fail "check append failed"
+
+  out="$dir/drain.out"
+  err="$dir/drain.err"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$err" || fail "drain failed: $(cat "$err")"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$err" || fail "drain printed no acknowledgement command"
+  ! grep -Fq 'queued wakes pending' "$err" \
+    || fail "the drain told main to drain the rows it had just presented"
+  ! grep -Fq 'await acknowledgement' "$err" \
+    || fail "the drain repeated its own acknowledgement instruction as a notice"
+
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-mid.err" || fail "guard failed mid-handling"
+  ! grep -Fq 'queued wakes pending' "$dir/guard-mid.err" \
+    || fail "a guarded command mid-handling told main to drain presented rows"
+  grep -Fq '2 presented wake row(s) await acknowledgement' "$dir/guard-mid.err" \
+    || fail "the guard dropped the reminder that presented rows still need acknowledgement"
+
+  append_wake "$state" signal "late-task" "signal: late arrival" || fail "late append failed"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-late.err" || fail "guard failed after a late arrival"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard-late.err" \
+    || fail "a row that arrived after the presentation must still earn the drain warning"
+
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$err")
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
+    || fail "acknowledgement failed"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-after.err" || fail "guard failed after acknowledgement"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard-after.err" \
+    || fail "the unpresented late row must keep its drain warning after the acknowledgement"
+  ! grep -Fq 'await acknowledgement' "$dir/guard-after.err" \
+    || fail "acknowledged rows were still reported as awaiting acknowledgement"
+  pass "presented rows are reported as awaiting acknowledgement, while an unpresented row still earns the drain warning"
+}
+
+# The presented record belongs to the session that saw the WAKE_ACK_REQUIRED
+# line. When main dies after a drain and before the acknowledgement, a new
+# session never saw that command, so its guarded commands must get the ordinary
+# drain warning, and its drain must present the rows again.
+test_new_session_after_unacked_presentation_gets_the_drain_warning() {
+  local dir state err
+  dir=$(make_case presented-rows-new-session)
+  state="$dir/state"
+  printf 'window=test:fm-x\nkind=ship\n' > "$state/x.meta"
+  printf '%s\n' 424242 > "$state/.lock"
+  printf '%s\n' first-session > "$state/.lock-session"
+  append_wake "$state" check "merge-poll" "check: merge landed" || fail "check append failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$dir/drain.err" \
+    || fail "drain failed: $(cat "$dir/drain.err")"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$dir/drain.err" || fail "drain printed no acknowledgement command"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-same.err" || fail "guard failed in the presenting session"
+  grep -Fq '1 presented wake row(s) await acknowledgement' "$dir/guard-same.err" \
+    || fail "the presenting session lost its acknowledgement reminder"
+
+  printf '%s\n' first-session-cleared > "$state/.lock-session"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-cleared.err" || fail "guard failed after a cleared session"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard-cleared.err" \
+    || fail "a cleared session that never saw the acknowledgement command lost the drain warning"
+
+  printf '%s\n' 434343 > "$state/.lock"
+  printf '%s\n' second-session > "$state/.lock-session"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-new.err" || fail "guard failed in the new session"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard-new.err" \
+    || fail "a new session was not told to drain rows it was never shown"
+  ! grep -Fq 'await acknowledgement' "$dir/guard-new.err" \
+    || fail "a new session was told to run an acknowledgement command it never saw"
+
+  err="$dir/drain-new.err"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain-new.out" 2> "$err" || fail "new-session drain failed: $(cat "$err")"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$err" || fail "the new session's drain did not present the rows again"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-new-presented.err" || fail "guard failed after the new drain"
+  grep -Fq '1 presented wake row(s) await acknowledgement' "$dir/guard-new-presented.err" \
+    || fail "rows presented to the new session were not reported as awaiting its acknowledgement"
+  pass "a new session after an unacknowledged presentation gets the drain warning, and its own drain re-presents the rows"
+}
+
+# A resumed conversation can share the session lock of the conversation that
+# saw the WAKE_ACK_REQUIRED line, so its session stamp still matches and the
+# guard reports the rows as awaiting acknowledgement. The notice must still
+# give it a way to see them: a drain re-presents main's claimed rows.
+test_resumed_conversation_with_matching_stamp_can_re_present_the_rows() {
+  local dir state err
+  dir=$(make_case presented-rows-resumed)
+  state="$dir/state"
+  printf 'window=test:fm-x\nkind=ship\n' > "$state/x.meta"
+  printf '%s\n' 424242 > "$state/.lock"
+  printf '%s\n' first-session > "$state/.lock-session"
+  append_wake "$state" check "merge-poll" "check: merge landed" || fail "check append failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$dir/drain.err" \
+    || fail "drain failed: $(cat "$dir/drain.err")"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$dir/drain.err" || fail "drain printed no acknowledgement command"
+
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-resumed.err" || fail "guard failed in the resumed conversation"
+  grep -Fq '1 presented wake row(s) await acknowledgement' "$dir/guard-resumed.err" \
+    || fail "the matching session stamp did not keep the acknowledgement notice"
+  grep -Fq 'bin/fm-wake-drain.sh' "$dir/guard-resumed.err" \
+    || fail "the notice gave a conversation that never saw the rows no way to present them again"
+
+  err="$dir/drain-resumed.err"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain-resumed.out" 2> "$err" \
+    || fail "resumed drain failed: $(cat "$err")"
+  grep -Fq "$(printf '\tcheck\tmerge-poll\t')" "$dir/drain-resumed.out" \
+    || fail "the resumed drain did not present the claimed row again"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$err" || fail "the resumed drain printed no acknowledgement command"
+  pass "a resumed conversation with a matching session stamp is told how to re-present the rows, and its drain does"
+}
+
+# The drain claims rows for main before it prints them and their
+# WAKE_ACK_REQUIRED line. A drain that stops in between leaves a claim for rows
+# main never saw, so the claim alone must keep the drain warning.
+test_claimed_but_unpresented_rows_still_earn_the_drain_warning() {
+  local dir state seq
+  dir=$(make_case claimed-unpresented-rows)
+  state="$dir/state"
+  printf 'window=test:fm-x\nkind=ship\n' > "$state/x.meta"
+  append_wake "$state" check "merge-poll" "check: merge landed" || fail "check append failed"
+  seq=$(awk -F '\t' '{ print $2 }' "$state/.wake-queue")
+  printf '%s\n' "$seq" > "$state/.main-eligible-rows"
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard.err" || fail "guard failed"
+  grep -Fq 'queued wakes pending - drain them' "$dir/guard.err" \
+    || fail "a claimed row main was never shown lost its drain warning"
+  ! grep -Fq 'await acknowledgement' "$dir/guard.err" \
+    || fail "a claimed row main was never shown was reported as awaiting acknowledgement"
+  pass "a row claimed by a drain that never presented it still earns the drain warning"
 }
 
 # The pending-warning condition must also survive a queue nobody could read: a
@@ -2781,7 +3005,19 @@ test_lock_wait_returns_when_its_directory_is_removed() {
     kill -TERM "$holder" 2>/dev/null || true
     fail "the waiter stopped waiting on a live hold while its directory still existed"
   fi
-  rm -rf "$state"
+  mv "$state" "$dir/state.removed" || fail "the lock directory could not be renamed away"
+  i=0
+  while [ -e "$dir/state.removed" ] && [ "$i" -lt 50 ]; do
+    rm -rf "$dir/state.removed" 2>/dev/null || sleep 0.02
+    i=$((i + 1))
+  done
+  if [ -e "$dir/state.removed" ]; then
+    kill -TERM "$holder" 2>/dev/null || true
+    kill -TERM "$waiter" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    wait "$waiter" 2>/dev/null || true
+    fail "the lock directory survived 50 removal retries"
+  fi
   i=0
   while [ "$i" -lt 20 ] && kill -0 "$waiter" 2>/dev/null; do
     sleep 0.1
@@ -3169,6 +3405,36 @@ test_historical_annotation_skips_announced_status() {
   grep -F 'scout.status: done: scout finished' "$out" >/dev/null \
     || fail "a direct status row lost its annotation"
   pass "historical annotations replay nothing already announced and keep everything new"
+}
+
+# The durable queue is the public persisted contract: pruning a retired task
+# must remove its gate notice, not another task's notice (teardown contract).
+test_wake_queue_prune_task_parked_gate() {
+  local dir state keys
+  dir=$(make_case prune-parked-gate); state="$dir/state"
+  append_wake "$state" check 'parked-gate-task-a-01RUN-ci-abc' 'check: ask-user gate parked: task=task-a run=01RUN step=ci'
+  append_wake "$state" check 'parked-gate-task-b-01RUN-ci-abc' 'check: ask-user gate parked: task=task-b run=01RUN step=ci'
+  FM_STATE_OVERRIDE="$state" bash -c '. "$0/bin/fm-wake-lib.sh"; fm_wake_queue_prune_task "$1" task-a' "$ROOT" "$state" \
+    || fail "parked-gate prune failed"
+  keys=$(awk -F '\t' '$3 == "check" { print $4 }' "$state/.wake-queue")
+  [ "$keys" = 'parked-gate-task-b-01RUN-ci-abc' ] \
+    || fail "prune did not remove only the retired task gate: $keys"
+  pass "task pruning removes its parked-gate notice and preserves another task's notice"
+}
+
+# Exact task ownership is the teardown oracle, even when notice keys share a prefix.
+# Prefix-only pruning would wrongly delete the live foo-bar notice.
+test_wake_queue_prune_task_parked_gate_prefix() {
+  local dir state keys
+  dir=$(make_case prune-parked-gate-prefix); state="$dir/state"
+  append_wake "$state" check 'parked-gate-foo-01RUN-ci-abc' 'check: ask-user gate parked: task=foo run=01RUN step=ci'
+  append_wake "$state" check 'parked-gate-foo-bar-01RUN-ci-abc' 'check: ask-user gate parked: task=foo-bar run=01RUN step=ci'
+  FM_STATE_OVERRIDE="$state" bash -c '. "$0/bin/fm-wake-lib.sh"; fm_wake_queue_prune_task "$1" foo' "$ROOT" "$state" \
+    || fail "prefix-related parked-gate prune failed"
+  keys=$(awk -F '\t' '$3 == "check" { print $4 }' "$state/.wake-queue")
+  [ "$keys" = 'parked-gate-foo-bar-01RUN-ci-abc' ] \
+    || fail "pruning foo must remove only foo's gate notice: $keys"
+  pass "pruning foo preserves foo-bar's parked-gate notice"
 }
 
 test_wake_queue_prune_task() {
@@ -3765,16 +4031,23 @@ test_signal_catchup_without_running_watcher
 test_stale_enqueue_before_suppressor
 test_not_working_stale_enqueue_before_suppressor
 test_check_output_is_queued
+test_multiline_check_output_wakes_as_one_line
 test_atomic_double_drain
 test_drain_dedupes_obvious_duplicates
+test_drain_presents_every_distinct_check_payload
 test_drain_asserts_watcher_liveness
 test_structural_signal_enrichment_preserves_raw_rows
 test_enrichment_preserves_all_unread_lines_and_status_file_failures
 test_slow_annotation_does_not_block_append_and_deleted_file_fails_open
 test_branch_actor_scoped_ack_never_swallows_a_main_owned_row
+test_branch_actor_keeps_its_grant_when_ps_cannot_inspect_the_host
 test_main_drain_excludes_rows_already_granted_to_branch
 test_branch_ack_commits_secondmate_stall_receipts
 test_main_is_never_told_to_drain_rows_only_the_branch_owns
+test_presented_rows_await_acknowledgement_not_a_drain
+test_new_session_after_unacked_presentation_gets_the_drain_warning
+test_resumed_conversation_with_matching_stamp_can_re_present_the_rows
+test_claimed_but_unpresented_rows_still_earn_the_drain_warning
 test_uncountable_queue_still_raises_the_pending_alarm
 test_unconsumable_rows_are_retired_instead_of_wedging_the_queue
 test_branch_grant_refuses_rows_already_claimed_by_main
@@ -3794,6 +4067,8 @@ test_branch_stale_ack_that_consumes_nothing_names_its_granted_wake
 test_recovery_ack_failure_is_reported
 test_interruption_before_and_after_raw_commit
 test_wake_queue_prune_task
+test_wake_queue_prune_task_parked_gate
+test_wake_queue_prune_task_parked_gate_prefix
 test_drain_rotates_orphaned_scratch
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once
 test_secondmate_liveness_tick_relaunches_missing_endpoint
