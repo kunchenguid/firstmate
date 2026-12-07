@@ -38,6 +38,7 @@ Muse, Gemini, Devin, Command Code, Polytoken, Cortex, Kiro, and Hermes are verif
 ## Verified harnesses
 
 The verified harnesses are `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, `cursor`, `omp`, and `agy`, plus `muse`, `gemini`, `rovo`, `devin`, `commandcode` (Command Code), `polytoken`, `cortex`, `kiro`, and `hermes` for crewmates and scouts only.
+If static `config/crew-harness` or `config/secondmate-harness` names an unverified adapter, report it and fall back only to a verified adapter rather than launching it.
 
 ## Effort and backend selection
 
