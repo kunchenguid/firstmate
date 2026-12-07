@@ -91,7 +91,7 @@ check_due() {
   fm_backlog_backend_manual "$CONFIG" && { not_due "the backlog is manual, so queued work cannot be read"; return 1; }
   ready=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-tasks-axi.sh" ready 2>/dev/null) \
     || not_due "the backlog could not be read" || return 1
-  printf '%s\n' "$ready" | grep -q '^ready: 0 ' || not_due "queued work is dispatchable" || return 1
+  printf '%s\n' "$ready" | grep -q '^count: 0$' || not_due "queued work is dispatchable" || return 1
 }
 
 report_not_due() {
