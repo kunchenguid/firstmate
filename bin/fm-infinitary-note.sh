@@ -262,6 +262,18 @@ else
         axi_reason="the app called it a duplicate, which fires no rule, and this home has no record of an earlier delivery"
       elif [ "$recorded" = yes ] && [ "$listening" -eq 0 ]; then
         axi_reason="the app recorded it, but no turned-on rule listens, so nothing wakes the first mate"
+      elif [ "$recorded" = no ]; then
+        # The marker already proves this request was heard. Rewriting it can
+        # fail when the directory is not writable, and that failure must not
+        # turn a terminal duplicate into a retry.
+        detail="id $event recorded $recorded listening $listening"
+        log_line infinitary "$detail"
+        if [ "$JSON" = 1 ]; then
+          emit_json duplicate infinitary '' "$detail" ''
+        else
+          printf 'duplicate: lane infinitary: %s\n' "$detail"
+        fi
+        exit 0
       elif ! mark_delivered; then
         axi_reason="the app accepted request id $REQUEST_ID, but this home could not record that delivery"
         heard_unrecorded=1

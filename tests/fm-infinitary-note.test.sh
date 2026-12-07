@@ -369,6 +369,18 @@ test_a_warning_on_stderr_does_not_copy_the_event() {
   pass "a warning on stderr does not copy the event"
 }
 
+test_a_known_duplicate_stays_terminal_when_its_record_cannot_be_rewritten() {
+  local out rc=0
+  reset_run
+  run_note --request-id est-fb-8 -- words >/dev/null || fail "the first delivery must succeed"
+  chmod a-w "$STATE_DIR/infinitary-note-delivered"
+  out=$(FAKE_AXI_MODE=duplicate run_note --json --request-id est-fb-8 -- words) || rc=$?
+  chmod u+w "$STATE_DIR/infinitary-note-delivered"
+  expect_code 0 "$rc" "a known duplicate must stay terminal when its record cannot be rewritten"$'\n'"$out"
+  assert_equals "duplicate infinitary " "$(json_outcome "$out")" "an existing record must not be rewritten to prove a duplicate"
+  pass "a known duplicate stays terminal when its record cannot be rewritten"
+}
+
 test_no_words_is_a_malformed_ask() {
   local out rc=0
   reset_run
@@ -401,4 +413,5 @@ fm_test_run \
   test_trailing_newlines_reach_the_app \
   test_a_heard_delivery_stays_heard_after_the_log_is_removed \
   test_a_warning_on_stderr_does_not_copy_the_event \
+  test_a_known_duplicate_stays_terminal_when_its_record_cannot_be_rewritten \
   test_no_words_is_a_malformed_ask
