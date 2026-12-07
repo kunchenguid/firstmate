@@ -137,10 +137,6 @@ status_context() {
   printf '{"__typename":"StatusContext","context":"%s","state":"%s"}' "$name" "$state"
 }
 
-# Live GitHub JSON whose rollup holds the given entries verbatim, so a test can
-# put several runs of one check name at the same head the way GitHub does after
-# it cancels a pull request's in-flight run and re-triggers it. mergeStateStatus
-# stays CLEAN because that is what GitHub reports for exactly this case.
 # Args: case_dir head_sha <rollup-entry-json>...
 write_github_rollup_json() {
   local case_dir=$1 head=$2 entry rollup=''
@@ -3886,7 +3882,7 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
   local case_dir rc kind old_head new_head
   old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  for kind in check-run status-context; do
+  for kind in check-run status-context cancelled-beside-pass; do
     case_dir=$(make_case "github-behind-failed-and-pending-$kind")
     add_gh_mocks "$case_dir" "$old_head"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
@@ -3896,6 +3892,10 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
       .statusCheckRollup = (if $kind == "check-run" then
         [{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"FAILURE"},
          {"__typename":"CheckRun","name":"slow","status":"IN_PROGRESS","conclusion":null}]
+      elif $kind == "cancelled-beside-pass" then
+        [{__typename:"CheckRun",name:"ci",status:"COMPLETED",conclusion:"CANCELLED",startedAt:"2026-01-01T00:00:01Z"},
+         {__typename:"CheckRun",name:"ci",status:"COMPLETED",conclusion:"SUCCESS",startedAt:"2026-01-01T00:00:09Z"},
+         {__typename:"CheckRun",name:"slow",status:"QUEUED",conclusion:null,startedAt:null}]
       else
         [{"__typename":"StatusContext","context":"ci","state":"FAILURE"},
          {"__typename":"StatusContext","context":"slow","state":"PENDING"}]
@@ -4152,25 +4152,20 @@ test_github_draft_or_unreadable_draft_state_refuses() {
   pass "fm-pr-merge refuses a draft pull request and one with no boolean draft state"
 }
 
-# When the base branch advances, GitHub cancels a pull request's in-flight run
-# and re-triggers it, leaving the cancelled run in the rollup beside the passing
-# re-run while reporting the pull request itself CLEAN. The merge must follow the
-# current run rather than the one that re-run replaced.
-test_superseded_failed_check_run_no_longer_refuses() {
-  local case_dir head
+test_same_named_checks_keep_independent_failures() {
+  local case_dir head rc=0
   head=cccccccccccccccccccccccccccccccccccccccc
-  case_dir=$(make_case github-superseded-red)
-  mkdir -p "$case_dir/wt"
+  case_dir=$(make_case github-independent-checks)
   add_gh_mocks "$case_dir" "$head"
   write_github_rollup_json "$case_dir" "$head" \
-    "$(check_run ci COMPLETED CANCELLED 2026-01-01T00:00:01Z)" \
+    "$(check_run ci COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
     "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
-
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-superseded-red: a failed run replaced by a passing re-run must merge"$'\n'"$(cat "$case_dir/stderr")"
-  assert_logged_gh_merge "$case_dir" 90 example/repo --squash
-  pass "fm-pr-merge merges when a failed check run was replaced by a passing re-run"
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "a newer success must not clear a separately reported failure"
+  assert_grep "check 'ci' is not green" "$case_dir/stderr" "expected the failed check to be named"
+  assert_no_grep '^pr merge ' "$case_dir/gh.log" "merge ran despite the unrelated failure"
+  pass "fm-pr-merge refuses independent same-named failures"
 }
 
 # Legacy status contexts remain independent from check runs, even when their
@@ -4198,8 +4193,6 @@ test_check_runs_never_supersede_status_contexts() {
   pass "fm-pr-merge never lets a check run supersede a legacy status context"
 }
 
-# The inverse, and the one that matters most: a check whose current run failed is
-# still red however many earlier runs of it passed.
 test_current_failed_check_run_still_refuses() {
   local case_dir rc head
   head=dddddddddddddddddddddddddddddddddddddddd
@@ -4220,10 +4213,9 @@ test_current_failed_check_run_still_refuses() {
     "github-current-red: the red check was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-current-red: gh pr merge ran on a currently failing check"
-  pass "fm-pr-merge still refuses when a check's current run failed after an earlier pass"
+  pass "fm-pr-merge still refuses when a same-named pass preceded the failure"
 }
 
-# Run generation follows startedAt rather than the order overlapping runs finish.
 test_late_finishing_old_success_does_not_hide_current_failure() {
   local case_dir rc head
   head=dededededededededededededededededededede
@@ -4244,12 +4236,11 @@ test_late_finishing_old_success_does_not_hide_current_failure() {
     "github-old-success-finishes-last: the current failure was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-old-success-finishes-last: completion order hid the current failure"
-  pass "fm-pr-merge uses start order when the old success finishes last"
+  pass "fm-pr-merge keeps an independent failure red when a same-named success finishes last"
 }
 
-# A cancelled old run may settle after the passing re-run that superseded it.
-test_late_finishing_old_cancellation_is_superseded() {
-  local case_dir head
+test_late_finishing_cancellation_still_refuses() {
+  local case_dir head rc=0
   head=dfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdf
   case_dir=$(make_case github-old-cancellation-finishes-last)
   mkdir -p "$case_dir/wt"
@@ -4259,14 +4250,13 @@ test_late_finishing_old_cancellation_is_superseded() {
     "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z 2026-01-01T00:00:09Z)"
 
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/99 \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-old-cancellation-finishes-last: the passing re-run must merge"$'\n'"$(cat "$case_dir/stderr")"
-  assert_logged_gh_merge "$case_dir" 99 example/repo --squash
-  pass "fm-pr-merge supersedes an old cancellation that finishes last"
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "github-old-cancellation-finishes-last: a separately reported cancellation must block merge"
+  assert_grep "check 'ci' is not green" "$case_dir/stderr" "github-old-cancellation-finishes-last: cancellation was not named"
+  assert_no_grep '^pr merge ' "$case_dir/gh.log" "github-old-cancellation-finishes-last: merged despite cancellation"
+  pass "fm-pr-merge keeps a reported cancellation red regardless of its timing"
 }
 
-# A re-run that has not finished proves nothing, so it can neither be superseded
-# nor supersede: the check stays red whether the run it replaces passed or failed.
 test_unfinished_rerun_keeps_a_check_red() {
   local case_dir rc head prior
   head=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
@@ -4317,8 +4307,6 @@ test_supersession_never_crosses_check_names() {
   pass "fm-pr-merge never lets one check's pass clear another check's failure"
 }
 
-# Supersession has to be proven from the forge's own start timestamps, so a run
-# GitHub dated in any other way is treated as undated and clears nothing.
 test_undated_runs_never_supersede() {
   local case_dir rc spec label older newer
   local head=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
@@ -4350,16 +4338,13 @@ test_undated_runs_never_supersede() {
     assert_no_grep 'pr merge' "$case_dir/gh.log" \
       "github-undated-$label: gh pr merge ran on an unproven supersession"
   done
-  pass "fm-pr-merge clears a failure only on a proven later pass of the same check"
+  pass "fm-pr-merge keeps undated failures independent of same-named passes"
 }
 
-# A superseded failure changes nothing about the waiver: --allow-red still covers
-# exactly the named check, still needs every other check green, and the merge is
-# still bound to the verified head.
-test_allow_red_still_waives_only_the_current_failure() {
+test_allow_red_still_waives_only_the_named_check() {
   local case_dir rc head
   head=0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
-  case_dir=$(make_case github-superseded-allow-red-wrong-name)
+  case_dir=$(make_case github-independent-allow-red-other-failure)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
   write_github_rollup_json "$case_dir" "$head" \
@@ -4372,24 +4357,24 @@ test_allow_red_still_waives_only_the_current_failure() {
     --allow-red ci > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  expect_code 1 "$rc" "superseded-allow-red-wrong-name: waiving the green check must not merge"
+  expect_code 1 "$rc" "independent-allow-red-other-failure: waiving ci must not waive lint"
   assert_grep "check 'lint' is not green" "$case_dir/stderr" \
-    "superseded-allow-red-wrong-name: the unwaived red check was not named"
+    "independent-allow-red-other-failure: the unwaived red check was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "superseded-allow-red-wrong-name: gh pr merge ran with an unwaived red check"
+    "independent-allow-red-other-failure: gh pr merge ran with an unwaived red check"
 
-  case_dir=$(make_case github-superseded-allow-red-named)
+  case_dir=$(make_case github-independent-allow-red-named)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
   write_github_rollup_json "$case_dir" "$head" \
     "$(check_run ci COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
     "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)" \
-    "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:09Z)"
+    "$(check_run lint COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/96 \
-    --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "superseded-allow-red-named: the named waiver should merge"$'\n'"$(cat "$case_dir/stderr")"
+    --allow-red ci > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "independent-allow-red-named: the named waiver should merge"$'\n'"$(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 96 example/repo --squash
-  pass "fm-pr-merge keeps --allow-red scoped to its named check beside a superseded failure"
+  pass "fm-pr-merge keeps --allow-red scoped to its named check beside an unrelated failure"
 }
 
 test_allow_red_is_refused_while_away() {
@@ -5537,15 +5522,15 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending
 test_github_behind_updates_and_rechecks_before_merge
 test_github_red_checks_refuse_and_allow_red_waives_named
 test_github_draft_or_unreadable_draft_state_refuses
-test_superseded_failed_check_run_no_longer_refuses
+test_same_named_checks_keep_independent_failures
 test_check_runs_never_supersede_status_contexts
 test_current_failed_check_run_still_refuses
 test_late_finishing_old_success_does_not_hide_current_failure
-test_late_finishing_old_cancellation_is_superseded
+test_late_finishing_cancellation_still_refuses
 test_unfinished_rerun_keeps_a_check_red
 test_supersession_never_crosses_check_names
 test_undated_runs_never_supersede
-test_allow_red_still_waives_only_the_current_failure
+test_allow_red_still_waives_only_the_named_check
 test_allow_red_is_refused_while_away
 test_quiet_record_keeps_merges_attended
 test_allow_red_requires_one_separate_name

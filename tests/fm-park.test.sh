@@ -68,7 +68,14 @@ f="$world/gh.\$n.json"
 case "\$*" in
   *--paginate*)
     pages="$world/gh.\$n.pages.json"
-    if [ -f "\$pages" ]; then cat "\$pages"; else jq -s . "\$f"; fi
+    if [ -f "\$pages" ]; then
+      cat "\$pages"
+    else
+      case "\$*" in
+        *startedAt*) jq -s . "\$f" ;;
+        *) jq -s 'del(.[].data.repository.pullRequest.commits.nodes[].commit.statusCheckRollup.contexts.nodes[]?.startedAt)' "\$f" ;;
+      esac
+    fi
     ;;
   *) cat "\$f" ;;
 esac
@@ -184,7 +191,7 @@ gh_fixture() {  # <out> [key=value...]
   [ "$pushed" != none ] || suites='[]'
   local rollup_obj=null
   [ "$rollup" != '"PENDING"' ] || check_status=IN_PROGRESS
-  [ -n "$contexts" ] || contexts="[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"$check_status\",\"conclusion\":$rollup,\"startedAt\":\"$committed\",\"completedAt\":\"$completed\"}]"
+  [ -n "$contexts" ] || contexts="[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"$check_status\",\"conclusion\":$rollup,\"completedAt\":\"$completed\"}]"
   [ "$rollup" = null ] || rollup_obj="{\"state\":$rollup,\"contexts\":{\"nodes\":$contexts,\"pageInfo\":{\"hasNextPage\":false}}}"
   cat > "$out" <<JSON
 {"data":{"repository":{"pullRequest":{
@@ -264,45 +271,48 @@ test_github_gate_clean_and_each_unclean_condition() {
   pass "github gate: clean PR parks, and draft, closed, conflict, behind, unknown mergeability, CI pending/failing/absent, changes requested, unresolved and unread threads each refuse"
 }
 
-test_github_gate_uses_merge_guard_check_supersession() {
+test_github_gate_keeps_reported_checks_independent() {
   local w variant contexts rollup red
-  w=$(make_world gh-reruns "$GH_URL")
-  for variant in success failure running queued undated-old undated-new tied late-cancel status-context unnamed; do
+  w=$(make_world gh-independent-checks "$GH_URL")
+  for variant in older-failure late-cancel queued aggregate-green status-context all-green; do
     contexts=$(jq -nc --arg variant "$variant" '
       [{__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"FAILURE",
         startedAt:"2026-01-01T00:00:00Z", completedAt:"2026-01-01T00:01:00Z"},
        {__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"SUCCESS",
         startedAt:"2026-01-01T00:02:00Z", completedAt:"2026-01-01T00:03:00Z"},
        {__typename:"CheckRun", name:"Lint", status:"COMPLETED", conclusion:"SUCCESS"}]
-      | if $variant == "failure" then .[1].conclusion = "FAILURE"
-        elif $variant == "running" then .[1] += {status:"IN_PROGRESS", conclusion:null, completedAt:null}
-        elif $variant == "queued" then .[1] += {status:"QUEUED", conclusion:null, startedAt:null, completedAt:null}
-        elif $variant == "undated-old" then .[0].startedAt = null
-        elif $variant == "undated-new" then .[1].startedAt = null
-        elif $variant == "tied" then .[1].startedAt = .[0].startedAt
-        elif $variant == "late-cancel" then .[0] += {conclusion:"CANCELLED", completedAt:"2026-01-01T00:04:00Z"}
-        elif $variant == "status-context" then .[0] = {__typename:"StatusContext", context:"Full suite", state:"FAILURE"}
-        elif $variant == "unnamed" then .[0].name = "" | .[1].name = ""
-        else . end') || fail "reruns-$variant: fixture"
-    gh_fixture "$w/gh.1.json" mss=CLEAN 'rollup="FAILURE"' "contexts=$contexts"
+      | if $variant == "late-cancel" then .[0] += {conclusion:"CANCELLED", completedAt:"2026-01-01T00:04:00Z"}
+        elif ($variant | IN("queued", "aggregate-green")) then
+          .[0] += {status:"QUEUED", conclusion:null, startedAt:null, completedAt:null}
+        elif $variant == "status-context" then .[0] = {__typename:"StatusContext", context:"Full suite", state:"FAILURE", createdAt:"2026-01-01T00:01:00Z"}
+        elif $variant == "all-green" then .[0].conclusion = "NEUTRAL"
+        else . end') || fail "independent-$variant: fixture"
+    if [ "$variant" = aggregate-green ]; then
+      gh_fixture "$w/gh.1.json" mss=CLEAN 'rollup="SUCCESS"' "contexts=$contexts"
+    else
+      gh_fixture "$w/gh.1.json" mss=CLEAN 'rollup="FAILURE"' "contexts=$contexts"
+    fi
     case "$variant" in
-      success|late-cancel) expect_clean "$w" "reruns-$variant" ;;
-      *) expect_unclean "$w" "reruns-$variant" "CI is failure" ;;
+      all-green) expect_clean "$w" "independent-$variant" ;;
+      aggregate-green) expect_unclean "$w" "independent-$variant" "CI is pending" ;;
+      *) expect_unclean "$w" "independent-$variant" "CI is failure" ;;
     esac
     rollup=$(jq -nc --argjson contexts "$contexts" '{statusCheckRollup:$contexts}')
     red=$(bash -c '. "$1/bin/fm-pr-lib.sh"; github_checks_not_green "$2"' _ "$ROOT" "$rollup") \
-      || fail "reruns-$variant: merge guard could not read checks"
+      || fail "independent-$variant: merge guard could not read checks"
     case "$variant:$red" in
-      success:|late-cancel:) ;;
-      success:*|late-cancel:*|*:) fail "reruns-$variant: merge guard disagrees: $red" ;;
+      all-green:) ;;
+      all-green:*) fail "independent-$variant: unexpected red checks: $red" ;;
+      *:'Full suite') ;;
+      *) fail "independent-$variant: merge guard disagrees: $red" ;;
     esac
   done
   gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
   jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts |=
     (.nodes[0].conclusion = "SUCCESS" | .pageInfo.hasNextPage = true)' \
     "$w/gh.1.json" > "$w/truncated.json" && mv "$w/truncated.json" "$w/gh.1.json"
-  expect_unclean "$w" reruns-truncated "CI is failure"
-  pass "github gate and merge guard agree on reruns, keeping unfinished, undated, tied, unrelated, and unread failures unclean"
+  expect_unclean "$w" independent-truncated "CI is failure"
+  pass "GitHub park and merge keep same-named checks independent"
 }
 
 test_github_gate_refuses_until_every_required_check_reports() {
@@ -1330,7 +1340,7 @@ test_land_waits_for_an_action_under_way() {
 
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
-  test_github_gate_uses_merge_guard_check_supersession \
+  test_github_gate_keeps_reported_checks_independent \
   test_github_gate_refuses_until_every_required_check_reports \
   test_github_gate_waits_for_review_bots_or_quiet_window \
   test_gitlab_gate_clean_and_unclean_conditions \

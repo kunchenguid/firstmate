@@ -22,11 +22,11 @@
 #   - no conflict, not behind its base, mergeability computed (GitHub mergeable
 #     MERGEABLE with mergeStateStatus CLEAN, BLOCKED or HAS_HOOKS; GitLab
 #     has_conflicts false with detailed_merge_status mergeable or not_approved);
-#   - CI green on the current head (GitHub statusCheckRollup SUCCESS or all
-#     checks green under github_checks_not_green in bin/fm-pr-lib.sh, which
-#     counts only when the gate read every check: a rollup with more than 100
-#     checks or with none falls back to the rollup state;
-#     GitLab head_pipeline success with its sha the MR's sha); no
+#   - CI green on the current head (GitHub: github_checks_not_green in
+#     bin/fm-pr-lib.sh reports no non-green entry, even when the aggregate
+#     state is SUCCESS. If the aggregate is not SUCCESS, the gate needs a
+#     complete, nonempty green rollup. GitLab: head_pipeline success with its
+#     sha the MR's sha); no
 #     CI reported on the current head is not green; on GitHub every check the
 #     base branch requires has also reported on the head, read with
 #     bin/fm-pr-merge.sh's required-check reading (bin/fm-pr-lib.sh), because
@@ -322,7 +322,7 @@ review_bots_json() {
 
 GITHUB_QUERY='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
   state isDraft headRefOid baseRefName mergeable mergeStateStatus reviewDecision
-  commits(last:1){nodes{commit{oid committedDate checkSuites(first:100){nodes{createdAt}} statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion startedAt completedAt} ... on StatusContext{context state createdAt}}}}}}}
+  commits(last:1){nodes{commit{oid committedDate checkSuites(first:100){nodes{createdAt}} statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion completedAt} ... on StatusContext{context state createdAt}}}}}}}
   reviewThreads(first:100){totalCount nodes{isResolved comments(last:100){totalCount nodes{author{login __typename} createdAt updatedAt}}}}
   reviews(last:100){totalCount nodes{author{login __typename} state body submittedAt updatedAt commit{oid}}}
   comments(first:100,after:$endCursor){totalCount nodes{author{login __typename} createdAt updatedAt} pageInfo{hasNextPage endCursor}}
@@ -347,8 +347,8 @@ GITHUB_NORMALIZE='
       blocked_other: (if ($p.mergeStateStatus // "UNKNOWN") | IN("CLEAN","BLOCKED","HAS_HOOKS","DIRTY","BEHIND","UNKNOWN","DRAFT","UNSTABLE")
                       then null else $p.mergeStateStatus end),
       ci: (if $r == null then "none"
-           elif $r.state == "SUCCESS" or ($checks_green and $r.contexts.pageInfo.hasNextPage == false
-             and ($r.contexts.nodes | length) > 0) then "success"
+           elif $checks_green and ($r.state == "SUCCESS" or ($r.contexts.pageInfo.hasNextPage == false
+             and ($r.contexts.nodes | length) > 0)) then "success"
            elif ($r.state | IN("FAILURE","ERROR")) then "failure" else "pending" end),
       ci_done_at: ([$r.contexts.nodes[]? | (.completedAt // .createdAt)] | map(select(. != null)) | max),
       pushed_at: ([$c.checkSuites.nodes[]?.createdAt | select(. != null)] | min // $c.committedDate),

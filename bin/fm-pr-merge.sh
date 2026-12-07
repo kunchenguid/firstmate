@@ -28,11 +28,11 @@
 # default_merge_style, read live, and a merge is refused when it cannot be read.
 # A GitHub merge is refused unless every pre-merge condition holds, each read
 # live at merge time rather than taken from recorded metadata: the pull request
-# is open, not a draft, mergeable, free of conflicts, every unwaived check
-# is green at the exact current head commit, where github_checks_not_green in bin/fm-pr-lib.sh
-# owns what makes a check green and judges each one by its current run, and
-# every unwaived check the forge requires for the base branch has reported at
-# that head. When mergeable is the only failing condition and reads UNKNOWN,
+# is open, not a draft, mergeable, and free of conflicts. Every separately
+# reported check at the exact current head must be green under
+# github_checks_not_green in bin/fm-pr-lib.sh or explicitly waived. Every
+# unwaived check required by the base branch must have reported at that head.
+# When mergeable is the only failing condition and reads UNKNOWN,
 # meaning GitHub has not finished recomputing it, the caller re-reads and
 # re-checks every condition after a short bounded wait instead of refusing;
 # once that bound is spent it reports mergeability still pending rather than
@@ -380,8 +380,8 @@ if [ -n "$EXPECTED_HEAD" ] && ! fm_pr_head_valid "$EXPECTED_HEAD"; then
   echo "error: --expected-head requires a full lowercase commit sha" >&2
   exit 2
 fi
-# --allow-red names one check run to waive, which only GitHub's per-check
-# reading can match. GitLab and Forgejo each collapse their checks into a
+# Only GitHub's per-check reading can match the name passed to --allow-red.
+# GitLab and Forgejo each collapse their checks into a
 # single head verdict - a head pipeline status and a combined commit status -
 # so there is no per-check name to waive there; GitLab's only waiver is the
 # whole-pipeline absence --allow-no-pipeline covers. Refuse the combination
@@ -1120,7 +1120,6 @@ FIELDS
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
-  # Reuse current-run supersession when separating settled failures from waits.
   if ! failed=$(github_checks_not_green "$json" true); then
     echo "error: could not read the GitHub pull request checks before merging" >&2
     return 1
