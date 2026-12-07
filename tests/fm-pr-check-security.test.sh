@@ -5182,7 +5182,7 @@ SH
 }
 
 test_teardown_cannot_race_authority_consumption() {
-  local dir state url watcher_pid rc i
+  local dir state url watcher_pid rc
   url=https://github.com/o/r/pull/1
   dir=$(make_case merge-authority-teardown-race)
   state="$dir/home/state"
@@ -5204,15 +5204,16 @@ test_teardown_cannot_race_authority_consumption() {
     run_watcher_bounded "$dir/home" "$dir/fakebin" \
       > "$dir/watch.out" 2> "$dir/watch.err" &
   watcher_pid=$!
-  i=0
+  # Readiness waits on the watcher, not a sleep count: run_watcher_bounded's
+  # wall-clock bound ends a watcher that never reaches the poll, so a slow start
+  # passes and a stuck or dead watcher still fails in bounded time.
   while [ ! -e "$dir/poll-started" ]; do
-    sleep 0.01
-    i=$((i + 1))
-    if [ "$i" -ge 500 ]; then
-      kill "$watcher_pid" 2>/dev/null || true
-      wait "$watcher_pid" 2>/dev/null || true
-      fail "teardown race: watcher did not begin its validated poll"
+    if ! kill -0 "$watcher_pid" 2>/dev/null; then
+      [ -e "$dir/poll-started" ] \
+        || fail "teardown race: watcher did not begin its validated poll: $(cat "$dir/watch.out" "$dir/watch.err")"
+      break
     fi
+    sleep 0.01
   done
   set +e
   FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" PATH="$dir/fakebin:$BASE_PATH" \
