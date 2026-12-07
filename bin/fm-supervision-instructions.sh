@@ -104,10 +104,7 @@ if [ -z "$HARNESS" ]; then
 fi
 
 case "$HARNESS" in
-  hermes)
-    echo 'error: hermes is a crewmate/scout adapter only; primary supervision is unsupported' >&2
-    exit 1 ;;
-  claude|codex|opencode|pi|grok|cursor|omp|agy) SNIPPET="$DOC_DIR/$HARNESS.md" ;;
+  claude|codex|opencode|pi|grok|cursor|omp|agy|hermes) SNIPPET="$DOC_DIR/$HARNESS.md" ;;
   pi-signed) SNIPPET="$DOC_DIR/pi.md" ;;
   *) HARNESS=unknown; SNIPPET="$DOC_DIR/unknown.md" ;;
 esac
@@ -246,6 +243,9 @@ repair_line() {
     grok)
       printf '%s%s%s%s\n' "$prefix" 'repair missing watcher supervision with ' "$grok_arm" ' as its own Grok tracked background task, never shell &.'
       ;;
+    hermes)
+      printf '%s%s\n' "$prefix" 'repair missing watcher supervision with one Hermes tracked background terminal running bin/fm-watch-arm.sh with completion notification, never shell & and never bundled onto another command.'
+      ;;
     cursor)
       printf '%s%s\n' "$prefix" 'watcher supervision is owned by the stop-hook park; inspect the hook registration and watcher startup path before ending the turn.'
       ;;
@@ -291,6 +291,9 @@ ordinary_wake_line() {
       ;;
     grok)
       printf '%s%s%s\n' '- Ordinary wake: re-arm exactly one ' "$grok_arm" ' Grok tracked background task as directed below.'
+      ;;
+    hermes)
+      printf '%s\n' '- Ordinary wake: re-arm exactly one Hermes tracked background terminal running bin/fm-watch-arm.sh as directed below; do not use shell & and do not bundle it.'
       ;;
     cursor)
       printf '%s\n' '- Ordinary wake: the stop-hook park (bin/fm-turnend-guard-cursor.sh) already owns watcher continuity; drain and handle the wake, and do not arm another cycle yourself.'

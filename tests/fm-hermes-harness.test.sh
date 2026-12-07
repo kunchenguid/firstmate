@@ -24,13 +24,16 @@ unset HERMES_HOME HERMES_MANAGED_DIR
 [ "$(fm_control_exit_command hermes)" = /quit ] || fail 'exit command'
 fm_control_harness_supports_kind hermes ship || fail 'ship refused'
 fm_control_harness_supports_kind hermes scout || fail 'scout refused'
-! fm_control_harness_supports_kind hermes secondmate || fail 'secondmate accepted'
-! fm_control_harness_supports_kind hermes primary || fail 'primary accepted'
-! "$ROOT/bin/fm-supervision-instructions.sh" --harness hermes >/dev/null 2>&1 || fail 'primary supervision accepted'
-for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui'; do
+fm_control_harness_supports_kind hermes primary || fail 'primary refused'
+fm_control_harness_supports_kind hermes secondmate || fail 'secondmate refused'
+hermes_block=$(FM_HOME="$TMP_ROOT/home" "$ROOT/bin/fm-supervision-instructions.sh" --harness hermes 2>&1) || fail 'primary supervision refused'
+case "$hermes_block" in *'Mode: Hermes native background-completion wake.'*) ;; *) fail 'hermes protocol not rendered' ;; esac
+for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui' \
+  '/usr/bin/python3 -I -c import os, sys; from hermes_bootstrap import launch' ; do
   fm_hermes_process_matches "$args" || fail "structural identity lost: $args"
 done
-for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -c tui_gateway.entry' 'node -e hermes' 'hermes-helper'; do
+for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -c tui_gateway.entry' 'node -e hermes' 'hermes-helper' \
+  'python3 -I -c import os, sys; print(1)' ; do
   ! fm_hermes_process_matches "$args" || fail "false identity: $args"
 done
 ! fm_hermes_process_matches '' || fail 'empty args matched under set -u'
@@ -49,7 +52,7 @@ native_name=$(ps -o comm= -p "$process_pid")
 [ "$(fm_agent_process_classify "$native_name" '' '')" = other ] || fail 'bare interpreter falsely identified without either argv source'
 kill "$process_pid"
 wait "$process_pid" 2>/dev/null || true
-pass 'worker-only capability and anchored process identity'
+pass 'seat capability and anchored process identity'
 
 mkdir -p "$TMP_ROOT/bin" "$TMP_ROOT/profile"
 cat > "$TMP_ROOT/bin/hermes" <<'SH'

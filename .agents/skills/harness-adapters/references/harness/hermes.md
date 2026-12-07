@@ -1,7 +1,7 @@
 # Hermes Agent
 
-Hermes is a spawned crewmate/scout TUI adapter on tmux only.
-Primary and secondmate supervision, other runtime backends, desktop/web surfaces, and messaging bridges are unsupported and refused.
+Hermes is a primary, secondmate, and crewmate/scout TUI adapter on tmux and Herdr.
+Desktop/web surfaces and messaging bridges are unsupported and refused, and any other runtime backend is refused.
 [Hermes verification](../../../../../docs/verification/hermes.md) owns dated vendor evidence and the live guard.
 
 ## Operating facts
@@ -29,9 +29,16 @@ Firstmate does not stop, restart, or message the gateway.
 The [verification record](../../../../../docs/verification/hermes.md) owns the idle-coexistence evidence and its limits.
 The check is a launch preflight, not a lifetime reservation: the gateway may begin a turn after dispatch, and overlapping turns on one profile were not verified.
 
+## Primary integration
+
+Hermes holds the primary seat through its native background-completion wake: at every turn end the session arms one tracked background terminal running `bin/fm-watch-arm.sh` with completion notification, and Hermes starts a new turn in the same session when that process exits.
+[`docs/supervision-protocols/hermes.md`](../../../../../docs/supervision-protocols/hermes.md) is the rendered protocol.
+The completion channel lives in the session's own process, so the primary must be a long-running interactive Hermes session; a one-shot run, a cron job, a Kanban worker, or a hosted endpoint cannot receive it and falls back to a bounded foreground wait.
+Hermes exposes no stop hook that can force a turn to continue and no pre-tool hook that can deny a call, so unlike Claude, Cursor, agy, omp, or Codex there is no turn-end guard or pre-tool seatbelt beside this protocol.
+
 ## Limits
 
 The TUI's `--query-file` path did not submit the initial prompt on the verified version; the spawn uses the native interactive query path instead.
 Early provider/build errors can leave the spawn-owned busy record open when the native end hook does not run; inspect the visible pane and use the ordinary recovery procedure.
 User profile settings, plugins, tools, and inference credentials remain native Hermes concerns.
-No primary Stop guard, pre-tool protection, watcher protocol, secondmate hook, or Herdr lifecycle was verified.
+No primary Stop guard and no pre-tool protection were verified, because Hermes exposes neither a stop hook that can force a turn to continue nor a pre-tool seatbelt; arming discipline and the safety of an arm call rest on the protocol text rather than on a hook.
