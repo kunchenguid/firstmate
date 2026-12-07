@@ -69,15 +69,50 @@ def read_environment(read_process, pid):
             time.sleep(0.02)
 
 
-def user_manager_memberships(pid, uid):
-    scope = f"/user.slice/user-{uid}.slice/user@{uid}.service/init.scope".encode()
-    return {
-        entry for entry in Path("/proc", str(pid), "cgroup").read_bytes().splitlines()
-        if entry == b"0::" + scope or entry.partition(b":")[2] == b"name=systemd:" + scope
-    }
+def systemd_cgroups(pid):
+    groups = set()
+    for entry in Path("/proc", str(pid), "cgroup").read_bytes().splitlines():
+        hierarchy, controllers, group = entry.split(b":", 2)
+        if (hierarchy == b"0" and not controllers) or controllers == b"name=systemd":
+            groups.add((controllers, group))
+    return groups
 
 
-def unrelated_user_manager(pid, parent, terminal_pid, sock, processes):
+def user_ssh_agent(pid, uid, service_root, groups, manager_groups):
+    # A detached worker can be reparented or placed in a different cgroup.
+    # Require the user manager to identify this exact process as the SSH service it started.
+    scopes = {group for controller, group in groups
+              if (controller, service_root + b"init.scope") in manager_groups
+              and group.startswith(service_root) and group.endswith(b".service")}
+    if len(scopes) != 1:
+        return False
+    (scope,) = scopes
+    proc = Path("/proc", str(pid))
+    if ((proc / "comm").read_bytes().rstrip(b"\n") != b"ssh-agent"
+            or (proc / "cmdline").read_bytes().split(b"\0")[:2] != [b"/usr/bin/ssh-agent", b"-D"]):
+        return False
+
+    # Select this user's local bus even if the caller inherited a different session bus.
+    runtime_dir = f"/run/user/{uid}"
+    env = {**os.environ, "XDG_RUNTIME_DIR": runtime_dir,
+           "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime_dir}/bus"}
+    unit = os.fsdecode(scope.rsplit(b"/", 1)[1])
+    try:
+        output = subprocess.check_output(
+            ["systemctl", "--user", "show", "--property=MainPID,ExecMainPID,ControlGroup,Type,ExecStart",
+             "--", unit], env=env, stderr=subprocess.DEVNULL, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    properties = dict(line.split(b"=", 1) for line in output.splitlines() if b"=" in line)
+    expected_pid = str(pid).encode()
+    return (properties.get(b"MainPID") == properties.get(b"ExecMainPID") == expected_pid
+            and properties.get(b"ControlGroup") == scope
+            and properties.get(b"Type") in {b"simple", b"exec"}
+            and properties.get(b"ExecStart", b"").partition(b" ; ")[0] == b"{ path=/usr/bin/ssh-agent")
+
+
+def unrelated_systemd_process(pid, parent, terminal_pid, sock, processes):
     if sys.platform != "linux":
         return False
     uid = os.geteuid()
@@ -88,18 +123,22 @@ def unrelated_user_manager(pid, parent, terminal_pid, sock, processes):
     core_pid, _, _ = PEERCRED.unpack(credentials)
     if core_pid <= 1 or core_pid in {pid, manager}:
         return False
-    memberships = user_manager_memberships(manager, uid)
+    service_root = f"/user.slice/user-{uid}.slice/user@{uid}.service/".encode()
+    manager_scope = service_root + b"init.scope"
+    memberships = {entry for entry in systemd_cgroups(manager) if entry[1] == manager_scope}
     if not memberships:
         return False
     if pid != manager:
-        if not memberships & user_manager_memberships(pid, uid):
-            return False
-        # systemd forks the PAM helper before executing the user manager.
-        # It keeps the same session and never execs a program.
-        identity, fields = Path("/proc", str(pid), "stat").read_bytes().rsplit(b") ", 1)
-        _, ppid, _, session, _, _, flags = fields.split()[:7]
-        if (identity != f"{pid} ((sd-pam)".encode() or int(ppid) != manager
-                or int(session) != manager or not int(flags) & PF_FORKNOEXEC):
+        groups = systemd_cgroups(pid)
+        if memberships & groups:
+            # systemd forks the PAM helper before executing the user manager.
+            # It keeps the same session and never execs a program.
+            identity, fields = Path("/proc", str(pid), "stat").read_bytes().rsplit(b") ", 1)
+            _, ppid, _, session, _, _, flags = fields.split()[:7]
+            if (identity != f"{pid} ((sd-pam)".encode() or int(ppid) != manager
+                    or int(session) != manager or not int(flags) & PF_FORKNOEXEC):
+                return False
+        elif not user_ssh_agent(pid, uid, service_root, groups, memberships):
             return False
 
     # init.scope is delegated to the user, so membership cannot identify its
@@ -192,7 +231,7 @@ def process_state(terminal, sock, socket_path, inbox):
             try:
                 env = read_environment(read_process, pid)
             except PermissionError:
-                if unrelated_user_manager(pid, parent, root_pid, sock, processes):
+                if unrelated_systemd_process(pid, parent, root_pid, sock, processes):
                     continue
                 raise
         except ProcessLookupError:

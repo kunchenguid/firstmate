@@ -477,11 +477,13 @@ terminal_record = dict(address="t1", state="live", pid=terminal, foreground={"pi
                        labels={"firstmate.task": "fm-test", "firstmate.home": "fixture"})
 manager_cgroup = f"0::/user.slice/user-{uid}.slice/user@{uid}.service/init.scope\n".encode()
 manager_cgroup_v1 = manager_cgroup.replace(b"0::", b"1:name=systemd:", 1)
+ssh_cgroup = manager_cgroup.replace(b"init.scope", b"app.slice/ssh-agent.service")
+ssh_scope = ssh_cgroup.split(b":", 2)[2].strip()
 
 
 def verdict(session, parent, cgroup, record=terminal_record, *,
             manager_membership=manager_cgroup, manager_parent=1, main_pid=None,
-            comm=b"(sd-pam)", flags=64):
+            comm=b"(sd-pam)", flags=64, cmdline=b"", service=None):
     pids = f"0 1 0 S\n{uid} {os.getpid()} 1 S\n{uid} {core} 1 S\n{uid} {unreadable} {parent} S\n"
     if parent == manager:
         pids += f"{uid} {manager} {manager_parent} S\n"
@@ -496,6 +498,10 @@ def verdict(session, parent, cgroup, record=terminal_record, *,
                 unreadable, comm, parent, session, session, flags)
         if path == Path(f"/proc/{unreadable}/cgroup"):
             return cgroup
+        if path == Path(f"/proc/{unreadable}/comm"):
+            return comm + b"\n"
+        if path == Path(f"/proc/{unreadable}/cmdline"):
+            return cmdline
         if path == Path(f"/proc/{manager}/cgroup"):
             return manager_membership
         if path == Path(f"/proc/{core}/cgroup"):
@@ -513,6 +519,12 @@ def verdict(session, parent, cgroup, record=terminal_record, *,
                        "--value", f"user@{uid}.service"]:
             registered = (manager if parent == manager else unreadable) if main_pid is None else main_pid
             return f"{registered}\n".encode()
+        if command == ["systemctl", "--user", "show", "--property=MainPID,ExecMainPID,ControlGroup,Type,ExecStart",
+                       "--", "ssh-agent.service"]:
+            assert kwargs["env"]["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path=/run/user/{uid}/bus"
+            if service is None:
+                raise subprocess.CalledProcessError(1, command)
+            return b"\n".join(key + b"=" + value for key, value in service.items())
         raise AssertionError(f"unexpected command: {command}")
 
     replies = [{"id": 1, "result": {"generation": 1}}, {"id": 2, "result": record}]
@@ -532,11 +544,24 @@ def verdict(session, parent, cgroup, record=terminal_record, *,
 
 
 finished_record = dict(terminal_record, state="finished", foreground=None, finished_ms=1)
+ssh_pid = str(unreadable).encode()
+ssh_service = {b"Type": b"simple", b"ControlGroup": ssh_scope, b"MainPID": ssh_pid,
+               b"ExecMainPID": ssh_pid,
+               b"ExecStart": b"{ path=/usr/bin/ssh-agent ; argv[]=/usr/bin/ssh-agent -D ; pid=" + ssh_pid + b" }"}
+ssh_identity = dict(comm=b"ssh-agent", cmdline=b"/usr/bin/ssh-agent\0-D\0", flags=0)
 failures = []
 for record in (terminal_record, finished_record):
     actual = verdict(unreadable, manager, manager_cgroup, record, comm=b"python3", flags=0)
     if actual != "unreadable":
         failures.append(f'{record["state"]}: unidentified worker in init.scope must block relaunch, got {actual}')
+    expected = "idle" if record["state"] == "live" else "finished"
+    actual = verdict(unreadable, manager, ssh_cgroup, record, service=ssh_service, **ssh_identity)
+    if actual != expected:
+        failures.append(f'{record["state"]}: verified SSH agent must allow {expected}, got {actual}')
+    actual = verdict(unreadable, manager, ssh_cgroup, record, service={**ssh_service, b"MainPID": b"999"},
+                     **ssh_identity)
+    if actual != "unreadable":
+        failures.append(f'{record["state"]}: unreadable worker in SSH agent scope must block relaunch, got {actual}')
 if failures:
     raise SystemExit("\n".join(failures))
 
@@ -548,6 +573,21 @@ for reason, actual, expected in (
      verdict(manager, manager, manager_cgroup_v1, manager_membership=manager_cgroup_v1), "idle"),
     ("child in a different cgroup hierarchy",
      verdict(unreadable, manager, manager_cgroup_v1), "unreadable"),
+    ("SSH agent in a different cgroup hierarchy",
+     verdict(unreadable, manager, ssh_cgroup.replace(b"0::", b"1:name=systemd:", 1),
+             service=ssh_service, **ssh_identity), "unreadable"),
+    ("SSH agent in the terminal session",
+     verdict(terminal, manager, ssh_cgroup, service=ssh_service, **ssh_identity), "occupied"),
+    ("SSH agent with unavailable user service data",
+     verdict(unreadable, manager, ssh_cgroup, **ssh_identity), "unreadable"),
+    ("SSH agent cgroup does not match registered service",
+     verdict(unreadable, manager, ssh_cgroup, service={**ssh_service, b"ControlGroup": ssh_scope + b"/other"},
+             **ssh_identity), "unreadable"),
+    ("SSH agent label with a different service executable",
+     verdict(unreadable, manager, ssh_cgroup, service={**ssh_service, b"ExecStart": b"{ path=/usr/bin/python3 ; }"},
+             **ssh_identity), "unreadable"),
+    ("unidentified child in a different service scope",
+     verdict(unreadable, manager, ssh_cgroup, comm=b"python3", service=ssh_service), "unreadable"),
     ("PAM helper after terminal exit", verdict(manager, manager, manager_cgroup, finished_record), "finished"),
     ("PAM helper in the terminal session", verdict(terminal, manager, manager_cgroup), "occupied"),
     ("child outside the manager scope", verdict(unreadable, manager, b"0::/another.scope\n"), "unreadable"),
@@ -571,7 +611,7 @@ for reason, actual, expected in (
     if actual != expected:
         raise SystemExit(f"{reason}: expected {expected}, got {actual}")
 PY
-  pass "hc: relaunch skips a verified user manager and its PAM helper and blocks possible workers"
+  pass "hc: relaunch skips the verified user manager, PAM helper, and SSH agent and blocks possible workers"
 }
 
 fm_test_run \
