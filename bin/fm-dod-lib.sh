@@ -570,6 +570,17 @@ If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the 
 EOF
 }
 
+# Test-evidence contract shared by every fast-path (direct-PR and local-only)
+# Definition of done. With no pipeline to report what was run, the worker's own
+# verified: line is the only test evidence firstmate can relay; the no-mistakes
+# path reports through its pipeline instead and does not render this block.
+fm_fast_path_evidence_block() {
+  cat <<'EOF'
+Never weaken, skip, or delete a test to make it pass; if a test fails, report the failure instead.
+Immediately before your done report, append one line `note [at=<epoch>]: verified: {command} -> {result}; {command} -> {result}` to the status file, one short clause per check you ran on the final head; write `note [at=<epoch>]: verified: Not run: {reason}` when you ran none.
+EOF
+}
+
 fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
   local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
   local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
@@ -615,6 +626,7 @@ The task is complete only when committed on your branch.
 When it is implemented and committed, publish it.
 EOF
       fm_gerrit_publish_block
+      fm_fast_path_evidence_block
       cat <<EOF
 Do NOT run /no-mistakes.
 EOF
@@ -674,6 +686,7 @@ EOF
       else
         printf '%s\n' "Commit nothing after uploading; if you must change the work, commit it and upload again before reporting done."
       fi
+      fm_fast_path_evidence_block
       cat <<EOF
 Do NOT run /no-mistakes. A human approves and merges the review; firstmate relays the outcome.
 
@@ -694,6 +707,9 @@ A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+EOF
+      fm_fast_path_evidence_block
+      cat <<EOF
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 EOF
       ;;
@@ -707,6 +723,9 @@ The task is complete only when committed on your branch \`$branch\`. Do NOT push
 A \`done:\` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.
 Keep your branch a clean fast-forward onto the current default branch - if \`main\` has advanced, rebase onto it so the eventual merge stays a fast-forward.
 When it is implemented and committed, append \`done [at=<epoch>]: ready in branch $branch\` to the status file and stop.
+EOF
+      fm_fast_path_evidence_block
+      cat <<EOF
 The configured merge authority approves the ready branch, then firstmate merges it into local \`main\` through the guarded fast-forward path.
 EOF
       ;;
