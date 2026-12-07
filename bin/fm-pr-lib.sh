@@ -345,16 +345,30 @@ fm_pr_url_parse() {
 # The PR-text binding a task record carries, resolved in one place for every
 # consumer. A recorded pr_text= line is the lane's own binding and always wins,
 # including pr_text=auto over a project registry that has since said manual.
-# Only a ship record that predates the field has no line at all; the registry fallback
-# exists to migrate that legacy record, not to let a later registry edit reach
-# into a live lane. Prints "manual" only for a lane whose worker writes the pull
-# request text itself, and nothing otherwise. Deliberately not a pr= line on the
-# record: that prefix is the PR identity block this library parses.
+# Only a ship record that predates the field has no line at all; that record's
+# answer is still its own, read from the retained brief's Delivery contract pr=
+# token (an absent token is auto), so a later registry edit cannot reach into a
+# live lane. The project registry is the last resort, read only when that lane's
+# brief is unreadable. Prints "manual" only for a lane whose worker writes the
+# pull request text itself, and nothing otherwise. Deliberately not a pr= line
+# on the record: that prefix is the PR identity block this library parses.
 fm_pr_text_binding() {  # <meta>
-  local meta=$1 binding project
+  local meta=$1 binding project brief='' id data have_brief=0
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
   binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
   if [ -z "$binding" ]; then
+    id=$(basename -- "$meta" 2>/dev/null) || id=''
+    id=${id%.meta}
+    data=${FM_DATA_OVERRIDE:-${FM_HOME:+$FM_HOME/data}}
+    if fm_task_id_path_safe "$id" && [ -n "$data" ]; then
+      brief=$data/$id/brief.md
+    fi
+    if [ -f "$brief" ] && [ ! -L "$brief" ]; then
+      have_brief=1
+      binding=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]pr=\([^ ]*\).*$/\1/p' "$brief" | head -n 1)
+    fi
+  fi
+  if [ -z "$binding" ] && [ "$have_brief" -eq 0 ]; then
     project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
     [ -n "$project" ] || return 0
     binding=$("$_FM_PR_LIB_ROOT/bin/fm-project-mode.sh" --pr "$(basename "$project")" 2>/dev/null || true)

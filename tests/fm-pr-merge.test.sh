@@ -5821,9 +5821,10 @@ test_a_pr_manual_lane_is_exempt_from_the_readiness_guard() {
   pass "a pr=manual lane with an unverified body is still reported ready and merges"
 }
 
-# A lane recorded before the pr_text field existed carries no binding line. The
-# guards resolve the project's registered posture instead, so an in-flight
-# pr=manual lane is exempt like a new one rather than refused forever.
+# A lane recorded before the pr_text field existed carries no binding line. Its
+# own retained brief is still unreadable here, so the guards fall back to the
+# project's registered posture, and an in-flight pr=manual lane is exempt like a
+# new one rather than refused forever.
 test_a_record_without_the_binding_falls_back_to_the_registry() {
   local case_dir rc url
   url=https://github.com/example/repo/pull/42
@@ -5837,8 +5838,8 @@ test_a_record_without_the_binding_falls_back_to_the_registry() {
     "project=$case_dir/project" \
     "kind=ship" \
     "mode=no-mistakes"
-  # No pr_text= line anywhere: only the project registry knows this lane's text
-  # is worker-owned.
+  # No pr_text= line on the record: only the project registry knows this lane's
+  # text is worker-owned.
   printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
     > "$case_dir/home/data/projects.md"
   ! grep -q '^pr_text=' "$case_dir/state/task-x1.meta" \
@@ -5854,6 +5855,100 @@ test_a_record_without_the_binding_falls_back_to_the_registry() {
   assert_grep 'pr merge' "$case_dir/gh.log" \
     "github-pr-manual-legacy: the merge never reached the forge"
   pass "a record with no PR-text binding falls back to the project's registered pr=manual"
+}
+
+# A lane recorded before the pr_text field existed answers from its own retained
+# brief before the registry: a brief whose Delivery contract carries no pr=
+# token is pipeline-owned text, so re-registering the project pr=manual must not
+# exempt the lane, and its stale stamp still refuses registration and merge.
+test_a_legacy_record_reads_its_own_brief_over_the_registry() {
+  local case_dir rc url live stale
+  url=https://github.com/example/repo/pull/45
+  live=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  stale=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-pr-legacy-brief-auto)
+  add_gh_mocks "$case_dir" "$live"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->" \
+    > "$case_dir/github-body"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  mkdir -p "$case_dir/home/data/task-x1"
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Ship branch: fm/task-x1' \
+    > "$case_dir/home/data/task-x1/brief.md"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  ! grep -q '^pr_text=' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-auto: the fixture must not record the binding"
+  : > "$case_dir/gh.log"
+
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-legacy-brief-auto: registration must refuse the stale stamp the brief leaves guarded: $(cat "$case_dir/check-stderr")"
+  assert_grep 'does not attest' "$case_dir/check-stderr" \
+    "github-pr-legacy-brief-auto: registration did not come from the readiness guard"
+  [ ! -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-brief-auto: registration armed a merge poll for a stale stamp"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-legacy-brief-auto: the merge must refuse the stale stamp the brief leaves guarded"
+  assert_grep 'does not attest' "$case_dir/stderr" \
+    "github-pr-legacy-brief-auto: the merge did not come from the guard"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-legacy-brief-auto: the merge ran on a stale stamp"
+  pass "a legacy record's brief keeps its lane guarded after the registry says pr=manual"
+}
+
+# The reverse registry edit: a legacy record whose retained brief records
+# pr=manual is exempt even though the project is now registered pipeline-owned,
+# so its worker-written body without a marker is still reported ready and merges.
+test_a_legacy_record_reads_its_own_manual_brief_over_the_registry() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/46
+  case_dir=$(make_case github-pr-legacy-brief-manual)
+  add_gh_mocks "$case_dir" ffffffffffffffffffffffffffffffffffffffff
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  mkdir -p "$case_dir/home/data/task-x1"
+  printf '%s\n' 'Delivery contract: mode=no-mistakes pr=manual' 'Ship branch: fm/task-x1' \
+    > "$case_dir/home/data/task-x1/brief.md"
+  printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  ! grep -q '^pr_text=' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-manual: the fixture must not record the binding"
+  : > "$case_dir/gh.log"
+
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-brief-manual: registration must report the manual lane ready: $(cat "$case_dir/check-stderr")"
+  [ -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-brief-manual: registration did not arm the merge poll for a ready lane"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-brief-manual: a manual legacy lane must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-legacy-brief-manual: the merge never reached the forge"
+  pass "a legacy record's manual brief exempts it after the registry says pipeline"
 }
 
 # A lane's own pr_text=auto binding outranks a later project registry edit to
@@ -5958,6 +6053,8 @@ test_unverified_is_never_merged_attended_or_away
 test_merge_preflight_refuses_a_body_that_stops_attesting_the_new_live_head
 test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
 test_a_record_without_the_binding_falls_back_to_the_registry
+test_a_legacy_record_reads_its_own_brief_over_the_registry
+test_a_legacy_record_reads_its_own_manual_brief_over_the_registry
 test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual
 test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 
