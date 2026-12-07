@@ -3911,6 +3911,14 @@ FM_TEST_COMPLETE
 A real Claude Code launch through the user's `claude` wrapper, typed into a task terminal with `fm_backend_hc_send_text_line` and never given a prompt, read `alive` from `fm_backend_agent_state` within three polls, and `fm_backend_kill` returned 0 with no surviving member of its process group.
 Before reading the process group, the same launch read `ambiguous`.
 
+On 2026-12-07, Linux aarch64 with hc 0.1.15 and Treehouse 3.1.8 passed `FM_HC_BIN=/path/to/hc-0.1.15 bash bin/fm-test-run.sh tests/fm-backend-hc-appdetect-smoke.test.sh`.
+The test stopped and restarted only its isolated `fm-hclab-*` core.
+It compared the kept terminal's address, task labels, worktree cwd, and PID across the restart and verified that teardown removed the terminal.
+
+```text
+ok - keep: the lab core restores only the opted-in terminal in its leased worktree, and teardown removes it
+```
+
 ### Spawn, steer, peek, and teardown
 
 A scout ran end to end in a scratch home with `HOME` and `TREEHOUSE_ROOT` in the scratch root, a private core (`HC_SESSION=fme1`), a local bare-origin project, and a compiled stand-in agent at `<root>/agents/claude/claude` that logs its argv, its `HC_*` and `FM_*` environment, and every input line:

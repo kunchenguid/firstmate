@@ -24,6 +24,15 @@ An explicit setting always wins; see "Runtime auto-detection" below for when hc 
 The core a task lands on is the one `HC_SESSION` names when the task is spawned, or hc's `default` session when it is unset.
 The Herdr app shows the terminals of the session it bound at launch, `default` unless the app was started with a different `HC_SESSION`.
 
+### Keep task terminals across a restart
+
+Set `FM_HC_KEEP_TASKS=1` in the environment that runs `bin/fm-spawn.sh` to keep new hc task terminals.
+This opt-in requires Herdr Core 0.1.15 or later.
+Firstmate takes a durable Treehouse lease and creates the kept terminal in that worktree.
+When Core restores the terminal after a host restart, it starts a fresh shell at the same address with the same task labels.
+The old agent process and its conversation are gone.
+Firstmate closes the kept terminal before returning its worktree during teardown.
+
 ## Runtime auto-detection
 
 hc is auto-detected only on the Herdr app's terminal-level signal, never on bare `HC_TERMINAL_*` markers: hc stamps them into every process an hc terminal starts, and an app-created terminal's env is deliberately identical to any other hc terminal's - the app sends `TERM_PROGRAM=herdr` in its `terminal.run` call, but the core's `child_env` normalizes that to `ghostty` for every child, app-created or not.
@@ -95,7 +104,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Operation | hc command |
 | --- | --- |
 | Container ensure | `hc server status` plus the `hello` generation handshake over `hc connect` |
-| Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <project> --label ...`, plus `<host-bash> -l` on Windows |
+| Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <directory> --label ...`, with `--keep` for [opted-in tasks](#keep-task-terminals-across-a-restart) and `<host-bash> -l` on Windows |
 | Capture | `hc read --lines <n>` |
 | Visible capture | `hc read --lines 0` |
 | Send a line and submit | `hc send` |

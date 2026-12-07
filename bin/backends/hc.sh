@@ -58,6 +58,7 @@
 # The verified floor: the oldest herdr-core release every adapter surface
 # (including `send --wait` and the `hello` handshake) was exercised against.
 FM_BACKEND_HC_MIN_VERSION=0.1.14
+FM_BACKEND_HC_KEEP_MIN_VERSION=0.1.15
 
 # The one protocol generation this adapter speaks.
 FM_BACKEND_HC_GENERATION=1
@@ -83,7 +84,8 @@ fm_backend_hc_bin() {
 
 # fm_backend_hc_version_check: refuse loudly on a missing, misnamed, or
 # older-than-verified binary. `<bin> --version` must print `hc x.y.z`.
-fm_backend_hc_version_check() {
+fm_backend_hc_version_check() {  # [minimum]
+  local minimum=${1:-$FM_BACKEND_HC_MIN_VERSION}
   local bin raw ver major rest minor patch cur min fmaj fmin fpat
   bin=$(fm_backend_hc_bin) || {
     echo "error: backend=hc selected but no 'herdr-core' or 'hc' binary was found on PATH (install Herdr Core per docs/hc-backend.md or set FM_HC_BIN)" >&2
@@ -113,12 +115,12 @@ fm_backend_hc_version_check() {
   case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
   case "$patch" in ''|*[!0-9]*) patch=0 ;; esac
   IFS=. read -r fmaj fmin fpat <<EOF
-$FM_BACKEND_HC_MIN_VERSION
+$minimum
 EOF
   cur=$((major * 1000000 + minor * 1000 + patch))
   min=$((fmaj * 1000000 + fmin * 1000 + fpat))
   if [ "$cur" -lt "$min" ]; then
-    echo "error: herdr-core $ver is older than the verified minimum $FM_BACKEND_HC_MIN_VERSION; update herdr-core before using backend=hc" >&2
+    echo "error: herdr-core $ver is older than the verified minimum $minimum; update herdr-core before using backend=hc" >&2
     return 1
   fi
   return 0
@@ -253,8 +255,9 @@ fm_backend_hc_hello() {  # <session>
 # core on first use) and speaks protocol generation 1, then print the
 # session name.
 fm_backend_hc_container_ensure() {
-  local session gen
-  fm_backend_hc_version_check || return 1
+  local session gen minimum=$FM_BACKEND_HC_MIN_VERSION
+  [ "${FM_HC_KEEP_TASKS:-}" != 1 ] || minimum=$FM_BACKEND_HC_KEEP_MIN_VERSION
+  fm_backend_hc_version_check "$minimum" || return 1
   command -v jq >/dev/null 2>&1 \
     || { echo "error: backend=hc selected but 'jq' is not installed (required to parse hc's JSON output)" >&2; return 1; }
   session=$(fm_backend_hc_session)
@@ -287,10 +290,14 @@ fm_backend_hc_windows_host() {
 # hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
 # into any parent. fm-spawn types bash into the terminal, so on a Windows host
 # the program is the host's /usr/bin/bash (Git Bash under Git for Windows) as a
-# login shell; elsewhere hc's default shell runs.
+# login shell; elsewhere hc's default shell runs. FM_HC_KEEP_TASKS=1 passes
+# --keep so a lost terminal program is replaced with a shell at the same address.
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
   local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path
-  local -a program=()
+  local -a program=() keep=()
+  if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
+    keep=(--keep)
+  fi
   if fm_backend_hc_windows_host; then
     bash_path=$(cygpath -w /usr/bin/bash 2>/dev/null) || bash_path=""
     [ -n "$bash_path" ] || {
@@ -308,6 +315,7 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
     return 1
   fi
   out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
+    ${keep[@]+"${keep[@]}"} \
     --cwd "$cwd" \
     --label "firstmate.task=$label" --label "firstmate.home=$home" \
     --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" \
