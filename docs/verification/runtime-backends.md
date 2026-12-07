@@ -4005,7 +4005,13 @@ RESULT finished-readable pass
 The [Linux regression](../../tests/fm-backend-hc.test.sh) also simulates an unreadable OpenSSH agent for both live and finished terminals.
 It expects the probe to allow relaunch for the verified agent.
 It expects the probe to block relaunch when an unreadable process in the same service control group has a different PID from the registered main process.
-The OpenSSH agent cases still need a live systemd user session run for both terminal states.
+
+On 2026-12-07, the portable hc suites passed and a live Debian systemd user session ran hc 0.1.14 with stock OpenSSH.
+The previous probe refused relaunch because it could not read the registered agent's environment.
+With the updated probe, `bin/fm-control.sh <id> relaunch` reused the idle terminal and `bin/fm-spawn.sh <id> --relaunch` replaced the finished terminal.
+Both commands preserved the checkout and still refused relaunch when a worker survived.
+Both also refused when a second unreadable OpenSSH process shared the service control group with the registered main process.
+The session exited cleanly, and the test reported verdict `go`.
 
 ### Runtime auto-detection (Herdr app signals)
 
