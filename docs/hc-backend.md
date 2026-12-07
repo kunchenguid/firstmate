@@ -32,6 +32,10 @@ If the installer pin is older, set `FM_HC_BIN` to a compatible executable.
 Firstmate leases the Treehouse worktree before creating the terminal, and the lease survives when the terminal processes exit.
 When Herdr Core restarts, it restores a fresh shell in that worktree with the same terminal address and task labels.
 The fresh shell does not resume the agent process or its conversation.
+With the default setting, the terminal finishes when Herdr Core restarts.
+
+If a failed spawn reports a retained lease, inspect the worktree.
+Close any kept terminal for the task before returning the lease.
 
 During teardown, Firstmate confirms the kept terminal is gone before stopping other worktree processes or returning the lease.
 If it cannot confirm that, teardown stops and retains the task record and lease, even with `--force`.
@@ -149,6 +153,8 @@ An input, capture, or close that carries the task label refuses a terminal whose
 `tests/fm-backend-hc-smoke.test.sh` drives the real binary in an isolated lab; [`bin/fm-hc-lab.sh`](../bin/fm-hc-lab.sh) owns the isolation and metadata-tripwire contract, and [`tests/hc-test-safety.sh`](../tests/hc-test-safety.sh) owns guarded test teardown.
 `tests/fm-backend-hc-appdetect-smoke.test.sh` runs a real `bin/fm-spawn.sh` spawn in the same kind of lab for the app-terminal and explicit cases, and checks that a live app window never selects hc for a marker-less process and starts nothing for a session with no running core.
 For the restart smoke case and the version exercised, see [Adapter lifecycle](verification/runtime-backends.md#adapter-lifecycle).
-The smokes skip when no resolved Core binary or `jq` is available; provisioning and teardown failures fail the test.
+The smokes skip when no Core binary or `jq` is available.
+The restart case also skips if the binary falls below the [retention version requirement](#keep-task-terminals-across-a-restart).
+Provisioning and teardown failures fail the test.
 For CI coverage, see [`configuration.md`](configuration.md#runtime-backend-configbackend--fm_backend); the workflow requires `jq` and rejects the `hc not found` skip.
 [`bin/fm-hc-ci-cleanup.sh`](../bin/fm-hc-ci-cleanup.sh) owns job-end cleanup mechanics.
