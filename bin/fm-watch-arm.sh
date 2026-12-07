@@ -776,14 +776,34 @@ term_child_at_safe_point() {
   wait "$child" 2>/dev/null
 }
 
+# An interrupted arm must still exit promptly, so its handover lock waits are
+# bounded; a wait that expires leaves the ordinary downtime recovery in place.
+HANDOVER_LOCK_BOUND=5
+
 # shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
 handle_arm_signal() {
-  local signal=$1 rc=$2
+  local signal=$1 rc=$2 child_rc='' stopped=''
   trap - HUP TERM INT
   if [ -n "$child" ] && fm_pid_alive "$child"; then
+    stopped=$child
+    # Read before the stop so the reap below can tell an untouched marker from
+    # one the stop published; a snapshot not taken in time simply reaps nothing.
+    fm_recovery_marker_handover_snapshot "$STATE/.watcher-down" "$HANDOVER_LOCK_BOUND" || stopped=
     term_child_at_safe_point
+    child_rc=$?
   fi
   cycle_log_append "$rc" "$signal" arm-interrupted none
+  # A stop whose cleanup could not publish downtime retains its singleton, and
+  # the next arm would recover that lock into a downtime episode over what main
+  # had acknowledged. Reap it, after the ledger row has recorded it, only for a
+  # child that ended by the forwarded TERM with the queue unchanged and the
+  # acknowledged token intact; a stop that did publish downtime, and any other
+  # end, leaves the ordinary recovery wake.
+  if [ -n "$stopped" ] && [ "$child_rc" -eq 143 ] && ! fm_pid_alive "$stopped"; then
+    fm_recovery_marker_handover_reap "$STATE/.watcher-down" \
+      "$FM_RECOVERY_HANDOVER_TOKEN" "$FM_RECOVERY_HANDOVER_SEQ" \
+      "$WATCH_LOCK" "$stopped" "$HANDOVER_LOCK_BOUND" || true
+  fi
   cleanup_child
   exit "$rc"
 }
