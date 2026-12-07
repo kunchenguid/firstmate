@@ -3977,18 +3977,16 @@ On GitHub-hosted Linux, it runs the smoke test and hc lab as the CI user in a pr
 
 The December 1 smoke predates the task-boundary probe.
 On 2026-12-07, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the task-boundary check on Linux aarch64 with Python 3.14.10.
-The simulated process and mount records cover both live and finished terminals.
-The probe permits relaunch past an unreadable host process or a process in another slot.
-It still refuses for an unreadable process in the terminal's tree or session, an unreadable process in the task's slot, or a readable process carrying the exact task markers.
+The [portable regression](../../tests/fm-backend-hc.test.sh) exercises the [hc process checks](../hc-backend.md#relaunch) with simulated records for idle and finished terminals.
+It varies process ancestry, session, user ID, environment, and mounts to test which processes block relaunch.
 
 ```text
 ok - hc: relaunch refuses surviving task processes and ignores unreadable processes outside the task
 ```
 
-The [portable regression](../../tests/fm-backend-hc.test.sh) also checks processes running under another user ID in both terminal states.
-Its fixtures expect a refusal for a matching worktree bind and allow relaunch when the mount records show a host process or are unavailable.
-A readable same-user process with the exact task ID blocks when the bind identifies the task's slot.
-The same task ID on the host or in another slot does not block.
+For processes under another user ID, the fixtures include a host process, a matching worktree bind, and unavailable mount records.
+For readable processes under the relaunching user, they use the same task ID on the host and in two slots.
+They also use a different task ID in the recorded slot.
 
 ### Runtime auto-detection (Herdr app signals)
 
