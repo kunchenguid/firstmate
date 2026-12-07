@@ -31,13 +31,12 @@
 # Duplicates. When the app answers `recorded: false` with `duplicate: true` it
 # already holds the words and fires no rule, so retrying the same request id
 # cannot make the app wake anyone. The outcome `duplicate` is terminal and the
-# caller must stop: lane `infinitary` when the recent lines of
-# state/infinitary-note.log show that request id already accepted with a
-# listening rule, and otherwise lane `local`, once the words are saved to the
-# home inbox and their wake is announced. A caller that wants a fresh wake sends
-# a new request id. When the home inbox saves the words but cannot announce the
-# wake, the outcome is `local` instead, and rerunning the same request id
-# announces the saved note.
+# caller must stop: lane `infinitary` when state/infinitary-note-delivered/
+# holds that request id, and otherwise lane `local`, once the words are saved to
+# the home inbox and their wake is announced. A caller that wants a fresh wake
+# sends a new request id. When the home inbox saves the words but cannot
+# announce the wake, the outcome is `local` instead, and rerunning the same
+# request id announces the saved note.
 #
 # A run that lands nowhere exits 1 and names what each lane said.
 #
@@ -65,6 +64,9 @@
 # first character is '-' stays a body, not an option. Every run that tries the
 # lanes appends one line to state/infinitary-note.log naming the lane and the
 # app's first answer line; the app's answer is a receipt, never a secret.
+# A heard app delivery also writes state/infinitary-note-delivered/<request-id>.
+# That file, not the log, is what a later duplicate checks: the log is only a
+# record, and a failed append or a later rotation must not forget a delivery.
 #
 # FM_INFINITARY_AXI names the app's command by path; unset, infinitary-axi is
 # found on PATH. FM_HOME selects the home whose log and inbox are used.
@@ -139,6 +141,7 @@ FM_ROOT=${FM_ROOT_OVERRIDE:-${FM_ROOT:-$FM_DEFAULT_ROOT}}
 FM_HOME=${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}
 STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 LOG=$STATE/infinitary-note.log
+DELIVERED=$STATE/infinitary-note-delivered
 
 infinitary_command() {
   if [ -n "${FM_INFINITARY_AXI:-}" ]; then
@@ -188,10 +191,24 @@ log_line() {  # <outcome> <detail>
     >>"$LOG" 2>/dev/null || return 0
 }
 
-delivered_before() {  # the log already shows this request id on the app's lane
+# The log is not the proof. A reader that keeps only the last thousand lines, or
+# an append that fails, would otherwise send an already heard event to the home
+# inbox and wake the first mate again.
+delivered_before() {
   [ -n "$REQUEST_ID" ] || return 1
-  tail -n 1000 "$LOG" 2>/dev/null |
-    awk -v want="request_id=$REQUEST_ID" '$3 == want && $4 == "outcome=infinitary" { found = 1 } END { exit !found }'
+  [ -f "$DELIVERED/$REQUEST_ID" ]
+}
+
+mark_delivered() {
+  [ -n "$REQUEST_ID" ] || return 0
+  mkdir -p "$DELIVERED" 2>/dev/null || return 1
+  local tmp
+  tmp=$(mktemp "$DELIVERED/.tmp.XXXXXX") || return 1
+  if ! printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv -f "$tmp" "$DELIVERED/$REQUEST_ID"
 }
 
 AXI=$(infinitary_command) || AXI=''
@@ -200,7 +217,10 @@ if [ "$#" -eq 0 ]; then
   die_usage 'a note needs words, as arguments or as - on stdin'
 fi
 if [ "$1" = '-' ] && [ "$#" -eq 1 ]; then
-  WORDS=$(cat)
+  # Same sentinel as fm-inbox.sh: command substitution drops trailing newlines,
+  # and the exact words are the contract.
+  WORDS=$(cat; printf .)
+  WORDS=${WORDS%.}
 else
   WORDS=$*
 fi
@@ -220,12 +240,18 @@ else
   [ -z "$REQUEST_ID" ] || set -- "$@" --request-id "$REQUEST_ID"
   [ -z "$SOURCE_LABEL" ] || set -- "$@" --source "$SOURCE_LABEL"
   set -- "$@" -- "$WORDS"
-  axi_answer=$("$AXI" "$@" 2>&1)
+  # A warning on stderr must not be parsed as the receipt. Mixing the streams
+  # turns a successful recording into a second delivery on the home inbox.
+  axi_err=$(mktemp)
+  trap 'rm -f "$axi_err"' EXIT
+  axi_answer=$("$AXI" "$@" 2>"$axi_err")
   axi_rc=$?
   if [ "$axi_rc" -eq 0 ]; then
     receipt=$(receipt_fields "$axi_answer")
     if [ -z "$receipt" ]; then
-      axi_reason="the app answered without its receipt: $(first_line "$axi_answer")"
+      shown=$(first_line "$axi_answer")
+      [ -n "$shown" ] || shown=$(first_line "$(cat "$axi_err")")
+      axi_reason="the app answered without its receipt${shown:+: $shown}"
     else
       event=${receipt%%|*}
       recorded=${receipt#*|}
@@ -233,9 +259,12 @@ else
       listening=${receipt##*|}
       [ "$recorded" = yes ] || repeat=duplicate
       if [ "$recorded" = no ] && ! delivered_before; then
-        axi_reason="the app called it a duplicate, which fires no rule, and this home logged no earlier delivery"
+        axi_reason="the app called it a duplicate, which fires no rule, and this home has no record of an earlier delivery"
       elif [ "$recorded" = yes ] && [ "$listening" -eq 0 ]; then
         axi_reason="the app recorded it, but no turned-on rule listens, so nothing wakes the first mate"
+      elif ! mark_delivered; then
+        axi_reason="the app accepted request id $REQUEST_ID, but this home could not record that delivery"
+        heard_unrecorded=1
       else
         detail="id $event recorded $recorded listening $listening"
         log_line infinitary "$detail"
@@ -249,8 +278,20 @@ else
     fi
   else
     axi_reason=$(first_line "$axi_answer")
+    [ -n "$axi_reason" ] || axi_reason=$(first_line "$(cat "$axi_err")")
     [ -n "$axi_reason" ] || axi_reason="infinitary-axi exited $axi_rc with no answer"
   fi
+fi
+
+if [ "${heard_unrecorded:-0}" = 1 ]; then
+  log_line failed "app=$axi_reason"
+  if [ "$JSON" = 1 ]; then
+    emit_json failed '' "app: $axi_reason" '' ''
+  else
+    printf 'error: the note landed nowhere\n' >&2
+    printf 'app: %s\n' "$axi_reason" >&2
+  fi
+  exit 1
 fi
 
 # Lane two: the home's own capture surface keeps the ask and appends one wake.

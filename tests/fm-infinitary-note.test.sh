@@ -67,6 +67,11 @@ case ${FAKE_AXI_MODE:-answer} in
     printf 'error: infinitary-axi is for you, never for the crew\ncode: REFUSED\n'
     exit 1
     ;;
+  warn)
+    printf 'warning: clock stepped\n' >&2
+    printf '{"event": "ev-1", "recorded": true, "listening": 1}\n'
+    exit 0
+    ;;
 esac
 exit 1
 SH
@@ -117,6 +122,14 @@ log_text() {
   cat "$STATE_DIR/infinitary-note.log" 2>/dev/null
 }
 
+# Command substitution drops trailing newlines, so a body comparison has to put
+# them back or it cannot see the bug it is there to catch.
+exact_file() {  # <path>
+  local raw
+  raw=$(cat "$1"; printf .)
+  printf '%s' "${raw%.}"
+}
+
 test_a_note_sends_the_flags_before_the_body_with_its_exact_words() {
   local out rc=0 body
   reset_run
@@ -131,7 +144,7 @@ test_a_note_sends_the_flags_before_the_body_with_its_exact_words() {
   assert_equals --source "$(cat "$CAPTURE/5")" "the source flag must come before the body"
   assert_equals hermes-estimator "$(cat "$CAPTURE/6")" "the source must name where the event came from"
   assert_equals -- "$(cat "$CAPTURE/7")" "the options must end before the body"
-  assert_equals "$body" "$(cat "$CAPTURE/8")" "the body must reach the app exactly, line breaks included"
+  assert_equals "$body" "$(exact_file "$CAPTURE/8")" "the body must reach the app exactly, line breaks included"
   pass "a note sends the flags before the body with its exact words"
 }
 
@@ -144,7 +157,7 @@ test_a_body_that_starts_with_a_dash_reaches_the_app() {
   assert_equals "id ev-1 recorded yes listening 1" "$out" "the app must take a body that starts with a dash"
   out=$(run_note "$body") || rc=$?
   assert_equals "id ev-1 recorded yes listening 1" "$out" "the same body as an argument must be delivered"
-  assert_equals "$body" "$(cat "$CAPTURE/4")" "the dash body must reach the app exactly"
+  assert_equals "$body" "$(exact_file "$CAPTURE/4")" "the dash body must reach the app exactly"
   pass "a body that starts with a dash reaches the app"
 }
 
@@ -321,6 +334,41 @@ test_request_ids_follow_the_home_inbox_rule() {
   pass "request ids follow the home inbox rule"
 }
 
+test_trailing_newlines_reach_the_app() {
+  local out rc=0 body got
+  reset_run
+  body=$'keep the blank lines\n\n'
+  out=$(printf '%s' "$body" | run_note --request-id est-fb-nl --source hermes -) || rc=$?
+  expect_code 0 "$rc" "a body that ends with blank lines must be delivered"$'\n'"$out"
+  got=$(cat "$CAPTURE/8"; printf .)
+  got=${got%.}
+  assert_equals "$body" "$got" "trailing newlines must reach the app unchanged"
+  pass "trailing newlines reach the app"
+}
+
+test_a_heard_delivery_stays_heard_after_the_log_is_removed() {
+  local out rc=0
+  reset_run
+  run_note --request-id est-fb-2 -- words >/dev/null || fail "the first delivery must succeed"
+  assert_present "$STATE_DIR/infinitary-note-delivered/est-fb-2" "a heard delivery must keep its own record"
+  rm -f "$STATE_DIR/infinitary-note.log"
+  out=$(FAKE_AXI_MODE=duplicate run_note --json --request-id est-fb-2 -- words) || rc=$?
+  expect_code 0 "$rc" "a retry must not fail after the log is gone"
+  assert_equals "duplicate infinitary " "$(json_outcome "$out")" "the durable record, not the log, must keep the retry on the app lane"
+  assert_absent "$INBOX_CAPTURE/body" "an already heard event must not be copied to the home inbox"
+  pass "a heard delivery stays heard after the log is removed"
+}
+
+test_a_warning_on_stderr_does_not_copy_the_event() {
+  local out rc=0
+  reset_run
+  out=$(FAKE_AXI_MODE=warn run_note --json --request-id est-fb-7 -- words) || rc=$?
+  expect_code 0 "$rc" "a warning beside a receipt must not fail the caller"$'\n'"$out"
+  assert_equals "infinitary infinitary " "$(json_outcome "$out")" "stderr must not turn a receipt into a fallback"
+  assert_absent "$INBOX_CAPTURE/body" "a recorded event must not be copied because of a warning"
+  pass "a warning on stderr does not copy the event"
+}
+
 test_no_words_is_a_malformed_ask() {
   local out rc=0
   reset_run
@@ -350,4 +398,7 @@ fm_test_run \
   test_a_note_that_lands_nowhere_exits_one_and_names_both_lanes \
   test_a_malformed_request_id_or_source_exits_two_before_asking \
   test_request_ids_follow_the_home_inbox_rule \
+  test_trailing_newlines_reach_the_app \
+  test_a_heard_delivery_stays_heard_after_the_log_is_removed \
+  test_a_warning_on_stderr_does_not_copy_the_event \
   test_no_words_is_a_malformed_ask
