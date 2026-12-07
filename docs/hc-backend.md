@@ -127,6 +127,8 @@ Another home's worker can share the task ID without matching that identity.
 On Linux, for a live process outside the terminal's tree and session that runs as the relaunching user and has an unreadable environment, relaunch requires mount records that rule out a container binding the recorded worktree.
 For a process running as another user outside the terminal's tree and session, relaunch blocks only if its readable mount records identify that container bind.
 The probe checks the bind mount's device and filesystem root, so a host-wide mount or a different slot does not establish ownership.
+A same-user process with a readable environment and the exact task ID also blocks when its mount records show that bind.
+This covers slot launchers that forward the task ID without the inbox or core socket.
 On macOS, relaunch can proceed past unreadable environments outside the terminal's tree and session.
 An unavailable core, a missing terminal record, or mismatched labels still block relaunch.
 

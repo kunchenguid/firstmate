@@ -3987,6 +3987,8 @@ ok - hc: relaunch refuses surviving task processes and ignores unreadable proces
 
 The [portable regression](../../tests/fm-backend-hc.test.sh) also checks processes running under another user ID in both terminal states.
 Its fixtures expect a refusal for a matching worktree bind and allow relaunch when the mount records show a host process or are unavailable.
+A readable same-user process with the exact task ID blocks when the bind identifies the task's slot.
+The same task ID on the host or in another slot does not block.
 
 ### Runtime auto-detection (Herdr app signals)
 

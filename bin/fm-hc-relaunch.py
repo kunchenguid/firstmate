@@ -114,7 +114,7 @@ def in_worktree_container(pid, scope):
     return mounts.get(b"/") != host_root and worktree in mounts.values()
 
 
-def process_state(terminal, socket_path, inbox, worktree):
+def process_state(terminal, socket_path, task, inbox, worktree):
     snapshot = subprocess.check_output(
         ["ps", "-axo", "uid=,pid=,ppid=,stat="], timeout=5,
         env={**os.environ, "LC_ALL": "C"},
@@ -144,6 +144,7 @@ def process_state(terminal, socket_path, inbox, worktree):
     address_marker = b"HC_TERMINAL_ID=" + os.fsencode(terminal["address"])
     socket_marker = b"HC_TERMINAL_SOCKET=" + os.fsencode(socket_path)
     inbox_marker = b"FM_TASK_INBOX=" + os.fsencode(inbox)
+    task_marker = b"FM_TASK_ID=" + os.fsencode(task)
 
     shell_chain = set()
     root_pid = terminal["pid"]
@@ -215,6 +216,13 @@ def process_state(terminal, socket_path, inbox, worktree):
             return "unreadable"
         if inbox_marker in env or (address_marker in env and socket_marker in env):
             return "occupied"
+        # A slot launcher can forward the task ID without the host inbox or core socket.
+        if slot is not None and task_marker in env:
+            try:
+                if in_worktree_container(pid, slot):
+                    return "occupied"
+            except OSError:
+                pass
 
     return "idle" if shell_chain else "finished"
 
@@ -237,7 +245,7 @@ def run(sock, socket_path, address, home, task, inbox, line, worktree):
         if (terminal["address"] != address or labels.get("firstmate.task") != f"fm-{task}"
                 or labels.get("firstmate.home") != home):
             return "foreign"
-        return process_state(terminal, socket_path, inbox, worktree)
+        return process_state(terminal, socket_path, task, inbox, worktree)
 
     deadline = time.monotonic() + 15
 
