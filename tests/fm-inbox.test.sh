@@ -396,11 +396,18 @@ set -e
 expect_code 1 "$refused_code" "a reply body that starts with -- is refused"
 assert_contains "$refused" "'-' to read stdin" "the refusal names the supported forms"
 assert_absent "$home/state/inbox/.replies/$flagged" "a refused reply records nothing"
+set +e
+run_inbox "$home" reply "$flagged" -F /x >/dev/null 2>&1
+short_code=$?
+set -e
+expect_code 1 "$short_code" "a reply body that starts with a single-dash option is refused"
+assert_absent "$home/state/inbox/.replies/$flagged" "a refused short-option reply records nothing"
 run_inbox "$home" reply "$flagged" -- --body-file x >/dev/null || fail "-- should escape a reply body"
 assert_equals "--body-file x" "$(read_reply_body "$home" "$flagged")" "-- records the literal body"
 plain="1700000000-plainid"
 piped="1700000000-pipedid"
-for nid in "$plain" "$piped"; do
+dashed="1700000000-dashedid"
+for nid in "$plain" "$piped" "$dashed"; do
   printf 'id=%s\nat=2026-01-01T00:00:00Z\nsource=text\nannounce_marker=1\n--\nq\n' \
     "$nid" > "$home/state/inbox/$nid.note"
 done
@@ -408,6 +415,8 @@ run_inbox "$home" reply "$plain" plain answer >/dev/null || fail "plain reply fa
 assert_equals "plain answer" "$(read_reply_body "$home" "$plain")" "a plain reply is recorded"
 printf 'piped answer\n' | run_inbox "$home" reply "$piped" - >/dev/null || fail "stdin reply failed"
 assert_equals "piped answer" "$(read_reply_body "$home" "$piped")" "a stdin reply is recorded"
+run_inbox "$home" reply "$dashed" -- -5 is the answer >/dev/null || fail "-- should escape a dash body"
+assert_equals "-5 is the answer" "$(read_reply_body "$home" "$dashed")" "-- records a body that starts with -"
 assert_contains "$(cat "$home/state/inbox/.replies/$flagged")" "seq=1" \
   "the refused reply consumed no sequence"
 pass "a reply cannot record an option as its body"

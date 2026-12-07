@@ -62,9 +62,10 @@
 # Each reply is stamped with a durable per-home sequence, so the receipts cursor
 # is a strict total order and two replies recorded in the same second are both
 # readable. One reply per note: a second one is refused.
-# Unlike a note, a reply body that opens with `--` is refused, because a caller
-# passing an option `reply` does not have would otherwise publish the flag as
-# the answer; put `--` before a body that really starts with `--`.
+# Unlike a note, a reply body that opens with `-` (other than the bare `-`
+# stdin form) is refused, because a caller passing an option `reply` does not
+# have would otherwise publish the flag as the answer; put `--` before a body
+# that really starts with `-`.
 # `ready` is the read-only primary-readiness projection (lock, wake-consumer
 # health, away posture, observation time). It never acquires the session lock
 # and never infers liveness from a lock file, a session, or a pane.
@@ -611,8 +612,8 @@ cmd_reply() {
     [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--json] <id> -"
     body=$(cat; printf .)
     body=${body%.}
-  elif [ "${1#--}" != "$1" ]; then
-    die "reply has no option '$1': pass the body as <text>... or as '-' to read stdin (use '--' before a body that starts with '--')"
+  elif [ "${1#-}" != "$1" ]; then
+    die "reply has no option '$1': pass the body as <text>... or as '-' to read stdin (use '--' before a body that starts with '-')"
   else
     body="$*"
   fi
