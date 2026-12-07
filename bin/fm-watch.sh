@@ -32,7 +32,10 @@
 #                          human the wait is on. Only when neither absorb class
 #                          applies does the log's latest recognized status event decide:
 #                          terminal (captain-relevant) or non-terminal (no verb),
-#                          both surfaced at once. A provably-working stale past the
+#                          both surfaced at once, except that, in a home with
+#                          config/finished-parked-stale-bound (off by default), a
+#                          finished-and-parked lane (finished_parked_stale_bound)
+#                          alarms once per record and logs later redraws as parked. A provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
 #                          count in the reason; at FM_WEDGE_DEMAND_INSPECT_COUNT
 #                          consecutive escalations on the SAME pane, the reason
@@ -3284,6 +3287,88 @@ captain_call_stale_bound() {  # <window-key> <task>
   stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION"
 }
 
+# Opt-in: only a home with config/finished-parked-stale-bound (docs/configuration.md)
+# runs this bound; without it every redraw of a finished lane alarms as before.
+# Bound a terminal stale alarm for a lane that is finished and parked, the one
+# shape whose repeated alarm is the success condition rather than a wedge: an
+# idle parked pane still churns its hash on every redraw, and each new hash used
+# to re-alarm the same finished record forever. Every signal below must hold,
+# read from evidence every harness already has:
+#   - terminal record: the worker's own latest status record is a `done:` or
+#     `failed:` verdict, and the authoritative bin/fm-crew-state.sh verdict
+#     agrees: `done` from any source (a ready report, or a run whose checks are
+#     green), or `failed` from the status log only, since a pipeline failure the
+#     worker has not answered is still the worker's to act on. Any running,
+#     fixing, or parked run, any declared wait, and any refused ready report
+#     reads as something else here;
+#   - idle pane: the semantic busy-state contract (bin/fm-busy-lib.sh) gives an
+#     exact idle verdict; busy, unknown, dead, or anything unrecognised refuses;
+#   - no open decision or blocker: the status log's decision fold holds nothing;
+#   - no visible background work: the pane shows no blocking dialog, such as
+#     Claude's background-task exit picker.
+# Each refusal is logged with the signal that refused it, and the stale alarm
+# then fires exactly as it would without this bound. The first sight of each
+# finished record still alarms; only later sightings of the SAME record (bound
+# to the whole status-log signature, so any new append starts over) are
+# absorbed, with no time window. The bound also carries the busy-state record's
+# generation and sequence when the harness writes one, so a turn the worker ran
+# since starts over even when no poll saw it busy; for an idle verdict with no
+# record behind it, a pane seen busy afterwards drops the bound instead
+# (finished_parked_rearm). Either way that later turn gets its own alarm.
+# Sets STALE_WAIT_DECLARATION to that record's scope whenever the lane is
+# finished and parked, so the caller's stale_wait_record arms the bound only
+# once its first-sight wake was appended, and leaves it EMPTY otherwise.
+# FINISHED_PARKED_VERDICT names the evidence for the caller's absorb log line.
+finished_parked_stale_bound() {  # <window-key> <task> <tail40> <crew-state-line> [dialog-name]
+  local key=$1 task=$2 tail40=$3 line=$4 dialog=${5-} verb state src sig busy record gen refused=
+  STALE_WAIT_DECLARATION=
+  FINISHED_PARKED_VERDICT=
+  [ -n "$task" ] || return 1
+  status_line_verb "$(last_status_line "$STATE/$task.status")" verb
+  case "$verb" in done|failed) ;; *) refused="terminal record: last record is ${verb:-unrecognised}" ;; esac
+  if [ -z "$refused" ]; then
+    state=; src=
+    case "$line" in
+      state:*) state=${line#state: }; state=${state%% *}; src=${line#*source: }; src=${src%% *} ;;
+    esac
+    if [ "$state" != "$verb" ] || { [ "$state" != "done" ] && [ "$src" != status-log ]; }; then
+      refused="terminal record: crew state is ${state:-unreadable} from ${src:-unknown}"
+    fi
+  fi
+  if [ -z "$refused" ]; then
+    busy=$(fm_busy_classify_meta "$STATE/$task.meta" "$task" "$STATE" "$tail40")
+    case "$busy" in
+      idle\ *) ;;
+      *) refused="idle pane: busy-state verdict is ${busy:-empty}" ;;
+    esac
+  fi
+  if [ -z "$refused" ] && [ -n "$(status_open_decisions "$STATE/$task.status")" ]; then
+    refused="no open decision or blocker: the status log still holds one open"
+  fi
+  if [ -z "$refused" ] && [ -n "$dialog" ]; then
+    refused="no visible background work: the pane shows $dialog"
+  fi
+  if [ -n "$refused" ]; then
+    triage_log "finished-and-parked exemption refused ($refused): $task"
+    return 1
+  fi
+  sig=$(fm_wake_signal_sig "$STATE/$task.status" 2>/dev/null) || return 1
+  [ -n "$sig" ] || return 1
+  record=$(fm_busy_record_read "$STATE" "$task") || record=
+  gen=$(fm_busy_current_gen "$STATE" "$task") || gen=
+  STALE_WAIT_DECLARATION="finished-parked:$state:$sig:$gen:${record##* }"
+  FINISHED_PARKED_VERDICT="crew state $state from $src, busy-state $busy, no open decision or blocker, no visible background work"
+  [ "$(cat "$STATE/.paused-resurfaced-$key" 2>/dev/null || true)" = "$STALE_WAIT_DECLARATION" ]
+}
+
+# Drop a finished-and-parked bound once its pane is seen busy: the worker ran a
+# turn after the record it was bound to, so that turn's idle end alarms again.
+finished_parked_rearm() {  # <window-key>
+  case "$(cat "$STATE/.paused-resurfaced-$1" 2>/dev/null || true)" in
+    finished-parked:*) rm -f "$STATE/.paused-resurfaced-$1" ;;
+  esac
+}
+
 # Surface a stale pane no classifier could resolve, so firstmate inspects it: it
 # may have finished through an interactive menu that wrote no status, be waiting on
 # a decision, or be wedged. pause_state_class deliberately answers `none` for a
@@ -3814,6 +3899,56 @@ heartbeat_scan_finds_actionable() {
     [ "$rc" -eq 0 ] && found=0
   done
   return "$found"
+}
+
+# Heartbeat orphan sweep: bin/fm-progress-sweep.sh owns which of this home's
+# backlog items are idle with no typed reason. Each orphan is queued once as
+# `check: progress-orphan <id> <reason>`, keyed so an unacknowledged row is not
+# duplicated, and re-queued on a later heartbeat once firstmate acknowledged it
+# without giving the item a reason. A sweep that cannot read its sources is
+# itself queued once, because a silent guardrail is the failure it exists to
+# stop. The whole sweep is bounded by FM_PROGRESS_SWEEP_TIMEOUT_SECS (default
+# 20s, the turn-end guard's bound and far under the watcher stall bound), so a
+# slow read cannot hold event scanning or the beacon; a timeout is a sweep
+# failure. Returns 0 with PROGRESS_ORPHAN_REASON set when the heartbeat must
+# wake, 1 when there is nothing to report, and 2 when the queue append failed.
+# The whole sweep is opt-in: only a home with config/progress-sweep runs it.
+PROGRESS_ORPHAN_REASON=
+PROGRESS_SWEEP_TIMEOUT=${FM_PROGRESS_SWEEP_TIMEOUT_SECS:-20}
+case "$PROGRESS_SWEEP_TIMEOUT" in ''|*[!0-9]*|0) PROGRESS_SWEEP_TIMEOUT=20 ;; esac
+progress_orphans_enqueue() {
+  local out rc queued cls id reason line count=0
+  PROGRESS_ORPHAN_REASON=
+  # Opt-in (config/progress-sweep, docs/configuration.md): without the presence
+  # flag the heartbeat never runs the sweep and behaves exactly as before.
+  [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/progress-sweep" ] || return 1
+  [ -x "$SCRIPT_DIR/fm-progress-sweep.sh" ] || return 1
+  queued=$'\n'$(fm_wake_queued_keys check)$'\n'
+  out=$(fm_run_timed "$PROGRESS_SWEEP_TIMEOUT" env FM_STATE_OVERRIDE="$STATE" FM_HOME="$FM_HOME" \
+    "$SCRIPT_DIR/fm-progress-sweep.sh" 2>&1); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fm_timed_out "$rc" && out="timed out after ${PROGRESS_SWEEP_TIMEOUT}s"
+    PROGRESS_ORPHAN_REASON="check: progress-sweep failed: $(printf '%s\n' "$out" | sed -n '1p')"
+    case "$queued" in
+      *$'\n'progress-sweep-error$'\n'*) ;;
+      *) fm_wake_append check progress-sweep-error "$PROGRESS_ORPHAN_REASON" || return 2 ;;
+    esac
+    return 0
+  fi
+  while IFS=$'\t' read -r cls id reason; do
+    [ "$cls" = orphan ] && [ -n "$id" ] || continue
+    line="check: progress-orphan $id $reason"
+    count=$((count + 1))
+    [ -n "$PROGRESS_ORPHAN_REASON" ] || PROGRESS_ORPHAN_REASON=$line
+    case "$queued" in *$'\n'"progress-orphan:$id"$'\n'*) continue ;; esac
+    fm_wake_append check "progress-orphan:$id" "$line" || return 2
+  done <<EOF
+$out
+EOF
+  [ "$count" -gt 0 ] || return 1
+  [ "$count" -eq 1 ] || PROGRESS_ORPHAN_REASON="$PROGRESS_ORPHAN_REASON (+$((count - 1)) more)"
+  triage_log "progress sweep: $count orphaned item(s)"
+  return 0
 }
 
 # event_wait_or_sleep: the terminal wait of each supervision cycle. For a home
@@ -4889,7 +5024,9 @@ EOF
           # authoritative source fm-crew-state.sh itself already prioritizes
           # over the log) a chance to override before trusting the log.
           if [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
-            if crew_is_provably_working "$(window_to_task "$w" "$STATE")"; then
+            crew_line=
+            [ -z "$task" ] || crew_line=$("$FM_CREW_STATE_BIN" "$task" 2>/dev/null) || crew_line=
+            if [ "$(crew_absorb_class "$task" "$crew_line")" = working ]; then
               printf '%s' "$h" > "$sf"
               # Pre-cap shape kept the count here (keep-count contract).
               wedge_episode_end "$key" 0 1
@@ -4909,6 +5046,16 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (open captain call already surfaced for this status): $w"
+            elif [ -z "$STALE_WAIT_DECLARATION" ] && [ -e "$CONFIG/finished-parked-stale-bound" ] &&
+              finished_parked_stale_bound "$key" "$task" "$tail40" "$crew_line" "$dialog"; then
+              # Finished and parked: this record's first sight already alarmed,
+              # so a redraw of the idle pane has nothing new to report. The log
+              # line is how a supervisor sees the lane parked, not missing.
+              printf '%s' "$h" > "$sf"
+              # Pre-cap shape kept the count here (keep-count contract).
+              wedge_episode_end "$key" 0 1
+              clear_write_tracking "$key"
+              triage_log "absorbed stale (finished and parked: $FINISHED_PARKED_VERDICT, first sight of this record already surfaced): $w"
             else
               stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
@@ -5007,6 +5154,7 @@ EOF
         # the cap that episode fired goes with the rest of its bookkeeping.
         paused_bound=1
         [ "$busy_now" -ne 0 ] || paused_wait_superseded "$w" "$task" || true
+        [ "$busy_now" -ne 0 ] || finished_parked_rearm "$key"
         if [ "$busy_now" -eq 0 ] && busy_turn_over_age "$task"; then
           busy_turn_bound_check "$w" "$task" "$h" "$ssf" "$ewf" "$dialog" && paused_bound=0
         else
@@ -5027,6 +5175,7 @@ EOF
       echo 0 > "$cf"
       paused_bound=1
       [ "$busy_now" -ne 0 ] || paused_wait_superseded "$w" "$task" || true
+      [ "$busy_now" -ne 0 ] || finished_parked_rearm "$key"
       if [ "$busy_now" -eq 0 ] && busy_turn_over_age "$task"; then
         busy_turn_bound_check "$w" "$task" "$h" "$ssf" "$ewf" "$dialog" && paused_bound=0
       else
@@ -5132,10 +5281,16 @@ EOF
     # turns up a captain-relevant status the per-wake path missed. Absorb the
     # no-change case (advance the schedule and back off exactly as wake() would,
     # without exiting); the away-mode daemon, when present, owns triage and wants
-    # every heartbeat.
+    # every heartbeat. An orphaned item (progress_orphans_enqueue) is never
+    # absorbed and resets the backoff streak, so it re-fires every base
+    # heartbeat until the item has a typed reason.
+    progress_orphans_enqueue
+    orphan_rc=$?
+    [ "$orphan_rc" -ne 2 ] || exit 1
     if afk_present; then
       fm_wake_append heartbeat heartbeat heartbeat || exit 1
       touch "$STATE/.last-heartbeat"
+      if [ "$orphan_rc" -eq 0 ]; then wake "heartbeat" actionable; fi
       wake "heartbeat"
     elif heartbeat_scan_finds_actionable; then
       # Backstop: a captain-relevant event the per-wake path absorbed by mistake.
@@ -5146,6 +5301,10 @@ EOF
       touch "$STATE/.last-heartbeat"
       mark_all_captain_relevant_surfaced || true
       wake "heartbeat" actionable
+    elif [ "$orphan_rc" -eq 0 ]; then
+      touch "$STATE/.last-heartbeat"
+      mark_all_captain_relevant_surfaced || true
+      wake "$PROGRESS_ORPHAN_REASON"
     else
       if ! mark_all_captain_relevant_surfaced; then
         fm_wake_append heartbeat heartbeat heartbeat || exit 1

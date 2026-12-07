@@ -10,7 +10,7 @@
 #   fm-contributions.sh retire <task> <url> captain <reason>
 #   fm-contributions.sh arm [--if-owned]
 #   fm-contributions.sh owned
-#   fm-contributions.sh enroll <task> <pr-url>
+#   fm-contributions.sh enroll <task> <pr-or-issue-url>
 #
 # snapshot is read-only and never contacts a forge. Its input is the canonical
 # fleet snapshot's backlog/tasks pair; --all adds rows for supervisor inspection.
@@ -18,8 +18,8 @@
 # by a structured backlog row or a task's pr= are owned.
 # Previously observed or enrolled URLs remain in data/<task>/contributions.json
 # after endpoint teardown. Repository-wide PR discovery never establishes ownership.
-# enroll records one task's supported PR URL as an unobserved record, so a PR
-# the task opened is owned before any pr= exists; it changes nothing when the
+# enroll records one task's supported PR or issue URL as an unobserved record,
+# establishing ownership before a backlog link or pr= exists. It changes nothing when the
 # task already has a record for that URL and fails when that record is
 # retired, so a retirement is never undone by rediscovery.
 # owned prints the supported PR URLs this home owns as a JSON array of
@@ -35,7 +35,8 @@
 # This script owns fm-contributions.v1: one atomic file per durable task with
 # task and records[]. Each record contains url, kind, checked_at, error,
 # observation, verdict, seen event tokens, pending events, notified tokens,
-# unanswered threads, and retired provenance once retired.
+# unanswered-thread and pull-request re-raise state, and retired provenance
+# once retired.
 # observation is one coherent forge read (a PR head is rechecked after fetching
 # checks/reviews). Checks are normalized by name, id, started_at, status and
 # conclusion; projection picks the newest attempt per distinct name. The last
@@ -55,7 +56,7 @@
 # never be read again, such as a PR in a deleted repository. It records retired
 # with actor captain, a non-empty reason and the UTC time. It refuses any
 # other actor, a blank reason, and a task/url pair with no saved record or
-# with unacknowledged pending signals. A retired pair leaves known, rotation and coverage even while a
+# with unacknowledged pending signals. A retired pair leaves known, scheduling and coverage even while a
 # backlog link remains. Retiring a retired pair again is a no-op that keeps the
 # first provenance. Nothing un-retires a record, poll never retires one on its
 # own, and a later owner settled from a retired record is not retired. A
@@ -77,26 +78,37 @@
 # dependent waves: core, six independent reads (seven when FM_CONTRIBUTIONS_REPLY_AGE
 # is set), then the closing head read;
 # an issue has two waves. Before starting a URL, poll reserves the smaller of
-# the effective budget and 15 seconds for those waves. URLs needing forge
-# reads are sorted by URL and rotated by the current five-minute epoch bucket
-# modulo their count, without stored scheduling state or freshness-based
-# reordering. Terminal URLs settle separately before the forge budget starts
-# and consume no rotation slots.
+# the effective budget and 15 seconds for those waves. For forge reads, poll
+# starts with the oldest scheduling timestamp and breaks ties by URL.
+# Each URL's timestamp is the later of its most recent attempt and the newest
+# checked_at of an error-free observation among eligible owners. If both are
+# missing, poll uses the Unix epoch. Poll warns about owners whose saved files
+# fail validation and excludes them. URLs without eligible owners use no read
+# slots.
+# The scheduler owns state/contributions-poll.json. Its schema field is
+# fm-contributions-poll.v1 and its attempts field maps supported URLs to
+# ISO UTC timestamps. A missing file means no prior attempts.
+# For every attempted URL, poll atomically records the sweep's UTC timestamp
+# under the poll lock, including after a forge error or budget refusal. URLs
+# deferred before an attempt keep their prior timestamps.
+# Poll refuses unsafe or invalid scheduler state before contacting the forge.
 # A deliberately smaller configured budget remains bounded and may be
 # unmeasured, rather than being mislabeled unavailable. Each distinct supported
-# URL is attempted at most once per poll and its observation applied to every owner.
-# A supported URL's final observation applies
-# to every owner without another forge read. When the budget refuses a read
-# mid-observation, that URL's records stay untouched and the poll moves to the
-# next URL that still has a full observation reserve; only a genuine forge
-# failure, structural refusal or head change records an error.
+# URL is attempted at most once per poll and its observation applied to every
+# eligible owner. If budget alone cuts an attempt short, poll leaves the
+# owner records untouched and moves to the next URL if the full reserve remains.
+# Only a genuine forge failure, structural refusal or head change records an
+# error.
 # API failure leaves error evidence; an expired or absent observation is not
 # silence. The error and its unavailable line name the first failing step: a
 # read's label, exit status, budget seconds left and first line of its error
 # output (control characters dropped, at most 160 characters), or the
 # structural check that refused the observation. A later good read clears the
 # record's error, so the unavailable line is the copy that outlives it.
-# FM_CONTRIBUTIONS_MAX_AGE (default 900 seconds) bounds freshness.
+# Coverage determines freshness from owner observations. For live URLs,
+# FM_CONTRIBUTIONS_MAX_AGE (default 900 seconds) caps the observation age
+# that counts as fresh. A home with too many live URLs for its sweep capacity
+# can exceed that age between observations.
 # config/hold-pr-settle opts into applying declared captain-hold PR policies
 # after terminal observation, including retained final observations. The policy
 # and evidence transition are owned by fm-captain-hold.sh; a settlement prints
@@ -105,9 +117,10 @@
 # becomes one durable `closed` pending event per owner, acknowledged like a review.
 # With the flag absent, neither settlement nor this extra notification runs.
 #
-# A supported URL whose last good observation is merged or closed is final: it is
-# never re-read, stays fresh, and every owner's saved row converges on that
-# observation, with a stale error beside it cleared.
+# An eligible owner's error-free merged or closed observation makes a supported
+# URL final. Final observations stay fresh. Before the forge budget starts, poll
+# copies a retained final observation to eligible owners with a missing,
+# nonterminal or errored record, clearing any stale error without a forge read.
 # A genuine failure prints its unavailable line only when it starts an episode
 # (no prior owner has an error); a successful read ends the episode.
 # FM_CONTRIBUTIONS_NOW supplies an ISO UTC clock for tests, otherwise UTC now.
@@ -116,7 +129,10 @@
 #
 # New maintainer comments/reviews (OWNER, MEMBER, COLLABORATOR, excluding the
 # contribution author) and issue transitions to ready-for-pr persist as pending
-# before any wake. On a PR, comments, reviews and inline review comments whose
+# before any wake. config/contribution-issue-replies also admits other accounts'
+# comments on issues the signed-in account opened. The first enabled observation
+# records these additional comments as seen without adding them to pending.
+# On a PR, comments, reviews and inline review comments whose
 # author login is listed in the effective config/contribution-review-bots (one
 # exact login per line; blank and # lines ignored) are admitted too, marked
 # review_bot:true. Review-bot watching is opt-in: an absent or empty file admits
@@ -130,6 +146,25 @@
 # newly durable signals for the authenticated check to surface.
 # ack removes only the named pending token.
 # A crash after enqueue can duplicate a wake but cannot consume the pending signal.
+#
+# An unanswered condition holds per owned open pull request when the latest
+# comment, review or review-thread reply from someone other than our own
+# account is newer than our latest reply on that PR (or our latest push after
+# it). While that condition holds, poll wakes firstmate after a re-raise
+# interval (opt-in; off unless FM_CONTRIBUTIONS_RERAISE_INTERVAL or
+# config/contribution-reraise-interval is set; 0 or off disables), even if an
+# earlier signal was acknowledged; ack restarts the snooze until the next
+# interval from the acknowledgement. Disabling the interval (0 or off) also
+# withdraws a reminder that is already pending, so a contribution with no
+# pending reminder stops needing triage.
+# Review-thread and pull-request reminders keep separate snoozes, and a poll
+# emits each one that is due, so a due review-thread reminder never holds back
+# the pull-request reminder.
+# A verdict recording actor nobody (e.g. thanks-only) for that comment clears
+# it. The condition clears automatically once we reply or push after it (push
+# evidence tied to this pull request's head sha changing). The wake text names
+# the PR URL, who commented and how long it has waited:
+# "check: contributions <task> <key> unanswered <url> <author> <age>".
 #
 # Re-raising unanswered review threads is opt-in. Unless
 # FM_CONTRIBUTIONS_REPLY_AGE is set to a positive number of seconds, poll makes
@@ -194,6 +229,21 @@ NOW=${FM_CONTRIBUTIONS_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 EPOCH=$(jq -nr --arg now "$NOW" '$now | fromdateiso8601') || fail 'invalid observation clock'
 MAX_AGE=${FM_CONTRIBUTIONS_MAX_AGE:-900}
 REPLY_AGE=${FM_CONTRIBUTIONS_REPLY_AGE:-}
+RERAISE_INTERVAL=${FM_CONTRIBUTIONS_RERAISE_INTERVAL:-}
+if [ -z "$RERAISE_INTERVAL" ] && [ -f "$CONFIG/contribution-reraise-interval" ]; then
+  RERAISE_INTERVAL=$(tr -d '[:space:]' < "$CONFIG/contribution-reraise-interval")
+fi
+if [ -z "$RERAISE_INTERVAL" ]; then
+  RERAISE_INTERVAL=0
+fi
+case "$RERAISE_INTERVAL" in
+  0|off) RERAISE_INTERVAL=0 ;;
+  *[!0-9]*) fail 'invalid reraise interval' ;;
+  *)
+    RERAISE_INTERVAL=${RERAISE_INTERVAL#"${RERAISE_INTERVAL%%[!0]*}"}
+    [ -n "$RERAISE_INTERVAL" ] || RERAISE_INTERVAL=0
+    ;;
+esac
 BUDGET=${FM_CONTRIBUTIONS_BUDGET:-20}
 case "$MAX_AGE" in ''|*[!0-9]*) fail 'invalid freshness bound' ;; esac
 TRACK_THREADS=false
@@ -232,8 +282,9 @@ jq_lib() { # jq options/program via final argument
 
 read_saved() {
   local file dir task
-  local -a files=() tasks=()
+  local -a files=() tasks=() rejected=()
   ERRORS=0
+  printf '[]\n' > "$TMP/rejected.json"
   if [ -L "$DATA" ]; then
     ERRORS=1; printf '[]\n' > "$TMP/saved.json"; return 0
   fi
@@ -243,10 +294,14 @@ read_saved() {
     fm_basename_to task "$dir"
     if [ -L "$file" ] || [ -L "$dir" ] || [ ! -f "$file" ] || [ "$(wc -c < "$file")" -gt 1048576 ]; then
       ERRORS=$((ERRORS + 1))
+      rejected+=("$task")
       continue
     fi
     files+=("$file"); tasks+=("$task")
   done
+  if [ "${#rejected[@]}" -gt 0 ]; then
+    printf '%s\0' "${rejected[@]}" | jq -Rs 'split("\u0000")[:-1]' > "$TMP/rejected.json"
+  fi
   # Validate records in bounded jq batches: one process per file outgrows the
   # watcher's check timeout, and one process for all files outgrows ARG_MAX.
   [ "${#files[@]}" -gt 0 ] || { printf '[]\n' > "$TMP/saved.json"; return 0; }
@@ -264,14 +319,17 @@ read_saved() {
             and (try ($parsed[0] | valid_record) catch false)
             and $parsed[0].task == $tasks[0][$i]
           then $parsed[0] else null end] as $checked
-      | {records: [$checked[] | select(. != null)], errors: ($checked | map(select(. == null)) | length)}' \
+      | {records: [$checked[] | select(. != null)], errors: ($checked | map(select(. == null)) | length),
+          rejected: [range(0; $checked | length) as $i | select($checked[$i] == null) | $tasks[0][$i]]}' \
       > "$TMP/checked.$n.json"
     n=$((n + 1))
   done
-  jq -s '{records: (map(.records) | add), errors: (map(.errors) | add)}' "$TMP"/checked.*.json > "$TMP/checked.json"
+  jq -s --slurpfile rejected "$TMP/rejected.json" '{records: (map(.records) | add), errors: (map(.errors) | add),
+    rejected: ($rejected[0] + (map(.rejected) | add))}' "$TMP"/checked.*.json > "$TMP/checked.json"
   rm -f "$TMP"/checked.[0-9]*.json
   ERRORS=$((ERRORS + $(jq '.errors' "$TMP/checked.json")))
   jq '.records' "$TMP/checked.json" > "$TMP/saved.json"
+  jq '.rejected' "$TMP/checked.json" > "$TMP/rejected.json"
 }
 
 get_input() {
@@ -458,7 +516,7 @@ observe() { # canonical GitHub URL -> normalized JSON
     local repo_pid=$!
     local -a pids=("$comments_pid" "$reviews_pid" "$inline_pid" "$checks_pid" "$statuses_pid" "$repo_pid")
     printf '[]\n' > "$TMP/threads.json"
-    if [ "$TRACK_THREADS" = true ]; then
+    if [ "$TRACK_THREADS" = true ] || [ "$RERAISE_INTERVAL" -gt 0 ]; then
       FORGE_ERR="$TMP/threads.err" forge api graphql --paginate --slurp -f owner="${part%/*}" -f name="${part#*/}" -F number="$number" \
         -f query='query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){nodes{isResolved comments(first:1){nodes{databaseId}}}pageInfo{hasNextPage endCursor}}}}}' \
         > "$TMP/threads.json" &
@@ -469,7 +527,7 @@ observe() { # canonical GitHub URL -> normalized JSON
       || unobserved 'comment pages returned an unexpected shape' || return 1
     jq -e 'type == "array" and all(.[]; (.data.repository.pullRequest.reviewThreads.nodes | type) == "array")' "$TMP/threads.json" >/dev/null \
       || unobserved 'review thread pages returned an unexpected shape' || return 1
-    FORGE_ERR="$TMP/head.err" forge pr view "$url" --json headRefOid,reviewDecision > "$TMP/after.json" || return 1
+    FORGE_ERR="$TMP/head.err" forge pr view "$url" --json headRefOid,reviewDecision,commits > "$TMP/after.json" || return 1
     after=$(jq -er '.headRefOid | select(test("^[a-fA-F0-9]{40}$"))' "$TMP/after.json") \
       || unobserved 'head read named no head commit' || return 1
     [ "$head" = "$after" ] || unobserved 'head changed during observation' || return 1
@@ -487,10 +545,30 @@ observe() { # canonical GitHub URL -> normalized JSON
       | ([$issue_comments[] | select(.user.login == $c.user.login) | .created_at]
         + [$inline_comments[] | select(.user.login == $c.user.login) | .created_at]
         + [$reviews[] | select(.user.login == $c.user.login and ((.body // "") != "")) | .submitted_at]) as $replied_at
+      | (([$issue_comments[] | select(.user.login != $c.user.login and .created_at != null
+            and ((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) or (.user.login | IN($bots[]))))
+           | {author:.user.login, at:.created_at, source:(.html_url // ($c.html_url + "#issuecomment-" + (.id|tostring))), id:.id}
+               + (if ((.user.login // "") | IN($bots[])) then {review_bot:true} else {} end)]
+         + [$inline_comments[] | select(.user.login != $c.user.login and .created_at != null
+            and ((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) or (.user.login | IN($bots[]))))
+           | . as $ic | (.in_reply_to_id // .id) as $root
+           | select(($resolved | index($root)) == null)
+           | select(any($inline_comments[]; .user.login == $c.user.login and (.in_reply_to_id // .id) == $root and .id > $ic.id) | not)
+           | {author:.user.login, at:.created_at, source:(.html_url // ($c.html_url + "#discussion_r" + (.id|tostring))), id:.id}
+               + (if ((.user.login // "") | IN($bots[])) then {review_bot:true} else {} end)]
+         + [$reviews[] | select(.user.login != $c.user.login and .submitted_at != null and ((.body // "") != "")
+            and ((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) or (.user.login | IN($bots[]))))
+           | . as $rev
+           | select(any($reviews[]; .user.login == $rev.user.login and (.state | IN("APPROVED","DISMISSED")) and .id > $rev.id) | not)
+           | {author:.user.login, at:.submitted_at, source:(.html_url // ($c.html_url + "#pullrequestreview-" + (.id|tostring))), id:.id}
+               + (if ((.user.login // "") | IN($bots[])) then {review_bot:true} else {} end)])
+         | sort_by([.at, .id]) | last // null) as $latest_external
+      | ($c.pushed_at // $c.head.pushed_at // ($after[0].commits // [] | map(select(.oid == $c.head.sha)) | last | (.committedDate // .pushedDate)) // null) as $pushed_at
       | {head:$c.head.sha,state:(if $c.merged_at != null then "merged" else $c.state end),
           draft:$c.draft,mergeable:(if $c.mergeable == true then "mergeable" elif $c.mergeable == false then "conflicting" else "unknown" end),
           can_merge:($repo[0].permissions.push // false),
           review_decision:($after[0].reviewDecision // ""),
+          latest_external:$latest_external,latest_reply:($replied_at | max // null),pushed_at:$pushed_at,
           reviews:($reviews | map({id,state,submitted_at,commit_id,user:{login:.user.login}})),
           checks:([ $checks[0][] | .check_runs[] | {name,id,status,conclusion,started_at} ]
             + [ $statuses[0][] | .[] | {name:.context,id,started_at:.created_at,
@@ -519,19 +597,34 @@ observe() { # canonical GitHub URL -> normalized JSON
     FORGE_ERR="$TMP/comments.err" forge api "repos/$part/issues/$number/comments?per_page=100" --paginate --slurp > "$TMP/comments.json" &
     local comments_pid=$!
     FORGE_ERR="$TMP/issue-events.err" forge api "repos/$part/issues/$number/events?per_page=100" --paginate --slurp > "$TMP/issue-events.json" &
-    local events_pid=$!
-    wait_forges "$comments_pid" "$events_pid" || return 1
+    local -a issue_reads=("$comments_pid" "$!")
+    local watch_replies=false viewer=''
+    [ ! -f "$CONFIG/contribution-issue-replies" ] || watch_replies=true
+    if [ "$watch_replies" = true ] && [ ! -s "$TMP/viewer.json" ]; then
+      FORGE_ERR="$TMP/viewer.err" forge api user > "$TMP/viewer.json" &
+      issue_reads+=("$!")
+    fi
+    wait_forges "${issue_reads[@]}" || return 1
+    if [ "$watch_replies" = true ]; then
+      viewer=$(jq -er '.login | strings | select(length > 0) | ascii_downcase' "$TMP/viewer.json") \
+        || unobserved 'authenticated user read named no login' || return 1
+    fi
     jq -e 'type == "array" and all(.[]; type == "array")' "$TMP/comments.json" >/dev/null \
       || unobserved 'comment pages returned an unexpected shape' || return 1
-    jq -n --slurpfile timeline "$TMP/issue-events.json" --arg label "$label" --slurpfile core "$TMP/core.json" --slurpfile comments "$TMP/comments.json" '
-      $core[0] as $c | {state:$c.state,head:null,
+    jq -n --slurpfile timeline "$TMP/issue-events.json" --arg label "$label" --arg viewer "$viewer" --slurpfile core "$TMP/core.json" --slurpfile comments "$TMP/comments.json" '
+      $core[0] as $c | ($c.user.login | ascii_downcase) as $opener
+      | ($viewer != "" and $viewer == $opener) as $watch_replies
+      | {state:$c.state,head:null,
         ready:any($c.labels[]; (.name | ascii_downcase) == ($label | ascii_downcase)),
         checks:[],reviews:[],events:($comments[0] | add // []
-          | map(select(.user.login != $c.user.login and (.author_association | IN("OWNER","MEMBER","COLLABORATOR")))
+          | map((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) as $maintainer
+            | select((.user.login | strings | ascii_downcase) != $opener and ($maintainer or $watch_replies))
             | {token:("comment:" + (.id|tostring) + ":" + (.updated_at // "")),type:"comment",source:.html_url,
-               head:null,author:.user.login,body:(.body // "" | .[:500])})
+               head:null,author:.user.login,body:(.body // "" | .[:500])}
+              + (if $maintainer then {} else {outside_reply:true} end))
           + [$timeline[0][] | .[] | select(.event == "labeled" and (.label.name | ascii_downcase) == ($label | ascii_downcase))
-             | {token:("ready-for-pr:" + (.id | tostring)),type:"ready-for-pr",source:$c.html_url,head:null,body:"filed issue reached ready-for-pr"}])}' > "$TMP/observation.json" \
+             | {token:("ready-for-pr:" + (.id | tostring)),type:"ready-for-pr",source:$c.html_url,head:null,body:"filed issue reached ready-for-pr"}])}
+      + (if $watch_replies then {watch_issue_replies:true} else {} end)' > "$TMP/observation.json" \
       || unobserved 'observation could not be assembled' || return 1
   fi
   jq_lib -ne --arg url "$url" --arg kind "$kind" --slurpfile observed "$TMP/observation.json" '
@@ -541,16 +634,17 @@ observe() { # canonical GitHub URL -> normalized JSON
 }
 
 publish_pending() { # task canonical-url record-file
-  local task=$1 url=$2 record=$3 token key count emitted status type source age reason
+  local task=$1 url=$2 record=$3 token key count emitted status type source age author reason
   count=$(jq '.pending | length' "$record")
   [ "$count" -gt 0 ] || return 0
-  while IFS=$'\t' read -r token type source age; do
+  while IFS=$'\t' read -r token type source age author; do
     [ -n "$token" ] || continue
     key=$(printf '%s\n%s\n' "$url" "$token" | fm_pr_sha256 -) && [ -n "$key" ] || return 1
     emitted=0
     status=0
     reason="check: contributions $task $key"
     case "$type:$source" in
+      unanswered:"$url") reason="$reason unanswered $url $author $age" ;;
       unanswered:https://github.com/*) reason="$reason unanswered $source $age" ;;
     esac
     fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
@@ -565,7 +659,7 @@ publish_pending() { # task canonical-url record-file
     write_record "$task" "$record"
     [ "$emitted" -eq 0 ] || printf 'contribution-wake: %s\n' "$reason"
   done < <(jq -r '. as $r | .pending[] | select(.token as $t | ($r.notified // [] | index($t)) == null)
-    | [.token, .type, (.source // "-"), (.age // "-")] | @tsv' "$record")
+    | [.token, .type, (.source // "-"), (.age // "-"), (.author // "-")] | @tsv' "$record")
 }
 
 terminal_hold_event() { # task canonical-url
@@ -598,7 +692,7 @@ terminal_hold_event() { # task canonical-url
   publish_pending "$task" "$url" "$TMP/terminal-event.json"
 }
 
-settle_final() { # canonical-url task... : copy the URL's final observation to every owner
+settle_final() { # canonical-url eligible-task...
   local url=$1 task
   shift
   jq -n --slurpfile saved "$TMP/saved.json" --arg url "$url" '
@@ -611,14 +705,15 @@ settle_final() { # canonical-url task... : copy the URL's final observation to e
       [$saved[0][] | select(.task == $task) | .records[] | select(.url == $url)] | first' > "$TMP/old.json"
     if jq -e '. == null' "$TMP/old.json" >/dev/null; then
       jq -n --slurpfile final "$TMP/final.json" '
-        $final[0] + {error:null,pending:[],notified:[]} | del(.retired) | .seen -= ["closed"]' > "$TMP/row.json"
+        $final[0] + {error:null,pending:[],notified:[]} | del(.retired, .unanswered) | .seen -= ["closed"]' > "$TMP/row.json"
       write_record "$task" "$TMP/row.json"
     elif jq -e '(.observation.state | IN("merged","closed") | not) or .error != null' "$TMP/old.json" >/dev/null; then
       jq -n --slurpfile final "$TMP/final.json" --slurpfile old "$TMP/old.json" '
         $old[0] + {observation:$final[0].observation,checked_at:$final[0].checked_at,error:null}
         | .pending |= map(select(.type != "unanswered"))
         | if has("notified") then .notified |= map(select(startswith("unanswered:") | not)) else . end
-        | if has("threads") then .threads = [] else . end' > "$TMP/row.json"
+        | if has("threads") then .threads = [] else . end
+        | del(.unanswered)' > "$TMP/row.json"
       write_record "$task" "$TMP/row.json"
     fi
   done
@@ -637,21 +732,57 @@ clear_unsupported_errors() {
     | [$task,.url] | @tsv')
 }
 
+read_schedule() {
+  local file="$STATE/contributions-poll.json" device
+  device=$(fm_pr_file_device "$STATE")
+  fm_pr_regular_destination_on_device_or_absent "$file" "$device" || fail 'unsafe contribution scheduler state'
+  if [ -f "$file" ]; then
+    jq_lib -ne --slurpfile schedule "$file" 'select(($schedule | length) == 1) | $schedule[0]
+      | select(try (.schema == "fm-contributions-poll.v1"
+      and (.attempts | type == "object")
+      and all(.attempts | to_entries[]; (.key | supported_url)
+        and (.value | type == "string") and (.value | fromdateiso8601 | type == "number"))) catch false)' \
+      > "$TMP/schedule.json" || fail 'invalid contribution scheduler state'
+  else
+    printf '{"schema":"fm-contributions-poll.v1","attempts":{}}\n' > "$TMP/schedule.json"
+  fi
+}
+
+record_attempt() { # supported URL; scheduling evidence only
+  local file="$STATE/contributions-poll.json" device staged
+  device=$(fm_pr_file_device "$STATE")
+  fm_pr_regular_destination_on_device_or_absent "$file" "$device" || fail 'unsafe contribution scheduler destination'
+  jq --arg url "$1" --arg now "$NOW" '.attempts[$url]=$now' "$TMP/schedule.json" > "$TMP/next-schedule.json"
+  staged=$(umask 077; mktemp "$STATE/.contributions-poll.XXXXXX")
+  cp "$TMP/next-schedule.json" "$staged"
+  chmod 600 "$staged"
+  fm_pr_regular_destination_on_device_or_absent "$file" "$device" || fail 'contribution scheduler destination changed'
+  mv -f -- "$staged" "$file"
+  mv "$TMP/next-schedule.json" "$TMP/schedule.json"
+}
+
 poll() {
-  local task url old kind error observed why unreported=$'\n'
+  local task url old error observed why unreported=$'\n'
   local -a row
   acquire
   get_input
   read_saved
   [ "$ERRORS" -eq 0 ] || printf 'contributions: %s unreadable durable record(s)\n' "$ERRORS"
   clear_unsupported_errors
-  # Only supported URLs enter final settlement and the forge-read rotation.
-  # One line per distinct URL: its settlement, the URL, then every owning task.
-  # A contribution with a final observation is not re-read for any owner; it
-  # is settled once every owner holds that final observation without an error.
-  jq_lib -nr --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" '
+  read_schedule
+  # Each line gives one supported URL's settlement status, the URL itself,
+  # and its eligible owners.
+  jq_lib -nr --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" \
+    --slurpfile rejected "$TMP/rejected.json" --slurpfile schedule "$TMP/schedule.json" '
     known($input[0];$saved[0]) | map(select(.url | supported_url))
+    | map(select(.task as $task | ($rejected[0] | index($task)) == null))
     | group_by(.url) | map({url:.[0].url,tasks:(map(.task) | unique)})
+    | map(. as $known
+      | . + {scheduled: (([$saved[0][] | select(.task | IN($known.tasks[])) | .records[]
+          | select(.url == $known.url and .error == null and .observation != null) | .checked_at]
+          + [$schedule[0].attempts[$known.url]])
+          | map(select(. != null) | fromdateiso8601) | max // 0)})
+    | sort_by(.scheduled, .url)
     | .[] | . as $known
     | [$known.tasks[] as $task | [$saved[0][] | select(.task == $task) | .records[] | select(.url == $known.url)] | first
       | if . != null and (.observation.state | IN("merged","closed")) then .error == null else null end] as $final
@@ -685,9 +816,7 @@ poll() {
       *) (IFS=$'\t'; printf '%s\n' "${row[*]:1}") >> "$TMP/live.tsv" ;;
     esac
   done < "$TMP/known.tsv"
-  jq -Rnr --argjson bucket "$((EPOCH / 300))" '
-    [inputs] | if length == 0 then . else ($bucket % length) as $offset | .[$offset:] + .[:$offset] end
-    | .[]' < "$TMP/live.tsv" > "$TMP/known.tsv"
+  mv "$TMP/live.tsv" "$TMP/known.tsv"
   DEADLINE=$(( $(date +%s) + BUDGET ))
   OBSERVATION_RESERVE=$((BUDGET < 15 ? BUDGET : 15))
   while IFS=$'\t' read -r -a row; do
@@ -695,6 +824,7 @@ poll() {
     url=${row[0]}
     observed=0
     observe "$url" || observed=$?
+    record_attempt "$url"
     [ "$BUDGET_EXHAUSTED" -eq 0 ] || continue
     why='no failing step recorded'
     [ ! -s "$TMP/why" ] || IFS= read -r why < "$TMP/why"
@@ -704,37 +834,81 @@ poll() {
         .error == null)' "${row[@]:1}" >/dev/null; then
       printf 'contributions: observation unavailable for %s - %s\n' "$url" "$why"
     fi
-    case "$url" in */issues/*) kind=issue ;; *) kind="pr" ;; esac
     for task in "${row[@]:1}"; do
       fm_pr_task_id_valid "$task" || { printf 'contributions: invalid durable task id\n'; continue; }
       old="$TMP/old.json"
-      jq -n --slurpfile saved "$TMP/saved.json" --arg task "$task" --arg url "$url" --arg kind "$kind" '
+      jq_lib -n --slurpfile saved "$TMP/saved.json" --arg task "$task" --arg url "$url" '
         ([$saved[0][] | select(.task == $task) | .records[] | select(.url == $url)] | first)
-        // {url:$url,kind:$kind,checked_at:null,observation:null,verdict:null,seen:[],pending:[],notified:[]}' > "$old"
+        // ($url | unobserved_record)' > "$old"
       if [ "$observed" -eq 0 ]; then
         jq_lib -n --arg now "$NOW" --argjson epoch "$EPOCH" --argjson reply_age "$REPLY_AGE" --argjson track "$TRACK_THREADS" \
+          --argjson reraise_interval "$RERAISE_INTERVAL" \
           --slurpfile old "$old" --slurpfile observation "$TMP/observation.json" '
           $old[0] as $old | $observation[0] as $o
           | ($o.events + (if $o.ready == true and $old.observation.ready != true and (any($o.events[]; .type == "ready-for-pr") | not) then
               [{token:("ready-for-pr:" + $now),type:"ready-for-pr",source:$old.url,head:null,body:"filed issue reached ready-for-pr"}]
               else [] end)) as $events
-          | [$events[] | select(.token as $t | ($old.seen // [] | index($t)) == null)] as $arrived
+          # The first enabled read seeds seen for outside replies. Existing maintainer and label signals still arrive.
+          | [$events[] | select(.outside_reply != true or $old.observation.watch_issue_replies == true)
+             | select(.token as $t | ($old.seen // [] | index($t)) == null)] as $arrived
           # An acknowledgement removes the signal, not the thread: a thread
           # with no author reply or resolution is raised again after reply_age.
           | (if $track and $o.state == "open" then tracked_threads($old.threads; $o.events; $arrived | map(.token); $now) else [] end) as $tracked
           | due_threads($tracked; $epoch; $reply_age) as $due
           | ($tracked | map(.key)) as $live
           | ($due | map(.key)) as $due_keys
+          | $o.latest_external as $ext
+          | ($old.verdict // null) as $verdict
+          | ($o.pushed_at // (if $old.observation != null and $old.observation.head == $o.head then $old.observation.pushed_at else null end)) as $pushed_at
+          | (if $o.state == "open" and $ext != null
+                 and ($o.latest_reply == null or $ext.at > $o.latest_reply)
+                 and ($pushed_at == null or $pushed_at <= $ext.at)
+                 and ($verdict == null or $verdict.source != $ext.source or $verdict.actor != "nobody")
+             then true else false end) as $unanswered_cond
+          | ($old.unanswered // null) as $old_un
+          | (([$old_un.acked, $old_un.raised] | map(select(. != null)) | max // null)) as $last_contact
+          # A disabled interval withdraws an already pending PR reminder on the next
+          # poll, exactly as unset thread tracking withdraws its thread reminders.
+          # The PR-level interval is independent of the thread reply age, so a
+          # thread-tracked source still gets its own PR-level reminder.
+          | (if $reraise_interval > 0 and $unanswered_cond then
+              ($epoch - ($ext.at | fromdateiso8601)) as $ext_age
+              | ($ext_age >= $reraise_interval) as $waited
+              | ($last_contact == null or ($epoch - ($last_contact | fromdateiso8601)) >= $reraise_interval) as $interval_passed
+              | ($waited and ($old_un == null or $old_un.source != $ext.source or $interval_passed))
+            else false end) as $pr_unanswered_due
+          | (if $pr_unanswered_due then
+              duration_text($epoch - ($ext.at | fromdateiso8601)) as $age
+              | [{token:("unanswered:pr:" + ($ext.id | tostring) + ":" + $now),type:"unanswered",thread:null,
+                  source:$old.url,head:null,author:$ext.author,age:$age,
+                  body:("no reply on " + $old.url + " for " + $age)}
+                 + (if $ext.review_bot == true then {review_bot:true} else {} end)]
+             else [] end) as $pr_due_events
           | $old + {checked_at:$now,error:null,
-            observation:($o + {absent_checks:((($old.observation.absent_checks // []) + [($old.observation.checks // [])[] | .name]) - [$o.checks[].name] | unique)}),
+            observation:($o + {pushed_at:$pushed_at, absent_checks:((($old.observation.absent_checks // []) + [($old.observation.checks // [])[] | .name]) - [$o.checks[].name] | unique)}),
             seen:((($old.seen // []) + ($events | map(.token))) | unique),
             pending:((($old.pending // []) + $arrived
-                | map(select(.type != "unanswered" or (.thread as $k | ($live | index($k)) != null and ($due_keys | index($k)) == null))))
-              + [$due[] | reraise_event(.; $epoch; $now)] | unique_by(.token))}
+                | map(select(
+                    if .type != "unanswered" then true
+                    elif .source == $old.url then
+                      $reraise_interval > 0 and $unanswered_cond and ($pr_unanswered_due | not)
+                    else
+                      (.thread as $k | ($live | index($k)) != null and ($due_keys | index($k)) == null)
+                    end)))
+              + [$due[] | reraise_event(.; $epoch; $now)]
+              + $pr_due_events | unique_by(.token))}
           | (.pending | map(.token)) as $held
           | if has("notified") then .notified |= map(select((startswith("unanswered:") | not) or IN($held[]))) else . end
-          | if $track then .threads = [$tracked[] | if .key | IN($due_keys[]) then .raised = $now else . end]
-            else del(.threads) end' > "$TMP/row.json"
+          | if $track then .threads = [$tracked[] | if .key | IN($due_keys[]) then .raised = $now | .acked = null else . end]
+            else del(.threads) end
+          | if $unanswered_cond then
+              .unanswered = {source:$ext.source, id:$ext.id, author:$ext.author, at:$ext.at,
+                             raised:(if ($pr_due_events | length) > 0 then $now
+                                     else ($old_un.raised // null) end),
+                             acked:(if ($old_un != null and $old_un.source == $ext.source
+                                        and ($pr_due_events | length) == 0)
+                                    then ($old_un.acked // null) else null end)}
+            else del(.unanswered) end' > "$TMP/row.json"
       else
         error="forge observation unavailable: $why"
         jq --arg now "$NOW" --arg error "$error" '.checked_at=$now | .error=$error' "$old" > "$TMP/row.json"
@@ -771,6 +945,9 @@ arm() {
   if [ -n "${FM_CONTRIBUTIONS_REPLY_AGE:-}" ]; then
     shim+=("export FM_CONTRIBUTIONS_REPLY_AGE=$(printf '%q' "$FM_CONTRIBUTIONS_REPLY_AGE")")
   fi
+  if [ -n "${FM_CONTRIBUTIONS_RERAISE_INTERVAL:-}" ]; then
+    shim+=("export FM_CONTRIBUTIONS_RERAISE_INTERVAL=$(printf '%q' "$FM_CONTRIBUTIONS_RERAISE_INTERVAL")")
+  fi
   shim+=("exec $(printf '%q' "$SCRIPT_DIR/fm-contributions.sh") poll")
   printf '%s\n' "${shim[@]}" > "$staged"
   chmod 700 "$staged"
@@ -791,23 +968,23 @@ case "${1:-}" in
     [ "$ERRORS" -eq 0 ] || fail "$ERRORS unreadable contribution record(s); ownership is unverified"
     jq_lib -n --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" '
       [$saved[0][] | .records[] | select(.error == null and (.observation.state | IN("merged","closed"))) | .url] as $final
-      | known($input[0];$saved[0]) | map(select((.url | supported_url) and (.url | contains("/pull/"))))
+      | known($input[0];$saved[0]) | map(select(.url | supported_url and contribution_kind == "pr"))
       | group_by(.url) | map(.[0].url as $url | {url:$url,tasks:(map(.task) | unique),
         recorded:([$saved[0][] | select(any(.records[]; .url == $url)) | .task] | unique),final:($url | IN($final[]))})'
     ;;
   enroll)
-    [ "$#" -eq 3 ] || fail 'enroll needs a task and a PR URL'
+    [ "$#" -eq 3 ] || fail 'enroll needs a task and a PR or issue URL'
     task=$2; url=$3
     fm_pr_task_id_valid "$task" || fail 'invalid contribution task'
-    jq_lib -ne --arg url "$url" '$url | supported_url and contains("/pull/")' >/dev/null \
-      || fail 'enroll needs a canonical github.com PR URL'
+    jq_lib -ne --arg url "$url" '$url | supported_url' >/dev/null \
+      || fail 'enroll needs a canonical github.com PR or issue URL'
     acquire; read_saved
     [ "$ERRORS" -eq 0 ] || fail "$ERRORS unreadable contribution record(s); enrollment is unverified"
     if jq -e --arg task "$task" --arg url "$url" 'any(.[] | select(.task == $task) | .records[]; .url == $url and .retired != null)' "$TMP/saved.json" >/dev/null; then
       fail 'contribution is retired for this task; enrollment refused'
     fi
     if ! jq -e --arg task "$task" --arg url "$url" 'any(.[] | select(.task == $task) | .records[]; .url == $url)' "$TMP/saved.json" >/dev/null; then
-      jq -n --arg url "$url" '{url:$url,kind:"pr",checked_at:null,error:null,observation:null,verdict:null,seen:[],pending:[],notified:[]}' > "$TMP/row.json"
+      jq_lib -n --arg url "$url" '$url | unobserved_record' > "$TMP/row.json"
       write_record "$task" "$TMP/row.json"
     fi
     ;;
@@ -828,7 +1005,18 @@ case "${1:-}" in
       || fail 'observe the contribution before recording evidence'
     if [ "$action" = ack ]; then
       [ "$#" -eq 1 ] || fail 'ack needs one exact event token'
-      jq --arg token "$1" '.pending |= map(select(.token != $token))' "$TMP/row.json" > "$TMP/update.json"
+      jq --arg token "$1" --arg now "$NOW" '
+        ([$now, (try ($token | capture("(?<ts>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)").ts) catch null)] | map(select(. != null)) | max) as $ack_time
+        | ($token | split(":") | if .[0] == "unanswered" then .[1:3] else .[:2] end | join(":")) as $token_key
+        | ((.unanswered.source // null) as $un_source | (($token | startswith("unanswered:") | not) and any(.pending[]?; .token == $token and .source == $un_source))) as $acks_source
+        | .pending |= map(select(.token != $token))
+        | if .unanswered != null and ((($token | startswith("unanswered:pr:")) and (.unanswered.id == null or (($token | split(":")[2]) == (.unanswered.id | tostring)))) or $acks_source) then
+            .unanswered.acked = $ack_time
+          else . end
+        | if .threads != null then
+            .threads |= map(if .key == $token_key
+                            then .acked = $ack_time else . end)
+          else . end' "$TMP/row.json" > "$TMP/update.json"
     else
       [ "$#" -eq 4 ] || fail 'verdict needs judged-head, source-url, actor and summary'
       fm_pr_head_valid "$1" || fail 'an exact judged commit is required'
