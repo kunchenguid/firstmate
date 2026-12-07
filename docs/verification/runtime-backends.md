@@ -3979,6 +3979,8 @@ On 2026-12-07, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the ta
 The simulated process and mount records cover both live and finished terminals.
 The probe permits relaunch past an unreadable host process or a process in another slot.
 It still refuses for an unreadable process in the terminal's tree or session, an unreadable process in the task's slot, or a readable process carrying the exact task markers.
+The simulated foreign-UID process blocks relaunch when its mount records show the task's bind.
+An unrelated foreign-UID host process permits relaunch with either readable or unavailable mount records.
 
 ```text
 ok - hc: relaunch refuses surviving task processes and ignores unreadable processes outside the task

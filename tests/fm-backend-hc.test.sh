@@ -486,8 +486,9 @@ checkout_bind = rb"41 40 8:2 /projects/my\040task /workspaces/task rw - ext4 /de
 
 
 def verdict(record=idle, *, parent_pid=1, session=worker,
-            mounts=root_mount + checkout_fs, environment=None, recorded_worktree=worktree):
-    rows = f"0 1 0 S\n{uid} {os.getpid()} 1 S\n{uid} {worker} {parent} S\n{uid} {parent} {parent_pid} S\n"
+            mounts=root_mount + checkout_fs, environment=None, recorded_worktree=worktree,
+            worker_uid=uid):
+    rows = f"0 1 0 S\n{uid} {os.getpid()} 1 S\n{worker_uid} {worker} {parent} S\n{uid} {parent} {parent_pid} S\n"
     if record["state"] == "live":
         rows += f"{uid} {terminal} 1 S\n"
 
@@ -501,6 +502,8 @@ def verdict(record=idle, *, parent_pid=1, session=worker,
         if path == Path("/proc/self/mountinfo"):
             return root_mount + checkout_fs
         if path == Path(f"/proc/{worker}/mountinfo"):
+            if mounts is None:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
             return mounts
         if path == Path(f"/proc/{terminal}/environ"):
             return markers
@@ -529,6 +532,10 @@ for record, ready in ((idle, "idle"), (finished, "finished")):
         ("unreadable process in another slot", ready,
          dict(mounts=container_root + checkout_bind.replace(rb"my\040task", b"another-task"))),
         ("unreadable process in the task slot", "unreadable", dict(mounts=container_root + checkout_bind)),
+        ("unreadable foreign-UID process in the task slot", "unreadable",
+         dict(worker_uid=uid + 1, mounts=container_root + checkout_bind)),
+        ("unreadable foreign-UID host process", ready, dict(worker_uid=uid + 1)),
+        ("foreign-UID process with unavailable mounts", ready, dict(worker_uid=uid + 1, mounts=None)),
         ("unreadable process in the task terminal session", "occupied", dict(session=terminal)),
         ("unreadable task subprocess in a new session", "occupied", dict(parent_pid=terminal)),
         ("detached process with the task's exact inbox", "occupied", dict(environment=b"FM_TASK_INBOX=" + inbox.encode())),

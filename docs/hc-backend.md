@@ -123,9 +123,10 @@ Both paths preserve the recorded worktree, branch, commits, and uncommitted chan
 Any process in the old terminal's process tree or OS session blocks relaunch, apart from the verified idle shell and its terminal parent chain.
 Outside that tree and session, a readable process blocks if its environment carries the task's exact steering inbox or both the recorded core socket and terminal address.
 Another home's worker can share the task ID without matching that identity.
-On Linux, an unreadable same-user process also blocks when a separate container binds the recorded worktree.
+On Linux, a process in a separate container that binds the recorded worktree blocks relaunch even if it runs as another user.
 The probe checks the bind mount's device and filesystem root, so a host-wide mount or a different slot does not establish ownership.
-An unreadable environment outside the task boundary does not block relaunch.
+Outside the task's tree and session, a process owned by another user needs readable mount records that prove it binds the worktree.
+Other unreadable environments outside the task boundary allow relaunch.
 An unavailable core, a missing terminal record, or mismatched labels still block relaunch.
 
 Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.

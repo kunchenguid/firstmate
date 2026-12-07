@@ -193,6 +193,11 @@ def process_state(terminal, socket_path, inbox, worktree):
         except ProcessLookupError:
             continue
         if uid != os.geteuid():
+            try:
+                if slot is not None and in_worktree_container(pid, slot):
+                    return "unreadable"
+            except OSError:
+                pass
             continue
         try:
             env = read_environment(read_process, pid)
