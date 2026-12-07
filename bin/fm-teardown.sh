@@ -4017,8 +4017,9 @@ if [ "$BACKEND" = herdr ]; then
 fi
 
 # Close a kept hc terminal before reaping processes in its worktree or
-# recording a pending backlog close. A refused close must preserve the
-# running terminal and its lease, even under --force.
+# recording a pending backlog close. On refusal, the reaper must leave the
+# terminal alone and the lease must stay held, even under --force.
+# See tests/fm-teardown-endpoint-safety.test.sh for the mismatched-label case.
 HC_KEEP_CLOSED=0
 if [ "$BACKEND" = hc ] && [ "$TEARDOWN_WINDOWLESS" != 1 ] &&
    [ "$(meta_value "$META" hc_keep)" = 1 ]; then

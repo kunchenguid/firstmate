@@ -5,8 +5,7 @@
 # terminals alive and answers a JSON CLI (`hc run|get|ls|read|send|keys|kill|rm`).
 # It is not Herdr 1 (`herdr`, bin/backends/herdr.sh); the two share no socket,
 # no id space, and no CLI. Like tmux, hc is a session provider ONLY: the
-# worktree provider stays treehouse, driven by fm-spawn.sh through the same
-# send/current-path primitives it uses for tmux. docs/hc-backend.md owns the
+# worktree provider stays treehouse. docs/hc-backend.md owns the
 # user-facing mechanics and limits; this header owns the adapter's design.
 # Sourced only through bin/fm-backend.sh's fm_backend_source in normal
 # operation; the unit tests source it directly.
@@ -45,8 +44,8 @@
 #
 # Binary gate: FM_HC_BIN wins, else `herdr-core`, else `hc` (the release
 # asset's name and its CLI alias). `<bin> --version` must report `hc x.y.z`
-# at or above FM_BACKEND_HC_MIN_VERSION, and container_ensure additionally
-# proves the session speaks protocol generation 1 through `hello`.
+# at or above the applicable floor below. container_ensure also checks the
+# session's protocol generation through `hello`.
 
 # shellcheck source=bin/fm-backend-hometag-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-backend-hometag-lib.sh"
@@ -55,8 +54,7 @@
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-agent-process-lib.sh"
 
-# The verified floor: the oldest herdr-core release every adapter surface
-# (including `send --wait` and the `hello` handshake) was exercised against.
+# The default floor covers the adapter without terminal retention.
 FM_BACKEND_HC_MIN_VERSION=0.1.14
 FM_BACKEND_HC_KEEP_MIN_VERSION=0.1.15
 
@@ -475,9 +473,8 @@ fm_backend_hc_kill() {  # <target> [unused] [expected-label]
 
 # fm_backend_hc_agent_state: recovery-grade state (vocabulary owned by
 # bin/fm-backend.sh's fm_backend_agent_state). A structured not_found or a
-# finished terminal is `missing`: an hc terminal whose program ended can never
-# host the agent again, exactly like a closed tmux window. A live terminal is
-# classified from hc's foreground process through the shared classifier.
+# finished terminal is `missing`. A kept terminal can have a fresh shell at
+# the same address, so classify a live terminal from its foreground process.
 fm_backend_hc_agent_state() {  # <target>
   local json rc fields state name argv0 args pid class
   fm_backend_hc_parse_target "${1:-}" || { printf 'unreadable'; return 0; }

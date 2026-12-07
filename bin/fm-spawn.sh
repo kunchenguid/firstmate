@@ -5114,8 +5114,7 @@ if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
   exit 1
 fi
 
-# Lease outside the terminal so its shell starts in the isolated checkout
-# and its slot survives loss of the terminal processes.
+# Lease outside the terminal so the slot survives loss of its processes.
 spawn_lease_task_slot() {
   WT=$(cd "$PROJ_ABS" && spawn_treehouse get --lease --lease-holder "$ID") || {
     echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS${T:+; $(spawn_endpoint_hint)}" >&2
