@@ -317,7 +317,7 @@ Whenever the digest is incomplete, this approved containment keeps the prefix an
 OpenCode is a nudge-tier harness.
 The `.opencode/plugins/fm-primary-sessionstart-nudge.js` plugin does three things:
 
-- It listens for `session.created`.
+- It listens for `session.created`, acting only for root sessions of its own location on OpenCode 2 (a session whose location cannot be read keeps the unscoped behavior; the [OpenCode harness reference](../.agents/skills/harness-adapters/references/harness/opencode.md) owns that scope).
 - It runs once per session id.
 - It calls `ctx.session.prompt` only when the wrapper prints a nudge.
 
