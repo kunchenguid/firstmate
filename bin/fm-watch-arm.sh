@@ -792,11 +792,12 @@ WATCHER_CLEANUP_LOCK_BOUND=$(fm_watcher_cleanup_lock_bound)
 # shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
 handle_arm_signal() {
   local signal=$1 rc=$2 child_rc='' stopped=''
-  local shutdown_deadline=$((SECONDS + 9)) snapshot_deadline=$SECONDS
+  local shutdown_deadline=--no-wait snapshot_deadline=--no-wait
   trap - HUP TERM INT
   if [ -n "$child" ] && fm_pid_alive "$child"; then
     stopped=$child
     if [ "$child_confirmed" -eq 1 ]; then
+      shutdown_deadline=$((SECONDS + 9))
       snapshot_deadline=$((shutdown_deadline - WATCHER_CLEANUP_LOCK_BOUND - FM_LOCK_STALE_AFTER - 2))
     fi
     # Read before the stop so the reap below can tell an untouched marker from

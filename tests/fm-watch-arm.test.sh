@@ -1403,31 +1403,78 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
 }
 
 test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window() {
-  local dir state owner watcher status i
-  dir=$(make_case arm-adapter-retirement-window)
+  local contention=$1 dir state owner watcher status i polls=10 startup_delay=0 real_rm real_sleep
+  dir=$(make_case "arm-adapter-retirement-$contention")
   state="$dir/state"
-  mkdir "$state/.wake-queue.lock"
+  if [ "$contention" = before-snapshot ]; then
+    mkdir "$state/.wake-queue.lock"
+    printf '%s\n' "$$" > "$state/.wake-queue.lock/pid"
+  else
+    append_wake "$state" signal handover "signal: fixture handled by main"
+    ack_wakes "$state" >/dev/null || fail "fixture: main could not acknowledge the handled wake"
+    startup_delay=77
+    real_sleep=$(command -v sleep)
+    real_rm=$(command -v rm)
+    cat > "$dir/fakebin/sleep" <<SH
+#!/usr/bin/env bash
+if [ "\$*" = "$startup_delay" ]; then
+  : > "$dir/before-identity"
+  for ((i=0; i<$REARM_REPORT_POLLS; i++)); do
+    [ ! -e "$dir/queue-held" ] || exit 0
+    "$real_sleep" 0.01
+  done
+  exit 1
+fi
+exec "$real_sleep" "\$@"
+SH
+    cat > "$dir/fakebin/rm" <<SH
+#!/usr/bin/env bash
+"$real_rm" "\$@" || exit
+if [ "\$*" = "-f $state/.wake-queue.lock" ] && [ ! -e "$dir/queue-held" ]; then
+  mkdir "$state/.wake-queue.lock" || exit
   printf '%s\n' "$$" > "$state/.wake-queue.lock/pid"
+  if [ "$contention" = retained ]; then
+    mkdir "$state/.watcher-down.lock" || exit
+    printf '%s\n' "$$" > "$state/.watcher-down.lock/pid"
+  fi
+  : > "$dir/queue-held"
+fi
+SH
+    chmod +x "$dir/fakebin/sleep" "$dir/fakebin/rm"
+    [ "$contention" != retained ] || polls=20
+  fi
   PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
-    FM_WATCH_PREDECESSOR_ARM_PID="$$" FM_LOCK_STALE_AFTER=2 FM_WATCHER_CLEANUP_LOCK_BOUND=2 \
+    FM_WATCH_PREDECESSOR_ARM_PID="$$" FM_LOCK_STALE_AFTER=2 FM_WATCHER_CLEANUP_LOCK_BOUND=1 \
+    FM_TEST_WATCHER_PRE_IDENTITY_DELAY="$startup_delay" \
     FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" "$WATCH_ARM" > "$dir/arm.out" &
   owner=$!
-  for ((i=0; i<REARM_REPORT_POLLS; i++)); do
-    [ ! -s "$state/.watch.lock/pid-identity" ] || break
-    sleep 0.05
-  done
-  [ -s "$state/.watch.lock/pid-identity" ] || fail "fixture: unready watcher did not publish its identity"
+  if [ "$contention" = before-snapshot ]; then
+    for ((i=0; i<REARM_REPORT_POLLS; i++)); do
+      [ ! -s "$state/.watch.lock/pid-identity" ] || break
+      sleep 0.05
+    done
+    [ -s "$state/.watch.lock/pid-identity" ] || fail "fixture: unready watcher did not publish its identity"
+  else
+    wait_until_file "$dir/before-identity" || fail "fixture: watcher did not pause before publishing its identity"
+  fi
   watcher=$(cat "$state/.watch.lock/pid")
-  [ ! -e "$state/.last-watcher-beat" ] || fail "fixture: the watcher became ready while the queue lock was held"
+  [ ! -e "$state/.last-watcher-beat" ] || fail "fixture: watcher became ready before interruption"
   kill -TERM "$owner"
   status=0
-  wait_for_exit "$owner" 10 || status=$?
-  expect_code 143 "$status" "the unready arm must finish within the adapters' retirement window"
+  wait_for_exit "$owner" "$polls" || status=$?
+  expect_code 143 "$status" "the unready arm must retire without waiting on the held queue lock"
   ! is_live_non_zombie "$watcher" || fail "the unready arm exited without joining its watcher"
-  [ ! -L "$state/.watch.lock" ] && [ ! -e "$state/.watch.lock" ] \
-    || fail "the unready watcher did not clean up its singleton"
   [ "$(cat "$state/.wake-queue.lock/pid")" = "$$" ] || fail "the held queue lock was disturbed"
-  pass "watch-arm: an unready arm retires within the adapter window while the queue lock is held"
+  if [ "$contention" != before-snapshot ]; then
+    [ -e "$dir/queue-held" ] || fail "fixture: the queue lock did not become held after the snapshot"
+  fi
+  if [ "$contention" = retained ]; then
+    [ "$(cat "$state/.watch.lock/pid")" = "$watcher" ] || fail "the retained singleton was lost"
+  else
+    [ ! -L "$state/.watch.lock" ] && [ ! -e "$state/.watch.lock" ] \
+      || fail "the unready watcher did not clean up its singleton"
+  fi
+  pass "watch-arm: an unready arm retires with a held queue lock ($contention)"
 }
 
 test_interrupted_arm_joins_watcher_within_host_retirement_window() {
@@ -2255,7 +2302,9 @@ test_take_over_owns_a_fresh_cycle_and_keeps_queued_work_surfacing
 test_take_over_preserves_downtime_from_watcher_self_exit
 test_take_over_confirms_a_watcher_stopped_inside_its_event_wait
 test_interrupted_arm_joins_watcher_within_host_retirement_window
-test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window
+test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window before-snapshot
+test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window released
+test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window retained
 test_contended_stop_handover take-over forwarded
 test_contended_stop_handover take-over forwarded 1 stalled
 test_contended_stop_handover take-over forwarded 1 arm-interrupted

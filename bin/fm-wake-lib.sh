@@ -1378,10 +1378,10 @@ FM_RECOVERY_HANDOVER_TOKEN=
 FM_RECOVERY_HANDOVER_SEQ=
 _fm_recovery_handover_lock_wait() {
   local lock=$1 deadline=$2 initial_attempt=${3:-}
-  if [ -z "$deadline" ]; then
-    fm_lock_acquire_wait "$lock"
-    return
-  fi
+  case "$deadline" in
+    '') fm_lock_acquire_wait "$lock"; return "$?" ;;
+    --no-wait) fm_lock_try_acquire "$lock"; return "$?" ;;
+  esac
   while [ "$SECONDS" -lt "$deadline" ] || [ "$initial_attempt" = --allow-initial-attempt ]; do
     fm_lock_try_acquire "$lock" && return 0
     [ "$SECONDS" -lt "$deadline" ] || return 1
@@ -1391,7 +1391,7 @@ _fm_recovery_handover_lock_wait() {
   return 1
 }
 
-fm_recovery_marker_handover_snapshot() {  # <marker> [<deadline in SECONDS>]
+fm_recovery_marker_handover_snapshot() {  # <marker> [<deadline in SECONDS>|--no-wait]
   local marker=$1 deadline=${2:-} lock
   FM_RECOVERY_HANDOVER_TOKEN=
   FM_RECOVERY_HANDOVER_SEQ=
@@ -1414,6 +1414,9 @@ fm_recovery_marker_handover_snapshot() {  # <marker> [<deadline in SECONDS>]
 _fm_recovery_marker_handover_restore() {
   local marker=$1 token=$2 seq=$3 watch_lock=$4 stopped_pid=$5 deadline=$6 mode=$7 lock status=0
   case "$token" in acked:*) ;; *) return 0 ;; esac
+  if [ "$mode" = reap-only ] && [ "$(cat "$watch_lock/pid" 2>/dev/null || true)" != "$stopped_pid" ]; then
+    return 0
+  fi
   lock="${marker}.lock"
   _fm_recovery_handover_lock_wait "$FM_WAKE_QUEUE_LOCK" "$deadline" || return 1
   if ! _fm_recovery_handover_lock_wait "$lock" "$deadline"; then
@@ -1541,7 +1544,7 @@ fm_recovery_marker_handover_restore() {  # <marker> <snapshot-token> <snapshot-s
 # published downtime left a genuine outage for the next arm to surface, and
 # only reaps a singleton the stop retained while the marker still reads the
 # snapshot's acknowledged token.
-fm_recovery_marker_handover_reap() {  # <marker> <snapshot-token> <snapshot-seq> <watch-lock> <stopped-pid> <deadline in SECONDS>
+fm_recovery_marker_handover_reap() {  # <marker> <snapshot-token> <snapshot-seq> <watch-lock> <stopped-pid> <deadline in SECONDS|--no-wait>
   fm_recovery_transition "$1" handover-reap "$2" "$3" "$6" "$4" "$5"
 }
 
