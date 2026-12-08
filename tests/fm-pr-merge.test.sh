@@ -6261,11 +6261,6 @@ test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual() {
 }
 
 # A relaunch publishes the lane's own pr_text=auto record while a registration
-# is still resolving a legacy record from the project registry. Both writes take
-# the task record's metadata lock, so the registration must read the published
-# binding back instead of appending its older `manual` answer after it: the lane
-# stays guarded, and the record keeps exactly one binding line.
-# A relaunch publishes the lane's own pr_text=auto record while a registration
 # is still resolving a legacy record from the project registry. The shared
 # binding helper reads, resolves, and writes under the record's own metadata
 # lock, so it waits for that relaunch, reads the published binding back, and
@@ -6385,6 +6380,58 @@ PROBE
   pass "a relaunch's binding survives a resolving reader and a registration"
 }
 
+# A dispatch or relaunch that already holds the record's metadata lock must have
+# its lock used as-is rather than re-acquired against itself. The helper must
+# resolve and latch the binding promptly and leave the caller's lock in place.
+test_a_process_that_holds_the_record_lock_reuses_it() {
+  local case_dir meta lock out rc held self
+  case_dir=$(make_case github-pr-latch-reentrant)
+  meta="$case_dir/state/task-x1.meta"
+  lock="$case_dir/state/.meta-task-x1.lock"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  fm_write_meta "$meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  cat > "$case_dir/reentrant-probe.sh" <<'PROBE'
+set -u
+. "$1/bin/fm-wake-lib.sh" || exit 1
+. "$1/bin/fm-pr-lib.sh" || exit 1
+meta=$2
+lock=$(fm_meta_lock_path "$meta") || exit 1
+fm_lock_acquire_wait "$lock" || exit 1
+out=$(fm_pr_text_binding "$meta")
+held=$(cat "$lock/pid" 2>/dev/null || true)
+printf 'binding=%s\n' "${out:-none}"
+printf 'held=%s\n' "$held"
+printf 'self=%s\n' "$$"
+fm_lock_release "$lock"
+PROBE
+  declare -F fm_run_timed >/dev/null || . "$ROOT/bin/fm-timeout-lib.sh"
+  set +e
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    fm_run_timed 5 bash "$case_dir/reentrant-probe.sh" "$ROOT" "$meta" 2>&1)
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-latch-reentrant: a lock this process already holds was not reused: $out"
+  assert_contains "$out" 'binding=manual' \
+    "github-pr-latch-reentrant: the held lock did not let the binding resolve"
+  held=$(printf '%s\n' "$out" | sed -n 's/^held=//p')
+  self=$(printf '%s\n' "$out" | sed -n 's/^self=//p')
+  [ -n "$held" ] && [ "$held" = "$self" ] \
+    || fail "github-pr-latch-reentrant: the helper released or replaced the caller's lock: $out"
+  grep -qxF 'pr_text=manual' "$meta" \
+    || fail "github-pr-latch-reentrant: the binding was not written under the held lock ($(grep '^pr_text=' "$meta" || echo none))"
+  [ "$(grep -c '^pr_text=' "$meta" || true)" = 1 ] \
+    || fail "github-pr-latch-reentrant: the record carries more than one binding line"
+  [ ! -e "$lock" ] \
+    || fail "github-pr-latch-reentrant: the caller's lock was left behind after release"
+  pass "a lock the binding helper's caller already holds is reused as-is"
+}
+
 # An absent mode= line is no-mistakes, the unregistered-project default, so a
 # record written before the field existed is guarded like a new lane: the stale
 # stamp refuses its merge, and the same record whose body attests its live head
@@ -6452,6 +6499,7 @@ test_a_legacy_record_reads_its_own_manual_brief_over_the_registry
 test_a_legacy_record_latches_its_registry_answer
 test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual
 test_a_relaunch_binding_survives_a_racing_registration
+test_a_process_that_holds_the_record_lock_reuses_it
 test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 
 # Args: case_dir title body. Writes the PR title and body gh reports.

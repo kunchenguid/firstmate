@@ -371,67 +371,74 @@ fm_pr_url_parse() {
 # answer. A lock this process already holds is used as-is rather than
 # re-acquired, and a lock that cannot be taken within its bound leaves the read
 # unlocked instead of refusing a readiness decision outright.
-fm_pr_text_binding() (  # <meta>
-  local meta=$1 binding='' project brief='' id data have_brief=0 evidence=0
-  local lock='' current='' last=''
+fm_pr_text_binding() {  # <meta>
+  local meta=$1 caller_pid='' caller_top_pid=$$
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
-  binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
-  if [ -z "$binding" ]; then
-    # This leaf library's callers already load the lock helpers; the lazy import
-    # keeps a standalone reader working without adding wake-queue state to them.
-    if ! command -v fm_meta_lock_path >/dev/null 2>&1; then
-      # shellcheck source=/dev/null
-      . "$_FM_PR_LIB_ROOT/bin/fm-wake-lib.sh" >/dev/null 2>&1 || true
-    fi
-    lock=$(fm_meta_lock_path "$meta" 2>/dev/null || true)
-    if [ -n "$lock" ]; then
-      current=$(fm_current_pid 2>/dev/null || true)
-      if [ -n "$current" ] && [ -f "$lock/pid" ] \
-        && [ "$(cat "$lock/pid" 2>/dev/null || true)" = "$current" ]; then
-        lock=''
-      elif fm_lock_acquire_wait_max "$lock" 10; then
-        trap 'fm_lock_release "$lock" || true' EXIT
-      else
-        lock=''
+  if command -v fm_current_pid >/dev/null 2>&1; then
+    fm_current_pid caller_pid 2>/dev/null || caller_pid=''
+  fi
+  [ -n "$caller_pid" ] || caller_pid=${BASHPID:-$$}
+  (
+    local binding='' project brief='' id data have_brief=0 evidence=0
+    local lock='' holder='' last=''
+    binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+    if [ -z "$binding" ]; then
+      # This leaf library's callers already load the lock helpers; the lazy import
+      # keeps a standalone reader working without adding wake-queue state to them.
+      if ! command -v fm_meta_lock_path >/dev/null 2>&1; then
+        # shellcheck source=/dev/null
+        . "$_FM_PR_LIB_ROOT/bin/fm-wake-lib.sh" >/dev/null 2>&1 || true
       fi
+      lock=$(fm_meta_lock_path "$meta" 2>/dev/null || true)
+      if [ -n "$lock" ]; then
+        holder=$(cat "$lock/pid" 2>/dev/null || true)
+        if [ -n "$holder" ] \
+          && { [ "$holder" = "$caller_pid" ] || [ "$holder" = "$caller_top_pid" ]; }; then
+          lock=''
+        fi
+      fi
+    fi
+    trap '[ -z "$lock" ] || fm_lock_release "$lock" || true' EXIT
+    if [ -z "$binding" ] && [ -n "$lock" ]; then
+      fm_lock_acquire_wait_max "$lock" 10 || lock=''
     fi
     # Re-read under the lock: a relaunch that published its replacement record
     # while this lane was being resolved has already answered for it.
     binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
-  fi
-  if [ -z "$binding" ]; then
-    id=$(basename -- "$meta" 2>/dev/null) || id=''
-    id=${id%.meta}
-    data=${FM_DATA_OVERRIDE:-${FM_HOME:+$FM_HOME/data}}
-    if fm_task_id_path_safe "$id" && [ -n "$data" ]; then
-      brief=$data/$id/brief.md
-    fi
-    # Only a brief this user can actually read is evidence: an unreadable one
-    # falls through to the project registry, exactly as documented, instead of
-    # reading as a readable brief whose token is absent.
-    if [ -f "$brief" ] && [ ! -L "$brief" ] && [ -r "$brief" ]; then
-      have_brief=1
-      evidence=1
-      binding=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]pr=\([^ ]*\).*$/\1/p' "$brief" 2>/dev/null | head -n 1 || true)
-    fi
-    if [ -z "$binding" ] && [ "$have_brief" -eq 0 ]; then
-      project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
-      if [ -n "$project" ]; then
-        binding=$("$_FM_PR_LIB_ROOT/bin/fm-project-mode.sh" --pr "$(basename "$project")" 2>/dev/null || true)
-        [ -z "$binding" ] || evidence=1
+    if [ -z "$binding" ]; then
+      id=$(basename -- "$meta" 2>/dev/null) || id=''
+      id=${id%.meta}
+      data=${FM_DATA_OVERRIDE:-${FM_HOME:+$FM_HOME/data}}
+      if fm_task_id_path_safe "$id" && [ -n "$data" ]; then
+        brief=$data/$id/brief.md
+      fi
+      # Only a brief this user can actually read is evidence: an unreadable one
+      # falls through to the project registry, exactly as documented, instead of
+      # reading as a readable brief whose token is absent.
+      if [ -f "$brief" ] && [ ! -L "$brief" ] && [ -r "$brief" ]; then
+        have_brief=1
+        evidence=1
+        binding=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]pr=\([^ ]*\).*$/\1/p' "$brief" 2>/dev/null | head -n 1 || true)
+      fi
+      if [ -z "$binding" ] && [ "$have_brief" -eq 0 ]; then
+        project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+        if [ -n "$project" ]; then
+          binding=$("$_FM_PR_LIB_ROOT/bin/fm-project-mode.sh" --pr "$(basename "$project")" 2>/dev/null || true)
+          [ -z "$binding" ] || evidence=1
+        fi
+      fi
+      # A readable brief with no token is the auto posture, itself evidence.
+      [ "$binding" = auto ] || [ "$binding" = manual ] || [ "$evidence" -eq 0 ] || binding=auto
+      if [ "$evidence" -eq 1 ]; then
+        last=$(tail -c 1 "$meta" 2>/dev/null || true)
+        [ -z "$last" ] || printf '\n' >> "$meta"
+        printf 'pr_text=%s\n' "$binding" >> "$meta"
       fi
     fi
-    # A readable brief with no token is the auto posture, itself evidence.
-    [ "$binding" = auto ] || [ "$binding" = manual ] || [ "$evidence" -eq 0 ] || binding=auto
-    if [ "$evidence" -eq 1 ]; then
-      last=$(tail -c 1 "$meta" 2>/dev/null || true)
-      [ -z "$last" ] || printf '\n' >> "$meta"
-      printf 'pr_text=%s\n' "$binding" >> "$meta"
-    fi
-  fi
-  [ "$binding" = manual ] || return 0
-  printf 'manual\n'
-)
+    [ "$binding" = manual ] || return 0
+    printf 'manual\n'
+  )
+}
 
 # Whether this lane's pipeline owns its pull request body, and so whether the
 # body's attestation decides its readiness at all. True only for a no-mistakes
