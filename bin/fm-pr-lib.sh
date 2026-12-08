@@ -433,8 +433,10 @@ fm_pr_nm_attestation_applies() {  # <meta>
 # naming a different head is refused unconditionally, because that case is never
 # legitimate; an absent stamp is this home's opt-in, the documented
 # config/pr-attestation-guard switch, so a home whose no-mistakes version writes
-# no attestation keeps main's readiness and merge by default. The same switch
-# gates the behind-branch update refusal, which exists only for that guard.
+# no attestation keeps main's readiness and merge by default. The switch gates
+# those absent-stamp refusals in readiness and merge, while the behind-branch
+# update refusal is triggered by an attestation the merge preflight actually saw
+# naming the live head and applies in every home.
 # Returns 0 when an absent stamp refuses, 1 when this home allows it.
 fm_pr_nm_attestation_requires_a_stamp() {
   [ -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-$_FM_PR_LIB_ROOT}/config}/pr-attestation-guard" ]

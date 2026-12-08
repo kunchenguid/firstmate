@@ -42,7 +42,9 @@
 # draft on purpose declares a wait instead of reporting done. An unreadable
 # draft state does not refuse, and the live head read below is optional for
 # every lane the no-mistakes readiness guard does not cover; that guard refuses
-# a pipeline-managed no-mistakes lane whose live head or body could not be read.
+# a pipeline-managed no-mistakes lane whose live head or body could not be read
+# only in a home that set config/pr-attestation-guard, while a body stamped for
+# another head always refuses.
 # bin/fm-pr-merge.sh records through this script with FM_PR_CHECK_MERGE=1 and
 # skips this refusal, because its own merge-time draft refusal is authoritative.
 # That merge-time re-record also skips the degraded baseline read below, so it
