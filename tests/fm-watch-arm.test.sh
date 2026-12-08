@@ -1408,7 +1408,7 @@ test_interrupted_arm_joins_watcher_within_host_retirement_window() {
   state="$dir/state"
   PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
     FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" FM_WATCHER_CLEANUP_LOCK_BOUND=08 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" FM_WATCHER_CLEANUP_LOCK_BOUND=08 FM_LOCK_STALE_AFTER=08 \
     "$WATCH_ARM" --restart > "$dir/arm.out" &
   owner=$!
   wait_for_file_text "$dir/arm.out" 'watcher: started pid=' "$REARM_REPORT_POLLS" \

@@ -785,15 +785,14 @@ WATCHER_CLEANUP_LOCK_BOUND=$(fm_watcher_cleanup_lock_bound)
 # shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
 handle_arm_signal() {
   local signal=$1 rc=$2 child_rc='' stopped=''
-  local shutdown_deadline=$((SECONDS + 9)) cleanup_grace=$FM_LOCK_STALE_AFTER
+  local shutdown_deadline=$((SECONDS + 9))
   trap - HUP TERM INT
   if [ -n "$child" ] && fm_pid_alive "$child"; then
     stopped=$child
-    [ "$cleanup_grace" -ge 2 ] || cleanup_grace=2
     # Read before the stop so the reap below can tell an untouched marker from
     # one the stop published; a snapshot not taken in time simply reaps nothing.
     fm_recovery_marker_handover_snapshot "$STATE/.watcher-down" \
-      "$((shutdown_deadline - WATCHER_CLEANUP_LOCK_BOUND - cleanup_grace - 2))" || stopped=
+      "$((shutdown_deadline - WATCHER_CLEANUP_LOCK_BOUND - FM_LOCK_STALE_AFTER - 2))" || stopped=
     term_child_at_safe_point
     child_rc=$?
   fi

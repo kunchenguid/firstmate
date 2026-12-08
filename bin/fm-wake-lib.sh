@@ -9,7 +9,11 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-${STATE:-$FM_HOME/state}}"
 FM_WAKE_QUEUE="${FM_WAKE_QUEUE:-$STATE/.wake-queue}"
 FM_WAKE_QUEUE_LOCK="${FM_WAKE_QUEUE_LOCK:-$STATE/.wake-queue.lock}"
-FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
+case "${FM_LOCK_STALE_AFTER:-}" in
+  ''|*[!0-9]*) FM_LOCK_STALE_AFTER=2 ;;
+  *) FM_LOCK_STALE_AFTER=$((10#$FM_LOCK_STALE_AFTER)) ;;
+esac
+[ "$FM_LOCK_STALE_AFTER" -ge 2 ] || FM_LOCK_STALE_AFTER=2
 # shellcheck source=bin/fm-path-lib.sh
 . "$FM_WAKE_LIB_DIR/fm-path-lib.sh"
 # Resolved once at source time: fm_pid_identity and fm_path_mtime run inside 0.2s
@@ -861,12 +865,10 @@ fm_lock_remove_path() {
 }
 
 fm_lock_mid_acquire_is_fresh() {
-  local lockdir=$1 pid=$2 mid_acquire_stale
+  local lockdir=$1 pid=$2
   case "$pid" in
     ''|*[!0-9]*)
-      mid_acquire_stale=$FM_LOCK_STALE_AFTER
-      [ "$mid_acquire_stale" -lt 2 ] && mid_acquire_stale=2
-      [ "$(fm_path_age "$lockdir")" -lt "$mid_acquire_stale" ]
+      [ "$(fm_path_age "$lockdir")" -lt "$FM_LOCK_STALE_AFTER" ]
       return
       ;;
   esac
@@ -1797,9 +1799,7 @@ fm_lock_acquire_wait_max() {  # <lockdir> <max-seconds>
       case "$pid" in
         ''|*[!0-9]*)
           if [ -z "$grace_deadline" ]; then
-            grace_deadline=$FM_LOCK_STALE_AFTER
-            [ "$grace_deadline" -lt 2 ] && grace_deadline=2
-            grace_deadline=$((deadline + grace_deadline))
+            grace_deadline=$((deadline + FM_LOCK_STALE_AFTER))
           fi
           [ "$SECONDS" -lt "$grace_deadline" ] || return 1
           ;;
