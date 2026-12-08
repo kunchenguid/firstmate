@@ -5953,9 +5953,9 @@ test_a_pr_manual_lane_is_exempt_from_the_readiness_guard() {
 }
 
 # A lane recorded before the pr_text field existed carries no binding line. Its
-# own retained brief is still unreadable here, so the guards fall back to the
-# project's registered posture, and an in-flight pr=manual lane is exempt like a
-# new one rather than refused forever.
+# own retained brief is absent here (the unreadable case is the next test), so
+# the guards fall back to the project's registered posture, and an in-flight
+# pr=manual lane is exempt like a new one rather than refused forever.
 test_a_record_without_the_binding_falls_back_to_the_registry() {
   local case_dir rc url
   url=https://github.com/example/repo/pull/42
@@ -6260,6 +6260,131 @@ test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual() {
   pass "a lane bound pr=auto stays guarded after its project is re-registered pr=manual"
 }
 
+# A relaunch publishes the lane's own pr_text=auto record while a registration
+# is still resolving a legacy record from the project registry. Both writes take
+# the task record's metadata lock, so the registration must read the published
+# binding back instead of appending its older `manual` answer after it: the lane
+# stays guarded, and the record keeps exactly one binding line.
+# A relaunch publishes the lane's own pr_text=auto record while a registration
+# is still resolving a legacy record from the project registry. The shared
+# binding helper reads, resolves, and writes under the record's own metadata
+# lock, so it waits for that relaunch, reads the published binding back, and
+# keeps it rather than appending its older `manual` answer after it: the lane
+# stays guarded, and the record keeps exactly one binding line.
+test_a_relaunch_binding_survives_a_racing_registration() {
+  local case_dir holder marker probe rc url live stale meta reg_pid
+  url=https://github.com/example/repo/pull/49
+  live=7777777777777777777777777777777777777777
+  stale=8888888888888888888888888888888888888888
+  case_dir=$(make_case github-pr-latch-relaunch-race)
+  add_gh_mocks "$case_dir" "$live"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->" \
+    > "$case_dir/github-body"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  meta="$case_dir/state/task-x1.meta"
+  : > "$case_dir/gh.log"
+
+  # The relaunch holds the record's metadata lock, then publishes the lane's
+  # pr_text=auto binding while the resolving reader is waiting for that lock.
+  cat > "$case_dir/relaunch-lock.sh" <<'RELAUNCH'
+set -u
+. "$1/bin/fm-wake-lib.sh" || exit 1
+meta=$2
+locked=$3
+publish=$4
+release=$5
+lock=$(fm_meta_lock_path "$meta") || exit 1
+fm_lock_acquire_wait "$lock" || exit 1
+: > "$locked"
+while [ ! -e "$publish" ]; do sleep 0.05; done
+last=$(tail -c 1 "$meta" 2>/dev/null || true)
+[ -z "$last" ] || printf '\n' >> "$meta"
+printf 'pr_text=auto\n' >> "$meta"
+while [ ! -e "$release" ]; do sleep 0.05; done
+fm_lock_release "$lock"
+RELAUNCH
+  # The shared helper, driven directly: it resolves `manual` from the registry.
+  cat > "$case_dir/binding-probe.sh" <<'PROBE'
+set -u
+. "$1/bin/fm-pr-lib.sh" || exit 1
+out=$(fm_pr_text_binding "$2")
+printf 'binding=%s\n' "${out:-none}"
+PROBE
+
+  write_legacy_race_meta() {
+    fm_write_meta "$meta" \
+      "window=fm-task-x1" \
+      "worktree=$case_dir/wt" \
+      "project=$case_dir/project" \
+      "kind=ship" \
+      "mode=no-mistakes"
+  }
+  run_record_holder() {
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+      bash "$case_dir/relaunch-lock.sh" "$ROOT" "$meta" \
+        "$case_dir/relaunch-locked" "$case_dir/relaunch-publish" "$case_dir/relaunch-release" \
+      > "$case_dir/relaunch-log" 2>&1 &
+    holder=$!
+    for marker in $(seq 1 200); do
+      [ -e "$case_dir/relaunch-locked" ] && break
+      sleep 0.05
+    done
+    [ -e "$case_dir/relaunch-locked" ] \
+      || fail "github-pr-latch-relaunch-race: the relaunch never took the record lock: $(cat "$case_dir/relaunch-log")"
+  }
+
+  # A legacy record with no pr_text= line: only the registry knows its answer.
+  write_legacy_race_meta
+  run_record_holder
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash "$case_dir/binding-probe.sh" "$ROOT" "$meta" \
+    > "$case_dir/probe-out" 2>&1 &
+  probe=$!
+  sleep 1
+  kill -0 "$probe" 2>/dev/null \
+    || fail "github-pr-latch-relaunch-race: the binding reader did not wait for the record lock: $(cat "$case_dir/probe-out")"
+  : > "$case_dir/relaunch-publish"
+  sleep 0.3
+  : > "$case_dir/relaunch-release"
+  wait "$holder" || fail "github-pr-latch-relaunch-race: the relaunch failed: $(cat "$case_dir/relaunch-log")"
+  wait "$probe" || fail "github-pr-latch-relaunch-race: the binding reader failed: $(cat "$case_dir/probe-out")"
+  grep -qxF 'binding=none' "$case_dir/probe-out" \
+    || fail "github-pr-latch-relaunch-race: the reader kept its own answer over the relaunch's binding: $(cat "$case_dir/probe-out")"
+  grep -qxF 'pr_text=auto' "$meta" \
+    || fail "github-pr-latch-relaunch-race: the relaunch's binding was lost ($(grep '^pr_text=' "$meta" || echo none))"
+  ! grep -qxF 'pr_text=manual' "$meta" \
+    || fail "github-pr-latch-relaunch-race: the older registry answer was appended after the relaunch's binding"
+  [ "$(grep -c '^pr_text=' "$meta" || true)" = 1 ] \
+    || fail "github-pr-latch-relaunch-race: the record carries more than one binding line"
+
+  # The same race through the readiness call: a registration resolving the
+  # legacy record while the relaunch holds its lock must register the lane as
+  # guarded, so the stamp naming another head refuses it.
+  write_legacy_race_meta
+  rm -f "$case_dir/relaunch-locked" "$case_dir/relaunch-publish" "$case_dir/relaunch-release"
+  run_record_holder
+  ( set +e; run_pr_merge "$case_dir" task-x1 "$url"; printf '%s\n' "$?" > "$case_dir/check-rc" ) \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr" &
+  reg_pid=$!
+  sleep 1
+  : > "$case_dir/relaunch-publish"
+  sleep 0.3
+  : > "$case_dir/relaunch-release"
+  wait "$holder" || fail "github-pr-latch-relaunch-race: the relaunch failed: $(cat "$case_dir/relaunch-log")"
+  wait "$reg_pid" || true
+  rc=$(cat "$case_dir/check-rc" 2>/dev/null || echo missing)
+
+  expect_code 1 "$rc" "github-pr-latch-relaunch-race: the relaunch's binding must keep the lane guarded: $(cat "$case_dir/check-stderr")"
+  assert_grep 'does not attest' "$case_dir/check-stderr" \
+    "github-pr-latch-relaunch-race: the registration did not come from the readiness guard"
+  grep -qxF 'pr_text=auto' "$meta" \
+    || fail "github-pr-latch-relaunch-race: registration lost the relaunch's binding ($(grep '^pr_text=' "$meta" || echo none))"
+  ! grep -qxF 'pr_text=manual' "$meta" \
+    || fail "github-pr-latch-relaunch-race: registration appended its answer after the relaunch's binding"
+  pass "a relaunch's binding survives a resolving reader and a registration"
+}
+
 # An absent mode= line is no-mistakes, the unregistered-project default, so a
 # record written before the field existed is guarded like a new lane: the stale
 # stamp refuses its merge, and the same record whose body attests its live head
@@ -6326,6 +6451,7 @@ test_a_legacy_record_reads_its_own_brief_over_the_registry
 test_a_legacy_record_reads_its_own_manual_brief_over_the_registry
 test_a_legacy_record_latches_its_registry_answer
 test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual
+test_a_relaunch_binding_survives_a_racing_registration
 test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 
 # Args: case_dir title body. Writes the PR title and body gh reports.
