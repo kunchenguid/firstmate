@@ -352,11 +352,12 @@ fm_pr_url_parse() {
 # latched by appending its pr_text= line to this supervisor-owned record, so
 # from then on nothing the lane can write - neither its own brief nor a later
 # registry edit - can move a live lane's exemption, in either direction. The
-# latch is skipped when neither source gives evidence, so an unreadable record
-# defaults to guarded rather than being pinned to one posture forever. Prints
-# "manual" only for a lane whose worker writes the pull request text itself,
-# and nothing otherwise. Deliberately not a pr= line on the record: that prefix
-# is the PR identity block this library parses.
+# latch is skipped when neither source gives evidence, so a record whose brief
+# is absent or unreadable and whose project resolves to no posture stays guarded
+# rather than being pinned to one answer forever. Prints "manual" only for a
+# lane whose worker writes the pull request text itself, and nothing otherwise.
+# Deliberately not a pr= line on the record: that prefix is the PR identity
+# block this library parses.
 fm_pr_text_binding() {  # <meta>
   local meta=$1 binding project brief='' id data have_brief=0 evidence=0
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
@@ -368,10 +369,13 @@ fm_pr_text_binding() {  # <meta>
     if fm_task_id_path_safe "$id" && [ -n "$data" ]; then
       brief=$data/$id/brief.md
     fi
-    if [ -f "$brief" ] && [ ! -L "$brief" ]; then
+    # Only a brief this user can actually read is evidence: an unreadable one
+    # falls through to the project registry, exactly as documented, instead of
+    # reading as a readable brief whose token is absent.
+    if [ -f "$brief" ] && [ ! -L "$brief" ] && [ -r "$brief" ]; then
       have_brief=1
       evidence=1
-      binding=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]pr=\([^ ]*\).*$/\1/p' "$brief" | head -n 1)
+      binding=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]pr=\([^ ]*\).*$/\1/p' "$brief" 2>/dev/null | head -n 1 || true)
     fi
     if [ -z "$binding" ] && [ "$have_brief" -eq 0 ]; then
       project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
@@ -422,6 +426,18 @@ fm_pr_nm_attestation_applies() {  # <meta>
     *) return 1 ;;
   esac
   [ "$(fm_pr_text_binding "$meta")" != manual ]
+}
+
+# Whether a no-mistakes lane refuses a body that carries no pipeline
+# attestation at all, as distinct from one stamped for another head. A stamp
+# naming a different head is refused unconditionally, because that case is never
+# legitimate; an absent stamp is this home's opt-in, the documented
+# config/pr-attestation-guard switch, so a home whose no-mistakes version writes
+# no attestation keeps main's readiness and merge by default. The same switch
+# gates the behind-branch update refusal, which exists only for that guard.
+# Returns 0 when an absent stamp refuses, 1 when this home allows it.
+fm_pr_nm_attestation_requires_a_stamp() {
+  [ -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-$_FM_PR_LIB_ROOT}/config}/pr-attestation-guard" ]
 }
 
 fm_pr_head_valid() {

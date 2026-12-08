@@ -911,6 +911,9 @@ test_unpushed_named_head_refuses_registration() {
 test_no_mistakes_unreadable_live_read_refuses_registration() {
   local dir
   dir=$(make_case unreadable-live-read)
+  # The absent-attestation half of the readiness guard is opt-in, so this home
+  # set the documented config/pr-attestation-guard switch.
+  : > "$dir/home/config/pr-attestation-guard"
   write_task_meta "$dir"
   printf 'pr=https://github.com/o/r/pull/4\npr_head=0123456789abcdef0123456789abcdef01234567\n' \
     >> "$dir/home/state/task-a.meta"
@@ -975,6 +978,9 @@ test_an_unverified_registration_sends_no_ready_line_to_the_parent() {
   printf 'firstmate-home\n' > "$dir/home/.fm-secondmate-home"
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
     > "$dir/home/.fm-secondmate-parent"
+  # An unverified readiness refuses only in a home that set the documented
+  # config/pr-attestation-guard switch.
+  : > "$dir/home/config/pr-attestation-guard"
   write_task_meta "$dir"
 
   FM_TEST_GH_HEAD=unavailable run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \

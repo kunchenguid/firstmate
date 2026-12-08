@@ -34,8 +34,11 @@
 # every unwaived check the forge requires for the base branch has reported at
 # that head. For a lane whose pipeline writes the pull request text, the live
 # body's pipeline attestation must also name that live head: a record naming
-# another head refuses, and so does an absent or unreadable one, with no runtime
-# override; a pr=manual lane is exempt because its pipeline writes no body.
+# another head refuses with no runtime override, while a body that carries no
+# attestation at all refuses only in a home that set the documented
+# config/pr-attestation-guard switch (an absent switch keeps main's behavior, see
+# docs/configuration.md); a pr=manual lane is exempt because its pipeline writes
+# no body.
 # bin/fm-dod-lib.sh owns that comparison and the forge's required check remains
 # its full verifier. When mergeable is the only failing condition and reads
 # UNKNOWN, meaning GitHub has not finished recomputing it, the caller re-reads and
@@ -102,10 +105,13 @@
 # branch: its body can attest only the head the pipeline pushed, while a
 # forge-side update does clear BEHIND and advance the head through the forge, so
 # the advanced head is one the body can never attest and a fresh pipeline push of
-# the unchanged head leaves it behind. That lane clears BEHIND by bringing the
-# base into its branch in the worker copy and pushing the resulting head through
-# the pipeline, which re-stamps the body and keeps it bound. A pr=manual lane
-# writes its own body and remains allowed to update.
+# the unchanged head leaves it behind. That refusal follows the same
+# config/pr-attestation-guard switch as the absent-attestation merge refusal, so
+# it applies in a home that opted in and leaves main's update path otherwise.
+# That lane clears BEHIND by bringing the base into its branch in the worker copy
+# and pushing the resulting head through the pipeline, which re-stamps the body
+# and keeps it bound. A pr=manual lane writes its own body and remains allowed to
+# update.
 # A supplied --expected-head remains pinned through the update: the source
 # branch may advance under explicit consent, but merging that new head needs
 # a new authorized request naming it as the expected head.
@@ -1147,9 +1153,12 @@ FIELDS
   # judged, because a body stamped for an earlier head cannot pass the
   # repository's own required check at this one however green its reported checks
   # are. bin/fm-dod-lib.sh owns the guard, and its invariant is GitHub-only.
-  # Unverified is never green and never merged: a refused or unbound body
-  # refuses the merge outright, with no runtime override. A pr=manual lane is
-  # exempt because its pipeline never writes a body to attest.
+  # A body stamped for another head is refused outright, with no override. A body
+  # carrying no attestation at all is refused only in a home that set the
+  # documented config/pr-attestation-guard switch (bin/fm-pr-lib.sh owns that
+  # read), so a home whose pipeline writes no attestation keeps main's merge.
+  # A pr=manual lane is exempt because its pipeline never writes a body to
+  # attest.
   if fm_pr_nm_attestation_applies "$META"; then
     attestation_rc=0
     fm_dod_nm_attestation_binds "$live_head" "$body" || attestation_rc=$?
@@ -1161,9 +1170,11 @@ FIELDS
 "
         ;;
       2)
-        FM_PR_GITHUB_OTHER_REFUSAL=true
-        refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, so the merge is refused rather than taken on an unproven state: $FM_DOD_NM_ATTESTATION_DETAIL
+        if fm_pr_nm_attestation_requires_a_stamp; then
+          FM_PR_GITHUB_OTHER_REFUSAL=true
+          refusals="$refusals  - this home cannot bind the head of this pull request to a passed no-mistakes run, so the merge is refused rather than taken on an unproven state: $FM_DOD_NM_ATTESTATION_DETAIL
 "
+        fi
         ;;
     esac
   fi
@@ -1293,7 +1304,12 @@ EOF
 }
 
 github_update_behind_branch() {
-  if fm_pr_nm_attestation_applies "$META"; then
+  # Narrower than the stale-stamp refusal on purpose: this refusal exists only
+  # because a forge-side branch update would move the head away from the
+  # attestation this home requires, so it follows the same config/pr-attestation-guard
+  # switch (bin/fm-pr-lib.sh owns that read) and leaves main's update path alone
+  # in a home that never opted in.
+  if fm_pr_nm_attestation_applies "$META" && fm_pr_nm_attestation_requires_a_stamp; then
     printf 'error: refusing to update the source branch of %s: this no-mistakes lane is ready only while the pipeline attestation in its pull request body names its head, and a branch update moves the head through the forge so the body can never attest the new head; clear BEHIND by bringing the base into this branch in the worker copy and pushing that head through the pipeline, which re-stamps the body and keeps it bound, instead of updating the branch\n' "$URL" >&2
     return 1
   fi

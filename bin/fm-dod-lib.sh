@@ -1152,9 +1152,13 @@ FM_DOD_NM_ATTESTATION_DETAIL=
 # FM_DOD_NM_ATTESTATION_DETAIL to one line in every case. Returns 0 (bound),
 # 1 (refused), or 2 (unverified). This is early warning, not a substitute for
 # the forge's own required check, which stays the only verdict anyone else
-# believes. On GitHub no caller may read unverified as green or merge it: the
-# readiness registration and the merge preflight refuse a refused or unverified
-# record, with no runtime override, and the one exemption is a lane whose pipeline
+# believes. On GitHub no caller may read unverified as green or merge it in a
+# home that opted into the attestation guard: the readiness registration and the
+# merge preflight refuse a refused record unconditionally, and refuse an
+# unverified one only under the documented config/pr-attestation-guard switch
+# (fm_pr_nm_attestation_requires_a_stamp), because a home whose pipeline writes
+# no attestation keeps the behavior it had before that guard existed. The one
+# exemption is a lane whose pipeline
 # writes no body (fm_pr_nm_attestation_applies, from the lane's pr_text= binding,
 # then a legacy record's retained brief, and the registry only when that brief is
 # unreadable; a legacy posture is latched into the task record on first
