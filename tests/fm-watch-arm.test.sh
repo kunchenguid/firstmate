@@ -1404,6 +1404,7 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
 
 test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window() {
   local contention=$1 dir state owner watcher status i polls=10 startup_delay=0 real_rm real_sleep
+  local real_mktemp
   dir=$(make_case "arm-adapter-retirement-$contention")
   state="$dir/state"
   if [ "$contention" = before-snapshot ]; then
@@ -1441,11 +1442,23 @@ if [ "\$*" = "-f $state/.wake-queue.lock" ] && [ ! -e "$dir/queue-held" ]; then
 fi
 SH
     chmod +x "$dir/fakebin/sleep" "$dir/fakebin/rm"
-    [ "$contention" != retained ] || polls=20
+    if [ "$contention" = retained ]; then
+      polls=20
+      real_mktemp=$(command -v mktemp)
+      : > "$dir/reap-attempts"
+      cat > "$dir/fakebin/mktemp" <<SH
+#!/usr/bin/env bash
+if [ "\$*" = "-d $state/.wake-queue.lock.owner.adapter-arm.XXXXXX" ] && [ -e "$dir/queue-held" ]; then
+  printf '%s\n' attempt >> "$dir/reap-attempts"
+fi
+exec "$real_mktemp" "\$@"
+SH
+      chmod +x "$dir/fakebin/mktemp"
+    fi
   fi
   PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
     FM_WATCH_PREDECESSOR_ARM_PID="$$" FM_LOCK_STALE_AFTER=2 FM_WATCHER_CLEANUP_LOCK_BOUND=1 \
-    FM_TEST_WATCHER_PRE_IDENTITY_DELAY="$startup_delay" \
+    FM_TEST_WATCHER_PRE_IDENTITY_DELAY="$startup_delay" FM_LOCK_OWNER_SCOPE=adapter-arm \
     FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" "$WATCH_ARM" > "$dir/arm.out" &
   owner=$!
   if [ "$contention" = before-snapshot ]; then
@@ -1470,6 +1483,8 @@ SH
   fi
   if [ "$contention" = retained ]; then
     [ "$(cat "$state/.watch.lock/pid")" = "$watcher" ] || fail "the retained singleton was lost"
+    [ "$(wc -l < "$dir/reap-attempts")" -eq 1 ] \
+      || fail "expected one post-stop attempt to acquire the held queue lock"
   else
     [ ! -L "$state/.watch.lock" ] && [ ! -e "$state/.watch.lock" ] \
       || fail "the unready watcher did not clean up its singleton"

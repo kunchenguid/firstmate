@@ -924,12 +924,12 @@ while :; do
       fi
       cycle_mark_predecessor_successor "started:$child"
       [ "$TAKEN_OVER" -eq 0 ] || cycle_mark_predecessor_successor "started:$child" "$ARM_PID"
+      child_confirmed=1
       if [ -n "$handling_generation" ]; then
         echo "watcher: started pid=$child (beacon fresh) recovery-generation=$handling_generation"
       else
         echo "watcher: started pid=$child (beacon fresh)"
       fi
-      child_confirmed=1
       wait "$child"
       rc=$?
       owned_child_finished "$rc"
