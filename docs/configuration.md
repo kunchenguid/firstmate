@@ -8,7 +8,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | What you want to configure | Start here |
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
-| Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
+| Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend), [harness support](#harness-support), and the [Rex durable lease](#rex-durable-lease-configrex-durable-lease) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
@@ -939,6 +939,17 @@ Shells and history tools that honor ignorespace, such as zsh `HIST_IGNORE_SPACE`
 With the file absent, spawn sends the lines unchanged.
 Spawn reads the flag at each launch, so creating or removing it needs no restart.
 The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Rex durable lease (config/rex-durable-lease)
+
+The optional local, gitignored `config/rex-durable-lease` presence flag opts this home into a durable treehouse lease for Rex task copies.
+Create it with `touch "$FM_HOME/config/rex-durable-lease"`; remove it to restore the default.
+It is off by default: without the flag, a Rex spawn types the interactive `treehouse get` into the block, which holds the slot only while its subshell lives.
+With the flag present, a fresh Rex spawn runs `treehouse get --lease` outside the block and moves the block's top-level shell into the copy, as a Herdr spawn does.
+A Rex Server stop then cannot free the slot of a worker that is waiting for its relaunch.
+Cleanup returns the lease as it does for Herdr, and an aborted spawn keeps a lease it cannot prove unused and names the command that releases it.
+Herdr always leases its slot, and the other backends are unaffected.
+The flag is a home-local preference and is not inherited by secondmate homes; [`docs/rex-backend.md`](rex-backend.md#task-copy-lease) owns the behavior and [`bin/fm-spawn.sh`](../bin/fm-spawn.sh) owns the mechanics.
 
 ## PR health monitor (config/pr-health-monitor)
 
