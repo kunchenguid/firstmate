@@ -1269,7 +1269,7 @@ github_rollup_with_producers() {  # <pr-view-json> <head>
   ' >/dev/null 2>&1 || return 1
   # The dollar-prefixed identifiers are GraphQL variables, not shell variables.
   # shellcheck disable=SC2016
-  raw=$(gh api graphql -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
+  raw=$(gh api graphql --paginate --slurp -f query='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
     -F "owner=$PR_OWNER" -F "repo=$PR_REPO" -F "number=$PR_NUMBER" 2>/dev/null) || return 1
   # Keep the original verdict if the extra read is incomplete or disagrees
   # with the first observation. In particular, never replace a disappearing red.
@@ -1279,12 +1279,15 @@ github_rollup_with_producers() {  # <pr-view-json> <head>
           [.__typename,.name,.status,.conclusion,.startedAt,.completedAt,.detailsUrl]
         else [.__typename,.context,.state,.createdAt] end) | sort;
     input as $original | input
-    | select(.errors == null) | .data.repository.pullRequest
-    | select(.headRefOid == $head) | .commits.nodes[0].commit
-    | select(.oid == $head) | .statusCheckRollup.contexts
-    | select(.pageInfo.hasNextPage == false and (.nodes | type) == "array")
-    | select((.nodes | verdict_fields) == ($original.statusCheckRollup | verdict_fields))
-    | $original + {statusCheckRollup: .nodes}
+    | select(type == "array" and length > 0)
+    | select(all(.[]; .errors == null and .data.repository.pullRequest.headRefOid == $head))
+    | map(.data.repository.pullRequest.commits.nodes[0].commit)
+    | select(all(.[]; .oid == $head))
+    | map(.statusCheckRollup.contexts)
+    | select(.[-1].pageInfo.hasNextPage == false and all(.[]; (.nodes | type) == "array"))
+    | [.[].nodes[]] as $checks
+    | select(($checks | verdict_fields) == ($original.statusCheckRollup | verdict_fields))
+    | $original + {statusCheckRollup: $checks}
   ' 2>/dev/null
 }
 

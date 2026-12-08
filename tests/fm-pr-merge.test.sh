@@ -283,7 +283,7 @@ case "${1:-} ${2:-}" in
       *statusCheckRollup*)
         file="$(dirname "$FM_TEST_GH_VIEW_JSON")/github-producer-rollup.json"
         [ -f "$file" ] || exit 1
-        cat "$file"
+        jq -s . "$file"
         exit 0
         ;;
     esac
@@ -4163,7 +4163,7 @@ test_github_draft_or_unreadable_draft_state_refuses() {
 test_same_named_checks_keep_independent_failures() {
   local case_dir head rc variant
   head=cccccccccccccccccccccccccccccccccccccccc
-  for variant in cross-app cross-workflow unknown-app unknown-workflow stale-head changed-rollup truncated cancelled-rerun app-only-rerun; do
+  for variant in cross-app cross-workflow unknown-app unknown-workflow stale-head changed-rollup truncated cancelled-rerun app-only-rerun paginated-rerun; do
     case_dir=$(make_case "github-$variant")
     add_gh_mocks "$case_dir" "$head"
     write_github_rollup_json "$case_dir" "$head" \
@@ -4182,12 +4182,17 @@ test_same_named_checks_keep_independent_failures() {
       | {data:{repository:{pullRequest:{headRefOid:.headRefOid, commits:{nodes:[{commit:{
         oid:(if $variant == "stale-head" then "other" else .headRefOid end),
         statusCheckRollup:{contexts:{pageInfo:{hasNextPage:($variant == "truncated")}, nodes:.statusCheckRollup}}
-      }}]}}}}}' "$case_dir/github-view.json" > "$case_dir/github-producer-rollup.json"
+      }}]}}}}}
+      | if $variant == "paginated-rerun" then
+          . as $page | range(2) as $i | $page
+          | .data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts
+              |= (.nodes = [.nodes[$i]] | .pageInfo.hasNextPage = ($i == 0))
+        else . end' "$case_dir/github-view.json" > "$case_dir/github-producer-rollup.json"
     rc=0
     run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
       > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
     case "$variant" in
-      cancelled-rerun|app-only-rerun)
+      cancelled-rerun|app-only-rerun|paginated-rerun)
         expect_code 0 "$rc" "github-$variant: a newer success must clear a cancelled run of the same producer"
         assert_logged_gh_merge "$case_dir" 90 example/repo --squash
         ;;
