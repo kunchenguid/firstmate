@@ -4175,11 +4175,6 @@ test_same_named_checks_keep_independent_failures() {
   for variant in cross-app cross-workflow unknown-app unknown-workflow stale-head switched-head truncated cancelled-rerun late-cancel app-only-rerun paginated-rerun; do
     case_dir=$(make_case "github-$variant")
     add_gh_mocks "$case_dir" "$head"
-    write_github_rollup_json "$case_dir" "$head" \
-      '{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"CANCELLED","startedAt":"2026-01-01T00:00:01Z","completedAt":"0001-01-01T00:00:00Z","detailsUrl":""}' \
-      '{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:00:09Z","completedAt":"2026-01-01T00:00:09Z","detailsUrl":""}' \
-      '{"__typename":"StatusContext","context":"legacy-ci","state":"SUCCESS","startedAt":"2026-01-01T00:00:04Z","targetUrl":""}'
-    mv "$case_dir/github-view.json" "$case_dir/github-cli-preflight.json"
     jq -n --arg head "$head" --arg variant "$variant" '
       [{__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"CANCELLED", startedAt:"2026-01-01T00:00:01Z", completedAt:null},
        {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"SUCCESS", startedAt:"2026-01-01T00:00:09Z", completedAt:"2026-01-01T00:00:09Z"},

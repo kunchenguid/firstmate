@@ -160,25 +160,17 @@ case "${1:-} ${2:-}" in
     ;;
   "pr view")
     case " $* " in
-      *statusCheckRollup*)
-        case " $* " in
-          *" --jq "*)
-            # The static PR poll's combined read: it applies its own filter
-            # with the real jq, so the fixture's state and rollup are what a
-            # case controls and the filter's verdict is what the poll sees.
-            [ "${FM_TEST_GH_FAIL:-0}" = 0 ] || exit 1
-            [ -z "${FM_TEST_GH_STATE_STARTED:-}" ] || : > "$FM_TEST_GH_STATE_STARTED"
-            [ "${FM_TEST_GH_SLEEP:-0}" = 0 ] || sleep "$FM_TEST_GH_SLEEP"
-            [ -n "${FM_TEST_JQ:-}" ] || exit 1
-            rollup=${FM_TEST_GH_ROLLUP:-'[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]'}
-            printf '%s' "{\"state\":\"${FM_TEST_GH_POLL_STATE:-${FM_TEST_GH_STATE:-OPEN}}\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"statusCheckRollup\":$rollup}" \
-              | "$FM_TEST_JQ" -r "${@: -1}"
-            ;;
-          *)
-            rollup=${FM_TEST_GH_ROLLUP:-'[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]'}
-            printf '%s\n' "{\"state\":\"${FM_TEST_GH_POLL_STATE:-${FM_TEST_GH_STATE:-OPEN}}\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"reviewDecision\":\"APPROVED\",\"statusCheckRollup\":$rollup}"
-            ;;
-        esac
+      *statusCheckRollup*" --jq "*)
+        # The static PR poll's combined read: it applies its own filter
+        # with the real jq, so the fixture's state and rollup are what a
+        # case controls and the filter's verdict is what the poll sees.
+        [ "${FM_TEST_GH_FAIL:-0}" = 0 ] || exit 1
+        [ -z "${FM_TEST_GH_STATE_STARTED:-}" ] || : > "$FM_TEST_GH_STATE_STARTED"
+        [ "${FM_TEST_GH_SLEEP:-0}" = 0 ] || sleep "$FM_TEST_GH_SLEEP"
+        [ -n "${FM_TEST_JQ:-}" ] || exit 1
+        rollup=${FM_TEST_GH_ROLLUP:-'[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]'}
+        printf '%s' "{\"state\":\"${FM_TEST_GH_POLL_STATE:-${FM_TEST_GH_STATE:-OPEN}}\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"statusCheckRollup\":$rollup}" \
+          | "$FM_TEST_JQ" -r "${@: -1}"
         exit 0
         ;;
       *" --json isDraft "*)
