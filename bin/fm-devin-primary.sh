@@ -29,8 +29,8 @@
 #                 so it gets the plain start, which never replaces a live
 #                 daemon. When no live daemon holds the home, that plain start
 #                 would launch one aimed at the calling terminal, so a
-#                 non-owner ensure refuses (exit 4, nothing launched) unless
-#                 the caller names the primary pane in FM_SUPERVISOR_TARGET.
+#                 non-owner ensure refuses (exit 4, nothing launched) and
+#                 points to running ensure from the Devin primary pane.
 #                 While the away return's catch-up gate
 #                 (state/.afk-return-catchup) is pending, fm-afk-launch refuses
 #                 every entry, so ensure exits 3 with a line naming
@@ -153,11 +153,11 @@ cmd_ensure() {
   . "$SCRIPT_DIR/fm-session-lock-lib.sh"
   if fm_session_lock_owned_by_self "$STATE" 2>/dev/null; then
     replace=(--replace-mismatched)
-  elif [ -z "${FM_SUPERVISOR_TARGET:-}" ] && ! fm_afk_daemon_owns_supervision "$STATE"; then
+  elif ! fm_afk_daemon_owns_supervision "$STATE"; then
     # With no live daemon to keep, a plain start from here would launch one
     # that supervises this terminal while the Devin primary keeps missing
-    # wakes; only an explicit target can aim a non-owner restart correctly.
-    echo "fm-devin-primary: refusing to start the quiet daemon from a session that does not own the firstmate session lock: it would supervise this terminal, not the Devin primary. Run bin/fm-devin-primary.sh ensure from the Devin primary pane (the lock owner), or set FM_SUPERVISOR_TARGET=<primary pane>." >&2
+    # wakes.
+    echo "fm-devin-primary: refusing to start the quiet daemon from a session that does not own the firstmate session lock: it would supervise this terminal, not the Devin primary. Run bin/fm-devin-primary.sh ensure from the Devin primary pane (the lock owner)." >&2
     return 4
   fi
   if [ -e "$STATE/.afk" ] && [ -f "$STATE/.afk-contract" ]; then
