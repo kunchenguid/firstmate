@@ -426,6 +426,42 @@ write_poll_meta() {
     "pr=$url"
 }
 
+# A lane's resolved PR-text posture is latched by appending pr_text= to the end
+# of its own record, after the pr=/pr_head= identity block it already carries,
+# so the shared identity parser must still read that record. The same append of
+# a key the allowlist does not name must still invalidate the identity.
+test_latched_pr_text_after_the_identity_block() {
+  local dir url head meta
+  url=https://github.com/o/r/pull/1
+  head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  dir=$(make_case identity-latched-pr-text)
+  meta="$dir/home/state/task-a.meta"
+  fm_write_meta "$meta" \
+    "window=fm-task-a" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "pr=$url" \
+    "pr_head=$head"
+  fm_pr_metadata_identity_parse "$meta" && [ "$FM_PR_META_URL" = "$url" ] \
+    || fail "the registered identity fixture did not parse before the latch"
+  seed_canonical_poll "$dir" task-a "$url"
+  fm_pr_poll_snapshot_capture "$dir/home/state" task-a "$POLL" \
+    || fail "the fixture poll did not validate the registered identity"
+  printf 'pr_text=auto\n' >> "$meta"
+  fm_pr_metadata_identity_parse "$meta" && [ "$FM_PR_META_URL" = "$url" ] \
+    || fail "a latched pr_text= line invalidated the record's PR identity: $(cat "$meta")"
+  fm_pr_poll_snapshot_matches "$dir/home/state" task-a "$POLL" \
+    || fail "a latched pr_text= line disarmed the merge poll of a registered lane"
+  printf 'pr_text=manual\n' >> "$meta"
+  fm_pr_metadata_identity_parse "$meta" && [ "$FM_PR_META_URL" = "$url" ] \
+    || fail "a re-latched pr_text= line invalidated the record's PR identity"
+  [ "$(fm_pr_text_binding "$meta")" = manual ] \
+    || fail "the latched manual posture was not reported by the shared reader"
+  printf 'injected=value\n' >> "$meta"
+  ! fm_pr_metadata_identity_parse "$meta" \
+    || fail "the identity accepted a trailing key the allowlist does not name"
+  pass "a latched pr_text= after the identity block keeps the PR identity, and other trailing keys still break it"
+}
 
 run_check_entry() {
   local dir=$1
@@ -5828,6 +5864,7 @@ SH
 }
 
 test_parser_matrix
+test_latched_pr_text_after_the_identity_block
 test_github_enterprise_config_resolution
 test_github_enterprise_hosts
 test_gitlab_merge_watch

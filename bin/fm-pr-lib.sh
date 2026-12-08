@@ -568,8 +568,9 @@ fm_pr_metadata_identity_parse() {
           fm_pr_head_valid "$value" || post_pr_invalid=1
         fi
         ;;
-      control_relaunch_tx=*|claude_session_id=*|x_request=*|x_request_ts=*|x_followups=*|x_platform=*|x_reply_max_chars=*)
-        # Lifecycle and relay fields may be appended after the PR identity.
+      control_relaunch_tx=*|claude_session_id=*|x_request=*|x_request_ts=*|x_followups=*|x_platform=*|x_reply_max_chars=*|pr_text=*)
+        # Lifecycle, relay, and recorded PR-text fields may be appended after the
+        # PR identity; a legacy lane's resolved posture is latched this way.
         ;;
       *)
         [ "$seen_pr" -eq 0 ] || post_pr_invalid=1
