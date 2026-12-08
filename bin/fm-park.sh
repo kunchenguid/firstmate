@@ -422,7 +422,7 @@ github_required_unreported() {  # <base> <head> <rollup-json>
 # required checks not yet reported on the head (null when unreadable), which
 # only the gate reads.
 snapshot() {  # <pr-url> [--required]
-  local url=$1 raw mr discussions enc secs snap missing complete rollup red checks head base
+  local url=$1 raw mr discussions enc secs snap missing complete rollup red checks head base check_pr
   fm_pr_url_parse "$url" || return 1
   case "$FM_PR_PROVIDER" in
     github)
@@ -447,8 +447,9 @@ snapshot() {  # <pr-url> [--required]
       [ -n "$checks" ] || return 1
       if printf '%s' "$checks" | jq -e '.contexts.pageInfo.hasNextPage == true' >/dev/null; then
         secs=$(step_secs "$READ_SECS") || return 1
-        checks=$(fm_run_timed "$secs" bash -c '. "$1/fm-pr-lib.sh"; shift; github_read_check_rollup "$@"' \
+        check_pr=$(fm_run_timed "$secs" bash -c '. "$1/fm-pr-lib.sh"; shift; github_read_pr_checks "$@"' \
           _ "$SCRIPT_DIR" "$FM_PR_OWNER" "$FM_PR_REPO" "$FM_PR_NUMBER" "$head") || return 1
+        checks=$(printf '%s' "$check_pr" | jq -c '.statusCheckRollup') || return 1
       elif ! printf '%s' "$checks" | jq -e '. == null or (.contexts.pageInfo.hasNextPage == false and (.contexts.nodes | type) == "array")' >/dev/null; then
         return 1
       fi

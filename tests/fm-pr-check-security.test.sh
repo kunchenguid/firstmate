@@ -143,11 +143,19 @@ printf 'host=%s\n' "${GH_HOST:-}" >> "$FM_TEST_GH_LOG"
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
 case "${1:-} ${2:-}" in
   "api graphql")
-    printf '%s\n' \
-      "state=${FM_TEST_GH_GRAPHQL_STATE:-MERGED}" \
-      "merged=${FM_TEST_GH_GRAPHQL_MERGED:-true}" \
-      "queued=${FM_TEST_GH_GRAPHQL_QUEUED:-false}" \
-      'base=main'
+    case "$*" in
+      *statusCheckRollup*)
+        head=${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}
+        printf '{"data":{"repository":{"pullRequest":{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"%s","baseRefName":"main","commits":{"nodes":[{"commit":{"oid":"%s","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}}}}]}}}}}\n' "$head" "$head"
+        ;;
+      *)
+        printf '%s\n' \
+          "state=${FM_TEST_GH_GRAPHQL_STATE:-MERGED}" \
+          "merged=${FM_TEST_GH_GRAPHQL_MERGED:-true}" \
+          "queued=${FM_TEST_GH_GRAPHQL_QUEUED:-false}" \
+          'base=main'
+        ;;
+    esac
     exit 0
     ;;
   "pr view")
@@ -167,7 +175,8 @@ case "${1:-} ${2:-}" in
               | "$FM_TEST_JQ" -r "${@: -1}"
             ;;
           *)
-            printf '%s\n' "{\"state\":\"OPEN\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]}"
+            rollup=${FM_TEST_GH_ROLLUP:-'[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]'}
+            printf '%s\n' "{\"state\":\"${FM_TEST_GH_POLL_STATE:-${FM_TEST_GH_STATE:-OPEN}}\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"reviewDecision\":\"APPROVED\",\"statusCheckRollup\":$rollup}"
             ;;
         esac
         exit 0

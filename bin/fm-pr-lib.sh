@@ -1257,24 +1257,29 @@ github_checks_not_green() {
 }
 
 GITHUB_CHECK_ROLLUP_FIELDS='__typename ... on CheckRun{name status conclusion startedAt completedAt checkSuite{app{databaseId slug} workflowRun{workflow{databaseId}}}} ... on StatusContext{context state createdAt}'
-github_read_check_rollup() {  # <owner> <repo> <number> <head>
+github_read_pr_checks() {  # <owner> <repo> <number> [expected-head]
   local raw
   # shellcheck disable=SC2016
-  raw=$(gh api graphql --paginate --slurp -f query='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
+  raw=$(gh api graphql --paginate -f query='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){state isDraft mergeable mergeStateStatus headRefOid baseRefName commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
     -F "owner=$1" -F "repo=$2" -F "number=$3" 2>/dev/null) || return 1
-  printf '%s' "$raw" | jq -ce --arg head "$4" '
-    select(type == "array" and length > 0)
-    | select(all(.[]; .errors == null and .data.repository.pullRequest.headRefOid == $head))
-    | map(.data.repository.pullRequest.commits.nodes[0].commit)
+  printf '%s' "$raw" | jq -sce --arg expected "${4-}" '
+    select(length > 0 and all(.[]; .errors == null))
+    | map(.data.repository.pullRequest)
+    | .[0] as $pr
+    | $pr.headRefOid as $head
+    | select(($head | type) == "string" and ($expected == "" or $head == $expected))
+    | select(all(.[]; .headRefOid == $head))
+    | map(.commits.nodes[0].commit)
     | select(all(.[]; .oid == $head and has("statusCheckRollup")))
     | map(.statusCheckRollup)
-    | if . == [null] then {state:null, contexts:{nodes:[]}}
-      else
-        select(all(.[]; (.contexts.nodes | type) == "array")
-          and all(.[0:-1][]; .contexts.pageInfo.hasNextPage == true)
-          and .[-1].contexts.pageInfo.hasNextPage == false)
-        | {state:.[0].state, contexts:{nodes:[.[].contexts.nodes[]]}}
-      end
+    | (if . == [null] then {state:null, contexts:{nodes:[]}}
+       else
+         select(all(.[]; (.contexts.nodes | type) == "array")
+           and all(.[0:-1][]; .contexts.pageInfo.hasNextPage == true)
+           and .[-1].contexts.pageInfo.hasNextPage == false)
+         | {state:.[0].state, contexts:{nodes:[.[].contexts.nodes[]]}}
+       end) as $checks
+    | $pr | del(.commits) | .statusCheckRollup = $checks
   ' 2>/dev/null
 }
 

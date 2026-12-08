@@ -1072,8 +1072,7 @@ github_verify_mergeable() {
   FM_PR_GITHUB_UNREPORTED=false
   FM_PR_GITHUB_LIVE_HEAD=
 
-  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName 2>/dev/null) \
-    || [ -z "$json" ]; then
+  if ! json=$(github_read_pr_checks "$PR_OWNER" "$PR_REPO" "$PR_NUMBER"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
@@ -1116,11 +1115,7 @@ FIELDS
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
-  if ! rollup=$(github_read_check_rollup "$PR_OWNER" "$PR_REPO" "$PR_NUMBER" "$live_head") \
-    || ! rollup=$(printf '%s' "$rollup" | jq -ce '{statusCheckRollup: .contexts.nodes}'); then
-    echo "error: could not read the GitHub pull request checks at head $live_head before merging" >&2
-    return 1
-  fi
+  rollup=$(printf '%s' "$json" | jq -c '{statusCheckRollup: .statusCheckRollup.contexts.nodes}') || return 1
   if ! red=$(github_checks_not_green "$rollup"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1

@@ -181,44 +181,9 @@ case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
       *headRefOid,baseRefName*)
-        view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
-        preflight_view="$view_dir/github-preflight-view.json"
-        view_json=$FM_TEST_GH_VIEW_JSON
-        if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
-          view_json=$FM_TEST_GH_UPDATE_VIEW
-        fi
-        if [ -n "${FM_TEST_GH_MERGEABLE_SEQUENCE:-}" ]; then
-          call_n=$(( $(cat "$FM_TEST_GH_MERGEABLE_CALLS" 2>/dev/null || echo 0) + 1 ))
-          printf '%s\n' "$call_n" > "$FM_TEST_GH_MERGEABLE_CALLS"
-          call_m=$(sed -n "${call_n}p" "$FM_TEST_GH_MERGEABLE_SEQUENCE")
-          [ -n "$call_m" ] || call_m=$(tail -n1 "$FM_TEST_GH_MERGEABLE_SEQUENCE")
-          # An optional second word overrides the first check's conclusion.
-          read -r call_m call_c <<< "$call_m"
-          call_h=
-          if [ -f "$view_dir/github-head-by-call" ]; then
-            call_h=$(sed -n "${call_n}p" "$view_dir/github-head-by-call")
-          fi
-          jq -c --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" \
-            '.mergeable = $m | if $h != "" then .headRefOid = $h else . end | if $c != "" then .statusCheckRollup[0].conclusion = $c else . end' \
-            "$view_json" > "$preflight_view" || exit 1
-        else
-          cp "$view_json" "$preflight_view" || exit 1
-        fi
-        case "$*" in
-          *statusCheckRollup*) cat "$preflight_view" ;;
-          *) jq -c 'if type == "object" then del(.statusCheckRollup) else . end' "$preflight_view" ;;
-        esac
-        if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ] \
-          && [ -f "${FM_TEST_GH_UPDATE_FINAL_VIEW:-}" ]; then
-          cp "$FM_TEST_GH_UPDATE_FINAL_VIEW" "$FM_TEST_GH_UPDATE_VIEW"
-        fi
-        if [ -f "${FM_TEST_AWAY_RECORD_AFTER_VIEW:-}" ]; then
-          if [ -s "${FM_TEST_AWAY_RECORD_AFTER_VIEW}" ]; then
-            cp "$FM_TEST_AWAY_RECORD_AFTER_VIEW" "$FM_STATE_OVERRIDE/.afk-contract"
-          else
-            rm -f "$FM_STATE_OVERRIDE/.afk-contract"
-          fi
-        fi
+        file="$(dirname "$FM_TEST_GH_VIEW_JSON")/github-cli-preflight.json"
+        [ -f "$file" ] || exit 1
+        cat "$file"
         exit 0
         ;;
       *headRefOid*)
@@ -281,14 +246,47 @@ case "${1:-} ${2:-}" in
   "api graphql")
     case "$*" in
       *statusCheckRollup*)
+        case " $* " in *' --slurp '*) exit 1 ;; esac
         view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
         file="$view_dir/github-producer-rollup.json"
+        view_json=$FM_TEST_GH_VIEW_JSON
+        if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
+          view_json=$FM_TEST_GH_UPDATE_VIEW
+        fi
+        call_m= call_c= call_h=
+        if [ -n "${FM_TEST_GH_MERGEABLE_SEQUENCE:-}" ]; then
+          call_n=$(( $(cat "$FM_TEST_GH_MERGEABLE_CALLS" 2>/dev/null || echo 0) + 1 ))
+          printf '%s\n' "$call_n" > "$FM_TEST_GH_MERGEABLE_CALLS"
+          call_m=$(sed -n "${call_n}p" "$FM_TEST_GH_MERGEABLE_SEQUENCE")
+          [ -n "$call_m" ] || call_m=$(tail -n1 "$FM_TEST_GH_MERGEABLE_SEQUENCE")
+          # An optional second word overrides the first check's conclusion.
+          read -r call_m call_c <<< "$call_m"
+          if [ -f "$view_dir/github-head-by-call" ]; then
+            call_h=$(sed -n "${call_n}p" "$view_dir/github-head-by-call")
+          fi
+        fi
         if [ -f "$file" ]; then
-          jq -s . "$file" || exit 1
+          cat "$file" || exit 1
         else
-          jq -c '[{data:{repository:{pullRequest:{headRefOid, commits:{nodes:[{commit:{
-            oid:.headRefOid, statusCheckRollup:{state:"PENDING", contexts:{pageInfo:{hasNextPage:false}, nodes:.statusCheckRollup}}
-          }}]}}}}}]' "$view_dir/github-preflight-view.json" || exit 1
+          jq -ce --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" '
+            select(type == "object")
+            | if $m != "" then .mergeable = $m else . end
+            | if $h != "" then .headRefOid = $h else . end
+            | if $c != "" then .statusCheckRollup[0].conclusion = $c else . end
+            | . as $pr
+            | {data:{repository:{pullRequest:($pr | del(.statusCheckRollup) | .commits = {nodes:[{commit:{
+              oid:$pr.headRefOid, statusCheckRollup:{state:"PENDING", contexts:{pageInfo:{hasNextPage:false}, nodes:$pr.statusCheckRollup}}
+            }}]})}}}' "$view_json" || exit 1
+        fi
+        if [ "$view_json" = "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_FINAL_VIEW:-}" ]; then
+          cp "$FM_TEST_GH_UPDATE_FINAL_VIEW" "$FM_TEST_GH_UPDATE_VIEW"
+        fi
+        if [ -f "${FM_TEST_AWAY_RECORD_AFTER_VIEW:-}" ]; then
+          if [ -s "${FM_TEST_AWAY_RECORD_AFTER_VIEW}" ]; then
+            cp "$FM_TEST_AWAY_RECORD_AFTER_VIEW" "$FM_STATE_OVERRIDE/.afk-contract"
+          else
+            rm -f "$FM_STATE_OVERRIDE/.afk-contract"
+          fi
         fi
         if [ -f "$view_dir/github-head-after-view" ]; then
           cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
@@ -903,7 +901,7 @@ test_github_merged_outcome_is_verified() {
   expect_code 0 "$rc" "github-verified-merged: a merged PR should succeed"
   assert_grep 'verified: https://github.com/example/repo/pull/51 is merged' \
     "$case_dir/stdout" "github-verified-merged: success was not reported as verified"
-  assert_grep 'api graphql' "$case_dir/gh.log" \
+  assert_grep 'state merged isInMergeQueue baseRefName' "$case_dir/gh.log" \
     "github-verified-merged: the PR outcome was not read back after merging"
   pass "fm-pr-merge verifies a genuinely merged GitHub pull request"
 }
@@ -981,8 +979,8 @@ test_github_mergeable_unknown_retries_then_succeeds() {
   set -e
 
   expect_code 0 "$rc" "github-mergeable-unknown-then-mergeable: a merge should succeed once mergeable resolves"
-  [ "$(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")" -eq 2 ] \
-    || fail "github-mergeable-unknown-then-mergeable: expected exactly 2 mergeable reads, got $(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")"
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    || fail "github-mergeable-unknown-then-mergeable: expected exactly 2 mergeable reads"
   assert_logged_gh_merge "$case_dir" 83 example/repo --squash
   [ "$(grep -c '^pr merge ' "$case_dir/gh.log")" -eq 1 ] \
     || fail "github-mergeable-unknown-then-mergeable: the wrapper attempted more than one merge"
@@ -1013,8 +1011,8 @@ test_github_mergeable_unknown_exhausts_bound_and_reports_pending() {
   set -e
 
   expect_code 1 "$rc" "github-mergeable-unknown-exhausted: a mergeable read that never resolves must still fail"
-  [ "$(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")" -eq 5 ] \
-    || fail "github-mergeable-unknown-exhausted: expected exactly 5 bounded mergeable reads, got $(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")"
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 5 ] \
+    || fail "github-mergeable-unknown-exhausted: expected exactly 5 bounded mergeable reads"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-mergeable-unknown-exhausted: a merge was attempted while mergeable never resolved"
   assert_grep "mergeability for https://github.com/example/repo/pull/84 is still being computed by GitHub; retry shortly" \
@@ -1044,8 +1042,8 @@ test_github_mergeable_unknown_retry_rechecks_checks() {
   set -e
 
   expect_code 1 "$rc" "github-mergeable-unknown-check-turns-red: a check that turned red must refuse"
-  [ "$(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")" -eq 2 ] \
-    || fail "github-mergeable-unknown-check-turns-red: expected exactly 2 reads, got $(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")"
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    || fail "github-mergeable-unknown-check-turns-red: expected exactly 2 reads"
   assert_grep "check 'ci' is not green" "$case_dir/stderr" \
     "github-mergeable-unknown-check-turns-red: the re-check did not refuse the red check"
   assert_no_grep 'still being computed' "$case_dir/stderr" \
@@ -1076,7 +1074,7 @@ test_github_mergeable_conflicting_is_not_retried() {
   set -e
 
   expect_code 1 "$rc" "github-mergeable-conflicting: a genuine conflict must refuse"
-  [ "$(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")" -eq 1 ] \
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 1 ] \
     || fail "github-mergeable-conflicting: a genuine conflict was retried instead of refused immediately"
   assert_grep 'mergeable is "CONFLICTING", not MERGEABLE' "$case_dir/stderr" \
     "github-mergeable-conflicting: the conflict was not named"
@@ -2928,8 +2926,8 @@ test_expected_head_later_preflight_does_not_adopt_a_new_head() {
     "expected-head-gh-preflight: the later read was not compared with the supplied head"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "expected-head-gh-preflight: a later preflight adopted the new head and merged it"
-  [ "$(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")" -eq 2 ] \
-    || fail "expected-head-gh-preflight: expected exactly 2 live reads, got $(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")"
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    || fail "expected-head-gh-preflight: expected exactly 2 live reads"
   pass "fm-pr-merge does not replace --expected-head when a later preflight reads a new head"
 }
 
@@ -3549,7 +3547,7 @@ test_github_updated_head_other_refusals_stop_waiting() {
         assert_absent "$case_dir/state/.afk-contract.lock" "$visibility-$blocker-$waiting: away-authority lock remained held"
         [ "$(grep -c '/pulls/6190/update-branch' "$case_dir/gh.log")" -eq 1 ] \
           || fail "$visibility-$blocker-$waiting: the update request was repeated"
-        reads=$(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")
+        reads=$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")
         advice=false
         if grep -q 'checks are not ready\|once its checks pass' "$case_dir/stderr"; then advice=true; fi
         printf 'observation: visibility=%s blocker=%s waiting=%s preflight_reads=%s retry_advice=%s\n' \
@@ -3930,7 +3928,7 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
       "github-behind-failed-and-pending-$kind: refusal did not name the failure"
     assert_no_grep 'checks are not ready' "$case_dir/stderr" \
       "github-behind-failed-and-pending-$kind: refusal obscured failure with a timeout"
-    [ "$(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")" -eq 2 ] \
+    [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
       || fail "github-behind-failed-and-pending-$kind: retried after a known failure"
     assert_no_grep 'pr merge' "$case_dir/gh.log" \
       "github-behind-failed-and-pending-$kind: merged the failed head"
@@ -3966,6 +3964,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
   mv "$case_dir/view.tmp" "$case_dir/github-view.json"
   cp "$case_dir/github-view.json" "$case_dir/github-view-after-update.json"
+  jq 'del(.statusCheckRollup)' "$case_dir/github-view.json" > "$case_dir/github-cli-preflight.json"
   jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
     "$case_dir/github-view.json" > "$case_dir/github-view-after-update-final.json"
   printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
@@ -3973,7 +3972,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
     run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "github-behind-delayed-head: the old visible head should be awaited: $(cat "$case_dir/stderr")"
-  [ "$(grep -c '^pr view .*mergeStateStatus' "$case_dir/gh.log")" -eq 3 ] \
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 3 ] \
     || fail "github-behind-delayed-head: did not wait for the new head"
   assert_grep "--match-head-commit $new_head" "$case_dir/gh.log" \
     "github-behind-delayed-head: did not merge the verified new head"
@@ -4173,13 +4172,14 @@ test_github_draft_or_unreadable_draft_state_refuses() {
 test_same_named_checks_keep_independent_failures() {
   local case_dir head rc variant
   head=cccccccccccccccccccccccccccccccccccccccc
-  for variant in cross-app cross-workflow unknown-app unknown-workflow stale-head truncated cancelled-rerun late-cancel app-only-rerun paginated-rerun; do
+  for variant in cross-app cross-workflow unknown-app unknown-workflow stale-head switched-head truncated cancelled-rerun late-cancel app-only-rerun paginated-rerun; do
     case_dir=$(make_case "github-$variant")
     add_gh_mocks "$case_dir" "$head"
     write_github_rollup_json "$case_dir" "$head" \
       '{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"CANCELLED","startedAt":"2026-01-01T00:00:01Z","completedAt":"0001-01-01T00:00:00Z","detailsUrl":""}' \
       '{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-01-01T00:00:09Z","completedAt":"2026-01-01T00:00:09Z","detailsUrl":""}' \
       '{"__typename":"StatusContext","context":"legacy-ci","state":"SUCCESS","startedAt":"2026-01-01T00:00:04Z","targetUrl":""}'
+    mv "$case_dir/github-view.json" "$case_dir/github-cli-preflight.json"
     jq -n --arg head "$head" --arg variant "$variant" '
       [{__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"CANCELLED", startedAt:"2026-01-01T00:00:01Z", completedAt:null},
        {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"SUCCESS", startedAt:"2026-01-01T00:00:09Z", completedAt:"2026-01-01T00:00:09Z"},
@@ -4193,15 +4193,20 @@ test_same_named_checks_keep_independent_failures() {
           .[0:2] |= map(.checkSuite = {app:{databaseId:999, slug:"external-ci"}, workflowRun:null})
         elif $variant == "late-cancel" then .[0].completedAt = "2026-01-01T00:00:10Z"
         else . end
-      | {data:{repository:{pullRequest:{headRefOid:$head, commits:{nodes:[{commit:{
-        oid:(if $variant == "stale-head" then "other" else $head end),
-        statusCheckRollup:{state:"FAILURE", contexts:{pageInfo:{hasNextPage:($variant == "truncated")}, nodes:.}}
-      }}]}}}}}
-      | if $variant == "paginated-rerun" then
+      | {data:{repository:{pullRequest:{state:"OPEN", isDraft:false, mergeable:"MERGEABLE", mergeStateStatus:"CLEAN",
+        baseRefName:"main", headRefOid:$head, commits:{nodes:[{commit:{
+          oid:(if $variant == "stale-head" then "other" else $head end),
+          statusCheckRollup:{state:"FAILURE", contexts:{pageInfo:{hasNextPage:($variant == "truncated")}, nodes:.}}
+        }}]}}}}}
+      | if ($variant | IN("paginated-rerun", "switched-head")) then
           . as $page | range(2) as $i | $page
-          | .data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts
-              |= (.nodes = (if $i == 0 then .nodes[:1] else .nodes[1:] end)
-                | .pageInfo = {hasNextPage:($i == 0), endCursor:(if $i == 0 then "next" else null end)})
+          | .data.repository.pullRequest |= (
+              .commits.nodes[0].commit.statusCheckRollup.contexts
+                |= (.nodes = (if $i == 0 then .nodes[:1] else .nodes[1:] end)
+                  | .pageInfo = {hasNextPage:($i == 0), endCursor:(if $i == 0 then "next" else null end)})
+              | if $variant == "switched-head" and $i == 1 then
+                  .headRefOid = "dddddddddddddddddddddddddddddddddddddddd" | .commits.nodes[0].commit.oid = .headRefOid
+                else . end)
         else . end' > "$case_dir/github-producer-rollup.json"
     rc=0
     run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
@@ -4211,15 +4216,15 @@ test_same_named_checks_keep_independent_failures() {
         expect_code 0 "$rc" "github-$variant: a newer success must clear a cancelled run of the same producer"
         assert_logged_gh_merge "$case_dir" 90 example/repo --squash
         ;;
-      stale-head|truncated)
+      stale-head|switched-head|truncated)
         expect_code 1 "$rc" "github-$variant: merge must refuse without a complete rollup at the verified head"
-        assert_grep "could not read the GitHub pull request checks at head $head" "$case_dir/stderr" "expected an unreadable check rollup"
-        assert_no_grep '^pr merge ' "$case_dir/gh.log" "merge ran without a complete rollup at the verified head"
+        assert_grep "could not read the GitHub pull request state before merging" "$case_dir/stderr" "expected an unreadable check rollup"
+        assert_no_regex '^pr merge ' "$case_dir/gh.log" "merge ran without a complete rollup at the verified head"
         ;;
       *)
         expect_code 1 "$rc" "github-$variant: a newer success must not clear an independently reported failure"
         assert_grep "check 'ci' is not green" "$case_dir/stderr" "expected the failed check to be named"
-        assert_no_grep '^pr merge ' "$case_dir/gh.log" "merge ran despite the unrelated failure"
+        assert_no_regex '^pr merge ' "$case_dir/gh.log" "merge ran despite the unrelated failure"
         ;;
     esac
     pass "fm-pr-merge check supersession: $variant"
@@ -4256,9 +4261,10 @@ write_github_known_producer_rollup() {
   shift 2
   printf '%s\n' "$@" | jq -sc --arg head "$head" '
     map(. + {checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:42}}}})
-    | {data:{repository:{pullRequest:{headRefOid:$head, commits:{nodes:[{commit:{oid:$head,
-        statusCheckRollup:{state:"FAILURE", contexts:{pageInfo:{hasNextPage:false}, nodes:.}}
-      }}]}}}}}' > "$case_dir/github-producer-rollup.json"
+    | {data:{repository:{pullRequest:{state:"OPEN", isDraft:false, mergeable:"MERGEABLE", mergeStateStatus:"CLEAN",
+        baseRefName:"main", headRefOid:$head, commits:{nodes:[{commit:{oid:$head,
+          statusCheckRollup:{state:"FAILURE", contexts:{pageInfo:{hasNextPage:false}, nodes:.}}
+        }}]}}}}}' > "$case_dir/github-producer-rollup.json"
 }
 
 test_current_failed_check_run_still_refuses() {
@@ -4332,7 +4338,7 @@ test_unfinished_rerun_keeps_a_check_red() {
     case_dir=$(make_case "github-pending-rerun-$prior")
     mkdir -p "$case_dir/wt"
     add_gh_mocks "$case_dir" "$head"
-    write_github_rollup_json "$case_dir" "$head" \
+    write_github_known_producer_rollup "$case_dir" "$head" \
       "$(check_run ci COMPLETED "$prior" 2026-01-01T00:00:01Z)" \
       "$(check_run ci IN_PROGRESS - -)"
 
@@ -4358,7 +4364,7 @@ test_supersession_never_crosses_check_names() {
   case_dir=$(make_case github-cross-name)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
-  write_github_rollup_json "$case_dir" "$head" \
+  write_github_known_producer_rollup "$case_dir" "$head" \
     "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
     "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
 

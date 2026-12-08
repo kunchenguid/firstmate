@@ -314,7 +314,7 @@ test_github_gate_keeps_reported_checks_independent() {
   jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts |=
     (.nodes[0].conclusion = "SUCCESS" | .pageInfo.hasNextPage = true)' \
     "$w/gh.1.json" > "$w/truncated.json" && mv "$w/truncated.json" "$w/gh.1.json"
-  jq -s . "$w/gh.1.json" > "$w/check-pages.json"
+  cp "$w/gh.1.json" "$w/check-pages.json"
   rm -f "$w/gh.count"
   out=$(run_park "$w" gate lane 2>&1) || rc=$?
   [ "$rc" = 1 ] || fail "independent-truncated: gate accepted an incomplete check read: $out"
@@ -334,11 +334,11 @@ test_github_gate_reads_check_reruns_and_requirements_across_pages() {
   jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo =
     {hasNextPage:true, endCursor:"next-check"}' "$w/gh.1.json" > "$w/check-first.json"
   mv "$w/check-first.json" "$w/gh.1.json"
-  jq '[., (.data.repository.pullRequest |= {headRefOid, commits}
+  jq -c '., (.data.repository.pullRequest |= {headRefOid, commits}
     | .data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts |=
     (.nodes = [(.nodes[0] + {conclusion:"SUCCESS", startedAt:"2026-01-01T00:00:09Z", completedAt:"2026-01-01T00:00:09Z"}),
       {__typename:"StatusContext", context:"validate", state:"SUCCESS"}]
-      | .pageInfo = {hasNextPage:false, endCursor:null}))]' "$w/gh.1.json" > "$w/check-pages.json"
+      | .pageInfo = {hasNextPage:false, endCursor:null}))' "$w/gh.1.json" > "$w/check-pages.json"
   printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"contexts":["validate"]}}}' > "$w/gh.branch.json"
   expect_clean "$w" rerun-and-required-check-on-second-page
   pass "GitHub park reads check reruns and required-check reports beyond the first page"
