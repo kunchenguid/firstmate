@@ -6,6 +6,7 @@ cd -- '<case>/wt'
 export GOTMPDIR=/tmp/fm-sbx-same-a1/gotmp
 export COMPACT_ADVISER_DISABLE=1
 export FM_TASK_ID=sbx-same-a1
+export FM_HOME='<case>/home'
 window=firstmate:fm-sbx-same-a1
 endpoint_task_id=sbx-same-a1
 worktree=<case>/wt
