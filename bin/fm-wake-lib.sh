@@ -9,11 +9,14 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-${STATE:-$FM_HOME/state}}"
 FM_WAKE_QUEUE="${FM_WAKE_QUEUE:-$STATE/.wake-queue}"
 FM_WAKE_QUEUE_LOCK="${FM_WAKE_QUEUE_LOCK:-$STATE/.wake-queue.lock}"
-case "${FM_LOCK_STALE_AFTER:-}" in
-  ''|*[!0-9]*) FM_LOCK_STALE_AFTER=2 ;;
-  *) FM_LOCK_STALE_AFTER=$((10#$FM_LOCK_STALE_AFTER)) ;;
-esac
-[ "$FM_LOCK_STALE_AFTER" -ge 2 ] || FM_LOCK_STALE_AFTER=2
+fm_lock_normalize_stale_after() {
+  case "${FM_LOCK_STALE_AFTER:-}" in
+    ''|*[!0-9]*) FM_LOCK_STALE_AFTER=2 ;;
+    *) FM_LOCK_STALE_AFTER=$((10#$FM_LOCK_STALE_AFTER)) ;;
+  esac
+  [ "$FM_LOCK_STALE_AFTER" -ge 2 ] || FM_LOCK_STALE_AFTER=2
+}
+fm_lock_normalize_stale_after
 # shellcheck source=bin/fm-path-lib.sh
 . "$FM_WAKE_LIB_DIR/fm-path-lib.sh"
 # Resolved once at source time: fm_pid_identity and fm_path_mtime run inside 0.2s
