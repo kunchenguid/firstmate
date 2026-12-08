@@ -2044,12 +2044,14 @@ spawn_abort_cleanup() {
     fi
   fi
   # A kept terminal can restart in the slot even after every process exits.
-  # Return its lease only after closing the exact endpoint and proving the
-  # copy clean. A failed create with no address can still have made a terminal.
+  # Return its lease only if no launch was sent, the exact endpoint is closed,
+  # and the copy is clean. A worker may leave unpublished commits in a clean
+  # copy, and a failed create with no address can still have made a terminal.
   if [ "$HC_KEEP_LEASED" = 1 ] && [ "$status" -ne 0 ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     local hc_slot_status
     if [ -n "${T:-}" ] && fm_backend_hc_kill "$T" "" "$W" &&
+      [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
       hc_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
       [ -z "$hc_slot_status" ] &&
       (cd "$PROJ_ABS" && spawn_treehouse return --force "$WT") >/dev/null 2>&1; then
