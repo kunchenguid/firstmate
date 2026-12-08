@@ -743,6 +743,7 @@ fi
 # wake exit propagates out so the harness re-notifies firstmate.
 child=
 child_out=
+child_confirmed=0
 cleanup_child() {
   if [ -n "$child" ] && fm_pid_alive "$child"; then
     kill -TERM "$child" 2>/dev/null || true
@@ -791,14 +792,16 @@ WATCHER_CLEANUP_LOCK_BOUND=$(fm_watcher_cleanup_lock_bound)
 # shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
 handle_arm_signal() {
   local signal=$1 rc=$2 child_rc='' stopped=''
-  local shutdown_deadline=$((SECONDS + 9))
+  local shutdown_deadline=$((SECONDS + 9)) snapshot_deadline=$SECONDS
   trap - HUP TERM INT
   if [ -n "$child" ] && fm_pid_alive "$child"; then
     stopped=$child
+    if [ "$child_confirmed" -eq 1 ]; then
+      snapshot_deadline=$((shutdown_deadline - WATCHER_CLEANUP_LOCK_BOUND - FM_LOCK_STALE_AFTER - 2))
+    fi
     # Read before the stop so the reap below can tell an untouched marker from
     # one the stop published; a snapshot not taken in time simply reaps nothing.
-    fm_recovery_marker_handover_snapshot "$STATE/.watcher-down" \
-      "$((shutdown_deadline - WATCHER_CLEANUP_LOCK_BOUND - FM_LOCK_STALE_AFTER - 2))" || stopped=
+    fm_recovery_marker_handover_snapshot "$STATE/.watcher-down" "$snapshot_deadline" || stopped=
     term_child_at_safe_point
     child_rc=$?
   fi
@@ -925,6 +928,7 @@ while :; do
       else
         echo "watcher: started pid=$child (beacon fresh)"
       fi
+      child_confirmed=1
       wait "$child"
       rc=$?
       owned_child_finished "$rc"

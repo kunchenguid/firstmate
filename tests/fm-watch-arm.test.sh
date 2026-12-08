@@ -1402,6 +1402,34 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
   pass "watch-arm: --take-over of a watcher inside its herdr event wait confirms the stop and resurfaces nothing"
 }
 
+test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window() {
+  local dir state owner watcher status i
+  dir=$(make_case arm-adapter-retirement-window)
+  state="$dir/state"
+  mkdir "$state/.wake-queue.lock"
+  printf '%s\n' "$$" > "$state/.wake-queue.lock/pid"
+  PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_WATCH_PREDECESSOR_ARM_PID="$$" FM_LOCK_STALE_AFTER=2 FM_WATCHER_CLEANUP_LOCK_BOUND=2 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" "$WATCH_ARM" > "$dir/arm.out" &
+  owner=$!
+  for ((i=0; i<REARM_REPORT_POLLS; i++)); do
+    [ ! -s "$state/.watch.lock/pid-identity" ] || break
+    sleep 0.05
+  done
+  [ -s "$state/.watch.lock/pid-identity" ] || fail "fixture: unready watcher did not publish its identity"
+  watcher=$(cat "$state/.watch.lock/pid")
+  [ ! -e "$state/.last-watcher-beat" ] || fail "fixture: the watcher became ready while the queue lock was held"
+  kill -TERM "$owner"
+  status=0
+  wait_for_exit "$owner" 10 || status=$?
+  expect_code 143 "$status" "the unready arm must finish within the adapters' retirement window"
+  ! is_live_non_zombie "$watcher" || fail "the unready arm exited without joining its watcher"
+  [ ! -L "$state/.watch.lock" ] && [ ! -e "$state/.watch.lock" ] \
+    || fail "the unready watcher did not clean up its singleton"
+  [ "$(cat "$state/.wake-queue.lock/pid")" = "$$" ] || fail "the held queue lock was disturbed"
+  pass "watch-arm: an unready arm retires within the adapter window while the queue lock is held"
+}
+
 test_interrupted_arm_joins_watcher_within_host_retirement_window() {
   local dir state owner watcher holder status
   dir=$(make_case arm-retirement-window)
@@ -2227,6 +2255,7 @@ test_take_over_owns_a_fresh_cycle_and_keeps_queued_work_surfacing
 test_take_over_preserves_downtime_from_watcher_self_exit
 test_take_over_confirms_a_watcher_stopped_inside_its_event_wait
 test_interrupted_arm_joins_watcher_within_host_retirement_window
+test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window
 test_contended_stop_handover take-over forwarded
 test_contended_stop_handover take-over forwarded 1 stalled
 test_contended_stop_handover take-over forwarded 1 arm-interrupted

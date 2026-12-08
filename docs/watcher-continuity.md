@@ -265,8 +265,8 @@ After sending TERM, the taking arm waits briefly for that row.
 If the send fails, the watcher's exit row is missing, or the watcher exits another way, the fresh cycle handles recovery normally.
 If cleanup times out waiting for the marker lock, the taking arm can reap the dead singleton when those conditions hold and the acknowledged token is intact.
 An interrupted arm shares one deadline between its pre-stop snapshot and its post-stop reap, leaving time for shutdown within the supervision host's ten-second retirement window.
-The snapshot reserves time for the watcher's configured cleanup wait.
-If the reservation leaves no time to wait, the arm tries each snapshot lock once and skips the handover if either acquisition fails.
+For a confirmed watcher, the snapshot reserves time for the watcher's configured cleanup wait.
+Before readiness confirmation, or if the reservation leaves no time to wait, the arm tries each snapshot lock once and skips the handover if either acquisition fails.
 It reaps a retained singleton only when it successfully forwards TERM to the child after verifying that the child owns the lock, the child exits with TERM, the queue is unchanged, and the marker still reads the acknowledged token.
 An interrupted arm leaves published downtime for the next cycle's ordinary recovery check.
 
@@ -274,7 +274,8 @@ If a concurrent re-arm gets the marker lock first after cleanup times out, it ca
 If that downtime surfaces before handover can retire it, main may receive one empty wake, as it did before handover reaping.
 If an independent `--stop` sends TERM first and the watcher is still in EXIT cleanup, either handover path can successfully send a second TERM and observe the first signal's TERM exit.
 That exit can be attributed to the handover, which may then skip a downtime resurface that the independent stop would normally cause.
-Re-arming can still start a fresh watcher in either case.
+If the owner arm and watcher PIDs are both reused after a reboot, an old cycle-ledger row can confirm a new take-over and cause one downtime resurface to be skipped.
+Re-arming can still start a fresh watcher in each of these cases.
 
 ### What an acknowledgement retires
 
