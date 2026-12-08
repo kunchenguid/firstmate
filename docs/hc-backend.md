@@ -34,8 +34,12 @@ When Herdr Core restarts, it restores a fresh shell in that worktree with the sa
 The fresh shell does not resume the agent process or its conversation.
 With the default setting, the terminal finishes when Herdr Core restarts.
 
-If a failed spawn reports a retained lease, inspect the worktree.
-Close any kept terminal for the task before returning the lease.
+If a spawn fails after Firstmate sends the worker launch command, Firstmate keeps the lease even if it removes the task record.
+A clean worktree can still contain unpublished commits that returning the lease would discard.
+If the spawn fails before launch, Firstmate returns the lease only after it confirms the terminal is gone and the worktree is clean.
+If a failed spawn reports a retained lease, inspect the worktree for uncommitted changes and unpublished commits.
+Save any work you need and close any kept terminal for the task before returning the lease.
+The [failed-dispatch regression](../tests/fm-backlog-atomicity.test.sh) covers both cases.
 
 During teardown, Firstmate confirms the kept terminal is gone before stopping other worktree processes or returning the lease.
 If it cannot confirm that, teardown stops and retains the task record and lease, even with `--force`.
