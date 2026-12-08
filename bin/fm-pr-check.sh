@@ -709,8 +709,9 @@ fm_pr_check_ready_line_waits_for_green() {
 # reaches the parent whether or not the mate model appends anything
 # (bin/fm-parent-channel-lib.sh). A main home has no channel and this is a
 # silent no-op there. The poll is armed either way; a channel that cannot be
-# written is reported as actionable, and bin/fm-inactive-reconcile.sh still
-# delivers the child's own ready line on the next supervision poll.
+# written is reported as actionable, and this registration line is the only
+# readiness signal the parent gets: bin/fm-inactive-reconcile.sh relays the
+# child's own report instead, which is never a readiness claim.
 READY_LINE="done [key=child-pr-$ID]: child $ID PR ready: $URL"
 PR_MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 PR_YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)

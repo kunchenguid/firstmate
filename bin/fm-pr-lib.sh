@@ -351,11 +351,15 @@ fm_pr_url_parse() {
 # absent or unreadable, from the project registry. The resolved posture is then
 # latched by appending its pr_text= line to this supervisor-owned record, so
 # from then on nothing the lane can write - neither its own brief nor a later
-# registry edit - can move a live lane's exemption, in either direction. The
-# latch is skipped when neither source gives evidence, so a record whose brief
-# is absent or unreadable and whose project resolves to no posture stays guarded
-# rather than being pinned to one answer forever. Prints "manual" only for a
-# lane whose worker writes the pull request text itself, and nothing otherwise.
+# registry edit alone - can move a live lane's exemption, in either direction.
+# A relaunch is the one supported path that re-derives it, from the brief it is
+# handed, which bin/fm-spawn.sh refuses unless its pr= token matches the
+# registry, so that change is deliberate and visible rather than a lane's own
+# move. The latch is skipped when neither source gives evidence, so a record
+# whose brief is absent or unreadable and whose project resolves to no posture
+# stays guarded rather than being pinned to one answer forever. Prints "manual"
+# only for a lane whose worker writes the pull request text itself, and nothing
+# otherwise.
 # Deliberately not a pr= line on the record: that prefix is the PR identity
 # block this library parses.
 fm_pr_text_binding() {  # <meta>

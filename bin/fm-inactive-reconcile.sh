@@ -13,11 +13,16 @@
 # ledger ends in a whole `done:` or `failed:` line has stated its own outcome,
 # so that line is published on the parent channel at once through
 # bin/fm-parent-channel-lib.sh from this unstamped payload:
-#   <state> [key=child-outcome-<child>-<state>-<fp8>]: child <child> <state>: <note> [pr=<url>] [mode=<mode>] [yolo=<posture>] [report=data/<child>/report.md]
+#   <state> [key=child-outcome-<child>-<state>-<fp8>]: child <child> <state>: <note|relay sentence> [pr=<url>] [pr_head=<head>] [mode=<mode>] [yolo=<posture>] [report=data/<child>/report.md]
 # carrying the child's recorded PR, delivery mode, merge posture, and scout
 # report pointer, without consulting fm-crew-state.sh. A ship `done:` is
 # published only when bin/fm-dod-lib.sh accepts the named head, so an
-# unpushed copy is not reported upstream as ready. The cadence path uses
+# unpushed copy is not reported upstream as ready. A ship `done:` that carries a
+# pull request replaces the child's note with the fixed relay sentence `reported
+# a pull request; this relays the child's own report and is not a readiness
+# claim` and names `pr_head=` beside `pr=`, because this path reads the child's
+# record and not the live pull request body; readiness is decided at the child's
+# own registration (bin/fm-pr-check.sh), never here. The cadence path uses
 # fm-crew-state.sh, which applies the same gate: a no-mistakes
 # pre-validation `done: {summary}` still reads done (the pipeline handoff),
 # while a CI-ready or direct-PR/local-only done whose head lives only in the
@@ -538,7 +543,7 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # delivered, or nothing is owed, and 1 when it is owed but the parent channel
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
-  local id=$1 meta=$2 status last previous state note pr head mode yolo data incarnation fingerprint predecessor_head outcome_key line
+  local id=$1 meta=$2 status last previous state note pr pr_head mode yolo data incarnation fingerprint predecessor_head outcome_key line
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")

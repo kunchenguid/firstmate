@@ -1069,15 +1069,16 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # repository's own check can never accept there. That decision is one string
 # comparison over the two values a caller just read, so it needs no network and
 # no interpreter, and the comparison alone can never fail on a transient outage;
-# a caller that could not read the live head or body still refuses fail-closed
-# rather than treating the absence as agreement.
+# a caller that could not read the live head or body reports unverified and
+# never treats the absence as agreement.
 #
 # The invariant is GitHub-only: readiness registration and the GitHub merge
-# preflight both read the body, and a refused or unbound record refuses, never
-# reported green or merged. GitLab and Forgejo merge preflights are unchanged:
-# they do not read a body attestation and leave that authority to the forge's own
-# pipeline or combined-status check. Readiness registration stays GitHub-only,
-# because only GitHub has the required check this home is mirroring.
+# preflight both read the body, and a refused record refuses in every home while
+# an unverified one is refused only under the documented
+# config/pr-attestation-guard switch. GitLab and Forgejo merge preflights are
+# unchanged: they do not read a body attestation and leave that authority to the
+# forge's own pipeline or combined-status check. Readiness registration stays
+# GitHub-only, because only GitHub has the required check this home is mirroring.
 #
 # Print the head <body>'s attestation names, or nothing when it names none. A
 # body without the marker comment names no head, however many bare head_sha

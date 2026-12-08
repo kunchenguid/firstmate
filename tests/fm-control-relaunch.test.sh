@@ -399,6 +399,58 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
 
 # A lane relaunched after its PR was recorded keeps that PR as its record's
 # tail, so the armed merge poll still validates against it.
+# The brief a pr=manual project is re-scaffolded with: the Delivery contract
+# line is what the spawn validates a lane's PR-text binding from.
+write_manual_pr_brief() {  # <case-dir> <id>
+  local dir=$1 id=$2
+  cat > "$dir/home/data/$id/brief.md" <<EOF
+# Task
+## Captain's intent
+Exercise the relaunch's PR-text binding.
+
+## Firstmate spec
+Keep the task record consistent with the brief.
+
+Delivery contract: mode=no-mistakes pr=manual
+Ship branch: fm/$id
+EOF
+}
+
+# A latched pr_text= binding is what a live lane itself cannot move; a relaunch
+# is the one supported way it changes, and only by re-scaffolding the brief to
+# the project's current registry posture. The record follows that brief, and a
+# brief the registry contradicts publishes no new record, so the change is
+# deliberate and visible rather than silent.
+test_relaunch_re_derives_the_latched_pr_text_binding() {
+  local dir out rc
+  dir=$(new_case rederive-pr-text rl90)
+  add_ship_task "$dir" rl90 claude
+  write_manual_pr_brief "$dir" rl90
+  printf '%s\n' 'pr_text=auto' >> "$dir/home/state/rl90.meta"
+  mkdir -p "$dir/home/data"
+  printf '%s\n' '- proj [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$dir/home/data/projects.md"
+
+  out=$(run_control "$dir" rl90 relaunch --note "re-derive the PR-text binding"); rc=$?
+  expect_code 0 "$rc" "a relaunch whose brief matches the registry should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" rl90 pr_text)" = manual ] \
+    || fail "the relaunch did not re-derive the binding from the re-scaffolded brief, got '$(meta_field "$dir" rl90 pr_text)'"
+  [ "$(grep -c '^pr_text=' "$dir/home/state/rl90.meta")" = 1 ] \
+    || fail "the relaunch left more than one PR-text binding in the record"
+
+  # The registry goes back to pipeline-owned while the brief still claims
+  # pr=manual: the spawn refuses the disagreement and publishes no new record,
+  # so the latched manual binding stands.
+  printf '%s\n' '- proj [no-mistakes] - fixture (added 2026-01-01)' \
+    > "$dir/home/data/projects.md"
+  out=$(run_control "$dir" rl90 relaunch --note "mismatched brief"); rc=$?
+  expect_code 1 "$rc" "a relaunch on a brief the registry contradicts should refuse"$'\n'"$out"
+  assert_contains "$out" "PR-text mismatch" "the refusal did not name the PR-text drift"
+  [ "$(meta_field "$dir" rl90 pr_text)" = manual ] \
+    || fail "the refused relaunch changed the latched binding to '$(meta_field "$dir" rl90 pr_text)'"
+  pass "fm-control relaunch: a relaunch re-derives the latched PR-text binding from the re-scaffolded brief"
+}
+
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll() {
   local dir out rc url=https://github.com/example/repo/pull/7 check
   dir=$(new_case keeps-pr rl44)
@@ -3495,6 +3547,7 @@ test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
+test_relaunch_re_derives_the_latched_pr_text_binding
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree

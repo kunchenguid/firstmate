@@ -1897,7 +1897,7 @@ case "$PROVIDER" in
     refuse_github_queue_while_away || exit 2
     if [ "$FM_PR_GITHUB_BEHIND" = true ]; then
       if [ "$UPDATE_BRANCH" != true ]; then
-        echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging), and a pipeline-managed no-mistakes lane has no such exit: clear BEHIND instead by bringing the base into its branch in the worker copy and pushing that head through the pipeline, which re-stamps the body" >&2
+        echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging), and a pipeline-managed no-mistakes lane whose body attests its live head, or whose home set config/pr-attestation-guard, has no such exit: clear BEHIND instead by bringing the base into its branch in the worker copy and pushing that head through the pipeline, which re-stamps the body" >&2
         exit 1
       fi
       github_update_behind_branch || exit 1
