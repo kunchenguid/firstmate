@@ -415,7 +415,7 @@ SH
       # A done outcome that carries a pull request relays only what the record
       # states - the child reported a pull request, at the recorded head - so it
       # repeats no note; a failed outcome still carries the child's own line.
-      if [ "$terminal" = done ]; then
+      if [ "$terminal" = 'done' ]; then
         sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" \
           | grep -Fq "$terminal [key=$key]: child child done: reported a pull request" \
           || fail "$terminal with trailing prose arriving $timing state read was lost: $(cat "$MAIN/state/mate.status" 2>/dev/null)"
@@ -600,7 +600,7 @@ assert_child_report_head() { # <child> <state> <present|absent> <failure>
 # claim.
 assert_child_report() { # <child> <expected pr=... mode=... yolo=... tail> <failure>
   local line
-  line=$(child_report_line "$1" done)
+  line=$(child_report_line "$1" 'done')
   [ -n "$line" ] || fail "$3: no delivered line for $1: $(cat "$MAIN/state/mate.status")"
   # A delivered line that names a pull request must be the relay; a line with no
   # pull request keeps the child's own note and makes no such claim to check.
@@ -638,13 +638,13 @@ test_ledger_report_names_a_replacement_pr() {
     "the report kept the recorded PR instead of the GitLab replacement"
   assert_child_report unrecorded "pr=https://gitlab.example/group/sub/project/-/merge_requests/9 mode=no-mistakes yolo=off" \
     "the report dropped an unrecorded GitLab ready PR"
-  assert_child_report_head kept done present \
+  assert_child_report_head kept 'done' present \
     "a report that keeps the recorded PR lost the head recorded for it"
-  assert_child_report_head replaced done absent \
+  assert_child_report_head replaced 'done' absent \
     "a report that relays a replacement PR named the replaced PR's head"
-  assert_child_report_head gitlab done absent \
+  assert_child_report_head gitlab 'done' absent \
     "a report that relays a GitLab replacement named the recorded PR's head"
-  assert_child_report_head unrecorded done absent \
+  assert_child_report_head unrecorded 'done' absent \
     "a report for a record with no pr= named the head recorded beside its stripped pr="
   pass "with the scan opt-in, a child report names a replacement or forge PR and keeps a recorded PR the log never named"
 }
@@ -664,13 +664,13 @@ test_ledger_report_without_scan_opt_in_keeps_recorded_pr() {
     "a GitLab ready line replaced the recorded PR without the opt-in"
   assert_child_report unrecorded "mode=no-mistakes yolo=off" \
     "a GitLab ready line carried a PR without the opt-in"
-  assert_child_report_head replaced done present \
+  assert_child_report_head replaced 'done' present \
     "a report that keeps the recorded PR lost the head recorded for it"
-  assert_child_report_head kept done present \
+  assert_child_report_head kept 'done' present \
     "a report that keeps the recorded PR lost the head recorded for it"
-  assert_child_report_head gitlab done present \
+  assert_child_report_head gitlab 'done' present \
     "a report that keeps the recorded PR lost the head recorded for it"
-  assert_child_report_head unrecorded done absent \
+  assert_child_report_head unrecorded 'done' absent \
     "a report with no pull request named a recorded head"
   pass "without the scan opt-in, a child report keeps the recorded PR and accepts only a GitHub-shaped ready line"
 }
