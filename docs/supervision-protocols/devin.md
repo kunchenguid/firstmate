@@ -16,5 +16,5 @@ When this session owns supervision:
    With work in flight, the `Stop` hook refuses the turn end with a bounded block that names `bin/fm-afk-return.sh check` as the unblock action; past its per-turn cap it lets the turn end, and with nothing in flight it allows silently.
    Run `bin/fm-afk-return.sh check` and work its blockers until the gate clears; the next `Stop` (or `bin/fm-devin-primary.sh ensure`) then puts the home back under quiet daemon supervision.
 5. The `Stop` hook refuses a turn end while the daemon is unhealthy and tries to restart it itself.
-   Manual repair is `bin/fm-devin-primary.sh ensure`, run from the Devin primary pane (from any other terminal it refuses); if that fails, tell the captain plainly rather than improvising another watcher.
+   Manual repair is `bin/fm-devin-primary.sh ensure`, run from the Devin primary pane (from any other terminal it refuses to start a missing daemon); if that fails, tell the captain plainly rather than improvising another watcher.
    If `ensure` reports the daemon running while Stop still blocks, the daemon is stuck and `ensure` cannot fix it, so tell the captain instead of retrying.
