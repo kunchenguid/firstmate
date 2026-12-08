@@ -21,6 +21,8 @@
 #      detection.
 #   D. no core: the same live window beside an HC_SESSION with no running
 #      core resolves the default backend silently and starts no core.
+#   E. keep: a core restart restores an opted-in task's terminal and worktree
+#      lease; the default terminal finishes and teardown removes the kept one.
 #
 # Everything lands in a bin/fm-hc-lab.sh session (unique fm-hclab-*
 # HC_SESSION, scratch XDG roots, a pinned FM_HC_SOCKET, and a fleet-state
@@ -80,6 +82,7 @@ export XDG_STATE_HOME="$HC_LAB_DIR/env/xdg-state" \
   XDG_CONFIG_HOME="$HC_LAB_DIR/env/xdg-config" \
   XDG_DATA_HOME="$HC_LAB_DIR/env/xdg-data"
 unset HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE HC_SOCKET HERDR_APP_HOME
+unset FM_HC_KEEP_TASKS
 
 FM_HOME_DIR=$TMP_ROOT/home
 PROJ=$TMP_ROOT/scratch-project
@@ -240,5 +243,49 @@ fi
 teardown_one "$ID"
 rm -f "$CONFIG/backend"
 pass "explicit: config/backend=hc wins over the app signals and records no detection provenance"
+
+# Older supported cores still exercise the default path above.
+if bash -c '. "$1/bin/fm-backend.sh"; fm_backend_source hc && fm_backend_hc_version_check 0.1.15' _ "$ROOT" 2>/dev/null; then
+  printf 'hc\n' > "$CONFIG/backend"
+  ID=keepdefault
+  spawn_one "$ID" "sh -c 'exec sleep 120'" || fail "default spawn failed"
+  DEFAULT_TERM=$(sed -n 's/^hc_terminal=//p' "$STATE/$ID.meta")
+  "$ROOT/bin/fm-hc-lab.sh" run "$HC_TEST_SES" get --json "$DEFAULT_TERM" \
+    | jq -e '.keep == false' >/dev/null || fail "default task unexpectedly kept its terminal"
+
+  ID=keepoptin
+  FM_HC_KEEP_TASKS=1 spawn_one "$ID" "sh -c 'exec sleep 120'" || fail "kept spawn failed"
+  WORKER_TERM=$(sed -n 's/^hc_terminal=//p' "$STATE/$ID.meta")
+  WT=$(sed -n 's/^worktree=//p' "$STATE/$ID.meta")
+  BEFORE=$("$ROOT/bin/fm-hc-lab.sh" run "$HC_TEST_SES" get --json "$WORKER_TERM") \
+    || fail "could not read the kept terminal"
+  jq -e --arg wt "$WT" '.keep and .cwd == $wt and (.pid | type == "number")' <<<"$BEFORE" >/dev/null \
+    || fail "kept terminal must have been created directly in the worktree"
+  "$ROOT/bin/fm-hc-lab.sh" stop "$HC_TEST_SES" || fail "could not stop the lab core"
+  # The restored record can be live before the replacement shell has a PID.
+  for _ in {1..50}; do
+    AFTER=$("$ROOT/bin/fm-hc-lab.sh" run "$HC_TEST_SES" get --json "$WORKER_TERM") \
+      || fail "could not read the kept terminal after the core restart"
+    jq -e --argjson before "$BEFORE" '(.pid | type == "number") and .pid != $before.pid' \
+      <<<"$AFTER" >/dev/null && break
+    sleep 0.2
+  done
+  jq -e --arg wt "$WT" --argjson before "$BEFORE" '
+    .keep and .state == "live" and .cwd == $wt and .labels == $before.labels
+    and .address == $before.address and (.pid | type == "number") and .pid != $before.pid
+  ' <<<"$AFTER" >/dev/null || fail "restored terminal must have the same address, labels, and worktree, with a fresh shell"$'\n'"before: $BEFORE"$'\n'"after: $AFTER"
+  "$ROOT/bin/fm-hc-lab.sh" run "$HC_TEST_SES" get --json "$DEFAULT_TERM" \
+    | jq -e '.state == "finished"' >/dev/null || fail "default terminal must finish on core restart"
+  teardown_one "$ID"
+  if "$ROOT/bin/fm-hc-lab.sh" run "$HC_TEST_SES" get --json "$WORKER_TERM" >"$TMP_ROOT/kept-get.out" 2>&1; then
+    fail "teardown left a kept terminal behind"
+  fi
+  jq -e '.error.kind == "not_found"' "$TMP_ROOT/kept-get.out" >/dev/null \
+    || fail "teardown must prove the kept terminal is absent"
+  teardown_one keepdefault
+  pass "keep: the lab core restores only the opted-in terminal in its leased worktree, and teardown removes it"
+else
+  echo "skip: hc keep restart requires hc 0.1.15 or later"
+fi
 
 echo FM_TEST_COMPLETE

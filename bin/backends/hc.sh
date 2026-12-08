@@ -5,8 +5,7 @@
 # terminals alive and answers a JSON CLI (`hc run|get|ls|read|send|keys|kill|rm`).
 # It is not Herdr 1 (`herdr`, bin/backends/herdr.sh); the two share no socket,
 # no id space, and no CLI. Like tmux, hc is a session provider ONLY: the
-# worktree provider stays treehouse, driven by fm-spawn.sh through the same
-# send/current-path primitives it uses for tmux. docs/hc-backend.md owns the
+# worktree provider stays treehouse. docs/hc-backend.md owns the
 # user-facing mechanics and limits; this header owns the adapter's design.
 # Sourced only through bin/fm-backend.sh's fm_backend_source in normal
 # operation; the unit tests source it directly.
@@ -45,8 +44,8 @@
 #
 # Binary gate: FM_HC_BIN wins, else `herdr-core`, else `hc` (the release
 # asset's name and its CLI alias). `<bin> --version` must report `hc x.y.z`
-# at or above FM_BACKEND_HC_MIN_VERSION, and container_ensure additionally
-# proves the session speaks protocol generation 1 through `hello`.
+# at or above the applicable floor below. container_ensure also checks the
+# session's protocol generation through `hello`.
 
 # shellcheck source=bin/fm-backend-hometag-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-backend-hometag-lib.sh"
@@ -55,9 +54,9 @@
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-agent-process-lib.sh"
 
-# The verified floor: the oldest herdr-core release every adapter surface
-# (including `send --wait` and the `hello` handshake) was exercised against.
+# The default floor covers the adapter without terminal retention.
 FM_BACKEND_HC_MIN_VERSION=0.1.14
+FM_BACKEND_HC_KEEP_MIN_VERSION=0.1.15
 
 # The one protocol generation this adapter speaks.
 FM_BACKEND_HC_GENERATION=1
@@ -83,7 +82,8 @@ fm_backend_hc_bin() {
 
 # fm_backend_hc_version_check: refuse loudly on a missing, misnamed, or
 # older-than-verified binary. `<bin> --version` must print `hc x.y.z`.
-fm_backend_hc_version_check() {
+fm_backend_hc_version_check() {  # [minimum]
+  local minimum=${1:-$FM_BACKEND_HC_MIN_VERSION}
   local bin raw ver major rest minor patch cur min fmaj fmin fpat
   bin=$(fm_backend_hc_bin) || {
     echo "error: backend=hc selected but no 'herdr-core' or 'hc' binary was found on PATH (install Herdr Core per docs/hc-backend.md or set FM_HC_BIN)" >&2
@@ -113,12 +113,12 @@ fm_backend_hc_version_check() {
   case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
   case "$patch" in ''|*[!0-9]*) patch=0 ;; esac
   IFS=. read -r fmaj fmin fpat <<EOF
-$FM_BACKEND_HC_MIN_VERSION
+$minimum
 EOF
   cur=$((major * 1000000 + minor * 1000 + patch))
   min=$((fmaj * 1000000 + fmin * 1000 + fpat))
   if [ "$cur" -lt "$min" ]; then
-    echo "error: herdr-core $ver is older than the verified minimum $FM_BACKEND_HC_MIN_VERSION; update herdr-core before using backend=hc" >&2
+    echo "error: herdr-core $ver is older than the verified minimum $minimum; update herdr-core before using backend=hc" >&2
     return 1
   fi
   return 0
@@ -253,8 +253,9 @@ fm_backend_hc_hello() {  # <session>
 # core on first use) and speaks protocol generation 1, then print the
 # session name.
 fm_backend_hc_container_ensure() {
-  local session gen
-  fm_backend_hc_version_check || return 1
+  local session gen minimum=$FM_BACKEND_HC_MIN_VERSION
+  [ "${FM_HC_KEEP_TASKS:-}" != 1 ] || minimum=$FM_BACKEND_HC_KEEP_MIN_VERSION
+  fm_backend_hc_version_check "$minimum" || return 1
   command -v jq >/dev/null 2>&1 \
     || { echo "error: backend=hc selected but 'jq' is not installed (required to parse hc's JSON output)" >&2; return 1; }
   session=$(fm_backend_hc_session)
@@ -287,10 +288,14 @@ fm_backend_hc_windows_host() {
 # hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
 # into any parent. fm-spawn types bash into the terminal, so on a Windows host
 # the program is the host's /usr/bin/bash (Git Bash under Git for Windows) as a
-# login shell; elsewhere hc's default shell runs.
+# login shell; elsewhere hc's default shell runs. FM_HC_KEEP_TASKS=1 passes
+# --keep so a lost terminal program is replaced with a shell at the same address.
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
   local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path
-  local -a program=()
+  local -a program=() keep=()
+  if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
+    keep=(--keep)
+  fi
   if fm_backend_hc_windows_host; then
     bash_path=$(cygpath -w /usr/bin/bash 2>/dev/null) || bash_path=""
     [ -n "$bash_path" ] || {
@@ -308,6 +313,7 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
     return 1
   fi
   out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
+    ${keep[@]+"${keep[@]}"} \
     --cwd "$cwd" \
     --label "firstmate.task=$label" --label "firstmate.home=$home" \
     --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" \
@@ -467,9 +473,8 @@ fm_backend_hc_kill() {  # <target> [unused] [expected-label]
 
 # fm_backend_hc_agent_state: recovery-grade state (vocabulary owned by
 # bin/fm-backend.sh's fm_backend_agent_state). A structured not_found or a
-# finished terminal is `missing`: an hc terminal whose program ended can never
-# host the agent again, exactly like a closed tmux window. A live terminal is
-# classified from hc's foreground process through the shared classifier.
+# finished terminal is `missing`. A kept terminal can have a fresh shell at
+# the same address, so classify a live terminal from its foreground process.
 fm_backend_hc_agent_state() {  # <target>
   local json rc fields state name argv0 args pid class
   fm_backend_hc_parse_target "${1:-}" || { printf 'unreadable'; return 0; }
