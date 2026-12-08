@@ -259,10 +259,13 @@ A downtime republication of a pending episode reuses its generation.
 A watcher close leaves an announced downtime episode announced, while a successful durable append opens a fresh pending generation so a live watcher can recover the new work.
 An announced handling episode becomes pending downtime on the same generation because its handling turn may have been interrupted.
 That handling republication gives a successor exactly one recovery presentation without orphaning the acknowledgement already printed for that generation.
-A watcher stopped so an arm can take its cycle over (`bin/fm-watch-arm.sh --take-over`) publishes downtime like any close, but the taking arm restores an acknowledged episode that stop reopened only when the taken-over arm's cycle-ledger row for that exact arm and watcher records the watcher ending by the take-over's TERM and no wake was appended in between.
-The taking arm waits within a short bound for that row; a missing row or any other signal leaves downtime for the fresh cycle's ordinary recovery wake, while take-over still proceeds.
+A watcher stopped so an arm can take its cycle over (`bin/fm-watch-arm.sh --take-over`) publishes downtime like any close, but the taking arm restores an acknowledged episode that stop reopened only when the taking arm successfully sends TERM to the verified watcher, the taken-over arm's cycle-ledger row for that exact arm and watcher records a TERM exit, and no wake was appended in between.
+After sending TERM, the taking arm waits briefly for that row.
+If the send fails, the row is missing, or the watcher exits another way, the fresh cycle handles recovery normally.
 When that stop's cleanup could not take the marker lock within its bound and so retained its singleton instead of publishing downtime, the taking arm reaps that dead lock in the same restoration and under the same conditions, so the fresh cycle recovers nothing and opens no episode.
-A signal that interrupts the arm which started a watcher reaps a retained singleton the same way, but never restores a token: the arm snapshots before the stop, within a short bound, and reaps afterward only when the watcher ended by that TERM, the queue is unchanged, and the marker still reads the acknowledged token, while a stop that did publish downtime leaves its ordinary recovery wake.
+An interrupted arm takes a bounded snapshot before stopping the watcher it started.
+It reaps a retained singleton only when it successfully forwards TERM to the child after verifying that the child owns the lock, the child exits with TERM, the queue is unchanged, and the marker still reads the acknowledged token.
+A stop that publishes downtime leaves its ordinary recovery wake.
 Any other episode is left for the next cycle's arm check.
 
 ### What an acknowledgement retires
