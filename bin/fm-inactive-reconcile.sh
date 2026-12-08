@@ -538,7 +538,7 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # delivered, or nothing is owed, and 1 when it is owed but the parent channel
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
-  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line
+  local id=$1 meta=$2 status last previous state note pr head mode yolo data incarnation fingerprint predecessor_head outcome_key line
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
@@ -566,11 +566,26 @@ report_child_ledger_locked() { # <id> <meta>
     return 1
   fi
   note=$(clean_field "$(status_line_note "$last")")
+  pr_head=$(clean_field "$(meta_field "$meta" pr_head)")
   mode=$(clean_field "$(meta_field "$meta" mode)")
   yolo=$(clean_field "$(meta_field "$meta" yolo)")
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
-  line="$state [key=$outcome_key]: child $id $state: $note"
+  # A ship that reported a pull request is relayed as what this home can actually
+  # see without reading the forge: the child reported a pull request, and the
+  # record names the head that child recorded. It is never a readiness claim,
+  # because readiness is decided at the child's own registration from the live
+  # pull request body (bin/fm-pr-check.sh), not from this record. Only a line with
+  # no pull request still carries the child's own note.
+  if [ "$state" = "done" ] && [ -n "$pr" ]; then
+    line="$state [key=$outcome_key]: child $id $state: reported a pull request; this relays the child's own report and is not a readiness claim"
+  else
+    line="$state [key=$outcome_key]: child $id $state: $note"
+  fi
   [ -z "$pr" ] || line="$line pr=$pr"
+  # The recorded head is named only beside a pull request: it is what the relay
+  # knows about that pull request, and a record with no pull request has no head
+  # to report.
+  [ -z "$pr" ] || [ -z "$pr_head" ] || line="$line pr_head=$pr_head"
   [ -z "$mode" ] || line="$line mode=$mode"
   [ -z "$yolo" ] || line="$line yolo=$yolo"
   if [ -f "$data/$id/report.md" ] && [ ! -L "$data/$id/report.md" ]; then

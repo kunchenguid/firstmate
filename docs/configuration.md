@@ -1186,7 +1186,7 @@ A registration made earlier publishes nothing, and registering again after the g
 The `direct-PR` and `local-only` modes and Gerrit changes are unaffected.
 Independently of this flag, a GitHub no-mistakes registration whose live body's pipeline attestation names a head other than the live one is refused, so it never records the PR or publishes a ready line; a body carrying no attestation at all is refused the same way only in a home that set `config/pr-attestation-guard` ([PR attestation guard](#pr-attestation-guard-configpr-attestation-guard)).
 The supported exemption is the hand-written-PR-text binding described under [PR text selection](#pr-text-selection-dataprojectsmd-pr-token), not a runtime override.
-The child's own `done` line still reaches the parent through `bin/fm-inactive-reconcile.sh`.
+The child's own `done` line still reaches the parent through `bin/fm-inactive-reconcile.sh`, but that relay is never a readiness signal: for a ship that reported a pull request it states only that the child reported one, at the head the child recorded in `pr_head=`, because the relay reads the child's record and not the live pull request body; readiness is the registration line above. Re-reading the child's pull request from the parent is a deliberate non-goal, since it would add a live forge read inside reconciliation.
 The flag is a home-local preference and is not inherited by secondmate homes; [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) owns the mechanics.
 
 ## PR attestation guard (config/pr-attestation-guard)

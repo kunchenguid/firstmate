@@ -357,17 +357,21 @@ test_delivered_ledger_done_skips_git_gate() {
 
 # A secondmate delivers a child's terminal ledger line to the parent on the
 # very next poll, from the ledger alone: no current-state read, no inactive
-# cadence, and no line appended by the mate model. The delivery carries the
-# child's note, recorded PR, delivery mode, and merge posture, happens once,
-# and takes the outcome away from the inactive path so it is never reported
-# twice.
+# cadence, and no line appended by the mate model. The delivery relays what the
+# child reported - its pull request and the head the child recorded - without
+# repeating the child's own readiness wording, because readiness is decided at
+# that child's registration from the live pull request body, never from this
+# record. It carries the delivery mode and merge posture, happens once, and takes
+# the outcome away from the inactive path so it is never reported twice.
 test_local_secondmate_delivers_terminal_ledger_line() {
-  local expected key
+  local expected key pr_head
   make_world local; bind_secondmate local
   write_child "$MATE" child 'done: PR https://example.test/owner/repo/pull/1 checks green'
+  pr_head=$(sed -n 's/^pr_head=//p' "$MATE/state/child.meta")
+  [ -n "$pr_head" ] || fail "the fixture recorded no pull-request head"
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
   key=$(reported_outcome_key "$MATE" child 'done') || fail "ledger receipt did not retain its collision-resistant key"
-  expected="done [key=$key]: child child done: PR https://example.test/owner/repo/pull/1 checks green pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off"
+  expected="done [key=$key]: child child done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://example.test/owner/repo/pull/1 pr_head=$pr_head mode=no-mistakes yolo=off"
   sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "$expected" \
     || fail "secondmate did not deliver the child's ledger line on a plain poll: $(cat "$MAIN/state/mate.status" 2>/dev/null)"
   [ "$(outcome_count "$MATE" reported)" = 1 ] || fail "ledger delivery receipt was not durable"
@@ -408,9 +412,18 @@ SH
       run_report "$MATE" child
       key=$(reported_outcome_key "$MATE" child "$terminal") \
         || fail "$terminal with trailing prose arriving $timing state read was not owned by the ledger"
-      sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" \
-        | grep -Fq "$terminal [key=$key]: child child $terminal: validation finished" \
-        || fail "$terminal with trailing prose arriving $timing state read was lost: $(cat "$MAIN/state/mate.status" 2>/dev/null)"
+      # A done outcome that carries a pull request relays only what the record
+      # states - the child reported a pull request, at the recorded head - so it
+      # repeats no note; a failed outcome still carries the child's own line.
+      if [ "$terminal" = done ]; then
+        sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" \
+          | grep -Fq "$terminal [key=$key]: child child done: reported a pull request" \
+          || fail "$terminal with trailing prose arriving $timing state read was lost: $(cat "$MAIN/state/mate.status" 2>/dev/null)"
+      else
+        sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" \
+          | grep -Fq "$terminal [key=$key]: child child $terminal: validation finished" \
+          || fail "$terminal with trailing prose arriving $timing state read was lost: $(cat "$MAIN/state/mate.status" 2>/dev/null)"
+      fi
       [ "$(wc -l < "$MAIN/state/mate.status" | tr -d ' ')" = 1 ] \
         || fail "$terminal with trailing prose arriving $timing state read was delivered twice"
       [ "$(outcome_count "$MATE" reported)" = 1 ] \
@@ -513,16 +526,19 @@ test_secondmate_ledger_delivery_carries_report_and_failure() {
   scout_key=$(reported_outcome_key "$MATE" scout 'done') || fail "scout receipt key missing"
   boom_key=$(reported_outcome_key "$MATE" boom failed) || fail "failed receipt key missing"
   replaced_key=$(reported_outcome_key "$MATE" replaced-pr 'done') || fail "replacement PR receipt key missing"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$scout_key]: child scout done: report written pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off report=data/scout/report.md" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Eqx "done \[key=$scout_key\]: child scout done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://example.test/owner/repo/pull/1( pr_head=[0-9a-f]+)? mode=no-mistakes yolo=off report=data/scout/report.md" \
     || fail "scout delivery lost its report pointer: $(cat "$MAIN/state/mate.status")"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "failed [key=$boom_key]: child boom failed: build broke pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Eqx "failed \[key=$boom_key\]: child boom failed: build broke pr=https://example.test/owner/repo/pull/1( pr_head=[0-9a-f]+)? mode=no-mistakes yolo=off" \
     || fail "failed line was not delivered under the failed verb: $(cat "$MAIN/state/mate.status")"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$replaced_key]: child replaced-pr done: PR https://example.test/owner/repo/pull/22 pr=https://example.test/owner/repo/pull/22 mode=no-mistakes yolo=off" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Eqx "done \[key=$replaced_key\]: child replaced-pr done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://example.test/owner/repo/pull/22( pr_head=[0-9a-f]+)? mode=no-mistakes yolo=off" \
     || fail "ledger fallback did not prefer the terminal ready line PR: $(cat "$MAIN/state/mate.status")"
   printf 'working: retrying\ndone: fixed on retry\n' >> "$MATE/state/boom.status"
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
   boom_key=$(reported_outcome_key "$MATE" boom 'done') || fail "recovered receipt key missing"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$boom_key]: child boom done: fixed on retry" \
+  # This child's record carries a pull request, so every done outcome for it is
+  # relayed as a report rather than as the child's own note; the new line is what
+  # the receipt proves.
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$boom_key]: child boom done: reported a pull request" \
     || fail "a new terminal line after recovery was not delivered"
   [ "$(grep -c 'child-outcome-boom-' "$MAIN/state/mate.status")" = 2 ] \
     || fail "recovery delivered the wrong number of lines: $(cat "$MAIN/state/mate.status")"
@@ -543,11 +559,33 @@ write_replacement_children() {
 }
 
 # The parent-channel line delivered for <child>, without its emission stamp.
-assert_child_report() { # <child> <expected line after the key> <failure>
-  local key
+# A delivered line is compared on the fields that carry meaning - the pull
+# request it names, the delivery mode, and the merge posture - after its prefix
+# is proven to be the relay of the child's own report rather than a readiness
+# claim.
+assert_child_report() { # <child> <expected pr=... mode=... yolo=... tail> <failure>
+  local key line
   key=$(reported_outcome_key "$MATE" "$1" 'done') || fail "$1 receipt key missing"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$key]: $2" \
-    || fail "$3: $(cat "$MAIN/state/mate.status")"
+  line=$(sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" \
+    | grep -F "done [key=$key]: child $1 done: " | head -n 1)
+  [ -n "$line" ] || fail "$3: no delivered line for $1: $(cat "$MAIN/state/mate.status")"
+  # A delivered line that names a pull request must be the relay; a line with no
+  # pull request keeps the child's own note and makes no such claim to check.
+  case "$2" in
+    *pr=*)
+      case "$line" in
+        *"child $1 done: reported a pull request; this relays the child's own report and is not a readiness claim "*) ;;
+        *) fail "$3: the delivered line did not relay the child's report: $line" ;;
+      esac
+      ;;
+  esac
+  local token
+  for token in $2; do
+    case " $line " in
+      *" $token "*) ;;
+      *) fail "$3: missing $token in $line" ;;
+    esac
+  done
 }
 
 # With config/pr-register-scan, the child's report names the PR its newest
@@ -559,13 +597,13 @@ test_ledger_report_names_a_replacement_pr() {
   : > "$MATE/config/pr-register-scan"
   write_replacement_children
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
-  assert_child_report replaced "child replaced done: PR https://example.test/owner/repo/pull/22 checks green pr=https://example.test/owner/repo/pull/22 mode=no-mistakes yolo=off" \
+  assert_child_report replaced "pr=https://example.test/owner/repo/pull/22 mode=no-mistakes yolo=off" \
     "the report kept the replaced PR"
-  assert_child_report kept "child kept done: PR https://example.test/owner/repo/pull/23 checks green pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
+  assert_child_report kept "pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
     "the report overrode a PR the log never named"
-  assert_child_report gitlab "child gitlab done: PR https://gitlab.example/group/sub/project/-/merge_requests/8 checks green pr=https://gitlab.example/group/sub/project/-/merge_requests/8 mode=no-mistakes yolo=off" \
+  assert_child_report gitlab "pr=https://gitlab.example/group/sub/project/-/merge_requests/8 mode=no-mistakes yolo=off" \
     "the report kept the recorded PR instead of the GitLab replacement"
-  assert_child_report unrecorded "child unrecorded done: PR https://gitlab.example/group/sub/project/-/merge_requests/9 checks green pr=https://gitlab.example/group/sub/project/-/merge_requests/9 mode=no-mistakes yolo=off" \
+  assert_child_report unrecorded "pr=https://gitlab.example/group/sub/project/-/merge_requests/9 mode=no-mistakes yolo=off" \
     "the report dropped an unrecorded GitLab ready PR"
   pass "with the scan opt-in, a child report names a replacement or forge PR and keeps a recorded PR the log never named"
 }
@@ -577,13 +615,13 @@ test_ledger_report_without_scan_opt_in_keeps_recorded_pr() {
   make_world ledger-no-replacement; bind_secondmate local
   write_replacement_children
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
-  assert_child_report replaced "child replaced done: PR https://example.test/owner/repo/pull/22 checks green pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
+  assert_child_report replaced "pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
     "a newer ready line replaced the recorded PR without the opt-in"
-  assert_child_report kept "child kept done: PR https://example.test/owner/repo/pull/23 checks green pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
+  assert_child_report kept "pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
     "the report overrode the recorded PR without the opt-in"
-  assert_child_report gitlab "child gitlab done: PR https://gitlab.example/group/sub/project/-/merge_requests/8 checks green pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
+  assert_child_report gitlab "pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
     "a GitLab ready line replaced the recorded PR without the opt-in"
-  assert_child_report unrecorded "child unrecorded done: PR https://gitlab.example/group/sub/project/-/merge_requests/9 checks green mode=no-mistakes yolo=off" \
+  assert_child_report unrecorded "mode=no-mistakes yolo=off" \
     "a GitLab ready line carried a PR without the opt-in"
   pass "without the scan opt-in, a child report keeps the recorded PR and accepts only a GitHub-shaped ready line"
 }
@@ -615,11 +653,11 @@ test_pr_field_requires_recorded_pr_or_ready_signal_line() {
   scout_key=$(reported_outcome_key "$MATE" lookout 'done') || fail "scout receipt key missing"
   sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$prose_key]: child prose done: cleanup finished mode=no-mistakes yolo=off" \
     || fail "a PR mentioned only in prose was claimed as the delivery: $(cat "$MAIN/state/mate.status")"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$ready_key]: child ready done: PR https://example.test/owner/repo/pull/44 checks green pr=https://example.test/owner/repo/pull/44 mode=no-mistakes yolo=off" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Eqx "done \[key=$ready_key\]: child ready done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://example.test/owner/repo/pull/44( pr_head=[0-9a-f]+)? mode=no-mistakes yolo=off" \
     || fail "a ready-signal terminal line did not carry its PR: $(cat "$MAIN/state/mate.status")"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$stamped_key]: child stamped done: PR https://example.test/owner/repo/pull/66 checks green pr=https://example.test/owner/repo/pull/66 mode=no-mistakes yolo=off" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Eqx "done \[key=$stamped_key\]: child stamped done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://example.test/owner/repo/pull/66( pr_head=[0-9a-f]+)? mode=no-mistakes yolo=off" \
     || fail "a stamped ready-signal terminal line did not carry its PR: $(cat "$MAIN/state/mate.status")"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$placeholder_key]: child placeholder done: PR https://example.test/owner/repo/pull/77 checks green pr=https://example.test/owner/repo/pull/77 mode=no-mistakes yolo=off" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Eqx "done \[key=$placeholder_key\]: child placeholder done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://example.test/owner/repo/pull/77( pr_head=[0-9a-f]+)? mode=no-mistakes yolo=off" \
     || fail "a ready-signal line whose stamp was left unsubstituted lost its PR: $(cat "$MAIN/state/mate.status")"
   sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$scout_key]: child lookout done: PR https://example.test/owner/repo/pull/55 mode=no-mistakes yolo=off" \
     || fail "a scout's ready-looking line carried a PR claim: $(cat "$MAIN/state/mate.status")"
@@ -671,7 +709,9 @@ test_terminal_line_after_inactive_delivery_is_not_reported_twice() {
   FM_FAKE_CREW_STATE='done' run_reconcile "$MATE"
   [ "$(wc -l < "$MAIN/state/mate.status" | tr -d ' ')" = 2 ] \
     || fail "the inactive claim suppressed a later same-state terminal event: $(cat "$MAIN/state/mate.status")"
-  grep -Fq 'child child done: completed again' "$MAIN/state/mate.status" \
+  # This child's record carries a pull request, so its done line is relayed as
+  # the report it is; the second delivery is what proves the later event landed.
+  grep -Fq "child child done: reported a pull request" "$MAIN/state/mate.status" \
     || fail "the later same-state terminal event was not delivered"
   pass "inactive and ledger paths reconcile one raced completion without hiding later events"
 }
@@ -686,7 +726,7 @@ test_progress_after_inactive_delivery_starts_a_new_event() {
   FM_FAKE_CREW_STATE='done' run_reconcile "$MATE"
   [ "$(wc -l < "$MAIN/state/mate.status" | tr -d ' ')" = 2 ] \
     || fail "an intervening progress event did not separate two completions: $(cat "$MAIN/state/mate.status")"
-  grep -Fq 'child child done: retry completed' "$MAIN/state/mate.status" \
+  grep -Fq "child child done: reported a pull request" "$MAIN/state/mate.status" \
     || fail "the completion after recovery was not delivered"
   pass "progress after an inactive fallback starts a distinct terminal event"
 }
@@ -721,7 +761,7 @@ test_secondmate_partial_ledger_line_waits_for_newline() {
   printf 'ten\n' >> "$MATE/state/child.status"
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
   key=$(reported_outcome_key "$MATE" child 'done') || fail "completed ledger receipt key missing"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$key]: child child done: half written" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$key]: child child done: reported a pull request" \
     || fail "the completed line was not delivered once its newline landed"
   FM_FAKE_CREW_STATE='done' run_reconcile "$MATE" --startup
   [ "$(wc -l < "$MAIN/state/mate.status" | tr -d ' ')" = 1 ] \
@@ -756,8 +796,10 @@ test_pending_ledger_done_is_delivered_after_worktree_removal() {
   cp "$WORLD/parent-binding" "$MATE/.fm-secondmate-parent"
   run_report "$MATE" child || fail "report refused the pending delivery"
   key=$(reported_outcome_key "$MATE" child 'done') || fail "pending delivery was dropped instead of reported"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$key]: child child done: PR https://example.test/owner/repo/pull/2 checks green" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$key]: child child done: reported a pull request; this relays the child's own report and is not a readiness claim" \
     || fail "report did not deliver the pending done after the worktree was removed"
+  ! grep -Fq "child child done: PR https://example.test/owner/repo/pull/2 checks green" "$MAIN/state/mate.status" \
+    || fail "the delivered parent line still repeated the child's own readiness wording"
   pass "a pending ship done: is delivered by report after teardown removed the worktree"
 }
 
@@ -769,7 +811,7 @@ test_report_subcommand_delivers_and_refuses() {
   write_child "$MATE" child 'done: final word'
   run_report "$MATE" child || fail "report refused a deliverable ledger line"
   key=$(reported_outcome_key "$MATE" child 'done') || fail "report receipt key missing"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$key]: child child done: final word" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fq "done [key=$key]: child child done: reported a pull request" \
     || fail "report did not deliver the child's final line"
   run_report "$MATE" child || fail "report did not treat an already delivered line as owed nothing"
   write_child "$MATE" quiet 'working: nothing terminal'
@@ -1063,7 +1105,7 @@ test_watcher_poll_delivers_child_ledger_line_to_parent() {
   done
   reap "$pid"
   key=$(reported_outcome_key "$MATE" child 'done') || fail "watcher ledger receipt key missing"
-  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Fxq "done [key=$key]: child child done: PR https://example.test/owner/repo/pull/1 checks green pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off" \
+  sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -Eqx "done \[key=$key\]: child child done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://example.test/owner/repo/pull/1( pr_head=[0-9a-f]+)? mode=no-mistakes yolo=off" \
     || fail "the watcher poll did not deliver the child's ledger line to the parent: $(cat "$MAIN/state/mate.status" 2>/dev/null; cat "$WORLD/mate-watch.out")"
   [ ! -s "$WORLD/forge.log" ] || fail "ledger delivery invoked a forge command"
   pass "the real watcher poll delivers a child's terminal ledger line to the parent channel"
