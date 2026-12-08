@@ -254,19 +254,25 @@ Its ordinary arm check still announces a never-announced generation, including o
 
 An ordinary watcher close attempts to publish downtime, and every durable queue append publishes it.
 A watcher closing to resurface the recovery it found at its start preserves the existing marker instead, while a handling successor resurfacing a later row publishes downtime like any close.
-If EXIT cleanup cannot acquire the downtime-marker lock within its bound, it retains the stale singleton for the next arm to publish the missing downtime before clearing that lock (see [Grace, beacon, and stop signals](#grace-beacon-and-stop-signals)).
+If EXIT cleanup cannot acquire the downtime-marker lock within its bound, it retains the stale singleton as evidence for recovery or handover (see [Grace, beacon, and stop signals](#grace-beacon-and-stop-signals)).
 A downtime republication of a pending episode reuses its generation.
 A watcher close leaves an announced downtime episode announced, while a successful durable append opens a fresh pending generation so a live watcher can recover the new work.
 An announced handling episode becomes pending downtime on the same generation because its handling turn may have been interrupted.
 That handling republication gives a successor exactly one recovery presentation without orphaning the acknowledgement already printed for that generation.
-A watcher stopped so an arm can take its cycle over (`bin/fm-watch-arm.sh --take-over`) publishes downtime like any close, but the taking arm restores an acknowledged episode that stop reopened only when the taking arm successfully sends TERM to the verified watcher, the taken-over arm's cycle-ledger row for that exact arm and watcher records a TERM exit, and no wake was appended in between.
+A watcher stopped so an arm can take its cycle over (`bin/fm-watch-arm.sh --take-over`) attempts to publish downtime like any close.
+The taking arm can restore the acknowledged token over fresh pending downtime when it successfully sends TERM to the verified watcher, the taken-over arm's cycle-ledger row for that exact arm and watcher records a TERM exit, and no wake was appended since the snapshot.
 After sending TERM, the taking arm waits briefly for that row.
 If the send fails, the row is missing, or the watcher exits another way, the fresh cycle handles recovery normally.
-When that stop's cleanup could not take the marker lock within its bound and so retained its singleton instead of publishing downtime, the taking arm reaps that dead lock in the same restoration and under the same conditions, so the fresh cycle recovers nothing and opens no episode.
+If cleanup times out waiting for the marker lock, the taking arm can reap the dead singleton when those conditions hold and the acknowledged token is intact.
 An interrupted arm takes a bounded snapshot before stopping the watcher it started.
 It reaps a retained singleton only when it successfully forwards TERM to the child after verifying that the child owns the lock, the child exits with TERM, the queue is unchanged, and the marker still reads the acknowledged token.
-A stop that publishes downtime leaves its ordinary recovery wake.
-Any other episode is left for the next cycle's arm check.
+An interrupted arm leaves published downtime for the next cycle's ordinary recovery check.
+
+If a concurrent re-arm gets the marker lock first after cleanup times out, it can publish downtime for the retained singleton before the interrupted arm reaps it or before the taking arm can restore the acknowledgement.
+If that downtime surfaces before handover can retire it, main may receive one empty wake, as it did before handover reaping.
+If an independent `--stop` sends TERM first and the watcher is still in EXIT cleanup, either handover path can successfully send a second TERM and observe the first signal's TERM exit.
+That exit can be attributed to the handover, which may then skip a downtime resurface that the independent stop would normally cause.
+Re-arming can still start a fresh watcher in either case.
 
 ### What an acknowledgement retires
 
@@ -446,7 +452,8 @@ The watcher uses bash's native fatal handling for HUP and TERM, including during
 `watcher_stop_signals` in `bin/fm-watch.sh` owns the signal-handling rationale.
 The EXIT cleanup bounds its wait for `state/.watcher-down.lock` while persisting recovery state with `FM_WATCHER_CLEANUP_LOCK_BOUND` (default 2 seconds).
 Only positive decimal integers are accepted, including leading-zero forms such as `08`; empty, non-numeric, and zero values (including `00`) fall back to 2 seconds.
-A live foreign holder therefore cannot strand a TERM'd watcher in this marker-lock wait: on timeout the recovery transition fails without releasing the singleton, leaving dead-pid stale evidence for the next arm to republish and clear.
+A live foreign holder therefore cannot strand a TERM'd watcher in this marker-lock wait.
+On timeout the recovery transition leaves the singleton as dead-PID evidence for recovery or handover.
 The bounded wait allows itself one extra lock-freshness window past the bound when the only remaining blocker is a lock whose holder never published its pid: `fm_lock_mid_acquire_is_fresh` defers to that residue for a whole freshness window before it can be stolen, so a creator killed inside its claim write would otherwise consume the entire bound without ever becoming reclaimable.
 A published numeric pid, live or dead, grants no extension to the original wait bound.
 
@@ -522,7 +529,7 @@ They also prove that a legacy or handoff-phase watcher marker from an absent rep
 - The self-healing moved-generation acknowledgement that consumes its handled rows and names its remedy.
 - The already-acknowledged confirmation no-op for a matching generation, with its mismatched-generation, dead-pid, and lock-mismatch rejections preserved.
 - The manual-restart generation churn that makes a confirmation for the churned generation report a mismatch, which an arm check without a reopen leaves in place.
-- A take-over that stays quiet after a confirmed TERM, including one that lands inside a herdr event wait, still surfaces queued work and self-exit downtime, and attaches without stopping a cycle the named arm does not own.
+- Quiet take-over after a TERM send and recorded TERM exit, including a stop inside a herdr event wait, plus queued-work recovery, self-exit downtime, and attachment to a cycle the named arm does not own.
 - The disposable-checkout arm refusal.
 - The home-gone and state-gone watcher exits.
 - The test reaper that stops a watcher armed for a temporary home.

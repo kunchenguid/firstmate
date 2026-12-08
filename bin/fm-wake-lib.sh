@@ -1356,11 +1356,9 @@ _fm_recovery_marker_reopen_announced() {
 # (docs/watcher-continuity.md "Generation reuse" owns it). The snapshot reads
 # the marker token and the queue's append sequence under both locks before the
 # stop; handover-restore puts an acknowledged token back only while that
-# sequence is unchanged and the marker reads the fresh pending downtime the
-# stopped watcher's own close published. Given the watch lock and the stopped
-# pid, it also reaps the singleton that stop's cleanup retained because it
-# could not persist downtime within its bound, so the stop leaves neither a
-# downtime episode nor a stale lock for the fresh cycle to recover.
+# sequence is unchanged and the marker holds a fresh pending downtime
+# generation. It can also reap the stopped watcher's retained singleton
+# while the marker still holds the acknowledged token.
 FM_RECOVERY_HANDOVER_TOKEN=
 FM_RECOVERY_HANDOVER_SEQ=
 fm_recovery_marker_handover_snapshot() {  # <marker> [<bound-seconds>]

@@ -685,8 +685,7 @@ take_over_cycle() {  # <watcher-pid> <identity>
     printf '%s\n' "$DELIVERED_REASON"
     return 3
   fi
-  # Only the owner can wait on this watcher and distinguish our TERM from a
-  # self-exit that raced the stop. Give its post-wait ledger append a short bound.
+  # Give the owner a short bound to record the watcher's exit in the cycle ledger.
   i=0
   while [ "$term_sent" -eq 1 ] && [ "$i" -lt 50 ]; do
     owner_signal=$(awk -F '\t' -v arm="$take_over_arm_pid" -v watcher="$pid" '
@@ -801,9 +800,9 @@ handle_arm_signal() {
   # A stop whose cleanup could not publish downtime retains its singleton, and
   # the next arm would recover that lock into a downtime episode over what main
   # had acknowledged. Reap it, after the ledger row has recorded it, only for a
-  # child that ended by the forwarded TERM with the queue unchanged and the
-  # acknowledged token intact; a stop that did publish downtime, and any other
-  # end, leaves the ordinary recovery wake.
+  # child with a forwarded TERM and observed TERM exit, with the queue
+  # unchanged and the acknowledged token intact; a stop that did publish
+  # downtime, and any other end, leaves the ordinary recovery wake.
   if [ -n "$stopped" ] && [ "$CHILD_TERM_SENT" -eq 1 ] \
     && [ "$child_rc" -eq 143 ] && ! fm_pid_alive "$stopped"; then
     fm_recovery_marker_handover_reap "$STATE/.watcher-down" \
