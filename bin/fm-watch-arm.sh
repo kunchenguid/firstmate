@@ -667,9 +667,10 @@ fi
 # 1 when it was not stopped (its handover state was unreadable, or it outlived
 # the stop), which leaves it to the plain attach below.
 take_over_cycle() {  # <watcher-pid> <identity>
-  local pid=$1 i owner_signal='' term_sent=0
+  local pid=$1 i owner_signal='' term_sent=0 stop_started_at
   cycle_begin "$pid" attached "$2"
   fm_recovery_marker_handover_snapshot "$STATE/.watcher-down" || return 1
+  stop_started_at=$(date +%s)
   if attached_holder_live "$pid" && kill -TERM "$pid" 2>/dev/null; then
     term_sent=1
   fi
@@ -686,11 +687,15 @@ take_over_cycle() {  # <watcher-pid> <identity>
     printf '%s\n' "$DELIVERED_REASON"
     return 3
   fi
-  # Give the owner a short bound to record the watcher's exit in the cycle ledger.
+  # Give the owner a short bound to record this stop. PID pairs can recur in
+  # the persisted ledger, so also bind the row to this lock and stop window.
   i=0
   while [ "$term_sent" -eq 1 ] && [ "$i" -lt 50 ]; do
-    owner_signal=$(awk -F '\t' -v arm="$take_over_arm_pid" -v watcher="$pid" '
+    owner_signal=$(FM_TAKE_OVER_LOCK_BEFORE="$cycle_lock_before" awk -F '\t' \
+      -v arm="$take_over_arm_pid" -v watcher="$pid" -v since="$stop_started_at" '
       $1 == "arm_pid=" arm && $2 == "watcher_pid=" watcher &&
+        $5 ~ /^ended_at=[0-9]+$/ && substr($5, 10) + 0 >= since &&
+        $10 == "lock_before=" ENVIRON["FM_TAKE_OVER_LOCK_BEFORE"] &&
         $6 ~ /^exit_code=[0-9]+$/ &&
         ($8 ~ /^reason=(signal-exit|nonzero-exit|confirmation-timeout)$/ ||
          $8 ~ /^reason=(actionable-(signal|stale|check|heartbeat)|unexpected-clean-exit|clean-exit-delivered-wake|none)$/) {

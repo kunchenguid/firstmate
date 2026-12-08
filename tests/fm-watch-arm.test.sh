@@ -1538,10 +1538,11 @@ test_interrupted_arm_joins_watcher_within_host_retirement_window() {
   pass "watch-arm: an interrupted arm joins its watcher within the host retirement window"
 }
 
-test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external> [<cleanup-bound>] [stalled|arm-interrupted] [early|detach]
+test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external> [<cleanup-bound>] [stalled|arm-interrupted|historical] [early|detach]
   local mode=$1 sender=$2 cleanup_bound=${3:-1} prior_cycle=${4:-} reap_stage=${5:-} competing_rearm=0 check_interval=999999
   local dir state fakebin armout owner watcher acknowledged holder real_rm real_cat status i
   local real_awk real_mv ledger reason exit_code signal successor reclaim_freshness=2
+  local bash_env=${BASH_ENV:-}
   dir=$(make_case "contended-stop-$mode-$sender-$cleanup_bound${prior_cycle:+-$prior_cycle}${reap_stage:+-$reap_stage}")
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -1626,11 +1627,12 @@ SH
       chmod +x "$fakebin/cat"
     fi
   fi
-  if [ "$cleanup_bound" -eq 5 ]; then
+  if [ "$cleanup_bound" -eq 5 ] || [ "$prior_cycle" = historical ]; then
     check_interval=1
     cat > "$state/idle.check.sh" <<SH
 #!/usr/bin/env bash
 : > "$dir/check-started"
+[ "$prior_cycle" != historical ] || exit 0
 sleep 60 &
 wait \$!
 SH
@@ -1638,11 +1640,40 @@ SH
     printf 'fm-custom-check-v1\n%s\n' "$(sha256_file "$state/idle.check.sh")" > "$state/idle.check-trust"
     chmod 600 "$state/idle.check-trust"
   fi
+  if [ "$prior_cycle" = historical ]; then
+    bash_env="$dir/defer-term"
+    # Hold the watcher's real check-launch signal deferral open until the
+    # taking arm sends TERM. The watcher then exits 1 through its own cleanup.
+    cat > "$bash_env" <<SH
+set() {
+  if [ "\${1:-}" = -m ] && [ -e "$dir/hold-check-launch" ]; then
+    : > "$dir/check-launch-held"
+    local i
+    for ((i=0; i<$REARM_REPORT_POLLS; i++)); do
+      [ -z "\${FM_CHECK_SIGNAL_PENDING:-}" ] || break
+      sleep 0.05
+    done
+  fi
+  builtin set "\$@"
+}
+wait() {
+  builtin wait "\$@"
+  local status=\$? i
+  if [ "\$0" = "$WATCH_ARM" ] && [ -e "$dir/check-launch-held" ]; then
+    for ((i=0; i<$REARM_REPORT_POLLS; i++)); do
+      [ ! -e "$dir/release-owner" ] || break
+      sleep 0.05
+    done
+  fi
+  return "\$status"
+}
+SH
+  fi
   append_wake "$state" signal handover "signal: fixture handled by main"
   ack_wakes "$state" >/dev/null || fail "fixture: main could not acknowledge the handled wake"
   acknowledged=$(cat "$state/.watcher-down")
   case "$acknowledged" in acked:*) ;; *) fail "fixture: episode was not acknowledged: $acknowledged" ;; esac
-  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+  PATH="$fakebin:$PATH" BASH_ENV="$bash_env" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
     FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL="$check_interval" FM_HEARTBEAT=999999 \
     FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" FM_LOCK_STALE_AFTER=2 \
     FM_WATCHER_CLEANUP_LOCK_BOUND="$cleanup_bound" \
@@ -1659,16 +1690,21 @@ SH
     stalled) reason=stalled-holder-replaced; exit_code=0; signal=none; successor="started:$watcher" ;;
     arm-interrupted) reason=arm-interrupted; exit_code=143; signal=TERM; successor=none ;;
   esac
-  if [ -n "$prior_cycle" ]; then
+  if [ "$prior_cycle" = historical ]; then
+    # Replay a persisted prior-boot TERM row with reused PIDs. Even if the
+    # current owner's exit report is delayed, recovery must surface.
+    printf 'arm_pid=%s\twatcher_pid=%s\torigin=started\tstarted_at=1\tended_at=2\texit_code=143\tsignal=TERM\treason=signal-exit\tbeacon_age=0\tlock_before=pid:%s|identity:%s\tlock_after=none\tsuccessor=none\n' \
+      "$owner" "$watcher" "$watcher" "$(cat "$state/.watch.lock/pid-identity")" > "$state/.watch-cycle-exits.log"
+  elif [ -n "$prior_cycle" ]; then
     ledger="$state/.watch-cycle-exits.log"
-    printf 'arm_pid=%s\twatcher_pid=%s\torigin=started\tstarted_at=1\tended_at=2\texit_code=%s\tsignal=%s\treason=%s\tbeacon_age=0\tlock_before=none\tlock_after=pid:%s\tsuccessor=%s\n' \
-      "$owner" "$watcher" "$exit_code" "$signal" "$reason" "$watcher" "$successor" > "$dir/ledger-fixture"
     real_awk=$(command -v awk)
     cat > "$fakebin/awk" <<SH
 #!/usr/bin/env bash
 if [ "\${1:-}" = -F ] && [ "\${!#}" = "$ledger" ] \\
   && { [ "$prior_cycle" = arm-interrupted ] || [ ! -e "$dir/read-fixture" ]; }; then
   : > "$dir/read-fixture"
+  printf 'arm_pid=%s\twatcher_pid=%s\torigin=started\tstarted_at=1\tended_at=%s\texit_code=%s\tsignal=%s\treason=%s\tbeacon_age=0\tlock_before=pid:%s|identity:%s\tlock_after=pid:%s\tsuccessor=%s\n' \
+    "$owner" "$watcher" "\$(date +%s)" "$exit_code" "$signal" "$reason" "$watcher" "$(cat "$state/.watch.lock/pid-identity")" "$watcher" "$successor" > "$dir/ledger-fixture"
   exec "$real_awk" "\${@:1:\$#-1}" "$dir/ledger-fixture"
 fi
 exec "$real_awk" "\$@"
@@ -1685,6 +1721,10 @@ SH
     kill -TERM "$owner"
   fi
   wait_until_file "$dir/snapshot-read" || fail "fixture: $mode did not release the snapshot locks"
+  if [ "$prior_cycle" = historical ]; then
+    : > "$dir/hold-check-launch"
+    wait_until_file "$dir/check-launch-held" || fail "fixture: watcher never entered check launch"
+  fi
   FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     lock="$STATE/.watcher-down.lock"
@@ -1767,10 +1807,23 @@ SH
       ARM_PID=$!
     fi
   fi
-  if [ -n "$prior_cycle" ]; then
+  if [ "$prior_cycle" = historical ]; then
+    # Recovery can arrive during startup, before a readiness line is printed.
+    for ((i=0; i<REARM_REPORT_POLLS; i++)); do
+      [ ! -s "$armout" ] || break
+      sleep 0.05
+    done
+    : > "$dir/release-owner"
+    [ -s "$armout" ] || fail "fixture: take-over did not report a fresh cycle"
+    status=0
+    wait_for_exit "$owner" "$REARM_EXIT_POLLS" || status=$?
+    expect_code 1 "$status" "watcher interrupted during check launch"
+    assert_contains "$(cat "$state/.watch-cycle-exits.log")" 'reason=taken-over-unconfirmed-stop' \
+      "take-over must ignore the prior boot's TERM record"
+  elif [ -n "$prior_cycle" ]; then
     wait_until_file "$dir/read-fixture" || fail "fixture: take-over never read the $prior_cycle ledger row"
   fi
-  if [ "$sender" = forwarded ] && [ "$prior_cycle" != arm-interrupted ]; then
+  if [ "$sender" = forwarded ] && [ "$prior_cycle" != arm-interrupted ] && [ "$prior_cycle" != historical ]; then
     wait_for_file_text "$armout" 'watcher: started pid=' "$REARM_REPORT_POLLS" \
       || fail "$mode did not start a quiet cycle: $(cat "$armout")"
     is_live_non_zombie "$ARM_PID" || fail "$mode closed its fresh cycle with no new work: $(cat "$armout")"
@@ -1782,7 +1835,7 @@ SH
     wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" || fail "$mode did not surface ordinary recovery: $(cat "$armout")"
     assert_contains "$(cat "$armout")" 'check: rearm-resurface' "$mode must preserve recovery without a confirmed watcher TERM exit"
   fi
-  if [ "$mode" = take-over ]; then
+  if [ "$mode" = take-over ] && [ "$prior_cycle" != historical ]; then
     wait_for_exit "$owner" "$REARM_EXIT_POLLS" >/dev/null 2>&1 || true
   fi
   pass "watch-arm: $mode handles a retained singleton ($sender TERM, cleanup bound $cleanup_bound${prior_cycle:+, ledger $prior_cycle})"
@@ -2401,6 +2454,7 @@ test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window reap
 test_contended_stop_handover take-over forwarded
 test_contended_stop_handover take-over forwarded 1 stalled
 test_contended_stop_handover take-over forwarded 1 arm-interrupted
+test_contended_stop_handover take-over forwarded 1 historical
 test_contended_stop_handover interrupt forwarded
 test_contended_stop_handover interrupt forwarded 1 "" early
 test_contended_stop_handover interrupt forwarded 1 "" detach
