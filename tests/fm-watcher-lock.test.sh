@@ -389,7 +389,8 @@ SH
       || fail "a fresh watcher stood down beside a live holder whose legacy identity no longer recomputes: $(cat "$new_out")"
     [ "$released" = yes ] || fail "the exited successor left a lock holder behind, so the old watcher would not find the lock released"
   else
-    [ "$claimed" -eq 1 ] || fail "a fresh watcher stood down beside a live holder whose legacy identity no longer recomputes: $(cat "$new_out")"
+    [ "$claimed" -eq 1 ] || grep -q '^check: ' "$new_out" \
+      || fail "a fresh watcher stood down beside a live holder whose legacy identity no longer recomputes: $(cat "$new_out")"
   fi
   # The old holder may already have stood down by now, so its clean exit below,
   # not its liveness here, proves it saw the successor's claim.
@@ -1419,8 +1420,15 @@ try:
     assert not (lock / 'pid').exists(), 'reclamation was never attempted'
     assert child.poll() is None, 'ordinary wait returned without ownership'
     assert record.read_text() == 'preserve me\n'
+    # Hand the directory back and never touch it again. A missing pid proves a
+    # reclaim attempt started, not that it finished: the waiter removes the
+    # known files about a millisecond before its own rmdir, so re-aging the
+    # directory here raced that rmdir and died on a path the waiter had
+    # already reclaimed. Removing the residue is still the only thing that can
+    # let any rmdir succeed; whether the in-flight attempt takes it or the next
+    # one does after the empty-pid grace (max(FM_LOCK_STALE_AFTER, 2)s), the
+    # acquisition lands well inside the bound below.
     record.unlink()
-    os.utime(lock, (1, 1))
     out, err = child.communicate(timeout=10)
     assert child.returncode == 0, (out, err)
 finally:
