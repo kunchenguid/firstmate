@@ -1404,7 +1404,6 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
 
 test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window() {
   local contention=$1 dir state owner watcher status i polls=10 startup_delay=0 real_rm real_sleep
-  local real_mktemp
   dir=$(make_case "arm-adapter-retirement-$contention")
   state="$dir/state"
   if [ "$contention" = before-snapshot ]; then
@@ -1426,6 +1425,10 @@ if [ "\$*" = "$startup_delay" ]; then
   done
   exit 1
 fi
+if [ "$contention" = retained ] && [ -e "$dir/queue-held" ] \\
+  && [ "\$PPID" = "\$(cat "$dir/arm-pid")" ] && ! kill -0 "\$(cat "$dir/watcher-pid")" 2>/dev/null; then
+  : > "$dir/reap-waited"
+fi
 exec "$real_sleep" "\$@"
 SH
     cat > "$dir/fakebin/rm" <<SH
@@ -1442,23 +1445,11 @@ if [ "\$*" = "-f $state/.wake-queue.lock" ] && [ ! -e "$dir/queue-held" ]; then
 fi
 SH
     chmod +x "$dir/fakebin/sleep" "$dir/fakebin/rm"
-    if [ "$contention" = retained ]; then
-      polls=20
-      real_mktemp=$(command -v mktemp)
-      : > "$dir/reap-attempts"
-      cat > "$dir/fakebin/mktemp" <<SH
-#!/usr/bin/env bash
-if [ "\$*" = "-d $state/.wake-queue.lock.owner.adapter-arm.XXXXXX" ] && [ -e "$dir/queue-held" ]; then
-  printf '%s\n' attempt >> "$dir/reap-attempts"
-fi
-exec "$real_mktemp" "\$@"
-SH
-      chmod +x "$dir/fakebin/mktemp"
-    fi
+    [ "$contention" != retained ] || polls=20
   fi
   PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
     FM_WATCH_PREDECESSOR_ARM_PID="$$" FM_LOCK_STALE_AFTER=2 FM_WATCHER_CLEANUP_LOCK_BOUND=1 \
-    FM_TEST_WATCHER_PRE_IDENTITY_DELAY="$startup_delay" FM_LOCK_OWNER_SCOPE=adapter-arm \
+    FM_TEST_WATCHER_PRE_IDENTITY_DELAY="$startup_delay" \
     FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" "$WATCH_ARM" > "$dir/arm.out" &
   owner=$!
   if [ "$contention" = before-snapshot ]; then
@@ -1471,6 +1462,8 @@ SH
     wait_until_file "$dir/before-identity" || fail "fixture: watcher did not pause before publishing its identity"
   fi
   watcher=$(cat "$state/.watch.lock/pid")
+  printf '%s\n' "$owner" > "$dir/arm-pid"
+  printf '%s\n' "$watcher" > "$dir/watcher-pid"
   [ ! -e "$state/.last-watcher-beat" ] || fail "fixture: watcher became ready before interruption"
   kill -TERM "$owner"
   status=0
@@ -1483,8 +1476,7 @@ SH
   fi
   if [ "$contention" = retained ]; then
     [ "$(cat "$state/.watch.lock/pid")" = "$watcher" ] || fail "the retained singleton was lost"
-    [ "$(wc -l < "$dir/reap-attempts")" -eq 1 ] \
-      || fail "expected one post-stop attempt to acquire the held queue lock"
+    [ ! -e "$dir/reap-waited" ] || fail "the unready arm entered a post-stop lock retry wait"
   else
     [ ! -L "$state/.watch.lock" ] && [ ! -e "$state/.watch.lock" ] \
       || fail "the unready watcher did not clean up its singleton"
@@ -1531,11 +1523,11 @@ test_interrupted_arm_joins_watcher_within_host_retirement_window() {
   pass "watch-arm: an interrupted arm joins its watcher within the host retirement window"
 }
 
-test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external> [<cleanup-bound>] [stalled|arm-interrupted]
-  local mode=$1 sender=$2 cleanup_bound=${3:-1} prior_cycle=${4:-} competing_rearm=0 check_interval=999999
+test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external> [<cleanup-bound>] [stalled|arm-interrupted] [early]
+  local mode=$1 sender=$2 cleanup_bound=${3:-1} prior_cycle=${4:-} reap_stage=${5:-} competing_rearm=0 check_interval=999999
   local dir state fakebin armout owner watcher acknowledged holder real_rm real_cat status i
   local real_awk ledger reason exit_code signal successor
-  dir=$(make_case "contended-stop-$mode-$sender-$cleanup_bound${prior_cycle:+-$prior_cycle}")
+  dir=$(make_case "contended-stop-$mode-$sender-$cleanup_bound${prior_cycle:+-$prior_cycle}${reap_stage:+-$reap_stage}")
   state="$dir/state"
   fakebin="$dir/fakebin"
   armout="$dir/arm.out"
@@ -1556,8 +1548,30 @@ SH
   chmod +x "$fakebin/rm"
   if [ "$mode" = interrupt ] && [ "$sender" = forwarded ] && [ "$cleanup_bound" -eq 1 ]; then
     competing_rearm=1
-    real_cat=$(command -v cat)
-    cat > "$fakebin/cat" <<SH
+    if [ "$reap_stage" = early ]; then
+      local real_readlink
+      real_readlink=$(command -v readlink)
+      cat > "$fakebin/readlink" <<SH
+#!/usr/bin/env bash
+if [ "\${HANDOVER_COMPETING_REARM:-}" = 1 ] && [ "\$*" = "$state/.watch.lock" ] \\
+  && [ -L "$state/.watch.lock.steal" ] && [ ! -e "$dir/reclaim-waiting" ]; then
+  owner=\$("$real_readlink" "\$@") || exit 1
+  : > "$dir/reclaim-waiting"
+  for ((i=0; i<$REARM_REPORT_POLLS; i++)); do
+    if [ -e "$dir/resume-reclaim" ]; then
+      printf '%s\n' "\$owner"
+      exit 0
+    fi
+    sleep 0.05
+  done
+  exit 1
+fi
+exec "$real_readlink" "\$@"
+SH
+      chmod +x "$fakebin/readlink"
+    else
+      real_cat=$(command -v cat)
+      cat > "$fakebin/cat" <<SH
 #!/usr/bin/env bash
 if [ "\${HANDOVER_COMPETING_REARM:-}" = 1 ] && [ "\$*" = "$state/.watcher-down.lock/pid" ] \\
   && [ -L "$state/.watch.lock.steal" ] && [ ! -e "$dir/reclaim-waiting" ]; then
@@ -1569,7 +1583,8 @@ if [ "\${HANDOVER_COMPETING_REARM:-}" = 1 ] && [ "\$*" = "$state/.watcher-down.l
 fi
 exec "$real_cat" "\$@"
 SH
-    chmod +x "$fakebin/cat"
+      chmod +x "$fakebin/cat"
+    fi
   fi
   if [ "$cleanup_bound" -eq 5 ]; then
     check_interval=1
@@ -1664,7 +1679,7 @@ SH
       FM_WATCHER_STARTUP_LOCK_BOUND="$REARM_CONFIRM_SECONDS" FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
       "$WATCH_ARM" > "$armout" &
     ARM_PID=$!
-    wait_until_file "$dir/reclaim-waiting" || fail "fixture: concurrent re-arm never waited on the marker"
+    wait_until_file "$dir/reclaim-waiting" || fail "fixture: concurrent re-arm did not reach stale lock recovery"
   fi
   : > "$dir/release-marker"
   wait "$holder" || fail "fixture: marker holder could not release the lock"
@@ -2324,6 +2339,7 @@ test_contended_stop_handover take-over forwarded
 test_contended_stop_handover take-over forwarded 1 stalled
 test_contended_stop_handover take-over forwarded 1 arm-interrupted
 test_contended_stop_handover interrupt forwarded
+test_contended_stop_handover interrupt forwarded 1 "" early
 test_contended_stop_handover interrupt forwarded 5
 test_contended_stop_handover take-over external
 test_contended_stop_handover interrupt external

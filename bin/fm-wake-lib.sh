@@ -1700,37 +1700,34 @@ fm_lock_try_acquire() {
     primary_owner=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
   fi
   cur=$(cat "$lockdir/pid" 2>/dev/null || true)
-  if ! fm_lock_recheck_stale_owner "$lockdir" "$primary_owner" "$cur"; then
-    fm_lock_release "$steal"
-    FM_LOCK_HELD_PID=$(cat "$lockdir/pid" 2>/dev/null || true)
-    FM_LOCK_OWNER_DIR=
-    return 1
-  fi
-
-  local recovered_pid=$cur
-  if [ "$lockdir" = "$STATE/.watch.lock" ]; then
-    rc=0
-    _fm_recovery_marker_clear_stale_lock "$STATE/.watcher-down" "$lockdir" \
-      "$primary_owner" "$cur" "$marker_publish_bound" || rc=$?
-    case "$rc" in
-      1)
-        fm_lock_release "$steal"
-        if [ -n "$marker_publish_bound" ]; then
-          # The marker lock refused inside the caller's bound: surface it as the
-          # blocking lock rather than the dead watch-lock holder, and keep the
-          # holder pid the marker acquire last reported.
-          # shellcheck disable=SC2034 # Read by sourcing callers after try_acquire fails.
-          FM_LOCK_HELD_PATH="$STATE/.watcher-down.lock"
-        else
-          FM_LOCK_HELD_PID=$cur
-        fi
-        FM_LOCK_OWNER_DIR=
-        return 1
-        ;;
-      3) recovered_pid= ;;
-    esac
-  else
-    fm_lock_remove_path "$lockdir" stale || true
+  local recovered_pid=
+  if { [ -e "$lockdir" ] || [ -L "$lockdir" ]; } \
+    && fm_lock_recheck_stale_owner "$lockdir" "$primary_owner" "$cur"; then
+    recovered_pid=$cur
+    if [ "$lockdir" = "$STATE/.watch.lock" ]; then
+      rc=0
+      _fm_recovery_marker_clear_stale_lock "$STATE/.watcher-down" "$lockdir" \
+        "$primary_owner" "$cur" "$marker_publish_bound" || rc=$?
+      case "$rc" in
+        1)
+          fm_lock_release "$steal"
+          if [ -n "$marker_publish_bound" ]; then
+            # The marker lock refused inside the caller's bound: surface it as the
+            # blocking lock rather than the dead watch-lock holder, and keep the
+            # holder pid the marker acquire last reported.
+            # shellcheck disable=SC2034 # Read by sourcing callers after try_acquire fails.
+            FM_LOCK_HELD_PATH="$STATE/.watcher-down.lock"
+          else
+            FM_LOCK_HELD_PID=$cur
+          fi
+          FM_LOCK_OWNER_DIR=
+          return 1
+          ;;
+        3) recovered_pid= ;;
+      esac
+    else
+      fm_lock_remove_path "$lockdir" stale || true
+    fi
   fi
   rc=1
   if fm_lock_try_create "$lockdir" "$steal_owner"; then
