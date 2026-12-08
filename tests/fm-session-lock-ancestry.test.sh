@@ -373,8 +373,9 @@ time.sleep(120)
     || { kill "$holder"; fail "a live thread-group leader with an unreadable identity was reclaimable"; }
   kill "$holder" 2>/dev/null
   wait "$holder" 2>/dev/null
-  # A live leader with a readable harness identity still blocks.
-  "$NAMED_CLAUDE" -c 'sleep 120; :' &
+  # A live leader with a readable harness identity still blocks. On TERM it
+  # stops and reaps its own sleep child so no process outlives the case.
+  "$NAMED_CLAUDE" -c 'sleep 120 & child=$!; trap "kill \$child; wait \$child; exit 0" TERM; wait "$child"' &
   leader=$!
   sleep 0.2
   env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID bash -c '. "$0"; fm_session_lock_pid_blocks_reclaim "$1"' "$LIB" "$leader" \
