@@ -265,7 +265,8 @@ After sending TERM, the taking arm waits briefly for that row.
 If the send fails, the row is missing, or the watcher exits another way, the fresh cycle handles recovery normally.
 If cleanup times out waiting for the marker lock, the taking arm can reap the dead singleton when those conditions hold and the acknowledged token is intact.
 An interrupted arm shares one deadline between its pre-stop snapshot and its post-stop reap, leaving time for shutdown within the supervision host's ten-second retirement window.
-The snapshot also reserves time for the watcher's configured cleanup wait and skips the handover when that reservation leaves no time for it.
+The snapshot reserves time for the watcher's configured cleanup wait.
+If the reservation leaves no time to wait, the arm tries each snapshot lock once and skips the handover if either acquisition fails.
 It reaps a retained singleton only when it successfully forwards TERM to the child after verifying that the child owns the lock, the child exits with TERM, the queue is unchanged, and the marker still reads the acknowledged token.
 An interrupted arm leaves published downtime for the next cycle's ordinary recovery check.
 

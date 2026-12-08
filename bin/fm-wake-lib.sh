@@ -1372,13 +1372,15 @@ _fm_recovery_marker_reopen_announced() {
 FM_RECOVERY_HANDOVER_TOKEN=
 FM_RECOVERY_HANDOVER_SEQ=
 _fm_recovery_handover_lock_wait() {
-  local lock=$1 deadline=$2
+  local lock=$1 deadline=$2 initial_attempt=${3:-}
   if [ -z "$deadline" ]; then
     fm_lock_acquire_wait "$lock"
     return
   fi
-  while [ "$SECONDS" -lt "$deadline" ]; do
+  while [ "$SECONDS" -lt "$deadline" ] || [ "$initial_attempt" = --allow-initial-attempt ]; do
     fm_lock_try_acquire "$lock" && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    initial_attempt=
     sleep 0.1
   done
   return 1
@@ -1389,8 +1391,8 @@ fm_recovery_marker_handover_snapshot() {  # <marker> [<deadline in SECONDS>]
   FM_RECOVERY_HANDOVER_TOKEN=
   FM_RECOVERY_HANDOVER_SEQ=
   lock="${marker}.lock"
-  _fm_recovery_handover_lock_wait "$FM_WAKE_QUEUE_LOCK" "$deadline" || return 1
-  if ! _fm_recovery_handover_lock_wait "$lock" "$deadline"; then
+  _fm_recovery_handover_lock_wait "$FM_WAKE_QUEUE_LOCK" "$deadline" --allow-initial-attempt || return 1
+  if ! _fm_recovery_handover_lock_wait "$lock" "$deadline" --allow-initial-attempt; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 1
   fi

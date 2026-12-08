@@ -1439,9 +1439,10 @@ test_interrupted_arm_joins_watcher_within_host_retirement_window() {
   pass "watch-arm: an interrupted arm joins its watcher within the host retirement window"
 }
 
-test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external>
-  local mode=$1 sender=$2 dir state fakebin armout owner watcher acknowledged holder real_rm real_cat status i
-  dir=$(make_case "contended-stop-$mode-$sender")
+test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external> [<cleanup-bound>]
+  local mode=$1 sender=$2 cleanup_bound=${3:-1} competing_rearm=0 check_interval=999999
+  local dir state fakebin armout owner watcher acknowledged holder real_rm real_cat status i
+  dir=$(make_case "contended-stop-$mode-$sender-$cleanup_bound")
   state="$dir/state"
   fakebin="$dir/fakebin"
   armout="$dir/arm.out"
@@ -1460,7 +1461,8 @@ if [ "\$PPID" = "\${HANDOVER_ARM_PID:-}" ] && [ "\$*" = "-f $state/.wake-queue.l
 fi
 SH
   chmod +x "$fakebin/rm"
-  if [ "$mode" = interrupt ] && [ "$sender" = forwarded ]; then
+  if [ "$mode" = interrupt ] && [ "$sender" = forwarded ] && [ "$cleanup_bound" -eq 1 ]; then
+    competing_rearm=1
     real_cat=$(command -v cat)
     cat > "$fakebin/cat" <<SH
 #!/usr/bin/env bash
@@ -1476,18 +1478,34 @@ exec "$real_cat" "\$@"
 SH
     chmod +x "$fakebin/cat"
   fi
+  if [ "$cleanup_bound" -eq 5 ]; then
+    check_interval=1
+    cat > "$state/idle.check.sh" <<SH
+#!/usr/bin/env bash
+: > "$dir/check-started"
+sleep 60 &
+wait \$!
+SH
+    chmod 700 "$state/idle.check.sh"
+    printf 'fm-custom-check-v1\n%s\n' "$(sha256_file "$state/idle.check.sh")" > "$state/idle.check-trust"
+    chmod 600 "$state/idle.check-trust"
+  fi
   append_wake "$state" signal handover "signal: fixture handled by main"
   ack_wakes "$state" >/dev/null || fail "fixture: main could not acknowledge the handled wake"
   acknowledged=$(cat "$state/.watcher-down")
   case "$acknowledged" in acked:*) ;; *) fail "fixture: episode was not acknowledged: $acknowledged" ;; esac
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
-    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" FM_WATCHER_CLEANUP_LOCK_BOUND=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL="$check_interval" FM_HEARTBEAT=999999 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" FM_LOCK_STALE_AFTER=2 \
+    FM_WATCHER_CLEANUP_LOCK_BOUND="$cleanup_bound" \
     bash -c 'if [ "$1" = interrupt ]; then export HANDOVER_ARM_PID=$$; fi; shift; exec "$@"' \
       _ "$mode" "$WATCH_ARM" --restart > "$dir/owner.out" &
   owner=$!
   wait_for_file_text "$dir/owner.out" 'watcher: started pid=' "$REARM_REPORT_POLLS" \
     || fail "fixture: the owner did not start its watcher: $(cat "$dir/owner.out")"
+  if [ "$cleanup_bound" -eq 5 ]; then
+    wait_until_file "$dir/check-started" || fail "fixture: the watcher never entered its idle check"
+  fi
   watcher=$(cat "$state/.watch.lock/pid")
   if [ "$mode" = take-over ]; then
     PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
@@ -1527,7 +1545,7 @@ SH
   done
   ! is_live_non_zombie "$watcher" || fail "fixture: stopped watcher did not exit"
   [ "$(cat "$state/.watch.lock/pid")" = "$watcher" ] || fail "fixture: contended cleanup did not retain the singleton"
-  if [ "$mode" = interrupt ] && [ "$sender" = forwarded ]; then
+  if [ "$competing_rearm" -eq 1 ]; then
     PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" HANDOVER_COMPETING_REARM=1 \
       FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
       FM_WATCHER_STARTUP_LOCK_BOUND="$REARM_CONFIRM_SECONDS" FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
@@ -1546,10 +1564,13 @@ SH
     if [ "$sender" = forwarded ]; then
       [ ! -e "$state/.watch.lock" ] && [ ! -L "$state/.watch.lock" ] \
         || fail "the interrupted arm left the retained singleton in place"
-      : > "$dir/resume-reclaim"
     else
       [ "$(cat "$state/.watch.lock/pid" 2>/dev/null)" = "$watcher" ] \
         || fail "the interrupted arm reaped a singleton after an independent stop"
+    fi
+    if [ "$competing_rearm" -eq 1 ]; then
+      : > "$dir/resume-reclaim"
+    else
       PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
         FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
         FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" "$WATCH_ARM" > "$armout" &
@@ -1571,7 +1592,7 @@ SH
   if [ "$mode" = take-over ]; then
     wait_for_exit "$owner" "$REARM_EXIT_POLLS" >/dev/null 2>&1 || true
   fi
-  pass "watch-arm: $mode handles a retained singleton ($sender TERM)"
+  pass "watch-arm: $mode handles a retained singleton ($sender TERM, cleanup bound $cleanup_bound)"
 }
 
 # Pause just after handover releases its snapshot locks, then fail the old
@@ -2182,6 +2203,7 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait
 test_interrupted_arm_joins_watcher_within_host_retirement_window
 test_contended_stop_handover take-over forwarded
 test_contended_stop_handover interrupt forwarded
+test_contended_stop_handover interrupt forwarded 5
 test_contended_stop_handover take-over external
 test_contended_stop_handover interrupt external
 test_opencode_arm_plugin_decides_with_the_shared_predicate
