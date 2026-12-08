@@ -1062,7 +1062,7 @@ forgejo_default_merge_style() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name covered missing unreported producers pending enriched
+  local json fields line red failed name covered missing unreported producers pending rollup
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
@@ -1072,7 +1072,7 @@ github_verify_mergeable() {
   FM_PR_GITHUB_UNREPORTED=false
   FM_PR_GITHUB_LIVE_HEAD=
 
-  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup 2>/dev/null) \
+  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName 2>/dev/null) \
     || [ -z "$json" ]; then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
@@ -1116,14 +1116,16 @@ FIELDS
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
-  if enriched=$(github_rollup_with_producers "$json" "$live_head"); then
-    json=$enriched
+  if ! rollup=$(github_read_check_rollup "$PR_OWNER" "$PR_REPO" "$PR_NUMBER" "$live_head") \
+    || ! rollup=$(printf '%s' "$rollup" | jq -ce '{statusCheckRollup: .contexts.nodes}'); then
+    echo "error: could not read the GitHub pull request checks at head $live_head before merging" >&2
+    return 1
   fi
-  if ! red=$(github_checks_not_green "$json"); then
+  if ! red=$(github_checks_not_green "$rollup"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
-  if ! failed=$(github_checks_not_green "$json" true); then
+  if ! failed=$(github_checks_not_green "$rollup" true); then
     echo "error: could not read the GitHub pull request checks before merging" >&2
     return 1
   fi
@@ -1134,7 +1136,7 @@ FIELDS
   done <<EOF
 $failed
 EOF
-  pending=$(printf '%s' "$json" | jq -r '.statusCheckRollup[] |
+  pending=$(printf '%s' "$rollup" | jq -r '.statusCheckRollup[] |
     if .__typename == "CheckRun" and .status != "COMPLETED" then .name // "(unnamed check)"
     elif .__typename == "StatusContext" and (.state == "PENDING" or .state == "EXPECTED") then .context // "(unnamed check)"
     else empty end' 2>/dev/null) || pending=''
@@ -1198,7 +1200,7 @@ EOF
 "
   fi
   producers=$FM_PR_GITHUB_PRODUCERS
-  if ! missing=$(github_required_checks_missing "$json" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
+  if ! missing=$(github_required_checks_missing "$rollup" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
     FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - the GitHub pull request check rollup could not be read
 "

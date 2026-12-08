@@ -1256,38 +1256,25 @@ github_checks_not_green() {
   ' 2>/dev/null || return 1
 }
 
-# Keep park and merge on the same producer fields. gh pr view omits app and
-# workflow IDs, so merge asks for this snapshot only for a possible rerun.
-GITHUB_CHECK_ROLLUP_FIELDS='__typename ... on CheckRun{name status conclusion startedAt completedAt detailsUrl checkSuite{app{databaseId slug} workflowRun{workflow{databaseId}}}} ... on StatusContext{context state createdAt}'
-github_rollup_with_producers() {  # <pr-view-json> <head>
-  local json=$1 head=$2 raw
-  printf '%s' "$json" | jq -e '
-    [.statusCheckRollup[] | select(.__typename == "CheckRun" and (.name // "") != "")]
-    | group_by(.name) | any(.[]; length > 1 and
-      any(.[]; .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED"))) and
-      any(.[]; .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED") | not)))
-  ' >/dev/null 2>&1 || return 1
-  # The dollar-prefixed identifiers are GraphQL variables, not shell variables.
+GITHUB_CHECK_ROLLUP_FIELDS='__typename ... on CheckRun{name status conclusion startedAt completedAt checkSuite{app{databaseId slug} workflowRun{workflow{databaseId}}}} ... on StatusContext{context state createdAt}'
+github_read_check_rollup() {  # <owner> <repo> <number> <head>
+  local raw
   # shellcheck disable=SC2016
-  raw=$(gh api graphql --paginate --slurp -f query='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
-    -F "owner=$PR_OWNER" -F "repo=$PR_REPO" -F "number=$PR_NUMBER" 2>/dev/null) || return 1
-  # Keep the original verdict if the extra read is incomplete or disagrees
-  # with the first observation. In particular, never replace a disappearing red.
-  printf '%s\n%s\n' "$json" "$raw" | jq -nce --arg head "$head" '
-    def verdict_fields:
-      map(if .__typename == "CheckRun" then
-          [.__typename,.name,.status,.conclusion,.startedAt,.completedAt,.detailsUrl]
-        else [.__typename,.context,.state,.createdAt] end) | sort;
-    input as $original | input
-    | select(type == "array" and length > 0)
+  raw=$(gh api graphql --paginate --slurp -f query='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
+    -F "owner=$1" -F "repo=$2" -F "number=$3" 2>/dev/null) || return 1
+  printf '%s' "$raw" | jq -ce --arg head "$4" '
+    select(type == "array" and length > 0)
     | select(all(.[]; .errors == null and .data.repository.pullRequest.headRefOid == $head))
     | map(.data.repository.pullRequest.commits.nodes[0].commit)
-    | select(all(.[]; .oid == $head))
-    | map(.statusCheckRollup.contexts)
-    | select(.[-1].pageInfo.hasNextPage == false and all(.[]; (.nodes | type) == "array"))
-    | [.[].nodes[]] as $checks
-    | select(($checks | verdict_fields) == ($original.statusCheckRollup | verdict_fields))
-    | $original + {statusCheckRollup: $checks}
+    | select(all(.[]; .oid == $head and has("statusCheckRollup")))
+    | map(.statusCheckRollup)
+    | if . == [null] then {state:null, contexts:{nodes:[]}}
+      else
+        select(all(.[]; (.contexts.nodes | type) == "array")
+          and all(.[0:-1][]; .contexts.pageInfo.hasNextPage == true)
+          and .[-1].contexts.pageInfo.hasNextPage == false)
+        | {state:.[0].state, contexts:{nodes:[.[].contexts.nodes[]]}}
+      end
   ' 2>/dev/null
 }
 

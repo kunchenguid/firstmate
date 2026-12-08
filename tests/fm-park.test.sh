@@ -58,6 +58,7 @@ make_world() {
 case "\$*" in
   *"/rules/branches/"*) echo '[]'; exit 0 ;;
   *"/branches/"*) [ ! -e "$world/gh.branch.fail" ] || exit 1; cat "$world/gh.branch.json" 2>/dev/null || echo '{"protected":false}'; exit 0 ;;
+  *'contexts(first:100,after:'*) cat "$world/check-pages.json"; exit \$? ;;
 esac
 # Serves gh.<n>.json for the n-th GraphQL read, repeating the last one.
 n=\$(( \$(cat "$world/gh.count" 2>/dev/null || echo 0) + 1 ))
@@ -71,10 +72,7 @@ case "\$*" in
     if [ -f "\$pages" ]; then
       cat "\$pages"
     else
-      case "\$*" in
-        *startedAt*) jq -s . "\$f" ;;
-        *) jq -s 'del(.[].data.repository.pullRequest.commits.nodes[].commit.statusCheckRollup.contexts.nodes[]?.startedAt)' "\$f" ;;
-      esac
+      jq -s . "\$f"
     fi
     ;;
   *) cat "\$f" ;;
@@ -272,7 +270,7 @@ test_github_gate_clean_and_each_unclean_condition() {
 }
 
 test_github_gate_keeps_reported_checks_independent() {
-  local w variant contexts rollup red
+  local w variant contexts rollup red out rc=0
   w=$(make_world gh-independent-checks "$GH_URL")
   for variant in cross-app cross-workflow unknown-app unknown-workflow success late-cancel queued aggregate-green status-context all-green; do
     contexts=$(jq -nc --arg variant "$variant" '
@@ -316,8 +314,34 @@ test_github_gate_keeps_reported_checks_independent() {
   jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts |=
     (.nodes[0].conclusion = "SUCCESS" | .pageInfo.hasNextPage = true)' \
     "$w/gh.1.json" > "$w/truncated.json" && mv "$w/truncated.json" "$w/gh.1.json"
-  expect_unclean "$w" independent-truncated "CI is failure"
+  jq -s . "$w/gh.1.json" > "$w/check-pages.json"
+  rm -f "$w/gh.count"
+  out=$(run_park "$w" gate lane 2>&1) || rc=$?
+  [ "$rc" = 1 ] || fail "independent-truncated: gate accepted an incomplete check read: $out"
+  assert_grep 'could not read the PR' <(printf '%s\n' "$out") "expected an unreadable check rollup"
   pass "GitHub park accepts same-producer reruns, including late cancellations, and refuses cross-producer masking"
+}
+
+test_github_gate_reads_check_reruns_and_requirements_across_pages() {
+  local w contexts
+  w=$(make_world gh-check-pages "$GH_URL")
+  contexts=$(jq -nc '
+    {__typename:"CheckRun", name:"suite", status:"COMPLETED", conclusion:"CANCELLED",
+     startedAt:"2026-01-01T00:00:01Z", completedAt:"2026-01-01T00:00:10Z",
+     checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:42}}}}
+    | [., (range(99) | {__typename:"StatusContext", context:"shard-\(.)", state:"SUCCESS"})]')
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"' "contexts=$contexts"
+  jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo =
+    {hasNextPage:true, endCursor:"next-check"}' "$w/gh.1.json" > "$w/check-first.json"
+  mv "$w/check-first.json" "$w/gh.1.json"
+  jq '[., (.data.repository.pullRequest |= {headRefOid, commits}
+    | .data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts |=
+    (.nodes = [(.nodes[0] + {conclusion:"SUCCESS", startedAt:"2026-01-01T00:00:09Z", completedAt:"2026-01-01T00:00:09Z"}),
+      {__typename:"StatusContext", context:"validate", state:"SUCCESS"}]
+      | .pageInfo = {hasNextPage:false, endCursor:null}))]' "$w/gh.1.json" > "$w/check-pages.json"
+  printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"contexts":["validate"]}}}' > "$w/gh.branch.json"
+  expect_clean "$w" rerun-and-required-check-on-second-page
+  pass "GitHub park reads check reruns and required-check reports beyond the first page"
 }
 
 test_github_gate_refuses_until_every_required_check_reports() {
@@ -1346,6 +1370,7 @@ test_land_waits_for_an_action_under_way() {
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
   test_github_gate_keeps_reported_checks_independent \
+  test_github_gate_reads_check_reruns_and_requirements_across_pages \
   test_github_gate_refuses_until_every_required_check_reports \
   test_github_gate_waits_for_review_bots_or_quiet_window \
   test_gitlab_gate_clean_and_unclean_conditions \

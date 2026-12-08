@@ -329,11 +329,8 @@ GITHUB_QUERY='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String)
 }}}'
 
 GITHUB_NORMALIZE='
-  .data.repository.pullRequest as $p
-  | if ($p | type) != "object" then error("no pull request") else . end
+  input as $p | input as $r
   | ($p.commits.nodes[0].commit) as $c
-  | if ($c.oid // "") != $p.headRefOid then error("head commit read is incoherent") else . end
-  | ($c.statusCheckRollup) as $r
   | {
       provider: "github",
       state: ($p.state | ascii_downcase),
@@ -346,9 +343,8 @@ GITHUB_NORMALIZE='
                  else "none" end),
       blocked_other: (if ($p.mergeStateStatus // "UNKNOWN") | IN("CLEAN","BLOCKED","HAS_HOOKS","DIRTY","BEHIND","UNKNOWN","DRAFT","UNSTABLE")
                       then null else $p.mergeStateStatus end),
-      ci: (if $r == null then "none"
-           elif $checks_green and ($r.state == "SUCCESS" or ($r.contexts.pageInfo.hasNextPage == false
-             and ($r.contexts.nodes | length) > 0)) then "success"
+      ci: (if $r.state == null then "none"
+           elif $checks_green and ($r.state == "SUCCESS" or ($r.contexts.nodes | length) > 0) then "success"
            elif ($r.state | IN("FAILURE","ERROR")) then "failure" else "pending" end),
       ci_done_at: ([$r.contexts.nodes[]? | (.completedAt // .createdAt)] | map(select(. != null)) | max),
       pushed_at: ([$c.checkSuites.nodes[]?.createdAt | select(. != null)] | min // $c.committedDate),
@@ -408,19 +404,17 @@ GITLAB_NORMALIZE='
 # The required checks of the PR's base branch that have not reported on its
 # head, as a JSON array, read with the same required-check reading
 # bin/fm-pr-merge.sh does; fails when any requirement cannot be read.
-github_required_unreported() {  # <graphql-json>
-  local raw=$1 base head rollup secs missing
-  base=$(printf '%s' "$raw" | jq -er '.data.repository.pullRequest.baseRefName | select(type == "string" and length > 0)') || return 1
-  head=$(printf '%s' "$raw" | jq -r '.data.repository.pullRequest.headRefOid')
-  rollup=$(printf '%s' "$raw" | jq -c '{statusCheckRollup: (.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // [])}') || return 1
+github_required_unreported() {  # <base> <head> <rollup-json>
+  local base=$1 head=$2 rollup=$3 secs missing
+  [ -n "$base" ] || return 1
   secs=$(step_secs "$READ_SECS") || return 1
   # shellcheck disable=SC2016
   missing=$(fm_run_timed "$secs" bash -c '
     . "$1/fm-pr-lib.sh"
     PR_OWNER=$2 PR_REPO=$3
     github_read_required_contexts "$4" && github_read_required_producers "$5" \
-      && github_required_checks_missing "$6" "$FM_PR_GITHUB_REQUIRED" "$FM_PR_GITHUB_PRODUCERS"' \
-    _ "$SCRIPT_DIR" "$FM_PR_OWNER" "$FM_PR_REPO" "$base" "$head" "$rollup" 2>/dev/null) || return 1
+      && github_required_checks_missing "$(cat)" "$FM_PR_GITHUB_REQUIRED" "$FM_PR_GITHUB_PRODUCERS"' \
+    _ "$SCRIPT_DIR" "$FM_PR_OWNER" "$FM_PR_REPO" "$base" "$head" <<< "$rollup" 2>/dev/null) || return 1
   printf '%s' "$missing" | jq -Rsc 'split("\n") | map(select(length > 0))'
 }
 
@@ -428,7 +422,7 @@ github_required_unreported() {  # <graphql-json>
 # required checks not yet reported on the head (null when unreadable), which
 # only the gate reads.
 snapshot() {  # <pr-url> [--required]
-  local url=$1 raw mr discussions enc secs snap missing complete rollup red
+  local url=$1 raw mr discussions enc secs snap missing complete rollup red checks head base
   fm_pr_url_parse "$url" || return 1
   case "$FM_PR_PROVIDER" in
     github)
@@ -439,18 +433,31 @@ snapshot() {  # <pr-url> [--required]
         -F "owner=${FM_PR_PATH%%/*}" -F "repo=${FM_PR_PATH#*/}" -F "number=$FM_PR_NUMBER" 2>/dev/null) || return 1
       raw=$(printf '%s' "$raw" | jq -ce '
         select(type == "array" and length > 0)
-        | select(all(.[]; .errors == null and .data.repository.pullRequest != null))
+        | select(all(.[]; .errors == null and (.data.repository.pullRequest | type) == "object"))
         | map(.data.repository.pullRequest) as $pages
         | select(all($pages[]; .headRefOid == $pages[0].headRefOid))
-        | {data:{repository:{pullRequest:($pages[0] + {comments:($pages[0].comments + {
-            totalCount:$pages[-1].comments.totalCount,
+        | $pages[0]
+        | select(.commits.nodes[0].commit.oid == .headRefOid)
+        | .comments += {totalCount:$pages[-1].comments.totalCount,
             pageInfo:$pages[-1].comments.pageInfo,
-            nodes:[$pages[] | .comments.nodes[]?]})})}}}' 2>/dev/null) || return 1
-      rollup=$(printf '%s' "$raw" | jq -c '{statusCheckRollup: (.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // [])}') || return 1
+            nodes:[$pages[] | .comments.nodes[]?]}' 2>/dev/null) || return 1
+      head=$(printf '%s' "$raw" | jq -r '.headRefOid')
+      fm_pr_head_valid "$head" || return 1
+      checks=$(printf '%s' "$raw" | jq -c '.commits.nodes[0].commit | select(has("statusCheckRollup")) | .statusCheckRollup') || return 1
+      [ -n "$checks" ] || return 1
+      if printf '%s' "$checks" | jq -e '.contexts.pageInfo.hasNextPage == true' >/dev/null; then
+        secs=$(step_secs "$READ_SECS") || return 1
+        checks=$(fm_run_timed "$secs" bash -c '. "$1/fm-pr-lib.sh"; shift; github_read_check_rollup "$@"' \
+          _ "$SCRIPT_DIR" "$FM_PR_OWNER" "$FM_PR_REPO" "$FM_PR_NUMBER" "$head") || return 1
+      elif ! printf '%s' "$checks" | jq -e '. == null or (.contexts.pageInfo.hasNextPage == false and (.contexts.nodes | type) == "array")' >/dev/null; then
+        return 1
+      fi
+      rollup=$(printf '%s' "$checks" | jq -c '{statusCheckRollup: (.contexts.nodes // [])}') || return 1
       red=$(github_checks_not_green "$rollup") || return 1
-      snap=$(printf '%s' "$raw" | jq -c --argjson checks_green "$([ -z "$red" ] && echo true || echo false)" "$GITHUB_NORMALIZE" 2>/dev/null) || return 1
+      snap=$(printf '%s\n%s\n' "$raw" "$checks" | jq -nc --argjson checks_green "$([ -z "$red" ] && echo true || echo false)" "$GITHUB_NORMALIZE" 2>/dev/null) || return 1
       [ "${2-}" = --required ] || { printf '%s\n' "$snap"; return 0; }
-      missing=$(github_required_unreported "$raw") || missing=null
+      base=$(printf '%s' "$raw" | jq -r '.baseRefName | strings')
+      missing=$(github_required_unreported "$base" "$head" "$rollup") || missing=null
       printf '%s' "$snap" | jq -c --argjson m "$missing" '. + {required_missing: $m}'
       ;;
     gitlab)
