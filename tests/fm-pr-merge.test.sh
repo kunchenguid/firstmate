@@ -279,6 +279,14 @@ case "${1:-} ${2:-}" in
     exit "$merge_rc"
     ;;
   "api graphql")
+    case "$*" in
+      *statusCheckRollup*)
+        file="$(dirname "$FM_TEST_GH_VIEW_JSON")/github-producer-rollup.json"
+        [ -f "$file" ] || exit 1
+        cat "$file"
+        exit 0
+        ;;
+    esac
     if [ -f "${FM_TEST_GH_GRAPHQL_FAIL:-}" ]; then
       echo 'error: could not reach the GitHub API' >&2
       exit 1
@@ -4153,19 +4161,43 @@ test_github_draft_or_unreadable_draft_state_refuses() {
 }
 
 test_same_named_checks_keep_independent_failures() {
-  local case_dir head rc=0
+  local case_dir head rc variant
   head=cccccccccccccccccccccccccccccccccccccccc
-  case_dir=$(make_case github-independent-checks)
-  add_gh_mocks "$case_dir" "$head"
-  write_github_rollup_json "$case_dir" "$head" \
-    "$(check_run ci COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
-    "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 1 "$rc" "a newer success must not clear a separately reported failure"
-  assert_grep "check 'ci' is not green" "$case_dir/stderr" "expected the failed check to be named"
-  assert_no_grep '^pr merge ' "$case_dir/gh.log" "merge ran despite the unrelated failure"
-  pass "fm-pr-merge refuses independent same-named failures"
+  for variant in cross-app cross-workflow unknown-app unknown-workflow stale-head changed-rollup truncated cancelled-rerun app-only-rerun; do
+    case_dir=$(make_case "github-$variant")
+    add_gh_mocks "$case_dir" "$head"
+    write_github_rollup_json "$case_dir" "$head" \
+      "$(check_run ci COMPLETED CANCELLED 2026-01-01T00:00:01Z)" \
+      "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
+    jq --arg variant "$variant" '
+      .statusCheckRollup |= map(. + {checkSuite:{app:{databaseId:15368}, workflowRun:{workflow:{databaseId:42}}}})
+      | if $variant == "cross-app" then .statusCheckRollup[1].checkSuite.app.databaseId = 999
+        elif $variant == "cross-workflow" then .statusCheckRollup[1].checkSuite.workflowRun.workflow.databaseId = 43
+        elif $variant == "unknown-app" then del(.statusCheckRollup[1].checkSuite.app)
+        elif $variant == "unknown-workflow" then .statusCheckRollup[1].checkSuite.workflowRun.workflow = null
+        elif $variant == "app-only-rerun" then .statusCheckRollup[].checkSuite.workflowRun = null
+        elif $variant == "changed-rollup" then .statusCheckRollup[0].conclusion = "NEUTRAL"
+        else . end
+      | {data:{repository:{pullRequest:{headRefOid:.headRefOid, commits:{nodes:[{commit:{
+        oid:(if $variant == "stale-head" then "other" else .headRefOid end),
+        statusCheckRollup:{contexts:{pageInfo:{hasNextPage:($variant == "truncated")}, nodes:.statusCheckRollup}}
+      }}]}}}}}' "$case_dir/github-view.json" > "$case_dir/github-producer-rollup.json"
+    rc=0
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    case "$variant" in
+      cancelled-rerun|app-only-rerun)
+        expect_code 0 "$rc" "github-$variant: a newer success must clear a cancelled run of the same producer"
+        assert_logged_gh_merge "$case_dir" 90 example/repo
+        ;;
+      *)
+        expect_code 1 "$rc" "github-$variant: a newer success must not clear an independently reported failure"
+        assert_grep "check 'ci' is not green" "$case_dir/stderr" "expected the failed check to be named"
+        assert_no_grep '^pr merge ' "$case_dir/gh.log" "merge ran despite the unrelated failure"
+        ;;
+    esac
+    pass "fm-pr-merge check supersession: $variant"
+  done
 }
 
 # Legacy status contexts remain independent from check runs, even when their

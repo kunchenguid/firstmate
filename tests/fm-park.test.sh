@@ -274,14 +274,19 @@ test_github_gate_clean_and_each_unclean_condition() {
 test_github_gate_keeps_reported_checks_independent() {
   local w variant contexts rollup red
   w=$(make_world gh-independent-checks "$GH_URL")
-  for variant in older-failure late-cancel queued aggregate-green status-context all-green; do
+  for variant in cross-app cross-workflow unknown-app unknown-workflow success late-cancel queued aggregate-green status-context all-green; do
     contexts=$(jq -nc --arg variant "$variant" '
       [{__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"FAILURE",
         startedAt:"2026-01-01T00:00:00Z", completedAt:"2026-01-01T00:01:00Z"},
        {__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"SUCCESS",
         startedAt:"2026-01-01T00:02:00Z", completedAt:"2026-01-01T00:03:00Z"},
        {__typename:"CheckRun", name:"Lint", status:"COMPLETED", conclusion:"SUCCESS"}]
-      | if $variant == "late-cancel" then .[0] += {conclusion:"CANCELLED", completedAt:"2026-01-01T00:04:00Z"}
+      | .[0:2] |= map(. + {checkSuite:{app:{databaseId:15368}, workflowRun:{workflow:{databaseId:42}}}})
+      | if $variant == "cross-app" then .[1].checkSuite.app.databaseId = 999
+        elif $variant == "cross-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = 43
+        elif $variant == "unknown-app" then del(.[1].checkSuite.app)
+        elif $variant == "unknown-workflow" then .[1].checkSuite.workflowRun.workflow = null
+        elif $variant == "late-cancel" then .[0] += {conclusion:"CANCELLED", completedAt:"2026-01-01T00:04:00Z"}
         elif ($variant | IN("queued", "aggregate-green")) then
           .[0] += {status:"QUEUED", conclusion:null, startedAt:null, completedAt:null}
         elif $variant == "status-context" then .[0] = {__typename:"StatusContext", context:"Full suite", state:"FAILURE", createdAt:"2026-01-01T00:01:00Z"}
@@ -293,7 +298,7 @@ test_github_gate_keeps_reported_checks_independent() {
       gh_fixture "$w/gh.1.json" mss=CLEAN 'rollup="FAILURE"' "contexts=$contexts"
     fi
     case "$variant" in
-      all-green) expect_clean "$w" "independent-$variant" ;;
+      success|late-cancel|all-green) expect_clean "$w" "reruns-$variant" ;;
       aggregate-green) expect_unclean "$w" "independent-$variant" "CI is pending" ;;
       *) expect_unclean "$w" "independent-$variant" "CI is failure" ;;
     esac
@@ -301,8 +306,8 @@ test_github_gate_keeps_reported_checks_independent() {
     red=$(bash -c '. "$1/bin/fm-pr-lib.sh"; github_checks_not_green "$2"' _ "$ROOT" "$rollup") \
       || fail "independent-$variant: merge guard could not read checks"
     case "$variant:$red" in
-      all-green:) ;;
-      all-green:*) fail "independent-$variant: unexpected red checks: $red" ;;
+      success:|late-cancel:|all-green:) ;;
+      success:*|late-cancel:*|all-green:*) fail "reruns-$variant: unexpected red checks: $red" ;;
       *:'Full suite') ;;
       *) fail "independent-$variant: merge guard disagrees: $red" ;;
     esac
