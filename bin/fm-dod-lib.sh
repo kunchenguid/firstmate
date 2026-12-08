@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Single owner of a ship task's mode-specific "Definition of done" block and of
-# the named-head reachability gate that accepts a ship `done:` claim.
+# Single owner of a ship task's mode-specific "Definition of done" block, of the
+# named-head reachability gate that accepts a ship `done:` claim, and of the
+# GitHub no-mistakes body-attestation head comparison the readiness registration
+# and the GitHub merge preflight both read.
 # Sourced by bin/fm-brief.sh, which renders it into a generated ship brief, and by
 # bin/fm-promote.sh, which renders it into the ship instructions a promoted scout
 # receives. Both paths must hand the worker the same contract: a promoted
