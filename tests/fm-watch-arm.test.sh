@@ -1402,6 +1402,43 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
   pass "watch-arm: --take-over of a watcher inside its herdr event wait confirms the stop and resurfaces nothing"
 }
 
+test_interrupted_arm_joins_watcher_within_host_retirement_window() {
+  local dir state owner watcher holder status
+  dir=$(make_case arm-retirement-window)
+  state="$dir/state"
+  PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" FM_WATCHER_CLEANUP_LOCK_BOUND=08 \
+    "$WATCH_ARM" --restart > "$dir/arm.out" &
+  owner=$!
+  wait_for_file_text "$dir/arm.out" 'watcher: started pid=' "$REARM_REPORT_POLLS" \
+    || fail "fixture: the arm did not start a watcher"
+  watcher=$(cat "$state/.watch.lock/pid")
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    lock="$STATE/.watcher-down.lock"
+    fm_lock_acquire_wait "$lock" || exit 1
+    : > "$2/marker-held"
+    for ((i=0; i<300; i++)); do
+      [ ! -e "$2/release-marker" ] || break
+      sleep 0.1
+    done
+    fm_lock_release "$lock"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$dir" &
+  holder=$!
+  wait_until_file "$dir/marker-held" || fail "fixture: marker holder did not acquire the lock"
+  kill -TERM "$owner"
+  status=0
+  wait_for_exit "$owner" 100 || status=$?
+  : > "$dir/release-marker"
+  wait "$holder" || fail "fixture: marker holder could not release the lock"
+  expect_code 143 "$status" "the arm must finish within the host's retirement window"
+  ! is_live_non_zombie "$watcher" || fail "the arm exited without joining its watcher"
+  [ "$(cat "$state/.watch.lock/pid")" = "$watcher" ] \
+    || fail "contended cleanup did not leave the singleton for ordinary recovery"
+  pass "watch-arm: an interrupted arm joins its watcher within the host retirement window"
+}
+
 test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external>
   local mode=$1 sender=$2 dir state fakebin armout owner watcher acknowledged holder real_rm real_cat status i
   dir=$(make_case "contended-stop-$mode-$sender")
@@ -2142,6 +2179,7 @@ test_take_over_attaches_to_a_cycle_the_named_arm_does_not_own
 test_take_over_owns_a_fresh_cycle_and_keeps_queued_work_surfacing
 test_take_over_preserves_downtime_from_watcher_self_exit
 test_take_over_confirms_a_watcher_stopped_inside_its_event_wait
+test_interrupted_arm_joins_watcher_within_host_retirement_window
 test_contended_stop_handover take-over forwarded
 test_contended_stop_handover interrupt forwarded
 test_contended_stop_handover take-over external

@@ -92,6 +92,16 @@ fm_pid_alive() {
   kill -0 "$pid" 2>/dev/null
 }
 
+fm_watcher_cleanup_lock_bound() {
+  local bound=${FM_WATCHER_CLEANUP_LOCK_BOUND:-2}
+  case "$bound" in
+    ''|*[!0-9]*) bound=2 ;;
+    *) bound=$((10#$bound)) ;;
+  esac
+  [ "$bound" -gt 0 ] || bound=2
+  printf '%s\n' "$bound"
+}
+
 # Store field 22 of a Linux-compatible /proc stat file (the process start in
 # clock ticks since boot) in the named variable.
 # Locals carry a private prefix so printf -v reaches the caller's variable.
@@ -1361,13 +1371,26 @@ _fm_recovery_marker_reopen_announced() {
 # while the marker still holds the acknowledged token.
 FM_RECOVERY_HANDOVER_TOKEN=
 FM_RECOVERY_HANDOVER_SEQ=
-fm_recovery_marker_handover_snapshot() {  # <marker> [<bound-seconds>]
-  local marker=$1 bound=${2:-} lock
+_fm_recovery_handover_lock_wait() {
+  local lock=$1 deadline=$2
+  if [ -z "$deadline" ]; then
+    fm_lock_acquire_wait "$lock"
+    return
+  fi
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    fm_lock_try_acquire "$lock" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+fm_recovery_marker_handover_snapshot() {  # <marker> [<deadline in SECONDS>]
+  local marker=$1 deadline=${2:-} lock
   FM_RECOVERY_HANDOVER_TOKEN=
   FM_RECOVERY_HANDOVER_SEQ=
   lock="${marker}.lock"
-  fm_recovery_lock_wait "$FM_WAKE_QUEUE_LOCK" "$bound" || return 1
-  if ! fm_recovery_lock_wait "$lock" "$bound"; then
+  _fm_recovery_handover_lock_wait "$FM_WAKE_QUEUE_LOCK" "$deadline" || return 1
+  if ! _fm_recovery_handover_lock_wait "$lock" "$deadline"; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 1
   fi
@@ -1382,11 +1405,11 @@ fm_recovery_marker_handover_snapshot() {  # <marker> [<bound-seconds>]
 }
 
 _fm_recovery_marker_handover_restore() {
-  local marker=$1 token=$2 seq=$3 watch_lock=$4 stopped_pid=$5 bound=$6 mode=$7 lock status=0
+  local marker=$1 token=$2 seq=$3 watch_lock=$4 stopped_pid=$5 deadline=$6 mode=$7 lock status=0
   case "$token" in acked:*) ;; *) return 0 ;; esac
   lock="${marker}.lock"
-  fm_recovery_lock_wait "$FM_WAKE_QUEUE_LOCK" "$bound" || return 1
-  if ! fm_recovery_lock_wait "$lock" "$bound"; then
+  _fm_recovery_handover_lock_wait "$FM_WAKE_QUEUE_LOCK" "$deadline" || return 1
+  if ! _fm_recovery_handover_lock_wait "$lock" "$deadline"; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 1
   fi
@@ -1511,7 +1534,7 @@ fm_recovery_marker_handover_restore() {  # <marker> <snapshot-token> <snapshot-s
 # published downtime left a genuine outage for the next arm to surface, and
 # only reaps a singleton the stop retained while the marker still reads the
 # snapshot's acknowledged token.
-fm_recovery_marker_handover_reap() {  # <marker> <snapshot-token> <snapshot-seq> <watch-lock> <stopped-pid> <bound-seconds>
+fm_recovery_marker_handover_reap() {  # <marker> <snapshot-token> <snapshot-seq> <watch-lock> <stopped-pid> <deadline in SECONDS>
   fm_recovery_transition "$1" handover-reap "$2" "$3" "$6" "$4" "$5"
 }
 
