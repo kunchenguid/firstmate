@@ -74,11 +74,6 @@ Never restart, stop, or update the shared daemon on a crewmate's claim.
 It is one instance serving every lane and home, so a restart kills other lanes' in-flight runs.
 Only positive socket refusal or absence is a daemon-down finding; escalate that finding, or a failed run record that names a daemon error, to the captain.
 
-## Recurring stale conditions
-
-When the same stale or stuck condition recurs on the same task across consecutive wakes after the escalation steps below that apply to it have been tried, stop repeating the steer-and-report cycle: escalate it to the captain as a blocker, naming the recurrence and what each attempt did.
-This never applies to a declared `paused:` wait whose condition still holds; that wait is verified at step 1 below, not escalated.
-
 ## Live-endpoint escalation
 
 Escalate in order:
