@@ -1161,7 +1161,7 @@ FM_DOD_NM_ATTESTATION_DETAIL=
 # exemption is a lane whose pipeline
 # writes no body (fm_pr_nm_attestation_applies, from the lane's pr_text= binding,
 # then a legacy record's retained brief, and the registry only when that brief is
-# unreadable; a legacy posture is latched into the task record on first
+# absent or unreadable; a legacy posture is latched into the task record on first
 # resolution). That retained brief is the supervisor's record of the delivery
 # contract it dispatched, not worker scratch, so a worker must not rewrite its
 # Delivery contract line. GitLab and
