@@ -697,10 +697,32 @@ EOF
   return 1
 }
 
+# True only when the kernel proves numeric id $1 is a thread that does not lead
+# its thread group: /proc/<id>/status names a different Tgid. Anything that
+# cannot be read that way - no /proc, a vanished entry, or a missing or
+# malformed Tgid field - answers false, so callers keep their existing verdict.
+fm_pid_is_secondary_thread() {  # <pid>
+  local line tgid
+  [ -r "/proc/$1/status" ] || return 1
+  while IFS= read -r line; do
+    case $line in
+      Tgid:*)
+        tgid=${line#Tgid:}
+        tgid=${tgid//[[:space:]]/}
+        case $tgid in ''|*[!0-9]*) return 1 ;; esac
+        [ "$tgid" != "$1" ]
+        return
+        ;;
+    esac
+  done 2>/dev/null <"/proc/$1/status"
+  return 1
+}
+
 # Classify session-lock pid $1, setting FM_SESSION_LOCK_PID_VERDICT to one of:
 #   readable   - the identity was read into FM_PROC_COMM and FM_PROC_ARGS, plus
 #                FM_PROC_PPID for a numeric pid (a tagged pid has no local parent).
-#   dead       - nothing can see the pid, or the Windows table proves it absent.
+#   dead       - nothing can see the pid, the Windows table proves it absent, or
+#                the kernel proves it is a non-leader thread of another process.
 #   unknown    - the process exists but this session cannot signal it.
 #   unreadable - it may well be alive but its identity could not be read; also
 #                the value left for a local pid that never gets classified
@@ -727,6 +749,15 @@ fm_session_lock_pid_verdict() {
   # live and keep a stale lock from ever being reclaimed - the same
   # permanent read-only wedge this change exists to remove.
   if kill -0 "$pid" 2>/dev/null; then
+    # A signalable id can still be a thread of some other process rather
+    # than a process: after a reboot the recorded owner pid can come back
+    # as a thread id inside the new harness, and kill -0 accepts it while
+    # ps names nothing. Such an id owns nothing, so the recorded owner is
+    # gone and its lock is reclaimable.
+    if fm_pid_is_secondary_thread "$pid"; then
+      FM_SESSION_LOCK_PID_VERDICT=dead
+      return 0
+    fi
     # Alive. Its identity may still be unreadable, and that is the case
     # this verdict exists for: the owner is live, so its lock must not
     # be reclaimed.
