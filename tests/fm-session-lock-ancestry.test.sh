@@ -50,6 +50,7 @@ lib_eval() {  # <fakebin> <expression>
     PATH="$fakebin:$PATH" bash -c "
     . \"\$0\"
     kill() { return \${FM_TEST_KILL_RC:-0}; }
+    fm_pid_is_secondary_thread() { return 1; }
     $expr
   " "$LIB"
 }
@@ -324,6 +325,64 @@ SH
   lib_eval "$fakebin" 'fm_harness_pid_alive 600' \
     || fail "a live competing version-named session was classified as a dead lock owner"
   pass "session-lock: a live version-named session holding the lock is not mistaken for a stale owner"
+}
+
+# A recorded owner pid can come back after a reboot as a thread id inside some
+# other live process: kill -0 accepts it, ps names nothing, and the identity
+# read fails. That id owns nothing, so the stale lock must be reclaimable, while
+# a real live thread-group leader still blocks whether or not its identity can
+# be read. Real processes, real kill, real /proc; Linux-only by construction.
+test_thread_id_of_a_live_process_is_not_a_lock_owner() {
+  local dir fakebin holder tidfile tid leader rc got
+  dir="$TMP_ROOT/thread-id-owner"
+  mkdir -p "$dir"
+  if ! command -v python3 >/dev/null 2>&1 || [ ! -r "/proc/$$/status" ]; then
+    pass "session-lock: thread-id owner case skipped (needs python3 and Linux /proc)"
+    return 0
+  fi
+  tidfile="$dir/tid"
+  python3 -c '
+import sys, threading, time
+def hold():
+    with open(sys.argv[1] + ".tmp", "w") as f:
+        f.write(str(threading.get_native_id()))
+    import os; os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+    time.sleep(120)
+threading.Thread(target=hold, daemon=True).start()
+time.sleep(120)
+' "$tidfile" &
+  holder=$!
+  until [ -s "$tidfile" ] || ! kill -0 "$holder" 2>/dev/null; do sleep 0.1; done
+  tid=$(cat "$tidfile" 2>/dev/null)
+  case $tid in ''|*[!0-9]*) kill "$holder" 2>/dev/null; fail "the thread fixture did not report a thread id" ;; esac
+  # Prove the divergence the case depends on, so it cannot pass vacuously.
+  [ "$tid" != "$holder" ] || { kill "$holder"; fail "the fixture thread id equals its process id"; }
+  kill -0 "$tid" 2>/dev/null || { kill "$holder"; fail "kill -0 refused the live thread id, so the case proves nothing"; }
+  rc=0
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID bash -c '. "$0"; fm_session_lock_pid_blocks_reclaim "$1"' "$LIB" "$tid" || rc=$?
+  [ "$rc" = 1 ] || { kill "$holder"; fail "a thread id of a live process blocked reclaim of a stale lock (rc=$rc)"; }
+  got=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID bash -c '. "$0"; fm_session_lock_pid_verdict "$1"; printf %s "$FM_SESSION_LOCK_PID_VERDICT"' "$LIB" "$tid")
+  [ "$got" = dead ] || { kill "$holder"; fail "a thread id of a live process was classified '$got', expected dead"; }
+  # The leader of that same process is a live owner whose identity is
+  # unreadable behind a ps that names nothing: it must still block.
+  fakebin=$(fm_fakebin "$dir/bin")
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/ps"
+  chmod +x "$fakebin/ps"
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID PATH="$fakebin:$PATH" \
+    bash -c '. "$0"; fm_session_lock_pid_blocks_reclaim "$1"' "$LIB" "$holder" \
+    || { kill "$holder"; fail "a live thread-group leader with an unreadable identity was reclaimable"; }
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  # A live leader with a readable harness identity still blocks. On TERM it
+  # stops and reaps its own sleep child so no process outlives the case.
+  "$NAMED_CLAUDE" -c 'sleep 120 & child=$!; trap "kill \$child; wait \$child; exit 0" TERM; wait "$child"' &
+  leader=$!
+  sleep 0.2
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID bash -c '. "$0"; fm_session_lock_pid_blocks_reclaim "$1"' "$LIB" "$leader" \
+    || { kill "$leader"; fail "a live harness thread-group leader was reclaimable"; }
+  kill "$leader" 2>/dev/null
+  wait "$leader" 2>/dev/null
+  pass "session-lock: a thread id of a live process is reclaimable while a live leader still blocks"
 }
 
 # A background Claude session's process table. The hook fires inside
@@ -1811,6 +1870,7 @@ test_bun_run_omp_is_identified_on_both_platforms
 test_ordinary_paths_are_never_harness_processes
 test_harness_beyond_a_gap_never_owns_the_lock
 test_competing_version_named_session_is_seen_as_live
+test_thread_id_of_a_live_process_is_not_a_lock_owner
 test_same_session_id_owns_a_recycled_background_chain
 test_anchor_pid_is_the_model_loop_process_only_for_a_trusted_id
 test_windows_session_is_identified_from_its_published_pid
