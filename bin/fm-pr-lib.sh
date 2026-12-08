@@ -346,14 +346,19 @@ fm_pr_url_parse() {
 # consumer. A recorded pr_text= line is the lane's own binding and always wins,
 # including pr_text=auto over a project registry that has since said manual.
 # Only a ship record that predates the field has no line at all; that record's
-# answer is still its own, read from the retained brief's Delivery contract pr=
-# token (an absent token is auto), so a later registry edit cannot reach into a
-# live lane. The project registry is the last resort, read only when that lane's
-# brief is unreadable. Prints "manual" only for a lane whose worker writes the
-# pull request text itself, and nothing otherwise. Deliberately not a pr= line
-# on the record: that prefix is the PR identity block this library parses.
+# answer is still its own, resolved once from the retained brief's Delivery
+# contract pr= token (an absent token is auto) and, only when that brief is
+# absent or unreadable, from the project registry. The resolved posture is then
+# latched by appending its pr_text= line to this supervisor-owned record, so
+# from then on nothing the lane can write - neither its own brief nor a later
+# registry edit - can move a live lane's exemption, in either direction. The
+# latch is skipped when neither source gives evidence, so an unreadable record
+# defaults to guarded rather than being pinned to one posture forever. Prints
+# "manual" only for a lane whose worker writes the pull request text itself,
+# and nothing otherwise. Deliberately not a pr= line on the record: that prefix
+# is the PR identity block this library parses.
 fm_pr_text_binding() {  # <meta>
-  local meta=$1 binding project brief='' id data have_brief=0
+  local meta=$1 binding project brief='' id data have_brief=0 evidence=0
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
   binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
   if [ -z "$binding" ]; then
@@ -365,16 +370,37 @@ fm_pr_text_binding() {  # <meta>
     fi
     if [ -f "$brief" ] && [ ! -L "$brief" ]; then
       have_brief=1
+      evidence=1
       binding=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]pr=\([^ ]*\).*$/\1/p' "$brief" | head -n 1)
     fi
-  fi
-  if [ -z "$binding" ] && [ "$have_brief" -eq 0 ]; then
-    project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
-    [ -n "$project" ] || return 0
-    binding=$("$_FM_PR_LIB_ROOT/bin/fm-project-mode.sh" --pr "$(basename "$project")" 2>/dev/null || true)
+    if [ -z "$binding" ] && [ "$have_brief" -eq 0 ]; then
+      project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+      if [ -n "$project" ]; then
+        binding=$("$_FM_PR_LIB_ROOT/bin/fm-project-mode.sh" --pr "$(basename "$project")" 2>/dev/null || true)
+        [ -z "$binding" ] || evidence=1
+      fi
+    fi
+    # A readable brief with no token is the auto posture, itself evidence.
+    [ "$binding" = auto ] || [ "$binding" = manual ] || [ "$evidence" -eq 0 ] || binding=auto
+    if [ "$evidence" -eq 1 ]; then
+      fm_pr_text_binding_latch "$meta" "$binding"
+    fi
   fi
   [ "$binding" = manual ] || return 0
   printf 'manual\n'
+}
+
+# Write a resolved PR-text posture into the task record once, as an appended
+# pr_text= line on the supervisor's own record. Readers take the last line, so a
+# concurrent or repeated resolution appends the same value and changes nothing.
+fm_pr_text_binding_latch() {  # <meta> <manual|auto>
+  local meta=$1 value=$2 last=''
+  case "$value" in manual|auto) ;; *) return 0 ;; esac
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
+  [ -w "$meta" ] || return 0
+  last=$(tail -c 1 "$meta" 2>/dev/null || true)
+  [ -z "$last" ] || printf '\n' >> "$meta"
+  printf 'pr_text=%s\n' "$value" >> "$meta"
 }
 
 # Whether this lane's pipeline owns its pull request body, and so whether the

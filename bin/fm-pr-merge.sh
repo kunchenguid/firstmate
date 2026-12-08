@@ -99,12 +99,13 @@
 # Consent includes retaining the update if checks on the new head later fail.
 # With that opt-in, any merge method may update the branch.
 # A pipeline-managed no-mistakes lane refuses the update before touching the
-# branch: its body can attest only the head the pipeline pushed, and neither a
-# forge-side update nor a fresh pipeline push of the unchanged head clears
-# BEHIND, because neither advances the head past the base. That lane clears it by
-# bringing the base into its branch in the worker copy and pushing the resulting
-# head through the pipeline, which re-stamps the body and keeps it bound. A
-# pr=manual lane writes its own body and remains allowed to update.
+# branch: its body can attest only the head the pipeline pushed, while a
+# forge-side update does clear BEHIND and advance the head through the forge, so
+# the advanced head is one the body can never attest and a fresh pipeline push of
+# the unchanged head leaves it behind. That lane clears BEHIND by bringing the
+# base into its branch in the worker copy and pushing the resulting head through
+# the pipeline, which re-stamps the body and keeps it bound. A pr=manual lane
+# writes its own body and remains allowed to update.
 # A supplied --expected-head remains pinned through the update: the source
 # branch may advance under explicit consent, but merging that new head needs
 # a new authorized request naming it as the expected head.

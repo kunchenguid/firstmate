@@ -5895,6 +5895,10 @@ test_a_legacy_record_reads_its_own_brief_over_the_registry() {
     "github-pr-legacy-brief-auto: registration did not come from the readiness guard"
   [ ! -f "$case_dir/state/task-x1.check.sh" ] \
     || fail "github-pr-legacy-brief-auto: registration armed a merge poll for a stale stamp"
+  # The resolved posture is latched into the supervisor's own record, so the
+  # lane is now answered by that line and not by the brief or the registry.
+  grep -qxF 'pr_text=auto' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-auto: the resolved auto posture was not latched into the record"
 
   set +e
   run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
@@ -5905,6 +5909,24 @@ test_a_legacy_record_reads_its_own_brief_over_the_registry() {
     "github-pr-legacy-brief-auto: the merge did not come from the guard"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-pr-legacy-brief-auto: the merge ran on a stale stamp"
+
+  # A later edit to the lane's own brief, and a later registry flip, must not
+  # move the latched posture: the lane stays guarded.
+  printf '%s\n' 'Delivery contract: mode=no-mistakes pr=manual' 'Ship branch: fm/task-x1' \
+    > "$case_dir/home/data/task-x1/brief.md"
+  printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  : > "$case_dir/gh.log"
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout2" 2> "$case_dir/check-stderr2"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-legacy-brief-auto: a brief edit after the latch must not exempt the lane: $(cat "$case_dir/check-stderr2")"
+  assert_grep 'does not attest' "$case_dir/check-stderr2" \
+    "github-pr-legacy-brief-auto: the post-latch refusal did not come from the guard"
+  [ ! -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-brief-auto: a brief edit after the latch armed a merge poll"
   pass "a legacy record's brief keeps its lane guarded after the registry says pr=manual"
 }
 
@@ -5948,7 +5970,72 @@ test_a_legacy_record_reads_its_own_manual_brief_over_the_registry() {
   expect_code 0 "$rc" "github-pr-legacy-brief-manual: a manual legacy lane must merge: $(cat "$case_dir/stderr")"
   assert_grep 'pr merge' "$case_dir/gh.log" \
     "github-pr-legacy-brief-manual: the merge never reached the forge"
+  grep -qxF 'pr_text=manual' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-manual: the resolved manual posture was not latched into the record"
+
+  # The reverse edit after the latch: the lane's own brief stops naming pr=manual
+  # and the registry stays pipeline-owned, yet the latched posture still exempts
+  # the lane, so an unmarked worker-written body is still ready and merges.
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Ship branch: fm/task-x1' \
+    > "$case_dir/home/data/task-x1/brief.md"
+  rm -f "$case_dir/state/task-x1.check.sh"
+  : > "$case_dir/gh.log"
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout2" 2> "$case_dir/check-stderr2"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-brief-manual: a brief edit after the latch must not tighten a manual lane: $(cat "$case_dir/check-stderr2")"
+  [ -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-brief-manual: the post-latch registration did not arm the merge poll"
   pass "a legacy record's manual brief exempts it after the registry says pipeline"
+}
+
+# A legacy record whose brief is unreadable resolves as it does today - from the
+# project registry - and then latches that answer, so a later registry edit can
+# no longer move the lane's exemption.
+test_a_legacy_record_latches_its_registry_answer() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/47
+  case_dir=$(make_case github-pr-legacy-no-brief)
+  add_gh_mocks "$case_dir" 3333333333333333333333333333333333333333
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  # No brief at all: the registry is the last resort and answers manual.
+  [ ! -e "$case_dir/home/data/task-x1/brief.md" ] \
+    || fail "github-pr-legacy-no-brief: the fixture must have no retained brief"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  : > "$case_dir/gh.log"
+
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-no-brief: an unreadable brief must resolve from the registry as today: $(cat "$case_dir/check-stderr")"
+  grep -qxF 'pr_text=manual' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-no-brief: the registry answer was not latched into the record"
+
+  # Flip the registry to pipeline-owned: the latched answer keeps this lane exempt.
+  printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  rm -f "$case_dir/state/task-x1.check.sh"
+  : > "$case_dir/gh.log"
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout2" 2> "$case_dir/check-stderr2"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-no-brief: a registry edit after the latch must not change the posture: $(cat "$case_dir/check-stderr2")"
+  [ -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-no-brief: the post-latch registration did not arm the merge poll"
+  pass "a legacy record with an unreadable brief resolves from the registry and then latches it"
 }
 
 # A lane's own pr_text=auto binding outranks a later project registry edit to
@@ -6055,6 +6142,7 @@ test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
 test_a_record_without_the_binding_falls_back_to_the_registry
 test_a_legacy_record_reads_its_own_brief_over_the_registry
 test_a_legacy_record_reads_its_own_manual_brief_over_the_registry
+test_a_legacy_record_latches_its_registry_answer
 test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual
 test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 
