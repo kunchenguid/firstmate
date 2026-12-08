@@ -351,6 +351,25 @@ fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<
   esac
 }
 
+# The repository-gates rule is one shared string so an ordinary ship brief and a
+# promoted scout-to-ship worker receive identical wording. A gate that cannot run
+# is reported on its own `note` status line, immediately before the done line,
+# because every ready-report parser requires the done line's exact shape.
+fm_verify_gates_rule() {
+  cat <<'EOF'
+9. Verify with the repository's own gates, not a proxy: before you report ready, run the
+   repository's own required checks locally where the tooling exists - its full test suite,
+   its lint or parse sweep, and any strict-shell compatibility sweep the repository itself
+   runs (for example a stock Bash 3.2 `-n` pass over test files). Never conclude that a gate
+   passed because your shell, your platform, or a reimplementation of the check succeeded.
+   If a gate genuinely cannot run in this worktree, append
+   `note [at=<epoch>]: gates not run: <name>` to the status file immediately before your
+   done line, and keep the done line itself in its exact ready shape. Any test that asserts
+   something is absent must first assert the absence precondition, so a leftover artifact
+   cannot make it pass for the wrong reason.
+EOF
+}
+
 # Return 0 when a Task subsection still consists only of its scaffold
 # placeholder. A missing file and legacy briefs carry no such placeholders.
 fm_brief_task_placeholders_present() {  # <file>

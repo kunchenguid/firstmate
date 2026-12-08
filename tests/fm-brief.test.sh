@@ -1863,6 +1863,13 @@ test_crewmate_scaffolds_forbid_pool_administration() {
     # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
     assert_grep 'blocked [at=<epoch>]: {what you need}' "$brief" \
       "$mode ship brief gave the prohibition no exit for a genuine second-checkout need"
+    assert_grep "Verify with the repository's own gates, not a proxy" "$brief" \
+      "$mode ship brief did not require the repository's own gates"
+    # The exception must ride its own status line: every delivery watcher parses
+    # the done line's exact ready shape, so trailing prose there is invisible.
+    # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
+    assert_grep 'note [at=<epoch>]: gates not run: <name>' "$brief" \
+      "$mode ship brief did not send an unrunnable gate to its own note line"
   done
 
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-pool-scout alpha --scout >/dev/null 2>&1 \
@@ -1871,6 +1878,8 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   assert_grep "worktree pool" "$brief" "scout brief did not name the shared worktree pool"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
   assert_grep 'blocked [at=<epoch>]: {what you need}' "$brief" "scout brief gave the prohibition no exit"
+  assert_no_grep "Verify with the repository's own gates" "$brief" \
+    "scout brief inherited the ship-only repository-gates rule"
 
   # One shared string, not two copies: the emitted rule must be byte-identical
   # across the ship and scout scaffolds so a later edit cannot fix one and miss

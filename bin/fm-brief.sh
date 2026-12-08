@@ -880,15 +880,7 @@ $ASK_USER_BLOCK
    Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
-9. Verify with the repository's own gates, not a proxy: before you report ready, run the
-   repository's own required checks locally where the tooling exists - its full test suite,
-   its lint or parse sweep, and any strict-shell compatibility sweep the repository itself
-   runs (for example a stock Bash 3.2 \`-n\` pass over test files). Never conclude that a gate
-   passed because your shell, your platform, or a reimplementation of the check succeeded.
-   If a gate genuinely cannot run in this worktree, name it in your done line and say it did
-   not run, rather than leaving it implied. Any test that asserts something is absent must
-   first assert the absence precondition, so a leftover artifact cannot make it pass for the
-   wrong reason.
+$(fm_verify_gates_rule)
 
 $WAIT_BLOCK$INBOX_SECTION
 
