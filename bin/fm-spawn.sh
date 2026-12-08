@@ -362,8 +362,7 @@
 #   itself a linked worktree of the project repository still launches. A pane
 #   that never reaches an isolated worktree refuses at the end of that wait,
 #   naming the last path seen and why it was rejected.
-#   The root home acquires every task slot (the pane's `treehouse get` and the
-#   Herdr and t3code durable leases alike) from Treehouse's default pool; a
+#   The root home acquires every task slot from Treehouse's default pool; a
 #   local secondmate home passes `--root` so its slot comes from a pool outside
 #   the Firstmate home and is a worktree of that home's own clone, never
 #   another home's (bin/fm-wake-lib.sh's fm_treehouse_spawn_root owns the choice).

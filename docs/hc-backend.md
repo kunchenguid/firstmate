@@ -36,13 +36,14 @@ With the default setting, the terminal finishes when Herdr Core restarts.
 
 If a spawn fails after Firstmate sends the worker launch command, Firstmate keeps the lease even if it removes the task record.
 A clean worktree can still contain unpublished commits that returning the lease would discard.
-If the spawn fails before launch, Firstmate returns the lease only after it confirms the terminal is gone and the worktree is clean.
+After a pre-launch failure with no task record, Firstmate tries to return the lease only if it can confirm the terminal is gone and the worktree is clean.
 If a failed spawn reports a retained lease, inspect the worktree for uncommitted changes and unpublished commits.
 Save any work you need and close any kept terminal for the task before returning the lease.
 The [failed-dispatch regression](../tests/fm-backlog-atomicity.test.sh) covers both cases.
 
-During teardown, Firstmate confirms the kept terminal is gone before stopping other worktree processes or returning the lease.
-If it cannot confirm that, teardown stops and retains the task record and lease, even with `--force`.
+During teardown, Firstmate confirms the kept terminal is gone before stopping other worktree processes, recording a pending backlog close, or returning the lease.
+If it cannot confirm that, teardown stops and leaves the task record and lease in place for that run, even with `--force`.
+If a backlog close was already pending, reconcile the terminal before session start can replay the close and remove the task record.
 
 ## Runtime auto-detection
 
@@ -158,7 +159,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 `tests/fm-backend-hc-appdetect-smoke.test.sh` runs a real `bin/fm-spawn.sh` spawn in the same kind of lab for the app-terminal and explicit cases, and checks that a live app window never selects hc for a marker-less process and starts nothing for a session with no running core.
 For the restart smoke case and the version exercised, see [Adapter lifecycle](verification/runtime-backends.md#adapter-lifecycle).
 The smokes skip when no Core binary or `jq` is available.
-The restart case also skips if the binary falls below the [retention version requirement](#keep-task-terminals-across-a-restart).
+The restart case also skips if the binary falls below the [retention version requirement](#keep-task-terminals-across-a-restart), including when the CI pin is too old.
 Provisioning and teardown failures fail the test.
-For CI coverage, see [`configuration.md`](configuration.md#runtime-backend-configbackend--fm_backend); the workflow requires `jq` and rejects the `hc not found` skip.
+The [pinned hc CI lane](../.github/workflows/ci.yml) requires `jq` and rejects the `hc not found` skip.
 [`bin/fm-hc-ci-cleanup.sh`](../bin/fm-hc-ci-cleanup.sh) owns job-end cleanup mechanics.
