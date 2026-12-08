@@ -1267,6 +1267,8 @@ github_rollup_with_producers() {  # <pr-view-json> <head>
       any(.[]; .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED"))) and
       any(.[]; .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED") | not)))
   ' >/dev/null 2>&1 || return 1
+  # The dollar-prefixed identifiers are GraphQL variables, not shell variables.
+  # shellcheck disable=SC2016
   raw=$(gh api graphql -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
     -F "owner=$PR_OWNER" -F "repo=$PR_REPO" -F "number=$PR_NUMBER" 2>/dev/null) || return 1
   # Keep the original verdict if the extra read is incomplete or disagrees
