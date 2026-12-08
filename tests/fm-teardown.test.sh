@@ -1070,6 +1070,56 @@ test_later_merged_attempt_supersedes_a_refusal() {
   pass "a later merged attempt supersedes an earlier refusal"
 }
 
+# A local-only task that recorded a base branch is judged landed against that
+# local branch - the one bin/fm-merge-local.sh fast-forwarded - never against
+# the default branch the clone's origin/HEAD record names, and a recorded base
+# the project no longer carries refuses by name.
+test_local_only_landed_check_uses_recorded_base_branch() {
+  local case_dir rc landed wt_head
+  for landed in base default; do
+    case_dir=$(make_case "local-base-$landed")
+    write_meta "$case_dir" local-only ship
+    printf 'base_branch=feature/hub\n' >> "$case_dir/state/task-x1.meta"
+    git -C "$case_dir/project" branch feature/hub main
+    wt_commit "$case_dir" "work on the base"
+    wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    if [ "$landed" = base ]; then
+      git -C "$case_dir/project" update-ref refs/heads/feature/hub "$wt_head"
+    else
+      git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
+    fi
+
+    set +e
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    if [ "$landed" = base ]; then
+      expect_code 0 "$rc" "local-base: work fast-forwarded onto the recorded base branch should count as landed"
+      ! grep -q REFUSED "$case_dir/stderr" || fail "local-base: teardown printed a REFUSED line"
+      assert_absent "$case_dir/state/task-x1.meta" "local-base: teardown kept the record of landed work"
+    else
+      expect_code 1 "$rc" "local-base: work only on the default branch should not count as landed for a task based on feature/hub"
+      grep -q 'not yet merged into feature/hub' "$case_dir/stderr" \
+        || fail "local-base: the refusal did not name the recorded base branch: $(cat "$case_dir/stderr")"
+      assert_present "$case_dir/state/task-x1.meta" "local-base: a refused teardown removed the task record"
+    fi
+  done
+
+  case_dir=$(make_case local-base-missing)
+  write_meta "$case_dir" local-only ship
+  printf 'base_branch=feature/gone\n' >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "work on a vanished base"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "local-base-missing: teardown should refuse when the recorded base branch is gone"
+  grep -q 'no local branch of that name' "$case_dir/stderr" \
+    || fail "local-base-missing: the refusal did not explain the missing base: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/state/task-x1.meta" "local-base-missing: a refused teardown removed the task record"
+  pass "local-only landed check reads the recorded base branch, not the clone's default-branch record"
+}
+
 # A merge-time cleanup request belongs to the detached cleanup that runs this
 # teardown: only that cleanup removes it, after its outcome report is saved, so
 # a cleanup that dies mid-teardown is still retried by the next park tick.
@@ -6892,6 +6942,7 @@ test_refused_merge_attempt_lock_retries_instead_of_refusing
 test_refused_merge_attempt_force_still_discards
 test_refused_merge_attempt_pr_refuses_until_superseded
 test_later_merged_attempt_supersedes_a_refusal
+test_local_only_landed_check_uses_recorded_base_branch
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
 test_landed_on_other_origin_branch_with_stale_refs_allows
 test_refresh_failure_does_not_read_as_landed
