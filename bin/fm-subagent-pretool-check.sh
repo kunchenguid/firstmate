@@ -35,6 +35,8 @@
 #   bin/fm-subagent-pretool-check.sh --tool '<tool-name>'
 #
 # Stdin mode extracts .tool_name for Claude and Codex, or .toolName for Grok.
+# Claude stdin mode alone also reads agent_id (set only for a call made inside a
+# subagent) for the SubagentHandback exemption below.
 # CLI mode is for adapters that already hold the tool name (OpenCode, Pi).
 #
 # Exit/output contract (identical shape to bin/fm-cd-pretool-check.sh):
@@ -82,6 +84,7 @@ PLAN_ONLY_TOOLS='taskcreate taskupdate'
 
 TOOL=""
 TOOL_SET=0
+CALLER_AGENT_ID=""
 CLAUDE_MODE=0
 AGY_MODE=0
 
@@ -146,6 +149,7 @@ if [ "$TOOL_SET" -eq 0 ]; then
   [ -n "$PAYLOAD" ] || exit 0
   command -v jq >/dev/null 2>&1 || exit 0
   TOOL=$(printf '%s' "$PAYLOAD" | jq -r '(.toolCall.name // .tool_name // .toolName // empty)' 2>/dev/null) || exit 0
+  CALLER_AGENT_ID=$(printf '%s' "$PAYLOAD" | jq -r '(.agent_id? // empty) | strings' 2>/dev/null) || CALLER_AGENT_ID=""
 fi
 
 [ -n "$TOOL" ] || exit 0
@@ -159,6 +163,17 @@ LC_ALL=C NORMALIZED=$(printf '%s' "$TOOL" | tr '[:upper:]' '[:lower:]' | tr -cd 
 case "$TOOL" in
   mcp__*) exit 0 ;;
 esac
+
+# The single return-path exemption: a Claude subagent delivers its report
+# through `SubagentHandback`, which only returns text to the caller and creates
+# no work, yet its name carries the `subagent` and `agent` stems. Claude puts
+# `agent_id` in the hook payload only when the call comes from inside a
+# subagent, so the exemption applies only to Claude's stdin transport, only to
+# that exact tool name, and only with a non-empty string agent_id. SendMessage
+# and every near-miss name keep the shape verdict.
+if [ "$CLAUDE_MODE" -eq 1 ] && [ "$TOOL_SET" -eq 0 ] && [ -n "$CALLER_AGENT_ID" ] && [ "$TOOL" = "SubagentHandback" ]; then
+  exit 0
+fi
 
 for allowed in $OBSERVE_ONLY_TOOLS $PLAN_ONLY_TOOLS; do
   [ "$NORMALIZED" != "$allowed" ] || exit 0
