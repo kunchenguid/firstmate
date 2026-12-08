@@ -3539,7 +3539,7 @@ test_github_updated_head_other_refusals_stop_waiting() {
         assert_absent "$case_dir/state/.afk-contract.lock" "$visibility-$blocker-$waiting: away-authority lock remained held"
         [ "$(grep -c '/pulls/6190/update-branch' "$case_dir/gh.log")" -eq 1 ] \
           || fail "$visibility-$blocker-$waiting: the update request was repeated"
-        reads=$(grep -c 'statusCheckRollup' "$case_dir/gh.log")
+        reads=$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")
         advice=false
         if grep -q 'checks are not ready\|once its checks pass' "$case_dir/stderr"; then advice=true; fi
         printf 'observation: visibility=%s blocker=%s waiting=%s preflight_reads=%s retry_advice=%s\n' \
@@ -3920,7 +3920,7 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
       "github-behind-failed-and-pending-$kind: refusal did not name the failure"
     assert_no_grep 'checks are not ready' "$case_dir/stderr" \
       "github-behind-failed-and-pending-$kind: refusal obscured failure with a timeout"
-    [ "$(grep -c 'statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    [ "$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
       || fail "github-behind-failed-and-pending-$kind: retried after a known failure"
     assert_no_grep 'pr merge' "$case_dir/gh.log" \
       "github-behind-failed-and-pending-$kind: merged the failed head"
@@ -3963,7 +3963,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
     run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "github-behind-delayed-head: the old visible head should be awaited: $(cat "$case_dir/stderr")"
-  [ "$(grep -c 'statusCheckRollup' "$case_dir/gh.log")" -eq 3 ] \
+  [ "$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")" -eq 3 ] \
     || fail "github-behind-delayed-head: did not wait for the new head"
   assert_grep "--match-head-commit $new_head" "$case_dir/gh.log" \
     "github-behind-delayed-head: did not merge the verified new head"
