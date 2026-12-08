@@ -855,7 +855,7 @@ fm_lock_remove_path() {
   local lockdir=$1 ownerdir
   if [ "${2:-}" = stale ] && [ -d "$lockdir" ] && [ ! -L "$lockdir" ]; then
     fm_lock_reap_dead_directory "$lockdir"
-    return
+    return "$?"
   fi
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
@@ -1443,7 +1443,7 @@ _fm_recovery_marker_handover_restore() {
       && ! fm_pid_alive "$stopped_pid" \
       && fm_recovery_marker_read "$marker" \
       && [ "$FM_RECOVERY_MARKER_TOKEN" = "$token" ]; then
-      fm_lock_reap_dead_link "$watch_lock" || status=1
+      fm_lock_remove_path "$watch_lock" stale || status=1
     fi
   fi
   fm_lock_release "$lock"

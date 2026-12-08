@@ -1403,7 +1403,7 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
 }
 
 test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window() {
-  local contention=$1 dir state owner watcher status i polls=10 startup_delay=0 real_rm real_sleep
+  local contention=$1 dir state owner watcher status i polls=10 startup_delay=0 real_rm real_sleep acknowledged
   dir=$(make_case "arm-adapter-retirement-$contention")
   state="$dir/state"
   if [ "$contention" = before-snapshot ]; then
@@ -1412,6 +1412,8 @@ test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window() {
   else
     append_wake "$state" signal handover "signal: fixture handled by main"
     ack_wakes "$state" >/dev/null || fail "fixture: main could not acknowledge the handled wake"
+    acknowledged=$(cat "$state/.watcher-down")
+    case "$acknowledged" in acked:*) ;; *) fail "fixture: episode was not acknowledged" ;; esac
     startup_delay=77
     real_sleep=$(command -v sleep)
     real_rm=$(command -v rm)
@@ -1437,15 +1439,21 @@ SH
 if [ "\$*" = "-f $state/.wake-queue.lock" ] && [ ! -e "$dir/queue-held" ]; then
   mkdir "$state/.wake-queue.lock" || exit
   printf '%s\n' "$$" > "$state/.wake-queue.lock/pid"
-  if [ "$contention" = retained ]; then
+  if [ "$contention" = retained ] || [ "$contention" = reap ]; then
     mkdir "$state/.watcher-down.lock" || exit
     printf '%s\n' "$$" > "$state/.watcher-down.lock/pid"
   fi
   : > "$dir/queue-held"
 fi
+if [ "$contention" = reap ] && [ "\$*" = "-f $state/.watch-cycle-exits.lock" ]; then
+  [ "\$(cat "$state/.watch.lock/pid")" = "\$(cat "$dir/watcher-pid")" ] || exit 1
+  : > "$dir/retained-after-stop"
+  "$real_rm" -f "$state/.wake-queue.lock/pid" "$state/.watcher-down.lock/pid" || exit
+  rmdir "$state/.wake-queue.lock" "$state/.watcher-down.lock" || exit
+fi
 SH
     chmod +x "$dir/fakebin/sleep" "$dir/fakebin/rm"
-    [ "$contention" != retained ] || polls=20
+    if [ "$contention" = retained ] || [ "$contention" = reap ]; then polls=20; fi
   fi
   PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
     FM_WATCH_PREDECESSOR_ARM_PID="$$" FM_LOCK_STALE_AFTER=2 FM_WATCHER_CLEANUP_LOCK_BOUND=1 \
@@ -1470,7 +1478,14 @@ SH
   wait_for_exit "$owner" "$polls" || status=$?
   expect_code 143 "$status" "the unready arm must retire without waiting on the held queue lock"
   ! is_live_non_zombie "$watcher" || fail "the unready arm exited without joining its watcher"
-  [ "$(cat "$state/.wake-queue.lock/pid")" = "$$" ] || fail "the held queue lock was disturbed"
+  if [ "$contention" = reap ]; then
+    [ -e "$dir/retained-after-stop" ] || fail "fixture: cleanup did not retain the singleton"
+    [ ! -e "$state/.wake-queue.lock" ] && [ ! -e "$state/.watcher-down.lock" ] \
+      || fail "fixture: the queue and marker locks were not freed"
+    [ "$(cat "$state/.watcher-down")" = "$acknowledged" ] || fail "the reap changed the acknowledgement"
+  else
+    [ "$(cat "$state/.wake-queue.lock/pid")" = "$$" ] || fail "the held queue lock was disturbed"
+  fi
   if [ "$contention" != before-snapshot ]; then
     [ -e "$dir/queue-held" ] || fail "fixture: the queue lock did not become held after the snapshot"
   fi
@@ -1481,7 +1496,7 @@ SH
     [ ! -L "$state/.watch.lock" ] && [ ! -e "$state/.watch.lock" ] \
       || fail "the unready watcher did not clean up its singleton"
   fi
-  pass "watch-arm: an unready arm retires with a held queue lock ($contention)"
+  pass "watch-arm: an unready arm retires after queue contention ($contention)"
 }
 
 test_interrupted_arm_joins_watcher_within_host_retirement_window() {
@@ -1523,18 +1538,43 @@ test_interrupted_arm_joins_watcher_within_host_retirement_window() {
   pass "watch-arm: an interrupted arm joins its watcher within the host retirement window"
 }
 
-test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external> [<cleanup-bound>] [stalled|arm-interrupted] [early]
+test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external> [<cleanup-bound>] [stalled|arm-interrupted] [early|detach]
   local mode=$1 sender=$2 cleanup_bound=${3:-1} prior_cycle=${4:-} reap_stage=${5:-} competing_rearm=0 check_interval=999999
   local dir state fakebin armout owner watcher acknowledged holder real_rm real_cat status i
-  local real_awk ledger reason exit_code signal successor
+  local real_awk real_mv ledger reason exit_code signal successor reclaim_freshness=2
   dir=$(make_case "contended-stop-$mode-$sender-$cleanup_bound${prior_cycle:+-$prior_cycle}${reap_stage:+-$reap_stage}")
   state="$dir/state"
   fakebin="$dir/fakebin"
   armout="$dir/arm.out"
   real_rm=$(command -v rm)
+  if [ "$reap_stage" = detach ]; then
+    reclaim_freshness=60
+    real_mv=$(command -v mv)
+    cat > "$fakebin/pause-reap" <<SH
+#!/usr/bin/env bash
+: > "$dir/reap-paused"
+for ((i=0; i<$REARM_REPORT_POLLS; i++)); do
+  [ ! -e "$dir/resume-reclaim" ] || exit 0
+  sleep 0.05
+done
+exit 1
+SH
+    cat > "$fakebin/mv" <<SH
+#!/usr/bin/env bash
+"$real_mv" "\$@" || exit
+case "\$*" in
+  "-- $state/.watch.lock.owner."*".reaped."*) "$fakebin/pause-reap" ;;
+esac
+SH
+    chmod +x "$fakebin/pause-reap" "$fakebin/mv"
+  fi
   cat > "$fakebin/rm" <<SH
 #!/usr/bin/env bash
 "$real_rm" "\$@" || exit
+if [ "$reap_stage" = detach ] && [ "\$PPID" = "\${HANDOVER_ARM_PID:-}" ] \\
+  && [ "\$*" = "-f $state/.watch.lock" ]; then
+  "$fakebin/pause-reap" || exit
+fi
 if [ "\$PPID" = "\${HANDOVER_ARM_PID:-}" ] && [ "\$*" = "-f $state/.wake-queue.lock" ] \\
   && [ ! -e "$dir/snapshot-read" ]; then
   : > "$dir/snapshot-read"
@@ -1569,7 +1609,7 @@ fi
 exec "$real_readlink" "\$@"
 SH
       chmod +x "$fakebin/readlink"
-    else
+    elif [ "$reap_stage" != detach ]; then
       real_cat=$(command -v cat)
       cat > "$fakebin/cat" <<SH
 #!/usr/bin/env bash
@@ -1673,23 +1713,45 @@ SH
   done
   ! is_live_non_zombie "$watcher" || fail "fixture: stopped watcher did not exit"
   [ "$(cat "$state/.watch.lock/pid")" = "$watcher" ] || fail "fixture: contended cleanup did not retain the singleton"
+  if [ "$reap_stage" = detach ]; then
+    : > "$dir/release-marker"
+    wait "$holder" || fail "fixture: marker holder could not release the lock"
+    wait_until_file "$dir/reap-paused" || fail "fixture: handover did not detach the singleton owner"
+  fi
   if [ "$competing_rearm" -eq 1 ]; then
     PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" HANDOVER_COMPETING_REARM=1 \
       FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
       FM_WATCHER_STARTUP_LOCK_BOUND="$REARM_CONFIRM_SECONDS" FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
+      FM_LOCK_STALE_AFTER="$reclaim_freshness" \
       "$WATCH_ARM" > "$armout" &
     ARM_PID=$!
-    wait_until_file "$dir/reclaim-waiting" || fail "fixture: concurrent re-arm did not reach stale lock recovery"
+    if [ "$reap_stage" = detach ]; then
+      local replacement_pid=
+      for ((i=0; i<REARM_REPORT_POLLS; i++)); do
+        replacement_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
+        if [ -n "$replacement_pid" ] && [ "$replacement_pid" != "$watcher" ]; then break; fi
+        sleep 0.05
+      done
+      [ -n "$replacement_pid" ] && [ "$replacement_pid" != "$watcher" ] ||
+        fail "a concurrent re-arm did not claim the singleton during handover"
+      : > "$dir/resume-reclaim"
+    else
+      wait_until_file "$dir/reclaim-waiting" || fail "fixture: concurrent re-arm did not reach stale lock recovery"
+    fi
   fi
-  : > "$dir/release-marker"
-  wait "$holder" || fail "fixture: marker holder could not release the lock"
+  if [ "$reap_stage" != detach ]; then
+    : > "$dir/release-marker"
+    wait "$holder" || fail "fixture: marker holder could not release the lock"
+  fi
   : > "$dir/forward-term"
 
   if [ "$mode" = interrupt ]; then
     status=0
     wait_for_exit "$owner" "$REARM_EXIT_POLLS" || status=$?
     expect_code 143 "$status" "interrupted arm exit"
-    if [ "$sender" = forwarded ]; then
+    if [ "$reap_stage" = detach ]; then
+      [ "$(cat "$state/.watch.lock/pid")" = "$replacement_pid" ] || fail "handover removed the replacement singleton"
+    elif [ "$sender" = forwarded ]; then
       [ ! -e "$state/.watch.lock" ] && [ ! -L "$state/.watch.lock" ] \
         || fail "the interrupted arm left the retained singleton in place"
     else
@@ -2335,11 +2397,13 @@ test_interrupted_arm_joins_watcher_within_host_retirement_window
 test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window before-snapshot
 test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window released
 test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window retained
+test_interrupted_unready_arm_joins_watcher_within_adapter_retirement_window reap
 test_contended_stop_handover take-over forwarded
 test_contended_stop_handover take-over forwarded 1 stalled
 test_contended_stop_handover take-over forwarded 1 arm-interrupted
 test_contended_stop_handover interrupt forwarded
 test_contended_stop_handover interrupt forwarded 1 "" early
+test_contended_stop_handover interrupt forwarded 1 "" detach
 test_contended_stop_handover interrupt forwarded 5
 test_contended_stop_handover take-over external
 test_contended_stop_handover interrupt external
