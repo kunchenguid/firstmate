@@ -1190,13 +1190,14 @@ The flag is a home-local preference and is not inherited by secondmate homes; [`
 
 ## PR attestation guard (config/pr-attestation-guard)
 
-A GitHub `no-mistakes` lane is ready and mergeable only while the live pull request body's pipeline attestation names the live head; `bin/fm-dod-lib.sh` owns that comparison and the forge's own required check stays the full verifier.
+A GitHub `no-mistakes` lane is ready and mergeable while the live pull request body's pipeline attestation names the live head; a body stamped for another head is refused always, while a body carrying no attestation at all, or a body or head this home could not read, is refused only in a home that opted in, because a home whose no-mistakes version writes no attestation would otherwise lose readiness and merge on every pipeline lane. `bin/fm-dod-lib.sh` owns that comparison and the forge's own required check stays the full verifier.
 The guard separates two cases, and only one of them is this switch.
-A body stamped for a head other than the live one is refused unconditionally, by readiness registration in [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh), by the merge preflight in [`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh), and by that script's behind-branch update refusal: a stamp from an earlier head can never pass the repository's own check at the live head, so no posture makes it acceptable.
+A body stamped for a head other than the live one is refused unconditionally, by readiness registration in [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) and by the merge preflight in [`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh): a stamp from an earlier head can never pass the repository's own check at the live head, so no posture makes it acceptable.
 A body carrying no attestation at all, or a live body or head this home could not read, is refused only when the optional local, gitignored `config/pr-attestation-guard` presence flag is present.
 Create it with `touch "$FM_HOME/config/pr-attestation-guard"`; remove it to restore the default.
 With the flag absent this home behaves as it did before the guard existed for that case: the lane registers and merges on its reported checks alone, because a home whose no-mistakes version writes no attestation would otherwise lose readiness and merge on every pipeline lane.
-With the flag present such a lane is refused rather than taken on an unproven head, and the `--update-branch` refusal follows the same switch, because a forge-side update moves the head through the forge to one the body can never attest.
+With the flag present such a lane is refused rather than taken on an unproven head.
+The `--update-branch` refusal is separate and is not the switch's alone: the update is refused whenever the verified preflight saw an attestation naming the live head, switch or no switch, and the switch only adds the absent-attestation case, because a forge-side update moves the head through the forge to one the body can never attest.
 A `pr=manual` lane is exempt throughout, since its pipeline writes no body to attest ([PR text selection](#pr-text-selection-dataprojectsmd-pr-token) owns that binding), and the `direct-PR`, `local-only`, GitLab, and Forgejo paths are unaffected.
 The flag is a home-local preference that is not inherited by secondmate homes, and [`bin/fm-pr-lib.sh`](../bin/fm-pr-lib.sh) owns the read.
 

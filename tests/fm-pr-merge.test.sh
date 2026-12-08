@@ -3536,8 +3536,9 @@ test_a_pipeline_managed_lane_refuses_the_branch_update_before_touching_it() {
   local case_dir rc
   case_dir=$(make_case github-behind-pipeline-managed)
   add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  # The update refusal follows the same opt-in as the absent-attestation
-  # refusal: this home set the documented config/pr-attestation-guard switch.
+  # The update refusal is triggered by the stamp, not the switch. This home sets
+  # the switch, and the fixture's body attests its live head, so the stamped head
+  # is refused before the update; the next case proves the same without the switch.
   : > "$case_dir/home/config/pr-attestation-guard"
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
   mv "$case_dir/view.tmp" "$case_dir/github-view.json"
@@ -3558,9 +3559,9 @@ test_a_pipeline_managed_lane_refuses_the_branch_update_before_touching_it() {
   pass "a pipeline-managed lane refuses the branch update before touching the branch"
 }
 
-# Without the switch the update path is main's: a BEHIND pipeline-managed lane
-# clears BEHIND the way every other lane does, because no attestation policy is
-# in force in that home.
+# Without the switch an unattested body leaves the update path alone: a BEHIND
+# pipeline-managed lane clears BEHIND the way every other lane does, because no
+# stamp exists for a forge-side update to invalidate.
 test_a_pipeline_managed_lane_updates_the_branch_without_the_guard_switch() {
   local case_dir rc old_head new_head
   old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -3590,6 +3591,40 @@ test_a_pipeline_managed_lane_updates_the_branch_without_the_guard_switch() {
   assert_grep 'pr merge' "$case_dir/gh.log" \
     "github-behind-pipeline-unopted: the updated head was never merged"
   pass "a pipeline-managed lane updates a behind branch when the guard switch is absent"
+}
+
+# A body that attests its live head is protected from a forge-side update in
+# every home, whether or not the absent-attestation switch is set.
+test_a_stamped_pipeline_lane_refuses_the_update_without_the_guard_switch() {
+  local case_dir rc old_head new_head
+  old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-behind-pipeline-stamped-unopted)
+  add_gh_mocks "$case_dir" "$old_head"
+  [ ! -e "$case_dir/home/config/pr-attestation-guard" ] \
+    || fail "github-behind-pipeline-stamped-unopted: the fixture must not set the guard switch"
+  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
+  mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
+    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
+  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6193 --update-branch \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-behind-pipeline-stamped-unopted: a stamped lane must refuse the branch update"
+  assert_grep 'refusing to update the source branch' "$case_dir/stderr" \
+    "github-behind-pipeline-stamped-unopted: the refusal did not explain why the stamped lane may not update"
+  assert_no_grep '/update-branch' "$case_dir/gh.log" \
+    "github-behind-pipeline-stamped-unopted: the refused update still reached the forge"
+  assert_absent "$case_dir/github-update-done" \
+    "github-behind-pipeline-stamped-unopted: the refused update changed the source branch"
+  [ "$(cat "$case_dir/github-head")" = "$old_head" ] \
+    || fail "github-behind-pipeline-stamped-unopted: the source head changed"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-behind-pipeline-stamped-unopted: the refused update still reached the merge"
+  pass "a stamped pipeline-managed lane refuses the branch update without the guard switch"
 }
 
 test_github_updated_head_other_refusals_stop_waiting() {
@@ -3658,6 +3693,7 @@ test_github_updated_head_other_refusals_stop_waiting
 test_github_behind_update_refuses_concurrent_head_change
 test_a_pipeline_managed_lane_refuses_the_branch_update_before_touching_it
 test_a_pipeline_managed_lane_updates_the_branch_without_the_guard_switch
+test_a_stamped_pipeline_lane_refuses_the_update_without_the_guard_switch
 test_github_zero_exit_queue_required_refuses_with_exact_retry
 test_github_closed_unqueued_outcome_omits_retry_flags
 test_github_agreeing_queue_rules_keep_retry_guidance
