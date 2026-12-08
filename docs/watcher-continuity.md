@@ -260,9 +260,9 @@ A watcher close leaves an announced downtime episode announced, while a successf
 An announced handling episode becomes pending downtime on the same generation because its handling turn may have been interrupted.
 That handling republication gives a successor exactly one recovery presentation without orphaning the acknowledgement already printed for that generation.
 A watcher stopped so an arm can take its cycle over (`bin/fm-watch-arm.sh --take-over`) attempts to publish downtime like any close.
-The taking arm can restore the acknowledged token over fresh pending downtime when it successfully sends TERM to the verified watcher, the taken-over arm's cycle-ledger row for that exact arm and watcher records a TERM exit, and no wake was appended since the snapshot.
+The taking arm can restore the acknowledged token over fresh pending downtime when it successfully sends TERM to the verified watcher, the owner records the watcher's TERM exit after waiting for it, and no wake was appended since the snapshot.
 After sending TERM, the taking arm waits briefly for that row.
-If the send fails, the row is missing, or the watcher exits another way, the fresh cycle handles recovery normally.
+If the send fails, the watcher's exit row is missing, or the watcher exits another way, the fresh cycle handles recovery normally.
 If cleanup times out waiting for the marker lock, the taking arm can reap the dead singleton when those conditions hold and the acknowledged token is intact.
 An interrupted arm shares one deadline between its pre-stop snapshot and its post-stop reap, leaving time for shutdown within the supervision host's ten-second retirement window.
 The snapshot reserves time for the watcher's configured cleanup wait.

@@ -1441,10 +1441,10 @@ test_interrupted_arm_joins_watcher_within_host_retirement_window() {
   pass "watch-arm: an interrupted arm joins its watcher within the host retirement window"
 }
 
-test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external> [<cleanup-bound>] [stalled]
+test_contended_stop_handover() {  # <take-over|interrupt> <forwarded|external> [<cleanup-bound>] [stalled|arm-interrupted]
   local mode=$1 sender=$2 cleanup_bound=${3:-1} prior_cycle=${4:-} competing_rearm=0 check_interval=999999
   local dir state fakebin armout owner watcher acknowledged holder real_rm real_cat status i
-  local real_awk ledger
+  local real_awk ledger reason exit_code signal successor
   dir=$(make_case "contended-stop-$mode-$sender-$cleanup_bound${prior_cycle:+-$prior_cycle}")
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -1510,17 +1510,21 @@ SH
     wait_until_file "$dir/check-started" || fail "fixture: the watcher never entered its idle check"
   fi
   watcher=$(cat "$state/.watch.lock/pid")
-  if [ "$prior_cycle" = stalled ]; then
+  case "$prior_cycle" in
+    stalled) reason=stalled-holder-replaced; exit_code=0; signal=none; successor="started:$watcher" ;;
+    arm-interrupted) reason=arm-interrupted; exit_code=143; signal=TERM; successor=none ;;
+  esac
+  if [ -n "$prior_cycle" ]; then
     ledger="$state/.watch-cycle-exits.log"
-    printf 'arm_pid=%s\twatcher_pid=%s\torigin=started\tstarted_at=1\tended_at=2\texit_code=0\tsignal=none\treason=stalled-holder-replaced\tbeacon_age=0\tlock_before=none\tlock_after=pid:%s\tsuccessor=started:%s\n' \
-      "$owner" "$watcher" "$watcher" "$watcher" >> "$ledger"
-    cp "$ledger" "$dir/ledger-before-exit"
+    printf 'arm_pid=%s\twatcher_pid=%s\torigin=started\tstarted_at=1\tended_at=2\texit_code=%s\tsignal=%s\treason=%s\tbeacon_age=0\tlock_before=none\tlock_after=pid:%s\tsuccessor=%s\n' \
+      "$owner" "$watcher" "$exit_code" "$signal" "$reason" "$watcher" "$successor" > "$dir/ledger-fixture"
     real_awk=$(command -v awk)
     cat > "$fakebin/awk" <<SH
 #!/usr/bin/env bash
-if [ "\${!#}" = "$ledger" ] && [ ! -e "$dir/read-before-exit" ]; then
-  : > "$dir/read-before-exit"
-  exec "$real_awk" "\${@:1:\$#-1}" "$dir/ledger-before-exit"
+if [ "\${1:-}" = -F ] && [ "\${!#}" = "$ledger" ] \\
+  && { [ "$prior_cycle" = arm-interrupted ] || [ ! -e "$dir/read-fixture" ]; }; then
+  : > "$dir/read-fixture"
+  exec "$real_awk" "\${@:1:\$#-1}" "$dir/ledger-fixture"
 fi
 exec "$real_awk" "\$@"
 SH
@@ -1596,10 +1600,10 @@ SH
       ARM_PID=$!
     fi
   fi
-  if [ "$sender" = forwarded ]; then
-    if [ "$prior_cycle" = stalled ]; then
-      wait_until_file "$dir/read-before-exit" || fail "fixture: take-over never read the ledger before the exit row"
-    fi
+  if [ -n "$prior_cycle" ]; then
+    wait_until_file "$dir/read-fixture" || fail "fixture: take-over never read the $prior_cycle ledger row"
+  fi
+  if [ "$sender" = forwarded ] && [ "$prior_cycle" != arm-interrupted ]; then
     wait_for_file_text "$armout" 'watcher: started pid=' "$REARM_REPORT_POLLS" \
       || fail "$mode did not start a quiet cycle: $(cat "$armout")"
     is_live_non_zombie "$ARM_PID" || fail "$mode closed its fresh cycle with no new work: $(cat "$armout")"
@@ -1609,12 +1613,12 @@ SH
     wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" >/dev/null 2>&1 || true
   else
     wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" || fail "$mode did not surface ordinary recovery: $(cat "$armout")"
-    assert_contains "$(cat "$armout")" 'check: rearm-resurface' "$mode must preserve recovery after an independent stop"
+    assert_contains "$(cat "$armout")" 'check: rearm-resurface' "$mode must preserve recovery without a confirmed watcher TERM exit"
   fi
   if [ "$mode" = take-over ]; then
     wait_for_exit "$owner" "$REARM_EXIT_POLLS" >/dev/null 2>&1 || true
   fi
-  pass "watch-arm: $mode handles a retained singleton ($sender TERM, cleanup bound $cleanup_bound)"
+  pass "watch-arm: $mode handles a retained singleton ($sender TERM, cleanup bound $cleanup_bound${prior_cycle:+, ledger $prior_cycle})"
 }
 
 # Pause just after handover releases its snapshot locks, then fail the old
@@ -2225,6 +2229,7 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait
 test_interrupted_arm_joins_watcher_within_host_retirement_window
 test_contended_stop_handover take-over forwarded
 test_contended_stop_handover take-over forwarded 1 stalled
+test_contended_stop_handover take-over forwarded 1 arm-interrupted
 test_contended_stop_handover interrupt forwarded
 test_contended_stop_handover interrupt forwarded 5
 test_contended_stop_handover take-over external

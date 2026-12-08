@@ -691,7 +691,11 @@ take_over_cycle() {  # <watcher-pid> <identity>
   while [ "$term_sent" -eq 1 ] && [ "$i" -lt 50 ]; do
     owner_signal=$(awk -F '\t' -v arm="$take_over_arm_pid" -v watcher="$pid" '
       $1 == "arm_pid=" arm && $2 == "watcher_pid=" watcher &&
-        $6 ~ /^exit_code=[0-9]+$/ && $8 != "reason=stalled-holder-replaced" { signal = $7 }
+        $6 ~ /^exit_code=[0-9]+$/ &&
+        ($8 ~ /^reason=(signal-exit|nonzero-exit|confirmation-timeout)$/ ||
+         $8 ~ /^reason=(actionable-(signal|stale|check|heartbeat)|unexpected-clean-exit|clean-exit-delivered-wake|none)$/) {
+        signal = $7
+      }
       END { sub(/^signal=/, "", signal); print signal }
     ' "$CYCLE_LOG" 2>/dev/null || true)
     [ -z "$owner_signal" ] || break
