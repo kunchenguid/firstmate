@@ -487,6 +487,44 @@ test_hand_run_ensure_keeps_a_healthy_daemon() {
   pass "fm-devin-primary ensure: a hand run outside the lock-owning session leaves a healthy daemon alone"
 }
 
+# With no live daemon to keep, the plain start a non-owner ensure falls back to
+# would launch a daemon aimed at the calling terminal while the Devin primary
+# keeps missing wakes, so it must refuse and launch nothing.
+test_hand_run_ensure_refuses_to_restart_a_dead_daemon() {
+  local dir primary out rc
+  dir=$(make_home "$TMP_ROOT/ensure-hand-run-dead")
+  primary=$(start_foreign_devin)
+  printf '%s\n' "$primary" > "$dir/state/.lock"
+  out=$(env -u HERDR_ENV -u HERDR_PANE_ID -u FM_SUPERVISOR_TARGET FM_HOME="$dir" TMUX_PANE=%caller \
+    FM_SUPERVISOR_BACKEND=tmux FM_AFK_LAUNCH_ENTRY="$STUB_DAEMON" bash "$SCRIPT" ensure 2>&1); rc=$?
+  expect_code 4 "$rc" "a non-owner ensure with no live daemon must refuse: $out"
+  assert_contains "$out" "does not own the firstmate session lock" "the refusal did not name the lock ownership: $out"
+  assert_contains "$out" "FM_SUPERVISOR_TARGET=<primary pane>" "the refusal did not name the explicit-target escape: $out"
+  [ ! -e "$dir/state/.supervise-daemon.lock" ] || fail "a refused non-owner ensure still started a daemon"
+  [ ! -e "$dir/state/.afk-daemon-terminal" ] || fail "a refused non-owner ensure still recorded a daemon terminal: $(cat "$dir/state/.afk-daemon-terminal")"
+  [ ! -e "$dir/state/.afk" ] || fail "a refused non-owner ensure still entered quiet mode"
+  [ "$(cat "$dir/state/.lock" 2>/dev/null)" = "$primary" ] || fail "a refused non-owner ensure changed the session lock"
+  pass "fm-devin-primary ensure: a hand run outside the lock-owning session refuses to restart a dead daemon at its own terminal"
+}
+
+# An explicit FM_SUPERVISOR_TARGET is the caller naming the primary pane, so a
+# non-owner restart is allowed through and aimed exactly there.
+test_hand_run_ensure_with_an_explicit_target_restarts_at_it() {
+  local dir primary out pid
+  dir=$(make_home "$TMP_ROOT/ensure-hand-run-target")
+  primary=$(start_foreign_devin)
+  printf '%s\n' "$primary" > "$dir/state/.lock"
+  out=$(env -u HERDR_ENV -u HERDR_PANE_ID FM_HOME="$dir" TMUX_PANE=%caller FM_SUPERVISOR_TARGET=pane-c \
+    FM_SUPERVISOR_BACKEND=tmux FM_AFK_LAUNCH_ENTRY="$STUB_DAEMON" bash "$SCRIPT" ensure 2>&1) \
+    || fail "a non-owner ensure with an explicit target failed: $out"
+  pid=$(cat "$dir/state/.supervise-daemon.lock/pid" 2>/dev/null)
+  { [ -n "$pid" ] && pid_alive "$pid"; } || fail "a non-owner ensure with an explicit target left no live daemon: $out"
+  [ "$(cut -f4 "$dir/state/.afk-daemon-terminal" 2>/dev/null)" = pane-c ] \
+    || fail "the restarted daemon does not supervise the named target: $(cat "$dir/state/.afk-daemon-terminal" 2>/dev/null)"
+  assert_contains "$out" "daemon running: pid $pid supervising pane pane-c" "ensure did not report the named target: $out"
+  pass "fm-devin-primary ensure: a hand run with an explicit FM_SUPERVISOR_TARGET restarts the daemon aimed at that target"
+}
+
 test_session_start_replaces_a_daemon_for_another_harness() {
   local dir old new out ctx
   dir=$(make_home "$TMP_ROOT/start-stale-harness")
@@ -561,6 +599,8 @@ test_session_start_replacement_keeps_an_undelivered_check_alert
 test_ensure_restart_of_a_dead_daemon_keeps_an_undelivered_check_alert
 test_session_start_replaces_a_daemon_for_another_harness
 test_hand_run_ensure_keeps_a_healthy_daemon
+test_hand_run_ensure_refuses_to_restart_a_dead_daemon
+test_hand_run_ensure_with_an_explicit_target_restarts_at_it
 test_example_config_hooks_run_the_wrapper
 test_stop_allows_after_a_successful_heal
 test_stop_passes_guard_block_and_respects_cap
