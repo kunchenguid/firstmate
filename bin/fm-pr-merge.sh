@@ -1062,7 +1062,7 @@ forgejo_default_merge_style() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name covered missing unreported producers pending
+  local json fields line red failed name covered missing unreported producers pending enriched
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
@@ -1116,6 +1116,9 @@ FIELDS
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
+  if enriched=$(github_rollup_with_producers "$json" "$live_head"); then
+    json=$enriched
+  fi
   if ! red=$(github_checks_not_green "$json"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1

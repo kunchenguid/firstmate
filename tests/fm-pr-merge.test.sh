@@ -4175,7 +4175,8 @@ test_same_named_checks_keep_independent_failures() {
         elif $variant == "cross-workflow" then .statusCheckRollup[1].checkSuite.workflowRun.workflow.databaseId = 43
         elif $variant == "unknown-app" then del(.statusCheckRollup[1].checkSuite.app)
         elif $variant == "unknown-workflow" then .statusCheckRollup[1].checkSuite.workflowRun.workflow = null
-        elif $variant == "app-only-rerun" then .statusCheckRollup[].checkSuite.workflowRun = null
+        elif $variant == "app-only-rerun" then
+          .statusCheckRollup[].checkSuite = {app:{databaseId:999, slug:"external-ci"}, workflowRun:null}
         elif $variant == "changed-rollup" then .statusCheckRollup[0].conclusion = "NEUTRAL"
         else . end
       | {data:{repository:{pullRequest:{headRefOid:.headRefOid, commits:{nodes:[{commit:{
@@ -4188,7 +4189,7 @@ test_same_named_checks_keep_independent_failures() {
     case "$variant" in
       cancelled-rerun|app-only-rerun)
         expect_code 0 "$rc" "github-$variant: a newer success must clear a cancelled run of the same producer"
-        assert_logged_gh_merge "$case_dir" 90 example/repo
+        assert_logged_gh_merge "$case_dir" 90 example/repo --squash
         ;;
       *)
         expect_code 1 "$rc" "github-$variant: a newer success must not clear an independently reported failure"

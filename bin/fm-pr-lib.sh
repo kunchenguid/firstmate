@@ -1208,23 +1208,82 @@ github_read_required_contexts() {
 # SUCCESS, or a check run that completed with SUCCESS, NEUTRAL, or SKIPPED (so
 # a pending check is not green either). Exits nonzero when the rollup cannot be
 # read, so a malformed answer is a failed read and never an empty red set.
+# A later green run supersedes a completed non-green run only when the name,
+# app and (when present) workflow match and both start times are readable.
+# Unidentified runs and status contexts are never superseded or superseding.
+# A null workflow run identifies an app-only producer outside GitHub Actions;
+# for GitHub Actions it does not establish which workflow produced the check.
 # Pass true as the second argument to report only settled non-green entries,
 # so the merge guard can distinguish immediate refusals from checks to await.
 github_checks_not_green() {
   local json=$1
   printf '%s' "$json" | jq -r --argjson settled_only "${2:-false}" '
-    if (.statusCheckRollup | type) != "array" then error("no check rollup") else .statusCheckRollup[] end
-    | if .__typename == "CheckRun" then
-        select(.status == "COMPLETED" or ($settled_only | not))
-        | select((.status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED"))) | not)
-        | .name
-      else
-        select((.state | IN("PENDING", "EXPECTED") | not) or ($settled_only | not))
-        | select(.state != "SUCCESS")
-        | .context
-      end
+    def known_id: type == "number" and . > 0;
+    def producer:
+      .checkSuite as $suite
+      | if ($suite.app.databaseId | known_id) and ($suite | has("workflowRun")) then
+          if ($suite.workflowRun.workflow.databaseId | known_id) then
+            [$suite.app.databaseId, $suite.workflowRun.workflow.databaseId]
+          elif $suite.workflowRun == null and ($suite.app.slug | type) == "string"
+            and $suite.app.slug != "" and $suite.app.slug != "github-actions" then
+            [$suite.app.databaseId, null]
+          else null end
+        else null end;
+    def start_time:
+      if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+      then . else null end;
+    .statusCheckRollup
+    | if type != "array" then error("no check rollup") else . end
+    | . as $entries
+    | (
+        ($entries[] | select(.__typename != "CheckRun" and .state != "SUCCESS")
+          | select(($settled_only | not) or (.state | IN("PENDING", "EXPECTED") | not))
+          | .context),
+        ($entries | to_entries
+          | map(select(.value.__typename == "CheckRun") | .key as $i | .value
+            | (try producer catch null) as $producer
+            | {name: .name, completed: (.status == "COMPLETED"), at: (.startedAt | start_time),
+               ok: (.status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED"))),
+               group: (if (.name // "") == "" or $producer == null then [$i] else [.name, $producer] end)})
+          | group_by(.group)[]
+          | ([.[] | select(.ok) | .at | select(. != null)] | max) as $newest_green
+          | .[] | select(.ok | not)
+          | select((.completed or ($settled_only | not))
+            and ((.completed | not) or .at == null or $newest_green == null or .at >= $newest_green))
+          | .name)
+      )
     | if (. // "") == "" then "(unnamed check)" else . end
   ' 2>/dev/null || return 1
+}
+
+# Keep park and merge on the same producer fields. gh pr view omits app and
+# workflow IDs, so merge asks for this snapshot only for a possible rerun.
+GITHUB_CHECK_ROLLUP_FIELDS='__typename ... on CheckRun{name status conclusion startedAt completedAt detailsUrl checkSuite{app{databaseId slug} workflowRun{workflow{databaseId}}}} ... on StatusContext{context state createdAt}'
+github_rollup_with_producers() {  # <pr-view-json> <head>
+  local json=$1 head=$2 raw
+  printf '%s' "$json" | jq -e '
+    [.statusCheckRollup[] | select(.__typename == "CheckRun" and (.name // "") != "")]
+    | group_by(.name) | any(.[]; length > 1 and
+      any(.[]; .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED"))) and
+      any(.[]; .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED") | not)))
+  ' >/dev/null 2>&1 || return 1
+  raw=$(gh api graphql -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
+    -F "owner=$PR_OWNER" -F "repo=$PR_REPO" -F "number=$PR_NUMBER" 2>/dev/null) || return 1
+  # Keep the original verdict if the extra read is incomplete or disagrees
+  # with the first observation. In particular, never replace a disappearing red.
+  printf '%s\n%s\n' "$json" "$raw" | jq -nce --arg head "$head" '
+    def verdict_fields:
+      map(if .__typename == "CheckRun" then
+          [.__typename,.name,.status,.conclusion,.startedAt,.completedAt,.detailsUrl]
+        else [.__typename,.context,.state,.createdAt] end) | sort;
+    input as $original | input
+    | select(.errors == null) | .data.repository.pullRequest
+    | select(.headRefOid == $head) | .commits.nodes[0].commit
+    | select(.oid == $head) | .statusCheckRollup.contexts
+    | select(.pageInfo.hasNextPage == false and (.nodes | type) == "array")
+    | select((.nodes | verdict_fields) == ($original.statusCheckRollup | verdict_fields))
+    | $original + {statusCheckRollup: .nodes}
+  ' 2>/dev/null
 }
 
 github_required_checks_missing() {

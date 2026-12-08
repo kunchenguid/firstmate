@@ -317,7 +317,7 @@ test_github_gate_keeps_reported_checks_independent() {
     (.nodes[0].conclusion = "SUCCESS" | .pageInfo.hasNextPage = true)' \
     "$w/gh.1.json" > "$w/truncated.json" && mv "$w/truncated.json" "$w/gh.1.json"
   expect_unclean "$w" independent-truncated "CI is failure"
-  pass "GitHub park and merge keep same-named checks independent"
+  pass "GitHub park accepts same-producer reruns, including late cancellations, and refuses cross-producer masking"
 }
 
 test_github_gate_refuses_until_every_required_check_reports() {

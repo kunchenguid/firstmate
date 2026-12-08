@@ -450,10 +450,10 @@ The helper requires a full canonical URL and rejects malformed URLs or repo over
 A `https://<host>/<owner>/<repo>/pull/<n>` URL ([accepted GitHub hosts](configuration.md#github-enterprise-hosts-configgithub-hosts)) requires `gh` and `jq`, and is merged only after live reads confirm the pull request is open, not a draft, mergeable, conflict-free, every unwaived check is green at the current head, and every unwaived check the base branch requires has reported at that head, then `gh pr merge` binds that verified head with `--match-head-commit`.
 [`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh)'s header owns reviewed-head pinning and explicit consent for updating a behind GitHub source branch.
 A required check that never reported is absent from the checks list rather than red; [`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh)'s header owns required-context sources, producer identity, partial-read refusals, and attended check waivers.
-The GitHub merge and park gates share [`github_checks_not_green`](../bin/fm-pr-lib.sh), which evaluates each reported check run and status context separately because a shared name does not prove one run replaced another.
-A passing rerun does not clear a failure, cancellation, or pending check that GitHub still reports on the same head.
+GitHub can leave a cancelled run beside its passing rerun when the base branch advances.
+The GitHub merge and park gates share [`github_checks_not_green`](../bin/fm-pr-lib.sh), which recognizes reruns only within the same identifiable producer.
 Non-green entries block parking and block merging unless explicitly waived in an attended merge.
-[`tests/fm-pr-merge.test.sh`](../tests/fm-pr-merge.test.sh) and [`tests/fm-park.test.sh`](../tests/fm-park.test.sh) cover a newer same-named pass beside a reported failure.
+[`tests/fm-pr-merge.test.sh`](../tests/fm-pr-merge.test.sh) and [`tests/fm-park.test.sh`](../tests/fm-park.test.sh) cover reruns and same-named checks from unrelated producers.
 `--auto`, `--admin`, and branch-deletion flags are refused unless `--attended-override` is passed for an explicit captain instruction; that override never skips the live green check, the away-record read, or a captain hold.
 Because away merge authority is read from that record and then acted on by the forge, the authority read and synchronous forge command share the record's cross-subsystem lock, closing the common live-owner TOCTOU.
 A lock that cannot be taken refuses the merge.
