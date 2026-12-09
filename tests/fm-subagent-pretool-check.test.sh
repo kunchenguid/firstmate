@@ -437,12 +437,10 @@ $PEER_ADDR laptop first mate
   [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")")" = 0 ] \
     || fail "SendMessage to a listed peer address must allow: $(cat "$ERR")"
   [ ! -s "$OUT" ] && [ ! -s "$ERR" ] || fail "peer allow wrote output"
-  [ "$(claude_stdin_rc "$PRIMARY" '{"tool_name":"ListAgents","tool_input":{}}')" = 0 ] \
-    || fail "ListAgents must allow while a peer is listed"
   write_peer_file "$PEER_ADDR"$'\r\n'"bridge:session_02other"
   [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "bridge:session_02other")")" = 0 ] \
     || fail "a CRLF file with an unterminated last line must still list both peers"
-  pass "SendMessage to a listed peer address and ListAgents with a peer listed are allowed"
+  pass "SendMessage to a listed peer address is allowed"
 }
 
 test_peer_unlisted_and_inexact_targets_denied() {
@@ -466,7 +464,6 @@ test_peer_file_missing_empty_or_malformed_denies() {
   local content
   rm -f "$PEER_FILE"
   [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")")" = 2 ] || fail "missing peer file must deny"
-  [ "$(claude_stdin_rc "$PRIMARY" '{"tool_name":"ListAgents"}')" = 2 ] || fail "ListAgents must deny with no peer file"
   for content in '' $'\n\n' $'# only a comment\n' "laptop
 " "$PEER_ADDR laptop
 not-an-address
@@ -476,8 +473,6 @@ not-an-address
     write_peer_file "$content"
     [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")")" = 2 ] \
       || fail "peer file '$content' must allow nothing"
-    [ "$(claude_stdin_rc "$PRIMARY" '{"tool_name":"ListAgents"}')" = 2 ] \
-      || fail "ListAgents must deny with peer file '$content'"
   done
   rm -f "$PEER_FILE"
   ln -s "$TMP_ROOT/peer-target" "$PEER_FILE" 2>/dev/null && {
@@ -494,7 +489,7 @@ test_peer_listed_does_not_release_other_tools_or_scopes() {
   local tool rc second="$TMP_ROOT/second"
   write_peer_file "$PEER_ADDR laptop
 "
-  for tool in Agent Task Workflow RemoteTrigger Monitor ScheduleWakeup EnterWorktree CronCreate Send_Message sendmessage; do
+  for tool in ListAgents Agent Task Workflow RemoteTrigger Monitor ScheduleWakeup EnterWorktree CronCreate Send_Message sendmessage; do
     [ "$(claude_stdin_rc "$PRIMARY" "$(jq -cn --arg t "$tool" --arg to "$PEER_ADDR" '{tool_name:$t,tool_input:{to:$to}}')")" = 2 ] \
       || fail "$tool must stay denied with a peer listed"
   done
@@ -519,7 +514,7 @@ test_peer_listed_does_not_release_other_tools_or_scopes() {
   [ "$(claude_stdin_rc "$second" "$(send_payload "$PEER_ADDR")")" = 2 ] \
     || fail "a secondmate home must not honor a peer list"
   rm -f "$PEER_FILE"
-  pass "a listed peer releases only SendMessage and ListAgents on the Claude path of a primary home"
+  pass "a listed peer releases only SendMessage on the Claude path of a primary home"
 }
 
 test_guard_denies_every_currently_known_delegation_tool

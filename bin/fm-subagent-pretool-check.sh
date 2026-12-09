@@ -46,7 +46,7 @@
 #   ESCAPE - FM_ALLOW_SUBAGENT=1 in the environment allows deliberately.
 #   PEER - in a primary (non-secondmate) home, the --claude stdin path allows
 #          SendMessage whose tool_input.to exactly equals an address listed in
-#          config/peer-firstmates, and ListAgents while one is listed.
+#          config/peer-firstmates.
 #   FAIL OPEN - malformed or empty stdin, or missing jq for stdin transport.
 #
 # Claude requires stdout to remain empty on deny.
@@ -108,9 +108,8 @@ Exits 0 to allow and 2 to deny, naming the real crewmate dispatch path instead.
 With --agy, exits 0 on deny and emits a JSON decision object on stdout.
 Set FM_ALLOW_SUBAGENT=1 in the session environment to allow deliberately.
 In a primary (non-secondmate) home, --claude stdin calls to SendMessage whose
-tool_input.to exactly equals an address in config/peer-firstmates are allowed,
-and so is ListAgents while that file lists a peer; a missing, empty, or
-malformed file allows nothing.
+tool_input.to exactly equals an address in config/peer-firstmates are allowed;
+a missing, empty, or malformed file allows nothing.
 Malformed transport fails open.
 EOF
 }
@@ -269,21 +268,14 @@ load_peer_firstmates() {  # <file>
 }
 
 # Return 0 when this Claude-shaped call is a peer message the list allows:
-# SendMessage whose tool_input.to exactly equals a listed address, or
-# ListAgents once at least one peer is listed. Exact string equality only: no
-# prefix, wildcard, case folding, or label match. Only the tracked Claude hook
+# SendMessage whose tool_input.to exactly equals a listed address. Exact
+# string equality only: no prefix, wildcard, case folding, or label match.
+# Only the tracked Claude hook
 # (--claude, stdin .tool_name) reaches this, and never in a secondmate home.
 peer_message_allowed() {
   local to peer
-  case "$TOOL" in
-    ListAgents|SendMessage) ;;
-    *) return 1 ;;
-  esac
+  [ "$TOOL" = SendMessage ] || return 1
   load_peer_firstmates "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/peer-firstmates" || return 1
-  if [ "$TOOL" = ListAgents ]; then
-    jq -e '.tool_name == "ListAgents"' >/dev/null 2>&1 <<<"$PAYLOAD"
-    return
-  fi
   to=$(jq -r 'select(.tool_name == "SendMessage") | .tool_input.to | select(type == "string" and test("\\A[!-~]+\\z"))' 2>/dev/null <<<"$PAYLOAD") || return 1
   [ -n "$to" ] || return 1
   for peer in "${PEERS[@]}"; do
