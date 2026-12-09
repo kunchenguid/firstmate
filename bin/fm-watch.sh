@@ -1832,7 +1832,7 @@ parked_gate_tick() {
     task=${meta##*/}
     task=${task%.meta}
     if ! gate=$(crew_parked_human_gate "$task" "$remaining"); then
-      if [ "$remaining" -lt 5 ] && [ "$SECONDS" -ge "$deadline" ]; then
+      if [ "$offset" -gt 0 ] && [ "$SECONDS" -ge "$deadline" ]; then
         PARKED_GATE_NEXT=$index
       fi
       continue
