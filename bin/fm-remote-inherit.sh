@@ -134,11 +134,6 @@ mkdir -p "$PARENT" || die "cannot create inherited destination parent"
 PARENT_REAL=$(CDPATH='' cd -- "$PARENT" && pwd -P)
 case "$PARENT_REAL" in "$HOME_REAL/config"|"$HOME_REAL/data") ;; *) die "inherited destination escapes FM_HOME" ;; esac
 DEST="$PARENT_REAL/$(basename "$REL")"
-[ ! -L "$DEST" ] || die "inherited destination is a symlink"
-if [ -e "$DEST" ]; then
-  [ -f "$DEST" ] || die "inherited destination is not a regular file"
-  [ "$(file_link_count "$DEST")" = 1 ] || die "inherited destination is hardlinked"
-fi
 
 BASE=$(basename "$REL")
 LOCK="$PARENT_REAL/.fm-inherit-$BASE.lock"
@@ -155,6 +150,17 @@ cleanup() {
   fm_lock_release "$LOCK" || true
 }
 trap cleanup EXIT
+
+check_dest() {
+  [ ! -L "$DEST" ] || die "inherited destination is a symlink"
+  if [ -e "$DEST" ]; then
+    [ -f "$DEST" ] || die "inherited destination is not a regular file"
+    [ "$(file_link_count "$DEST")" = 1 ] || die "inherited destination is hardlinked"
+  fi
+}
+
+MARKER_STATE=$(fm_inherit_exclusion_marker_state "$DEST") || die "inheritance exclusion marker is unsafe"
+[ "$COMMAND" = exclude ] || [ "$MARKER_STATE" = present ] || check_dest
 
 commit_generation() {
   local existing_generation existing_bytes existing_hash existing_command extra
@@ -215,7 +221,6 @@ require_empty_commitment() {
   [ "$EMPTY_HASH" = "$EXPECTED_HASH" ] || die "$COMMAND inheritance digest is not the empty payload"
 }
 
-MARKER_STATE=$(fm_inherit_exclusion_marker_state "$DEST") || die "inheritance exclusion marker is unsafe"
 MOVED_ASIDE=
 move_aside() { # <reason>
   local quarantine
@@ -230,11 +235,14 @@ move_aside() { # <reason>
 # data/captain-shared.md keeps its own quarantine rule below.
 end_exclusion() { # [<staged-payload>]
   [ "$MARKER_STATE" = present ] || return 0
-  if [ "$REL" != data/captain-shared.md ] && [ -e "$DEST" ]; then
+  if [ -L "$DEST" ]; then
+    move_aside "exclusion ended"
+  elif [ "$REL" != data/captain-shared.md ] && [ -e "$DEST" ]; then
     if [ -z "${1:-}" ] || ! cmp -s "$1" "$DEST"; then
       move_aside "exclusion ended"
     fi
   fi
+  check_dest
   rm -f -- "$(fm_inherit_exclusion_marker "$DEST")" || die "cannot remove the inheritance exclusion marker"
 }
 

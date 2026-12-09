@@ -269,6 +269,20 @@ test_remote_exclusion() {
   assert_equals "$(aside_copies "$REMOTE_HOME/config" crew-dispatch.json)" 1 "remote push moved the home's own value aside"
   pass "remote home owns an excluded path after the first convergence"
 
+  printf '{"rules":[{"match":"dotfiles"}]}\n' > "$TMP_ROOT/home-dispatch.json"
+  rm -f "$REMOTE_HOME/config/crew-dispatch.json"
+  ln -s "$TMP_ROOT/home-dispatch.json" "$REMOTE_HOME/config/crew-dispatch.json"
+  printf 'codex\n' > "$REMOTE_PARENT/config/crew-harness"
+  out=$(push_remote 2>&1) || fail "remote push over a home-owned symlink failed: $out"
+  assert_contains "$out" "excluded: config/crew-dispatch.json" "remote symlink exclusion output"
+  assert_contains "$out" "pushed: config/crew-harness" "remote kept item after a home-owned symlink"
+  [ -L "$REMOTE_HOME/config/crew-dispatch.json" ] || fail "remote push replaced the home's own symlink"
+  assert_grep 'dotfiles' "$TMP_ROOT/home-dispatch.json" "remote push changed the symlink target"
+  pass "remote home may replace an excluded path with a symlink"
+
+  rm -f "$REMOTE_HOME/config/crew-dispatch.json"
+  printf '{"rules":[{"match":"work projects"}]}\n' > "$REMOTE_HOME/config/crew-dispatch.json"
+
   rm -f "$REMOTE_PARENT/config/secondmate-accounts/work/inherit-exclude"
   out=$(push_remote 2>&1) || fail "remote push after removing the exclusion failed: $out"
   assert_contains "$out" "pushed: config/crew-dispatch.json" "remote re-inclusion output"
