@@ -87,3 +87,55 @@ refuse 'could not record the fleet-state tripwire' env FAIL_READ=find bash "$LAB
 bash "$LAB" teardown fm-hclab-good
 [ ! -e "$FM_HC_LAB_DIR/fm-hclab-good" ] || fail 'successful teardown retained session'
 printf 'ok - private roots, exclusive sessions, and fail-closed tripwire\n'
+
+# A real core holds its session's core.lock open for as long as it is live.
+if ! command -v lsof >/dev/null 2>&1; then
+  printf 'skip: lsof not found; live-session tripwire cases need it\n'
+  exit 0
+fi
+REAL_SLEEP=$(PATH=${PATH#"$TMP_ROOT/fakebin:"} command -v sleep)
+HOLDERS=()
+trap 'kill "${HOLDERS[@]}" 2>/dev/null || true; fm_test_cleanup' EXIT
+hold_live() { # <session-dir>
+  mkdir -p "$1"
+  : > "$1/core.lock"
+  "$REAL_SLEEP" 120 3>"$1/core.lock" &
+  HOLDERS+=("$!")
+}
+trips() { # <session>
+  refuse 'FLEET-STATE TRIPWIRE FAILED' bash "$LAB" teardown "$1"
+  [ -d "$FM_HC_LAB_DIR/$1" ] || fail "tripped teardown removed evidence for $1"
+}
+STATE="$XDG_STATE_HOME/herdr-core"
+mkdir -p "$STATE/stopped"
+printf '{}\n' > "$STATE/stopped/terminals.json"
+hold_live "$STATE/live"
+printf '{}\n' > "$STATE/live/terminals.json"
+
+bash "$LAB" provision fm-hclab-quiet
+printf '{"t1":{}}\n' > "$STATE/live/terminals.json"
+mkdir "$STATE/live/screens"
+printf 'screen\n' > "$STATE/live/screens/t1"
+bash "$LAB" teardown fm-hclab-quiet || fail "a live session's own state write tripped teardown"
+[ ! -e "$FM_HC_LAB_DIR/fm-hclab-quiet" ] || fail 'passing teardown retained session'
+
+bash "$LAB" provision fm-hclab-newdir
+mkdir "$STATE/written-by-lab"
+printf 'x\n' > "$STATE/written-by-lab/terminals.json"
+trips fm-hclab-newdir
+
+bash "$LAB" provision fm-hclab-stopped
+printf 'x\n' >> "$STATE/stopped/terminals.json"
+trips fm-hclab-stopped
+
+hold_live "$STATE/fm-hclab-leaked"
+bash "$LAB" provision fm-hclab-labnamed
+printf 'x\n' > "$STATE/fm-hclab-leaked/terminals.json"
+trips fm-hclab-labnamed
+
+bash "$LAB" provision fm-hclab-restarted
+kill "${HOLDERS[0]}"
+wait "${HOLDERS[0]}" 2>/dev/null || true
+hold_live "$STATE/live"
+trips fm-hclab-restarted
+printf 'ok - live sessions keep their own state; lab-reachable writes still trip\n'

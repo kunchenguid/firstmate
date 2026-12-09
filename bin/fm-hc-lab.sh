@@ -38,6 +38,11 @@
 # contact, which would itself disturb the state being verified). Teardown
 # stops the lab server and sweeps session processes, then requires a complete,
 # byte-identical snapshot before removing the session directory and sockets.
+# A session directory whose core.lock another process already held open at
+# provision (per lsof) belongs to a live core the lab predates, so provision
+# records it in fleet-live.txt and both snapshots skip it; teardown then
+# requires every recorded holder to still hold its lock. Lab-named
+# directories never count as live, and without lsof nothing does.
 # Failed reads or changed real-core metadata refuse verification and retain
 # the lab directory for inspection, never reducing the failure to a warning.
 set -u
@@ -101,6 +106,10 @@ fm_hclab_roots_path() { # <session>
   printf '%s/fleet-roots.txt' "$(fm_hclab_session_dir "$1")"
 }
 
+fm_hclab_live_path() { # <session>
+  printf '%s/fleet-live.txt' "$(fm_hclab_session_dir "$1")"
+}
+
 # fm_hclab_bin: resolve the same binary the adapter would - FM_HC_BIN wins,
 # then `herdr-core`, then the `hc` alias.
 fm_hclab_bin() {
@@ -160,30 +169,55 @@ else
   fm_hclab_file_meta() { stat -c '%n %i %Y %s' "$1" 2>/dev/null; }
 fi
 
-fm_hclab_fleet_state() ( # <root>...
+fm_hclab_fleet_state() ( # <root> [<skipped-dir>...]
   set -o pipefail
-  local root files f
-  for root in "$@"; do
-    [ -d "$root" ] || continue
-    files=$(find "$root" \( -type f -o -type s \) -print | LC_ALL=C sort) || return 1
-    [ -n "$files" ] || continue
-    printf '%s\n' "$files" | while IFS= read -r f; do
-      fm_hclab_file_meta "$f" || return 1
-    done || return 1
+  local root=$1 files f dir prune=()
+  shift
+  [ -d "$root" ] || return 0
+  # Pruned, not filtered afterwards: a live core creating and deleting files
+  # mid-walk would otherwise fail the walk itself.
+  for dir in "$@"; do
+    prune+=(-path "$(printf '%s' "$dir" | sed 's/[][\\*?]/\\&/g')" -prune -o)
+  done
+  files=$(find "$root" ${prune[@]+"${prune[@]}"} \( -type f -o -type s \) -print | LC_ALL=C sort) || return 1
+  [ -n "$files" ] || return 0
+  printf '%s\n' "$files" | while IFS= read -r f; do
+    fm_hclab_file_meta "$f" || return 1
+  done
+)
+
+fm_hclab_fleet_state_recorded() ( # <roots-file> <live-file>
+  set -o pipefail
+  local live=() line
+  while IFS= read -r line; do
+    live+=("${line#* }")
+  done < "$2" || return 1
+  cat "$1" | while IFS= read -r root; do
+    fm_hclab_fleet_state "$root" ${live[@]+"${live[@]}"} || return 1
   done | LC_ALL=C sort
 )
 
-fm_hclab_fleet_state_recorded() ( # <roots-file>
-  set -o pipefail
-  cat "$1" | while IFS= read -r root; do
-    fm_hclab_fleet_state "$root" || return 1
-  done | LC_ALL=C sort
+# fm_hclab_live_sessions: "<pid> <session-dir>" for each process holding a
+# real session's core.lock open, sorted.
+fm_hclab_live_sessions() ( # <roots-file>
+  local root lock pid
+  command -v lsof >/dev/null 2>&1 || return 0
+  while IFS= read -r root; do
+    for lock in "$root"/*/core.lock; do
+      [ -f "$lock" ] || continue
+      case "${lock%/core.lock}" in "$root"/fm-hclab-*) continue ;; esac
+      for pid in $(lsof -t -- "$lock" 2>/dev/null); do
+        printf '%s %s\n' "$pid" "${lock%/core.lock}"
+      done
+    done
+  done < "$1" | LC_ALL=C sort
 )
 
 fm_hclab_check_tripwire() { # <session>
-  local name=$1 tripwire roots_file before after
+  local name=$1 tripwire roots_file live_file before after gone
   tripwire=$(fm_hclab_tripwire_path "$name")
   roots_file=$(fm_hclab_roots_path "$name")
+  live_file=$(fm_hclab_live_path "$name")
   [ -f "$tripwire" ] || {
     fm_hclab_error "missing fleet-state tripwire for '$name'; refusing unverified teardown"
     return 1
@@ -192,10 +226,25 @@ fm_hclab_check_tripwire() { # <session>
     fm_hclab_error "missing fleet-state roots record for '$name'; refusing unverified teardown"
     return 1
   }
-  if ! before=$(cat "$tripwire") || ! after=$(fm_hclab_fleet_state_recorded "$roots_file"); then
+  [ -f "$live_file" ] || {
+    fm_hclab_error "missing live-session record for '$name'; refusing unverified teardown"
+    return 1
+  }
+  if ! before=$(cat "$tripwire") || ! after=$(fm_hclab_fleet_state_recorded "$roots_file" "$live_file"); then
     fm_hclab_error "could not read complete fleet-state snapshot; refusing unverified teardown"
     return 1
   fi
+  # A skipped session is only proven untouched by the lab while the process
+  # that held it before the lab existed still holds it.
+  gone=$(LC_ALL=C comm -23 "$live_file" <(fm_hclab_live_sessions "$roots_file")) || {
+    fm_hclab_error "could not re-check live sessions; refusing unverified teardown"
+    return 1
+  }
+  [ -z "$gone" ] || {
+    fm_hclab_error "FLEET-STATE TRIPWIRE FAILED: a live real session stopped or changed holder during lab work"
+    printf '%s\n' "$gone" >&2
+    return 1
+  }
   [ "$before" = "$after" ] || {
     fm_hclab_error "FLEET-STATE TRIPWIRE FAILED: real herdr-core state changed during lab work"
     fm_hclab_error "before: $(printf '%s' "$before" | wc -l | tr -d ' ') files; after: $(printf '%s' "$after" | wc -l | tr -d ' ') files"
@@ -220,7 +269,12 @@ fm_hclab_provision() { # <session>
     fm_hclab_error "could not record the fleet-state roots"
     return 1
   }
-  fm_hclab_fleet_state_recorded "$(fm_hclab_roots_path "$name")" > "$(fm_hclab_tripwire_path "$name")" || {
+  fm_hclab_live_sessions "$(fm_hclab_roots_path "$name")" > "$(fm_hclab_live_path "$name")" || {
+    rm -rf "$dir"
+    fm_hclab_error "could not record the live real sessions"
+    return 1
+  }
+  fm_hclab_fleet_state_recorded "$(fm_hclab_roots_path "$name")" "$(fm_hclab_live_path "$name")" > "$(fm_hclab_tripwire_path "$name")" || {
     rm -rf "$dir"
     fm_hclab_error "could not record the fleet-state tripwire"
     return 1
