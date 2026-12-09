@@ -43,6 +43,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `reconcile-requests` | Internal intake that records a reconcile request from a board selection. | [Reconcile](#reconcile-re-check-reality-never-a-blind-close) |
 | `reconcile close`, `reconcile note`, `reconcile list` | Retire or list pending reconcile requests. | [Verifying and retiring a request](#verifying-and-retiring-a-request) |
 | `diverged` | Read-only report of a call whose two records disagree. | [Record divergence](#record-divergence) |
+| `present` | Read-only view of an open call beside current forge state and the captain's notes since it opened. | [Presenting an open call again](#presenting-an-open-call-again-present) |
 | `pr-policy`, `settle-pr` | Declare and apply opt-in forge settlement. | [PR settlement](#pr-settlement) |
 
 ### Creating a hold (`hold`)
@@ -350,6 +351,19 @@ Linking a follow-up PR to the held task keeps its declaration valid.
 A declaration that can no longer settle is removed, and the observer prints one diagnostic line when the question changed or the PR ended in the other terminal state.
 A successful settlement prints nothing, so it causes no wake.
 `tests/fm-contributions.test.sh` exercises merged and unmerged closure, default-off behavior, unrelated work, superseded declarations, away deferral, busy-task deferral, follow-up links, closure reports for a task with two closed PRs, and interrupted settlement.
+
+## Presenting an open call again (`present`)
+
+A question put to the captain again can rest on a stale reason or a remembered summary, even when the evidence that settles it has already changed.
+`bin/fm-captain-hold.sh present <task>` gathers that evidence in one read so the agent can judge whether the premise still holds before it asks again.
+It prints the recorded question unchanged beside the current forge state of the call's structured links and the captain's inbox notes since the hold was set.
+`bin/fm-captain-hold.sh --help` owns its output, bounds, and exit codes.
+
+The view is opt-in: nothing calls it by default, and it changes no other command or default path.
+It only reads, and nothing it prints settles the call.
+Whether a call is already answered comes only from its recorded resolution, never from words in a note.
+Recorded and forge text is printed as quoted data, and an unreadable source is named unavailable rather than read as unchanged.
+`tests/fm-captain-hold-present.test.sh` exercises an open call with a merged pull request and notes on both sides of the hold time, unreadable forge and inbox sources, an answered call, and an absent task.
 
 ## Card hygiene: a landed subject is not a live call
 
