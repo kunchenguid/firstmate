@@ -959,6 +959,15 @@ propagate_inheritable_config() {
     if fm_config_inherit_item_excluded "config/$item" "$excluded"; then
       if ! destination_allows_inherited_item "$dest_config" "$item" \
         || ! destination_allows_inherited_item "$dest_config" ".fm-inherit-$item.excluded"; then
+        # A guard that leaves a copy in place means the exclusion did not take effect.
+        if [ -e "$dest" ] || [ -L "$dest" ]; then
+          reason="destination guard blocks moving aside the existing copy of"
+          warn_inheritable_config_error "$item" "$dest" "$reason"
+          record_inheritable_config_result "$item" error "destination guard blocks the exclusion"
+          rc=1
+          FM_INHERIT_EXCLUSION_FAILED=1
+          continue
+        fi
         reason=$(inheritable_config_skip_reason)
         warn_inheritable_config_skip "$item" "$dest_config" "$reason"
         record_inheritable_config_result "$item" skipped "$reason"

@@ -2097,7 +2097,7 @@ Removing the line ends the exclusion at the next convergence, which removes the 
 An excluded `config/firstmate-role` carries no grant, and an excluded `data/captain-shared.md` loses its inherited receipt.
 Excluded items appear as `excluded` in propagation reports and as `excluded:` lines on the remote route, and are never listed as changed in config re-read instructions.
 A remote receiver too old to apply an exclusion refuses it rather than keeping its copy, so update that host's Firstmate copy.
-A launch whose exclusion cannot be applied, for example because the existing copy is hardlinked and cannot be moved aside, refuses before its agent starts; other inheritance failures at a local launch still only warn.
+A launch whose exclusion cannot be applied, for example because the existing copy is hardlinked or the home's git destination guard blocks moving it aside, refuses before its agent starts; other inheritance failures at a local launch still only warn.
 
 An absent file keeps full inheritance exactly as before.
 An unreadable or non-regular file, a malformed line, or a name that is not an inherited item refuses with the file's path and the reason, and never falls back to inheriting everything.

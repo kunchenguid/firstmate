@@ -275,6 +275,38 @@ EOF
   assert_absent "$prim/state/lab.meta" "a refused launch recorded the secondmate"
   pass "a local secondmate launch refuses when an exclusion cannot be applied"
 
+  rec=$(new_spawn_world spawn-guard)
+  IFS='|' read -r base prim sm <<EOF
+$rec
+EOF
+  # The home tracks config/ in git, so the destination guard blocks the
+  # move-aside while a previously inherited copy is still in place.
+  printf '%s\n' 'projects/' 'state/' 'data/' '.no-mistakes/' > "$sm/.gitignore"
+  printf '{"rules":[{"match":"work projects"}]}\n' > "$sm/config/crew-dispatch.json"
+  exclude_for "$prim" lab config/crew-dispatch.json
+  rc=0
+  out=$(spawn_lab "$base" "$prim" "$sm") || rc=$?
+  [ "$rc" -ne 0 ] || fail "a launch whose exclusion a destination guard blocked succeeded: $out"
+  assert_contains "$out" "inheritance exclusion could not be applied" "guard-blocked exclusion refusal"
+  assert_present "$sm/config/crew-dispatch.json" "fixture: the guarded copy should remain"
+  [ ! -s "$base/launch.log" ] || fail "an agent was launched despite the guard-blocked exclusion: $(cat "$base/launch.log")"
+  assert_absent "$prim/state/lab.meta" "a refused launch recorded the secondmate"
+  pass "a local secondmate launch refuses when a destination guard keeps an excluded copy in place"
+
+  rec=$(new_spawn_world spawn-guard-empty)
+  IFS='|' read -r base prim sm <<EOF
+$rec
+EOF
+  # The same guard with nothing at the excluded path: the exclusion already holds.
+  printf '%s\n' 'projects/' 'state/' 'data/' '.no-mistakes/' > "$sm/.gitignore"
+  exclude_for "$prim" lab config/crew-dispatch.json
+  rc=0
+  out=$(spawn_lab "$base" "$prim" "$sm") || rc=$?
+  expect_code 0 "$rc" "a guard with no excluded copy present should not refuse the launch: $out"
+  assert_absent "$sm/config/crew-dispatch.json" "an excluded item reached a guarded home"
+  [ -s "$base/launch.log" ] || fail "the launch with nothing to exclude started no agent"
+  pass "a destination guard with no excluded copy present still lets the launch proceed"
+
   rec=$(new_spawn_world spawn-ordinary)
   IFS='|' read -r base prim sm <<EOF
 $rec
