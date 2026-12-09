@@ -553,12 +553,18 @@ fi
 LAT_MS=null
 command -v curl >/dev/null 2>&1 || emit_error "curl not installed"
 # Declared account lists are config, so a refused list exits before anything is
-# sent; the per-account quota reads wait for the model answer below. The
-# shared-quota opt-out measures nothing, so it validates no list either.
+# sent; the per-account quota reads wait for the model answer below. Only a
+# runner that a profile or a rule floor names is read, and the shared-quota
+# opt-out measures nothing, so it validates no list either.
 SHARED_QUOTA=$(jq -r '.shared_quota // false' "$RULES" 2>/dev/null) || SHARED_QUOTA=false
 DECLARED_RUNNERS=''
 if [ "$SHARED_QUOTA" != true ]; then
   for runner in claude codex; do
+    runner_provider=$(fm_quota_single_provider_for_harness "$runner") || continue
+    jq -e --arg h "$runner" --arg p "$runner_provider" '
+      def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
+      any(([((.rules // [])[]) | profiles(.use)[]] + profiles(.default // null))[]; .harness == $h)
+      or any((.rules // [])[]; (.floor.provider // "") == $p)' "$RULES" >/dev/null 2>&1 || continue
     listed=$(fm_worker_account_list "$runner" "$CONFIG") || die "declared account list refused (see above)"
     [ -z "$listed" ] || DECLARED_RUNNERS="$DECLARED_RUNNERS $runner"
   done
@@ -678,11 +684,7 @@ fi
 printf '{}\n' > "$ACCOUNTS"
 if [ "$SQ" != true ]; then
   for runner in $DECLARED_RUNNERS; do
-    runner_provider=$(fm_quota_single_provider_for_harness "$runner") || continue
-    jq -e --arg h "$runner" --arg p "$runner_provider" '
-      def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
-      any(([((.rules // [])[]) | profiles(.use)[]] + profiles(.default // null))[]; .harness == $h)
-      or any((.rules // [])[]; (.floor.provider // "") == $p)' "$RULES" >/dev/null 2>&1 || continue
+    runner_provider=$(fm_quota_single_provider_for_harness "$runner")
     fm_account_quota_measure "$runner" "$CONFIG" > "$ACCOUNT_READS"; rc=$?
     [ "$rc" -eq 0 ] || die "could not measure the declared $runner accounts (exit $rc)"
     jq -c --arg h "$runner" --arg p "$runner_provider" --slurpfile entries "$ACCOUNT_READS" \

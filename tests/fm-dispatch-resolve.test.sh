@@ -2250,6 +2250,16 @@ assert_equals '' "$out" "a refused account list prints no resolution"
 assert_absent "$LOG/argv" "a refused account list makes no network call"
 assert_absent "$LOG/quota-axi.calls" "a refused account list reads no quota"
 pass "a malformed account list is refused before anything is sent"
+
+# A runner the rules never name is not read, so its broken list blocks nothing.
+jq '.rules |= map(.use = {harness:"claude",model:"sonnet",effort:"high"} | del(.floor))
+    | .default = {harness:"claude",model:"sonnet",effort:"high"}' "$ACCT_RULES" > "$RULES"
+printf 'ordinary\nordinary\n' > "$HOME_DIR/config/codex-accounts"
+run_accounts true
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "a broken list for an unused runner does not block intake"
+assert_contains "$out" '  status: clear' "a Claude-only rules file resolves despite a broken Codex list"
+pass "an account list for a runner the rules never name is not validated"
 rm -f "$HOME_DIR/config/codex-accounts"
 
 # With no account list the output is exactly what the ambient snapshot gives,
