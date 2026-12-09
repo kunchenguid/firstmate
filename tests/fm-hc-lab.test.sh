@@ -101,6 +101,7 @@ fi
 CORE="$TMP_ROOT/core/herdr-core"
 mkdir -p "$TMP_ROOT/core"
 ln -s "$(PATH=${PATH#"$TMP_ROOT/fakebin:"} command -v bash)" "$CORE"
+REAL_SLEEP=$(PATH=${PATH#"$TMP_ROOT/fakebin:"} command -v sleep)
 cp "$TMP_ROOT/fakebin/hc" "$TMP_ROOT/fakebin/server"
 export FM_HC_BIN="$CORE"
 mkfifo "$TMP_ROOT/hold.fifo"
@@ -128,6 +129,7 @@ PY
   HOLDERS+=("$!")
   until grep -q held "$TMP_ROOT/held" 2>/dev/null; do
     kill -0 "$!" 2>/dev/null || fail "could not $2 $3/core.lock as $1"
+    "$REAL_SLEEP" 0.05
   done
   rm -f "$TMP_ROOT/held"
 }

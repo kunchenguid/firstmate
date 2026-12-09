@@ -49,6 +49,12 @@
 # Lab-named directories never count as live, and where the lock holder cannot
 # be proven (no /proc/locks, no resolvable binary, a foreign user's core)
 # nothing does.
+# Two ordinary setups still go unrecognized, so a live core's own
+# terminals.json rewrite trips teardown there, though no lab write is ever
+# hidden: FM_HC_BIN naming a different build than the running core (or a core
+# whose binary an upgrade replaced, so its exe reads "(deleted)"), and a
+# filesystem such as btrfs or overlayfs, where the device /proc/locks prints
+# differs from the device stat reports.
 # Failed reads or changed real-core metadata refuse verification and retain
 # the lab directory for inspection, never reducing the failure to a warning.
 set -u
