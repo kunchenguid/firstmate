@@ -19,8 +19,12 @@ These skills are not captain-invocable; load them only at their precise triggers
 - `ship-landing` - load when a ship reports a PR or ready branch, when deciding or monitoring landing, and before task cleanup.
 - `scout-completion` - load when a scout reports completion, presents a visual artifact for iteration, or is being considered for promotion to implementation.
 - `quota-array-dispatch` - load before choosing among a matched crew-dispatch profile array from current quota-axi default TOON.
-- `harness-adapters` - load before spawning or recovering a crewmate or secondmate, handling a trust dialog, sending a harness-specific skill invocation, interrupting or exiting an agent, resuming an exited agent, or verifying a new harness adapter.
+- `harness-adapters` - load before spawning or recovering a crewmate or secondmate, steering a worker through fm-send, handling a trust dialog, sending a harness-specific skill invocation, interrupting or exiting an agent, resuming an exited agent, or verifying a new harness adapter.
 - `firstmate-orca` - load before switching to Orca, spawning or supervising Orca-backed work, smoke-testing Orca backend behavior, debugging Orca task state, or reconciling Orca-backed task metadata.
+- `ship-intake` - load at every ship or scout task intake, before classifying the deliverable, choosing between waiting and dispatching, resolving delivery mode, yolo merge posture, branch prefix, base branch, or upstream consent, and before passing any of those values to a brief, spawn, or scout promotion.
+- `crewmate-briefs` - load before writing, filling, or altering any ship, scout, or charter brief, when the captain adds or changes an ask mid-task, and before scaffolding a brief for Herdr lifecycle work.
+- `knowledge-routing` - load before recording durable knowledge, captain preferences, or learnings, when a worker's report carries knowledge for a declared memory tier, and before editing, or briefing a worker to edit, any project's AGENTS.md or CLAUDE.md.
+- `backlog-hygiene` - load before choosing a backlog command, writing or replacing a work item note, or pruning Done entries.
 - `project-management` - load before adding, creating, removing, or initializing a project.
   Cloning or registering a project is add intake and uses the same trigger.
 - `stuck-crewmate-recovery` - load when the session-start digest reports an ordinary direct report's endpoint dead or its metadata has no window, after a stale wake, looping pane, repeated confusion, an answered-by-brief question, an unresponsive crewmate, or a failed steer, and whenever a live worker reports its no-mistakes pipeline dead, unreachable, or timed out.
