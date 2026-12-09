@@ -8,6 +8,8 @@
 # fm-mail-check carries its measured sample plus the budget timeouts its
 # new .env budget cases wait out, pending a refresh from green CI.
 path	duration_ms
+tests/fm-abacusai-harness.test.sh	15000
+tests/fm-abacusai-signals-live-e2e.test.sh	345
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
 tests/fm-afk-inject-herdr-e2e.test.sh	59547

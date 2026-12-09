@@ -3726,6 +3726,45 @@ EOF
   pass "parked-gate reads share a bounded cycle and resume at deferred ships"
 }
 
+# A whole-second clock tick during the ship scan leaves the first read 4s of
+# budget instead of 5. That read still had the cycle to itself, so it must not
+# be retried first next cycle: the later ship still gets its turn.
+test_parked_gate_first_read_is_not_retried_after_a_clock_tick() {
+  local dir
+  dir=$(gate_wake_case gate-wake-tick 'paused: waiting' armed)
+  fm_write_meta "$dir/state/z-later.meta" 'kind=ship'
+  cat > "$dir/fakebin/slow-crew-state" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = gate-task ]; then
+  sleep 30
+  exit 1
+fi
+printf '%s\n' 'state: parked · source: run-step · parked at ci: 1 finding(s) · ask-user: authority decision · ask-user findings checksum: abc123 · run: 01LATER'
+EOF
+  chmod +x "$dir/fakebin/slow-crew-state"
+  FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_CREW_STATE_BIN="$dir/fakebin/slow-crew-state" bash -c '
+      . "$1"
+      wake() { :; }
+      eval "real_$(declare -f fm_meta_get)"
+      ticked=0
+      fm_meta_get() {
+        if [ "$ticked" -eq 0 ]; then
+          ticked=1
+          tick=$SECONDS
+          while [ "$SECONDS" -eq "$tick" ]; do sleep 0.05; done
+        fi
+        real_fm_meta_get "$@"
+      }
+      PARKED_GATE_NEXT=0
+      parked_gate_tick
+      [ ! -e "$STATE/.parked-gate-wake-z-later" ] || exit 12
+      parked_gate_tick
+      [ "$(cat "$STATE/.parked-gate-wake-z-later")" = "01LATER|ci|abc123" ] || exit 13
+    ' _ "$WATCH" || fail "a clock tick during the scan made the hung first ship lead again"
+  pass "a hung first read that had the full budget is not retried ahead of the later ship"
+}
+
 test_parked_gate_partial_budget_is_fair_across_cycles_and_restarts() {
   local dir
   dir=$(gate_wake_case gate-wake-partial-cycle 'paused: waiting' armed)
@@ -4161,6 +4200,7 @@ fm_test_run \
   test_second_death_after_a_same_window_relaunch_reports_in_full \
   test_identical_dead_display_of_a_successor_still_reports \
   test_parked_gate_budget_defers_ships_to_next_cycle \
+  test_parked_gate_first_read_is_not_retried_after_a_clock_tick \
   test_parked_gate_partial_budget_is_fair_across_cycles_and_restarts \
   test_parked_gate_wake_is_off_without_its_flag \
   test_parked_human_gate_wakes_once_per_gate \
