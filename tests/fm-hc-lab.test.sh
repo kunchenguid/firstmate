@@ -93,18 +93,35 @@ if [ ! -r /proc/locks ]; then
   printf 'skip: /proc/locks not readable; live-session tripwire cases need it\n'
   exit 0
 fi
+# The lab trusts a lock holder only when it runs the binary the lab resolves.
+# A symlink to the real bash stands in for that core: the lab's
+# `herdr-core server ...` calls run the `server` stub found on PATH, and a core
+# holder is a lock-taking process that then execs it. The fixture root is the
+# working directory so a stray `server` file in the caller's is never run.
+CORE="$TMP_ROOT/core/herdr-core"
+mkdir -p "$TMP_ROOT/core"
+ln -s "$(PATH=${PATH#"$TMP_ROOT/fakebin:"} command -v bash)" "$CORE"
+cp "$TMP_ROOT/fakebin/hc" "$TMP_ROOT/fakebin/server"
+export FM_HC_BIN="$CORE"
+mkfifo "$TMP_ROOT/hold.fifo"
+cd "$TMP_ROOT"
 HOLDERS=()
 trap 'kill ${HOLDERS[@]+"${HOLDERS[@]}"} 2>/dev/null || true; fm_test_cleanup' EXIT
-hold() { # <process-name> <lock|open> <session-dir>
+hold() { # <core|impostor> <lock|open> <session-dir>
   mkdir -p "$3"
-  python3 - "$@" > "$TMP_ROOT/held" <<'PY' &
+  python3 - "$@" "$CORE" "$TMP_ROOT/hold.fifo" > "$TMP_ROOT/held" <<'PY' &
 import fcntl, os, sys, time
-name, mode, session = sys.argv[1:]
-with open("/proc/self/comm", "w") as comm:
-    comm.write(name)
+who, mode, session, core, fifo = sys.argv[1:]
 fd = os.open(os.path.join(session, "core.lock"), os.O_RDWR | os.O_CREAT)
 if mode == "lock":
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+if who == "core":
+    # exec keeps this pid and the locked descriptor, so /proc/locks names the
+    # core binary's process; it reports held only once it runs that binary.
+    os.set_inheritable(fd, True)
+    os.execv(core, [core, "-c", 'echo held; read -r -t 120 _ <> "$1"', "core", fifo])
+with open("/proc/self/comm", "w") as comm:
+    comm.write("herdr-core")
 print("held", flush=True)
 time.sleep(120)
 PY
@@ -125,7 +142,7 @@ rewrite_terminals() { # <session-dir>
 STATE="$XDG_STATE_HOME/herdr-core"
 mkdir -p "$STATE/stopped"
 printf '{}\n' > "$STATE/stopped/terminals.json"
-hold herdr-core lock "$STATE/live"
+hold core lock "$STATE/live"
 printf '{}\n' > "$STATE/live/terminals.json"
 printf '{}\n' > "$STATE/live/core.json"
 
@@ -144,17 +161,17 @@ bash "$LAB" provision fm-hclab-livenew
 printf 'x\n' > "$STATE/live/written-by-lab"
 trips fm-hclab-livenew
 
-hold herdr-core open "$STATE/openonly"
+hold core open "$STATE/openonly"
 printf '{}\n' > "$STATE/openonly/terminals.json"
 bash "$LAB" provision fm-hclab-openonly
 rewrite_terminals "$STATE/openonly"
 trips fm-hclab-openonly
 
-hold python3 lock "$STATE/foreign"
-printf '{}\n' > "$STATE/foreign/terminals.json"
-bash "$LAB" provision fm-hclab-foreign
-rewrite_terminals "$STATE/foreign"
-trips fm-hclab-foreign
+hold impostor lock "$STATE/impostor"
+printf '{}\n' > "$STATE/impostor/terminals.json"
+bash "$LAB" provision fm-hclab-impostor
+rewrite_terminals "$STATE/impostor"
+trips fm-hclab-impostor
 
 bash "$LAB" provision fm-hclab-newdir
 mkdir "$STATE/written-by-lab"
@@ -165,7 +182,7 @@ bash "$LAB" provision fm-hclab-stopped
 printf 'x\n' >> "$STATE/stopped/terminals.json"
 trips fm-hclab-stopped
 
-hold herdr-core lock "$STATE/fm-hclab-leaked"
+hold core lock "$STATE/fm-hclab-leaked"
 bash "$LAB" provision fm-hclab-labnamed
 printf 'x\n' > "$STATE/fm-hclab-leaked/terminals.json"
 trips fm-hclab-labnamed
@@ -173,6 +190,6 @@ trips fm-hclab-labnamed
 bash "$LAB" provision fm-hclab-restarted
 kill "${HOLDERS[0]}"
 wait "${HOLDERS[0]}" 2>/dev/null || true
-hold herdr-core lock "$STATE/live"
+hold core lock "$STATE/live"
 trips fm-hclab-restarted
 printf 'ok - live sessions keep their own terminals.json; every other write still trips\n'

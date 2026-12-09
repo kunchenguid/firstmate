@@ -39,14 +39,16 @@
 # stops the lab server and sweeps session processes, then requires a complete,
 # byte-identical snapshot before removing the session directory and sockets.
 # A real session counts as live only when /proc/locks shows an exclusive
-# flock on its core.lock held by a herdr-core (or hc) process that still has
-# that core.lock open. Provision records each such "<pid> <session-dir>" in
+# flock on its core.lock held by a process that still has that core.lock open
+# and whose executable is the herdr-core binary this helper resolves (by
+# realpath, since a process can rename itself but not its executable). Provision records each such "<pid> <session-dir>" in
 # fleet-live.txt, and both snapshots then skip only that session's
 # terminals.json and its rename source terminals.tmp, which a live core
 # rewrites on its own; every other file in the folder stays compared.
 # Teardown also requires every recorded holder to still hold its lock.
 # Lab-named directories never count as live, and where the lock holder cannot
-# be proven (no /proc/locks, a foreign user's core) nothing does.
+# be proven (no /proc/locks, no resolvable binary, a foreign user's core)
+# nothing does.
 # Failed reads or changed real-core metadata refuse verification and retain
 # the lab directory for inspection, never reducing the failure to a warning.
 set -u
@@ -205,8 +207,9 @@ fm_hclab_fleet_state_recorded() ( # <roots-file> <live-file>
 # core.lock is proven live, sorted. /proc/locks names the flock holder
 # without taking the lock, which a probe would steal from a starting core.
 fm_hclab_live_sessions() ( # <roots-file>
-  local root lock id dev ino key pid comm fd
+  local root lock id dev ino key pid fd core
   [ -r /proc/locks ] || return 0
+  core=$(fm_hclab_bin 2>/dev/null) && core=$(realpath "$core" 2>/dev/null) || return 0
   while IFS= read -r root; do
     for lock in "$root"/*/core.lock; do
       [ -f "$lock" ] || continue
@@ -219,8 +222,7 @@ fm_hclab_live_sessions() ( # <roots-file>
         $(( (dev & 0xff) | ((dev >> 12) & ~0xff) )) "$ino")
       awk -v k="$key" '$2 == "FLOCK" && $4 == "WRITE" && $6 == k { print $5 }' /proc/locks |
       while IFS= read -r pid; do
-        { read -r comm < "/proc/$pid/comm"; } 2>/dev/null || continue
-        case "$comm" in herdr-core|hc) ;; *) continue ;; esac
+        [ "$(realpath "/proc/$pid/exe" 2>/dev/null)" = "$core" ] || continue
         for fd in "/proc/$pid/fd/"*; do
           [ "$(stat -L -c '%d %i' "$fd" 2>/dev/null)" = "$id" ] || continue
           printf '%s %s\n' "$pid" "${lock%/core.lock}"
