@@ -149,12 +149,36 @@ hold core lock "$STATE/live"
 printf '{}\n' > "$STATE/live/terminals.json"
 printf '{}\n' > "$STATE/live/core.json"
 
+lab_terminal() { # <session> <scope>: the lab core's own record of one terminal
+  mkdir -p "$FM_HC_LAB_DIR/$1/env/xdg-state/herdr-core/$1"
+  printf '{"next_id":2,"holder":null,"terminals":{"1":{"address":"t1","scope":"%s"}}}\n' "$2" \
+    > "$FM_HC_LAB_DIR/$1/env/xdg-state/herdr-core/$1/terminals.json"
+}
+
 bash "$LAB" provision fm-hclab-quiet
+# The live core's own t1 shares only its address with the lab's t1.
+lab_terminal fm-hclab-quiet 7-quietscope
 rewrite_terminals "$STATE/live"
 printf 'transient\n' > "$STATE/live/terminals.tmp"
 bash "$LAB" teardown fm-hclab-quiet || fail "a live session's own terminals.json rewrite tripped teardown"
 [ ! -e "$FM_HC_LAB_DIR/fm-hclab-quiet" ] || fail 'passing teardown retained session'
 rm "$STATE/live/terminals.tmp"
+
+# A lab write into a live session's terminals.json names the lab, so it trips.
+for mark in dir socket scope; do
+  bash "$LAB" provision "fm-hclab-w$mark"
+  case $mark in
+    dir) text="$FM_HC_LAB_DIR/fm-hclab-w$mark" ;;
+    socket) text="$FM_HC_LAB_SOCK_DIR/fm-hclab-w$mark.sock" ;;
+    scope) text=9-labscope; lab_terminal "fm-hclab-w$mark" "$text" ;;
+  esac
+  printf '{"t1":{"cwd":"%s"}}\n' "$text" > "$STATE/live/terminals.json"
+  trips "fm-hclab-w$mark"
+done
+bash "$LAB" provision fm-hclab-wdelete
+rm "$STATE/live/terminals.json"
+trips fm-hclab-wdelete
+printf '{}\n' > "$STATE/live/terminals.json"
 
 bash "$LAB" provision fm-hclab-livecore
 printf '{"lab":1}\n' > "$STATE/live/core.json"

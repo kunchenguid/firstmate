@@ -41,11 +41,16 @@
 # A real session counts as live only when /proc/locks shows an exclusive
 # flock on its core.lock held by a process that still has that core.lock open
 # and whose executable is the herdr-core binary this helper resolves (by
-# realpath, since a process can rename itself but not its executable). Provision records each such "<pid> <session-dir>" in
-# fleet-live.txt, and both snapshots then skip only that session's
-# terminals.json and its rename source terminals.tmp, which a live core
-# rewrites on its own; every other file in the folder stays compared.
-# Teardown also requires every recorded holder to still hold its lock.
+# realpath, since a process can rename itself but not its executable).
+# Provision records each such "<pid> <session-dir>" in fleet-live.txt, and
+# both snapshots skip only that session's terminals.tmp, the rename source of
+# the terminals.json a live core rewrites on its own. Teardown requires every
+# recorded holder to still hold its lock, and then accepts a change only to a
+# recorded session's terminals.json whose new content names nothing of the
+# lab's: not its session directory, its socket path, or a scope (the id unique
+# to one terminal; its tN address repeats in every session) or holder id from
+# the lab's own terminals.json. A lab terminal removed with `hc rm` before
+# teardown has left that file, so its scope is no longer checked.
 # Lab-named directories never count as live, and where the lock holder cannot
 # be proven (no /proc/locks, no resolvable binary, a foreign user's core)
 # nothing does.
@@ -207,7 +212,7 @@ fm_hclab_fleet_state_recorded() ( # <roots-file> <live-file>
   set -o pipefail
   local skip=() line
   while IFS= read -r line; do
-    skip+=("${line#* }/terminals.json" "${line#* }/terminals.tmp")
+    skip+=("${line#* }/terminals.tmp")
   done < "$2" || return 1
   cat "$1" | while IFS= read -r root; do
     fm_hclab_fleet_state "$root" ${skip[@]+"${skip[@]}"} || return 1
@@ -244,6 +249,35 @@ fm_hclab_live_sessions() ( # <roots-file>
   done < "$1" | LC_ALL=C sort
 )
 
+# fm_hclab_core_rewrites: succeed only when every path that differs between
+# the snapshots is a recorded live session's terminals.json that names nothing
+# of the lab's. Run only after the holders are re-proven.
+fm_hclab_core_rewrites() ( # <session> <before> <after> <live-file>
+  set -o pipefail
+  local name=$1 before=$2 after=$3 live_file=$4 dir own ids id paths path
+  local marks=()
+  dir=$(fm_hclab_session_dir "$name")
+  marks=(-e "$dir" -e "$(fm_hclab_socket "$name")")
+  own="$dir/env/xdg-state/herdr-core/$name/terminals.json"
+  if [ -e "$own" ]; then
+    ids=$(jq -r '.holder, (.terminals[]? | .scope, .holder) | strings' "$own") || return 1
+    while IFS= read -r id; do
+      [ -z "$id" ] || marks+=(-e "$id")
+    done <<< "$ids"
+  fi
+  # Metadata lines end in inode, mtime and size; the rest is the path.
+  paths=$({ LC_ALL=C comm -23 <(printf '%s\n' "$before") <(printf '%s\n' "$after")
+    LC_ALL=C comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"); } |
+    sed 's/ [^ ]* [^ ]* [^ ]*$//' | LC_ALL=C sort -u) || return 1
+  [ -n "$paths" ] || return 1
+  while IFS= read -r path; do
+    cut -d' ' -f2- "$live_file" | grep -qxF -- "${path%/terminals.json}" || return 1
+    # 1 is "no lab mark"; 2, a missing or unreadable file, trips like a match.
+    grep -qF "${marks[@]}" -- "$path"
+    [ $? -eq 1 ] || return 1
+  done <<< "$paths"
+)
+
 fm_hclab_check_tripwire() { # <session>
   local name=$1 tripwire roots_file live_file before after gone
   tripwire=$(fm_hclab_tripwire_path "$name")
@@ -276,7 +310,7 @@ fm_hclab_check_tripwire() { # <session>
     printf '%s\n' "$gone" >&2
     return 1
   }
-  [ "$before" = "$after" ] || {
+  [ "$before" = "$after" ] || fm_hclab_core_rewrites "$name" "$before" "$after" "$live_file" || {
     fm_hclab_error "FLEET-STATE TRIPWIRE FAILED: real herdr-core state changed during lab work"
     fm_hclab_error "before: $(printf '%s' "$before" | wc -l | tr -d ' ') files; after: $(printf '%s' "$after" | wc -l | tr -d ' ') files"
     diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || true
