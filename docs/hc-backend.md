@@ -24,6 +24,27 @@ An explicit setting always wins; see "Runtime auto-detection" below for when hc 
 The core a task lands on is the one `HC_SESSION` names when the task is spawned, or hc's `default` session when it is unset.
 The Herdr app shows the terminals of the session it bound at launch, `default` unless the app was started with a different `HC_SESSION`.
 
+### Keep task terminals across a restart
+
+Set `FM_HC_KEEP_TASKS=1` in the environment that runs `bin/fm-spawn.sh` to keep new hc task terminals.
+This setting is off by default and requires Herdr Core 0.1.15 or later.
+If the installer pin is older, set `FM_HC_BIN` to a compatible executable.
+Firstmate leases the Treehouse worktree before creating the terminal, and the lease survives when the terminal processes exit.
+When Herdr Core restarts, it restores a fresh shell in that worktree with the same terminal address and task labels.
+The fresh shell does not resume the agent process or its conversation.
+With the default setting, the terminal finishes when Herdr Core restarts.
+
+If a spawn fails after Firstmate sends the worker launch command, Firstmate keeps the lease even if it removes the task record.
+A clean worktree can still contain unpublished commits that returning the lease would discard.
+After a pre-launch failure with no task record, Firstmate tries to return the lease only if it can confirm the terminal is gone and the worktree is clean.
+If a failed spawn reports a retained lease, inspect the worktree for uncommitted changes and unpublished commits.
+Save any work you need and close any kept terminal for the task before returning the lease.
+The [failed-dispatch regression](../tests/fm-backlog-atomicity.test.sh) covers both cases.
+
+During teardown, Firstmate confirms the kept terminal is gone before stopping other worktree processes, recording a pending backlog close, or returning the lease.
+If it cannot confirm that, teardown stops and leaves the task record and lease in place for that run, even with `--force`.
+If a backlog close was already pending, reconcile the terminal before session start can replay the close and remove the task record.
+
 ## Runtime auto-detection
 
 hc is auto-detected only on the Herdr app's terminal-level signal, never on bare `HC_TERMINAL_*` markers: hc stamps them into every process an hc terminal starts, and an app-created terminal's env is deliberately identical to any other hc terminal's - the app sends `TERM_PROGRAM=herdr` in its `terminal.run` call, but the core's `child_env` normalizes that to `ghostty` for every child, app-created or not.
@@ -48,7 +69,9 @@ The app shows the session it bound at launch, so a captain whose app runs a sess
 An explicit `--backend`, `FM_BACKEND`, or `config/backend` always wins over detection.
 Inside the classic Herdr TUI, `HERDR_ENV=1` wins before the app signal is consulted, so the `herdr` backend keeps its behavior; inside tmux, `$TMUX` wins the same way, so a marker-less or contradictory process on either surface never sees the app check at all.
 A contradictory marker set (for example another surface's marker alongside the app's) keeps the earlier surface's verdict rather than switching - ambiguous input means no automatic switch.
-When a live hc terminal is present but no usable hc toolchain resolves (an executable `FM_HC_BIN`, or `herdr-core`/`hc` on `PATH` reporting `hc x.y.z` at or above the adapter's verified minimum, plus `jq` - the same version gate the spawn's container check applies), detection does not switch and a notice names the missing piece instead; a bare terminal marker set is still never a detection.
+Auto-detection checks the core binary against the base version in [Setup](#setup) and requires `jq`.
+If those checks fail for a live hc candidate, Firstmate describes the required tools and uses the default backend.
+Spawn checks the higher version requirement when [terminal retention](#keep-task-terminals-across-a-restart) is enabled.
 An auto-detected hc prints a stderr notice naming the winning signal and how to opt out; [Task shape and metadata](#task-shape-and-metadata) owns its task record.
 
 Auto-detected hc spawns carry the same `herdr.space`/`herdr.tab` labels an explicit hc spawn does, so workers appear in the captain's window without the app ever being started by Firstmate.
@@ -62,9 +85,12 @@ Two limits apply to auto-detection specifically:
 
 ## Task shape and metadata
 
-Each task is one hc terminal running the user's login shell in the project directory, started with `--no-parent --outlive-parent --no-notify` so it is independent of whichever hc terminal Firstmate itself runs in.
+Each task runs in an independent hc terminal with the user's login shell.
+The shell starts in the project directory by default.
+See [terminal retention](#keep-task-terminals-across-a-restart) for the opted-in case.
 On a native-Windows bash host, where `uname -s` matches `MINGW*`, `MSYS*`, or `CYGWIN*`, that shell is the host's bash started as a login shell (`cygpath -w /usr/bin/bash` with `-l`), because `bin/fm-spawn.sh` types bash commands into the terminal and hc's own default shell there is not bash.
-Under Git for Windows that bash is Git Bash, and it starts in the project directory; see the Windows row in [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) and the MSYS2 and Cygwin limit below.
+Under Git for Windows that shell is Git Bash.
+See the Windows row in [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) and the MSYS2 and Cygwin limit below.
 If `cygpath` cannot resolve that path, task creation refuses before calling hc.
 The terminal carries these labels:
 
@@ -84,6 +110,7 @@ hc_terminal=<address>
 ```
 
 `backend_detect=` is `app-terminal` only when that signal automatically selected hc; an explicitly selected hc writes no `backend_detect=` line.
+`hc_keep=1` marks tasks created with [terminal retention](#keep-task-terminals-across-a-restart), so teardown can identify them from the record.
 
 `<address>` is hc's terminal address such as `t7`.
 Every adapter call sets exactly the recorded `HC_SESSION` and drops any inherited `HC_SOCKET`, which hc would otherwise prefer, so a task keeps reaching its own core even when the caller's environment names another one.
@@ -95,7 +122,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Operation | hc command |
 | --- | --- |
 | Container ensure | `hc server status` plus the `hello` generation handshake over `hc connect` |
-| Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <project> --label ...`, plus `<host-bash> -l` on Windows |
+| Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <directory> --label ...`, with `--keep` for [opted-in tasks](#keep-task-terminals-across-a-restart) and `<host-bash> -l` on Windows |
 | Capture | `hc read --lines <n>` |
 | Visible capture | `hc read --lines 0` |
 | Send a line and submit | `hc send` |
@@ -130,6 +157,9 @@ An input, capture, or close that carries the task label refuses a terminal whose
 `tests/fm-backend-hc-liveness-live-e2e.test.sh` is the default-on live guard: it launches every installed harness bare in a private core and requires `alive`.
 `tests/fm-backend-hc-smoke.test.sh` drives the real binary in an isolated lab; [`bin/fm-hc-lab.sh`](../bin/fm-hc-lab.sh) owns the isolation and metadata-tripwire contract, and [`tests/hc-test-safety.sh`](../tests/hc-test-safety.sh) owns guarded test teardown.
 `tests/fm-backend-hc-appdetect-smoke.test.sh` runs a real `bin/fm-spawn.sh` spawn in the same kind of lab for the app-terminal and explicit cases, and checks that a live app window never selects hc for a marker-less process and starts nothing for a session with no running core.
-The smokes skip when no resolved Core binary or `jq` is available; provisioning and teardown failures fail the test.
-For CI coverage, see [`configuration.md`](configuration.md#runtime-backend-configbackend--fm_backend); the workflow requires `jq` and rejects the `hc not found` skip.
+For the restart smoke case and the version exercised, see [Adapter lifecycle](verification/runtime-backends.md#adapter-lifecycle).
+The smokes skip when no Core binary or `jq` is available.
+The restart case also skips if the binary falls below the [retention version requirement](#keep-task-terminals-across-a-restart), including when the CI pin is too old.
+Provisioning and teardown failures fail the test.
+The [pinned hc CI lane](../.github/workflows/ci.yml) requires `jq` and rejects the `hc not found` skip.
 [`bin/fm-hc-ci-cleanup.sh`](../bin/fm-hc-ci-cleanup.sh) owns job-end cleanup mechanics.

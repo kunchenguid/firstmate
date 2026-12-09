@@ -77,7 +77,7 @@ setup_case() {  # <name> -> sets D, FB, HOMEDIR
 hc_shell() {  # <script>
   FAKE_HC_DIR=$D PATH="${CASE_PATH_PREFIX:+$CASE_PATH_PREFIX:}$FB:$PATH" FM_HC_BIN=${CASE_HC_BIN:-$FB/hc} \
     FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
-    HC_SESSION=fmtest bash -c '
+    HC_SESSION=fmtest FM_HC_KEEP_TASKS=${CASE_HC_KEEP_TASKS:-0} bash -c '
       . "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"
       fm_backend_source hc || { echo "source failed" >&2; exit 90; }
       HOMETAG=$(fm_backend_hometag)
@@ -129,6 +129,7 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   assert_equals "$out" t9 "create_task prints the new address"
   tag=$(hometag_of)
   out=$(grep $'\x1frun\x1f' "$D/log")
+  assert_not_contains "$out" --keep "default task terminals must not be kept"
   for want in HC_SESSION=fmtest --no-parent --outlive-parent --no-notify $'--cwd\x1f/proj' \
     "firstmate.task=fm-a1" "firstmate.home=$tag" "herdr.space=fm-$tag" "herdr.tab=$tag-fm-a1"; do
     assert_contains "$out" "$want" "hc run must carry $want"
@@ -138,6 +139,15 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj'
   assert_not_contains "$(cat "$D/log")" $'\x1frun\x1f' "a live duplicate must not start a second terminal"
   pass "hc: create_task starts an independent labeled terminal and refuses a duplicate"
+}
+
+test_create_task_keeps_terminal_only_when_requested() {
+  setup_case keep
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  CASE_HC_KEEP_TASKS=1 hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /worktree' \
+    >/dev/null || fail "opted-in create_task must succeed"
+  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" $'\x1f--keep\x1f' "an opted-in terminal must pass --keep to hc run"
+  pass "hc: create_task passes --keep on opt-in"
 }
 
 # make_platform_fakebin <dir>: a `uname` that reports FAKE_UNAME (or fails
@@ -379,6 +389,9 @@ test_container_ensure_gates_binary_version_and_generation() {
   : > "$D/log"
   FAKE_HC_VERSION=0.1.9 expect_refused hc_shell 'fm_backend_hc_container_ensure'
   FAKE_HC_VERSION=bogus expect_refused hc_shell 'fm_backend_hc_container_ensure'
+  CASE_HC_KEEP_TASKS=1 FAKE_HC_VERSION=0.1.14 expect_refused hc_shell 'fm_backend_hc_container_ensure'
+  CASE_HC_KEEP_TASKS=1 FAKE_HC_VERSION=0.1.15 hc_shell 'fm_backend_hc_container_ensure' >/dev/null \
+    || fail "hc 0.1.15 must accept kept tasks"
   FAKE_HC_GENERATION=2 expect_refused hc_shell 'fm_backend_hc_container_ensure'
   FAKE_HC_GENERATION=1 hc_shell 'fm_backend_hc_container_ensure' >/dev/null \
     || fail "generation 1 must be accepted"
@@ -457,6 +470,7 @@ fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
   test_create_task_is_independent_labeled_and_refuses_duplicates \
+  test_create_task_keeps_terminal_only_when_requested \
   test_create_task_shell_follows_the_host_platform \
   test_create_task_refuses_an_unresolved_git_bash \
   test_control_interrupt_delivers_the_harness_keys \

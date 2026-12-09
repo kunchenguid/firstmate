@@ -3165,6 +3165,57 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   printf '%s\n' "$count"
 }
 
+# The session-lock identity a main presentation is bound to: line 1 of
+# state/.lock (the owning session's anchor pid) and the trusted session id in
+# state/.lock-session (see bin/fm-lock.sh). A new session rewrites one or both,
+# including a /clear that keeps the process but drops the conversation, so a
+# stamp written by an earlier session no longer matches. An absent file reads
+# as empty on both sides of the comparison.
+fm_wake_main_session_stamp() {
+  local lock_pid='' session_id=''
+  [ ! -f "$STATE/.lock" ] || IFS= read -r lock_pid < "$STATE/.lock" || true
+  [ ! -f "$STATE/.lock-session" ] || IFS= read -r session_id < "$STATE/.lock-session" || true
+  printf 'lock=%s\nsession=%s\n' "$lock_pid" "$session_id"
+}
+
+# 0 when state/.main-presented-session holds the stamp of the current session.
+fm_wake_main_presented_session_current() {
+  local recorded
+  [ -f "$STATE/.main-presented-session" ] || return 1
+  recorded=$(cat -- "$STATE/.main-presented-session" 2>/dev/null) || return 1
+  [ "$recorded" = "$(fm_wake_main_session_stamp)" ]
+}
+
+# How many still-queued rows main has already been shown and not yet
+# acknowledged: rows in both main's claim (state/.main-eligible-rows) and the
+# record fm-wake-drain.sh writes only after printing their WAKE_ACK_REQUIRED
+# line (state/.main-presented-rows). The claim alone is written before
+# presentation, so it is not proof main saw a row. A drain would only present
+# these rows again, so callers report them as awaiting acknowledgement rather
+# than as undrained. The record counts only for the session that saw it: its
+# stamp (state/.main-presented-session, see fm_wake_main_session_stamp) must
+# still match the current session lock, so a new main session after an
+# unacknowledged presentation gets the ordinary drain warning, and that drain
+# presents the rows to it again. An absent, malformed, unreadable, or
+# mismatched file counts 0, which keeps callers on the ordinary drain warning.
+fm_wake_main_presented_count() {  # [<main-rows-file> <presented-rows-file>]
+  local rows=${1:-$STATE/.main-eligible-rows} shown=${2:-$STATE/.main-presented-rows} count=''
+  [ -f "$FM_WAKE_QUEUE" ] || { printf '0\n'; return 0; }
+  fm_wake_main_presented_session_current || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$rows" 2>/dev/null || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$shown" 2>/dev/null || { printf '0\n'; return 0; }
+  count=$(awk -F '\t' -v seqs="$rows" -v shown="$shown" '
+    BEGIN {
+      while ((getline line < seqs) > 0) claimed[line] = 1
+      while ((getline line < shown) > 0) if (line in claimed) keep[line] = 1
+    }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in keep) { n++ }
+    END { print n + 0 }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null) || count=''
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  printf '%s\n' "$count"
+}
+
 # Print which of the given sequence numbers are still queued, one per line.
 # Read without the queue lock, like the count above, so it answers for a
 # caller that asks only after the actor that could consume those rows is done.
