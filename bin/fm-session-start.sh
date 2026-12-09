@@ -712,8 +712,19 @@ fi
 # --- 1. lock -----------------------------------------------------------
 stage lock
 subsection "LOCK"
-LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
-LOCK_RC=$?
+# A harness with no supervision protocol must never claim the fleet lock: the
+# lock is this session's claim that it is running supervision, and the renderer
+# is what says how. Hermes 0.23 exposed the hole - identity and the lock were
+# restored while its seat was still unshipped, so a live session acquired the
+# lock, printed `error: hermes is a crewmate/scout adapter only`, and then ended
+# with no operating block at all. Refusing the lock keeps that state impossible.
+if ! "$SCRIPT_DIR/fm-supervision-instructions.sh" --harness "$PRIMARY_HARNESS" --read-only 1 >/dev/null 2>&1; then
+  LOCK_OUT="error: harness '$PRIMARY_HARNESS' has no verified supervision protocol; this session does not take the fleet lock"
+  LOCK_RC=1
+else
+  LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
+  LOCK_RC=$?
+fi
 printf '%s\n' "$LOCK_OUT"
 READ_ONLY=0
 if [ "$LOCK_RC" -ne 0 ]; then
