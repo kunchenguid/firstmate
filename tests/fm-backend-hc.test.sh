@@ -150,9 +150,20 @@ test_create_task_keeps_terminal_only_when_requested() {
   pass "hc: create_task passes --keep on opt-in"
 }
 
+# expected_hash <sha256-prefix> <cksum-crc-hex>: the suffix this host yields,
+# the leading SHA-256 hex where shasum or sha256sum exists, else the POSIX
+# cksum CRC in hex. Both constants are precomputed from the exact name.
+expected_hash() {
+  if command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$2"
+  fi
+}
+
 # config/hc-spaces picks the Herdr.app space: absent keeps one space per
 # home, `project` gives one per home and project directory (expected hashes
-# are the leading SHA-256 hex of the exact directory name), FM_HC_SPACE pins
+# come from expected_hash on the exact directory name), FM_HC_SPACE pins
 # one id over both, comments are ignored, and an unknown or doubled value
 # refuses before hc run.
 test_create_task_space_follows_hc_spaces() {
@@ -160,18 +171,18 @@ test_create_task_space_follows_hc_spaces() {
   setup_case spaces
   printf '{"address":"t9"}\n' > "$D/run.json"
   tag=$(hometag_of)
-  demo="fm-$tag-demo-2a97516c"
+  demo="fm-$tag-demo-$(expected_hash 2a97516c cbe1a486)"
   mkdir -p "$HOMEDIR/config"
   printf 'project\n' > "$HOMEDIR/config/hc-spaces"
   hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt/1/demo "/x/projects/My Proj"' >/dev/null \
     || fail "a project-space create_task must succeed"
   out=$(grep $'\x1frun\x1f' "$D/log")
-  assert_contains "$out" "herdr.space=fm-$tag-My-Proj-87f66ddd"$'\x1f' "project mode must name the space after the sanitized project directory plus a hash of its exact name"
+  assert_contains "$out" "herdr.space=fm-$tag-My-Proj-$(expected_hash 87f66ddd ac82c9c1)"$'\x1f' "project mode must name the space after the sanitized project directory plus a hash of its exact name"
   assert_contains "$out" $'--cwd\x1f/wt/1/demo' "the project argument must not change the terminal cwd"
   : > "$D/log"
   hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt/2 /x/projects/My-Proj' >/dev/null || fail "a second project-space create_task must succeed"
   out=$(grep $'\x1frun\x1f' "$D/log")
-  assert_contains "$out" "herdr.space=fm-$tag-My-Proj-e0b656d0"$'\x1f' "names that sanitize alike must get different spaces"
+  assert_contains "$out" "herdr.space=fm-$tag-My-Proj-$(expected_hash e0b656d0 024a9a99)"$'\x1f' "names that sanitize alike must get different spaces"
   : > "$D/log"
   printf 'home\n' > "$HOMEDIR/config/hc-spaces"
   hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt /x/projects/demo' >/dev/null || fail "home mode must succeed"
