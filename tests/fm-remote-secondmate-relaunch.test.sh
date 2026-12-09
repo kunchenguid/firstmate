@@ -68,6 +68,10 @@ printf '%s\n' "${args[*]}" >> "$FM_FAKE_SSH_LOG"
 if [ "${args[0]}" = fm-remote-inherit.sh ]; then
   # The parent's inheritance push lands in a real receiver home.
   [ "${FM_FAKE_INHERIT_MODE:-}" != fail ] || { echo 'error: synthetic receiver failure' >&2; exit 1; }
+  # fail-later: earlier items land, then the receiver fails on this one.
+  if [ "${FM_FAKE_INHERIT_MODE:-}" = fail-later ]; then
+    case " ${args[*]} " in *' config/crew-dispatch.json '*) echo 'error: synthetic receiver failure' >&2; exit 1 ;; esac
+  fi
   exec env FM_HOME="$FM_FAKE_REMOTE_HOME" FM_INHERITABLE_CONFIG="crew-harness crew-dispatch.json" \
     bash "$FM_FAKE_ROOT/bin/fm-remote-inherit.sh" "${args[@]:1}"
 fi
@@ -249,5 +253,32 @@ for mode in malformed push-fail; do
 done
 rm -f "$HOME_DIR/config/secondmate-accounts/ios/inherit-exclude"
 pass "a malformed exclusion file or a failed inheritance push refuses the relaunch without stopping the agent"
+
+# --- a push that changes the home and then fails keeps a reread owed ---------
+# The receiver applies the kept crew-harness change, then fails on a later
+# item. The running agent never saw the new crew-harness, and later pushes
+# report it unchanged, so the parent must keep a reread owed (the record
+# bin/fm-secondmate-nudge-lib.sh defines) until a relaunch succeeds.
+reset_meta
+NUDGE_MARKER="$HOME_DIR/state/.secondmate-nudge-pending/ios.pending"
+rm -f "$NUDGE_MARKER"
+printf 'claude\n' > "$HOME_DIR/config/crew-harness"
+printf '{"rules":[{"match":"lab projects"}]}\n' > "$HOME_DIR/config/crew-dispatch.json"
+cp "$HOME_DIR/state/ios.meta" "$TMP/ios-before-partial.meta"
+OUT=$(FM_FAKE_INHERIT_MODE=fail-later run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+[ "$RC" -ne 0 ] || fail "a partially applied push did not refuse the relaunch"$'\n'"$OUT"
+assert_contains "$OUT" "relaunch refused and the agent left running" "partial push refusal"
+cmp -s "$HOME_DIR/config/crew-harness" "$REMOTE_HOME/config/crew-harness" \
+  || fail "fixture: the receiver did not apply the earlier item before failing"
+assert_no_grep '^fm-remote-secondmate-control.sh' "$SSH_LOG" \
+  "the host was asked to relaunch after a failed inheritance push"
+cmp -s "$TMP/ios-before-partial.meta" "$HOME_DIR/state/ios.meta" \
+  || fail "a refused relaunch touched the parent's record"
+assert_grep 'remote=1' "$NUDGE_MARKER" "the partial push left no remote reread record"
+assert_grep 'owed=1' "$NUDGE_MARKER" "the partial push did not leave the reread owed"
+OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+expect_code 0 "$RC" "a relaunch after the receiver recovers should succeed"$'\n'"$OUT"
+[ ! -e "$NUDGE_MARKER" ] || fail "a successful relaunch left the reread owed"
+pass "a partially applied relaunch push keeps a reread owed until a relaunch succeeds"
 
 echo "ALL TESTS PASSED"

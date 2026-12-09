@@ -23,7 +23,8 @@
 # material to the home exactly as a remote launch does
 # (bin/fm-remote-inherit-push.sh), so a newly added or removed per-secondmate
 # exclusion takes effect at relaunch. A refused exclusion file or a failed push
-# refuses the relaunch while the agent keeps running.
+# refuses the relaunch while the agent keeps running, with a reread left owed
+# (bin/fm-secondmate-nudge-lib.sh) until a relaunch or reread succeeds.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -62,10 +63,19 @@ INHERIT_GENERATION=$(fm_remote_inherit_generation_next "$STATE" "$ID" 2>/dev/nul
   fm_lock_release "$INHERIT_LOCK" || true
   die "remote secondmate $ID inheritance generation could not be published"
 }
+# Write-ahead owed reread, as bin/fm-config-push.sh records it: a push that
+# applies some items and then fails leaves the running agent on old rules, and
+# later pushes report those items unchanged. The record stays owed until the
+# host relaunch below succeeds, or a later convergence delivers the reread.
+if ! fm_secondmate_nudge_write "$STATE" "$ID" "$(fm_meta_get "$META" home)" "" remote \
+  "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
+  fm_lock_release "$INHERIT_LOCK" || true
+  die "remote secondmate $ID reread retry marker could not be recorded; relaunch refused and the agent left running"
+fi
 INHERIT_RC=0
 "$SCRIPT_DIR/fm-remote-inherit-push.sh" "$ID" "$INHERIT_GENERATION" >/dev/null || INHERIT_RC=$?
-fm_lock_release "$INHERIT_LOCK" || true
 if [ "$INHERIT_RC" -ne 0 ]; then
+  fm_lock_release "$INHERIT_LOCK" || true
   printf 'error: remote secondmate %s inheritance failed; relaunch refused and the agent left running\n' "$ID" >&2
   exit "$INHERIT_RC"
 fi
@@ -73,9 +83,13 @@ fi
 RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?
+  fm_lock_release "$INHERIT_LOCK" || true
   printf '%s\n' "$RELAUNCH_OUT" >&2
   exit "$rc"
 }
+# The relaunched agent starts on the pushed material, so the reread is paid.
+rm -f -- "$(fm_secondmate_nudge_marker_path "$STATE" "$ID")"
+fm_lock_release "$INHERIT_LOCK" || true
 printf '%s\n' "$RELAUNCH_OUT"
 
 # The confirmed identity comes from the route block the host prints after a
