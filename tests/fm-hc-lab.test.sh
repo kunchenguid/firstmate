@@ -8,6 +8,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$ROOT/tests/lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-hc-lab-tests)
 LAB=${1:-$ROOT/bin/fm-hc-lab.sh}
+LAB=$(cd "$(dirname "$LAB")" && pwd)/$(basename "$LAB")
 export FM_HC_LAB_DIR="$TMP_ROOT/lab" FM_HC_LAB_SOCK_DIR="$TMP_ROOT/sockets"
 export XDG_STATE_HOME="$TMP_ROOT/state" XDG_RUNTIME_DIR="$TMP_ROOT/runtime"
 mkdir -p "$TMP_ROOT/fakebin" "$XDG_STATE_HOME/herdr-core"
