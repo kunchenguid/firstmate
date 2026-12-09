@@ -103,7 +103,14 @@ CORE="$TMP_ROOT/core/herdr-core"
 mkdir -p "$TMP_ROOT/core"
 ln -s "$(PATH=${PATH#"$TMP_ROOT/fakebin:"} command -v bash)" "$CORE"
 REAL_SLEEP=$(PATH=${PATH#"$TMP_ROOT/fakebin:"} command -v sleep)
-cp "$TMP_ROOT/fakebin/hc" "$TMP_ROOT/fakebin/server"
+# Like a real lab core, `server stop` drains the lab's terminals.json.
+cat > "$TMP_ROOT/fakebin/server" <<'SH'
+#!/usr/bin/env bash
+own="$XDG_STATE_HOME/herdr-core/$HC_SESSION/terminals.json"
+[ "$1" != stop ] || [ ! -e "$own" ] || printf '{"holder":null,"terminals":{}}\n' > "$own"
+printf '{"pid":123}\n'
+SH
+chmod +x "$TMP_ROOT/fakebin/server"
 export FM_HC_BIN="$CORE"
 mkfifo "$TMP_ROOT/hold.fifo"
 cd "$TMP_ROOT"
@@ -175,6 +182,8 @@ for mark in dir socket scope; do
   printf '{"t1":{"cwd":"%s"}}\n' "$text" > "$STATE/live/terminals.json"
   trips "fm-hclab-w$mark"
 done
+# A retried teardown still knows the scope the first one read before the drain.
+trips fm-hclab-wscope
 bash "$LAB" provision fm-hclab-wdelete
 rm "$STATE/live/terminals.json"
 trips fm-hclab-wdelete

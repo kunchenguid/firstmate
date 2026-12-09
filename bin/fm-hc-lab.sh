@@ -49,8 +49,10 @@
 # recorded session's terminals.json whose new content names nothing of the
 # lab's: not its session directory, its socket path, or a scope (the id unique
 # to one terminal; its tN address repeats in every session) or holder id from
-# the lab's own terminals.json. A lab terminal removed with `hc rm` before
-# teardown has left that file, so its scope is no longer checked.
+# the lab's own terminals.json. Teardown reads those ids into lab-ids.txt
+# before it stops the lab core, whose exit drains that file. A lab terminal
+# removed with `hc rm` before teardown has already left it, so its scope is
+# not checked.
 # Lab-named directories never count as live, and where the lock holder cannot
 # be proven (no /proc/locks, no resolvable binary, a foreign user's core)
 # nothing does.
@@ -130,6 +132,10 @@ fm_hclab_roots_path() { # <session>
 
 fm_hclab_live_path() { # <session>
   printf '%s/fleet-live.txt' "$(fm_hclab_session_dir "$1")"
+}
+
+fm_hclab_lab_ids_path() { # <session>
+  printf '%s/lab-ids.txt' "$(fm_hclab_session_dir "$1")"
 }
 
 # fm_hclab_bin: resolve the same binary the adapter would - FM_HC_BIN wins,
@@ -254,17 +260,13 @@ fm_hclab_live_sessions() ( # <roots-file>
 # of the lab's. Run only after the holders are re-proven.
 fm_hclab_core_rewrites() ( # <session> <before> <after> <live-file>
   set -o pipefail
-  local name=$1 before=$2 after=$3 live_file=$4 dir own ids id paths path
+  local name=$1 before=$2 after=$3 live_file=$4 dir id paths path
   local marks=()
   dir=$(fm_hclab_session_dir "$name")
   marks=(-e "$dir" -e "$(fm_hclab_socket "$name")")
-  own="$dir/env/xdg-state/herdr-core/$name/terminals.json"
-  if [ -e "$own" ]; then
-    ids=$(jq -r '.holder, (.terminals[]? | .scope, .holder) | strings' "$own") || return 1
-    while IFS= read -r id; do
-      [ -z "$id" ] || marks+=(-e "$id")
-    done <<< "$ids"
-  fi
+  while IFS= read -r id; do
+    [ -z "$id" ] || marks+=(-e "$id")
+  done < "$(fm_hclab_lab_ids_path "$name")" || return 1
   # Metadata lines end in inode, mtime and size; the rest is the path.
   paths=$({ LC_ALL=C comm -23 <(printf '%s\n' "$before") <(printf '%s\n' "$after")
     LC_ALL=C comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"); } |
@@ -444,11 +446,20 @@ fm_hclab_session_pids() { # <session>
 }
 
 fm_hclab_teardown() { # <session>
-  local name=$1 dir pids sig i
+  local name=$1 dir own pids sig i
   fm_hclab_validate_name "$name" || return 1
   dir=$(fm_hclab_session_dir "$name")
   [ -f "$(fm_hclab_tripwire_path "$name")" ] || {
     fm_hclab_error "missing fleet-state tripwire for '$name'; refusing destructive calls"
+    return 1
+  }
+  # Appended, so a retried teardown keeps the ids its first run read before
+  # the lab core drained them.
+  own="$dir/env/xdg-state/herdr-core/$name/terminals.json"
+  if [ -e "$own" ]; then
+    jq -r '.holder, (.terminals[]? | .scope, .holder) | strings' "$own"
+  fi >> "$(fm_hclab_lab_ids_path "$name")" || {
+    fm_hclab_error "could not read the lab's terminal ids for '$name'; refusing unverified teardown"
     return 1
   }
   fm_hclab_cli "$name" server stop --json >/dev/null 2>&1 || true
