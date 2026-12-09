@@ -5653,7 +5653,11 @@ EOF
 fi
 # An excluded trace-context was already converged by the launch propagation
 # above (bin/fm-config-inherit-lib.sh), so only an inherited one is copied here.
-if [ "$KIND" = secondmate ] &&
+# A remote host-local leg (FM_SKIP_SECONDMATE_INHERIT=1) skips it: the parent
+# already converged inherited material over the remote route, and CONFIG here
+# is the secondmate home's own, so a copy would only be a self-copy that cannot
+# see the parent's exclusions and would end one.
+if [ "$KIND" = secondmate ] && [ "${FM_SKIP_SECONDMATE_INHERIT:-0}" != 1 ] &&
   ! fm_config_inherit_item_excluded config/trace-context "$(fm_config_inherit_exclusions "$CONFIG" "$ID" 2>/dev/null)"; then
   FM_INHERITABLE_CONFIG=trace-context \
     propagate_inheritable_config "$CONFIG" "$PROJ_ABS/config" ||
