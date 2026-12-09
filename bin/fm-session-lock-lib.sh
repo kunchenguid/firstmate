@@ -90,6 +90,56 @@ fm_harness_path_name() {  # <path>
   return 1
 }
 
+# --- opencode runtime-process identities --------------------------------------
+#
+# OpenCode 2 fronts a session with two processes that both carry the `opencode`
+# name as a substring and so match FM_HARNESS_RE above, while neither of them
+# is the session the ancestry walk exists to find.
+#
+# The per-session PTY runtime daemon is `opencode-pty`: it hosts the tool
+# shells of the session it serves, and its own parent is that session's
+# `opencode serve` process. It belongs to exactly one session, so the walk
+# treats it as a wrapper it may extend through, like Claude's worker chain.
+# Anchoring on it instead would pin the lock to a process outliving the TUI it
+# fronts, which is what stranded a live home behind a read-only refusal in
+# 2026-12: every lock-ownership check from a new shell saw the still-running
+# daemon below the restarted session instead of the session above it.
+fm_opencode_pty_daemon() {  # <comm> <args>
+  local name
+  name=${1##*/}
+  [ "$name" = opencode-pty ] && return 0
+  name=${2%% *}
+  [ "${name##*/}" = opencode-pty ]
+}
+
+# True when the process described by command name $1 and full argument string
+# $2 is OpenCode's SHARED `opencode serve --service` daemon. Several sessions
+# attach to that one daemon, so neither it nor anything above it identifies the
+# session that asked for this command, and the ancestry walk must stop there
+# with no verdict instead of anchoring on the shared tree.
+#
+# The comparison is structural - the executable named opencode running its
+# `serve` subcommand with a standalone `--service` argument - and never a
+# substring test on the argument string: a real `--standalone` session's
+# flattened ps args carry the whole prompt text, which can contain the word
+# `--service` (this very fix's brief does), and a substring check would strand
+# every such session.
+fm_opencode_shared_service() {  # <comm> <args>
+  local name i
+  local -a words
+  read -r -a words <<<"$2"
+  name=${1##*/}
+  if [ "$name" != opencode ]; then
+    name=${words[0]##*/}
+    [ "$name" = opencode ] || return 1
+  fi
+  [ "${words[1]:-}" = serve ] || return 1
+  for ((i = 2; i < ${#words[@]}; i++)); do
+    [ "${words[i]}" = --service ] && return 0
+  done
+  return 1
+}
+
 # Portable single-pid process introspection.
 #
 # procps/BSD `ps -o comm=/args=/ppid=` custom-format columns are the primary
@@ -649,8 +699,18 @@ fm_agy_sandbox_session_pid() {  # <pid>
 # claude), with no non-harness process between them. Which pid in that run is the
 # session cannot be read off the ancestry at all, so the whole contiguous run is
 # reported and the callers below decide what they need from it.
+#
+# OpenCode 2 contributes two opencode-named processes (see the predicates
+# above). Its per-session `opencode-pty` runtime daemon hosts the session's
+# tool shells and is never the session itself - the session's `opencode serve`
+# is its parent - so pty matches collected before the first real session match
+# are reported as part of that session's run, like the Claude chain. The
+# shared `opencode serve --service` daemon identifies no single session, so
+# the walk ends there, and a run that consisted only of pty daemons yields no
+# verdict at all: anchoring on the daemon a shared or dead session fronts is
+# exactly the foreign-anchor fail-open this walk must refuse.
 fm_harness_ancestry_pids() {
-  local pid=$$ extending=0 printed=0
+  local pid=$$ extending=0 printed=0 pending=''
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     fm_proc_info "$pid" || break
     # An omp daemon worker ends the walk with no verdict: everything above it
@@ -658,14 +718,24 @@ fm_harness_ancestry_pids() {
     # that asked for this command (see fm_omp_daemon_worker).
     fm_omp_daemon_worker "$FM_PROC_ARGS" && break
     if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
-      if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
-        fm_agy_sandbox_session_pid "$pid"
-        printed=1
+      if fm_opencode_shared_service "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+        [ "$printed" -eq 0 ] && pending=''
         break
       fi
-      printf '%s\n' "$pid"
-      printed=1
-      extending=1
+      if [ "$printed" -eq 0 ] && fm_opencode_pty_daemon "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+        pending+="$pid"$'\n'
+        extending=1
+      else
+        [ "$printed" -eq 0 ] && [ -n "$pending" ] && printf '%s' "$pending"
+        if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
+          fm_agy_sandbox_session_pid "$pid"
+          printed=1
+          break
+        fi
+        printf '%s\n' "$pid"
+        printed=1
+        extending=1
+      fi
     elif [ "$extending" -eq 1 ]; then
       break
     fi
@@ -707,8 +777,9 @@ fm_harness_ancestry_under_omp_worker() {
 # Print the outermost pid of this session's contiguous harness run for callers
 # that need that ancestry identity. This is not necessarily the pid written to
 # the session lock: fm_session_lock_anchor_pid owns that choice and uses a
-# trusted Claude session's model-loop pid instead. Every non-Claude harness
-# reports a single pid, so this remains its innermost match unchanged.
+# trusted Claude session's model-loop pid instead. Claude reports its whole
+# worker run, and an opencode pty runtime daemon reports the serve process it
+# fronts; every other harness reports a single pid, its innermost match.
 fm_harness_ancestry_pid() {
   local pids
   pids=$(fm_harness_ancestry_pids) || return 1

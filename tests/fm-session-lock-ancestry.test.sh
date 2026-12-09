@@ -1864,6 +1864,205 @@ SH
   pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
 }
 
+# --- OpenCode 2 pty runtime layer ---------------------------------------------
+#
+# OpenCode 2 hosts a session's tool shells in a per-session `opencode-pty`
+# runtime daemon whose own parent is that session's `opencode serve`, and a
+# shared `opencode serve --service` daemon hosts daemons for the sessions
+# attached to it. Both carry the opencode name, so anchoring the lock on a
+# daemon instead of the session stranded a live home behind a read-only
+# refusal (2026-12, firstmate home fm-watch-restart). The table reproduces
+# the live chain: tool shell -> pty daemon -> session serve -> --standalone
+# TUI, plus the shared-service and dead-serve variants.
+test_opencode_pty_daemon_extends_the_run_and_shared_service_anchors_nothing() {
+  local dir fakebin comm_shape got
+  dir="$TMP_ROOT/opencode-pty-anchor"
+  fakebin=$(fm_fakebin "$dir")
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+shape=${FM_TEST_OC_SHAPE:-standalone}
+ocname() {
+  case "${FM_TEST_OC_COMM:-macos}" in
+    linux) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "/opt/homebrew/bin/$1" ;;
+  esac
+}
+case "$pid:${field%%=*}" in
+  4999:comm) ocname opencode-pty ;;
+  4999:args) printf '%s\n' /opt/homebrew/bin/opencode-pty ;;
+  4999:ppid) case "$shape" in
+    service) printf '%s\n' 4997 ;;
+    orphan-pty) printf '%s\n' 1 ;;
+    *) printf '%s\n' 4998 ;;
+  esac ;;
+  4998:comm) ocname opencode ;;
+  4998:args) printf '%s\n' '/opt/homebrew/bin/opencode serve --stdio --port 0' ;;
+  4998:ppid) case "$shape" in
+    standalone) printf '%s\n' 4996 ;;
+    *) printf '%s\n' 1 ;;
+  esac ;;
+  4997:comm) ocname opencode ;;
+  4997:args) printf '%s\n' '/opt/homebrew/bin/opencode serve --service --port 0' ;;
+  4997:ppid) printf '%s\n' 1 ;;
+  4996:comm) ocname opencode ;;
+  4996:args) printf '%s\n' 'opencode --standalone --prompt Fix the --service anchoring in the pty walk' ;;
+  4996:ppid) printf '%s\n' 1 ;;
+  1:ppid) printf '\n' ;;
+  *:comm) printf '%s\n' bash ;;
+  *:args) printf '%s\n' 'bash -c source-lock-lib' ;;
+  *:ppid) case "$shape" in
+    noppty) printf '%s\n' 4998 ;;
+    service-direct) printf '%s\n' 4997 ;;
+    tui-prompt) printf '%s\n' 4996 ;;
+    *) printf '%s\n' 4999 ;;
+  esac ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  for comm_shape in macos linux; do
+    # The live chain: the daemon is transparent, the session serve above it
+    # anchors, and the daemon stays listed so a lock already pinned to a live
+    # daemon still reads as owned by this session.
+    got=$(FM_TEST_OC_SHAPE=standalone FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_harness_ancestry_pids | tr "\n" " "') \
+      || fail "($comm_shape) the pty chain found no harness"
+    [ "$got" = '4999 4998 ' ] \
+      || fail "($comm_shape) pty-chain ancestry was '$got', expected the runtime daemon 4999 then the session serve 4998"
+    got=$(FM_TEST_OC_SHAPE=standalone FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid') \
+      || fail "($comm_shape) the pty chain resolved no anchor"
+    [ "$got" = 4998 ] \
+      || fail "($comm_shape) the pty chain anchored '$got', expected the session serve 4998 rather than the runtime daemon 4999"
+    # The same chain with no TUI above the serve process anchors identically.
+    got=$(FM_TEST_OC_SHAPE=topless FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid') \
+      || fail "($comm_shape) the topless pty chain resolved no anchor"
+    [ "$got" = 4998 ] || fail "($comm_shape) the topless pty chain anchored '$got', expected 4998"
+    # Without a pty daemon the walk is unchanged: the innermost serve match.
+    got=$(FM_TEST_OC_SHAPE=noppty FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid') \
+      || fail "($comm_shape) a shell directly under the session serve resolved no anchor"
+    [ "$got" = 4998 ] || fail "($comm_shape) the daemonless chain anchored '$got', expected 4998"
+    # A real --standalone session whose prompt text merely contains the word
+    # --service is still the session: the serve-first structural check, not a
+    # substring, decides.
+    got=$(FM_TEST_OC_SHAPE=tui-prompt FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid') \
+      || fail "($comm_shape) a --standalone session whose prompt mentions --service resolved no anchor"
+    [ "$got" = 4996 ] || fail "($comm_shape) the prompt-text chain anchored '$got', expected the session 4996"
+    # The shared --service daemon and the pty daemon below it belong to no
+    # single session: the walk must refuse outright, which every caller reads
+    # as the read-only fallback, instead of anchoring on either.
+    if FM_TEST_OC_SHAPE=service FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid' >/dev/null; then
+      fail "($comm_shape) a shell under a pty daemon of the shared --service daemon resolved an anchor"
+    fi
+    if FM_TEST_OC_SHAPE=service-direct FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid' >/dev/null; then
+      fail "($comm_shape) a shell directly under the shared --service daemon resolved an anchor"
+    fi
+    # A lone pty daemon whose serve process died fronts a session that is gone:
+    # no verdict, so its lock reads as reclaimable rather than held by a daemon.
+    if FM_TEST_OC_SHAPE=orphan-pty FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid' >/dev/null; then
+      fail "($comm_shape) a lone pty daemon with no serve above it resolved an anchor"
+    fi
+  done
+  pass "session-lock: an opencode pty runtime daemon extends the run to the session above it, and the shared --service daemon anchors nothing"
+}
+
+# Real-process counterpart of the fake-ps cases above. The harness processes
+# are bash started through symlinks named opencode and opencode-pty, so their
+# comm and argv0 both carry those names on either platform, and the scripts
+# are invoked by bare name so the harness executable's first argument is
+# exactly `serve` or `pty-daemon`, exactly as a real launch reads in ps.
+write_oc_runtime_tree() {  # <dir>
+  local dir=$1
+  mkdir -p "$dir/bin"
+  ln -s /bin/bash "$dir/bin/opencode"
+  ln -s /bin/bash "$dir/bin/opencode-pty"
+  cat > "$dir/serve" <<'SH'
+# Plays `opencode serve`: stay alive while the pty runtime daemon I host runs.
+printf '%s\n' "$$" > "$OC_DIR/serve.pid"
+PATH="$OC_DIR:$PATH" "$OC_DIR/bin/opencode-pty" pty-daemon &
+wait
+SH
+  cat > "$dir/pty-daemon" <<'SH'
+printf '%s\n' "$$" > "$OC_DIR/pty.pid"
+bash "$OC_DIR/probe.sh"
+sleep 5
+SH
+  cat > "$dir/probe.sh" <<'SH'
+. "$OC_LIB"
+printf '%s\n' "$$" > "$OC_DIR/probe.pid"
+ps -o ppid= -p "$$" | tr -d ' ' > "$OC_DIR/probe.ppid"
+fm_harness_ancestry_pids > "$OC_DIR/ancestry"
+printf '%s\n' "$?" > "$OC_DIR/prc"
+fm_session_lock_anchor_pid > "$OC_DIR/anchor"
+printf '%s\n' "$?" > "$OC_DIR/arc"
+SH
+}
+
+# Start the tree above and wait for the probe verdict. The extra arguments
+# become the serve process's arguments after `serve` itself.
+start_oc_runtime_tree() {  # <dir> [serve-arg ...]
+  local dir=$1
+  shift
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID OC_DIR="$dir" OC_LIB="$LIB" \
+    sh -c 'cd "$OC_DIR" && PATH="$OC_DIR:$PATH" exec "$OC_DIR/bin/opencode" serve "$@"' sh "$@" &
+  BG_FIXTURE_PIDS+=("$!")
+  local i
+  for ((i = 0; i < 150; i++)); do
+    [ -f "$dir/arc" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+test_e2e_opencode_pty_daemon_is_transparent_in_a_real_tree() {
+  local dir serve_pid pty_pid got
+  dir="$TMP_ROOT/e2e-opencode-pty"
+  write_oc_runtime_tree "$dir"
+  start_oc_runtime_tree "$dir" --stdio --port 0 \
+    || fail "the opencode runtime fixture never produced a probe verdict: $(ls "$dir")"
+  serve_pid=$(cat "$dir/serve.pid")
+  pty_pid=$(cat "$dir/pty.pid")
+  # Non-vacuity against the real kernel table: probe under daemon under serve.
+  [ "$(ps -o ppid= -p "$pty_pid" | tr -d ' ')" = "$serve_pid" ] \
+    || fail "the fixture's pty daemon is not a child of its serve process"
+  [ "$(cat "$dir/probe.ppid")" = "$pty_pid" ] \
+    || fail "the fixture's probe shell is not a child of the pty daemon"
+  [ "$(cat "$dir/arc")" = 0 ] \
+    || fail "the probe resolved no anchor under the live session serve: ancestry '$(cat "$dir/ancestry")'"
+  [ "$(cat "$dir/anchor")" = "$serve_pid" ] \
+    || fail "the anchor was $(cat "$dir/anchor"), expected the session serve $serve_pid rather than the pty runtime daemon $pty_pid"
+  got=$(tr '\n' ' ' < "$dir/ancestry")
+  [ "$got" = "$pty_pid $serve_pid " ] \
+    || fail "ancestry was '$got', expected the pty daemon $pty_pid then the session serve $serve_pid"
+  kill "$serve_pid" "$pty_pid" 2>/dev/null
+  pass "session-lock e2e: an opencode pty runtime daemon extends the run to the session serve above it"
+}
+
+test_e2e_shared_opencode_service_anchors_nothing_in_a_real_tree() {
+  local dir serve_pid pty_pid
+  dir="$TMP_ROOT/e2e-opencode-shared-service"
+  write_oc_runtime_tree "$dir"
+  start_oc_runtime_tree "$dir" --service --port 0 \
+    || fail "the shared-service fixture never produced a probe verdict: $(ls "$dir")"
+  serve_pid=$(cat "$dir/serve.pid")
+  pty_pid=$(cat "$dir/pty.pid")
+  if [ "$(cat "$dir/prc")" = 0 ]; then
+    fail "the walk below a pty daemon of the shared --service daemon reported a harness run: '$(cat "$dir/ancestry")'"
+  fi
+  if [ "$(cat "$dir/arc")" = 0 ]; then
+    fail "a shell under the shared --service daemon anchored '$(cat "$dir/anchor")'; the home must fall back to read-only"
+  fi
+  kill "$serve_pid" "$pty_pid" 2>/dev/null
+  pass "session-lock e2e: the shared opencode --service daemon yields no lock anchor, and the walk refuses"
+}
+
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
 test_capitalized_claude_launch_is_identified
@@ -1898,3 +2097,6 @@ test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
 test_omp_daemon_worker_is_never_the_session
 test_e2e_fm_lock_under_omp_daemon_worker
+test_opencode_pty_daemon_extends_the_run_and_shared_service_anchors_nothing
+test_e2e_opencode_pty_daemon_is_transparent_in_a_real_tree
+test_e2e_shared_opencode_service_anchors_nothing_in_a_real_tree
