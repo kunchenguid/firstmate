@@ -6432,6 +6432,87 @@ PROBE
   pass "a lock the binding helper's caller already holds is reused as-is"
 }
 
+# A reader that cannot take the record lock within its bound must not append an
+# answer it could not publish under that lock: it resolves the lane read-only
+# for this pass, and a later pass that does take the lock latches the answer.
+# The pre-fix helper cleared the lock on timeout and appended anyway, so an
+# older `manual` answer could land after a relaunch wrote `auto`.
+test_a_binding_reader_that_times_out_on_the_lock_latches_nothing() {
+  local case_dir meta lock holder release start elapsed rc out
+  case_dir=$(make_case github-pr-latch-lock-timeout)
+  meta="$case_dir/state/task-x1.meta"
+  lock="$case_dir/state/.meta-task-x1.lock"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  fm_write_meta "$meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  cat > "$case_dir/lock-holder.sh" <<'HOLDER'
+set -u
+. "$1/bin/fm-wake-lib.sh" || exit 1
+lock=$(fm_meta_lock_path "$2") || exit 1
+fm_lock_acquire_wait "$lock" || exit 1
+: > "$3"
+while [ ! -e "$4" ]; do sleep 0.1; done
+fm_lock_release "$lock"
+HOLDER
+  cat > "$case_dir/binding-probe.sh" <<'PROBE'
+set -u
+. "$1/bin/fm-pr-lib.sh" || exit 1
+out=$(fm_pr_text_binding "$2")
+printf 'binding=%s\n' "${out:-none}"
+PROBE
+  release="$case_dir/release"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash "$case_dir/lock-holder.sh" "$ROOT" "$meta" "$case_dir/locked" "$release" \
+    > "$case_dir/holder-log" 2>&1 &
+  holder=$!
+  for _ in $(seq 1 200); do
+    [ -e "$case_dir/locked" ] && break
+    sleep 0.05
+  done
+  [ -e "$case_dir/locked" ] \
+    || fail "github-pr-latch-lock-timeout: the holder never took the record lock: $(cat "$case_dir/holder-log")"
+
+  declare -F fm_run_timed >/dev/null || . "$ROOT/bin/fm-timeout-lib.sh"
+  start=$SECONDS
+  set +e
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    fm_run_timed 40 bash "$case_dir/binding-probe.sh" "$ROOT" "$meta" 2>&1)
+  rc=$?
+  set -e
+  elapsed=$((SECONDS - start))
+  expect_code 0 "$rc" "github-pr-latch-lock-timeout: the read-only pass failed: $out"
+  assert_contains "$out" 'binding=manual' \
+    "github-pr-latch-lock-timeout: the timed-out reader lost the lane's answer: $out"
+  [ "$elapsed" -ge 9 ] \
+    || fail "github-pr-latch-lock-timeout: the reader never waited for the record lock (${elapsed}s)"
+  ! grep -q '^pr_text=' "$meta" \
+    || fail "github-pr-latch-lock-timeout: a pass without the lock latched its answer ($(grep '^pr_text=' "$meta"))"
+
+  # A later pass that does take the lock latches the same answer, once.
+  : > "$release"
+  wait "$holder" || fail "github-pr-latch-lock-timeout: the holder failed: $(cat "$case_dir/holder-log")"
+  [ ! -e "$lock" ] \
+    || fail "github-pr-latch-lock-timeout: the holder's lock was left behind after release"
+  set +e
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    fm_run_timed 20 bash "$case_dir/binding-probe.sh" "$ROOT" "$meta" 2>&1)
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-latch-lock-timeout: the locked retry failed: $out"
+  assert_contains "$out" 'binding=manual' \
+    "github-pr-latch-lock-timeout: the locked retry lost the lane's answer: $out"
+  grep -qxF 'pr_text=manual' "$meta" \
+    || fail "github-pr-latch-lock-timeout: the locked retry did not latch the answer ($(grep '^pr_text=' "$meta" || echo none))"
+  [ "$(grep -c '^pr_text=' "$meta" || true)" = 1 ] \
+    || fail "github-pr-latch-lock-timeout: the record carries more than one binding line"
+  pass "a binding reader that cannot take the record lock answers read-only and latches only on a later locked pass"
+}
+
 # An absent mode= line is no-mistakes, the unregistered-project default, so a
 # record written before the field existed is guarded like a new lane: the stale
 # stamp refuses its merge, and the same record whose body attests its live head
@@ -6500,6 +6581,7 @@ test_a_legacy_record_latches_its_registry_answer
 test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual
 test_a_relaunch_binding_survives_a_racing_registration
 test_a_process_that_holds_the_record_lock_reuses_it
+test_a_binding_reader_that_times_out_on_the_lock_latches_nothing
 test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 
 # Args: case_dir title body. Writes the PR title and body gh reports.

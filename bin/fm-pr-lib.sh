@@ -369,8 +369,11 @@ fm_pr_url_parse() {
 # record read before a relaunch published would retract the binding that lane
 # just wrote and silently return a pipeline-managed lane to a hand-written
 # answer. A lock this process already holds is used as-is rather than
-# re-acquired, and a lock that cannot be taken within its bound leaves the read
-# unlocked instead of refusing a readiness decision outright.
+# re-acquired. A lock that cannot be taken within its bound does not refuse a
+# readiness decision, but it does not latch either: this pass answers read-only
+# from the brief and registry, and the append waits for a later pass that holds
+# the lock, because an unlocked append here could still land older than a
+# relaunch's record.
 fm_pr_text_binding() {  # <meta>
   local meta=$1 caller_pid='' caller_top_pid=$$
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
@@ -380,7 +383,7 @@ fm_pr_text_binding() {  # <meta>
   [ -n "$caller_pid" ] || caller_pid=${BASHPID:-$$}
   (
     local binding='' project brief='' id data have_brief=0 evidence=0
-    local lock='' holder='' last=''
+    local lock='' holder='' last='' locked=0
     binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
     if [ -z "$binding" ]; then
       # This leaf library's callers already load the lock helpers; the lazy import
@@ -395,12 +398,17 @@ fm_pr_text_binding() {  # <meta>
         if [ -n "$holder" ] \
           && { [ "$holder" = "$caller_pid" ] || [ "$holder" = "$caller_top_pid" ]; }; then
           lock=''
+          locked=1
         fi
       fi
     fi
     trap '[ -z "$lock" ] || fm_lock_release "$lock" || true' EXIT
     if [ -z "$binding" ] && [ -n "$lock" ]; then
-      fm_lock_acquire_wait_max "$lock" 10 || lock=''
+      if fm_lock_acquire_wait_max "$lock" 10; then
+        locked=1
+      else
+        lock=''
+      fi
     fi
     # Re-read under the lock: a relaunch that published its replacement record
     # while this lane was being resolved has already answered for it.
@@ -429,7 +437,10 @@ fm_pr_text_binding() {  # <meta>
       fi
       # A readable brief with no token is the auto posture, itself evidence.
       [ "$binding" = auto ] || [ "$binding" = manual ] || [ "$evidence" -eq 0 ] || binding=auto
-      if [ "$evidence" -eq 1 ]; then
+      # Only a pass that holds the lock may answer for the lane. Without it this
+      # read is still true for this pass, but appending here could land after a
+      # relaunch published its own record, so the latch waits for a locked pass.
+      if [ "$evidence" -eq 1 ] && [ "$locked" -eq 1 ]; then
         last=$(tail -c 1 "$meta" 2>/dev/null || true)
         [ -z "$last" ] || printf '\n' >> "$meta"
         printf 'pr_text=%s\n' "$binding" >> "$meta"
