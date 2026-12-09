@@ -110,6 +110,13 @@ agy_spaced_install() {  # <case-dir> -> install dir with a space in its path
   printf '%s\n' "$dir"
 }
 
+# The structured argv[0] comes from procfs, and the Linux-only sandbox init
+# `exe` counts as agy only with that argv[0]. Where procfs is absent (macOS)
+# there is no structured argv[0] to read, so the live `exe` cases are skipped.
+agy_procfs_argv0_readable() {
+  [ -r "${FM_PROC_ROOT_OVERRIDE:-/proc}/$$/cmdline" ]
+}
+
 agy_harness_under() {  # <argv0> <executable> -> fm-harness.sh verdict
   # shellcheck disable=SC2016 # The child shell expands $1 and $r at runtime.
   local inner='r=$("$1"); printf "%s" "$r"'
@@ -123,13 +130,15 @@ test_agy_ancestry_detects_the_antigravity_binary_and_sandbox_init() {
   [ "$out" = agy ] \
     || fail "comm=antigravity under a spaced install path must be detected as agy, got '$out'"
 
-  out=$(agy_harness_under "$dir/antigravity" "$dir/exe")
-  [ "$out" = agy ] \
-    || fail "a sandbox init (comm=exe, argv0=.../antigravity) under a spaced install path must be detected as agy, got '$out'"
+  if agy_procfs_argv0_readable; then
+    out=$(agy_harness_under "$dir/antigravity" "$dir/exe")
+    [ "$out" = agy ] \
+      || fail "a sandbox init (comm=exe, argv0=.../antigravity) under a spaced install path must be detected as agy, got '$out'"
 
-  out=$(agy_harness_under /usr/local/bin/agy "$dir/exe")
-  [ "$out" = agy ] \
-    || fail "a sandbox init (comm=exe) whose only CLI evidence is an argv[0] named agy outside an antigravity-cli tree must be detected as agy, got '$out'"
+    out=$(agy_harness_under /usr/local/bin/agy "$dir/exe")
+    [ "$out" = agy ] \
+      || fail "a sandbox init (comm=exe) whose only CLI evidence is an argv[0] named agy outside an antigravity-cli tree must be detected as agy, got '$out'"
+  fi
   pass "fm-harness.sh: ancestry detects the antigravity binary and its sandbox init under a spaced path"
 }
 
@@ -361,9 +370,11 @@ test_agy_session_lock_ancestry_recognizes_antigravity() {
 # The session lock reads each live pid itself, so the agy CLI under an install
 # path with a space must still prove its identity from the structured argv[0].
 test_agy_session_lock_reads_argv0_under_a_spaced_path() {
-  local dir pid args
+  local dir pid args exe exes=antigravity
+  # comm=antigravity matches by name alone; comm=exe needs the procfs argv[0].
+  if agy_procfs_argv0_readable; then exes="antigravity exe"; fi
   dir=$(agy_spaced_install "$TMP_ROOT/lock-spaced")
-  for exe in antigravity exe; do
+  for exe in $exes; do
     ( exec -a "$dir/antigravity" "$dir/$exe" -c 'sleep 30; :' ) &
     pid=$!
     for _ in $(seq 1 100); do
@@ -400,6 +411,10 @@ agy_lock_walk_under_init() {  # <install-dir> -> "init=<pid>" then the walked pi
 
 test_agy_session_lock_anchors_on_the_session_above_a_sandbox_init() {
   local dir out session init walked
+  if ! agy_procfs_argv0_readable; then
+    pass "fm-session-lock-lib.sh: sandbox-init lock anchor under a spaced install path skipped (no procfs argv[0] on this platform)"
+    return 0
+  fi
   dir=$(agy_spaced_install "$TMP_ROOT/lock-anchor")
 
   # shellcheck disable=SC2016 # The child shell expands these at runtime.
