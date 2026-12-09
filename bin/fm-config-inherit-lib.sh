@@ -743,6 +743,7 @@ copy_shared_captain_file() {
   return 1
 }
 
+# shellcheck disable=SC2034 # FM_INHERIT_EXCLUSION_FAILED, as for propagate_secondmate_inheritance.
 propagate_shared_captain_preferences() {
   local src_data=$1 dest_data=$2 excluded=${3:-0} src dest src_hash dest_hash dest_parent dest_home
   local quarantine inherited_hash reason rc missing
@@ -760,10 +761,11 @@ propagate_shared_captain_preferences() {
         reason="unsafe destination directory"
         warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest_parent" "$reason"
         record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
+        FM_INHERIT_EXCLUSION_FAILED=1
         return 1
       fi
     fi
-    fm_inherit_exclude_dest "$FM_SHARED_CAPTAIN_REL" "$dest" || return 1
+    fm_inherit_exclude_dest "$FM_SHARED_CAPTAIN_REL" "$dest" || { FM_INHERIT_EXCLUSION_FAILED=1; return 1; }
     shared_captain_remove_inherited_receipt "$dest_parent" || true
     return 0
   fi
@@ -901,9 +903,14 @@ propagate_shared_captain_preferences() {
 # propagate_secondmate_inheritance <src-home> <dest-home> [<src-config>] [<src-data>] [<secondmate-id>]
 # Propagates every inherited item into one secondmate home. With a secondmate
 # id, that secondmate's exclusions apply; a refused exclusion file records an
-# error naming it and changes nothing in the destination.
+# error naming it and changes nothing in the destination. When an exclusion
+# could not be applied (a refused file, or an excluded item that could not be
+# moved aside or marked), FM_INHERIT_EXCLUSION_FAILED is left set to 1, so a
+# launch can refuse on that while other propagation errors stay warnings.
+# shellcheck disable=SC2034 # Read by the launch caller (bin/fm-spawn.sh).
 propagate_secondmate_inheritance() {
   local src_home=$1 dest_home=$2 src_config=${3:-} src_data=${4:-} id=${5:-} rc excluded='' shared_excluded=0
+  FM_INHERIT_EXCLUSION_FAILED=
   [ -n "$src_home" ] || return 1
   [ -n "$dest_home" ] || return 1
   [ -n "$src_config" ] || src_config="$src_home/config"
@@ -911,6 +918,7 @@ propagate_secondmate_inheritance() {
   if [ -n "$id" ]; then
     if ! excluded=$(fm_config_inherit_exclusions "$src_config" "$id"); then
       fm_config_inherit_exclusions_refused "$src_config" "$id"
+      FM_INHERIT_EXCLUSION_FAILED=1
       return 1
     fi
     ! fm_config_inherit_item_excluded "$FM_SHARED_CAPTAIN_REL" "$excluded" || shared_excluded=1
@@ -922,6 +930,7 @@ propagate_secondmate_inheritance() {
 }
 
 # propagate_inheritable_config <src-config> <dest-config> [<src-home>] [<secondmate-id>]
+# shellcheck disable=SC2034 # FM_INHERIT_EXCLUSION_FAILED, as above.
 propagate_inheritable_config() {
   local src_config=$1 dest_config=$2 src_home=${3:-${1%/*}} id=${4:-} item src dest source_present reason rc
   local prior_dest_config=${FM_INHERIT_DEST_CONFIG-} role_stage='' excluded='' reinclude_note
@@ -929,6 +938,7 @@ propagate_inheritable_config() {
   [ -n "$dest_config" ] || return 1
   if [ -n "$id" ] && ! excluded=$(fm_config_inherit_exclusions "$src_config" "$id"); then
     fm_config_inherit_exclusions_refused "$src_config" "$id"
+    FM_INHERIT_EXCLUSION_FAILED=1
     return 1
   fi
   rc=0
@@ -954,7 +964,7 @@ propagate_inheritable_config() {
         record_inheritable_config_result "$item" skipped "$reason"
         continue
       fi
-      fm_inherit_exclude_dest "$item" "$dest" || rc=1
+      fm_inherit_exclude_dest "$item" "$dest" || { rc=1; FM_INHERIT_EXCLUSION_FAILED=1; }
       continue
     fi
     if [ "${FM_CONFIG_INHERIT_LIVE:-0}" = 1 ] && fm_config_inherit_item_session_scoped "$item"; then

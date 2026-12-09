@@ -4358,10 +4358,18 @@ if [ "$KIND" = secondmate ]; then
     fi
     CONFIG_INHERIT_LOCK_HELD=1
     # Inheritance propagation: push the primary-authoritative live-safe local inheritance
-    # surface into this secondmate home (fm-config-inherit-lib.sh).
-    FM_CONFIG_INHERIT_LIVE=1 \
-      propagate_secondmate_inheritance "$FM_HOME" "$PROJ_ABS" "$CONFIG" "$DATA" "$ID" ||
+    # surface into this secondmate home (fm-config-inherit-lib.sh). An ordinary
+    # failure only warns, but an exclusion that could not be applied refuses the
+    # launch, as the remote launch does, so excluded material never reaches a
+    # running agent.
+    if ! FM_CONFIG_INHERIT_LIVE=1 \
+      propagate_secondmate_inheritance "$FM_HOME" "$PROJ_ABS" "$CONFIG" "$DATA" "$ID"; then
+      if [ "${FM_INHERIT_EXCLUSION_FAILED:-}" = 1 ]; then
+        echo "error: secondmate $ID inheritance exclusion could not be applied in $PROJ_ABS; launch refused" >&2
+        exit 1
+      fi
       echo "warning: secondmate $ID inheritance failed for $PROJ_ABS" >&2
+    fi
   fi
   if [ -f "$PROJ_ABS/data/charter.md" ]; then
     BRIEF="$PROJ_ABS/data/charter.md"

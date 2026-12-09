@@ -2089,7 +2089,7 @@ Blank lines and lines starting with `#` are ignored.
 For example, a file for the secondmate named `lab` containing `config/crew-dispatch.json` keeps the primary's dispatch rules out of that home while every other item still converges.
 
 An excluded item is never sent to that secondmate, and the primary's absence of it is not mirrored there either.
-The exclusion applies identically at local launch, relaunch, and recovery, at the bootstrap convergence sweep, in `bin/fm-config-push.sh`, and on the remote route.
+The exclusion applies identically at local launch, relaunch, and recovery, at the bootstrap convergence sweep, in `bin/fm-config-push.sh`, and on the remote route, including a remote relaunch through [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh), which pushes the primary's inherited material before the host stops the agent.
 At the first convergence after an item becomes excluded, any copy already in the secondmate home is moved aside to a private dated sibling named `.<name>.excluded.<UTC time>` and a `.fm-inherit-<name>.excluded` marker is left beside it, so a newly excluded item does not linger.
 From then on the secondmate home owns that path: convergence leaves it untouched, and the home may hold its own value or none.
 An excluded `config/trace-context` also withholds the primary's frozen trace-context decision: that secondmate's launch carries an empty `FM_TRACE_CONTEXT`, so its home's own file, or its absence, decides, while the primary still records that secondmate task's own carrier.
@@ -2097,10 +2097,11 @@ Removing the line ends the exclusion at the next convergence, which removes the 
 An excluded `config/firstmate-role` carries no grant, and an excluded `data/captain-shared.md` loses its inherited receipt.
 Excluded items appear as `excluded` in propagation reports and as `excluded:` lines on the remote route, and are never listed as changed in config re-read instructions.
 A remote receiver too old to apply an exclusion refuses it rather than keeping its copy, so update that host's Firstmate copy.
+A launch whose exclusion cannot be applied, for example because the existing copy is hardlinked and cannot be moved aside, refuses before its agent starts; other inheritance failures at a local launch still only warn.
 
 An absent file keeps full inheritance exactly as before.
 An unreadable or non-regular file, a malformed line, or a name that is not an inherited item refuses with the file's path and the reason, and never falls back to inheriting everything.
-A refused file stops propagation to that secondmate before anything changes, and a local launch or relaunch of that secondmate refuses before its agent starts or stops.
+A refused file stops propagation to that secondmate before anything changes, and a local launch or relaunch, or a remote relaunch, of that secondmate refuses before its agent starts or stops.
 Items that are not inherited, such as account pins and `config/secondmate-harness`, are unaffected.
 The file stays in the primary home and is not inherited.
 [`bin/fm-config-inherit-lib.sh`](../bin/fm-config-inherit-lib.sh) owns parsing, the refusals, and the convergence rule.

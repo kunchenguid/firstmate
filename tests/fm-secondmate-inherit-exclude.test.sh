@@ -199,6 +199,97 @@ EOF
   pass "fm-config-push refuses a malformed exclusion file"
 }
 
+# Local launch: bin/fm-spawn.sh --secondmate against a fake tmux. An exclusion
+# that cannot be applied refuses the launch before any agent starts, while an
+# ordinary inheritance failure that involves no exclusion still only warns.
+make_spawn_tmux() { # <dir> -> fakebin
+  local fakebin
+  fakebin=$(fm_fakebin "$1")
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+window_file="$(dirname "$0")/.spawn-window"
+case "${1:-}" in
+  display-message) printf 'firstmate\n' ;;
+  list-windows) [ ! -s "$window_file" ] || cat "$window_file" ;;
+  new-window)
+    previous=
+    for arg in "$@"; do [ "$previous" = -n ] && printf '%s\n' "$arg" > "$window_file"; previous=$arg; done
+    ;;
+  kill-window) : > "$window_file" ;;
+  send-keys) printf '%s\n' "$*" >> "$FM_FAKE_LAUNCH_LOG" ;;
+esac
+exit 0
+SH
+  chmod +x "$fakebin/tmux"
+  fm_fake_exit0 "$fakebin" treehouse
+  printf '%s\n' "$fakebin"
+}
+
+new_spawn_world() { # <name> -> "<base>|<primary>|<secondmate home>"
+  local base="$TMP_ROOT/$1" prim sm
+  prim="$base/primary"
+  sm="$base/lab"
+  mkdir -p "$prim/config" "$prim/data/lab" "$prim/state" "$prim/projects" "$sm/bin" "$sm/data" "$sm/config"
+  printf 'claude\n' > "$prim/config/crew-harness"
+  printf '{"rules":[{"match":"work projects"}]}\n' > "$prim/config/crew-dispatch.json"
+  touch "$prim/state/.last-watcher-beat"
+  printf 'charter brief\n' > "$prim/data/lab/brief.md"
+  printf '# Firstmate\n' > "$sm/AGENTS.md"
+  printf 'lab\n' > "$sm/.fm-secondmate-home"
+  printf 'charter\n' > "$sm/data/charter.md"
+  git -C "$sm" init -q -b main
+  printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$sm/.gitignore"
+  printf '%s|%s|%s\n' "$base" "$prim" "$sm"
+}
+
+spawn_lab() { # <base> <primary> <secondmate home>
+  local base=$1 prim=$2 sm=$3 fakebin
+  fakebin=$(make_spawn_tmux "$base/fake")
+  : > "$base/launch.log"
+  mkdir -p "$base/user-home"
+  env -u FM_TRACE_CONTEXT FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$prim" HOME="$base/user-home" CLAUDE_CONFIG_DIR='' \
+    FM_STATE_OVERRIDE="$prim/state" FM_DATA_OVERRIDE="$prim/data" \
+    FM_PROJECTS_OVERRIDE="$prim/projects" FM_CONFIG_OVERRIDE="$prim/config" \
+    FM_SPAWN_NO_GUARD=1 CLAUDECODE=1 TMUX="fake,1,0" \
+    FM_FAKE_LAUNCH_LOG="$base/launch.log" PATH="$fakebin:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" lab "$sm" --secondmate 2>&1
+}
+
+test_local_launch_refuses_unapplied_exclusion() {
+  local rec base prim sm out rc
+  rec=$(new_spawn_world spawn-hardlink)
+  IFS='|' read -r base prim sm <<EOF
+$rec
+EOF
+  # A previously inherited copy that is hardlinked cannot be moved aside.
+  printf '{"rules":[{"match":"work projects"}]}\n' > "$sm/config/crew-dispatch.json"
+  ln "$sm/config/crew-dispatch.json" "$base/dispatch-link"
+  exclude_for "$prim" lab config/crew-dispatch.json
+  rc=0
+  out=$(spawn_lab "$base" "$prim" "$sm") || rc=$?
+  [ "$rc" -ne 0 ] || fail "a launch whose exclusion could not be applied succeeded: $out"
+  assert_contains "$out" "inheritance exclusion could not be applied" "unapplied exclusion refusal"
+  assert_present "$sm/config/crew-dispatch.json" "fixture: the hardlinked copy should remain"
+  assert_absent "$sm/config/.fm-inherit-crew-dispatch.json.excluded" "a marker was written for an unapplied exclusion"
+  [ ! -s "$base/launch.log" ] || fail "an agent was launched despite the unapplied exclusion: $(cat "$base/launch.log")"
+  assert_absent "$prim/state/lab.meta" "a refused launch recorded the secondmate"
+  pass "a local secondmate launch refuses when an exclusion cannot be applied"
+
+  rec=$(new_spawn_world spawn-ordinary)
+  IFS='|' read -r base prim sm <<EOF
+$rec
+EOF
+  # An ordinary failure on a kept item: the primary's source is not a regular file.
+  rm -f "$prim/config/crew-dispatch.json"
+  mkdir "$prim/config/crew-dispatch.json"
+  rc=0
+  out=$(spawn_lab "$base" "$prim" "$sm") || rc=$?
+  expect_code 0 "$rc" "an ordinary inheritance failure should not refuse the launch: $out"
+  assert_contains "$out" "warning: secondmate lab inheritance failed" "ordinary failure warning"
+  [ -s "$base/launch.log" ] || fail "the launch with an ordinary inheritance failure started no agent"
+  pass "an ordinary local inheritance failure without an exclusion still only warns"
+}
+
 # Remote route: the real sender and receiver across the fake SSH boundary.
 REMOTE_PARENT="$TMP_ROOT/remote-parent"
 REMOTE_HOME="$TMP_ROOT/remote-work"
@@ -313,4 +404,5 @@ test_absent_file_keeps_full_inheritance
 test_local_exclusion_honored_and_existing_copy_converges
 test_local_refusals_change_nothing
 test_config_push_honors_exclusion
+test_local_launch_refuses_unapplied_exclusion
 test_remote_exclusion

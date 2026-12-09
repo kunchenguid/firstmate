@@ -62,6 +62,15 @@ shift 2
 [ "$host" = remote-mac ] || exit 91
 [ "$entry" = fm-remote-entrypoint.sh ] || exit 92
 argv_b64=$4
+args=()
+while IFS= read -r -d '' arg; do args+=("$arg"); done < <(perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$argv_b64")
+printf '%s\n' "${args[*]}" >> "$FM_FAKE_SSH_LOG"
+if [ "${args[0]}" = fm-remote-inherit.sh ]; then
+  # The parent's inheritance push lands in a real receiver home.
+  [ "${FM_FAKE_INHERIT_MODE:-}" != fail ] || { echo 'error: synthetic receiver failure' >&2; exit 1; }
+  exec env FM_HOME="$FM_FAKE_REMOTE_HOME" FM_INHERITABLE_CONFIG="crew-harness crew-dispatch.json" \
+    bash "$FM_FAKE_ROOT/bin/fm-remote-inherit.sh" "${args[@]:1}"
+fi
 command_fields=$(perl -MMIME::Base64=decode_base64 -e '
   my $data=decode_base64($ARGV[0]);
   my @args=split(/\0/, $data);
@@ -95,8 +104,16 @@ printf 'effort=%s\n' "$effort"
 SH
 chmod +x "$FAKEBIN/fake-ssh"
 
+REMOTE_HOME="$TMP/remote-home"
+mkdir -p "$REMOTE_HOME/config" "$REMOTE_HOME/data"
+SSH_LOG="$TMP/ssh.log"
+
 run_relaunch() {  # <args...>
+  : > "$SSH_LOG"
   env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
+    FM_INHERITABLE_CONFIG="crew-harness crew-dispatch.json" \
+    FM_FAKE_SSH_LOG="$SSH_LOG" FM_FAKE_REMOTE_HOME="$REMOTE_HOME" FM_FAKE_ROOT="$ROOT" \
+    FM_FAKE_INHERIT_MODE="${FM_FAKE_INHERIT_MODE:-}" \
     FM_FAKE_RELAUNCH_MODE="${FM_FAKE_RELAUNCH_MODE:-}" \
     "$ROOT/bin/fm-remote-secondmate-relaunch.sh" "$@" 2>&1
 }
@@ -188,5 +205,49 @@ expect_code 0 "$RC" "a confirmed remote relaunch should succeed with an armed PR
 fm_pr_poll_artifacts_valid "$HOME_DIR/state" ios "$ROOT/bin/fm-pr-poll.sh" \
   || fail "a remote relaunch broke PR poll authentication by writing harness/model/effort after pr="
 pass "a remote relaunch keeps an already-armed PR poll authenticating"
+
+# --- a relaunch applies the parent's inheritance exclusions first -----------
+# Adding an exclusion and relaunching must take effect: the parent pushes its
+# inherited material, exclusions included, before the host stops the agent.
+reset_meta
+printf 'codex\n' > "$HOME_DIR/config/crew-harness"
+printf '{"rules":[{"match":"work projects"}]}\n' > "$HOME_DIR/config/crew-dispatch.json"
+printf '{"rules":[{"match":"work projects"}]}\n' > "$REMOTE_HOME/config/crew-dispatch.json"
+mkdir -p "$HOME_DIR/config/secondmate-accounts/ios"
+printf 'config/crew-dispatch.json\n' > "$HOME_DIR/config/secondmate-accounts/ios/inherit-exclude"
+OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+expect_code 0 "$RC" "a relaunch with an exclusion should succeed"$'\n'"$OUT"
+[ ! -e "$REMOTE_HOME/config/crew-dispatch.json" ] \
+  || fail "the relaunch left the newly excluded inherited copy active"
+[ -f "$REMOTE_HOME/config/.fm-inherit-crew-dispatch.json.excluded" ] \
+  || fail "the relaunch did not record the exclusion in the remote home"
+cmp -s "$HOME_DIR/config/crew-harness" "$REMOTE_HOME/config/crew-harness" \
+  || fail "the relaunch did not converge a kept inherited item"
+[ "$(grep -n '^fm-remote-inherit.sh exclude config/crew-dispatch.json' "$SSH_LOG" | cut -d: -f1)" \
+  -lt "$(grep -n '^fm-remote-secondmate-control.sh relaunch' "$SSH_LOG" | cut -d: -f1)" ] \
+  || fail "the exclusion was not applied before the host relaunch"$'\n'"$(cat "$SSH_LOG")"
+pass "a remote relaunch applies the parent's inheritance exclusions before stopping the agent"
+
+# --- a malformed exclusion file or a failed push refuses before any stop ----
+for mode in malformed push-fail; do
+  reset_meta
+  cp "$HOME_DIR/state/ios.meta" "$TMP/ios-before-$mode.meta"
+  if [ "$mode" = malformed ]; then
+    printf 'config/not-inherited\n' > "$HOME_DIR/config/secondmate-accounts/ios/inherit-exclude"
+    OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+  else
+    printf 'config/crew-dispatch.json\n' > "$HOME_DIR/config/secondmate-accounts/ios/inherit-exclude"
+    OUT=$(FM_FAKE_INHERIT_MODE=fail run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+  fi
+  [ "$RC" -ne 0 ] || fail "$mode: the relaunch was not refused"$'\n'"$OUT"
+  assert_contains "$OUT" "relaunch refused and the agent left running" "$mode refusal"
+  [ "$mode" != malformed ] || assert_contains "$OUT" "not an inherited item" "malformed exclusion reason"
+  assert_no_grep '^fm-remote-secondmate-control.sh' "$SSH_LOG" \
+    "$mode: the host was asked to relaunch after a refused inheritance push"
+  cmp -s "$TMP/ios-before-$mode.meta" "$HOME_DIR/state/ios.meta" \
+    || fail "$mode: a refused relaunch touched the parent's record"
+done
+rm -f "$HOME_DIR/config/secondmate-accounts/ios/inherit-exclude"
+pass "a malformed exclusion file or a failed inheritance push refuses the relaunch without stopping the agent"
 
 echo "ALL TESTS PASSED"

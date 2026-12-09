@@ -473,6 +473,11 @@ case "${FM_FAKE_SSH_MODE:-ok}" in
   unreachable) exit 255 ;;
 esac
 case "${rargs[1]:-}" in
+  generation)
+    # The parent pushes its inherited material before relaunch
+    # (bin/fm-remote-inherit-push.sh); this receiver has committed nothing yet.
+    printf '0\n'
+    ;;
   send-stdin)
     # Model the live remote mate: act on the instruction and report back on the
     # parent channel, carrying the correlation token the request embedded.
