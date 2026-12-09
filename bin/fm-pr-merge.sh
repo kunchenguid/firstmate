@@ -275,11 +275,6 @@ PR_PATH=$FM_PR_PATH
 PR_OWNER=$FM_PR_OWNER
 PR_REPO=$FM_PR_REPO
 PR_NUMBER=$FM_PR_NUMBER
-# gh and gh-axi address github.com unless told otherwise, so a GitHub Enterprise
-# host is exported once here and every forge call this run makes addresses the
-# host the parsed identity names, including the gh merge command that carries
-# only owner and repository. A gitlab, gerrit, or forgejo run keeps its own
-# per-call host handling.
 if [ "$PROVIDER" = github ]; then
   fm_pr_github_host_export "$PR_HOST"
 fi
@@ -1062,7 +1057,7 @@ forgejo_default_merge_style() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name covered missing unreported producers pending rollup
+  local json fields line red failed name covered missing unreported producers pending rollup read_status=0
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
@@ -1072,8 +1067,10 @@ github_verify_mergeable() {
   FM_PR_GITHUB_UNREPORTED=false
   FM_PR_GITHUB_LIVE_HEAD=
 
-  if ! json=$(github_read_pr_checks "$PR_OWNER" "$PR_REPO" "$PR_NUMBER"); then
+  json=$(github_read_pr_checks "$PR_OWNER" "$PR_REPO" "$PR_NUMBER" '' "${1-}") || read_status=$?
+  if [ "$read_status" -ne 0 ]; then
     echo "error: could not read the GitHub pull request state before merging" >&2
+    [ "$read_status" -ne 10 ] || return 10
     return 1
   fi
   if ! fields=$(printf '%s' "$json" | jq -r '
@@ -1240,53 +1237,56 @@ EOF
 }
 
 github_update_behind_branch() {
-  local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status
+  local updating_from=$FM_PR_MERGE_HEAD new_head='' attempt_error status
   local poll=${mergeable_retry_delay:-3} deadline
   deadline=$((SECONDS + poll * 5))
   attempt_error=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-update.XXXXXX") || return 1
   if ! gh api --method PUT "repos/$PR_OWNER/$PR_REPO/pulls/$PR_NUMBER/update-branch" \
-    -f "expected_head_sha=$old_head"; then
+    -f "expected_head_sha=$updating_from"; then
     rm -f "$attempt_error"
     return 1
   fi
   while :; do
     status=0
-    github_verify_mergeable 2> "$attempt_error" || status=$?
-    if [ -z "$FM_PR_GITHUB_LIVE_HEAD" ]; then
-      cat "$attempt_error" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ -z "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$old_head" ]; then
-      new_head=$FM_PR_GITHUB_LIVE_HEAD
-      if ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; then
-        echo "error: could not record the updated GitHub head $new_head" >&2
+    github_verify_mergeable "$updating_from" 2> "$attempt_error" || status=$?
+    if [ "$status" -ne 10 ]; then
+      if [ -z "$FM_PR_GITHUB_LIVE_HEAD" ]; then
+        cat "$attempt_error" >&2
         rm -f "$attempt_error"
         return 1
       fi
-    fi
-    if [ -n "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$new_head" ]; then
-      echo "error: the GitHub pull request head moved again after its branch update" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ "$status" -ne 0 ] && [ "$status" -ne 3 ] && { [ "$FM_PR_GITHUB_CHECKS_FAILED" = true ] \
-      || [ "$FM_PR_GITHUB_OTHER_REFUSAL" = true ] || {
-      [ "$FM_PR_GITHUB_CHECKS_PENDING" != true ] \
-      && [ "$FM_PR_GITHUB_UNREPORTED" != true ]; }; }; then
-      cat "$attempt_error" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ "$status" -eq 0 ] && [ -n "$new_head" ]; then
-      if [ "$FM_PR_GITHUB_BEHIND" = false ]; then
+      if [ -n "$updating_from" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$updating_from" ]; then
+        new_head=$FM_PR_GITHUB_LIVE_HEAD
+        updating_from=''
+        if ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; then
+          echo "error: could not record the updated GitHub head $new_head" >&2
+          rm -f "$attempt_error"
+          return 1
+        fi
+      fi
+      if [ -n "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$new_head" ]; then
+        echo "error: the GitHub pull request head moved again after its branch update" >&2
+        rm -f "$attempt_error"
+        return 1
+      fi
+      if [ "$status" -ne 0 ] && [ "$status" -ne 3 ] && { [ "$FM_PR_GITHUB_CHECKS_FAILED" = true ] \
+        || [ "$FM_PR_GITHUB_OTHER_REFUSAL" = true ] || {
+        [ "$FM_PR_GITHUB_CHECKS_PENDING" != true ] \
+        && [ "$FM_PR_GITHUB_UNREPORTED" != true ]; }; }; then
         cat "$attempt_error" >&2
         rm -f "$attempt_error"
-        return 0
+        return 1
       fi
-      echo "error: the GitHub pull request head or base moved again after its branch update" >&2
-      rm -f "$attempt_error"
-      return 1
+      if [ "$status" -eq 0 ] && [ -n "$new_head" ]; then
+        if [ "$FM_PR_GITHUB_BEHIND" = false ]; then
+          cat "$attempt_error" >&2
+          rm -f "$attempt_error"
+          return 0
+        fi
+        echo "error: the GitHub pull request head or base moved again after its branch update" >&2
+        rm -f "$attempt_error"
+        return 1
+      fi
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
       cat "$attempt_error" >&2

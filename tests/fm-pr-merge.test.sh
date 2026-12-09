@@ -177,6 +177,7 @@ SH
   cat > "$case_dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
+[ -z "${FM_TEST_EXPECT_GH_HOST:-}" ] || [ "${GH_HOST:-}" = "$FM_TEST_EXPECT_GH_HOST" ] || exit 1
 case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
@@ -265,7 +266,10 @@ case "${1:-} ${2:-}" in
             call_h=$(sed -n "${call_n}p" "$view_dir/github-head-by-call")
           fi
         fi
-        if [ -f "$file" ]; then
+        if [ "$view_json" = "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "$view_dir/github-producer-rollup-after-update.json" ]; then
+          cat "$view_dir/github-producer-rollup-after-update.json" || exit 1
+          rm "$view_dir/github-producer-rollup-after-update.json"
+        elif [ -f "$file" ]; then
           cat "$file" || exit 1
         else
           jq -ce --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" '
@@ -3949,9 +3953,10 @@ test_github_behind_updates_and_rechecks_before_merge() {
     "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
 
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
+  GH_HOST=github.enterprise.example FM_TEST_EXPECT_GH_HOST=github.com \
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-green: green updated head should merge: $(cat "$case_dir/stderr")"
+    || fail "github-behind-green: green updated head should merge on the URL's host: $(cat "$case_dir/stderr")"
   assert_grep "api --method PUT repos/example/repo/pulls/6178/update-branch -f expected_head_sha=$old_head" "$case_dir/gh.log" \
     "github-behind-green: the branch was not updated"
   assert_logged_gh_merge "$case_dir" 6178 example/repo --merge
@@ -3967,11 +3972,22 @@ test_github_behind_updates_and_rechecks_before_merge() {
   jq 'del(.statusCheckRollup)' "$case_dir/github-view.json" > "$case_dir/github-cli-preflight.json"
   jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
     "$case_dir/github-view.json" > "$case_dir/github-view-after-update-final.json"
+  jq -sc '
+    to_entries[] | .key as $page | .value as $pr
+    | {data:{repository:{pullRequest:($pr | del(.statusCheckRollup) | .commits.nodes = [{commit:{
+        oid:$pr.headRefOid, statusCheckRollup:{state:"SUCCESS", contexts:{
+          nodes:(if $page == 0 then [$pr.statusCheckRollup[],
+            (range(99) | {__typename:"StatusContext", context:"shard-\(.)", state:"SUCCESS"})]
+            else $pr.statusCheckRollup end),
+          pageInfo:{hasNextPage:($page == 0),endCursor:(if $page == 0 then "next" else null end)}
+        }}
+      }}])}}}' "$case_dir/github-view-after-update.json" "$case_dir/github-view-after-update-final.json" \
+    > "$case_dir/github-producer-rollup-after-update.json"
   printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
   FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=1 \
     run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-delayed-head: the old visible head should be awaited: $(cat "$case_dir/stderr")"
+    || fail "github-behind-delayed-head: pages straddling the update should be discarded and reread: $(cat "$case_dir/stderr")"
   [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 3 ] \
     || fail "github-behind-delayed-head: did not wait for the new head"
   assert_grep "--match-head-commit $new_head" "$case_dir/gh.log" \
@@ -4322,7 +4338,7 @@ test_late_finishing_cancellation_still_refuses() {
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 1 "$rc" "github-old-cancellation-finishes-last: a separately reported cancellation must block merge"
   assert_grep "check 'ci' is not green" "$case_dir/stderr" "github-old-cancellation-finishes-last: cancellation was not named"
-  assert_no_grep '^pr merge ' "$case_dir/gh.log" "github-old-cancellation-finishes-last: merged despite cancellation"
+  assert_no_regex '^pr merge ' "$case_dir/gh.log" "github-old-cancellation-finishes-last: merged despite cancellation"
   pass "fm-pr-merge keeps a reported cancellation red regardless of its timing"
 }
 

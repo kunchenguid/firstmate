@@ -235,15 +235,8 @@ fm_github_host_allowed() {  # <host>
   return 1
 }
 
-# gh and gh-axi address the host in GH_HOST, from the pull request URL, or from
-# the clone's own origin, in that order of specificity. A GitHub Enterprise host
-# is not any tool's default one, so every GitHub call on a pull request path
-# exports it once through here and its children inherit it. github.com keeps the
-# ambient behavior it always had, byte for byte.
 fm_pr_github_host_export() {  # <host>
-  case ${1-} in
-    ''|github.com) return 0 ;;
-  esac
+  [ -n "${1-}" ] || return 0
   GH_HOST=$1
   export GH_HOST
 }
@@ -1257,26 +1250,33 @@ github_checks_not_green() {
 }
 
 GITHUB_CHECK_ROLLUP_FIELDS='__typename ... on CheckRun{name status conclusion startedAt completedAt checkSuite{app{databaseId slug} workflowRun{workflow{databaseId}}}} ... on StatusContext{context state createdAt}'
-github_read_pr_checks() {  # <owner> <repo> <number> [expected-head]
+github_read_pr_checks() {  # <owner> <repo> <number> [expected-head] [updating-from]
   local raw
   # shellcheck disable=SC2016
   raw=$(gh api graphql --paginate -f query='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){state isDraft mergeable mergeStateStatus headRefOid baseRefName commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
     -F "owner=$1" -F "repo=$2" -F "number=$3" 2>/dev/null) || return 1
-  printf '%s' "$raw" | jq -sce --arg expected "${4-}" '
+  printf '%s' "$raw" | jq -sce --arg expected "${4-}" --arg updating_from "${5-}" '
     select(length > 0 and all(.[]; .errors == null))
     | map(.data.repository.pullRequest)
     | .[0] as $pr
     | $pr.headRefOid as $head
     | select(($head | type) == "string" and ($expected == "" or $head == $expected))
-    | select(all(.[]; .headRefOid == $head))
-    | map(.commits.nodes[0].commit)
-    | select(all(.[]; .oid == $head and has("statusCheckRollup")))
-    | map(.statusCheckRollup)
+    | map(.headRefOid) as $heads
+    | select(all(.[]; .headRefOid as $oid | .commits.nodes[0].commit
+                 | .oid == $oid and has("statusCheckRollup")))
+    | map(.commits.nodes[0].commit.statusCheckRollup)
+    | select(all(.[]; . == null or (.contexts.nodes | type) == "array")
+        and all(.[0:-1][]; .contexts.pageInfo.hasNextPage == true)
+        and (.[-1] == null or .[-1].contexts.pageInfo.hasNextPage == false))
+    | if all($heads[]; . == $head) then .
+      elif $expected == "" and $head != "" and $updating_from == $head
+        and ($heads | unique | length) == 2
+        and ($heads[-1] | strings | test("\\A([0-9a-f]{40}|[0-9a-f]{64})\\z"))
+        and ($heads | rindex($head)) < ($heads | index($heads[-1]))
+      then "" | halt_error(10)
+      else empty end
     | (if . == [null] then {state:null, contexts:{nodes:[]}}
-       else
-         select(all(.[]; (.contexts.nodes | type) == "array")
-           and all(.[0:-1][]; .contexts.pageInfo.hasNextPage == true)
-           and .[-1].contexts.pageInfo.hasNextPage == false)
+       else select(.[-1] != null)
          | {state:.[0].state, contexts:{nodes:[.[].contexts.nodes[]]}}
        end) as $checks
     | $pr | del(.commits) | .statusCheckRollup = $checks

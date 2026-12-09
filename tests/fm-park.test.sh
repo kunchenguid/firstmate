@@ -53,6 +53,7 @@ make_world() {
 
   cat > "$fakebin/gh" <<SH
 #!/usr/bin/env bash
+[ -z "\${FM_TEST_EXPECT_GH_HOST:-}" ] || [ "\${GH_HOST:-}" = "\$FM_TEST_EXPECT_GH_HOST" ] || exit 1
 # The base branch's required checks: gh.branch.json (unprotected by default,
 # gh.branch.fail fails the read), with no rulesets.
 case "\$*" in
@@ -340,7 +341,8 @@ test_github_gate_reads_check_reruns_and_requirements_across_pages() {
       {__typename:"StatusContext", context:"validate", state:"SUCCESS"}]
       | .pageInfo = {hasNextPage:false, endCursor:null}))' "$w/gh.1.json" > "$w/check-pages.json"
   printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"contexts":["validate"]}}}' > "$w/gh.branch.json"
-  expect_clean "$w" rerun-and-required-check-on-second-page
+  GH_HOST=github.enterprise.example FM_TEST_EXPECT_GH_HOST=github.com \
+    expect_clean "$w" rerun-and-required-check-on-second-page
   pass "GitHub park reads check reruns and required-check reports beyond the first page"
 }
 
