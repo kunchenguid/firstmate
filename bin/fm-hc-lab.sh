@@ -38,11 +38,15 @@
 # contact, which would itself disturb the state being verified). Teardown
 # stops the lab server and sweeps session processes, then requires a complete,
 # byte-identical snapshot before removing the session directory and sockets.
-# A session directory whose core.lock another process already held open at
-# provision (per lsof) belongs to a live core the lab predates, so provision
-# records it in fleet-live.txt and both snapshots skip it; teardown then
-# requires every recorded holder to still hold its lock. Lab-named
-# directories never count as live, and without lsof nothing does.
+# A real session counts as live only when /proc/locks shows an exclusive
+# flock on its core.lock held by a herdr-core (or hc) process that still has
+# that core.lock open. Provision records each such "<pid> <session-dir>" in
+# fleet-live.txt, and both snapshots then skip only that session's
+# terminals.json and its rename source terminals.tmp, which a live core
+# rewrites on its own; every other file in the folder stays compared.
+# Teardown also requires every recorded holder to still hold its lock.
+# Lab-named directories never count as live, and where the lock holder cannot
+# be proven (no /proc/locks, a foreign user's core) nothing does.
 # Failed reads or changed real-core metadata refuse verification and retain
 # the lab directory for inspection, never reducing the failure to a warning.
 set -u
@@ -169,15 +173,15 @@ else
   fm_hclab_file_meta() { stat -c '%n %i %Y %s' "$1" 2>/dev/null; }
 fi
 
-fm_hclab_fleet_state() ( # <root> [<skipped-dir>...]
+fm_hclab_fleet_state() ( # <root> [<skipped-path>...]
   set -o pipefail
-  local root=$1 files f dir prune=()
+  local root=$1 files f path prune=()
   shift
   [ -d "$root" ] || return 0
-  # Pruned, not filtered afterwards: a live core creating and deleting files
-  # mid-walk would otherwise fail the walk itself.
-  for dir in "$@"; do
-    prune+=(-path "$(printf '%s' "$dir" | sed 's/[][\\*?]/\\&/g')" -prune -o)
+  # Pruned, not filtered afterwards: a live core's transient terminals.tmp
+  # vanishing mid-walk would otherwise fail the metadata read itself.
+  for path in "$@"; do
+    prune+=(-path "$(printf '%s' "$path" | sed 's/[][\\*?]/\\&/g')" -prune -o)
   done
   files=$(find "$root" ${prune[@]+"${prune[@]}"} \( -type f -o -type s \) -print | LC_ALL=C sort) || return 1
   [ -n "$files" ] || return 0
@@ -188,26 +192,40 @@ fm_hclab_fleet_state() ( # <root> [<skipped-dir>...]
 
 fm_hclab_fleet_state_recorded() ( # <roots-file> <live-file>
   set -o pipefail
-  local live=() line
+  local skip=() line
   while IFS= read -r line; do
-    live+=("${line#* }")
+    skip+=("${line#* }/terminals.json" "${line#* }/terminals.tmp")
   done < "$2" || return 1
   cat "$1" | while IFS= read -r root; do
-    fm_hclab_fleet_state "$root" ${live[@]+"${live[@]}"} || return 1
+    fm_hclab_fleet_state "$root" ${skip[@]+"${skip[@]}"} || return 1
   done | LC_ALL=C sort
 )
 
-# fm_hclab_live_sessions: "<pid> <session-dir>" for each process holding a
-# real session's core.lock open, sorted.
+# fm_hclab_live_sessions: "<pid> <session-dir>" for each real session whose
+# core.lock is proven live, sorted. /proc/locks names the flock holder
+# without taking the lock, which a probe would steal from a starting core.
 fm_hclab_live_sessions() ( # <roots-file>
-  local root lock pid
-  command -v lsof >/dev/null 2>&1 || return 0
+  local root lock id dev ino key pid comm fd
+  [ -r /proc/locks ] || return 0
   while IFS= read -r root; do
     for lock in "$root"/*/core.lock; do
       [ -f "$lock" ] || continue
       case "${lock%/core.lock}" in "$root"/fm-hclab-*) continue ;; esac
-      for pid in $(lsof -t -- "$lock" 2>/dev/null); do
-        printf '%s %s\n' "$pid" "${lock%/core.lock}"
+      id=$(stat -c '%d %i' "$lock" 2>/dev/null) || continue
+      dev=${id% *} ino=${id#* }
+      # /proc/locks prints the device as glibc major():minor() in hex.
+      key=$(printf '%02x:%02x:%s' \
+        $(( ((dev >> 8) & 0xfff) | ((dev >> 32) & ~0xfff) )) \
+        $(( (dev & 0xff) | ((dev >> 12) & ~0xff) )) "$ino")
+      awk -v k="$key" '$2 == "FLOCK" && $4 == "WRITE" && $6 == k { print $5 }' /proc/locks |
+      while IFS= read -r pid; do
+        { read -r comm < "/proc/$pid/comm"; } 2>/dev/null || continue
+        case "$comm" in herdr-core|hc) ;; *) continue ;; esac
+        for fd in "/proc/$pid/fd/"*; do
+          [ "$(stat -L -c '%d %i' "$fd" 2>/dev/null)" = "$id" ] || continue
+          printf '%s %s\n' "$pid" "${lock%/core.lock}"
+          break
+        done
       done
     done
   done < "$1" | LC_ALL=C sort

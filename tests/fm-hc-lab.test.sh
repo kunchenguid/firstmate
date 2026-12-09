@@ -88,36 +88,73 @@ bash "$LAB" teardown fm-hclab-good
 [ ! -e "$FM_HC_LAB_DIR/fm-hclab-good" ] || fail 'successful teardown retained session'
 printf 'ok - private roots, exclusive sessions, and fail-closed tripwire\n'
 
-# A real core holds its session's core.lock open for as long as it is live.
-if ! command -v lsof >/dev/null 2>&1; then
-  printf 'skip: lsof not found; live-session tripwire cases need it\n'
+# A real core holds an exclusive flock on its session's core.lock while live.
+if [ ! -r /proc/locks ]; then
+  printf 'skip: /proc/locks not readable; live-session tripwire cases need it\n'
   exit 0
 fi
-REAL_SLEEP=$(PATH=${PATH#"$TMP_ROOT/fakebin:"} command -v sleep)
 HOLDERS=()
-trap 'kill "${HOLDERS[@]}" 2>/dev/null || true; fm_test_cleanup' EXIT
-hold_live() { # <session-dir>
-  mkdir -p "$1"
-  : > "$1/core.lock"
-  "$REAL_SLEEP" 120 3>"$1/core.lock" &
+trap 'kill ${HOLDERS[@]+"${HOLDERS[@]}"} 2>/dev/null || true; fm_test_cleanup' EXIT
+hold() { # <process-name> <lock|open> <session-dir>
+  mkdir -p "$3"
+  python3 - "$@" > "$TMP_ROOT/held" <<'PY' &
+import fcntl, os, sys, time
+name, mode, session = sys.argv[1:]
+with open("/proc/self/comm", "w") as comm:
+    comm.write(name)
+fd = os.open(os.path.join(session, "core.lock"), os.O_RDWR | os.O_CREAT)
+if mode == "lock":
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("held", flush=True)
+time.sleep(120)
+PY
   HOLDERS+=("$!")
+  until grep -q held "$TMP_ROOT/held" 2>/dev/null; do
+    kill -0 "$!" 2>/dev/null || fail "could not $2 $3/core.lock as $1"
+  done
+  rm -f "$TMP_ROOT/held"
 }
 trips() { # <session>
   refuse 'FLEET-STATE TRIPWIRE FAILED' bash "$LAB" teardown "$1"
   [ -d "$FM_HC_LAB_DIR/$1" ] || fail "tripped teardown removed evidence for $1"
 }
+rewrite_terminals() { # <session-dir>
+  printf '{"t1":{}}\n' > "$1/terminals.tmp"
+  mv "$1/terminals.tmp" "$1/terminals.json"
+}
 STATE="$XDG_STATE_HOME/herdr-core"
 mkdir -p "$STATE/stopped"
 printf '{}\n' > "$STATE/stopped/terminals.json"
-hold_live "$STATE/live"
+hold herdr-core lock "$STATE/live"
 printf '{}\n' > "$STATE/live/terminals.json"
+printf '{}\n' > "$STATE/live/core.json"
 
 bash "$LAB" provision fm-hclab-quiet
-printf '{"t1":{}}\n' > "$STATE/live/terminals.json"
-mkdir "$STATE/live/screens"
-printf 'screen\n' > "$STATE/live/screens/t1"
-bash "$LAB" teardown fm-hclab-quiet || fail "a live session's own state write tripped teardown"
+rewrite_terminals "$STATE/live"
+printf 'transient\n' > "$STATE/live/terminals.tmp"
+bash "$LAB" teardown fm-hclab-quiet || fail "a live session's own terminals.json rewrite tripped teardown"
 [ ! -e "$FM_HC_LAB_DIR/fm-hclab-quiet" ] || fail 'passing teardown retained session'
+rm "$STATE/live/terminals.tmp"
+
+bash "$LAB" provision fm-hclab-livecore
+printf '{"lab":1}\n' > "$STATE/live/core.json"
+trips fm-hclab-livecore
+
+bash "$LAB" provision fm-hclab-livenew
+printf 'x\n' > "$STATE/live/written-by-lab"
+trips fm-hclab-livenew
+
+hold herdr-core open "$STATE/openonly"
+printf '{}\n' > "$STATE/openonly/terminals.json"
+bash "$LAB" provision fm-hclab-openonly
+rewrite_terminals "$STATE/openonly"
+trips fm-hclab-openonly
+
+hold python3 lock "$STATE/foreign"
+printf '{}\n' > "$STATE/foreign/terminals.json"
+bash "$LAB" provision fm-hclab-foreign
+rewrite_terminals "$STATE/foreign"
+trips fm-hclab-foreign
 
 bash "$LAB" provision fm-hclab-newdir
 mkdir "$STATE/written-by-lab"
@@ -128,7 +165,7 @@ bash "$LAB" provision fm-hclab-stopped
 printf 'x\n' >> "$STATE/stopped/terminals.json"
 trips fm-hclab-stopped
 
-hold_live "$STATE/fm-hclab-leaked"
+hold herdr-core lock "$STATE/fm-hclab-leaked"
 bash "$LAB" provision fm-hclab-labnamed
 printf 'x\n' > "$STATE/fm-hclab-leaked/terminals.json"
 trips fm-hclab-labnamed
@@ -136,6 +173,6 @@ trips fm-hclab-labnamed
 bash "$LAB" provision fm-hclab-restarted
 kill "${HOLDERS[0]}"
 wait "${HOLDERS[0]}" 2>/dev/null || true
-hold_live "$STATE/live"
+hold herdr-core lock "$STATE/live"
 trips fm-hclab-restarted
-printf 'ok - live sessions keep their own state; lab-reachable writes still trip\n'
+printf 'ok - live sessions keep their own terminals.json; every other write still trips\n'
