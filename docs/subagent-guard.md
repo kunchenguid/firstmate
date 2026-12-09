@@ -159,13 +159,13 @@ A tool removed from the schema stays removed, so a genuinely intended use of a l
 
 ## Peer first mates
 
-A captain who runs one firstmate per machine needs those first mates to talk to each other, and the guard otherwise denies `SendMessage` (stem `sendmessage`) and `ListAgents` (stem `agent`) in every primary home.
+A captain who runs one firstmate per machine needs those first mates to talk to each other, and the guard otherwise denies `SendMessage` (stem `sendmessage`) in every primary home.
 A plain message to another machine's first mate creates no work in this fleet, so it is not the untracked delegation this guard exists to stop.
 The home's private `config/peer-firstmates` lists those peers; [`configuration.md`](configuration.md#peer-first-mates-configpeer-firstmates) owns its schema.
 
 - `SendMessage` is allowed only when its `tool_input.to` exactly equals a listed address: no prefix, wildcard, case folding, trimming, or label match.
 - Peers are listed by their fixed cross-session address, never by a self-chosen session name, because any session can choose a name and a name match would let an unlisted session in.
-- `ListAgents` is allowed while the file lists at least one peer, because it only observes reachable sessions and lets the primary confirm a listed peer before messaging it; it creates nothing and cannot widen what `SendMessage` may reach.
+- `ListAgents` stays denied with a peer listed; the peer's address comes from the `from=` attribute of a message it sent, so no session listing is needed.
 - A missing, symlinked, unreadable, empty, or comment-only file, or one with any malformed line, allows nothing, which is the behavior without the file.
 - Every other delegation-shaped tool stays denied with a peer listed, including messages to unlisted sessions, agent starts, schedules, worktrees, and remote handoff.
 - The exception is evaluated only on the tracked Claude hook path (`--claude` with stdin `.tool_name`), because Claude is the harness with cross-session `SendMessage`; `--tool`, the Grok and Antigravity shapes, and every other harness are unchanged.
