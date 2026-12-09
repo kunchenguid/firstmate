@@ -49,7 +49,8 @@
 # recorded session's terminals.json whose new content names nothing of the
 # lab's: not its session directory, its socket path, or a scope (the id unique
 # to one terminal; its tN address repeats in every session) or holder id from
-# the lab's own terminals.json. Teardown reads those ids into lab-ids.txt
+# the lab's own terminals.json, matched in the jq-decoded strings and keys
+# (content jq cannot parse trips). Teardown reads those ids into lab-ids.txt
 # before it stops the lab core, whose exit drains that file. A lab terminal
 # removed with `hc rm` before teardown has already left it, so its scope is
 # not checked.
@@ -274,9 +275,11 @@ fm_hclab_core_rewrites() ( # <session> <before> <after> <live-file>
   [ -n "$paths" ] || return 1
   while IFS= read -r path; do
     cut -d' ' -f2- "$live_file" | grep -qxF -- "${path%/terminals.json}" || return 1
-    # 1 is "no lab mark"; 2, a missing or unreadable file, trips like a match.
-    grep -qF "${marks[@]}" -- "$path"
-    [ $? -eq 1 ] || return 1
+    # Decoded, so a JSON escape cannot hide a mark. 1 is "no lab mark"; a
+    # missing, empty or invalid file fails jq and trips like a match.
+    jq -rn '(input, inputs) | (.. | strings), (paths | .[] | strings)' -- "$path" |
+      grep -qaF "${marks[@]}"
+    [ "${PIPESTATUS[*]}" = "0 1" ] || return 1
   done <<< "$paths"
 )
 

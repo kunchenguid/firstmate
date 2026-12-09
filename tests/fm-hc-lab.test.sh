@@ -184,6 +184,17 @@ for mark in dir socket scope; do
 done
 # A retried teardown still knows the scope the first one read before the drain.
 trips fm-hclab-wscope
+# JSON escapes decode to a lab mark, as a value or as a key; unparsable content trips.
+bash "$LAB" provision fm-hclab-escscope
+lab_terminal fm-hclab-escscope 9-labscope
+printf '{"t1":{"scope":"9-lab\\u0073cope"}}\n' > "$STATE/live/terminals.json"
+trips fm-hclab-escscope
+bash "$LAB" provision fm-hclab-escdir
+printf '{"%s":{}}\n' "${FM_HC_LAB_DIR//\//\\/}\\/fm-hclab-escdir" > "$STATE/live/terminals.json"
+trips fm-hclab-escdir
+bash "$LAB" provision fm-hclab-invalid
+printf '{"t1":\n' > "$STATE/live/terminals.json"
+trips fm-hclab-invalid
 bash "$LAB" provision fm-hclab-wdelete
 rm "$STATE/live/terminals.json"
 trips fm-hclab-wdelete
