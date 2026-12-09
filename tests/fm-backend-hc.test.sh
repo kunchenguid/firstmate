@@ -125,7 +125,7 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   local out tag
   setup_case create
   printf '{"address":"t9"}\n' > "$D/run.json"
-  out=$(hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+  out=$(hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj')
   assert_equals "$out" t9 "create_task prints the new address"
   tag=$(hometag_of)
   out=$(grep $'\x1frun\x1f' "$D/log")
@@ -136,7 +136,7 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   done
   printf '{"terminals":[{"address":"t9"}]}\n' > "$D/ls.json"
   : > "$D/log"
-  expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj'
+  expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj'
   assert_not_contains "$(cat "$D/log")" $'\x1frun\x1f' "a live duplicate must not start a second terminal"
   pass "hc: create_task starts an independent labeled terminal and refuses a duplicate"
 }
@@ -144,7 +144,7 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
 test_create_task_keeps_terminal_only_when_requested() {
   setup_case keep
   printf '{"address":"t9"}\n' > "$D/run.json"
-  CASE_HC_KEEP_TASKS=1 hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /worktree' \
+  CASE_HC_KEEP_TASKS=1 hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /worktree /proj' \
     >/dev/null || fail "opted-in create_task must succeed"
   assert_contains "$(grep $'\x1frun\x1f' "$D/log")" $'\x1f--keep\x1f' "an opted-in terminal must pass --keep to hc run"
   pass "hc: create_task passes --keep on opt-in"
@@ -172,9 +172,6 @@ test_create_task_space_follows_hc_spaces() {
   hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt/2 /x/projects/My-Proj' >/dev/null || fail "a second project-space create_task must succeed"
   out=$(grep $'\x1frun\x1f' "$D/log")
   assert_contains "$out" "herdr.space=fm-$tag-My-Proj-e0b656d0"$'\x1f' "names that sanitize alike must get different spaces"
-  : > "$D/log"
-  hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /x/projects/demo' >/dev/null || fail "cwd fallback must succeed"
-  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" "herdr.space=$demo"$'\x1f' "without a project argument the cwd names the space"
   : > "$D/log"
   printf 'home\n' > "$HOMEDIR/config/hc-spaces"
   hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt /x/projects/demo' >/dev/null || fail "home mode must succeed"
@@ -253,7 +250,7 @@ test_create_task_shell_follows_the_host_platform() {
       MINGW*|MSYS*|CYGWIN*) want=$(expected_run_line "$tag" 'C:\Git\usr\bin\bash.exe' -l) ;;
       *) want=$(expected_run_line "$tag") ;;
     esac
-    out=$(FAKE_UNAME=$os CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+    out=$(FAKE_UNAME=$os CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj')
     assert_equals t9 "$out" "create_task on $os prints the new address"
     assert_equals "$want" "$(grep $'\x1frun\x1f' "$D/log")" "hc run arguments on $os"
     case "$os" in
@@ -263,7 +260,7 @@ test_create_task_shell_follows_the_host_platform() {
     esac
   done
   : > "$D/log"
-  out=$(FAKE_UNAME_FAIL=1 CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+  out=$(FAKE_UNAME_FAIL=1 CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj')
   assert_equals t9 "$out" "create_task without a readable platform prints the new address"
   assert_equals "$(expected_run_line "$tag")" "$(grep $'\x1frun\x1f' "$D/log")" \
     "an unreadable platform keeps hc's default shell"
@@ -281,7 +278,7 @@ test_create_task_refuses_an_unresolved_git_bash() {
     : > "$D/log"
     rc=0
     err=$(FAKE_UNAME=MINGW64_NT-10.0 FAKE_CYGPATH=$mode CASE_PATH_PREFIX=$pb \
-      hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj' 2>&1 >/dev/null) || rc=$?
+      hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj' 2>&1 >/dev/null) || rc=$?
     [ "$rc" -ne 0 ] || fail "an unresolved Git Bash ($mode) must refuse"
     assert_contains "$err" "Git Bash" "the refusal ($mode) names Git Bash"
     assert_equals "" "$(cat "$D/log")" "an unresolved Git Bash ($mode) must not reach hc"

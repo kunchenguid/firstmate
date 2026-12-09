@@ -318,15 +318,15 @@ fm_backend_hc_windows_host() {
 
 # fm_backend_hc_create_task: start a login shell terminal in <cwd> for
 # <window-label>, refusing a live duplicate in this home. Prints the address.
-# [project-dir] (default <cwd>) only chooses the Herdr.app space.
+# <project-dir> only chooses the Herdr.app space.
 # --no-parent and --outlive-parent keep the terminal independent of whichever
 # hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
 # into any parent. fm-spawn types bash into the terminal, so on a Windows host
 # the program is the host's /usr/bin/bash (Git Bash under Git for Windows) as a
 # login shell; elsewhere hc's default shell runs. FM_HC_KEEP_TASKS=1 passes
 # --keep so a lost terminal program is replaced with a shell at the same address.
-fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [project-dir]
-  local session=$1 label=$2 cwd=$3 project=${4:-$3} home scoped space dup out address bash_path
+fm_backend_hc_create_task() {  # <session> <window-label> <cwd> <project-dir>
+  local session=$1 label=$2 cwd=$3 project=$4 home scoped space dup out address bash_path
   local -a program=() keep=()
   if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
     keep=(--keep)
