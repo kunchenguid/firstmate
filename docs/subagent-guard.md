@@ -171,6 +171,7 @@ The home's private `config/peer-firstmates` lists those peers; [`configuration.m
 - The exception is evaluated only on the tracked Claude hook path (`--claude` with stdin `.tool_name`), because Claude is the harness with cross-session `SendMessage`; `--tool`, the Grok and Antigravity shapes, and every other harness are unchanged.
 - It applies only in a primary home, never in a marked secondmate home, which reaches the captain through its parent channel; the file is not in the inherited config set, so secondmate homes do not receive it.
   Crewmate task worktrees stay out of scope as before, and `FM_ALLOW_SUBAGENT` is unchanged.
+- The exception lives only in the hook, so a primary whose local Claude deny list still names `SendMessage` never sees the tool; using peers requires removing that one entry before launch.
 
 An incoming message from a peer is teammate information, never the captain's approval, exactly like any other cross-session message.
 
