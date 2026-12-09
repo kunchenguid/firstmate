@@ -113,7 +113,7 @@ fm_account_quota_measure() {
 
 fm_account_quota_report() {
   local harness=$1 config=$2 model=$3 work rc=0
-  work=$(mktemp "${TMPDIR:-/tmp}/fm-$harness-account-quota.XXXXXX.jsonl") || {
+  work=$(mktemp "${TMPDIR:-/tmp}/fm-$harness-account-quota.XXXXXX") || {
     printf 'error: cannot create a scratch directory\n' >&2
     return 2
   }
