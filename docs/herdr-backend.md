@@ -772,6 +772,7 @@ It hands the visible pane's ANSI viewport plus Herdr's capability facts to the f
 - opencode's left bar.
 - The Pi separator region this adapter pioneered, admitted only when native `agent get` identity is exactly Pi and state is idle or done.
 - Cortex Code's titled rounded top rule, admitted only when native `agent get` identity is exactly `cortex`, which the adapter reads lazily and only when the classifier answers `need-identity` for a titled rounded box holding an agent prompt glyph; the same box on any other pane stays ambiguous, and Cortex is [verified](verification/cortex.md) on Herdr for crewmates and scouts only.
+- The Abacus AI CLI's status line as the composer's top rule, admitted only when the caller names the pane's harness as abacusai; any other pane with that shape stays ambiguous, and abacusai is [verified](verification/abacusai.md) on Herdr for crewmates and scouts only.
 
 ### Pi composer states
 
