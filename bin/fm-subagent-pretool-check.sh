@@ -44,6 +44,9 @@
 #   INERT - not a genuine primary home (a crewmate/scout task worktree or a
 #           non-firstmate repo): exit 0 with no output, exactly like ALLOW.
 #   ESCAPE - FM_ALLOW_SUBAGENT=1 in the environment allows deliberately.
+#   PEER - in a primary (non-secondmate) home, the --claude stdin path allows
+#          SendMessage whose tool_input.to exactly equals an address listed in
+#          config/peer-firstmates, and ListAgents while one is listed.
 #   FAIL OPEN - malformed or empty stdin, or missing jq for stdin transport.
 #
 # Claude requires stdout to remain empty on deny.
@@ -104,6 +107,10 @@ delegation tools is legitimate.
 Exits 0 to allow and 2 to deny, naming the real crewmate dispatch path instead.
 With --agy, exits 0 on deny and emits a JSON decision object on stdout.
 Set FM_ALLOW_SUBAGENT=1 in the session environment to allow deliberately.
+In a primary (non-secondmate) home, --claude stdin calls to SendMessage whose
+tool_input.to exactly equals an address in config/peer-firstmates are allowed,
+and so is ListAgents while that file lists a peer; a missing, empty, or
+malformed file allows nothing.
 Malformed transport fails open.
 EOF
 }
@@ -237,6 +244,57 @@ STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 # shellcheck source=bin/fm-primary-scope-lib.sh
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+
+# Peer first-mate exception (docs/subagent-guard.md "Peer first mates"). A
+# plain message to another machine's first mate creates no work in this fleet,
+# so the primary may send one to an address the captain listed in
+# config/peer-firstmates. Load peer addresses into PEERS; return 1 - allowing
+# nothing - when the file is missing, a symlink, unreadable, empty, or has any
+# malformed line. A line is `<address> [label]`; the address must look like a
+# cross-session address (`<scheme>:<id>`, printable ASCII, no spaces), so a
+# self-chosen display name can never be listed by accident.
+PEERS=()
+load_peer_firstmates() {  # <file>
+  local file=$1 line addr LC_ALL=C
+  local addr_re='^[A-Za-z][A-Za-z0-9_-]*:[!-~]+$' skip_re='^[[:space:]]*(#.*)?$'
+  [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    [[ $line =~ $skip_re ]] && continue
+    addr=${line%%[[:space:]]*}
+    [[ $addr =~ $addr_re ]] || { PEERS=(); return 1; }
+    PEERS+=("$addr")
+  done < "$file"
+  [ "${#PEERS[@]}" -gt 0 ]
+}
+
+# Return 0 when this Claude-shaped call is a peer message the list allows:
+# SendMessage whose tool_input.to exactly equals a listed address, or
+# ListAgents once at least one peer is listed. Exact string equality only: no
+# prefix, wildcard, case folding, or label match. Only the tracked Claude hook
+# (--claude, stdin .tool_name) reaches this, and never in a secondmate home.
+peer_message_allowed() {
+  local to peer
+  case "$TOOL" in
+    ListAgents|SendMessage) ;;
+    *) return 1 ;;
+  esac
+  load_peer_firstmates "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/peer-firstmates" || return 1
+  if [ "$TOOL" = ListAgents ]; then
+    jq -e '.tool_name == "ListAgents"' >/dev/null 2>&1 <<<"$PAYLOAD"
+    return
+  fi
+  to=$(jq -r 'select(.tool_name == "SendMessage") | .tool_input.to | select(type == "string" and test("\\A[!-~]+\\z"))' 2>/dev/null <<<"$PAYLOAD") || return 1
+  [ -n "$to" ] || return 1
+  for peer in "${PEERS[@]}"; do
+    [ "$to" != "$peer" ] || return 0
+  done
+  return 1
+}
+
+if [ "$TOOL_SET" -eq 0 ] && [ "$CLAUDE_MODE" -eq 1 ] && [ "$AGY_MODE" -eq 0 ] && ! fm_root_is_secondmate_home "$FM_ROOT"; then
+  peer_message_allowed && exit 0
+fi
 
 # Name the dedicated scout entry point only when this home carries it; degrade
 # to the two-step brief-then-spawn path when it does not, rather than naming a

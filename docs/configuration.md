@@ -526,6 +526,14 @@ The file's presence turns the gate on; its content is not interpreted.
 While the gate is on, the AGENTS.md section 7 line applies and the script checks a triage report before a row from it becomes a captain ask.
 The script's own header and `--help` own its CLI, exit codes, and the checked table format.
 
+## Peer first mates (config/peer-firstmates)
+
+The optional local, gitignored `config/peer-firstmates` lists other machines' first mates that this primary may message despite the delegation guard; [`subagent-guard.md`](subagent-guard.md#peer-first-mates) owns what it allows and why.
+Each non-blank line that does not start with `#` is `<address> [label]`: the exact cross-session address as it appears in a received message's `from=` attribute, such as `bridge:session_<id>`, then optional free text after whitespace.
+An address is `<scheme>:<id>` in printable ASCII with no spaces; the label is a note for people and is never matched.
+A missing, symlinked, unreadable, or empty file, or any malformed line, allows nothing.
+`FM_CONFIG_OVERRIDE` overrides where the file is read, and the file is home-local and not inherited by secondmate homes.
+
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 
 The tracked `.tasks.toml` pins the default `tasks-axi` markdown backend to `data/backlog.md`, with `done_keep = 10`; it names no archive, so tasks-axi keeps `done-archive.md` beside whichever backlog it is writing, which is `data/done-archive.md` in the single-home layout and the active home's own `data/` everywhere else.

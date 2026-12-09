@@ -404,6 +404,124 @@ test_generated_names_match_reference_model() {
   pass "$count generated tool names classify identically to the reference model on both transports"
 }
 
+# ---------------------------------------------------------------------------
+# Peer first-mate exception (config/peer-firstmates).
+# ---------------------------------------------------------------------------
+
+PEER_ADDR='bridge:session_01PEERabc'
+PEER_FILE="$PRIMARY/config/peer-firstmates"
+
+claude_stdin_rc() {  # <root> <payload> [env...]
+  local root=$1 payload=$2 rc=0
+  shift 2
+  : > "$OUT"; : > "$ERR"
+  printf '%s' "$payload" \
+    | env FM_ROOT_OVERRIDE="$root" FM_HOME="$root" FM_STATE_OVERRIDE="$root/state" "$@" \
+      "$CHECK" --claude > "$OUT" 2> "$ERR" || rc=$?
+  printf '%s' "$rc"
+}
+
+send_payload() {  # <to>
+  jq -cn --arg to "$1" '{tool_name:"SendMessage",tool_input:{to:$to,message:"hello"}}'
+}
+
+write_peer_file() {  # <content>
+  mkdir -p "$PRIMARY/config"
+  printf '%s' "$1" > "$PEER_FILE"
+}
+
+test_peer_listed_address_allowed() {
+  write_peer_file "# peers
+$PEER_ADDR laptop first mate
+"
+  [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")")" = 0 ] \
+    || fail "SendMessage to a listed peer address must allow: $(cat "$ERR")"
+  [ ! -s "$OUT" ] && [ ! -s "$ERR" ] || fail "peer allow wrote output"
+  [ "$(claude_stdin_rc "$PRIMARY" '{"tool_name":"ListAgents","tool_input":{}}')" = 0 ] \
+    || fail "ListAgents must allow while a peer is listed"
+  write_peer_file "$PEER_ADDR"$'\r\n'"bridge:session_02other"
+  [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "bridge:session_02other")")" = 0 ] \
+    || fail "a CRLF file with an unterminated last line must still list both peers"
+  pass "SendMessage to a listed peer address and ListAgents with a peer listed are allowed"
+}
+
+test_peer_unlisted_and_inexact_targets_denied() {
+  local to
+  write_peer_file "$PEER_ADDR laptop
+"
+  for to in 'bridge:session_01PEERabcd' 'bridge:session_01PEER' 'BRIDGE:session_01PEERabc' \
+            'bridge:session_01peerabc' 'bridge:session_*' 'laptop' 'first' "$PEER_ADDR " \
+            " $PEER_ADDR" "$PEER_ADDR"$'\n' 'team-lead' ''; do
+    [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$to")")" = 2 ] \
+      || fail "SendMessage to '$to' is not an exact listed address and must deny"
+  done
+  [ "$(claude_stdin_rc "$PRIMARY" '{"tool_name":"SendMessage","tool_input":{"to":["bridge:session_01PEERabc"]}}')" = 2 ] \
+    || fail "a non-string to must deny"
+  [ "$(claude_stdin_rc "$PRIMARY" '{"tool_name":"SendMessage","tool_input":{"message":"hi"}}')" = 2 ] \
+    || fail "SendMessage without to must deny"
+  pass "unlisted, inexact, and label-only SendMessage targets stay denied"
+}
+
+test_peer_file_missing_empty_or_malformed_denies() {
+  local content
+  rm -f "$PEER_FILE"
+  [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")")" = 2 ] || fail "missing peer file must deny"
+  [ "$(claude_stdin_rc "$PRIMARY" '{"tool_name":"ListAgents"}')" = 2 ] || fail "ListAgents must deny with no peer file"
+  for content in '' $'\n\n' $'# only a comment\n' "laptop
+" "$PEER_ADDR laptop
+not-an-address
+" " $PEER_ADDR
+" "*:session
+"; do
+    write_peer_file "$content"
+    [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")")" = 2 ] \
+      || fail "peer file '$content' must allow nothing"
+    [ "$(claude_stdin_rc "$PRIMARY" '{"tool_name":"ListAgents"}')" = 2 ] \
+      || fail "ListAgents must deny with peer file '$content'"
+  done
+  rm -f "$PEER_FILE"
+  ln -s "$TMP_ROOT/peer-target" "$PEER_FILE" 2>/dev/null && {
+    printf '%s\n' "$PEER_ADDR" > "$TMP_ROOT/peer-target"
+    if [ -L "$PEER_FILE" ]; then
+      [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")")" = 2 ] || fail "a symlinked peer file must allow nothing"
+    fi
+    rm -f "$PEER_FILE"
+  }
+  pass "a missing, empty, comment-only, malformed, or symlinked peer file allows nothing"
+}
+
+test_peer_listed_does_not_release_other_tools_or_scopes() {
+  local tool rc second="$TMP_ROOT/second"
+  write_peer_file "$PEER_ADDR laptop
+"
+  for tool in Agent Task Workflow RemoteTrigger Monitor ScheduleWakeup EnterWorktree CronCreate Send_Message sendmessage; do
+    [ "$(claude_stdin_rc "$PRIMARY" "$(jq -cn --arg t "$tool" --arg to "$PEER_ADDR" '{tool_name:$t,tool_input:{to:$to}}')")" = 2 ] \
+      || fail "$tool must stay denied with a peer listed"
+  done
+  # Only the tracked Claude stdin path carries the exception.
+  rc=0
+  run_tool SendMessage || rc=$?
+  [ "$rc" -eq 2 ] || fail "--tool SendMessage has no target and must stay denied"
+  rc=0
+  : > "$OUT"; : > "$ERR"
+  send_payload "$PEER_ADDR" | env FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" \
+    "$CHECK" > "$OUT" 2> "$ERR" || rc=$?
+  [ "$rc" -eq 2 ] || fail "the non-Claude default stdin mode must stay denied, got $rc"
+  rc=0
+  printf '%s' "{\"toolName\":\"SendMessage\",\"toolInput\":{\"to\":\"$PEER_ADDR\"}}" \
+    | env FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" \
+      "$CHECK" --claude > "$OUT" 2> "$ERR" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a Grok-shaped SendMessage must stay denied, got $rc"
+  # A secondmate home never honors a peer list, even one in its own config.
+  [ -d "$second" ] || fail "secondmate fixture missing"
+  mkdir -p "$second/config"
+  printf '%s laptop\n' "$PEER_ADDR" > "$second/config/peer-firstmates"
+  [ "$(claude_stdin_rc "$second" "$(send_payload "$PEER_ADDR")")" = 2 ] \
+    || fail "a secondmate home must not honor a peer list"
+  rm -f "$PEER_FILE"
+  pass "a listed peer releases only SendMessage and ListAgents on the Claude path of a primary home"
+}
+
 test_guard_denies_every_currently_known_delegation_tool
 test_guard_denies_hypothetical_future_tools
 test_guard_allows_ordinary_and_observe_only_tools
@@ -414,6 +532,10 @@ test_deny_message_defers_to_intake_classification
 test_escape_hatch_allows_deliberate_use
 test_task_worktree_and_non_firstmate_repo_are_inert
 test_secondmate_home_is_in_scope
+test_peer_listed_address_allowed
+test_peer_unlisted_and_inexact_targets_denied
+test_peer_file_missing_empty_or_malformed_denies
+test_peer_listed_does_not_release_other_tools_or_scopes
 test_stdin_transports_and_output_shapes
 test_malformed_transport_fails_open
 test_missing_jq_stdin_transport_fails_open
