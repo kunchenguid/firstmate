@@ -98,7 +98,7 @@ The terminal carries these labels:
 | --- | --- | --- |
 | `firstmate.task` | `fm-<id>` | Task identity checked before input or close. |
 | `firstmate.home` | `<hometag>` from `bin/fm-backend-hometag-lib.sh` | Keeps two homes with the same task id apart. |
-| `herdr.space` | `FM_HC_SPACE`, default `fm-<hometag>` | Groups a home's tasks in one Herdr.app space. |
+| `herdr.space` | `FM_HC_SPACE`, else from [`config/hc-spaces`](#herdrapp-spaces) | Groups tasks into Herdr.app spaces. |
 | `herdr.tab` | `<hometag>-fm-<id>` | One Herdr.app tab per task. |
 
 ```text
@@ -116,6 +116,24 @@ hc_terminal=<address>
 Every adapter call sets exactly the recorded `HC_SESSION` and drops any inherited `HC_SOCKET`, which hc would otherwise prefer, so a task keeps reaching its own core even when the caller's environment names another one.
 `FM_HC_SOCKET` is the deliberate socket pin tests and labs use instead of an inherited `HC_SOCKET`.
 An input, capture, or close that carries the task label refuses a terminal whose `firstmate.task` or `firstmate.home` label does not match, and a close without a label still refuses a terminal that lacks this home's labels.
+
+### Herdr.app spaces
+
+The local gitignored `config/hc-spaces` file chooses how task terminals group into Herdr.app spaces.
+It is inherited into secondmate homes.
+
+| File content | Space id |
+| --- | --- |
+| Absent, empty, or `home` | `fm-<hometag>`: one space for every task of the home. |
+| `project` | `fm-<hometag>-<project>`: one space per project, whose id ends with the project directory's name, with characters outside `A-Za-z0-9._-` replaced by `-`. |
+
+`#` comments, blank lines, and surrounding whitespace are ignored.
+Any other value, or more than one value line, refuses the spawn before a terminal starts.
+The home tag stays in a per-project id, so two homes on one core never share a space even when both run workers for the same project.
+`FM_HC_SPACE` in the spawn environment pins one space id for every task and wins over the file.
+The setting applies to new spawns only; a running task stays in the space it started in.
+It is presentation only: no Firstmate operation reads `herdr.space` back.
+Firstmate never names a space, and the app calls an unnamed space after its first terminal's current repository, so a per-project space shows its project's name while a shared space shows whichever task's repository is first.
 
 ## Operations
 
@@ -147,7 +165,7 @@ An input, capture, or close that carries the task label refuses a terminal whose
 - On a native-Windows host, only Git for Windows is measured starting the worker shell in the project directory.
   A standalone MSYS2 or Cygwin bash is unmeasured: their stock login profile changes to the home directory unless `CHERE_INVOKING` is set, and Firstmate does not set it.
 - A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them; whether a real harness then reports native status under Firstmate's launch is not verified.
-- Naming a Herdr.app space needs the app window and is not done.
+- Naming a Herdr.app space needs the running app and is not done; see [Herdr.app spaces](#herdrapp-spaces) for the name the app chooses.
   The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
 - hc has no event stream this adapter consumes; supervision polls like tmux.
 

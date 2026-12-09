@@ -75,7 +75,7 @@ Other transient consumers retain their existing shell-relative behavior.
 | zellij | `FM_HOME` determines the readable home prefix in visible tab titles, but does not split containers; use `FM_ZELLIJ_SESSION` for a separate session; the full home label also includes a short hash of the resolved `FM_ROOT` path. |
 | cmux | `FM_HOME` determines the default config path and readable home prefix in workspace titles; `FM_CONFIG_OVERRIDE` overrides where `config/cmux-socket-password` is read; the full home label also includes a short hash of the resolved `FM_ROOT` path; there is no per-home container split. |
 | tern | `FM_HOME` determines the readable home prefix used with the shared home-tag session label (via `bin/fm-backend-hometag-lib.sh`); the full home label also includes a short hash of the resolved `FM_ROOT` path. |
-| hc | `FM_HOME` determines the home tag in each task terminal's `firstmate.home` label and the default Herdr.app space (via `bin/fm-backend-hometag-lib.sh`); `HC_SESSION` selects the core. |
+| hc | `FM_HOME` determines the home tag in each task terminal's `firstmate.home` label and Herdr.app space id (via `bin/fm-backend-hometag-lib.sh`); local `config/hc-spaces` chooses one space per home or per project ([Herdr.app spaces](hc-backend.md#herdrapp-spaces)); `HC_SESSION` selects the core. |
 
 `fm-spawn.sh` explicitly exports `FM_HOME` in the worker pane and launch environment on launch and relaunch, so a worker never depends on or inherits another home's value from a shared tmux session or pane-owning daemon.
 Ship and scout workers receive the spawning process's resolved active home, including when `FM_HOME` is supplied only for that invocation; secondmates receive their own operational home.
@@ -753,6 +753,12 @@ tern uses one home-tagged session named `fm-<hometag>` (or `FM_TERN_SESSION` in 
 The caller-facing endpoint is `<session-id>:<block-id>`; tab titles are `fm-<hometag>-<id>`; ids are 64-bit integers and must keep full precision.
 Test cleanup must use the guarded path in [`docs/tern-backend.md`](tern-backend.md#current-operation-and-safety) and only sessions named `fm-test-*`.
 `config/backend` is inherited into secondmate homes under the primary-authoritative contract owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md).
+
+### hc spaces
+
+The local `config/hc-spaces` file chooses how an hc home's task terminals group into Herdr.app spaces: `home` (the default when absent) keeps one space per home, and `project` gives one space per home and project.
+It is presentation only, applies to new spawns, and is inherited into secondmate homes under the primary-authoritative contract owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md).
+[Herdr.app spaces](hc-backend.md#herdrapp-spaces) owns its accepted values, space ids, the `FM_HC_SPACE` override, and limits.
 
 ## Away-mode supervisor backend (FM_SUPERVISOR_BACKEND / FM_SUPERVISOR_TARGET)
 

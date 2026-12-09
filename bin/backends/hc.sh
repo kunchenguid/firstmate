@@ -29,9 +29,11 @@
 #
 # Visibility in Herdr.app: the app shows a terminal that carries
 # herdr.space=<id> and herdr.tab=<id> labels, and an unknown id becomes a new
-# space or tab. create_task sets herdr.space=FM_HC_SPACE (default
-# fm-<hometag>) and herdr.tab=<scoped label>, so a home's tasks group in one
-# space with one tab each. Naming the space needs the app window and is not done.
+# space or tab. create_task sets herdr.space from fm_backend_hc_space and
+# herdr.tab=<scoped label>, so tasks group in one space per home (default) or
+# per home and project (config/hc-spaces `project`), with one tab each.
+# Firstmate never names a space: an unnamed space is called after its first
+# terminal's live repo, which a per-project space makes the project's name.
 #
 # Measured limits on hc 0.1.13 and 0.1.14 (docs/hc-backend.md "Limits"):
 #   - `hc send` always presses Enter after pasting. There is no paste without
@@ -188,6 +190,36 @@ fm_backend_hc_parse_target() {  # <target>
   FM_BACKEND_HC_ADDRESS=${target#*:}
 }
 
+# fm_backend_hc_space: the herdr.space id for a new task of <project-dir>.
+# FM_HC_SPACE pins one id for every task. Otherwise config/hc-spaces picks:
+# absent, empty, or `home` gives fm-<hometag>; `project` gives
+# fm-<hometag>-<project>, the project directory's name with every character
+# outside [A-Za-z0-9._-] replaced by `-`. `#` comments, blank lines, and
+# surrounding whitespace are ignored. Any other value, including more than one
+# value line, is refused, so a typo never silently regroups the window.
+fm_backend_hc_space() {  # [project-dir]
+  local project=${1:-} file mode name
+  if [ -n "${FM_HC_SPACE:-}" ]; then
+    printf '%s' "$FM_HC_SPACE"
+    return 0
+  fi
+  file="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/hc-spaces"
+  mode=home
+  if [ -f "$file" ]; then
+    mode=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file" 2>/dev/null | awk 'NF')
+    [ -n "$mode" ] || mode=home
+  fi
+  case "$mode" in
+    home) printf 'fm-%s' "$(fm_backend_hometag)" ;;
+    project)
+      name=$(basename -- "${project%/}" 2>/dev/null | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-' | tr -d '\n')
+      case "$name" in ''|.|..|-) echo "error: config/hc-spaces is 'project' but no project directory was given" >&2; return 1 ;; esac
+      printf 'fm-%s-%s' "$(fm_backend_hometag)" "$name"
+      ;;
+    *) echo "error: config/hc-spaces holds '$mode'; expected 'home' or 'project'" >&2; return 1 ;;
+  esac
+}
+
 fm_backend_hc_scoped_label() {  # <window-label>
   printf '%s-%s' "$(fm_backend_hometag)" "$1"
 }
@@ -284,14 +316,15 @@ fm_backend_hc_windows_host() {
 
 # fm_backend_hc_create_task: start a login shell terminal in <cwd> for
 # <window-label>, refusing a live duplicate in this home. Prints the address.
+# [project-dir] (default <cwd>) only chooses the Herdr.app space.
 # --no-parent and --outlive-parent keep the terminal independent of whichever
 # hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
 # into any parent. fm-spawn types bash into the terminal, so on a Windows host
 # the program is the host's /usr/bin/bash (Git Bash under Git for Windows) as a
 # login shell; elsewhere hc's default shell runs. FM_HC_KEEP_TASKS=1 passes
 # --keep so a lost terminal program is replaced with a shell at the same address.
-fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
-  local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path
+fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [project-dir]
+  local session=$1 label=$2 cwd=$3 project=${4:-$3} home scoped space dup out address bash_path
   local -a program=() keep=()
   if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
     keep=(--keep)
@@ -306,6 +339,7 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
   fi
   home=$(fm_backend_hometag)
   scoped=$(fm_backend_hc_scoped_label "$label")
+  space=$(fm_backend_hc_space "$project") || return 1
   dup=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.task=$label" --label "firstmate.home=$home" 2>/dev/null) \
     || { echo "error: 'hc ls' failed for session '$session'; cannot create $label" >&2; return 1; }
   if [ -n "$(printf '%s' "$dup" | jq -r '.terminals[]?.address' 2>/dev/null)" ]; then
@@ -316,7 +350,7 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
     ${keep[@]+"${keep[@]}"} \
     --cwd "$cwd" \
     --label "firstmate.task=$label" --label "firstmate.home=$home" \
-    --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" \
+    --label "herdr.space=$space" --label "herdr.tab=$scoped" \
     ${program[@]+"${program[@]}"} 2>&1) \
     || { echo "error: hc run failed for $label: $out" >&2; return 1; }
   address=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
