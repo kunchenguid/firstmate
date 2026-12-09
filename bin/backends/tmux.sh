@@ -399,10 +399,10 @@ fm_backend_tmux_foreground_argv0s() {  # <target>
       done
 }
 
-# True when foreground pid $1 is agy started as `antigravity` or its sandbox
-# `exe`. Those names need argv[0] evidence (bin/fm-agy-process-lib.sh), and an
-# install path with a space splits in flattened ps output, so the structured
-# argv[0] is read from procfs.
+# True when foreground pid $1 is agy, including its sandbox `exe`. That name
+# needs argv[0] evidence (bin/fm-agy-process-lib.sh), and an install path with
+# a space splits in flattened ps output, so the structured argv[0] is read
+# from procfs.
 fm_backend_tmux_pid_is_agy() {  # <pid>
   local pid=$1 proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc} comm argv0=
   [ -r "$proc_root/$pid/cmdline" ] || return 1
