@@ -1040,7 +1040,7 @@ for _ in $(seq 1 100); do
   sleep 0.05
 done
 if kill -0 "$LOST_TERM_PID" 2>/dev/null; then
-  fail "a burst of TERMs after ownership loss left the old worker alive"
+  fail "a burst of TERMs after ownership loss left the old worker alive (stderr: $(cat "$TMP_ROOT/replacement-lost.err"))"
 fi
 wait "$LOST_TERM_PID" 2>/dev/null || true
 LOST_DEAD_PID=$LOST_TERM_PID
@@ -1063,7 +1063,7 @@ for _ in $(seq 1 100); do
   sleep 0.05
 done
 if kill -0 "$REPLACEMENT_OWNER_PID" 2>/dev/null; then
-  fail "the replacement owner did not finish its own TERM shutdown"
+  fail "the replacement owner did not finish its own TERM shutdown (stderr: $(cat "$TMP_ROOT/replacement-owner.err"))"
 fi
 wait "$REPLACEMENT_OWNER_PID" 2>/dev/null || true
 REPLACEMENT_OWNER_PID=
@@ -1191,7 +1191,7 @@ until [ "$(ps -o state= -p "$STALL_REPLACEMENT_PID" 2>/dev/null | cut -c1)" = Z 
 done
 [ "$(ps -o state= -p "$STALL_REPLACEMENT_PID" 2>/dev/null | cut -c1)" = Z ] \
   || ! kill -0 "$STALL_REPLACEMENT_PID" 2>/dev/null \
-  || fail "the replacement did not finish its own TERM shutdown"
+  || fail "the replacement did not finish its own TERM shutdown (stderr: $(cat "$TMP_ROOT/stall-replacement.err"))"
 wait "$STALL_REPLACEMENT_PID" 2>/dev/null || true
 STALL_REPLACEMENT_PID=
 STALL_JOB_GROUP=
