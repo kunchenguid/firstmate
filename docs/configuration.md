@@ -757,7 +757,7 @@ Test cleanup must use the guarded path in [`docs/tern-backend.md`](tern-backend.
 ### hc spaces
 
 The local `config/hc-spaces` file chooses how an hc home's task terminals group into Herdr.app spaces: `home` (the default when absent) keeps one space per home, and `project` gives one space per home and project.
-It is presentation only, applies to new spawns, and is inherited into secondmate homes under the primary-authoritative contract owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md).
+It is presentation only, applies to new spawns, and is not inherited into secondmate homes.
 [Herdr.app spaces](hc-backend.md#herdrapp-spaces) owns its accepted values, space ids, the `FM_HC_SPACE` override, and limits.
 
 ## Away-mode supervisor backend (FM_SUPERVISOR_BACKEND / FM_SUPERVISOR_TARGET)

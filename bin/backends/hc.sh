@@ -193,12 +193,13 @@ fm_backend_hc_parse_target() {  # <target>
 # fm_backend_hc_space: the herdr.space id for a new task of <project-dir>.
 # FM_HC_SPACE pins one id for every task. Otherwise config/hc-spaces picks:
 # absent, empty, or `home` gives fm-<hometag>; `project` gives
-# fm-<hometag>-<project>, the project directory's name with every character
-# outside [A-Za-z0-9._-] replaced by `-`. `#` comments, blank lines, and
+# fm-<hometag>-<project>-<hash>: the project directory's name with every
+# character outside [A-Za-z0-9._-] replaced by `-`, then a short hash of the
+# exact directory name, so names that sanitize alike keep apart. `#` comments, blank lines, and
 # surrounding whitespace are ignored. Any other value, including more than one
 # value line, is refused, so a typo never silently regroups the window.
 fm_backend_hc_space() {  # [project-dir]
-  local project=${1:-} file mode name
+  local project=${1:-} file mode dir name
   if [ -n "${FM_HC_SPACE:-}" ]; then
     printf '%s' "$FM_HC_SPACE"
     return 0
@@ -212,9 +213,10 @@ fm_backend_hc_space() {  # [project-dir]
   case "$mode" in
     home) printf 'fm-%s' "$(fm_backend_hometag)" ;;
     project)
-      name=$(basename -- "${project%/}" 2>/dev/null | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-' | tr -d '\n')
-      case "$name" in ''|.|..|-) echo "error: config/hc-spaces is 'project' but no project directory was given" >&2; return 1 ;; esac
-      printf 'fm-%s-%s' "$(fm_backend_hometag)" "$name"
+      dir=$(basename -- "${project%/}" 2>/dev/null)
+      case "$dir" in ''|.|..|/) echo "error: config/hc-spaces is 'project' but no project directory was given" >&2; return 1 ;; esac
+      name=$(printf '%s' "$dir" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
+      printf 'fm-%s-%s-%s' "$(fm_backend_hometag)" "$name" "$(fm_backend_short_hash "$dir")"
       ;;
     *) echo "error: config/hc-spaces holds '$mode'; expected 'home' or 'project'" >&2; return 1 ;;
   esac

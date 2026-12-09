@@ -120,12 +120,12 @@ An input, capture, or close that carries the task label refuses a terminal whose
 ### Herdr.app spaces
 
 The local gitignored `config/hc-spaces` file chooses how task terminals group into Herdr.app spaces.
-It is inherited into secondmate homes.
+It is not inherited into secondmate homes.
 
 | File content | Space id |
 | --- | --- |
 | Absent, empty, or `home` | `fm-<hometag>`: one space for every task of the home. |
-| `project` | `fm-<hometag>-<project>`: one space per project, whose id ends with the project directory's name, with characters outside `A-Za-z0-9._-` replaced by `-`. |
+| `project` | `fm-<hometag>-<project>-<hash>`: one space per project. `<project>` is the project directory's name with characters outside `A-Za-z0-9._-` replaced by `-`, and `<hash>` is 8 hex digits hashing the exact directory name the same way the home tag hashes its path, so `My Proj` and `My-Proj` get different spaces. |
 
 `#` comments, blank lines, and surrounding whitespace are ignored.
 Any other value, or more than one value line, refuses the spawn before a terminal starts.
