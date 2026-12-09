@@ -1077,7 +1077,7 @@ The optional local, gitignored `config/pr-squash-summary` presence flag opts thi
 With the flag present, a squash merge whose caller passed no subject or body of its own uses the PR title plus ` (#N)` as the commit subject and the PR body's `## What Changed` section as the commit body, so the commit on the base branch describes the change rather than listing every branch commit.
 The section is copied verbatim up to the next level-two heading, which leaves out the operator intent before it and the no-mistakes appendix and attestation after it.
 A PR body without that section, a PR whose text cannot be read, a merge method other than squash, and GitLab and Forgejo merges keep the repository's own squash text.
-Only while the flag is present does it override the repository's own squash commit message setting; it is off by default, and with the file absent `bin/fm-pr-merge.sh` reads no PR text and sends the same merge command as before.
+Only while the flag is present does it override the repository's own squash commit message setting; it is off by default, and with the file absent `bin/fm-pr-merge.sh` composes no commit text from the PR title or body and sends the same merge command as before.
 The flag is a home-local preference, is not inherited by secondmate homes, and takes effect on the next merge.
 
 ## No-mistakes pipeline spend (config/pipeline-spend)
@@ -1184,8 +1184,24 @@ It is off by default: without the flag, `bin/fm-pr-check.sh` publishes the line 
 With the flag present and a `no-mistakes` task, registration still records the PR and arms the merge poll, but publishes the line only when the last `done` line in the child's status reports `PR <url> checks green` for that same PR, with any text around it.
 A registration made earlier publishes nothing, and registering again after the green report publishes the line.
 The `direct-PR` and `local-only` modes and Gerrit changes are unaffected.
-The child's own `done` line still reaches the parent through `bin/fm-inactive-reconcile.sh`.
+Independently of this flag, a GitHub no-mistakes registration whose live body's pipeline attestation names a head other than the live one is refused, so it never records the PR or publishes a ready line; a body carrying no attestation at all is refused the same way only in a home that set `config/pr-attestation-guard` ([PR attestation guard](#pr-attestation-guard-configpr-attestation-guard)).
+The supported exemption is the hand-written-PR-text binding described under [PR text selection](#pr-text-selection-dataprojectsmd-pr-token), not a runtime override.
+The child's own `done` still reaches the parent through `bin/fm-inactive-reconcile.sh`, but that relay is never a readiness signal: for a ship that reported a pull request it states only that the child reported one, and names the head the child recorded in `pr_head=` only when the pull request it relays is the one that record's own `pr=` names, because the relay reads the child's record and not the live pull request body; readiness is the registration line above. Re-reading the child's pull request from the parent is a deliberate non-goal, since it would add a live forge read inside reconciliation.
 The flag is a home-local preference and is not inherited by secondmate homes; [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) owns the mechanics.
+
+## PR attestation guard (config/pr-attestation-guard)
+
+A GitHub `no-mistakes` lane is ready and mergeable while the live pull request body's pipeline attestation names the live head; a body stamped for another head is refused always, while a body carrying no attestation at all is refused only in a home that opted in, as is a readiness registration that could not read the live body or head.
+`bin/fm-dod-lib.sh` owns that comparison and the forge's own required check stays the full verifier.
+The guard separates two cases, and only one of them is this switch.
+A body stamped for a head other than the live one is refused unconditionally, by readiness registration in [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) and by the merge preflight in [`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh): a stamp from an earlier head can never pass the repository's own check at the live head, so no posture makes it acceptable.
+A body carrying no attestation at all, or a readiness registration that could not read the live body or head, is refused only when the optional local, gitignored `config/pr-attestation-guard` presence flag is present.
+Create it with `touch "$FM_HOME/config/pr-attestation-guard"`; remove it to restore the default.
+With the flag absent this home behaves as it did before the guard existed for that case: the lane registers and merges on its reported checks alone, because a home whose no-mistakes version writes no attestation would otherwise lose readiness and merge on every pipeline lane.
+With the flag present such a lane is refused rather than taken on an unproven head.
+The `--update-branch` refusal is separate and is not the switch's alone: the update is refused whenever the verified preflight saw an attestation naming the live head, switch or no switch, and the switch only adds the absent-attestation case, because a forge-side update moves the head through the forge to one the body can never attest.
+A `pr=manual` lane is exempt throughout, since its pipeline writes no body to attest ([PR text selection](#pr-text-selection-dataprojectsmd-pr-token) owns that binding), and the `direct-PR`, `local-only`, GitLab, Forgejo, and Gerrit paths are unaffected.
+The flag is a home-local preference that is not inherited by secondmate homes, and [`bin/fm-pr-lib.sh`](../bin/fm-pr-lib.sh) owns the read.
 
 ## Task status archive (config/status-archive)
 
@@ -2749,6 +2765,12 @@ A project whose outside maintainer reviews and merges, and whose hand-written PR
 It applies to a `no-mistakes` ship on a project with no `forge=` binding only, so the registry refuses it on `direct-PR`, which already leaves the PR text to the worker, on `local-only`, which opens no PR, and beside a forge.
 Firstmate passes it to `bin/fm-brief.sh --pr manual` at intake the same way it passes `--forge`, `bin/fm-spawn.sh` refuses a brief whose `pr=` disagrees with the registry, and `bin/fm-promote.sh` reads it from the registry.
 The generated brief then has the worker pass `--skip pr,ci` on every `no-mistakes axi run`, write the PR title and body itself, open or update the PR with `gh-axi`, and wait for the PR's checks; `bin/fm-dod-lib.sh` owns that text.
+Because the pipeline writes no body for a manual lane, GitHub readiness registration and the GitHub merge preflight do not require a body attestation from it; the lane is recorded as `pr_text=manual`, which is the supported exemption, and its own reported checks remain its readiness evidence.
+Every ship lane records its own `pr_text=manual` or `pr_text=auto` binding at spawn or promotion, so a later registry edit alone cannot change a live lane's exemption.
+A record from before that field existed is still answered by the lane itself: the `pr=` token on its retained brief's `Delivery contract:` line decides, and an absent token is `auto`; that resolved posture is then written once into the task record as a `pr_text=` line, which is authoritative for that lane until a relaunch re-derives it.
+The project's current registry posture is consulted only for such a legacy record whose brief is absent or unreadable.
+That retained brief is the supervisor's own record of the delivery contract it dispatched, not worker scratch: a worker must not rewrite its `Delivery contract:` line, and neither that line nor the project registry can move a live lane's exemption once the resolved `pr_text=` posture has been latched into the task record.
+A relaunch is the one supported way that latched posture changes, and it is deliberate and visible: `bin/fm-spawn.sh --relaunch` re-derives `pr_text=` from the brief it is handed, and it refuses a brief whose `pr=` token disagrees with the project registry, so the operator re-scaffolds the brief to the new registry posture before relaunching.
 The token is the thin registry form of no-mistakes' own keep-text option, [kunchenguid/no-mistakes#1648](https://github.com/kunchenguid/no-mistakes/issues/1648), and is meant to map onto it once that exists.
 
 ## GitHub Enterprise hosts (config/github-hosts)

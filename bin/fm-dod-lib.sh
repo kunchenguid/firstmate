@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Single owner of a ship task's mode-specific "Definition of done" block and of
-# the named-head reachability gate that accepts a ship `done:` claim.
+# Single owner of a ship task's mode-specific "Definition of done" block, of the
+# named-head reachability gate that accepts a ship `done:` claim, and of the
+# GitHub no-mistakes body-attestation head comparison the readiness registration
+# and the GitHub merge preflight both read.
 # Sourced by bin/fm-brief.sh, which renders it into a generated ship brief, and by
 # bin/fm-promote.sh, which renders it into the ship instructions a promoted scout
 # receives. Both paths must hand the worker the same contract: a promoted
@@ -1057,6 +1059,151 @@ fm_dod_nm_custody_returned() {  # <worktree>
     return 1
   fi
   return 0
+}
+
+# A no-mistakes run stamps the pull request body with one HTML comment naming
+# the head it validated:
+#   <!-- no-mistakes-pipeline-attestation:v1 {"head_sha":"<commit>",...} -->
+# Whether that record's signature and steps are complete is the forge's own
+# required-check workflow's business; the one thing this home decides is whether
+# the record still speaks about the head the pull request holds, because a commit
+# pushed after a passed run leaves the stamp naming an older head that the
+# repository's own check can never accept there. That decision is one string
+# comparison over the two values a caller just read, so it needs no network and
+# no interpreter, and the comparison alone can never fail on a transient outage;
+# a caller that could not read the live head or body reports unverified and
+# never treats the absence as agreement.
+#
+# The invariant is GitHub-only: readiness registration and the GitHub merge
+# preflight both read the body, and a refused record refuses in every home while
+# an unverified one is refused only under the documented
+# config/pr-attestation-guard switch. GitLab and Forgejo merge preflights are
+# unchanged: they do not read a body attestation and leave that authority to the
+# forge's own pipeline or combined-status check. Readiness registration stays
+# GitHub-only, because only GitHub has the required check this home is mirroring.
+#
+# Print the head <body>'s attestation names, or nothing when it names none. A
+# body without the marker comment names no head, however many bare head_sha
+# fields it happens to hold. Both commit-id widths a repository can hold are
+# accepted: a SHA-1 head is 40 hex digits and a SHA-256 head is 64.
+#
+# The forge's own verifier is the parse authority, so this reads the slice it
+# reads: from the first literal "<!-- no-mistakes-pipeline-attestation:v1 " to
+# the first " -->" after it, and the head_sha inside that slice alone. Prose
+# that quotes a head before the comment therefore decides nothing, and a body
+# carrying two attestation comments binds whatever the first one names, which is
+# what the verifier does.
+#
+# One limit is stated rather than hidden: the verifier parses that slice as JSON,
+# so it reads only a top-level head_sha and keeps the last of a repeated key,
+# while this scan reads the first head_sha-shaped string anywhere in the slice,
+# nested or repeated. Such a record is not one a pipeline writes, and the forge's
+# own check remains the authority that refuses it, so this helper can agree with
+# a record that check would reject on shape alone; closing that residual would
+# mean depending on a JSON parser, which this path deliberately does not do.
+fm_dod_nm_attestation_head() {  # <body>
+  local body=$1 marker='<!-- no-mistakes-pipeline-attestation:v1 '
+  local line slice='' collecting=0 closed=0 scan
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    scan=$line
+    if [ "$collecting" = 0 ]; then
+      case "$line" in
+        *"$marker"*)
+          collecting=1
+          scan=${line#*"$marker"}
+          ;;
+        *) continue ;;
+      esac
+    fi
+    slice="$slice$line
+"
+    case "$scan" in
+      *' -->'*) closed=1; break ;;
+    esac
+  done <<EOF
+$body
+EOF
+  # An unterminated comment is not a record the verifier could read either.
+  [ "$closed" = 1 ] || return 0
+  # The slice is the comment's own text: it starts at the marker, not at the
+  # start of the line, and ends at the first " -->". Text before the marker on
+  # that line, after the comment closed, or in a second record on the same line
+  # is therefore outside it, exactly as the verifier reads. The first head_sha
+  # inside that slice wins.
+  slice=${slice#*"$marker"}
+  slice=${slice%% -->*}
+  printf '%s' "$slice" \
+    | grep -o '"head_sha"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]\{40,64\}"' 2>/dev/null \
+    | head -1 \
+    | sed -e 's/^"[^"]*"[[:space:]]*:[[:space:]]*"//' -e 's/"$//'
+}
+
+# The verdict of the last fm_dod_nm_attestation_binds call; see that function.
+FM_DOD_NM_ATTESTATION=
+FM_DOD_NM_ATTESTATION_HEAD=
+FM_DOD_NM_ATTESTATION_DETAIL=
+
+# One owner of "does this pull request's live body attest a passed no-mistakes
+# pipeline at this live head". <head> and <body> must be the LIVE forge read the
+# caller just made, never a recorded pr_head=, which can itself be stale.
+# Sets FM_DOD_NM_ATTESTATION to exactly one of:
+#   bound      - the body's attestation names this live head
+#   refused    - a head is attested and differs from the live head
+#   unverified - no attestation, no readable head, or an empty body
+# and FM_DOD_NM_ATTESTATION_HEAD to the attested head when there was one, and
+# FM_DOD_NM_ATTESTATION_DETAIL to one line in every case. Returns 0 (bound),
+# 1 (refused), or 2 (unverified). This is early warning, not a substitute for
+# the forge's own required check, which stays the only verdict anyone else
+# believes. On GitHub no caller may read unverified as green or merge it in a
+# home that opted into the attestation guard: the readiness registration and the
+# merge preflight refuse a refused record unconditionally, and refuse an
+# unverified one only under the documented config/pr-attestation-guard switch
+# (fm_pr_nm_attestation_requires_a_stamp), because a home whose pipeline writes
+# no attestation keeps the behavior it had before that guard existed. The one
+# exemption is a lane whose pipeline
+# writes no body (fm_pr_nm_attestation_applies, from the lane's pr_text= binding,
+# then a legacy record's retained brief, and the registry only when that brief is
+# absent or unreadable; a legacy posture is latched into the task record by the
+# first resolution that holds that record's lock, and fm_pr_text_binding owns
+# that latch). That retained brief is the supervisor's record of the delivery
+# contract it dispatched, not worker scratch, so a worker must not rewrite its
+# Delivery contract line. GitLab and
+# Forgejo merge preflights are unchanged and leave a body attestation to the
+# forge's own check. No call site may reimplement the comparison, because two
+# spellings of it would eventually disagree.
+# shellcheck disable=SC2034  # Output globals read by sourcing callers.
+fm_dod_nm_attestation_binds() {  # <head> <body>
+  local head=$1 body=$2 attested
+  FM_DOD_NM_ATTESTATION=unverified
+  FM_DOD_NM_ATTESTATION_HEAD=
+  FM_DOD_NM_ATTESTATION_DETAIL=
+  if ! fm_pr_head_valid "$head"; then
+    if [ -z "$head" ]; then
+      FM_DOD_NM_ATTESTATION_DETAIL="the pull request head could not be read, so no pipeline record can be bound to it"
+    else
+      FM_DOD_NM_ATTESTATION_DETAIL="the pull request head \"$head\" is not one commit id, so no pipeline record can be bound to it"
+    fi
+    return 2
+  fi
+  if [ -z "$body" ]; then
+    FM_DOD_NM_ATTESTATION_DETAIL="the pull request body could not be read at head $head, so its pipeline record cannot be bound"
+    return 2
+  fi
+  attested=$(fm_dod_nm_attestation_head "$body")
+  if [ -z "$attested" ]; then
+    FM_DOD_NM_ATTESTATION_DETAIL="the pull request body carries no pipeline attestation head, so head $head is unbound"
+    return 2
+  fi
+  FM_DOD_NM_ATTESTATION_HEAD=$attested
+  if [ "$attested" = "$head" ]; then
+    FM_DOD_NM_ATTESTATION=bound
+    FM_DOD_NM_ATTESTATION_DETAIL="the pipeline record in this pull request body attests head $head"
+    return 0
+  fi
+  FM_DOD_NM_ATTESTATION=refused
+  FM_DOD_NM_ATTESTATION_DETAIL="the pipeline record attests $attested, not the pull request head $head"
+  return 1
 }
 
 # Refreshes <repo>'s remote-tracking refs from every remote except the local

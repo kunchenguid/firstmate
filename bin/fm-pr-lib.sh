@@ -20,8 +20,8 @@
 # Registered poll generations bind to their original hashes and file objects,
 # so a repository template update does not invalidate an armed poll. The watcher
 # executes the current repository poll with validated data, never the registered
-# state-file copy. Control relaunch metadata may follow the preserved PR identity
-# fields.
+# state-file copy. Control relaunch metadata and a recorded pr_text= binding may
+# follow the preserved PR identity fields.
 #
 # A validated exact merged result is retired through a private receipt only
 # after its durable wake is appended.
@@ -342,6 +342,150 @@ fm_pr_url_parse() {
   FM_PR_NUMBER=${BASH_REMATCH[4]}
 }
 
+# The PR-text binding a task record carries, resolved in one place for every
+# consumer. A recorded pr_text= line is the lane's own binding and always wins,
+# including pr_text=auto over a project registry that has since said manual.
+# Only a ship record that predates the field has no line at all; that record's
+# answer is still its own, resolved once from the retained brief's Delivery
+# contract pr= token (an absent token is auto) and, only when that brief is
+# absent or unreadable, from the project registry. The resolved posture is then
+# latched by appending its pr_text= line to this supervisor-owned record, so
+# from then on nothing the lane can write - neither its own brief nor a later
+# registry edit alone - can move a live lane's exemption, in either direction.
+# A relaunch is the one supported path that re-derives it, from the brief it is
+# handed, which bin/fm-spawn.sh refuses unless its pr= token matches the
+# registry, so that change is deliberate and visible rather than a lane's own
+# move. The latch is skipped when neither source gives evidence, so a record
+# whose brief is absent or unreadable and whose project resolves to no posture
+# stays guarded rather than being pinned to one answer forever. Prints "manual"
+# only for a lane whose worker writes the pull request text itself, and nothing
+# otherwise.
+# Deliberately not a pr= line on the record: that prefix is the PR identity
+# block this library parses.
+#
+# The read, the resolution, and the append all happen under the record's own
+# metadata lock, the lock a dispatch or relaunch holds while it publishes its
+# replacement record. Readers take the last line, so an append made from a
+# record read before a relaunch published would retract the binding that lane
+# just wrote and silently return a pipeline-managed lane to a hand-written
+# answer. A lock this process already holds is used as-is rather than
+# re-acquired. A lock that cannot be taken within its bound does not refuse a
+# readiness decision, but it does not latch either: this pass answers read-only
+# from the brief and registry, and the append waits for a later pass that holds
+# the lock, because an unlocked append here could still land older than a
+# relaunch's record.
+fm_pr_text_binding() {  # <meta>
+  local meta=$1 caller_pid='' caller_top_pid=$$
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
+  if command -v fm_current_pid >/dev/null 2>&1; then
+    fm_current_pid caller_pid 2>/dev/null || caller_pid=''
+  fi
+  [ -n "$caller_pid" ] || caller_pid=${BASHPID:-$$}
+  (
+    local binding='' project brief='' id data have_brief=0 evidence=0
+    local lock='' holder='' last='' locked=0
+    binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+    if [ -z "$binding" ]; then
+      # This leaf library's callers already load the lock helpers; the lazy import
+      # keeps a standalone reader working without adding wake-queue state to them.
+      if ! command -v fm_meta_lock_path >/dev/null 2>&1; then
+        # shellcheck source=/dev/null
+        . "$_FM_PR_LIB_ROOT/bin/fm-wake-lib.sh" >/dev/null 2>&1 || true
+      fi
+      lock=$(fm_meta_lock_path "$meta" 2>/dev/null || true)
+      if [ -n "$lock" ]; then
+        holder=$(cat "$lock/pid" 2>/dev/null || true)
+        if [ -n "$holder" ] \
+          && { [ "$holder" = "$caller_pid" ] || [ "$holder" = "$caller_top_pid" ]; }; then
+          lock=''
+          locked=1
+        fi
+      fi
+    fi
+    trap '[ -z "$lock" ] || fm_lock_release "$lock" || true' EXIT
+    if [ -z "$binding" ] && [ -n "$lock" ]; then
+      if fm_lock_acquire_wait_max "$lock" 10; then
+        locked=1
+      else
+        lock=''
+      fi
+    fi
+    # Re-read under the lock: a relaunch that published its replacement record
+    # while this lane was being resolved has already answered for it.
+    binding=$(grep '^pr_text=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+    if [ -z "$binding" ]; then
+      id=$(basename -- "$meta" 2>/dev/null) || id=''
+      id=${id%.meta}
+      data=${FM_DATA_OVERRIDE:-${FM_HOME:+$FM_HOME/data}}
+      if fm_task_id_path_safe "$id" && [ -n "$data" ]; then
+        brief=$data/$id/brief.md
+      fi
+      # Only a brief this user can actually read is evidence: an unreadable one
+      # falls through to the project registry, exactly as documented, instead of
+      # reading as a readable brief whose token is absent.
+      if [ -f "$brief" ] && [ ! -L "$brief" ] && [ -r "$brief" ]; then
+        have_brief=1
+        evidence=1
+        binding=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]pr=\([^ ]*\).*$/\1/p' "$brief" 2>/dev/null | head -n 1 || true)
+      fi
+      if [ -z "$binding" ] && [ "$have_brief" -eq 0 ]; then
+        project=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+        if [ -n "$project" ]; then
+          binding=$("$_FM_PR_LIB_ROOT/bin/fm-project-mode.sh" --pr "$(basename "$project")" 2>/dev/null || true)
+          [ -z "$binding" ] || evidence=1
+        fi
+      fi
+      # A readable brief with no token is the auto posture, itself evidence.
+      [ "$binding" = auto ] || [ "$binding" = manual ] || [ "$evidence" -eq 0 ] || binding=auto
+      # Only a pass that holds the lock may answer for the lane. Without it this
+      # read is still true for this pass, but appending here could land after a
+      # relaunch published its own record, so the latch waits for a locked pass.
+      if [ "$evidence" -eq 1 ] && [ "$locked" -eq 1 ]; then
+        last=$(tail -c 1 "$meta" 2>/dev/null || true)
+        [ -z "$last" ] || printf '\n' >> "$meta"
+        printf 'pr_text=%s\n' "$binding" >> "$meta"
+      fi
+    fi
+    [ "$binding" = manual ] || return 0
+    printf 'manual\n'
+  )
+}
+
+# Whether this lane's pipeline owns its pull request body, and so whether the
+# body's attestation decides its readiness at all. True only for a no-mistakes
+# lane whose text the pipeline writes: a direct-PR, local-only, or pr=manual
+# delivery never has a pipeline-written body, so an absent stamp says nothing
+# about its head. A record with no mode= line is no-mistakes too, the
+# unregistered-project default the rest of this tree resolves an absent mode to
+# (bin/fm-dod-lib.sh fm_dod_forge_head_is_named_head), so a legacy record whose
+# head moved after its run is guarded like a new one. One owner for both shell
+# call sites (bin/fm-pr-check.sh, bin/fm-pr-merge.sh) so their gates cannot
+# drift apart. Returns 0 when it applies and 1 when the lane is exempt.
+fm_pr_nm_attestation_applies() {  # <meta>
+  local meta=$1 mode
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  mode=$(grep '^mode=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  case "$mode" in
+    no-mistakes|'') ;;
+    *) return 1 ;;
+  esac
+  [ "$(fm_pr_text_binding "$meta")" != manual ]
+}
+
+# Whether a no-mistakes lane refuses a body that carries no pipeline
+# attestation at all, as distinct from one stamped for another head. A stamp
+# naming a different head is refused unconditionally, because that case is never
+# legitimate; an absent stamp is this home's opt-in, the documented
+# config/pr-attestation-guard switch, so a home whose no-mistakes version writes
+# no attestation keeps main's readiness and merge by default. The switch gates
+# those absent-stamp refusals in readiness and merge, while the behind-branch
+# update refusal is triggered by an attestation the merge preflight actually saw
+# naming the live head and applies in every home.
+# Returns 0 when an absent stamp refuses, 1 when this home allows it.
+fm_pr_nm_attestation_requires_a_stamp() {
+  [ -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-$_FM_PR_LIB_ROOT}/config}/pr-attestation-guard" ]
+}
+
 fm_pr_head_valid() {
   local head=${1-}
   local LC_ALL=C
@@ -486,8 +630,9 @@ fm_pr_metadata_identity_parse() {
           fm_pr_head_valid "$value" || post_pr_invalid=1
         fi
         ;;
-      control_relaunch_tx=*|claude_session_id=*|x_request=*|x_request_ts=*|x_followups=*|x_platform=*|x_reply_max_chars=*)
-        # Lifecycle and relay fields may be appended after the PR identity.
+      control_relaunch_tx=*|claude_session_id=*|x_request=*|x_request_ts=*|x_followups=*|x_platform=*|x_reply_max_chars=*|pr_text=*)
+        # Lifecycle, relay, and recorded PR-text fields may be appended after the
+        # PR identity; a legacy lane's resolved posture is latched this way.
         ;;
       *)
         [ "$seen_pr" -eq 0 ] || post_pr_invalid=1

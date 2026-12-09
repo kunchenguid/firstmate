@@ -13,12 +13,18 @@
 # ledger ends in a whole `done:` or `failed:` line has stated its own outcome,
 # so that line is published on the parent channel at once through
 # bin/fm-parent-channel-lib.sh from this unstamped payload:
-#   <state> [key=child-outcome-<child>-<state>-<fp8>]: child <child> <state>: <note> [pr=<url>] [mode=<mode>] [yolo=<posture>] [report=data/<child>/report.md]
+#   <state> [key=child-outcome-<child>-<state>-<fp8>]: child <child> <state>: <note|relay sentence> [pr=<url>] [pr_head=<head>] [mode=<mode>] [yolo=<posture>] [report=data/<child>/report.md]
 # carrying the child's recorded PR, delivery mode, merge posture, and scout
 # report pointer, without consulting fm-crew-state.sh. A ship `done:` is
 # published only when bin/fm-dod-lib.sh accepts the named head, so an
-# unpushed copy is not reported upstream as ready. The cadence path uses
-# fm-crew-state.sh, which applies the same gate: a no-mistakes
+# unpushed copy is not reported upstream as ready. A ship `done:` that carries a
+# pull request replaces the child's note with the fixed relay sentence `reported
+# a pull request; this relays the child's own report and is not a readiness
+# claim` and names `pr_head=` beside `pr=` only when that head belongs to the
+# same pull request, recorded beside the record's own `pr=`, because this path
+# reads the child's record and not the live pull request body; readiness is
+# decided at the child's own registration (bin/fm-pr-check.sh), never here. The
+# cadence path uses fm-crew-state.sh, which applies the same gate: a no-mistakes
 # pre-validation `done: {summary}` still reads done (the pipeline handoff),
 # while a CI-ready or direct-PR/local-only done whose head lives only in the
 # disposable copy reads blocked and is not a terminal inactive outcome.
@@ -538,7 +544,7 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # delivered, or nothing is owed, and 1 when it is owed but the parent channel
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
-  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line
+  local id=$1 meta=$2 status last previous state note pr record_pr pr_head mode yolo data incarnation fingerprint predecessor_head outcome_key line
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
@@ -566,11 +572,29 @@ report_child_ledger_locked() { # <id> <meta>
     return 1
   fi
   note=$(clean_field "$(status_line_note "$last")")
+  record_pr=$(clean_field "$(meta_field "$meta" pr)")
+  pr_head=$(clean_field "$(meta_field "$meta" pr_head)")
   mode=$(clean_field "$(meta_field "$meta" mode)")
   yolo=$(clean_field "$(meta_field "$meta" yolo)")
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
-  line="$state [key=$outcome_key]: child $id $state: $note"
+  # A ship that reported a pull request is relayed as what this home can actually
+  # see without reading the forge: the child reported a pull request, and, when
+  # that is the pull request the record itself names, the head recorded beside
+  # it. It is never a readiness claim, because readiness is decided at the
+  # child's own registration from the live pull request body
+  # (bin/fm-pr-check.sh), not from this record. Only a line with no pull request
+  # still carries the child's own note.
+  if [ "$state" = "done" ] && [ -n "$pr" ]; then
+    line="$state [key=$outcome_key]: child $id $state: reported a pull request; this relays the child's own report and is not a readiness claim"
+  else
+    line="$state [key=$outcome_key]: child $id $state: $note"
+  fi
   [ -z "$pr" ] || line="$line pr=$pr"
+  # The recorded head is named only beside the pull request it was recorded for:
+  # `pr=` in this record names that pull request, so a relay that took a
+  # different one from the status line (config/pr-register-scan), or a record
+  # whose `pr=` line is gone, names no head rather than another pull request's.
+  [ -z "$pr" ] || [ "$pr" != "$record_pr" ] || [ -z "$pr_head" ] || line="$line pr_head=$pr_head"
   [ -z "$mode" ] || line="$line mode=$mode"
   [ -z "$yolo" ] || line="$line yolo=$yolo"
   if [ -f "$data/$id/report.md" ] && [ ! -L "$data/$id/report.md" ]; then

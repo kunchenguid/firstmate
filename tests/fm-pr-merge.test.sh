@@ -57,7 +57,8 @@ make_case() {
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
     "kind=ship" \
-    "mode=no-mistakes"
+    "mode=no-mistakes" \
+    "pr_text=auto"
   printf '%s\n' \
     'state=MERGED' \
     'merged=true' \
@@ -184,6 +185,26 @@ printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
 case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
+      *headRefOid,body*)
+        # bin/fm-pr-check.sh reads the head and the body in one call, and a
+        # no-mistakes task's fixture record attests the head its pull request
+        # holds unless a case writes the body itself.
+        view_json=$FM_TEST_GH_VIEW_JSON
+        if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
+          view_json=$FM_TEST_GH_UPDATE_VIEW
+        fi
+        view_head=$(jq -r '.headRefOid // ""' "$view_json" 2>/dev/null)
+        [ -n "$view_head" ] || view_head=$(cat "$FM_TEST_GH_HEAD")
+        printf '%s\n' "$view_head"
+        body_file=$(dirname "$FM_TEST_GH_VIEW_JSON")/github-body
+        if [ -f "$body_file" ]; then
+          cat "$body_file"
+        else
+          attested_head=$(jq -r '.headRefOid // ""' "$FM_TEST_GH_VIEW_JSON" 2>/dev/null)
+          printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$attested_head\"} -->"
+        fi
+        exit 0
+        ;;
       *statusCheckRollup*)
         view_json=$FM_TEST_GH_VIEW_JSON
         if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
@@ -201,11 +222,11 @@ case "${1:-} ${2:-}" in
           if [ -f "$view_dir/github-head-by-call" ]; then
             call_h=$(sed -n "${call_n}p" "$view_dir/github-head-by-call")
           fi
-          jq -c --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" \
+          view_out=$(jq -c --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" \
             '.mergeable = $m | if $h != "" then .headRefOid = $h else . end | if $c != "" then .statusCheckRollup[0].conclusion = $c else . end' \
-            "$view_json"
+            "$view_json")
         else
-          cat "$view_json"
+          view_out=$(cat "$view_json")
         fi
         if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ] \
           && [ -f "${FM_TEST_GH_UPDATE_FINAL_VIEW:-}" ]; then
@@ -222,6 +243,18 @@ case "${1:-} ${2:-}" in
         if [ -f "$view_dir/github-head-after-view" ]; then
           cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
           rm -f "$view_dir/github-head-after-view"
+        fi
+        # Every fixture pull request carries a pipeline record that attests the
+        # head it reports, which is what a no-mistakes task's merge may rely on.
+        # A case that wants an unbound record rewrites this body itself.
+        body_file=$view_dir/github-body
+        if [ -f "$body_file" ]; then
+          printf '%s\n' "$view_out" | jq -c --rawfile b "$body_file" '. + {body: $b}' \
+            || printf '%s\n' "$view_out"
+        else
+          printf '%s\n' "$view_out" | jq -c '
+            . + {body: (.body // ("<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"" + ((.headRefOid // "") | tostring) + "\"} -->"))}' \
+            || printf '%s\n' "$view_out"
         fi
         exit 0
         ;;
@@ -357,6 +390,15 @@ esac
 exit 0
 SH
   chmod +x "$case_dir/fakebin/gh-axi" "$case_dir/fakebin/gh"
+}
+
+set_pr_text() {  # <case-dir> <auto|manual>
+  sed -i.bak "s/^pr_text=.*/pr_text=$2/" "$1/state/task-x1.meta"
+  rm -f "$1/state/task-x1.meta.bak"
+}
+
+allow_branch_update() {
+  set_pr_text "$1" manual
 }
 
 # gh mock that fails the merge call but succeeds live verify, so a real merge
@@ -3458,6 +3500,7 @@ test_github_behind_update_refuses_concurrent_head_change() {
   for scenario in no-pin expected-pin; do
     case_dir=$(make_case "github-behind-concurrent-$scenario")
     add_gh_mocks "$case_dir" "$old_head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     jq --arg head "$updated_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
@@ -3489,6 +3532,101 @@ test_github_behind_update_refuses_concurrent_head_change() {
   pass "fm-pr-merge refuses a concurrent source-head change before updating, with or without --expected-head"
 }
 
+test_a_pipeline_managed_lane_refuses_the_branch_update_before_touching_it() {
+  local case_dir rc
+  case_dir=$(make_case github-behind-pipeline-managed)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  # The update refusal is triggered by the stamp, not the switch. This home sets
+  # the switch, and the fixture's body attests its live head, so the stamped head
+  # is refused before the update; the next case proves the same without the switch.
+  : > "$case_dir/home/config/pr-attestation-guard"
+  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
+  mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6191 --update-branch \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "the pipeline-managed lane must refuse the branch update"
+  assert_grep 'refusing to update the source branch' "$case_dir/stderr" \
+    "the refusal did not explain why the pipeline-managed lane may not update"
+  assert_no_grep '/update-branch' "$case_dir/gh.log" \
+    "the refused update still changed the source branch"
+  assert_absent "$case_dir/github-update-done" \
+    "the refused update left an update marker"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "the refused update still reached the merge"
+  pass "a pipeline-managed lane refuses the branch update before touching the branch"
+}
+
+# Without the switch an unattested body leaves the update path alone: a BEHIND
+# pipeline-managed lane clears BEHIND the way every other lane does, because no
+# stamp exists for a forge-side update to invalidate.
+test_a_pipeline_managed_lane_updates_the_branch_without_the_guard_switch() {
+  local case_dir rc old_head new_head
+  old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-behind-pipeline-unopted)
+  add_gh_mocks "$case_dir" "$old_head"
+  [ ! -e "$case_dir/home/config/pr-attestation-guard" ] \
+    || fail "github-behind-pipeline-unopted: the fixture must not set the guard switch"
+  # A body with no attestation, so the case measures the update switch alone:
+  # after the update the new head is unattested, which this unopted home allows.
+  printf '%s\n' 'A pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
+  mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
+    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
+  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6192 --update-branch \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-behind-pipeline-unopted: without the switch the update must proceed: $(cat "$case_dir/stderr")"
+  assert_no_grep 'refusing to update the source branch' "$case_dir/stderr" \
+    "github-behind-pipeline-unopted: the unopted home refused the branch update"
+  assert_grep 'api --method PUT repos/example/repo/pulls/6192/update-branch -f expected_head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+    "$case_dir/gh.log" "github-behind-pipeline-unopted: the branch update never reached the forge"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-behind-pipeline-unopted: the updated head was never merged"
+  pass "a pipeline-managed lane updates a behind branch when the guard switch is absent"
+}
+
+# A body that attests its live head is protected from a forge-side update in
+# every home, whether or not the absent-attestation switch is set.
+test_a_stamped_pipeline_lane_refuses_the_update_without_the_guard_switch() {
+  local case_dir rc old_head new_head
+  old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-behind-pipeline-stamped-unopted)
+  add_gh_mocks "$case_dir" "$old_head"
+  [ ! -e "$case_dir/home/config/pr-attestation-guard" ] \
+    || fail "github-behind-pipeline-stamped-unopted: the fixture must not set the guard switch"
+  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
+  mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
+    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
+  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6193 --update-branch \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-behind-pipeline-stamped-unopted: a stamped lane must refuse the branch update"
+  assert_grep 'refusing to update the source branch' "$case_dir/stderr" \
+    "github-behind-pipeline-stamped-unopted: the refusal did not explain why the stamped lane may not update"
+  assert_no_grep '/update-branch' "$case_dir/gh.log" \
+    "github-behind-pipeline-stamped-unopted: the refused update still reached the forge"
+  assert_absent "$case_dir/github-update-done" \
+    "github-behind-pipeline-stamped-unopted: the refused update changed the source branch"
+  [ "$(cat "$case_dir/github-head")" = "$old_head" ] \
+    || fail "github-behind-pipeline-stamped-unopted: the source head changed"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-behind-pipeline-stamped-unopted: the refused update still reached the merge"
+  pass "a stamped pipeline-managed lane refuses the branch update without the guard switch"
+}
+
 test_github_updated_head_other_refusals_stop_waiting() {
   local case_dir rc blocker waiting visibility visible_head reason reads advice violations=''
   local old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -3500,6 +3638,7 @@ test_github_updated_head_other_refusals_stop_waiting() {
       for waiting in pending missing; do
         case_dir=$(make_case "github-behind-blocker-$visibility-$blocker-$waiting")
         add_gh_mocks "$case_dir" "$old_head"
+        allow_branch_update "$case_dir"
         write_github_required "$case_dir" ruleset:ci
         jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
         mv "$case_dir/view.tmp" "$case_dir/github-view.json"
@@ -3552,6 +3691,9 @@ test_github_updated_head_other_refusals_stop_waiting() {
 
 test_github_updated_head_other_refusals_stop_waiting
 test_github_behind_update_refuses_concurrent_head_change
+test_a_pipeline_managed_lane_refuses_the_branch_update_before_touching_it
+test_a_pipeline_managed_lane_updates_the_branch_without_the_guard_switch
+test_a_stamped_pipeline_lane_refuses_the_update_without_the_guard_switch
 test_github_zero_exit_queue_required_refuses_with_exact_retry
 test_github_closed_unqueued_outcome_omits_retry_flags
 test_github_agreeing_queue_rules_keep_retry_guidance
@@ -3799,6 +3941,7 @@ test_github_behind_update_requires_opt_in_and_passing_guards() {
   for scenario in no-consent red draft unreadable-authority away-queue; do
     case_dir=$(make_case "github-behind-guard-$scenario")
     add_gh_mocks "$case_dir" "$head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     case "$scenario" in
@@ -3849,6 +3992,7 @@ test_github_behind_update_keeps_expected_head_pin() {
   for scenario in initial-mismatch updated-mismatch; do
     case_dir=$(make_case "github-behind-expected-$scenario")
     add_gh_mocks "$case_dir" "$old_head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
@@ -3889,6 +4033,7 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
   for kind in check-run status-context; do
     case_dir=$(make_case "github-behind-failed-and-pending-$kind")
     add_gh_mocks "$case_dir" "$old_head"
+    allow_branch_update "$case_dir"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
     mv "$case_dir/view.tmp" "$case_dir/github-view.json"
     jq --arg head "$new_head" --arg kind "$kind" '
@@ -3926,6 +4071,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
   new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   case_dir=$(make_case github-behind-green)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -3944,6 +4090,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-delayed-head)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
   mv "$case_dir/view.tmp" "$case_dir/github-view.json"
@@ -3964,6 +4111,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-pending-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -3979,6 +4127,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-red-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4002,6 +4151,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
     || fail "github-behind-red-after-update: the updated head was not recorded"
   case_dir=$(make_case github-behind-default-squash)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4017,6 +4167,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unknown-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -4032,6 +4183,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unknown-after-waived-red)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
   jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .mergeable = "UNKNOWN" | .statusCheckRollup[0].conclusion = "FAILURE"' \
@@ -4046,6 +4198,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unreadable-after-update)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
   printf '[]\n' > "$case_dir/github-view-after-update.json"
@@ -4066,6 +4219,7 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-pending-cap)
   add_gh_mocks "$case_dir" "$old_head"
+  allow_branch_update "$case_dir"
   write_github_required "$case_dir" classic:ci
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
@@ -5587,6 +5741,848 @@ test_expected_head_keeps_existing_refusals
 SQUASH_TITLE='fix: wake once when a ready PR degrades'
 SQUASH_BODY=$'## Intent\n\nraw operator brief with ~/private/paths\n\n## What Changed\n\n- Wake the merge poll once when a ready PR degrades.\n- Add shared PR polling helpers.\n\n  Indented detail line.\n### Notes\n- A subheading stays in the section.\n\n## Risk Assessment\n\nlow\n\n## Pipeline\n\n<!-- no-mistakes-pipeline-attestation:v1 {} -->\n'
 SQUASH_SECTION=$'- Wake the merge poll once when a ready PR degrades.\n- Add shared PR polling helpers.\n\n  Indented detail line.\n### Notes\n- A subheading stays in the section.'
+
+test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/8769
+  case_dir=$(make_case github-readiness-stale-stamp)
+  add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  # The exact incident: the pipeline stamped 42b4927e but the pull request's
+  # live head is 1547a29f, so the repository's own required check can never
+  # pass at the head the merge would land.
+  printf '%s\n' '<!-- no-mistakes-pipeline-attestation:v1 {"head_sha":"42b4927e00000000000000000000000000000000"} -->' \
+    > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-readiness-stale-stamp: a record stamped for another head must refuse the merge"
+  assert_grep '42b4927e' "$case_dir/stderr" \
+    "github-readiness-stale-stamp: the refusal never named the head the record attests"
+  assert_grep 'aaaaaaaa' "$case_dir/stderr" \
+    "github-readiness-stale-stamp: the refusal never named the head the pull request holds"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-stale-stamp: the merge ran on a record bound to another head"
+  assert_no_grep 'checks green' "$case_dir/stdout" \
+    "github-readiness-stale-stamp: an unbound record was reported ready"
+  pass "fm-pr-merge refuses a pipeline record stamped for a head the pull request has left"
+}
+
+test_unverified_is_never_merged_attended_or_away() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/31
+  case_dir=$(make_case github-readiness-unverified)
+  add_gh_mocks "$case_dir" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  # The absent-attestation refusal is the home's opt-in: this home set the
+  # documented config/pr-attestation-guard switch, so an unanswerable head
+  # refuses rather than reading as green.
+  : > "$case_dir/home/config/pr-attestation-guard"
+  # The body carries no pipeline attestation, so whether a passed run binds this
+  # head is unanswerable offline: unverified must never read as green.
+  printf '%s\n' 'A pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-readiness-unverified: a readiness that cannot be bound must refuse the merge"
+  assert_grep 'does not bind' "$case_dir/stderr" \
+    "github-readiness-unverified: the refusal did not say the readiness could not be bound"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified: the merge ran on an unverified readiness state"
+
+  # An attended instruction is no runtime override for the binding: the same
+  # unverified readiness still refuses.
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --attended-override \
+    > "$case_dir/stdout2" 2> "$case_dir/stderr2"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-readiness-unverified: an attended instruction must not land an unverified readiness"
+  assert_grep 'does not bind' "$case_dir/stderr2" \
+    "github-readiness-unverified: the attended refusal did not say the readiness could not be bound"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified: an attended merge ran on an unverified readiness state"
+
+  # The away-posture record changes nothing: unverified is refused there too.
+  case_dir=$(make_case github-readiness-unverified-away)
+  add_gh_mocks "$case_dir" cccccccccccccccccccccccccccccccccccccccc
+  : > "$case_dir/home/config/pr-attestation-guard"
+  printf '%s\n' 'A pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  write_away_record "$case_dir" --words 'merge it when green'
+  : > "$case_dir/gh.log"
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" --attended-override \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-readiness-unverified-away: an unverified readiness must refuse while away"
+  assert_grep 'does not bind' "$case_dir/stderr" \
+    "github-readiness-unverified-away: the refusal did not say the readiness could not be bound"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified-away: an unverified readiness merged under away authority"
+  pass "unverified is never merged, attended or away, in a home that opted into the guard"
+}
+
+# The absent-attestation half of the guard is opt-in: a home that never set
+# config/pr-attestation-guard keeps exactly the readiness and merge it had before
+# the guard, so a pipeline version that writes no attestation is not silently
+# blocked everywhere. The stale-stamp half is not this switch's business.
+test_an_unverified_body_merges_without_the_guard_switch() {
+  local case_dir rc url live stale
+  url=https://github.com/example/repo/pull/32
+  live=dddddddddddddddddddddddddddddddddddddddd
+  case_dir=$(make_case github-readiness-unverified-unopted)
+  add_gh_mocks "$case_dir" "$live"
+  [ ! -e "$case_dir/home/config/pr-attestation-guard" ] \
+    || fail "github-readiness-unverified-unopted: the fixture must not set the guard switch"
+  printf '%s\n' 'A pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "github-readiness-unverified-unopted: without the switch an unverified body must not refuse: $(cat "$case_dir/stderr")"
+  assert_no_grep 'does not bind' "$case_dir/stderr" \
+    "github-readiness-unverified-unopted: the unopted home reported the absent-attestation refusal"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-unverified-unopted: the merge never reached the forge"
+
+  # The same absent switch does not soften the stale-stamp refusal: a body
+  # stamped for another head refuses in every home.
+  stale=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  case_dir=$(make_case github-readiness-stale-unopted)
+  add_gh_mocks "$case_dir" "$live"
+  [ ! -e "$case_dir/home/config/pr-attestation-guard" ] \
+    || fail "github-readiness-stale-unopted: the fixture must not set the guard switch"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->" \
+    > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stale-stdout" 2> "$case_dir/stale-stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-readiness-stale-unopted: a stale stamp must refuse the merge with no switch present"
+  assert_grep 'does not attest' "$case_dir/stale-stderr" \
+    "github-readiness-stale-unopted: the refusal did not report the unbound body"
+  assert_grep "$stale" "$case_dir/stale-stderr" \
+    "github-readiness-stale-unopted: the refusal never named the head the record attests"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-stale-unopted: the merge ran on a body stamped for another head"
+  pass "an unverified body merges without the guard switch, while a stale stamp still refuses"
+}
+
+# The preflight reads the live head and body again, after registration. A push
+# that lands between those reads leaves the body attesting the head registration
+# saw, so the preflight must refuse rather than merge the new head.
+test_merge_preflight_refuses_a_body_that_stops_attesting_the_new_live_head() {
+  local case_dir rc url registered_head live_head
+  url=https://github.com/example/repo/pull/8770
+  registered_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  live_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-readiness-head-moved-after-registration)
+  add_gh_mocks "$case_dir" "$registered_head"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$registered_head\"} -->" \
+    > "$case_dir/github-body"
+  printf '%s\n' MERGEABLE > "$case_dir/mergeable-sequence"
+  printf '%s\n' "$live_head" "$live_head" > "$case_dir/github-head-by-call"
+  : > "$case_dir/gh.log"
+
+  set +e
+  FM_TEST_GH_MERGEABLE_SEQUENCE="$case_dir/mergeable-sequence" \
+  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-readiness-moved-head: the preflight must refuse a body attesting the old head"
+  assert_grep "$registered_head" "$case_dir/stderr" \
+    "github-readiness-moved-head: the refusal did not name the head the body attests"
+  assert_grep "$live_head" "$case_dir/stderr" \
+    "github-readiness-moved-head: the refusal did not name the live head"
+  assert_grep 'does not attest its live head' "$case_dir/stderr" \
+    "github-readiness-moved-head: the refusal did not come from the merge preflight guard"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-readiness-moved-head: the merge ran on a body attesting the old head"
+  pass "the merge preflight refuses a body that stops attesting the head after registration"
+}
+
+# A [no-mistakes pr=manual] lane runs the pipeline with --skip pr,ci by design,
+# so its worker writes the body and no pipeline attestation can exist. The guard
+# must not refuse that documented delivery mode.
+test_a_pr_manual_lane_is_exempt_from_the_readiness_guard() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/41
+  case_dir=$(make_case github-pr-manual)
+  add_gh_mocks "$case_dir" dddddddddddddddddddddddddddddddddddddddd
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  set_pr_text "$case_dir" manual
+  : > "$case_dir/gh.log"
+
+  # Registration reports the lane ready: its body carries no attestation because
+  # its pipeline skips the pr step, and that absence says nothing about its head.
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-manual: registration must report a pr=manual lane ready: $(cat "$case_dir/check-stderr")"
+  [ -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-manual: registration did not arm the merge poll for a ready lane"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-manual: a pr=manual lane must merge on an unverified body: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-manual: the merge never reached the forge"
+  assert_grep "pr=https://github.com/example/repo/pull/41" "$case_dir/state/task-x1.meta" \
+    "github-pr-manual: the recorded pull request identity was not written"
+  pass "a pr=manual lane with an unverified body is still reported ready and merges"
+}
+
+# A lane recorded before the pr_text field existed carries no binding line. Its
+# own retained brief is absent here (the unreadable case is the next test), so
+# the guards fall back to the project's registered posture, and an in-flight
+# pr=manual lane is exempt like a new one rather than refused forever.
+test_a_record_without_the_binding_falls_back_to_the_registry() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/42
+  case_dir=$(make_case github-pr-manual-legacy)
+  add_gh_mocks "$case_dir" eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  # The record predates the pr_text field, so no line exists to decide from.
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  # No pr_text= line on the record: only the project registry knows this lane's
+  # text is worker-owned.
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  ! grep -q '^pr_text=' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-manual-legacy: the fixture must not record the binding"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "github-pr-manual-legacy: a legacy pr=manual record must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-manual-legacy: the merge never reached the forge"
+  pass "a record with no PR-text binding falls back to the project's registered pr=manual"
+}
+
+# A retained brief this home cannot read is not evidence of anything, so a
+# legacy lane whose brief exists but is unreadable is answered by the project
+# registry exactly as the owner text says, and is never latched to the pipeline
+# posture it would have implied. Nothing from that read path may leak a
+# diagnostic either.
+test_a_legacy_record_uses_the_registry_when_its_brief_is_unreadable() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/46
+  case_dir=$(make_case github-pr-legacy-brief-unreadable)
+  add_gh_mocks "$case_dir" dddddddddddddddddddddddddddddddddddddddd
+  if [ "$(id -u)" = 0 ]; then
+    pass "a legacy record falls back to the registry when its brief is unreadable (skipped: a superuser reads a mode-000 brief)"
+    return 0
+  fi
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  mkdir -p "$case_dir/home/data/task-x1"
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Ship branch: fm/task-x1' \
+    > "$case_dir/home/data/task-x1/brief.md"
+  chmod 000 "$case_dir/home/data/task-x1/brief.md"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  ! grep -q '^pr_text=' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-unreadable: the fixture must not record the binding"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  chmod 600 "$case_dir/home/data/task-x1/brief.md"
+
+  expect_code 0 "$rc" "github-pr-legacy-brief-unreadable: an unreadable brief must fall back to the registry, not latch auto: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-legacy-brief-unreadable: the manual lane never reached the forge"
+  grep -qxF 'pr_text=manual' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-unreadable: the registry answer was not latched ($(grep '^pr_text=' "$case_dir/state/task-x1.meta" || echo none))"
+  ! grep -qxF 'pr_text=auto' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-unreadable: an unreadable brief latched the pipeline posture"
+  assert_no_grep 'Permission denied' "$case_dir/stderr" \
+    "github-pr-legacy-brief-unreadable: the unreadable-brief read leaked a diagnostic"
+  pass "a legacy record falls back to the registry when its brief is unreadable"
+}
+
+# A lane recorded before the pr_text field existed answers from its own retained
+# brief before the registry: a brief whose Delivery contract carries no pr=
+# token is pipeline-owned text, so re-registering the project pr=manual must not
+# exempt the lane, and its stale stamp still refuses registration and merge.
+test_a_legacy_record_reads_its_own_brief_over_the_registry() {
+  local case_dir rc url live stale
+  url=https://github.com/example/repo/pull/45
+  live=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  stale=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-pr-legacy-brief-auto)
+  add_gh_mocks "$case_dir" "$live"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->" \
+    > "$case_dir/github-body"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  mkdir -p "$case_dir/home/data/task-x1"
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Ship branch: fm/task-x1' \
+    > "$case_dir/home/data/task-x1/brief.md"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  ! grep -q '^pr_text=' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-auto: the fixture must not record the binding"
+  : > "$case_dir/gh.log"
+
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-legacy-brief-auto: registration must refuse the stale stamp the brief leaves guarded: $(cat "$case_dir/check-stderr")"
+  assert_grep 'does not attest' "$case_dir/check-stderr" \
+    "github-pr-legacy-brief-auto: registration did not come from the readiness guard"
+  [ ! -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-brief-auto: registration armed a merge poll for a stale stamp"
+  # The resolved posture is latched into the supervisor's own record, so the
+  # lane is now answered by that line and not by the brief or the registry.
+  grep -qxF 'pr_text=auto' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-auto: the resolved auto posture was not latched into the record"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-legacy-brief-auto: the merge must refuse the stale stamp the brief leaves guarded"
+  assert_grep 'does not attest' "$case_dir/stderr" \
+    "github-pr-legacy-brief-auto: the merge did not come from the guard"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-legacy-brief-auto: the merge ran on a stale stamp"
+
+  # A later edit to the lane's own brief, and a later registry flip, must not
+  # move the latched posture: the lane stays guarded.
+  printf '%s\n' 'Delivery contract: mode=no-mistakes pr=manual' 'Ship branch: fm/task-x1' \
+    > "$case_dir/home/data/task-x1/brief.md"
+  printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  : > "$case_dir/gh.log"
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout2" 2> "$case_dir/check-stderr2"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-legacy-brief-auto: a brief edit after the latch must not exempt the lane: $(cat "$case_dir/check-stderr2")"
+  assert_grep 'does not attest' "$case_dir/check-stderr2" \
+    "github-pr-legacy-brief-auto: the post-latch refusal did not come from the guard"
+  [ ! -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-brief-auto: a brief edit after the latch armed a merge poll"
+  pass "a legacy record's brief keeps its lane guarded after the registry says pr=manual"
+}
+
+# The reverse registry edit: a legacy record whose retained brief records
+# pr=manual is exempt even though the project is now registered pipeline-owned,
+# so its worker-written body without a marker is still reported ready and merges.
+test_a_legacy_record_reads_its_own_manual_brief_over_the_registry() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/46
+  case_dir=$(make_case github-pr-legacy-brief-manual)
+  add_gh_mocks "$case_dir" ffffffffffffffffffffffffffffffffffffffff
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  mkdir -p "$case_dir/home/data/task-x1"
+  printf '%s\n' 'Delivery contract: mode=no-mistakes pr=manual' 'Ship branch: fm/task-x1' \
+    > "$case_dir/home/data/task-x1/brief.md"
+  printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  ! grep -q '^pr_text=' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-manual: the fixture must not record the binding"
+  : > "$case_dir/gh.log"
+
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-brief-manual: registration must report the manual lane ready: $(cat "$case_dir/check-stderr")"
+  [ -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-brief-manual: registration did not arm the merge poll for a ready lane"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-brief-manual: a manual legacy lane must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-legacy-brief-manual: the merge never reached the forge"
+  grep -qxF 'pr_text=manual' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-brief-manual: the resolved manual posture was not latched into the record"
+
+  # The reverse edit after the latch: the lane's own brief stops naming pr=manual
+  # and the registry stays pipeline-owned, yet the latched posture still exempts
+  # the lane, so an unmarked worker-written body is still ready and merges.
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Ship branch: fm/task-x1' \
+    > "$case_dir/home/data/task-x1/brief.md"
+  rm -f "$case_dir/state/task-x1.check.sh"
+  : > "$case_dir/gh.log"
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout2" 2> "$case_dir/check-stderr2"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-brief-manual: a brief edit after the latch must not tighten a manual lane: $(cat "$case_dir/check-stderr2")"
+  [ -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-brief-manual: the post-latch registration did not arm the merge poll"
+  pass "a legacy record's manual brief exempts it after the registry says pipeline"
+}
+
+# A legacy record whose brief is unreadable resolves as it does today - from the
+# project registry - and then latches that answer, so a later registry edit can
+# no longer move the lane's exemption.
+test_a_legacy_record_latches_its_registry_answer() {
+  local case_dir rc url
+  url=https://github.com/example/repo/pull/47
+  case_dir=$(make_case github-pr-legacy-no-brief)
+  add_gh_mocks "$case_dir" 3333333333333333333333333333333333333333
+  printf '%s\n' 'A worker-written pull request body with no pipeline attestation.' > "$case_dir/github-body"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  # No brief at all: the registry is the last resort and answers manual.
+  [ ! -e "$case_dir/home/data/task-x1/brief.md" ] \
+    || fail "github-pr-legacy-no-brief: the fixture must have no retained brief"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  : > "$case_dir/gh.log"
+
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-no-brief: an unreadable brief must resolve from the registry as today: $(cat "$case_dir/check-stderr")"
+  grep -qxF 'pr_text=manual' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-legacy-no-brief: the registry answer was not latched into the record"
+
+  # Flip the registry to pipeline-owned: the latched answer keeps this lane exempt.
+  printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  rm -f "$case_dir/state/task-x1.check.sh"
+  : > "$case_dir/gh.log"
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout2" 2> "$case_dir/check-stderr2"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-legacy-no-brief: a registry edit after the latch must not change the posture: $(cat "$case_dir/check-stderr2")"
+  [ -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-legacy-no-brief: the post-latch registration did not arm the merge poll"
+  pass "a legacy record with an unreadable brief resolves from the registry and then latches it"
+}
+
+# A lane's own pr_text=auto binding outranks a later project registry edit to
+# pr=manual: the lane stays guarded, so a stale stamp refuses registration and
+# merge rather than reading green through the registry.
+test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual() {
+  local case_dir rc url live stale
+  url=https://github.com/example/repo/pull/44
+  live=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  stale=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-pr-auto-registry-manual)
+  add_gh_mocks "$case_dir" "$live"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->" \
+    > "$case_dir/github-body"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  grep -qxF 'pr_text=auto' "$case_dir/state/task-x1.meta" \
+    || fail "github-pr-auto-registry-manual: the spawned lane must record pr_text=auto"
+  : > "$case_dir/gh.log"
+
+  set +e
+  PR_MERGE="$ROOT/bin/fm-pr-check.sh" run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-auto-registry-manual: registration must refuse a stale stamp despite the manual registry"
+  assert_grep 'does not attest' "$case_dir/check-stderr" \
+    "github-pr-auto-registry-manual: registration did not come from the readiness guard"
+  [ ! -f "$case_dir/state/task-x1.check.sh" ] \
+    || fail "github-pr-auto-registry-manual: registration armed a merge poll for a stale stamp"
+
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pr-auto-registry-manual: the merge must refuse a stale stamp despite the manual registry"
+  assert_grep 'does not attest' "$case_dir/stderr" \
+    "github-pr-auto-registry-manual: the merge did not come from the guard"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-pr-auto-registry-manual: the merge ran on a stale stamp"
+  pass "a lane bound pr=auto stays guarded after its project is re-registered pr=manual"
+}
+
+# A relaunch publishes the lane's own pr_text=auto record while a registration
+# is still resolving a legacy record from the project registry. The shared
+# binding helper reads, resolves, and writes under the record's own metadata
+# lock, so it waits for that relaunch, reads the published binding back, and
+# keeps it rather than appending its older `manual` answer after it: the lane
+# stays guarded, and the record keeps exactly one binding line.
+test_a_relaunch_binding_survives_a_racing_registration() {
+  local case_dir holder marker probe rc url live stale meta reg_pid
+  url=https://github.com/example/repo/pull/49
+  live=7777777777777777777777777777777777777777
+  stale=8888888888888888888888888888888888888888
+  case_dir=$(make_case github-pr-latch-relaunch-race)
+  add_gh_mocks "$case_dir" "$live"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\"} -->" \
+    > "$case_dir/github-body"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  meta="$case_dir/state/task-x1.meta"
+  : > "$case_dir/gh.log"
+
+  # The relaunch holds the record's metadata lock, then publishes the lane's
+  # pr_text=auto binding while the resolving reader is waiting for that lock.
+  cat > "$case_dir/relaunch-lock.sh" <<'RELAUNCH'
+set -u
+. "$1/bin/fm-wake-lib.sh" || exit 1
+meta=$2
+locked=$3
+publish=$4
+release=$5
+lock=$(fm_meta_lock_path "$meta") || exit 1
+fm_lock_acquire_wait "$lock" || exit 1
+: > "$locked"
+while [ ! -e "$publish" ]; do sleep 0.05; done
+last=$(tail -c 1 "$meta" 2>/dev/null || true)
+[ -z "$last" ] || printf '\n' >> "$meta"
+printf 'pr_text=auto\n' >> "$meta"
+while [ ! -e "$release" ]; do sleep 0.05; done
+fm_lock_release "$lock"
+RELAUNCH
+  # The shared helper, driven directly: it resolves `manual` from the registry.
+  cat > "$case_dir/binding-probe.sh" <<'PROBE'
+set -u
+. "$1/bin/fm-pr-lib.sh" || exit 1
+out=$(fm_pr_text_binding "$2")
+printf 'binding=%s\n' "${out:-none}"
+PROBE
+
+  write_legacy_race_meta() {
+    fm_write_meta "$meta" \
+      "window=fm-task-x1" \
+      "worktree=$case_dir/wt" \
+      "project=$case_dir/project" \
+      "kind=ship" \
+      "mode=no-mistakes"
+  }
+  run_record_holder() {
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+      bash "$case_dir/relaunch-lock.sh" "$ROOT" "$meta" \
+        "$case_dir/relaunch-locked" "$case_dir/relaunch-publish" "$case_dir/relaunch-release" \
+      > "$case_dir/relaunch-log" 2>&1 &
+    holder=$!
+    for marker in $(seq 1 200); do
+      [ -e "$case_dir/relaunch-locked" ] && break
+      sleep 0.05
+    done
+    [ -e "$case_dir/relaunch-locked" ] \
+      || fail "github-pr-latch-relaunch-race: the relaunch never took the record lock: $(cat "$case_dir/relaunch-log")"
+  }
+
+  # A legacy record with no pr_text= line: only the registry knows its answer.
+  write_legacy_race_meta
+  run_record_holder
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash "$case_dir/binding-probe.sh" "$ROOT" "$meta" \
+    > "$case_dir/probe-out" 2>&1 &
+  probe=$!
+  sleep 1
+  kill -0 "$probe" 2>/dev/null \
+    || fail "github-pr-latch-relaunch-race: the binding reader did not wait for the record lock: $(cat "$case_dir/probe-out")"
+  : > "$case_dir/relaunch-publish"
+  sleep 0.3
+  : > "$case_dir/relaunch-release"
+  wait "$holder" || fail "github-pr-latch-relaunch-race: the relaunch failed: $(cat "$case_dir/relaunch-log")"
+  wait "$probe" || fail "github-pr-latch-relaunch-race: the binding reader failed: $(cat "$case_dir/probe-out")"
+  grep -qxF 'binding=none' "$case_dir/probe-out" \
+    || fail "github-pr-latch-relaunch-race: the reader kept its own answer over the relaunch's binding: $(cat "$case_dir/probe-out")"
+  grep -qxF 'pr_text=auto' "$meta" \
+    || fail "github-pr-latch-relaunch-race: the relaunch's binding was lost ($(grep '^pr_text=' "$meta" || echo none))"
+  ! grep -qxF 'pr_text=manual' "$meta" \
+    || fail "github-pr-latch-relaunch-race: the older registry answer was appended after the relaunch's binding"
+  [ "$(grep -c '^pr_text=' "$meta" || true)" = 1 ] \
+    || fail "github-pr-latch-relaunch-race: the record carries more than one binding line"
+
+  # The same race through the readiness call: a registration resolving the
+  # legacy record while the relaunch holds its lock must register the lane as
+  # guarded, so the stamp naming another head refuses it.
+  write_legacy_race_meta
+  rm -f "$case_dir/relaunch-locked" "$case_dir/relaunch-publish" "$case_dir/relaunch-release"
+  run_record_holder
+  ( set +e; run_pr_merge "$case_dir" task-x1 "$url"; printf '%s\n' "$?" > "$case_dir/check-rc" ) \
+    > "$case_dir/check-stdout" 2> "$case_dir/check-stderr" &
+  reg_pid=$!
+  sleep 1
+  : > "$case_dir/relaunch-publish"
+  sleep 0.3
+  : > "$case_dir/relaunch-release"
+  wait "$holder" || fail "github-pr-latch-relaunch-race: the relaunch failed: $(cat "$case_dir/relaunch-log")"
+  wait "$reg_pid" || true
+  rc=$(cat "$case_dir/check-rc" 2>/dev/null || echo missing)
+
+  expect_code 1 "$rc" "github-pr-latch-relaunch-race: the relaunch's binding must keep the lane guarded: $(cat "$case_dir/check-stderr")"
+  assert_grep 'does not attest' "$case_dir/check-stderr" \
+    "github-pr-latch-relaunch-race: the registration did not come from the readiness guard"
+  grep -qxF 'pr_text=auto' "$meta" \
+    || fail "github-pr-latch-relaunch-race: registration lost the relaunch's binding ($(grep '^pr_text=' "$meta" || echo none))"
+  ! grep -qxF 'pr_text=manual' "$meta" \
+    || fail "github-pr-latch-relaunch-race: registration appended its answer after the relaunch's binding"
+  pass "a relaunch's binding survives a resolving reader and a registration"
+}
+
+# A dispatch or relaunch that already holds the record's metadata lock must have
+# its lock used as-is rather than re-acquired against itself. The helper must
+# resolve and latch the binding promptly and leave the caller's lock in place.
+test_a_process_that_holds_the_record_lock_reuses_it() {
+  local case_dir meta lock out rc held self
+  case_dir=$(make_case github-pr-latch-reentrant)
+  meta="$case_dir/state/task-x1.meta"
+  lock="$case_dir/state/.meta-task-x1.lock"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  fm_write_meta "$meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  cat > "$case_dir/reentrant-probe.sh" <<'PROBE'
+set -u
+. "$1/bin/fm-wake-lib.sh" || exit 1
+. "$1/bin/fm-pr-lib.sh" || exit 1
+meta=$2
+lock=$(fm_meta_lock_path "$meta") || exit 1
+fm_lock_acquire_wait "$lock" || exit 1
+out=$(fm_pr_text_binding "$meta")
+held=$(cat "$lock/pid" 2>/dev/null || true)
+printf 'binding=%s\n' "${out:-none}"
+printf 'held=%s\n' "$held"
+printf 'self=%s\n' "$$"
+fm_lock_release "$lock"
+PROBE
+  declare -F fm_run_timed >/dev/null || . "$ROOT/bin/fm-timeout-lib.sh"
+  set +e
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    fm_run_timed 5 bash "$case_dir/reentrant-probe.sh" "$ROOT" "$meta" 2>&1)
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-latch-reentrant: a lock this process already holds was not reused: $out"
+  assert_contains "$out" 'binding=manual' \
+    "github-pr-latch-reentrant: the held lock did not let the binding resolve"
+  held=$(printf '%s\n' "$out" | sed -n 's/^held=//p')
+  self=$(printf '%s\n' "$out" | sed -n 's/^self=//p')
+  [ -n "$held" ] && [ "$held" = "$self" ] \
+    || fail "github-pr-latch-reentrant: the helper released or replaced the caller's lock: $out"
+  grep -qxF 'pr_text=manual' "$meta" \
+    || fail "github-pr-latch-reentrant: the binding was not written under the held lock ($(grep '^pr_text=' "$meta" || echo none))"
+  [ "$(grep -c '^pr_text=' "$meta" || true)" = 1 ] \
+    || fail "github-pr-latch-reentrant: the record carries more than one binding line"
+  [ ! -e "$lock" ] \
+    || fail "github-pr-latch-reentrant: the caller's lock was left behind after release"
+  pass "a lock the binding helper's caller already holds is reused as-is"
+}
+
+# A reader that cannot take the record lock within its bound must not append an
+# answer it could not publish under that lock: it resolves the lane read-only
+# for this pass, and a later pass that does take the lock latches the answer.
+# The pre-fix helper cleared the lock on timeout and appended anyway, so an
+# older `manual` answer could land after a relaunch wrote `auto`.
+test_a_binding_reader_that_times_out_on_the_lock_latches_nothing() {
+  local case_dir meta lock holder release start elapsed rc out
+  case_dir=$(make_case github-pr-latch-lock-timeout)
+  meta="$case_dir/state/task-x1.meta"
+  lock="$case_dir/state/.meta-task-x1.lock"
+  printf '%s\n' '- project [no-mistakes pr=manual] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  fm_write_meta "$meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  cat > "$case_dir/lock-holder.sh" <<'HOLDER'
+set -u
+. "$1/bin/fm-wake-lib.sh" || exit 1
+lock=$(fm_meta_lock_path "$2") || exit 1
+fm_lock_acquire_wait "$lock" || exit 1
+: > "$3"
+while [ ! -e "$4" ]; do sleep 0.1; done
+fm_lock_release "$lock"
+HOLDER
+  cat > "$case_dir/binding-probe.sh" <<'PROBE'
+set -u
+. "$1/bin/fm-pr-lib.sh" || exit 1
+out=$(fm_pr_text_binding "$2")
+printf 'binding=%s\n' "${out:-none}"
+PROBE
+  release="$case_dir/release"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash "$case_dir/lock-holder.sh" "$ROOT" "$meta" "$case_dir/locked" "$release" \
+    > "$case_dir/holder-log" 2>&1 &
+  holder=$!
+  for _ in $(seq 1 200); do
+    [ -e "$case_dir/locked" ] && break
+    sleep 0.05
+  done
+  [ -e "$case_dir/locked" ] \
+    || fail "github-pr-latch-lock-timeout: the holder never took the record lock: $(cat "$case_dir/holder-log")"
+
+  declare -F fm_run_timed >/dev/null || . "$ROOT/bin/fm-timeout-lib.sh"
+  start=$SECONDS
+  set +e
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    fm_run_timed 40 bash "$case_dir/binding-probe.sh" "$ROOT" "$meta" 2>&1)
+  rc=$?
+  set -e
+  elapsed=$((SECONDS - start))
+  expect_code 0 "$rc" "github-pr-latch-lock-timeout: the read-only pass failed: $out"
+  assert_contains "$out" 'binding=manual' \
+    "github-pr-latch-lock-timeout: the timed-out reader lost the lane's answer: $out"
+  [ "$elapsed" -ge 9 ] \
+    || fail "github-pr-latch-lock-timeout: the reader never waited for the record lock (${elapsed}s)"
+  ! grep -q '^pr_text=' "$meta" \
+    || fail "github-pr-latch-lock-timeout: a pass without the lock latched its answer ($(grep '^pr_text=' "$meta"))"
+
+  # A later pass that does take the lock latches the same answer, once.
+  : > "$release"
+  wait "$holder" || fail "github-pr-latch-lock-timeout: the holder failed: $(cat "$case_dir/holder-log")"
+  [ ! -e "$lock" ] \
+    || fail "github-pr-latch-lock-timeout: the holder's lock was left behind after release"
+  set +e
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    fm_run_timed 20 bash "$case_dir/binding-probe.sh" "$ROOT" "$meta" 2>&1)
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-pr-latch-lock-timeout: the locked retry failed: $out"
+  assert_contains "$out" 'binding=manual' \
+    "github-pr-latch-lock-timeout: the locked retry lost the lane's answer: $out"
+  grep -qxF 'pr_text=manual' "$meta" \
+    || fail "github-pr-latch-lock-timeout: the locked retry did not latch the answer ($(grep '^pr_text=' "$meta" || echo none))"
+  [ "$(grep -c '^pr_text=' "$meta" || true)" = 1 ] \
+    || fail "github-pr-latch-lock-timeout: the record carries more than one binding line"
+  pass "a binding reader that cannot take the record lock answers read-only and latches only on a later locked pass"
+}
+
+# An absent mode= line is no-mistakes, the unregistered-project default, so a
+# record written before the field existed is guarded like a new lane: the stale
+# stamp refuses its merge, and the same record whose body attests its live head
+# merges as before.
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane() {
+  local case_dir rc url live stale
+  url=https://github.com/example/repo/pull/43
+  live=1111111111111111111111111111111111111111
+  stale=2222222222222222222222222222222222222222
+  case_dir=$(make_case github-mode-legacy-bound)
+  add_gh_mocks "$case_dir" "$live"
+  # The legacy mode record: kind=ship with no mode= line, but its lane binding
+  # is recorded, so only the absent mode is under test.
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "pr_text=auto"
+  ! grep -q '^mode=' "$case_dir/state/task-x1.meta" \
+    || fail "github-mode-legacy-bound: the fixture must not record a mode"
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-mode-legacy-bound: a legacy lane whose body attests its live head must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" \
+    "github-mode-legacy-bound: the merge never reached the forge"
+
+  case_dir=$(make_case github-mode-legacy-stale)
+  add_gh_mocks "$case_dir" "$live"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "pr_text=auto"
+  printf '%s\n' "<!-- no-mistakes-pipeline-attestation:v1 {\"head_sha\":\"$stale\",\"steps\":[]} -->" \
+    > "$case_dir/github-body"
+  : > "$case_dir/gh.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-mode-legacy-stale: a legacy lane whose body attests another head must refuse the merge"
+  assert_grep 'does not attest' "$case_dir/stderr" \
+    "github-mode-legacy-stale: the refusal did not report the unbound body"
+  assert_grep "$stale" "$case_dir/stderr" \
+    "github-mode-legacy-stale: the refusal never named the head the record attests"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-mode-legacy-stale: the merge ran on a body stamped for another head"
+  pass "a record with no mode= line is guarded by its body attestation like a new lane"
+}
+
+test_readiness_guard_refuses_a_record_stamped_for_an_earlier_head
+test_unverified_is_never_merged_attended_or_away
+test_an_unverified_body_merges_without_the_guard_switch
+test_merge_preflight_refuses_a_body_that_stops_attesting_the_new_live_head
+test_a_pr_manual_lane_is_exempt_from_the_readiness_guard
+test_a_record_without_the_binding_falls_back_to_the_registry
+test_a_legacy_record_uses_the_registry_when_its_brief_is_unreadable
+test_a_legacy_record_reads_its_own_brief_over_the_registry
+test_a_legacy_record_reads_its_own_manual_brief_over_the_registry
+test_a_legacy_record_latches_its_registry_answer
+test_a_lane_bound_pr_auto_stays_guarded_after_the_registry_says_manual
+test_a_relaunch_binding_survives_a_racing_registration
+test_a_process_that_holds_the_record_lock_reuses_it
+test_a_binding_reader_that_times_out_on_the_lock_latches_nothing
+test_a_record_without_a_mode_line_is_guarded_like_a_new_lane
 
 # Args: case_dir title body. Writes the PR title and body gh reports.
 write_github_text() {
