@@ -12,6 +12,10 @@
 # snapshotted locally before any is sent; the sends then overlap up to
 # FM_REMOTE_INHERIT_PUSH_JOBS (default 4, 1 for strictly one at a time), and
 # their output is replayed in allowlist order.
+# Items this primary excludes for the secondmate
+# (fm_config_inherit_exclusions) are sent as exclude records, never as their
+# content or as absence; a refused exclusion file stops the push before any
+# item is sent, and a receiver too old to apply an exclusion refuses it.
 # The caller holds the sender transaction lock. Before sending, read the
 # receiver's committed high-water mark and durably advance a lost or restored
 # sender counter beyond it. For older receivers, a query usage refusal (exit 2)
@@ -58,14 +62,19 @@ EMPTY="$TMP/empty"
 EMPTY_HASH=$(sha256_file "$EMPTY") || die "cannot hash empty inheritance payload"
 
 ITEMS=$(fm_config_inherit_items)
+EXCLUDED=$(fm_config_inherit_exclusions "$CONFIG" "$ID") || exit 1
 # Phase 1 is local: every item is classified, validated, and snapshotted in
 # allowlist order before anything is sent, so a refusal here leaves the remote
-# home untouched. PLAN holds one record per item: skip, put, or absent.
+# home untouched. PLAN holds one record per item: skip, exclude, put, or absent.
 N=0
 while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   N=$((N + 1))
   printf '%s\n' "$rel" > "$TMP/item.$N.rel"
+  if fm_config_inherit_item_excluded "$rel" "$EXCLUDED"; then
+    printf 'exclude\n' > "$TMP/item.$N.plan"
+    continue
+  fi
   if [ "${FM_CONFIG_INHERIT_LIVE:-0}" = 1 ]; then
     case "$rel" in
       config/*)
@@ -140,9 +149,14 @@ send_item() {  # <n>
     "$SCRIPT_DIR/fm-on.sh" --stdin "$ID" fm-remote-inherit.sh put "$rel" "$bytes" "$hash" "$GENERATION" \
       < "$TMP/item.$n.snapshot" > "$TMP/item.$n.out" 2> "$TMP/item.$n.err" || rc=$?
   else
-    "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-inherit.sh absent "$rel" 0 "$EMPTY_HASH" "$GENERATION" \
+    "$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-inherit.sh "$plan" "$rel" 0 "$EMPTY_HASH" "$GENERATION" \
       < /dev/null > "$TMP/item.$n.out" 2> "$TMP/item.$n.err" || rc=$?
-    if [ "$rc" = 1 ] && grep -Fxq -- "error: path is not inherited material: $rel" "$TMP/item.$n.err"; then
+    if [ "$plan" = exclude ] && [ "$rc" = 2 ]; then
+      printf 'error: the Firstmate code root of secondmate %s cannot apply the inheritance exclusion of %s; update it\n' \
+        "$ID" "$rel" > "$TMP/item.$n.err"
+      : > "$TMP/item.$n.out"
+      rc=1
+    elif [ "$rc" = 1 ] && grep -Fxq -- "error: path is not inherited material: $rel" "$TMP/item.$n.err"; then
       printf 'unchanged: %s\n' "$rel" > "$TMP/item.$n.out"
       : > "$TMP/item.$n.err"
       rc=0

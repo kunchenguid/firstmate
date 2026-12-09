@@ -4,11 +4,16 @@
 # Usage:
 #   fm-remote-inherit.sh put <allowlisted-relative-path> <bytes> <sha256> <generation> < stdin
 #   fm-remote-inherit.sh absent <allowlisted-relative-path> 0 <empty-sha256> <generation>
+#   fm-remote-inherit.sh exclude <allowlisted-relative-path> 0 <empty-sha256> <generation>
 #   fm-remote-inherit.sh generation
 #
 # Only the inherited-material allowlist is writable or removable. Writes are
 # atomic ordinary-file replacements. data/captain-shared.md is read-only and is
 # quarantined before removal or before replacing bytes not last published here.
+# exclude applies the primary's per-secondmate exclusion with the same marker
+# and move-aside rule as the local route (bin/fm-config-inherit-lib.sh owns it)
+# and commits its generation as an absent record, so the parent publishes
+# nothing for that path; a later put or absent ends the exclusion.
 # The generation query prints the maximum committed generation across this code
 # root's allowlist, or zero when no records exist. It locks and validates each
 # record and refuses unsafe, unreadable, or malformed state.
@@ -105,6 +110,9 @@ fi
 
 [ "$#" -eq 5 ] || usage
 COMMAND=$1
+# exclude publishes nothing, so its generation record is an absent one.
+RECORD_COMMAND=$COMMAND
+[ "$COMMAND" != exclude ] || RECORD_COMMAND=absent
 REL=$2
 EXPECTED_BYTES=$3
 EXPECTED_HASH=$4
@@ -159,14 +167,14 @@ commit_generation() {
     if [ "$existing_generation" -eq "$GENERATION" ]; then
       [ "$existing_bytes" = "$EXPECTED_BYTES" ] \
         && [ "$existing_hash" = "$EXPECTED_HASH" ] \
-        && [ "$existing_command" = "$COMMAND" ] \
+        && [ "$existing_command" = "$RECORD_COMMAND" ] \
         || die "inheritance generation conflicts with its committed payload"
       return 0
     fi
   fi
   GENERATION_TMP=$(umask 077; mktemp "$PARENT_REAL/.inherit-generation.XXXXXX") \
     || die "cannot stage inheritance generation"
-  printf '%s\n%s\n%s\n%s\n' "$GENERATION" "$EXPECTED_BYTES" "$EXPECTED_HASH" "$COMMAND" > "$GENERATION_TMP" \
+  printf '%s\n%s\n%s\n%s\n' "$GENERATION" "$EXPECTED_BYTES" "$EXPECTED_HASH" "$RECORD_COMMAND" > "$GENERATION_TMP" \
     || die "cannot write inheritance generation"
   chmod 600 "$GENERATION_TMP" || die "cannot secure inheritance generation"
   mv -f -- "$GENERATION_TMP" "$GENERATION_FILE" || die "cannot publish inheritance generation"
@@ -197,7 +205,49 @@ quarantine_shared() {
   printf 'quarantined: %s (%s)\n' "${quarantine#"$HOME_REAL/"}" "$reason" >&2
 }
 
+# The empty-payload commitment shared by absent and exclude.
+require_empty_commitment() {
+  [ "$EXPECTED_BYTES" -eq 0 ] || die "$COMMAND inheritance has a nonzero payload commitment"
+  EMPTY=$(umask 077; mktemp "$PARENT_REAL/.inherit-empty.XXXXXX") || die "cannot stage empty inheritance commitment"
+  : > "$EMPTY"
+  EMPTY_HASH=$(sha256_file "$EMPTY") || die "cannot hash empty inheritance payload"
+  rm -f -- "$EMPTY"
+  [ "$EMPTY_HASH" = "$EXPECTED_HASH" ] || die "$COMMAND inheritance digest is not the empty payload"
+}
+
+MARKER_STATE=$(fm_inherit_exclusion_marker_state "$DEST") || die "inheritance exclusion marker is unsafe"
+MOVED_ASIDE=
+move_aside() { # <reason>
+  local quarantine
+  quarantine=$(fm_inherit_quarantine_aside "$DEST") || die "cannot move aside the existing copy of $REL"
+  [ -n "$quarantine" ] || return 0
+  MOVED_ASIDE=1
+  printf 'quarantined: %s (%s)\n' "${quarantine#"$HOME_REAL/"}" "$1" >&2
+}
+
+# Ends a previous exclusion before ordinary convergence: a config item's own
+# copy is moved aside when this write would replace or remove it, while
+# data/captain-shared.md keeps its own quarantine rule below.
+end_exclusion() { # [<staged-payload>]
+  [ "$MARKER_STATE" = present ] || return 0
+  if [ "$REL" != data/captain-shared.md ] && [ -e "$DEST" ]; then
+    if [ -z "${1:-}" ] || ! cmp -s "$1" "$DEST"; then
+      move_aside "exclusion ended"
+    fi
+  fi
+  rm -f -- "$(fm_inherit_exclusion_marker "$DEST")" || die "cannot remove the inheritance exclusion marker"
+}
+
 case "$COMMAND" in
+  exclude)
+    require_empty_commitment
+    commit_generation
+    if [ "$MARKER_STATE" = absent ]; then
+      move_aside excluded
+      fm_inherit_exclusion_marker_write "$DEST" || die "cannot record the inheritance exclusion marker"
+    fi
+    printf 'excluded: %s\n' "$REL"
+    ;;
   put)
     TMP=$(umask 077; mktemp "$PARENT_REAL/.inherit.XXXXXX") || die "cannot stage inherited material"
     head -c "$((MAX_BYTES + 1))" > "$TMP" || die "cannot read inherited material"
@@ -207,6 +257,7 @@ case "$COMMAND" in
     ACTUAL_HASH=$(sha256_file "$TMP") || die "cannot hash inherited material"
     [ "$ACTUAL_HASH" = "$EXPECTED_HASH" ] || die "inherited material digest does not match its commitment"
     commit_generation
+    end_exclusion "$TMP"
     if [ -f "$DEST" ] && cmp -s "$TMP" "$DEST"; then
       [ "$REL" != data/captain-shared.md ] || chmod 444 "$DEST"
       printf 'unchanged: %s\n' "$REL"
@@ -220,15 +271,15 @@ case "$COMMAND" in
     printf 'pushed: %s\n' "$REL"
     ;;
   absent)
-    [ "$EXPECTED_BYTES" -eq 0 ] || die "absent inheritance has a nonzero payload commitment"
-    EMPTY=$(umask 077; mktemp "$PARENT_REAL/.inherit-empty.XXXXXX") || die "cannot stage empty inheritance commitment"
-    : > "$EMPTY"
-    EMPTY_HASH=$(sha256_file "$EMPTY") || die "cannot hash empty inheritance payload"
-    rm -f -- "$EMPTY"
-    [ "$EMPTY_HASH" = "$EXPECTED_HASH" ] || die "absent inheritance digest is not the empty payload"
+    require_empty_commitment
     commit_generation
+    end_exclusion
     if [ ! -e "$DEST" ]; then
-      printf 'unchanged: %s\n' "$REL"
+      if [ -n "$MOVED_ASIDE" ]; then
+        printf 'removed: %s\n' "$REL"
+      else
+        printf 'unchanged: %s\n' "$REL"
+      fi
       exit 0
     fi
     quarantine_shared removed

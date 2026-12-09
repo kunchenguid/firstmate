@@ -1,0 +1,302 @@
+#!/usr/bin/env bash
+# Per-secondmate inheritance exclusions on the local and remote routes.
+#
+# config/secondmate-accounts/<id>/inherit-exclude in the primary home keeps the
+# named inherited items away from that one secondmate. Local propagation, the
+# mid-session config push, and the remote sender plus receiver must all honor
+# it the same way: an excluded item is never sent, an existing copy is moved
+# aside once and the home owns the path afterwards, absence keeps today's
+# behavior, and a malformed file refuses without changing anything.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=bin/fm-config-inherit-lib.sh
+. "$ROOT/bin/fm-config-inherit-lib.sh"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$ROOT/bin/fm-wake-lib.sh"
+# shellcheck source=bin/fm-secondmate-nudge-lib.sh
+. "$ROOT/bin/fm-secondmate-nudge-lib.sh"
+
+BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
+TMP_ROOT=$(fm_test_tmproot fm-secondmate-inherit-exclude)
+fm_git_identity fmtest fmtest@example.invalid
+
+# Two items keep every case small while still covering "kept" and "excluded".
+export FM_INHERITABLE_CONFIG="crew-harness crew-dispatch.json"
+
+shared_header() {
+  cat <<'EOF'
+# Shared captain preferences
+
+This file is main-authoritative in the main firstmate home.
+In secondmate homes it is read-only in secondmate homes and must not be edited there.
+Route new captain-preference discoveries to the main firstmate through marked status or a document pointer.
+EOF
+}
+
+new_pair() { # <name> -> "<primary>|<secondmate>"
+  local base="$TMP_ROOT/$1"
+  mkdir -p "$base/primary/config" "$base/primary/data" "$base/work/config" "$base/work/data"
+  printf 'codex\n' > "$base/primary/config/crew-harness"
+  printf '{"rules":[{"match":"lab projects"}]}\n' > "$base/primary/config/crew-dispatch.json"
+  shared_header > "$base/primary/data/captain-shared.md"
+  printf '%s|%s\n' "$base/primary" "$base/work"
+}
+
+exclude_for() { # <primary> <id> <line>...
+  local primary=$1 id=$2
+  shift 2
+  mkdir -p "$primary/config/secondmate-accounts/$id"
+  printf '%s\n' "$@" > "$primary/config/secondmate-accounts/$id/inherit-exclude"
+}
+
+report_status() { # <report> <item>
+  awk -F '\t' -v item="$2" '$1 == item { print $2; exit }' "$1"
+}
+
+aside_copies() { # <dir> <name>
+  find "$1" -maxdepth 1 -name ".$2.excluded.*" | wc -l | tr -d ' '
+}
+
+test_absent_file_keeps_full_inheritance() {
+  local rec primary work report
+  rec=$(new_pair absent)
+  primary=${rec%%|*}
+  work=${rec#*|}
+  report="$TMP_ROOT/absent.report"
+  FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+    || fail "propagation without an exclusion file failed"
+  cmp -s "$primary/config/crew-dispatch.json" "$work/config/crew-dispatch.json" || fail "crew-dispatch.json was not inherited"
+  cmp -s "$primary/config/crew-harness" "$work/config/crew-harness" || fail "crew-harness was not inherited"
+  cmp -s "$primary/data/captain-shared.md" "$work/data/captain-shared.md" || fail "captain-shared.md was not inherited"
+  assert_no_grep $'\texcluded\t' "$report" "an absent exclusion file reported an exclusion"
+  assert_absent "$work/config/.fm-inherit-crew-dispatch.json.excluded" "an absent exclusion file wrote a marker"
+  pass "absent exclusion file keeps today's inheritance"
+}
+
+test_local_exclusion_honored_and_existing_copy_converges() {
+  local rec primary work report changed
+  rec=$(new_pair local)
+  primary=${rec%%|*}
+  work=${rec#*|}
+  propagate_secondmate_inheritance "$primary" "$work" "" "" work || fail "initial propagation failed"
+  assert_present "$work/config/crew-dispatch.json" "fixture did not inherit crew-dispatch.json first"
+  exclude_for "$primary" work "# keep the primary's routing out of this context" "" \
+    config/crew-dispatch.json data/captain-shared.md
+  printf 'claude\n' > "$primary/config/crew-harness"
+  printf '{"rules":[]}\n' > "$primary/config/crew-dispatch.json"
+
+  report="$TMP_ROOT/local.report"
+  FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+    || fail "propagation with an exclusion failed"
+  assert_equals "$(report_status "$report" crew-dispatch.json)" excluded "crew-dispatch.json status"
+  assert_equals "$(report_status "$report" data/captain-shared.md)" excluded "captain-shared.md status"
+  assert_equals "$(report_status "$report" crew-harness)" pushed "crew-harness status"
+  cmp -s "$primary/config/crew-harness" "$work/config/crew-harness" || fail "a kept item stopped converging"
+  assert_absent "$work/config/crew-dispatch.json" "the existing excluded copy lingered"
+  assert_absent "$work/data/captain-shared.md" "the existing excluded shared file lingered"
+  assert_absent "$work/data/.captain-shared.md.inherited" "the shared-file receipt outlived its exclusion"
+  assert_equals "$(aside_copies "$work/config" crew-dispatch.json)" 1 "crew-dispatch.json recovery copies"
+  assert_equals "$(aside_copies "$work/data" captain-shared.md)" 1 "captain-shared.md recovery copies"
+  assert_present "$work/config/.fm-inherit-crew-dispatch.json.excluded" "no exclusion marker was written"
+  changed=$(fm_config_reread_changed_items "$report")
+  assert_equals "$changed" crew-harness "reread instruction items"
+  pass "local exclusion is honored, kept out of rereads, and an existing copy is moved aside"
+
+  printf '{"rules":[{"match":"work projects"}]}\n' > "$work/config/crew-dispatch.json"
+  report="$TMP_ROOT/local-owned.report"
+  FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+    || fail "repeat propagation with an exclusion failed"
+  assert_grep 'work projects' "$work/config/crew-dispatch.json" "the secondmate's own value was replaced"
+  assert_equals "$(aside_copies "$work/config" crew-dispatch.json)" 1 "the secondmate's own value was moved aside"
+  assert_equals "$(report_status "$report" crew-dispatch.json)" excluded "repeat crew-dispatch.json status"
+  pass "after the first convergence the secondmate home owns an excluded path"
+
+  rm -f "$primary/config/secondmate-accounts/work/inherit-exclude"
+  report="$TMP_ROOT/local-reinclude.report"
+  FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+    || fail "propagation after removing the exclusion failed"
+  cmp -s "$primary/config/crew-dispatch.json" "$work/config/crew-dispatch.json" || fail "re-inclusion did not converge"
+  cmp -s "$primary/data/captain-shared.md" "$work/data/captain-shared.md" || fail "shared file re-inclusion did not converge"
+  assert_absent "$work/config/.fm-inherit-crew-dispatch.json.excluded" "re-inclusion kept the marker"
+  assert_equals "$(aside_copies "$work/config" crew-dispatch.json)" 2 "re-inclusion did not keep the secondmate's own copy"
+  assert_equals "$(report_status "$report" crew-dispatch.json)" pushed "re-included crew-dispatch.json status"
+  pass "removing the exclusion resumes inheritance and keeps the secondmate's own copy"
+}
+
+test_local_refusals_change_nothing() {
+  local rec primary work report err case_name
+  for case_name in unknown spaced unreadable; do
+    rec=$(new_pair "refuse-$case_name")
+    primary=${rec%%|*}
+    work=${rec#*|}
+    case $case_name in
+    unknown) exclude_for "$primary" work config/secondmate-harness ;;
+    spaced) exclude_for "$primary" work "config/crew-dispatch.json " ;;
+    unreadable) mkdir -p "$primary/config/secondmate-accounts/work/inherit-exclude" ;;
+    esac
+    report="$TMP_ROOT/refuse-$case_name.report"
+    if FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+      2> "$TMP_ROOT/refuse-$case_name.err"; then
+      fail "$case_name exclusion file was accepted"
+    fi
+    err=$(cat "$TMP_ROOT/refuse-$case_name.err")
+    assert_contains "$err" "$primary/config/secondmate-accounts/work/inherit-exclude" "$case_name refusal path"
+    assert_equals "$(report_status "$report" secondmate-accounts/work/inherit-exclude)" error "$case_name report status"
+    [ -z "$(find "$work/config" "$work/data" -mindepth 1)" ] || fail "$case_name refusal changed the secondmate home"
+  done
+  assert_contains "$(cat "$TMP_ROOT/refuse-unknown.err")" "not an inherited item" "unknown item reason"
+  assert_contains "$(cat "$TMP_ROOT/refuse-spaced.err")" "malformed" "malformed line reason"
+  assert_contains "$(cat "$TMP_ROOT/refuse-unreadable.err")" "readable regular file" "unreadable file reason"
+  pass "unknown, malformed, and unreadable exclusion files refuse without changing the home"
+}
+
+new_git_world() { # <name> -> "<root>|<primary>|<secondmate>"
+  local w="$TMP_ROOT/$1" c1
+  mkdir -p "$w/primary/state" "$w/primary/data" "$w/primary/config"
+  touch "$w/primary/state/.last-watcher-beat"
+  git init -q -b main "$w/root"
+  printf '%s\n' .fm-secondmate-home data/ state/ config/ projects/ > "$w/root/.gitignore"
+  printf 'instructions\n' > "$w/root/AGENTS.md"
+  mkdir -p "$w/root/bin"
+  printf 'echo spawn\n' > "$w/root/bin/fm-spawn.sh"
+  git -C "$w/root" add -A
+  git -C "$w/root" commit -qm initial
+  c1=$(git -C "$w/root" rev-parse HEAD)
+  git -C "$w/root" worktree add -q --detach "$w/work" "$c1"
+  printf 'work\n' > "$w/work/.fm-secondmate-home"
+  mkdir -p "$w/work/data" "$w/work/state" "$w/work/config"
+  {
+    printf 'window=firstmate:fm-work\n'
+    printf 'kind=secondmate\n'
+    printf 'home=%s\n' "$w/work"
+  } > "$w/primary/state/work.meta"
+  printf '%s|%s|%s\n' "$w/root" "$w/primary" "$w/work"
+}
+
+test_config_push_honors_exclusion() {
+  local rec root primary work out rc
+  rec=$(new_git_world push)
+  IFS='|' read -r root primary work <<EOF
+$rec
+EOF
+  printf '{"rules":[]}\n' > "$primary/config/crew-dispatch.json"
+  exclude_for "$primary" work config/crew-dispatch.json
+  out=$(PATH="$BASE_PATH" FM_HOME="$primary" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-config-push.sh" 2>&1) \
+    || fail "config push with an exclusion failed: $out"
+  assert_contains "$out" "crew-dispatch.json: excluded - excluded for this secondmate" "config push exclusion report"
+  assert_not_contains "$out" "config-reread: sent" "an excluded item was announced as changed"
+  assert_absent "$work/config/crew-dispatch.json" "config push copied an excluded item"
+  pass "fm-config-push honors the exclusion and sends no reread for it"
+
+  printf 'config/no-such-item\n' > "$primary/config/secondmate-accounts/work/inherit-exclude"
+  rc=0
+  out=$(PATH="$BASE_PATH" FM_HOME="$primary" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-config-push.sh" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "config push accepted a malformed exclusion file"
+  assert_contains "$out" "secondmate-accounts/work/inherit-exclude: error" "config push refusal report"
+  assert_contains "$out" "not an inherited item" "config push refusal reason"
+  pass "fm-config-push refuses a malformed exclusion file"
+}
+
+# Remote route: the real sender and receiver across the fake SSH boundary.
+REMOTE_PARENT="$TMP_ROOT/remote-parent"
+REMOTE_HOME="$TMP_ROOT/remote-work"
+mkdir -p "$REMOTE_PARENT/config" "$REMOTE_PARENT/data" "$REMOTE_PARENT/state" "$REMOTE_HOME/config" "$REMOTE_HOME/data"
+cat > "$REMOTE_PARENT/data/secondmates.md" <<EOF
+- work - Synthetic exclusions (host: lab-host; root: $ROOT; home: $REMOTE_HOME; scope: fixtures; projects: none; added 2026-12-01)
+EOF
+cat > "$TMP_ROOT/fake-ssh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
+done
+[ "$1" = lab-host ] && [ "$2" = fm-remote-entrypoint.sh ] || exit 91
+shift 2
+decode() { perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$1"; }
+root=$(decode "$2")
+receiver=$(decode "$3")
+args=()
+while IFS= read -r -d '' arg; do args+=("$arg"); done < <(decode "$4")
+[ "${args[0]}" = fm-remote-inherit.sh ] || exit 93
+if [ "${FM_FIXTURE_OLD_RECEIVER:-0}" = 1 ] && [ "${args[1]}" = exclude ]; then
+  printf 'Usage: fm-remote-inherit.sh put|absent <path> <bytes> <sha256> <generation>\n'
+  exit 2
+fi
+exec env FM_HOME="$receiver" FM_INHERITABLE_CONFIG="crew-harness crew-dispatch.json" \
+  bash "$root/bin/${args[0]}" "${args[@]:1}"
+SH
+chmod +x "$TMP_ROOT/fake-ssh"
+
+push_remote() (
+  local lock generation
+  lock=$(fm_remote_inherit_transaction_lock_path "$REMOTE_PARENT/state" work) || exit 1
+  fm_lock_acquire_wait "$lock" || exit 1
+  trap 'fm_lock_release "$lock"' EXIT
+  generation=$(fm_remote_inherit_generation_next "$REMOTE_PARENT/state" work) || exit 1
+  FM_HOME="$REMOTE_PARENT" FM_ROOT_OVERRIDE="$ROOT" FM_SSH_BIN="$TMP_ROOT/fake-ssh" \
+    bash "$ROOT/bin/fm-remote-inherit-push.sh" work "$generation"
+)
+
+test_remote_exclusion() {
+  local out record
+  printf 'codex\n' > "$REMOTE_PARENT/config/crew-harness"
+  printf '{"rules":[{"match":"lab projects"}]}\n' > "$REMOTE_PARENT/config/crew-dispatch.json"
+  out=$(push_remote 2>&1) || fail "remote push without an exclusion file failed: $out"
+  assert_contains "$out" "pushed: config/crew-dispatch.json" "absent exclusion file remote push"
+  cmp -s "$REMOTE_PARENT/config/crew-dispatch.json" "$REMOTE_HOME/config/crew-dispatch.json" \
+    || fail "remote push without an exclusion file did not converge"
+  pass "remote route without an exclusion file is unchanged"
+
+  exclude_for "$REMOTE_PARENT" work config/crew-dispatch.json
+  printf 'claude\n' > "$REMOTE_PARENT/config/crew-harness"
+  out=$(push_remote 2>&1) || fail "remote push with an exclusion failed: $out"
+  assert_contains "$out" "excluded: config/crew-dispatch.json" "remote exclusion output"
+  assert_contains "$out" "pushed: config/crew-harness" "remote kept item output"
+  assert_not_contains "$out" "pushed: config/crew-dispatch.json" "remote push sent an excluded item"
+  assert_not_contains "$out" "removed: config/crew-dispatch.json" "remote exclusion was reported as a change"
+  assert_absent "$REMOTE_HOME/config/crew-dispatch.json" "remote excluded copy lingered"
+  assert_equals "$(aside_copies "$REMOTE_HOME/config" crew-dispatch.json)" 1 "remote recovery copies"
+  assert_present "$REMOTE_HOME/config/.fm-inherit-crew-dispatch.json.excluded" "remote marker"
+  record=$(sed -n '4p' "$REMOTE_HOME/config/.fm-inherit-crew-dispatch.json.generation")
+  assert_equals "$record" absent "remote exclusion generation record"
+  pass "remote exclusion is honored and an existing copy is moved aside"
+
+  printf '{"rules":[{"match":"work projects"}]}\n' > "$REMOTE_HOME/config/crew-dispatch.json"
+  out=$(push_remote 2>&1) || fail "repeat remote push with an exclusion failed: $out"
+  assert_grep 'work projects' "$REMOTE_HOME/config/crew-dispatch.json" "remote push replaced the home's own value"
+  assert_equals "$(aside_copies "$REMOTE_HOME/config" crew-dispatch.json)" 1 "remote push moved the home's own value aside"
+  pass "remote home owns an excluded path after the first convergence"
+
+  rm -f "$REMOTE_PARENT/config/secondmate-accounts/work/inherit-exclude"
+  out=$(push_remote 2>&1) || fail "remote push after removing the exclusion failed: $out"
+  assert_contains "$out" "pushed: config/crew-dispatch.json" "remote re-inclusion output"
+  cmp -s "$REMOTE_PARENT/config/crew-dispatch.json" "$REMOTE_HOME/config/crew-dispatch.json" \
+    || fail "remote re-inclusion did not converge"
+  assert_absent "$REMOTE_HOME/config/.fm-inherit-crew-dispatch.json.excluded" "remote re-inclusion kept the marker"
+  assert_equals "$(aside_copies "$REMOTE_HOME/config" crew-dispatch.json)" 2 "remote re-inclusion lost the home's own copy"
+  pass "remote re-inclusion resumes inheritance and keeps the home's own copy"
+
+  cp "$REMOTE_HOME/config/.fm-inherit-crew-harness.generation" "$TMP_ROOT/remote-record-before"
+  exclude_for "$REMOTE_PARENT" work config/crew-dispatch.json config/unknown
+  if out=$(push_remote 2>&1); then fail "remote push accepted a malformed exclusion file"; fi
+  assert_contains "$out" "$REMOTE_PARENT/config/secondmate-accounts/work/inherit-exclude" "remote refusal path"
+  assert_contains "$out" "not an inherited item" "remote refusal reason"
+  cmp -s "$TMP_ROOT/remote-record-before" "$REMOTE_HOME/config/.fm-inherit-crew-harness.generation" \
+    || fail "remote refusal still sent items"
+  assert_present "$REMOTE_HOME/config/crew-dispatch.json" "remote refusal changed the home"
+  pass "remote route refuses a malformed exclusion file before sending anything"
+
+  exclude_for "$REMOTE_PARENT" work config/crew-dispatch.json
+  if out=$(FM_FIXTURE_OLD_RECEIVER=1 push_remote 2>&1); then fail "an older receiver silently skipped an exclusion"; fi
+  assert_contains "$out" "cannot apply the inheritance exclusion of config/crew-dispatch.json" "older receiver refusal"
+  assert_present "$REMOTE_HOME/config/crew-dispatch.json" "older receiver refusal changed the item"
+  pass "a receiver too old to apply an exclusion refuses rather than keeping the copy silently"
+}
+
+test_absent_file_keeps_full_inheritance
+test_local_exclusion_honored_and_existing_copy_converges
+test_local_refusals_change_nothing
+test_config_push_honors_exclusion
+test_remote_exclusion

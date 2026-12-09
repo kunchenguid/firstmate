@@ -3559,6 +3559,11 @@ OMP_PROFILE_MATE=
 OMP_PROFILE_RAW=
 [ "$RAW_LAUNCH" = 0 ] || OMP_PROFILE_RAW=$ARG3
 OMP_PROFILE_PIN=$(fm_omp_profile_select "$HARNESS" "$CONFIG" "$OMP_PROFILE_MATE" "$OMP_PROFILE_RAW") || exit 1
+# Per-secondmate inheritance exclusions (bin/fm-config-inherit-lib.sh) refuse
+# here, before any endpoint exists, rather than after the launch propagation.
+if [ "$KIND" = secondmate ] && [ "${FM_SKIP_SECONDMATE_INHERIT:-0}" != 1 ]; then
+  fm_config_inherit_exclusions "$CONFIG" "$ID" >/dev/null || exit 1
+fi
 if [ "$HARNESS" = omp ]; then
   omp_model_validate "$OMP_BIN" "$MODEL" "$OMP_PROFILE_PIN" || exit 1
 fi
@@ -4355,7 +4360,7 @@ if [ "$KIND" = secondmate ]; then
     # Inheritance propagation: push the primary-authoritative live-safe local inheritance
     # surface into this secondmate home (fm-config-inherit-lib.sh).
     FM_CONFIG_INHERIT_LIVE=1 \
-      propagate_secondmate_inheritance "$FM_HOME" "$PROJ_ABS" "$CONFIG" "$DATA" ||
+      propagate_secondmate_inheritance "$FM_HOME" "$PROJ_ABS" "$CONFIG" "$DATA" "$ID" ||
       echo "warning: secondmate $ID inheritance failed for $PROJ_ABS" >&2
   fi
   if [ -f "$PROJ_ABS/data/charter.md" ]; then
@@ -5646,7 +5651,10 @@ EOF
     SPAWN_FRESH_ENDPOINT_OPENED=1
   fi
 fi
-if [ "$KIND" = secondmate ]; then
+# An excluded trace-context was already converged by the launch propagation
+# above (bin/fm-config-inherit-lib.sh), so only an inherited one is copied here.
+if [ "$KIND" = secondmate ] &&
+  ! fm_config_inherit_item_excluded config/trace-context "$(fm_config_inherit_exclusions "$CONFIG" "$ID" 2>/dev/null)"; then
   FM_INHERITABLE_CONFIG=trace-context \
     propagate_inheritable_config "$CONFIG" "$PROJ_ABS/config" ||
     echo "warning: secondmate $ID trace-context inheritance failed for $PROJ_ABS" >&2

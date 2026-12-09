@@ -2078,6 +2078,32 @@ After changing a live mate's pin, use `bin/fm-control.sh <id> relaunch` to apply
 The file stays in the primary home and is not inherited or copied into the secondmate's home, because a secondmate does not launch secondmates.
 [`bin/fm-omp-profile-lib.sh`](../bin/fm-omp-profile-lib.sh) owns parsing and the refusals.
 
+### Per-secondmate inheritance exclusions
+
+By default every secondmate home inherits all of the primary's inherited local material.
+When one host runs secondmates for independent identities or project contexts, a primary-wide item such as a dispatch-routing file can describe another context's work.
+To keep chosen items away from one secondmate, create `config/secondmate-accounts/<id>/inherit-exclude` in the primary home, using the secondmate's registered identifier for `<id>`.
+
+The file lists one inherited item per line, spelled as a home-relative path exactly as [`fm_config_inherit_items`](../bin/fm-config-inherit-lib.sh) prints it, such as `config/crew-dispatch.json` or `data/captain-shared.md`.
+Blank lines and lines starting with `#` are ignored.
+For example, a file for the secondmate named `lab` containing `config/crew-dispatch.json` keeps the primary's dispatch rules out of that home while every other item still converges.
+
+An excluded item is never sent to that secondmate, and the primary's absence of it is not mirrored there either.
+The exclusion applies identically at local launch, relaunch, and recovery, at the bootstrap convergence sweep, in `bin/fm-config-push.sh`, and on the remote route.
+At the first convergence after an item becomes excluded, any copy already in the secondmate home is moved aside to a private dated sibling named `.<name>.excluded.<UTC time>` and a `.fm-inherit-<name>.excluded` marker is left beside it, so a newly excluded item does not linger.
+From then on the secondmate home owns that path: convergence leaves it untouched, and the home may hold its own value or none.
+Removing the line ends the exclusion at the next convergence, which removes the marker and resumes primary-authoritative inheritance, first moving the home's own copy aside the same way whenever convergence would replace or remove it.
+An excluded `config/firstmate-role` carries no grant, and an excluded `data/captain-shared.md` loses its inherited receipt.
+Excluded items appear as `excluded` in propagation reports and as `excluded:` lines on the remote route, and are never listed as changed in config re-read instructions.
+A remote receiver too old to apply an exclusion refuses it rather than keeping its copy, so update that host's Firstmate copy.
+
+An absent file keeps full inheritance exactly as before.
+An unreadable or non-regular file, a malformed line, or a name that is not an inherited item refuses with the file's path and the reason, and never falls back to inheriting everything.
+A refused file stops propagation to that secondmate before anything changes, and a local launch or relaunch of that secondmate refuses before its agent starts or stops.
+Items that are not inherited, such as account pins and `config/secondmate-harness`, are unaffected.
+The file stays in the primary home and is not inherited.
+[`bin/fm-config-inherit-lib.sh`](../bin/fm-config-inherit-lib.sh) owns parsing, the refusals, and the convergence rule.
+
 ## Lavish server address (config/lavish-axi-host)
 
 The optional local, gitignored `config/lavish-axi-host` contains one non-empty address without whitespace for the per-machine Lavish server.

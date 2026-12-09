@@ -79,6 +79,21 @@
 # not declare it refuses its absent record, and the sender counts that refusal
 # as unchanged, since that code root cannot read the item anyway.
 #
+# Per-secondmate exclusion: the primary's optional
+# config/secondmate-accounts/<id>/inherit-exclude names inherited items that are
+# never propagated to that one secondmate, on every local and remote route
+# (docs/configuration.md "Per-secondmate inheritance exclusions" owns the
+# operator contract). fm_config_inherit_exclusions below owns parsing and the
+# refusals. An excluded item is neither copied nor mirrored as absence: the
+# first convergence after it becomes excluded moves any existing copy aside
+# (fm_inherit_quarantine_aside) and leaves the marker
+# .fm-inherit-<name>.excluded beside it, after which the secondmate home owns
+# that path and convergence leaves it untouched. Removing the exclusion removes
+# the marker and resumes primary-authoritative convergence, moving the home's
+# own copy aside first whenever convergence would replace or remove it. An
+# excluded item reports the status "excluded", which never counts as a change
+# for config-reread instructions.
+#
 # shellcheck source=bin/fm-startup-memory-budget-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-startup-memory-budget-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
@@ -135,6 +150,153 @@ fm_config_inherit_items() {
     printf 'config/%s\n' "$item"
   done
   printf '%s\n' "$FM_SHARED_CAPTAIN_REL"
+}
+
+# The per-secondmate exclusion file, relative to the primary's config dir.
+fm_config_inherit_exclude_path() {  # <config-dir> <secondmate-id>
+  printf '%s/secondmate-accounts/%s/inherit-exclude\n' "${1%/}" "$2"
+}
+
+# fm_config_inherit_exclusions <config-dir> <secondmate-id>
+# Prints the inherited items excluded for that secondmate as home-relative
+# paths, one per line, in fm_config_inherit_items order. An absent file prints
+# nothing and returns 0, which keeps today's full inheritance. The file holds
+# one item per line, spelled exactly as fm_config_inherit_items prints it;
+# blank lines and lines starting with # are ignored. An unreadable or
+# non-regular file, a malformed line, or an unknown item prints one
+# "error: <path>: <reason>" line on stderr and returns 1: a refusal never falls
+# back to inheriting everything.
+fm_config_inherit_exclusions() {
+  local config=$1 id=$2 path items listed rc rel
+  case "$id" in
+  '' | . | .. | *[!A-Za-z0-9._-]*)
+    printf 'error: invalid secondmate id for inheritance exclusions: %s\n' "$id" >&2
+    return 1
+    ;;
+  esac
+  path=$(fm_config_inherit_exclude_path "$config" "$id")
+  items=$(fm_config_inherit_items)
+  # shellcheck disable=SC2086 # Declared items never contain whitespace.
+  listed=$(perl -MErrno=ENOENT -e '
+    my ($f, @items) = @ARGV;
+    my %known = map { $_ => 1 } @items;
+    unless (lstat $f) {
+      exit 3 if $! == ENOENT;
+      print "cannot inspect the file: $!";
+      exit 4;
+    }
+    unless (-f $f && -r _) { print "must be a readable regular file"; exit 4; }
+    open(my $fh, "<", $f) or do { print "cannot read the file: $!"; exit 4; };
+    my $body = do { local $/; <$fh> } // "";
+    my $n = 0;
+    for my $line (split /\n/, $body, -1) {
+      $n++;
+      next if $line eq "" || $line =~ /\A#/;
+      if ($line =~ /[^\x21-\x7e]/) {
+        print "line $n is malformed: an item is one path with no spaces or control characters";
+        exit 6;
+      }
+      unless ($known{$line}) {
+        print "line $n names $line, which is not an inherited item";
+        exit 6;
+      }
+      print "$line\n";
+    }
+  ' -- "$path" $items)
+  rc=$?
+  case "$rc" in
+  0) ;;
+  3) return 0 ;;
+  *)
+    printf 'error: %s: %s\n' "$path" "${listed:-cannot be parsed}" >&2
+    return 1
+    ;;
+  esac
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if printf '%s\n' "$listed" | grep -Fxq -- "$rel"; then
+      printf '%s\n' "$rel"
+    fi
+  done <<EOF
+$items
+EOF
+}
+
+# Records a refused exclusion file in the propagation report with its reason;
+# the refusal itself was already printed on stderr.
+fm_config_inherit_exclusions_refused() {  # <config-dir> <secondmate-id>
+  local reason
+  reason=$(fm_config_inherit_exclusions "$1" "$2" 2>&1 >/dev/null)
+  record_inheritable_config_result "secondmate-accounts/$2/inherit-exclude" error "${reason#error: }"
+}
+
+# True when home-relative <item> appears in the newline-separated <excluded> list.
+fm_config_inherit_item_excluded() {  # <item> <excluded>
+  [ -n "$2" ] || return 1
+  printf '%s\n' "$2" | grep -Fxq -- "$1"
+}
+
+# The exclusion marker beside an inherited destination path.
+fm_inherit_exclusion_marker() {  # <dest-path>
+  printf '%s/.fm-inherit-%s.excluded\n' "${1%/*}" "${1##*/}"
+}
+
+# fm_inherit_exclusion_marker_state <dest-path> - prints present or absent;
+# returns 1 when the marker path exists but is not an ordinary file.
+fm_inherit_exclusion_marker_state() {
+  local marker
+  marker=$(fm_inherit_exclusion_marker "$1")
+  if [ -L "$marker" ]; then
+    return 1
+  elif [ -f "$marker" ]; then
+    printf 'present\n'
+  elif [ -e "$marker" ]; then
+    return 1
+  else
+    printf 'absent\n'
+  fi
+}
+
+fm_inherit_exclusion_marker_write() {  # <dest-path>
+  local marker parent tmp
+  marker=$(fm_inherit_exclusion_marker "$1")
+  parent=${marker%/*}
+  mkdir -p "$parent" 2>/dev/null || return 1
+  tmp=$(umask 077 && mktemp "$parent/.fm-inherit-excluded.XXXXXX" 2>/dev/null) || return 1
+  if ! printf 'excluded\n' >"$tmp" || ! mv -f "$tmp" "$marker" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+}
+
+# fm_inherit_quarantine_aside <dest-path>
+# Moves an existing inherited destination aside before an exclusion or
+# re-inclusion changes who owns it, and prints the recovery copy's path. The
+# copy is <parent>/.<name>.excluded.<UTC stamp>[.<n>] at mode 0600. A symlink is
+# only removed, printing nothing, because its target was never inherited
+# content. Prints nothing for a missing destination. Returns 1, leaving the
+# destination in place, for anything else or a hardlinked file.
+fm_inherit_quarantine_aside() {
+  local dest=$1 parent base stamp candidate n
+  if [ -L "$dest" ]; then
+    rm -f -- "$dest" 2>/dev/null
+    return
+  fi
+  [ -e "$dest" ] || return 0
+  [ -f "$dest" ] || return 1
+  [ "$(fm_inherit_file_link_count "$dest")" = 1 ] || return 1
+  parent=${dest%/*}
+  base=${dest##*/}
+  stamp=$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null) || return 1
+  candidate="$parent/.$base.excluded.$stamp"
+  n=0
+  while [ -e "$candidate" ] || [ -L "$candidate" ]; do
+    n=$((n + 1))
+    candidate="$parent/.$base.excluded.$stamp.$n"
+  done
+  mv -- "$dest" "$candidate" 2>/dev/null || return 1
+  chmod 0600 "$candidate" 2>/dev/null || true
+  printf '%s\n' "$candidate"
 }
 
 fm_config_source_present() {
@@ -236,11 +398,12 @@ destination_allows_inherited_item() {
 # leave that destination item unchanged and report an error; inaccessible paths
 # and dangling source links must never silently remove an inherited grant.
 # The destination dir is created lazily, only when there is something to copy;
-# absence on both sides is a no-op. When FM_CONFIG_INHERIT_REPORT points at a writable
+# absence on both sides is a no-op. With a secondmate id, that secondmate's
+# excluded items converge as the header describes instead. When FM_CONFIG_INHERIT_REPORT points at a writable
 # file, one tab-separated line per item is appended there:
 #   <item> <status> <reason>
-# Status is pushed, unchanged, skipped, or error. Skipped items are warnings and
-# do not affect the exit code. Returns non-zero only when a real propagation
+# Status is pushed, unchanged, excluded, skipped, or error. Skipped and excluded
+# items do not affect the exit code. Returns non-zero only when a real propagation
 # error, such as copy or remove failure, occurs.
 record_inheritable_config_result() {
   local item=$1 status=$2 reason=${3:-}
@@ -338,6 +501,60 @@ fm_inherit_role_receipt_commit() {
     return 1
   }
   return 0
+}
+
+# fm_inherit_exclude_dest <report-item> <dest-path>
+# Local-route convergence for one excluded item, recording its outcome. Before
+# the marker exists, any destination copy is moved aside and the marker is
+# written; once it exists, the destination is the secondmate's own and is left
+# untouched. Returns 1 on a real error.
+fm_inherit_exclude_dest() {
+  local item=$1 dest=$2 state quarantine reason
+  if ! state=$(fm_inherit_exclusion_marker_state "$dest"); then
+    reason="unsafe exclusion marker for"
+    warn_inheritable_config_error "$item" "$(fm_inherit_exclusion_marker "$dest")" "$reason"
+    record_inheritable_config_result "$item" error "unsafe exclusion marker"
+    return 1
+  fi
+  if [ "$state" = present ]; then
+    record_inheritable_config_result "$item" excluded "excluded for this secondmate"
+    return 0
+  fi
+  if ! quarantine=$(fm_inherit_quarantine_aside "$dest"); then
+    reason="failed to move aside the existing copy of"
+    warn_inheritable_config_error "$item" "$dest" "$reason"
+    record_inheritable_config_result "$item" error "failed to move aside the existing copy"
+    return 1
+  fi
+  if ! fm_inherit_exclusion_marker_write "$dest"; then
+    reason="failed to record the exclusion marker for"
+    warn_inheritable_config_error "$item" "$dest" "$reason"
+    record_inheritable_config_result "$item" error "failed to record the exclusion marker"
+    return 1
+  fi
+  if [ -n "$quarantine" ]; then
+    record_inheritable_config_result "$item" excluded "excluded for this secondmate; moved the existing copy aside to $quarantine"
+  else
+    record_inheritable_config_result "$item" excluded "excluded for this secondmate"
+  fi
+}
+
+# fm_inherit_reinclude_dest <dest-path> <src-path> <source-present>
+# Ends a previous exclusion before ordinary convergence of a no-longer-excluded
+# item: when the marker exists, the secondmate's own destination copy is moved
+# aside if convergence would replace or remove it, then the marker is removed.
+# Prints the recovery copy's path, if any. Returns 1 on a real error.
+fm_inherit_reinclude_dest() {
+  local dest=$1 src=$2 present=$3 state quarantine=
+  state=$(fm_inherit_exclusion_marker_state "$dest") || return 1
+  [ "$state" = present ] || return 0
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if [ "$present" != 1 ] || [ -L "$dest" ] || ! cmp -s "$src" "$dest"; then
+      quarantine=$(fm_inherit_quarantine_aside "$dest") || return 1
+    fi
+  fi
+  rm -f -- "$(fm_inherit_exclusion_marker "$dest")" 2>/dev/null || return 1
+  [ -z "$quarantine" ] || printf '%s\n' "$quarantine"
 }
 
 inheritable_config_skip_reason() {
@@ -527,7 +744,7 @@ copy_shared_captain_file() {
 }
 
 propagate_shared_captain_preferences() {
-  local src_data=$1 dest_data=$2 src dest src_hash dest_hash dest_parent dest_home
+  local src_data=$1 dest_data=$2 excluded=${3:-0} src dest src_hash dest_hash dest_parent dest_home
   local quarantine inherited_hash reason rc missing
   [ -n "$src_data" ] || return 1
   [ -n "$dest_data" ] || return 1
@@ -536,6 +753,30 @@ propagate_shared_captain_preferences() {
   dest_parent=${dest%/*}
   dest_home=${dest_data%/data}
   rc=0
+
+  if [ "$excluded" = 1 ]; then
+    if [ -e "$dest_parent" ] || [ -L "$dest_parent" ]; then
+      if ! shared_captain_dir_safe "$dest_parent"; then
+        reason="unsafe destination directory"
+        warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest_parent" "$reason"
+        record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
+        return 1
+      fi
+    fi
+    fm_inherit_exclude_dest "$FM_SHARED_CAPTAIN_REL" "$dest" || return 1
+    shared_captain_remove_inherited_receipt "$dest_parent" || true
+    return 0
+  fi
+  # Ending an exclusion only removes its marker here: the receipt was removed
+  # with the exclusion, so the convergence below already moves a divergent
+  # local copy aside before replacing or removing it.
+  if ! fm_inherit_exclusion_marker_state "$dest" >/dev/null \
+    || ! rm -f -- "$(fm_inherit_exclusion_marker "$dest")" 2>/dev/null; then
+    reason="failed to end the previous exclusion"
+    warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"
+    record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
+    return 1
+  fi
 
   if [ -e "$src" ] || [ -L "$src" ]; then
     if ! shared_captain_file_safe_existing "$src"; then
@@ -657,23 +898,39 @@ propagate_shared_captain_preferences() {
   return "$rc"
 }
 
+# propagate_secondmate_inheritance <src-home> <dest-home> [<src-config>] [<src-data>] [<secondmate-id>]
+# Propagates every inherited item into one secondmate home. With a secondmate
+# id, that secondmate's exclusions apply; a refused exclusion file records an
+# error naming it and changes nothing in the destination.
 propagate_secondmate_inheritance() {
-  local src_home=$1 dest_home=$2 src_config=${3:-} src_data=${4:-} rc
+  local src_home=$1 dest_home=$2 src_config=${3:-} src_data=${4:-} id=${5:-} rc excluded='' shared_excluded=0
   [ -n "$src_home" ] || return 1
   [ -n "$dest_home" ] || return 1
   [ -n "$src_config" ] || src_config="$src_home/config"
   [ -n "$src_data" ] || src_data="$src_home/data"
+  if [ -n "$id" ]; then
+    if ! excluded=$(fm_config_inherit_exclusions "$src_config" "$id"); then
+      fm_config_inherit_exclusions_refused "$src_config" "$id"
+      return 1
+    fi
+    ! fm_config_inherit_item_excluded "$FM_SHARED_CAPTAIN_REL" "$excluded" || shared_excluded=1
+  fi
   rc=0
-  propagate_inheritable_config "$src_config" "$dest_home/config" "$src_home" || rc=1
-  propagate_shared_captain_preferences "$src_data" "$dest_home/data" || rc=1
+  propagate_inheritable_config "$src_config" "$dest_home/config" "$src_home" "$id" || rc=1
+  propagate_shared_captain_preferences "$src_data" "$dest_home/data" "$shared_excluded" || rc=1
   return "$rc"
 }
 
+# propagate_inheritable_config <src-config> <dest-config> [<src-home>] [<secondmate-id>]
 propagate_inheritable_config() {
-  local src_config=$1 dest_config=$2 src_home=${3:-${1%/*}} item src dest source_present reason rc
-  local prior_dest_config=${FM_INHERIT_DEST_CONFIG-} role_stage=
+  local src_config=$1 dest_config=$2 src_home=${3:-${1%/*}} id=${4:-} item src dest source_present reason rc
+  local prior_dest_config=${FM_INHERIT_DEST_CONFIG-} role_stage='' excluded='' reinclude_note
   [ -n "$src_config" ] || return 1
   [ -n "$dest_config" ] || return 1
+  if [ -n "$id" ] && ! excluded=$(fm_config_inherit_exclusions "$src_config" "$id"); then
+    fm_config_inherit_exclusions_refused "$src_config" "$id"
+    return 1
+  fi
   rc=0
   # Dest dir the per-item outcome recorder uses for firstmate-role receipt
   # bookkeeping; restored on return so nested callers keep their own.
@@ -687,12 +944,23 @@ propagate_inheritable_config() {
         return 1
         ;;
     esac
+    src="$src_config/$item"
+    dest="$dest_config/$item"
+    if fm_config_inherit_item_excluded "config/$item" "$excluded"; then
+      if ! destination_allows_inherited_item "$dest_config" "$item" \
+        || ! destination_allows_inherited_item "$dest_config" ".fm-inherit-$item.excluded"; then
+        reason=$(inheritable_config_skip_reason)
+        warn_inheritable_config_skip "$item" "$dest_config" "$reason"
+        record_inheritable_config_result "$item" skipped "$reason"
+        continue
+      fi
+      fm_inherit_exclude_dest "$item" "$dest" || rc=1
+      continue
+    fi
     if [ "${FM_CONFIG_INHERIT_LIVE:-0}" = 1 ] && fm_config_inherit_item_session_scoped "$item"; then
       record_inheritable_config_result "$item" unchanged "session-scoped"
       continue
     fi
-    src="$src_config/$item"
-    dest="$dest_config/$item"
     if [ "$item" = firstmate-role ]; then
       if ! role_stage=$(mktemp -d "${TMPDIR:-/tmp}/fm-inherit-role.XXXXXX" 2>/dev/null) ||
         ! fm_role_inherit_payload "$src_home" "$src_config" "$role_stage/$item"; then
@@ -752,6 +1020,29 @@ propagate_inheritable_config() {
         fi
       fi
     fi
+    reinclude_note=
+    if [ -e "$(fm_inherit_exclusion_marker "$dest")" ] || [ -L "$(fm_inherit_exclusion_marker "$dest")" ]; then
+      if ! destination_allows_inherited_item "$dest_config" "$item"; then
+        reason=$(inheritable_config_skip_reason)
+        warn_inheritable_config_skip "$item" "$dest_config" "$reason"
+        record_inheritable_config_result "$item" skipped "$reason"
+        continue
+      fi
+      if ! reinclude_note=$(fm_inherit_reinclude_dest "$dest" "$src" "$source_present"); then
+        reason="failed to end the previous exclusion of"
+        warn_inheritable_config_error "$item" "$dest" "$reason"
+        record_inheritable_config_result "$item" error "failed to end the previous exclusion"
+        rc=1
+        continue
+      fi
+    fi
+    if [ -n "$reinclude_note" ]; then
+      reinclude_note="moved the secondmate's own copy aside to $reinclude_note"
+      if [ "$source_present" != 1 ]; then
+        record_inheritable_config_result "$item" pushed "mirrored primary absence; $reinclude_note"
+        continue
+      fi
+    fi
     if [ -f "$src" ]; then
       if ! destination_allows_inherited_item "$dest_config" "$item"; then
         reason=$(inheritable_config_skip_reason)
@@ -761,7 +1052,7 @@ propagate_inheritable_config() {
       fi
       if [ -L "$dest" ] || [ ! -f "$dest" ] || ! cmp -s "$src" "$dest"; then
         if copy_inheritable_file "$src" "$dest"; then
-          record_inheritable_config_result "$item" pushed ""
+          record_inheritable_config_result "$item" pushed "$reinclude_note"
         else
           reason="failed to copy"
           warn_inheritable_config_error "$item" "$dest" "$reason"
