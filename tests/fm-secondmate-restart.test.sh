@@ -77,7 +77,7 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
-          if [ -e "$D/remote-relaunch-start" ] && [ ! -e "$D/remote-relaunch-end" ]; then
+          if [ -e "$D/remote-lifecycle-start" ] && [ ! -e "$D/remote-relaunch-end" ]; then
             : > "$D/local-relaunch-during-remote"
           fi
           printf 'zsh' > "$D/command.$target"
@@ -476,6 +476,7 @@ case "${rargs[1]:-}" in
   generation)
     # The parent pushes its inherited material before relaunch
     # (bin/fm-remote-inherit-push.sh); this receiver has committed nothing yet.
+    [ "${FM_FAKE_SSH_MODE:-ok}" != slow-relaunch ] || : > "$FM_FAKE_DIR/remote-lifecycle-start"
     printf '0\n'
     ;;
   send-stdin)
