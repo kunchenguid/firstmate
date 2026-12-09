@@ -234,6 +234,26 @@ RELAUNCH_INJECTED=$(remote_injected_traceparent)
   || fail "a remote relaunch must re-export the original carrier (first='$PARENT_TP' injected='$RELAUNCH_INJECTED')"
 pass "relaunch: a remote-routed second mate keeps one stable identity across restarts"
 
+# --- excluded trace-context: the remote home decides for itself --------------
+# The parent still records this task's carrier, but its frozen decision must
+# not reach a secondmate that excludes config/trace-context: the launch carries
+# an empty FM_TRACE_CONTEXT so the remote home's own flag, or its absence,
+# decides (docs/configuration.md "Per-secondmate inheritance exclusions").
+mkdir -p "$PARENT/config/secondmate-accounts/ios"
+printf 'config/trace-context\n' > "$PARENT/config/secondmate-accounts/ios/inherit-exclude"
+reset_remote_herdr_fixture "$HERDR_STATE"
+: > "$HERDR_LOG"
+remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate >/dev/null 2>&1 \
+  || fail "excluded-trace-context remote secondmate relaunch failed"
+remote_staged_launch | grep -q 'FM_TRACE_CONTEXT= ' \
+  || fail "an excluded trace-context must deliver an empty FM_TRACE_CONTEXT (got '$(remote_launch_snapshot)')"
+assert_absent "$REMOTE_HOME/config/trace-context" "an excluded trace-context was left in the remote home"
+assert_present "$REMOTE_HOME/config/.fm-inherit-trace-context.excluded" "the remote home holds no exclusion marker"
+[ "$(meta_traceparent "$PARENT/state/ios.meta")" = "$PARENT_TP" ] \
+  || fail "an excluded trace-context must not change the parent's recorded carrier for the task"
+rm -f "$PARENT/config/secondmate-accounts/ios/inherit-exclude"
+pass "excluded: a remote second mate that excludes trace-context receives no primary decision and its home decides"
+
 # --- per-task boundary: ambient carriers are never adopted or shared ---------
 # A persistent supervisor exports its own launch-time TRACEPARENT for its whole
 # life. A second remote route resolved from that same environment must root its

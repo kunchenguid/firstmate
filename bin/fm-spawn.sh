@@ -7480,6 +7480,20 @@ else
     SPAWN_TRACEPARENT=
   fi
 fi
+# The on/off decision handed to a new Secondmate. A trace-context excluded for
+# that secondmate belongs to its home, so the decision is left empty and the
+# home's own config/trace-context, or its absence, decides. A remote host-local
+# leg (FM_SKIP_SECONDMATE_INHERIT=1) cannot read the parent's exclusions, so it
+# reads the exclusion marker the parent's push left in that home instead.
+SECONDMATE_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE
+if [ "$KIND" = secondmate ]; then
+  if [ "${FM_SKIP_SECONDMATE_INHERIT:-0}" = 1 ]; then
+    [ "$(fm_inherit_exclusion_marker_state "$PROJ_ABS/config/trace-context" 2>/dev/null)" != present ] ||
+      SECONDMATE_TRACE_CONTEXT=
+  elif fm_config_inherit_item_excluded config/trace-context "$(fm_config_inherit_exclusions "$CONFIG" "$ID" 2>/dev/null)"; then
+    SECONDMATE_TRACE_CONTEXT=
+  fi
+fi
 
 META_WINDOW=$T
 [ "$BACKEND" = orca ] && META_WINDOW=$W
@@ -7921,7 +7935,7 @@ if [ "$KIND" = secondmate ]; then
   # not enable them across the launch boundary (bin/fm-trace-context-lib.sh header).
   # Reuse the single frozen decision from the carrier resolution above so the
   # injected carrier and this on/off snapshot are guaranteed to agree.
-  LAUNCH="FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$sq_primary_home FM_HOME=$sq_home FM_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE FM_SUPERVISION_MODEL=$supervision_model $LAUNCH"
+  LAUNCH="FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$sq_primary_home FM_HOME=$sq_home FM_TRACE_CONTEXT=$SECONDMATE_TRACE_CONTEXT FM_SUPERVISION_MODEL=$supervision_model $LAUNCH"
 else
   SPAWN_WORKER_FM_HOME=$FM_HOME
   # A ship or scout works for the active home itself.
@@ -8090,7 +8104,7 @@ if [ "$BACKEND" = t3code ]; then
     # The secondmate launch prefix above, value for value, plus the supervisor
     # identity its own away daemon cannot discover from inside a T3 thread.
     T3CODE_ENV+=(FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= \
-      "FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$FM_HOME" "FM_HOME=$PROJ_ABS" "FM_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE" \
+      "FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$FM_HOME" "FM_HOME=$PROJ_ABS" "FM_TRACE_CONTEXT=$SECONDMATE_TRACE_CONTEXT" \
       "FM_SUPERVISION_MODEL=$supervision_model" FM_SUPERVISOR_BACKEND=t3code "FM_SUPERVISOR_TARGET=$T")
   fi
   spawn_t3code_env_install "$HARNESS" "${T3CODE_ENV[@]}" || {

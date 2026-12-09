@@ -797,7 +797,7 @@ Each locked home session resolves those inputs once, and all spawns from that ho
 
 ### Secondmate propagation
 
-When launching a Secondmate, the primary copies the presence flag into its home and passes the primary session's frozen decision as a non-empty `FM_TRACE_CONTEXT=on|off` override for the Secondmate's own session start.
+When launching a Secondmate, the primary copies the presence flag into its home and passes the primary session's frozen decision as a non-empty `FM_TRACE_CONTEXT=on|off` override for the Secondmate's own session start, unless that secondmate [excludes `config/trace-context`](#per-secondmate-inheritance-exclusions).
 A Secondmate on a remote route is covered the same way: the primary resolves and records that task's carrier, and the configured host exports it and receives the same enablement snapshot.
 
 The presence flag is session-scoped enablement, so it transfers at launch and is left unchanged by live convergence into a running home.
@@ -2092,6 +2092,7 @@ An excluded item is never sent to that secondmate, and the primary's absence of 
 The exclusion applies identically at local launch, relaunch, and recovery, at the bootstrap convergence sweep, in `bin/fm-config-push.sh`, and on the remote route.
 At the first convergence after an item becomes excluded, any copy already in the secondmate home is moved aside to a private dated sibling named `.<name>.excluded.<UTC time>` and a `.fm-inherit-<name>.excluded` marker is left beside it, so a newly excluded item does not linger.
 From then on the secondmate home owns that path: convergence leaves it untouched, and the home may hold its own value or none.
+An excluded `config/trace-context` also withholds the primary's frozen trace-context decision: that secondmate's launch carries an empty `FM_TRACE_CONTEXT`, so its home's own file, or its absence, decides, while the primary still records that secondmate task's own carrier.
 Removing the line ends the exclusion at the next convergence, which removes the marker and resumes primary-authoritative inheritance, first moving the home's own copy aside the same way whenever convergence would replace or remove it.
 An excluded `config/firstmate-role` carries no grant, and an excluded `data/captain-shared.md` loses its inherited receipt.
 Excluded items appear as `excluded` in propagation reports and as `excluded:` lines on the remote route, and are never listed as changed in config re-read instructions.
