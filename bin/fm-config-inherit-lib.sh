@@ -933,7 +933,7 @@ propagate_secondmate_inheritance() {
 # shellcheck disable=SC2034 # FM_INHERIT_EXCLUSION_FAILED, as above.
 propagate_inheritable_config() {
   local src_config=$1 dest_config=$2 src_home=${3:-${1%/*}} id=${4:-} item src dest source_present reason rc
-  local prior_dest_config=${FM_INHERIT_DEST_CONFIG-} role_stage='' excluded='' reinclude_note
+  local prior_dest_config=${FM_INHERIT_DEST_CONFIG-} role_stage='' excluded='' reinclude_note marker_state
   [ -n "$src_config" ] || return 1
   [ -n "$dest_config" ] || return 1
   if [ -n "$id" ] && ! excluded=$(fm_config_inherit_exclusions "$src_config" "$id"); then
@@ -959,6 +959,17 @@ propagate_inheritable_config() {
     if fm_config_inherit_item_excluded "config/$item" "$excluded"; then
       if ! destination_allows_inherited_item "$dest_config" "$item" \
         || ! destination_allows_inherited_item "$dest_config" ".fm-inherit-$item.excluded"; then
+        if ! marker_state=$(fm_inherit_exclusion_marker_state "$dest"); then
+          warn_inheritable_config_error "$item" "$(fm_inherit_exclusion_marker "$dest")" "unsafe exclusion marker for"
+          record_inheritable_config_result "$item" error "unsafe exclusion marker"
+          rc=1
+          FM_INHERIT_EXCLUSION_FAILED=1
+          continue
+        fi
+        if [ "$marker_state" = present ]; then
+          record_inheritable_config_result "$item" excluded "excluded for this secondmate"
+          continue
+        fi
         # A guard that leaves a copy in place means the exclusion did not take effect.
         if [ -e "$dest" ] || [ -L "$dest" ]; then
           reason="destination guard blocks moving aside the existing copy of"

@@ -307,6 +307,32 @@ EOF
   [ -s "$base/launch.log" ] || fail "the launch with nothing to exclude started no agent"
   pass "a destination guard with no excluded copy present still lets the launch proceed"
 
+  rec=$(new_spawn_world spawn-guard-owned)
+  IFS='|' read -r base prim sm <<EOF
+$rec
+EOF
+  # A first launch applies the exclusion while config/ is ignored and writes the marker.
+  printf '{"rules":[{"match":"work projects"}]}\n' > "$sm/config/crew-dispatch.json"
+  exclude_for "$prim" lab config/crew-dispatch.json
+  rc=0
+  out=$(spawn_lab "$base" "$prim" "$sm") || rc=$?
+  expect_code 0 "$rc" "the first launch applying the exclusion should succeed: $out"
+  assert_present "$sm/config/.fm-inherit-crew-dispatch.json.excluded" "the first launch wrote no exclusion marker"
+  # The home then owns the path: it tracks its own copy, so the guard now blocks it.
+  printf '%s\n' 'projects/' 'state/' 'data/' 'config/*' '!config/crew-dispatch.json' '.no-mistakes/' > "$sm/.gitignore"
+  printf '{"rules":[{"match":"lab own projects"}]}\n' > "$sm/config/crew-dispatch.json"
+  git -C "$sm" add .gitignore config/crew-dispatch.json
+  git -C "$sm" commit -qm "own dispatch rules"
+  rm -rf "$prim/state/lab.meta" "$base/fake"
+  rc=0
+  out=$(spawn_lab "$base" "$prim" "$sm") || rc=$?
+  expect_code 0 "$rc" "a guarded home's own copy at an excluded path should not refuse the launch: $out"
+  assert_not_contains "$out" "inheritance exclusion could not be applied" "home-owned excluded path"
+  [ "$(cat "$sm/config/crew-dispatch.json")" = '{"rules":[{"match":"lab own projects"}]}' ] \
+    || fail "the home's own copy at the excluded path was changed"
+  [ -s "$base/launch.log" ] || fail "the launch with a home-owned excluded path started no agent"
+  pass "a guarded home keeps its own copy at an already excluded path and the launch proceeds"
+
   rec=$(new_spawn_world spawn-ordinary)
   IFS='|' read -r base prim sm <<EOF
 $rec
