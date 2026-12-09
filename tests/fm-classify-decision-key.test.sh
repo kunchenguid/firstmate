@@ -11,7 +11,9 @@
 # verb, regardless of order or count. These tests drive the REAL
 # status_line_verb / status_open_decisions / status_open_decisions_incremental
 # functions over crafted status files and assert their folded output, never the
-# fold's own source text. Also covers status_key_closing_verb, which reports how
+# fold's own source text. Also covers status_event_recorded: a recorded line
+# stays recorded across a later resolved line for its key. Also covers
+# status_key_closing_verb, which reports how
 # the status side currently reads one key so a consumer can tell a settled key
 # from one handed to a durable captain-held task (bin/fm-captain-hold.sh
 # diverged). Cross-drain cursor persistence and the incremental
@@ -262,6 +264,37 @@ test_incremental_agrees_with_full_fold_across_appends() {
   pass "the incremental fold matches the full fold across appends in both key positions"
 }
 
+# status_open_decisions applies _fm_decision_fold_action to an in-memory set,
+# while the cursor-backed fold applies it to the text set through
+# _fm_decision_fold_line. Both must agree on membership AND order (a reopened
+# key moves last) across many open keys, closes, and a ship terminal reset.
+test_in_memory_fold_matches_the_text_set_fold() {
+  local dir f kind line acc want got i
+  dir=$(case_dir in-memory-fold)
+  f="$dir/t.status"
+  for ((i = 0; i < 60; i++)); do
+    printf 'needs-decision [key=k%s]: question %s\n' "$((i % 23))" "$i"
+    printf 'blocked: [key=b%s] note-head blocker %s\n' "$((i % 7))" "$i"
+    printf 'working: progress %s\n' "$i"
+    [ "$((i % 5))" != 0 ] || printf 'resolved [key=k%s]: answered\n' "$((i % 23))"
+    [ "$((i % 9))" != 0 ] || printf 'captain-held [key=b%s]: held\n' "$((i % 7))"
+    [ "$((i % 11))" != 0 ] || printf 'needs-decision: keyless %s\n' "$i"
+    [ "$i" != 30 ] || printf 'done: terminal reset for ship kinds\n'
+  done > "$f"
+  for kind in ship secondmate; do
+    acc=''
+    while IFS= read -r line || [ -n "$line" ]; do
+      _fm_decision_fold_line "$acc" "$line" resolved captain-held "$kind" '' acc
+    done < "$f"
+    want=$acc
+    got=$(status_open_decisions "$f" "$kind")
+    [ -n "$want" ] || fail "$kind reference fold unexpectedly empty"
+    [ "$got" = "$want" ] || fail "$kind in-memory fold diverged from the text-set fold"
+  done
+  pass "the in-memory whole-file fold matches the text-set fold in membership and order"
+}
+
+test_in_memory_fold_matches_the_text_set_fold
 test_stated_key_is_honored_in_both_positions
 test_bare_keyless_line_still_folds_to_default
 test_resolution_closes_across_positions
@@ -561,3 +594,44 @@ test_declared_wait_survives_answers_past_the_event_window() {
 test_keyless_wait_survives_stated_default_retraction
 test_declared_wait_survives_answers_past_the_event_window
 test_bare_prose_cannot_open_or_close_a_decision
+
+# status_event_recorded is an idempotent retry check: a stamped retry matches,
+# and no later resolved line - for another key, outside the reserved-key
+# vocabulary, or the real close of that key - makes a recorded line new again.
+# The same holds for a note and a done line.
+test_recorded_line_stays_recorded_across_a_resolve() {
+  local dir f line
+  dir=$(case_dir episode)
+  f="$dir/task.status"
+  line='blocked [key=pending-reply-abc]: pending-reply-delivery-unknown: task=mate pending-reply-id=abc request=wake'
+  printf '%s\n' "$line" > "$f"
+  status_event_recorded "$f" "$line" \
+    || fail "the open blocker was not recorded"
+  status_event_recorded "$f" \
+    "blocked [key=pending-reply-abc] [at=1700000000]: pending-reply-delivery-unknown: task=mate pending-reply-id=abc request=wake" \
+    || fail "a stamp made the recorded blocker look new"
+  printf '%s\n' 'resolved [key=other]: answered elsewhere' >> "$f"
+  status_event_recorded "$f" "$line" \
+    || fail "another key's resolve made the blocker look new"
+  printf '%s\n' 'resolved [key=pending-reply-abc]: answered: not this library' >> "$f"
+  status_event_recorded "$f" "$line" \
+    || fail "a reserved-key resolve outside the vocabulary made the blocker look new"
+  printf '%s\n' 'resolved [key=pending-reply-abc] [at=1700000001]: pending-reply-resolved: task=mate pending-reply-id=abc via=operator-resolve-key dismiss' >> "$f"
+  [ -z "$(status_open_decisions "$f")" ] \
+    || fail "the resolve did not close the decision: $(status_open_decisions "$f")"
+  status_event_recorded "$f" "$line" \
+    || fail "the resolve of its own key made the blocker look new"
+  printf '%s\n' 'note: remote document did not transfer for ios: data/reply/missing.md - absent' \
+    > "$dir/note.status"
+  printf '%s\n' 'resolved: closed the default decision' >> "$dir/note.status"
+  status_event_recorded "$dir/note.status" \
+    'note: remote document did not transfer for ios: data/reply/missing.md - absent' \
+    || fail "a resolve made a note look new"
+  printf '%s\n' 'done [corr=abcd]: shipped' > "$dir/done.status"
+  printf '%s\n' 'resolved [key=default]: closed' >> "$dir/done.status"
+  status_event_recorded "$dir/done.status" 'done [corr=abcd]: shipped' \
+    || fail "a resolve made a done line look new"
+  pass "a recorded line stays recorded across a later resolve"
+}
+
+test_recorded_line_stays_recorded_across_a_resolve
