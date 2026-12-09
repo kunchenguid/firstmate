@@ -293,6 +293,25 @@ EOF
   assert_absent "$prim/state/lab.meta" "a refused launch recorded the secondmate"
   pass "a local secondmate launch refuses when a destination guard keeps an excluded copy in place"
 
+  rec=$(new_spawn_world spawn-guard-marker)
+  IFS='|' read -r base prim sm <<EOF
+$rec
+EOF
+  # The home ignores the item itself but not its exclusion marker, so the guard
+  # refuses only the marker while a previously inherited copy is still in place.
+  printf '%s\n' 'projects/' 'state/' 'data/' 'config/crew-dispatch.json' '.no-mistakes/' > "$sm/.gitignore"
+  printf '{"rules":[{"match":"work projects"}]}\n' > "$sm/config/crew-dispatch.json"
+  exclude_for "$prim" lab config/crew-dispatch.json
+  rc=0
+  out=$(spawn_lab "$base" "$prim" "$sm") || rc=$?
+  [ "$rc" -ne 0 ] || fail "a launch whose exclusion marker a destination guard blocked succeeded: $out"
+  assert_contains "$out" "inheritance exclusion could not be applied" "marker-only guard refusal"
+  assert_present "$sm/config/crew-dispatch.json" "fixture: the copy should remain when its marker is guarded"
+  assert_absent "$sm/config/.fm-inherit-crew-dispatch.json.excluded" "a guarded exclusion marker was written"
+  [ ! -s "$base/launch.log" ] || fail "an agent was launched despite the guarded exclusion marker: $(cat "$base/launch.log")"
+  assert_absent "$prim/state/lab.meta" "a refused launch recorded the secondmate"
+  pass "a local secondmate launch refuses when a destination guard refuses only the exclusion marker"
+
   rec=$(new_spawn_world spawn-guard-empty)
   IFS='|' read -r base prim sm <<EOF
 $rec
