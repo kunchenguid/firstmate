@@ -90,13 +90,73 @@ SH
     'case "$now" in ""|*[!0-9]*) printf "not epoch seconds: %q\n" "$now" ;; esac' \
     '[ "$now" -ge "$before" ] && [ "$now" -le "$after" ] || printf "%s outside [%s, %s]\n" "$now" "$before" "$after"' \
     'forks=$(grep -c . "$3" || true)' \
-    'if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then' \
+    'if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then' \
     '  [ "$forks" -eq 0 ] || printf "bash %s ran date %s times\n" "$BASH_VERSION" "$forks"' \
     'else' \
     '  [ "$forks" -eq 1 ] || printf "bash %s ran date %s times, not exactly once\n" "$BASH_VERSION" "$forks"' \
     'fi' > "$script"
   run_everywhere "epoch helper" "$script" "$shim" "$log"
   pass "fm_epoch_seconds_to reads the clock like date +%s and forks date at most as often"
+}
+
+# Bash before 5.3 serves printf's %(%s)T -1 from time(3), which lags the realtime
+# clock (and so a file stamped a moment earlier) for up to a tick after each
+# second boundary; the watcher then aged a just-written marker as 999999.
+# Read just after three boundaries, where that lag shows; Bash without
+# EPOCHREALTIME forks date, which reads the realtime clock itself.
+test_epoch_helper_never_reads_behind_the_realtime_clock() {
+  local script="$TMP_ROOT/epoch-boundary.sh"
+  # shellcheck disable=SC2016 # Expanded by the child shell.
+  printf '%s\n' '. "$1/bin/fm-wake-lib.sh"' \
+    '[ -n "${EPOCHREALTIME:-}" ] || exit 0' \
+    'for _ in 1 2 3; do' \
+    '  start=${EPOCHREALTIME%%[!0-9]*}' \
+    '  while :; do fine=$EPOCHREALTIME; [ "${fine%%[!0-9]*}" = "$start" ] || break; done' \
+    '  fm_epoch_seconds_to now' \
+    '  [ "$now" -ge "${fine%%[!0-9]*}" ] || printf "read %s just after the realtime clock reached %s\n" "$now" "$fine"' \
+    'done' > "$script"
+  run_everywhere "epoch boundary" "$script"
+  pass "fm_epoch_seconds_to never reads a second earlier than the realtime clock"
+}
+
+# EPOCHREALTIME's decimal separator follows the locale: ".", ",", or the
+# multibyte Arabic U+066B. A helper that strips only "." and "," left the
+# separator and fraction in place, so every arithmetic use of it failed and
+# supervision read as down. Check both a simulated separator (Bash ignores
+# assignments to EPOCHREALTIME until it is unset) and a real locale that
+# renders one, wherever the host has it installed.
+test_epoch_helper_handles_locale_decimal_separators() {
+  local script="$TMP_ROOT/epoch-locale.sh" loc out interpreter
+  # shellcheck disable=SC2016 # Expanded by the child shell.
+  printf '%s\n' '. "$1/bin/fm-wake-lib.sh"' \
+    '[ "${BASH_VERSINFO[0]}" -ge 5 ] || exit 0' \
+    'if [ "$2" = simulated ]; then' \
+    '  unset EPOCHREALTIME' \
+    '  for sep in . , "$(printf "\\331\\253")"; do' \
+    '    EPOCHREALTIME="1796210564${sep}099754"' \
+    '    fm_epoch_seconds_to now' \
+    '    [ "$now" = 1796210564 ] || printf "separator %q gave %q\n" "$sep" "$now"' \
+    '  done' \
+    'else' \
+    '  before=$(/bin/date +%s)' \
+    '  fm_epoch_seconds_to now' \
+    '  after=$(/bin/date +%s)' \
+    '  case "$now" in ""|*[!0-9]*) printf "real clock %q gave non-integer %q\n" "$EPOCHREALTIME" "$now"; exit 0 ;; esac' \
+    '  { [ "$now" -ge "$before" ] && [ "$now" -le "$after" ]; } || printf "real clock %q gave %q outside %s..%s\n" "$EPOCHREALTIME" "$now" "$before" "$after"' \
+    'fi' > "$script"
+  while IFS= read -r interpreter; do
+    out=$(LC_ALL=C "$interpreter" "$script" "$ROOT" simulated 2>&1) \
+      || fail "simulated locale separators failed under $interpreter: $out"
+    [ -z "$out" ] || fail "simulated locale separators differ under $interpreter:"$'\n'"$out"
+    for loc in ar_EG.UTF-8 ar_SA.UTF-8 de_DE.UTF-8 fr_FR.UTF-8; do
+      # locale -a spells the codeset ".UTF-8" or ".utf8" depending on the host.
+      locale -a 2>/dev/null | grep -qxiE "${loc%.UTF-8}\.utf-?8" || continue
+      out=$(LC_ALL=$loc "$interpreter" "$script" "$ROOT" real 2>&1) \
+        || fail "real $loc clock failed under $interpreter: $out"
+      [ -z "$out" ] || fail "real $loc clock differs under $interpreter:"$'\n'"$out"
+    done
+  done < <(test_interpreters)
+  pass "fm_epoch_seconds_to yields integer seconds for dot, comma, and Arabic decimal separators"
 }
 
 test_signal_seen_path_and_lock_abs_path_are_unchanged() {
@@ -281,6 +341,8 @@ else
   fm_test_run \
     test_path_helpers_match_dirname_and_basename \
     test_epoch_helper_matches_date_and_never_forks_more \
+    test_epoch_helper_never_reads_behind_the_realtime_clock \
+    test_epoch_helper_handles_locale_decimal_separators \
     test_signal_seen_path_and_lock_abs_path_are_unchanged \
     test_recovery_marker_read_accepts_exactly_one_newline \
     test_window_to_task_matches_the_meta_pipeline \

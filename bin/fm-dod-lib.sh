@@ -18,8 +18,10 @@
 # and is the immutable task branch rendered in every delivery contract.
 # The optional fifth argument is the task's base branch from bin/fm-brief.sh
 # --base-branch; empty means the repository default. A named base is the branch
-# the worker starts from, never pushes to, and targets with its pull request, and
-# fm_base_branch_valid refuses it where no pull request carries the work.
+# the worker starts from and never pushes to: a pull-request mode targets it
+# with the pull request, and local-only lands by fast-forwarding that branch in
+# the project's local copy (bin/fm-merge-local.sh), never the branch the clone's
+# origin/HEAD record names. fm_base_branch_valid refuses it only on a forge.
 # The optional seventh argument is the task's PR-text posture, auto|manual,
 # defaulting to auto: `manual` is bin/fm-brief.sh --pr manual, the registry's
 # `pr=manual` token (bin/fm-project-mode.sh owns what the binding means). It
@@ -32,6 +34,15 @@
 # captain-approved <host>/<owner>/<repo> publication scope for this one task,
 # rendered as an `upstream-consent=<scope>` suffix token on the Delivery
 # contract line so brief, spawn record, and worker instructions agree.
+# The optional eighth argument is the issue the task fixes, from bin/fm-brief.sh
+# --closes: an explicit positive number, never inferred from the task id, title,
+# or branch. It renders a `closes=<n>` suffix token on the Delivery contract line
+# and tells the worker to pass `--closes <n>` on every `no-mistakes axi run` that
+# starts a run, because a run started without it drops the reference; under
+# pr=manual, which skips the pr step that `--closes` cannot combine with, it
+# names only the plain `Closes #<n>` line the worker writes into the PR body it
+# owns. Empty renders nothing, so a brief without one is unchanged.
+# fm_closes_valid refuses it outside a no-mistakes ship on no forge binding.
 # Callers of the gate are bin/fm-crew-state.sh (current-state done),
 # bin/fm-pr-check.sh (PR registration), and bin/fm-inactive-reconcile.sh
 # (secondmate ledger-first publish of a child done). A ship `done:` is not
@@ -230,6 +241,28 @@ fm_pr_text_valid() {  # <pr> <mode> <forge> <caller>
   return 0
 }
 
+# Closed-set gate for the linked issue a task closes. Only a no-mistakes ship
+# with no forge binding passes `--closes` to a pipeline whose pull request
+# GitHub can link; every other delivery has no run to carry it.
+fm_closes_valid() {  # <issue> <mode> <forge> <caller>
+  local closes=$1 mode=$2 forge=$3 caller=$4
+  [ -n "$closes" ] || return 0
+  case "$closes" in
+    0* | *[!0-9]*)
+      echo "error: $caller: closes '$closes' is not a positive issue number" >&2
+      return 1 ;;
+  esac
+  if [ "$mode" != no-mistakes ]; then
+    echo "error: $caller: a linked issue is carried by the no-mistakes pipeline only, not mode=$mode" >&2
+    return 1
+  fi
+  if [ "$forge" != none ]; then
+    echo "error: $caller: a linked issue is supported on a GitHub-style forge with no forge binding only, not forge=$forge" >&2
+    return 1
+  fi
+  return 0
+}
+
 # The task branch prefix: <branch> with its trailing <task-id> removed, or
 # empty when the branch is the bare task id or does not end with it.
 fm_ship_branch_prefix() {  # <branch> <task-id>
@@ -241,22 +274,20 @@ fm_ship_branch_prefix() {  # <branch> <task-id>
 }
 
 # A task's optional base branch replaces the repository default as the branch
-# its copy starts from and its pull request targets. bin/fm-brief.sh records it
-# as a "Base branch: <name>" line under the brief's `# Setup` heading,
-# bin/fm-spawn.sh takes it as --base-branch, refuses a brief whose Base branch
-# lines (fm_brief_base_branches) disagree, and records base_branch= in the task
-# metadata, and every later consumer reads that metadata field. It is
-# refused on local-only, whose landing fast-forwards local main, and on a Gerrit
-# forge, whose publish path targets the change's own branch.
+# its copy starts from and its delivery lands on: the pull request's base for
+# no-mistakes and direct-PR, the locally fast-forwarded branch for local-only.
+# bin/fm-brief.sh records it as a "Base branch: <name>" line under the brief's
+# `# Setup` heading, bin/fm-spawn.sh takes it as --base-branch, refuses a brief
+# whose Base branch lines (fm_brief_base_branches) disagree, and records
+# base_branch= in the task metadata, and every later consumer reads that
+# metadata field rather than the clone's origin/HEAD record. It is refused on
+# every forge other than none; a Gerrit publish path, for one, targets the
+# change's own branch.
 fm_base_branch_valid() {  # <base> <mode> <forge> <caller>
   local base=$1 mode=$2 forge=$3 caller=$4
   [ -n "$base" ] || return 0
   if [ "${base#-}" != "$base" ] || ! git check-ref-format --branch "$base" >/dev/null 2>&1; then
     echo "error: $caller: base branch '$base' is not a valid git branch name" >&2
-    return 1
-  fi
-  if [ "$mode" = local-only ]; then
-    echo "error: $caller: a base branch cannot ship mode=local-only, whose landing fast-forwards local main; ship no-mistakes or direct-PR, which open a pull request against the base" >&2
     return 1
   fi
   if [ "$forge" != none ]; then
@@ -279,10 +310,14 @@ fm_brief_base_branches() {  # <brief>
 
 fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>] [<base>]
   local mode=$1 id=$2 forge=${4:-none} base=${5:-}
-  local branch=${3:-fm/$id} target='the default branch'
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  local branch=${3:-fm/$id} target='the default branch' landing='the merge into local `main`'
   fm_forge_valid_for_mode "$forge" "$mode" fm_ship_rule_one || return 1
   fm_base_branch_valid "$base" "$mode" "$forge" fm_ship_rule_one || return 1
-  [ -z "$base" ] || target="the base branch \`$base\` or the default branch"
+  if [ -n "$base" ]; then
+    target="the base branch \`$base\` or the default branch"
+    landing="the fast-forward of the local base branch \`$base\`"
+  fi
   if [ "$forge" = gerrit ]; then
     printf '%s\n' "1. Never push with git and never create a change except through the one \`gerrit-axi publish --squash\` your Definition of done names. Never run \`gerrit-axi submit\`, never vote or review a change by any path, including \`gerrit review\` or a label option on a push, and never abandon one: a human reviewer approves and submits it on the server."
     return 0
@@ -304,7 +339,7 @@ fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<
       printf '%s\n' "1. Never push to $target (push only your \`$branch\` branch). Never merge a PR."
       ;;
     local-only)
-      printf '%s\n' "1. Never push to any remote and never open a PR. Work only on your \`$branch\` branch; firstmate handles the merge into local \`main\`."
+      printf '%s\n' "1. Never push to any remote and never open a PR. Work only on your \`$branch\` branch; firstmate handles $landing."
       ;;
     no-mistakes)
       printf '%s\n' "1. Never push to $target. Never merge a PR."
@@ -539,12 +574,24 @@ If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the 
 EOF
 }
 
-fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>]
-  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto}
-  local branch=${3:-fm/$id} pr_base='' nm_base='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
+  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
+  local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  local lo_track='Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.'
+  # shellcheck disable=SC2016
+  local lo_land='The configured merge authority approves the ready branch, then firstmate merges it into local `main` through the guarded fast-forward path.'
   fm_forge_valid_for_mode "$forge" "$mode" fm_dod_block || return 1
   fm_base_branch_valid "$base" "$mode" "$forge" fm_dod_block || return 1
   fm_pr_text_valid "$pr" "$mode" "$forge" fm_dod_block || return 1
+  fm_closes_valid "$closes" "$mode" "$forge" fm_dod_block || return 1
+  if [ -n "$closes" ]; then
+    contract_closes=" closes=$closes"
+    nm_closes="This task closes issue #$closes: pass \`--closes $closes\` on every \`no-mistakes axi run\` that starts a run, including a new run after a failed or cancelled one, because a run started without it drops the closing reference from the PR body.
+"
+    nm_closes_manual="This task closes issue #$closes: put a plain \`Closes #$closes\` line in the PR body you write, because the skipped \`pr\` step writes no closing reference.
+"
+  fi
   if [ -n "$consent" ]; then
     if [ "$mode" = local-only ]; then
       echo "error: fm_dod_block: upstream consent authorizes a publication that local-only never performs; drop it" >&2
@@ -560,6 +607,8 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
   fi
   if [ -n "$base" ]; then
     printf -v base_q '%q' "$base"
+    lo_track="This task's base branch is \`$base\`, not the repository default: keep your branch a clean fast-forward onto it - if \`$base\` has advanced, rebase onto it so the eventual landing stays a fast-forward - and never rebase onto the default branch."
+    lo_land="The configured merge authority approves the ready branch, then firstmate fast-forwards the local base branch \`$base\` to it through the guarded landing path; the clone's default-branch record plays no part."
     pr_base=", against the base branch \`$base\` (\`--base $base_q\`), not the repository default"
     nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto, opens its PR against, and watches CI for that branch.
 "
@@ -666,27 +715,27 @@ Ship branch: $branch
 This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch \`$branch\`. Do NOT push, do NOT open a PR, do NOT merge.
 A \`done:\` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.
-Keep your branch a clean fast-forward onto the current default branch - if \`main\` has advanced, rebase onto it so the eventual merge stays a fast-forward.
+$lo_track
 When it is implemented and committed, append \`done [at=<epoch>]: ready in branch $branch\` to the status file and stop.
-The configured merge authority approves the ready branch, then firstmate merges it into local \`main\` through the guarded fast-forward path.
+$lo_land
 EOF
       ;;
     no-mistakes:*)
       if [ "$pr" = manual ]; then
         [ -z "$nm_base" ] || nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto that branch, and open the PR against it with \`--base $base_q\`.
 "
-        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent" "$nm_base" "$pr_base"
+        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base"
         return
       fi
       cat <<EOF
 # Definition of done
-Delivery contract: mode=no-mistakes$contract_forge$contract_consent
+Delivery contract: mode=no-mistakes$contract_forge$contract_consent$contract_closes
 Ship branch: $branch
 The task is complete only when committed on your branch.
 When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
-${nm_base}
+${nm_base}${nm_closes}
 EOF
       fm_nm_driving_block "$forge"
       cat <<EOF
@@ -872,8 +921,10 @@ fm_dod_local_done_head() {  # <meta>
 # Latch the head before reporting readiness, not at landing time. Snapshot
 # callers may supply captured meta; compare it with the live record under the
 # existing control/meta locks before publishing to the live owner only. A caller
-# already holding the live meta lock passes meta-locked and retains its locks.
-fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [meta-locked]
+# already holding the live control lock passes control-locked and only the live
+# meta lock is taken; one already holding the live meta lock passes meta-locked
+# and retains its locks.
+fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [control-locked|meta-locked]
   local state=$1 id=$2 meta=$3 sha=$4 captured=$5 script_dir live control='' lock='' tmp='' pinned
   script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   # These lazy imports are canonical lint roots. Keep their subshell-local
@@ -883,13 +934,20 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [met
   # shellcheck source=/dev/null
   . "$script_dir/fm-backlog-transition-lib.sh"
   live="$state/$id.meta"
-  if [ "${6:-}" != meta-locked ]; then
-    control="$state/.control-$id.lock"
-    lock=$(fm_meta_lock_path "$live") || return 1
-    fm_lock_try_acquire "$control" || return 1
-    trap 'fm_lock_release "$control" || true' EXIT
-    fm_lock_try_acquire "$lock" || return 1
-  fi
+  case "${6:-}" in
+    meta-locked) ;;
+    control-locked)
+      lock=$(fm_meta_lock_path "$live") || return 1
+      fm_lock_try_acquire "$lock" || return 1
+      ;;
+    *)
+      control="$state/.control-$id.lock"
+      lock=$(fm_meta_lock_path "$live") || return 1
+      fm_lock_try_acquire "$control" || return 1
+      trap 'fm_lock_release "$control" || true' EXIT
+      fm_lock_try_acquire "$lock" || return 1
+      ;;
+  esac
   trap '[ -z "$tmp" ] || rm -f -- "$tmp"; [ -z "$lock" ] || fm_lock_release "$lock" || true; [ -z "$control" ] || fm_lock_release "$control" || true' EXIT
   fm_backlog_record_present "$live" 'local readiness metadata' "$state" || return 1
   cmp -s "$meta" "$live" || return 1
@@ -1117,7 +1175,7 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # output. <state> <id> <meta> supply pr=,
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
-fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [meta-locked]]
+fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked]]
   local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then

@@ -51,26 +51,22 @@ fm_timing_enabled() {
 }
 
 # Milliseconds since the epoch. EPOCHREALTIME is a bash builtin (no fork) whose
-# decimal separator follows the locale, so both forms are accepted. A shell
-# without it - macOS's system bash 3.2, which `env bash` still resolves to on a
-# host with no newer bash on PATH - degrades to whole-second granularity rather
-# than losing the timing entirely. That is a coarser answer to "which host was
-# slow", not a missing one, because the steps being measured are seconds-scale.
+# decimal separator follows the locale - ".", ",", or the Arabic U+066B - so the
+# two digit runs are split on whatever non-digits separate them. A shell without
+# it - macOS's system bash 3.2, which `env bash` still resolves to on a host with
+# no newer bash on PATH - degrades to whole-second granularity rather than losing
+# the timing entirely. That is a coarser answer to "which host was slow", not a
+# missing one, because the steps being measured are seconds-scale.
 fm_timing_now_ms() {
   local raw sec frac
   raw=${EPOCHREALTIME:-}
-  case "$raw" in
-    *[0-9][.,][0-9]*)
-      sec=${raw%%[.,]*}
-      frac=${raw#*[.,]}
-      frac="${frac}000"
-      frac=${frac:0:3}
-      case "$sec$frac" in
-        ''|*[!0-9]*) ;;
-        *) printf '%s\n' "$(( sec * 1000 + 10#$frac ))"; return 0 ;;
-      esac
-      ;;
-  esac
+  sec=${raw%%[!0-9]*}
+  frac=${raw##*[!0-9]}
+  if [ -n "$sec" ] && [ -n "$frac" ] && [ "$sec" != "$raw" ]; then
+    frac="${frac}000"
+    printf '%s\n' "$(( 10#$sec * 1000 + 10#${frac:0:3} ))"
+    return 0
+  fi
   sec=$(date +%s 2>/dev/null || printf '0')
   case "$sec" in ''|*[!0-9]*) sec=0 ;; esac
   printf '%s\n' "$(( sec * 1000 ))"
