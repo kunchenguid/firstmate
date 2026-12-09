@@ -2240,6 +2240,18 @@ assert_equals "2" "$(grep -c -- '--provider codex --profile-only --json' "$LOG/q
 pass "declared Codex homes are candidates measured on their own readings"
 rm -f "$HOME_DIR/config/codex-accounts"
 
+# A refused account list is config, so it exits 2 before the brief is sent.
+cp "$ACCT_RULES" "$RULES"
+printf 'ordinary\nordinary\n' > "$HOME_DIR/config/codex-accounts"
+run_accounts true
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 2 "$code" "a duplicate declared account list is refused"
+assert_equals '' "$out" "a refused account list prints no resolution"
+assert_absent "$LOG/argv" "a refused account list makes no network call"
+assert_absent "$LOG/quota-axi.calls" "a refused account list reads no quota"
+pass "a malformed account list is refused before anything is sent"
+rm -f "$HOME_DIR/config/codex-accounts"
+
 # With no account list the output is exactly what the ambient snapshot gives,
 # and no per-account read happens.
 cp "$ACCT_RULES" "$RULES"

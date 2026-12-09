@@ -552,6 +552,17 @@ else
 fi
 LAT_MS=null
 command -v curl >/dev/null 2>&1 || emit_error "curl not installed"
+# Declared account lists are config, so a refused list exits before anything is
+# sent; the per-account quota reads wait for the model answer below. The
+# shared-quota opt-out measures nothing, so it validates no list either.
+SHARED_QUOTA=$(jq -r '.shared_quota // false' "$RULES" 2>/dev/null) || SHARED_QUOTA=false
+DECLARED_RUNNERS=''
+if [ "$SHARED_QUOTA" != true ]; then
+  for runner in claude codex; do
+    listed=$(fm_worker_account_list "$runner" "$CONFIG") || die "declared account list refused (see above)"
+    [ -z "$listed" ] || DECLARED_RUNNERS="$DECLARED_RUNNERS $runner"
+  done
+fi
   REQUEST=$(jq -n --rawfile brief "$TASK_TEXT" --arg project "$PROJECT" --arg model "$DISPATCH_MODEL" \
     --arg none_criterion "$DEFAULT_WHEN" --slurpfile rules "$RULES" '
     ($rules[0]) as $cfg |
@@ -647,7 +658,6 @@ jq -e --slurpfile rules "$RULES" '
 # ---- quota evidence: one quota-axi --json snapshot, skipped entirely under the
 # ---- shared-quota opt-out (a stub keeps the slurpfile contract intact) ---------
 SQ=false
-SHARED_QUOTA=$(jq -r '.shared_quota // false' "$RULES" 2>/dev/null) || SHARED_QUOTA=false
 if [ "$SHARED_QUOTA" = true ]; then
   printf '{"providers":[]}\n' > "$QUOTA"
   SQ=true
@@ -667,9 +677,7 @@ fi
 # shared-quota opt-out measures nothing, so it measures no account either.
 printf '{}\n' > "$ACCOUNTS"
 if [ "$SQ" != true ]; then
-  for runner in claude codex; do
-    listed=$(fm_worker_account_list "$runner" "$CONFIG") || die "declared account list refused (see above)"
-    [ -n "$listed" ] || continue
+  for runner in $DECLARED_RUNNERS; do
     runner_provider=$(fm_quota_single_provider_for_harness "$runner") || continue
     jq -e --arg h "$runner" --arg p "$runner_provider" '
       def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
