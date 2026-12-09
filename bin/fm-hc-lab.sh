@@ -55,6 +55,11 @@
 # whose binary an upgrade replaced, so its exe reads "(deleted)"), and a
 # filesystem such as btrfs or overlayfs, where the device /proc/locks prints
 # differs from the device stat reports.
+# A recognized live core also writes other files in its own folder that stay
+# compared, so they still trip teardown: screens/<terminal>.snap when one of
+# its terminals ends, holder.log on its first terminal, and possibly execs/
+# and docs.json. Such a trip fails teardown and keeps the lab, and it hides no
+# lab write (issue 8815 stays open for that design choice).
 # Failed reads or changed real-core metadata refuse verification and retain
 # the lab directory for inspection, never reducing the failure to a warning.
 set -u
