@@ -85,6 +85,8 @@ tests/fm-ci-workflow.test.sh	12720
 tests/fm-classify-corr-token.test.sh	23401
 tests/fm-classify-decision-key.test.sh	3759
 tests/fm-claude-account-quota.test.sh	4565
+tests/fm-claude-permission-live-e2e.test.sh	200
+tests/fm-claude-permission.test.sh	5500
 tests/fm-claude-stop-autoarm-live-e2e.test.sh	87
 tests/fm-claude-stop-autoarm.test.sh	78599
 tests/fm-claude-tool-exclude-live.test.sh	101
