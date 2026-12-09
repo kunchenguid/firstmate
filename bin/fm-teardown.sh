@@ -284,6 +284,14 @@
 #     roots are unique per task and never
 #     shared, so this can never reach another task's or the primary's
 #     processes. Idempotent: nothing left to find is a silent no-op.
+#     This cleanup's own call chain is never a candidate: its own pid, every
+#     parent up to pid 1, and its own transient helpers (whose cwd is wherever
+#     the cleanup was started). An operator who starts a harness inside a task
+#     copy and then asks for that copy's cleanup therefore keeps it, and the
+#     process-group fallback refuses a whole group that holds one such pid,
+#     because `kill -- -<pgid>` reaches every member at once. When that chain
+#     cannot be established the reap skips every target, so the only failure
+#     mode is an incomplete reap reported for manual handling.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
 #     being reachable by Fix 2, because its working directory is wherever it
@@ -2265,6 +2273,67 @@ task_pid_list_contains() {  # <pid-list> <pid>
   printf '%s\n' "$1" | grep -Fxq "$2"
 }
 
+# The pids this teardown must never signal: its own, and every parent up the
+# chain to pid 1. A caller whose working directory sits under the root being
+# cleaned - an operator's agent started inside a task copy, then asking for that
+# copy's cleanup - is selected by the cwd scan exactly like a leaked process, so
+# signalling it would kill the call chain requesting the cleanup. A walk that
+# cannot be completed leaves TASK_PROTECTED_FAILED set, which makes every
+# candidate count as protected: leaving a process behind is recoverable, and
+# killing the caller is not.
+task_collect_protected_pids() {  # sets TASK_PROTECTED_PIDS, TASK_PROTECTED_FAILED
+  local pid=$$ parent hops=0 pids
+  pids=$pid
+  while [ "$pid" -gt 1 ]; do
+    if [ "$hops" -ge 256 ]; then
+      TASK_PROTECTED_PIDS=$pids
+      TASK_PROTECTED_FAILED=1
+      return 1
+    fi
+    parent=$(ps -o ppid= -p "$pid" 2>/dev/null) || parent=""
+    parent=$(printf '%s' "$parent" | tr -d '[:space:]')
+    case "$parent" in
+      ''|*[!0-9]*)
+        TASK_PROTECTED_PIDS=$pids
+        TASK_PROTECTED_FAILED=1
+        return 1
+        ;;
+    esac
+    [ "$parent" -gt 1 ] || break
+    [ "$parent" -ne "$pid" ] || break
+    pids="$pids
+$parent"
+    pid=$parent
+    hops=$((hops + 1))
+  done
+  TASK_PROTECTED_PIDS=$pids
+  TASK_PROTECTED_FAILED=
+  return 0
+}
+
+# An unknowable ancestry is treated as protected, so a failed walk can only ever
+# skip a target rather than signal one.
+task_pid_is_protected() {  # <pid>
+  [ -z "$TASK_PROTECTED_FAILED" ] || return 0
+  task_pid_list_contains "${TASK_PROTECTED_PIDS:-}" "$1"
+}
+
+# Every pid whose process group is <pgid>, from one bounded `ps` read. Failure
+# means the group could not be enumerated, so no caller signals a group it could
+# not inspect.
+task_pids_in_process_group() {  # <pgid>
+  local pgid=$1 out pid group
+  out=$(ps -eo pid=,pgid= 2>/dev/null) || return 1
+  [ -n "$out" ] || return 1
+  while read -r pid group; do
+    case "$pid$group" in ''|*[!0-9]*) continue ;; esac
+    [ "$group" != "$pgid" ] || printf '%s\n' "$pid"
+  done <<EOF
+$out
+EOF
+  return 0
+}
+
 task_pids_under_roots() {  # <dir>...
   TASK_PIDS=
   TASK_PIDS_FAILED_DIR=
@@ -2279,6 +2348,101 @@ task_pids_under_roots() {  # <dir>...
 $dir_pids"
   done
   TASK_PIDS=$(printf '%s\n' "$pids" | grep -E '^[0-9]+$' | sort -un || true)
+}
+
+# Every candidate in <pid>... that descends from this teardown: its own
+# transient helpers (the command substitutions, scans, and backend calls it
+# runs). Those carry the cwd this cleanup was started in, so a cleanup started
+# inside the copy it is cleaning selects them with the same scan that finds real
+# leaks, and reaping them makes the remaining-work recheck find fresh
+# replacements on every pass. One bounded ps snapshot plus an in-shell walk keeps
+# the cost independent of the ancestor chain; failure means a candidate could not
+# be placed, so the caller then skips it rather than signalling it.
+task_pids_descending_from_self() {  # <pid-list>
+  local out candidates
+  out=$(ps -eo pid=,ppid= 2>/dev/null) || return 1
+  [ -n "$out" ] || return 1
+  candidates=$(printf '%s' "$1" | tr '\n' ' ')
+  printf '%s\n' "$out" | awk -v self="$$" -v candidates="$candidates" '
+    NF >= 2 { parent[$1] = $2 }
+    END {
+      n = split(candidates, pid, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        p = pid[i]
+        hops = 0
+        while (hops < 512) {
+          p = parent[p]
+          if (p == "") break
+          if (p == self) { print pid[i]; break }
+          hops++
+        }
+      }
+    }'
+}
+
+# task_pids_under_roots, minus every pid this cleanup must not signal. Filtering
+# here rather than at the kill sites keeps a spared survivor out of the whole
+# reap loop: it is never tracked, never retried, and never turns the post-reap
+# remainder check into a refusal that would abort the cleanup it just asked for.
+task_reapable_pids_under_roots() {  # <dir>...
+  local pid pids skipped descendants
+  task_pids_under_roots "$@" || return 1
+  descendants=
+  if [ -n "$TASK_PIDS" ]; then
+    if ! descendants=$(task_pids_descending_from_self "$TASK_PIDS"); then
+      descendants=$TASK_PIDS
+      if [ -z "${TASK_REAP_OWN_REPORTED:-}" ]; then
+        TASK_REAP_OWN_REPORTED=1
+        echo "teardown: cannot verify which processes this cleanup started itself for $ID; refusing to signal: $(printf '%s' "$TASK_PIDS" | tr '\n' ' ') (left in place for manual handling)" >&2
+      fi
+    fi
+  fi
+  pids=
+  skipped=
+  for pid in $TASK_PIDS; do
+    if task_pid_is_protected "$pid"; then
+      skipped="$skipped $pid"
+      continue
+    fi
+    task_pid_list_contains "$descendants" "$pid" && continue
+    pids="$pids
+$pid"
+  done
+  TASK_PIDS=$(printf '%s\n' "$pids" | grep -E '^[0-9]+$' | sort -un || true)
+  if [ -n "$skipped" ] && [ "$skipped" != "${TASK_PROTECTED_SKIPPED:-}" ]; then
+    TASK_PROTECTED_SKIPPED=$skipped
+    if [ -n "$TASK_PROTECTED_FAILED" ]; then
+      echo "teardown: cannot verify which processes are this cleanup's own ancestors for $ID; refusing to signal:$skipped (left in place for manual handling)" >&2
+    else
+      echo "teardown: refusing to signal protected ancestor process(es) for $ID:$skipped (they requested this cleanup; left in place for manual handling)" >&2
+    fi
+  fi
+}
+
+# Prints why process group <pgid> must not be signalled and returns 0 for that
+# refusal, or returns 1 when the group holds nothing this cleanup must spare.
+# The whole group is refused rather than filtered because `kill -- -<pgid>`
+# reaches every member at once, so a single protected member is enough.
+task_process_group_signal_refusal() {  # <pgid> <label>
+  local pgid=$1 label=$2 group_pids pid protected_pids=""
+  if [ -n "$TASK_PROTECTED_FAILED" ]; then
+    echo "teardown: cannot verify which processes are this cleanup's own ancestors for $ID; refusing to signal leaked $label process group $pgid" >&2
+    return 0
+  fi
+  if ! group_pids=$(task_pids_in_process_group "$pgid"); then
+    echo "teardown: cannot enumerate the members of leaked $label process group $pgid for $ID; refusing to signal it" >&2
+    return 0
+  fi
+  for pid in $group_pids; do
+    if task_pid_is_protected "$pid"; then
+      protected_pids="$protected_pids $pid"
+    fi
+  done
+  if [ -n "$protected_pids" ]; then
+    echo "teardown: refusing to signal leaked $label process group $pgid for $ID because it holds this cleanup's own ancestor process(es):$protected_pids (left in place for manual handling)" >&2
+    return 0
+  fi
+  return 1
 }
 
 reap_task_backend_process_group() {  # <label>
@@ -2310,6 +2474,10 @@ reap_task_backend_process_group() {  # <label>
     echo "warning: lsof is unavailable; refusing to signal teardown's own process group for $ID" >&2
     return 0
   fi
+  task_collect_protected_pids || true
+  if task_process_group_signal_refusal "$pgid" "$label"; then
+    return 0
+  fi
   task_process_identity_matches "$leader" "$leader_start" || return 0
   current_pgid=$(ps -o pgid= -p "$leader" 2>/dev/null) || current_pgid=""
   current_pgid=$(printf '%s' "$current_pgid" | tr -d '[:space:]')
@@ -2319,7 +2487,8 @@ reap_task_backend_process_group() {  # <label>
   sleep 1
   if task_process_identity_matches "$leader" "$leader_start" \
      && [ "$(ps -o pgid= -p "$leader" 2>/dev/null | tr -d '[:space:]')" = "$pgid" ] \
-     && kill -0 -- "-$pgid" 2>/dev/null; then
+     && kill -0 -- "-$pgid" 2>/dev/null \
+     && ! task_process_group_signal_refusal "$pgid" "$label"; then
     echo "teardown: force-killing leaked $label process group for $ID: $pgid" >&2
     kill -KILL -- "-$pgid" 2>/dev/null || true
   fi
@@ -2330,17 +2499,24 @@ reap_task_backend_process_group() {  # <label>
 # first, then KILL after a short grace period for anything still alive; a
 # process that exits on its own between the two passes is simply absent from
 # the recheck. A missing lsof uses the backend process-group fallback; an lsof
-# scan error refuses before destructive teardown.
+# scan error refuses before destructive teardown. This cleanup's own call chain
+# - its ancestry and its own transient helpers - is never a candidate (see
+# task_collect_protected_pids and task_pids_descending_from_self), so a caller
+# working inside the copy it is asking to clean survives, at the cost of an
+# incomplete reap reported for manual handling.
 reap_task_worktree_processes() {  # <label> <dir>...
   local label=$1 pids pid identity current_pids i pass=1 max_passes=3
   local -a tracked_pids tracked_identities remaining_pids remaining_identities
   shift
+  task_collect_protected_pids || true
+  TASK_PROTECTED_SKIPPED=
+  TASK_REAP_OWN_REPORTED=
   if ! command -v lsof >/dev/null 2>&1; then
     reap_task_backend_process_group "$label"
     return 0
   fi
   while [ "$pass" -le "$max_passes" ]; do
-    if ! task_pids_under_roots "$@"; then
+    if ! task_reapable_pids_under_roots "$@"; then
       echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
     fi
@@ -2351,7 +2527,7 @@ reap_task_worktree_processes() {  # <label> <dir>...
     while IFS= read -r pid; do
       [ -n "$pid" ] || continue
       if ! identity=$(task_process_identity "$pid"); then
-        if ! task_pids_under_roots "$@"; then
+        if ! task_reapable_pids_under_roots "$@"; then
           echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
           return 1
         fi
@@ -2370,7 +2546,7 @@ EOF
       pass=$((pass + 1))
       continue
     fi
-    if ! task_pids_under_roots "$@"; then
+    if ! task_reapable_pids_under_roots "$@"; then
       echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
     fi
@@ -2380,12 +2556,13 @@ EOF
       pid=${tracked_pids[$i]}
       identity=${tracked_identities[$i]}
       if task_pid_list_contains "$current_pids" "$pid" \
-         && task_process_identity_matches "$pid" "$identity"; then
+         && task_process_identity_matches "$pid" "$identity" \
+         && ! task_pid_is_protected "$pid"; then
         kill -TERM "$pid" 2>/dev/null || true
       fi
     done
     sleep 1
-    if ! task_pids_under_roots "$@"; then
+    if ! task_reapable_pids_under_roots "$@"; then
       echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
     fi
@@ -2403,7 +2580,7 @@ EOF
     done
     if [ "${#remaining_pids[@]}" -gt 0 ]; then
       echo "teardown: force-killing leaked $label process(es) for $ID: ${remaining_pids[*]}" >&2
-      if ! task_pids_under_roots "$@"; then
+      if ! task_reapable_pids_under_roots "$@"; then
         echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
         return 1
       fi
@@ -2412,20 +2589,29 @@ EOF
         pid=${remaining_pids[$i]}
         identity=${remaining_identities[$i]}
         if task_pid_list_contains "$current_pids" "$pid" \
-           && task_process_identity_matches "$pid" "$identity"; then
+           && task_process_identity_matches "$pid" "$identity" \
+           && ! task_pid_is_protected "$pid"; then
           kill -KILL "$pid" 2>/dev/null || true
         fi
       done
     fi
     pass=$((pass + 1))
   done
-  if ! task_pids_under_roots "$@"; then
+  if ! task_reapable_pids_under_roots "$@"; then
     echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
     return 1
   fi
-  [ -z "$TASK_PIDS" ] && return 0
-  echo "REFUSED: leaked $label processes for $ID remain after $max_passes reap attempts; preserving the worktree/tasktmp for manual inspection or retry." >&2
-  return 1
+  # A scan can list a pid that was already gone when this pass read it - this
+  # cleanup's own scan helper among them, when the cleanup itself runs from
+  # inside the copy. Only a pid whose process identity is still readable is work
+  # that remains, so an exited pid is never reported as an unreapable leak.
+  for pid in $TASK_PIDS; do
+    if task_process_identity "$pid" >/dev/null 2>&1; then
+      echo "REFUSED: leaked $label processes for $ID remain after $max_passes reap attempts; preserving the worktree/tasktmp for manual inspection or retry." >&2
+      return 1
+    fi
+  done
+  return 0
 }
 
 require_orca_worktree_path_match() {
