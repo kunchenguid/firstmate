@@ -828,11 +828,24 @@ print_status_sections() {
 # acknowledgement contract (the stored rows and their sequences) untouched.
 # Rows naming no inbox record are presented unchanged.
 fm_wake_reconcile_stale_rows() {  # <deduped-raw-rows>
-  local epoch seq kind key payload rec base inbox
+  local epoch seq kind key payload rec base inbox tail
   while IFS=$(printf '\t') read -r epoch seq kind key payload; do
     rec=
-    if [ "$kind" = stale ] && [[ $payload =~ ([^[:space:]]*\.inbox/[0-9]+\.msg) ]]; then
-      rec=${BASH_REMATCH[1]}
+    # Recover the record from this home's own state directory plus the one part
+    # of the path that cannot contain a space (a task id, then a numeric
+    # sequence), never by matching a whole absolute path: a home path with a
+    # space in it would otherwise be parsed from its first space onward, name a
+    # file that does not exist, and annotate a STILL PENDING instruction as
+    # resolved - the one direction this annotation must never take.
+    if [ "$kind" = stale ]; then
+      case "$payload" in
+        *"$STATE/"*.inbox/*)
+          tail=${payload#*"$STATE/"}
+          if [[ $tail =~ ^([A-Za-z0-9._-]+\.inbox)/([0-9]+\.msg) ]]; then
+            rec="$STATE/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+          fi
+          ;;
+      esac
     fi
     if [ -n "$rec" ] && [ ! -e "$rec" ]; then
       base=${rec##*/}
