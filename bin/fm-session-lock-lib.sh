@@ -905,24 +905,31 @@ EOF
 
 # Print the session id recorded beside the lock in state dir $1, or return 1.
 # bin/fm-lock.sh is the only writer of state/.lock-session; a missing,
-# symlinked, unreadable, or empty sidecar, or one whose first line contains a
-# newline or carriage return, is simply no recorded id.
-fm_session_lock_recorded_session_id() {  # <state>
-  local state=$1 recorded
+# symlinked, unreadable or empty sidecar has no recorded id. A second line
+# binds a transfer record to its PID. Older one-line sidecars are accepted.
+fm_session_lock_recorded_session_id() {  # <state> [<lock-pid>]
+  local state=$1 lock_pid=${2:-} record recorded binding
+  if [ -z "$lock_pid" ]; then
+    lock_pid=$(cat "$state/.lock" 2>/dev/null) || return 1
+  fi
   [ -f "$state/.lock-session" ] && [ ! -L "$state/.lock-session" ] || return 1
-  recorded=$(head -n 1 "$state/.lock-session" 2>/dev/null) || return 1
+  record=$(cat "$state/.lock-session" 2>/dev/null) || return 1
+  recorded=${record%%$'\n'*}
   [ -n "$recorded" ] || return 1
-  case "$recorded" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  case "$recorded" in *$'\r'*) return 1 ;; esac
+  if [ "$record" != "$recorded" ]; then
+    binding=${record#*$'\n'}
+    [ "$binding" = "pid=$lock_pid" ] || return 1
+  fi
+  [ "$(cat "$state/.lock" 2>/dev/null)" = "$lock_pid" ] || return 1
   printf '%s\n' "$recorded"
 }
 
-# True when the lock in state dir $1 was recorded by this same Claude session:
-# the trusted id equals the id recorded beside the lock. No trusted id, no
-# sidecar, or a different recorded id is false.
-fm_session_lock_same_session() {  # <state> [<ancestry-pids>]
+# True when the trusted Claude session id matches the recorded holder.
+fm_session_lock_same_session() {  # <state> [<ancestry-pids>] [<lock-pid>]
   local state=$1 trusted recorded
   trusted=$(fm_session_lock_trusted_session_id "${2:-}") || return 1
-  recorded=$(fm_session_lock_recorded_session_id "$state") || return 1
+  recorded=$(fm_session_lock_recorded_session_id "$state" "${3:-}") || return 1
   [ "$recorded" = "$trusted" ]
 }
 
@@ -998,9 +1005,9 @@ fm_session_lock_agy_delegate() {  # <state> <lock-pid>
 # pid when a harness-named daemon parents the session. The same-session path
 # requires the recorded pid alive so that a dead one is reclaimed through
 # bin/fm-lock.sh's ordinary stale-owner path, which refreshes line 1, rather than
-# silently owned with a dead anchor. A missing lock, a malformed lock, a lock
-# held by a harness outside this ancestry under another (or no) session id, or
-# an ancestry that cannot be resolved all fail closed.
+# silently owned with a dead anchor. A missing lock, a
+# malformed lock, a lock held by a harness outside this ancestry under another
+# (or no) session id, or an ancestry that cannot be resolved all fail closed.
 fm_session_lock_owned_by_self() {
   local state=$1 lock_pid pids
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
@@ -1008,15 +1015,15 @@ fm_session_lock_owned_by_self() {
   fm_session_lock_agy_delegate "$state" "$lock_pid" && return 0
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0
-  fm_session_lock_same_session "$state" "$pids" || return 1
+  fm_session_lock_same_session "$state" "$pids" "$lock_pid" || return 1
   fm_harness_pid_alive "$lock_pid"
 }
 
 # True when state dir $1 records a lock owner outside this process's contiguous
 # harness ancestry that this session must not reclaim and did not record under
 # its own trusted Claude session id - a live verified harness, or a live owner
-# whose identity cannot be read. Sets FM_SESSION_LOCK_FOREIGN_OWNER_PID for a
-# diagnostic caller.
+# whose identity cannot be read.
+# Sets FM_SESSION_LOCK_FOREIGN_OWNER_PID for a diagnostic caller.
 # Malformed, missing, dead, and ancestry-uncertain locks are not foreign-owner
 # evidence.
 # shellcheck disable=SC2034 # Output global, read by the sourcing guard caller.
@@ -1030,7 +1037,7 @@ fm_session_lock_foreign_owner_live() {
   fm_session_lock_pid_blocks_reclaim "$lock_pid" || return 1
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 1
-  fm_session_lock_same_session "$state" "$pids" && return 1
+  fm_session_lock_same_session "$state" "$pids" "$lock_pid" && return 1
   # shellcheck disable=SC2034 # Output global, read by the sourcing guard caller.
   FM_SESSION_LOCK_FOREIGN_OWNER_PID=$lock_pid
   return 0

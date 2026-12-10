@@ -70,6 +70,9 @@
 #      own under the shared ancestry-or-trusted-id verdict exits with a read-only
 #      diagnostic instead of blocking a session that cannot repair supervision
 #      without stealing ownership;
+# A live foreign session-lock owner is the same stand-down on every harness.
+# --claude prints that diagnostic. Every other harness exits 0 with no repair
+# banner, so a session that handed the helm over is not told to arm supervision.
 #   3. otherwise wait briefly (FM_CLAUDE_AUTOARM_SYNC_WAIT_MS, default 800ms)
 #      for the auto-arm to claim this home (a live OPEN generation claim in the
 #      state/.claude-autoarm-epoch ledger - fm_autoarm_claim_open - or a legacy
@@ -317,14 +320,21 @@ block_stop() {
 
 # Another live session owns the home lock under the shared
 # `fm_session_lock_pid_blocks_reclaim` verdict and is neither this session's
-# harness ancestry nor its trusted id.
-# This session is read-only and cannot arm or repair supervision without
-# stealing ownership, so blocking its Stop would create an impossible loop.
-# Report the ownership conflict as a diagnostic and let this turn end safely;
-# the owning session remains responsible for restoring the watcher.
-if [ "$CLAUDE_MODE" -eq 1 ] && fm_session_lock_foreign_owner_live "$STATE"; then
-  printf '{"systemMessage":"FIRSTMATE SUPERVISION IS OWNED BY ANOTHER LIVE SESSION: this read-only session cannot and should not arm or repair the watcher (lock owner pid %s). Allowing this turn to end safely; the owning session must restore supervision."}\n' \
-    "$FM_SESSION_LOCK_FOREIGN_OWNER_PID"
+# harness ancestry nor its trusted id. This session is read-only and cannot arm or repair
+# supervision without stealing ownership, so a repair banner would send it
+# at work it must not do. --claude reports the conflict and lets the turn
+# end. Every other harness stays silent and lets the turn end.
+if ! command -v fm_session_lock_foreign_owner_live >/dev/null 2>&1; then
+  # shellcheck source=bin/fm-session-lock-lib.sh
+  . "$SCRIPT_DIR/fm-session-lock-lib.sh"
+fi
+if fm_session_lock_foreign_owner_live "$STATE"; then
+  if [ "$CLAUDE_MODE" -eq 1 ]; then
+    printf '{"systemMessage":"FIRSTMATE SUPERVISION IS OWNED BY ANOTHER LIVE SESSION: this read-only session cannot and should not arm or repair the watcher (lock owner pid %s). Allowing this turn to end safely; the owning session must restore supervision."}\n' \
+      "$FM_SESSION_LOCK_FOREIGN_OWNER_PID"
+  elif [ "$AGY_MODE" -eq 1 ]; then
+    printf '{}\n'
+  fi
   exit 0
 fi
 

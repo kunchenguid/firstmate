@@ -82,6 +82,12 @@ An `ABSENT` captain, shared-captain, secondmate, or learnings file means the fir
 
 If the session lock cannot be acquired and verified, report its exact diagnostic and remain read-only; another active session is only one possible cause.
 A lock-refused session must not spawn, steer, merge, drain the wake queue, repair supervision, repair a checkout, or perform any other fleet mutation.
+The holder hands the helm to one named waiting session with `bin/fm-lock.sh handover --to NAME`.
+A waiting session registers with `bin/fm-lock.sh attend NAME` and runs `bin/fm-session-start.sh` once that command reports the helm is its.
+The handover and attendance commands require an explicit `FM_HOME` and name that home.
+The session that gave the helm up stays open and remains read-only under the rule above.
+The `bin/fm-lock.sh` header owns the single-holder refusal and interruption rules.
+Invoke the `/handover` skill when the captain says `/handover`.
 
 When the digest's `NETWORK CHECKS` section reports checks still in progress, treat none of the named checks as passed until `bin/fm-startup-network.sh report` returns the finished result; a failed or otherwise actionable result also arrives as a `check: startup-network` wake.
 Load `session-start-recovery` when the digest reports unfinished checks, actionable diagnostics, recovery inputs, or output requiring interpretation.
