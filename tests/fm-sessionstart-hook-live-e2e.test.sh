@@ -123,6 +123,7 @@ make_lab() {  # <harness> -> echoes lab dir
   ln -sf "$ROOT/bin/fm-timeout-lib.sh" "$lab/bin/fm-timeout-lib.sh"
   ln -sf "$ROOT/bin/fm-wake-lib.sh" "$lab/bin/fm-wake-lib.sh"
   ln -sf "$ROOT/bin/fm-session-lock-lib.sh" "$lab/bin/fm-session-lock-lib.sh"
+  ln -sf "$ROOT/bin/fm-hermes-process-lib.sh" "$lab/bin/fm-hermes-process-lib.sh"
   ln -sf "$ROOT/bin/fm-omp-process-lib.sh" "$lab/bin/fm-omp-process-lib.sh"
   ln -sf "$ROOT/bin/fm-agy-process-lib.sh" "$lab/bin/fm-agy-process-lib.sh"
   cat > "$lab/bin/fm-bootstrap.sh" <<'SH'
