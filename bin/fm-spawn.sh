@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
@@ -51,15 +51,23 @@
 #   prefix is the captain's standing preference and the brief agreement above
 #   already guarantees the worker's instructions match the branch.
 #   --base-branch is the optional branch selected at intake for a ship or scout
-#   to start from and target instead of origin's default branch. A fresh launch
-#   resets its pooled copy to origin/<branch>, refusing when the project has no
-#   origin or origin lacks that branch, or when the project's registered forge
-#   cannot carry it. It must agree with every Setup "Base branch:" line in the
+#   to start from and land on instead of origin's default branch (a pull request
+#   targets it; a local-only ship has bin/fm-merge-local.sh fast-forward it). A
+#   fresh launch resets its pooled copy to origin/<branch> and leaves the copy's
+#   origin/HEAD record untouched, refusing when the project has no origin or
+#   origin lacks that branch, or when the project's registered forge cannot
+#   carry it. It must agree with every Setup "Base branch:" line in the
 #   brief (bin/fm-brief.sh --base-branch writes one; other such lines are prose),
 #   and a brief with such a line refuses a spawn without the flag. The spawn records it as
 #   base_branch= in state/<id>.meta, which a relaunch reuses and later review and
 #   cleanup read; it is refused on secondmates and relaunches, and without it
 #   nothing changes.
+#   --closes is the optional issue number a no-mistakes ship fixes, stated by the
+#   caller and never inferred. It must agree with the brief's `closes=` token on
+#   the Delivery contract line (bin/fm-brief.sh --closes writes one), is recorded
+#   as closes= in state/<id>.meta, which a relaunch reuses, and is refused on
+#   scouts, secondmates, relaunches, and any delivery but no-mistakes; without it
+#   nothing changes (bin/fm-dod-lib.sh's fm_closes_valid owns the check).
 #   Ship/scout launches always put fm-dod-lib.sh's current worker role scope
 #   first in the private launch-brief overlay, including the exact task-owned
 #   steering inbox. This never rewrites a project's instruction files or a
@@ -260,7 +268,7 @@
 #   profile consultation. A --secondmate spawn is exempt and resolves the SECONDMATE
 #   harness (config/secondmate-harness -> config/crew-harness -> own), so the
 #   secondmate-vs-crewmate split is DURABLE across every respawn (recovery,
-#   /updatefirstmate, restart). A bare adapter name (claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|cortex|kiro)
+#   /updatefirstmate, restart). A bare adapter name (claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|cortex|kiro|abacusai)
 #   overrides it for this spawn (either kind). A non-flag string containing
 #   whitespace is treated as a RAW launch command - the escape hatch for verifying
 #   new adapters. For pi and pi-signed, fm-spawn resolves the selected executable
@@ -301,6 +309,26 @@
 #   mapped. --effort maps low|medium|high|max; xhigh is omitted (cortex has
 #   no such level). A bad --model is not refused at launch: Cortex starts,
 #   then answers the first prompt with the account's available model ids.
+#   The Abacus AI CLI (abacusai) is worker-only and tmux/herdr-only too (see
+#   the backend refusals below). bin/fm-abacusai-lib.sh owns its generated
+#   wiring and verified facts. The launch runs through
+#   bin/fm-abacusai-exec.sh, which clears CLAUDECODE and every CLAUDE_CODE_*
+#   variable in the pane and pins ABACUS_ORCHESTRATOR_MODE=false and
+#   ABACUS_AUTO_UPDATE=off, with --permission-mode unsupervised, the
+#   task-channel --add-dir grants, --settings naming the per-task hook file
+#   state/<id>.abacusai-settings.json, and the brief as a record-backed
+#   printable doorbell for its positional prompt. It launches untrusted:
+#   ABACUS_TRUST_WORKSPACE is never set, and a workspace-trust dialog fails
+#   the post-launch gate, which closes the pane without answering it. That
+#   gate also refuses the spawn unless the status line names the pinned
+#   --model (an unknown name silently falls back to the router), and requires
+#   the positional brief's own UserPromptSubmit hook, because SessionStart
+#   fires only with the first prompt. abacusai has no effort setting, so
+#   --effort is recorded and omitted. A home with config/launch-env-allowlist
+#   is refused, because that file launches under `env -i` and abacusai is not
+#   verified safe there: it has set its saved login aside before as unreadable
+#   (a precaution, docs/verification/abacusai.md). The CLI's version is recorded
+#   as abacusai_version= for the version-pinned interrupt screen read.
 #   For omp (Oh My Pi), fm-spawn resolves the `omp` executable from PATH once and
 #   refuses when it is absent. Every omp launch clears the foreign harness
 #   markers (omp publishes none of its own), sets the Firstmate-owned
@@ -308,8 +336,9 @@
 #   wizard with OMP_SKIP_SETUP=1, forces --auto-approve, pins the working
 #   directory with --cwd, and passes the tracked worker posture overlay
 #   .omp/fm-worker-overlay.yml through --config. That overlay pins composer
-#   shape, plan mode off, prewalk off, and the non-interactive usage-reserve
-#   policy for the one session only (--auto-approve alone owns approval); the
+#   shape and composer predictions off, plan mode off, prewalk off, and the
+#   non-interactive usage-reserve policy for the one session only (--auto-approve
+#   alone owns approval); the
 #   captain's own ~/.omp/agent/config.yml (model roles, providers, theme) is
 #   never written.
 #   A model written as <provider>/<id> is validated against `omp models --json`
@@ -353,16 +382,16 @@
 #   itself a linked worktree of the project repository still launches. A pane
 #   that never reaches an isolated worktree refuses at the end of that wait,
 #   naming the last path seen and why it was rejected.
-#   The root home acquires every task slot (the pane's `treehouse get` and the
-#   Herdr and t3code durable leases alike) from Treehouse's default pool; a
+#   The root home acquires every task slot from Treehouse's default pool; a
 #   local secondmate home passes `--root` so its slot comes from a pool outside
 #   the Firstmate home and is a worktree of that home's own clone, never
 #   another home's (bin/fm-wake-lib.sh's fm_treehouse_spawn_root owns the choice).
 #   That placement is proven only at launch. Every ship or scout therefore
 #   receives `FM_TASK_ID=<task-id>` before launch, on the same backend-specific
-#   environment channel as GOTMPDIR, and bin/fm-test-run.sh refuses to execute the
-#   behavior suite from the repository primary checkout while that marker is
-#   set (its header owns the refusal). A secondmate runs in its own home and is
+#   environment channel as GOTMPDIR. Tracked primary hooks use that marker to
+#   stand down when a firstmate-repo task worktree inherits them, and
+#   bin/fm-test-run.sh refuses to execute the behavior suite from the repository
+#   primary checkout while it is set (its header owns the refusal). A secondmate runs in its own home and is
 #   not marked.
 #   Only after this isolation check, every fresh ship or scout requires a clean
 #   task worktree. When an origin configuration is detected, spawn fetches it,
@@ -373,8 +402,9 @@
 #   branch in the primary checkout when it strictly contains origin's tip: a
 #   local-only project lands work there through bin/fm-merge-local.sh and never
 #   pushes, so origin stays frozen at the last push. A publishing mode
-#   (bin/fm-dod-lib.sh fm_mode_publishes) and a named base branch keep origin's
-#   tip, because that work is delivered against origin. Two branches that have
+#   (bin/fm-dod-lib.sh fm_mode_publishes) keeps origin's tip, because that work
+#   is delivered against origin, and a named base branch, local-only included,
+#   always starts from origin/<branch> as above. Two branches that have
 #   diverged also keep origin's tip, with a note counting both sides. The
 #   primary's commit is read from the local object store, so nothing more is
 #   fetched, and every base this picks contains origin's tip, so the reset
@@ -540,6 +570,10 @@
 #   relaunch, and recovery re-reads the file; an absent file changes nothing.
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
+#     __CLAUDERESUME__ optional relaunch-only `--resume <session-id> ` that keeps a
+#                  Claude replacement on the conversation recorded in the task
+#                  record's claude_session_id (relaunch_claude_resume_args below
+#                  owns it; empty on every fresh spawn and every other harness)
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
@@ -594,6 +628,10 @@
 #     __COMMANDCODEMOD__ --mod and --mod-option arguments of the busy-state mod
 #     __CORTEXBIN__ resolved Cortex Code executable
 #     __CORTEXPLUGIN__ private per-task Cortex plugin directory with lifecycle hooks
+#     __ABACUSEXEC__ bin/fm-abacusai-exec.sh, the in-pane launch boundary
+#     __ABACUSBIN__ resolved Abacus AI CLI executable
+#     __ABACUSSETTINGS__ private per-task abacusai settings file with lifecycle hooks
+#     __ABACUSADDDIRS__ the task-channel --add-dir grants (claude_add_dirs_flag)
 #     __AGYBIN__    resolved, agy-verified executable for an agy launch
 #     __OPENCODEBIN__ quoted concrete opencode executable path resolved from PATH -
 #                  the same binary the version-gate probe reads, so the recorded
@@ -615,7 +653,7 @@
 # a mate's completed turns stay in its own home. Codex stays unknown until a semantic
 # source exists. Grok keeps its rendered-tail fallback and is not given a parent
 # turn-end hook. Cursor's transcript binding is written for a secondmate the same way
-# as for a crewmate. Muse, gemini, devin, cortex, and rovo are refused as secondmates.
+# as for a crewmate. Muse, gemini, devin, cortex, abacusai, and rovo are refused as secondmates.
 # A raw launch command for a claude, pi, pi-signed, or omp secondmate is not armed
 # and retires any arm an earlier launch of that mate left, so its verdict is unknown:
 # the raw command carries no --settings or -e flag to load the wiring.
@@ -642,7 +680,7 @@
 # plus a gitignored .fm-grok-turnend worktree pointer and a state token.
 # muse installs no hook at all - its plugin engine is off in the default build - so
 # it writes state/<id>.muse-session to bind the pane to muse's own session event
-# log; muse, gemini, devin, commandcode, cortex, and kiro are crewmate/scout only and are refused for --secondmate.
+# log; muse, gemini, devin, commandcode, cortex, kiro, and abacusai are crewmate/scout only and are refused for --secondmate.
 # rovo installs no hook either - its eventHooks fire at tool granularity only,
 # never turn-end - so it carries no busy-source wiring at all and no turn-end
 # hook. A positional brief is dead-on-arrival (rovo loads, never works, and drops
@@ -1028,6 +1066,8 @@ BASE_BRANCH=
 BASE_BRANCH_SET=0
 UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
+CLOSES=
+CLOSES_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
@@ -1086,6 +1126,10 @@ for a in "$@"; do
     upstream-consent)
       UPSTREAM_CONSENT=$a
       UPSTREAM_CONSENT_SET=1
+      ;;
+    closes)
+      CLOSES=$a
+      CLOSES_SET=1
       ;;
     traceparent)
       TRACEPARENT_ARG=$a
@@ -1158,6 +1202,11 @@ for a in "$@"; do
     BASE_BRANCH=${a#--base-branch=}
     BASE_BRANCH_SET=1
     ;;
+  --closes) want_value="closes" ;;
+  --closes=*)
+    CLOSES=${a#--closes=}
+    CLOSES_SET=1
+    ;;
   --upstream-consent) want_value="upstream-consent" ;;
   --upstream-consent=*)
     UPSTREAM_CONSENT=${a#--upstream-consent=}
@@ -1214,6 +1263,10 @@ fi
 }
 [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || [ -n "$UPSTREAM_CONSENT" ] || {
   echo "error: --upstream-consent requires a non-empty <host>/<owner>/<repo> value" >&2
+  exit 1
+}
+[ "$CLOSES_SET" -eq 0 ] || [ -n "$CLOSES" ] || {
+  echo "error: --closes requires a positive issue number" >&2
   exit 1
 }
 [ "$TRACEPARENT_SET" -eq 0 ] || [ -n "$TRACEPARENT_ARG" ] || {
@@ -1284,6 +1337,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: --relaunch reuses the task's recorded upstream consent; --upstream-consent cannot override it" >&2
     exit 1
   }
+  [ "$CLOSES_SET" -eq 0 ] || {
+    echo "error: --relaunch reuses the task's recorded linked issue; --closes cannot override it" >&2
+    exit 1
+  }
 else
   # Delivery contract (AGENTS.md section 7). A ship task's mode and yolo are
   # firstmate's per-task decision, so they are required and closed-set validated
@@ -1327,6 +1384,7 @@ else
       }
       UPSTREAM_CONSENT=$(fm_role_scope_norm "$UPSTREAM_CONSENT")
     fi
+    fm_closes_valid "$CLOSES" "$MODE" none "fm-spawn.sh --closes" || exit 1
   else
     [ "$MODE_SET" -eq 0 ] || {
       echo "error: --mode applies only to ship spawns; a scout delivers a report and a secondmate records its own fixed posture" >&2
@@ -1346,6 +1404,10 @@ else
     }
     [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || {
       echo "error: --upstream-consent applies only to ship spawns; a scout publishes nothing and a secondmate records no delivery contract" >&2
+      exit 1
+    }
+    [ "$CLOSES_SET" -eq 0 ] || {
+      echo "error: --closes applies only to ship spawns; a scout publishes nothing and a secondmate records no delivery contract" >&2
       exit 1
     }
   fi
@@ -1473,14 +1535,13 @@ spawn_remote_secondmate() {
   fi
   case "${backend:--}" in
   -) backend=herdr ;;
-  herdr | rex) ;;
-  *)
+  esac
+  if ! fm_backend_capable "$backend" remote-secondmate; then
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
     echo "error: a remote secondmate runs only on the herdr or rex backend, not '$backend'" >&2
     return 1
-    ;;
-  esac
+  fi
   # Gate the host before anything is published or transferred, so a host that
   # cannot hold a durable endpoint refuses here rather than half-way
   # through a launch. This is also the readiness gate every liveness relaunch
@@ -1704,6 +1765,7 @@ T3CODE_LAUNCH_UNCONFIRMED=0
 T3CODE_PROJECT_ID=
 T3CODE_MODEL_SELECTION=
 HERDR_LEASED=0
+HC_KEEP_LEASED=0
 HERDR_PROJECTION_ABORT_CLEANUP=0
 HERDR_PROJECTION_ABORT_SESSION=
 HERDR_PROJECTION_ABORT_TASK_PANE=
@@ -2002,6 +2064,23 @@ spawn_abort_cleanup() {
       :
     else
       echo "warning: the worktree $WT stays leased to $ID after the failed spawn; once inspected, run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+    fi
+  fi
+  # A kept terminal can restart in the slot even after every process exits.
+  # Return its lease only if no launch was sent, the exact endpoint is closed,
+  # and the copy is clean. A worker may leave unpublished commits in a clean
+  # copy, and a failed create with no address can still have made a terminal.
+  if [ "$HC_KEEP_LEASED" = 1 ] && [ "$status" -ne 0 ] &&
+    [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    local hc_slot_status
+    if [ -n "${T:-}" ] && fm_backend_hc_kill "$T" "" "$W" &&
+      [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
+      hc_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
+      [ -z "$hc_slot_status" ] &&
+      (cd "$PROJ_ABS" && spawn_treehouse return --force "$WT") >/dev/null 2>&1; then
+      SPAWN_ENDPOINT_CLOSED=1
+    else
+      echo "warning: $WT stays leased to $ID after the failed spawn; inspect the copy and close any kept terminal for $W before returning the slot" >&2
     fi
   fi
   # A spawn that aborts after claiming its slot but before its record survives
@@ -2402,24 +2481,8 @@ if [ "$RELAUNCH" -eq 0 ]; then
   fi
   fm_backend_validate_spawn "$BACKEND" || exit 1
   fm_backend_source "$BACKEND" || exit 1
-  if [ "$BACKEND" = orca ] && [ "$KIND" = secondmate ]; then
-    echo "error: backend=orca does not support --secondmate spawns yet" >&2
-    exit 1
-  fi
-  if [ "$BACKEND" = cmux ] && [ "$KIND" = secondmate ]; then
-    echo "error: backend=cmux does not support --secondmate spawns yet" >&2
-    exit 1
-  fi
-  if [ "$BACKEND" = paseo ] && [ "$KIND" = secondmate ]; then
-    echo "error: backend=paseo does not support --secondmate spawns yet" >&2
-    exit 1
-  fi
-  if [ "$BACKEND" = tern ] && [ "$KIND" = secondmate ]; then
-    echo "error: backend=tern does not support --secondmate spawns yet" >&2
-    exit 1
-  fi
-  if [ "$BACKEND" = hc ] && [ "$KIND" = secondmate ]; then
-    echo "error: backend=hc does not support --secondmate spawns yet" >&2
+  if [ "$KIND" = secondmate ] && ! fm_backend_capable "$BACKEND" secondmate; then
+    echo "error: backend=$BACKEND does not support --secondmate spawns yet" >&2
     exit 1
   fi
   fm_backend_runtime_check "$BACKEND" || exit 1
@@ -2468,6 +2531,7 @@ RAW_LAUNCH=0
 # validation teardown uses, so a malformed, ambiguous, or foreign record
 # refuses here exactly as it refuses there.
 RELAUNCH_PRIOR_HARNESS=
+RELAUNCH_PRIOR_CLAUDE_SESSION=
 # 1 when the recorded endpoint is authoritatively gone and this relaunch must
 # create a fresh one for the task rather than adopt its recorded address.
 RELAUNCH_REBIND=0
@@ -2499,7 +2563,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
   fm_backend_source "$BACKEND" || exit 1
   # A relaunch must PROVE the previous agent is gone before it launches another
   # one into the same endpoint, and only a backend with a recovery-grade
-  # classifier can (bin/fm-control-lib.sh owns that capability table).
+  # classifier can (its state-verified answer in bin/fm-backend.sh's
+  # capability table).
   fm_control_backend_state_verified "$BACKEND" || {
     echo "error: backend '$BACKEND' has no recovery-grade agent-state classifier, so a relaunch cannot prove the previous agent exited; refusing rather than risking two agents in one endpoint" >&2
     exit 1
@@ -2568,6 +2633,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
       ;;
   esac
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
+  RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
   # A secondmate whose endpoint is gone already has ONE owner for that
@@ -2583,6 +2649,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
   UPSTREAM_CONSENT=$(fm_meta_get "$RELAUNCH_META" upstream_consent)
+  CLOSES=$(fm_meta_get "$RELAUNCH_META" closes)
   if [ "$KIND" = ship ]; then
     BRANCH=$(fm_meta_get "$RELAUNCH_META" branch)
     [ -n "$BRANCH" ] || BRANCH="fm/$ID"
@@ -2679,7 +2746,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
 elif [ "$KIND" = secondmate ]; then
   case "${POS[1]:-}" in
-  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes)
+  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai)
     ARG3=${POS[1]:-}
     ;;
   *' '*)
@@ -2941,7 +3008,7 @@ launch_template() {
   # project and fetched content. A persistent secondmate receives its own
   # supervisor contract instead, so this task-worker statement does not apply.
   claude)
-    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
+    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDERESUME____CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
     if [ "$kind" != secondmate ]; then
       printf '%s' '__CLAUDEEXCLUDE__'
       printf '%s' "--append-system-prompt '$(spawn_claude_task_channel_statement)' "
@@ -3140,15 +3207,15 @@ launch_template() {
   # spawn answers. The leading shell loop clears every foreign ORCA_*/FM_*
   # marker the pane actually carries at launch time (verified live: ORCA_*
   # values from the launching session's environment reach worker tool
-  # subprocesses through the pane), keeping the three launch-owned names
-  # (FM_TASK_ID, FM_TASK_INBOX, FM_ZELLIJ_SESSION) so the doorbell and backend
-  # plumbing keep working; the fixed `env -u` set clears every harness-identity
+  # subprocesses through the pane), keeping the four launch-owned names
+  # (FM_HOME, FM_TASK_ID, FM_TASK_INBOX, FM_ZELLIJ_SESSION) so the worker's
+  # home, doorbell, and backend plumbing keep working; the fixed `env -u` set clears every harness-identity
   # marker, because polytoken publishes none of its own and does not clear
   # inherited ones. There is no `__EFFORTFLAG__`: polytoken encodes reasoning
   # effort inside the model reference as `<model>(<effort>)`, so the effort
   # axis rides `__MODELFLAG__` after mapping to the nearest compatible
   # level in the installed model's selectable set.
-  polytoken) printf '%s' 'for _fmv in $(env | cut -d= -f1 | grep -E '\''^(ORCA_|FM_)'\''); do case $_fmv in FM_TASK_ID|FM_TASK_INBOX|FM_ZELLIJ_SESSION) ;; *) unset $_fmv ;; esac; done; env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u AGENT __POLYTOKENBIN__ --config-dir __POLYTOKENCONFIG__ new --sessions-dir __POLYTOKENSESSIONS__ --facet firstmate-worker --facets-dir __POLYTOKENFACETS__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  polytoken) printf '%s' 'for _fmv in $(env | cut -d= -f1 | grep -E '\''^(ORCA_|FM_)'\''); do case $_fmv in FM_HOME|FM_TASK_ID|FM_TASK_INBOX|FM_ZELLIJ_SESSION) ;; *) unset $_fmv ;; esac; done; env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u AGENT __POLYTOKENBIN__ --config-dir __POLYTOKENCONFIG__ new --sessions-dir __POLYTOKENSESSIONS__ --facet firstmate-worker --facets-dir __POLYTOKENFACETS__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Command Code receives the typed launch envelope after -- as its initial
   # message. --yolo bypasses permission prompts, --trust skips the folder-trust
   # prompt of a fresh worktree, and --skip-onboarding skips taste onboarding.
@@ -3163,6 +3230,13 @@ launch_template() {
   # because Cortex loads Claude-compatible hooks, and Herdr's claude integration
   # hook claims a pane as a claude session whenever that variable is set.
   cortex) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI __CORTEXBIN__ --dangerously-allow-all-tool-calls --plugin-dir __CORTEXPLUGIN__ __MODELFLAG____EFFORTFLAG__-- "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  # The Abacus AI CLI takes its brief as the positional prompt, which starts
+  # the interactive session and submits it (verified, abacusai 2.10.23). It
+  # rides the record-backed printable doorbell rather than the invisible-marker
+  # envelope, because whether abacusai keeps the U+2063 marker was never
+  # verified. The in-pane boundary script owns the Claude-marker clearing and
+  # the ABACUS_* pins; the other foreign markers are cleared here.
+  abacusai) printf '%s' 'env -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI __ABACUSEXEC__ __ABACUSBIN__ --permission-mode unsupervised __ABACUSADDDIRS__--settings __ABACUSSETTINGS__ __MODELFLAG____EFFORTFLAG____BRIEFDOORBELL__' ;;
   # Hermes's native interactive query starts a visible TUI, never one-shot.
   hermes) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI FM_HERMES_HARNESS=hermes HERMES_HOME=__HERMESHOME__ HERMES_MANAGED_DIR=__HERMESHOOKS__ __HERMESBIN__ __HERMESPROFILE__chat --tui --yolo --accept-hooks -q "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
@@ -3300,7 +3374,7 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
   fi
 fi
 
-# muse, gemini, devin, commandcode, polytoken, cortex, and kiro are verified as CREWMATE/SCOUT adapters only. A secondmate is
+# muse, gemini, devin, commandcode, polytoken, cortex, kiro, and abacusai are verified as CREWMATE/SCOUT adapters only. A secondmate is
 # a firstmate instance, so it needs a primary supervision protocol.
 # gemini has none: docs/supervision-protocols/ carries no gemini wake protocol
 # and this task verified only crewmate-side launch, busy state, interrupt, and
@@ -3321,7 +3395,7 @@ fi
 # kiro has none either: this task verified only crewmate-side launch, busy state,
 # interrupt, exit, and resume on the V2 engine, and docs/supervision-protocols/
 # carries no kiro wake protocol (kiro-cli 2.21.4).
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = abacusai ]; }; then
   echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no primary supervision protocol. Select a harness verified for secondmates." >&2
   exit 1
 fi
@@ -3348,6 +3422,20 @@ fi
 # composer would never read empty and steering would stall.
 if [ "$HARNESS" = cortex ] && [ "$BACKEND" != tmux ] && [ "$BACKEND" != herdr ]; then
   echo "error: cortex is verified on the tmux and herdr backends only; backend=$BACKEND cannot prove its composer empty. Select backend tmux or herdr." >&2
+  exit 1
+fi
+
+# abacusai's per-task hooks, Herdr self-registration, and launch screen gate
+# were built for tmux and Herdr only; every other backend is refused. A home
+# with config/launch-env-allowlist is refused as well: that file starts every
+# launch under `env -i`, which is not verified safe for the abacusai login, so
+# as a precaution this adapter never runs there.
+if [ "$HARNESS" = abacusai ] && [ "$BACKEND" != tmux ] && [ "$BACKEND" != herdr ]; then
+  echo "error: abacusai is verified on the tmux and herdr backends only; backend=$BACKEND is unsupported. Select backend tmux or herdr." >&2
+  exit 1
+fi
+if [ "$HARNESS" = abacusai ] && [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
+  echo "error: abacusai cannot launch under config/launch-env-allowlist: that file starts the worker under env -i, which is not verified safe for the abacusai login (the CLI has set its saved login aside as unreadable before). Remove that file or select another harness." >&2
   exit 1
 fi
 
@@ -3405,6 +3493,20 @@ cortex)
     echo "error: cortex executable not found on PATH" >&2
     exit 1
   }
+  ;;
+abacusai)
+  # shellcheck source=bin/fm-abacusai-lib.sh
+  . "$SCRIPT_DIR/fm-abacusai-lib.sh"
+  ABACUSAI_BIN=$(command -v abacusai) || {
+    echo "error: abacusai executable not found on PATH" >&2
+    exit 1
+  }
+  ABACUSAI_VERSION=$(fm_abacusai_version "$ABACUSAI_BIN")
+  [ -z "$EFFORT" ] || [ "$EFFORT" = default ] \
+    || echo "notice: abacusai has no effort setting; effort=$EFFORT is recorded but not passed" >&2
+  if [ "$ABACUSAI_VERSION" != "$FM_ABACUSAI_SCREEN_VERSION" ]; then
+    echo "warning: abacusai ${ABACUSAI_VERSION:-of unknown version} is not the verified $FM_ABACUSAI_SCREEN_VERSION; an interrupt of this worker leaves its busy state unknown instead of reading the screen" >&2
+  fi
   ;;
 pi | pi-signed)
   PI_BIN=$(resolve_pi_executable "$HARNESS") || {
@@ -3755,6 +3857,82 @@ relaunch_resume_args() {  # <harness> <backend> <target>
   printf -- ' %s %s' "$flag" "$(shell_quote "$ref")"
 }
 
+# rex_claude_resume_enabled: whether this home opted in to Claude session resume
+# on Rex (config/rex-claude-resume holding `on`); absent or any other word is
+# off, so spawn and relaunch behave exactly as without the feature.
+rex_claude_resume_enabled() {
+  [ -f "$CONFIG/rex-claude-resume" ] || return 1
+  [ "$(tr -d '[:space:]' <"$CONFIG/rex-claude-resume" 2>/dev/null)" = on ]
+}
+
+# claude_config_root: the Claude store the launch line points the worker at,
+# which is where its sessions/<pid>.json and projects/*/<session>.jsonl live.
+claude_config_root() {
+  if [ -n "$WORKER_ACCOUNT" ]; then
+    printf '%s' "${WORKER_ACCOUNT_ROOT:-$HOME/.claude}"
+  else
+    printf '%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  fi
+}
+
+# relaunch_claude_resume_args: `--resume <session-id> ` for a Claude worker
+# relaunched on Rex, so the replacement keeps its conversation across a Rex
+# Server stop (bin/fm-control-lib.sh's fm_control_claude_resumable_session owns
+# the rule). Anything else prints nothing and keeps the fresh-session relaunch.
+relaunch_claude_resume_args() {  # <harness> <backend> <prior-harness> <prior-session-id>
+  local harness=${1-} backend=${2-} prior=${3-} id
+  [ "$harness" = claude ] && [ "$backend" = rex ] || return 0
+  rex_claude_resume_enabled || return 0
+  id=$(fm_control_claude_resumable_session "$(claude_config_root)" "$prior" "${4-}") || return 0
+  printf -- '--resume %s ' "$(shell_quote "$id")"
+}
+
+# record_claude_session_id: store the session id of the Claude worker now
+# running in Rex block <target> as claude_session_id= in the task record, read
+# from Claude's own sessions/<pid>.json by fm_control_claude_session_id. Best
+# effort: a worker that has not written its file within the wait leaves the
+# record as it was, and a later relaunch then starts fresh.
+record_claude_session_id() {  # <target> <worktree> <meta-file>
+  local target=$1 wt=$2 meta=$3 root attempt pids id=
+  root=$(claude_config_root)
+  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    pids=$(fm_backend_rex_live_pids "$target" | jq -r '.[]' 2>/dev/null) || pids=
+    # shellcheck disable=SC2086
+    id=$(fm_control_claude_session_id "$root" "$wt" $pids) && break
+    id=
+    sleep 1
+  done
+  [ -n "$id" ] || return 1
+  store_claude_session_id "$meta" "$id"
+}
+
+store_claude_session_id() {  # <meta-file> <session-id>
+  local meta=$1 id=$2 lock tmp line status
+  lock=$(fm_meta_lock_path "$meta") || return 1
+  fm_lock_acquire_wait "$lock"
+  if [ ! -f "$meta" ] || [ -L "$meta" ]; then
+    fm_lock_release "$lock" || true
+    return 1
+  fi
+  tmp=$(mktemp "$STATE/.$ID.meta.claude-session.XXXXXX") || {
+    fm_lock_release "$lock" || true
+    return 1
+  }
+  status=0
+  {
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        claude_session_id=*) ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done <"$meta"
+    printf 'claude_session_id=%s\n' "$id"
+  } >"$tmp" && fm_backlog_atomic_transition publish "$tmp" "$meta" "task record" "$STATE" || status=1
+  rm -f "$tmp"
+  fm_lock_release "$lock" || true
+  return "$status"
+}
+
 model_flag_for_harness() {
   local harness=$1 model=$2 oc_major=${3:-}
   [ -n "$model" ] && [ "$model" != default ] || return 0
@@ -3767,7 +3945,7 @@ model_flag_for_harness() {
     [ "$oc_major" = 1 ] || return 0
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
-  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro)
+  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro | abacusai)
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
   # polytoken encodes reasoning effort inside the model reference, so the
@@ -4486,6 +4664,14 @@ if [ "$KIND" = ship ]; then
     echo "error: upstream-consent mismatch for $ID: $BRIEF records upstream-consent=${BRIEF_CONSENT:-none} but this spawn passed ${UPSTREAM_CONSENT:-none}; correct the flag or re-scaffold the brief so the worker's contract and the task record agree" >&2
     exit 1
   fi
+  # A linked issue is the same kind of per-task contract value: the brief's
+  # closes= token and the spawn flag must agree, or the worker would pass
+  # --closes for an issue the task record never captured.
+  BRIEF_CLOSES=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]closes=\([^ ]*\).*$/\1/p' "$BRIEF" | head -n 1)
+  if [ "$BRIEF_CLOSES" != "$CLOSES" ]; then
+    echo "error: closes mismatch for $ID: $BRIEF records closes=${BRIEF_CLOSES:-none} but this spawn passed ${CLOSES:-none}; correct the flag or re-scaffold the brief so the worker's contract and the task record agree" >&2
+    exit 1
+  fi
   # The registered forge is the captain's confirmed binding (bin/fm-project-mode.sh)
   # and is never inferred here from a remote, host, or protocol. A brief that
   # disagrees with it would tell the worker to open a pull request a Gerrit
@@ -4988,6 +5174,15 @@ if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
   exit 1
 fi
 
+# Lease outside the terminal so the slot survives loss of its processes.
+spawn_lease_task_slot() {
+  WT=$(cd "$PROJ_ABS" && spawn_treehouse get --lease --lease-holder "$ID") || {
+    echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS${T:+; $(spawn_endpoint_hint)}" >&2
+    exit 1
+  }
+  [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
+}
+
 W="fm-$ID"
 if [ "$RELAUNCH" -eq 1 ]; then
   # A secondmate's home already resolved WT above through the same validation a
@@ -5400,8 +5595,15 @@ EOF
     T="$TERN_SESSION_ID:$TERN_BLOCK_ID"
     ;;
   hc)
+    HC_CWD=$PROJ_ABS
     HC_SES=$(fm_backend_hc_container_ensure) || exit 1
-    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$PROJ_ABS") || exit 1
+    if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
+      spawn_lease_task_slot
+      HC_KEEP_LEASED=1
+      validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID)"
+      HC_CWD=$WT
+    fi
+    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD") || exit 1
     T="$HC_SES:$HC_TERMINAL"
     ;;
   orca)
@@ -5514,18 +5716,25 @@ fi
 # WT_TARGET to $T for them (and for any future backend) - the shared treehouse-get +
 # worktree-detection steps below must never reference an unbound WT_TARGET under set -u.
 : "${WT_TARGET:=$T}"
+# config/shell-history-ignorespace opts this home into prefixing every line
+# spawn types into a pane shell with a space, so shells and history tools that
+# honor ignorespace (zsh HIST_IGNORE_SPACE, bash HISTCONTROL, atuin) keep the
+# setup and launch lines out of the operator's shell history.
+SPAWN_SHELL_PREFIX=
+[ ! -f "$CONFIG/shell-history-ignorespace" ] || SPAWN_SHELL_PREFIX=' '
 spawn_send_text_line() { # <target> <text>
+  local text="$SPAWN_SHELL_PREFIX$2"
   case "$BACKEND" in
-  tmux) fm_backend_tmux_send_text_line "$1" "$2" ;;
-  herdr) fm_backend_herdr_send_text_line "$1" "$2" ;;
-  zellij) fm_backend_zellij_send_text_line "$1" "$2" "$W" ;;
-  orca) fm_backend_orca_send_text_line "$1" "$2" ;;
-  cmux) fm_backend_cmux_send_text_line "$1" "$2" "$W" ;;
-  paseo) fm_backend_paseo_send_text_line "$1" "$2" "$W" ;;
-  rex) fm_backend_rex_send_text_line "$1" "$2" "$W" ;;
+  tmux) fm_backend_tmux_send_text_line "$1" "$text" ;;
+  herdr) fm_backend_herdr_send_text_line "$1" "$text" ;;
+  zellij) fm_backend_zellij_send_text_line "$1" "$text" "$W" ;;
+  orca) fm_backend_orca_send_text_line "$1" "$text" ;;
+  cmux) fm_backend_cmux_send_text_line "$1" "$text" "$W" ;;
+  paseo) fm_backend_paseo_send_text_line "$1" "$text" "$W" ;;
+  rex) fm_backend_rex_send_text_line "$1" "$text" "$W" ;;
   t3code) fm_backend_t3code_send_literal "$1" "$2" ;;
-  tern) fm_backend_tern_send_text_line "$1" "$2" "$W" ;;
-  hc) fm_backend_hc_send_text_line "$1" "$2" "$W" ;;
+  tern) fm_backend_tern_send_text_line "$1" "$text" "$W" ;;
+  hc) fm_backend_hc_send_text_line "$1" "$text" "$W" ;;
   esac
 }
 spawn_current_path() { # <target>
@@ -5577,24 +5786,6 @@ spawn_send_key() { # <target> <key>
     fi
     ;;
   esac
-}
-
-# Lease the task copy durably instead of typing the interactive `treehouse get`
-# into the pane. That command runs a subshell, so the later `cd` lands inside
-# it and the pane's top-level shell stays in the project; Herdr restores a pane
-# from that top-level shell's cwd, so a host restart reopened every worker in
-# the primary clone. A durable lease needs no subshell, which lets the cd in
-# spawn_enter_recorded_worktree move the top-level shell itself. A lease
-# outlives its pane, so an aborted spawn returns it (spawn_abort_cleanup) and
-# bin/fm-teardown.sh returns it for a finished task.
-spawn_lease_herdr_slot() {
-  WT=$(cd "$PROJ_ABS" && spawn_treehouse get --lease --lease-holder "$ID") || {
-    echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS; $(spawn_endpoint_hint)" >&2
-    exit 1
-  }
-  [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
-  HERDR_LEASED=1
-  validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
 }
 
 # Enter the exact copy recorded for this task immediately before trust setup and
@@ -5942,7 +6133,7 @@ AGY_TRUST_DIALOG='Do you trust the contents of this project?'
 AGY_TRUST_ANSWERED=0
 
 agy_capture() {
-  fm_backend_capture "$BACKEND" "$T" 120 "$W" 2>/dev/null || true
+  fm_backend_rendered_capture "$BACKEND" "$T" 120 "$W" 2>/dev/null || true
 }
 
 agy_pane_shows_trust_dialog() {  # <plain-pane-capture>
@@ -5950,7 +6141,7 @@ agy_pane_shows_trust_dialog() {  # <plain-pane-capture>
 }
 
 agy_pane_is_working() {  # <plain-pane-capture>
-  case "$(fm_busy_classify "$BACKEND" "$T" agy "$ID" "$STATE" "$1")" in
+  case "$(fm_busy_classify "$BACKEND" "$T" agy "$ID" "$STATE" "$1" rendered)" in
     busy*) return 0 ;;
   esac
   return 1
@@ -6025,6 +6216,77 @@ EOF
     [ "$i" -ge "$max" ] || sleep "$interval"
   done
   return 1
+}
+
+# abacusai's launch gate, in the agy/polytoken launch-then-confirm shape. The
+# brief rides the positional prompt, and SessionStart fires only with that
+# first prompt, so readiness is the positional brief's own UserPromptSubmit
+# advancing the busy record past the fm-spawn seed to abacusai-hook. Each poll
+# also reads the screen through fm_abacusai_launch_verdict: the workspace-trust
+# dialog fails the launch at once and is never answered, and so does a model
+# fallback or a status line naming any model other than the pinned --model,
+# because abacusai runs an unknown model name on its router without failing.
+# With a pinned model the spawn succeeds only after the status line has named
+# it. A failure closes the endpoint, so no worker keeps running unconfirmed.
+ABACUSAI_GATE_DETAIL=
+
+abacusai_turn_started() {
+  local rec
+  rec=$(fm_busy_record_read "$STATE_REAL" "$ID" 2>/dev/null) || return 1
+  case " $rec " in *" abacusai-hook "*) return 0 ;; esac
+  return 1
+}
+
+abacusai_wait_for_launch() {
+  local pane verdict pinned='' model_ok=0 i=0
+  local max=${FM_ABACUSAI_READY_POLLS:-120} interval=${FM_ABACUSAI_POLL_INTERVAL:-0.5}
+  [ -z "$MODEL" ] || [ "$MODEL" = default ] || pinned=$MODEL
+  while [ "$i" -lt "$max" ]; do
+    # The viewport only: a dialog, fallback notice, or status line that has
+    # scrolled away is no longer what the worker shows.
+    pane=$(fm_backend_visible_capture "$BACKEND" "$T" "$W" 2>/dev/null || true)
+    verdict=$(fm_abacusai_launch_verdict "$pane" "$pinned")
+    case "$verdict" in
+      trust-dialog)
+        ABACUSAI_GATE_DETAIL="abacusai stopped on its workspace-trust dialog in window $T; Firstmate never answers it, so the worker was not started (the project's own abacusai config asks for trust)"
+        return 1
+        ;;
+      model-fallback)
+        ABACUSAI_GATE_DETAIL="abacusai did not recognize --model '$pinned' and fell back to its default router in window $T; refusing to run on a different model"
+        return 1
+        ;;
+      'model-mismatch '*)
+        ABACUSAI_GATE_DETAIL="abacusai's status line names '${verdict#model-mismatch }', not the pinned --model '$pinned', in window $T; refusing to run on a different model (pass the display name the status line shows)"
+        return 1
+        ;;
+      'ready '*) model_ok=1 ;;
+    esac
+    if [ "$model_ok" = 1 ] && abacusai_turn_started; then
+      return 0
+    fi
+    i=$((i + 1))
+    [ "$i" -ge "$max" ] || sleep "$interval"
+  done
+  if [ "$model_ok" = 0 ] && [ -n "$pinned" ]; then
+    ABACUSAI_GATE_DETAIL="abacusai's status line never named the pinned model '$pinned' in window $T"
+  elif [ "$model_ok" = 0 ]; then
+    ABACUSAI_GATE_DETAIL="abacusai's status line never named a model in window $T"
+  else
+    ABACUSAI_GATE_DETAIL="abacusai never submitted its positional brief in window $T (no UserPromptSubmit hook reached the busy record)"
+  fi
+  return 1
+}
+
+abacusai_spawn_fail() {  # <detail>
+  printf '%s\n' "$(status_stamp_line "failed: $1")" >>"$STATE/$ID.status"
+  echo "error: $1" >&2
+  rovo_endpoint_cleanup
+  if [ "$SPAWN_ENDPOINT_CLOSED" != 1 ]; then
+    # abacusai may still be running there in unsupervised mode, so the record
+    # stays for supervision and teardown instead of being rolled back.
+    SPAWN_FRESH_COMMIT_PENDING=0
+    echo "warning: could not close endpoint $T after the failed abacusai launch of $ID; it may still be running unsupervised, so its task record is kept and the worker stays reachable - stop it with fm-control.sh $ID exit, inspect it, then tear it down" >&2
+  fi
 }
 
 # Rewrite <meta> into <out> without the <owned keys>, placing <line>... ahead
@@ -6132,8 +6394,10 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   if [ "$BACKEND" = t3code ]; then
     :
   elif [ "$BACKEND" = herdr ]; then
-    spawn_lease_herdr_slot
-  else
+    spawn_lease_task_slot
+    HERDR_LEASED=1
+    validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+  elif [ "$HC_KEEP_LEASED" = 0 ]; then
     if [ -n "$SPAWN_TREEHOUSE_ROOT" ]; then
       spawn_send_text_line "$WT_TARGET" "treehouse --root $(shell_quote "$SPAWN_TREEHOUSE_ROOT") get"
     else
@@ -6204,8 +6468,7 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     fi
   fi
 
-  # Claim the pool slot for this task. Except on Herdr, whose slot
-  # spawn_lease_herdr_slot leased durably, the interactive `treehouse get` sent
+  # Claim the pool slot for this task. The interactive `treehouse get` sent
   # to the pane above records only a process lease, so Treehouse cannot say
   # which task a slot belongs to once that task's worker exits - and that is
   # exactly when the slot is handed on and this task's worktree= line goes
@@ -6539,7 +6802,7 @@ BUSY_GEN=
     }
     [ "$RELAUNCH" -ne 1 ] || RELAUNCH_REPLACEMENT_BUSY_GEN=$BUSY_GEN
     ;;
-  gemini | devin | commandcode | polytoken | cortex | kiro | hermes)
+  gemini | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai)
     if [ "$RAW_LAUNCH" -eq 0 ]; then
       BUSY_GEN=$("$FM_ROOT/bin/fm-busy-event.sh" arm "$STATE_REAL" "$ID") || {
         echo "error: failed to arm the busy-state contract for $ID" >&2
@@ -6640,6 +6903,14 @@ BUSY_GEN=
   cortex)
     if [ "$RAW_LAUNCH" -eq 0 ]; then
       "$SCRIPT_DIR/fm-cortex-plugin.sh" "$STATE_REAL" "$ID" "$BUSY_GEN" || exit 1
+    fi
+    ;;
+  abacusai)
+    if [ "$RAW_LAUNCH" -eq 0 ]; then
+      fm_abacusai_write_settings "$SCRIPT_DIR" "$STATE_REAL" "$ID" "$BUSY_GEN" || {
+        echo "error: failed to write the abacusai hook settings for $ID" >&2
+        exit 1
+      }
     fi
     ;;
   gemini)
@@ -7356,7 +7627,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7381,6 +7652,7 @@ preserve_relaunch_meta() {
   echo "tasktmp=$TASK_TMP"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
+  [ -z "$CLOSES" ] || echo "closes=$CLOSES"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"
@@ -7400,6 +7672,9 @@ preserve_relaunch_meta() {
   # task record stays byte-identical.
   [ -z "$OMP_PROFILE_PIN" ] || echo "omp_profile=$OMP_PROFILE_PIN"
   [ "$HARNESS" != hermes ] || { echo "hermes_profile=$HERMES_PROFILE"; echo "hermes_home=$HERMES_PROFILE_HOME"; }
+  # The abacusai release, which gates fm-control's version-pinned interrupt
+  # screen read; written only for an abacusai task.
+  [ -z "${ABACUSAI_VERSION:-}" ] || echo "abacusai_version=$ABACUSAI_VERSION"
   [ -z "${BUSY_GEN:-}" ] || echo "busy_gen=$BUSY_GEN"
   echo "spawn_gen=$SPAWN_GEN"
   # Default-off writes no traceparent= line.
@@ -7454,6 +7729,7 @@ preserve_relaunch_meta() {
   if [ "$BACKEND" = hc ]; then
     echo "hc_session=$HC_SES"
     echo "hc_terminal=$HC_TERMINAL"
+    [ "$HC_KEEP_LEASED" = 0 ] || echo "hc_keep=1"
   fi
   if [ "$KIND" = secondmate ]; then
     echo "home=$PROJ_ABS"
@@ -7585,6 +7861,11 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RESUME_ARGS=$(relaunch_resume_args "$HARNESS" "$BACKEND" "$T") || RESUME_ARGS=
 fi
 LAUNCH=${LAUNCH//__PIRESUME__/$RESUME_ARGS}
+CLAUDE_RESUME_ARGS=
+if [ "$RELAUNCH" -eq 1 ]; then
+  CLAUDE_RESUME_ARGS=$(relaunch_claude_resume_args "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || CLAUDE_RESUME_ARGS=
+fi
+LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
 [ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
@@ -7658,6 +7939,11 @@ cortex)
   LAUNCH=${LAUNCH//__CORTEXBIN__/"$(shell_quote "$CORTEX_BIN")"}
   LAUNCH=${LAUNCH//__CORTEXPLUGIN__/"$(shell_quote "$STATE_REAL/$ID.cortex-plugin")"}
   ;;
+abacusai)
+  LAUNCH=${LAUNCH//__ABACUSEXEC__/"$(shell_quote "$SCRIPT_DIR/fm-abacusai-exec.sh")"}
+  LAUNCH=${LAUNCH//__ABACUSBIN__/"$(shell_quote "$ABACUSAI_BIN")"}
+  LAUNCH=${LAUNCH//__ABACUSSETTINGS__/"$(shell_quote "$(fm_abacusai_settings_path "$STATE_REAL" "$ID")")"}
+  ;;
 agy) LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"} ;;
 opencode)
   # The resolved absolute path probed for the version gate above, so the pane
@@ -7711,8 +7997,18 @@ case "$LAUNCH" in
   LAUNCH=${LAUNCH//__CLAUDEADDDIRS__/$CLAUDE_ADD_DIRS}
   ;;
 esac
+# abacusai takes the same task-channel grants through its own --add-dir.
+case "$LAUNCH" in
+*__ABACUSADDDIRS__*)
+  ABACUS_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+    echo "error: could not resolve the task-channel directories for $ID's abacusai --add-dir grant" >&2
+    exit 1
+  }
+  LAUNCH=${LAUNCH//__ABACUSADDDIRS__/$ABACUS_ADD_DIRS}
+  ;;
+esac
 case "$HARNESS" in
-claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes)
+claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes | abacusai)
   LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $LAUNCH"
   ;;
 esac
@@ -7748,6 +8044,7 @@ fi
 # every worker gets its home explicitly, or its bin/*.sh scripts fall back to
 # their own code root as the home.
 if [ "$KIND" = secondmate ]; then
+  SPAWN_WORKER_FM_HOME=$PROJ_ABS
   sq_home=$(shell_quote "$PROJ_ABS")
   sq_primary_home=$(shell_quote "$FM_HOME")
   # Keep this in step with fm_supervision_model (bin/fm-wake-lib.sh): Claude's
@@ -7770,6 +8067,7 @@ if [ "$KIND" = secondmate ]; then
   # injected carrier and this on/off snapshot are guaranteed to agree.
   LAUNCH="FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$sq_primary_home FM_HOME=$sq_home FM_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE FM_SUPERVISION_MODEL=$supervision_model $LAUNCH"
 else
+  SPAWN_WORKER_FM_HOME=$FM_HOME
   # A ship or scout works for the active home itself.
   LAUNCH="export FM_HOME=$(shell_quote "$FM_HOME"); $LAUNCH"
 fi
@@ -7961,14 +8259,22 @@ spawn_send_text_line "$T" "export COMPACT_ADVISER_DISABLE=1"
 if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   spawn_send_text_line "$T" "export LAVISH_AXI_HOST=$(shell_quote "$LAVISH_AXI_HOST")"
 fi
-# Mark the pane as a task worker so bin/fm-test-run.sh can refuse to run the
-# suite in the repository's primary checkout. Ship and scout workers are the
-# ones assigned an isolated worktree; a secondmate runs its own home instead.
+# Mark the pane as a task worker so inherited primary hooks stand down and
+# bin/fm-test-run.sh can refuse to run the suite in the repository's primary
+# checkout. Ship and scout workers are the ones assigned an isolated worktree;
+# a secondmate runs its own home instead.
 # The id reached a validated bare-slug charset above, so it carries no shell
 # syntax of its own.
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   spawn_send_text_line "$T" "export FM_TASK_ID=$ID"
 fi
+# Export FM_HOME into the pane shell on the same pre-launch channel as GOTMPDIR
+# and COMPACT_ADVISER_DISABLE so the worker window never inherits another home's
+# FM_HOME from a shared tmux session or herdr server environment. Ship and scout
+# panes get this home; a secondmate pane gets its own home. The launch command
+# independently sets FM_HOME for the agent process so a lost pane export cannot
+# leak an inherited home.
+spawn_send_text_line "$T" "export FM_HOME=$(shell_quote "$SPAWN_WORKER_FM_HOME")"
 # Send through the exact pane channel that already ships GOTMPDIR, so every pane
 # backend and harness - ship, scout, and secondmate - gets it before launch. Skipped
 # entirely when trace context is off.
@@ -8122,7 +8428,7 @@ else
     # keep an errexit pane shell open in both cases.
     LAUNCH_SOURCE_TEXT="if [ -e $(shell_quote "$LAUNCH_FILE") ]; then $LAUNCH_SOURCE_TEXT || true; else echo 'error: private launch file was already removed; refusing worker launch' >&2; fi"
   fi
-  if ! spawn_send_literal "$T" "$LAUNCH_SOURCE_TEXT"; then
+  if ! spawn_send_literal "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_SOURCE_TEXT"; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
   fi
@@ -8253,6 +8559,14 @@ if [ "$HARNESS" = polytoken ] && [ "$RAW_LAUNCH" -eq 0 ]; then
     exit 1
   fi
 fi
+# abacusai's gate is scoped to the canonical template the same way: a raw
+# launch carries none of the generated wiring.
+if [ "$HARNESS" = abacusai ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  if ! abacusai_wait_for_launch; then
+    abacusai_spawn_fail "$ABACUSAI_GATE_DETAIL"
+    exit 1
+  fi
+fi
 
 if [ "$KIND" = secondmate ] && [ "${FM_SKIP_SECONDMATE_INHERIT:-0}" != 1 ]; then
   if ! fm_config_reread_discard_pending "$PROJ_ABS" "$ID" "$FM_HOME"; then
@@ -8346,4 +8660,7 @@ SPAWN_ACCOUNT=
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
+if [ "$BACKEND" = rex ] && [ "$HARNESS" = claude ] && rex_claude_resume_enabled; then
+  record_claude_session_id "$T" "$WT" "$STATE/$ID.meta" || true
+fi
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"

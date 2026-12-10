@@ -24,7 +24,7 @@ Do not infer this guard's scope, loop safety, or compatibility tradeoffs for tho
 | How each harness blocks or follows up | [Harness integrations](#harness-integrations) |
 | Claude's Stop auto-arm cooperation, block budget, and fail-open | [Claude cooperative mode](#claude-cooperative-mode) |
 | Cursor's parked hook | [Cursor park](#cursor-park) |
-| Antigravity's parked hook | [Antigravity park](#antigravity-park) |
+| Antigravity's parked hook and opt-in background supervision | [Antigravity park](#antigravity-park) |
 | Known gaps | [Compatibility limits](#compatibility-limits) |
 | Tests and live evidence | [Regression coverage](#regression-coverage) |
 
@@ -61,6 +61,7 @@ The mid-turn pull warning in `bin/fm-guard.sh` judges watcher health differently
 ### Primary scope
 
 The guard first calls the shared primary scope.
+`FM_TASK_ID` makes it inert unconditionally first, because a firstmate-repo task worktree inherits every tracked hook registration from the primary checkout ([`tests/fm-primary-hook-scope.test.sh`](../tests/fm-primary-hook-scope.test.sh)).
 A secondmate home runs its own primary Firstmate session, so a genuine `.fm-secondmate-home` marker includes it whether the home is a linked worktree or plain clone.
 The marker must meet both of these conditions:
 
@@ -90,6 +91,7 @@ Under that check:
 
 - A stale beacon blocks even when a watcher pid is live.
 - A fresh leftover beacon blocks when the lock is missing, dead, or identity-mismatched.
+- The lock's PID and process identity must still match after the beacon timestamp is read, so a watcher handoff during sampling does not supply a healthy result.
 
 The turn-end guard needs that strict check because it fires at the turn boundary.
 At that boundary the auto-arm is bringing a fresh watcher up for the upcoming idle period.
@@ -269,7 +271,7 @@ Each enabled primary harness adapts its own turn-end mechanism to the shared gua
 | omp | `session_stop` in `.omp/extensions/fm-primary-turnend-guard.ts` | Blocking hook that compels one continuation |
 | Cursor | `stop` hook in `.cursor/hooks.json` | Cannot block, so it parks and returns at most one follow-up |
 | Grok | `Stop` hook in `.grok/hooks/fm-primary-turnend-guard.json` | Native blocking, or one legacy `grok --resume` fallback |
-| Antigravity | `Stop` hook in `.agents/hooks.json` | Synchronous Stop-hook park running `bin/fm-watch-arm.sh` (or the supervision host) with bounded repair nag via `bin/fm-turnend-guard.sh --agy` |
+| Antigravity | `Stop` hook in `.agents/hooks.json` | [Synchronous Stop-hook park by default, with an opt-in detached rewaker](#antigravity-park) |
 
 The registrations in detail:
 
@@ -315,7 +317,7 @@ The registrations in detail:
   The stand-down fails toward running, matching the guards above, so no payload, no `jq`, or no `transcript_path` still arms, and every other Claude-shaped hook pi-code delivers keeps running.
 - Antigravity registers a `Stop` hook in `.agents/hooks.json` with a 28800s timeout, anchoring commands safely to the project root and delegating the turn boundary to `bin/fm-turnend-guard-agy.sh`.
   In linked crewmate worktrees or foreign checkouts, the wrapper stands down immediately with `{}`.
-  In primary or persistent secondmate homes, the hook parks synchronously on `bin/fm-watch-arm.sh` (or `bin/fm-supervision-host.sh park` on a home that runs the host), keeping supervision continuity alive until an incoming wake event arrives or a bounded repair nag is returned via `bin/fm-turnend-guard.sh --agy`.
+  In primary or persistent secondmate homes, see [Antigravity park](#antigravity-park) for the turn handoff.
 
 ### Claude and Codex blocking
 
@@ -561,19 +563,15 @@ Baton invalidation and the `preCompact` surface remain deferred.
 
 ### Antigravity park
 
-Antigravity CLI evaluates project-local `.agents/hooks.json` (Stop event) at the end of every agent turn.
-Like Cursor, Antigravity does not expose an asynchronous background rewake channel on Stop.
-`bin/fm-turnend-guard-agy.sh` parks the Stop hook on a tracked child, following the [Cursor park](#cursor-park): `bin/fm-watch-arm.sh`, or `bin/fm-supervision-host.sh park` with `FM_SUPERVISION_HOST_PRIMARY=agy` on a home that runs the supervision host.
-It polls the child every `FM_AGY_PARK_POLL` seconds (default 2) and waits on it under the 28800s hook timeout, so an idle watcher cycle forces no model turn and consumes no `executionNum`; the optional `FM_AGY_PARK_TIMEOUT` bounds the total wait across every attempt:
-
-- An actionable close (a watcher reason line, or a `supervision-host:` line in host mode) resets `state/.turnend-blocks` and returns `{"decision":"continue","reason":"<wake>"}` on stdout, immediately starting a follow-up supervision turn.
-- When an `FM_AGY_PARK_TIMEOUT` bound is set and passes with the child still running, the hook stops the child and returns `{"decision":"continue","reason":"[supervision-park] ..."}` so the next turn boundary parks again.
-- A non-actionable close beside a verified healthy watcher, a host that stood down, or a fleet that no longer needs supervision resets `state/.turnend-blocks`, emits `{}`, and lets the turn end cleanly.
-- A park that cannot establish a cycle after two bounded attempts delegates to `bin/fm-turnend-guard.sh --agy` for a bounded 3-block repair nag before failing open.
-
-Before parking, the hook stands down with `{}` in crewmate or scout linked worktrees, passes through non-normal termination reasons, and verifies session-lock ownership so a foreign session never steals supervision.
-When `executionNum` reaches the loop ceiling (`FM_AGY_TURNEND_LOOP_CEILING`, default 180) while supervision is still needed, it returns one ceiling notice instead of parking; past the ceiling it emits `{}`.
-Each invocation publishes a unique claim in `state/.agy-park-owner` and yields cleanly with `{}` if a newer Stop hook supersedes this park while waiting.
+Antigravity runs Stop hooks synchronously.
+By default, `bin/fm-turnend-guard-agy.sh` parks the Stop hook on a tracked child (`bin/fm-watch-arm.sh`, or `bin/fm-supervision-host.sh park` on a home that runs the supervision host) under the 28800s hook timeout, following the [Cursor park](#cursor-park).
+When a home opts in with `config/agy-async` (see [`docs/configuration.md`](configuration.md#harness-restrictions-and-credentials)), `bin/fm-turnend-guard-agy.sh` returns promptly by handing watcher ownership to `bin/fm-agy-rewake.sh`, which delivers actionable wakes back into the same conversation through Antigravity's local agent API.
+Because only tool commands receive the API credentials, channel registration requires one tool command in the lock-owning conversation, stored under `state/` with mode 0600.
+The rewaker gives up `state/.agy-rewake.pid` before each send attempt so the handling turn's Stop hook starts the next cycle immediately on success.
+Failed or timed-out sends retry with bounded backoff while keeping the wake durable in `state/.wake-queue`; if retries are exhausted while the session is still owned, the rewaker queues a durable `agy-rewake-delivery` check wake, records a one-shot notice for the next Stop hook, and clears the channel and ask marker so the next turn end re-prompts registration with the failure visible.
+In a home that runs the supervision host, the detached host has no agy process ancestry, so the rewaker hands it the lock owner pid and identity the Stop hook verified plus the per-registration secret from that 0600 channel file; `fm_session_lock_agy_delegate` in `bin/fm-session-lock-lib.sh` owns that check and grants nothing without `config/agy-async` or for the discoverable pid and identity alone.
+The Stop hook's header owns its lock checks, turn bounds, and synchronous park behavior.
+See the [Antigravity supervision protocol](supervision-protocols/agy.md) for handling the next turn.
 
 ### Adapter failures in the pull guard
 
