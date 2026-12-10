@@ -9,10 +9,7 @@
 # darwin amd64/x86_64, darwin arm64/aarch64. Pins come from the official
 # ShellCheck release asset digests. Verification uses sha256sum when present,
 # otherwise shasum -a 256. An unsupported OS/arch or a missing pin fails
-# without downloading. On a host with the fm-job launcher (FM_JOB, else fm-job
-# on PATH) and its queued ShellCheck wrapper beside it, the installer still
-# installs but says to keep the destination off PATH, because an unwrapped copy
-# bypasses the queue.
+# without downloading.
 #
 # Usage:
 #   fm-install-shellcheck.sh <destination-directory>
@@ -62,11 +59,6 @@ if [ -x "$DESTINATION/shellcheck" ]; then
     "$DESTINATION/shellcheck" --version
     exit 0
   fi
-fi
-fm_job=${FM_JOB-$(command -v fm-job 2>/dev/null || true)}
-if [ -n "$fm_job" ] && [ -x "$(dirname "$fm_job")/shellcheck" ]; then
-  printf 'fm-install-shellcheck.sh: note: this host provides ShellCheck through its fm-job queue at %s; keep %s off PATH so ShellCheck runs stay queued\n' \
-    "$(dirname "$fm_job")/shellcheck" "$DESTINATION" >&2
 fi
 
 URL="https://github.com/koalaman/shellcheck/releases/download/v${VERSION}/${ARCHIVE}"

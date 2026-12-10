@@ -1118,18 +1118,10 @@ if [ "$LIST_FILES" -eq 1 ]; then
   exit 0
 fi
 
-# A host with the fm-job launcher keeps its queued ShellCheck wrapper beside it;
-# point there, never at an unwrapped copy that would bypass the queue.
 FM_LINT_FM_JOB=${FM_JOB-$(command -v fm-job 2>/dev/null || true)}
-QUEUED_SHELLCHECK=
-[ -z "$FM_LINT_FM_JOB" ] || QUEUED_SHELLCHECK="$(dirname "$FM_LINT_FM_JOB")/shellcheck"
-INSTALL_HINT="install ShellCheck $REQUIRED_SHELLCHECK with bin/fm-install-shellcheck.sh <destination-directory> and put that directory on PATH"
-SHELLCHECK_HINT=$INSTALL_HINT
-if [ -n "$QUEUED_SHELLCHECK" ] && [ -x "$QUEUED_SHELLCHECK" ]; then
-  SHELLCHECK_HINT="this host provides ShellCheck $REQUIRED_SHELLCHECK through its fm-job queue at $QUEUED_SHELLCHECK, so put $(dirname "$QUEUED_SHELLCHECK") first on PATH instead of installing another copy"
-fi
 if ! command -v shellcheck >/dev/null 2>&1; then
-  printf 'fm-lint.sh: ShellCheck not found; %s.\n' "$SHELLCHECK_HINT" >&2
+  printf 'fm-lint.sh: ShellCheck not found; install ShellCheck %s with bin/fm-install-shellcheck.sh <destination-directory> and put that directory on PATH.\n' \
+    "$REQUIRED_SHELLCHECK" >&2
   exit 1
 fi
 unset SHELLCHECK_OPTS
@@ -1141,10 +1133,8 @@ fi
 resolved=$("$SHELLCHECK_BIN" --version | awk '/^version:/ {print $2; exit}')
 printf 'fm-lint.sh: ShellCheck %s (pinned %s)\n' "$resolved" "$REQUIRED_SHELLCHECK" >&2
 if [ "$resolved" != "$REQUIRED_SHELLCHECK" ]; then
-  # The queued wrapper itself reporting the wrong version needs a host fix.
-  [ "$SHELLCHECK_BIN" != "$QUEUED_SHELLCHECK" ] || SHELLCHECK_HINT="the host's queued ShellCheck at $QUEUED_SHELLCHECK is the wrong version; $INSTALL_HINT ahead of it"
-  printf 'fm-lint.sh: ShellCheck %s required for CI parity, found %s; %s.\n' \
-    "$REQUIRED_SHELLCHECK" "$resolved" "$SHELLCHECK_HINT" >&2
+  printf 'fm-lint.sh: ShellCheck %s required for CI parity, found %s. Install %s with bin/fm-install-shellcheck.sh <destination-directory>.\n' \
+    "$REQUIRED_SHELLCHECK" "$resolved" "$REQUIRED_SHELLCHECK" >&2
   exit 1
 fi
 if [ "$FAST" -eq 1 ]; then

@@ -1510,19 +1510,7 @@ test_missing_shellcheck_fails_closed() {
   assert_contains "$out" "fm-install-shellcheck.sh" \
     "missing ShellCheck did not name the pinned installer"
 
-  # A host with fm-job keeps its queued wrapper beside it: point there, never
-  # at an unwrapped install that would bypass the queue.
-  mkdir -p "$tmp/queue"
-  printf '#!/bin/sh\nexit 0\n' | tee "$tmp/queue/fm-job" > "$tmp/queue/shellcheck"
-  chmod +x "$tmp/queue/fm-job" "$tmp/queue/shellcheck"
-  rc=0
-  out=$(PATH="$fakebin" FM_JOB="$tmp/queue/fm-job" CI=true GITHUB_ACTIONS=true "$LINT" 2>&1) || rc=$?
-  [ "$rc" -eq 1 ] || fail "missing ShellCheck on a queued host expected exit 1, got $rc"$'\n'"$out"
-  assert_contains "$out" "fm-job queue at $tmp/queue/shellcheck" \
-    "missing ShellCheck on a queued host did not name the queued wrapper"
-  assert_not_contains "$out" "fm-install-shellcheck.sh" \
-    "missing ShellCheck on a queued host told the worker to install an unwrapped copy"
-  pass "missing ShellCheck fails closed and points a queued host at its wrapper"
+  pass "missing ShellCheck fails closed"
 }
 
 test_rejects_wrong_shellcheck_version() {
