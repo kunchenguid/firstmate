@@ -2718,6 +2718,7 @@ gone_endpoint_env() {  # <dead|missing> -> assignments for the round below
 }
 
 test_gone_endpoint_reports_once_instead_of_escalating_forever() {
+  local -x FM_FAKE_TMUX_FORBIDDEN_TARGET=
   local dir state fakebin out capture window key verdict round
   local failed='state: failed · source: run-step · run failed'
   window="test:fm-wedge"; key=$(watch_window_key "$window")
@@ -2725,6 +2726,11 @@ test_gone_endpoint_reports_once_instead_of_escalating_forever() {
     dir=$(wedge_threshold_fixture "gone-endpoint-$verdict" 'working: still compiling' 0)
     state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
     gone_endpoint_env "$verdict"
+    if [ "$verdict" = missing ]; then
+      FM_FAKE_TMUX_FORBIDDEN_TARGET=$window
+    else
+      FM_FAKE_TMUX_FORBIDDEN_TARGET=
+    fi
     export FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS
 
     wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$failed" exit \
@@ -2985,6 +2991,7 @@ test_wedge_guard_never_defers_a_gone_endpoint() {
 # the same window has to get the full alarm back, and its own later death has to be
 # reported again rather than silenced by the record of the first one.
 test_gone_report_rearms_when_the_endpoint_comes_back() {
+  local -x FM_FAKE_TMUX_FORBIDDEN_TARGET=
   local dir state fakebin out capture window key
   local failed='state: failed · source: run-step · run failed'
   local working='state: working · source: run-step · ci running'
@@ -2993,13 +3000,14 @@ test_gone_report_rearms_when_the_endpoint_comes_back() {
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
 
   gone_endpoint_env missing; export FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS
+  FM_FAKE_TMUX_FORBIDDEN_TARGET=$window
   wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$failed" exit \
     || fail "the gone endpoint was never reported: $(cat "$out")"
   [ -s "$state/.dead-reported-$key" ] || fail "the once-only report left no record of itself"
   ack_stopped_cycle "$state" || fail "could not acknowledge the first gone report"
 
   # A replacement is launched into the same window and then wedges for real.
-  FM_TEST_PANE_COMMAND=grok FM_TEST_TMUX_WINDOWS=fm-wedge
+  FM_TEST_PANE_COMMAND=grok FM_TEST_TMUX_WINDOWS=fm-wedge FM_FAKE_TMUX_FORBIDDEN_TARGET=
   : > "$out"
   wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$working" exit \
     || fail "a replacement agent's wedge was swallowed by the earlier gone report: $(cat "$out")"
@@ -3032,6 +3040,7 @@ test_gone_report_rearms_when_the_endpoint_comes_back() {
 # report in full, while later thresholds on the SAME dead pane stay
 # silent and never advance the escalation count.
 test_second_death_after_a_same_window_relaunch_reports_in_full() {
+  local -x FM_FAKE_TMUX_FORBIDDEN_TARGET=
   local dir state fakebin out capture window key
   local failed='state: failed · source: run-step · run failed'
   local working='state: working · source: run-step · ci running'
@@ -3041,6 +3050,7 @@ test_second_death_after_a_same_window_relaunch_reports_in_full() {
 
   # Death #1: the endpoint is gone and reported once, in full.
   gone_endpoint_env missing; export FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS
+  FM_FAKE_TMUX_FORBIDDEN_TARGET=$window
   wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$failed" exit \
     || fail "the first death was never reported: $(cat "$out")"
   grep -F 'agent missing' "$out" >/dev/null \
@@ -3051,7 +3061,7 @@ test_second_death_after_a_same_window_relaunch_reports_in_full() {
   # A replacement launches: the pane churns and the bookkeeping resets, but the
   # round ends before the fresh timer could reach a threshold, so no probe runs
   # and the once-record survives the churn untouched.
-  FM_TEST_PANE_COMMAND=grok FM_TEST_TMUX_WINDOWS=fm-wedge
+  FM_TEST_PANE_COMMAND=grok FM_TEST_TMUX_WINDOWS=fm-wedge FM_FAKE_TMUX_FORBIDDEN_TARGET=
   printf '%s\n' 'waiting on the build queue' > "$capture"
   : > "$out"
   FM_TEST_STALE_ESCALATE=999 wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$working" absorb \
@@ -3069,6 +3079,7 @@ test_second_death_after_a_same_window_relaunch_reports_in_full() {
   # the second death must still produce its own detailed report naming the
   # verdict, and must not be absorbed by the first death's record.
   gone_endpoint_env missing
+  FM_FAKE_TMUX_FORBIDDEN_TARGET=$window
   : > "$out"
   wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$failed" exit \
     || fail "a second death after a same-window relaunch was never reported: $(cat "$out")"
@@ -3104,6 +3115,7 @@ test_second_death_after_a_same_window_relaunch_reports_in_full() {
 # thresholds on the same dead pane under the SAME incarnation still absorb and
 # never advance the escalation count.
 test_identical_dead_display_of_a_successor_still_reports() {
+  local -x FM_FAKE_TMUX_FORBIDDEN_TARGET=
   local dir state fakebin out capture window key
   local failed='state: failed · source: run-step · run failed'
   window="test:fm-wedge"; key=$(watch_window_key "$window")
@@ -3117,6 +3129,7 @@ test_identical_dead_display_of_a_successor_still_reports() {
 
   # Death #1: the endpoint is gone and reported once, in full.
   gone_endpoint_env missing; export FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS
+  FM_FAKE_TMUX_FORBIDDEN_TARGET=$window
   wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$failed" exit \
     || fail "the first death was never reported: $(cat "$out")"
   grep -F 'agent missing' "$out" >/dev/null \
