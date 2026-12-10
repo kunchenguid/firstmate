@@ -27,7 +27,8 @@
 # merge-notification marker bin/fm-pr-lib.sh owns, read from durable records
 # only, never the forge - finished work that owes an ordinary teardown, which
 # is fleet work and so waits for the gate rather than holding it), then what
-# the away session handled, then cost. The health snapshot is taken BEFORE the
+# the away session handled (with the end-of-window stow's outcome, when
+# config/afk-stow ran one: bin/fm-afk-stow.sh), then cost. The health snapshot is taken BEFORE the
 # daemon shutdown so the shutdown itself cannot read as a gap.
 #
 # THE GATE. `blocked:` is the crewmate protocol's firstmate-actionable verb. A
@@ -534,7 +535,7 @@ scan_landed_awaiting_cleanup() {  # -> <task>\t<url> rows
 
 render_return_brief() {  # <evidence-file> <blockers-file> <since-epoch> <drain-ok>
   local evidence=$1 blockers=$2 since=$3 drain_ok=$4 now record superseded superseded_at archive_dir stamp
-  local tag task key summary count routine routine_visible captain visible_outcomes live held_err last verb rows status url drained=0 pointer
+  local tag task key summary count routine routine_visible captain visible_outcomes live held_err last verb rows status url drained=0 pointer stow_outcome
   now=$(date +%s)
   # Where main processes outcomes through the drain's BRANCH OUTCOMES section
   # (the supervision host off Pi, docs/supervision-host.md "Captain outcomes"),
@@ -690,6 +691,10 @@ EOF
   else
     printf '  (no routine outcomes recorded in the store for this window)\n'
   fi
+
+  stow_outcome=
+  case "$since" in ''|*[!0-9]*) ;; *) stow_outcome=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-stow.sh" outcome "$since" 2>/dev/null || true) ;; esac
+  [ -z "$stow_outcome" ] || printf '  end-of-window stow: %s\n' "$stow_outcome"
 
   # 7. cost.
   live=0

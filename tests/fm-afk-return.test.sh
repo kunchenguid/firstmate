@@ -649,6 +649,23 @@ test_return_brief_lists_landed_work_awaiting_cleanup() {
   pass "the return brief lists landed work whose worker is still up, from the durable merge marker only, without gating on it and never offering a secondmate for teardown"
 }
 
+test_return_brief_shows_the_end_of_window_stow_outcome() {
+  local dir out epoch
+  dir="$TMP_ROOT/brief-stow"
+  install_runner "$dir"
+  cp "$ROOT/bin/fm-afk-stow.sh" "$dir/bin/"
+  contract_in "$dir" enter --words 'watch the fleet' >/dev/null 2>&1 || fail "could not confirm the away-posture record"
+  epoch=$(contract_in "$dir" field entered_epoch)
+  # The marker the host's claim and main's record leave (bin/fm-afk-stow.sh).
+  printf 'claimed: 1\noutcome: filed one open record\n' > "$dir/home/state/.afk-stow-$epoch"
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+  out=$(run_return "$dir" begin) || fail "the return should clear: $out"
+  assert_contains "$out" '  end-of-window stow: filed one open record' "the brief must show the stow outcome in the handled section"
+  assert_not_contains "$out" "$epoch" "the brief must not leak the window's marker name"
+  pass "the return brief shows the end-of-window stow's outcome"
+}
+
 test_return_brief_keeps_refresh_history() {
   local dir out first_epoch
   dir="$TMP_ROOT/brief-refresh"
@@ -1386,3 +1403,4 @@ test_return_brief_keeps_trip_row_count_after_probe
 test_return_brief_ignores_previous_main_session
 test_return_brief_keeps_in_window_history_across_main_restart
 test_return_brief_without_a_record_reports_the_legacy_flag
+test_return_brief_shows_the_end_of_window_stow_outcome
