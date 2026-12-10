@@ -212,21 +212,15 @@ SH
   printf '%s\n' "$case_dir"
 }
 
-<<<<<<< HEAD
-# Write a meta file for the task. Args: case_dir mode kind
-write_meta() {
-  local case_dir=$1 mode=$2 kind=$3
-=======
 # Write a meta file for the task. Args: case_dir mode kind [worktree] [window]
 write_meta() {
   local case_dir=$1 mode=$2 kind=$3
   local wt=${4:-$case_dir/wt}
   local window=${5:-firstmate:fm-task-x1}
->>>>>>> 54ab8a6c (no-mistakes(review): bound legacy marker names to NAME_MAX and key spawn cleanup by endpoint)
   fm_write_meta "$case_dir/state/task-x1.meta" \
     "window=$window" \
     "endpoint_task_id=task-x1" \
-    "worktree=$case_dir/wt" \
+    "worktree=$wt" \
     "project=$case_dir/project" \
     "kind=$kind" \
     "mode=$mode" \
@@ -3924,8 +3918,6 @@ test_teardown_retains_v1_journal_when_workspace_query_ambiguous() {
   pass "teardown retains a v1 presentation journal when the workspace query is ambiguous"
 }
 
-<<<<<<< HEAD
-=======
 # The watcher's per-window timer markers are keyed by the ENDPOINT, not by the
 # task id, so every other cleanup list in bin/fm-teardown.sh missed them: each
 # retired window left a .hash-, .count-, .stale-, .stale-since-, and
@@ -4120,7 +4112,6 @@ test_teardown_tolerates_a_legacy_key_over_name_max() {
   pass "teardown retires a long endpoint's current-form timers instead of failing on its over-long legacy name"
 }
 
->>>>>>> 54ab8a6c (no-mistakes(review): bound legacy marker names to NAME_MAX and key spawn cleanup by endpoint)
 # --- Fix 1: conclude/abort the task's own parked no-mistakes run before the
 # worker is removed, and Fix 2: reap leaked descendant processes rooted under
 # the task's own worktree/tasktmp - both exercised through the real teardown
@@ -5502,14 +5493,11 @@ test_teardown_retains_journal_bound_to_another_pane
 test_teardown_retires_v1_journal_when_projected_workspace_gone
 test_teardown_retains_v1_journal_when_projected_workspace_present
 test_teardown_retains_v1_journal_when_workspace_query_ambiguous
-<<<<<<< HEAD
-=======
 test_teardown_retires_own_window_timer_markers_only
 test_teardown_retires_the_window_a_relaunch_abandoned
 test_teardown_ignores_a_prior_record_for_another_task
 test_teardown_prunes_orphan_legacy_window_timers_only
 test_teardown_tolerates_a_legacy_key_over_name_max
->>>>>>> 54ab8a6c (no-mistakes(review): bound legacy marker names to NAME_MAX and key spawn cleanup by endpoint)
 test_squash_merged_branch_deleted_allows
 test_squash_merged_pr_allows_when_head_ancestor_of_pr_head
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows
