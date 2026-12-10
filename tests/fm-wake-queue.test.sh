@@ -2424,6 +2424,46 @@ EOF
   pass "wake queue: stale rows naming the inbox before the record are reconciled"
 }
 
+# An absent record only proves resolution when the directory holding it could be
+# searched. An inbox that loses search permission after its row was queued makes
+# every lookup fail, and reporting that failure as a confirmed removal would
+# retire a still-pending instruction. The row must then be presented with no
+# resolved marker, and reconcile normally once the inbox is searchable again.
+test_drain_leaves_a_stale_row_unresolved_when_its_inbox_is_unsearchable() {
+  local dir state out inbox rec rc
+  dir=$(make_case stale-row-unsearchable-inbox)
+  state="$dir/state"
+  inbox="$state/t1.inbox"
+  out="$dir/drain.out"
+  mkdir -p "$inbox/handled"
+  rec="$inbox/002.msg"
+  printf 'schema=fm-task-inbox.v1\n--\nbody\n' > "$rec"
+  append_wake "$state" stale 'sess:fm-t1' \
+    "stale: sess:fm-t1 (unread firstmate instruction: stuck-busy after 2 consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)" \
+    || fail "stale append failed"
+  if [ "$(id -u)" = 0 ]; then
+    pass "wake queue: unsearchable-inbox reconciliation skipped as root (mode 000 does not restrict root)"
+    return 0
+  fi
+
+  chmod 000 "$inbox"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err"
+  rc=$?
+  chmod 755 "$inbox"
+  [ "$rc" -eq 0 ] || fail "drain failed on an unsearchable inbox: $(cat "$dir/drain.err")"
+  grep -F "$rec stays unhandled" "$out" >/dev/null \
+    || fail "an unsearchable inbox dropped its stale row instead of presenting it"
+  ! grep -F 'resolved:' "$out" >/dev/null \
+    || fail "a failed inbox search was reported as a confirmed removal: $(cat "$out")"
+  [ -e "$rec" ] || fail "the still-pending record vanished from the unsearchable inbox"
+
+  mv "$rec" "$inbox/handled/"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "drain failed"
+  grep -F '[resolved: 002.msg was acknowledged before this row was read]' "$out" >/dev/null \
+    || fail "the same row stopped reconciling once the inbox was searchable again"
+  pass "wake queue: a failed inbox search is never reported as a confirmed removal"
+}
+
 # Sequence identifiers are exact digit-only decimals end to end. The allocator
 # keeps bash's 64-bit counter contract whatever the counter's state; the drain
 # compares sequences as awk numbers, so presentation and acknowledgement are
@@ -4190,6 +4230,7 @@ test_drain_annotates_a_stale_row_whose_record_was_acknowledged
 test_drain_annotates_a_stale_row_whose_inbox_is_gone
 test_drain_reconciles_stale_rows_in_a_home_path_with_spaces
 test_drain_reconciles_stale_rows_naming_the_inbox_before_the_record
+test_drain_leaves_a_stale_row_unresolved_when_its_inbox_is_unsearchable
 test_large_sequences_stay_exact_decimal_identifiers
 test_legacy_generationless_wake_is_adopted
 test_handover_restore_undoes_only_its_own_stop

@@ -348,6 +348,7 @@ A drain therefore reconciles each presented `stale` row against the steering-inb
 | The record is absent while its inbox remains | `[resolved: <record> is no longer pending in its inbox]` |
 
 A still-present record, and a row naming no inbox record, are presented unchanged.
+A search that cannot be performed - an inbox, or the state directory holding it, without search permission - is not evidence of removal, so the row is left unannotated rather than reported as resolved.
 The annotation never drops or rewrites the row, because dropping would mutate the durable queue from a read path and shorten the row set the caller must acknowledge.
 The acknowledgement boundary is derived from the stored rows before reconciliation, so an annotation can never change what `--ack-through` covers.
 
@@ -412,6 +413,7 @@ The same suite pins presentation-time reconciliation:
 - An acknowledged record's frozen row is annotated as resolved and still consumed by the acknowledgement boundary it printed.
 - A cleaned-up lane's row is annotated and left durable.
 - A home path containing spaces reconciles in both directions: a pending record is never annotated as resolved, and an acknowledged one still is.
+- An inbox that cannot be searched leaves its row unannotated instead of reporting a failed search as a confirmed removal.
 - The stale reasons that name their inbox directory before the record are reconciled too.
 
 Branch acknowledgement retiring the check-row receipts of exactly its granted sequences is pinned by `tests/fm-wake-queue.test.sh` for the secondmate stall receipt and by `tests/fm-inactive-reconcile.test.sh` for the inactive-outcome receipt.
