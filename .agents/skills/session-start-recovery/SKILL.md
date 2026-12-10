@@ -1,6 +1,6 @@
 ---
 name: session-start-recovery
-description: Load when the session-start digest reports unfinished checks, actionable diagnostics, recovery inputs, or output requiring interpretation.
+description: Load if the session-start digest reports unfinished checks, actionable diagnostics, recovery inputs, or output needing interpretation.
 user-invocable: false
 metadata:
   internal: true
