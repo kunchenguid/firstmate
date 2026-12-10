@@ -1,6 +1,8 @@
 ---
 name: firstmate-self-repo
-description: Load before dispatching, promoting, relaunching, or delivering any task whose project is the firstmate repository itself, when a firstmate bug or improvement idea surfaces in ordinary use, before granting or revoking upstream publication authority, and before deciding whether any push, pull request, issue, comment, or fork may reach firstmate's own upstream.
+description: >-
+  Load before dispatching, promoting, relaunching, or delivering Firstmate repo tasks, or granting or revoking upstream publication authority.
+  Load on Firstmate bugs or improvement ideas in ordinary use, and before deciding whether pushes, PRs, issues, comments, or forks may reach Firstmate upstream.
 user-invocable: false
 metadata:
   internal: true

@@ -1,7 +1,7 @@
 ---
 name: harness-adapters
 description: >-
-  Load before spawning or recovering a crewmate or secondmate, handling a trust dialog, sending a harness-specific skill invocation, interrupting or exiting an agent, resuming an exited agent, or verifying a new harness adapter.
+  Load before spawning or recovering crewmates or secondmates, handling trust dialogs, sending harness-specific skill invocations, interrupting or exiting agents, resuming exited agents, or verifying new harness adapters.
 user-invocable: false
 metadata:
   internal: true

@@ -1,8 +1,8 @@
 ---
 name: afk
 description: >-
-  Enter the away posture when the captain invokes /afk, says they are going afk, `state/.afk-contract` or `state/.afk` exists, an incoming message starts with `FM_INJECT_MARK`, or any `state/.subsuper-*` marker is involved.
-  Load it at once in the /afk turn, before any other work, and on the first unmarked message while away to render the return brief.
+  Enter away mode on captain /afk or stated intent to go afk, existing `state/.afk-contract` or `state/.afk`, a message starting with `FM_INJECT_MARK`, or any `state/.subsuper-*` marker involvement.
+  Load before other work on the /afk turn, and on the first unmarked message while away for the return brief.
 user-invocable: true
 metadata:
   internal: true

@@ -1,8 +1,7 @@
 ---
 name: fmx-respond
 description: >-
-  Relay playbook, loaded only when Relay is enabled.
-  Load on an "x-mention <request_id>", "x-mode-error ...", or "public-followup ..." check wake, on milestone and terminal wakes for a Relay-linked task before posting completion follow-ups, and whenever a promised final public reply must be created, reconciled, or delivered.
+  Relay only: load on "x-mention <request_id>", "x-mode-error ...", or "public-followup ..." check wakes, on milestone or terminal wakes for Relay-linked tasks before posting completion follow-ups, or when a promised final public reply needs creation, reconciliation, or delivery.
 user-invocable: false
 metadata:
   internal: true

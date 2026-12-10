@@ -1,7 +1,7 @@
 ---
 name: firstmate-coding-guidelines
 description: >-
-  Load before editing firstmate's shared, tracked material as defined by AGENTS.md section 1, whether working as firstmate directly or as a crewmate briefed on a firstmate-repo task.
+  Firstmates and crewmates briefed on firstmate-repo tasks load before editing shared tracked material defined in AGENTS.md section 1.
 user-invocable: false
 metadata:
   internal: true

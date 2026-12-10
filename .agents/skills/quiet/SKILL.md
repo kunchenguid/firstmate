@@ -1,8 +1,9 @@
 ---
 name: quiet
 description: >-
-  Enter quiet supervision mode when the captain invokes /quiet or asks for quiet mode, quiet-while-present, or fewer routine wake turns while they stay in the session.
-  Unlike /afk, ordinary captain chat does not exit it; only an explicit `/quiet off` does.
+  Enter quiet supervision on captain /quiet or requests for quiet mode, quiet-while-present, or fewer routine wake turns while present.
+  Unlike /afk, ordinary captain chat leaves quiet active.
+  Only explicit `/quiet off` exits.
 user-invocable: true
 metadata:
   internal: true
