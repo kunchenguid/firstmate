@@ -49,3 +49,7 @@ test:
     Ship or scout briefs that will drive Herdr lifecycle still require --herdr-lab at scaffold time; these Test-agent instructions are not a substitute for that brief flag.
   evidence:
     store_in_repo: true
+
+# See docs/configuration.md#gate-defaults-no-mistakesyaml for CI repair revalidation.
+ci:
+  revalidate_repairs: true
