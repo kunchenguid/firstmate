@@ -2043,8 +2043,8 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
 }
 
 # _fm_composer_bare_rule_sandwich: 0 when bare agent-glyph <row> sits in its
-# own titled composer: a titled rule directly above it and the screen's only
-# unmatched separator below it, which is that composer's closing rule. Input
+# own titled composer: a titled rule directly above it and a width-matched
+# solid separator below it, which is that composer's closing rule. Input
 # longer than the pane wraps, so the rows between the glyph row and the
 # closing rule may be its wrap rows: contiguous, non-blank, edge-free, and no
 # more than the FM_COMPOSER_PI_MAX_LINES bound a separator pair accepts.
@@ -2052,15 +2052,18 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
 # The scan records this local proof before lower footer or popup candidates
 # can replace the glyph row. It remains valid when an earlier transcript rule
 # pairs with the same closing separator: footer selection prefers the local
-# envelope's glyph over that broader pair's glyph.
+# envelope's glyph over that broader pair's glyph. Because it therefore runs
+# inside an already open pair, the row above must carry a title or badge and
+# never be a plain separator, which a width match alone would accept: a solid
+# rule there means the pair IS the envelope, and the separator pair path
+# proves that shape on its own terms.
 #
 # The cursorless staleness rule reads an unmatched separator BELOW a candidate
 # as proof the candidate is scrollback. A titled top rule never opens the
-# separator pair, so the composer's own closing rule becomes that unmatched
-# separator and a genuinely idle composer read `unknown`. The titled rule
-# directly above and an unbroken wrap region down to the rule keep the
-# staleness rule intact everywhere else: a glyph stranded in scrollback has
-# transcript rows, not its own rules, around it.
+# separator pair, so without an earlier opening separator the composer's own
+# closing rule becomes that unmatched separator and a genuinely idle composer
+# read `unknown`. The width-proven top rule and unbroken wrap region justify
+# this local exemption; a later separator replaces the scan's local proof.
 _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
   local plain=$1 row=$2 above below close next max
   [ "$row" -ge 1 ] || return 1

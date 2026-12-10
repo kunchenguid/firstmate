@@ -1135,10 +1135,10 @@ With fast mode enabled (`"fastMode": true` in Claude Code settings, or `claude -
 With fast mode off the top rule stays solid, checked live on 2.1.329 by launching `claude --settings '{"fastMode":false}'` and `claude --settings '{"fastMode":true}'` side by side, so the CLI version alone does not predict the shape.
 The titled-rule predicate accepted ASCII titles only, so the badge rule never matched, the closing rule read as an unmatched separator, and the cursorless read was `unknown` unless an unrelated solid rule elsewhere in the viewport happened to pair with the closing rule.
 Herdr's Claude payload proof requires a readable empty composer before typing, so every doorbell to such a worker reported `send-failed`; tmux, which anchors on the cursor row and runs no payload proof, delivered normally.
-A typed doorbell also wraps onto a second composer row at 120 columns, which the titled-rule sandwich did not admit.
+A typed doorbell also wraps onto a second composer row at 120 columns; the existing [named-session wrap support](#2026-09-29-claude-21284-named-session-through-herdr) (#8501) handles those continuation rows once the badge rule is recognized.
 
 The [classifier's titled-rule and sandwich comments](../../bin/fm-composer-lib.sh) own the accepted title, width, continuation, and envelope-selection constraints.
-`test_matrix_claude_fast_badge_top_rule` in `tests/fm-composer-lib.test.sh` pins the idle, wrapped-draft, extraction, staleness, width, and foreign-glyph cases on every capability profile.
+`test_matrix_claude_fast_badge_top_rule` in `tests/fm-composer-lib.test.sh` pins the idle, wrapped-draft, extraction, broken-wrap-region, width, and foreign-glyph cases on every capability profile.
 `test_matrix_claude_titled_envelope_lower_candidates` covers titled and badge composers with a `→ repo git:(main)` footer or marked slash popup, both with and without an earlier transcript separator and prompt, plus lower live drafts and stale-envelope refusals.
 The composer-matrix guard's plain `claude` arm now also requires a cursorless `empty`, and its `claude-fast` arm forces fast mode on so the badge shape is proven whatever the operator's settings say:
 
