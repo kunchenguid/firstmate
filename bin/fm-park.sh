@@ -12,9 +12,10 @@
 #   fm-park.sh list
 #   fm-park.sh run <task-id> park|resume|land [<args>...]   (internal)
 #
-# gate is read-only: one fresh forge read of the task's recorded pr= (GitHub
-# through one gh GraphQL read, GitLab through glab api for the merge request and
-# all pages of its discussions), never a cached verdict. It prints "clean head=<sha>" and
+# gate is read-only: fresh forge reads of the task's recorded pr= (GitHub
+# through paginated gh GraphQL reads for the PR and its complete current-head
+# check rollup, GitLab through glab api for the merge request and all pages of
+# its discussions), never a cached verdict. It prints "clean head=<sha>" and
 # exits 0, or prints one "unclean: <reason>" line per failing condition and
 # exits 3; an unreadable forge, an unsupported provider, or a missing pr= exits 1
 # and is never clean. Clean means ready to merge except for a human approval:

@@ -1196,7 +1196,7 @@ github_read_required_contexts() {
   [ -z "$FM_PR_GITHUB_REQUIRED_ERROR" ]
 }
 
-# Every GitHub check that is not green in the given live pull-request JSON, one
+# Every GitHub check that is not green in the given live check-rollup JSON, one
 # name per line. An entry is green when it is a status context whose state is
 # SUCCESS, or a check run that completed with SUCCESS, NEUTRAL, or SKIPPED (so
 # a pending check is not green either). Exits nonzero when the rollup cannot be
@@ -1207,7 +1207,7 @@ github_read_required_contexts() {
 # A null workflow run identifies an app-only producer outside GitHub Actions;
 # for GitHub Actions it does not establish which workflow produced the check.
 # Pass true as the second argument to report only settled non-green entries,
-# so the merge guard can distinguish immediate refusals from checks to await.
+# so merge and park can distinguish failures from checks that are still pending.
 github_checks_not_green() {
   local json=$1
   printf '%s' "$json" | jq -r --argjson settled_only "${2:-false}" '
