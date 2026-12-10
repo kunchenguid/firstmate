@@ -162,7 +162,8 @@ Hermes 0.23.6 launches its TUI as an interpreter running one long inline bootstr
     /Users/<user>/.hermes/tools/python-3.14.9/bin/python3 -I -c import os, re, sys ... from hermes_bootstrap import ...
 
 The pre-0.23 structural identity rule rejected every `-c` payload, so it matched no live Hermes 0.23.6 process: `bin/fm-harness.sh ancestry <pid>` printed nothing, a tmux or Herdr pane carried no Hermes identity, and `bin/fm-lock.sh` refused a Hermes session with `cannot locate harness process in ancestry`, which leaves the session read-only.
-The rule now accepts a `-c` payload only when it begins with an import and carries a Hermes import token, and the `ps` fallback additionally requires the interpreter's own `-c import` prefix:
+The rule now accepts a `-c` payload only when it begins with an import and carries a Hermes import token, and the `ps` fallback additionally requires one of the launcher's own `-c import` openings.
+Hermes's venv-sync relaunch wrapper replaces the steady-state `import os, re, sys` opening with its own `import sys, runpy;` preamble, so both launcher-generated openings are accepted:
 
     $ fm_hermes_process_matches "$(ps -o args= -p <pid>)" <pid>      # live 0.23.6 process
     matched
@@ -170,6 +171,13 @@ The rule now accepts a `-c` payload only when it begins with an import and carri
     comm hermes
     $ fm_hermes_process_matches 'python3 -c print("from hermes_bootstrap import launch")'
     rejected
+
+A dependency-sync relaunch keeps the same identity, with the wrapper's opening and the steady-state program nested inside its `exec`, reproduced live on the same machine:
+
+    $ ps -o args= -p <relaunched-hermes-tui-pid>
+    /Users/<user>/.hermes/tools/python-3.14.9/bin/python3 -I -I -c import sys, runpy; ... sys._hermes_relaunched = True; exec("import os, re, sys; from hermes_bootstrap import launch")
+    $ fm_hermes_process_matches "$(ps -o args= -p <relaunched-hermes-tui-pid>)" <relaunched-hermes-tui-pid>
+    matched
 
 Restoring identity does not give Hermes a seat: a Hermes primary still takes no fleet lock, because `bin/fm-session-start.sh` refuses it for a harness with no supervision protocol, and `tests/fm-session-start.test.sh` pins that refusal.
 

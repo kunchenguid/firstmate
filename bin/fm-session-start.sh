@@ -26,8 +26,13 @@
 # ORDERING, and why LOCK now runs before BOOTSTRAP (the old AGENTS.md order
 # was bootstrap-then-lock):
 #
-#   1. lock          - acquire the per-home session lock FIRST, before any
-#                       mutating step runs.
+#   1. lock          - confirm a supervision protocol exists for the detected
+#                       harness, then acquire the per-home session lock FIRST,
+#                       before any mutating step runs. A renderer verdict of
+#                       "no protocol" (exit 3) takes no lock and leaves the
+#                       session read-only; any other renderer failure keeps
+#                       the lock and warns, because stranding a supported
+#                       harness over a broken renderer is worse.
 #   1b. home role    - the resolved firstmate-repository role line
 #                      (bin/fm-role.sh report), purely local, no network.
 #   2. bootstrap      - home-local stale Herdr projection cleanup runs only
