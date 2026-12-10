@@ -574,7 +574,7 @@ test_e2e_real_tree_with_blocked_ps() {
   path_with_shim="$fakebin:${FM_TEST_BASE_PATH:-$PATH}"
   if command -v python3 >/dev/null 2>&1; then
     local shimdir="$dir/shim"; mkdir -p "$shimdir"
-    printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$(command -v python3)" > "$shimdir/python3"
+    printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$(python3 -c 'import sys; print(sys.executable)')" > "$shimdir/python3"
     chmod +x "$shimdir/python3"
     path_with_shim="$fakebin:$shimdir:${FM_TEST_BASE_PATH:-$PATH}"
   fi
