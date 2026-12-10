@@ -44,9 +44,11 @@ fm_hermes_process_matches() {  # <args> [pid]
       esac
       # ps loses argument boundaries, so require the launcher's exact opening
       # statement as well as a Hermes import token. A name carried only by a
-      # later argument cannot satisfy both.
+      # later argument cannot satisfy both. Hermes' venv-sync relaunch wrapper
+      # replaces the steady-state opening with its own `import sys, runpy;`
+      # preamble, so both launcher-generated openings are accepted.
       case "$args" in
-        *'-c import os, re, sys'*)
+        *'-c import os, re, sys'*|*'-c import sys, runpy;'*)
           case "$args" in
             *hermes_bootstrap*|*'hermes_cli.main'*) return 0 ;;
           esac ;;
