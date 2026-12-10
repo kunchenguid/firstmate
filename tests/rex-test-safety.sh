@@ -98,7 +98,11 @@ case "$cmd" in
     esac ;;
   new)
     case "${args[$((i + 1))]:-}" in fm-test-*) ;; *) refuse "$@" ;; esac ;;
-  window) [ "$sub" = new ] && scoped "$@" || refuse "$@" ;;
+  window)
+    case "$sub" in
+      new | rename) scoped "$@" ;;
+      *) refuse "$@" ;;
+    esac ;;
   block)
     case "$sub" in
       rename|close) scoped "$@" ;;
