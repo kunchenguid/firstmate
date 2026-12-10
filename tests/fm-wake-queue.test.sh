@@ -2556,11 +2556,13 @@ test_stale_ack_that_consumes_nothing_names_the_current_wake() {
   [ ! -s "$state/.wake-queue" ] || fail "the printed remedy left the current wake queued"
   ! grep -F 'nothing was acknowledged' "$dir/remedy.err" >/dev/null \
     || fail "a real acknowledgement was reported as acknowledging nothing: $(cat "$dir/remedy.err")"
+  [ "$(grep '^wake drain:' "$dir/remedy.err")" = "wake drain: acknowledged wakes through $second_seq (1 row(s) consumed)" ] \
+    || fail "a real acknowledgement did not print its one success line: $(cat "$dir/remedy.err")"
   case "$(cat "$state/.watcher-down")" in
     acked:*) ;;
     *) fail "the printed remedy did not retire the recovery episode" ;;
   esac
-  pass "wake drain: an acknowledgement that consumes nothing says so and names the exact command for the current wake"
+  pass "wake drain: an acknowledgement that consumes nothing says so and names the exact command for the current wake, and a real one confirms what it consumed"
 }
 
 test_branch_stale_ack_that_consumes_nothing_names_its_granted_wake() {

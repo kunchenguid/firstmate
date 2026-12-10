@@ -56,6 +56,8 @@
 # the composer visibly holds pending text the ring is skipped with a notice and
 # the watcher re-rings an ordinary record later; no composer verdict is
 # delivery proof on this plane, and a failed ring never fails the send.
+# Every exit-0 text steer ends with one "fm-send:" line on stderr saying where
+# it landed, so a successful steer is never silent on either plane (--key stays quiet).
 #
 # TYPED - the LOCAL text submitted directly instead of through the inbox. On a
 # pane backend, a harness-native invocation (a leading "/", or a leading "$" to
@@ -1132,6 +1134,7 @@ else
       fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
       fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
     fi
+    echo "fm-send: steer recorded in the remote inbox for $T" >&2
     exit 0
   fi
   if [ "$INBOX_PLANE" = 1 ]; then
@@ -1246,6 +1249,7 @@ else
     1) echo "fm-send: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at $INBOX_RECORD and $ring_retry" >&2 ;;
     2) echo "fm-send: doorbell did not reach $T; the steer is durably recorded at $INBOX_RECORD and $ring_retry" >&2 ;;
     3) echo "fm-send: doorbell not typed because the agent in $T has exited; the steer is durably recorded at $INBOX_RECORD for recovery (stuck-crewmate-recovery), and the watcher will not re-ring a dead pane" >&2 ;;
+    0) echo "fm-send: steer recorded at $INBOX_RECORD and doorbell rung in $T" >&2 ;;
     esac
     exit 0
   fi
@@ -1372,4 +1376,5 @@ else
   # crewmate actually working instead of the stale idle pane. FM_SEND_SETTLE=0
   # disables it. Scoped to this path only, never the shared submit core.
   [ "${FM_SEND_SETTLE:-1}" = 0 ] || sleep "${FM_SEND_SETTLE:-1}"
+  echo "fm-send: text delivered to $T (submit confirmed)" >&2
 fi
