@@ -97,7 +97,7 @@ wait_for() {
 LABEL=fm-smoke1
 SES=$(fm_backend_hc_container_ensure) || fail "container_ensure failed"
 assert_equals "$SES" "$HC_TEST_SES" "container_ensure names the lab session"
-ADDR=$(fm_backend_hc_create_task "$SES" "$LABEL" "$WORK_DIR") || fail "create_task failed"
+ADDR=$(fm_backend_hc_create_task "$SES" "$LABEL" "$WORK_DIR" "$WORK_DIR") || fail "create_task failed"
 T="$SES:$ADDR"
 fm_backend_target_exists hc "$T" "$LABEL" || fail "the new terminal must exist under its label"
 pass "hc smoke: create_task started $T"
