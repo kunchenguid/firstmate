@@ -852,12 +852,23 @@ fm_wake_reconcile_stale_rows() {  # <deduped-raw-rows>
     if [ -n "$rec" ] && [ ! -e "$rec" ]; then
       base=${rec##*/}
       inbox=${rec%/*}
-      if [ -e "$inbox/handled/$base" ]; then
-        payload="$payload [resolved: $base was acknowledged before this row was read]"
-      elif [ ! -d "$inbox" ]; then
+      # A missing record only proves resolution when the directory holding it
+      # could actually be searched: an inbox that lost search permission makes
+      # every lookup fail, and reporting that failure as a confirmed removal
+      # would retire a still-pending instruction. So require search permission
+      # on the directory each verdict has to look through - the inbox for an
+      # absent record, the state directory for an absent inbox - and otherwise
+      # present the row with no annotation at all.
+      if [ -d "$inbox" ]; then
+        if [ -x "$inbox" ]; then
+          if [ -e "$inbox/handled/$base" ]; then
+            payload="$payload [resolved: $base was acknowledged before this row was read]"
+          else
+            payload="$payload [resolved: $base is no longer pending in its inbox]"
+          fi
+        fi
+      elif [ -x "$STATE" ]; then
         payload="$payload [resolved: $base and its inbox are gone - the lane was cleaned up]"
-      else
-        payload="$payload [resolved: $base is no longer pending in its inbox]"
       fi
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$epoch" "$seq" "$kind" "$key" "$payload"
