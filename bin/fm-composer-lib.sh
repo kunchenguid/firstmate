@@ -94,7 +94,7 @@
 #                exception to the idle/done requirement (issue #5000): when the
 #                last non-blank row above the pair's solid opening rule is the
 #                fixed terminal provider-error banner pi draws once a turn has
-#                ended (FM_COMPOSER_PI_TERMINAL_ERROR_RE_DEFAULT below), the
+#                ended (FM_COMPOSER_PI_TERMINAL_ERROR_RE_DEFAULT in the Pi adapter), the
 #                banner plus the solid rule plus the empty interior is the
 #                settled-turn proof the status failed to deliver. The identity
 #                must still name a live pi; probe-absent and foreign identities
