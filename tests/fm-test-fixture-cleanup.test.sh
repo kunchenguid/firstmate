@@ -8,8 +8,11 @@
 # that exact pattern and assert the fixture root is actually gone once the
 # owning process's guarded teardown has run - on a normal exit and on a
 # terminating signal - plus that a stale marked fixture from a killed prior
-# run gets reaped on the next source. Nothing here inspects tests/lib.sh's
-# source text; it only observes filesystem state around the real helper.
+# run gets reaped on the next source. It also covers a failed load of
+# tests/lib.sh (cleanup-registry, process-event-registry, or treehouse-root
+# creation): the sourcing suite must stop with the reason and leave no registry
+# behind. Nothing here inspects tests/lib.sh's source text; it only observes
+# filesystem state around the real helper.
 set -u
 
 # shellcheck source=tests/lib.sh
