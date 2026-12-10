@@ -47,7 +47,8 @@ rex_test_prepare || { rc=$?; [ "$rc" = 1 ] && exit 0; exit "$rc"; }
 
 # The vendors' own auto-update switches: Claude Code, OpenCode, and the Muse
 # launcher read these from the environment, and Cursor Agent takes a flag.
-NO_UPDATE_ENV=(DISABLE_AUTOUPDATER=1 OPENCODE_DISABLE_AUTOUPDATE=1 MUSE_NO_AUTO_UPDATE=1)
+# OMP_SKIP_SETUP keeps a fresh omp profile off its provider-login wizard.
+NO_UPDATE_ENV=(DISABLE_AUTOUPDATER=1 OPENCODE_DISABLE_AUTOUPDATE=1 MUSE_NO_AUTO_UPDATE=1 OMP_SKIP_SETUP=1)
 
 PAIR=$(rex_test_new_session composer) || fail "could not create the test's own fm-test- session"
 read -r SID _ <<<"$PAIR"
@@ -57,7 +58,8 @@ harness_version() {  # <binary>
 }
 
 # check_harness_idle_empty: launch <name> idle in its own tab and poll the
-# adapter's verdict until it proves the composer empty.
+# adapter's verdict until it proves the composer empty. Each read names the
+# harness, as bin/fm-send.sh and bin/fm-control.sh do for a recorded task.
 check_harness_idle_empty() {  # <name> <launch-cmd...>
   local name=$1 version out bid t verdict='' i=0 budget=${FM_REX_COMPOSER_LIVE_POLLS:-45}
   shift
@@ -70,7 +72,7 @@ check_harness_idle_empty() {  # <name> <launch-cmd...>
     "{\"columns\":$FM_BACKEND_REX_COLUMNS,\"rows\":$FM_BACKEND_REX_ROWS}" >/dev/null 2>&1 || true
   t=$(fm_backend_rex_target "$SID" "$bid")
   while [ "$i" -lt "$budget" ]; do
-    verdict=$(fm_backend_composer_state rex "$t")
+    verdict=$(FM_COMPOSER_HARNESS=$name fm_backend_composer_state rex "$t")
     [ "$verdict" = empty ] && break
     i=$((i + 1))
     sleep 1
@@ -98,7 +100,7 @@ check_harness_idle_cursorless() {  # <name> <version> <target>
     printf 'not ok - %s (%s): cursorless re-read could not read the proven-idle screen\n' "$name" "$version" >&2
     return 0
   }
-  verdict=$(fm_backend_rex_composer_classify "$t" "$FM_BACKEND_REX_SCREEN" '')
+  verdict=$(FM_COMPOSER_HARNESS=$name fm_backend_rex_composer_classify "$t" "$FM_BACKEND_REX_SCREEN" '')
   if [ "$verdict" = pending ]; then
     FAILED=1
     printf 'not ok - %s (%s): a proven-idle composer read cursorless as pending on rex\n' "$name" "$version" >&2
@@ -115,6 +117,11 @@ for h in claude codex opencode pi grok kimi muse; do
     note "harness absent, not verified here: $h"
   fi
 done
+if command -v omp >/dev/null 2>&1; then
+  check_harness_idle_empty omp omp --config "$ROOT/.omp/fm-worker-overlay.yml" --auto-approve --no-session
+else
+  note "harness absent, not verified here: omp"
+fi
 
 [ "$CHECKED" -gt 0 ] || fail "no installed harness was verified; refusing a vacuous pass"
 rex_test_assert_isolated

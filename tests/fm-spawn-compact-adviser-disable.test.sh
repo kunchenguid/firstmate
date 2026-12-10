@@ -488,6 +488,45 @@ $brief"
   pass "launch preserves literal ampersands, quotes and spaces in home and brief paths"
 }
 
+# A backend whose panes no scope can adopt (the fake tmux pane here) gets no
+# fm-agent-scope hook, while its agent still starts with FM_JOB.
+test_tmux_launch_exports_fm_job_without_scope_hook() {
+  local rec out status seen
+  rec=$(make_case fmjob-tmux codex fmjob-tmux-a1)
+  read_case "$rec"
+  printf '#!/bin/sh\n: > "%s/scope-called"\nexit 1\n' "$CASE_DIR" > "$FAKEBIN_DIR/fake-agent-scope"
+  printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN_DIR/fake-fm-job"
+  chmod +x "$FAKEBIN_DIR/fake-agent-scope" "$FAKEBIN_DIR/fake-fm-job"
+  out=$(FM_AGENT_SCOPE="$FAKEBIN_DIR/fake-agent-scope" FM_JOB="$FAKEBIN_DIR/fake-fm-job" \
+    run_case_spawn fmjob-tmux-a1 "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a tmux spawn with the host launchers should succeed: $out"
+  install_env_probe "$FAKEBIN_DIR" codex FM_JOB
+  seen=$(emitted_launch_env "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
+    || fail "tmux: the emitted launch failed to run"
+  assert_equals "$FAKEBIN_DIR/fake-fm-job" "$seen" "a tmux worker must start with FM_JOB naming the host's job launcher"
+  [ ! -e "$CASE_DIR/scope-called" ] || fail "a tmux launch ran fm-agent-scope, which only herdr and Rex panes take"
+  pass "a tmux launch exports FM_JOB and runs no fm-agent-scope hook"
+}
+
+# An empty FM_JOB is an explicit opt-out: the launch still exports it, so a
+# FM_JOB the pane shell inherited does not reach the worker.
+test_empty_fm_job_clears_an_inherited_queue_path() {
+  local rec out status seen launch
+  rec=$(make_case fmjob-empty codex fmjob-empty-a1)
+  read_case "$rec"
+  out=$(FM_JOB='' run_case_spawn fmjob-empty-a1 "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a tmux spawn with FM_JOB empty should succeed: $out"
+  install_env_probe "$FAKEBIN_DIR" codex FM_JOB
+  launch=$(cat "$LAUNCH_LOG")
+  seen=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm \
+    TMUX=synthetic-pane FM_JOB=/inherited/fm-job /bin/sh -c "$(grep '^export ' "$PANE_LOG")
+$launch") || fail "empty FM_JOB: the emitted launch failed to run"
+  assert_equals "" "$seen" "a worker launched with FM_JOB empty must not keep an FM_JOB the pane shell inherited"
+  pass "an empty FM_JOB clears an inherited queue path in the worker"
+}
+
 test_launch_preserves_literal_home_and_brief_paths
 test_ship_allowlist_absent
 test_ship_allowlist_enabled
@@ -497,3 +536,5 @@ test_launch_exports_task_inbox
 test_launch_exports_active_home
 test_relaunch_rebuilds_the_switch
 test_raw_compound_launch_command_carries_the_switch
+test_tmux_launch_exports_fm_job_without_scope_hook
+test_empty_fm_job_clears_an_inherited_queue_path

@@ -6,6 +6,7 @@
 #        fm-control.sh <task-id> exit
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
+#                                         [--backend rex]
 #                                         (--note <text> | --note-file <path>)
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
@@ -79,6 +80,13 @@
 #              answer. Reclaim is HERDR- and REX-ONLY for the reason `exit` gives above:
 #              a tmux `missing` cannot be proven absent from a task record, so
 #              it refuses.
+#              --backend rex moves a herdr ship or scout onto rex. It is refused
+#              for every other pair, for a secondmate, and for a harness rex
+#              does not launch (commandcode, cortex, abacusai). An explicit flag
+#              refuses a busy worker before anything stops. config/relaunch-backend
+#              holding rex does the same move when a parked herdr ship or scout
+#              is relaunched, and that path follows the ordinary stop; a
+#              harness rex does not launch stays on herdr there.
 #              An explicit `default` model or effort clears that
 #              axis for the replacement. With no explicit axis, a secondmate
 #              re-resolves its durable config/secondmate-harness pin (harness
@@ -278,10 +286,12 @@ NEW_HARNESS=
 NEW_MODEL=
 NEW_EFFORT=
 NEW_ACCOUNT=
+NEW_BACKEND=
 HARNESS_SET=0
 MODEL_SET=0
 EFFORT_SET=0
 ACCOUNT_SET=0
+BACKEND_SET=0
 NOTE=
 NOTE_SET=0
 control_want_value=
@@ -292,6 +302,7 @@ for control_arg in "$@"; do
     esac
     case "$control_want_value" in
       harness) NEW_HARNESS=$control_arg; HARNESS_SET=1 ;;
+      backend) NEW_BACKEND=$control_arg; BACKEND_SET=1 ;;
       model) NEW_MODEL=$control_arg; MODEL_SET=1 ;;
       effort) NEW_EFFORT=$control_arg; EFFORT_SET=1 ;;
       account) NEW_ACCOUNT=$control_arg; ACCOUNT_SET=1 ;;
@@ -308,6 +319,8 @@ for control_arg in "$@"; do
   case "$control_arg" in
     --harness) control_want_value=harness ;;
     --harness=*) NEW_HARNESS=${control_arg#--harness=}; HARNESS_SET=1 ;;
+    --backend) control_want_value=backend ;;
+    --backend=*) NEW_BACKEND=${control_arg#--backend=}; BACKEND_SET=1 ;;
     --model) control_want_value=model ;;
     --model=*) NEW_MODEL=${control_arg#--model=}; MODEL_SET=1 ;;
     --effort) control_want_value=effort ;;
@@ -331,9 +344,10 @@ if [ -n "$control_want_value" ]; then
 fi
 
 if [ "$VERB" != relaunch ]; then
-  [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
-    || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
+  [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NOTE_SET" = 0 ] && [ "$BACKEND_SET" = 0 ] \
+    || die "--harness, --model, --effort, --account, --backend, and --note apply to 'relaunch' only"
 fi
+[ "$BACKEND_SET" = 0 ] || [ "$NEW_BACKEND" = rex ] || die "--backend on relaunch accepts rex only"
 [ "$ACCOUNT_SET" = 0 ] || [ -n "$NEW_ACCOUNT" ] || die "--account requires a non-empty value"
 [ "$HARNESS_SET" = 0 ] || [ -n "$NEW_HARNESS" ] || die "--harness requires a non-empty value"
 [ "$MODEL_SET" = 0 ] || [ -n "$NEW_MODEL" ] || die "--model requires a non-empty value"
@@ -1303,12 +1317,78 @@ record_note() {
       ;;
   esac
 }
+# resolve_relaunch_backend_switch: decide whether this relaunch moves the task
+# from herdr onto rex (the header's --backend paragraph owns the rule), and
+# refuse a move that cannot be made before anything is stopped: the wrong
+# backend pair or kind, a Rex server that is not ready, and, for an explicit
+# --backend, a worker that is not stopped or idle.
+RELAUNCH_SWITCH=0
+resolve_relaunch_backend_switch() {
+  local word state cfg absence verdict=
+  RELAUNCH_SWITCH=0
+  if [ "$BACKEND_SET" = 1 ]; then
+    RELAUNCH_SWITCH=1
+  else
+    cfg=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/relaunch-backend
+    if [ -f "$cfg" ] && [ ! -L "$cfg" ]; then
+      word=$(awk 'NF && $1 !~ /^#/ { print $1; exit }' "$cfg")
+      if [ "$word" = rex ] && [ "$BACKEND" = herdr ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+        RELAUNCH_SWITCH=1
+      fi
+    fi
+  fi
+  [ "$RELAUNCH_SWITCH" = 1 ] || return 0
+  [ "$BACKEND" = herdr ] || die "task $ID runs on $BACKEND; only a herdr task can move, and only to rex"
+  [ "$KIND" = ship ] || [ "$KIND" = scout ] || die "task $ID is a $KIND; only a ship or scout can move to rex"
+  # Rex refuses these harnesses at launch (bin/fm-spawn.sh), so a move would
+  # stop the worker for nothing: an explicit move refuses before anything
+  # changes, and the config/relaunch-backend default keeps the task on herdr.
+  # A ship or scout keeps its recorded harness unless --harness names another.
+  local moving_harness=$HARNESS
+  [ "$HARNESS_SET" = 0 ] || moving_harness=$NEW_HARNESS
+  case "$moving_harness" in
+    commandcode|cortex|abacusai)
+      [ "$BACKEND_SET" = 0 ] \
+        || die "task $ID's harness $moving_harness does not run on rex, so it cannot move there; nothing was changed"
+      RELAUNCH_SWITCH=0
+      return 0
+      ;;
+  esac
+  fm_backend_validate_spawn rex || exit 1
+  fm_backend_source rex || exit 1
+  fm_backend_rex_local_server_ensure || exit 1
+  fm_backend_rex_container_ensure || exit 1
+  [ "$BACKEND_SET" = 1 ] || return 0
+  state=$(agent_state)
+  if [ "$state" = missing ]; then
+    # herdr reads missing for a stopped session server, while the pane and a
+    # busy agent can come back with it, so the absence must be proven.
+    absence=$(fm_control_endpoint_absence_verdict "$BACKEND" "$T" "$META")
+    case "${absence%%$'\t'*}" in
+      gone | dead) return 0 ;;
+      alive) state=alive ;;
+      *) die "task $ID's endpoint reads missing and its absence could not be proven (${absence#*$'\t'}); a move to another backend takes only a stopped or idle worker" ;;
+    esac
+  fi
+  case "$state" in
+    dead) return 0 ;;
+    alive)
+      verdict=$(busy_verdict) || true
+      case "$verdict" in
+        idle | idle\ *) return 0 ;;
+      esac
+      ;;
+  esac
+  [ -z "$verdict" ] || verdict=", busy state '$verdict'"
+  die "task $ID is not idle (agent $state$verdict); a move to another backend takes only a stopped or idle worker"
+}
 
 do_relaunch() {
   local exit_result state note_line
   local -a spawn_args
 
   require_state_verified_backend relaunch
+  resolve_relaunch_backend_switch
   fm_control_backend_relaunch_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
   resolve_relaunch_profile
@@ -1330,6 +1410,12 @@ do_relaunch() {
       die "task $ID records kind '$KIND', which has no defined relaunch shape"
       ;;
   esac
+
+  # The same restart grace fm-spawn --relaunch enforces, checked here so a
+  # refusal leaves no note, journal, or status line behind.
+  if [ "$BACKEND" = rex ] && [ "$(agent_state)" = dead ] && fm_backend_source rex && fm_backend_rex_resume_pending "$T"; then
+    die "task $ID's Rex server started less than ${FM_BACKEND_REX_RESUME_GRACE}s ago, and Rex may still be running this terminal's saved restart command; nothing was changed. Read the endpoint again in ${FM_BACKEND_REX_RESUME_GRACE}s"
+  fi
 
   if [ -n "$NOTE" ]; then
     note_line="note_file=$NOTE_FILE"
@@ -1356,7 +1442,15 @@ do_relaunch() {
   [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   [ -z "$TARGET_ACCOUNT" ] || spawn_args+=(--account "$TARGET_ACCOUNT")
-  if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" \
+  [ "$RELAUNCH_SWITCH" = 1 ] && spawn_args+=(--backend rex)
+  FM_RELAUNCH_KEEP_SESSION=1
+  FM_RELAUNCH_AGENT_STOPPED=0
+  case "$exit_result" in
+    stopped*) FM_RELAUNCH_AGENT_STOPPED=1 ;;
+  esac
+  [ "$RELAUNCH_SWITCH" = 1 ] || [ "$FM_RELAUNCH_AGENT_STOPPED" = 0 ] || FM_RELAUNCH_KEEP_SESSION=0
+  if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_RELAUNCH_KEEP_SESSION="$FM_RELAUNCH_KEEP_SESSION" \
+      FM_RELAUNCH_AGENT_STOPPED="$FM_RELAUNCH_AGENT_STOPPED" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1
     # $T was resolved from the record before the launch. When the recorded
@@ -1373,6 +1467,7 @@ do_relaunch() {
     if fm_backend_validate_task_endpoint "$META" "$ID" >/dev/null \
        && [ -n "$FM_BACKEND_VALIDATED_TARGET" ]; then
       T=$FM_BACKEND_VALIDATED_TARGET
+      BACKEND=$FM_BACKEND_VALIDATED_BACKEND
     else
       die "the replacement agent for $ID was launched, but task $ID's republished record no longer passes endpoint validation (the refusal above names the row), so this transaction cannot say which endpoint to confirm it on; reconcile $META before any further control action"
     fi

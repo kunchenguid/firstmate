@@ -1906,6 +1906,43 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   pass "fm-brief.sh: every crewmate scaffold forbids administering the shared worktree pool"
 }
 
+# On a host with the bounded job launcher, ship and scout briefs tell the worker
+# to queue tests, builds, and lint through it; without it, or with a path that
+# is not executable, the line is absent.
+test_crewmate_scaffolds_route_heavy_work_through_fm_job() {
+  local home brief kind job
+  home="$TMP_ROOT/fm-job-home"
+  mkdir -p "$home/data" "$home/host"
+  job="$home/host/fm-job"
+  printf '#!/bin/sh\nexit 0\n' > "$job"
+  chmod +x "$job"
+  for kind in ship scout; do
+    if [ "$kind" = ship ]; then
+      FM_JOB="$job" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "fm-job-$kind" alpha --mode local-only >/dev/null 2>&1 \
+        || fail "fm-brief.sh ship exited non-zero"
+    else
+      FM_JOB="$job" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "fm-job-$kind" alpha --scout >/dev/null 2>&1 \
+        || fail "fm-brief.sh --scout exited non-zero"
+    fi
+    brief="$home/data/fm-job-$kind/brief.md"
+    assert_grep "\`$job <test|build|lint> -- <command>\`" "$brief" \
+      "$kind brief did not route test suites, builds, and lint through the host's fm-job"
+    assert_grep "exit 75 means nothing ran" "$brief" "$kind brief did not explain fm-job's refusal"
+    # shellcheck disable=SC2016 # Literal backticks must remain unexpanded.
+    assert_grep 'Firstmate'"'"'s `bin/fm-lint.sh` already queues each root itself, so run it directly' "$brief" \
+      "$kind brief did not keep fm-lint out of a single fm-job lint unit"
+  done
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" no-launcher alpha --mode local-only >/dev/null 2>&1 \
+    || fail "fm-brief.sh without fm-job exited non-zero"
+  assert_no_grep "<test|build|lint>" "$home/data/no-launcher/brief.md" \
+    "a brief on a host without fm-job named the launcher"
+  FM_JOB="$home/host/missing" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" stale-launcher alpha --mode local-only >/dev/null 2>&1 \
+    || fail "fm-brief.sh with a missing fm-job exited non-zero"
+  assert_no_grep "<test|build|lint>" "$home/data/stale-launcher/brief.md" \
+    "a brief named an fm-job path that is not executable"
+  pass "fm-brief.sh: ship and scout briefs route heavy work through the host's fm-job only when it is executable"
+}
+
 test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
@@ -1949,6 +1986,7 @@ test_branch_prefix_is_refused_where_it_does_not_apply
 test_branch_prefix_value_is_validated
 test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
+test_crewmate_scaffolds_route_heavy_work_through_fm_job
 test_crewmate_scaffolds_open_with_status_then_work
 test_status_first_opening_is_off_by_default
 test_repository_positional_is_scout_optional_and_ship_required

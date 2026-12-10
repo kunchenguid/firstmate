@@ -2855,6 +2855,19 @@ case "${1:-} ${2:-}" in
         : > "$D/herdr-agent-live" ;;
     esac
     exit 0 ;;
+  'session list')
+    # Only a case that names its lockable session models the session socket a
+    # pane close needs (fake/session-lockable holds the session name).
+    [ ! -f "$D/session-lockable" ] \
+      || printf '{"sessions":[{"name":"%s","running":true,"socket_path":"%s/herdr.sock"}]}\n' "$(cat "$D/session-lockable")" "$D"
+    exit 0 ;;
+  'pane close')
+    if [ -f "$D/session-lockable" ]; then
+      # Record whether the Rex launch was already delivered, then drop the pane.
+      if [ -s "${FM_REX_FAKE_DIR:-/nonexistent}/launched" ]; then echo after-launch; else echo before-launch; fi > "$D/close-order"
+      printf '%s' '%closed' > "$D/herdr-pane"
+    fi
+    exit 0 ;;
   'workspace list')
     printf '{"result":{"workspaces":[]}}\n'
     exit 0 ;;
@@ -3103,6 +3116,22 @@ test_herdr_rebind_stays_in_the_recorded_session() {
 REX_CLAUDE_SESSION=0a1b2c3d-1111-4222-8333-444455556666
 REX_CLAUDE_LIVE_SESSION=9f8e7d6c-5555-4444-8333-222211110000
 
+# record_rex_launches <rex-dir>: keep every launch line the fake Rex receives,
+# read back from its staged file, in <rex-dir>/fake/launched.
+record_rex_launches() {
+  mv "$1/bin/rex" "$1/bin/rex-fake"
+  cat > "$1/bin/rex" <<'SH'
+#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in
+    ". '"*"'") staged=${a#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || cat "$staged" >> "$FM_REX_FAKE_DIR/launched" ;;
+  esac
+done
+exec "$(dirname "$0")/rex-fake" "$@"
+SH
+  chmod +x "$1/bin/rex"
+}
+
 rex_claude_case() {  # <name> <id> <recorded-harness> <recorded-claude-session-id|-> <transcript yes|no> <live-session-id|->
   local dir id=$2 harness=$3 recorded=$4 n uuid ids sess win blk
   dir=$(new_case "$1" "$id")
@@ -3152,18 +3181,8 @@ rex_claude_case() {  # <name> <id> <recorded-harness> <recorded-claude-session-i
     printf '{"pid":%s,"cwd":"%s","sessionId":"%s"}\n' "$$" "$dir/wt" "$6" \
       > "$dir/user-home/.claude/sessions/$$.json"
   fi
-  mv "$dir/rex/bin/rex" "$dir/rex/bin/rex-fake"
-  cat > "$dir/rex/bin/rex" <<'SH'
-#!/usr/bin/env bash
-for a in "$@"; do
-  case "$a" in
-    ". '"*"'") staged=${a#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || cat "$staged" >> "$FM_REX_FAKE_DIR/launched" ;;
-  esac
-done
-exec "$(dirname "$0")/rex-fake" "$@"
-SH
-  chmod +x "$dir/rex/bin/rex"
-  fake_rex "$dir/rex" server stop
+  record_rex_launches "$dir/rex"
+  [ "${REX_CASE_KEEP_SERVER:-}" = 1 ] || fake_rex "$dir/rex" server stop
   printf '%s' "$dir"
 }
 
@@ -3248,6 +3267,417 @@ test_rex_claude_resume_is_off_unless_the_home_opts_in() {
       || fail "with the key $key no session id may be recorded, got '$(meta_field "$dir" "rx4$key" claude_session_id)'"
   done
   pass "fm-spawn --relaunch: Rex claude resume stays off unless config/rex-claude-resume is on"
+}
+
+# --- omp session resume on Rex (config/rex-omp-resume) ------------------------
+
+REX_OMP_SESSION=00000000-0000-7000-8000-00000000a001
+
+# make_session_omp <fakebin> [no-flag]: an omp whose --help names --session-id,
+# or one from before that flag.
+make_session_omp() {
+  local help='  --session-id=<value>  Open or start the session with this id'
+  [ "${2:-}" != no-flag ] || help='  --config=<value>'
+  mkdir -p "$1"
+  printf '%s\n' '#!/bin/sh' "case \"\$*\" in *--version*) echo omp/19.4.6 ;; *--help*) echo '$help' ;; esac" > "$1/omp"
+  chmod +x "$1/omp"
+}
+
+# rex_omp_case <name> <id> <recorded-harness> <recorded-omp-session-id|-> [on|off|absent]:
+# a Rex task whose relaunch opens omp. Its server is stopped, so the relaunch
+# rebinds into a fresh block, unless REX_CASE_KEEP_SERVER=1 keeps the block.
+rex_omp_case() {
+  local dir id=$2 key=${5:-on}
+  dir=$(rex_claude_case "$1" "$id" "$3" - no -)
+  rm -f "$dir/home/config/rex-claude-resume"
+  [ "$4" = - ] || printf 'omp_session_id=%s\n' "$4" >> "$dir/home/state/$id.meta"
+  [ "$key" = absent ] || printf '%s\n' "$key" > "$dir/home/config/rex-omp-resume"
+  make_session_omp "$dir/fakebin"
+  printf '%s' "$dir"
+}
+
+# omp_launch_session <case-dir>: the id the last recorded omp launch passes as
+# --session-id directly after the executable; empty when it passes none.
+omp_launch_session() {
+  sed -n "s/.*\/omp' --session-id '\([^']*\)' --config .*/\1/p" "$1/rex/fake/launched" 2>/dev/null | tail -1
+}
+
+# omp_session_file_name <epoch> <uuid>: a session file name as omp writes it.
+omp_session_file_name() {
+  printf '%s-000Z_%s.jsonl' \
+    "$(date -u -r "$1" +%Y-%m-%dT%H-%M-%S 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H-%M-%S)" "$2"
+}
+
+# omp_terminal_record <case-dir> <tty> <epoch> <uuid>: the record omp keeps
+# for a terminal that ran it in the case's worktree, plus its session file.
+omp_terminal_record() {
+  local agent="$1/user-home/.omp/agent" name
+  name=$(omp_session_file_name "$3" "$4")
+  mkdir -p "$agent/terminal-sessions" "$agent/sessions"
+  : > "$agent/sessions/$name"
+  printf '%s\n%s\n' "$(cd "$1/wt" && pwd -P)" "$agent/sessions/$name" > "$agent/terminal-sessions/$2"
+}
+
+test_rex_omp_relaunch_reopens_the_recorded_session() {
+  local dir out rc=0
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(rex_omp_case rex-omp-resume ro1 omp "$REX_OMP_SESSION"); TASK_TMPS+=("/tmp/fm-ro1")
+  out=$(run_rex_spawn "$dir" ro1 --relaunch) || rc=$?
+  expect_code 0 "$rc" "a Rex omp relaunch should succeed"$'\n'"$out"$'\n'"$(cat "$dir/rex/fake/log")"
+  assert_equals "$REX_OMP_SESSION" "$(omp_launch_session "$dir")" \
+    "the launch must reopen the recorded session, directly after the omp executable: $(cat "$dir/rex/fake/launched")"
+  assert_equals "$REX_OMP_SESSION" "$(meta_field "$dir" ro1 omp_session_id)" "the record must keep the session id"
+  pass "fm-spawn --relaunch: a Rex omp worker reopens its recorded session"
+}
+
+test_rex_omp_relaunch_after_a_stop_starts_a_new_session() {
+  local dir out rc=0 new
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(rex_omp_case rex-omp-replaced ro2 omp "$REX_OMP_SESSION"); TASK_TMPS+=("/tmp/fm-ro2")
+  # bin/fm-control.sh passes this when its relaunch had to stop a live agent.
+  out=$(FM_RELAUNCH_KEEP_SESSION=0 run_rex_spawn "$dir" ro2 --relaunch) || rc=$?
+  expect_code 0 "$rc" "a Rex omp relaunch should succeed"$'\n'"$out"
+  new=$(omp_launch_session "$dir")
+  fm_control_omp_session_id_valid "$new" || fail "the replacement must open a session under a new id, got '$new'"
+  [ "$new" != "$REX_OMP_SESSION" ] || fail "a worker replaced on purpose reopened the conversation it was replaced for"
+  assert_equals "$new" "$(meta_field "$dir" ro2 omp_session_id)" "the record must name the new session"
+  pass "fm-spawn --relaunch: the replacement of a worker fm-control had to stop starts a new omp session"
+}
+
+test_rex_claude_to_omp_relaunch_starts_a_new_omp_session() {
+  local dir out rc=0 new
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(rex_omp_case rex-claude-omp ro3 claude -); TASK_TMPS+=("/tmp/fm-ro3")
+  printf 'claude_session_id=%s\n' "$REX_CLAUDE_SESSION" >> "$dir/home/state/ro3.meta"
+  out=$(run_rex_spawn "$dir" ro3 --relaunch --harness omp) || rc=$?
+  expect_code 0 "$rc" "a claude to omp Rex relaunch should succeed"$'\n'"$out"
+  new=$(omp_launch_session "$dir")
+  fm_control_omp_session_id_valid "$new" || fail "the omp replacement must open a session under a new id, got '$new'"
+  assert_equals "$new" "$(meta_field "$dir" ro3 omp_session_id)" "the record must name the new omp session"
+  [ -z "$(meta_field "$dir" ro3 claude_session_id)" ] || fail "the claude session id outlived the claude worker"
+  pass "fm-spawn --relaunch: a claude to omp Rex relaunch starts a new omp session and drops the claude one"
+}
+
+test_rex_omp_relaunch_finds_the_session_of_a_worker_with_no_recorded_id() {
+  local dir out rc=0 new
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(rex_omp_case rex-omp-crumb ro4 omp -); TASK_TMPS+=("/tmp/fm-ro4")
+  printf 'spawn_gen=s1700000000.1.2\n' >> "$dir/home/state/ro4.meta"
+  omp_terminal_record "$dir" pts-7 1700000100 "$REX_OMP_SESSION"
+  out=$(run_rex_spawn "$dir" ro4 --relaunch) || rc=$?
+  expect_code 0 "$rc" "a Rex omp relaunch should succeed"$'\n'"$out"
+  assert_equals "$REX_OMP_SESSION" "$(omp_launch_session "$dir")" \
+    "a worker with no recorded id must reopen the session its terminal record names"
+  assert_equals "$REX_OMP_SESSION" "$(meta_field "$dir" ro4 omp_session_id)" "the found session must be recorded"
+
+  rc=0
+  dir=$(rex_omp_case rex-omp-old-crumb ro4b omp -); TASK_TMPS+=("/tmp/fm-ro4b")
+  printf 'spawn_gen=s1700000000.1.2\n' >> "$dir/home/state/ro4b.meta"
+  omp_terminal_record "$dir" pts-7 1699990000 "$REX_OMP_SESSION"
+  out=$(run_rex_spawn "$dir" ro4b --relaunch) || rc=$?
+  expect_code 0 "$rc" "a Rex omp relaunch should succeed"$'\n'"$out"
+  new=$(omp_launch_session "$dir")
+  fm_control_omp_session_id_valid "$new" || fail "the launch must open a session, got '$new'"
+  [ "$new" != "$REX_OMP_SESSION" ] || fail "a session from before this task's launch was reopened"
+  pass "fm-spawn --relaunch: a Rex omp worker with no recorded id reopens the session its terminal record names since its launch, never an older one"
+}
+
+test_rex_omp_resume_is_off_unless_the_home_and_omp_support_it() {
+  local dir out rc key
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  for key in absent off; do
+    rc=0
+    dir=$(rex_omp_case "rex-omp-$key" "ro5$key" omp "$REX_OMP_SESSION" "$key"); TASK_TMPS+=("/tmp/fm-ro5$key")
+    out=$(run_rex_spawn "$dir" "ro5$key" --relaunch) || rc=$?
+    expect_code 0 "$rc" "a Rex omp relaunch should succeed with the key $key"$'\n'"$out"
+    assert_contains "$(cat "$dir/rex/fake/launched")" "/omp' --config" "with the key $key the launch line must be the plain one"
+    assert_not_contains "$(cat "$dir/rex/fake/launched")" "--session-id" "with the key $key no session may be named"
+    [ -z "$(meta_field "$dir" "ro5$key" omp_session_id)" ] || fail "with the key $key no session id may be recorded"
+  done
+  rc=0
+  dir=$(rex_omp_case rex-omp-noflag ro6 omp "$REX_OMP_SESSION"); TASK_TMPS+=("/tmp/fm-ro6")
+  make_session_omp "$dir/fakebin" no-flag
+  out=$(run_rex_spawn "$dir" ro6 --relaunch) || rc=$?
+  expect_code 0 "$rc" "a relaunch with an omp that has no --session-id should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/rex/fake/launched")" "/omp' --config" "an omp without the flag must get the plain launch line"
+  [ -z "$(meta_field "$dir" ro6 omp_session_id)" ] || fail "an omp without the flag must record no session id"
+
+  dir=$(new_case omp-tmux ro7)
+  add_ship_task "$dir" ro7 omp
+  mkdir -p "$dir/home/config"
+  printf 'on\n' > "$dir/home/config/rex-omp-resume"
+  make_session_omp "$dir/fakebin"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" ro7 --relaunch); rc=$?
+  expect_code 0 "$rc" "a tmux omp relaunch should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" "/omp' --config" "a tmux omp launch must stay the plain line"
+  assert_not_contains "$(cat "$dir/fake/literal")" "OMPSESSION" "no launch may carry an unfilled placeholder"
+  [ -z "$(meta_field "$dir" ro7 omp_session_id)" ] || fail "a tmux omp task must record no session id"
+  pass "fm-spawn: omp session resume stays off without config/rex-omp-resume, with an omp that has no --session-id, and on a non-Rex backend"
+}
+
+test_rex_relaunch_waits_for_a_restart_rex_may_still_be_running() {
+  local dir out rc=0 wt now block=00000003-0000-7000-8000-000000000003
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(REX_CASE_KEEP_SERVER=1 rex_omp_case rex-omp-pending ro8 omp "$REX_OMP_SESSION"); TASK_TMPS+=("/tmp/fm-ro8")
+  wt=$(cd "$dir/wt" && pwd -P)
+  # The restarted server has program resume and restored the block as a bare
+  # shell in the task's copy. Its records are empty until a program reports.
+  printf '{"foreground":{"pid":99999999,"name":"zsh","path":"/bin/zsh","argv0":"-zsh","cwd":"%s"},"ancestors":[],"last_exit":null}\n' \
+    "$wt" > "$dir/rex/fake/process/$block.json"
+  mkdir -p "$dir/rex/fake/resume"
+  printf '%s\n' '{"records":[]}' > "$dir/rex/fake/resume/$block.json"
+  now=$(date +%s)
+  { date -u -r "$((now - 10))" +%Y-%m-%dT%H:%M:%S.5Z 2>/dev/null || date -u -d "@$((now - 10))" +%Y-%m-%dT%H:%M:%S.5Z; } \
+    > "$dir/rex/fake/started-at"
+  cp "$dir/home/state/ro8.meta" "$dir/meta-before"
+  out=$(run_rex_spawn "$dir" ro8 --relaunch) || rc=$?
+  expect_code 1 "$rc" "a relaunch right after the server start must refuse"$'\n'"$out"
+  assert_contains "$out" "Rex may still be running" "the refusal must say what it waits for"
+  [ ! -e "$dir/rex/fake/launched" ] || fail "a second agent was launched beside the one Rex may be starting"
+  cmp -s "$dir/meta-before" "$dir/home/state/ro8.meta" || fail "the refused relaunch changed the record"
+  # fm-control refuses before it records the note, stops anything, or
+  # writes a status line.
+  rc=0
+  out=$(REX_BIN_DIR="$dir/rex/bin" FM_REX_FAKE_DIR="$dir/rex/fake" FM_REX_FAKE_DEAD_PID=99999999 \
+    run_control "$dir" ro8 relaunch --note "after the server restart") || rc=$?
+  expect_code 1 "$rc" "fm-control relaunch right after the server start must refuse"$'\n'"$out"
+  assert_contains "$out" "nothing was changed" "the fm-control refusal must say nothing changed"
+  assert_no_grep "after the server restart" "$dir/home/data/ro8/brief.md" "the refused relaunch recorded its note"
+  [ ! -e "$dir/home/state/ro8.status" ] || assert_no_grep "blocked" "$dir/home/state/ro8.status" "the refused relaunch wrote a blocked line"
+  cmp -s "$dir/meta-before" "$dir/home/state/ro8.meta" || fail "the refused fm-control relaunch changed the record"
+
+  rc=0
+  { date -u -r "$((now - 600))" +%Y-%m-%dT%H:%M:%S.5Z 2>/dev/null || date -u -d "@$((now - 600))" +%Y-%m-%dT%H:%M:%S.5Z; } \
+    > "$dir/rex/fake/started-at"
+  out=$(run_rex_spawn "$dir" ro8 --relaunch) || rc=$?
+  expect_code 0 "$rc" "a relaunch after the grace period should succeed"$'\n'"$out"
+  assert_equals "$REX_OMP_SESSION" "$(omp_launch_session "$dir")" "the late relaunch must reopen the recorded session"
+
+  # A block this relaunch itself emptied holds no restart Rex could still run.
+  rc=0
+  { date -u -r "$((now - 10))" +%Y-%m-%dT%H:%M:%S.5Z 2>/dev/null || date -u -d "@$((now - 10))" +%Y-%m-%dT%H:%M:%S.5Z; } \
+    > "$dir/rex/fake/started-at"
+  out=$(FM_RELAUNCH_AGENT_STOPPED=1 run_rex_spawn "$dir" ro8 --relaunch) || rc=$?
+  expect_code 0 "$rc" "a relaunch that stopped the agent itself must not wait for a restart"$'\n'"$out"
+  pass "fm-spawn --relaunch: a Rex endpoint whose restart command Rex may still be running refuses, relaunches after the grace period, and never waits on a block the relaunch itself emptied"
+}
+
+# --- moving a herdr task onto Rex (fm-control relaunch --backend rex) ----------
+
+# herdr_move_case <name> <id>: a herdr ship task whose pane holds an idle shell
+# (its agent exited) in a session whose pane can be closed, plus a fake Rex
+# server whose every new block reads as a live agent in the task's copy.
+# Sets MOVE_DIR.
+MOVE_DIR=
+herdr_move_case() {  # <name> <id>
+  local n uuid
+  MOVE_DIR=
+  herdr_case_or_skip "$1" "$2" || return 1
+  MOVE_DIR=$HERDR_CASE_DIR
+  rm -f "$MOVE_DIR/fake/herdr-stopped"
+  printf 'fmlab' > "$MOVE_DIR/fake/session-lockable"
+  make_rex_fake "$MOVE_DIR/rex"
+  for n in 1 2 3 4 5 6 7 8 9; do
+    uuid=$(printf '%08x-0000-7000-8000-%012x' "$n" "$n")
+    printf '{"foreground":{"pid":%s,"name":"claude","path":"/usr/bin/claude","argv0":"claude","cwd":"%s"},"ancestors":[],"last_exit":null}\n' \
+      "$$" "$MOVE_DIR/wt" > "$MOVE_DIR/rex/fake/process/$uuid.json"
+  done
+  record_rex_launches "$MOVE_DIR/rex"
+}
+
+run_move_control() {  # <case-dir> <args...>
+  REX_BIN_DIR="$1/rex/bin" FM_REX_FAKE_DIR="$1/rex/fake" FM_REX_FAKE_DEAD_PID=99999999 run_control "$@"
+}
+
+run_move_spawn() {  # <case-dir> <args...>
+  REX_BIN_DIR="$1/rex/bin" FM_REX_FAKE_DIR="$1/rex/fake" FM_REX_FAKE_DEAD_PID=99999999 run_spawn "$@"
+}
+
+# assert_moved_to_rex <case-dir> <id>: the record names one Rex endpoint, no
+# herdr one, and the old pane was closed after the Rex launch was delivered.
+assert_moved_to_rex() {
+  local dir=$1 id=$2 key
+  assert_equals rex "$(meta_field "$dir" "$id" backend)" "the record must name the rex backend"
+  for key in rex_server rex_session_id rex_window_id rex_block_id; do
+    [ -n "$(meta_field "$dir" "$id" "$key")" ] || fail "the moved record has no $key"
+  done
+  [[ $(meta_field "$dir" "$id" window) =~ ^[0-9a-f-]{36}:[0-9a-f-]{36}$ ]] \
+    || fail "the moved record's endpoint is not a Rex session and block, got '$(meta_field "$dir" "$id" window)'"
+  assert_no_regex '^herdr_' "$dir/home/state/$id.meta" "the moved record still names herdr ids"
+  assert_grep 'pane close %7' "$dir/fake/herdr-log" "the old herdr pane was not closed"
+  assert_equals after-launch "$(cat "$dir/fake/close-order")" "the old pane must be closed only after the Rex launch is delivered"
+}
+
+test_idle_herdr_task_moves_to_a_rex_tab_in_the_same_copy() {
+  local dir out rc=0 url=https://example.invalid/pr/7 branch
+  herdr_move_case move-idle mv1 || { echo "skip - the herdr to rex move needs jq"; return 0; }
+  dir=$MOVE_DIR
+  printf 'pr=%s\n' "$url" >> "$dir/home/state/mv1.meta"
+  printf 'never committed\n' > "$dir/wt/dirty.txt"
+  branch=$(git -C "$dir/wt" branch --show-current)
+  out=$(run_move_control "$dir" mv1 relaunch --backend rex --note "moved to Rex") || rc=$?
+  expect_code 0 "$rc" "the move of an idle herdr task should succeed"$'\n'"$out"$'\n'"$(cat "$dir/rex/fake/log" 2>/dev/null)"
+  assert_contains "$out" "relaunched mv1 " "the move must report the relaunch"
+  assert_contains "$out" "backend=rex" "the move must report the backend the task now runs on"
+  assert_moved_to_rex "$dir" mv1
+  local key
+  for key in "worktree=$dir/wt" "project=$dir/proj" kind=ship mode=no-mistakes yolo=off harness=claude; do
+    grep -qx -- "$key" "$dir/home/state/mv1.meta" || fail "the move changed the task's $key"
+  done
+  assert_equals "pr=$url" "$(tail -n 1 "$dir/home/state/mv1.meta")" "the recorded PR identity must stay last"
+  assert_contains "$(cat "$dir/rex/fake/launched")" "claude" "the replacement agent was not launched in the Rex tab"
+  assert_grep "moved to Rex" "$dir/home/data/mv1/brief.md" "the progress note did not reach the instructions"
+  assert_equals "never committed" "$(cat "$dir/wt/dirty.txt")" "the move lost uncommitted work"
+  assert_equals "$branch" "$(git -C "$dir/wt" branch --show-current)" "the move changed the branch"
+  pass "fm-control relaunch --backend rex: an idle herdr task moves to a Rex tab in the same copy and its record rebinds"
+}
+
+test_move_refuses_a_worker_that_is_not_idle_before_anything_is_stopped() {
+  local dir out rc=0
+  herdr_move_case move-busy mv2 || { echo "skip - the herdr to rex move needs jq"; return 0; }
+  dir=$MOVE_DIR
+  : > "$dir/fake/herdr-agent-live"
+  cp "$dir/home/state/mv2.meta" "$dir/meta-before"
+  : > "$dir/fake/herdr-log"
+  out=$(run_move_control "$dir" mv2 relaunch --backend rex --note "moved to Rex") || rc=$?
+  expect_code 1 "$rc" "a worker that is not proven idle must not move"$'\n'"$out"
+  assert_contains "$out" "is not idle" "the refusal must say why"
+  assert_no_regex '^pane (send|close)' "$dir/fake/herdr-log" "the refused move sent input to, or closed, the worker's pane"
+  cmp -s "$dir/meta-before" "$dir/home/state/mv2.meta" || fail "the refused move changed the record"
+  [ ! -e "$dir/rex/fake/launched" ] || fail "the refused move launched an agent on Rex"
+  assert_not_contains "$(cat "$dir/rex/fake/log" 2>/dev/null)" "window new" "the refused move opened a Rex tab"
+  pass "fm-control relaunch --backend rex: a worker that is not idle is refused before anything is stopped"
+}
+
+test_move_proves_a_missing_herdr_endpoint_before_it_trusts_it() {
+  local dir out rc=0
+  herdr_move_case move-stopped-server mv7 || { echo "skip - the herdr to rex move needs jq"; return 0; }
+  dir=$MOVE_DIR
+  # A stopped herdr server reads missing, and its busy agent comes back with it.
+  : > "$dir/fake/herdr-stopped"
+  : > "$dir/fake/herdr-agent-live"
+  cp "$dir/home/state/mv7.meta" "$dir/meta-before"
+  : > "$dir/fake/herdr-log"
+  out=$(run_move_control "$dir" mv7 relaunch --backend rex --note "moved to Rex") || rc=$?
+  expect_code 1 "$rc" "a worker behind a stopped herdr server must not move until it is proven idle"$'\n'"$out"
+  assert_contains "$out" "is not idle" "the refusal must say why"
+  assert_grep 'server --session' "$dir/fake/herdr-log" "the absence was not rechecked against the started server"
+  assert_no_regex '^pane (send|close)' "$dir/fake/herdr-log" "the refused move sent input to, or closed, the worker's pane"
+  cmp -s "$dir/meta-before" "$dir/home/state/mv7.meta" || fail "the refused move changed the record"
+  [ ! -e "$dir/rex/fake/launched" ] || fail "the refused move launched an agent on Rex"
+  pass "fm-control relaunch --backend rex: a herdr endpoint that reads missing is rechecked, and a worker that comes back busy is refused"
+}
+
+test_move_refuses_every_task_but_a_herdr_ship_or_scout() {
+  local dir out rc=0
+  command -v jq >/dev/null 2>&1 || { echo "skip - the herdr to rex move needs jq"; return 0; }
+  dir=$(new_case move-tmux mv3)
+  add_ship_task "$dir" mv3 claude
+  cp "$dir/home/state/mv3.meta" "$dir/meta-before"
+  out=$(run_control "$dir" mv3 relaunch --backend rex --note "moved to Rex") || rc=$?
+  expect_code 1 "$rc" "a tmux task must not move"$'\n'"$out"
+  assert_contains "$out" "only a herdr task can move" "the refusal must name the one pair a move supports"
+  [ ! -s "$dir/fake/keys" ] && [ ! -s "$dir/fake/literal" ] || fail "the refused move sent input to the tmux worker"
+  cmp -s "$dir/meta-before" "$dir/home/state/mv3.meta" || fail "the refused move changed the tmux record"
+
+  rc=0
+  herdr_move_case move-mate mv4 || return 0
+  dir=$MOVE_DIR
+  awk '{sub(/^kind=ship$/, "kind=secondmate"); print}' "$dir/home/state/mv4.meta" > "$dir/mate-meta"
+  mv "$dir/mate-meta" "$dir/home/state/mv4.meta"
+  cp "$dir/home/state/mv4.meta" "$dir/meta-before"
+  : > "$dir/fake/herdr-log"
+  out=$(run_move_control "$dir" mv4 relaunch --backend rex) || rc=$?
+  expect_code 1 "$rc" "a secondmate must not move"$'\n'"$out"
+  assert_contains "$out" "only a ship or scout can move" "the refusal must name the kinds a move supports"
+  assert_no_regex '^pane (send|close)' "$dir/fake/herdr-log" "the refused move touched the secondmate's pane"
+  cmp -s "$dir/meta-before" "$dir/home/state/mv4.meta" || fail "the refused move changed the secondmate record"
+
+  rc=0
+  herdr_move_case move-cortex mv9 || return 0
+  dir=$MOVE_DIR
+  awk '{sub(/^harness=claude$/, "harness=cortex"); print}' "$dir/home/state/mv9.meta" > "$dir/cortex-meta"
+  mv "$dir/cortex-meta" "$dir/home/state/mv9.meta"
+  cp "$dir/home/state/mv9.meta" "$dir/meta-before"
+  : > "$dir/fake/herdr-log"
+  out=$(run_move_control "$dir" mv9 relaunch --backend rex) || rc=$?
+  expect_code 1 "$rc" "a harness rex does not launch must not move"$'\n'"$out"
+  assert_contains "$out" "does not run on rex" "the refusal must name the harness rex does not launch"
+  assert_no_regex '^pane (send|close)' "$dir/fake/herdr-log" "the refused move touched the worker's pane"
+  cmp -s "$dir/meta-before" "$dir/home/state/mv9.meta" || fail "the refused move changed the cortex record"
+  pass "fm-control relaunch --backend rex: a tmux task, a secondmate, and a harness rex does not launch refuse, and nothing is stopped"
+}
+
+test_move_refuses_when_rex_is_not_ready_and_recovers_from_a_failed_tab() {
+  local dir out rc=0
+  herdr_move_case move-norex mv5 || { echo "skip - the herdr to rex move needs jq"; return 0; }
+  dir=$MOVE_DIR
+  cp "$dir/home/state/mv5.meta" "$dir/meta-before"
+  : > "$dir/rex/fake/unreachable"
+  out=$(run_move_control "$dir" mv5 relaunch --backend rex --note "moved to Rex") || rc=$?
+  expect_code 1 "$rc" "a move with no reachable Rex server must refuse"$'\n'"$out"
+  assert_no_regex '^pane (send|close)' "$dir/fake/herdr-log" "a move Rex could not take touched the herdr pane"
+  cmp -s "$dir/meta-before" "$dir/home/state/mv5.meta" || fail "a move Rex could not take changed the record"
+  rm -f "$dir/rex/fake/unreachable"
+
+  # Rex is ready, but its tab cannot be created: the task stays on herdr.
+  rc=0
+  : > "$dir/rex/fake/ls-fail"
+  out=$(run_move_control "$dir" mv5 relaunch --backend rex --note "moved to Rex") || rc=$?
+  expect_code 1 "$rc" "a move whose Rex tab cannot be created must fail"$'\n'"$out"
+  assert_equals herdr "$(meta_field "$dir" mv5 backend)" "a failed move must leave the task recorded on herdr"
+  assert_equals '%7' "$(meta_field "$dir" mv5 herdr_pane_id)" "a failed move must keep the recorded pane"
+  assert_no_regex '^pane close' "$dir/fake/herdr-log" "a failed move closed the herdr pane the task still lives in"
+  rm -f "$dir/rex/fake/ls-fail"
+
+  rc=0
+  out=$(run_move_control "$dir" mv5 relaunch --backend rex --note "moved to Rex") || rc=$?
+  expect_code 0 "$rc" "the next move should succeed"$'\n'"$out"
+  assert_moved_to_rex "$dir" mv5
+  pass "fm-control relaunch --backend rex: an unready Rex server refuses before the task is touched, and a failed tab leaves the task on herdr for the next try"
+}
+
+test_relaunch_backend_config_moves_a_herdr_ship_and_leaves_a_tmux_task() {
+  local dir out rc=0
+  herdr_move_case move-config mv6 || { echo "skip - the herdr to rex move needs jq"; return 0; }
+  dir=$MOVE_DIR
+  mkdir -p "$dir/home/config"
+  printf 'rex\n' > "$dir/home/config/relaunch-backend"
+  out=$(run_move_control "$dir" mv6 relaunch --note "restarted after review") || rc=$?
+  expect_code 0 "$rc" "a relaunch under config/relaunch-backend should succeed"$'\n'"$out"
+  assert_moved_to_rex "$dir" mv6
+
+  rc=0
+  dir=$(new_case move-config-tmux mv7)
+  add_ship_task "$dir" mv7 claude
+  mkdir -p "$dir/home/config"
+  printf 'rex\n' > "$dir/home/config/relaunch-backend"
+  out=$(run_control "$dir" mv7 relaunch --note "restarted after review") || rc=$?
+  expect_code 0 "$rc" "a tmux relaunch under config/relaunch-backend should succeed"$'\n'"$out"
+  [ -z "$(meta_field "$dir" mv7 backend)" ] || fail "config/relaunch-backend moved a tmux task"
+  assert_contains "$out" "backend=tmux" "the tmux task must stay on tmux"
+  pass "config/relaunch-backend: a herdr ship relaunch moves to rex, and a tmux task stays in place"
+}
+
+test_moved_omp_worker_keeps_its_conversation() {
+  local dir out rc=0
+  herdr_move_case move-omp mv8 || { echo "skip - the herdr to rex move needs jq"; return 0; }
+  dir=$MOVE_DIR
+  awk '{sub(/^harness=claude$/, "harness=omp"); print}' "$dir/home/state/mv8.meta" > "$dir/omp-meta"
+  mv "$dir/omp-meta" "$dir/home/state/mv8.meta"
+  printf 'spawn_gen=s1700000000.1.2\n' >> "$dir/home/state/mv8.meta"
+  mkdir -p "$dir/home/config"
+  printf 'on\n' > "$dir/home/config/rex-omp-resume"
+  make_session_omp "$dir/fakebin"
+  omp_terminal_record "$dir" pts-152 1700000100 "$REX_OMP_SESSION"
+  out=$(run_move_spawn "$dir" mv8 --relaunch --backend rex) || rc=$?
+  expect_code 0 "$rc" "the move of an omp worker should succeed"$'\n'"$out"$'\n'"$(cat "$dir/rex/fake/log" 2>/dev/null)"
+  assert_moved_to_rex "$dir" mv8
+  assert_equals "$REX_OMP_SESSION" "$(omp_launch_session "$dir")" \
+    "the moved omp worker must reopen the session its terminal record names"
+  assert_equals "$REX_OMP_SESSION" "$(meta_field "$dir" mv8 omp_session_id)" "the moved record must name the session"
+  pass "fm-spawn --relaunch --backend rex: a moved omp worker reopens the conversation its terminal record names"
 }
 
 test_herdr_reclaim_refuses_an_agent_that_came_back() {
@@ -3587,6 +4017,19 @@ test_rex_claude_relaunch_keeps_the_recorded_pr_identity
 test_rex_pi_to_claude_relaunch_does_not_resume_an_old_claude_session
 test_rex_claude_relaunch_without_a_live_session_file_drops_the_old_id
 test_rex_claude_resume_is_off_unless_the_home_opts_in
+test_rex_omp_relaunch_reopens_the_recorded_session
+test_rex_omp_relaunch_after_a_stop_starts_a_new_session
+test_rex_claude_to_omp_relaunch_starts_a_new_omp_session
+test_rex_omp_relaunch_finds_the_session_of_a_worker_with_no_recorded_id
+test_rex_omp_resume_is_off_unless_the_home_and_omp_support_it
+test_rex_relaunch_waits_for_a_restart_rex_may_still_be_running
+test_idle_herdr_task_moves_to_a_rex_tab_in_the_same_copy
+test_move_refuses_a_worker_that_is_not_idle_before_anything_is_stopped
+test_move_proves_a_missing_herdr_endpoint_before_it_trusts_it
+test_move_refuses_every_task_but_a_herdr_ship_or_scout
+test_move_refuses_when_rex_is_not_ready_and_recovers_from_a_failed_tab
+test_relaunch_backend_config_moves_a_herdr_ship_and_leaves_a_tmux_task
+test_moved_omp_worker_keeps_its_conversation
 test_herdr_reclaim_keeps_the_task_whole
 test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause

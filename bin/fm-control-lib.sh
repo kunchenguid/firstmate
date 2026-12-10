@@ -358,6 +358,40 @@ fm_control_claude_session_id_valid() {  # <id>
   [[ ${1-} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
 }
 
+fm_control_omp_session_id_valid() { fm_control_claude_session_id_valid "$@"; }
+
+# The id of the newest omp session that a terminal record names for
+# <worktree>, among sessions created at or after <since-epoch>. omp keeps one
+# record per terminal, <agent-dir>/terminal-sessions/<tty>: line 1 is the
+# working directory, line 2 the session file, whose name starts with its UTC
+# creation time. The floor is the task's last launch, so a session that an
+# earlier task left for the same pool slot is never reopened. Used to resume a
+# worker whose task record holds no omp session id.
+fm_control_omp_breadcrumb_session() {  # <omp-agent-dir> <worktree> <since-epoch>
+  local dir=${1-} wt=${2-} since=${3-} floor file line1 line2 base uuid best='' LC_ALL=C
+  case "$since" in '' | *[!0-9]*) return 1 ;; esac
+  floor=$(date -u -r "$since" +%Y-%m-%dT%H-%M-%S 2>/dev/null || date -u -d "@$since" +%Y-%m-%dT%H-%M-%S 2>/dev/null) || return 1
+  wt=$(cd "$wt" 2>/dev/null && pwd -P) || return 1
+  for file in "$dir"/terminal-sessions/*; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    line2=
+    { IFS= read -r line1 && { IFS= read -r line2 || [ -n "$line2" ]; }; } <"$file" || continue
+    [ "$line1" = "$wt" ] || continue
+    [ -f "$line2" ] && [ ! -L "$line2" ] || continue
+    base=${line2##*/}
+    uuid=${base#*_}
+    uuid=${uuid%.jsonl}
+    [ "$base" = "${base%%_*}_$uuid.jsonl" ] || continue
+    fm_control_omp_session_id_valid "$uuid" || continue
+    # Names sort by creation time: skip one below the floor or below the best.
+    [[ ${base%%_*} < $floor || $base < $best ]] && continue
+    best=$base
+  done
+  [ -n "$best" ] || return 1
+  best=${best#*_}
+  printf '%s' "${best%.jsonl}"
+}
+
 # The sessionId of the first <pid> whose Claude session file names <worktree>
 # as its cwd; fails when none does.
 fm_control_claude_session_id() {  # <claude-root> <worktree> <pid>...

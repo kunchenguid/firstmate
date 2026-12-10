@@ -246,6 +246,14 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       FM_SM_LIVE_LINE="secondmate $id already live (backend=$backend)"
       ;;
     dead|missing)
+      # Rex may still be starting this block's saved program after a server
+      # start (docs/rex-backend.md "Automatic restart"); a respawn now would
+      # close the block Rex is restarting, so the next check decides.
+      if [ "$agent_state" = dead ] && [ "$backend" = rex ] && fm_backend_source rex \
+        && fm_backend_rex_resume_pending "$target"; then
+        FM_SM_LIVE_REASON="the Rex server started less than ${FM_BACKEND_REX_RESUME_GRACE}s ago and may still restart this agent (backend=$backend)"
+        return 0
+      fi
       FM_SM_LIVE_STATUS=relaunchable
       if [ "$agent_state" = dead ] && [ "$backend" = t3code ]; then
         FM_SM_LIVE_RESUME=1

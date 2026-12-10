@@ -23,15 +23,14 @@
 # notification titled with the tab label; a repair of a dropped record does
 # not notify again.
 #
-# Validation progress: while a no-mistakes ship's mark is clear and the
-# no-mistakes run on its branch is in flight, the task also gets a working
-# child record (id=fm/validate, fm_backend_rex_progress) whose progress is the
-# share of pipeline steps done (fm_nm_run_progress in bin/fm-nm-run-lib.sh)
-# and whose msg names the active step, for example
-# "Validating: review 3/9, auto-fix 1/3". The run is read with one bounded
-# `no-mistakes axi status` in the task worktree at most once per
-# FM_REX_PROGRESS_INTERVAL seconds (default 30) per task; the record is
-# removed once the run ends or the task's mark is set.
+# Progress: while a task's mark is clear, it gets a working child record
+# (id=fm/validate, fm_backend_rex_progress). A regular file
+# state/<task>.task-progress wins when its first line matches the grammar in
+# docs/rex-backend.md and the file is newer than FM_REX_TASK_PROGRESS_STALE
+# seconds. Otherwise a no-mistakes ship whose run is in flight uses the share
+# of pipeline steps done. The source is read at most once per
+# FM_REX_PROGRESS_INTERVAL seconds (default 30) per task. The record is
+# removed once the source ends or the task's mark is set.
 #
 # State tint: when config/rex-tint enables it, a task whose mark is blocked
 # (waiting on the captain or on help) or error (failed) also gets a subtle
@@ -39,7 +38,14 @@
 # 111) when the mark leaves that state, at clear, and when the tint is turned
 # off. A running task is never tinted.
 #
-# config/rex-status-marks (local, gitignored) turns the marks and progress on
+# Tab label: while the marks are on, the task's tab reads "fm-<task>: <state>",
+# where <state> is "needs you", "blocked", "failed", or "done" from the mark,
+# else "working" or "idle" from the task's busy record (bin/fm-busy-lib.sh),
+# and the bare "fm-<task>" when neither applies. Turning the marks off puts
+# the bare label back. state/.rex-title-<task> holds "<window-id>\t<label>" of
+# the last label written, so a label is written only on change.
+#
+# config/rex-status-marks (local, gitignored) turns the marks, progress, and tab label on
 # or off; its first non-comment word is `on` or `off` (also when the file is
 # absent). An unrecognized word warns once per value and reads as off.
 # config/rex-tint (local, gitignored) picks the tint; its first non-comment
@@ -89,9 +95,11 @@ FM_REX_MARKS_CACHE_PREFIX=".rex-mark-"
 FM_REX_MARKS_UNKNOWN_PREFIX=".rex-marks-unknown-"
 FM_REX_PROGRESS_CACHE_PREFIX=".rex-progress-"
 FM_REX_PROGRESS_INTERVAL=${FM_REX_PROGRESS_INTERVAL:-30}
+FM_REX_TASK_PROGRESS_STALE=${FM_REX_TASK_PROGRESS_STALE:-900}
 FM_REX_PROGRESS_NM_TIMEOUT=5
 FM_REX_TINT_CONFIG="rex-tint"
 FM_REX_TINT_CACHE_PREFIX=".rex-tint-"
+FM_REX_TITLE_CACHE_PREFIX=".rex-title-"
 FM_REX_TINT_UNKNOWN_PREFIX=".rex-tint-unknown-"
 FM_REX_MARKS_NOTE_MAX=100
 FM_REX_MARKS_AUTH_RE='credential|login|log in|sign[ -]?in|auth|token|password|api key'
@@ -194,6 +202,14 @@ load_backend() {
   BACKEND_LOADED=1
 }
 
+BUSY_LOADED=0
+load_busy_lib() {
+  [ "$BUSY_LOADED" = 1 ] && return 0
+  # shellcheck source=bin/fm-busy-lib.sh
+  . "$SCRIPT_DIR/fm-busy-lib.sh" || return 1
+  BUSY_LOADED=1
+}
+
 # plan_mark <task> <kind>: sets P_STATE, P_KIND, and P_MSG.
 plan_mark() {
   local line verb note held
@@ -234,12 +250,49 @@ plan_mark() {
   P_MSG=${P_MSG:0:$FM_REX_MARKS_NOTE_MAX}
 }
 
+# file_age <file>: seconds since <file> was last written; 1 when unreadable.
+file_age() {
+  local mtime
+  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then mtime=$(/usr/bin/stat -f %m "$1" 2>/dev/null); else mtime=$(stat -c %Y "$1" 2>/dev/null); fi
+  case "$mtime" in '' | *[!0-9]*) return 1 ;; esac
+  printf '%s' $(($(date +%s) - mtime))
+}
+
+# task_progress <file>: sets G_PCT and G_MSG from the first line of a regular,
+# fresh task-progress file. Returns 0 when the line matches the grammar in
+# docs/rex-backend.md.
+task_progress() {
+  local file=$1 line='' done_n total pct age
+  local frac_re='^([0-9]{1,9})/([0-9]{1,9})( .*)?$' pct_re='^([0-9]{1,3})%( .*)?$'
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  age=$(file_age "$file") || return 1
+  [ "$age" -ge 0 ] && [ "$age" -le "$FM_REX_TASK_PROGRESS_STALE" ] || return 1
+  IFS= read -r line <"$file" || [ -n "$line" ] || return 1
+  # 10# keeps a zero-padded count such as 08 decimal.
+  if [[ $line =~ $frac_re ]]; then
+    done_n=$((10#${BASH_REMATCH[1]}))
+    total=$((10#${BASH_REMATCH[2]}))
+    [ "$total" -ge 1 ] || return 1
+    if [ "$done_n" -ge "$total" ]; then pct=100; else pct=$((done_n * 100 / total)); fi
+  elif [[ $line =~ $pct_re ]]; then
+    pct=$((10#${BASH_REMATCH[1]}))
+    [ "$pct" -le 100 ] || return 1
+  else
+    return 1
+  fi
+  G_PCT=$pct
+  G_MSG=$(printf '%s' "$line" | tr '[:cntrl:]' ' ')
+  G_MSG=${G_MSG:0:$FM_REX_MARKS_NOTE_MAX}
+  return 0
+}
+
 # plan_progress <task> <kind> <meta>: sets G_PCT ("clear" for no record, empty
-# for indeterminate) and G_MSG from the no-mistakes run on the task's branch.
+# for indeterminate) and G_MSG. The task file wins over a no-mistakes run.
 plan_progress() {
   local wt branch out run_branch line pct position total step round
   G_PCT=clear
   G_MSG=
+  task_progress "$STATE/$1.task-progress" && return 0
   [ "$2" = ship ] && [ "$(meta_value "$3" mode)" = no-mistakes ] || return 0
   wt=$(meta_value "$3" worktree)
   branch=$(meta_value "$3" branch)
@@ -285,20 +338,20 @@ collect_tasks() { # [<task>]
 cache_path() { printf '%s/%s%s' "$STATE" "$FM_REX_MARKS_CACHE_PREFIX" "$1"; }
 progress_cache_path() { printf '%s/%s%s' "$STATE" "$FM_REX_PROGRESS_CACHE_PREFIX" "$1"; }
 tint_cache_path() { printf '%s/%s%s' "$STATE" "$FM_REX_TINT_CACHE_PREFIX" "$1"; }
+title_cache_path() { printf '%s/%s%s' "$STATE" "$FM_REX_TITLE_CACHE_PREFIX" "$1"; }
 
 # fresh <file>: 0 when <file> was written less than FM_REX_PROGRESS_INTERVAL
 # seconds ago.
 fresh() {
-  local mtime
+  local age
   [ -f "$1" ] || return 1
-  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then mtime=$(/usr/bin/stat -f %m "$1" 2>/dev/null); else mtime=$(stat -c %Y "$1" 2>/dev/null); fi
-  case "$mtime" in '' | *[!0-9]*) return 1 ;; esac
-  [ $(($(date +%s) - mtime)) -lt "$FM_REX_PROGRESS_INTERVAL" ]
+  age=$(file_age "$1") || return 1
+  [ "$age" -lt "$FM_REX_PROGRESS_INTERVAL" ]
 }
 
 # sync_task <channel> <tint-style> <record>: converge one task's mark, then its
-# progress record (a cleared mark also removes it), then its tint; 1 on a
-# failed write.
+# progress record (a cleared mark also removes it), then its tint, then its
+# tab label; 1 on a failed write.
 sync_task() {
   local task kind target tab rc=0
   IFS=$'\t' read -r task kind target tab <<EOF
@@ -308,6 +361,7 @@ EOF
   sync_mark "$1" "$task" "$target" "${tab:-$task}" || rc=1
   sync_progress "$1" "$task" "$kind" "$target" "${tab:-$task}" || rc=1
   sync_tint "$2" "$task" "$target" || rc=1
+  sync_title "$1" "$task" "${tab:-$task}" || rc=1
   return "$rc"
 }
 
@@ -358,8 +412,8 @@ sync_mark() {
 }
 
 # sync_progress <channel> <task> <kind> <target> <title>: converge the
-# validation-progress record. The plan is reused from its cache while fresh,
-# so the run is read at most once per FM_REX_PROGRESS_INTERVAL.
+# progress record. The plan is reused from its cache while fresh, so the
+# source is read at most once per FM_REX_PROGRESS_INTERVAL.
 sync_progress() {
   local mode=$1 task=$2 kind=$3 target=$4 title=$5 cache cached='' c_pct c_msg live live_want
   cache=$(progress_cache_path "$task")
@@ -378,8 +432,8 @@ sync_progress() {
     fi
   fi
   if [ "$G_PCT" = clear ] && [ "$c_pct" = clear ]; then
-    # Keep a fresh cache so an idle ship's run is not re-read every cycle.
-    if [ "$mode" = on ] && [ "$P_STATE" = clear ] && [ "$kind" = ship ]; then
+    # Keep a fresh cache so an idle task is not re-read every cycle.
+    if [ "$mode" = on ] && [ "$P_STATE" = clear ]; then
       fresh "$cache" || printf 'clear\t\n' >"$cache" 2>/dev/null || true
     else
       rm -f "$cache"
@@ -430,6 +484,57 @@ sync_tint() {
   return 0
 }
 
+# title_word <task>: the state the tab label shows after "<tab>: ", from the
+# mark planned in P_STATE and P_KIND, else from the task's own busy record
+# (a local file, so an unmarked task costs no Rex call); empty for none.
+title_word() {
+  case "$P_STATE:$P_KIND" in
+    blocked:question) printf 'needs you' ;;
+    blocked:*) printf 'blocked' ;;
+    error:*) printf 'failed' ;;
+    done:*) printf 'done' ;;
+    *)
+      load_busy_lib || return 0
+      case "$(fm_busy_record_read "$STATE" "$1" 2>/dev/null)" in
+        'busy '*) printf 'working' ;;
+        'idle '*) printf 'idle' ;;
+      esac
+      ;;
+  esac
+}
+
+# sync_title <channel> <task> <tab>: converge the task's tab label to
+# "<tab>: <state>" while the channel is on, and back to "<tab>" when it is off.
+# The cache holds "<window-id>\t<label>" of the last label written; with no
+# cache for the task's current window, the label is the one spawn gave it.
+sync_title() {
+  local mode=$1 task=$2 tab=$3 meta sid wid cache cached='' c_wid current want word
+  meta=$STATE/$task.meta
+  sid=$(meta_value "$meta" rex_session_id)
+  wid=$(meta_value "$meta" rex_window_id)
+  cache=$(title_cache_path "$task")
+  [ -n "$sid" ] && [ -n "$wid" ] || { rm -f "$cache"; return 0; }
+  [ ! -f "$cache" ] || cached=$(head -1 "$cache" 2>/dev/null)
+  c_wid=$(printf '%s' "$cached" | cut -f1)
+  current=$tab
+  [ "$c_wid" != "$wid" ] || current=$(printf '%s' "$cached" | cut -f2-)
+  want=$tab
+  if [ "$mode" = on ]; then
+    word=$(title_word "$task")
+    want=$tab${word:+: $word}
+  fi
+  if [ "$want" != "$current" ]; then
+    load_backend || return 1
+    fm_backend_rex_window_label "$sid" "$wid" "$want" || return 1
+  fi
+  if [ "$want" = "$tab" ]; then
+    rm -f "$cache"
+  elif [ "$want" != "$current" ] || [ "$c_wid" != "$wid" ]; then
+    printf '%s\t%s\n' "$wid" "$want" >"$cache" 2>/dev/null || return 1
+  fi
+  return 0
+}
+
 cmd_plan() {
   local record task kind
   collect_tasks "${1:-}"
@@ -452,7 +557,7 @@ cmd_sync() {
   done
   # A cache whose task no longer records a rex endpoint has nothing to mark.
   if [ -z "${1:-}" ]; then
-    for prefix in "$FM_REX_MARKS_CACHE_PREFIX" "$FM_REX_PROGRESS_CACHE_PREFIX" "$FM_REX_TINT_CACHE_PREFIX"; do
+    for prefix in "$FM_REX_MARKS_CACHE_PREFIX" "$FM_REX_PROGRESS_CACHE_PREFIX" "$FM_REX_TINT_CACHE_PREFIX" "$FM_REX_TITLE_CACHE_PREFIX"; do
       for cache in "$STATE/$prefix"*; do
         [ -f "$cache" ] || continue
         task=${cache##*/"$prefix"}
@@ -481,7 +586,7 @@ EOF
       fm_backend_rex_tint "$target" reset "fm-$task" || rc=1
     fi
   done
-  rm -f "$(cache_path "$1")" "$(progress_cache_path "$1")" "$(tint_cache_path "$1")"
+  rm -f "$(cache_path "$1")" "$(progress_cache_path "$1")" "$(tint_cache_path "$1")" "$(title_cache_path "$1")"
   return "$rc"
 }
 
