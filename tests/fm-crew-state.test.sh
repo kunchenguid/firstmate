@@ -2753,6 +2753,28 @@ test_codex_unreadable_pane_still_reports_unreachable() {
   pass "an unreadable Codex pane still reports unreachable"
 }
 
+# An agy pane that reads unknown (agy-regex) takes the same guarded path: a
+# proven local-only done latches its head, and a dirty tree after done: does not.
+test_agy_local_only_done_latches_head() {
+  reset_fakes
+  local d sha out
+  d=$(codex_local_only_case agy-done agydone agy 'done: ready in branch fm/agydone')
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  out=$(run_crew_state "$d" agydone)
+  assert_contains "$out" "state: done" "a proven agy local-only done must read done"
+  assert_contains "$out" "unknown agy-regex" "the agy pane must still be named unknown"
+  [ "$(grep '^local_done_head=' "$d/state/agydone.meta")" = "local_done_head=$sha" ] \
+    || fail "a proven agy local-only done must latch its head: $(cat "$d/state/agydone.meta")"
+  d=$(codex_local_only_case agy-dirty agydirty agy 'done: ready in branch fm/agydirty')
+  printf 'edit in progress\n' > "$d/wt/new-file.txt"
+  out=$(run_crew_state "$d" agydirty)
+  assert_contains "$out" "state: unknown" "a dirty agy tree after done: must not read done"
+  assert_contains "$out" "work resumed after done" "the dirty agy tree is named"
+  ! grep -q '^local_done_head=' "$d/state/agydirty.meta" \
+    || fail "a dirty agy tree must not latch a head"
+  pass "a proven agy local-only done latches its head; a dirty tree does not"
+}
+
 test_other_unclassified_harnesses_keep_unknown_done() {
   reset_fakes
   local d out harness
@@ -7073,6 +7095,7 @@ test_codex_unfinished_records_no_head
 test_codex_unproven_done_stays_unknown
 test_codex_resumed_after_done_stays_unknown
 test_codex_unreadable_pane_still_reports_unreachable
+test_agy_local_only_done_latches_head
 test_other_unclassified_harnesses_keep_unknown_done
 test_merged_pr_reads_done_under_captured_meta
 test_no_mistakes_prevalidation_done_stays_done
