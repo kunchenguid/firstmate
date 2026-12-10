@@ -64,7 +64,8 @@
 # default root (~/.claude or ~/.codex). The list is opt-in in the same way:
 # absent, nothing here changes. Present, every ship or scout launch of that
 # runner names one declared entry with --account; Firstmate chooses it at
-# intake (bin/fm-<runner>-account-quota.sh measures each entry) and never
+# intake (bin/fm-dispatch-resolve.sh names it on a clear result, and
+# bin/fm-<runner>-account-quota.sh prints each entry's measurement) and never
 # defaults to the first entry, another entry, or the ambient account. The named
 # entry passes the same root, raw-command, and sign-in refusals as a pin and is
 # recorded as account=, which a ship or scout relaunch reuses unless an
