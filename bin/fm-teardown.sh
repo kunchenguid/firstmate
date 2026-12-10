@@ -5,6 +5,13 @@
 # scout tasks before reporting success (a secondmate teardown transitions none,
 # since secondmates are not backlog items), then refresh/prune the project's
 # clone for PR-based ship tasks.
+# When config/teardown-compose is present and Docker is installed, stop running
+# Docker Compose containers before releasing a ship or scout worktree.
+# Discover projects by the exact recorded
+# working_dir label, and verify every container in each discovered project,
+# including stopped containers, against that same path before stopping any.
+# Bound each Docker command to 30 seconds. A conflicting label, Docker command
+# failure, or timeout refuses cleanup with a diagnostic even with --force.
 # An endpoint whose close could not do its job REFUSES before any record naming
 # it is removed: those records are the only thing that names what survived, so
 # reporting such a close as a completed cleanup strands the endpoint instead of
@@ -4038,6 +4045,61 @@ fi
 # A worker can write after the first proof, including while its run is concluded
 # or its processes exit. Inspect the stopped copy before dropping its branch or
 # returning it on either backend path.
+if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+  validate_worktree_teardown_safety || exit 1
+fi
+
+teardown_docker() {  # <operation> <docker arguments...>
+  local operation=$1 rc
+  shift
+  if fm_run_timed 30 docker "$@"; then
+    return 0
+  else
+    rc=$?
+  fi
+  if fm_timed_out "$rc"; then
+    echo "REFUSED: Docker Compose $operation timed out for task $ID." >&2
+  else
+    echo "REFUSED: Docker Compose $operation failed for task $ID (exit $rc)." >&2
+  fi
+  return "$rc"
+}
+
+if [ -f "$CONFIG/teardown-compose" ] && [ "$KIND" != secondmate ] && teardown_owns_worktree \
+    && [ -n "$WT" ] && [ "$WT" != "$PROJ" ] \
+    && [ ! "$WT" -ef "$PROJ" ] && command -v docker >/dev/null 2>&1; then
+  if [ "$BACKEND" = orca ] && [ "$ORCA_PATH_MATCH_VERIFIED" != 1 ]; then
+    require_orca_worktree_path_match_if_present "$ORCA_WORKTREE_ID" "$WT" || exit 1
+    ORCA_PATH_MATCH_VERIFIED=1
+  fi
+  docker_projects=$(
+    set -o pipefail
+    teardown_docker 'project discovery' ps -a --filter "label=com.docker.compose.project.working_dir=$WT" \
+      --format '{{.Label "com.docker.compose.project"}}' | LC_ALL=C sort -u
+  ) || exit 1
+  docker_running=()
+  while IFS= read -r docker_project; do
+    [ -n "$docker_project" ] || continue
+    docker_containers=$(teardown_docker "container listing for $docker_project" ps -a --no-trunc --filter "label=com.docker.compose.project=$docker_project" \
+      --format '{{.ID}} {{.State}}') || exit 1
+    while read -r docker_id docker_state; do
+      [ -n "$docker_id" ] || continue
+      docker_dir=$(teardown_docker "container inspection for $docker_id" inspect --type container \
+        --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$docker_id") || exit 1
+      if [ "$docker_dir" != "$WT" ]; then
+        echo "REFUSED: Compose project $docker_project has a container outside worker worktree $WT ($docker_id)." >&2
+        exit 1
+      fi
+      case "$docker_state" in
+        running|restarting|paused) docker_running+=("$docker_id") ;;
+      esac
+    done <<< "$docker_containers"
+  done <<< "$docker_projects"
+  if [ "${#docker_running[@]}" -gt 0 ]; then
+    teardown_docker 'container stop' stop "${docker_running[@]}" >/dev/null || exit 1
+  fi
+fi
+
 if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   validate_worktree_teardown_safety || exit 1
 fi

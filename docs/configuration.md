@@ -1028,6 +1028,14 @@ The trade-off once opted in: the next task dispatched into that project starts f
 The flag is home-local and not inherited by secondmate homes.
 This never touches a secondmate home's own pool, a slot leased by another task, an Orca or plain-clone worktree, or any pool other than the one the finishing task's own slot came from.
 
+## Compose cleanup on teardown (config/teardown-compose)
+
+Create an empty `config/teardown-compose` file in the home to enable Docker Compose cleanup for its ship and scout tasks.
+Teardown leaves Docker alone by default.
+With the flag set, teardown uses the installed Docker CLI to stop running containers after verifying that each discovered Compose project belongs entirely to the task worktree.
+Discovery, listing, inspection, or stopping that fails or exceeds the 30-second command deadline refuses teardown and retains task state, including with `--force`.
+[`bin/fm-teardown.sh`](../bin/fm-teardown.sh) owns the container ownership proof, command deadlines, and refusal diagnostics.
+
 ## Park on review
 
 The optional local, gitignored `config/park-on-review` presence flag opts this home into stopping the idle agent of a ship lane whose PR or merge request only awaits human review.
