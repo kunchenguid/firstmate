@@ -909,7 +909,8 @@ test_record_task_identity_matches_dirname_basename() {
           pending:[{token:$token}],seen:[],verdict:null,observation:null}]}' > "$file"
       tasks+=("$want")
     done
-    expected=$(printf '%s\0' "${tasks[@]}" | jq -Rs 'split("\u0000")[:-1] | sort')
+    # jq 1.6 drops the trailing NUL of raw slurped input, so drop empty entries, not the last one.
+    expected=$(printf '%s\0' "${tasks[@]}" | jq -Rs 'split("\u0000") | map(select(. != "")) | sort')
     actual=$(with_home "$home" env FM_DATA_OVERRIDE="$data" "$ROOT/bin/fm-contributions.sh" pending | jq '[.[].task] | sort') \
       || fail "records under data root '$data' were refused"
     [ "$actual" = "$expected" ] || fail "data root '$data' named tasks $actual, expected $expected"
@@ -1106,14 +1107,18 @@ test_scheduler_attempts_preserve_owner_observations() {
 }
 
 test_rejected_sole_owner_never_uses_a_read_slot() {
-  local home task cycle at expected
-  home=$(new_home scheduler-rejected-owner)
+  local home task cycle at expected shape
+  for shape in malformed oversized; do
+  home=$(new_home "scheduler-rejected-owner-$shape")
   schedule_forge "$home"
   for task in 9 10 11 12 13; do
     record "$home" "task$task" "$task" open mergeable
     mutate_record "$home" "task$task" '.records[0].checked_at="2026-09-15T09:00:00Z"'
   done
-  printf '{broken\n' > "$home/data/delivery/contributions.json"
+  case "$shape" in
+    malformed) printf '{broken\n' > "$home/data/delivery/contributions.json" ;;
+    oversized) printf '%1048577s' '' > "$home/data/delivery/contributions.json" ;;
+  esac
   cp "$home/data/delivery/contributions.json" "$home/malformed-prior.json"
   for cycle in 0 1 2; do
     at=$(jq -nr --arg now "$NOW" --argjson cycle "$cycle" '(($now | fromdateiso8601) + $cycle * 300) | todateiso8601')
@@ -1130,6 +1135,7 @@ test_rejected_sole_owner_never_uses_a_read_slot() {
   done
   cmp -s "$home/malformed-prior.json" "$home/data/delivery/contributions.json" \
     || fail 'poll overwrote a rejected owner record'
+  done
   pass 'a rejected sole owner is not read and five eligible URLs rotate in three two-read sweeps'
 }
 
