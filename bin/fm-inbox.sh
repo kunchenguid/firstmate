@@ -23,7 +23,7 @@
 #   fm-inbox.sh note [--request-id <id>] [--json] [--] <text>...
 #   fm-inbox.sh note [--request-id <id>] [--json] -   (body from stdin)
 #   fm-inbox.sh announce [--json] <id>
-#   fm-inbox.sh reply [--json] <id> <text>... | reply [--json] <id> -
+#   fm-inbox.sh reply [--json] <id> [--] <text>... | reply [--json] <id> -
 #   fm-inbox.sh receipts [--after <cursor>] [--all-pending] [--all-handled] [--all-replies]
 #   fm-inbox.sh ready
 #   fm-inbox.sh say  [<file.wav>]       (default: audio on stdin)
@@ -62,6 +62,10 @@
 # Each reply is stamped with a durable per-home sequence, so the receipts cursor
 # is a strict total order and two replies recorded in the same second are both
 # readable. One reply per note: a second one is refused.
+# Unlike a note, a reply body that opens with `-` (other than the bare `-`
+# stdin form) is refused, because a caller passing an option `reply` does not
+# have would otherwise publish the flag as the answer; put `--` before a body
+# that really starts with `-`.
 # `ready` is the read-only primary-readiness projection (lock, wake-consumer
 # health, away posture, observation time). It never acquires the session lock
 # and never infers liveness from a lock file, a session, or a pane.
@@ -594,16 +598,22 @@ cmd_reply() {
     shift
   fi
   id=${1:-}
-  [ -n "$id" ] || die "usage: fm-inbox.sh reply [--json] <id> <text>... (or: reply [--json] <id> -)"
+  [ -n "$id" ] || die "usage: fm-inbox.sh reply [--json] <id> [--] <text>... (or: reply [--json] <id> -)"
   shift
   valid_note_id "$id" || die "invalid note id"
   path=$(note_path "$id") || die "no such note: $id"
-  if [ "$#" -eq 0 ]; then
+  if [ "${1:-}" = "--" ]; then
+    shift
+    [ "$#" -gt 0 ] || die "usage: fm-inbox.sh reply [--json] <id> -- <text>..."
+    body="$*"
+  elif [ "$#" -eq 0 ]; then
     die "usage: fm-inbox.sh reply [--json] <id> <text>... (or: reply [--json] <id> -)"
   elif [ "$1" = "-" ]; then
     [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--json] <id> -"
     body=$(cat; printf .)
     body=${body%.}
+  elif [ "${1#-}" != "$1" ]; then
+    die "reply has no option '$1': pass the body as <text>... or as '-' to read stdin (use '--' before a body that starts with '-')"
   else
     body="$*"
   fi
