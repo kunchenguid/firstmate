@@ -16,9 +16,12 @@
 #
 #   v1 gen=<token> seq=<uint> state=<busy|idle|unknown> source=<token> event=<token> ts=<epoch>
 #
-# Turn-start sidecar: state/<id>.busy-turn-start - touched when a busy event
-# opens the latest work turn and left unchanged by its settling idle event; a
-# report must postdate this marker before it can reconcile an old working log.
+# Turn-start sidecar: state/<id>.busy-turn-start - touched at arm and by every
+# busy event that opens a turn, whatever the old state. The per-step busy
+# events (polytoken-hook pre-model-turn, abacusai-hook post-tool-use,
+# hermes-hook busy) touch it only when the record was not already busy. Idle
+# events leave it unchanged; a report must postdate this marker before it can
+# reconcile an old working log.
 # Gen sidecar: state/<id>.busy-gen - one token minted when the task's busy
 # wiring is armed (fm-spawn, or a documented recovery re-arm). Every event
 # must present the current gen; an event or record carrying any other gen is

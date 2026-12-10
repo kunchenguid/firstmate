@@ -3703,7 +3703,7 @@ test_idle_scout_reconciles_attested_report() {
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
   touch -t 202001010003 "$turn_start"
   touch -t 202001010004 "$report"
-  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event pre-model-turn
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source polytoken-hook --event pre-model-turn
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" idle --gen "$gen" --source claude-hook --event stop
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
   assert_contains "$out" 'state: done · source: scout-report' 'a mid-turn busy event after the report write does not reopen the turn'
@@ -3711,6 +3711,13 @@ test_idle_scout_reconciles_attested_report() {
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" idle --gen "$gen" --source fm-interrupt --event interrupt
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
   assert_contains "$out" 'state: working · source: status-log' 'an interrupted follow-up turn invalidates the older report'
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  touch -t 202001010005 "$turn_start"
+  touch -t 202001010006 "$report"
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" idle --gen "$gen" --source claude-hook --event stop
+  out=$(FM_HOME="$d" run_crew_state "$d" "$id")
+  assert_contains "$out" 'state: working · source: status-log' 'a follow-up prompt after an interrupt that left the record busy invalidates the older report'
   pass 'only an idle scout with a reviewed report supersedes old working status'
 }
 

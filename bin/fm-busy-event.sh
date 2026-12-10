@@ -357,7 +357,15 @@ if [ -n "$IF_SEQ" ] && [ "$OLD_SEQ" != "$IF_SEQ" ]; then
   umask "$old_umask"
   exit 3
 fi
-if [ "$NEW_STATE" = busy ] && [ "$OLD_STATE" != busy ]; then
+OPENS_TURN=0
+if [ "$NEW_STATE" = busy ]; then
+  case "$SOURCE:$EVENT" in
+    polytoken-hook:pre-model-turn|abacusai-hook:post-tool-use|hermes-hook:busy)
+      [ "$OLD_STATE" = busy ] || OPENS_TURN=1 ;;
+    *) OPENS_TURN=1 ;;
+  esac
+fi
+if [ "$OPENS_TURN" = 1 ]; then
   touch "$TURN_START" || {
     lock_release
     umask "$old_umask"
