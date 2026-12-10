@@ -22,11 +22,11 @@ Apart from that single supported abort, do not hand-edit, commit, restart, or st
 Once ownership is settled, validate exactly once against that final head so no obsolete or intermediate head is ever treated as authoritative.
 
 An ask-user finding returns as `needs-decision`; firstmate loads `ask-user-authority` and either decides or escalates per that skill.
-Send the same worker one exact decision naming the decision key, step, action, the findings it covers, instructions where needed, and exact response command, passing `--resolve-key` so the worker's open decision record closes at answer time.
-Put the whole decision in that steer rather than in a file the steer points at, because a later send never rewrites a delivered steer while a file can be edited after the worker has read it, and revise a decision only by sending a new steer.
+Send the same worker one exact decision naming the decision key, step, action, the findings it covers, instructions where needed, and exact response command, using `--resolve-key` when the answer closes an open decision.
+Put the whole decision directly in the steer so its contents stay fixed after delivery, and send every revision as a new steer, using an ordinary steer without `--resolve-key` once the decision key is closed.
 Identify each finding by the ID and description in the gate snapshot the worker escalated, and tell the worker to stop and report if the live gate no longer shows that finding under that ID, because a later round can reuse an ID for an unrelated finding.
 State a fact about the run or its code in a decision only after checking it yourself, and mark anything you did not check as unverified so the worker verifies it rather than acting on your authority.
-Require the matching `resolved` event, forbid `--yes`, and require the worker to process every synchronous return until completion or a genuinely new escalation.
+Require the matching `resolved` event for the answer that closes the open decision, forbid `--yes`, and require the worker to process every synchronous return until completion or a genuinely new escalation.
 Resume fleet supervision immediately after the decision lands.
 
 Judge validation by the resolved state line from [`bin/fm-crew-state.sh`](../../../bin/fm-crew-state.sh), whose header owns outcome mappings and CI-monitor/daemon exceptions, never by shell liveness, the last status event, or a raw run record.
