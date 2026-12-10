@@ -90,6 +90,15 @@
 #                different, self-proving thing: real claude 2.x draws exactly
 #                that (`─` rule, `❯`+NBSP, `─` rule), so the glyph inside the
 #                pair carries the shape and no identity is needed.
+#                A live pi whose identity STATUS is stale is the one admitted
+#                exception to the idle/done requirement (issue #5000): when the
+#                last non-blank row above the pair's solid opening rule is the
+#                fixed terminal provider-error banner pi draws once a turn has
+#                ended (FM_COMPOSER_PI_TERMINAL_ERROR_RE_DEFAULT in the Pi adapter), the
+#                banner plus the solid rule plus the empty interior is the
+#                settled-turn proof the status failed to deliver. The identity
+#                must still name a live pi; probe-absent and foreign identities
+#                stay `unknown`.
 #
 # THE COMPOSER FOOTER ZONE (task firstmate-doorbell-vals-pending-p1): a
 # harness draws its own furniture BELOW the composer - a user statusLine, a
@@ -180,6 +189,13 @@
 #
 # Re-sourcing is a cheap idempotent redefinition, so this file needs no
 # include guard (matching bin/fm-tmux-lib.sh).
+
+# The named, version-pinned Pi rendered-screen adapter (VISION.md) owns the
+# Pi banner recognition used by the separated-shape classifier below. Every
+# consumer that ships or links this library must ship the adapter beside it.
+# shellcheck source=bin/fm-composer-pi-adapter.sh
+FM_COMPOSER_LIB_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd) || return 1
+. "$FM_COMPOSER_LIB_DIR/fm-composer-pi-adapter.sh" || return 1
 
 # fm_composer_strip_ansi: drop every CSI escape sequence, leaving plain text.
 # Used for STRUCTURAL row/shape detection, where ghost text must be KEPT so the
@@ -2632,6 +2648,14 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
 # is drawn above the separator pair, so the composer region looks free while the
 # keys would answer the prompt instead of composing (issue #2797). Structure
 # cannot disprove that, so a blocked pi defers rather than claiming empty.
+# The one status the structure CAN disprove is a stale one: a live pi whose
+# last non-blank row above the pair is its terminal provider-error banner
+# (fm_composer_pi_adapter_terminal_banner_above, version-pinned) has ended its turn on that banner
+# whatever its integration last reported, so that shape reads empty on every
+# registered status (issue #5000). Only a pi identity reaches that exception:
+# the pin and the banner shape are Pi's, so a polytoken keeps the strict rule.
+# A blocked pi's menu, a running pi's
+# retitled rule, and a fresh prompt all displace the banner from that row.
 _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   local screen=$1 styled=$2 has_identity=$3 identity=$4 agent agent_status state
   if [ "$has_identity" != 1 ]; then
@@ -2667,6 +2691,12 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   fi
   case "$agent_status" in
     idle|done) printf 'empty' ;;
-    *) printf 'unknown' ;;
+    *)
+      if [ "$agent" = pi ] && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
+        printf 'empty'
+      else
+        printf 'unknown'
+      fi
+      ;;
   esac
 }

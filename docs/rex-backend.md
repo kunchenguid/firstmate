@@ -81,6 +81,7 @@ The vt grid joins rows with CRLF, so an empty bottom row leaves the content endi
 A full-screen program's grid is the screen alone, so the derivation holds on both screens; a resize landing between the size read and the grid read can skew it by the size difference.
 The composer classifier reads that styled viewport with styling, row count, process identity, and the cursor row available, the same evidence tmux gives it: the shape holding the cursor is the composer, so furniture a harness draws below its composer cannot decide the verdict.
 Where that cursor-anchored read is `unknown`, as for a harness that parks its cursor outside its composer, the cursorless read that takes the bottom-most shape decides instead.
+The version-pinned Pi Codex usage-limit banner exception applies only when `rex whoami` reports a `unix://` server on this machine; for any other server the local `pi --version` cannot vouch for the remote Pi, so that banner keeps the stale-status verdict `unknown`.
 
 The `process` block method reports the foreground process with its cwd, its ancestors, and the last exit.
 Spawn's worktree discovery reads the foreground cwd, which follows the nested subshell `treehouse get` opens.
