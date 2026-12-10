@@ -689,7 +689,26 @@ test_procinfo_helper_fails_closed() {
 # ^I / ^J) keeps them through the fold, which is why this touches only
 # the space and non-printable bytes.
 normalize_control_bytes() {  # <text>
+  # Decode the spellings a ps build may use for a byte it will not print
+  # raw (^I and M-C/M-) caret/meta notation, or \011 octal) back to the
+  # byte itself, then fold as above, so a build that prints UTF-8 raw
+  # and one that prints it as M- notation compare equal.
   printf '%s' "$1" \
+    | python3 -c 'import re,sys
+def vis(m):
+    t = m.group(0)
+    hi = 128 if t.startswith(b"M-") else 0
+    if hi:
+        t = t[2:]
+    if t[0:1] == b"^":
+        v = t[1] ^ 64
+    elif t[0:1] == b"\\":
+        v = int(t[1:], 8)
+    else:
+        v = t[0]
+    return bytes([v | hi])
+pat = rb"(?:M-)?\^[@-_?]|\\[0-7]{3}|M-[\x20-\x7e]"
+sys.stdout.buffer.write(re.sub(pat, vis, sys.stdin.buffer.read()))' \
     | LC_ALL=C tr -c '\040-\176\200-\377' '?' \
     | LC_ALL=C tr ' ' '?'
 }
