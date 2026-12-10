@@ -336,6 +336,25 @@ A retirement that cannot be read or written is reported and never fails the drai
 The rows that remain usable are still presented with their acknowledgement command, and the unusable ones stay queued for a later drain to retire.
 Failing the whole drain would strand the usable rows too.
 
+### Stale rows reconciled at presentation
+
+A stale row's payload is composed once, when its record was the oldest pending one, and re-presented from the queue unchanged until acknowledged, so a lane that acknowledges that record in the meantime leaves an alarm naming a file that no longer exists.
+A drain therefore reconciles each presented `stale` row against the steering-inbox record it names and appends one bracketed `resolved:` annotation when that record is no longer pending:
+
+| Inbox state at presentation | Annotation appended to the row |
+| --- | --- |
+| The record is under the inbox's `handled/` | `[resolved: <record> was acknowledged before this row was read]` |
+| The inbox directory is gone | `[resolved: <record> and its inbox are gone - the lane was cleaned up]` |
+| The record is absent while its inbox remains | `[resolved: <record> is no longer pending in its inbox]` |
+
+A still-present record, and a row naming no inbox record, are presented unchanged.
+The annotation never drops or rewrites the row, because dropping would mutate the durable queue from a read path and shorten the row set the caller must acknowledge.
+The acknowledgement boundary is derived from the stored rows before reconciliation, so an annotation can never change what `--ack-through` covers.
+
+The record is recovered from this home's own state directory plus a task id and numeric sequence, tried at every state-directory mention in the payload, rather than by matching a whole absolute path.
+A payload may name its inbox directory before the record, as the busy, ring, and retry bookkeeping reasons do, and a whole-path match would start after the first space in a home path, name a file that does not exist, and annotate a still-pending instruction as resolved - the one direction this annotation must never take.
+`bin/fm-wake-drain.sh`'s `fm_wake_reconcile_stale_rows` owns the exact recovery rule and annotation text.
+
 ### Acknowledgement cutoffs
 
 | Acknowledgement | What it deletes |
@@ -387,6 +406,13 @@ The same suite pins the counted-equals-presentable invariant against `bin/fm-gua
 - A branch-held row raises the held advisory rather than the ordinary queued-wake warning for main.
 - That row is presented with its acknowledgement command - with the ordinary warning restored - as soon as the grant clears.
 - Structurally unusable rows are retired by main alone while every remaining row stays presentable and acknowledgeable.
+
+The same suite pins presentation-time reconciliation:
+
+- An acknowledged record's frozen row is annotated as resolved and still consumed by the acknowledgement boundary it printed.
+- A cleaned-up lane's row is annotated and left durable.
+- A home path containing spaces reconciles in both directions: a pending record is never annotated as resolved, and an acknowledged one still is.
+- The stale reasons that name their inbox directory before the record are reconciled too.
 
 Branch acknowledgement retiring the check-row receipts of exactly its granted sequences is pinned by `tests/fm-wake-queue.test.sh` for the secondmate stall receipt and by `tests/fm-inactive-reconcile.test.sh` for the inactive-outcome receipt.
 
