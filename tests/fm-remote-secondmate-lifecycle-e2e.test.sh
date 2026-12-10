@@ -16,6 +16,10 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 TMP_ROOT=$(fm_test_tmproot fm-remote-secondmate-e2e)
 mkdir -p "$TMP_ROOT"
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
+# The remote Herdr session identity is read from the account's home, so a
+# fixture account keeps the runner's own Firstmate install out of scope.
+export HOME="$TMP_ROOT/account-home"
+mkdir -p "$HOME"
 PARENT="$TMP_ROOT/parent"
 REMOTE_ROOT="$TMP_ROOT/remote-root"
 REMOTE_HOME="$TMP_ROOT/remote-home"
@@ -924,11 +928,10 @@ out=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate)
 assert_contains "$out" 'remote=remote-mac backend=herdr' "remote spawn did not report separate host and backend dimensions"
 assert_grep 'remote_host=remote-mac' "$PARENT/state/ios.meta" "parent metadata omitted the remote host"
 assert_grep 'remote_backend=herdr' "$PARENT/state/ios.meta" "parent metadata omitted the remote-local backend"
-remote_session=$(sed -n 's/^remote_herdr_session=//p' "$PARENT/state/ios.meta" | tail -1)
-[ -n "$remote_session" ] || fail "parent metadata omitted the pinned remote Herdr session"
-assert_grep "remote_target=$remote_session:" "$PARENT/state/ios.meta" "parent metadata did not record the selected Herdr endpoint"
-assert_grep "herdr_session=$remote_session" "$REMOTE_HOME/state/parent-route/ios.meta" "remote metadata did not record the selected Herdr session"
-assert_grep "--session $remote_session" "$HERDR_LOG" "remote launch did not target the selected Herdr session"
+assert_grep 'remote_herdr_session=fm-remote' "$PARENT/state/ios.meta" "parent metadata omitted the pinned remote Herdr session"
+assert_grep 'remote_target=fm-remote:' "$PARENT/state/ios.meta" "parent metadata did not record an fm-remote endpoint"
+assert_grep 'herdr_session=fm-remote' "$REMOTE_HOME/state/parent-route/ios.meta" "remote metadata did not record the pinned Herdr session"
+assert_grep '--session fm-remote' "$HERDR_LOG" "remote launch did not target the fm-remote session"
 assert_no_grep '--session default' "$HERDR_LOG" "remote launch targeted the interactive default session"
 assert_grep 'window=remote:ios' "$PARENT/state/ios.meta" "parent metadata pretended the endpoint was local"
 assert_present "$PARENT/state/procevent/remote-reply-ios.source" "remote spawn did not arm its reply source"
@@ -1421,9 +1424,14 @@ FM_FAKE_SSH_MODE=unreachable FM_STATE_OVERRIDE="$WATCH_STATE_UNREACHABLE" \
   remote_env exec "$ROOT/bin/fm-watch.sh" \
   > "$TMP_ROOT/watch-unreachable.out" 2> "$TMP_ROOT/watch-unreachable.err" &
 watch_pid=$!
-# Four probe cadences exceed the three-tick bound, so a silent watcher here
-# proves host loss never reaches the inspection wake.
-sleep 4
+# More probes than the three-tick bound, so a silent watcher here proves host
+# loss never reaches the inspection wake.
+i=0
+while [ "$i" -lt 300 ] && [ "$(( $(cat "$SSH_COUNT" 2>/dev/null || printf '0') - ssh_before ))" -lt 4 ] \
+  && kill -0 "$watch_pid" 2>/dev/null; do
+  sleep 0.1
+  i=$((i + 1))
+done
 kill -0 "$watch_pid" 2>/dev/null \
   || fail "the watcher exited against an unreachable remote secondmate: $(cat "$TMP_ROOT/watch-unreachable.out" "$TMP_ROOT/watch-unreachable.err")"
 kill "$watch_pid" 2>/dev/null || true
@@ -1431,7 +1439,8 @@ wait "$watch_pid" 2>/dev/null || true
 watch_pid=''
 sleep 1
 ssh_after=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
-[ "$ssh_after" -gt "$ssh_before" ] || fail "the unreachable remote endpoint was never probed"
+[ "$((ssh_after - ssh_before))" -ge 4 ] \
+  || fail "the unreachable remote endpoint was not probed past the uncertain bound ($ssh_before -> $ssh_after)"
 # A watcher that survives this stop keeps probing into the fixture root until
 # the EXIT trap races its removal, so prove nothing polls past a few cycles.
 touch "$TMP_ROOT/watch-unreachable.stopped"

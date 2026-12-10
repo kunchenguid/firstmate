@@ -4175,7 +4175,6 @@ SH
   pass "watch liveness: an unreachable remote secondmate is probed, preserved, and never failed over"
 }
 
-test_branch_grant_requires_lock_acquisition
 test_secondmate_liveness_tick_alerts_persistent_remote_probe_failure_once() {
   local rc=1 expected=unreadable dir state pid out
   dir=$(make_secondmate_liveness_case "liveness-remote-$expected")
@@ -4233,6 +4232,7 @@ SH
   pass "watch liveness: a persistent unreadable remote probe alerts once and never fails over"
 }
 
+test_branch_grant_requires_lock_acquisition
 test_self_held_lock_reclaims_instead_of_deadlocking
 test_lock_wait_returns_when_its_directory_is_removed
 test_subshell_lock_ownership_without_bashpid
