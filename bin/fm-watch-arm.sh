@@ -159,6 +159,7 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 [ -f "$CONFIG/watch.env" ] && . "$CONFIG/watch.env"
 # shellcheck source=/dev/null
 [ -f "$CONFIG/x-mode.env" ] && . "$CONFIG/x-mode.env"
+fm_lock_normalize_stale_after
 
 WATCH="$SCRIPT_DIR/fm-watch.sh"
 ARM_SCRIPT="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
@@ -359,14 +360,17 @@ cycle_mark_predecessor_successor() {
 }
 
 clear_stale_recorded_watcher_lock() {
-  local lock_home lock_path lock_identity
+  local pid=$1 owner='' lock_home lock_path lock_identity
+  if [ -L "$WATCH_LOCK" ]; then
+    owner=$(fm_lock_link_owner "$WATCH_LOCK" 2>/dev/null) || return 0
+  fi
   lock_home=$(cat "$WATCH_LOCK/fm-home" 2>/dev/null || true)
   lock_path=$(cat "$WATCH_LOCK/watcher-path" 2>/dev/null || true)
   lock_identity=$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)
   [ "$lock_home" = "$FM_HOME" ] || return 0
   [ "$lock_path" = "$WATCH" ] || return 0
   [ -n "$lock_identity" ] || return 0
-  fm_recovery_transition "$STATE/.watcher-down" clear-stale-lock "$WATCH_LOCK" downtime
+  fm_recovery_transition "$STATE/.watcher-down" clear-stale-lock "$WATCH_LOCK" "$pid" "" "$owner"
 }
 
 # A watcher is "healthy" iff the lock names a live process that is genuinely THIS
@@ -634,7 +638,7 @@ stop_home_watcher() {
       i=$((i + 1))
     done
     STOPPED_PID=$lock_pid
-  elif ! clear_stale_recorded_watcher_lock; then
+  elif ! clear_stale_recorded_watcher_lock "$lock_pid"; then
     echo "watcher: FAILED - stale watcher recovery state could not be persisted" >&2
     return 1
   fi
@@ -663,11 +667,12 @@ fi
 # 1 when it was not stopped (its handover state was unreadable, or it outlived
 # the stop), which leaves it to the plain attach below.
 take_over_cycle() {  # <watcher-pid> <identity>
-  local pid=$1 i owner_signal
+  local pid=$1 i owner_signal='' term_sent=0 stop_started_at
   cycle_begin "$pid" attached "$2"
   fm_recovery_marker_handover_snapshot "$STATE/.watcher-down" || return 1
-  if attached_holder_live "$pid"; then
-    kill -TERM "$pid" 2>/dev/null || true
+  stop_started_at=$(date +%s)
+  if attached_holder_live "$pid" && kill -TERM "$pid" 2>/dev/null; then
+    term_sent=1
   fi
   i=0
   while [ "$i" -lt 50 ] && fm_pid_alive "$pid"; do
@@ -682,13 +687,20 @@ take_over_cycle() {  # <watcher-pid> <identity>
     printf '%s\n' "$DELIVERED_REASON"
     return 3
   fi
-  # Only the owner can wait on this watcher and distinguish our TERM from a
-  # self-exit that raced the stop. Give its post-wait ledger append a short bound.
+  # Give the owner a short bound to record this stop. PID pairs can recur in
+  # the persisted ledger, so also bind the row to this lock and stop window.
   i=0
-  owner_signal=
-  while [ "$i" -lt 50 ]; do
-    owner_signal=$(awk -F '\t' -v arm="$take_over_arm_pid" -v watcher="$pid" '
-      $1 == "arm_pid=" arm && $2 == "watcher_pid=" watcher { signal = $7 }
+  while [ "$term_sent" -eq 1 ] && [ "$i" -lt 50 ]; do
+    owner_signal=$(FM_TAKE_OVER_LOCK_BEFORE="$cycle_lock_before" awk -F '\t' \
+      -v arm="$take_over_arm_pid" -v watcher="$pid" -v since="$stop_started_at" '
+      $1 == "arm_pid=" arm && $2 == "watcher_pid=" watcher &&
+        $5 ~ /^ended_at=[0-9]+$/ && substr($5, 10) + 0 >= since &&
+        $10 == "lock_before=" ENVIRON["FM_TAKE_OVER_LOCK_BEFORE"] &&
+        $6 ~ /^exit_code=[0-9]+$/ &&
+        ($8 ~ /^reason=(signal-exit|nonzero-exit|confirmation-timeout)$/ ||
+         $8 ~ /^reason=(actionable-(signal|stale|check|heartbeat)|unexpected-clean-exit|clean-exit-delivered-wake|none)$/) {
+        signal = $7
+      }
       END { sub(/^signal=/, "", signal); print signal }
     ' "$CYCLE_LOG" 2>/dev/null || true)
     [ -z "$owner_signal" ] || break
@@ -697,7 +709,7 @@ take_over_cycle() {  # <watcher-pid> <identity>
   done
   if [ "$owner_signal" = TERM ]; then
     fm_recovery_marker_handover_restore "$STATE/.watcher-down" \
-      "$FM_RECOVERY_HANDOVER_TOKEN" "$FM_RECOVERY_HANDOVER_SEQ" || true
+      "$FM_RECOVERY_HANDOVER_TOKEN" "$FM_RECOVERY_HANDOVER_SEQ" "$WATCH_LOCK" "$pid" || true
     cycle_log_append unknown unknown taken-over none
   else
     cycle_log_append unknown unknown taken-over-unconfirmed-stop none
@@ -736,6 +748,7 @@ fi
 # wake exit propagates out so the harness re-notifies firstmate.
 child=
 child_out=
+child_confirmed=0
 cleanup_child() {
   if [ -n "$child" ] && fm_pid_alive "$child"; then
     kill -TERM "$child" 2>/dev/null || true
@@ -754,6 +767,7 @@ cleanup_child() {
 # exit on its own. No deadline overrides it; startup identity-publication
 # failure exits through the child's cleanup rather than stranding this wait.
 term_child_at_safe_point() {
+  CHILD_TERM_SENT=0
   # The cheap gate reads only files the child itself writes after its trap
   # installs: the claimed pid plus all three identity records. The full
   # fm_watcher_lock_matches_pid proof (a ps-backed identity compare) is not
@@ -768,7 +782,9 @@ term_child_at_safe_point() {
       && [ -s "$WATCH_LOCK/fm-home" ] \
       && [ -s "$WATCH_LOCK/watcher-path" ] \
       && [ -s "$WATCH_LOCK/pid-identity" ]; then
-      kill -TERM "$child" 2>/dev/null || true
+      if kill -TERM "$child" 2>/dev/null; then
+        CHILD_TERM_SENT=1
+      fi
       break
     fi
     sleep 0.1
@@ -776,14 +792,38 @@ term_child_at_safe_point() {
   wait "$child" 2>/dev/null
 }
 
+WATCHER_CLEANUP_LOCK_BOUND=$(fm_watcher_cleanup_lock_bound)
+
 # shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
 handle_arm_signal() {
-  local signal=$1 rc=$2
+  local signal=$1 rc=$2 child_rc='' stopped=''
+  local shutdown_deadline=--no-wait snapshot_deadline=--no-wait
   trap - HUP TERM INT
   if [ -n "$child" ] && fm_pid_alive "$child"; then
+    stopped=$child
+    if [ "$child_confirmed" -eq 1 ]; then
+      shutdown_deadline=$((SECONDS + 9))
+      snapshot_deadline=$((shutdown_deadline - WATCHER_CLEANUP_LOCK_BOUND - FM_LOCK_STALE_AFTER - 2))
+    fi
+    # Read before the stop so the reap below can tell an untouched marker from
+    # one the stop published; a snapshot not taken in time simply reaps nothing.
+    fm_recovery_marker_handover_snapshot "$STATE/.watcher-down" "$snapshot_deadline" || stopped=
     term_child_at_safe_point
+    child_rc=$?
   fi
   cycle_log_append "$rc" "$signal" arm-interrupted none
+  # A stop whose cleanup could not publish downtime retains its singleton, and
+  # the next arm would recover that lock into a downtime episode over what main
+  # had acknowledged. Reap it, after the ledger row has recorded it, only for a
+  # child with a forwarded TERM and observed TERM exit, with the queue
+  # unchanged and the acknowledged token intact; a stop that did publish
+  # downtime, and any other end, leaves the ordinary recovery wake.
+  if [ -n "$stopped" ] && [ "$CHILD_TERM_SENT" -eq 1 ] \
+    && [ "$child_rc" -eq 143 ] && ! fm_pid_alive "$stopped"; then
+    fm_recovery_marker_handover_reap "$STATE/.watcher-down" \
+      "$FM_RECOVERY_HANDOVER_TOKEN" "$FM_RECOVERY_HANDOVER_SEQ" \
+      "$WATCH_LOCK" "$stopped" "$shutdown_deadline" || true
+  fi
   cleanup_child
   exit "$rc"
 }
@@ -889,6 +929,7 @@ while :; do
       fi
       cycle_mark_predecessor_successor "started:$child"
       [ "$TAKEN_OVER" -eq 0 ] || cycle_mark_predecessor_successor "started:$child" "$ARM_PID"
+      child_confirmed=1
       if [ -n "$handling_generation" ]; then
         echo "watcher: started pid=$child (beacon fresh) recovery-generation=$handling_generation"
       else

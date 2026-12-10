@@ -268,10 +268,12 @@ test_term_stops_a_watcher_whose_cleanup_marker_lock_is_held() {
   [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$HELD_MARKER_LOCK_PID" ] \
     || fail "a watcher whose marker publish timed out lost its stale singleton evidence"
   FM_STATE_OVERRIDE="$state" bash -c '
-    . "$1" && fm_recovery_transition "$2" clear-stale-lock "$3" downtime
-  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" "$state/.watch.lock" \
+    . "$1" || exit 1
+    owner=$(fm_lock_link_owner "$3") || exit 1
+    fm_recovery_transition "$2" clear-stale-lock "$3" "$4" "" "$owner"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" "$state/.watch.lock" "$HELD_MARKER_LOCK_PID" \
     || fail "the retained singleton did not clear once the marker lock freed"
-  [ ! -e "$state/.watch.lock" ] \
+  [ ! -e "$state/.watch.lock" ] && [ ! -L "$state/.watch.lock" ] \
     || fail "the stale singleton survived its clear-stale-lock"
   ack_stopped_cycle "$state" \
     || fail "could not acknowledge the stop after the marker lock freed"

@@ -9,7 +9,14 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-${STATE:-$FM_HOME/state}}"
 FM_WAKE_QUEUE="${FM_WAKE_QUEUE:-$STATE/.wake-queue}"
 FM_WAKE_QUEUE_LOCK="${FM_WAKE_QUEUE_LOCK:-$STATE/.wake-queue.lock}"
-FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
+fm_lock_normalize_stale_after() {
+  case "${FM_LOCK_STALE_AFTER:-}" in
+    ''|*[!0-9]*) FM_LOCK_STALE_AFTER=2 ;;
+    *) FM_LOCK_STALE_AFTER=$((10#$FM_LOCK_STALE_AFTER)) ;;
+  esac
+  [ "$FM_LOCK_STALE_AFTER" -ge 2 ] || FM_LOCK_STALE_AFTER=2
+}
+fm_lock_normalize_stale_after
 # shellcheck source=bin/fm-path-lib.sh
 . "$FM_WAKE_LIB_DIR/fm-path-lib.sh"
 # Resolved once at source time: fm_pid_identity and fm_path_mtime run inside 0.2s
@@ -90,6 +97,16 @@ fm_pid_alive() {
     ''|*[!0-9]*) return 1 ;;
   esac
   kill -0 "$pid" 2>/dev/null
+}
+
+fm_watcher_cleanup_lock_bound() {
+  local bound=${FM_WATCHER_CLEANUP_LOCK_BOUND:-2}
+  case "$bound" in
+    ''|*[!0-9]*) bound=2 ;;
+    *) bound=$((10#$bound)) ;;
+  esac
+  [ "$bound" -gt 0 ] || bound=2
+  printf '%s\n' "$bound"
 }
 
 # Store field 22 of a Linux-compatible /proc stat file (the process start in
@@ -838,7 +855,7 @@ fm_lock_remove_path() {
   local lockdir=$1 ownerdir
   if [ "${2:-}" = stale ] && [ -d "$lockdir" ] && [ ! -L "$lockdir" ]; then
     fm_lock_reap_dead_directory "$lockdir"
-    return
+    return "$?"
   fi
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
@@ -851,12 +868,10 @@ fm_lock_remove_path() {
 }
 
 fm_lock_mid_acquire_is_fresh() {
-  local lockdir=$1 pid=$2 mid_acquire_stale
+  local lockdir=$1 pid=$2
   case "$pid" in
     ''|*[!0-9]*)
-      mid_acquire_stale=$FM_LOCK_STALE_AFTER
-      [ "$mid_acquire_stale" -lt 2 ] && mid_acquire_stale=2
-      [ "$(fm_path_age "$lockdir")" -lt "$mid_acquire_stale" ]
+      [ "$(fm_path_age "$lockdir")" -lt "$FM_LOCK_STALE_AFTER" ]
       return
       ;;
   esac
@@ -1005,30 +1020,30 @@ _fm_recovery_marker_write_locked() {
 # hands to main is that episode's delivery.
 _fm_recovery_marker_publish() {
   local marker=$1 kind=${2:-downtime} bound=${3:-} source=${4:-watcher}
-  local lock saved_token generation='' status=pending previous_append_token='' guard=${5:-}
+  local lock="${marker}.lock" guard=${5:-} status=0
   if [ "$#" -ge 5 ]; then shift 5; else set --; fi
-  case "$kind" in handling|downtime) ;; *) return 1 ;; esac
-  case "$source" in watcher|append|handback) ;; *) return 1 ;; esac
   if [ "$source" = append ]; then
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
     FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
   fi
-  lock="${marker}.lock"
-  if [ -n "$bound" ]; then
-    fm_lock_acquire_wait_max "$lock" "$bound" || return 1
-  else
-    fm_lock_acquire_wait "$lock" || return 1
-  fi
-  if [ -d "$marker" ] && [ ! -L "$marker" ]; then
-    fm_lock_release "$lock"
-    return 1
-  fi
+  fm_recovery_lock_wait "$lock" "$bound" || return 1
   # A guarded append owns the queue lock already. Check after the last lock
   # wait and before publishing recovery evidence, including an absent marker.
   if [ -n "$guard" ] && ! "$guard" "$@"; then
-    fm_lock_release "$lock"
-    return 3
+    status=3
+  else
+    _fm_recovery_marker_publish_locked "$marker" "$kind" "$source" || status=$?
   fi
+  fm_lock_release "$lock"
+  return "$status"
+}
+
+_fm_recovery_marker_publish_locked() {
+  local marker=$1 kind=$2 source=$3
+  local saved_token generation='' status=pending previous_append_token=''
+  case "$kind" in handling|downtime) ;; *) return 1 ;; esac
+  case "$source" in watcher|append|handback) ;; *) return 1 ;; esac
+  [ ! -d "$marker" ] || [ -L "$marker" ] || return 1
   if [ "$kind" = downtime ]; then
     # Read inline rather than in a command substitution: this runs inside the
     # marker-lock critical section, so it must not add a subshell fork there.
@@ -1058,16 +1073,29 @@ _fm_recovery_marker_publish() {
     FM_RECOVERY_MARKER_TOKEN=$saved_token
     [ "$source" != handback ] || status=announced
   fi
-  if ! _fm_recovery_marker_write_locked "$marker" "$kind" "$generation" "$status"; then
-    fm_lock_release "$lock"
-    return 1
-  fi
+  _fm_recovery_marker_write_locked "$marker" "$kind" "$generation" "$status" || return 1
   if [ -n "$previous_append_token" ] \
     && [ "$previous_append_token" != "$FM_RECOVERY_MARKER_WRITTEN_TOKEN" ]; then
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=$previous_append_token
     FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=$FM_RECOVERY_MARKER_WRITTEN_TOKEN
   fi
+}
+
+_fm_recovery_marker_clear_stale_lock() {
+  local marker=$1 watch_lock=$2 owner=$3 pid=$4 bound=$5 lock="${1}.lock" status=0
+  fm_recovery_lock_wait "$lock" "$bound" || return 1
+  if { [ -e "$watch_lock" ] || [ -L "$watch_lock" ]; } \
+    && fm_lock_recheck_stale_owner "$watch_lock" "$owner" "$pid"; then
+    if _fm_recovery_marker_publish_locked "$marker" downtime watcher; then
+      fm_lock_remove_path "$watch_lock" stale || status=4
+    else
+      status=1
+    fi
+  else
+    status=3
+  fi
   fm_lock_release "$lock"
+  return "$status"
 }
 
 _fm_recovery_marker_restore_token_locked() {
@@ -1343,17 +1371,33 @@ _fm_recovery_marker_reopen_announced() {
 # (docs/watcher-continuity.md "Generation reuse" owns it). The snapshot reads
 # the marker token and the queue's append sequence under both locks before the
 # stop; handover-restore puts an acknowledged token back only while that
-# sequence is unchanged and the marker reads the fresh pending downtime the
-# stopped watcher's own close published.
+# sequence is unchanged and the marker holds a fresh pending downtime
+# generation. It can also reap the stopped watcher's retained singleton
+# while the marker still holds the acknowledged token.
 FM_RECOVERY_HANDOVER_TOKEN=
 FM_RECOVERY_HANDOVER_SEQ=
-fm_recovery_marker_handover_snapshot() {  # <marker>
-  local marker=$1 lock
+_fm_recovery_handover_lock_wait() {
+  local lock=$1 deadline=$2 initial_attempt=${3:-}
+  case "$deadline" in
+    '') fm_lock_acquire_wait "$lock"; return "$?" ;;
+    --no-wait) fm_lock_try_acquire "$lock"; return "$?" ;;
+  esac
+  while [ "$SECONDS" -lt "$deadline" ] || [ "$initial_attempt" = --allow-initial-attempt ]; do
+    fm_lock_try_acquire "$lock" && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    initial_attempt=
+    sleep 0.1
+  done
+  return 1
+}
+
+fm_recovery_marker_handover_snapshot() {  # <marker> [<deadline in SECONDS>|--no-wait]
+  local marker=$1 deadline=${2:-} lock
   FM_RECOVERY_HANDOVER_TOKEN=
   FM_RECOVERY_HANDOVER_SEQ=
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-  if ! fm_lock_acquire_wait "$lock"; then
+  _fm_recovery_handover_lock_wait "$FM_WAKE_QUEUE_LOCK" "$deadline" --allow-initial-attempt || return 1
+  if ! _fm_recovery_handover_lock_wait "$lock" "$deadline" --allow-initial-attempt; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 1
   fi
@@ -1368,11 +1412,14 @@ fm_recovery_marker_handover_snapshot() {  # <marker>
 }
 
 _fm_recovery_marker_handover_restore() {
-  local marker=$1 token=$2 seq=$3 lock status=0
+  local marker=$1 token=$2 seq=$3 watch_lock=$4 stopped_pid=$5 deadline=$6 mode=$7 lock status=0
   case "$token" in acked:*) ;; *) return 0 ;; esac
+  if [ "$mode" = reap-only ] && [ "$(cat "$watch_lock/pid" 2>/dev/null || true)" != "$stopped_pid" ]; then
+    return 0
+  fi
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-  if ! fm_lock_acquire_wait "$lock"; then
+  _fm_recovery_handover_lock_wait "$FM_WAKE_QUEUE_LOCK" "$deadline" || return 1
+  if ! _fm_recovery_handover_lock_wait "$lock" "$deadline"; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 1
   fi
@@ -1380,11 +1427,24 @@ _fm_recovery_marker_handover_restore() {
     && fm_recovery_marker_read "$marker"; then
     case "$FM_RECOVERY_MARKER_TOKEN" in
       pending:downtime:*)
-        if [ "${FM_RECOVERY_MARKER_TOKEN##*:}" != "${token##*:}" ]; then
+        if [ "$mode" != reap-only ] \
+          && [ "${FM_RECOVERY_MARKER_TOKEN##*:}" != "${token##*:}" ]; then
           _fm_recovery_marker_restore_token_locked "$marker" "$token" || status=1
         fi
         ;;
     esac
+    # A stop whose cleanup could not take the marker lock within its bound
+    # retains its singleton instead of publishing downtime (watcher_cleanup).
+    # With the acknowledged token intact and the queue unchanged, that dead
+    # lock is the only evidence the stop left, and recovering it would open the
+    # downtime episode the handover exists to avoid.
+    if [ "$status" -eq 0 ] \
+      && [ "$(cat "$watch_lock/pid" 2>/dev/null || true)" = "$stopped_pid" ] \
+      && ! fm_pid_alive "$stopped_pid" \
+      && fm_recovery_marker_read "$marker" \
+      && [ "$FM_RECOVERY_MARKER_TOKEN" = "$token" ]; then
+      fm_lock_remove_path "$watch_lock" stale || status=1
+    fi
   fi
   fm_lock_release "$lock"
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -1395,7 +1455,10 @@ fm_recovery_transition() {
   local marker=$1 action=$2 target=${3:-} value=${4:-} bound=${5:-}
   case "$action" in
     handover-restore)
-      _fm_recovery_marker_handover_restore "$marker" "$target" "$value"
+      _fm_recovery_marker_handover_restore "$marker" "$target" "$value" "$6" "$7" "" restore
+      ;;
+    handover-reap)
+      _fm_recovery_marker_handover_restore "$marker" "$target" "$value" "$6" "$7" "$bound" reap-only
       ;;
     publish)
       _fm_recovery_marker_publish "$marker" "${target:-downtime}" "$bound"
@@ -1436,9 +1499,9 @@ fm_recovery_transition() {
       fm_lock_release "$lock"
       ;;
     clear-stale-lock)
-      [ -n "$target" ] || return 1
-      _fm_recovery_marker_publish "$marker" "${value:-downtime}" "$bound" || return 1
-      fm_lock_remove_path "$target"
+      local status=0
+      _fm_recovery_marker_clear_stale_lock "$marker" "$target" "$6" "$value" "$bound" || status=$?
+      [ "$status" -eq 0 ] || [ "$status" -eq 3 ]
       ;;
     *) return 2 ;;
   esac
@@ -1472,8 +1535,17 @@ fm_recovery_marker_reopen_announced() {
   fm_recovery_transition "$1" reopen-announced "" "" "${2:-}"
 }
 
-fm_recovery_marker_handover_restore() {  # <marker> <snapshot-token> <snapshot-seq>
-  fm_recovery_transition "$1" handover-restore "$2" "$3"
+fm_recovery_marker_handover_restore() {  # <marker> <snapshot-token> <snapshot-seq> <watch-lock> <stopped-pid>
+  fm_recovery_transition "$1" handover-restore "$2" "$3" "" "$4" "$5"
+}
+
+# The interrupted arm's variant of the same rule (docs/watcher-continuity.md
+# "Generation reuse" owns it): it never restores a token, because a stop that
+# published downtime left a genuine outage for the next arm to surface, and
+# only reaps a singleton the stop retained while the marker still reads the
+# snapshot's acknowledged token.
+fm_recovery_marker_handover_reap() {  # <marker> <snapshot-token> <snapshot-seq> <watch-lock> <stopped-pid> <deadline in SECONDS|--no-wait>
+  fm_recovery_transition "$1" handover-reap "$2" "$3" "$6" "$4" "$5"
 }
 
 # fm_lock_reap_dead_link <lockdir>
@@ -1628,34 +1700,40 @@ fm_lock_try_acquire() {
     primary_owner=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
   fi
   cur=$(cat "$lockdir/pid" 2>/dev/null || true)
-  if ! fm_lock_recheck_stale_owner "$lockdir" "$primary_owner" "$cur"; then
-    fm_lock_release "$steal"
-    FM_LOCK_HELD_PID=$(cat "$lockdir/pid" 2>/dev/null || true)
-    FM_LOCK_OWNER_DIR=
-    return 1
-  fi
-
-  if [ "$lockdir" = "$STATE/.watch.lock" ] \
-    && ! _fm_recovery_marker_publish "$STATE/.watcher-down" downtime "$marker_publish_bound"; then
-    fm_lock_release "$steal"
-    if [ -n "$marker_publish_bound" ]; then
-      # The marker lock refused inside the caller's bound: surface it as the
-      # blocking lock rather than the dead watch-lock holder, and keep the
-      # holder pid the marker acquire last reported.
-      # shellcheck disable=SC2034 # Read by sourcing callers after try_acquire fails.
-      FM_LOCK_HELD_PATH="$STATE/.watcher-down.lock"
+  local recovered_pid=
+  if { [ -e "$lockdir" ] || [ -L "$lockdir" ]; } \
+    && fm_lock_recheck_stale_owner "$lockdir" "$primary_owner" "$cur"; then
+    recovered_pid=$cur
+    if [ "$lockdir" = "$STATE/.watch.lock" ]; then
+      rc=0
+      _fm_recovery_marker_clear_stale_lock "$STATE/.watcher-down" "$lockdir" \
+        "$primary_owner" "$cur" "$marker_publish_bound" || rc=$?
+      case "$rc" in
+        1)
+          fm_lock_release "$steal"
+          if [ -n "$marker_publish_bound" ]; then
+            # The marker lock refused inside the caller's bound: surface it as the
+            # blocking lock rather than the dead watch-lock holder, and keep the
+            # holder pid the marker acquire last reported.
+            # shellcheck disable=SC2034 # Read by sourcing callers after try_acquire fails.
+            FM_LOCK_HELD_PATH="$STATE/.watcher-down.lock"
+          else
+            FM_LOCK_HELD_PID=$cur
+          fi
+          FM_LOCK_OWNER_DIR=
+          return 1
+          ;;
+        3) recovered_pid= ;;
+      esac
     else
-      FM_LOCK_HELD_PID=$cur
+      fm_lock_remove_path "$lockdir" stale || true
     fi
-    FM_LOCK_OWNER_DIR=
-    return 1
   fi
-  fm_lock_remove_path "$lockdir" stale || true
   rc=1
   if fm_lock_try_create "$lockdir" "$steal_owner"; then
     rc=0
     # shellcheck disable=SC2034 # Read by sourcing callers after lock acquisition.
-    FM_LOCK_RECOVERED_PID=$cur
+    FM_LOCK_RECOVERED_PID=$recovered_pid
   fi
   if [ "$rc" -ne 0 ]; then
     # shellcheck disable=SC2034 # Read by callers after fm_lock_try_acquire returns.
@@ -1724,9 +1802,7 @@ fm_lock_acquire_wait_max() {  # <lockdir> <max-seconds>
       case "$pid" in
         ''|*[!0-9]*)
           if [ -z "$grace_deadline" ]; then
-            grace_deadline=$FM_LOCK_STALE_AFTER
-            [ "$grace_deadline" -lt 2 ] && grace_deadline=2
-            grace_deadline=$((deadline + grace_deadline))
+            grace_deadline=$((deadline + FM_LOCK_STALE_AFTER))
           fi
           [ "$SECONDS" -lt "$grace_deadline" ] || return 1
           ;;
