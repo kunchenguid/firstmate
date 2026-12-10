@@ -2443,6 +2443,14 @@ bin/fm-dispatch-resolve.sh data/<id>/brief.md --project <name>        # TOON blo
 
 Firstmate invokes the resolve path directly after writing the brief, without a preflight; the absent-key off line is handled exactly like every other non-clear outcome.
 
+**Per-task record (data/<id>/dispatch-resolve.txt)**
+
+When the brief is the task's own `data/<id>/brief.md`, every answer the resolver prints, whether clear, ambiguous, escalate, or error, is also saved beside it as `data/<id>/dispatch-resolve.txt`, so the answer survives after the supervisor's transcript is gone.
+The record is the printed block exactly, after a short header naming the task, the time, the project, and the rules file with a SHA-256 hash of the rules it applied, so a later reader can tell which rule version was in force.
+A rerun for the same brief replaces the record, and the record stays after the task's cleanup like the brief itself.
+An off resolver, including a never-send match, saves nothing, a brief kept anywhere else saves nothing, and a failed save prints one warning on stderr without changing the answer.
+The script header owns the exact record layout.
+
 **What the model receives**
 
 When on and at least one rule exists, the tool sends the project name and the brief's task-specific text as state and asks one Choice question whose options are every rule's `when` plus the fixed neutral option for no matching rule; the model never sees quota, catalogs, `why`, `use`, approvals, or confidence floors.
