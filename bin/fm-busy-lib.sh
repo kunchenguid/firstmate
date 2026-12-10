@@ -21,7 +21,10 @@
 # events (polytoken-hook pre-model-turn, abacusai-hook post-tool-use,
 # hermes-hook busy) touch it only when the record was not already busy. Idle
 # events leave it unchanged; a report must postdate this marker before it can
-# reconcile an old working log.
+# reconcile an old working log. OpenCode mid-turn busy events (session-busy,
+# session-retry) are out of scope for this reconciliation: they still touch the
+# marker, so a finished OpenCode scout gets an extra escalation (the safe
+# direction: no alert is suppressed). Covering OpenCode is follow-up work.
 # Gen sidecar: state/<id>.busy-gen - one token minted when the task's busy
 # wiring is armed (fm-spawn, or a documented recovery re-arm). Every event
 # must present the current gen; an event or record carrying any other gen is
