@@ -689,13 +689,11 @@
 # launch-then-send shape as kimi. Its busy state is a screen-scrape fallback like
 # grok. rovo is crewmate/scout only and is refused for --secondmate, like muse.
 # agy installs no per-task worker hook; its brief rides the launch command, and a
-# fresh worktree or secondmate home would park it on a folder-trust dialog, so the
-# spawn pre-registers the worktree or secondmate home in agy's own trust store
-# through bin/fm-agy-trust.sh (the claude shape, but non-fatal) and then waits for
-# a busy turn - answering the dialog first if it renders anyway - before reporting
-# success (the rovo/kimi launch-then-confirm shape). Its busy state is a
-# screen-scrape fallback like grok and rovo, while an agy SECONDMATE runs the
-# tracked project-scope .agents/hooks.json in its own home, whose stop-hook park
+# fresh worktree or secondmate home would park it on a folder-trust dialog.
+# The spawn normally pre-registers workspace trust (docs/configuration.md) and
+# waits for a busy turn, answering the dialog first if it renders. Its busy
+# state is a screen-scrape fallback like grok and rovo. An agy SECONDMATE runs
+# the tracked project-scope .agents/hooks.json in its own home, whose stop-hook park
 # owns that home's supervision (docs/supervision-protocols/agy.md).
 # kiro (Kiro CLI, V2 engine) IS claude-shaped: its V2 agent-config hooks
 # (userPromptSubmit opens a turn, stop closes it and keeps the turn-ended
@@ -3091,16 +3089,8 @@ launch_template() {
   # (gemini-3.8-flash-high, never the unlisted bare gemini-3.8-flash).
   # --effort takes low|medium|high. --dangerously-skip-permissions
   # auto-approves every tool call, which an unattended crewmate needs.
-  # Every task worktree is a fresh path, so agy would show a folder-trust
-  # dialog ("Do you trust the contents of this project?") and no launch flag
-  # suppresses it (agy 1.2.0 --help lists none). Left unanswered, the turn
-  # runs in agy's own scratch directory instead of the worktree, so the
-  # worktree is pre-registered in the captain's own
-  # ~/.gemini/antigravity-cli/settings.json trustedWorkspaces before launch
-  # (bin/fm-agy-trust.sh, the claude shape), and the post-launch gate
-  # (agy_wait_for_working) answers the preselected safe default ("Yes, I
-  # trust this folder") with a single Enter if the dialog renders anyway,
-  # then requires the busy signature before the spawn reports success.
+  # No launch flag suppresses the folder-trust dialog. The trust setup below
+  # follows docs/configuration.md; agy_wait_for_working handles readiness.
   # The foreign primary markers are cleared for the same
   # reason cursor clears them: agy publishes no marker of its own and does not
   # clear an inherited CLAUDECODE (verified in the /proc environ of a live 1.2.0
@@ -6118,17 +6108,15 @@ opencode2_wait_for_delivery() {
 # agy carries its brief on the launch command, so it needs no delivery gate,
 # but a worktree agy does not trust parks the TUI on the folder-trust dialog
 # and an unanswered dialog sends the turn into agy's scratch directory instead
-# of the worktree. The trust is pre-registered before launch
-# (bin/fm-agy-trust.sh, verified to remove the dialog), and this gate is the
-# backstop in the rovo/kimi launch-then-confirm shape: answer the dialog once
-# with the preselected safe default if it renders anyway, then require
-# positive proof that the brief is being processed - the same verdict the
+# of the worktree. Like the rovo/kimi gates, this gate confirms that the turn
+# started. Answer a rendered dialog once with the preselected safe default.
+# Then require positive proof that the brief is being processed - the same verdict the
 # supervisor reads (Herdr's native working state or the pinned `esc to cancel`
 # status row through fm_busy_classify) - before the spawn reports success.
 # The gate is strict about ordering because on Herdr the native working
 # verdict is known to coexist with an unanswered dialog: a busy verdict counts
-# only when the path was pre-registered or the dialog has been seen and
-# answered; on an unregistered path it keeps polling for the dialog instead.
+# only when the path was pre-registered, the spawning home delegates trust to
+# the runtime (see docs/configuration.md), or the dialog was answered.
 AGY_TRUST_DIALOG='Do you trust the contents of this project?'
 AGY_TRUST_ANSWERED=0
 
@@ -6156,7 +6144,7 @@ agy_wait_for_working() {
         spawn_send_key "$T" Enter
         AGY_TRUST_ANSWERED=1
       fi
-    elif [ "$AGY_TRUST_PREREGISTERED" -eq 1 ] || [ "$AGY_TRUST_ANSWERED" -eq 1 ]; then
+    elif [ "$AGY_TRUST_PREREGISTERED" -eq 1 ] || [ "$AGY_RUNTIME_TRUST" -eq 1 ] || [ "$AGY_TRUST_ANSWERED" -eq 1 ]; then
       agy_pane_is_working "$pane" && return 0
     fi
     i=$((i + 1))
@@ -6514,14 +6502,10 @@ spawn_assert_agent_worktree
 # temp root, no retired relaunch wiring and no busy record exists yet to strand,
 # so the refusal names the endpoint the same way they do and leaves nothing else
 # behind.
-# agy gates a fresh worktree or secondmate home behind its own folder-trust
-# dialog and honours a trustedWorkspaces entry written ahead of launch
-# (bin/fm-agy-trust.sh), so the same pre-registration removes the dialog for it.
-# Unlike claude's dialog, agy's preselects the safe answer, so a failed
-# registration is not fatal here: the post-launch gate (agy_wait_for_working)
-# answers the dialog itself and, on a path that was not pre-registered, refuses
-# to count a busy turn as ready until it has done so.
+# agy normally pre-registers through bin/fm-agy-trust.sh. The spawning home
+# can delegate that work to the runtime (docs/configuration.md).
 AGY_TRUST_PREREGISTERED=0
+AGY_RUNTIME_TRUST=0
 case "$HARNESS" in
 claude*)
   if [ "$KIND" = secondmate ]; then
@@ -6535,15 +6519,19 @@ claude*)
   fi
   ;;
 agy)
-  if [ "$KIND" = secondmate ]; then
-    spawn_trust_args=(--secondmate-home "$PROJ_ABS" "$ID")
+  if [ -f "$CONFIG/agy-runtime-trust" ] && [ "$(cat "$CONFIG/agy-runtime-trust")" = on ]; then
+    AGY_RUNTIME_TRUST=1
   else
-    spawn_trust_args=("$WT" "$PROJ_ABS")
-  fi
-  if "$FM_ROOT/bin/fm-agy-trust.sh" "${spawn_trust_args[@]}" >/dev/null; then
-    AGY_TRUST_PREREGISTERED=1
-  else
-    echo "warning: could not pre-register agy workspace trust for $WT; the launch will answer the folder-trust dialog in window $T instead" >&2
+    if [ "$KIND" = secondmate ]; then
+      spawn_trust_args=(--secondmate-home "$PROJ_ABS" "$ID")
+    else
+      spawn_trust_args=("$WT" "$PROJ_ABS")
+    fi
+    if "$FM_ROOT/bin/fm-agy-trust.sh" "${spawn_trust_args[@]}" >/dev/null; then
+      AGY_TRUST_PREREGISTERED=1
+    else
+      echo "warning: could not pre-register agy workspace trust for $WT; the launch will answer the folder-trust dialog in window $T instead" >&2
+    fi
   fi
   ;;
 esac
@@ -8538,6 +8526,8 @@ if [ "$HARNESS" = agy ]; then
       agy_spawn_fail "agy did not start processing its brief after the folder-trust dialog was answered in window $T"
     elif [ "$AGY_TRUST_PREREGISTERED" -eq 1 ]; then
       agy_spawn_fail "agy did not start processing its brief in the pre-trusted worktree in window $T"
+    elif [ "$AGY_RUNTIME_TRUST" -eq 1 ]; then
+      agy_spawn_fail "agy did not start processing its brief with runtime-managed workspace trust in window $T"
     else
       agy_spawn_fail "agy never showed its folder-trust dialog on an unregistered worktree in window $T, so the brief could not be confirmed to run there"
     fi
