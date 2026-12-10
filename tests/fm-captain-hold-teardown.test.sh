@@ -107,7 +107,7 @@ test_teardown_never_closes_a_captain_held_task() {
 
   # Only a recorded answer closes the captain call, and the deliverable survives it.
   printf 'Ship attachments by reference.\n' > "$home/answer.txt"
-  run_captain "$home" answer "$id" --decision-file "$home/answer.txt" >/dev/null \
+  run_captain "$home" answer "$id" --no-work fixture --decision-file "$home/answer.txt" >/dev/null \
     || fail "the surviving captain call could not be answered"
   show=$(tasks_in "$home" show "$id" --full) || fail "the answered row is gone"
   assert_contains "$show" "state: done" "the recorded answer did not close the captain call"
@@ -141,7 +141,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     2> "$home/report-teardown.err" \
     || fail "retained report cleanup failed: $(cat "$home/report-teardown.err")"
   printf 'Proceed with the report follow-up.\n' > "$home/report-answer.txt"
-  run_captain "$home" answer "$retained_id" --decision-file "$home/report-answer.txt" >/dev/null \
+  run_captain "$home" answer "$retained_id" --no-work fixture --decision-file "$home/report-answer.txt" >/dev/null \
     || fail "could not answer the retained report call"
 
   precedence_id=sample-retained-report-pr-title
@@ -163,7 +163,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     || fail "report precedence cleanup failed: $(cat "$home/precedence-teardown.err")"
   printf 'Proceed with the pull-request regression report.\n' \
     > "$home/precedence-answer.txt"
-  run_captain "$home" answer "$precedence_id" \
+  run_captain "$home" answer "$precedence_id" --no-work fixture \
     --decision-file "$home/precedence-answer.txt" >/dev/null \
     || fail "could not answer the report precedence call"
   show=$(tasks_in "$home" show "$precedence_id" --full) \
@@ -179,7 +179,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   run_captain "$home" hold "$rejected_id" --reason "captain merge approval pending" \
     >/dev/null || fail "could not hold the rejected merge"
   printf 'Do not merge this pull request.\n' > "$home/rejected-answer.txt"
-  run_captain "$home" answer "$rejected_id" --decision-file "$home/rejected-answer.txt" \
+  run_captain "$home" answer "$rejected_id" --no-work fixture --decision-file "$home/rejected-answer.txt" \
     >/dev/null || fail "could not record the rejected merge"
   show=$(tasks_in "$home" show "$rejected_id" --full) || fail "the rejected merge disappeared"
   assert_contains "$show" "state: done" "the rejected merge answer did not close its call"
@@ -191,7 +191,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   run_captain "$home" hold "$rejected_local_id" --reason "captain local merge approval pending" \
     >/dev/null || fail "could not hold the rejected local merge"
   printf 'Do not land this change locally.\n' > "$home/rejected-local-answer.txt"
-  run_captain "$home" answer "$rejected_local_id" \
+  run_captain "$home" answer "$rejected_local_id" --no-work fixture \
     --decision-file "$home/rejected-local-answer.txt" >/dev/null \
     || fail "could not record the rejected local merge"
   show=$(tasks_in "$home" show "$rejected_local_id" --full) \
@@ -208,7 +208,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     --reason "captain report publication decision pending" >/dev/null \
     || fail "could not hold the report-path question"
   printf 'Do not publish this report.\n' > "$home/report-question-answer.txt"
-  run_captain "$home" answer "$report_question_id" \
+  run_captain "$home" answer "$report_question_id" --no-work fixture \
     --decision-file "$home/report-question-answer.txt" >/dev/null \
     || fail "could not record the report-path answer"
   show=$(tasks_in "$home" show "$report_question_id" --full) \
@@ -469,7 +469,7 @@ SH
     "the interrupted cleanup lost its retained-artifact record"
 
   printf 'Proceed with the reported result.\n' > "$home/answer.txt"
-  run_captain "$home" answer "$id" --decision-file "$home/answer.txt" >/dev/null \
+  run_captain "$home" answer "$id" --no-work fixture --decision-file "$home/answer.txt" >/dev/null \
     || fail "the captain could not answer before cleanup replay"
   fm_fake_exit0 "$home/fakebin" treehouse
   bootstrap=$(PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
@@ -535,7 +535,7 @@ SH
     "the interrupted cleanup lost its retained-artifact record"
 
   printf 'Proceed with the landed change.\n' > "$home/answer.txt"
-  run_captain "$home" answer "$id" --decision-file "$home/answer.txt" >/dev/null \
+  run_captain "$home" answer "$id" --no-work fixture --decision-file "$home/answer.txt" >/dev/null \
     || fail "the captain could not answer a Gerrit task before cleanup replay"
   show=$(tasks_in "$home" show "$id" --full) || fail "the answered Gerrit row is gone"
   assert_contains "$show" "state: done" "the answer did not close the Gerrit row"
@@ -583,7 +583,7 @@ SH
 
   printf 'Proceed with the reported result.\n' > "$home/answer.txt"
   set +e
-  err=$(run_captain "$home" answer "$id" --decision-file "$home/answer.txt" 2>&1 >/dev/null)
+  err=$(run_captain "$home" answer "$id" --no-work fixture --decision-file "$home/answer.txt" 2>&1 >/dev/null)
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || fail "the unusable pending-close record was answered as if it were valid"
@@ -651,7 +651,7 @@ SH
   printf 'Proceed despite the reporting limitation.\n' > "$home/answer.txt"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-captain-hold.sh" answer "$id" --decision-file "$home/answer.txt" \
+    "$ROOT/bin/fm-captain-hold.sh" answer "$id" --no-work fixture --decision-file "$home/answer.txt" \
     >/dev/null || fail "the unsupported relocated report wedged the captain's answer"
   show=$(cd "$home" && tasks-axi show "$id" --full --file "$data/backlog.md") \
     || fail "the answered relocated row disappeared"
@@ -2106,7 +2106,7 @@ test_archived_answered_hold_still_satisfies_the_gate() {
   run_captain "$home" complete "$id" sample-archived-call >/dev/null \
     || fail "completion failed before the answer"
   printf 'Captain chose the archived option.\n' > "$home/archived-decision.txt"
-  run_captain "$home" answer sample-archived-call --decision-file "$home/archived-decision.txt" >/dev/null \
+  run_captain "$home" answer sample-archived-call --no-work fixture --decision-file "$home/archived-decision.txt" >/dev/null \
     || fail "answer could not close the captain-held task"
   run_captain "$home" verify "$id" >/dev/null \
     || fail "the answered captain call did not verify before retention"
@@ -2194,7 +2194,7 @@ EOF
   HOME="$axi_home" run_captain "$home" complete "$id" sample-userconfig-call >/dev/null \
     || fail "completion failed before the answer"
   printf 'Captain chose the relocated option.\n' > "$home/userconfig-decision.txt"
-  HOME="$axi_home" run_captain "$home" answer sample-userconfig-call --decision-file "$home/userconfig-decision.txt" >/dev/null \
+  HOME="$axi_home" run_captain "$home" answer sample-userconfig-call --no-work fixture --decision-file "$home/userconfig-decision.txt" >/dev/null \
     || fail "answer could not close the captain-held task"
 
   perl -0pi -e 's/done_keep = 10/done_keep = 0/' "$home/.tasks.toml"
