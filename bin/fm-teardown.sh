@@ -286,12 +286,15 @@
 #     processes. Idempotent: nothing left to find is a silent no-op.
 #     This cleanup's own call chain is never a candidate: its own pid, every
 #     parent up to pid 1, and its own transient helpers (whose cwd is wherever
-#     the cleanup was started). An operator who starts a harness inside a task
-#     copy and then asks for that copy's cleanup therefore keeps it, and the
-#     process-group fallback refuses a whole group that holds one such pid,
-#     because `kill -- -<pgid>` reaches every member at once. When that chain
-#     cannot be established the reap skips every target, so the only failure
-#     mode is an incomplete reap reported for manual handling.
+#     the cleanup was started). A chain that bin/fm-run.sh detached this cleanup
+#     from is protected the same way, because it arrives in
+#     FM_DETACHED_CALLER_CHAIN instead of in this process's ancestry. An
+#     operator who starts a harness inside a task copy and then asks for that
+#     copy's cleanup therefore keeps it, and the process-group fallback refuses
+#     a whole group that holds one such pid, because `kill -- -<pgid>` reaches
+#     every member at once. When that chain cannot be established the reap
+#     skips every target, so the only failure mode is an incomplete reap
+#     reported for manual handling.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
 #     being reachable by Fix 2, because its working directory is wherever it
@@ -2273,14 +2276,14 @@ task_pid_list_contains() {  # <pid-list> <pid>
   printf '%s\n' "$1" | grep -Fxq "$2"
 }
 
-# The pids this teardown must never signal: its own, and every parent up the
-# chain to pid 1. A caller whose working directory sits under the root being
-# cleaned - an operator's agent started inside a task copy, then asking for that
-# copy's cleanup - is selected by the cwd scan exactly like a leaked process, so
-# signalling it would kill the call chain requesting the cleanup. A walk that
-# cannot be completed leaves TASK_PROTECTED_FAILED set, which makes every
-# candidate count as protected: leaving a process behind is recoverable, and
-# killing the caller is not.
+# The pids this teardown must never signal: its own, every parent up the chain
+# to pid 1, and any chain handed to it by bin/fm-run.sh. A caller whose working
+# directory sits under the root being cleaned - an operator's agent started
+# inside a task copy, then asking for that copy's cleanup - is selected by the
+# cwd scan exactly like a leaked process, so signalling it would kill the call
+# chain requesting the cleanup. A walk that cannot be completed leaves
+# TASK_PROTECTED_FAILED set, which makes every candidate count as protected:
+# leaving a process behind is recoverable, and killing the caller is not.
 task_collect_protected_pids() {  # sets TASK_PROTECTED_PIDS, TASK_PROTECTED_FAILED
   local pid=$$ parent hops=0 pids
   pids=$pid
@@ -2308,6 +2311,39 @@ $parent"
   done
   TASK_PROTECTED_PIDS=$pids
   TASK_PROTECTED_FAILED=
+  task_protected_pids_add_handoff || true
+  return 0
+}
+
+# bin/fm-run.sh detaches a cleanup from the call chain that requested it, so that
+# chain can no longer appear in this cleanup's ancestry. The runner hands the
+# chain over in FM_DETACHED_CALLER_CHAIN and it is protected exactly as an
+# ancestor would be. Every token must be a plain pid: anything else makes the
+# chain unknowable, which counts every candidate as protected rather than
+# risking a signal to the caller.
+task_protected_pids_add_handoff() {  # sets TASK_PROTECTED_PIDS, TASK_PROTECTED_FAILED
+  local handed=${FM_DETACHED_CALLER_CHAIN:-} pid count=0
+  [ -n "$handed" ] || return 0
+  if [ "${#handed}" -gt 2048 ]; then
+    TASK_PROTECTED_FAILED=1
+    return 1
+  fi
+  for pid in $handed; do
+    case "$pid" in
+      ''|*[!0-9]*)
+        TASK_PROTECTED_FAILED=1
+        return 1
+        ;;
+    esac
+    count=$((count + 1))
+    if [ "$count" -gt 512 ]; then
+      TASK_PROTECTED_FAILED=1
+      return 1
+    fi
+    task_pid_list_contains "$TASK_PROTECTED_PIDS" "$pid" && continue
+    TASK_PROTECTED_PIDS="$TASK_PROTECTED_PIDS
+$pid"
+  done
   return 0
 }
 
@@ -2414,7 +2450,7 @@ $pid"
     if [ -n "$TASK_PROTECTED_FAILED" ]; then
       echo "teardown: cannot verify which processes are this cleanup's own ancestors for $ID; refusing to signal:$skipped (left in place for manual handling)" >&2
     else
-      echo "teardown: refusing to signal protected ancestor process(es) for $ID:$skipped (they requested this cleanup; left in place for manual handling)" >&2
+      echo "teardown: refusing to signal protected process(es) that requested this cleanup for $ID:$skipped (left in place for manual handling)" >&2
     fi
   fi
 }

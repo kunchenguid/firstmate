@@ -251,6 +251,12 @@ Load `ship-landing` when a ship reports a PR or ready branch, when deciding or m
 
 Load `scout-completion` when a scout reports completion, presents a visual artifact for iteration, or is being considered for promotion to implementation.
 
+### Long or interrupt-prone commands
+
+Run a long command whose result matters - a cleanup, a CI wait, a validation drive - through `bin/fm-run.sh`, never as one blocking tool call: `start` detaches it and returns, and `read` reports `DONE`, `NOT_DONE`, or `UNKNOWN` from the command's own completion record, so an interrupted call is never read as the command's failure and never re-run.
+Run a cleanup under a key named for its task, because the same key refuses a second run until the caller says `--replace`.
+`UNKNOWN` means the record cannot tell you: read it again, or inspect the job, and never take it as a license to run the command twice; the script's header owns the mechanics.
+
 ## 8. Supervision protocol
 
 Fleet supervision is an always-loaded operational contract; `docs/architecture.md`, `docs/turnend-guard.md`, the emitted session-start block, and script help own mechanisms and harness-specific recipes.

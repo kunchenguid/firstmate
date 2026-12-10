@@ -4992,7 +4992,7 @@ test_protected_ancestor_in_worktree_survives_while_siblings_are_reaped() {
   fi
   assert_present "$case_dir/ancestor-survived" \
     "ancestor-in-worktree-reap: teardown killed the shell that asked for the cleanup: $(cat "$case_dir/stderr")"
-  assert_grep "refusing to signal protected ancestor process(es) for task-x1:" "$case_dir/stderr" \
+  assert_grep "refusing to signal protected process(es) that requested this cleanup for task-x1:" "$case_dir/stderr" \
     "ancestor-in-worktree-reap: teardown did not report sparing the protected ancestor"
   expect_code 0 "$rc" "ancestor-in-worktree-reap: sparing an ancestor must not fail the cleanup"
   pass "an ancestor whose cwd is under the cleaned copy is spared, and the real leftovers are still reaped"
@@ -5095,6 +5095,49 @@ SH
     "unknown-ancestry-skip: teardown did not report the unprovable ancestry"
   expect_code 0 "$rc" "unknown-ancestry-skip: an unprovable ancestry must not fail the cleanup"
   pass "an unprovable ancestry skips every target instead of risking a kill"
+}
+
+# A cleanup started through bin/fm-run.sh is detached from the call chain that
+# asked for it, so that chain is no longer in the cleanup's ancestry; the runner
+# hands it over in FM_DETACHED_CALLER_CHAIN. This is the same hazard as the case
+# above - the requester's cwd is inside the copy being cleaned - so a run that
+# ignored the handoff would kill the requester. Args: none.
+test_detached_caller_chain_is_spared() {
+  local case_dir rc requester sibling
+  case_dir=$(make_case detached-caller-chain)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  requester=$!
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  sibling=$!
+  disown
+  sleep 0.3
+  kill -0 "$requester" 2>/dev/null || fail "detached-caller-chain: setup requester did not start"
+  kill -0 "$sibling" 2>/dev/null || fail "detached-caller-chain: setup sibling did not start"
+
+  rc=0
+  FM_ROOT_OVERRIDE="$ROOT" \
+  FM_STATE_OVERRIDE="$case_dir/state" \
+  FM_DATA_OVERRIDE="$case_dir/data" \
+  FM_CONFIG_OVERRIDE="$case_dir/config" \
+  FM_DETACHED_CALLER_CHAIN="$requester" \
+  PATH="$case_dir/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
+    "$TEARDOWN" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  if ! kill -0 "$requester" 2>/dev/null; then
+    fail "detached-caller-chain: teardown signalled the requesting chain it was handed over in FM_DETACHED_CALLER_CHAIN"
+  fi
+  if kill -0 "$sibling" 2>/dev/null; then
+    kill -KILL "$sibling" 2>/dev/null || true
+    fail "detached-caller-chain: handing over one pid stopped the ordinary leaked process from being reaped"
+  fi
+  kill -KILL "$requester" 2>/dev/null || true
+  assert_grep "refusing to signal protected process(es) that requested this cleanup for task-x1:" "$case_dir/stderr" \
+    "detached-caller-chain: teardown did not report sparing the handed-over requesting chain"
+  expect_code 0 "$rc" "detached-caller-chain: sparing a handed-over chain must not fail the cleanup"
+  pass "a requesting chain handed over by the detached runner is spared, and real leftovers are still reaped"
 }
 
 test_lsof_absent_reaps_tmux_process_group() {
@@ -5725,6 +5768,7 @@ test_leaked_tasktmp_process_is_reaped
 test_protected_ancestor_in_worktree_survives_while_siblings_are_reaped
 test_process_group_holding_protected_ancestor_is_not_signalled
 test_unknown_ancestry_skips_every_target
+test_detached_caller_chain_is_spared
 test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed
