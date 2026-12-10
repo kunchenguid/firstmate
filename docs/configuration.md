@@ -2168,7 +2168,7 @@ SSH_AUTH_SOCK
 
 ### Variables retained and where values come from
 
-Firstmate retains basic home, executable search, terminal, locale, temporary-directory, and backend routing variables, plus its explicit launch assignments, its ship and scout task marker, the compact-adviser kill switch described below, and enabled task trace.
+Firstmate retains basic home, executable search, terminal, locale, temporary-directory, and backend routing variables, plus its explicit launch assignments, its ship and scout task marker, the compact-adviser kill switch and the worker browser relay denial described below, and enabled task trace.
 The allowlist floor also retains Tern block markers `TERN_IDENTITY`, `TERN_PANE`, `TERN_PANE_SOCKET`, `TERN_WINDOW_KEY`, and `TERN_WINDOW_SOCKET` so a worker's own Tern/TSP integration survives `env -i`.
 It retains `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` the same way, so a worker in an hc terminal still reports its status to herdr-core.
 [`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the exact retained names and parsing mechanics.
@@ -2229,6 +2229,21 @@ Firstmate provides no configuration or flag to change this value.
 This applies only to agents Firstmate launches; the captain's own primary Firstmate session is never given the variable.
 
 [`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the delivery mechanics, with focused regression coverage in [`tests/fm-spawn-compact-adviser-disable.test.sh`](../tests/fm-spawn-compact-adviser-disable.test.sh) and [`tests/fm-spawn-compact-adviser-disable-remote.test.sh`](../tests/fm-spawn-compact-adviser-disable-remote.test.sh).
+
+### Worker browser relay
+
+Every ship and scout worker Firstmate launches starts with `PI_BROWSER_RELAY=0` in its environment, on a fresh spawn and on a relaunch alike.
+That value is omp's kill switch for its browser relay, which drives the operator's own signed-in Chrome through the omp extension's native host, and omp reads it before its `browser.relay` setting.
+An operator who enabled the relay for their own sessions therefore never hands it to an unattended worker, whatever the worker's own harness, because any omp process the worker starts inherits the same value.
+The value also rides raw launch commands, launches filtered by `config/launch-env-allowlist`, and the [T3 Code](t3code-backend.md#per-directory-harness-environment) per-directory harness environment.
+A T3 Code Codex ship or scout whose project trust Firstmate cannot confirm refuses to start, because Codex ignores that environment in a project it does not trust.
+A raw launch command that sets `PI_BROWSER_RELAY` itself, or clears it with `env -i`, `env -u`, or `unset`, is an explicit choice written into that command, and Firstmate runs it as written; an omp worker started with the variable cleared follows the `browser.relay` setting in the omp configuration it reads.
+
+Firstmate provides no configuration or flag to change this value.
+The primary session and secondmates are not launched with it, so they keep whatever relay setting the operator chose.
+Claude in Chrome is a separate bridge that this value does not control; [issue #7042](https://github.com/kunchenguid/firstmate/issues/7042) tracks it for Claude workers.
+
+[`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the delivery mechanics, with focused regression coverage in [`tests/fm-spawn-browser-relay.test.sh`](../tests/fm-spawn-browser-relay.test.sh) and the live guard [`tests/fm-spawn-browser-relay-live-e2e.test.sh`](../tests/fm-spawn-browser-relay-live-e2e.test.sh).
 
 ### Commit attribution
 
