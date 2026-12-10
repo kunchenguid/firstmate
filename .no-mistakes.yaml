@@ -50,14 +50,6 @@ test:
   evidence:
     store_in_repo: true
 
-# Re-validate every CI repair before it is published.
-# By default a repair that descends from the reviewed head is pushed without
-# review, so a CI repair round can change source or tests after Review signed
-# off. With this on, each repair stays local, the run's review approval is
-# revoked, and validation restarts at Review, so the repaired head re-passes
-# Review, Test, Document, and Lint before Push republishes it. The cost is
-# another full pipeline pass per CI repair. Trusted-only: honored only from the
-# default-branch copy of this file, so a pushed branch can neither turn it off
-# nor on for its own run.
+# See docs/configuration.md#gate-defaults-no-mistakesyaml for CI repair revalidation.
 ci:
   revalidate_repairs: true
