@@ -2708,6 +2708,12 @@ Each installed tool ran in its own `fm-test-` session through the real control p
 Busy and composer state were polled every second through `fm_backend_busy_state` and `fm_backend_composer_state`.
 Every tool below printed `interrupt-delivered ... verified=agent-alive cancel=unconfirmed`, then `stopped`, then `already-stopped`, then `relaunched`, and answered both prompts; the guard refused no call outside its session.
 
+Checked again on 2026-12-09 for omp 19.4.6 on rex 0.1.0-preview.19 (commit `ad5a836cb95bf1685a2b2976762949c44f1d0828`, built 2026-11-13T19:49:36Z, API revision 14).
+The same control-plane steps passed with model `xai-oauth/grok-4.7`: peek showed `READY`, a steer was answered `STEERED`, interrupt printed `interrupt-delivered omptest harness=omp backend=rex verified=agent-alive cancel=unconfirmed`, exit printed `stopped`, the second exit printed `already-stopped`, and relaunch printed `relaunched`.
+The foreground process name was `bun` and the agent state read `alive`.
+During a 40-second tool call the root `working` record was empty while `fm_busy_classify` stayed `busy omp-ext`.
+Before omp was registered as a native reporter, the bridge also wrote a root record with `app=firstmate-omp`.
+
 | Tool and version | Model | Program status (OSC 7501) | Busy source read on Rex | Composer |
 | --- | --- | --- | --- | --- |
 | Claude Code 2.1.308 | `haiku` | `working`, `done`, `blocked` (`claude-code`) | `claude-hook` | `empty` idle and after each submit |
@@ -2717,15 +2723,90 @@ Every tool below printed `interrupt-delivered ... verified=agent-alive cancel=un
 | Pi 0.87.0 and Pi signed 0.87.0 | `openai-codex/gpt-6-luna` | none | `pi-ext` | `empty` |
 | Muse Code 1.4.11 | default | `working`, `done` (`muse`) | `rex-native` while working, `muse-session-log` after | `empty` |
 | Devin 3000.11.1 | default | none | `devin-hook` | `empty` |
+| omp 19.4.6 | `xai-oauth/grok-4.7` | `working`, `done`, `idle` (`omp`); a tool call can drop the root record | `omp-ext`, and `rex-native` while the root record is `working` | `empty` after a reply and on a fresh idle tab; before the omp hint rule a fresh tab read `pending`, because the thinking-effort hint sits on the composer row |
 
 OpenCode 1.19.3 draws a status line below its composer, so the cursorless bottom-most read reported `unknown` and exit, relaunch, and steers refused until the composer read anchored on Rex's cursor row.
 Codex and Grok each showed a workspace-trust dialog for the scratch repository, which the run answered as an operator before the steps above.
 The launches set `DISABLE_AUTOUPDATER=1`, `OPENCODE_DISABLE_AUTOUPDATE=1`, and `MUSE_NO_AUTO_UPDATE=1`, and every tool's version was unchanged afterwards.
+[omp across a Rex server restart](#omp-across-a-rex-server-restart) records the restart, waiting-record, and progress checks for omp.
 
 Untested on Rex:
 
 - Cursor Agent 2026.09.28 is installed but not signed in on this machine; its tab showed `Press any key to log in...`, the composer read `unknown`, and `exit` correctly refused to type into that screen.
-- Kimi, Oh My Pi, Gemini, Rovo Dev, Antigravity, Command Code, and Polytoken are not installed here, so Command Code stays refused on Rex.
+- Kimi, Gemini, Rovo Dev, Antigravity, Command Code, and Polytoken are not installed here, so Command Code stays refused on Rex.
+
+### omp across a Rex server restart
+
+Checked on 2026-12-09 with omp 19.4.6 (the bun package, model `openai-codex/gpt-6-luna`) on private test servers, never the account's own server.
+Each run made a real `bin/fm-spawn.sh --scout --backend rex --harness omp` from a launcher block inside the test session, with `config/rex-omp-resume` holding `on`, a scratch worktree pool, and a scratch project.
+
+On rex 0.1.0-preview.19 (API revision 14):
+
+- The task copy was leased durably (`treehouse status` showed `held by omptest`), the block's process view read `{"fg":"bun","anc":["bash"]}`, and the live process carried the recorded `--session-id`.
+- After the worker appended `needs-decision [key=t]: needs D-1 to D-6`, the pane's root record read `{"state":"blocked","kind":"question","app":"firstmate-omp","title":"fm-omptest","msg":"omptest: needs D-1 to D-6"}` and stood for 3 seconds; it went back to `idle` after a `resolved [key=t]` line.
+  No bridge watcher was armed, and no `firstmate-omp` `working` record appeared.
+- A server stop ended the agent, and the restarted server showed the block as a bare shell (`dead`).
+  `bin/fm-control.sh omptest relaunch` printed `relaunched omptest harness=omp from=omp ... backend=rex`, the record kept its `omp_session_id`, and the new process carried the same `--session-id`.
+- Asked for a word it was told before the stop, the worker answered `WORD=KUMQUAT`, and one omp session file held the turns from before and after the restart.
+- A second `relaunch`, which had to stop the live agent, recorded a new session id.
+- `state/omptest.task-progress` holding `7/10 demo` became progress 70 on the tab record `fm/validate` after `fm-rex-marks.sh sync omptest`.
+
+On rex 1.0.2-preview.2 (commit `08104eed97bddbe4dc9adcede1af02a925456d6f`, built 2026-12-07T23:10:15Z, API revision 37), first from the release package unpacked beside the installed preview.19 build, then as the installed build:
+
+- `tests/fm-backend-rex-smoke.test.sh` and `tests/fm-backend-rex-eventwait-smoke.test.sh` passed with `REX_BIN_DIR` naming that build.
+- omp reported its restart command as `<bun> <package>/dist/cli.js --restore <session file> --config ... --auto-approve --model ... -e ... --cwd ...`, with both paths absolute.
+  Before its first turn it reported the same command without `--restore`.
+- Under the rule in [Automatic restart](../rex-backend.md#program-restart-by-rex), `program_resume_records` read `"chosen":true,"trusted":true,"rule":"omp"`.
+  A rule whose command began with `omp`, or with `bun`, read `"untrusted_reason":"no_rule"`.
+- After a server stop and start, the block's foreground was `bun` again at the first read, with no Firstmate action, and the server logged `terminal: resuming saved program ... program=bun rule=omp shell=bash shell_kind=bash job=true env=FM_HOME,FM_OMP_HARNESS,FM_TASK_ID,FM_TASK_INBOX,OMP_SKIP_SETUP`.
+  The new process carried `--restore`, held the task's own five variables, and read `alive`; before `bin/fm-omp-process-lib.sh` learned the `dist/cli.js` shape it read `ambiguous`.
+  The rule in that run predates `COMPACT_ADVISER_DISABLE`, `GOTMPDIR`, and the `GIT_CONFIG_*` entries; the documented rule and the live guard keep them, and the guard's next run refreshes this line.
+- The block's records read `[]` for the first two seconds after the start, then the trusted record again.
+- `bin/fm-spawn.sh omptest --relaunch` beside the restarted agent refused with `endpoint reads 'alive'`, the worker answered `WORD=KUMQUAT`, and one session file held both turns.
+- With the rule loaded by `rex config reload` after the worker had started, Rex still restarted the worker, but the new process did not hold the task's `FM_TASK_ID`.
+- With no rule, the block came back as a bare shell.
+  A relaunch 20 seconds after the start refused with `Rex server started less than 120s ago, and Rex may still be running this terminal's saved restart command`, and a relaunch past the grace period reopened the recorded session and answered `WORD=KUMQUAT`.
+
+`FM_REX_OMP_RESUME_LIVE=1 tests/fm-rex-omp-resume-live-e2e.test.sh` repeats the restart check on the selected Rex build:
+
+```text
+$ FM_REX_OMP_RESUME_LIVE=1 REX_BIN_DIR=<rex 1.0.2-preview.2>/usr/bin bash tests/fm-rex-omp-resume-live-e2e.test.sh
+# rex 1.0.2-preview.2, omp/19.4.6, model openai-codex/gpt-6-luna
+ok - fresh spawn: durable lease, recorded omp session on the live process, agent directly below the shell
+ok - Rex trusts the restart command omp reports under the documented rule
+ok - Rex started the agent again by itself, with --restore and the task's own Firstmate environment, and a relaunch beside it refused
+ok - the worker answered from its earlier conversation, and one session file holds both turns
+ok - real rex: all state-changing calls stayed within this run's private server
+$ FM_REX_OMP_RESUME_LIVE=1 bash tests/fm-rex-omp-resume-live-e2e.test.sh   # rex 0.1.0-preview.19 installed
+# rex 0.1.0-preview.19, omp/19.4.6, model openai-codex/gpt-6-luna
+# this Rex server has no Program Resume; checking the session relaunch only
+ok - fresh spawn: durable lease, recorded omp session on the live process, agent directly below the shell
+ok - fm-control relaunch after the server restart reopened session <uuid>
+ok - the worker answered from its earlier conversation, and one session file holds both turns
+ok - real rex: all state-changing calls stayed within this run's private server
+```
+
+With rex 1.0.2-preview.2 installed as `/usr/bin/rex` and no `REX_BIN_DIR`, the guard printed the same five `ok` lines.
+On a host with a load average near 150, one run of that guard failed at the trust check: the worker took four minutes for each reply, and Rex kept only omp's first report, which had no `--restore`.
+
+After the guard gained the Rex context, tab label, and plain omp checks, it printed on the installed rex 1.0.2-preview.2:
+
+```text
+$ FM_REX_OMP_RESUME_LIVE=1 bash tests/fm-rex-omp-resume-live-e2e.test.sh
+# rex 1.0.2-preview.2, omp/19.4.6, model openai-codex/gpt-6-luna
+ok - fresh spawn: durable lease, recorded omp session on the live process, agent directly below the shell
+ok - the worker names its own Rex block from the context its extension adds
+ok - the task tab reads fm-ompresume: idle
+ok - Rex trusts the restart command omp reports under the documented rule
+ok - Rex started the agent again by itself, with --restore and the task's own Firstmate environment, and a relaunch beside it refused
+ok - Rex started the plain omp in its own tab again too, as it would Firstmate itself
+ok - the worker answered from its earlier conversation, and one session file holds both turns
+ok - real rex: all state-changing calls stayed within this run's private server
+```
+
+The worker's session file shows that it named its block (`BLOCK=block:<uuid>`) in a turn whose only tool calls read and moved its inbox message.
+
+Not checked: a move of a live Herdr worker into a Rex tab, which `tests/fm-control-relaunch.test.sh` does not cover either (its move cases start from a pane with no agent), and the built-in Rex rules for other tools.
 
 The idle composer of every installed tool the live guard covers, read on Rex with and without the cursor:
 
@@ -2745,6 +2826,14 @@ ok - grok (grok 1.0.67 (2fe064390d07) [stable]): the same idle screen read curso
 ok - muse (Muse Code 1.4.11 (1.4.11-R6667.1)): real idle composer classifies empty on rex
 ok - muse (Muse Code 1.4.11 (1.4.11-R6667.1)): the same idle screen read cursorless is not pending (verdict: unknown)
 ok - real rex: no state-changing call left the test sessions and every other session is byte-identical
+```
+
+On 2026-12-09 the same guard on rex 0.1.0-preview.19, on a host with only omp installed, read omp's fresh idle composer:
+
+```text
+ok - omp (omp/19.4.6): real idle composer classifies empty on rex
+ok - omp (omp/19.4.6): the same idle screen read cursorless is not pending (verdict: empty)
+ok - real rex: all state-changing calls stayed within this run's private server
 ```
 
 Use the [Rex regression entry points](../rex-backend.md#regression-entry-points) to refresh this record after a Rex upgrade, and the opt-in live composer guard after any tool upgrade.

@@ -25,13 +25,17 @@
 #   5. the harness must not already report natively: Claude Code >= 2.1.295
 #      and Pi >= 1.1.0 (herdr discussions #5073/#5106, verified 2026-10-30),
 #      codex-cli >= 0.163.0 (openai/codex#52725, first released in
-#      rust-v0.163.0, verified 2026-11-01), and Grok >= 1.0.67 and Muse Code
-#      >= 1.4.11 (the lowest versions verified reporting on Rex,
-#      docs/verification/runtime-backends.md) send their own root records;
-#      a terminal keeps one root record per pane, so a firstmate record would
-#      only replace theirs. The probe runs --agent-bin; one of these
-#      harnesses whose version cannot be read counts as native, so no
+#      rust-v0.163.0, verified 2026-11-01), and Grok >= 1.0.67, Muse Code
+#      >= 1.4.11, and omp >= 19.4.6 (the lowest versions verified reporting
+#      on Rex, docs/verification/runtime-backends.md) send their own root
+#      records; a terminal keeps one root record per pane, so a firstmate
+#      record would only replace theirs. The probe runs --agent-bin; one of
+#      these harnesses whose version cannot be read counts as native, so no
 #      unprobed build shares the root record
+#
+# `held` is called from inside a natively reporting harness. It is the only
+# bridge write for that harness: one blocked root record while the worker
+# waits on the captain, retired when that wait ends.
 #
 # When all of that holds, arm daemonizes `watch`, which polls firstmate's own
 # durable signals for the task and emits records to /dev/tty. Activity comes
@@ -138,6 +142,7 @@ usage() {
   {
     echo "usage: fm-osc7501.sh arm --task <id> --harness <h> --backend <b> --kind <k> --state <dir> --config <dir> [--target <t>] [--agent-bin <exe>]"
     echo "       fm-osc7501.sh watch --task <id> --kind <k> --state <dir> --harness <h> --parent <pid> [--backend <b> --target <t>]"
+    echo "       fm-osc7501.sh held --task <id> --kind <k> --state <dir> --config <dir> --harness <h>"
     echo "       fm-osc7501.sh disarm --state <dir>"
   } >&2
   exit 2
@@ -262,6 +267,7 @@ osc_native() {
     codex) floor=0.163.0 ;;
     grok) floor=1.0.67 ;;
     muse) floor=1.4.11 ;;
+    omp) floor=19.4.6 ;;
     *) return 1 ;;
   esac
   ver=$(osc_probe_version "$2") || return 0
@@ -315,6 +321,7 @@ osc_plan() { # <task> <kind> <state> <busy|idle|unknown> [busy-mark]
   W_STATE=
   W_KIND=
   W_MSG=
+  W_NOTE=
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   line=$(status_open_decisions "$file" "$kind" 2>/dev/null | tail -n 1)
   verb=$(printf '%s' "$line" | cut -f2)
@@ -323,6 +330,7 @@ osc_plan() { # <task> <kind> <state> <busy|idle|unknown> [busy-mark]
     needs-decision)
       W_STATE=blocked
       W_KIND=question
+      W_NOTE=$note
       W_MSG="Needs your decision: $note"
       return 0
       ;;
@@ -330,6 +338,7 @@ osc_plan() { # <task> <kind> <state> <busy|idle|unknown> [busy-mark]
       W_STATE=blocked
       W_KIND=permission
       if printf '%s' "$note" | grep -Eiq "$FM_OSC7501_AUTH_RE"; then W_KIND=auth; fi
+      W_NOTE=$note
       W_MSG="Blocked: $note"
       return 0
       ;;
@@ -341,6 +350,7 @@ osc_plan() { # <task> <kind> <state> <busy|idle|unknown> [busy-mark]
   if [ "$verb" = "$held" ]; then
     W_STATE=blocked
     W_KIND=question
+    W_NOTE=$note
     W_MSG="Needs your decision: $note"
     return 0
   fi
@@ -623,6 +633,75 @@ osc_arm() { # --task --harness --backend --kind --state --config [--target] [--a
   exit 0
 }
 
+# osc_held: the only bridge write for a harness that reports OSC 7501 itself.
+# One blocked root record while the worker waits on the captain, retired when
+# that wait ends. Always exits 0.
+osc_held() { # --task --kind --state --config --harness
+  local opt task='' kind='' state='' config='' harness='' line
+  local backend=tmux window='' dev marker seq act i got recs key
+  while [ $# -gt 0 ]; do
+    opt=$1
+    shift
+    case "$opt" in
+      --task) task=$1 ;;
+      --kind) kind=$1 ;;
+      --state) state=$1 ;;
+      --config) config=$1 ;;
+      --harness) harness=$1 ;;
+      *) usage ;;
+    esac
+    shift
+  done
+  task_ok "$task" || exit 0
+  [ -d "$state" ] || exit 0
+  if [ -f "$state/$task.meta" ] && [ ! -L "$state/$task.meta" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        backend=*) backend=${line#backend=} ;;
+        window=*) window=${line#window=} ;;
+      esac
+    done <"$state/$task.meta"
+  fi
+  case "$backend" in herdr | t3code) exit 0 ;; esac
+  osc_env_aware || exit 0
+  osc_gate "$config" "$state" || exit 0
+  dev=${FM_OSC7501_TTY:-/dev/tty}
+  [ -w "$dev" ] || exit 0
+  # Below the native floor the bridge watcher armed for this pane owns its
+  # root record, so a second writer would only compete with it.
+  key=$(osc_tty_key) || exit 0
+  [ ! -f "$state/.osc7501watch-$key" ] || exit 0
+  osc_load_libs || exit 0
+  FM_OSC_APP="firstmate-$harness"
+  FM_OSC_APP="${FM_OSC_APP:0:$FM_OSC7501_APP_MAX}"
+  osc_plan "$task" "${kind:-ship}" "$state" idle
+  marker="$state/.osc7501held-$task"
+  if [ "$W_STATE" = blocked ]; then
+    W_NOTE=${W_NOTE%"${W_NOTE##*[![:space:]]}"}
+    seq=$(osc_seq blocked "$W_KIND" "fm-$task" "$task: $W_NOTE")
+    printf '%s' "$seq" >>"$dev" 2>/dev/null || exit 0
+    : >"$marker" 2>/dev/null || true
+    if [ "$backend" = rex ] && fm_backend_source rex && fm_backend_rex_parse_target "$window"; then
+      i=0
+      while [ "$i" -lt 3 ]; do
+        sleep 0.5
+        recs=$(fm_backend_rex_status_records "$window" 2>/dev/null) || break
+        got=$(printf '%s' "$recs" | jq -r '[.[] | select(.id == null)] | first | "\(.state // "")\t\(.app // "")"' 2>/dev/null) || break
+        [ "$got" = "blocked"$'\t'"$FM_OSC_APP" ] && break
+        printf '%s' "$seq" >>"$dev" 2>/dev/null || break
+        i=$((i + 1))
+      done
+    fi
+  elif [ -f "$marker" ]; then
+    rm -f "$marker"
+    act=$(osc_activity "$harness" "$task" "$state" "$backend" "$window") || act=
+    if [ "$act" != busy ]; then
+      printf '%s' "$(osc_seq idle '' "fm-$task" '')" >>"$dev" 2>/dev/null || true
+    fi
+  fi
+  exit 0
+}
+
 case "${1:-}" in
   -h | --help | help)
     sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'
@@ -636,5 +715,8 @@ case "${1:-}" in
   disarm)
     shift
     osc_disarm "$@" ;;
+  held)
+    shift
+    osc_held "$@" ;;
   *) usage ;;
 esac

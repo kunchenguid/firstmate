@@ -81,10 +81,11 @@
 #   transaction; call fm-control rather than this flag directly unless you are
 #   deliberately re-launching an already-stopped task. Every identity axis -
 #   backend, kind, project or home, worktree, endpoint - comes from the task's
-#   validated state/<id>.meta, so --backend, --scout, --secondmate, a project
-#   positional, and batch pairs are all refused alongside it; only harness,
-#   model, effort, and a declared Claude or Codex account may change, which
-#   is what makes a harness switch one ordinary relaunch. It refuses unless the
+#   validated state/<id>.meta. --backend rex is the one exception: it moves a
+#   herdr ship or scout onto rex. Every other --backend, plus --scout,
+#   --secondmate, a project positional, and batch pairs, is refused; only
+#   harness, model, effort, and a declared Claude or Codex account may change,
+#   which is what makes a harness switch one ordinary relaunch. It refuses unless the
 #   recorded endpoint is positively agent-free on a backend with both a
 #   recovery-grade agent-state classifier and replacement-agent support
 #   (tmux or herdr), and clears the previous harness's per-task wiring
@@ -149,8 +150,10 @@
 #   auto-detected (the paseo and tern markers, like bare hc markers, leak into
 #   every descendant process). An app-detected hc also records its signal in
 #   meta's backend_detect= line.
-#   Herdr leases its slot durably (treehouse get --lease) and moves the pane's
-#   top-level shell into it, because a restart restores that shell's cwd.
+#   Herdr and Rex lease the slot durably (treehouse get --lease) and move the
+#   endpoint's top-level shell into it: a Herdr restart restores that shell's
+#   cwd, and a Rex server restart ends every process lease and restarts only a
+#   program that ran directly below the shell (docs/rex-backend.md).
 #   codex-app is not a known backend yet; docs/codex-app-backend.md owns that
 #   blocked backend contract. Default tmux spawns do not write backend= to meta;
 #   absent backend= means tmux. Orca, cmux, paseo, tern, and hc do not support
@@ -351,7 +354,8 @@
 #   state/<id>.omp-ext.ts busy extension with -e and relies on omp
 #   auto-discovering the home's tracked .omp/extensions/ for the rest
 #   (verified, omp 18.1.11: a file named both ways loads twice, and discovery is
-#   cwd-only with no trust dialog).
+#   cwd-only with no trust dialog). The extension also calls fm-osc7501.sh held,
+#   and in a Rex pane adds Rex's session context to the system prompt.
 #   config/secondmate-harness may also carry an optional model and effort as extra
 #   whitespace-separated tokens ("<harness> [<model>] [<effort>]"). For a
 #   --secondmate spawn, those tokens apply only when this spawn also resolves its
@@ -610,6 +614,8 @@
 #     __OMPBIN__   quoted concrete omp executable path resolved from PATH
 #     __OMPPROFILE__ optional ` --profile '<name>'` from the per-secondmate omp
 #                  profile pin (supplies its own leading space, empty otherwise)
+#     __OMPSESSION__ optional ` --session-id '<uuid>'` on a Rex omp launch when
+#                  config/rex-omp-resume is on (supplies its own leading space, empty otherwise)
 #     __OMPEXT__   absolute path to state/<task-id>.omp-ext.ts (omp busy-state extension,
 #                  written by this script; outside the worktree so omp's cwd-only
 #                  auto-discovery cannot load it a second time; a secondmate names
@@ -1309,10 +1315,14 @@ esac
 # task's own durable record below. Contradicting it on the command line is a
 # refusal rather than a silently-ignored flag.
 if [ "$RELAUNCH" -eq 1 ]; then
-  [ "$BACKEND_SET" -eq 0 ] || {
-    echo "error: --relaunch reuses the task's recorded backend; --backend cannot override it" >&2
-    exit 1
-  }
+  RELAUNCH_SWITCH_TO=
+  if [ "$BACKEND_SET" -eq 1 ]; then
+    [ "$BACKEND_ARG" = rex ] || {
+      echo "error: --relaunch reuses the task's recorded backend; it accepts --backend rex only, and only to move a herdr task" >&2
+      exit 1
+    }
+    RELAUNCH_SWITCH_TO=rex
+  fi
   [ "$KIND_SET" -eq 0 ] || {
     echo "error: --relaunch reuses the task's recorded kind; --scout/--secondmate cannot override it" >&2
     exit 1
@@ -1764,7 +1774,7 @@ T3CODE_CREATE_UNCERTAIN=0
 T3CODE_LAUNCH_UNCONFIRMED=0
 T3CODE_PROJECT_ID=
 T3CODE_MODEL_SELECTION=
-HERDR_LEASED=0
+SLOT_LEASED=0
 HC_KEEP_LEASED=0
 HERDR_PROJECTION_ABORT_CLEANUP=0
 HERDR_PROJECTION_ABORT_SESSION=
@@ -1847,6 +1857,10 @@ spawn_orca_reclaim_launch_file() {
 
 spawn_abort_cleanup() {
   local status=$?
+  # A failed move onto Rex never reaches the close at the end of this script.
+  if [ "$status" -ne 0 ] && [ -n "${RELAUNCH_OLD_BACKEND:-}" ]; then
+    echo "warning: the move of task $ID to rex failed; its old $RELAUNCH_OLD_BACKEND terminal ${RELAUNCH_OLD_TARGET:-} is still open" >&2
+  fi
   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
     [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
     [ -n "$SPAWN_META_TMP" ] &&
@@ -2047,19 +2061,25 @@ spawn_abort_cleanup() {
       fi
     fi
   fi
-  # A durable Herdr lease outlives the pane, unlike the process lease the
-  # interactive command used to take, so an abort that leaves no record returns
-  # it, whether or not the launch was sent. Only a pane Herdr reports gone and a
-  # copy with no uncommitted work prove nothing is left to inspect there; any
-  # other keeps the lease and names the command, as the pane used to hold the
-  # slot for the operator.
-  if [ "$HERDR_LEASED" = 1 ] && [ "$status" -ne 0 ] && [ -n "${WT:-}" ] &&
+  # A durable lease (Herdr and Rex) outlives the endpoint, unlike the process
+  # lease the interactive command takes, so an abort that leaves no record
+  # returns it, whether or not the launch was sent. Only an endpoint its
+  # backend reports gone and a copy with no uncommitted work prove nothing is
+  # left to inspect there; any other keeps the lease and names the command, as
+  # the pane used to hold the slot for the operator.
+  if [ "$SLOT_LEASED" = 1 ] && [ "$status" -ne 0 ] && [ -n "${WT:-}" ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
-    HERDR_LEASED=0
-    local herdr_slot_status
-    if [ "$SPAWN_ENDPOINT_CLOSED" = 1 ] && fm_backend_herdr_endpoint_confirmed_gone "${T:-}" &&
-      herdr_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
-      [ -z "$herdr_slot_status" ] &&
+    SLOT_LEASED=0
+    local leased_slot_status leased_endpoint_gone=0
+    if [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; then
+      case "$BACKEND" in
+        herdr) ! fm_backend_herdr_endpoint_confirmed_gone "${T:-}" || leased_endpoint_gone=1 ;;
+        rex) [ "$(fm_backend_rex_block_presence "${T:-}")" != missing ] || leased_endpoint_gone=1 ;;
+      esac
+    fi
+    if [ "$leased_endpoint_gone" = 1 ] &&
+      leased_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
+      [ -z "$leased_slot_status" ] &&
       (cd "$PROJ_ABS" && treehouse return --force "$WT") >/dev/null 2>&1; then
       :
     else
@@ -2532,6 +2552,7 @@ RAW_LAUNCH=0
 # refuses here exactly as it refuses there.
 RELAUNCH_PRIOR_HARNESS=
 RELAUNCH_PRIOR_CLAUDE_SESSION=
+RELAUNCH_PRIOR_OMP_SESSION=
 # 1 when the recorded endpoint is authoritatively gone and this relaunch must
 # create a fresh one for the task rather than adopt its recorded address.
 RELAUNCH_REBIND=0
@@ -2632,8 +2653,20 @@ if [ "$RELAUNCH" -eq 1 ]; then
       exit 1
       ;;
   esac
+  # A restarted Rex server starts a trusted saved program again by itself
+  # (docs/rex-backend.md "Automatic restart"). For a moment after the server
+  # start the block still reads as a bare shell, and a launch typed then would
+  # put a second agent beside the one Rex is starting. A block this relaunch
+  # itself emptied (fm-control set FM_RELAUNCH_AGENT_STOPPED) has nothing
+  # pending, because Rex restarts a program only at server start.
+  if [ "$BACKEND" = rex ] && [ "$RELAUNCH_STATE" = dead ] && [ "${FM_RELAUNCH_AGENT_STOPPED:-0}" != 1 ] \
+    && fm_backend_rex_resume_pending "$RELAUNCH_TARGET"; then
+    echo "error: task $ID's Rex server started less than ${FM_BACKEND_REX_RESUME_GRACE}s ago, and Rex may still be running this terminal's saved restart command; refusing to launch a second agent. Read the endpoint again in ${FM_BACKEND_REX_RESUME_GRACE}s" >&2
+    exit 1
+  fi
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
+  RELAUNCH_PRIOR_OMP_SESSION=$(fm_meta_get "$RELAUNCH_META" omp_session_id)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
   # A secondmate whose endpoint is gone already has ONE owner for that
@@ -2732,6 +2765,33 @@ if [ "$RELAUNCH" -eq 1 ]; then
     FM_REX_TASK_WINDOW_ID=$(fm_meta_get "$RELAUNCH_META" rex_window_id)
     FM_REX_TASK_BLOCK_ID=$(fm_meta_get "$RELAUNCH_META" rex_block_id)
     FM_REX_TASK_SERVER=$(fm_meta_get "$RELAUNCH_META" rex_server)
+  fi
+  # --backend rex moves a herdr ship or scout onto Rex: the recorded herdr
+  # endpoint was proven agent-free above, so the task rebinds to one fresh Rex
+  # tab in its recorded worktree, and the old pane is closed only after the new
+  # record is published and the launch is delivered (the end of this script).
+  RELAUNCH_OLD_BACKEND=
+  RELAUNCH_OLD_TARGET=
+  if [ -n "${RELAUNCH_SWITCH_TO:-}" ]; then
+    [ "$BACKEND" = herdr ] && [ "$RELAUNCH_SWITCH_TO" = rex ] || {
+      echo "error: task $ID runs on $BACKEND; only a herdr task can move, and only to rex" >&2
+      exit 1
+    }
+    case "$KIND" in
+      ship|scout) ;;
+      *)
+        echo "error: task $ID is a $KIND; only a ship or scout can move to rex" >&2
+        exit 1
+        ;;
+    esac
+    RELAUNCH_OLD_BACKEND=$BACKEND
+    RELAUNCH_OLD_TARGET=$RELAUNCH_TARGET
+    BACKEND=rex
+    fm_backend_validate_spawn rex || exit 1
+    fm_backend_source rex || exit 1
+    fm_backend_rex_local_server_ensure || exit 1
+    RELAUNCH_REBIND=1
+    FM_REX_TASK_SESSION_ID=
   fi
   # With no explicit harness, a relaunch reuses the harness already recorded
   # for this task. It must NOT fall through to the fresh-spawn config
@@ -3082,7 +3142,7 @@ launch_template() {
   # session_stop continuation. The busy extension is the exception: it lives
   # outside the home, so discovery never sees it, and -e is the only load.
   omp)
-    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPBIN____OMPPROFILE__ --config __OMPWORKERCFG__ --auto-approve --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG__-e __OMPEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPBIN____OMPPROFILE____OMPSESSION__ --config __OMPWORKERCFG__ --auto-approve --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG__-e __OMPEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     ;;
   # agy (Antigravity CLI): --prompt-interactive "<brief>" starts the supervised
   # interactive session and auto-submits it, so the brief rides the launch
@@ -3553,6 +3613,8 @@ omp)
     echo "error: omp executable not found on PATH; install Oh My Pi or select a different verified harness" >&2
     exit 1
   }
+  OMP_SESSION_ID=
+  OMPSESSION=
   OMP_WORKER_CFG="$FM_ROOT/.omp/fm-worker-overlay.yml"
   [ -f "$OMP_WORKER_CFG" ] || {
     echo "error: omp worker posture overlay missing at $OMP_WORKER_CFG; a worker launched without it can park on the captain's own approval or plan-mode settings" >&2
@@ -3863,6 +3925,22 @@ relaunch_resume_args() {  # <harness> <backend> <target>
 rex_claude_resume_enabled() {
   [ -f "$CONFIG/rex-claude-resume" ] || return 1
   [ "$(tr -d '[:space:]' <"$CONFIG/rex-claude-resume" 2>/dev/null)" = on ]
+}
+
+rex_omp_resume_enabled() {
+  [ -f "$CONFIG/rex-omp-resume" ] || return 1
+  [ "$(tr -d '[:space:]' <"$CONFIG/rex-omp-resume" 2>/dev/null)" = on ]
+}
+
+spawn_new_uuid() {
+  local id=
+  if [ -r /proc/sys/kernel/random/uuid ]; then
+    id=$(tr '[:upper:]' '[:lower:]' </proc/sys/kernel/random/uuid)
+  elif command -v uuidgen >/dev/null 2>&1; then
+    id=$(uuidgen | tr '[:upper:]' '[:lower:]')
+  fi
+  fm_control_omp_session_id_valid "$id" || return 1
+  printf '%s' "$id"
 }
 
 # claude_config_root: the Claude store the launch line points the worker at,
@@ -5220,17 +5298,21 @@ if [ "$RELAUNCH" -eq 1 ]; then
       echo "error: could not read the Rex server endpoint to record for $W" >&2
       exit 1
     }
-    rex_rebind_status=0
-    REX_TASK_IDS=$(fm_backend_rex_create_task_in_session "$FM_REX_TASK_SESSION_ID" "$W" "$WT") \
-      || rex_rebind_status=$?
-    case "$rex_rebind_status" in
-      0) ;;
-      2) REX_TASK_IDS=$(fm_backend_rex_create_task "$W" "$WT" launcher-home reclaim) || exit 1 ;;
-      *)
-        echo "error: task $ID's endpoint could not be re-created in its recorded Rex session $FM_REX_TASK_SESSION_ID; see the refusal above for what failed" >&2
-        exit 1
-        ;;
-    esac
+    if [ -z "${FM_REX_TASK_SESSION_ID:-}" ]; then
+      REX_TASK_IDS=$(fm_backend_rex_create_task "$W" "$WT" launcher-home reclaim) || exit 1
+    else
+      rex_rebind_status=0
+      REX_TASK_IDS=$(fm_backend_rex_create_task_in_session "$FM_REX_TASK_SESSION_ID" "$W" "$WT") \
+        || rex_rebind_status=$?
+      case "$rex_rebind_status" in
+        0) ;;
+        2) REX_TASK_IDS=$(fm_backend_rex_create_task "$W" "$WT" launcher-home reclaim) || exit 1 ;;
+        *)
+          echo "error: task $ID's endpoint could not be re-created in its recorded Rex session $FM_REX_TASK_SESSION_ID; see the refusal above for what failed" >&2
+          exit 1
+          ;;
+      esac
+    fi
     read -r FM_REX_TASK_SESSION_ID FM_REX_TASK_WINDOW_ID FM_REX_TASK_BLOCK_ID <<EOF
 $REX_TASK_IDS
 EOF
@@ -5812,17 +5894,17 @@ spawn_assert_agent_worktree() {
   [ "$KIND" = secondmate ] && return 0
   case "$BACKEND" in orca|t3code) return 0 ;; esac
   expected=$(real_path_or_raw "$WT")
-  # The out-of-pane Herdr lease no longer waits for the new shell to process
-  # treehouse get. Allow its former minute of startup tolerance here, and
+  # The out-of-pane lease (Herdr and Rex) no longer waits for the new shell to
+  # process treehouse get. Allow its former minute of startup tolerance here, and
   # repeat the idempotent cd once in case input arrived before shell readiness.
-  [ "$BACKEND" != herdr ] || last_poll=120
+  case "$BACKEND" in herdr | rex) last_poll=120 ;; esac
   for i in $(seq 0 "$last_poll"); do
     [ "$i" -eq 0 ] || sleep 0.5
     seen=$(spawn_current_path "$WT_TARGET" || true)
     if [ -n "$seen" ] && [ "$(real_path_or_raw "$seen")" = "$expected" ]; then
       return 0
     fi
-    if [ "$BACKEND" = herdr ] && [ "$i" -eq 20 ]; then
+    if [ "$last_poll" -eq 120 ] && [ "$i" -eq 20 ]; then
       spawn_enter_recorded_worktree
     fi
   done
@@ -6393,9 +6475,9 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   # A t3code slot was leased and validated in its target branch above.
   if [ "$BACKEND" = t3code ]; then
     :
-  elif [ "$BACKEND" = herdr ]; then
+  elif [ "$BACKEND" = herdr ] || [ "$BACKEND" = rex ]; then
     spawn_lease_task_slot
-    HERDR_LEASED=1
+    SLOT_LEASED=1
     validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
   elif [ "$HC_KEEP_LEASED" = 0 ]; then
     if [ -n "$SPAWN_TREEHOUSE_ROOT" ]; then
@@ -6468,7 +6550,8 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     fi
   fi
 
-  # Claim the pool slot for this task. The interactive `treehouse get` sent
+  # Claim the pool slot for this task. Except on Herdr and Rex, whose slot
+  # spawn_lease_task_slot leased durably, the interactive `treehouse get` sent
   # to the pane above records only a process lease, so Treehouse cannot say
   # which task a slot belongs to once that task's worker exits - and that is
   # exactly when the slot is handed on and this task's worktree= line goes
@@ -7344,7 +7427,16 @@ EOF
 // would leave every completed turn recorded busy. "turn_end" fires at every
 // inner turn boundary and stays a wake NOTIFICATION touch for the watcher,
 // never current-state truth.
-import { execFile } from "node:child_process";
+// A plain agent_end, and a change to the status file, call fm-osc7501.sh held.
+// That command is the only bridge write for omp: bin/fm-osc7501.sh owns the
+// waiting-on-the-captain record. persistent:false keeps the file watch from
+// holding the process open at exit.
+// In a Rex pane (REX_BLOCK set), each prompt's system prompt also carries the
+// context Rex's own session-start hook gives Claude Code (its block, session
+// rules, and the rex skill), read once from the installed rex CLI; omp has no
+// hook that rex skill setup can install, and a failed read adds nothing.
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, watchFile } from "node:fs";
 const notifyTurnEnd = $busy_notify_turnend;
 const busyEvent = (state: string, event: string) =>
   new Promise<void>((resolve) => {
@@ -7353,13 +7445,53 @@ const busyEvent = (state: string, event: string) =>
       "--gen", "$BUSY_GEN", "--source", "omp-ext", "--event", event,
     ], () => resolve());
   });
+const held = () => {
+  execFile("$FM_ROOT/bin/fm-osc7501.sh", [
+    "held", "--task", "$ID", "--kind", "$KIND",
+    "--state", "$STATE_REAL", "--config", "$CONFIG", "--harness", "omp",
+  ], () => {});
+};
+// The hook runs only for a task on the rex backend: a pane of another backend
+// started from a Rex block inherits that block's REX_BLOCK, which would name
+// the launcher's pane, not the worker's.
+const onRex = "$BACKEND" === "rex";
+let rexContext: string | undefined;
+const rexSessionContext = (): string => {
+  if (rexContext === undefined) {
+    // Rex exports REX_BIN_DIR into every block, and shell startup files can
+    // drop its directory from PATH.
+    const bundled = (process.env.REX_BIN_DIR || "") + "/rex";
+    const rex = process.env.REX_BIN_DIR && existsSync(bundled) ? bundled : "rex";
+    try {
+      rexContext = execFileSync(rex, [
+        "--autostart=false", "__internal", "session-start", "--agent", "pi", "--feature-session-naming=false",
+      ], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      rexContext = "";
+    }
+  }
+  return rexContext;
+};
 export default function (pi: any) {
+  pi.on("before_agent_start", (event: any) => {
+    if (!onRex || !process.env.REX_BLOCK) return;
+    const context = rexSessionContext();
+    const base = event?.systemPrompt ?? [];
+    if (!context || base.includes(context)) return;
+    // omp passes string[]; a Pi-shaped build passes one string.
+    return { systemPrompt: Array.isArray(base) ? [...base, context] : base + "\n\n" + context };
+  });
   pi.on("agent_start", () => busyEvent("busy", "agent-start"));
-  pi.on("agent_end", (event: any) => {
+  pi.on("agent_end", async (event: any) => {
     if (event && event.willContinue === true) return;
-    return busyEvent("idle", "agent-end");
+    await busyEvent("idle", "agent-end");
+    held();
   });
   pi.on("turn_end", () => { if (notifyTurnEnd) execFile("touch", ["$TURNEND"]); });
+  watchFile("$STATE_REAL/$ID.status", { interval: 2000, persistent: false }, (curr: any, prev: any) => {
+    if (!curr || curr.mtimeMs === prev.mtimeMs || curr.nlink === 0) return;
+    held();
+  });
 }
 EOF
     ;;
@@ -7627,12 +7759,32 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id omp_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
   ' "$RELAUNCH_META"
 }
+# The omp session this Rex launch opens, when config/rex-omp-resume is on. A
+# relaunch that keeps the conversation reopens the recorded session; a worker
+# whose record holds none (it was started before the opt-in, or on herdr) gets
+# the newest session omp's own terminal records name for this copy since the
+# task's last launch. Every other launch starts a new session under a new id.
+if [ "$HARNESS" = omp ] && [ "$BACKEND" = rex ] && [ "$RAW_LAUNCH" = 0 ] && rex_omp_resume_enabled \
+  && "$OMP_BIN" --help 2>/dev/null | grep -q -- '--session-id'; then
+  if [ "$RELAUNCH" -eq 1 ] && [ "$RELAUNCH_PRIOR_HARNESS" = omp ] && [ "${FM_RELAUNCH_KEEP_SESSION:-1}" = 1 ]; then
+    OMP_SESSION_ID=$RELAUNCH_PRIOR_OMP_SESSION
+    if ! fm_control_omp_session_id_valid "$OMP_SESSION_ID"; then
+      omp_agent_dir=$HOME/.omp/agent
+      [ -z "$OMP_PROFILE_PIN" ] || omp_agent_dir=$HOME/.omp/profiles/$OMP_PROFILE_PIN/agent
+      omp_since=$(fm_meta_get "$RELAUNCH_META" spawn_gen)
+      omp_since=${omp_since#s}
+      OMP_SESSION_ID=$(fm_control_omp_breadcrumb_session "$omp_agent_dir" "$WT" "${omp_since%%.*}") || OMP_SESSION_ID=
+    fi
+  fi
+  [ -n "$OMP_SESSION_ID" ] || OMP_SESSION_ID=$(spawn_new_uuid) || OMP_SESSION_ID=
+  [ -z "$OMP_SESSION_ID" ] || OMPSESSION=" --session-id $(shell_quote "$OMP_SESSION_ID")"
+fi
 {
   echo "window=$META_WINDOW"
   echo "endpoint_task_id=$ID"
@@ -7671,6 +7823,7 @@ preserve_relaunch_meta() {
   # The per-secondmate omp profile pin, only when one applies, so every other
   # task record stays byte-identical.
   [ -z "$OMP_PROFILE_PIN" ] || echo "omp_profile=$OMP_PROFILE_PIN"
+  [ -z "${OMP_SESSION_ID:-}" ] || echo "omp_session_id=$OMP_SESSION_ID"
   [ "$HARNESS" != hermes ] || { echo "hermes_profile=$HERMES_PROFILE"; echo "hermes_home=$HERMES_PROFILE_HOME"; }
   # The abacusai release, which gates fm-control's version-pinned interrupt
   # screen read; written only for an abacusai task.
@@ -7910,6 +8063,7 @@ omp)
   OMPPROFILE=
   [ -z "$OMP_PROFILE_PIN" ] || OMPPROFILE=" --profile $(shell_quote "$OMP_PROFILE_PIN")"
   LAUNCH=${LAUNCH//__OMPPROFILE__/$OMPPROFILE}
+  LAUNCH=${LAUNCH//__OMPSESSION__/${OMPSESSION:-}}
   ;;
 devin)
   LAUNCH=${LAUNCH//__DEVINBIN__/"$(shell_quote "$DEVIN_BIN")"}
@@ -8144,6 +8298,7 @@ if [ "$RAW_LAUNCH" = 0 ]; then
   case "$HARNESS" in
     pi | pi-signed) OSC7501_AGENT_BIN=${PI_BIN:-} ;;
     muse) OSC7501_AGENT_BIN=${MUSE_BIN:-} ;;
+    omp) OSC7501_AGENT_BIN=${OMP_BIN:-} ;;
     *) OSC7501_AGENT_BIN=$HARNESS ;;
   esac
 else
@@ -8662,5 +8817,16 @@ SPAWN_ACCOUNT=
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
 if [ "$BACKEND" = rex ] && [ "$HARNESS" = claude ] && rex_claude_resume_enabled; then
   record_claude_session_id "$T" "$WT" "$STATE/$ID.meta" || true
+fi
+# A task moved onto Rex: its record and launch are committed, so the old herdr
+# pane is closed last. The kill declines without its session lock, so the pane
+# is read back, and one that is still there is named for the operator.
+if [ -n "${RELAUNCH_OLD_BACKEND:-}" ]; then
+  fm_backend_kill "$RELAUNCH_OLD_BACKEND" "$RELAUNCH_OLD_TARGET" >/dev/null 2>&1 || true
+  if fm_backend_herdr_endpoint_confirmed_gone "$RELAUNCH_OLD_TARGET"; then
+    rm -f "$STATE/$ID.herdr-presentation"
+  else
+    echo "warning: task $ID now runs on rex, but its old $RELAUNCH_OLD_BACKEND terminal $RELAUNCH_OLD_TARGET is still open; close it by hand" >&2
+  fi
 fi
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"

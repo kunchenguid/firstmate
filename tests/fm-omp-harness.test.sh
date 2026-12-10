@@ -178,6 +178,10 @@ test_bun_package_omp_is_identified_and_owns_the_lock() {
 test_bun_package_omp_identity_unit_shapes() {
   fm_omp_process_matches bun 'bun /home/u/.bun/bin/omp' || fail "bun omp launcher must match"
   fm_omp_process_matches /opt/homebrew/bin/bun '/opt/homebrew/bin/bun /x/omp --cwd /y' || fail "omp then arguments must match"
+  fm_omp_process_matches bun '/t/bun /p/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js --restore /s/a.jsonl' \
+    || fail "the package file a Rex restart runs must match"
+  ! fm_omp_process_matches bun 'bun /p/node_modules/other/dist/cli.js --restore /s/a.jsonl' || fail "another package's cli.js must not match"
+  ! fm_omp_process_matches bun 'bun /x/run.js /p/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js' || fail "a later package-file argument must not match"
   ! fm_omp_process_matches bun 'bun /x/ompd' || fail "ompd must not match"
   ! fm_omp_process_matches bun 'bun /x/comp' || fail "comp must not match"
   ! fm_omp_process_matches bun 'bun /x/script.js omp' || fail "a later omp argument must not match"
@@ -492,6 +496,12 @@ switch (process.env.MODE) {
   case "end-continuing": await handlers["agent_end"]({ type: "agent_end", willContinue: true }, ctx); break;
   case "end-final": await handlers["agent_end"]({ type: "agent_end" }, ctx); break;
   case "turn-end": await handlers["turn_end"]({ type: "turn_end", turnIndex: 0 }, ctx); break;
+  case "before-start": {
+    const first = await handlers["before_agent_start"]({ type: "before_agent_start", reason: "prompt", prompt: "p", systemPrompt: ["base"] }, ctx);
+    const again = await handlers["before_agent_start"]({ type: "before_agent_start", reason: "prompt", prompt: "p", systemPrompt: first?.systemPrompt ?? ["base"] }, ctx);
+    console.log(JSON.stringify(first?.systemPrompt) + "|" + JSON.stringify(again?.systemPrompt));
+    break;
+  }
   default: throw new Error("unknown mode " + process.env.MODE);
 }
 if (process.env.MODE === "turn-end") {
@@ -537,7 +547,44 @@ test_busy_extension_lifecycle() {
   # A record from another harness's writer is never trusted for omp.
   fm_busy_source_trusted omp pi-ext && fail "omp must not trust the Pi extension's records"
   fm_busy_source_trusted omp omp-ext || fail "omp must trust its own extension's records"
-  pass "omp extension: agent_start busy, willContinue stays busy, plain agent_end idle, turn_end a notification"
+
+  local held_log stub held_ext i=0
+  held_log=$CASE_DIR/held.log
+  stub=$FAKEBIN_DIR/fm-osc7501.sh
+  # shellcheck disable=SC2016 # the quoted body expands inside the stub
+  printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >>"$HELD_LOG"' >"$stub"
+  chmod +x "$stub"
+  held_ext=$CASE_DIR/ext-held.ts
+  cp "$ext" "$held_ext"
+  perl -i -pe "s|\\Q$ROOT/bin/fm-osc7501.sh\\E|$stub|g" "$held_ext"
+  : >"$held_log"
+  HELD_LOG=$held_log drive_omp_ext "$held_ext" end-continuing || fail "continuing held drive failed"
+  sleep 0.4
+  [ ! -s "$held_log" ] || fail "a continuing agent_end must not ask for the waiting record: $(cat "$held_log")"
+  HELD_LOG=$held_log drive_omp_ext "$held_ext" end-final || fail "final held drive failed"
+  while [ ! -s "$held_log" ] && [ "$i" -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
+  grep -q "^held --task $id" "$held_log" || fail "a plain agent_end must ask for the waiting record, got: $(cat "$held_log")"
+  pass "omp extension: a plain agent_end asks for the waiting-on-the-captain record, a continuing one does not"
+
+  # A task on the rex backend gets the context Rex's own session-start hook
+  # prints, once; a pane outside Rex, a task on another backend that inherited
+  # a REX_BLOCK, or an empty read adds nothing. This spawn ran on tmux, so a
+  # copy stands in for the rex-backend extension.
+  local rexbin=$CASE_DIR/rexbin rex_ext=$CASE_DIR/ext-rex.ts
+  mkdir -p "$rexbin"
+  # shellcheck disable=SC2016 # the quoted body expands inside the stub
+  printf '%s\n' '#!/bin/sh' '[ -n "$REX_BLOCK" ] && printf "In Rex block %s\n" "$REX_BLOCK"' >"$rexbin/rex"
+  chmod +x "$rexbin/rex"
+  cp "$ext" "$rex_ext"
+  perl -i -pe 's/const onRex = "[^"]*" === "rex";/const onRex = "rex" === "rex";/' "$rex_ext"
+  out=$(PATH="$rexbin:$PATH" REX_BIN_DIR="$rexbin" REX_BLOCK=block:b1 drive_omp_ext "$rex_ext" before-start) || fail "before_agent_start drive failed: $out"
+  [ "$out" = '["base","In Rex block block:b1"]|undefined' ] \
+    || fail "a Rex pane must get Rex's context once in the system prompt, got '$out'"
+  out=$(PATH="$rexbin:$PATH" REX_BIN_DIR="$rexbin" REX_BLOCK='' drive_omp_ext "$rex_ext" before-start) || fail "before_agent_start drive outside Rex failed: $out"
+  [ "$out" = 'undefined|undefined' ] || fail "outside Rex the system prompt must stay unchanged, got '$out'"
+  out=$(PATH="$rexbin:$PATH" REX_BIN_DIR="$rexbin" REX_BLOCK=block:b1 drive_omp_ext "$ext" before-start) || fail "before_agent_start drive on tmux failed: $out"
+  [ "$out" = 'undefined|undefined' ] || fail "a tmux task that inherited REX_BLOCK must get no Rex context, got '$out'"
+  pass "omp extension: a Rex task gets Rex's own session context in the system prompt, once, and no other task does"
 }
 
 # --- 4. Control, composer, supervision model -----------------------------------

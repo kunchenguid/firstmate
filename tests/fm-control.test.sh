@@ -1557,3 +1557,56 @@ test_grok_interrupt_without_acknowledgement_reports_unconfirmed
 test_grok_idle_footer_does_not_confirm_cancellation
 test_secondmate_control_command_carries_no_marker
 test_fm_send_still_marks_the_same_secondmate_task
+
+# omp_session_name <epoch> <uuid>: a session file name as omp writes it.
+omp_session_name() {
+  printf '%s-000Z_%s.jsonl' \
+    "$(date -u -r "$1" +%Y-%m-%dT%H-%M-%S 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H-%M-%S)" "$2"
+}
+
+test_omp_breadcrumb_session_names_the_newest_session_since_the_launch() {
+  local agent="$TMP_ROOT/omp-agent" wt="$TMP_ROOT/omp-wt" other="$TMP_ROOT/omp-other" got
+  local old=00000000-0000-7000-8000-00000000a001 new=00000000-0000-7000-8000-00000000a002
+  local foreign=00000000-0000-7000-8000-00000000a003
+  mkdir -p "$wt" "$other" "$agent/terminal-sessions" "$agent/sessions"
+  : >"$agent/sessions/$(omp_session_name 1700000000 "$old")"
+  : >"$agent/sessions/$(omp_session_name 1700003600 "$new")"
+  : >"$agent/sessions/$(omp_session_name 1700007200 "$foreign")"
+  printf '%s\n%s\n' "$wt" "$agent/sessions/$(omp_session_name 1700000000 "$old")" >"$agent/terminal-sessions/pts-9"
+  printf '%s\n%s' "$wt" "$agent/sessions/$(omp_session_name 1700003600 "$new")" >"$agent/terminal-sessions/pts-12"
+  printf '%s\n%s\n' "$other" "$agent/sessions/$(omp_session_name 1700007200 "$foreign")" >"$agent/terminal-sessions/pts-3"
+  printf '%s\n%s\n' "$wt" "$agent/sessions/$(omp_session_name 1700009000 "$foreign")" >"$agent/terminal-sessions/pts-4"
+  # A symlinked record is never read, even one naming a newer real session.
+  printf '%s\n%s\n' "$wt" "$agent/sessions/$(omp_session_name 1700007200 "$foreign")" >"$agent/linked-record"
+  ln -s "$agent/linked-record" "$agent/terminal-sessions/pts-5"
+  got=$(fm_control_omp_breadcrumb_session "$agent" "$wt" 1699999999) \
+    || fail "two terminal records name the worktree, but no session was found"
+  assert_equals "$new" "$got" "the newest session for the worktree must win"
+  got=$(fm_control_omp_breadcrumb_session "$agent" "$wt" 1700000001) \
+    || fail "a session created after the launch was not found"
+  assert_equals "$new" "$got" "a session older than the launch must be skipped"
+  fm_control_omp_breadcrumb_session "$agent" "$wt" 1700003601 >/dev/null \
+    && fail "a session an earlier task left before this launch was reopened"
+  fm_control_omp_breadcrumb_session "$agent" "$TMP_ROOT" 1699999999 >/dev/null \
+    && fail "a directory no terminal record names matched"
+  fm_control_omp_breadcrumb_session "$agent" "$wt" '' >/dev/null \
+    && fail "a lookup with no launch time must name no session"
+  pass "fm_control_omp_breadcrumb_session: the newest session a terminal record names for the worktree since the launch, and none for another directory, an older session, or a missing session file"
+}
+test_omp_breadcrumb_session_names_the_newest_session_since_the_launch
+
+test_relaunch_backend_flag_accepts_rex_only() {
+  local err
+  mkdir -p "$TMP_ROOT/flag-home/state"
+  err=$(FM_HOME="$TMP_ROOT/flag-home" "$CONTROL" demo relaunch --backend tmux 2>&1) \
+    && fail "fm-control accepted a move to tmux"
+  assert_contains "$err" "accepts rex only" "fm-control must name the one backend a move accepts"
+  err=$(FM_HOME="$TMP_ROOT/flag-home" "$ROOT/bin/fm-spawn.sh" demo --relaunch --backend tmux 2>&1) \
+    && fail "fm-spawn accepted a move to tmux"
+  assert_contains "$err" "accepts --backend rex only" "fm-spawn must name the one backend a move accepts"
+  err=$(FM_HOME="$TMP_ROOT/flag-home" "$CONTROL" demo exit --backend rex 2>&1) \
+    && fail "fm-control accepted --backend on exit"
+  assert_contains "$err" "apply to 'relaunch' only" "--backend must be refused on every other verb"
+  pass "fm-control relaunch --backend: only rex is accepted, and only on relaunch"
+}
+test_relaunch_backend_flag_accepts_rex_only

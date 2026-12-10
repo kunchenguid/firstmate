@@ -657,6 +657,17 @@ FM_COMPOSER_IDLE_RE_DEFAULT='^Type a message\.\.\.$|^Ask anything(\.\.\.|…)|^P
 # on a styled capture where an FM_COMPOSER_IDLE_RE collision reads `pending`.
 FM_COMPOSER_HINTED_IDLE_RE_DEFAULT='^ask a question or describe a task ↵$'
 
+# OMP ONLY (FM_COMPOSER_HARNESS=omp): omp fills its EMPTY composer with a gesture
+# hint, a key in the accent colour then a bright italic label, so no ghost
+# strip removes it: `<key> to change thinking effort` before the first message
+# (verified live, omp 19.4.6, src/modes/view-model/prompt/composer-hints.ts).
+# omp draws the hint right-aligned, and typed text starts one space after the
+# `❯` glyph, so the gap of two or more spaces is the proof. Matched against
+# the plain row. The other hint, `<key> to see N running agents`, stays
+# `pending` on purpose: the worker still runs background agents, which an exit
+# command typed into that composer would stop.
+FM_COMPOSER_OMP_HINT_RE_DEFAULT='^❯[[:space:]]{2,}[^[:space:]]+( [^[:space:]]+)? to change thinking effort$'
+
 # Opencode draws a mode/model footer line INSIDE its left-bar composer
 # ("Build · GPT-5.5 Fast OpenAI · high"). It is composer furniture, not typed
 # text, and only the run's LAST row is ever matched against it.
@@ -903,6 +914,10 @@ fm_composer_classify_content() {  # <bordered> <content> [idle_re] [idle_case] [
   [ -n "$content" ] || { printf 'empty'; return 0; }
   if [ -n "$idle_re" ] && fm_composer_kiro_scope \
      && fm_composer_idle_matches "$content" "$FM_COMPOSER_HINTED_IDLE_RE_DEFAULT" sensitive; then
+    printf 'empty'; return 0
+  fi
+  if [ -n "$idle_re" ] && [ "${FM_COMPOSER_HARNESS:-}" = omp ] \
+     && fm_composer_idle_matches "$plain_content" "$FM_COMPOSER_OMP_HINT_RE_DEFAULT" sensitive; then
     printf 'empty'; return 0
   fi
   fm_composer_idle_matches "$content" "$idle_re" "$idle_case" && idle_collision=1

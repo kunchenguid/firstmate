@@ -72,6 +72,7 @@ It is not deterministic across the verified adapters: codex, grok, gemini, devin
 T3 Code cannot host a fresh replacement agent in a thread, so `relaunch` refuses before stopping anything.
 A relaunch does take one session reference when the endpoint's own runtime recorded it - see [the relaunch transaction](#transactional-relaunch) - but that is a relaunch input, not a caller-facing verb.
 With `config/rex-claude-resume` set to `on`, a Claude worker relaunched on Rex resumes the `claude_session_id` its task record holds, when Claude still has that session's transcript; see [`rex-backend.md`](rex-backend.md#active-limits).
+With `config/rex-omp-resume` set to `on`, an omp worker relaunched on Rex opens the `omp_session_id` its task record holds, unless the relaunch had to stop a live agent; see [`rex-backend.md`](rex-backend.md#automatic-restart).
 
 ## Transactional relaunch
 
@@ -166,6 +167,19 @@ The rebind registers no abort cleanup, so a refusal in the window between the ne
 The stray pane holds a bare shell - the harness is not delivered until after publication - so the next reclaim cleans up after it: the re-created tab carries the same `fm-<id>` label, `tab create` finds it, classifies it a husk, and closes and replaces it.
 That self-heals only when the retry resolves the *same* workspace, which the placement rule above does not guarantee.
 The worktree and the task's records are unaffected either way.
+
+### Moving a task to another backend
+
+`relaunch --backend rex` moves a herdr ship or scout into a Rex tab.
+The task keeps its local copy, branch, uncommitted changes, instructions, and recorded PR; only the endpoint changes.
+The record rebinds to the new Rex block, and the old herdr pane is closed after the launch is delivered.
+Every other backend pair refuses, and so does a secondmate or a harness Rex does not launch (Command Code, Cortex, Abacus AI).
+
+- An explicit `--backend rex` takes only a stopped or idle worker, and refuses any other before it stops anything.
+- The Rex server is checked before the worker is touched, so an unreachable server refuses with the task still on herdr.
+- A Rex tab that cannot be created leaves the herdr record in place, and the next attempt can succeed.
+- `config/relaunch-backend` holding `rex` makes every relaunch of a herdr ship or scout this move, after the ordinary stop; a harness Rex does not launch stays on herdr.
+- With `config/rex-omp-resume` on, a moved omp worker opens the conversation it had on herdr.
 
 ### Failure and rollback
 
