@@ -710,6 +710,9 @@ test_local_only_fork_remote_allows() {
   # The supervision branch's bounded per-task outcome cache is a footprint of
   # the retired task, not a record anything reads after it is gone.
   printf 'fm-branch-outcome-index-v1\t5\t0\t-\n' > "$case_dir/state/.task-x1.branch-outcome-index"
+  # A declared-wait pause episode is the same kind of per-task footprint: a later
+  # task that reuses this id must not inherit a silence window from it.
+  printf 'paused: awaiting the validation run' > "$case_dir/state/.signal-paused-task-x1"
 
   set +e
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
@@ -720,6 +723,8 @@ test_local_only_fork_remote_allows() {
   ! grep -q REFUSED "$case_dir/stderr" || fail "fork-allow: teardown printed a REFUSED line"
   [ ! -e "$case_dir/state/.task-x1.branch-outcome-index" ] \
     || fail "fork-allow: teardown left the task's branch outcome index behind"
+  [ ! -e "$case_dir/state/.signal-paused-task-x1" ] \
+    || fail "fork-allow: teardown left the retired task's pause episode behind"
   # The supervision branch reports the teardown it just performed AFTER the
   # task's records are gone (bin/fm-branch-prompt.sh); that report must be
   # stored, must publish its ready sequence, and must not recreate the index.
@@ -873,6 +878,37 @@ test_teardown_manual_backend_leaves_the_backlog_to_the_operator() {
   printf '%s\n' "$out" | grep -F "Update $backlog_path - move task-x1 to Done" >/dev/null \
     || fail "teardown did not prompt manual backlog update under opt-out: $out"
   pass "teardown honors config/backlog-backend=manual and still finishes cleanly"
+}
+
+test_teardown_retires_the_retired_endpoints_watcher_markers() {
+  local case_dir key other_key family
+  case_dir=$(make_case retired-endpoint-markers)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "fix the thing"
+  add_fork_with_pushed_branch "$case_dir"
+  key=$(bash -c '. "$1"; window_key "$2"' _ "$ROOT/bin/fm-watch-key-lib.sh" 'firstmate:fm-task-x1')
+  other_key=$(bash -c '. "$1"; window_key "$2"' _ "$ROOT/bin/fm-watch-key-lib.sh" 'firstmate:fm-other')
+  # The endpoint state a sweep keeps for an endpoint it has inventoried, the same
+  # family for an endpoint a DIFFERENT live task owns, and a marker that belongs
+  # to the task rather than the endpoint.
+  for family in .hash- .stale- .stale-since- .wedge-escalations- .paused- .model-stream-episode-; do
+    printf 'x\n' > "$case_dir/state/$family$key"
+  done
+  printf 'x\n' > "$case_dir/state/.hash-$other_key"
+  printf 'x\n' > "$case_dir/state/.subsuper-dialog-task_x1"
+
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "retired-endpoint-markers: teardown failed: $(cat "$case_dir/stderr")"
+
+  for family in .hash- .stale- .stale-since- .wedge-escalations- .paused- .model-stream-episode-; do
+    assert_absent "$case_dir/state/$family$key" \
+      "teardown left the retired endpoint's $family marker standing, so the ledger still holds it"
+  done
+  assert_present "$case_dir/state/.hash-$other_key" \
+    "teardown cleared a still-live endpoint's marker"
+  assert_present "$case_dir/state/.subsuper-dialog-task_x1" \
+    "teardown cleared a task-keyed marker that is not endpoint state"
+  pass "teardown retires the cleaned-up task's per-endpoint markers and nothing else"
 }
 
 test_local_only_truly_unpushed_refuses() {
@@ -6775,6 +6811,7 @@ test_forced_child_missing_adapter_sibling_refuses_before_cleanup
 test_forced_secondmate_own_missing_adapter_sibling_refuses_before_child_cleanup
 test_retained_sources_still_reach_the_ordinary_refusal
 test_local_only_fork_remote_allows
+test_teardown_retires_the_retired_endpoints_watcher_markers
 test_teardown_closes_the_backlog_item_itself
 test_teardown_closes_a_gerrit_task_with_its_change_url_as_a_note
 test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note
