@@ -18,6 +18,13 @@
 # already uses when it first records a remote route - and republishes this
 # home's own metadata to match. A failed or refused relaunch leaves this
 # parent's record untouched.
+#
+# Before the host stops the running agent, this parent pushes its inherited
+# material to the home exactly as a remote launch does
+# (bin/fm-remote-inherit-push.sh), so a newly added or removed per-secondmate
+# exclusion takes effect at relaunch. A refused exclusion file or a failed push
+# refuses the relaunch while the agent keeps running, with a reread left owed
+# (bin/fm-secondmate-nudge-lib.sh) until a relaunch or reread succeeds.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,6 +36,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-secondmate-nudge-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -46,12 +55,41 @@ REMOTE_HOST=$(fm_meta_get "$META" remote_host)
 [ -n "$REMOTE_HOST" ] \
   || die "task $ID is not a remotely placed secondmate; use bin/fm-control.sh $ID relaunch instead"
 
+INHERIT_LOCK=$(fm_remote_inherit_transaction_lock_path "$STATE" "$ID") \
+  || die "remote secondmate $ID inheritance transaction lock path is invalid"
+fm_lock_acquire_wait "$INHERIT_LOCK" \
+  || die "remote secondmate $ID inheritance transaction could not be locked"
+INHERIT_GENERATION=$(fm_remote_inherit_generation_next "$STATE" "$ID" 2>/dev/null) || {
+  fm_lock_release "$INHERIT_LOCK" || true
+  die "remote secondmate $ID inheritance generation could not be published"
+}
+# Write-ahead owed reread, as bin/fm-config-push.sh records it: a push that
+# applies some items and then fails leaves the running agent on old rules, and
+# later pushes report those items unchanged. The record stays owed until the
+# host relaunch below succeeds, or a later convergence delivers the reread.
+if ! fm_secondmate_nudge_write "$STATE" "$ID" "$(fm_meta_get "$META" home)" "" remote \
+  "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
+  fm_lock_release "$INHERIT_LOCK" || true
+  die "remote secondmate $ID reread retry marker could not be recorded; relaunch refused and the agent left running"
+fi
+INHERIT_RC=0
+"$SCRIPT_DIR/fm-remote-inherit-push.sh" "$ID" "$INHERIT_GENERATION" >/dev/null || INHERIT_RC=$?
+if [ "$INHERIT_RC" -ne 0 ]; then
+  fm_lock_release "$INHERIT_LOCK" || true
+  printf 'error: remote secondmate %s inheritance failed; relaunch refused and the agent left running\n' "$ID" >&2
+  exit "$INHERIT_RC"
+fi
+
 RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
   relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
   rc=$?
+  fm_lock_release "$INHERIT_LOCK" || true
   printf '%s\n' "$RELAUNCH_OUT" >&2
   exit "$rc"
 }
+# The relaunched agent starts on the pushed material, so the reread is paid.
+rm -f -- "$(fm_secondmate_nudge_marker_path "$STATE" "$ID")"
+fm_lock_release "$INHERIT_LOCK" || true
 printf '%s\n' "$RELAUNCH_OUT"
 
 # The confirmed identity comes from the route block the host prints after a
