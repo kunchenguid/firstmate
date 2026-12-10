@@ -171,6 +171,8 @@ The rule now accepts a `-c` payload only when it begins with an import and carri
     $ fm_hermes_process_matches 'python3 -c print("from hermes_bootstrap import launch")'
     rejected
 
+Restoring identity does not give Hermes a seat: a Hermes primary still takes no fleet lock, because `bin/fm-session-start.sh` refuses it for a harness with no supervision protocol, and `tests/fm-session-start.test.sh` pins that refusal.
+
 The 0.23.6 TUI frame also moved the composer: the `❯` prompt sits above a model and status footer on the pane's last row, where 0.21.7 put the prompt on the last row beneath a status rule.
 `bin/fm-composer-lib.sh`'s Hermes classifier therefore answers `unknown` for a live 0.23.6 pane, so no steer is proven deliverable and Hermes workers stay refused on every backend but tmux, as `bin/fm-spawn.sh` still enforces.
 

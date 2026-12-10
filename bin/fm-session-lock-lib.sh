@@ -33,12 +33,15 @@ _FM_SESSION_LOCK_LIB_DIR=${BASH_SOURCE[0]%/*}
 . "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-hermes-process-lib.sh"
 unset _FM_SESSION_LOCK_LIB_DIR
 
-# Known harness command names; extend when a new adapter is verified. omp and
-# agy are anchored exactly like pi: their process names are the bare words `omp`
-# (verified, omp 18.1.11) and `agy` or `antigravity`, and a substring match would
-# claim ompd, comp, or unrelated antigravity commands.
+# Known harness command names; extend when a new adapter is verified and its
+# process name is safe to match by name. omp and agy are anchored exactly like
+# pi: their process names are the bare words `omp` (verified, omp 18.1.11) and
+# `agy` or `antigravity`, and a substring match would claim ompd, comp, or
+# unrelated antigravity commands.
 # agy's sandbox-init `exe` name is owned by bin/fm-agy-process-lib.sh.
 # omp's own daemon workers share that name and are excluded by fm_omp_daemon_worker below.
+# hermes is verified but deliberately absent: `hermes` is also the standard
+# install directory (~/.hermes), so the structural matcher below owns its verdict.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$'
 
 # True when full argument string $1 is one of omp's daemon worker processes
@@ -145,10 +148,13 @@ fm_ps_ppid() {  # <pid> -> parent pid
 #      name and ignores argv[0] entirely, so a version-named Claude Code binary
 #      is identified by its install path on macOS and by argv[0] on Linux.
 #   3. a bare interpreter (node, python) running a harness script path.
-#   4. Cursor's own structural identity, owned by bin/fm-cursor-lib.sh.
-#   5. omp's structural identity, owned by bin/fm-omp-process-lib.sh, which
+#   4. Hermes's own structural identity, owned by bin/fm-hermes-process-lib.sh,
+#      which accepts a bare `hermes` executable, a TUI script path, an exact
+#      `-m` module, or the 0.23 `-c` bootstrap payload.
+#   5. Cursor's own structural identity, owned by bin/fm-cursor-lib.sh.
+#   6. omp's structural identity, owned by bin/fm-omp-process-lib.sh, which
 #      also covers the bun-package install whose process name is `bun`.
-#   6. agy's structural identity, owned by bin/fm-agy-process-lib.sh, which
+#   7. agy's structural identity, owned by bin/fm-agy-process-lib.sh, which
 #      covers the `antigravity` and sandbox-init `exe` process names.
 FM_HARNESS_IS_CLAUDE=0
 fm_harness_process_matches() {  # <comm> <args> [argv0]
