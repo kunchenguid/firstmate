@@ -3028,6 +3028,41 @@ test_no_run_grok_uses_isolated_fallback() {
   pass "grok still reads working through its isolated rendered-tail fallback"
 }
 
+test_no_run_agy_idle_allows_done_acceptance() {
+  reset_fakes
+  local d rule sha out
+  rule='──────────────────────────────────────────────────────────────────────────────'
+  d=$(new_case agy-idle-done)
+  make_repo_on_branch "$d/wt" fm/feat-agy
+  printf 'patch\n' > "$d/wt/change.txt"
+  git -C "$d/wt" add change.txt
+  git -C "$d/wt" commit -q -m "agy work"
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-agy.meta" \
+    "window=fm:fm-feat-agy" "worktree=$d/wt" "project=$d/wt" \
+    "kind=ship" "mode=local-only" "harness=agy"
+  printf 'done: committed on branch\n' > "$d/state/feat-agy.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_BUSY=1
+  FM_FAKE_BUSY_TEXT=$(printf '%s\n>\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
+  export FM_FAKE_BUSY_TEXT
+  out=$(run_crew_state "$d" feat-agy)
+  assert_contains "$out" "state: done" "idle agy pane must fall through to status-log done acceptance"
+  assert_contains "$out" "source: status-log" "idle agy pane must report status-log source"
+  assert_grep "local_done_head=$sha" "$d/state/feat-agy.meta" \
+    "idle agy ship done acceptance must record local_done_head"
+
+  # An ambiguous agy tail (text in composer) must still report unknown agy-regex.
+  FM_FAKE_BUSY_TEXT=$(printf '%s\n> still typing\n%s\n? for shortcuts      auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
+  export FM_FAKE_BUSY_TEXT
+  out=$(run_crew_state "$d" feat-agy)
+  assert_contains "$out" "state: unknown" "text in agy composer must stay unknown"
+  assert_contains "$out" "unknown agy-regex" "text in agy composer must attribute unknown agy-regex"
+  pass "idle agy pane enables fm-crew-state done acceptance and local_done_head recording; ambiguous stays unknown"
+}
+
 test_no_run_herdr_unknown_uses_backend_capture() {
   command -v jq >/dev/null 2>&1 || { pass "herdr pane fallback skipped without jq"; return; }
   reset_fakes
@@ -7083,6 +7118,7 @@ test_no_run_overview_zero_branch_falls_through
 test_no_run_launch_prompt_parked_is_not_working
 test_no_run_footer_text_alone_is_not_working
 test_no_run_grok_uses_isolated_fallback
+test_no_run_agy_idle_allows_done_acceptance
 test_no_run_herdr_unknown_uses_backend_capture
 test_no_run_herdr_cli_failure_reads_unreachable_not_gone
 test_no_run_herdr_alive_with_failed_read_stays_live
