@@ -2371,6 +2371,23 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
         if wedge_dead_record "$win" "$since_file" "$label" "$age" "$hash" "$task"; then
           return 0
         fi
+        # Re-read a scout only at the wedge threshold, and only when it has a
+        # report. First-sight status, open decisions, unread steers and endpoint
+        # failure still take their own paths; this stops counting wedges for a
+        # report the supervisor has already reviewed.
+        if [ -z "$dialog" ] && [ -n "$task" ] \
+          && [ -s "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$task/report.md" ] \
+          && [ "$(window_kind "$win")" = scout ]; then
+          case "$("$FM_CREW_STATE_BIN" "$task" 2>/dev/null)" in
+            'state: done · source: scout-report · '*)
+              wedge_episode_end "$_wkey"
+              date +%s > "$since_file"
+              clear_write_tracking "$_wkey"
+              triage_log "absorbed $label (reviewed scout report, idle ${age}s): $win"
+              return 0
+              ;;
+          esac
+        fi
         if wedge_defer_validating "$win" "$since_file" "$label" "$age" "$task"; then
           return 0
         fi

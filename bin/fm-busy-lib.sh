@@ -16,6 +16,15 @@
 #
 #   v1 gen=<token> seq=<uint> state=<busy|idle|unknown> source=<token> event=<token> ts=<epoch>
 #
+# Turn-start sidecar: state/<id>.busy-turn-start - touched at arm and by every
+# busy event that opens a turn, whatever the old state. The per-step busy
+# events (polytoken-hook pre-model-turn, abacusai-hook post-tool-use,
+# hermes-hook busy) touch it only when the record was not already busy. Idle
+# events leave it unchanged; a report must postdate this marker before it can
+# reconcile an old working log. OpenCode mid-turn busy events (session-busy,
+# session-retry) are out of scope for this reconciliation: they still touch the
+# marker, so a finished OpenCode scout gets an extra escalation (the safe
+# direction: no alert is suppressed). Covering OpenCode is follow-up work.
 # Gen sidecar: state/<id>.busy-gen - one token minted when the task's busy
 # wiring is armed (fm-spawn, or a documented recovery re-arm). Every event
 # must present the current gen; an event or record carrying any other gen is
@@ -226,6 +235,10 @@ fm_busy_record_path() {  # <state-dir> <id>
 
 fm_busy_gen_path() {  # <state-dir> <id>
   printf '%s/%s.busy-gen' "$1" "$2"
+}
+
+fm_busy_turn_start_path() {  # <state-dir> <id>
+  printf '%s/%s.busy-turn-start' "$1" "$2"
 }
 
 # Optional Pi model-stream contract. The busy writer owns every mutation under
