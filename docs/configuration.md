@@ -13,6 +13,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
+| Author check before a write on a GitHub pull request | [PR author write guard](#pr-author-write-guard-configpr-author-write-guard) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
@@ -1027,6 +1028,17 @@ With the flag absent (the default), teardown never destroys a returned slot, exa
 The trade-off once opted in: the next task dispatched into that project starts from a freshly created worktree and reinstalls its dependencies instead of reusing a pre-warmed slot.
 The flag is home-local and not inherited by secondmate homes.
 This never touches a secondmate home's own pool, a slot leased by another task, an Orca or plain-clone worktree, or any pool other than the one the finishing task's own slot came from.
+
+## PR author write guard (config/pr-author-write-guard)
+
+The optional local, gitignored `config/pr-author-write-guard` presence flag makes `bin/fm-pr-write.sh` check who authored a PR before it runs a write on it.
+With the flag present, a write runs only on a PR that a task of this home recorded as `pr=`, or on a GitHub PR whose author is the account `gh` is signed in as on that host.
+Any other PR, including one whose author or account cannot be read, is refused with exit 3, and the refusal is an owner decision to park.
+With the file absent, `bin/fm-pr-write.sh` runs the same actions (`edit`, `comment`, `review`, `resolve-thread`) without the author check.
+The script accepts GitHub PR URLs only; writes on other forges keep their existing path.
+The script builds each `gh` call from the checked URL; `resolve-thread` is refused when the thread belongs to another PR.
+Merges are outside this guard because `bin/fm-pr-merge.sh` owns their checks.
+The flag takes effect on the next write and is not inherited by secondmate homes.
 
 ## Park on review
 
