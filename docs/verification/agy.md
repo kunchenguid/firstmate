@@ -206,6 +206,14 @@ When agy requires its signed-in user home, also set `FM_AGY_LIVE_USE_LOGIN_HOME=
 The guard supplies workspace trust through session-only settings and runs the Firstmate hooks in temporary project homes.
 On macOS with agy 1.5.20, running the guard with that option printed `ok - agy 1.5.20 live: background supervision leaves the composer idle, accepts typing, and delivers a watcher wake`.
 
+## Rule-file cap
+
+agy's bundled rules reference states a 24,000-byte limit per rule file, truncated on line boundaries, and a separate 20,000-token budget across always-on rules.
+A larger `AGENTS.md` therefore reaches the model cut short, and a firstmate run on agy would never see the end of its contract.
+`bin/fm-sessionstart-agy.sh` injects every line of the workspace `AGENTS.md` past that cut as a `SessionStart` `systemMessage` beside the digest, and injects nothing when the file fits.
+`tests/fm-agy-primary.test.sh` pins the exact remainder, including multi-byte text and the fits-exactly case.
+`tests/fm-agy-signals-live-e2e.test.sh` fails when a real agy loads less than the hook assumes.
+
 ## What is still unproven
 
 The unauthenticated failure mode was never observed; this host's agy runs signed in, so any auth prompt is a fail-loud credential blocker, not a handled dialog.
@@ -220,3 +228,6 @@ Run the portable suite and the live guard after any agy upgrade, because the pro
 bin/fm-test-run.sh tests/fm-agy-harness.test.sh
 FM_AGY_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-agy-signals-live-e2e.test.sh
 ```
+
+The live guard also fails when agy loads fewer whole lines of an `AGENTS.md` than `bin/fm-sessionstart-agy.sh` assumes, since a lower cap would silently drop contract text.
+That rule-cap probe runs on agy's default model, because `agy -p` rejects `--effort` for some models; set `FM_AGY_LIVE_MODEL` to choose another.
