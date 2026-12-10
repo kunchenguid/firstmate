@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Behavior tests for tests/lib.sh's shared fixture-tempdir helper
-# (fm_test_tmproot / fm_test_cleanup / fm_test_reap_orphans).
+# (fm_test_tmproot / fm_test_track_pid / fm_test_cleanup / fm_test_reap_orphans).
 #
 # The near-universal call pattern across this suite is
 # `TMP_ROOT=$(fm_test_tmproot prefix)`, which forks a subshell to capture the
@@ -198,6 +198,57 @@ test_cleanup_reaps_orphaned_poller_naming_its_root() {
   pass "fm_test_cleanup stops an orphaned poller that names its fixture root"
 }
 
+# A background process whose command line does not name its fixture root - a
+# real watcher run against a fixture state directory - is invisible to the
+# root-path reap, so the suite records its pid at start and teardown stops
+# exactly that pid. The child records before its exec, which keeps the pid and
+# start time, and its suite fails before reaching any kill of its own.
+test_cleanup_reaps_recorded_pid() {
+  local harness pidfile tracked i
+  harness=$(fm_test_tmproot fm-test-cleanup-recorded-harness)
+  pidfile="$harness/tracked.pid"
+  bash -c '
+    # shellcheck source=tests/lib.sh
+    . "$1"
+    bash -c "sleep 0.5; exec sleep 300" </dev/null >/dev/null 2>&1 &
+    fm_test_track_pid "$!"
+    printf "%s\n" "$!" > "$2"
+    sleep 1
+    fail "assertion failed before the test stopped its own process"
+  ' _ "$LIB" "$pidfile" >/dev/null 2>&1
+  tracked=$(cat "$pidfile" 2>/dev/null || true)
+  [ -n "$tracked" ] || fail "the child suite never started its recorded process"
+  i=0
+  while [ "$i" -lt 30 ] && kill -0 "$tracked" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "$tracked" 2>/dev/null; then
+    kill -KILL "$tracked" 2>/dev/null || true
+    fail "the failed suite's teardown left its recorded pid $tracked running"
+  fi
+  pass "fm_test_cleanup stops a recorded pid that does not name its fixture root"
+}
+
+# A recorded pid whose start time no longer matches was reused by the kernel
+# for an unrelated process, which teardown must never signal.
+test_cleanup_spares_reused_recorded_pid() {
+  local unrelated
+  sleep 300 &
+  unrelated=$!
+  fm_test_track_pid "$unrelated"
+  bash -c '
+    # shellcheck source=tests/lib.sh
+    . "$1"
+    printf "%s\treused-process-start\n" "$2" >> "$FM_TEST_PID_REGISTRY"
+  ' _ "$LIB" "$unrelated"
+  kill -0 "$unrelated" 2>/dev/null \
+    || fail "teardown signalled a recorded pid whose start time no longer matched"
+  kill "$unrelated" 2>/dev/null || true
+  wait "$unrelated" 2>/dev/null || true
+  pass "fm_test_cleanup spares a recorded pid the kernel reused"
+}
+
 test_registries_avoid_git_worktree_root() {
   # A TMPDIR pointed at a repository root used to place live `.fm-test-*`
   # registries beside tracked files. A concurrent git add during a suite then
@@ -233,7 +284,8 @@ test_registries_avoid_git_worktree_root() {
       fail "fm_test_tmproot placed a fixture root inside the git worktree root: $child_dir"
       ;;
   esac
-  for entry in "$repo"/.fm-test-cleanup.* "$repo"/.fm-test-procevent.* "$repo"/.fm-test-watcher.*; do
+  for entry in "$repo"/.fm-test-cleanup.* "$repo"/.fm-test-procevent.* "$repo"/.fm-test-watcher.* \
+    "$repo"/.fm-test-pid.*; do
     [ ! -e "$entry" ] || fail "a live test registry landed in the git worktree root: $entry"
   done
   kill -TERM "$pid"
@@ -251,3 +303,5 @@ test_orphan_sweep_respects_fixture_ownership
 test_orphan_sweep_reaps_read_only_package_tree
 test_registries_avoid_git_worktree_root
 test_cleanup_reaps_orphaned_poller_naming_its_root
+test_cleanup_reaps_recorded_pid
+test_cleanup_spares_reused_recorded_pid

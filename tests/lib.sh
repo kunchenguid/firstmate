@@ -346,6 +346,72 @@ fm_test_reap_watchers() {
   rm -f "$FM_TEST_WATCHER_REGISTRY"
 }
 
+# --- recorded-pid reaping -----------------------------------------------------
+#
+# A process a suite starts in the background whose command line does not name
+# its fixture root - a real bin/fm-watch.sh run against a fixture state
+# directory, or a plain `sleep` lock holder - is invisible to the root-path reap
+# below, so a test that fails before its own kill leaves it running. The suite
+# records each such pid as it starts it, and teardown signals exactly those
+# pids, TERM and then KILL, each followed by a bounded 2s wait. A pid is
+# signalled only while it still has the start time recorded with it, so a pid
+# the kernel reused for an unrelated process is never touched; the start time
+# survives exec, so a record taken right after `&` still names the process the
+# child execs into. Registration goes through a `$$`-keyed registry file for the
+# same reason the registries above do.
+
+FM_TEST_PID_REGISTRY=$(mktemp "$FM_TEST_TMPDIR/.fm-test-pid.$$.XXXXXX") || return 1
+
+fm_test_pid_start() {  # <pid>
+  FM_PROC_ROOT_OVERRIDE='' FM_STATE_OVERRIDE="$FM_TEST_TMPDIR" bash -c \
+    '. "$1"; fm_pid_start_time "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$1"
+}
+
+fm_test_track_pid() {  # <pid>...
+  local pid start
+  for pid in "$@"; do
+    # A child that already exited has nothing left to reap.
+    start=$(fm_test_pid_start "$pid" 2>/dev/null) || continue
+    printf '%s\t%s\n' "$pid" "$start" >> "$FM_TEST_PID_REGISTRY"
+  done
+}
+
+# True while <pid> is the recorded process and has not yet exited; a zombie
+# child of this shell keeps its start time but has nothing left to signal.
+fm_test_tracked_pid_live() {  # <pid> <start>
+  local stat
+  [ "$(fm_test_pid_start "$1" 2>/dev/null)" = "$2" ] || return 1
+  stat=$(ps -p "$1" -o stat= 2>/dev/null || true)
+  case "$stat" in Z*) return 1 ;; esac
+}
+
+fm_test_reap_tracked_pids() {
+  local pid start signal entry live remaining i
+  [ -f "$FM_TEST_PID_REGISTRY" ] || return 0
+  for signal in TERM KILL; do
+    live=()
+    while IFS=$'\t' read -r pid start; do
+      [ -n "$pid" ] || continue
+      fm_test_tracked_pid_live "$pid" "$start" || continue
+      kill -s "$signal" "$pid" 2>/dev/null || true
+      live+=("$pid"$'\t'"$start")
+    done < "$FM_TEST_PID_REGISTRY"
+    i=0
+    while [ "${#live[@]}" -gt 0 ] && [ "$i" -lt 20 ]; do
+      sleep 0.1
+      remaining=()
+      for entry in "${live[@]}"; do
+        fm_test_tracked_pid_live "${entry%%$'\t'*}" "${entry#*$'\t'}" \
+          && remaining+=("$entry")
+      done
+      live=("${remaining[@]+"${remaining[@]}"}")
+      i=$((i + 1))
+    done
+    [ "${#live[@]}" -gt 0 ] || break
+  done
+  rm -f "$FM_TEST_PID_REGISTRY"
+}
+
 # Ceiling on how long a fixture's blocking stub may keep polling. A stub that
 # waits for a trigger file by re-running `sleep` is a high-frequency source of
 # process spawns, and one that outlives its test - because the test was killed
@@ -422,6 +488,7 @@ fm_test_reap_root_processes() {  # <root>
 
 fm_test_cleanup() {
   local d
+  fm_test_reap_tracked_pids
   fm_test_reap_watchers
   fm_test_reap_procevent_homes
   for d in "${FM_TEST_CLEANUP_DIRS[@]:-}"; do
