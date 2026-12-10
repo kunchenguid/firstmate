@@ -52,7 +52,13 @@ The secondmate session label's hash is based on the secondmate home, not the lau
 
 Tabs in an existing session are created with `window new --focus=false`; when a per-home session must be created, its initial window becomes the first task's tab.
 An unviewed block starts at 80x24, so the adapter attempts to resize each new task block to 200x50 and warns if resizing fails; a client that later views it takes ownership and applies its own size.
-The tab is labeled `fm-<id>` for you, and the block carries the home-scoped label `fm-<home-tag>-<id>`, used only for duplicate refusal and recovery listing.
+The tab is labeled with the task's owner-aware title for you: `<id>` for a task of your main home, and `<mate-id> › <id>` for a task of a second mate's home, where a task id that already starts with `<mate-id>-` drops that repeat (`mate1-demo-task` reads `mate1 › demo-task`).
+The second-mate id comes from that home's own `.fm-secondmate-home` marker.
+The title is display only and never a selector: commands such as `fm-send.sh` take the task id.
+The block carries the home-scoped label `fm-<home-tag>-<id>`, used only for duplicate refusal and recovery listing.
+Every other lookup uses the task id and the recorded block id, so workers created under the older `fm-<id>` tab label stay reachable.
+A fresh ship or scout copy is leased durably under the task id (`treehouse get --lease --lease-holder <id>`), and the block's own shell enters it with `cd`.
+The lease then outlives a server stop, and the agent runs directly below the shell, which [Rex's own program restart](#automatic-restart) requires.
 
 The recorded target is `<session-uuid>:<block-uuid>`, because Rex ids carry their own colon (`session:<uuid>`, `block:<uuid>`):
 
@@ -83,7 +89,7 @@ The composer classifier reads that styled viewport with styling, row count, proc
 Where that cursor-anchored read is `unknown`, as for a harness that parks its cursor outside its composer, the cursorless read that takes the bottom-most shape decides instead.
 
 The `process` block method reports the foreground process with its cwd, its ancestors, and the last exit.
-Spawn's worktree discovery reads the foreground cwd, which follows the nested subshell `treehouse get` opens.
+Spawn's worktree discovery reads the foreground cwd, which follows the block shell's `cd` into the leased copy.
 Agent state is recovery-grade: a verified harness anywhere in the foreground process or its ancestors, or among a shell foreground's live descendants, reads `alive`, a shell foreground with no harness above or below it reads `dead`, an exited terminal child reads `dead`, anything else reads `ambiguous`, a structured not-found reads `missing`, and an unreachable server reads `unreadable`.
 The descendant check exists because a login shell that starts the harness through a wrapper in its own process group, such as a fish function or a shell shim, stays the reported foreground process while the harness runs below it.
 Passive reads never start a server.
@@ -136,9 +142,11 @@ Opt-in: with `config/rex-status-marks` set to `on`, the captain sees which worke
 | other `done` | `done` | `Done: <note>` |
 | anything else | removed | |
 
-Each record's title is the task's tab label, `fm-<id>`, so Rex labels it with the name Firstmate gave the tab rather than a branch or the agent's terminal title.
+Each record's title is the task's owner-aware tab title, so Rex labels it with the name Firstmate gave the tab rather than a branch or the agent's terminal title; the [worker-side status bridge](configuration.md#osc-7501-worker-status-reporting) titles its root record the same way.
 Each new record that needs the captain also carries an OSC 777 desktop notification titled with the tab label, because Rex sounds and notifications follow each pane's root program status, not a child record.
 The attention-mark writer never writes the root record: the harness or the [worker-side status bridge](configuration.md#osc-7501-worker-status-reporting) owns it, and a second root report for the same turn makes Rex notify twice.
+For a natively reporting harness the bridge writes only the waiting-on-the-captain record, through `fm-osc7501.sh held`, and retires it to `idle` when that wait ends and the worker is not busy.
+On omp 19.4.6 with rex 0.1.0-preview.19, a tool call can drop the pane's root `working` record while the worker is still busy, and the busy authority stays the omp extension.
 Firstmate's own records - attention marks and the bridge's `app=firstmate-<harness>` root record - never count as the worker's state, for busy detection or for push escalation.
 The notification fires once per change, never on a repeated sync.
 Rex has no API to set a record, so the mark is one small write to the pane's terminal device; a `working` or `blocked` record is dropped when the agent's shell prints its next prompt or exits, and the next sync writes it again.
@@ -148,11 +156,21 @@ Every write addresses the task's recorded block id, so a mark never lands on ano
 `config/rex-status-marks` turns the marks `on` or `off` (the default when the file is absent, so a home that never creates it sees no change); turning them off clears every mark and progress record already shown.
 `state/.rex-mark-<id>` caches the last mark so a sync writes only on change.
 
-### Validation progress
+### Progress
 
-While marks are on and a ship validates through no-mistakes with no mark, its pane carries a second record, `id=fm/validate` in state `working`, whose progress is the share of pipeline steps done and whose message names the active step, for example `Validating: review 3/9, auto-fix 1/3`.
-Rex shows it in the tab and pane hover cards, so the captain can see how far each validation is without opening the worker.
-The sync reads the run on the task's branch with one bounded `no-mistakes axi status` at most every 30 seconds per task (`FM_REX_PROGRESS_INTERVAL`), and removes the record when the run ends or the task gets a mark; clearing the mark also removes the record beneath it.
+While marks are on and a task has no mark, its pane carries a second record, `id=fm/validate` in state `working`.
+A regular file `state/<task-id>.task-progress` wins when it is newer than `FM_REX_TASK_PROGRESS_STALE` seconds (default 900).
+Only the first line is read.
+It is `<done>/<total>` or `<percent>%`, then an optional space and text, for example `12/40 cases at step 3` or `45% meshing`.
+A done count above the total reads as 100 percent.
+The shown message is the line, with control characters replaced by spaces and clipped to 100 characters.
+A missing, symlink, stale, or unparsable file is ignored.
+A worker, the operator, or another tool writes it with one atomic replace and removes it when the run ends; Firstmate itself never writes it.
+Writing it does not wake Firstmate.
+Otherwise a no-mistakes ship uses the share of pipeline steps done, for example `Validating: review 3/9, auto-fix 1/3`.
+Rex shows the record in the tab and pane hover cards.
+The sync reads the source at most every 30 seconds per task (`FM_REX_PROGRESS_INTERVAL`).
+It removes the record when the source ends or the task gets a mark.
 `state/.rex-progress-<id>` caches the last plan.
 
 ### State tint
@@ -164,11 +182,121 @@ It changes only cells the program leaves at the default background, a harness th
 Firstmate never sends an OSC 11 query, because the answer would arrive in the worker as typed text.
 `state/.rex-tint-<id>` records the tint written, since a tint cannot be read back.
 
+### Tab label
+
+While marks are on, each task tab reads `<title>: <state>`, where `<title>` is the owner-aware title above.
+The state is `needs you`, `blocked`, `failed`, or `done` from the task's mark, else `working` or `idle` from the worker's busy record, and the tab reads the plain title when neither applies.
+The busy record is a local file, and a label is written only when it changes (`state/.rex-title-<id>`), so once a tab's label is recorded a task with no mark costs no Rex call.
+A tab with no recorded label gets one write, retried each cycle until it lands, which also replaces an `fm-<id>` label an older release gave a running worker.
+The label is display only: recovery and duplicate refusal use the block's home-scoped label.
+Turning the marks off puts the plain title back.
+A worker that a server stop ends in the middle of a turn keeps `working` on its tab until its next turn ends or it is relaunched, because its busy record still says busy, and a restart by Rex does not change that record.
+
 ## Away mode
 
 Away and quiet supervision use the Rex block ID and its resolved session as the supervisor target.
 The away daemon runs in a dedicated Rex session, and `/afk` exit closes it by its exact recorded ID.
 Naming `rex` in `config/wedge-alarm` adds an opt-in wedge alarm on Firstmate's own pane: a blocked `id=fm-wedge` record plus a desktop notification, removed after the next delivered digest; `auto` never adds it.
+
+## Automatic restart
+
+A Rex server stop ends every agent process.
+Two layers bring an omp worker back with its conversation.
+The session relaunch is off until `config/rex-omp-resume` holds `on`, and the program restart depends only on the Rex version and its trust rule.
+
+### Session relaunch
+
+This layer works on every supported Rex version.
+Spawn launches omp with `--session-id <uuid>` and records the id as `omp_session_id`.
+A relaunch whose previous agent was already gone opens the same id, so the worker keeps its conversation.
+A relaunch that had to stop a live agent starts a new id, because that worker is replaced on purpose; a move from herdr keeps the id, so the moved worker keeps its conversation.
+A task with no recorded id uses the newest session that omp's own `terminal-sessions` records name for the task's copy since the task was launched.
+An omp without `--session-id` (before 19.4.2) gets the plain launch line.
+
+### Program restart by Rex
+
+A Rex server with Program Resume starts a trusted program again by itself, in the same block, with no Firstmate action.
+This was verified on rex 1.0.2-preview.2 (API revision 37) with omp 19.4.6; rex 0.1.0-preview.19 has no Program Resume.
+omp reports its own restart command to the terminal, and Rex runs it only under a trust rule in the account's `init.lua`:
+
+```lua
+rex.set("resume.trust.omp", {
+  command = {
+    "<bun>",
+    rex.match.under("<omp install directory>"),
+    "--restore", rex.match.under("~/.omp"),
+  },
+  flags = {
+    ["--config"] = { "keep", values = 1 },
+    ["--auto-approve"] = "keep",
+    ["--cwd"] = { "keep", values = 1 },
+    ["--model"] = { "keep", values = 1 },
+    ["--thinking"] = { "keep", values = 1 },
+    ["-e"] = { "keep", values = 1 },
+    ["--profile"] = { "keep", values = 1 },
+    ["--session-id"] = { "drop", values = 1 },
+  },
+  env = {
+    FM_OMP_HARNESS = "keep", OMP_SKIP_SETUP = "keep", FM_HOME = "keep", FM_TASK_ID = "keep", FM_TASK_INBOX = "keep",
+    COMPACT_ADVISER_DISABLE = "keep", LAVISH_AXI_HOST = "keep", DISABLE_AUTOUPDATER = "keep", TRACEPARENT = "keep",
+    FM_PUBLIC_FOLLOWUP_PRIMARY_HOME = "keep", FM_TRACE_CONTEXT = "keep", FM_SUPERVISION_MODEL = "keep", GOTMPDIR = "keep",
+    GIT_CONFIG_COUNT = "keep", GIT_CONFIG_KEY_0 = "keep", GIT_CONFIG_VALUE_0 = "keep",
+  },
+})
+```
+
+- The bun package of omp reports `<bun> <package>/dist/cli.js --restore <session file>` plus its launch flags, so the rule names the absolute path of that bun file and a directory that holds the package.
+  A rule that names `bun` or `omp` by name did not match in the verified install.
+  Both are the resolved paths, `readlink -f "$(command -v bun)"` and the directory above the `node_modules` that holds `readlink -f "$(command -v omp)"`, and the `command` of a running worker's record shows them.
+- The rule must be in force before a worker starts.
+  A rule loaded later with `rex config reload` made Rex trust and restart a running worker, but without the kept variables.
+- The rule lists every flag of the launch line, because Rex does not trust a launch with an unlisted flag.
+- `env` keeps every variable a Firstmate launch sets, including the ones only a second mate or an opted-in feature sets; a restarted program otherwise gets a new terminal's environment.
+- The `GIT_CONFIG_*` entries carry the task's Git hooks; when the launch environment already holds Git config entries, the hooks entry takes a later index, so keep each further `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` pair too.
+- Rex restarts only a program that runs directly below the block's shell, which is why spawn leases the copy and never types `treehouse get` into the block.
+- omp reports `--restore` only after its session file exists, so a worker that has not finished its first turn reads `no_rule`.
+- The restarted process is `bun <package>/dist/cli.js`, which [`bin/fm-omp-process-lib.sh`](../bin/fm-omp-process-lib.sh) identifies as omp.
+
+This command shows whether Rex trusts a worker's restart command, and the reason when it does not:
+
+```sh
+rex block call -b <block-id> program_resume_records
+```
+
+A worker that Rex does not restart comes back as a bare shell, and the session relaunch above takes over.
+For `FM_BACKEND_REX_RESUME_GRACE` seconds (default 120) after the start of a server with Program Resume, `fm-spawn.sh --relaunch` refuses a Rex endpoint that reads as a bare shell, because Rex may still be starting its saved program there.
+The block's own records cannot tell: they stay empty until the restarted program reports again.
+An `fm-control.sh relaunch` that stopped the agent itself is not refused, because Rex restarts a program only when its server starts.
+
+## Agent integration
+
+An omp worker gets on Rex what Rex gives Claude Code:
+
+| Rex integration | Claude Code | omp worker |
+| --- | --- | --- |
+| `rex` skill | `rex skill setup` installs it in `~/.claude/skills` | the same command installs it in `~/.agents/skills`, which omp reads |
+| Session context (its `REX_BLOCK` and how to use Rex) | a `SessionStart` hook that runs `rex __internal session-start` | the Firstmate omp extension adds the same text to each prompt's system prompt, read once from the installed `rex` |
+| Program status: working, done, waiting | Claude Code reports it | omp reports it (`app=omp`), and `fm-osc7501.sh held` adds the waiting-on-the-captain record with `<task>: <decision>` |
+| Notification text | the program's own `msg` | the same, plus Firstmate's mark notification |
+| Tab label and session-picker state | the program's title and status | [Tab label](#tab-label) and the status records |
+| Activity entries | from program status | from omp's records and Firstmate's marks |
+| Restart after a server stop | a built-in Rex trust rule | the omp rule in [Automatic restart](#automatic-restart) |
+
+Firstmate itself can run in a Rex tab under omp.
+omp then reports its own status there, and the same trust rule restarts it after a server stop, unless the rule's optional `dir` list leaves out Firstmate's working directory.
+Away and quiet supervision use that tab as their target ([Away mode](#away-mode)).
+
+## Moving a home to Rex
+
+These steps move a home from Herdr to Rex; each is a local setting that the operator chooses.
+
+1. Put the omp trust rule of [Automatic restart](#program-restart-by-rex) in the Rex account's `init.lua`, check it with `rex config check`, and reload it.
+2. Put `on` in `config/rex-omp-resume`.
+3. Put `rex` in `config/backend`, so new workers start on Rex.
+4. Move each parked or finished worker with `fm-control.sh <id> relaunch --backend rex --note "<text>"`, one at a time, or put `rex` in `config/relaunch-backend` so each herdr worker moves at its next relaunch, after the ordinary stop interrupts a busy worker.
+
+An explicit move refuses a worker that is not stopped or idle, and neither path should move a worker that waits on its own background job.
+[Moving a task to another backend](agent-control.md#moving-a-task-to-another-backend) owns the move itself.
 
 ## Active limits
 
@@ -176,6 +304,7 @@ Naming `rex` in `config/wedge-alarm` adds an opt-in wedge alarm on Firstmate's o
 - A Rex server stop kills every task's agent process.
   A restarted server restores the sessions themselves on the same endpoint and state directory, with each block returning as a fresh login shell preserving its working directory.
   Liveness relaunches the dead agent into the restored session.
+  [Automatic restart](#automatic-restart) owns how an omp worker keeps its conversation across the stop.
   When `config/rex-claude-resume` holds `on`, a Claude worker relaunched as Claude resumes with `claude --resume <session-id>` plus its normal launch line, so it keeps its conversation.
   A relaunch from another harness never resumes, and every relaunch drops the old id from the record.
   Spawn and relaunch record the live worker's id as `claude_session_id` in the task record, read from Claude's own `sessions/<pid>.json`.
@@ -205,6 +334,7 @@ tests/fm-backend-rex.test.sh
 tests/fm-backend-rex-smoke.test.sh
 tests/fm-backend-rex-eventwait-smoke.test.sh
 FM_REX_COMPOSER_LIVE=1 tests/fm-backend-rex-composer-live-e2e.test.sh
+FM_REX_OMP_RESUME_LIVE=1 tests/fm-rex-omp-resume-live-e2e.test.sh
 ```
 
 [`tests/rex-test-safety.sh`](../tests/rex-test-safety.sh) owns private-server isolation, cleanup, capability skips, and startup-failure handling for the real-Rex suites.

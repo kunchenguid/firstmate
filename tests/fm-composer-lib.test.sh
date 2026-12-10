@@ -711,6 +711,35 @@ test_matrix_omp_status_row_bounds_bare_composer() {
   pass "matrix: omp's status row bounds the bare composer's wrap region"
 }
 
+test_matrix_omp_composer_hint_is_an_empty_composer() {
+  # omp fills its EMPTY composer with a right-aligned gesture hint. Captured
+  # live on Rex with omp 19.4.6 (nerd preset): the key in the accent colour,
+  # then an italic label too bright for the ghost strip. Without the omp rule
+  # a fresh tab reads `pending`. The running-agents hint stays `pending`: an
+  # exit typed there would stop the worker's background agents.
+  local h gap footer effort agents one styled
+  gap=$(printf '%60s' '')
+  footer='  ·  Opus 5.5 ·  detached                                        4.2%/1M 󰁨'
+  effort=$'transcript line\n\n'"❯${gap}󰘶 󰌒 to change thinking effort"$'\n'"$footer"
+  agents=$'transcript line\n\n'"❯${gap}←← to see 2 running agents"$'\n'"$footer"
+  one=$'transcript line\n\n'"❯${gap}←← to see 1 running agent"$'\n'"$footer"
+  styled=$'transcript line\n\n'"❯ ${ESC}[0m${ESC}[38;2;229;229;231m${gap}${ESC}[0m${ESC}[38;2;229;192;123m󰘶 󰌒${ESC}[0m ${ESC}[0m${ESC}[3m${ESC}[38;2;164;172;186mto change thinking effort${ESC}[0m"$'\n'"$footer"
+  FM_COMPOSER_HARNESS=omp assert_screen "fresh omp, styled effort hint" empty "$CAPS_STYLED" "$styled"
+  FM_COMPOSER_HARNESS=omp assert_screen "fresh omp, plain effort hint" empty "$CAPS_PLAIN" "$effort"
+  FM_COMPOSER_HARNESS=omp assert_screen "omp with two background agents stays pending" pending "$CAPS_STYLED" "$agents"
+  FM_COMPOSER_HARNESS=omp assert_screen "omp with one background agent stays pending" pending "$CAPS_STYLED" "$one"
+  # Typed text starts one space after the glyph, so a draft that quotes the
+  # hint is still a draft.
+  FM_COMPOSER_HARNESS=omp assert_screen "a typed draft that quotes the hint" pending "$CAPS_STYLED" \
+    $'transcript line\n\n❯ tab to change thinking effort\n'"$footer"
+  FM_COMPOSER_HARNESS=omp assert_screen "typed omp text stays pending" pending "$CAPS_STYLED" \
+    $'transcript line\n\n❯ fix the flaky test\n'"$footer"
+  for h in '' claude kiro; do
+    FM_COMPOSER_HARNESS=$h assert_screen "the omp hint row, harness '${h:-none}'" pending "$CAPS_STYLED" "$styled"
+  done
+  pass "matrix: omp's thinking-effort hint is an empty composer for an omp read only, and its running-agents hint is not"
+}
+
 # codex_cell <grey> <glyph>: one codex 0.154 starfield cell exactly as the
 # harness draws it - a truecolor grey foreground, the composer's grey
 # background, the braille glyph, then a reset.
@@ -1765,6 +1794,7 @@ test_matrix_cursor_reverse_video_placeholder_remnant
 test_matrix_cursor_fully_dim_placeholder
 test_matrix_herdr_halfblock_rule_bounds_bare_wrap
 test_matrix_omp_status_row_bounds_bare_composer
+test_matrix_omp_composer_hint_is_an_empty_composer
 test_matrix_codex_idle_starfield_furniture
 test_matrix_pi_separated_needs_identity
 test_matrix_pi_dollar_status_footer_is_empty

@@ -22,6 +22,14 @@
 # FM_HOME/FM_ROOT fallbacks (every adapter already does this for its own
 # purposes before any other function runs).
 #
+# fm_backend_task_title() is the owner-aware title a task's tab shows to the
+# captain, read from the same marker: "<task>" in a primary home, and
+# "<mate-id> › <task>" in a secondmate home, where a task id that already
+# begins "<mate-id>-" drops that repeat. A marker whose id is not plain
+# [A-Za-z0-9._-] names no owner, so the title is the bare task id. It is
+# display only and never a lookup key, and never option-shaped: one that would
+# begin with "-" (a CLI would read it as a flag) keeps an "fm" prefix.
+#
 # Moving/relocating a firstmate installation changes its FM_ROOT path and
 # therefore its tag; titles created under the old tag simply stop matching -
 # an accepted limitation, no worse than the existing fact that a task's
@@ -29,18 +37,33 @@
 
 FM_BACKEND_HOMETAG_SECONDMATE_MARKER=".fm-secondmate-home"
 
-fm_backend_hometag() {
-  local marker="$FM_HOME/$FM_BACKEND_HOMETAG_SECONDMATE_MARKER" id prefix root hash
-  if [ -f "$marker" ]; then
-    id=$(tr -d '[:space:]' < "$marker" 2>/dev/null)
-    if [ -n "$id" ]; then
-      prefix="2ndmate-$id"
-    else
-      prefix="firstmate"
-    fi
-  else
-    prefix="firstmate"
+# fm_backend_secondmate_id: this home's own second-mate id from its marker,
+# empty for a primary home.
+fm_backend_secondmate_id() {
+  local marker="$FM_HOME/$FM_BACKEND_HOMETAG_SECONDMATE_MARKER"
+  [ -f "$marker" ] || return 0
+  tr -d '[:space:]' < "$marker" 2>/dev/null
+  return 0
+}
+
+fm_backend_task_title() { # <task-id>
+  local mate title LC_ALL=C
+  mate=$(fm_backend_secondmate_id)
+  title=$1
+  case "$mate" in *[!A-Za-z0-9._-]*) mate= ;; esac
+  if [ -n "$mate" ]; then
+    title=${1#"$mate"-}
+    title="$mate › ${title:-$1}"
   fi
+  case "$title" in -*) title="fm$title" ;; esac
+  printf '%s' "$title"
+}
+
+fm_backend_hometag() {
+  local id prefix root hash
+  id=$(fm_backend_secondmate_id)
+  prefix="firstmate"
+  [ -z "$id" ] || prefix="2ndmate-$id"
   root=$(cd "$FM_ROOT" 2>/dev/null && pwd -P) || root=$FM_ROOT
   if command -v shasum >/dev/null 2>&1; then
     hash=$(printf '%s' "$root" | shasum -a 256 | awk '{print substr($1,1,8)}')
