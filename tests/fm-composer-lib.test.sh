@@ -932,6 +932,11 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
   # identity is not pi's composer.
   assert_screen "banner with the probe absent" unknown "$CAPS_STYLED" "$screen" '' probe-absent
   assert_screen "banner with a non-pi identity" unknown "$CAPS_STYLED" "$screen" '' "$(printf 'zsh\t')"
+  # polytoken shares the separated shape but not Pi's pin or banner: a
+  # non-idle polytoken under the same banner keeps the strict unknown.
+  for st in working unknown blocked; do
+    assert_screen "banner with polytoken $st" unknown "$CAPS_STYLED" "$screen" '' "$(printf 'polytoken\t%s' "$st")"
+  done
   assert_screen "banner without identity capability" unknown "$CAPS_STYLED_NOID" "$screen"
   assert_screen "banner on a plain backend" unknown "$CAPS_PLAIN" "$screen"
   # pi 0.87.1 draws a fixed bug-report hint directly below EVERY error banner
