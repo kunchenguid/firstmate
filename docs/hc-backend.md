@@ -132,7 +132,8 @@ Any other value, or more than one value line, refuses the spawn before a termina
 The home tag stays in a per-project id, so two homes on one core never share a space even when both run workers for the same project.
 `FM_HC_SPACE` in the spawn environment pins one space id for every task and wins over the file.
 The setting applies to new spawns only; a running task stays in the space it started in.
-It is presentation only: no Firstmate operation reads `herdr.space` back.
+Grouping is presentation only: recovery, reconciliation, teardown, and steering do not read `herdr.space` back.
+[Runtime auto-detection](#runtime-auto-detection) checks whether the label is non-empty, independently of the grouping choice.
 Firstmate never names a space, and the app calls an unnamed space after its first terminal's current repository, so a per-project space shows its project's name while a shared space shows whichever task's repository is first.
 
 ## Operations
