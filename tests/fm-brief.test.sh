@@ -1863,6 +1863,13 @@ test_crewmate_scaffolds_forbid_pool_administration() {
     # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
     assert_grep 'blocked [at=<epoch>]: {what you need}' "$brief" \
       "$mode ship brief gave the prohibition no exit for a genuine second-checkout need"
+    assert_grep "Verify with the repository's own gates, not a proxy" "$brief" \
+      "$mode ship brief did not require the repository's own gates"
+    # The exception must ride its own status line: every delivery watcher parses
+    # the done line's exact ready shape, so trailing prose there is invisible.
+    # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
+    assert_grep 'note [at=<epoch>]: gates not run: <name>' "$brief" \
+      "$mode ship brief did not send an unrunnable gate to its own note line"
   done
 
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-pool-scout alpha --scout >/dev/null 2>&1 \
@@ -1871,18 +1878,21 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   assert_grep "worktree pool" "$brief" "scout brief did not name the shared worktree pool"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
   assert_grep 'blocked [at=<epoch>]: {what you need}' "$brief" "scout brief gave the prohibition no exit"
+  assert_no_grep "Verify with the repository's own gates" "$brief" \
+    "scout brief inherited the ship-only repository-gates rule"
 
   # One shared string, not two copies: the emitted rule must be byte-identical
   # across the ship and scout scaffolds so a later edit cannot fix one and miss
-  # the other.
-  ship_rule=$(awk '/^7\. Never administer/,/^$/' "$home/data/brief-pool-no-mistakes/brief.md")
-  scout_rule=$(awk '/^7\. Never administer/,/^$/' "$brief")
+  # the other. Rule 9 is ship-only and follows rule 8 without a blank line, so a
+  # shared span ends at the next numbered rule as well as at the next blank line.
+  ship_rule=$(awk '/^7\. Never administer/{f=1; print; next} f && (/^[0-9]+\. / || /^$/) {exit} f' "$home/data/brief-pool-no-mistakes/brief.md")
+  scout_rule=$(awk '/^7\. Never administer/{f=1; print; next} f && (/^[0-9]+\. / || /^$/) {exit} f' "$brief")
   [ -n "$ship_rule" ] || fail "ship brief emitted no shared-infrastructure rule to compare"
   [ "$ship_rule" = "$scout_rule" ] \
     || fail "ship and scout shared-infrastructure rules have drifted apart"
 
-  ship_cd_rule=$(awk '/^8\. Never start a shell command with/,/^$/' "$home/data/brief-pool-no-mistakes/brief.md")
-  scout_cd_rule=$(awk '/^8\. Never start a shell command with/,/^$/' "$brief")
+  ship_cd_rule=$(awk '/^8\. Never start a shell command with/{f=1; print; next} f && (/^[0-9]+\. / || /^$/) {exit} f' "$home/data/brief-pool-no-mistakes/brief.md")
+  scout_cd_rule=$(awk '/^8\. Never start a shell command with/{f=1; print; next} f && (/^[0-9]+\. / || /^$/) {exit} f' "$brief")
   [ -n "$ship_cd_rule" ] || fail "ship brief emitted no leading-cd rule"
   [ "$ship_cd_rule" = "$scout_cd_rule" ] \
     || fail "scout brief leading-cd rule is missing or differs from the ship brief"
