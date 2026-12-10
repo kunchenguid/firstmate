@@ -3143,6 +3143,15 @@ if len(r) == 1 and isinstance(r[0][2], int):
   [ -n "$ts" ] && [ "$ts" -gt "$run_end" ]
 }
 
+# 0 iff <dir>/<task>.meta names a kind=secondmate task: a provisioned firstmate
+# home rather than a worker, whose .status stream doubles as its routed-reply
+# channel to the primary (see _fm_secondmate_status_new_lines_routine below).
+# The one owner of that question, so every clause that may absorb a mate's
+# .status batch asks it the same way.
+fm_status_task_is_secondmate() {  # <dir> <task>
+  [ "$(grep '^kind=' "$1/$2.meta" 2>/dev/null | tail -1 | cut -d= -f2-)" = secondmate ]
+}
+
 # 0 (benign/absorb) if EVERY task referenced by a no-verb "signal:" wake is provably
 # working; 1 (actionable/surface) if any is not, or no task can be resolved. Pass the
 # same space-separated file list the caller classified with the span read above.
@@ -3202,7 +3211,7 @@ signal_crew_provably_working() {  # <file> ...
     [ -n "$task" ] || continue
     case "$base" in
       *.status)
-        if [ "$(grep '^kind=' "$dir/$task.meta" 2>/dev/null | tail -1 | cut -d= -f2-)" = secondmate ]; then
+        if fm_status_task_is_secondmate "$dir" "$task"; then
           _fm_secondmate_status_new_lines_routine "$f" "$dir" || return 1
         fi
         ;;

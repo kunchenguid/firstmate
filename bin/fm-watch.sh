@@ -1074,6 +1074,8 @@ signal_paused_episodes_reconcile() {  # <file> ...
 # NOT a pure read: it writes and clears its own per-task episode marker. That is
 # why it lives here rather than in bin/fm-classify-lib.sh, whose library is
 # read-only and is sourced by tests and other consumers. Its own batch also
+# carries parent-directed content for a mate (a routed reply), so a mate's .status
+# span must be unmarked routine progress before it may join an episode.
 #
 # Every negative outcome returns 1 (surface). Nothing is recorded until the whole
 # batch is validated, so a mixed batch never consumes a parked task's first-sight
@@ -1098,6 +1100,19 @@ signal_paused_wait_absorbed() {  # <file> ...
     case " $seen " in *" $task "*) continue ;; esac
     seen="$seen $task"
     marker="$dir/.signal-paused-$task"
+    # A mate's .status stream is also its routed-reply channel, so only an
+    # unmarked routine working:/paused: span may join a pause episode - the same
+    # rule signal_crew_provably_working applies to the same batch. A corr= line
+    # (a routed reply the primary must read) or any verb this library does not
+    # know is parent-directed content and surfaces. The episode itself stays
+    # open here, because the mate may still be parked inside it.
+    case "$base" in
+      *.status)
+        if fm_status_task_is_secondmate "$dir" "$task"; then
+          _fm_secondmate_status_new_lines_routine "$f" "$dir" || return 1
+        fi
+        ;;
+    esac
     # The episode is over the moment the task stops being parked, and the marker
     # goes then rather than lingering for a resumed lane
     # (signal_paused_episodes_reconcile does the same for every other clause).

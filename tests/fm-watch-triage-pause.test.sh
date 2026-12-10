@@ -2396,6 +2396,37 @@ test_resumed_working_lane_ends_its_pause_episode() {
   pass "a resumed provably-working lane ends its pause episode, so a later pause is a fresh first sight"
 }
 
+# A mate's .status stream is also its routed-reply channel: a reply carrying a
+# correlation marker is content the primary must read, so it can never be
+# absorbed into a pause episode, not even when the pause that follows it lands in
+# the same batch. Only unmarked routine progress may join an episode.
+test_secondmate_reply_never_joins_a_pause_episode() {
+  local dir state marker reply turnend
+  dir=$(make_case parked-signal-secondmate-reply); state="$dir/state"
+  mkdir -p "$dir/config"
+  marker="$state/.signal-paused-mate"
+  reply="$state/mate.status"
+  turnend="$state/mate.turn-ended"
+  printf 'window=%s\nkind=secondmate\nharness=grok\nbackend=tmux\n' "$PARKED_SIGNAL_WINDOW" > "$state/mate.meta"
+  printf 'working: implementing\n' > "$reply"
+  prime_status_seen "$state" "$reply"
+  : > "$turnend"
+  prime_turnend_seen "$turnend"
+  # A pause episode is already open for the mate.
+  printf '%s\n' "$PARKED_SIGNAL_DECL" > "$marker"
+  # The routed reply and the pause that follows it are one new span.
+  printf 'working: report delivered to the primary corr=fm-1234\n%s\n' "$PARKED_SIGNAL_DECL" >> "$reply"
+  parked_signal_predicate "$dir" signal_paused_wait_absorbed "$reply" "$turnend" \
+    && fail "a secondmate's routed reply was absorbed into a pause episode"
+  [ -e "$marker" ] || fail "surfacing a routed reply ended the mate's still-open pause episode"
+  # The same episode with unmarked routine progress is still absorbed: the rule is
+  # about parent-directed content, not about mates never parking.
+  prime_status_seen "$state" "$reply"
+  printf 'working: still parked\n%s\n' "$PARKED_SIGNAL_DECL" >> "$reply"
+  parked_signal_predicate "$dir" signal_paused_wait_absorbed "$reply" "$turnend" \
+    || fail "a routine secondmate pause repeat was not absorbed"
+  pass "a secondmate's corr= reply always surfaces, while its routine pause repeats still absorb"
+}
 
 test_away_mode_still_wakes_parked_turnends() {
   local dir state k
@@ -2614,6 +2645,7 @@ fm_test_run \
   test_two_lanes_one_parked_do_not_merge \
   test_resumed_lane_first_turnend_wakes \
   test_resumed_working_lane_ends_its_pause_episode \
+  test_secondmate_reply_never_joins_a_pause_episode \
   test_away_mode_still_wakes_parked_turnends \
   test_parked_turnends_absorb_with_status_append \
   test_signal_paused_wait_absorbed_classifier \
