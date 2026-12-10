@@ -249,10 +249,26 @@ fm_test_tmpdir() {
   printf '%s\n' "$base"
 }
 
-FM_TEST_TMPDIR=$(fm_test_tmpdir) || return 1
+# A suite that keeps running after this library failed to load has no temp
+# root, and its own cleanup then removes the directory it was started in. A
+# load failure therefore ends the sourcing script here, with the reason, after
+# removing the registries this load already created.
+FM_TEST_LIB_REGISTRIES=()
+fm_test_lib_abort() {  # <reason>
+  local registry
+  for registry in ${FM_TEST_LIB_REGISTRIES[@]+"${FM_TEST_LIB_REGISTRIES[@]}"}; do
+    rm -f "$registry"
+  done
+  printf 'not ok - tests/lib.sh could not load: %s\n' "$1" >&2
+  exit 1
+}
+
+FM_TEST_TMPDIR=$(fm_test_tmpdir)
 
 FM_TEST_CLEANUP_DIRS=()
-FM_TEST_CLEANUP_REGISTRY=$(mktemp "$FM_TEST_TMPDIR/.fm-test-cleanup.$$.XXXXXX") || return 1
+FM_TEST_CLEANUP_REGISTRY=$(mktemp "$FM_TEST_TMPDIR/.fm-test-cleanup.$$.XXXXXX") \
+  || fm_test_lib_abort "could not create the cleanup registry in $FM_TEST_TMPDIR"
+FM_TEST_LIB_REGISTRIES+=("$FM_TEST_CLEANUP_REGISTRY")
 
 fm_test_pid_identity() {
   local pid=$1
@@ -260,10 +276,8 @@ fm_test_pid_identity() {
     '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$pid"
 }
 
-FM_TEST_OWNER_IDENTITY=$(fm_test_pid_identity "$$") || {
-  rm -f "$FM_TEST_CLEANUP_REGISTRY"
-  return 1
-}
+FM_TEST_OWNER_IDENTITY=$(fm_test_pid_identity "$$") \
+  || fm_test_lib_abort "neither /proc nor ps could report the process identity of this shell (pid $$); run the suite in a real bash process"
 
 # --- process-event runner reaping -------------------------------------------
 #
@@ -279,7 +293,9 @@ FM_TEST_OWNER_IDENTITY=$(fm_test_pid_identity "$$") || {
 # private one). It never matches on a script or process name, which would reach
 # into another home's live runners.
 
-FM_TEST_PROCEVENT_REGISTRY=$(mktemp "$FM_TEST_TMPDIR/.fm-test-procevent.$$.XXXXXX") || return 1
+FM_TEST_PROCEVENT_REGISTRY=$(mktemp "$FM_TEST_TMPDIR/.fm-test-procevent.$$.XXXXXX") \
+  || fm_test_lib_abort "could not create the process-event registry in $FM_TEST_TMPDIR"
+FM_TEST_LIB_REGISTRIES+=("$FM_TEST_PROCEVENT_REGISTRY")
 
 fm_test_track_procevent_home() {  # <home> [claim-root]
   [ -n "${1:-}" ] || return 1
@@ -318,7 +334,9 @@ fm_test_reap_procevent_homes() {
 # deleted has no lock and is skipped; that watcher exits on its own home-gone
 # check within one poll.
 
-FM_TEST_WATCHER_REGISTRY=$(mktemp "$FM_TEST_TMPDIR/.fm-test-watcher.$$.XXXXXX") || return 1
+FM_TEST_WATCHER_REGISTRY=$(mktemp "$FM_TEST_TMPDIR/.fm-test-watcher.$$.XXXXXX") \
+  || fm_test_lib_abort "could not create the watcher registry in $FM_TEST_TMPDIR"
+FM_TEST_LIB_REGISTRIES+=("$FM_TEST_WATCHER_REGISTRY")
 
 fm_test_track_watcher_state() {  # <state-dir>
   [ -n "${1:-}" ] || return 1
@@ -457,7 +475,8 @@ trap 'fm_test_cleanup; exit 143' TERM
 trap 'fm_test_cleanup; exit 129' HUP
 trap 'fm_test_cleanup; exit 131' QUIT
 
-TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool)
+TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool) \
+  || fm_test_lib_abort "could not create the treehouse pool root in $FM_TEST_TMPDIR"
 export TREEHOUSE_ROOT
 
 # fm_test_reap_orphans: best-effort sweep for fixture roots left behind by a
