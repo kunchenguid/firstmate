@@ -146,19 +146,27 @@ fm_opencode_shared_service() {  # <comm> <args>
 # recorded-owner path must read its lock as reclaimable - the same
 # stranded-home contract the anchor walk holds from below. A reparented
 # daemon's chain ends at launchd/init or at the ordinary process that
-# adopted it, either of which answers "orphaned".
+# adopted it, either of which answers "orphaned" - but pid 1 is inspected
+# like every other ancestor, as the anchor walk also does: inside a
+# container the session's serve process legitimately IS pid 1, and deciding
+# at the number instead of the process would steal that live session's lock.
 #
 # A live harness anywhere above the daemon means it is still backed - which
 # includes the shared `opencode serve --service` daemon: a session attached
 # through that daemon could never anchor a lock here, and a shared-service
 # tree must never be reclaimed out from under another home, so a daemon it
 # still hosts keeps blocking. An ancestry this caller cannot read is not
-# proof of orphanhood either: the verdict stays "blocking".
+# proof of orphanhood either - not an unreadable or malformed link, and not
+# a harness-shaped chain longer than the hop bound - so those verdicts stay
+# "blocking" as well.
 fm_opencode_pty_daemon_orphaned() {  # <daemon-pid>
   local pid=$1
   local _
   for _ in 1 2 3 4 5 6; do
-    case "$pid" in '' | *[!0-9]* | 0 | 1) return 0 ;; esac
+    # A link the caller cannot read is not proof of orphanhood, and pid 0
+    # never hosts a session.
+    case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+    [ "$pid" -ge 1 ] || return 1
     fm_proc_info "$pid" || return 1
     if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
       fm_opencode_pty_daemon "$FM_PROC_COMM" "$FM_PROC_ARGS" || return 1
@@ -167,7 +175,7 @@ fm_opencode_pty_daemon_orphaned() {  # <daemon-pid>
     fi
     pid=$FM_PROC_PPID
   done
-  return 0
+  return 1
 }
 
 # Portable single-pid process introspection.

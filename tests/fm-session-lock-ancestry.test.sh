@@ -1902,8 +1902,16 @@ case "$pid:${field%%=*}" in
   4999:ppid) case "$shape" in
     service) printf '%s\n' 4997 ;;
     orphan-pty) printf '%s\n' 1 ;;
+    pid1-serve) printf '%s\n' 1 ;;
+    deep-daemons) printf '%s\n' 6001 ;;
+    unreadable-parent) printf '%s\n' 5100 ;;
     *) printf '%s\n' 4998 ;;
   esac ;;
+  5100:*) exit 1 ;;
+  600[0-9]:comm) ocname opencode-pty ;;
+  600[0-9]:args) printf '%s\n' '/opt/homebrew/bin/opencode-pty pty-daemon' ;;
+  600[1-7]:ppid) printf '%s\n' "$((pid + 1))" ;;
+  6008:ppid) printf '%s\n' 1 ;;
   4998:comm) ocname opencode ;;
   4998:args) printf '%s\n' '/opt/homebrew/bin/opencode serve --stdio --port 0' ;;
   4998:ppid) case "$shape" in
@@ -1916,6 +1924,14 @@ case "$pid:${field%%=*}" in
   4996:comm) ocname opencode ;;
   4996:args) printf '%s\n' 'opencode --standalone --prompt Fix the --service anchoring in the pty walk' ;;
   4996:ppid) printf '%s\n' 1 ;;
+  1:comm) case "$shape" in
+    pid1-serve) ocname opencode ;;
+    *) printf '%s\n' launchd ;;
+  esac ;;
+  1:args) case "$shape" in
+    pid1-serve) printf '%s\n' '/opt/homebrew/bin/opencode serve --stdio --port 0' ;;
+    *) printf '%s\n' '/sbin/launchd' ;;
+  esac ;;
   1:ppid) printf '\n' ;;
   *:comm) printf '%s\n' bash ;;
   *:args) printf '%s\n' 'bash -c source-lock-lib' ;;
@@ -1981,6 +1997,19 @@ SH
       || fail "($comm_shape) a pty daemon below the shared --service daemon stopped blocking reclaim"
     FM_TEST_OC_SHAPE=service-direct FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4997' \
       || fail "($comm_shape) the shared --service daemon itself stopped blocking reclaim"
+    # Greptile's second P1 on PR 9082: inside a container the session's serve
+    # IS pid 1, so the top of the chain must be inspected like every other
+    # ancestor. This shape and orphan-pty above differ only in what the pid-1
+    # inspection reads: a harness-shaped pid 1 backs the daemon, and only an
+    # inspected non-harness one (launchd here) answers "orphaned".
+    FM_TEST_OC_SHAPE=pid1-serve FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4999' \
+      || fail "($comm_shape) a pty daemon whose live serve is pid 1 stopped blocking reclaim"
+    # An ancestor the caller cannot read is not proof of orphanhood either...
+    FM_TEST_OC_SHAPE=unreadable-parent FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4999' \
+      || fail "($comm_shape) an unreadable ancestor above the daemon read as orphaned"
+    # ...and neither is a harness-shaped chain longer than the walk's hop bound.
+    FM_TEST_OC_SHAPE=deep-daemons FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4999' \
+      || fail "($comm_shape) hop-bound exhaustion through pty daemons read as orphaned"
   done
   pass "session-lock: an opencode pty runtime daemon extends the run to the session above it, and the shared --service daemon anchors nothing"
 }
