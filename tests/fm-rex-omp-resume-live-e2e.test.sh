@@ -37,14 +37,19 @@ command -v omp >/dev/null 2>&1 || { echo "skip - omp is not installed"; exit 0; 
 command -v treehouse >/dev/null 2>&1 || { echo "skip - treehouse is not installed"; exit 0; }
 [ -r /proc/self/environ ] || { echo "skip - this guard reads a process environment from /proc"; exit 0; }
 MODEL=${FM_REX_OMP_RESUME_MODEL:-openai-codex/gpt-6-luna}
-ID=ompresume
+ID=ompresume$$
 
 finish() {
   # A task's git-hooks directory is read-only, and cleanup removes the tree.
   chmod -R u+w "${REX_TEST_WORK:-/nonexistent}" 2>/dev/null || true
+  # The real spawn's per-task temp root and its launch directory, which
+  # fm-spawn.sh names from the task id and the hash of this run's private home.
+  local home_root='' home_hash=''
+  [ -z "${FM_HOME:-}" ] || home_root=$(cd "$FM_HOME" 2>/dev/null && pwd -P) || home_root=
+  [ -z "$home_root" ] || home_hash=$(printf '%s' "$home_root" | sha256sum | awk '{print $1}')
   rex_test_cleanup
-  # The real spawn's per-task temp root and launch directory.
-  rm -rf "/tmp/fm-$ID" /tmp/fm-"$ID"+* 2>/dev/null || true
+  rm -rf "/tmp/fm-$ID" 2>/dev/null || true
+  [ -z "$home_hash" ] || rm -rf "/tmp/fm-$ID+$home_hash" 2>/dev/null || true
 }
 fail() {
   printf 'not ok - %s\n' "$1" >&2

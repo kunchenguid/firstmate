@@ -688,6 +688,13 @@ osc_held() { # --task --kind --state --config --harness
         recs=$(fm_backend_rex_status_records "$window" 2>/dev/null) || break
         got=$(printf '%s' "$recs" | jq -r '[.[] | select(.id == null)] | first | "\(.state // "")\t\(.app // "")"' 2>/dev/null) || break
         [ "$got" = "blocked"$'\t'"$FM_OSC_APP" ] && break
+        # the decision may have been answered, or a newer call retired this
+        # record, while the retry waited: write only what is still open
+        [ -f "$marker" ] || break
+        osc_plan "$task" "${kind:-ship}" "$state" idle
+        [ "$W_STATE" = blocked ] || break
+        W_NOTE=${W_NOTE%"${W_NOTE##*[![:space:]]}"}
+        seq=$(osc_seq blocked "$W_KIND" "fm-$task" "$task: $W_NOTE")
         printf '%s' "$seq" >>"$dev" 2>/dev/null || break
         i=$((i + 1))
       done

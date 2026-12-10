@@ -1291,6 +1291,23 @@ t_held_retires_its_record() {
   pass "held: a resolved decision parks the record at idle once, and never while the worker is busy"
 }
 
+# A retry of the blocked record waits on Rex; the decision is answered while it
+# waits. The fake rex answers it from inside the status read, so the stale
+# retry must not write blocked again.
+t_held_stale_retry_skips_answered_decision() {
+  local d=$TMP_ROOT/heldstale n
+  mkhome "$d"; mkdir -p "$d/bin"
+  printf 'needs-decision [at=1] [key=d]: needs D-1 to D-6\n' >"$d/state/demo-task.status"
+  printf 'backend=rex\nwindow=11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222\n' >"$d/state/demo-task.meta"
+  printf '#!/usr/bin/env bash\nprintf "resolved [key=d] [at=2]: answered\\n" >>"%s/state/demo-task.status"\necho "{\\"records\\":[]}"\n' "$d" >"$d/bin/rex"
+  chmod +x "$d/bin/rex"
+  : >"$d/cap"
+  held_call "$d" demo-task REX_BIN_DIR=
+  n=$(grep -o 'state=blocked' "$d/cap" | wc -l)
+  assert_equals "1" "$(printf '%s' "$n" | tr -d ' ')" "an answered decision must not be written blocked again by a retry"
+  pass "held: a retry stops once the decision it saved has been answered"
+}
+
 t_held_respects_gates() {
   local d=$TMP_ROOT/heldgates
   mkhome "$d"
@@ -1324,6 +1341,7 @@ fm_test_run \
   t_held_kinds \
   t_held_silent_without_open_decision \
   t_held_retires_its_record \
+  t_held_stale_retry_skips_answered_decision \
   t_held_respects_gates \
   t_ghostty_arms_watcher \
   t_status_transitions_and_final_done \
