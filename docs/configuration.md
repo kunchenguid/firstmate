@@ -3823,7 +3823,8 @@ Its job stops when the client gets a terminating signal, and a request made from
 It prints `fm-job: <name> hit its <size> memory limit and was killed` or `fm-job: <name> passed its <N>s deadline and was killed` before a 137 exit that it caused.
 Give each `lint` job at least about 8 GiB of usable memory, the heap that CI's 12 GiB address-space cap leaves (the sizing note in `bin/fm-lint.sh` measures the heaviest roots near 5.5 to 6 GiB); a smaller cap makes those roots retry without `--external-sources` and pass as `memory-fallback`, without the cross-file checks.
 `FM_JOB` names it, else `fm-job` on `PATH` is used, and an empty `FM_JOB` disables it; a set path that is not executable makes `bin/fm-lint.sh` and `bin/fm-spawn.sh` refuse and leaves the brief line out.
-When it resolves, `bin/fm-lint.sh` runs each ShellCheck root through `fm-job lint`, `bin/fm-spawn.sh` exports `FM_JOB` into every worker launch, and `bin/fm-brief.sh` tells ship and scout workers to run their tests, builds, and lint through it.
+`bin/fm-spawn.sh` resolves a relative `FM_JOB` or `FM_AGENT_SCOPE` against the spawning shell's working directory and hands the worker the absolute path.
+When it resolves, `bin/fm-lint.sh` runs each ShellCheck root through `fm-job lint`, `bin/fm-spawn.sh` exports `FM_JOB` into every worker launch (empty when disabled, so the worker does not keep a queue path its pane shell inherited), and `bin/fm-brief.sh` tells ship and scout workers to run their tests, builds, and lint through it.
 
 `fm-agent-scope` puts one new worker's pane shell into its own capped cgroup: `fm-agent-scope <task-id> <herdr|rex> <status-file>` places its own parent process, the pane shell that called it, exits 0 when placed, and otherwise appends a `blocked` line to the status file and exits nonzero.
 It must accept a shell it already placed, because a relaunch into the same pane runs it again.

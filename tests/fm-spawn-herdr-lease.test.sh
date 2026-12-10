@@ -690,6 +690,17 @@ test_herdr_and_rex_launches_isolate_the_worker_and_export_fm_job() {
     assert_isolated_launch "$dir" "$dir/fake/launched-command" codex "$id" herdr "$id"
   done
 
+  # Relative launcher paths name the spawn caller's directory, not the worker's:
+  # the launch must carry them as absolute paths.
+  id=iso-herdr-relative
+  dir=$(make_lease_case "$id")
+  install_isolation_probes "$dir"
+  out=$(cd "$dir/fakebin" && FM_AGENT_SCOPE=./fake-agent-scope FM_JOB=fake-fm-job \
+    run_lease_spawn "$dir" "$id")
+  status=$?
+  expect_code 0 "$status" "a herdr spawn with relative launcher paths should succeed"$'\n'"$out"
+  assert_isolated_launch "$dir" "$dir/fake/launched-command" codex "$id" herdr "$id"
+
   # The host default: neither variable set, both launchers found on PATH.
   id=iso-herdr-path
   dir=$(make_lease_case "$id")

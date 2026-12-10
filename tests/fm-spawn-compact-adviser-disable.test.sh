@@ -509,6 +509,24 @@ test_tmux_launch_exports_fm_job_without_scope_hook() {
   pass "a tmux launch exports FM_JOB and runs no fm-agent-scope hook"
 }
 
+# An empty FM_JOB is an explicit opt-out: the launch still exports it, so a
+# FM_JOB the pane shell inherited does not reach the worker.
+test_empty_fm_job_clears_an_inherited_queue_path() {
+  local rec out status seen launch
+  rec=$(make_case fmjob-empty codex fmjob-empty-a1)
+  read_case "$rec"
+  out=$(FM_JOB='' run_case_spawn fmjob-empty-a1 "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a tmux spawn with FM_JOB empty should succeed: $out"
+  install_env_probe "$FAKEBIN_DIR" codex FM_JOB
+  launch=$(cat "$LAUNCH_LOG")
+  seen=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm \
+    TMUX=synthetic-pane FM_JOB=/inherited/fm-job /bin/sh -c "$(grep '^export ' "$PANE_LOG")
+$launch") || fail "empty FM_JOB: the emitted launch failed to run"
+  assert_equals "" "$seen" "a worker launched with FM_JOB empty must not keep an FM_JOB the pane shell inherited"
+  pass "an empty FM_JOB clears an inherited queue path in the worker"
+}
+
 test_launch_preserves_literal_home_and_brief_paths
 test_ship_allowlist_absent
 test_ship_allowlist_enabled
@@ -519,3 +537,4 @@ test_launch_exports_active_home
 test_relaunch_rebuilds_the_switch
 test_raw_compound_launch_command_carries_the_switch
 test_tmux_launch_exports_fm_job_without_scope_hook
+test_empty_fm_job_clears_an_inherited_queue_path
