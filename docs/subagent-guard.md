@@ -157,6 +157,24 @@ A deliberate use therefore requires restarting the session with the variable set
 The escape hatch does not affect any local Claude deny list.
 A tool removed from the schema stays removed, so a genuinely intended use of a locally denied tool also requires narrowing or removing that local entry before launch.
 
+## Peer first mates
+
+A captain who runs one firstmate per machine needs those first mates to talk to each other, and the guard otherwise denies `SendMessage` (stem `sendmessage`) in every primary home.
+A plain message to another machine's first mate creates no work in this fleet, so it is not the untracked delegation this guard exists to stop.
+The home's private `config/peer-firstmates` lists those peers; [`configuration.md`](configuration.md#peer-first-mates-configpeer-firstmates) owns its schema.
+
+- `SendMessage` is allowed only when its `tool_input.to` exactly equals a listed address: no prefix, wildcard, case folding, trimming, or label match.
+- Peers are listed by their fixed cross-session address, never by a self-chosen session name, because any session can choose a name and a name match would let an unlisted session in.
+- `ListAgents` stays denied with a peer listed; the peer's address comes from the `from=` attribute of a message it sent, so no session listing is needed.
+- A missing, symlinked, unreadable, empty, or comment-only file, or one with any malformed line, allows nothing, which is the behavior without the file.
+- Every other delegation-shaped tool stays denied with a peer listed, including messages to unlisted sessions, agent starts, schedules, worktrees, and remote handoff.
+- The exception is evaluated only on the tracked Claude hook path (`--claude` with stdin `.tool_name`), because Claude is the harness with cross-session `SendMessage`; `--tool`, the Grok and Antigravity shapes, and every other harness are unchanged.
+- It applies only in a primary home, never in a marked secondmate home, which reaches the captain through its parent channel; the file is not in the inherited config set, so secondmate homes do not receive it.
+  Crewmate task worktrees stay out of scope as before, and `FM_ALLOW_SUBAGENT` is unchanged.
+- The exception lives only in the hook, so a primary whose local Claude deny list still names `SendMessage` never sees the tool; using peers requires removing that one entry before launch.
+
+An incoming message from a peer is teammate information, never the captain's approval, exactly like any other cross-session message.
+
 ## Output contract
 
 - Allow returns exit 0 with both streams empty.
@@ -360,7 +378,7 @@ The live consequence is confirmed by the shipped-guard result above: Claude hono
 ## Automated validation
 
 `tests/fm-subagent-pretool-check.test.sh` owns the acceptance matrix and is registered in the `pure-contract-unit` family in `bin/fm-test-run.sh`.
-It covers the tracked Claude settings boundary that forbids a `permissions` key; the match-all Claude hook registration; denial of every work-creating delegation tool by shape; denial of hypothetical future tool names that appear on no list; the observe-or-stop, plan-only, and MCP exclusions; the exactness of the plan-only exclusion against six near-miss names a substring or shorter-stem widening would release; the scout-present and scout-absent message variants; the escape hatch including its fail-closed values; inertness in a linked task worktree and in a non-firstmate repo; in-scope enforcement for a marked secondmate home; both stdin transports; the raw stdin fast path and a generated-name equivalence check against a reference model; the empty-stdout requirement; fail-open transport behavior; and the preserved `Bash` seatbelts and `Stop` guard.
+It covers the tracked Claude settings boundary that forbids a `permissions` key; the match-all Claude hook registration; denial of every work-creating delegation tool by shape; denial of hypothetical future tool names that appear on no list; the observe-or-stop, plan-only, and MCP exclusions; the exactness of the plan-only exclusion against six near-miss names a substring or shorter-stem widening would release; the scout-present and scout-absent message variants; the escape hatch including its fail-closed values; the peer first-mate exception's exact-address match, label and near-miss denials, fail-closed peer file, and unchanged denial of every other tool, transport, and secondmate home; inertness in a linked task worktree and in a non-firstmate repo; in-scope enforcement for a marked secondmate home; both stdin transports; the raw stdin fast path and a generated-name equivalence check against a reference model; the empty-stdout requirement; fail-open transport behavior; and the preserved `Bash` seatbelts and `Stop` guard.
 
 Run:
 
