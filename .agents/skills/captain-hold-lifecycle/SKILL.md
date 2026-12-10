@@ -90,6 +90,5 @@ The absence of a routed work item is not a divergence and the guard never requir
 7. Resolve each call through `answer`, deferral, board-requested reconciliation, or the declared PR settlement policy above, and use `--until` when the captain defers it.
 8. Confirm Bearings reflects the outcome: answered or reconciled-moot calls leave Captain's Call, released work resumes, active reconciliations remain held, and deferred calls sit in Charted Next with their date.
 
-
 `bin/fm-captain-hold.sh --help` owns command syntax, close modes, legacy-identity compatibility, completion attestation, retry behavior, and close ordering.
 `docs/captain-hold-lifecycle.md` records the mechanism and regression evidence without restating this policy.

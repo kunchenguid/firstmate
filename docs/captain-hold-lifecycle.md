@@ -216,11 +216,11 @@ The [lifecycle policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy)
 
 "A keyed answer resolves its matching captain-held task" is one capability with one owner.
 `answers` is its channel-agnostic entry point.
-Its keyed-line format and locked deferral update are owned by `bin/fm-captain-hold.sh`'s header; ordinary choices use `answer`, while a dated board choice reaches a locked deferral update.
+Ordinary choices use `answer`, while a dated board choice reaches a locked deferral update.
 Every guard therefore applies identically no matter which channel the answer arrived on.
 [`bin/fm-captain-hold.sh`'s header](../bin/fm-captain-hold.sh) owns the keyed-line format, close modes, deferral validation and preservation rules, result labels, and retry behavior.
 
-The optional mode column carries a card-declared close:
+Without a deferral date, the optional mode column carries a card-declared close:
 
 | Mode | Effect |
 | --- | --- |
@@ -228,7 +228,7 @@ The optional mode column carries a card-declared close:
 | `release` | Lifts the hold so held work resumes. |
 | Any other value | Skipped. |
 
-Each key is reported as follows:
+Each key without a deferral date is reported as follows:
 
 | Key | Result |
 | --- | --- |
