@@ -838,6 +838,15 @@ os.execv(sys.executable, [sys.executable, "-c", "import sys,time; open(sys.argv[
       || { kill "$child"; fail "provider refused empty-element child"; }
     kill "$child" 2>/dev/null
     wait "$child" 2>/dev/null || :
+    # A trailing empty argv element renders as a trailing space on some ps
+    # builds (BSD) and not on others (procps); the provider drops it, so
+    # for those shapes compare with trailing spaces trimmed on both sides.
+    case "$shape" in
+      one|two)
+        got=${got%"${got##*[! ]}"}
+        expected=${expected%"${expected##*[! ]}"}
+        ;;
+    esac
     [ "$got" = "$expected" ] || fail "$shape argv routes disagree: provider '$got', ps '$expected'"
     args=${got##*$'\t'}
     case "$shape" in
