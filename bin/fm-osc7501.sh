@@ -637,7 +637,7 @@ osc_arm() { # --task --harness --backend --kind --state --config [--target] [--a
 # One blocked root record while the worker waits on the captain, retired when
 # that wait ends. Always exits 0.
 osc_held() { # --task --kind --state --config --harness
-  local opt task='' kind='' state='' config='' harness='' line
+  local opt task='' kind='' state='' config='' harness='' line lock
   local backend=tmux window='' dev marker seq act i got recs key
   while [ $# -gt 0 ]; do
     opt=$1
@@ -672,6 +672,11 @@ osc_held() { # --task --kind --state --config --harness
   key=$(osc_tty_key) || exit 0
   [ ! -f "$state/.osc7501watch-$key" ] || exit 0
   osc_load_libs || exit 0
+  # shellcheck source=bin/fm-wake-lib.sh
+  FM_STATE_OVERRIDE="$state" . "$SCRIPT_DIR/fm-wake-lib.sh" || exit 0
+  lock="$state/.osc7501held-$task.lock"
+  fm_lock_acquire_wait_bounded "$lock" 10 || exit 0
+  trap 'fm_lock_release "$lock"' EXIT
   FM_OSC_APP="firstmate-$harness"
   FM_OSC_APP="${FM_OSC_APP:0:$FM_OSC7501_APP_MAX}"
   osc_plan "$task" "${kind:-ship}" "$state" idle
@@ -679,8 +684,8 @@ osc_held() { # --task --kind --state --config --harness
   if [ "$W_STATE" = blocked ]; then
     W_NOTE=${W_NOTE%"${W_NOTE##*[![:space:]]}"}
     seq=$(osc_seq blocked "$W_KIND" "fm-$task" "$task: $W_NOTE")
-    printf '%s' "$seq" >>"$dev" 2>/dev/null || exit 0
     : >"$marker" 2>/dev/null || true
+    printf '%s' "$seq" >>"$dev" 2>/dev/null || { rm -f "$marker"; exit 0; }
     if [ "$backend" = rex ] && fm_backend_source rex && fm_backend_rex_parse_target "$window"; then
       i=0
       while [ "$i" -lt 3 ]; do
