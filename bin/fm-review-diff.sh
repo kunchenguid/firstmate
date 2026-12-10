@@ -32,8 +32,9 @@
 # rounds push to the PR. A recorded pr_head= is only a fallback when fetch fails
 # (stale recorded SHAs must never win over a reachable remote PR head). If
 # neither PR head can be resolved, fall back to the local branch with a warning.
-# A GitLab merge request and a Gerrit change expose no comparable ref and record
-# no pr_head, so a task recording one always takes that warning path;
+# This script fetches no head for a GitLab merge request or a Gerrit change, and
+# ignores a GitLab task's recorded pr_head= because nothing here could show it is
+# still current, so a task recording either always takes that warning path;
 # docs/architecture.md owns that fallback. Without pr=, compare the task's
 # immutable ship branch recorded in state/<id>.meta ("fm/<id>" for records
 # created before that field existed), or the worktree's checked-out branch when
@@ -168,6 +169,7 @@ resolve_pr_head() {
 
 PR_URL=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
 PR_HEAD_RECORDED=$(grep '^pr_head=' "$META" | tail -1 | cut -d= -f2- || true)
+case "$PR_URL" in *"/-/merge_requests/"*) PR_HEAD_RECORDED= ;; esac
 COMPARE_REF=$BRANCH
 if [ -n "$PR_URL" ]; then
   if PR_HEAD=$(resolve_pr_head "$PR_URL" "$PR_HEAD_RECORDED"); then
