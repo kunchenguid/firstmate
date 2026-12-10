@@ -226,7 +226,13 @@
 #
 # Routed review (--routed-review): the one supported way a home merges a pull
 # request whose ship task another home dispatched, for a reviewing home such as
-# a review-and-merge secondmate. That home has no task record for the PR, and
+# a review-and-merge secondmate. It is off by default and granted per project:
+# the flag is refused unless this home's config/routed-review-merge, a regular
+# file, lists the PR's project as one whole line <host>/<project-path> (for
+# example github.com/owner/repo; blank lines and # comment lines are ignored).
+# That file is the captain's standing consent for this home to land that
+# project's routed PRs, so the review report below is evidence the grant
+# requires, never the authority itself. The reviewing home has no task record for the PR, and
 # none is created: the first argument names this home's own review record, the
 # regular file data/<review-id>/report.md, and that report is the gate. It must
 # name the canonical PR URL and the full --expected-head commit, each as a
@@ -731,10 +737,32 @@ routed_report_names() {  # <report> <token>
     END { exit found ? 0 : 1 }' "$1" 2>/dev/null
 }
 
+# 0 when <grant> lists this PR's project as one whole line, surrounding
+# whitespace aside; a # comment line never matches.
+routed_grant_lists_project() {  # <grant>
+  FM_ROUTED_PROJECT="$PR_HOST/$PR_PATH" LC_ALL=C awk '
+    {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      sub(/[ \t\r]+$/, "", line)
+      if (line == ENVIRON["FM_ROUTED_PROJECT"]) { found = 1; exit }
+    }
+    END { exit found ? 0 : 1 }' "$1" 2>/dev/null
+}
+
 # The --routed-review gate (the header's "Routed review" paragraph owns the
 # contract). Run before the control lock and again under it.
 require_routed_review_record() {
-  local data report kind
+  local data report kind grant
+  grant="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/routed-review-merge"
+  if [ -L "$grant" ] || [ ! -f "$grant" ]; then
+    echo "error: PR merge refused - --routed-review is off in this home; it is enabled per project only by the captain listing $PR_HOST/$PR_PATH in $grant (docs/configuration.md \"Routed review merge\")" >&2
+    return 1
+  fi
+  if ! routed_grant_lists_project "$grant"; then
+    echo "error: PR merge refused - $grant does not list $PR_HOST/$PR_PATH; --routed-review lands only the projects the captain granted this home there" >&2
+    return 1
+  fi
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
   report="$data/$ID/report.md"
   if [ -e "$META" ] || [ -L "$META" ]; then

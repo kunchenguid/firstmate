@@ -5799,10 +5799,20 @@ ROUTED_ID='repo-pr71-review'
 ROUTED_URL=https://github.com/example/repo/pull/71
 ROUTED_HEAD=7171717171717171717171717171717171717171
 
+# grant_routed_review <case_dir> <project>...: the captain's per-project opt-in.
+grant_routed_review() {
+  local case_dir=$1
+  shift
+  mkdir -p "$case_dir/home/config"
+  { printf '# projects this home may land after its own review\n'; printf '%s\n' "$@"; } \
+    > "$case_dir/home/config/routed-review-merge"
+}
+
 # write_routed_report <case_dir> <id> <line>...: the home's own review report.
 write_routed_report() {
   local case_dir=$1 id=$2
   shift 2
+  grant_routed_review "$case_dir" github.com/example/repo "$MR_HOST/$MR_PATH"
   mkdir -p "$case_dir/home/data/$id"
   printf '%s\n' "$@" > "$case_dir/home/data/$id/report.md"
 }
@@ -5850,7 +5860,8 @@ test_routed_review_merges_without_a_task_record() {
 
 test_routed_review_gate_refuses_an_unreviewed_pr() {
   local case_dir label rc want_rc want id
-  for label in no-report other-pr-number other-head own-task symlinked-report \
+  for label in no-grant other-project-grant commented-grant symlinked-grant \
+    no-report other-pr-number other-head own-task symlinked-report \
     no-expected-head attended-override update-branch queue-base; do
     case_dir=$(make_home_case "routed-review-refuses-$label" remote)
     add_gh_mocks "$case_dir" "$ROUTED_HEAD"
@@ -5860,6 +5871,25 @@ test_routed_review_gate_refuses_an_unreviewed_pr() {
     set -- --routed-review --expected-head "$ROUTED_HEAD"
     write_routed_report "$case_dir" "$ROUTED_ID" "PR: $ROUTED_URL" "Reviewed head: $ROUTED_HEAD"
     case "$label" in
+      no-grant)
+        rm -f "$case_dir/home/config/routed-review-merge"
+        want='--routed-review is off in this home'
+        ;;
+      other-project-grant)
+        # A sibling repository and a longer path share text with example/repo.
+        grant_routed_review "$case_dir" github.com/example/repo2 github.com/example/repo/extra \
+          gitlab.example/example/repo
+        want='does not list github.com/example/repo;'
+        ;;
+      commented-grant)
+        grant_routed_review "$case_dir" '# github.com/example/repo'
+        want='does not list github.com/example/repo;'
+        ;;
+      symlinked-grant)
+        mv "$case_dir/home/config/routed-review-merge" "$case_dir/elsewhere-grant"
+        ln -s "$case_dir/elsewhere-grant" "$case_dir/home/config/routed-review-merge"
+        want='--routed-review is off in this home'
+        ;;
       no-report)
         rm -f "$case_dir/home/data/$ROUTED_ID/report.md"
         want='has no review report'
@@ -5920,7 +5950,7 @@ test_routed_review_gate_refuses_an_unreviewed_pr() {
     assert_absent "$case_dir/state/$ROUTED_ID.meta" \
       "routed-review-refuses-$label: a task record was created"
   done
-  pass "fm-pr-merge --routed-review refuses a PR or commit this home's review report does not record, an id that is its own task, a merge-queue base, and options that outlive the run"
+  pass "fm-pr-merge --routed-review refuses a project the captain's config does not list, a PR or commit this home's review report does not record, an id that is its own task, a merge-queue base, and options that outlive the run"
 }
 
 test_routed_review_binds_the_merge_to_the_reviewed_head() {
