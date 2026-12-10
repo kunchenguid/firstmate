@@ -10,7 +10,7 @@
 #   - the task copy leased durably, with no treehouse process above the agent;
 #   - the recorded omp_session_id on the live process;
 #   - the worker names its own Rex block from its context, without a command;
-#   - with config/rex-status-marks on, the task tab reads "fm-<id>: idle";
+#   - with config/rex-status-marks on, the task tab reads "<id>: idle";
 #   - on a server with Program Resume: Rex trusts the restart command omp
 #     reports under the documented rule, starts the agent again by itself with
 #     the task's own Firstmate environment, and a relaunch beside it refuses;
@@ -191,8 +191,8 @@ tab_label() {
     | jq -r --arg w "$(meta rex_window_id)" '.windows[]? | select(.window_id == $w) | .label'
 }
 FM_HOME=$FM_HOME "$ROOT/bin/fm-rex-marks.sh" sync "$ID" || fail "the marks sync failed"
-[ "$(tab_label)" = "fm-$ID: idle" ] || fail "the task tab reads '$(tab_label)', not 'fm-$ID: idle'"
-pass "the task tab reads fm-$ID: idle"
+[ "$(tab_label)" = "$ID: idle" ] || fail "the task tab reads '$(tab_label)', not '$ID: idle'"
+pass "the task tab reads $ID: idle"
 
 # --- a plain omp, as Firstmate itself runs, in a tab of its own
 if [ "$PROGRAM_RESUME" = 1 ]; then

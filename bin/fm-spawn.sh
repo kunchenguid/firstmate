@@ -1010,6 +1010,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-backend-hometag-lib.sh
+. "$SCRIPT_DIR/fm-backend-hometag-lib.sh"
 # shellcheck source=bin/fm-kimi-trust-lib.sh
 . "$SCRIPT_DIR/fm-kimi-trust-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
@@ -5262,6 +5264,10 @@ spawn_lease_task_slot() {
 }
 
 W="fm-$ID"
+# The owner-aware title the captain sees on this task's tab and its OSC 7501
+# records (bin/fm-backend-hometag-lib.sh), resolved in the launching home:
+# W stays the internal label every lookup uses.
+TAB_TITLE=$(fm_backend_task_title "$ID")
 if [ "$RELAUNCH" -eq 1 ]; then
   # A secondmate's home already resolved WT above through the same validation a
   # fresh secondmate spawn uses; every other kind takes the recorded worktree.
@@ -5299,14 +5305,14 @@ if [ "$RELAUNCH" -eq 1 ]; then
       exit 1
     }
     if [ -z "${FM_REX_TASK_SESSION_ID:-}" ]; then
-      REX_TASK_IDS=$(fm_backend_rex_create_task "$W" "$WT" launcher-home reclaim) || exit 1
+      REX_TASK_IDS=$(fm_backend_rex_create_task "$W" "$WT" launcher-home reclaim "$TAB_TITLE") || exit 1
     else
       rex_rebind_status=0
-      REX_TASK_IDS=$(fm_backend_rex_create_task_in_session "$FM_REX_TASK_SESSION_ID" "$W" "$WT") \
+      REX_TASK_IDS=$(fm_backend_rex_create_task_in_session "$FM_REX_TASK_SESSION_ID" "$W" "$WT" "$TAB_TITLE") \
         || rex_rebind_status=$?
       case "$rex_rebind_status" in
         0) ;;
-        2) REX_TASK_IDS=$(fm_backend_rex_create_task "$W" "$WT" launcher-home reclaim) || exit 1 ;;
+        2) REX_TASK_IDS=$(fm_backend_rex_create_task "$W" "$WT" launcher-home reclaim "$TAB_TITLE") || exit 1 ;;
         *)
           echo "error: task $ID's endpoint could not be re-created in its recorded Rex session $FM_REX_TASK_SESSION_ID; see the refusal above for what failed" >&2
           exit 1
@@ -5652,7 +5658,7 @@ EOF
       REX_LABEL_STATE=$PROJ_ABS/state
       REX_LAUNCHER_RELATIONSHIP=other-home
     fi
-    REX_TASK_IDS=$(FM_HOME="$REX_LABEL_HOME" FM_ROOT="$REX_LABEL_ROOT" STATE="$REX_LABEL_STATE" fm_backend_rex_create_task "$W" "$PROJ_ABS" "$REX_LAUNCHER_RELATIONSHIP") || exit 1
+    REX_TASK_IDS=$(FM_HOME="$REX_LABEL_HOME" FM_ROOT="$REX_LABEL_ROOT" STATE="$REX_LABEL_STATE" fm_backend_rex_create_task "$W" "$PROJ_ABS" "$REX_LAUNCHER_RELATIONSHIP" spawn "$TAB_TITLE") || exit 1
     read -r FM_REX_TASK_SESSION_ID FM_REX_TASK_WINDOW_ID FM_REX_TASK_BLOCK_ID <<EOF
 $REX_TASK_IDS
 EOF
@@ -7448,7 +7454,7 @@ const busyEvent = (state: string, event: string) =>
 const held = () => {
   execFile("$FM_ROOT/bin/fm-osc7501.sh", [
     "held", "--task", "$ID", "--kind", "$KIND",
-    "--state", "$STATE_REAL", "--config", "$CONFIG", "--harness", "omp",
+    "--state", "$STATE_REAL", "--config", "$CONFIG", "--harness", "omp", "--title", "$TAB_TITLE",
   ], () => {});
 };
 // The hook runs only for a task on the rex backend: a pane of another backend
@@ -8313,7 +8319,7 @@ else
       ;;
   esac
 fi
-LAUNCH="$(shell_quote "$FM_ROOT/bin/fm-osc7501.sh") arm --task $(shell_quote "$ID") --harness $(shell_quote "$HARNESS") --backend $(shell_quote "$BACKEND") --kind $(shell_quote "$KIND") --state $(shell_quote "$STATE_REAL") --config $(shell_quote "$CONFIG") --target $(shell_quote "$T") --agent-bin $(shell_quote "$OSC7501_AGENT_BIN") >/dev/null || true
+LAUNCH="$(shell_quote "$FM_ROOT/bin/fm-osc7501.sh") arm --task $(shell_quote "$ID") --harness $(shell_quote "$HARNESS") --backend $(shell_quote "$BACKEND") --kind $(shell_quote "$KIND") --state $(shell_quote "$STATE_REAL") --config $(shell_quote "$CONFIG") --target $(shell_quote "$T") --agent-bin $(shell_quote "$OSC7501_AGENT_BIN") --title $(shell_quote "$TAB_TITLE") >/dev/null || true
 $LAUNCH
 $(shell_quote "$FM_ROOT/bin/fm-osc7501.sh") disarm --state $(shell_quote "$STATE_REAL") >/dev/null 2>/dev/null || true"
 if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then

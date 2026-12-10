@@ -52,7 +52,11 @@ The secondmate session label's hash is based on the secondmate home, not the lau
 
 Tabs in an existing session are created with `window new --focus=false`; when a per-home session must be created, its initial window becomes the first task's tab.
 An unviewed block starts at 80x24, so the adapter attempts to resize each new task block to 200x50 and warns if resizing fails; a client that later views it takes ownership and applies its own size.
-The tab is labeled `fm-<id>` for you, and the block carries the home-scoped label `fm-<home-tag>-<id>`, used only for duplicate refusal and recovery listing.
+The tab is labeled with the task's owner-aware title for you: `<id>` for a task of your main home, and `<mate-id> › <id>` for a task of a second mate's home, where a task id that already starts with `<mate-id>-` drops that repeat (`mate1-demo-task` reads `mate1 › demo-task`).
+The second-mate id comes from that home's own `.fm-secondmate-home` marker.
+The title is display only and never a selector: commands such as `fm-send.sh` take the task id.
+The block carries the home-scoped label `fm-<home-tag>-<id>`, used only for duplicate refusal and recovery listing.
+Every other lookup uses the task id and the recorded block id, so workers created under the older `fm-<id>` tab label stay reachable.
 A fresh ship or scout copy is leased durably under the task id (`treehouse get --lease --lease-holder <id>`), and the block's own shell enters it with `cd`.
 The lease then outlives a server stop, and the agent runs directly below the shell, which [Rex's own program restart](#automatic-restart) requires.
 
@@ -138,7 +142,7 @@ Opt-in: with `config/rex-status-marks` set to `on`, the captain sees which worke
 | other `done` | `done` | `Done: <note>` |
 | anything else | removed | |
 
-Each record's title is the task's tab label, `fm-<id>`, so Rex labels it with the name Firstmate gave the tab rather than a branch or the agent's terminal title.
+Each record's title is the task's owner-aware tab title, so Rex labels it with the name Firstmate gave the tab rather than a branch or the agent's terminal title; the [worker-side status bridge](configuration.md#osc-7501-worker-status-reporting) titles its root record the same way.
 Each new record that needs the captain also carries an OSC 777 desktop notification titled with the tab label, because Rex sounds and notifications follow each pane's root program status, not a child record.
 The attention-mark writer never writes the root record: the harness or the [worker-side status bridge](configuration.md#osc-7501-worker-status-reporting) owns it, and a second root report for the same turn makes Rex notify twice.
 For a natively reporting harness the bridge writes only the waiting-on-the-captain record, through `fm-osc7501.sh held`, and retires it to `idle` when that wait ends and the worker is not busy.
@@ -180,11 +184,12 @@ Firstmate never sends an OSC 11 query, because the answer would arrive in the wo
 
 ### Tab label
 
-While marks are on, each task tab reads `fm-<id>: <state>`.
-The state is `needs you`, `blocked`, `failed`, or `done` from the task's mark, else `working` or `idle` from the worker's busy record, and the tab reads plain `fm-<id>` when neither applies.
-The busy record is a local file, so a task with no mark costs no Rex call, and a label is written only when it changes (`state/.rex-title-<id>`).
+While marks are on, each task tab reads `<title>: <state>`, where `<title>` is the owner-aware title above.
+The state is `needs you`, `blocked`, `failed`, or `done` from the task's mark, else `working` or `idle` from the worker's busy record, and the tab reads the plain title when neither applies.
+The busy record is a local file, and a label is written only when it changes (`state/.rex-title-<id>`), so once a tab's label is recorded a task with no mark costs no Rex call.
+A tab with no recorded label gets one write, retried each cycle until it lands, which also replaces an `fm-<id>` label an older release gave a running worker.
 The label is display only: recovery and duplicate refusal use the block's home-scoped label.
-Turning the marks off puts the plain label back.
+Turning the marks off puts the plain title back.
 A worker that a server stop ends in the middle of a turn keeps `working` on its tab until its next turn ends or it is relaunched, because its busy record still says busy, and a restart by Rex does not change that record.
 
 ## Away mode

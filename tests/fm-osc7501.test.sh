@@ -141,14 +141,14 @@ t_ghostty_arms_watcher() {
   start_term "$d"
   env "${CLEAN_UNSET[@]}" TERM_PROGRAM=ghostty FM_OSC7501_TTY="$TERM_SLAVE" bash "$SCRIPT" arm \
     --task t2 --harness opencode --agent-bin opencode --backend tmux --kind ship \
-    --state "$d/state" --config "$d/config"
+    --state "$d/state" --config "$d/config" --title 'mate1 › t2'
   assert_present "$(echo "$d/state"/.osc7501watch-* | head -1)" "aware: watcher pidfile recorded"
   busy_rec "$d/state" t2 busy
   wait_cap 'state=working' "$d/cap" 60 || fail "aware: no working record emitted"
   grep -F -- 'state=working:app=firstmate-opencode' "$d/cap" >/dev/null \
     || fail "aware: working record missing app=firstmate-opencode"
-  wait_cap "$(printf 'title=%s' "$(printf 'fm-t2' | base64 | tr -d '\n')")" "$d/cap" 10 \
-    || fail "aware: working record missing title=fm-t2"
+  wait_cap "$(printf 'title=%s' "$(printf 'mate1 › t2' | base64 | tr -d '\n')")" "$d/cap" 10 \
+    || fail "aware: working record missing the title arm was given"
   stop_term
   pass "passive detection: Ghostty arms watcher emitting working"
 }
@@ -924,7 +924,7 @@ t_concurrent_panes_keep_their_reporters() {
       bash -c 'echo $$ >"$5"; bash "$1" arm --task "$4" --harness opencode --agent-bin opencode --backend tmux --kind ship --state "$2" --config "$3"; exec sleep 300' \
       _ "$SCRIPT" "$d/state" "$d/config" "t$pane" "$d/$pane/shell"
     eval "$pane=\$TERM_PID"
-    wait_cap "$(printf 'fm-t%s' "$pane" | base64 | tr -d '\n')" "$d/$pane/cap" 60 || fail "pane $pane: no record for t$pane"
+    wait_cap "$(printf 't%s' "$pane" | base64 | tr -d '\n')" "$d/$pane/cap" 60 || fail "pane $pane: no record for t$pane"
   done
   local pids pid
   pids=$(cat "$d/state"/.osc7501watch-* 2>/dev/null | awk '{print $1}')
@@ -1229,7 +1229,7 @@ t_held_writes_blocked_with_task_label() {
   printf 'needs-decision [at=1700000000] [key=d]: needs D-1 to D-6\n' >"$d/state/demo-task.status"
   : >"$d/cap"
   held_call "$d" demo-task
-  expect=$(held_bytes blocked question fm-demo-task 'demo-task: needs D-1 to D-6')
+  expect=$(held_bytes blocked question demo-task 'demo-task: needs D-1 to D-6')
   assert_equals "$expect" "$(cat "$d/cap")" "held bytes must name the task and the decision"
   [ -f "$d/state/.osc7501held-demo-task" ] || fail "held must record that it wrote the waiting record"
   pass "held: an open decision writes one blocked root record that names the task and the decision"
@@ -1275,7 +1275,7 @@ t_held_retires_its_record() {
   busy_rec "$d/state" demo-task idle
   : >"$d/cap"
   held_call "$d" demo-task
-  expect=$(held_bytes idle '' fm-demo-task '')
+  expect=$(held_bytes idle '' demo-task '')
   assert_equals "$expect" "$(cat "$d/cap")" "a resolved decision must park the record at idle"
   [ ! -e "$d/state/.osc7501held-demo-task" ] || fail "retire must remove the marker"
   printf 'needs-decision [at=3] [key=d]: needs D-1 to D-6\n' >>"$d/state/demo-task.status"
@@ -1334,6 +1334,36 @@ t_held_respects_gates() {
   pass "held: off, an unknown terminal, a pane the bridge watcher owns, and herdr write nothing"
 }
 
+t_title_survives_retirement() {
+  local d=$TMP_ROOT/titles wpid want key last
+  mkhome "$d"
+  start_term "$d"
+  busy_rec "$d/state" t11 busy
+  env "${CLEAN_UNSET[@]}" HC_TERMINAL_ID=x FM_OSC7501_TTY="$TERM_SLAVE" FM_OSC7501_INTERVAL=1 bash "$SCRIPT" arm \
+    --task t11 --harness opencode --agent-bin opencode --backend tmux --kind ship \
+    --state "$d/state" --config "$d/config" --title 'mate1 › t11'
+  wpid=$(watcher_pid "$d/state") || fail "titles: no watcher armed"
+  want="title=$(printf 'mate1 › t11' | base64 | tr -d '\n')"
+  wait_cap 'state=working' "$d/cap" 60 || fail "titles: no working record"
+  kill -KILL "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null || true
+  : >"$d/cap"
+  env "${CLEAN_UNSET[@]}" FM_OSC7501_TTY="$TERM_SLAVE" bash "$SCRIPT" disarm --state "$d/state"
+  wait_last_state 'state=idle' "$d/cap" 60 || fail "titles: disarm wrote no final record"
+  last=$(tr '\033' '\n' <"$d/cap" | grep 'state=' | tail -1)
+  assert_contains "$last" "$want" "the record retirement writes for a killed watcher must keep its title"
+  stop_term
+  # A watcher armed before titles were recorded left a five-field pidfile and
+  # titled its records fm-<task>: its retirement repeats that title.
+  : >"$d/oldcap"
+  key=${d#/dev/}/oldcap
+  printf '2147483646 t12 1 opencode ship\n' >"$d/state/.osc7501watch-${key//\//_}"
+  env "${CLEAN_UNSET[@]}" FM_OSC7501_TTY="$d/oldcap" bash "$SCRIPT" disarm --state "$d/state"
+  assert_contains "$(cat "$d/oldcap")" "title=$(printf 'fm-t12' | base64 | tr -d '\n')" \
+    "an old pidfile's retirement must repeat the title the old watcher wrote"
+  [ -z "$(ls "$d/state"/.osc7501watch-* 2>/dev/null)" ] || fail "titles: disarm left a pidfile behind"
+  pass "title: a watcher's title survives its retirement, and an old pidfile retires with the title its watcher wrote"
+}
+
 fm_test_run \
   t_unknown_terminal_preserves_input \
   t_native_omp_threshold \
@@ -1343,6 +1373,7 @@ fm_test_run \
   t_held_retires_its_record \
   t_held_stale_retry_skips_answered_decision \
   t_held_respects_gates \
+  t_title_survives_retirement \
   t_ghostty_arms_watcher \
   t_status_transitions_and_final_done \
   t_final_idle_after_working \

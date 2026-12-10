@@ -32,8 +32,9 @@
 # ROUTING AUTHORITY: the immutable block id. Rex never reuses an id, so the
 # recorded id names exactly one block for its whole life and nothing else
 # afterwards; labels are mutable and non-unique and are used only for the
-# human (`fm-<id>` window labels), for duplicate refusal, and for list_live
-# discovery (the home-scoped block label). Every call passes an explicit
+# human (the window label: the task's owner-aware title,
+# fm_backend_task_title), for duplicate refusal, and for list_live discovery
+# (the home-scoped block label). Every call passes an explicit
 # `-s <session-id>` and `-b <block-id>`: without -s the CLI defaults to the
 # session containing the caller's block.
 #
@@ -284,6 +285,17 @@ fm_backend_rex_scoped_name() {  # <fm-task-label>
   printf 'fm-%s-%s' "$(fm_backend_rex_home_label)" "$rest"
 }
 
+# fm_backend_rex_tab_title: the window label a task's tab shows: <title> when
+# given, else the owner-aware title of this home for the fm-<id> task label.
+# Display only; nothing looks a task up by it.
+fm_backend_rex_tab_title() {  # <fm-task-label> [title]
+  if [ -n "${2:-}" ]; then
+    printf '%s' "$2"
+  else
+    fm_backend_task_title "${1#fm-}"
+  fi
+}
+
 # fm_backend_rex_session_view: one session's structured view (windows, their
 # layers, and blocks with labels).
 fm_backend_rex_session_view() {  # <session-id>
@@ -441,13 +453,15 @@ fm_backend_rex_home_sessions() {  # <label>
 # crewmate or scout of THIS home (the launcher's own Rex session when there is
 # one) and other-home for a --secondmate launch, which always uses that other
 # home's own per-home session (the caller shadows FM_HOME, FM_ROOT, and STATE).
-# The window label
-# is the task label the captain reads in the tab bar; the block label is the
-# home-scoped name. <mode> is spawn or reclaim and decides what a block
-# already carrying that name in the chosen session means
-# (fm_backend_rex_open_tab_locked).
-fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spawn|reclaim]
-  local label=$1 cwd=$2 relationship=${3:-launcher-home} mode=${4:-spawn} home_label sid wid bid
+# The window label is <title>, the owner-aware task title the captain reads in
+# the tab bar (default: fm_backend_task_title of <label> without its fm-
+# prefix, for this FM_HOME; an other-home caller passes the launching home's
+# title, because FM_HOME is shadowed). <label> is the internal fm-<id> task
+# label: the block label is its home-scoped name. <mode> is spawn or reclaim
+# and decides what a block already carrying that name in the chosen session
+# means (fm_backend_rex_open_tab_locked).
+fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spawn|reclaim] [title]
+  local label=$1 cwd=$2 relationship=${3:-launcher-home} mode=${4:-spawn} title=${5:-} home_label sid wid bid
   local sessions count out launcher_sid launcher_rc=2
   home_label=$(fm_backend_rex_home_label)
   fm_backend_rex_session_lock || {
@@ -474,7 +488,7 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
     count=$(printf '%s' "$sessions" | grep -c . || true)
     case "$count" in
       0)
-        if ! out=$(fm_backend_rex_cli new "$home_label" --window "$label" --cwd "$cwd" --json); then
+        if ! out=$(fm_backend_rex_cli new "$home_label" --window "$(fm_backend_rex_tab_title "$label" "$title")" --cwd "$cwd" --json); then
           fm_backend_rex_session_unlock
           echo "error: rex could not create the '$home_label' session for '$label'" >&2
           return 1
@@ -500,7 +514,7 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
     esac
   fi
   if [ -z "$bid" ]; then
-    fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" "$mode" || {
+    fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" "$mode" "$title" || {
       [ "$?" -ne 2 ] || echo "error: rex session $sid disappeared before a tab for '$label' could be opened" >&2
       fm_backend_rex_session_unlock
       return 1
@@ -518,17 +532,17 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
 
 # fm_backend_rex_create_task_in_session: open a fresh tab for a task in an
 # EXACT existing session, the relaunch reclaim path for a task whose recorded
-# block is proven gone. Prints the same triple. Returns 2, creating nothing,
-# when that session is itself gone (a structured not-found), and 1 on any
-# other failure.
-fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd>
-  local sid=$1 label=$2 cwd=$3 rc=0
+# block is proven gone. Prints the same triple; <title> as for
+# fm_backend_rex_create_task. Returns 2, creating nothing, when that session
+# is itself gone (a structured not-found), and 1 on any other failure.
+fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd> [title]
+  local sid=$1 label=$2 cwd=$3 title=${4:-} rc=0
   fm_backend_rex_id_valid session "$sid" || return 1
   fm_backend_rex_session_lock || {
     echo "error: could not take the rex session lock; refusing to reclaim '$label'" >&2
     return 1
   }
-  fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" reclaim || rc=$?
+  fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" reclaim "$title" || rc=$?
   fm_backend_rex_session_unlock
   [ "$rc" -eq 0 ] || return "$rc"
   fm_backend_rex_finish_tab "$sid" "$FM_BACKEND_REX_NEW_WINDOW" "$FM_BACKEND_REX_NEW_BLOCK" "$label"
@@ -543,8 +557,8 @@ fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd>
 # its record was republished, wherever that reclaim placed it: a bare shell
 # there is closed first, and anything else refuses. Call it directly, not in a
 # command substitution, so the globals reach the caller.
-fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim>
-  local sid=$1 label=$2 cwd=$3 mode=$4 name view err rc husk state out
+fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim> [title]
+  local sid=$1 label=$2 cwd=$3 mode=$4 title=${5:-} name view err rc husk state out
   FM_BACKEND_REX_NEW_WINDOW=
   FM_BACKEND_REX_NEW_BLOCK=
   name=$(fm_backend_rex_scoped_name "$label")
@@ -588,7 +602,7 @@ fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim>
   done <<EOF
 $(printf '%s' "$view" | jq -r --arg n "$name" '(.windows // [])[]?.layers[]?.blocks[]? | select(.label == $n) | .block_id' 2>/dev/null)
 EOF
-  out=$(fm_backend_rex_cli window new -s "$sid" "$label" --focus=false --cwd "$cwd" --json) || {
+  out=$(fm_backend_rex_cli window new -s "$sid" "$(fm_backend_rex_tab_title "$label" "$title")" --focus=false --cwd "$cwd" --json) || {
     echo "error: rex could not open a tab for '$label' in session $sid" >&2
     return 1
   }

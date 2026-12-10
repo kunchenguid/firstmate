@@ -141,13 +141,13 @@ test_create_task_per_home_session_create_then_adopt() {
   assert_equals 1 "$(state_json "$dir" "[.sessions[] | select(.label == \"$label\")] | length")" \
     "exactly one per-home session must exist"
   assert_equals 2 "$(state_json "$dir" ".sessions[0].windows | length")" "each task must get its own tab"
-  assert_equals "fm-alpha fm-beta" "$(state_json "$dir" '[.sessions[0].windows[].label] | join(" ")')" \
-    "tabs must carry the task labels"
+  assert_equals "alpha beta" "$(state_json "$dir" '[.sessions[0].windows[].label] | join(" ")')" \
+    "tabs must carry the owner-aware task titles, never the internal fm- label"
   assert_equals "fm-$label-alpha" "$(state_json "$dir" ".sessions[0].windows[0].blocks[] | select(.block_id == \"$bid1\") | .label")" \
     "the block must carry the home-scoped label"
   assert_equals "200x50" "$(state_json "$dir" ".sessions[0].windows[1].blocks[] | select(.block_id == \"$bid2\") | \"\(.columns)x\(.rows)\"")" \
     "a new block must be resized to 200x50"
-  assert_grep "window new -s $sid1 fm-beta --focus=false" "$dir/fake/log" "a tab must be opened focus-safe in the exact session"
+  assert_grep "window new -s $sid1 beta --focus=false" "$dir/fake/log" "a tab must be opened focus-safe in the exact session"
   assert_scoped_calls "$dir" "create_task"
   pass "fm_backend_rex_create_task: one per-home session created once then adopted, one tab per task, scoped block label, 200x50"
 }
@@ -266,7 +266,7 @@ test_create_secondmate_orders_new_session_after_launcher() {
   rex_env "$dir" TERM_PROGRAM=rex REX_BLOCK=block:00000003-0000-7000-8000-000000000003 \
     'fm_backend_rex_create_task fm-mate /tmp other-home' >/dev/null || fail "secondmate create_task failed"
   out=$(state_json "$dir" '[.sessions[].windows[0].label] | join(" ")')
-  assert_equals "launcher-main fm-mate unrelated-main" "$out" "the new secondmate session must follow the launcher"
+  assert_equals "launcher-main mate unrelated-main" "$out" "the new secondmate session must follow the launcher"
   pass "Rex orders a new secondmate session after its resolved launcher session"
 }
 
@@ -279,7 +279,7 @@ test_create_secondmate_warns_when_launcher_unresolved() {
   err=$(cat "$dir/err")
   expect_code 0 "$rc" "an unresolved launcher must not block the secondmate session: $err"
   [ -n "$out" ] || fail "the secondmate tab triple must still be printed"
-  assert_equals "launcher-main fm-mate" "$(state_json "$dir" '[.sessions[].windows[0].label] | join(" ")')" \
+  assert_equals "launcher-main mate" "$(state_json "$dir" '[.sessions[].windows[0].label] | join(" ")')" \
     "the secondmate session must still be created"
   assert_contains "$err" "could not place Rex secondmate session" "an unresolved launcher must report the skipped placement"
   case "$err" in
@@ -1156,10 +1156,10 @@ test_marks_producer_converges_and_notifies_once() {
   assert_equals $'t1\tblocked\tquestion\tNeeds your decision: pick a database' "$out" "needs-decision must plan a blocked question mark"
   mark_status '[]'
   marks_run sync || fail "sync failed"
-  grep -qF "id=fm:title=$(printf 'fm-t1' | base64):msg=" "$MARK_TTY" || fail "sync must write the mark titled with the tab label"
-  grep -qF '777;notify;fm-t1;Needs your decision: pick a database' "$MARK_TTY" || fail "a new mark must notify once"
+  grep -qF "id=fm:title=$(printf 't1' | base64):msg=" "$MARK_TTY" || fail "sync must write the mark titled with the tab label"
+  grep -qF '777;notify;t1;Needs your decision: pick a database' "$MARK_TTY" || fail "a new mark must notify once"
   : >"$MARK_TTY"
-  mark_status '[{"id":"fm","state":"blocked","kind":"question","app":"firstmate","title":"fm-t1","msg":"Needs your decision: pick a database"}]'
+  mark_status '[{"id":"fm","state":"blocked","kind":"question","app":"firstmate","title":"t1","msg":"Needs your decision: pick a database"}]'
   marks_run sync || fail "sync failed"
   [ ! -s "$MARK_TTY" ] || fail "an unchanged live mark must not be rewritten"
   mark_status '[]'
@@ -1225,7 +1225,7 @@ task_progress_case() {  # <name> <kind>
 
 progress_bytes() {  # <percent> <message>
   printf '\033]7501;state=working:app=firstmate:id=fm/validate:progress=%s:title=%s:msg=%s\033\134' \
-    "$1" "$(printf 'fm-t1' | base64)" "$(printf '%s' "$2" | base64)"
+    "$1" "$(printf 't1' | base64)" "$(printf '%s' "$2" | base64)"
 }
 
 # planned_progress: the percent the last sync planned, `clear` for no record.
@@ -1267,7 +1267,7 @@ test_task_progress_goes_stale_and_yields_to_a_mark() {
   task_progress_case progress-stale ship
   printf '7/10 demo\n' >"$MARK_PROGRESS"
   marks_run sync || fail "sync failed"
-  mark_status '[{"id":"fm/validate","state":"working","app":"firstmate","title":"fm-t1","msg":"7/10 demo","progress":70}]'
+  mark_status '[{"id":"fm/validate","state":"working","app":"firstmate","title":"t1","msg":"7/10 demo","progress":70}]'
   touch -t 200001010000 "$MARK_PROGRESS"
   : >"$MARK_TTY"
   FM_REX_PROGRESS_INTERVAL=0 marks_run sync || fail "stale sync failed"
@@ -1344,21 +1344,21 @@ test_tab_label_reads_task_and_state() {
   printf 'g1\n' >"$state/t1.busy-gen"
   printf 'v1 gen=g1 seq=1 state=busy source=omp-ext event=agent-start ts=1700000000\n' >"$state/t1.busy-state"
   marks_run sync || fail "sync failed"
-  assert_equals "fm-t1: working" "$(tab_label)" "a busy task's tab must say it is working"
+  assert_equals "t1: working" "$(tab_label)" "a busy task's tab must say it is working"
   marks_run sync || fail "second sync failed"
   assert_equals 1 "$(wc -l <"$MARK_DIR/fake/renames" | tr -d ' ')" "an unchanged label must not be written again"
 
   mark_task_status 'needs-decision [at=1700000000]: needs D-1 to D-6'
   marks_run sync || fail "sync with a decision failed"
-  assert_equals "fm-t1: needs you" "$(tab_label)" "a task that waits on the captain must say so on its tab"
+  assert_equals "t1: needs you" "$(tab_label)" "a task that waits on the captain must say so on its tab"
 
   printf 'resolved [at=1700000001]: answered\n' >>"$state/t1.status"
   printf 'v1 gen=g1 seq=2 state=idle source=omp-ext event=agent-end ts=1700000002\n' >"$state/t1.busy-state"
   marks_run sync || fail "sync after the decision failed"
-  assert_equals "fm-t1: idle" "$(tab_label)" "an idle task's tab must say it is idle"
+  assert_equals "t1: idle" "$(tab_label)" "an idle task's tab must say it is idle"
 
   # A task relaunched into a new tab keeps no cache from the old one.
-  printf 'wrong-window\tfm-t1: idle\n' >"$state/.rex-title-t1"
+  printf 'wrong-window\tt1: idle\n' >"$state/.rex-title-t1"
   : >"$MARK_DIR/fake/renames"
   marks_run sync || fail "sync with a stale cache failed"
   assert_equals 1 "$(wc -l <"$MARK_DIR/fake/renames" | tr -d ' ')" "a cache for another tab must not stop the write"
@@ -1367,16 +1367,84 @@ test_tab_label_reads_task_and_state() {
   : >"$MARK_DIR/fake/rename-fail"
   printf 'v1 gen=g1 seq=3 state=busy source=omp-ext event=agent-start ts=1700000003\n' >"$state/t1.busy-state"
   marks_run sync && fail "a failed rename must fail the sync"
-  assert_equals "fm-t1: idle" "$(cut -f2 "$state/.rex-title-t1")" "a failed rename must not move the cache"
+  assert_equals "t1: idle" "$(cut -f2 "$state/.rex-title-t1")" "a failed rename must not move the cache"
   rm -f "$MARK_DIR/fake/rename-fail"
   marks_run sync || fail "the retry after a failed rename failed"
-  assert_equals "fm-t1: working" "$(tab_label)" "the next sync must retry the rename"
+  assert_equals "t1: working" "$(tab_label)" "the next sync must retry the rename"
 
   printf 'off\n' >"$MARK_DIR/home/config/rex-status-marks"
   marks_run sync || fail "sync with the marks off failed"
-  assert_equals fm-t1 "$(tab_label)" "turning the marks off must put the bare label back"
+  assert_equals t1 "$(tab_label)" "turning the marks off must put the bare label back"
   [ ! -e "$state/.rex-title-t1" ] || fail "the label cache must go once the bare label is back"
-  pass "rex: a task's tab reads its label and state, is written only on change, and returns to the bare label when the marks go off"
+  pass "rex: a task's tab reads its title and state, is written only on change, and returns to the bare title when the marks go off"
+}
+
+test_tab_title_names_the_owner() {
+  local dir out sid wid
+  dir=$(new_case tab-owner)
+  # shellcheck disable=SC2016 # expanded by the rex_env shell
+  out=$(rex_env "$dir" 'for t in demo-task mate1-demo-task mate1 -x; do printf "%s|" "$(fm_backend_task_title "$t")"; done')
+  assert_equals "demo-task|mate1-demo-task|mate1|fm-x|" "$out" "a primary home's titles must be the bare task id, never option-shaped"
+  printf 'mate1\n' >"$dir/home/.fm-secondmate-home"
+  # shellcheck disable=SC2016 # expanded by the rex_env shell
+  out=$(rex_env "$dir" 'for t in demo-task mate1-demo-task mate1; do printf "%s|" "$(fm_backend_task_title "$t")"; done')
+  assert_equals "mate1 › demo-task|mate1 › demo-task|mate1 › mate1|" "$out" \
+    "a second mate's titles must name the mate from its own marker, once"
+  printf 'ma"te1\n' >"$dir/home/.fm-secondmate-home"
+  assert_equals "demo-task" "$(rex_env "$dir" 'fm_backend_task_title demo-task')" \
+    "a marker id that is not plain characters must name no owner"
+  printf 'mate1\n' >"$dir/home/.fm-secondmate-home"
+  out=$(rex_env "$dir" 'fm_backend_rex_create_task fm-mate1-demo-task /tmp') || fail "create_task in a second mate's home failed"
+  read -r sid wid _ <<<"$out"
+  assert_equals "mate1 › demo-task" "$(state_json "$dir" ".sessions[] | select(.session_id == \"$sid\") | .windows[] | select(.window_id == \"$wid\") | .label")" \
+    "a second mate's tab must show its owner"
+  assert_equals "fm-$(home_label "$dir")-mate1-demo-task" "$(state_json "$dir" ".sessions[0].windows[0].blocks[0].label")" \
+    "the block label must stay the internal home-scoped form"
+  # The marker stays: without the explicit title this tab would read "mate1 › mate1".
+  out=$(rex_env "$dir" "fm_backend_rex_create_task fm-mate1 /tmp other-home spawn mate1") || fail "other-home create_task failed"
+  read -r sid wid _ <<<"$out"
+  assert_equals "mate1" "$(state_json "$dir" ".sessions[] | select(.session_id == \"$sid\") | .windows[] | select(.window_id == \"$wid\") | .label")" \
+    "an explicit title must win over the shadowed home's own"
+  rm -f "$dir/home/.fm-secondmate-home"
+  pass "rex: a tab title is the bare task id in a primary home and names the second mate in its home"
+}
+
+test_tab_label_names_a_second_mate() {
+  mark_case tab-label-mate
+  printf 'mate1\n' >"$MARK_DIR/home/.fm-secondmate-home"
+  printf 'on\n' >"$MARK_DIR/home/config/rex-status-marks"
+  printf '%s\n' "window=$MARK_T" backend=rex kind=ship "rex_session_id=$MARK_SID" "rex_window_id=$MARK_WID" >"$MARK_DIR/home/state/t1.meta"
+  mark_task_status "needs-decision [at=1700000000] [key=k]: pick one"
+  mark_status '[]'
+  marks_run sync || fail "sync failed"
+  assert_equals "mate1 › t1: needs you" "$(tab_label)" "a second mate's worker tab must name the mate"
+  grep -qF "id=fm:title=$(printf 'mate1 › t1' | base64 | tr -d '\n'):msg=" "$MARK_TTY" \
+    || fail "the mark must be titled with the owner-aware title"
+  pass "rex: in a second mate's home the tab and its mark read '<mate> › <task>'"
+}
+
+test_old_label_worker_stays_reachable() {
+  local out sid bid
+  mark_case old-label
+  # A worker spawned by an older release: its tab still reads fm-t1.
+  rex_env "$MARK_DIR" "fm_backend_rex_window_label '$MARK_SID' '$MARK_WID' fm-t1" || fail "relabel failed"
+  assert_equals fm-t1 "$(tab_label)" "the fixture must start from the old label"
+  out=$(rex_env "$MARK_DIR" 'fm_backend_rex_list_live')
+  assert_equals "$MARK_T"$'\t'"fm-t1" "$out" "recovery listing must still find the old-label worker"
+  rex_env "$MARK_DIR" "fm_backend_rex_target_ready '$MARK_T' fm-t1" || fail "the old-label worker's block must still resolve"
+  rex_env "$MARK_DIR" 'fm_backend_rex_create_task fm-t1 /tmp' 2>/dev/null \
+    && fail "a second spawn of the old-label task must still be refused"
+  printf 'on\n' >"$MARK_DIR/home/config/rex-status-marks"
+  printf '%s\n' "window=$MARK_T" backend=rex kind=ship "rex_session_id=$MARK_SID" "rex_window_id=$MARK_WID" >"$MARK_DIR/home/state/t1.meta"
+  mark_status '[]'
+  : >"$MARK_DIR/fake/renames"
+  marks_run sync || fail "sync failed"
+  assert_equals t1 "$(tab_label)" "the first sync must replace the old label with the owner-aware title"
+  marks_run sync || fail "second sync failed"
+  assert_equals 1 "$(wc -l <"$MARK_DIR/fake/renames" | tr -d ' ')" "the replacement must be written once"
+  read -r sid bid _ <<<"$(rex_env "$MARK_DIR" 'fm_backend_rex_list_live' | tr ':\t' '  ')"
+  assert_equals "${MARK_SID#session:} ${MARK_BID#block:}" "$sid $bid" "the relabeled worker must still be listed by its block"
+  pass "rex: a worker labeled fm-<id> by an older release stays listed, resolvable, and duplicate-guarded, and gets its new title once"
 }
 
 test_held_repairs_a_replaced_root_record() {
@@ -1389,8 +1457,9 @@ test_held_repairs_a_replaced_root_record() {
   mkdir -p "$dir/home/state" "$dir/home/config"
   printf 'backend=rex\nwindow=%s\n' "$t" >"$dir/home/state/demo-task.meta"
   printf 'needs-decision [at=1700000000] [key=d]: needs D-1 to D-6\n' >"$dir/home/state/demo-task.status"
+  # An omp extension written before --title existed passes none: the bare id.
   seq=$(printf '\033]7501;state=blocked:kind=question:app=firstmate-omp:title=%s:msg=%s\033\134' \
-    "$(printf '%s' 'fm-demo-task' | base64 | tr -d '\n')" \
+    "$(printf '%s' 'demo-task' | base64 | tr -d '\n')" \
     "$(printf '%s' 'demo-task: needs D-1 to D-6' | base64 | tr -d '\n')")
   printf '%s\n' '{"records":[{"state":"done","app":"omp"}]}' >"$dir/fake/status/$u.json"
   : >"$dir/tty"
@@ -1406,7 +1475,12 @@ test_held_repairs_a_replaced_root_record() {
     || fail "held standing call failed"
   n=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_bytes().count(sys.argv[2].encode()))' "$dir/tty" "$seq")
   [ "$n" -eq 1 ] || fail "a standing blocked record must be written once, got $n"
-  pass "rex: held writes again when the pane's root record was replaced, and once when it stands"
+  : >"$dir/tty"
+  rex_env "$dir" "FM_OSC7501_TTY=$dir/tty" "REX_BLOCK=b1" \
+    "bash '$ROOT/bin/fm-osc7501.sh' held --task demo-task --kind ship --state '$dir/home/state' --config '$dir/home/config' --harness omp --title 'mate1 › demo-task'" \
+    || fail "held titled call failed"
+  grep -qF "title=$(printf '%s' 'mate1 › demo-task' | base64 | tr -d '\n'):" "$dir/tty" || fail "held must use the title it is given"
+  pass "rex: held writes again when the pane's root record was replaced, once when it stands, and with the title it is given"
 }
 
 test_native_omp_record_drives_busy_and_a_firstmate_record_does_not() {
@@ -1532,4 +1606,7 @@ test_task_progress_goes_stale_and_yields_to_a_mark
 test_task_progress_read_is_bounded
 test_task_progress_wins_over_validation
 test_tab_label_reads_task_and_state
+test_tab_title_names_the_owner
+test_tab_label_names_a_second_mate
+test_old_label_worker_stays_reachable
 test_nm_run_progress_reads_captured_status

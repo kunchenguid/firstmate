@@ -72,7 +72,15 @@ SCOPED=$(fm_backend_rex_scoped_name fm-test-alpha)
   || fail "the task block must carry the home-scoped label $SCOPED"
 TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_create_task fm-test-alpha "$WORK" >/dev/null 2>&1 \
   && fail "a duplicate task label in the session must be refused"
-pass "real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused"
+[ "$(printf '%s' "$VIEW" | jq -r --arg w "$WID" '.windows[] | select(.window_id == $w) | .label')" = test-alpha ] \
+  || fail "the task tab must show the owner-aware title, not the internal fm- label"
+MATE=$(TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_create_task fm-test-mate "$WORK" launcher-home spawn 'mate1 › test-mate') \
+  || fail "create_task with a second mate's title failed"
+read -r _ MATE_WID MATE_BID <<<"$MATE"
+[ "$(fm_backend_rex_session_view "$SMOKE_SID" | jq -r --arg w "$MATE_WID" '.windows[] | select(.window_id == $w) | .label')" = 'mate1 › test-mate' ] \
+  || fail "Rex must keep a second mate's title with its space and separator"
+fm_backend_rex_kill "$(fm_backend_rex_target "$SMOKE_SID" "$MATE_BID")" || fail "could not close the second mate's test tab"
+pass "real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session, titled for its owner; duplicates are refused"
 
 # --- input, capture, viewport ------------------------------------------------
 

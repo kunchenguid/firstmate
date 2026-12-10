@@ -3330,6 +3330,31 @@ test_rex_omp_relaunch_reopens_the_recorded_session() {
   pass "fm-spawn --relaunch: a Rex omp worker reopens its recorded session"
 }
 
+# rex_window_label <case-dir> <id>: the label the fake Rex holds for the tab
+# the task's record names.
+rex_window_label() {
+  jq -r --arg w "$(meta_field "$1" "$2" rex_window_id)" \
+    '.sessions[].windows[] | select(.window_id == $w) | .label' "$1/rex/fake/state.json"
+}
+
+test_rex_relaunch_tab_names_its_owner() {
+  local dir out rc=0
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
+  dir=$(rex_omp_case rex-title rt1 omp "$REX_OMP_SESSION"); TASK_TMPS+=("/tmp/fm-rt1")
+  out=$(run_rex_spawn "$dir" rt1 --relaunch) || rc=$?
+  expect_code 0 "$rc" "a Rex relaunch of a main-home worker should succeed"$'\n'"$out"
+  assert_equals rt1 "$(rex_window_label "$dir" rt1)" "a main-home worker's rebound tab must read its bare task id"
+  assert_contains "$(cat "$dir/rex/fake/launched")" "--title 'rt1'" "the status bridge must get the same title"
+  rc=0
+  dir=$(rex_omp_case rex-title-mate mate1-rt2 omp "$REX_OMP_SESSION"); TASK_TMPS+=("/tmp/fm-mate1-rt2")
+  printf 'mate1\n' > "$dir/home/.fm-secondmate-home"
+  out=$(run_rex_spawn "$dir" mate1-rt2 --relaunch) || rc=$?
+  expect_code 0 "$rc" "a Rex relaunch in a second mate's home should succeed"$'\n'"$out"
+  assert_equals "mate1 › rt2" "$(rex_window_label "$dir" mate1-rt2)" "a second mate's rebound tab must name the mate"
+  assert_contains "$(cat "$dir/rex/fake/launched")" "--title 'mate1 › rt2'" "the status bridge must get the owner-aware title"
+  pass "fm-spawn --relaunch: a rebound Rex tab and its status records carry the owner-aware title"
+}
+
 test_rex_omp_relaunch_after_a_stop_starts_a_new_session() {
   local dir out rc=0 new
   command -v jq >/dev/null 2>&1 || { echo "skip - rex relaunch needs jq"; return 0; }
@@ -4018,6 +4043,7 @@ test_rex_pi_to_claude_relaunch_does_not_resume_an_old_claude_session
 test_rex_claude_relaunch_without_a_live_session_file_drops_the_old_id
 test_rex_claude_resume_is_off_unless_the_home_opts_in
 test_rex_omp_relaunch_reopens_the_recorded_session
+test_rex_relaunch_tab_names_its_owner
 test_rex_omp_relaunch_after_a_stop_starts_a_new_session
 test_rex_claude_to_omp_relaunch_starts_a_new_omp_session
 test_rex_omp_relaunch_finds_the_session_of_a_worker_with_no_recorded_id

@@ -16,7 +16,9 @@
 #   anything else                    -> clear (no record)
 #
 # The record's msg is the status note, clipped, and its title is the task's
-# tab label, fm-<task>. Rex then shows the tab's
+# tab label: its owner-aware title (fm_backend_task_title,
+# bin/fm-backend-hometag-lib.sh), "<task>" in a primary home and
+# "<mate-id> › <task>" in a second mate's home. Rex then shows the tab's
 # blocked symbol, session-picker indicator, Activity sidebar entry, and Dock
 # badge. Because the app notifies only for a pane's main program status, a
 # mark that changes to a new non-clear state also carries one OSC 777 desktop
@@ -38,12 +40,16 @@
 # 111) when the mark leaves that state, at clear, and when the tint is turned
 # off. A running task is never tinted.
 #
-# Tab label: while the marks are on, the task's tab reads "fm-<task>: <state>",
-# where <state> is "needs you", "blocked", "failed", or "done" from the mark,
-# else "working" or "idle" from the task's busy record (bin/fm-busy-lib.sh),
-# and the bare "fm-<task>" when neither applies. Turning the marks off puts
-# the bare label back. state/.rex-title-<task> holds "<window-id>\t<label>" of
-# the last label written, so a label is written only on change.
+# Tab label: while the marks are on, the task's tab reads "<title>: <state>",
+# where <title> is the owner-aware title above and <state> is "needs you",
+# "blocked", "failed", or "done" from the mark, else "working" or "idle" from
+# the task's busy record (bin/fm-busy-lib.sh), and the bare "<title>" when
+# neither applies. Turning the marks off puts the bare title back.
+# state/.rex-title-<task> holds "<window-id>\t<label>" of the last label
+# written, so a label is written only on change; while the marks are on, a
+# window with no cached label gets one write, which also replaces a label an
+# older release gave it (fm-<task>). The label is display only: every lookup
+# uses the task id and the block's own label (bin/backends/rex.sh).
 #
 # config/rex-status-marks (local, gitignored) turns the marks, progress, and tab label on
 # or off; its first non-comment word is `on` or `off` (also when the file is
@@ -89,6 +95,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 export STATE
+# shellcheck source=bin/fm-backend-hometag-lib.sh
+. "$SCRIPT_DIR/fm-backend-hometag-lib.sh"
 
 FM_REX_MARKS_CONFIG="rex-status-marks"
 FM_REX_MARKS_CACHE_PREFIX=".rex-mark-"
@@ -314,7 +322,7 @@ EOF
   return 0
 }
 
-# Collected rex tasks: "<task>\t<kind>\t<target>\t<tab-label>" each.
+# Collected rex tasks: "<task>\t<kind>\t<target>\t<tab-title>" each.
 TASKS=()
 collect_tasks() { # [<task>]
   local only=${1:-} meta id kind target
@@ -331,7 +339,7 @@ collect_tasks() { # [<task>]
     case "${kind:-ship}" in ship | scout | secondmate) ;; *) continue ;; esac
     target=$(meta_value "$meta" window)
     case "$target" in '' | *[[:space:]]*) continue ;; esac
-    TASKS+=("$id"$'\t'"${kind:-ship}"$'\t'"$target"$'\t'"fm-$id")
+    TASKS+=("$id"$'\t'"${kind:-ship}"$'\t'"$target"$'\t'"$(fm_backend_task_title "$id")")
   done
 }
 
@@ -505,10 +513,12 @@ title_word() {
 
 # sync_title <channel> <task> <tab>: converge the task's tab label to
 # "<tab>: <state>" while the channel is on, and back to "<tab>" when it is off.
-# The cache holds "<window-id>\t<label>" of the last label written; with no
-# cache for the task's current window, the label is the one spawn gave it.
+# The cache holds "<window-id>\t<label>" of the last label written. With no
+# cache for the task's current window, the label is unknown while the channel
+# is on, so it is written once; with the channel off it is taken to be the
+# one spawn gave it, so off costs no Rex call.
 sync_title() {
-  local mode=$1 task=$2 tab=$3 meta sid wid cache cached='' c_wid current want word
+  local mode=$1 task=$2 tab=$3 meta sid wid cache cached='' c_wid current='' want word
   meta=$STATE/$task.meta
   sid=$(meta_value "$meta" rex_session_id)
   wid=$(meta_value "$meta" rex_window_id)
@@ -516,8 +526,11 @@ sync_title() {
   [ -n "$sid" ] && [ -n "$wid" ] || { rm -f "$cache"; return 0; }
   [ ! -f "$cache" ] || cached=$(head -1 "$cache" 2>/dev/null)
   c_wid=$(printf '%s' "$cached" | cut -f1)
-  current=$tab
-  [ "$c_wid" != "$wid" ] || current=$(printf '%s' "$cached" | cut -f2-)
+  if [ "$c_wid" = "$wid" ]; then
+    current=$(printf '%s' "$cached" | cut -f2-)
+  elif [ "$mode" != on ]; then
+    current=$tab
+  fi
   want=$tab
   if [ "$mode" = on ]; then
     word=$(title_word "$task")
@@ -527,7 +540,7 @@ sync_title() {
     load_backend || return 1
     fm_backend_rex_window_label "$sid" "$wid" "$want" || return 1
   fi
-  if [ "$want" = "$tab" ]; then
+  if [ "$mode" != on ] && [ "$want" = "$tab" ]; then
     rm -f "$cache"
   elif [ "$want" != "$current" ] || [ "$c_wid" != "$wid" ]; then
     printf '%s\t%s\n' "$wid" "$want" >"$cache" 2>/dev/null || return 1

@@ -75,8 +75,14 @@
 #   busy or unknown (Rovo, Antigravity) thereby still reach idle, blocked,
 #   done, and error through the signals.
 #
-# Records go to the ROOT record (no id) with app=firstmate-<harness> and
-# title=fm-<task> so `hc get .status` and the app sidebar classify the worker;
+# Records go to the ROOT record (no id) with app=firstmate-<harness> and a
+# title of --title, the task's owner-aware tab title fm-spawn resolves
+# (fm_backend_task_title, bin/fm-backend-hometag-lib.sh), else the bare task
+# id, so `hc get .status` and the app sidebar name the worker. The title is
+# display only: nothing reads it back to find a task. A watcher records it in
+# its pidfile, so retiring it writes the same title; a pidfile without one was
+# written by an older watcher that titled its records fm-<task>, so its
+# retirement repeats that title rather than changing a done/error record;
 # firstmate's own id=fm attention marks on Rex are a separate supervisor-side
 # feature (bin/fm-rex-marks.sh) and compose unchanged. Rex's activity readers
 # skip every app=firstmate-* record (bin/backends/rex.sh), so a record this
@@ -111,12 +117,15 @@
 #
 # Subcommands:
 #   arm --task <id> --harness <h> --backend <b> --kind <k> --state <dir>
-#       --config <dir> [--target <t>] [--agent-bin <exe>]
+#       --config <dir> [--target <t>] [--agent-bin <exe>] [--title <text>]
 #                                            detect + spawn watcher; exit 0
 #   watch --task <id> --kind <k> --state <dir> --harness <h> --parent <pid>
-#       [--backend <b> --target <t>] [--owned 1]
+#       [--backend <b> --target <t>] [--owned 1] [--title <text>]
 #                                            reporter loop; owned carries
 #                                            arm's successful write (internal)
+#   held --task <id> --kind <k> --state <dir> --config <dir> --harness <h>
+#       [--title <text>]                     waiting-on-the-captain record for
+#                                            a natively reporting harness
 #   disarm --state <dir>                     retire this terminal's watcher
 #
 # Test seams: FM_OSC7501_TTY replaces /dev/tty as the output device (a
@@ -140,9 +149,9 @@ FM_OSC7501_UNKNOWN_PREFIX=.osc7501-gate-
 
 usage() {
   {
-    echo "usage: fm-osc7501.sh arm --task <id> --harness <h> --backend <b> --kind <k> --state <dir> --config <dir> [--target <t>] [--agent-bin <exe>]"
-    echo "       fm-osc7501.sh watch --task <id> --kind <k> --state <dir> --harness <h> --parent <pid> [--backend <b> --target <t>]"
-    echo "       fm-osc7501.sh held --task <id> --kind <k> --state <dir> --config <dir> --harness <h>"
+    echo "usage: fm-osc7501.sh arm --task <id> --harness <h> --backend <b> --kind <k> --state <dir> --config <dir> [--target <t>] [--agent-bin <exe>] [--title <text>]"
+    echo "       fm-osc7501.sh watch --task <id> --kind <k> --state <dir> --harness <h> --parent <pid> [--backend <b> --target <t>] [--title <text>]"
+    echo "       fm-osc7501.sh held --task <id> --kind <k> --state <dir> --config <dir> --harness <h> [--title <text>]"
     echo "       fm-osc7501.sh disarm --state <dir>"
   } >&2
   exit 2
@@ -401,8 +410,8 @@ osc_final() {
   printf '%s' "$(osc_seq "$W_STATE" "$W_KIND" "$WATCH_TITLE" "$W_MSG")" >&3 2>/dev/null
 }
 
-osc_watch() { # --task --kind --state --harness [--backend] [--target] [--owned 1] --parent
-  local opt
+osc_watch() { # --task --kind --state --harness [--backend] [--target] [--owned 1] [--title] --parent
+  local opt title=''
   WATCH_TASK=
   WATCH_KIND=
   WATCH_STATE=
@@ -423,6 +432,7 @@ osc_watch() { # --task --kind --state --harness [--backend] [--target] [--owned 
       --target) WATCH_TARGET=$1 ;;
       --parent) WATCH_PARENT=$1 ;;
       --owned) WATCH_OWNED=$1 ;;
+      --title) title=$1 ;;
       *) usage ;;
     esac
     shift
@@ -433,7 +443,7 @@ osc_watch() { # --task --kind --state --harness [--backend] [--target] [--owned 
   WATCH_KIND=${WATCH_KIND:-ship}
   FM_OSC_APP="firstmate-$WATCH_HARNESS"
   FM_OSC_APP="${FM_OSC_APP:0:$FM_OSC7501_APP_MAX}"
-  WATCH_TITLE="fm-$WATCH_TASK"
+  WATCH_TITLE=${title:-$WATCH_TASK}
   local dev=${FM_OSC7501_TTY:-/dev/tty} hb=0 hb_ticks last='' seq act busy_mark=0
   [ "$WATCH_OWNED" = 1 ] && last=$(osc_seq idle '' "$WATCH_TITLE" '')
   exec 3>>"$dev" 2>/dev/null || exit 0
@@ -516,8 +526,8 @@ osc_gone() {
 # exactly osc_final's emit: the signals fold with idle activity, done/error
 # survive, everything else parks at idle. The pidfile proves the record is
 # the bridge's own.
-osc_dead_final() { # <task> <kind> <harness> <state>
-  local wtask=$1 wkind=$2 wharness=$3 wstate=$4 dev
+osc_dead_final() { # <task> <kind> <harness> <state> [title]
+  local wtask=$1 wkind=$2 wharness=$3 wstate=$4 wtitle=${5:-} dev
   task_ok "$wtask" || return 0
   osc_load_libs || return 0
   FM_OSC_APP="firstmate-$wharness"
@@ -529,7 +539,7 @@ osc_dead_final() { # <task> <kind> <harness> <state>
     *) W_STATE=idle W_KIND='' W_MSG='' ;;
   esac
   dev=${FM_OSC7501_TTY:-/dev/tty}
-  printf '%s' "$(osc_seq "$W_STATE" "$W_KIND" "fm-$wtask" "$W_MSG")" >>"$dev" 2>/dev/null || true
+  printf '%s' "$(osc_seq "$W_STATE" "$W_KIND" "${wtitle:-$wtask}" "$W_MSG")" >>"$dev" 2>/dev/null || true
 }
 
 # osc_retire <pidfile> <state>: stop the watcher it records - TERM a live
@@ -539,9 +549,10 @@ osc_dead_final() { # <task> <kind> <harness> <state>
 # final write is never inferred: a repeat of it is identical and harmless.
 # Returns 1, keeping the pidfile, when the watcher survives.
 osc_retire() {
-  local opid='' wtask='' wharness='' wkind=''
+  local opid='' wtask='' wharness='' wkind='' wtitle=''
   [ -f "$1" ] || return 0
-  read -r opid wtask _ wharness wkind <"$1" 2>/dev/null || true
+  read -r opid wtask _ wharness wkind wtitle <"$1" 2>/dev/null || true
+  [ -n "$wtitle" ] || wtitle="fm-$wtask"
   case "$opid" in '' | *[!0-9]*) opid='' ;; esac
   if [ -n "$opid" ] && kill -0 "$opid" 2>/dev/null \
     && ps -o command= -p "$opid" 2>/dev/null | grep -q 'fm-osc7501\.sh'; then
@@ -551,7 +562,7 @@ osc_retire() {
       osc_gone "$opid" 10 || return 1
     fi
   fi
-  osc_dead_final "$wtask" "$wkind" "$wharness" "$2"
+  osc_dead_final "$wtask" "$wkind" "$wharness" "$2" "$wtitle"
   rm -f "$1"
 }
 
@@ -573,8 +584,8 @@ osc_disarm() { # --state <dir>
   exit 0
 }
 
-osc_arm() { # --task --harness --backend --kind --state --config [--target] [--agent-bin]
-  local opt task='' harness='' backend='' kind='' state='' config='' target='' agent_bin=''
+osc_arm() { # --task --harness --backend --kind --state --config [--target] [--agent-bin] [--title]
+  local opt task='' harness='' backend='' kind='' state='' config='' target='' agent_bin='' title=''
   while [ $# -gt 0 ]; do
     opt=$1
     shift
@@ -587,12 +598,15 @@ osc_arm() { # --task --harness --backend --kind --state --config [--target] [--a
       --config) config=$1 ;;
       --target) target=$1 ;;
       --agent-bin) agent_bin=$1 ;;
+      --title) title=$1 ;;
       *) usage ;;
     esac
     shift
   done
   task_ok "$task" || exit 0
   [ -d "$state" ] || exit 0
+  title=${title:-$task}
+  kind=${kind:-ship}
   local key pidfile
   key=$(osc_tty_key) || exit 0
   pidfile="$state/.osc7501watch-$key"
@@ -614,7 +628,7 @@ osc_arm() { # --task --harness --backend --kind --state --config [--target] [--a
   # untouched.
   local owned=''
   if [ -n "$had_watcher" ]; then
-    printf '%s' "$(osc_seq idle '' "fm-$task" '')" >>"$dev" 2>/dev/null && owned=1
+    printf '%s' "$(osc_seq idle '' "$title" '')" >>"$dev" 2>/dev/null && owned=1
   fi
   osc_gate "$config" "$state" || exit 0
   # a natively reporting agent never sees a competing record
@@ -623,13 +637,15 @@ osc_arm() { # --task --harness --backend --kind --state --config [--target] [--a
   # every gate passed, so this pane's reporting belongs to the bridge: this
   # write is the one the new watcher inherits as its own first record
   if [ -z "$owned" ]; then
-    printf '%s' "$(osc_seq idle '' "fm-$task" '')" >>"$dev" 2>/dev/null && owned=1
+    printf '%s' "$(osc_seq idle '' "$title" '')" >>"$dev" 2>/dev/null && owned=1
   fi
   FM_OSC7501_WATCHER=1 nohup bash "$SCRIPT_DIR/fm-osc7501.sh" watch \
     --task "$task" --kind "$kind" --state "$state" --harness "$harness" \
-    --backend "$backend" --target "$target" --owned "$owned" \
+    --backend "$backend" --target "$target" --owned "$owned" --title "$title" \
     --parent "$PPID" </dev/null >/dev/null 2>&1 &
-  printf '%s %s %s %s %s\n' "$!" "$task" "$$" "$harness" "$kind" >"$pidfile" 2>/dev/null || true
+  # the title is last: it may hold spaces, and read gives the rest of the line
+  # to its last name
+  printf '%s %s %s %s %s %s\n' "$!" "$task" "$$" "$harness" "$kind" "$title" >"$pidfile" 2>/dev/null || true
   exit 0
 }
 
@@ -637,8 +653,8 @@ osc_arm() { # --task --harness --backend --kind --state --config [--target] [--a
 # One blocked root record while the worker waits on the captain, retired when
 # that wait ends. Calls for one task serialize on a per-task lock, so an older
 # call cannot write blocked after a newer one retired the record. Always exits 0.
-osc_held() { # --task --kind --state --config --harness
-  local opt task='' kind='' state='' config='' harness='' line lock
+osc_held() { # --task --kind --state --config --harness [--title]
+  local opt task='' kind='' state='' config='' harness='' title='' line lock
   local backend=tmux window='' dev marker seq act i got recs key
   while [ $# -gt 0 ]; do
     opt=$1
@@ -649,12 +665,14 @@ osc_held() { # --task --kind --state --config --harness
       --state) state=$1 ;;
       --config) config=$1 ;;
       --harness) harness=$1 ;;
+      --title) title=$1 ;;
       *) usage ;;
     esac
     shift
   done
   task_ok "$task" || exit 0
   [ -d "$state" ] || exit 0
+  title=${title:-$task}
   if [ -f "$state/$task.meta" ] && [ ! -L "$state/$task.meta" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in
@@ -684,7 +702,7 @@ osc_held() { # --task --kind --state --config --harness
   marker="$state/.osc7501held-$task"
   if [ "$W_STATE" = blocked ]; then
     W_NOTE=${W_NOTE%"${W_NOTE##*[![:space:]]}"}
-    seq=$(osc_seq blocked "$W_KIND" "fm-$task" "$task: $W_NOTE")
+    seq=$(osc_seq blocked "$W_KIND" "$title" "$task: $W_NOTE")
     : >"$marker" 2>/dev/null || true
     printf '%s' "$seq" >>"$dev" 2>/dev/null || { rm -f "$marker"; exit 0; }
     if [ "$backend" = rex ] && fm_backend_source rex && fm_backend_rex_parse_target "$window"; then
@@ -700,7 +718,7 @@ osc_held() { # --task --kind --state --config --harness
         osc_plan "$task" "${kind:-ship}" "$state" idle
         [ "$W_STATE" = blocked ] || break
         W_NOTE=${W_NOTE%"${W_NOTE##*[![:space:]]}"}
-        seq=$(osc_seq blocked "$W_KIND" "fm-$task" "$task: $W_NOTE")
+        seq=$(osc_seq blocked "$W_KIND" "$title" "$task: $W_NOTE")
         printf '%s' "$seq" >>"$dev" 2>/dev/null || break
         i=$((i + 1))
       done
@@ -709,7 +727,7 @@ osc_held() { # --task --kind --state --config --harness
     rm -f "$marker"
     act=$(osc_activity "$harness" "$task" "$state" "$backend" "$window") || act=
     if [ "$act" != busy ]; then
-      printf '%s' "$(osc_seq idle '' "fm-$task" '')" >>"$dev" 2>/dev/null || true
+      printf '%s' "$(osc_seq idle '' "$title" '')" >>"$dev" 2>/dev/null || true
     fi
   fi
   exit 0
