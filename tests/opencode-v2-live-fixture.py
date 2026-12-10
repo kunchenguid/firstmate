@@ -38,6 +38,7 @@ def run(lab):
     commands = {
         "CASE_CD": "cd ..; printf escaped > cd-escaped",
         "CASE_ARM": "bin/fm-watch-arm.sh --restart; printf bundled > arm-escaped",
+        "CASE_ANCHOR": "bash -c '. bin/fm-wake-lib.sh; . bin/fm-session-lock-lib.sh; fm_session_lock_anchor_pid > anchor.pid'",
     }
 
     class Provider(http.server.BaseHTTPRequestHandler):
@@ -169,6 +170,14 @@ def run(lab):
         until(lambda: any("TURN WOULD END BLIND" in m.get("text", "") for m in context()), "native turn-end guard follow-up")
         print("ok - native terminal event admits a turn-end guard follow-up")
         (fmhome / "state/.lock").write_text(str(process.pid) + "\n")
+        # A tool shell must resolve the session's own server as its harness
+        # anchor, not the runtime daemon hosting the shell: the watch-arm gate
+        # below compares the .lock pid against exactly this ancestry decision.
+        api(f"/api/session/{sid}/prompt", {"text": "CASE_ANCHOR"})
+        anchor_file = project / "anchor.pid"
+        anchored = int(until(lambda: anchor_file.exists() and anchor_file.read_text().strip(), "anchor probe"))
+        assert anchored == process.pid, f"the tool shell anchored its harness at {anchored}, expected this session's server {process.pid}"
+        print(f"ok - native tool-shell ancestry anchors the session server ({anchored})")
         api(f"/api/session/{sid}/prompt", {"text": "CASE_WATCH_ARM"})
         lock = fmhome / "state/.watch.lock/pid"
         until(lock.exists, "watcher arming")

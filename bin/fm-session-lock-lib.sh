@@ -90,6 +90,114 @@ fm_harness_path_name() {  # <path>
   return 1
 }
 
+# --- opencode runtime-process identities --------------------------------------
+#
+# OpenCode 2 fronts a session with two processes that both carry the `opencode`
+# name as a substring and so match FM_HARNESS_RE above, while neither of them
+# is the session the ancestry walk exists to find.
+#
+# The per-session PTY runtime daemon is `opencode-pty`: it hosts the tool
+# shells of the session it serves, and its own parent is that session's
+# `opencode serve` process. It belongs to exactly one session, so the walk
+# treats it as a wrapper it may extend through, like Claude's worker chain.
+# Anchoring on it instead would pin the lock to a process outliving the TUI it
+# fronts, which is what stranded a live home behind a read-only refusal in
+# 2026-12: every lock-ownership check from a new shell saw the still-running
+# daemon below the restarted session instead of the session above it.
+fm_opencode_pty_daemon() {  # <comm> <args>
+  local name
+  name=${1##*/}
+  [ "$name" = opencode-pty ] && return 0
+  name=${2%% *}
+  [ "${name##*/}" = opencode-pty ]
+}
+
+# True when the process described by command name $1 and full argument string
+# $2 is OpenCode's SHARED `opencode serve --service` daemon. Several sessions
+# attach to that one daemon, so neither it nor anything above it identifies the
+# session that asked for this command, and the ancestry walk must stop there
+# with no verdict instead of anchoring on the shared tree.
+#
+# The comparison is structural - the executable named opencode running its
+# `serve` subcommand with a standalone `--service` argument - and never a
+# substring test on the argument string: a real `--standalone` session's
+# flattened ps args carry the whole prompt text, which can contain the word
+# `--service` (this very fix's brief does), and a substring check would strand
+# every such session.
+#
+# Word derivation is argv0-aware, because the executable's path may contain
+# spaces (`/Users/u/My Apps/opencode`, a mise data dir, a spaced $HOME): a
+# naive split then reports `Apps/opencode` where `serve` should be, the shared
+# daemon reads as an ordinary session, and two homes pin one shared anchor.
+fm_opencode_shared_service() {  # <comm> <args>
+  local name argv0 rest i
+  local -a words
+  name=${1##*/}
+  argv0=$1
+  if [ "$name" != opencode ]; then
+    # comm names a loader, not the executable: the executable must then be
+    # the first whitespace-split arg word, which cannot contain a space.
+    read -r -a words <<<"$2"
+    argv0=${words[0]:-}
+    [ "${argv0##*/}" = opencode ] || return 1
+  fi
+  rest=$2
+  case $2 in
+    "$argv0 "*) rest=${2#"$argv0" } ;;
+    *)
+      # comm is a bare or truncated form of a spaced argv0: take the first
+      # "<name> " word boundary, which is argv0's own - prompt text cannot
+      # precede it, and if any later word consumed the boundary instead,
+      # the subcommand check below simply declines (the safe direction).
+      rest=${2#*"$name" }
+      ;;
+  esac
+  read -r -a words <<<"$rest"
+  [ "${words[0]:-}" = serve ] || return 1
+  for ((i = 1; i < ${#words[@]}; i++)); do
+    [ "${words[i]}" = --service ] && return 0
+  done
+  return 1
+}
+
+# True when pid $1, already known to be a live opencode-pty runtime daemon,
+# fronts no session anymore: its session's serve has exited and nothing
+# harness-shaped remains above the (possibly nested) daemon chain, so the
+# recorded-owner path must read its lock as reclaimable - the same
+# stranded-home contract the anchor walk holds from below. A reparented
+# daemon's chain ends at launchd/init or at the ordinary process that
+# adopted it, either of which answers "orphaned" - but pid 1 is inspected
+# like every other ancestor, as the anchor walk also does: inside a
+# container the session's serve process legitimately IS pid 1, and deciding
+# at the number instead of the process would steal that live session's lock.
+#
+# A live harness anywhere above the daemon means it is still backed - which
+# includes the shared `opencode serve --service` daemon: a session attached
+# through that daemon could never anchor a lock here, and a shared-service
+# tree must never be reclaimed out from under another home, so a daemon it
+# still hosts keeps blocking. An ancestry this caller cannot read is not
+# proof of orphanhood either - not an unreadable or malformed link, and not
+# a harness-shaped chain longer than the hop bound - so those verdicts stay
+# "blocking" as well.
+fm_opencode_pty_daemon_orphaned() {  # <daemon-pid>
+  local pid=$1
+  local _
+  for _ in 1 2 3 4 5 6; do
+    # A link the caller cannot read is not proof of orphanhood, and pid 0
+    # never hosts a session.
+    case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+    [ "$pid" -ge 1 ] || return 1
+    fm_proc_info "$pid" || return 1
+    if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+      fm_opencode_pty_daemon "$FM_PROC_COMM" "$FM_PROC_ARGS" || return 1
+    else
+      return 0
+    fi
+    pid=$FM_PROC_PPID
+  done
+  return 1
+}
+
 # Portable single-pid process introspection.
 #
 # procps/BSD `ps -o comm=/args=/ppid=` custom-format columns are the primary
@@ -649,8 +757,18 @@ fm_agy_sandbox_session_pid() {  # <pid>
 # claude), with no non-harness process between them. Which pid in that run is the
 # session cannot be read off the ancestry at all, so the whole contiguous run is
 # reported and the callers below decide what they need from it.
+#
+# OpenCode 2 contributes two opencode-named processes (see the predicates
+# above). Its per-session `opencode-pty` runtime daemon hosts the session's
+# tool shells and is never the session itself - the session's `opencode serve`
+# is its parent - so pty matches collected before the first real session match
+# are reported as part of that session's run, like the Claude chain. The
+# shared `opencode serve --service` daemon identifies no single session, so
+# the walk ends there, and a run that consisted only of pty daemons yields no
+# verdict at all: anchoring on the daemon a shared or dead session fronts is
+# exactly the foreign-anchor fail-open this walk must refuse.
 fm_harness_ancestry_pids() {
-  local pid=$$ extending=0 printed=0
+  local pid=$$ extending=0 printed=0 pending=''
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     fm_proc_info "$pid" || break
     # An omp daemon worker ends the walk with no verdict: everything above it
@@ -658,14 +776,24 @@ fm_harness_ancestry_pids() {
     # that asked for this command (see fm_omp_daemon_worker).
     fm_omp_daemon_worker "$FM_PROC_ARGS" && break
     if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
-      if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
-        fm_agy_sandbox_session_pid "$pid"
-        printed=1
+      if fm_opencode_shared_service "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+        [ "$printed" -eq 0 ] && pending=''
         break
       fi
-      printf '%s\n' "$pid"
-      printed=1
-      extending=1
+      if [ "$printed" -eq 0 ] && fm_opencode_pty_daemon "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+        pending+="$pid"$'\n'
+        extending=1
+      else
+        [ "$printed" -eq 0 ] && [ -n "$pending" ] && printf '%s' "$pending"
+        if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
+          fm_agy_sandbox_session_pid "$pid"
+          printed=1
+          break
+        fi
+        printf '%s\n' "$pid"
+        printed=1
+        extending=1
+      fi
     elif [ "$extending" -eq 1 ]; then
       break
     fi
@@ -707,8 +835,9 @@ fm_harness_ancestry_under_omp_worker() {
 # Print the outermost pid of this session's contiguous harness run for callers
 # that need that ancestry identity. This is not necessarily the pid written to
 # the session lock: fm_session_lock_anchor_pid owns that choice and uses a
-# trusted Claude session's model-loop pid instead. Every non-Claude harness
-# reports a single pid, so this remains its innermost match unchanged.
+# trusted Claude session's model-loop pid instead. Claude reports its whole
+# worker run, and an opencode pty runtime daemon reports the serve process it
+# fronts; every other harness reports a single pid, its innermost match.
 fm_harness_ancestry_pid() {
   local pids
   pids=$(fm_harness_ancestry_pids) || return 1
@@ -860,7 +989,10 @@ fm_session_pid_identity() {  # <value>
 # that still matches holds the lock, and an unreadable-but-live owner is refused
 # rather than guessed at. A dead record, a reused pid whose readable identity is
 # not a verified harness, a malformed or all-zero record, and an owner this
-# session can read but cannot signal are all reclaimable.
+# session can read but cannot signal are all reclaimable. The one structural
+# exception: an opencode pty runtime daemon whose session is gone no longer
+# owns the lock it once fronted, so its record is reclaimable too - see
+# fm_opencode_pty_daemon_orphaned.
 #
 # The all-zero form is refused here rather than in the shared
 # fm_session_pid_valid, because that predicate answers "is this value usable at
@@ -882,7 +1014,21 @@ fm_session_lock_pid_blocks_reclaim() {
     dead) return 1 ;;
     unreadable) return 0 ;;
     unknown) return 1 ;;
-    readable) fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" ;;
+    readable)
+      fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || return 1
+      # A tagged Windows owner is answered from the Windows table above and
+      # has no POSIX ancestry to walk here, so only a local numeric pid is
+      # asked the orphan question.
+      case "$1" in
+        *[!0-9]*) ;;
+        *)
+          if fm_opencode_pty_daemon "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+            fm_opencode_pty_daemon_orphaned "$1" && return 1
+          fi
+          ;;
+      esac
+      return 0
+      ;;
   esac
 }
 
@@ -1135,10 +1281,28 @@ fm_session_lock_inspect() {  # <state>
       ;;
     readable)
       if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
+        # One structural exception is shared with fm_session_lock_pid_blocks_-
+        # reclaim, so the two never contradict each other on the same facts:
+        # a recorded owner that is an opencode pty runtime daemon whose
+        # session is gone no longer owns anything. A tagged Windows owner is
+        # answered from the Windows table and has no POSIX ancestry to walk
+        # here, exactly as in reclaim, so only a local numeric pid is asked.
         # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
         FM_LOCK_INSPECT_STATE=held
-        # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
+        # shellcheck disable=SC2034 # Output global, read by lock status and inbox ready.
         FM_LOCK_INSPECT_LIVE_HARNESS=true
+        case "$pid" in
+          *[!0-9]*) ;;
+          *)
+            if fm_opencode_pty_daemon "$FM_PROC_COMM" "$FM_PROC_ARGS" &&
+              fm_opencode_pty_daemon_orphaned "$pid"; then
+              # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
+              FM_LOCK_INSPECT_STATE=stale
+              # shellcheck disable=SC2034 # Output global, read by lock status and inbox ready.
+              FM_LOCK_INSPECT_LIVE_HARNESS=false
+            fi
+            ;;
+        esac
       else
         # shellcheck disable=SC2034 # Output global, read by lock status and inbox ready.
         FM_LOCK_INSPECT_LIVE_HARNESS=false

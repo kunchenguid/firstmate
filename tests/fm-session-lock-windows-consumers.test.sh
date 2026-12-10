@@ -96,10 +96,11 @@ lib_eval() {  # <windows|posix> <home> <expression> [$0 [args...]]
     FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_ROOT_OVERRIDE="$ROOT" \
     FM_PROC_ROOT_OVERRIDE="$home/proc" bash -c '
       self_proc() {
-        mkdir -p "$FM_PROC_ROOT_OVERRIDE/$BASHPID"
-        printf "%s (bash) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n" "$BASHPID" "$BASHPID" \
-          > "$FM_PROC_ROOT_OVERRIDE/$BASHPID/stat"
-        printf "bash\0-c\0" > "$FM_PROC_ROOT_OVERRIDE/$BASHPID/cmdline"
+        local me=${BASHPID:-$$}
+        mkdir -p "$FM_PROC_ROOT_OVERRIDE/$me"
+        printf "%s (bash) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n" "$me" "$me" \
+          > "$FM_PROC_ROOT_OVERRIDE/$me/stat"
+        printf "bash\0-c\0" > "$FM_PROC_ROOT_OVERRIDE/$me/cmdline"
       }
       . "$FM_ROOT_OVERRIDE/bin/fm-wake-lib.sh" || exit 97
       . "$FM_ROOT_OVERRIDE/bin/fm-supervision-engine-lib.sh" || exit 98

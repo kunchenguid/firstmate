@@ -134,6 +134,27 @@ A single-process harness has no descendant that adds a distinct verdict, which i
 The portable regression pins every half without any harness installed: `tests/fm-harness-precedence.test.sh` asserts that this two-process topology decides at comm strength, that the descent probe reaches a strength the top-of-session probe cannot, that a sibling branch answering a foreign harness contributes no verdict, that a foreign args-only verdict at the deepest vantage leaves the comm-strength identity intact, and that equal-depth ties choose the comm-strength leaf regardless of process ordering.
 The run did not reach `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, or `muse`, which were not installed, and stopped at the same pre-existing liveness failure for `cursor` 3.18.9, whose resolved binary on that machine is the editor rather than `cursor-agent`; those adapters are unverified by this run.
 
+### The opencode PTY runtime daemon must not own the session lock
+
+Verified on 2026-12-09 with OpenCode 2.3.0 on macOS.
+
+OpenCode 2 hosts a session's tool shells in a per-session `opencode-pty` runtime daemon whose own parent is that session's `opencode serve`.
+Both carry the `opencode` name, so the ancestry walk anchored the lock on the daemon, and because the daemon outlives the TUI it fronts, a restarted session could no longer prove ownership of its home and stayed read-only.
+The live reproduction probed the walk from a tool shell of the running session:
+
+```sh
+bash -c '. bin/fm-wake-lib.sh; . bin/fm-session-lock-lib.sh; fm_harness_ancestry_pids; fm_session_lock_anchor_pid'
+```
+
+Before the fix that answered only the daemon pid (4999); after it the ancestry is `4999, 3351` and the anchor is the `opencode serve --stdio` process (3351), the session.
+The same chain climbed to an `opencode --standalone --prompt ...` process whose flattened argv carried the word `--service` inside the prompt text, which is why the shared `opencode serve --service` daemon is recognized by the structural position of its subcommand and argument and never by a substring of the command line.
+That shared daemon identifies no single session, so the walk reports no verdict beneath it, including for the pty daemons it hosts; a lone pty daemon with no serve above it reports no verdict either, so the lock of its dead session reads as reclaimable.
+
+The refreshing guard is `tests/opencode-v2-live-fixture.py`, run by `tests/fm-opencode-primary-live-e2e.test.sh`: its tool shell must resolve its own private `opencode serve` pid as the anchor, and the pre-fix library fails exactly that assertion with the daemon's pid.
+The harness-free pins live in `tests/fm-session-lock-ancestry.test.sh`: a fake process table covering both platforms' comm semantics for the standalone, shared-service, prompt-text, and dead-serve shapes, plus real-process trees for the transparency and the shared-service refusal.
+
+The recorded-owner path received the same structural decision (2026-12-10, after PR #9082 review): a lock whose recorded pid is a still-running `opencode-pty` daemon blocks reclaim only while a live harness process remains above it (a real session serve, or the shared `--service` daemon it is hosted under); once the daemon is reparented with nothing harness-shaped above, `fm_session_lock_pid_blocks_reclaim` reads it as reclaimable so a replacement session can take the home back. The top of the chain is inspected like every other ancestor - as the anchor walk also does - because a containerized session's serve legitimately runs as pid 1; an unreadable or malformed link and a chain past the hop bound are not proof of orphanhood either. `fm_session_lock_inspect` applies the same orphan exception, so the read-only classification never reports `held` where reclaim says the lock is free. Shared-`--service` recognition derives its words from after the exact argv0 prefix, because the executable's path can contain spaces; a naive positional split would miss the shared daemon on such installs and anchor two homes on one shared process. The real-process pin runs both halves with the same live daemon and asserts the divergence; the pre-fix library fails the orphan half with fm-lock's "another live firstmate session holds the lock" refusal.
+
 ## tmux
 
 Foreground-process behavior was verified on 2026-07-07 with tmux 3.6a on macOS.

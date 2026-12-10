@@ -574,7 +574,7 @@ test_e2e_real_tree_with_blocked_ps() {
   path_with_shim="$fakebin:${FM_TEST_BASE_PATH:-$PATH}"
   if command -v python3 >/dev/null 2>&1; then
     local shimdir="$dir/shim"; mkdir -p "$shimdir"
-    printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$(command -v python3)" > "$shimdir/python3"
+    printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$(python3 -c 'import sys; print(sys.executable)')" > "$shimdir/python3"
     chmod +x "$shimdir/python3"
     path_with_shim="$fakebin:$shimdir:${FM_TEST_BASE_PATH:-$PATH}"
   fi
@@ -689,7 +689,26 @@ test_procinfo_helper_fails_closed() {
 # ^I / ^J) keeps them through the fold, which is why this touches only
 # the space and non-printable bytes.
 normalize_control_bytes() {  # <text>
+  # Decode the spellings a ps build may use for a byte it will not print
+  # raw (^I and M-C/M-) caret/meta notation, or \011 octal) back to the
+  # byte itself, then fold as above, so a build that prints UTF-8 raw
+  # and one that prints it as M- notation compare equal.
   printf '%s' "$1" \
+    | python3 -c 'import re,sys
+def vis(m):
+    t = m.group(0)
+    hi = 128 if t.startswith(b"M-") else 0
+    if hi:
+        t = t[2:]
+    if t[0:1] == b"^":
+        v = t[1] ^ 64
+    elif t[0:1] == b"\\":
+        v = int(t[1:], 8)
+    else:
+        v = t[0]
+    return bytes([v | hi])
+pat = rb"(?:M-)?\^[@-_?]|\\[0-7]{3}|M-[\x20-\x7e]"
+sys.stdout.buffer.write(re.sub(pat, vis, sys.stdin.buffer.read()))' \
     | LC_ALL=C tr -c '\040-\176\200-\377' '?' \
     | LC_ALL=C tr ' ' '?'
 }
@@ -819,6 +838,15 @@ os.execv(sys.executable, [sys.executable, "-c", "import sys,time; open(sys.argv[
       || { kill "$child"; fail "provider refused empty-element child"; }
     kill "$child" 2>/dev/null
     wait "$child" 2>/dev/null || :
+    # A trailing empty argv element renders as a trailing space on some ps
+    # builds (BSD) and not on others (procps); the provider drops it, so
+    # for those shapes compare with trailing spaces trimmed on both sides.
+    case "$shape" in
+      one|two)
+        got=${got%"${got##*[! ]}"}
+        expected=${expected%"${expected##*[! ]}"}
+        ;;
+    esac
     [ "$got" = "$expected" ] || fail "$shape argv routes disagree: provider '$got', ps '$expected'"
     args=${got##*$'\t'}
     case "$shape" in
