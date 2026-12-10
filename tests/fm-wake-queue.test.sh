@@ -2358,6 +2358,36 @@ test_drain_annotates_a_stale_row_whose_inbox_is_gone() {
   pass "wake queue: a cleaned-up lane's stale row is annotated and left durable"
 }
 
+# The record's path is recovered from this home's own state directory plus the
+# two parts that cannot contain a space (a task id, then a numeric sequence). A
+# whole-path match would start after the space in a home path like
+# "/srv/my home", name a file that does not exist, and annotate a STILL PENDING
+# instruction as resolved - the one direction this reconciliation must never
+# take.
+test_drain_reconciles_stale_rows_in_a_home_path_with_spaces() {
+  local dir state out inbox rec pending
+  dir="$TMP_ROOT/spaced home dir"
+  state="$dir/state"
+  inbox="$state/t1.inbox"
+  out="$dir/drain.out"
+  pending="$dir/pending.out"
+  mkdir -p "$inbox/handled"
+  fm_test_track_watcher_state "$state"
+  rec="$inbox/002.msg"
+  printf 'schema=fm-task-inbox.v1\n--\nbody\n' > "$rec"
+  append_wake "$state" stale 'sess:fm-t1' \
+    "stale: sess:fm-t1 (unread firstmate instruction: $rec still unhandled after 2 doorbell delivery attempts with an idle pane; inspect the worker)" \
+    || fail "stale append failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$pending" 2> "$dir/drain.err" || fail "drain failed"
+  ! grep -F 'resolved:' "$pending" >/dev/null \
+    || fail "a still-pending instruction in a home path with a space was annotated as resolved"
+  mv "$rec" "$inbox/handled/"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "drain failed"
+  grep -F '[resolved: 002.msg was acknowledged before this row was read]' "$out" >/dev/null \
+    || fail "an acknowledged record in a home path with a space was not annotated as resolved"
+  pass "wake queue: a home path with spaces still reconciles its stale rows correctly"
+}
+
 # Sequence identifiers are exact digit-only decimals end to end. The allocator
 # keeps bash's 64-bit counter contract whatever the counter's state; the drain
 # compares sequences as awk numbers, so presentation and acknowledgement are
@@ -4122,6 +4152,7 @@ test_wake_publish_requires_atomic_recovery_evidence
 test_recovery_mint_and_delivery_log_avoid_sibling_subst
 test_drain_annotates_a_stale_row_whose_record_was_acknowledged
 test_drain_annotates_a_stale_row_whose_inbox_is_gone
+test_drain_reconciles_stale_rows_in_a_home_path_with_spaces
 test_large_sequences_stay_exact_decimal_identifiers
 test_legacy_generationless_wake_is_adopted
 test_handover_restore_undoes_only_its_own_stop
