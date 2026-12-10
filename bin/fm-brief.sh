@@ -757,7 +757,7 @@ SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 FM_JOB_RULE=
 BRIEF_FM_JOB=${FM_JOB-$(command -v fm-job 2>/dev/null || true)}
 if [ -n "$BRIEF_FM_JOB" ] && [ -x "$BRIEF_FM_JOB" ]; then
-  FM_JOB_RULE=$'\n'"9. Run test suites, builds, and lint through \`$BRIEF_FM_JOB <test|build|lint> -- <command>\` (also exported as \`\$FM_JOB\`), the host's bounded, shared job queue; exit 75 means nothing ran, so wait and retry. ShellCheck and Firstmate's \`bin/fm-lint.sh\` already queue each run themselves, so run those directly."
+  FM_JOB_RULE=$'\n'"9. Run test suites, builds, and lint through \`$BRIEF_FM_JOB <test|build|lint> -- <command>\` (also exported as \`\$FM_JOB\`), the host's bounded, shared job queue; exit 75 means nothing ran, so wait and retry. Firstmate's \`bin/fm-lint.sh\` already queues each root itself, so run it directly; queue any other ShellCheck run through \`$BRIEF_FM_JOB lint\`."
 fi
 
 if [ -n "$BASE_BRANCH" ]; then

@@ -1929,7 +1929,7 @@ test_crewmate_scaffolds_route_heavy_work_through_fm_job() {
       "$kind brief did not route test suites, builds, and lint through the host's fm-job"
     assert_grep "exit 75 means nothing ran" "$brief" "$kind brief did not explain fm-job's refusal"
     # shellcheck disable=SC2016 # Literal backticks must remain unexpanded.
-    assert_grep 'ShellCheck and Firstmate'"'"'s `bin/fm-lint.sh` already queue each run themselves, so run those directly' "$brief" \
+    assert_grep 'Firstmate'"'"'s `bin/fm-lint.sh` already queues each root itself, so run it directly' "$brief" \
       "$kind brief did not keep fm-lint out of a single fm-job lint unit"
   done
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" no-launcher alpha --mode local-only >/dev/null 2>&1 \
