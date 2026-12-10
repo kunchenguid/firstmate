@@ -2646,6 +2646,41 @@ test_deferral_replay_keeps_newer_policy_and_date() {
   pass "an exact deferral replay keeps a newer PR policy and a newer hold date"
 }
 
+# In a secondmate home the parent uses the latest line of a key for reminders,
+# so a deferral replay must publish the task's current date, not its own.
+test_deferral_replay_publishes_current_date_to_parent() {
+  local parent mate fakebin channel id=sample-replay-parent
+  parent=$(make_home replay-parent-channel)
+  mate="$TMP_ROOT/replay-channel-mate-home"
+  mkdir -p "$mate/data" "$mate/state" "$mate/config" "$mate/projects"
+  fm_test_tasks_toml "$mate/.tasks.toml"
+  printf '# Synthetic secondmate home\n' > "$mate/AGENTS.md"
+  printf 'replay-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$mate/data/backlog.md"
+  fakebin=$(fm_fakebin "$mate")
+  fm_fake_exit0 "$fakebin" tmux treehouse no-mistakes gh gh-axi
+  channel="$parent/state/replay-mate.status"
+  run_captain "$mate" hold "$id" --title "Deployment route" \
+    --reason "Staged rollout or direct rollout?" --repo sample >/dev/null \
+    || fail "could not create the replayed mate decision"
+  printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" > "$mate/deferral.tsv"
+  run_captain "$mate" answers --source "the captured result board sequence 1" \
+    < "$mate/deferral.tsv" >/dev/null || fail "could not apply the first mate deferral"
+  assert_equals "needs-decision [key=captain-hold-$id-1] [until=2099-07-20]" \
+    "$(grep -F "captain-hold-$id-1" "$channel" | tail -n 1 | sed -E 's/ \[at=[0-9]+\]//; s/: captain hold .*//')" \
+    "the first deferral did not publish its date to the parent"
+  run_captain "$mate" hold "$id" --reason "Staged rollout or direct rollout?" \
+    --until 2099-08-01 >/dev/null || fail "could not re-date the deferred mate call"
+  run_captain "$mate" answers --source "the captured result board sequence 1" \
+    < "$mate/deferral.tsv" >/dev/null || fail "the mate deferral replay failed"
+  assert_equals "needs-decision [key=captain-hold-$id-1] [until=2099-08-01]" \
+    "$(grep -F "captain-hold-$id-1" "$channel" | tail -n 1 | sed -E 's/ \[at=[0-9]+\]//; s/: captain hold .*//')" \
+    "a deferral replay published an older date to the parent: $(cat "$channel")"
+  pass "a deferral replay publishes the task's current date to the parent"
+}
+
 # A policy saved before deferrals existed hashes only the shown reason, the title,
 # the hold-set timestamp and the resolution count. It must still settle.
 test_policy_saved_in_old_shape_settles_unchanged_hold() {
@@ -3243,6 +3278,7 @@ test_same_date_deferral_stopped_before_record_rejects_policy
 test_failed_deferral_rehold_keeps_policy_usable
 test_failed_policy_move_refuses_deferral
 test_deferral_replay_keeps_newer_policy_and_date
+test_deferral_replay_publishes_current_date_to_parent
 test_policy_saved_in_old_shape_settles_unchanged_hold
 test_board_deferral_rechecks_hold_after_concurrent_release
 test_chat_channel_feeds_the_same_keyed_answer_intake

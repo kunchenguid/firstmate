@@ -243,6 +243,7 @@ If the policy cannot be moved aside, the deferral fails and changes nothing.
 If the re-hold fails, the policy is moved back and stays usable.
 After a successful re-hold, the moved policy is deleted.
 An exact retry of a deferral that the task body already records changes neither the hold date nor the PR policy.
+In a secondmate home, that retry publishes the current hold date to the parent, not the date in the retried answer.
 `--source` is provenance text recorded in the durable decision, never a behavior switch, and the command carries no per-channel branch.
 
 ### Source bindings

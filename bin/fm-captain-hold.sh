@@ -1632,7 +1632,10 @@ defer_keyed_answer() (
   policy="$DATA/$id/hold-pr-policy.json"
   aside="$DATA/$id/.hold-pr-policy.deferring"
   case "$NL_SEP$NL_SEP$body$NL_SEP$NL_SEP" in
-    *"$NL_SEP$NL_SEP$note$NL_SEP$NL_SEP"*) ;;
+    *"$NL_SEP$NL_SEP$note$NL_SEP$NL_SEP"*)
+      # A replay keeps a newer date, so the parent must see the current one.
+      until=$(show_field_value "$show" hold_until) || fail "could not read the hold date of $id"
+      ;;
     *)
       moved=0
       if [ -e "$policy" ] || [ -L "$policy" ]; then
