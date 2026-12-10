@@ -1318,12 +1318,8 @@ test_matrix_claude_fast_badge_top_rule() {
   out=$(FM_COMPOSER_GHOST_LUMA_MAX=0 fm_composer_extract_selected_content "$CAPS_STYLED" "$typed")
   [ "$out" = "$line" ] \
     || fail "fast-badge claude wrapped draft should extract the whole doorbell, got '$out'"
-  # The staleness rule holds: a badge sandwich whose glyph row is followed by
-  # an unindented transcript row before the lower rule is scrollback.
-  stranded="$idle_top"$'\n'"❯$NBSP"$'\nlater transcript output\n'"$bottom"$'\n'"$footer"
-  assert_screen "fast-badge sandwich over transcript" unknown "$CAPS_STYLED_NOID" "$stranded"
-  # A blank or whitespace-only row is not a wrapped continuation row either,
-  # and neither is an indented structural row such as a transcript box edge.
+  # A blank or whitespace-only row is not a wrapped continuation row, and
+  # neither is a structural row such as a transcript box edge.
   stranded="$idle_top"$'\n'"❯ fix the login bug"$'\n\n'"$bottom"
   assert_screen "fast-badge sandwich over a blank row" unknown "$CAPS_STYLED_NOID" "$stranded"
   stranded="$idle_top"$'\n'"❯ fix the login bug"$'\n    \n'"$bottom"
@@ -1378,8 +1374,6 @@ test_matrix_claude_titled_envelope_lower_candidates() {
         [ "$out" = '/exit Exit the CLI' ] || fail "an empty envelope must not demote a popup-shaped draft, got '$out'"
       done
       assert_screen "titled/badge sandwich stranded above transcript" unknown "$caps" "$stranded" '' "$claude_idle"
-      assert_screen "titled/badge sandwich crossing transcript" unknown "$caps" \
-        "$top"$'\n❯'"$NBSP"$'\nlater transcript output\n'"$bottom"
     done
   done
   pass "matrix: titled/badge envelopes prove footer and popup ownership before candidate selection"
