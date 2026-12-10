@@ -310,7 +310,7 @@ fm_lane_vitals_pss() {  # <os> <attribution-file>
 }
 
 fm_lane_vitals_disk_mount() {  # <path>
-  df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%s\t%.1f\n", $6, $4 / 1048576 }'
+  fm_run_timed 5 df -Pk "$1" 2>/dev/null </dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%s\t%.1f\n", $6, $4 / 1048576 }'
 }
 
 fm_lane_vitals_du_gb() {  # <path> <seconds>
