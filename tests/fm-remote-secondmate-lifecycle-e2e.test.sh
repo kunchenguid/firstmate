@@ -16,6 +16,10 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 TMP_ROOT=$(fm_test_tmproot fm-remote-secondmate-e2e)
 mkdir -p "$TMP_ROOT"
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
+# The remote Herdr session identity is read from the account's home, so a
+# fixture account keeps the runner's own Firstmate install out of scope.
+export HOME="$TMP_ROOT/account-home"
+mkdir -p "$HOME"
 PARENT="$TMP_ROOT/parent"
 REMOTE_ROOT="$TMP_ROOT/remote-root"
 REMOTE_HOME="$TMP_ROOT/remote-home"
@@ -1406,32 +1410,25 @@ cp "$WATCH_STATE/.remote-inherit-ios.generation" "$PARENT/state/" 2>/dev/null ||
 pass "watch liveness: a dead remote secondmate is auto-relaunched on its own host with one wake"
 
 # Host loss mid-supervision is never evidence of death: the same tick on an
-# unreachable route probes, preserves, and stays silent.
+# unreachable route probes, preserves, and stays silent, even past the
+# uncertain-episode bound that ambiguous or unreadable probes alert on.
 WATCH_STATE_UNREACHABLE="$TMP_ROOT/watch-liveness-unreachable"
 mkdir -p "$WATCH_STATE_UNREACHABLE"
 cp "$WATCH_STATE/ios.meta" "$WATCH_STATE_UNREACHABLE/ios.meta"
 touch "$WATCH_STATE_UNREACHABLE/home-summary.json"
 ssh_before=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
 FM_FAKE_SSH_MODE=unreachable FM_STATE_OVERRIDE="$WATCH_STATE_UNREACHABLE" \
-  FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+  FM_SECONDMATE_LIVENESS_SECS=1 FM_SECONDMATE_LIVENESS_UNCERTAIN_TICKS=3 \
+  FM_POLL=1 FM_SIGNAL_GRACE=0 \
   FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
   remote_env exec "$ROOT/bin/fm-watch.sh" \
   > "$TMP_ROOT/watch-unreachable.out" 2> "$TMP_ROOT/watch-unreachable.err" &
 watch_pid=$!
+# More probes than the three-tick bound, so a silent watcher here proves host
+# loss never reaches the inspection wake.
 i=0
-processed=0
-while [ "$i" -lt 80 ]; do
-  kill -0 "$watch_pid" 2>/dev/null \
-    || fail "the watcher exited against an unreachable remote secondmate: $(cat "$TMP_ROOT/watch-unreachable.out" "$TMP_ROOT/watch-unreachable.err")"
-  if [ "$processed" -eq 0 ] \
-    && grep -Fq 'secondmate ios liveness:' "$WATCH_STATE_UNREACHABLE/.watch-triage.log" 2>/dev/null; then
-    processed=1
-    touch "$TMP_ROOT/watch-unreachable.processed"
-  fi
-  if [ "$processed" -eq 1 ] \
-    && [ "$WATCH_STATE_UNREACHABLE/.last-watcher-beat" -nt "$TMP_ROOT/watch-unreachable.processed" ]; then
-    break
-  fi
+while [ "$i" -lt 300 ] && [ "$(( $(cat "$SSH_COUNT" 2>/dev/null || printf '0') - ssh_before ))" -lt 4 ] \
+  && kill -0 "$watch_pid" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
 done
@@ -1442,7 +1439,8 @@ wait "$watch_pid" 2>/dev/null || true
 watch_pid=''
 sleep 1
 ssh_after=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
-[ "$ssh_after" -gt "$ssh_before" ] || fail "the unreachable remote endpoint was never probed"
+[ "$((ssh_after - ssh_before))" -ge 4 ] \
+  || fail "the unreachable remote endpoint was not probed past the uncertain bound ($ssh_before -> $ssh_after)"
 # A watcher that survives this stop keeps probing into the fixture root until
 # the EXIT trap races its removal, so prove nothing polls past a few cycles.
 touch "$TMP_ROOT/watch-unreachable.stopped"
@@ -1453,13 +1451,15 @@ sleep 3
   || fail "the stopped unreachable watcher kept writing its state"
 [ ! -s "$WATCH_STATE_UNREACHABLE/.wake-queue" ] \
   || fail "an unreachable remote probe queued a wake: $(cat "$WATCH_STATE_UNREACHABLE/.wake-queue")"
+assert_absent "$WATCH_STATE_UNREACHABLE/.secondmate-uncertain-episode-ios" \
+  "an unreachable remote probe opened an uncertain-liveness episode"
 assert_absent "$WATCH_STATE_UNREACHABLE/.secondmate-relaunch-ios" \
   "an unreachable remote probe ledgered a relaunch attempt"
 assert_grep 'remote_host=remote-mac' "$WATCH_STATE_UNREACHABLE/ios.meta" \
   "an unreachable remote probe changed the route metadata"
 assert_grep '- ios ' "$PARENT/data/secondmates.md" \
   "an unreachable remote probe changed the registry route"
-pass "watch liveness: an unreachable remote secondmate is probed, preserved, and never failed over"
+pass "watch liveness: an unreachable remote secondmate is probed, preserved, never failed over, and stays silent"
 
 # --- a stale herdr client shadowing the one the server accepts --------------
 # The remote host's job PATH can resolve an older self-updated herdr ahead of
@@ -1801,6 +1801,8 @@ FM_HOME="$PARENT" bash -c '
 printf 'confirmed:%s\n' "$retired_wake_corr" > "$PARENT/state/.backlog-handoff-ios.wake-pending"
 printf '%s\tattempt\n' "$(date +%s)" > "$PARENT/state/.secondmate-relaunch-ios"
 printf '%s\tdead\n' "$(date +%s)" > "$PARENT/state/.secondmate-relaunch-bound-ios"
+printf 'ambiguous\t3\tepisode\n' > "$PARENT/state/.secondmate-uncertain-episode-ios"
+printf 'alerted\n' > "$PARENT/state/.secondmate-uncertain-alert-ios"
 liveness_lock="$PARENT/state/.secondmate-liveness-ios.lock"
 # The link is published before the claim finishes; signal only after acquire.
 # shellcheck disable=SC2016 # Positional parameters expand in the child shell.
@@ -1914,6 +1916,10 @@ assert_absent "$PARENT/state/.secondmate-relaunch-ios" \
   "remote retirement left the relaunch ledger a same-id replacement would inherit"
 assert_absent "$PARENT/state/.secondmate-relaunch-bound-ios" \
   "remote retirement left the relaunch park marker a same-id replacement would inherit"
+assert_absent "$PARENT/state/.secondmate-uncertain-episode-ios" \
+  "remote retirement left the uncertainty counter a same-id replacement would inherit"
+assert_absent "$PARENT/state/.secondmate-uncertain-alert-ios" \
+  "remote retirement left the uncertainty alert a same-id replacement would inherit"
 assert_absent "$liveness_lock" "remote retirement left its liveness lock behind"
 assert_no_grep '- ios ' "$PARENT/data/secondmates.md" "remote retirement did not remove the registry route"
 jq -e --arg workspace "$SIBLING_WORKSPACE" --arg pane "$SIBLING_PANE" '
