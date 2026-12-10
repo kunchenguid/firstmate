@@ -218,9 +218,11 @@ fm_backend_rex_container_ensure() {
 # fm_backend_rex_server_endpoint: the server address the CLI resolves from this
 # process, as `rex whoami` reports it. Recorded at spawn as rex_server so the
 # control plane can refuse an absence claim read from a different server.
-fm_backend_rex_server_endpoint() {
-  local out endpoint
-  out=$(fm_backend_rex_cli whoami --json 2>/dev/null) || return 1
+# `read` asks without ever starting a server, for passive reads.
+fm_backend_rex_server_endpoint() {  # [read]
+  local out endpoint call=fm_backend_rex_cli
+  [ "${1:-}" != read ] || call=fm_backend_rex_read
+  out=$("$call" whoami --json 2>/dev/null) || return 1
   endpoint=$(printf '%s' "$out" | jq -r '.endpoint // empty' 2>/dev/null)
   case "$endpoint" in
     ''|*[[:space:]]*) return 1 ;;
@@ -1011,16 +1013,26 @@ fm_backend_rex_composer_caps() {  # <rows> [cursor]
 
 # fm_backend_rex_composer_classify: one shared-classifier verdict for the
 # screen and cursor row (empty for a cursorless read), fetching identity
-# lazily, only when the verdict depends on it.
+# lazily, only when the verdict depends on it. Unless the server is proven to
+# be on this machine (the unix:// rule spawn applies), the pane is a remote
+# target: this host's `pi --version` says nothing about the Pi that drew it,
+# and Rex offers no read of that host's version, so none is vouched for and
+# the Pi banner adapter refuses.
 fm_backend_rex_composer_classify() {  # <target> <screen> <cursor-row>
   local target=$1 screen=$2 cy=$3 caps verdict identity
+  local remote=${FM_COMPOSER_PI_REMOTE_TARGET:-} host_version=${FM_COMPOSER_PI_HOST_VERSION:-}
   caps=$(fm_backend_rex_composer_caps "$(printf '%s\n' "$screen" | wc -l | tr -d '[:space:]')" "${cy:+1}")
   verdict=$(fm_composer_classify_screen "$caps" "$screen" "$cy")
   if [ "$verdict" = need-identity ]; then
     if ! identity=$(fm_backend_rex_composer_identity "$target" 2>/dev/null) || [ -z "$identity" ]; then
       identity='probe-absent'
     fi
-    verdict=$(fm_composer_classify_screen "$caps" "$screen" "$cy" "$identity")
+    case "$(fm_backend_rex_server_endpoint read)" in
+      unix://*) ;;
+      *) remote=1 host_version= ;;
+    esac
+    verdict=$(FM_COMPOSER_PI_REMOTE_TARGET=$remote FM_COMPOSER_PI_HOST_VERSION=$host_version \
+      fm_composer_classify_screen "$caps" "$screen" "$cy" "$identity")
     [ "$verdict" != need-identity ] || verdict=unknown
   fi
   printf '%s' "$verdict"
