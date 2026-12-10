@@ -559,8 +559,10 @@
 #   intake, and that entry is checked, launched, and recorded exactly like a
 #   pin (a Codex entry selects CODEX_HOME); a relaunch reuses the recorded entry
 #   unless --account moves it. Without the list, --account refuses and nothing
-#   else changes. docs/configuration.md "Several Claude accounts" and "Several
-#   Codex accounts" own the contract.
+#   else changes. A Claude `token:<file>` entry (a `claude setup-token`
+#   account) runs the agent through bin/fm-claude-token-exec.sh, so the token
+#   is never launch text, an argument, or a record. docs/configuration.md
+#   "Several Claude accounts" and "Several Codex accounts" own the contract.
 # Per-secondmate omp profile (config/secondmate-accounts/<id>/omp-profile):
 #   Opt-in, and read only for a local secondmate's own omp agent;
 #   bin/fm-omp-profile-lib.sh owns the file and its refusals. A pinned launch
@@ -3690,11 +3692,11 @@ if [ "$BACKEND" = t3code ]; then
   fi
 fi
 if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ]; then
-  if [ -n "$WORKER_ACCOUNT_ROOT" ]; then
-    export CLAUDE_CONFIG_DIR=$WORKER_ACCOUNT_ROOT
-  else
-    unset CLAUDE_CONFIG_DIR
-  fi
+  # A setup-token account (root token:<file>) selects no config root, like ordinary.
+  case "$WORKER_ACCOUNT_ROOT" in
+  token:* | '') unset CLAUDE_CONFIG_DIR ;;
+  *) export CLAUDE_CONFIG_DIR=$WORKER_ACCOUNT_ROOT ;;
+  esac
 fi
 
 secondmate_registry_value() {
@@ -8027,11 +8029,15 @@ if [ -n "$WORKER_ACCOUNT" ]; then
   case "$HARNESS" in
   claude | codex)
     WORKER_ACCOUNT_VAR=$(fm_worker_account_root_var "$HARNESS")
-    if [ -n "$WORKER_ACCOUNT_ROOT" ]; then
-      LAUNCH="$(fm_worker_account_shed "$HARNESS") $WORKER_ACCOUNT_VAR=$(shell_quote "$WORKER_ACCOUNT_ROOT") $LAUNCH"
-    else
-      LAUNCH="$(fm_worker_account_shed "$HARNESS") -u $WORKER_ACCOUNT_VAR $LAUNCH"
-    fi
+    case "$WORKER_ACCOUNT_ROOT" in
+    token:*)
+      # The exec helper reads the token file and exports the token for the
+      # agent alone, so the token is never launch text, an argument, or a record.
+      LAUNCH="$(fm_worker_account_shed "$HARNESS") -u $WORKER_ACCOUNT_VAR $(shell_quote "$FM_ROOT/bin/fm-claude-token-exec.sh") $(shell_quote "${WORKER_ACCOUNT_ROOT#token:}") $LAUNCH"
+      ;;
+    '') LAUNCH="$(fm_worker_account_shed "$HARNESS") -u $WORKER_ACCOUNT_VAR $LAUNCH" ;;
+    *) LAUNCH="$(fm_worker_account_shed "$HARNESS") $WORKER_ACCOUNT_VAR=$(shell_quote "$WORKER_ACCOUNT_ROOT") $LAUNCH" ;;
+    esac
     ;;
   pi | pi-signed)
     LAUNCH="PI_CODING_AGENT_DIR=$(shell_quote "$WORKER_ACCOUNT_ROOT") $LAUNCH"

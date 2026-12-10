@@ -708,13 +708,15 @@ ok - pi 1.6.0: a real rejected first prompt never records a session or reads bus
 A Claude root whose `settings.json` names an `apiKeyHelper` reports `loggedIn: true`, a Codex home holding a key stored by `codex login --with-api-key` reports `Logged in using an API key`, a Pi root holding a stored API key reports `ready`, and a provider registered by an extension in the Pi root's `extensions/` answers `pi auth check` with `not_ready`/`provider_not_found` while `pi --list-models` lists it.
 Each refusal is paired with the divergence it depends on: the same runner, given `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or the extension's key variable, answers signed in for the empty root, so the refusal proves the check's cleared environment.
 Replacing `env -i` with `env` in the check makes the guard fail on the Claude refusal.
+A declared [setup-token account](../configuration.md#setup-token-accounts) passes only when `claude auth status`, run with the token in `CLAUDE_CODE_OAUTH_TOKEN`, reports `loggedIn: true` and `authMethod: oauth_token`; Claude reads the token offline, so a synthetic token answers that way, while an environment API key reports another method.
 `codex login status` reads only the selected `CODEX_HOME`: an empty home with `CODEX_API_KEY` in the environment still reports `Not logged in`, so the Codex refusal holds with or without the cleared environment, and the guard prints a note if a later Codex starts honoring that variable.
 
-Verified 2026-11-13 for Codex on codex-cli 0.163.0 on macOS, alongside Claude Code 2.1.325 and pi 1.0.0; pi-signed was not installed.
+Verified 2026-11-28 on Claude Code 2.1.332, codex-cli 0.144.1, and pi 1.0.0 on macOS; pi-signed was not installed.
 
 ```
-ok - claude 2.1.325 (Claude Code): the pin check accepts a signed-in root and refuses an empty one despite an ambient API key
-ok - codex-cli 0.163.0: the account check accepts a signed-in CODEX_HOME and refuses an empty one despite an ambient API key
+ok - claude 2.1.332 (Claude Code): the pin check accepts a signed-in root and refuses an empty one despite an ambient API key
+ok - claude 2.1.332 (Claude Code): the setup-token check accepts a token claude reports as oauth_token, a method an API key does not report
+ok - codex-cli 0.144.1: the account check accepts a signed-in CODEX_HOME and refuses an empty one despite an ambient API key
 ok - pi 1.0.0: the pin check reads auth check and the model listing, and refuses what only an ambient credential signs in
 skip-runner: pi-signed is not installed, so its pin check was not exercised
 # worker account live guard checked: claude codex pi

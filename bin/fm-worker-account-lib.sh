@@ -5,7 +5,8 @@
 # environment credentials a pinned Claude launch sheds.
 #
 # docs/configuration.md "Worker account pin" owns the operator-facing contract.
-# Sourced by bin/fm-spawn.sh and bin/fm-control.sh.
+# Sourced by bin/fm-spawn.sh, bin/fm-control.sh, bin/fm-claude-account-quota.sh,
+# and bin/fm-claude-token-exec.sh.
 #
 # Pinnable runners, each a credential store inside a root its vendor lets a
 # process select:
@@ -59,8 +60,9 @@
 #   claude          CLAUDE_CONFIG_DIR     config/claude-accounts
 #   codex           CODEX_HOME            config/codex-accounts
 # One entry per line, each `ordinary` or an absolute path exactly as a pin
-# would hold it, with no blank lines, duplicates, or control characters, and an
-# optional final newline. `ordinary` unsets the variable, so the runner uses its
+# would hold it (a Claude list also accepts `token:` plus the absolute path of a
+# setup-token file, below), with no blank lines, duplicates, or control
+# characters, and an optional final newline. `ordinary` unsets the variable, so the runner uses its
 # default root (~/.claude or ~/.codex). The list is opt-in in the same way:
 # absent, nothing here changes. Present, every ship or scout launch of that
 # runner names one declared entry with --account; Firstmate chooses it at
@@ -74,11 +76,26 @@
 # so a Codex secondmate's agent launches exactly as it would without the list.
 # Codex's sign-in check is `codex login status`, which exits 0 only when the
 # selected CODEX_HOME holds a login and ignores environment credentials.
+#
+# A `token:<absolute path>` entry in config/claude-accounts is a subscription
+# that has no config root of its own, reached through a long-lived `claude
+# setup-token` OAuth token kept in an owner-only file (no group or other
+# access). Its launch leaves CLAUDE_CONFIG_DIR unset like `ordinary`, sheds the
+# same credentials, and runs the agent through bin/fm-claude-token-exec.sh,
+# which reads the file and exports CLAUDE_CODE_OAUTH_TOKEN for that one
+# process. The token value is never an argument, never in the staged launch
+# text, and never in a task record, status line, or diagnostic: only the
+# entry, which names the file, is. Its sign-in check runs `claude auth status`
+# through the same helper and requires its JSON to report loggedIn with
+# authMethod oauth_token. Only the Claude list accepts this kind;
+# config/claude-account, config/codex-accounts, and the per-secondmate pins
+# keep their own grammar.
 
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-timeout-lib.sh"
 
 FM_WORKER_ACCOUNT_CHECK_SECONDS=${FM_WORKER_ACCOUNT_CHECK_SECONDS:-30}
+FM_WORKER_ACCOUNT_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Credentials Claude Code ranks above the /login stored in its config root
 # (code.claude.com/docs/en/authentication, "Authentication precedence"; the
@@ -129,6 +146,47 @@ fm_worker_account_file() {
   pi | pi-signed) printf '%s\n' pi-account ;;
   *) return 1 ;;
   esac
+}
+
+# fm_worker_account_token_load <file>
+# Prints the setup token held in <file> and nothing else, so the only caller
+# that may let the output reach a process environment is
+# bin/fm-claude-token-exec.sh; every other caller discards it. Status: 0 ok, 3
+# missing, 4 not a regular file, 5 unreadable, 6 readable by group or other,
+# 7 owned by another user, 8 empty, 9 not one run of printable characters.
+# The file is followed through a symbolic link, and its own mode decides.
+fm_worker_account_token_load() {
+  perl -e '
+    my ($f) = @ARGV;
+    my @st = stat $f or exit 3;
+    -f _ or exit 4;
+    $st[4] == $> or exit 7;
+    ($st[2] & 077) == 0 or exit 6;
+    open(my $fh, "<", $f) or exit 5;
+    my $body = do { local $/; <$fh> } // "";
+    $body =~ s/\A\s+//;
+    $body =~ s/\s+\z//;
+    length $body or exit 8;
+    $body =~ /\A[\x21-\x7e]+\z/ or exit 9;
+    print $body;
+  ' -- "$1"
+}
+
+# fm_worker_account_token_refusal <status> <file>
+# Prints the one refusal for a non-zero fm_worker_account_token_load status.
+# It names the file and the reason, never any of the file's content.
+fm_worker_account_token_refusal() {
+  local why
+  case "$1" in
+  3) why="does not exist" ;;
+  4) why="is not a regular file" ;;
+  5) why="is not readable" ;;
+  6) why="is readable by group or other; run chmod 600 on it" ;;
+  7) why="is owned by another user" ;;
+  8) why="is empty; write the output of claude setup-token into it" ;;
+  *) why="must hold one token with no spaces or line breaks" ;;
+  esac
+  echo "error: config/claude-accounts declares a setup-token account, but the token file $2 $why" >&2
 }
 
 # fm_worker_account_read <harness> <file>
@@ -240,7 +298,7 @@ fm_worker_account_list() {
   file=$(fm_worker_account_list_file "$harness") || return 0
   cfg="$2/$file"
   out=$(perl -MErrno=ENOENT -e '
-    my ($f) = @ARGV;
+    my ($f, $token) = @ARGV;
     unless (lstat $f) {
       exit 3 if $! == ENOENT;
       print STDERR "error: cannot inspect configuration source at $f: $!\n";
@@ -249,13 +307,14 @@ fm_worker_account_list() {
     (-f $f && -r _) or exit 5;
     open(my $fh, "<", $f) or exit 5;
     my $body = do { local $/; <$fh> } // "";
-    $body =~ /\A(?:(?:ordinary|\/[^\x00-\x1f\x7f]*)\n)*(?:ordinary|\/[^\x00-\x1f\x7f]*)\n?\z/ or exit 6;
+    my $kind = $token ? "(?:token:)?" : "";
+    $body =~ /\A(?:(?:ordinary|${kind}\/[^\x00-\x1f\x7f]*)\n)*(?:ordinary|${kind}\/[^\x00-\x1f\x7f]*)\n?\z/ or exit 6;
     my %seen;
     for my $entry (split /\n/, $body) {
       exit 7 if $seen{$entry}++;
       print $entry, "\n";
     }
-  ' -- "$cfg")
+  ' -- "$cfg" "$([ "$harness" = claude ] && echo 1)")
   rc=$?
   case "$rc" in
   0) printf '%s\n' "$out" ;;
@@ -270,7 +329,11 @@ fm_worker_account_list() {
     return 1
     ;;
   *)
-    echo "error: config/$file must hold one account per line, each 'ordinary' or an absolute path, with no blank lines or control characters: $cfg" >&2
+    if [ "$harness" = claude ]; then
+      echo "error: config/$file must hold one account per line, each 'ordinary', an absolute path, or token:<absolute path of a setup-token file>, with no blank lines or control characters: $cfg" >&2
+    else
+      echo "error: config/$file must hold one account per line, each 'ordinary' or an absolute path, with no blank lines or control characters: $cfg" >&2
+    fi
     return 1
     ;;
   esac
@@ -321,6 +384,19 @@ fm_worker_account_check() {
   done
   case "$harness" in
   claude)
+    case "$root" in
+    token:*)
+      # Claude reads the token offline, so this proves the token is present
+      # and is the credential Claude selects, not that Anthropic accepts it.
+      out=$(fm_run_timed "$FM_WORKER_ACCOUNT_CHECK_SECONDS" "${clean[@]}" \
+        "$FM_WORKER_ACCOUNT_LIB_DIR/fm-claude-token-exec.sh" "${root#token:}" \
+        "$executable" auth status 2>/dev/null </dev/null) &&
+        [ "$(printf '%s\n' "$out" | jq -r 'select(type == "object") | "\(.loggedIn) \(.authMethod)"' 2>/dev/null)" = "true oauth_token" ] &&
+        return 0
+      echo "error: $setting declares the setup-token account $declared, but claude auth status does not report its token as the signed-in credential; create a new one with claude setup-token, or remove the entry" >&2
+      return 1
+      ;;
+    esac
     [ -z "$root" ] || clean+=("CLAUDE_CONFIG_DIR=$root")
     if fm_run_timed "$FM_WORKER_ACCOUNT_CHECK_SECONDS" "${clean[@]}" \
       "$executable" auth status >/dev/null 2>&1 </dev/null; then
@@ -401,7 +477,7 @@ fm_worker_account_request_valid() {
 fm_worker_account_select() {
   local harness=$1 config=$2 model=$3 executable=$4 raw=${5:-} mate=${6:-} account=${7:-}
   local selection declared root providers word provider='' selected_config setting listed count
-  local list_file pin_file label root_var ordinary_root
+  local list_file pin_file label root_var ordinary_root rc
   fm_worker_account_request_valid "$account" "$harness" || return 1
   list_file=$(fm_worker_account_list_file "$harness") || list_file=
   pin_file=$(fm_worker_account_file "$harness") || pin_file=
@@ -446,15 +522,28 @@ fm_worker_account_select() {
     }
     root=$account
     [ "$declared" != ordinary ] || root=
-    if [ -n "$root" ] && { [ ! -d "$root" ] || [ ! -r "$root" ] || [ ! -x "$root" ]; }; then
-      root_var=$(fm_worker_account_root_var "$harness")
-      # shellcheck disable=SC2088  # Literal text for the refusal.
-      ordinary_root='~/.claude'
-      # shellcheck disable=SC2088  # Literal text for the refusal.
-      [ "$harness" != codex ] || ordinary_root='~/.codex'
-      echo "error: $setting must name readable, searchable existing directories (ordinary means $ordinary_root with $root_var unset): $root" >&2
-      return 1
-    fi
+    case "$root" in
+    token:*)
+      # The token is read and discarded here; only the exec helper exports it.
+      fm_worker_account_token_load "${root#token:}" >/dev/null
+      rc=$?
+      [ "$rc" -eq 0 ] || {
+        fm_worker_account_token_refusal "$rc" "${root#token:}"
+        return 1
+      }
+      ;;
+    *)
+      if [ -n "$root" ] && { [ ! -d "$root" ] || [ ! -r "$root" ] || [ ! -x "$root" ]; }; then
+        root_var=$(fm_worker_account_root_var "$harness")
+        # shellcheck disable=SC2088  # Literal text for the refusal.
+        ordinary_root='~/.claude'
+        # shellcheck disable=SC2088  # Literal text for the refusal.
+        [ "$harness" != codex ] || ordinary_root='~/.codex'
+        echo "error: $setting must name readable, searchable existing directories (ordinary means $ordinary_root with $root_var unset): $root" >&2
+        return 1
+      fi
+      ;;
+    esac
     providers=
   elif [ -z "$pin_file" ]; then
     return 0
