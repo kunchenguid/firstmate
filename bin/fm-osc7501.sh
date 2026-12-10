@@ -635,7 +635,8 @@ osc_arm() { # --task --harness --backend --kind --state --config [--target] [--a
 
 # osc_held: the only bridge write for a harness that reports OSC 7501 itself.
 # One blocked root record while the worker waits on the captain, retired when
-# that wait ends. Always exits 0.
+# that wait ends. Calls for one task serialize on a per-task lock, so an older
+# call cannot write blocked after a newer one retired the record. Always exits 0.
 osc_held() { # --task --kind --state --config --harness
   local opt task='' kind='' state='' config='' harness='' line lock
   local backend=tmux window='' dev marker seq act i got recs key
