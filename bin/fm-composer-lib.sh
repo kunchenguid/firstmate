@@ -2639,13 +2639,6 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
   fi
 }
 
-# _fm_composer_pi_terminal_banner_above: thin wrapper over the named Pi adapter.
-# The adapter owns the version pin and the banner/hint recognition.
-_fm_composer_pi_terminal_banner_above() {  # <screen>
-  fm_composer_pi_adapter_terminal_banner_above "$1"
-}
-
-
 # The pi separated-shape verdict: identity + structure conjunction (herdr's
 # rule, now fleet-wide). A missing identity capability keeps the shape
 # unknown; an unfetched identity on an identity-capable backend asks the
@@ -2659,7 +2652,9 @@ _fm_composer_pi_terminal_banner_above() {  # <screen>
 # last non-blank row above the pair is its terminal provider-error banner
 # (fm_composer_pi_adapter_terminal_banner_above, version-pinned) has ended its turn on that banner
 # whatever its integration last reported, so that shape reads empty on every
-# registered status (issue #5000). A blocked pi's menu, a running pi's
+# registered status (issue #5000). Only a pi identity reaches that exception:
+# the pin and the banner shape are Pi's, so a polytoken keeps the strict rule.
+# A blocked pi's menu, a running pi's
 # retitled rule, and a fresh prompt all displace the banner from that row.
 _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   local screen=$1 styled=$2 has_identity=$3 identity=$4 agent agent_status state
@@ -2697,7 +2692,7 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   case "$agent_status" in
     idle|done) printf 'empty' ;;
     *)
-      if _fm_composer_pi_terminal_banner_above "$screen"; then
+      if [ "$agent" = pi ] && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
         printf 'empty'
       else
         printf 'unknown'
