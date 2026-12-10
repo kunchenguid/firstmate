@@ -2805,6 +2805,7 @@ ok - real rex: all state-changing calls stayed within this run's private server
 ```
 
 The worker's session file shows that it named its block (`BLOCK=block:<uuid>`) in a turn whose only tool calls read and moved its inbox message.
+The tab and record titles in this section's readings (`fm-omptest`, `fm-ompresume: idle`) predate the owner-aware title: the guard now expects `<id>: idle`, and the bridge titles its record `<task>` for a main-home worker ([Tab label](../rex-backend.md#tab-label)).
 
 Not checked: a move of a live Herdr worker into a Rex tab, which `tests/fm-control-relaunch.test.sh` does not cover either (its move cases start from a pane with no agent), and the built-in Rex rules for other tools.
 
