@@ -626,9 +626,146 @@ SH
   pass "opt-in concurrent recoveries wait for the session lock and replace only their own husks"
 }
 
+# --- Worker isolation and the job launcher -------------------------------------
+#
+# On herdr and Rex the launch first runs the host's fm-agent-scope from the
+# pane shell with the task id, the backend, and the task's status file, and a
+# refusal there keeps the agent from starting; every launch exports the host's
+# fm-job path as FM_JOB, inside the launch-env allowlist wrap too. The staged
+# launch the pane received is sourced by a shell, as the pane does, with a
+# probe in place of the agent, so the check is what the pane would do.
+install_isolation_probes() {  # <case-dir>
+  local dir=$1
+  cat > "$dir/fakebin/fake-agent-scope" <<'SH'
+#!/bin/sh
+if [ "$PPID" = "$(cat "$FM_FAKE_DIR/pane-shell-pid")" ]; then where=pane-shell; else where="parent $PPID"; fi
+printf '%s %s %s %s\n' "$1" "$2" "$3" "$where" >> "$FM_FAKE_DIR/scope-calls"
+[ ! -f "$FM_FAKE_DIR/scope-refuses" ] && exit 0
+printf 'blocked [at=1]: worker launch refused, no capped cgroup: test\n' >> "$3"
+exit 1
+SH
+  printf '#!/bin/sh\nexit 0\n' > "$dir/fakebin/fake-fm-job"
+  chmod +x "$dir/fakebin/fake-agent-scope" "$dir/fakebin/fake-fm-job"
+}
+
+replay_launch_with_probe() {  # <case-dir> <launch-text-file> <harness>
+  local dir=$1 launch=$2 harness=$3
+  # The launch-env allowlist wrap clears FM_FAKE_DIR, so the probe's path is baked in.
+  # shellcheck disable=SC2016 # The probe expands FM_JOB when it runs, not here.
+  printf '#!/bin/sh\nprintf "%%s\\n" "${FM_JOB-unset}" >> '"'%s'"'\n' "$dir/fake/agent-ran" > "$dir/fakebin/$harness"
+  chmod +x "$dir/fakebin/$harness"
+  : > "$dir/fake/scope-calls"
+  : > "$dir/fake/agent-ran"
+  cp "$launch" "$dir/fake/replay-launch"
+  # shellcheck disable=SC2016 # Expanded by the replaying pane shell.
+  env -i HOME="$dir/user-home" PATH="$dir/fakebin:$PATH" TERM=xterm FM_FAKE_DIR="$dir/fake" \
+    /bin/sh -c 'printf "%s\n" "$$" > "$FM_FAKE_DIR/pane-shell-pid"; . "$1"' sh "$dir/fake/replay-launch" \
+    >/dev/null 2>"$dir/fake/replay.err" || true
+}
+
+assert_isolated_launch() {  # <case-dir> <launch-text-file> <harness> <id> <backend> <label> [<fm-job-path>]
+  local dir=$1 launch=$2 harness=$3 id=$4 backend=$5 label=$6 job=${7:-$1/fakebin/fake-fm-job} status
+  status="$(cd "$dir/home/state" && pwd -P)/$id.status"
+  replay_launch_with_probe "$dir" "$launch" "$harness"
+  assert_equals "$id $backend $status pane-shell" "$(cat "$dir/fake/scope-calls")" \
+    "$label: the pane shell must run fm-agent-scope with the task id, backend, and status file"
+  assert_equals "$job" "$(cat "$dir/fake/agent-ran")" \
+    "$label: the agent must start with FM_JOB naming the host's job launcher"
+  : > "$dir/fake/scope-refuses"
+  replay_launch_with_probe "$dir" "$launch" "$harness"
+  [ ! -s "$dir/fake/agent-ran" ] || fail "$label: the agent started although fm-agent-scope refused"
+  rm -f "$dir/fake/scope-refuses"
+}
+
+test_herdr_and_rex_launches_isolate_the_worker_and_export_fm_job() {
+  local id dir out status
+  for id in iso-herdr iso-herdr-allowlist; do
+    dir=$(make_lease_case "$id")
+    install_isolation_probes "$dir"
+    [ "$id" = iso-herdr ] || : > "$dir/home/config/launch-env-allowlist"
+    out=$(FM_AGENT_SCOPE="$dir/fakebin/fake-agent-scope" FM_JOB="$dir/fakebin/fake-fm-job" \
+      run_lease_spawn "$dir" "$id")
+    status=$?
+    expect_code 0 "$status" "a herdr spawn ($id) with the host launchers should succeed"$'\n'"$out"
+    assert_isolated_launch "$dir" "$dir/fake/launched-command" codex "$id" herdr "$id"
+  done
+
+  # The host default: neither variable set, both launchers found on PATH.
+  id=iso-herdr-path
+  dir=$(make_lease_case "$id")
+  install_isolation_probes "$dir"
+  mv "$dir/fakebin/fake-agent-scope" "$dir/fakebin/fm-agent-scope"
+  mv "$dir/fakebin/fake-fm-job" "$dir/fakebin/fm-job"
+  out=$(unset FM_AGENT_SCOPE FM_JOB; run_lease_spawn "$dir" "$id")
+  status=$?
+  expect_code 0 "$status" "a herdr spawn resolving the launchers from PATH should succeed"$'\n'"$out"
+  assert_isolated_launch "$dir" "$dir/fake/launched-command" codex "$id" herdr "$id" "$dir/fakebin/fm-job"
+
+  if command -v jq >/dev/null 2>&1; then
+    id=iso-rex
+    dir=$(make_rex_lease_case "$id")
+    install_isolation_probes "$dir"
+    out=$(FM_AGENT_SCOPE="$dir/fakebin/fake-agent-scope" FM_JOB="$dir/fakebin/fake-fm-job" \
+      run_rex_lease_spawn "$dir" "$id")
+    status=$?
+    expect_code 0 "$status" "a Rex spawn with the host launchers should succeed"$'\n'"$out"
+    assert_isolated_launch "$dir" "$dir/rex/fake/launched" codex "$id" rex rex
+  else
+    echo "skip - the rex adapter needs jq; herdr cases only"
+  fi
+  pass "herdr (set, allowlist, and from PATH) and Rex launches place the worker through fm-agent-scope first, stop on its refusal, and export FM_JOB"
+}
+
+# A secondmate is a supervisor home, not a worker: its herdr launch gets FM_JOB
+# but no fm-agent-scope hook. A set FM_AGENT_SCOPE that is not executable
+# refuses a worker spawn before any lease is taken.
+test_secondmate_gets_no_scope_and_a_broken_launcher_refuses_early() {
+  local id dir out status sm
+  id=iso-mate
+  dir=$(make_lease_case "$id")
+  install_isolation_probes "$dir"
+  sm="$dir/mate-home"
+  mkdir -p "$sm/bin" "$sm/data"
+  printf '# Firstmate\n' > "$sm/AGENTS.md"
+  printf '%s\n' "$id" > "$sm/.fm-secondmate-home"
+  printf 'charter for %s\n' "$id" > "$sm/data/charter.md"
+  printf '%s\n' projects/ state/ data/ config/ .no-mistakes/ > "$sm/.gitignore"
+  git -C "$sm" init -q -b main
+  out=$(env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
+    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" FM_FAKE_SLOT="$dir/slot" \
+    HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
+    FM_AGENT_SCOPE="$dir/fakebin/fake-agent-scope" FM_JOB="$dir/fakebin/fake-fm-job" \
+    "$SPAWN" "$id" "$sm" --secondmate --backend herdr 2>&1)
+  status=$?
+  expect_code 0 "$status" "a herdr secondmate spawn should succeed"$'\n'"$out"
+  assert_not_contains "$(cat "$dir/fake/launched-command")" "fake-agent-scope" \
+    "a secondmate launch ran fm-agent-scope, which is for workers only"
+  assert_contains "$(cat "$dir/fake/launched-command")" "FM_JOB=" "a secondmate launch did not export FM_JOB"
+
+  id=iso-broken
+  dir=$(make_lease_case "$id")
+  out=$(FM_AGENT_SCOPE="$dir/no-such-launcher" run_lease_spawn "$dir" "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "a spawn with a non-executable FM_AGENT_SCOPE launched"$'\n'"$out"
+  assert_contains "$out" "worker-scope launcher $dir/no-such-launcher is not executable" \
+    "a non-executable FM_AGENT_SCOPE was not named"
+  ! grep -q -- '--lease' "$dir/fake/treehouse-log" || fail "the refusal came after a lease was taken"
+
+  id=iso-broken-job
+  dir=$(make_lease_case "$id")
+  out=$(FM_JOB="$dir/no-such-job" run_lease_spawn "$dir" "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "a spawn with a non-executable FM_JOB launched"$'\n'"$out"
+  assert_contains "$out" "job launcher $dir/no-such-job is not executable" "a non-executable FM_JOB was not named"
+  ! grep -q -- '--lease' "$dir/fake/treehouse-log" || fail "the FM_JOB refusal came after a lease was taken"
+  pass "a herdr secondmate gets FM_JOB and no worker scope, and a non-executable launcher refuses a worker spawn before any lease"
+}
+
 test_exact_recovery_during_sibling_allocation
 test_default_exact_recovery_refuses_contention
 test_opt_in_exact_recoveries_wait_and_replace_own_husks
+test_herdr_and_rex_launches_isolate_the_worker_and_export_fm_job
+test_secondmate_gets_no_scope_and_a_broken_launcher_refuses_early
 
 test_delayed_worktree_entry
 test_dropped_worktree_entry

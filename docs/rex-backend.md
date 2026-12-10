@@ -236,6 +236,7 @@ rex.set("resume.trust.omp", {
     COMPACT_ADVISER_DISABLE = "keep", LAVISH_AXI_HOST = "keep", DISABLE_AUTOUPDATER = "keep", TRACEPARENT = "keep",
     FM_PUBLIC_FOLLOWUP_PRIMARY_HOME = "keep", FM_TRACE_CONTEXT = "keep", FM_SUPERVISION_MODEL = "keep", GOTMPDIR = "keep",
     GIT_CONFIG_COUNT = "keep", GIT_CONFIG_KEY_0 = "keep", GIT_CONFIG_VALUE_0 = "keep",
+    FM_JOB = "keep",
   },
 })
 ```

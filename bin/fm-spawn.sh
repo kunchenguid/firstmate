@@ -397,6 +397,16 @@
 #   bin/fm-test-run.sh refuses to execute the behavior suite from the repository
 #   primary checkout while it is set (its header owns the refusal). A secondmate runs in its own home and is
 #   not marked.
+#   On a host with the bounded job launcher (FM_JOB, else fm-job on PATH; an
+#   empty FM_JOB disables it), every launch also exports FM_JOB with its path,
+#   and bin/fm-brief.sh tells the worker to queue tests, builds, and lint
+#   through it. On herdr and Rex panes of ship and scout workers, a resolved
+#   fm-agent-scope host launcher (FM_AGENT_SCOPE, else on PATH; empty disables
+#   it) first puts the pane shell in the worker's own capped cgroup, and a
+#   refusal there records a `blocked` status line and stops the worker launch;
+#   the launcher owns the limits and how each backend is placed. A set FM_JOB or
+#   FM_AGENT_SCOPE path that is not executable refuses the spawn before any
+#   lease (docs/configuration.md "Host job queue and worker caps").
 #   Only after this isolation check, every fresh ship or scout requires a clean
 #   task worktree. When an origin configuration is detected, spawn fetches it,
 #   resolves the current remote default branch (or uses --base-branch, described
@@ -4511,6 +4521,25 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
   echo "error: spawn refused: project $PROJ_ABS has no commit yet (unborn HEAD), so there is nothing to branch a worktree from; make one commit in the project, for example 'git -C $PROJ_ABS commit --allow-empty -m \"chore: initial commit\"', then spawn again" >&2
   exit 1
 fi
+# Worker isolation launcher (applied to the launch below): resolve it here and
+# refuse a set path that is not executable before any lease or pane exists.
+# FM_AGENT_SCOPE names it, else fm-agent-scope on PATH; empty disables it.
+SPAWN_AGENT_SCOPE=
+if [ "$KIND" != secondmate ] && { [ "$BACKEND" = herdr ] || [ "$BACKEND" = rex ]; }; then
+  SPAWN_AGENT_SCOPE=${FM_AGENT_SCOPE-$(command -v fm-agent-scope 2>/dev/null || true)}
+  if [ -n "$SPAWN_AGENT_SCOPE" ] && [ ! -x "$SPAWN_AGENT_SCOPE" ]; then
+    echo "error: spawn refused: the worker-scope launcher $SPAWN_AGENT_SCOPE is not executable; fix FM_AGENT_SCOPE or set it empty to launch without worker caps" >&2
+    exit 1
+  fi
+fi
+# The host's bounded job launcher handed to the worker (applied to the launch
+# below), under the same rule as bin/fm-lint.sh and the brief's line: FM_JOB,
+# else fm-job on PATH; an empty FM_JOB disables it.
+SPAWN_FM_JOB=${FM_JOB-$(command -v fm-job 2>/dev/null || true)}
+if [ -n "$SPAWN_FM_JOB" ] && [ ! -x "$SPAWN_FM_JOB" ]; then
+  echo "error: spawn refused: the job launcher $SPAWN_FM_JOB is not executable; fix FM_JOB or set it empty to launch without the host job queue" >&2
+  exit 1
+fi
 # Project capacity admission (bin/fm-project-capacity-lib.sh owns the
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before
@@ -8326,6 +8355,11 @@ fi
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
+# Hand the host's bounded job launcher (resolved above) to the worker, so its
+# tests, builds, and lint can queue through it.
+if [ -n "$SPAWN_FM_JOB" ]; then
+  LAUNCH="export FM_JOB=$(shell_quote "$SPAWN_FM_JOB"); $LAUNCH"
+fi
 # When the live-harness gate has exported DISABLE_AUTOUPDATER into this spawn's
 # own environment, carry it into the launch command text so Claude Code's
 # auto-updater cannot rewrite the shared binary during a live run. Embedding the
@@ -8373,6 +8407,7 @@ if [ "$BACKEND" = t3code ]; then
   # record exists, the same delivered-implies-recorded invariant the pane path
   # keeps by unsetting it when the record fails.
   T3CODE_ENV=("GOTMPDIR=$TASK_TMP/gotmp" COMPACT_ADVISER_DISABLE=1 "FM_TASK_INBOX=$STATE_REAL/$ID.inbox")
+  [ -z "$SPAWN_FM_JOB" ] || T3CODE_ENV+=("FM_JOB=$SPAWN_FM_JOB")
   if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
     T3CODE_ENV+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$GIT_HOOKS_DIR")
   fi
@@ -8495,6 +8530,20 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
     LAUNCH_ENV_PREFIX="$LAUNCH_ENV_PREFIX "'${TRACEPARENT+"TRACEPARENT=$TRACEPARENT"}'
   fi
   LAUNCH="$LAUNCH_ENV_PREFIX /bin/sh -c $(shell_quote "$LAUNCH")"
+fi
+# Worker isolation on herdr and Rex panes: the host's fm-agent-scope launcher
+# puts this pane's shell (its parent), and so the agent it starts, into the
+# worker's own memory- and task-capped cgroup before anything else runs, so a
+# worker at its cap loses only its own processes and never stalls the
+# dashboard. It takes the task id, the backend, and the task's status file; a
+# refusal appends a `blocked` line there and returns from the launch rather
+# than running the worker uncapped. SPAWN_AGENT_SCOPE was resolved and checked
+# before the lease, and is empty for a secondmate (a supervisor home, not a
+# worker) and for other backends, whose panes are not user-manager processes
+# that a scope can adopt. The hook stays outside the launch-env-allowlist wrap,
+# so it runs in the pane shell itself with the pane's own environment.
+if [ -n "$SPAWN_AGENT_SCOPE" ]; then
+  LAUNCH="$(shell_quote "$SPAWN_AGENT_SCOPE") $(shell_quote "$ID") $BACKEND $(shell_quote "$STATE_REAL/$ID.status") || return 1 2>/dev/null || exit 1; $LAUNCH"
 fi
 if [ "$BACKEND" = t3code ]; then
   # No pane: the launch is the thread's first message, carrying the same

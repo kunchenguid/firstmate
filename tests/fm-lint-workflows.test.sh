@@ -467,6 +467,7 @@ test_fm_lint_default_path_catches_broken_ci_yml() {
   tmp=$(fm_test_tmproot fm-lint-wf-default)
   mkdir -p "$tmp/bin" "$tmp/.github/workflows"
   cp "$LINT" "$tmp/bin/fm-lint.sh"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$tmp/bin/fm-timeout-lib.sh"
   cp "$LINT_WF" "$tmp/bin/fm-lint-workflows.sh"
   chmod +x "$tmp/bin/fm-lint.sh" "$tmp/bin/fm-lint-workflows.sh"
   write_col0_heredoc_workflow "$tmp/.github/workflows/ci.yml"

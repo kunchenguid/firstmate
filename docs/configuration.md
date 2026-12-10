@@ -17,6 +17,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
+| Bounding heavy jobs and worker memory on a shared host | [Host job queue and worker caps](#host-job-queue-and-worker-caps-fm_job-fm_agent_scope) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
 ## FM_HOME
@@ -3812,6 +3813,26 @@ A sweep that cannot read its structured sources, or that exceeds `FM_PROGRESS_SW
 The sweep is a read-only pure read of structured state (backlog rows, task records, status-log folds, crew state, and the capacity declarations) and never parses prose.
 Rows owned by secondmate homes and remote task records are out of scope.
 The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Host job queue and worker caps (FM_JOB, FM_AGENT_SCOPE)
+
+A shared Linux host can bound heavy work with two optional launchers that it installs itself; Firstmate does not ship them, and without them every path below runs as before.
+
+`fm-job` is a bounded job queue: `fm-job <lint|test|build> [--] <command> [args...]` runs the command in the caller's working directory under that profile's memory, task, and time caps, passes stdin, stdout, stderr, and the exit status through, and exits 75 when it refused and nothing ran.
+Its job stops when the client gets a terminating signal, and a request made from inside a running job runs in place rather than queueing again.
+It prints `fm-job: <name> hit its <size> memory limit and was killed` or `fm-job: <name> passed its <N>s deadline and was killed` before a 137 exit that it caused, and a ShellCheck wrapper that queues through it sits in the same directory.
+Give each `lint` job at least about 8 GiB of usable memory, the heap that CI's 12 GiB address-space cap leaves (the sizing note in `bin/fm-lint.sh` measures the heaviest roots near 5.5 to 6 GiB); a smaller cap makes those roots retry without `--external-sources` and pass as `memory-fallback`, without the cross-file checks.
+`FM_JOB` names it, else `fm-job` on `PATH` is used, and an empty `FM_JOB` disables it; a set path that is not executable makes `bin/fm-lint.sh` and `bin/fm-spawn.sh` refuse and leaves the brief line out.
+When it resolves, `bin/fm-lint.sh` runs each ShellCheck root through `fm-job lint`, `bin/fm-spawn.sh` exports `FM_JOB` into every worker launch, and `bin/fm-brief.sh` tells ship and scout workers to run their tests, builds, and lint through it.
+
+`fm-agent-scope` puts one new worker's pane shell into its own capped cgroup: `fm-agent-scope <task-id> <herdr|rex> <status-file>` places its own parent process, the pane shell that called it, exits 0 when placed, and otherwise appends a `blocked` line to the status file and exits nonzero.
+It must accept a shell it already placed, because a relaunch into the same pane runs it again.
+`FM_AGENT_SCOPE` names it, else `fm-agent-scope` on `PATH` is used, and an empty `FM_AGENT_SCOPE` disables it.
+When it resolves, `bin/fm-spawn.sh` runs it first in the launch of a herdr or Rex ship or scout, and a refusal stops that launch; a launcher path that is not executable refuses the spawn before any copy is leased.
+A worker that a Rex server restarts by itself ([Program restart by Rex](rex-backend.md#program-restart-by-rex)) runs under the new shell that the restarted server starts, which the launcher never placed, so it has no worker caps until its next relaunch.
+
+To use them, install executables with these interfaces on `PATH`, or point the two variables at them; the headers of `bin/fm-lint.sh` and `bin/fm-spawn.sh` own the exact behavior.
+Without `fm-job`, `bin/fm-lint.sh` on Linux still bounds each ShellCheck root itself by default, with CI's 1200-second deadline and 12 GiB address-space limit; set `FM_LINT_REQUIRE_BOUNDS=0` to lint unbounded.
 
 ## Environment variables
 

@@ -1034,6 +1034,7 @@ test_changed_mode_hides_cross_file_codes_that_ci_still_sees() {
   mkdir -p "$test_root/bin/backends" "$test_root/tests" "$test_root/.github/workflows"
   lint="$test_root/bin/fm-lint.sh"
   cp "$LINT" "$lint"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$test_root/bin/"
   cp "$ROOT/bin/fm-lint-workflows.sh" "$test_root/bin/"
   cp "$ROOT"/.github/workflows/* "$test_root/.github/workflows/"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$test_root/bin/backends/noop.sh"
@@ -1508,7 +1509,20 @@ test_missing_shellcheck_fails_closed() {
     "missing ShellCheck did not name the pinned version"
   assert_contains "$out" "fm-install-shellcheck.sh" \
     "missing ShellCheck did not name the pinned installer"
-  pass "missing ShellCheck fails closed"
+
+  # A host with fm-job keeps its queued wrapper beside it: point there, never
+  # at an unwrapped install that would bypass the queue.
+  mkdir -p "$tmp/queue"
+  printf '#!/bin/sh\nexit 0\n' | tee "$tmp/queue/fm-job" > "$tmp/queue/shellcheck"
+  chmod +x "$tmp/queue/fm-job" "$tmp/queue/shellcheck"
+  rc=0
+  out=$(PATH="$fakebin" FM_JOB="$tmp/queue/fm-job" CI=true GITHUB_ACTIONS=true "$LINT" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "missing ShellCheck on a queued host expected exit 1, got $rc"$'\n'"$out"
+  assert_contains "$out" "fm-job queue at $tmp/queue/shellcheck" \
+    "missing ShellCheck on a queued host did not name the queued wrapper"
+  assert_not_contains "$out" "fm-install-shellcheck.sh" \
+    "missing ShellCheck on a queued host told the worker to install an unwrapped copy"
+  pass "missing ShellCheck fails closed and points a queued host at its wrapper"
 }
 
 test_rejects_wrong_shellcheck_version() {
@@ -1573,6 +1587,7 @@ test_rejects_direct_beads_cli_invocations() {
   mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests"
   lint_copy="$tmp/repo/bin/fm-lint.sh"
   cp "$LINT" "$lint_copy"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/"
   cat > "$tmp/repo/bin/fm-lint-workflows.sh" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -1625,6 +1640,7 @@ test_rejects_direct_beads_cli_in_explicit_core_path() {
   lint_copy="$tmp/repo/bin/fm-lint.sh"
   target="$tmp/repo/bin/direct-beads.sh"
   cp "$LINT" "$lint_copy"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/"
   printf '#!/usr/bin/env bash\nbd close fm-example\n' > "$target"
   chmod +x "$lint_copy"
   fm_lint_stub_shellcheck "$fakebin" "$log"
@@ -1918,7 +1934,7 @@ test_root_memory_limit_reports_a_named_death() {
   # Control: with no memory limit the same allocator succeeds, so a memory
   # death below can only come from the enforced cap.
   rc=0
-  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 \
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
     FM_TEST_STUB_LOG="$stub_log" \
     "$LINT" --telemetry "$tmp/control.tsv" "$ok" "$hoarder" 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || fail "the allocator failed without any memory limit"$'\n'"$out"
@@ -2143,7 +2159,7 @@ test_memory_evidence_outranks_findings_and_signal_reasons() {
       out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 \
         "$LINT" --telemetry "$tmp/lint.$bounded.tsv" "${roots[@]}" 2>&1) || rc=$?
     else
-      out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 \
+      out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
         "$LINT" --telemetry "$tmp/lint.$bounded.tsv" "${roots[@]}" 2>&1) || rc=$?
     fi
     [ "$rc" -ne 0 ] || fail "memory deaths unexpectedly passed (bounded=$bounded)"
@@ -2339,6 +2355,101 @@ SH
   pass "the roots sidecar and telemetry record the run's final exit status"
 }
 
+# On a host with the fm-job launcher every root runs as
+# `fm-job lint -- shellcheck ...`, so the host's queue owns its bounds. Its
+# refusal (exit 75) is reported as refused with exit 75, never as a finding,
+# and its memory kill (137 plus its own memory-limit line) takes the
+# no-sources retry like any other memory failure.
+test_fm_job_routes_every_root_and_maps_its_outcomes() {
+  local tmp fakebin calls ok hungry refused slow killed out rc
+  tmp=$(fm_test_tmproot fm-lint-fm-job)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/stub.log"
+  calls="$tmp/fm-job.calls"
+  cat > "$tmp/fm-job" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_TEST_FM_JOB_CALLS"
+[ "${1:-}" = lint ] && [ "${2:-}" = -- ] || exit 64
+shift 2
+case "${!#}" in
+  *refused.sh) printf 'fm-job: queue full (12 jobs); retry later\n' >&2; exit 75 ;;
+  *hungry.sh)
+    case " $* " in
+      *' --external-sources '*)
+        printf 'fm-job: fm-job-lint-0123456789ab hit its 2560M memory limit and was killed\n' >&2
+        exit 137 ;;
+    esac ;;
+  *slow.sh) printf 'fm-job: fm-job-lint-0123456789ab passed its 1200s deadline and was killed\n' >&2; exit 137 ;;
+  *killed.sh) exit 137 ;;
+esac
+exec "$@"
+SH
+  chmod +x "$tmp/fm-job"
+  ok="$tmp/ok.sh"; hungry="$tmp/hungry.sh"; refused="$tmp/refused.sh"; slow="$tmp/slow.sh"; killed="$tmp/killed.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' | tee "$ok" "$hungry" "$slow" "$killed" > "$refused"
+
+  : > "$calls"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_JOB="$tmp/fm-job" FM_TEST_FM_JOB_CALLS="$calls" FM_LINT_JOBS=1 \
+    "$LINT" --telemetry "$tmp/clean.tsv" "$ok" "$hungry" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "roots routed through fm-job failed"$'\n'"$out"
+  [ "$(grep -c '' "$calls")" -eq 3 ] \
+    || fail "fm-job did not run each root and the memory retry exactly once"$'\n'"$(cat "$calls")"
+  [ "$(grep -c "^lint -- $fakebin/shellcheck " "$calls")" -eq 3 ] \
+    || fail "a root bypassed fm-job's lint profile or the resolved ShellCheck"$'\n'"$(cat "$calls")"
+  grep -q $'^meta\ttiming_mechanism\tfm-job$' "$tmp/clean.roots.tsv" \
+    || fail "the sidecar did not record fm-job as the bounding mechanism"
+  awk -F '\t' '$1 == "end" && $3 ~ /hungry\.sh$/ && $10 == "memory-fallback" { found=1 } END { exit !found }' \
+    "$tmp/clean.roots.tsv" || fail "fm-job's memory kill did not take the no-sources retry"
+  assert_contains "$out" "hit the memory ceiling with --external-sources (reason=memory rc=137)" \
+    "fm-job's memory kill was not identified as a memory failure"
+
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_JOB="$tmp/fm-job" FM_TEST_FM_JOB_CALLS="$calls" FM_LINT_JOBS=1 \
+    "$LINT" --telemetry "$tmp/refused.tsv" "$refused" 2>&1) || rc=$?
+  [ "$rc" -eq 75 ] || fail "an fm-job refusal did not exit 75 (exit $rc)"$'\n'"$out"
+  awk -F '\t' '$1 == "end" && $3 ~ /refused\.sh$/ && $10 == "refused" { found=1 } END { exit !found }' \
+    "$tmp/refused.roots.tsv" || fail "an fm-job refusal was not recorded as refused"
+  assert_contains "$out" "reason=refused rc=75" "an fm-job refusal was not reported by name"
+
+  # A 137 is fm-job's deadline kill only with its deadline line; a bare 137
+  # (a nested request run in place, killed by its caller's unit) is a signal
+  # kill, never a timeout or a memory failure that would take the retry.
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_JOB="$tmp/fm-job" FM_TEST_FM_JOB_CALLS="$calls" FM_LINT_JOBS=1 \
+    "$LINT" --telemetry "$tmp/kills.tsv" "$slow" "$killed" 2>&1) || rc=$?
+  [ "$rc" -eq 137 ] || fail "fm-job kills did not fail lint with 137 (exit $rc)"$'\n'"$out"
+  awk -F '\t' '$1 == "end" && $3 ~ /slow\.sh$/ && $10 == "timeout" { found=1 } END { exit !found }' \
+    "$tmp/kills.roots.tsv" || fail "fm-job's deadline kill was not recorded as timeout"$'\n'"$(cat "$tmp/kills.roots.tsv")"
+  awk -F '\t' '$1 == "end" && $3 ~ /killed\.sh$/ && $10 == "signal:KILL" { found=1 } END { exit !found }' \
+    "$tmp/kills.roots.tsv" || fail "a bare 137 under fm-job was not recorded as a signal kill"$'\n'"$(cat "$tmp/kills.roots.tsv")"
+  pass "fm-job runs every root, its memory kill takes the no-sources retry, its refusal exits 75 without a finding, and a 137 is a timeout only with fm-job's deadline line"
+}
+
+# On Linux a run that sets no FM_LINT_REQUIRE_BOUNDS and resolves no fm-job is
+# bounded by default, with CI's 12 GiB address-space limit per root.
+test_linux_default_bounds_without_fm_job() {
+  if [ "$(uname)" != Linux ] || ! fm_lint_bounds_supported; then
+    pass "SKIP (not Linux or no enforceable bounds): Linux default bounds"
+    return
+  fi
+  local tmp fakebin ok out rc
+  tmp=$(fm_test_tmproot fm-lint-linux-default)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/stub.log"
+  ok="$tmp/ok.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$ok"
+  rc=0
+  out=$(env -u FM_LINT_REQUIRE_BOUNDS -u FM_LINT_ROOT_MEMORY_KIB PATH="$fakebin:$PATH" FM_JOB='' FM_LINT_JOBS=1 \
+    "$LINT" --telemetry "$tmp/lint.tsv" "$ok" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a default-bounded Linux run failed"$'\n'"$out"
+  grep -q $'^meta\tbounds_enforced\t1$' "$tmp/lint.roots.tsv" \
+    || fail "a Linux run with no FM_LINT_REQUIRE_BOUNDS was not bounded"$'\n'"$(cat "$tmp/lint.roots.tsv")"
+  grep -q $'^meta\troot_memory_limit_kib\t12582912$' "$tmp/lint.roots.tsv" \
+    || fail "the Linux default address-space limit is not CI's 12 GiB"$'\n'"$(cat "$tmp/lint.roots.tsv")"
+  pass "a Linux run without FM_LINT_REQUIRE_BOUNDS or fm-job bounds every root at CI's 12 GiB"
+}
+
 test_roots_sidecar_records_per_root_lifecycle() {
   local tmp fakebin stub_log telemetry roots_log out rc
   local alpha beta gamma
@@ -2354,7 +2465,7 @@ test_roots_sidecar_records_per_root_lifecycle() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "$gamma"
 
   rc=0
-  out=$(PATH="$fakebin:$PATH" FM_TEST_STUB_LOG="$stub_log" \
+  out=$(PATH="$fakebin:$PATH" FM_TEST_STUB_LOG="$stub_log" FM_LINT_REQUIRE_BOUNDS=0 \
     "$LINT" --telemetry "$telemetry" "$alpha" "$beta" "$gamma" 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || fail "a clean bounded run failed"$'\n'"$out"
   [ -f "$roots_log" ] || fail "the run wrote no per-root sidecar beside telemetry"
@@ -2472,6 +2583,8 @@ test_jobs_are_deterministic_and_complete
 test_worker_trees_stop_on_signal
 test_root_deadline_names_the_root_and_reaps_the_tree
 test_root_memory_limit_reports_a_named_death
+test_fm_job_routes_every_root_and_maps_its_outcomes
+test_linux_default_bounds_without_fm_job
 test_memory_failure_retries_without_external_sources
 test_memory_fallback_spends_only_the_remaining_root_deadline
 test_memory_evidence_outranks_findings_and_signal_reasons
