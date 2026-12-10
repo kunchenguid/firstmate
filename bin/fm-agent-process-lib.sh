@@ -49,7 +49,9 @@ fm_agent_process_classify_name() {  # <path> [argv0] -> agent|shell|other
     # agy (Antigravity CLI) is anchored for the same reason as muse and omp: its
     # live process name is the exact word `agy` or `antigravity` (verified, agy
     # 1.5.20: the Homebrew wrapper launches antigravity), and a glob would claim
-    # unrelated commands containing those fragments. devin is anchored the same
+    # unrelated commands containing those fragments. Its sandbox-init name
+    # `exe` needs argv[0] evidence (bin/fm-agy-process-lib.sh), so it is
+    # decided in the fallback below. devin is anchored the same
     # way (verified, devin 3000.11.1: comm=devin), so a `*devin*` glob never
     # claims an unrelated command. Command Code is anchored on its own process
     # title (verified, Command Code 1.74.1: comm=command-code). polytoken is
@@ -69,6 +71,8 @@ fm_agent_process_classify_name() {  # <path> [argv0] -> agent|shell|other
     zsh|bash|sh|dash|ash|ksh|mksh|tcsh|csh|fish) printf 'shell' ;;
     *)
       if fm_harness_path_name "$path" >/dev/null || fm_harness_path_name "$argv0" >/dev/null; then
+        printf 'agent'
+      elif fm_agy_process_matches "${path:-$argv0}" "$argv0"; then
         printf 'agent'
       # cursor-agent runs as a bundled node script, so tmux reports the pane
       # command as a bare `node` that no name pattern above can own, and its
