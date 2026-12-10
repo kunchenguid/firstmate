@@ -836,16 +836,18 @@ fm_wake_reconcile_stale_rows() {  # <deduped-raw-rows>
     # sequence), never by matching a whole absolute path: a home path with a
     # space in it would otherwise be parsed from its first space onward, name a
     # file that does not exist, and annotate a STILL PENDING instruction as
-    # resolved - the one direction this annotation must never take.
+    # resolved - the one direction this annotation must never take. Every
+    # state-dir mention is tried in turn, because a payload may name the inbox
+    # directory before the record itself.
     if [ "$kind" = stale ]; then
-      case "$payload" in
-        *"$STATE/"*.inbox/*)
-          tail=${payload#*"$STATE/"}
-          if [[ $tail =~ ^([A-Za-z0-9._-]+\.inbox)/([0-9]+\.msg) ]]; then
-            rec="$STATE/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
-          fi
-          ;;
-      esac
+      tail=$payload
+      while [[ $tail == *"$STATE/"* ]]; do
+        tail=${tail#*"$STATE/"}
+        if [[ $tail =~ ^([A-Za-z0-9._-]+\.inbox)/([0-9]+\.msg) ]]; then
+          rec="$STATE/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+          break
+        fi
+      done
     fi
     if [ -n "$rec" ] && [ ! -e "$rec" ]; then
       base=${rec##*/}
