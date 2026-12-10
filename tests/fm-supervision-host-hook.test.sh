@@ -281,6 +281,175 @@ SH
 
 # Close the confirmed handling watcher after the engine has acknowledged its
 # wake but before its captain outcome returns to the host.
+test_handoff_retry_reaches_only_the_owning_hc_terminal() {
+  local home core socket_server real_ps phase doorbell record
+  home=$(make_primary_home handoff-hc)
+  core="$home/run"
+  mkdir -p "$core/herdr-core"
+  : > "$home/config/supervision-handoff-ack"
+  printf 'idle\n' > "$home/hc-status"
+  printf '❯ \n' > "$home/screen"
+  real_ps=$(command -v ps)
+  cat > "$home/fakebin/ps" <<SH
+#!/usr/bin/env bash
+case "\$1:\$2" in
+  -o:pgid=,tpgid=)
+    if [ -e "\$FM_HOME/background" ]; then printf '77 88\\n'; else printf '77 77\\n'; fi
+    ;;
+  -o:pgid=)
+    if [ "\$4" = 42 ]; then printf '88\\n'; else printf '77\\n'; fi
+    ;;
+  *) exec "$real_ps" "\$@" ;;
+esac
+SH
+  cat > "$home/fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf '%s %s %s\n' "${HC_SESSION:-}" "${HC_SOCKET:-}" "$*" >> "$FM_HOME/hc-calls"
+[ "${HC_SESSION:-}" = fm-handoff ] && [ "${HC_SOCKET:-}" = "$FM_HOME/run/marker" ] || exit 1
+case "$1" in
+  get)
+    [ "$2:$3" = --json:t7 ] || exit 1
+    foreground=$(cat "$FM_HOME/state/.lock")
+    [ ! -e "$FM_HOME/foreign" ] || foreground=42
+    jq -n --argjson pid "$foreground" --arg state "$(cat "$FM_HOME/hc-status")" \
+      '{address:"t7", state:"live", foreground:{pid:$pid},
+        status:(if $state == "absent" then null else {state:$state} end)}'
+    ;;
+  read)
+    [ "$2:$3:$4" = --lines:0:t7 ] || exit 1
+    cat "$FM_HOME/screen"
+    if [ -e "$FM_HOME/done-status-changed" ]; then
+      printf 'working\n' > "$FM_HOME/hc-status"
+    fi
+    ;;
+  send)
+    [ "$2:$3:$4:$5:$6" = --json:t7:--wait:--timeout:1 ] || exit 1
+    native=$(cat "$FM_HOME/hc-status")
+    # hc's --if compares the exact word and only accepts idle or working.
+    case "$7" in
+      --if)
+        [ "$8:$9" = idle:-- ] || exit 1
+        if [ "$native" != idle ] || [ -e "$FM_HOME/status-changed" ]; then exit 10; fi
+        message=${10}
+        ;;
+      --)
+        message=$8
+        ;;
+      *) exit 1 ;;
+    esac
+    printf '%s\n' "$message" >> "$FM_HOME/submits"
+    if [ -e "$FM_HOME/uncertain" ]; then
+      # No native confirmation and a pending composer. No later Enter may
+      # submit this content, whether it was our doorbell or human input.
+      printf '%s\n' \
+        '╭───────────────────────────╮' \
+        '│ ❯ half-typed draft        │' \
+        '╰───────────────────────────╯' > "$FM_HOME/screen"
+      printf '{"started":null}\n'
+    else
+      printf 'working\n' > "$FM_HOME/hc-status"
+      printf '{"started":true,"status":"%s"}\n' "$native"
+    fi
+    ;;
+  keys) printf '%s\n' "$*" >> "$FM_HOME/keys" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$home/fakebin/ps" "$home/fakebin/hc"
+  python3 - "$core" <<'PY' &
+import os, select, socket, sys
+os.chdir(sys.argv[1])
+sockets = {}
+for name in ("own", "other", "stale"):
+    sock = sockets[name] = socket.socket(socket.AF_UNIX)
+    sock.bind(name)
+    if name != "stale":
+        sock.listen()
+open("ready", "w").close()
+while os.path.exists("ready"):
+    for sock in select.select([sockets["own"], sockets["other"]], [], [], 1)[0]:
+        conn, _ = sock.accept()
+        conn.close()
+PY
+  socket_server=$!
+  wait_until 50 test -f "$core/ready" || fail "hc fixture: socket server did not start"
+  ln -s own "$core/marker"
+  ln -s ../other "$core/herdr-core/fm-handoff.sock"
+  HC_SESSION=fm-handoff HC_TERMINAL_ID=t7 HC_TERMINAL_SOCKET="$core/marker" \
+    HC_SOCKET="$core/other" FM_HC_SOCKET='' XDG_RUNTIME_DIR="$core" FM_HC_BIN="$home/fakebin/hc" \
+    FM_SUPERVISOR_TARGET=other:t7 FM_SUPERVISION_HANDOFF_RETRY_SECONDS=2 start_hook_session "$home"
+  turn_end "$home"
+  wait_until 150 watcher_live "$home" || fail "hc hand-back: no initial watcher"
+  append_status "$home" 'which export format?' needs-decision
+  wait_until_deadline 60 hook_exited "$home" || fail "hc hand-back: no hand-back"
+  wait_until 150 test -s "$home/state/.supervision-handoff.log" || fail "hc hand-back: no retry"
+  [ ! -s "$home/hc-calls" ] || fail "hc hand-back: the retry contacted a mismatched core"
+
+  # A stale socket still has a socket inode. Prove the refusal actually
+  # tests the listener by making both routing paths name the stale inode.
+  ln -sf stale "$core/marker"
+  ln -sf ../stale "$core/herdr-core/fm-handoff.sock"
+  cp "$home/state/.supervision-handoff.log" "$home/retries-before"
+  wait_until 150 bash -c '! cmp -s "$1/retries-before" "$1/state/.supervision-handoff.log"' _ "$home" \
+    || fail "hc hand-back: no stale-socket retry"
+  [ ! -s "$home/hc-calls" ] || fail "hc hand-back: the retry contacted a stopped core"
+
+  : > "$home/foreign"
+  ln -sf own "$core/marker"
+  ln -sf ../own "$core/herdr-core/fm-handoff.sock"
+  for phase in foreign background working absent done-draft done-status-changed status-changed; do
+    case "$phase" in
+      foreign) ;;
+      background) : > "$home/background"; rm "$home/foreign" ;;
+      working) printf 'working\n' > "$home/hc-status"; rm "$home/background" ;;
+      absent) printf 'absent\n' > "$home/hc-status" ;;
+      done-draft) printf '❯ human draft\n' > "$home/screen"; printf 'done\n' > "$home/hc-status" ;;
+      done-status-changed) : > "$home/done-status-changed"; printf '❯ \n' > "$home/screen" ;;
+      status-changed) : > "$home/status-changed"; printf 'idle\n' > "$home/hc-status" ;;
+    esac
+    cp "$home/state/.supervision-handoff.log" "$home/retries-before"
+    wait_until 150 bash -c '! cmp -s "$1/retries-before" "$1/state/.supervision-handoff.log"' _ "$home" \
+      || fail "hc hand-back: no retry during $phase"
+    [ ! -s "$home/submits" ] || fail "hc hand-back: submitted during $phase"
+    [ -f "$home/state/.supervision-handoff-pending" ] || fail "hc hand-back: $phase consumed the pending check"
+    if [ "$phase" = done-status-changed ]; then
+      [ "$(cat "$home/hc-status")" = working ] || fail "hc hand-back: never checked the composer after native done"
+      rm "$home/done-status-changed"
+    fi
+  done
+  assert_re $'\tretry\t.*\tunknown$' "$home/state/.supervision-handoff.log" \
+    "hc hand-back: native status change was not checked during send"
+  : > "$home/uncertain"
+  rm "$home/status-changed"
+  wait_until 150 grep -Eq $'\tretry\t.*\t(pending|pending-unproven)$' "$home/state/.supervision-handoff.log" \
+    || fail "hc hand-back: no uncertain-send verdict: $(cat "$home/state/.supervision-handoff.log")"
+  [ ! -s "$home/keys" ] || fail "hc hand-back: an uncertain send retried Enter"
+  rm "$home/uncertain"
+  printf 'done\n' > "$home/hc-status"
+  printf '❯ \n' > "$home/screen"
+  wait_until 150 grep -q $'\tretry\t.*\tempty$' "$home/state/.supervision-handoff.log" \
+    || fail "hc hand-back: guarded send did not reach the owning terminal after native done: $(cat "$home/hc-calls")"
+  doorbell=$(tail -n 1 "$home/submits")
+  record=$(printf '%s\n' "$doorbell" | grep -o '/[^ ]*/operational-inbox/[^ ]*\.msg')
+  [ -n "$record" ] && [ -f "$record" ] || fail "hc hand-back: submitted doorbell has no durable record: $doorbell"
+  assert_grep 'watcher: check: supervision-handoff' "$record" "hc hand-back: wrong operational record"
+  [ -f "$home/state/.supervision-handoff-pending" ] || fail "hc hand-back: submission was mistaken for acknowledgement"
+  main_drain "$home" > "$home/main-drain.out"
+  assert_grep 'supervision-handoff' "$home/main-drain.out" "hc hand-back: the check did not survive until the drain"
+  [ -n "$MAIN_ACK" ] || fail "hc hand-back: no acknowledgement command"
+  # shellcheck disable=SC2086 # The drain's printed arguments.
+  FM_HOME="$home" "$FAKE_CLAUDE" -c '"$0" "$@"' "$ROOT/bin/fm-wake-drain.sh" $MAIN_ACK \
+    || fail "hc hand-back: main could not acknowledge"
+  wait_until 150 bash -c '[ ! -e "$1/state/.supervision-handoff-owner" ]' _ "$home" \
+    || fail "hc hand-back: the detached owner kept retrying after acknowledgement"
+  watcher_live "$home" || fail "hc hand-back: acknowledgement stopped supervision"
+  kill "$socket_server"
+  wait "$socket_server" 2>/dev/null || true
+  stop_home_processes "$home"
+  pass "host+hook: hc retries reach the owning Claude terminal after native done with an empty composer"
+}
+
 test_claude_stop_hook_restores_handoff_when_successor_closed_before_exit_to_main() {
   local home
   home=$(make_primary_home hook-successor-closed-before-return)
@@ -875,6 +1044,7 @@ fm_test_run \
   test_acknowledged_handoff_at_the_turn_keeps_the_pass_through_row \
   test_handoff_retry_respects_the_receiving_pane \
   test_handoff_retry_reaches_the_receiving_herdr_pane \
+  test_handoff_retry_reaches_only_the_owning_hc_terminal \
   test_claude_stop_hook_restores_handoff_when_successor_closed_before_exit_to_main \
   test_claude_stop_hook_restores_handoff_when_successor_closed_mid_engine_turn \
   test_claude_stop_hook_notifies_when_closed_successor_downtime_restore_fails \

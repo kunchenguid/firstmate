@@ -838,6 +838,35 @@ test_secondmate_spawn_fails_closed_when_home_trust_cannot_be_recorded() {
   pass "fm-spawn.sh: a claude secondmate spawn refuses when home trust cannot be recorded"
 }
 
+test_forget_lab_home_removes_only_the_marked_labs_entry() {
+  local fixture config lab other store out
+  fixture="$TMP_ROOT/forget-lab"
+  config="$fixture/config"
+  lab="$fixture/lab"
+  other="$fixture/other"
+  store="$config/.claude.json"
+  mkdir -p "$config" "$other/bin"
+  "$ROOT/bin/fm-lab-home.sh" create "$lab" >/dev/null || fail "could not mark lab fixture"
+  mkdir "$lab/bin"
+  : > "$lab/AGENTS.md"
+  : > "$other/AGENTS.md"
+  git -C "$lab" init -q || fail "could not initialize lab checkout"
+  git -C "$other" init -q || fail "could not initialize other checkout"
+  printf '{"keep":7,"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$other" > "$store"
+  CLAUDE_CONFIG_DIR="$config" "$TRUST" --lab-home "$lab" >/dev/null || fail "could not register lab trust"
+  assert_trust_only_no_import_consent "$store" "$lab" "lab registration must grant workspace trust only"
+
+  out=$(CLAUDE_CONFIG_DIR="$config" "$TRUST" --forget-lab-home "$other" 2>&1)
+  expect_code 1 $? "an unmarked checkout's trust must be left alone: $out"
+  assert_contains "$out" "carries no lab-home marker" "the forget refusal must name the missing marker"
+  CLAUDE_CONFIG_DIR="$config" "$TRUST" --forget-lab-home "$lab" >/dev/null || fail "could not remove lab trust"
+  CLAUDE_CONFIG_DIR="$config" "$TRUST" --forget-lab-home "$lab" >/dev/null || fail "removing absent lab trust must succeed"
+  assert_store_value "$store" undefined "lab's project entry must be absent" projects "$lab"
+  assert_trusted "$store" "$other" "forget must preserve other projects' trust"
+  assert_store_value "$store" 7 "forget must preserve unrelated store values" keep
+  pass "fm-claude-trust.sh: removing trust is idempotent and scoped to the marked lab"
+}
+
 test_fresh_worktree_is_trusted
 test_fresh_worktree_also_trusts_the_project_root_without_import_consent
 test_registration_carries_forward_existing_import_consent
@@ -869,3 +898,4 @@ test_secondmate_leased_worktree_home_is_trusted
 test_secondmate_home_trust_refuses_everything_unseeded
 test_worktree_mode_still_refuses_a_secondmate_home
 test_secondmate_spawn_fails_closed_when_home_trust_cannot_be_recorded
+test_forget_lab_home_removes_only_the_marked_labs_entry

@@ -249,17 +249,27 @@ The helper's header owns the records, retry interval, process cleanup, and trans
 
 The first delivery remains the Stop hook's exit-2 feedback.
 A later retry does not depend on that hook or on another Stop firing.
-The detached owner writes a durable operational-input record and submits its watcher doorbell through the backend's existing submit primitive: the tmux pane the session inherited as `TMUX_PANE`, else the herdr pane the environment itself names through `HERDR_ENV`, `HERDR_SESSION`, and `HERDR_PANE_ID`.
-On herdr that identity comes only from the injected environment, so a remote home's `fm-remote` session hands its scripts the same path and remote homes need no extra plumbing.
-It uses only the inherited pane, proves the pinned session owner lives in that pane's foreground process tree, and requires an idle agent with an empty composer.
-On herdr the pane's registered agent and any registered session binding must also identify `claude`, and idle must hold in both the native agent state and the rendered footer, because a live Claude turn can leave the native status reading idle.
-Busy, unreadable, foreign, and partially typed panes defer delivery without changing the queued check.
+The detached owner writes a durable operational-input record and sends its watcher doorbell to the inherited tmux pane, herdr pane, or hc terminal.
+It requires proof that the session-lock owner is in the terminal's foreground, the agent is idle, and the composer is empty.
+On herdr, the pane identity comes from the injected environment, including in a remote home's `fm-remote` session.
+The pane's registered agent and any registered session binding must identify `claude`.
+The native agent state and the rendered footer must both show idle because the native status can read idle during a live Claude turn.
+
+On hc, the retry requires an inherited `HC_SESSION`, terminal ID, and socket for that session's listening core.
+An hc terminal without `HC_SESSION` cannot receive the retry.
+A nested tmux, herdr, or Rex marker takes precedence over the hc markers.
+The lock owner must be Claude in that terminal's foreground process group, and the core must report `idle` or `done`.
+For `idle`, hc enforces the status at submission.
+For `done`, Firstmate checks the status before a non-forced send and requires the send response to show a settled status.
+The status can change after the `done` check, and a user can start typing after the composer check.
+If hc cannot confirm the submission, Firstmate leaves the wake queued without sending an extra Enter.
+
+Busy, unreadable, foreign, and partially typed terminals defer delivery and leave the check queued.
 The default retry interval is five minutes, and successful submission still does not acknowledge the hand-back.
 
-Automatic retries currently reach Claude only through that verified tmux or herdr pane.
-A primary outside both, an unavailable pane, or a blocked composer keeps its watcher and queued work but needs another normal turn or a human message.
+A primary outside these transports, an unavailable terminal, or a blocked composer keeps its watcher and queued work but needs another normal turn or a human message.
 A failed watcher restart or a terminated retry owner is not a guarantee of continued supervision.
-[verification/supervision.md](verification/supervision.md#supervision-host) owns the dated live results and verification entry points for both transports.
+[Verification](verification/supervision.md#supervision-host) owns the dated live results and verification entry points.
 All other primaries and the host-off Stop path retain their existing behavior.
 
 ## Failure direction
@@ -471,6 +481,7 @@ Each arm owner's own suite covers its host mode against a stub host.
 | `tests/fm-supervision-host-live-e2e.test.sh` | Runs a real engine turn; opt-in because it spends tokens. |
 | `tests/fm-supervision-host-attended-live-e2e.test.sh` | Opt-in credentialed guard for repeated attended main-only hand-backs to an idle Claude primary, the successor's own close, a close that turns main-only at its turn, and a stand-in remote listener; accepts a pre-fix ref for a negative control. |
 | `tests/fm-supervision-host-herdr-live-e2e.test.sh` | Opt-in credentialed guard that a real Claude primary in an isolated herdr session loses its hand-back continuation, receives the detached retry through the inherited pane, drains, and acknowledges, with one watcher retained. |
+| `tests/fm-supervision-host-hc-live-e2e.test.sh` | Opt-in credentialed guard for the same hand-back through an isolated hc core. |
 | `tests/fm-host-mirror-live-e2e.test.sh` | Proves the Claude and Cursor mirror writers against the real harnesses; opt-in because it spends tokens. |
 
 [verification/supervision.md](verification/supervision.md#supervision-host) records the dated live results.

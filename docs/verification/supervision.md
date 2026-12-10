@@ -969,6 +969,12 @@ tests/fm-afk-return.test.sh
 tests/fm-branch-supervision.test.sh
 ```
 
+To check the hc transport with a signed-in Claude Code in an isolated core, run:
+
+```sh
+FM_SUPERVISION_HOST_HC_LIVE_E2E=1 tests/fm-supervision-host-hc-live-e2e.test.sh
+```
+
 ### Acknowledged hand-back retry over herdr, 2026-11-09
 
 This supports [Reaching a lost Claude continuation](../supervision-host.md#reaching-a-lost-claude-continuation): the detached hand-back retry delivers to a Claude primary running in herdr through the inherited `HERDR_SESSION`/`HERDR_PANE_ID` pane identity, with the same ownership, idle, and composer guards as the verified tmux pane.
