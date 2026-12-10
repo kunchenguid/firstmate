@@ -345,7 +345,7 @@ GITHUB_NORMALIZE='
                       then null else $p.mergeStateStatus end),
       ci: (if $r.state == null then "none"
            elif $checks_green and ($r.state == "SUCCESS" or ($r.contexts.nodes | length) > 0) then "success"
-           elif ($r.state | IN("FAILURE","ERROR")) then "failure" else "pending" end),
+           elif $checks_failed or ($r.state | IN("FAILURE","ERROR")) then "failure" else "pending" end),
       ci_done_at: ([$r.contexts.nodes[]? | (.completedAt // .createdAt)] | map(select(. != null)) | max),
       pushed_at: ([$c.checkSuites.nodes[]?.createdAt | select(. != null)] | min // $c.committedDate),
       changes_requested: ($p.reviewDecision == "CHANGES_REQUESTED"),
@@ -422,7 +422,7 @@ github_required_unreported() {  # <base> <head> <rollup-json>
 # required checks not yet reported on the head (null when unreadable), which
 # only the gate reads.
 snapshot() {  # <pr-url> [--required]
-  local url=$1 raw mr discussions enc secs snap missing complete rollup red checks head base check_pr
+  local url=$1 raw mr discussions enc secs snap missing complete rollup red settled_red checks head base check_pr
   fm_pr_url_parse "$url" || return 1
   case "$FM_PR_PROVIDER" in
     github)
@@ -455,7 +455,11 @@ snapshot() {  # <pr-url> [--required]
       fi
       rollup=$(printf '%s' "$checks" | jq -c '{statusCheckRollup: (.contexts.nodes // [])}') || return 1
       red=$(github_checks_not_green "$rollup") || return 1
-      snap=$(printf '%s\n%s\n' "$raw" "$checks" | jq -nc --argjson checks_green "$([ -z "$red" ] && echo true || echo false)" "$GITHUB_NORMALIZE" 2>/dev/null) || return 1
+      settled_red=$(github_checks_not_green "$rollup" true) || return 1
+      snap=$(printf '%s\n%s\n' "$raw" "$checks" | jq -nc \
+        --argjson checks_green "$([ -z "$red" ] && echo true || echo false)" \
+        --argjson checks_failed "$([ -n "$settled_red" ] && echo true || echo false)" \
+        "$GITHUB_NORMALIZE" 2>/dev/null) || return 1
       [ "${2-}" = --required ] || { printf '%s\n' "$snap"; return 0; }
       base=$(printf '%s' "$raw" | jq -r '.baseRefName | strings')
       missing=$(github_required_unreported "$base" "$head" "$rollup") || missing=null

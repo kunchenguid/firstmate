@@ -291,7 +291,7 @@ test_github_gate_keeps_reported_checks_independent() {
         elif $variant == "status-context" then .[0] = {__typename:"StatusContext", context:"Full suite", state:"FAILURE", createdAt:"2026-01-01T00:01:00Z"}
         elif $variant == "all-green" then .[0].conclusion = "NEUTRAL"
         else . end') || fail "independent-$variant: fixture"
-    if [ "$variant" = aggregate-green ]; then
+    if [ "$variant" = cross-app ] || [ "$variant" = aggregate-green ]; then
       gh_fixture "$w/gh.1.json" mss=CLEAN 'rollup="SUCCESS"' "contexts=$contexts"
     else
       gh_fixture "$w/gh.1.json" mss=CLEAN 'rollup="FAILURE"' "contexts=$contexts"
@@ -901,7 +901,7 @@ expect_relaunch() {  # <world> <label> <trigger-substring>
 }
 
 test_each_relaunch_trigger_relaunches_a_fresh_worker() {
-  local w later
+  local w later contexts
   later=$(date -u -v+1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
 
   w=$(make_world trig-head "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
@@ -911,6 +911,18 @@ test_each_relaunch_trigger_relaunches_a_fresh_worker() {
   w=$(make_world trig-ci "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
   gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
   expect_relaunch "$w" ci "checks are failing"
+
+  w=$(make_world trig-cross-app-ci "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  contexts=$(jq -nc '[
+    {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"FAILURE",
+     startedAt:"2026-01-01T00:00:00Z", completedAt:"2026-01-01T00:01:00Z",
+     checkSuite:{app:{databaseId:1}, workflowRun:{workflow:{databaseId:42}}}},
+    {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"SUCCESS",
+     startedAt:"2026-01-01T00:02:00Z", completedAt:"2026-01-01T00:03:00Z",
+     checkSuite:{app:{databaseId:2}, workflowRun:{workflow:{databaseId:42}}}}
+  ]') || fail "cross-app-ci: fixture"
+  gh_fixture "$w/gh.1.json" 'rollup="SUCCESS"' "contexts=$contexts"
+  expect_relaunch "$w" cross-app-ci "checks are failing"
 
   w=$(make_world trig-changes "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
   gh_fixture "$w/gh.1.json" decision=CHANGES_REQUESTED
