@@ -386,28 +386,28 @@ fm_test_tracked_pid_live() {  # <pid> <start>
 }
 
 fm_test_reap_tracked_pids() {
-  local pid start signal entry live remaining i
+  local pid start signal entry reap_pending reap_survivors i
   [ -f "$FM_TEST_PID_REGISTRY" ] || return 0
   for signal in TERM KILL; do
-    live=()
+    reap_pending=()
     while IFS=$'\t' read -r pid start; do
       [ -n "$pid" ] || continue
       fm_test_tracked_pid_live "$pid" "$start" || continue
       kill -s "$signal" "$pid" 2>/dev/null || true
-      live+=("$pid"$'\t'"$start")
+      reap_pending+=("$pid"$'\t'"$start")
     done < "$FM_TEST_PID_REGISTRY"
     i=0
-    while [ "${#live[@]}" -gt 0 ] && [ "$i" -lt 20 ]; do
+    while [ "${#reap_pending[@]}" -gt 0 ] && [ "$i" -lt 20 ]; do
       sleep 0.1
-      remaining=()
-      for entry in "${live[@]}"; do
+      reap_survivors=()
+      for entry in "${reap_pending[@]}"; do
         fm_test_tracked_pid_live "${entry%%$'\t'*}" "${entry#*$'\t'}" \
-          && remaining+=("$entry")
+          && reap_survivors+=("$entry")
       done
-      live=("${remaining[@]+"${remaining[@]}"}")
+      reap_pending=("${reap_survivors[@]+"${reap_survivors[@]}"}")
       i=$((i + 1))
     done
-    [ "${#live[@]}" -gt 0 ] || break
+    [ "${#reap_pending[@]}" -gt 0 ] || break
   done
   rm -f "$FM_TEST_PID_REGISTRY"
 }
