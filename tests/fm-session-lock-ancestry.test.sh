@@ -1763,53 +1763,52 @@ test_reanchor_keeps_autoarm_midturn_healthy() {
 # (omp 18.8.0-18.8.4). The table is: tool shell 900 -> broker 800 -> session 700.
 
 test_e2e_hermes_bootstrap_session_claims_the_home() {
-  local home out rc own recorded
+  local home out rc own recorded waited
   home="$TMP_ROOT/home-hermes-bootstrap"
   mkdir -p "$home/state"
+  out="$home/result.txt"
   # A real process tree whose ancestor carries the 0.23 launcher's argv shape:
   # `python -I -c <program>` where the program opens with `import os, re, sys`
   # and names hermes_bootstrap, exactly as `ps` flattens the real launcher.
   # Without the structural rule this session cannot locate itself and the fleet
-  # lock is refused as read-only. The recorded anchor must be this process.
-  out=$(cd "$ROOT" && python3 -I -c "import os, re, sys
+  # lock is refused as read-only.
+  #
+  # The double fork detaches the worker from this test's own process tree, so a
+  # rig that is itself a Hermes session cannot hand the anchor to an outer
+  # launcher and let this test pass on the wrong process. The worker's only
+  # ancestor is init, so the pid the lock records must be the worker itself.
+  (cd "$ROOT" && python3 -I -c "import os, re, sys
 import subprocess
 _hermes_token = 'hermes_bootstrap'
-def _chain():
-    seen, pid = [], os.getpid()
-    for _ in range(16):
-        seen.append(pid)
-        line = subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
-        if not line or line in ('0', '1'):
-            break
-        pid = int(line)
-    return seen
-_anc = _chain()
+if os.fork() > 0:
+    os._exit(0)
+os.setsid()
+if os.fork() > 0:
+    os._exit(0)
+own = os.getpid()
 rc = subprocess.run(['bash', 'bin/fm-lock.sh'], env=dict(os.environ, FM_HOME='$home'), cwd='.').returncode
-sys.stdout.write('OWN_PID=%d\n' % os.getpid())
-sys.stdout.write('ANCESTRY=%s\n' % ','.join(str(p) for p in _anc))
-if rc:
-    sys.exit(rc)
-with open(os.path.join('$home', 'state', '.lock')) as fh:
-    sys.stdout.write('RECORDED_PID=%s\n' % fh.readline().strip())
-" 2>&1)
-  rc=$?
-  [ "$rc" = 0 ] || fail "a Hermes 0.23 bootstrap session was refused the fleet lock: $out"
-  case "$out" in *"lock acquired"*) ;; *) fail "the lock was not reported as acquired: $out" ;; esac
-  own=$(printf '%s\n' "$out" | sed -n 's/^OWN_PID=//p')
-  recorded=$(printf '%s\n' "$out" | sed -n 's/^RECORDED_PID=//p')
-  [ -n "$own" ] && [ -n "$recorded" ] || fail "the fixture did not report both pids: $out"
-  if [ "$own" != "$recorded" ]; then
-    # A test rig that is itself a Hermes session (an agent running the suite)
-    # puts a real 0.23 launcher above the fixture, and the ancestry walk may
-    # anchor on that one instead of the fixture. The anchor must still be a
-    # launcher in this fixture's own ancestry, never a bystander.
-    local chain
-    chain=$(printf '%s\n' "$out" | sed -n 's/^ANCESTRY=//p')
-    case ",${chain}," in
-      *",${recorded},"*) ;;
-      *) fail "the lock recorded pid $recorded, which is neither the fixture (pid $own) nor in its ancestry (${chain})" ;;
-    esac
-  fi
+recorded = ''
+try:
+    with open(os.path.join('$home', 'state', '.lock')) as fh:
+        recorded = fh.readline().strip()
+except OSError:
+    pass
+with open('$out', 'w') as fh:
+    fh.write('OWN_PID=%d\nRC=%d\nRECORDED_PID=%s\n' % (own, rc, recorded))
+" >/dev/null 2>&1)
+  waited=0
+  while [ ! -s "$out" ] && [ "$waited" -lt 40 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  [ -s "$out" ] || fail "the Hermes bootstrap fixture never reported a result"
+  rc=$(sed -n 's/^RC=//p' "$out")
+  own=$(sed -n 's/^OWN_PID=//p' "$out")
+  recorded=$(sed -n 's/^RECORDED_PID=//p' "$out")
+  [ "$rc" = 0 ] || fail "a Hermes 0.23 bootstrap session was refused the fleet lock (rc=$rc)"
+  [ -n "$own" ] && [ -n "$recorded" ] || fail "the fixture did not report both pids"
+  [ "$own" = "$recorded" ] ||
+    fail "the lock recorded pid $recorded but the owning fixture was pid $own"
 }
 
 test_hermes_install_path_in_an_unrelated_argv_is_not_a_harness() {

@@ -27,7 +27,9 @@ fm_hermes_process_matches() {  # <args> [pid]
       case "${word##*/}" in
         hermes) return 0 ;;
         node|node-*|node[0-9]*|MainThread) interpreter=node ;;
-        python|python[0-9]*) interpreter=python ;;
+        # macOS re-execs a detached interpreter as the framework binary
+        # `Python`, capital P, so the launcher's own argv[0] keeps that casing.
+        python|python[0-9]*|Python|Python[0-9]*) interpreter=python ;;
         *) return 1 ;;
       esac
       continue
