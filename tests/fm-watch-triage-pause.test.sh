@@ -2363,6 +2363,40 @@ test_resumed_lane_first_turnend_wakes() {
   pass "a lane that resumes surfaces its next turn end and loses the pause episode"
 }
 
+# The same resume, one step further along: a lane whose turn end is absorbed by
+# the provably-working proof never reaches signal_paused_wait_absorbed, so the
+# episode must be ended before the chain chooses a clause. Otherwise the old
+# marker outlives its episode and a LATER, separate wait inherits it, swallowing
+# that wait's first notification.
+test_resumed_working_lane_ends_its_pause_episode() {
+  local dir state marker
+  dir=$(parked_signal_case parked-signal-resumed-working); state="$dir/state"
+  marker="$state/.signal-paused-parked"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "the first turn end of a pause episode did not surface: $(cat "$dir/watch.out")"
+  [ -e "$marker" ] || fail "the first turn end recorded no episode marker"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first turn end"
+  # The lane resumes and is provably working, so this turn end is absorbed by the
+  # working proof and the pause clause never runs.
+  printf 'working: resumed after the wait\n' >> "$state/parked.status"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" absorb FM_PAUSE_RESURFACE_SECS=999 \
+    FM_FAKE_CREW_STATE='state: working · source: run-step · no-mistakes step 3' \
+    || fail "a provably working resumed lane's turn end surfaced: $(cat "$dir/watch.out")"
+  [ ! -e "$marker" ] \
+    || fail "a provably working resumed lane kept its pause episode, so a later pause would inherit it"
+  # A second, separate wait inside the first one's cadence: its first notification
+  # must surface, because it is a new episode and not a repeat of the ended one.
+  printf '%s\n' "$PARKED_SIGNAL_DECL" >> "$state/parked.status"
+  parked_signal_turnend "$dir" parked
+  parked_signal_round "$dir" exit FM_PAUSE_RESURFACE_SECS=999 \
+    || fail "the first turn end of a second pause episode was absorbed into the ended one: $(cat "$dir/watch.out")"
+  [ -e "$marker" ] || fail "the second pause episode recorded no marker"
+  pass "a resumed provably-working lane ends its pause episode, so a later pause is a fresh first sight"
+}
+
+
 test_away_mode_still_wakes_parked_turnends() {
   local dir state k
   dir=$(parked_signal_case parked-signal-away); state="$dir/state"
@@ -2579,6 +2613,7 @@ fm_test_run \
   test_parked_lane_overdue_wait_surfaces \
   test_two_lanes_one_parked_do_not_merge \
   test_resumed_lane_first_turnend_wakes \
+  test_resumed_working_lane_ends_its_pause_episode \
   test_away_mode_still_wakes_parked_turnends \
   test_parked_turnends_absorb_with_status_append \
   test_signal_paused_wait_absorbed_classifier \

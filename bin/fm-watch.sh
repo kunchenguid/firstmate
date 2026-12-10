@@ -974,6 +974,51 @@ signal_turnend_panes_churned() {  # <file> ...
   return 0
 }
 
+# 0 iff <task> is still parked under a declared external wait: its authoritative
+# current state is the pause AND its latest declaration is still a paused: line.
+# The one owner of "this pause episode is over", shared by the reconcile below
+# and signal_paused_wait_absorbed, so both end an episode at the same moment.
+signal_paused_episode_live() {  # <dir> <task>
+  local dir=$1 task=$2 decl
+  crew_is_paused "$task" || return 1
+  decl=$(status_declared_wait_line "$dir/$task.status")
+  status_is_paused "$decl" || return 1
+  return 0
+}
+
+# End every pause episode this batch proves over, before the triage chain picks a
+# clause. A lane that resumes ends its episode at that moment, whichever clause
+# then absorbs the batch: a resumed lane that is provably working is absorbed by
+# that proof (or, for a bare turn end, by pane churn), and neither reaches
+# signal_paused_wait_absorbed, so leaving the marker to that one clause would let
+# it outlive its episode and swallow the first notification of the lane's NEXT
+# pause - two separate waits sharing one episode.
+#
+# It asks only the AUTHORITATIVE half of signal_paused_episode_live (is the task
+# still parked at all), never the declaration half: a captain-relevant line
+# landing inside a parked lane - a `done:` written while the lane is still
+# declared parked - must not end the episode, and the declaration half is exactly
+# what the pause clause already rechecks when it is the clause that runs.
+# Touches only tasks that still carry a marker, so a batch with no parked lane
+# pays nothing, and a task that is still parked keeps its marker (the episode and
+# its cadence anchor are unchanged).
+signal_paused_episodes_reconcile() {  # <file> ...
+  local f base dir task
+  for f in "$@"; do
+    base=${f##*/}
+    dir=${f%/*}
+    [ "$dir" != "$f" ] || dir=.
+    case "$base" in
+      *.status)     task=${base%.status} ;;
+      *.turn-ended) task=${base%.turn-ended} ;;
+      *)            continue ;;
+    esac
+    [ -n "$task" ] || continue
+    [ -e "$dir/.signal-paused-$task" ] || continue
+    crew_is_paused "$task" || rm -f "$dir/.signal-paused-$task"
+  done
+}
+
 # 0 (benign/absorb) when EVERY task in a no-verb "signal:" batch is parked under a
 # declared external wait and this batch is a repeat inside that pause episode; 1
 # otherwise. The pane-staleness backbone has always collapsed repeats for a lane
@@ -1012,7 +1057,8 @@ signal_turnend_panes_churned() {  # <file> ...
 # turn end. afk_present is the caller's first disjunct, so away mode still takes
 # every wake. An overdue declared wait is left to the staleness backbone, which
 # re-surfaces it with min_age=0 and opens its keyed decision. A task that is no
-# longer parked fails the first check below and has its marker cleared, so a
+# longer parked fails the first check below and has its marker cleared, and
+# signal_paused_episodes_reconcile clears it for every other clause as well, so a
 # resumed lane is a fresh first sight rather than inheriting a stale episode.
 #
 # The one decision a reviewer will want to argue with: this can absorb a routine
@@ -1027,7 +1073,7 @@ signal_turnend_panes_churned() {  # <file> ...
 #
 # NOT a pure read: it writes and clears its own per-task episode marker. That is
 # why it lives here rather than in bin/fm-classify-lib.sh, whose library is
-# read-only and is sourced by tests and other consumers.
+# read-only and is sourced by tests and other consumers. Its own batch also
 #
 # Every negative outcome returns 1 (surface). Nothing is recorded until the whole
 # batch is validated, so a mixed batch never consumes a parked task's first-sight
@@ -1052,12 +1098,11 @@ signal_paused_wait_absorbed() {  # <file> ...
     case " $seen " in *" $task "*) continue ;; esac
     seen="$seen $task"
     marker="$dir/.signal-paused-$task"
-    # The authoritative current state must be the declared pause, and the latest
-    # declaration must still be a paused: line. Either failing means the episode
-    # is over, so the marker goes rather than lingering for a resumed lane.
-    crew_is_paused "$task" || { rm -f "$marker"; return 1; }
+    # The episode is over the moment the task stops being parked, and the marker
+    # goes then rather than lingering for a resumed lane
+    # (signal_paused_episodes_reconcile does the same for every other clause).
+    signal_paused_episode_live "$dir" "$task" || { rm -f "$marker"; return 1; }
     decl=$(status_declared_wait_line "$dir/$task.status")
-    status_is_paused "$decl" || { rm -f "$marker"; return 1; }
     tasks+=("$task"); dirs+=("$dir"); decls+=("$decl")
   done
   [ "${#tasks[@]}" -gt 0 ] || return 1
@@ -4982,6 +5027,10 @@ EOF
     # passes it to handle_wake (see the comment above handle_wake in
     # bin/fm-supervise-daemon.sh).
     # shellcheck disable=SC2086  # same space-separated status-path list
+    # A resumed lane ends its pause episode here, before any clause decides: the
+    # clause that absorbs a provably working lane never reaches the pause clause
+    # that used to be the only place a marker could be cleared.
+    [ -z "$files" ] || signal_paused_episodes_reconcile $files
     if afk_present || [ "$signal_actionable" -eq 0 ] \
       || { ! signal_crew_provably_working $files && ! signal_turnend_panes_churned $files \
              && ! signal_paused_wait_absorbed $files; }; then
