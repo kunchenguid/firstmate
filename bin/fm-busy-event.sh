@@ -336,6 +336,7 @@ if [ "$CMD" = stream ]; then
   exit 0
 fi
 OLD_SEQ=0
+OLD_STATE=
 if [ -f "$REC" ]; then
   old_line=$(head -n 1 "$REC" 2>/dev/null || true)
   case "$old_line" in
@@ -346,6 +347,8 @@ if [ -f "$REC" ]; then
         ''|*[!0-9]*) OLD_SEQ=0 ;;
         *) OLD_SEQ=$old_seq_field ;;
       esac
+      OLD_STATE=${old_line##* state=}
+      OLD_STATE=${OLD_STATE%% *}
       ;;
   esac
 fi
@@ -354,7 +357,7 @@ if [ -n "$IF_SEQ" ] && [ "$OLD_SEQ" != "$IF_SEQ" ]; then
   umask "$old_umask"
   exit 3
 fi
-if [ "$NEW_STATE" = busy ]; then
+if [ "$NEW_STATE" = busy ] && [ "$OLD_STATE" != busy ]; then
   touch "$TURN_START" || {
     lock_release
     umask "$old_umask"
