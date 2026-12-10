@@ -31,10 +31,10 @@ unset _FM_SESSION_LOCK_LIB_DIR
 
 # Known harness command names; extend when a new adapter is verified. omp and
 # agy are anchored exactly like pi: their process names are the bare words `omp`
-# (verified, omp 18.1.11) and `agy`, and a substring match would claim ompd or
-# comp. omp's own daemon workers share that name and are excluded by
-# fm_omp_daemon_worker below.
-FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$'
+# (verified, omp 18.1.11) and `agy` or `antigravity`, and a substring match would
+# claim ompd, comp, or unrelated antigravity commands.
+# omp's own daemon workers share that name and are excluded by fm_omp_daemon_worker below.
+FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$'
 
 # True when full argument string $1 is one of omp's daemon worker processes
 # (`omp __omp_worker_daemon_broker`, `omp __omp_worker_mnemopi_embed`, ...):
@@ -128,7 +128,10 @@ fm_ps_ppid() {  # <pid> -> parent pid
 # An omp daemon worker never matches (fm_omp_daemon_worker), whatever its name.
 #
 # Evidence, in order:
-#   1. the basename of the reported command name, against FM_HARNESS_RE.
+#   1. the lowercased basename of the reported command name, against
+#      FM_HARNESS_RE. Lowercased because macOS's default case-insensitive
+#      filesystem lets a primary started as `Claude` run with that typed name
+#      as both comm and argv[0], with no path to fall back on.
 #   2. an exact harness component in that command path or in argv[0]. Both are
 #      needed because the two platforms report different things: macOS reports
 #      argv[0] in `ps -o comm=`, while procps on Linux reports the kernel exec
@@ -143,7 +146,7 @@ fm_harness_process_matches() {  # <comm> <args>
   local comm=$1 args=$2 base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   fm_omp_daemon_worker "$args" && return 1
-  base=$(basename -- "$comm")
+  base=$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')
   if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
     case "$base" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
     return 0
@@ -694,10 +697,32 @@ EOF
   return 1
 }
 
+# True only when the kernel proves numeric id $1 is a thread that does not lead
+# its thread group: /proc/<id>/status names a different Tgid. Anything that
+# cannot be read that way - no /proc, a vanished entry, or a missing or
+# malformed Tgid field - answers false, so callers keep their existing verdict.
+fm_pid_is_secondary_thread() {  # <pid>
+  local line tgid
+  [ -r "/proc/$1/status" ] || return 1
+  while IFS= read -r line; do
+    case $line in
+      Tgid:*)
+        tgid=${line#Tgid:}
+        tgid=${tgid//[[:space:]]/}
+        case $tgid in ''|*[!0-9]*) return 1 ;; esac
+        [ "$tgid" != "$1" ]
+        return
+        ;;
+    esac
+  done 2>/dev/null <"/proc/$1/status"
+  return 1
+}
+
 # Classify session-lock pid $1, setting FM_SESSION_LOCK_PID_VERDICT to one of:
 #   readable   - the identity was read into FM_PROC_COMM and FM_PROC_ARGS, plus
 #                FM_PROC_PPID for a numeric pid (a tagged pid has no local parent).
-#   dead       - nothing can see the pid, or the Windows table proves it absent.
+#   dead       - nothing can see the pid, the Windows table proves it absent, or
+#                the kernel proves it is a non-leader thread of another process.
 #   unknown    - the process exists but this session cannot signal it.
 #   unreadable - it may well be alive but its identity could not be read; also
 #                the value left for a local pid that never gets classified
@@ -724,6 +749,15 @@ fm_session_lock_pid_verdict() {
   # live and keep a stale lock from ever being reclaimed - the same
   # permanent read-only wedge this change exists to remove.
   if kill -0 "$pid" 2>/dev/null; then
+    # A signalable id can still be a thread of some other process rather
+    # than a process: after a reboot the recorded owner pid can come back
+    # as a thread id inside the new harness, and kill -0 accepts it while
+    # ps names nothing. Such an id owns nothing, so the recorded owner is
+    # gone and its lock is reclaimable.
+    if fm_pid_is_secondary_thread "$pid"; then
+      FM_SESSION_LOCK_PID_VERDICT=dead
+      return 0
+    fi
     # Alive. Its identity may still be unreadable, and that is the case
     # this verdict exists for: the owner is live, so its lock must not
     # be reclaimed.
@@ -912,6 +946,49 @@ fm_session_lock_anchor_pid() {
   _fm_harness_outermost_pid "$pids"
 }
 
+# An agy primary's detached rewaker (bin/fm-agy-rewake.sh) runs the supervision
+# host outside agy's process ancestry, so in a config/agy-async home it hands the
+# host the lock owner its Stop hook verified (FM_AGY_SESSION_OWNER_PID and
+# FM_AGY_SESSION_OWNER_IDENTITY) plus the per-registration delegate secret the
+# owner minted into the 0600 channel file state/.agy-rewake-channel. The pid and
+# identity are discoverable by any local process, so they never suffice alone:
+# the secret travels on file descriptor 8, never in the environment, and only
+# fm_session_lock_agy_delegate_adopt reads it, into an unexported variable that
+# a caller's environment cannot preset.
+FM_AGY_DELEGATE_SECRET=
+export -n FM_AGY_DELEGATE_SECRET 2>/dev/null || true
+fm_session_lock_agy_delegate_adopt() {
+  FM_AGY_DELEGATE_SECRET=
+  [ -n "${FM_AGY_SESSION_OWNER_PID:-}" ] || return 0
+  { IFS= read -r FM_AGY_DELEGATE_SECRET <&8; } 2>/dev/null || FM_AGY_DELEGATE_SECRET=
+  exec 8<&-
+  return 0
+}
+
+# True only when the home of state dir $1 has config/agy-async, the adopted
+# secret is non-empty and equals the channel file's delegate_secret, the channel
+# names lock pid $2, the owner env names exactly that pid, it is still a live
+# process named agy, and its identity (fm_session_pid_identity) is unchanged.
+# A dead, reused, or replaced owner, a missing or foreign channel, a rotated
+# secret, or a home without config/agy-async fails closed, leaving ownership to
+# the ancestry test below.
+fm_session_lock_agy_delegate() {  # <state> <lock-pid>
+  local state=$1 lock_pid=$2 pid=${FM_AGY_SESSION_OWNER_PID:-} identity=${FM_AGY_SESSION_OWNER_IDENTITY:-}
+  local config channel recorded
+  config=${FM_CONFIG_OVERRIDE:-${FM_HOME:-${state%/*}}/config}
+  [ -e "$config/agy-async" ] || return 1
+  [ -n "$FM_AGY_DELEGATE_SECRET" ] && [ -n "$pid" ] && [ -n "$identity" ] && [ "$pid" = "$lock_pid" ] || return 1
+  channel=$state/.agy-rewake-channel
+  [ -f "$channel" ] && [ ! -L "$channel" ] && [ -O "$channel" ] || return 1
+  recorded=$(awk -F= '$1 == "lock_pid" { sub(/^[^=]*=/, ""); print; exit }' "$channel" 2>/dev/null)
+  [ "$recorded" = "$lock_pid" ] || return 1
+  recorded=$(awk -F= '$1 == "delegate_secret" { sub(/^[^=]*=/, ""); print; exit }' "$channel" 2>/dev/null)
+  [ -n "$recorded" ] && [ "$recorded" = "$FM_AGY_DELEGATE_SECRET" ] || return 1
+  fm_harness_pid_alive "$pid" || return 1
+  [ "$(basename -- "$FM_PROC_COMM")" = agy ] || return 1
+  [ "$(fm_session_pid_identity "$pid" 2>/dev/null)" = "$identity" ]
+}
+
 # True when state dir $1 holds a session lock that this process's session owns:
 # the recorded pid is ANY harness ancestor of the current process, or the lock
 # was recorded by this same trusted Claude session and its recorded pid is still
@@ -928,6 +1005,7 @@ fm_session_lock_owned_by_self() {
   local state=$1 lock_pid pids
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
+  fm_session_lock_agy_delegate "$state" "$lock_pid" && return 0
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0
   fm_session_lock_same_session "$state" "$pids" || return 1

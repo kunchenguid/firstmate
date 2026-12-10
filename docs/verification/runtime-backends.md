@@ -199,6 +199,10 @@ The crewmate/scout-only Command Code 1.74.1 adapter was verified on 2026-10-05 a
 Its node process sets its title to `command-code`, the anchored foreground identity that classified `alive` on both backends, while `command-code-helper` remained ambiguous in the portable regression.
 [`commandcode.md`](commandcode.md) owns that evidence, and `FM_COMMANDCODE_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-commandcode-signals-live-e2e.test.sh` refreshes it.
 
+The crewmate/scout-only Abacus AI CLI 2.10.23 adapter was verified on 2026-11-30 against tmux 3.8 and a Herdr 0.9.5 lab session on macOS arm64.
+Its native binary runs as `abacusai`, the anchored foreground identity that classified `alive` on both backends while a turn ran and `dead` after `/exit`, while `abacusai-helper` remained ambiguous in the portable regression.
+abacusai is not in Herdr's detection manifest, so its per-task hooks register the pane with Herdr; [`abacusai.md`](abacusai.md) owns that evidence, and `FM_ABACUSAI_SIGNALS_LIVE=1 FM_ABACUSAI_MODEL='<display name>' bin/fm-test-run.sh tests/fm-abacusai-signals-live-e2e.test.sh` refreshes it on tmux, with `FM_ABACUSAI_BACKEND=herdr` for Herdr.
+
 The crewmate/scout-only Rovo CLI 202609.1.2 adapter added `*rovo*` to the same glob family as `*grok*`/`*kimi*` in the shared process-name classifier (now `fm_agent_process_classify_name` in `bin/fm-agent-process-lib.sh`), and was relaunched live under tmux 3.6a in an isolated private socket.
 `#{pane_current_command}` reported the truncated on-disk binary name `atlassian_cli_r` - macOS's 15-char `comm` truncation cuts `atlassian_cli_rovodev` off just before the `rovo` substring begins, the same truncation-volatility class codex/kimi's own patch-release name drift shows above - while the foreground ps-based `comm` correctly reported `rovo`, so `fm_backend_tmux_agent_state` returned `alive` through that primary source; the two-independent-name-sources design is exactly why the truncated title does not break the verdict.
 [`rovo.md`](rovo.md#backend-liveness-tmux-verified-live-herdr-placement-verified-live-with-a-herdr-side-agent-detection-gap) owns the fuller record, including the busy/interrupt/exit facts captured in that same live tmux session and the herdr agent-detection gap found when herdr placement was verified live in an isolated lab session.
@@ -410,8 +414,7 @@ Any other read failure - a momentarily unresponsive server, or a teardown PATH w
 
 Two bounds of the refusal are known and deliberately not closed here.
 
-`--force` overrides it at exactly one site, the generic close for backends other than Herdr, Orca, and T3 Code.
-That is the only close where continuing is actually reachable: the worktree is already returned by then and nothing after it needs the backend that could not close, so `--force` - the operator's existing authority to discard a task's records - can mean something there.
+A failed late close can continue under `--force` as described by `endpoint_close_refusal` in [`bin/fm-teardown.sh`](../../bin/fm-teardown.sh).
 A forced run still prints the full diagnosis naming the backend, the target, and that the close failed, so what may survive is never silent.
 It states what `--force` authorizes rather than what will have happened, because the later inactive-reconcile delivery gate can still stop it with every record retained.
 T3 Code uses the [native cleanup path](../t3code-backend.md#current-lifecycle-and-safety) instead.
@@ -419,6 +422,7 @@ T3 Code uses the [native cleanup path](../t3code-backend.md#current-lifecycle-an
 The Orca close refuses under `--force` too.
 The step immediately after it removes the Orca worktree through the same CLI whose absence is the only thing that arm ever reports, so a forced continue would die there having removed nothing while claiming the records were already gone.
 The two child close sites inside forced secondmate cleanup also keep refusing: that path is only ever reached under `--force`, so honoring force there would delete the refusal rather than override it, and would contradict the adjacent Herdr child gate that stops forced cleanup for the same hazard.
+`tests/fm-teardown-endpoint-safety.test.sh` exercises a mismatched task label for a [kept hc terminal](../hc-backend.md#keep-task-terminals-across-a-restart) and checks that forced teardown preserves the worktree process, task record, and slot claim.
 
 [`bin/fm-teardown.sh`](../../bin/fm-teardown.sh)'s header and `endpoint_close_refusal` comment own cleanup ordering and the limits of record retention after a close refusal.
 Reconcile the surviving endpoint rather than assuming the retained record guarantees a later retry.
@@ -868,10 +872,28 @@ $ ls "$TURNEND"
 <turn-end file present>
 ```
 
-`tests/fm-codex-hook-layer-live-e2e.test.sh` checks current flag acceptance; it does not repeat the composer and notification probe above.
-It captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
-It does not claim that a managed policy cannot re-enable hooks after launch.
+`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
+It does not repeat the notification probe or claim that a managed policy cannot re-enable hooks after launch.
 The portable half, `tests/fm-spawn-dispatch-profile.test.sh`, pins the requested hook-disablement flag for crewmates and its omission for secondmates, which run primary sessions on this repository's own project hooks.
+
+### Hook review and browser composer classification
+
+Verified 2026-12-01 UTC on macOS arm64 with codex-cli 0.172.0 and tmux 3.8.
+The live guard captures ANSI from an isolated Codex pane and replays it through the shared styled cursorless classifier used by Herdr.
+It visits the startup picker, hook browser and event review with a disposable hook config, without selecting any consent option or submitting a prompt.
+
+```sh
+bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+```text
+ok - codex codex-cli 0.172.0: real picker classifies as unknown (Codex hook review picker)
+ok - codex codex-cli 0.172.0: real browser classifies as unknown (Codex hook browser)
+ok - codex codex-cli 0.172.0: real event classifies as unknown (Codex hook browser)
+```
+
+`tests/fm-composer-lib.test.sh` covers the captured rows, ordinary composers, and the case where a draft may remain behind the overlay.
+`tests/fm-control-relaunch.test.sh` verifies the operator-facing refusal and absence of terminal input through a simulated Herdr endpoint, not a live Herdr lifecycle action.
 
 ### Stop response parsing
 
@@ -3822,8 +3844,34 @@ FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 duration_ms=46017
 ```
 
 The portable park suite exercises registration and capability through a compiled harness ancestor, including below-minimum, intermediate, patch, future-major, malformed, prerelease, and failed-probe cases.
-The real installed CLI guard checks hook flags and native Stop response parsing in isolated app-server fixtures; it does not prove a resumed TUI's watcher cycle.
+It also re-registers a session resumed under a replacement Codex process and refuses that re-registration for a live foreign lock owner, an unsupported release, a latched fallback, a non-TUI session, another session's Stop, and a lock taken elsewhere.
+A resumed registration holds the lock's acquisition claim, so a session that takes the lock meanwhile keeps its own registration, and a claim held beyond the bounded wait leaves the resumed session unregistered on the foreground checkpoint.
+With the real checkpoint, park, arm, watcher and drain, it writes a worker `needs-decision` after a bounded foreground checkpoint has expired and while no watcher runs, and requires the resumed session's first park to queue it durably, re-enter the owning session exactly once, present it once as an open captain decision, and then re-arm quietly.
+The real installed CLI guard checks hook flags and native Stop response parsing in isolated app-server fixtures.
 The CLI emitted a nonfatal stale arg0 cleanup warning (`Cross-device link`) during the guard.
+
+On 2026-12-02, on Linux x86_64, the guard's resumed-session park case passed with installed `codex-cli 0.172.0` and with the managed app-server release `codex-cli 0.173.0` first on `PATH`:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+PATH="$HOME/.codex/packages/app-server-daemon/releases/0.173.0-x86_64-unknown-linux-musl/bin:$PATH" \
+  bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+Selected exact output:
+
+```text
+ok - codex codex-cli 0.172.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=123513
+ok - codex codex-cli 0.173.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=121342
+```
+
+The case parks a native session, replaces its app-server process as an upgrade or restart does, and resumes the thread in the new process with the tracked SessionStart and Stop hooks.
+The resumed session start only nudges, the nudged digest retakes the lock under the new process, and the park re-registers there after reporting the dead owner once.
+A worker `needs-decision` written while the replaced process is down reaches the session exactly once through `codex queue`, and the drain presents it once as an actionable wake before the park re-arms.
+The re-registered park then polls for 15 seconds with no model request while the watcher beacon advances, and one registered check reaches the session exactly once through `codex queue`.
+It drives the app-server protocol the TUI uses, with a loopback model that runs only the commands the protocol asks for; it does not drive the interactive TUI itself.
 
 ## hc
 
@@ -3837,11 +3885,12 @@ The default socket path under the scratchpad temp directory exceeded the 103-byt
 | `HC_SESSION=<private>` with an inherited `HC_TERMINAL_SOCKET` naming another core | `hc ls` listed only the private core's terminals. |
 | `HC_SOCKET=<core a socket> HC_SESSION=<core b> hc ls` (hc 0.1.14, 2026-10-30) | Listed core a's terminals: an exported `HC_SOCKET` wins over `HC_SESSION`. With `env -u HC_SOCKET` it listed core b's, so `fm_backend_hc_cli` drops `HC_SOCKET`. |
 | `hc run --bg --json --no-parent --outlive-parent --no-notify --cwd /tmp --label firstmate.task=x` with no argv | Started the user's login shell; printed `{"address":"t2","agent":"zsh",...}`. |
+| `hc run ... --cwd <project> ... <cygpath -w /usr/bin/bash> -l` on native Windows (hc 0.1.22, 2026-11-30, `uname -s` `MINGW64_NT-10.0-26300`, Git for Windows 2.56.1.windows.1) | Read with `hc get <terminal>` on three already-running terminals, starting or stopping nothing. A local build of this adapter created them with the same trailing program arguments, plus `--name` and `--parent`; this was not observed through the repository's smoke suite. `argv` was `["C:\\Program Files\\Git\\usr\\bin\\bash.exe","-l"]` on all three: hc passed the trailing `-l` to the program and started the Windows path as the terminal program. `cwd` was the `--cwd` project directory on all three, and an inspected first prompt showed that directory, so the login shell stayed there. `foreground.cwd` later followed each shell into the directory it moved to. |
 | `hc get <missing>` | Exit 3, `{"error":{"kind":"not_found",...}}` on stderr. |
 | `hc kill <t>` on a live shell | Exit 0; `hc get` then reports `state: finished`, `reason: killed`. |
 | `hc rm <t>` after kill | Exit 0; `hc get` then exits 3. |
 | `hc send <t> 'cd /usr'` | Pasted and submitted; `foreground.cwd` became `/usr`. |
-| `hc --version` (0.1.14, 2026-10-30) | Prints `hc 0.1.14`; the adapter's binary gate requires this `hc x.y.z` shape at or above 0.1.14. |
+| `hc --version` (0.1.14, 2026-10-30) | Prints `hc 0.1.14`. See [Setup](../hc-backend.md#setup) for current version requirements. |
 | `hello` over `hc connect --session <s>` (0.1.14, 2026-10-30) | Answered `{"result":{"generation":1,...}}`; the adapter refuses any other generation. |
 | `hc send <t> --wait --timeout <n> -- <text>` (0.1.14, 2026-10-30) | Returns `{"started":<bool|null>,"wait":{"status",...}}`; `started:true` or `wait.status:working` natively confirms the submit. Exit 9 is `blocked` (never forced), 3 `not_found`, 11 `finished`; text after `--` survives leading dashes. |
 | `hc keys <t> -- <key>` (0.1.14, 2026-10-30) | Accepts the `--` delimiter before key names. |
@@ -3865,6 +3914,14 @@ FM_TEST_COMPLETE
 
 A real Claude Code launch through the user's `claude` wrapper, typed into a task terminal with `fm_backend_hc_send_text_line` and never given a prompt, read `alive` from `fm_backend_agent_state` within three polls, and `fm_backend_kill` returned 0 with no surviving member of its process group.
 Before reading the process group, the same launch read `ambiguous`.
+
+On 2026-12-07, Linux aarch64 with hc 0.1.15 and Treehouse 3.1.8 passed `FM_HC_BIN=/path/to/hc-0.1.15 bash bin/fm-test-run.sh tests/fm-backend-hc-appdetect-smoke.test.sh`.
+The test stopped and restarted only its isolated `fm-hclab-*` core.
+It compared the kept terminal's address, task labels, worktree cwd, and PID across the restart and verified that teardown removed the terminal.
+
+```text
+ok - keep: the lab core restores only the opted-in terminal in its leased worktree, and teardown removes it
+```
 
 ### Spawn, steer, peek, and teardown
 

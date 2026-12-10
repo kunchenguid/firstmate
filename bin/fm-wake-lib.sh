@@ -73,9 +73,13 @@ fm_current_pid() {  # [output-variable]
 
 # Fork-free stand-in for `$(date +%s)` on the watcher, drain, and lock paths
 # that read the clock every cycle.
-# printf's %(...)T is a bash 4.2 builtin; stock macOS Bash 3.2 still forks date.
-if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then
-  fm_epoch_seconds_to() { printf -v "$1" '%(%s)T' -1; }
+# EPOCHREALTIME (Bash 5.0+) reads the realtime clock like date; printf's
+# %(%s)T -1 does not before Bash 5.3: it reads time(3), which lags file
+# mtimes just after a second boundary. Older Bash, stock macOS 3.2 included,
+# still forks date. EPOCHREALTIME's decimal separator follows the locale
+# (".", ",", or the multibyte Arabic U+066B), so keep only the leading digits.
+if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then
+  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%%[!0-9]*}"; }
 else
   fm_epoch_seconds_to() { printf -v "$1" '%s' "$(date +%s)"; }
 fi
@@ -251,22 +255,28 @@ fm_watcher_lock_matches_pid() {
 
 FM_WATCHER_HEALTHY_PID=
 FM_WATCHER_HEALTHY_IDENTITY=
+FM_WATCHER_HEALTHY_BEAT_EPOCH=
 fm_watcher_healthy() {
-  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir beat pid identity age
+  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir pid identity beat_epoch now
   FM_WATCHER_HEALTHY_PID=
   FM_WATCHER_HEALTHY_IDENTITY=
+  FM_WATCHER_HEALTHY_BEAT_EPOCH=
   lockdir="$state/.watch.lock"
-  beat="$state/.last-watcher-beat"
   pid=$(cat "$lockdir/pid" 2>/dev/null || true)
   fm_pid_alive "$pid" || return 1
   fm_watcher_lock_matches_pid "$state" "$watch_path" "$pid" "$home" || return 1
   identity=$FM_WATCHER_MATCHED_IDENTITY
-  age=$(fm_path_age "$beat")
-  [ "$age" -lt "$grace" ] || return 1
+  beat_epoch=$(fm_path_mtime "$state/.last-watcher-beat") || return 1
+  [ "$(cat "$lockdir/pid" 2>/dev/null)" = "$pid" ] || return 1
+  [ "$(cat "$lockdir/pid-identity" 2>/dev/null)" = "$identity" ] || return 1
+  fm_epoch_seconds_to now
+  [ "$((now - beat_epoch))" -lt "$grace" ] || return 1
   # shellcheck disable=SC2034 # Read by callers after fm_watcher_healthy returns.
   FM_WATCHER_HEALTHY_PID=$pid
   # shellcheck disable=SC2034 # Read by callers after fm_watcher_healthy returns.
   FM_WATCHER_HEALTHY_IDENTITY=$identity
+  # shellcheck disable=SC2034
+  FM_WATCHER_HEALTHY_BEAT_EPOCH=$beat_epoch
   return 0
 }
 
@@ -3035,7 +3045,7 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
     NF >= 5 {
       if ($3 == "stale" && target != "" && $4 == target) next
       if ($3 == "signal" && ($4 == task || $4 == task ".status" || $4 == task ".turn-ended" || $4 == state "/" task ".status" || $4 == state "/" task ".turn-ended")) next
-      if ($3 == "check" && $4 == state "/" task ".check.sh") next
+      if ($3 == "check" && ($4 == state "/" task ".check.sh" || (index($4, "parked-gate-" task "-") == 1 && index($5, "task=" task " run=") > 0))) next
     }
     { print }
   ' "$queue" > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
@@ -3152,6 +3162,57 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   # is decided by awk's exit status, not by what it printed, because an awk that
   # reaches END after failing to open the queue would otherwise report 0 rows.
   case "$count" in ''|*[!0-9]*) count=1 ;; esac
+  printf '%s\n' "$count"
+}
+
+# The session-lock identity a main presentation is bound to: line 1 of
+# state/.lock (the owning session's anchor pid) and the trusted session id in
+# state/.lock-session (see bin/fm-lock.sh). A new session rewrites one or both,
+# including a /clear that keeps the process but drops the conversation, so a
+# stamp written by an earlier session no longer matches. An absent file reads
+# as empty on both sides of the comparison.
+fm_wake_main_session_stamp() {
+  local lock_pid='' session_id=''
+  [ ! -f "$STATE/.lock" ] || IFS= read -r lock_pid < "$STATE/.lock" || true
+  [ ! -f "$STATE/.lock-session" ] || IFS= read -r session_id < "$STATE/.lock-session" || true
+  printf 'lock=%s\nsession=%s\n' "$lock_pid" "$session_id"
+}
+
+# 0 when state/.main-presented-session holds the stamp of the current session.
+fm_wake_main_presented_session_current() {
+  local recorded
+  [ -f "$STATE/.main-presented-session" ] || return 1
+  recorded=$(cat -- "$STATE/.main-presented-session" 2>/dev/null) || return 1
+  [ "$recorded" = "$(fm_wake_main_session_stamp)" ]
+}
+
+# How many still-queued rows main has already been shown and not yet
+# acknowledged: rows in both main's claim (state/.main-eligible-rows) and the
+# record fm-wake-drain.sh writes only after printing their WAKE_ACK_REQUIRED
+# line (state/.main-presented-rows). The claim alone is written before
+# presentation, so it is not proof main saw a row. A drain would only present
+# these rows again, so callers report them as awaiting acknowledgement rather
+# than as undrained. The record counts only for the session that saw it: its
+# stamp (state/.main-presented-session, see fm_wake_main_session_stamp) must
+# still match the current session lock, so a new main session after an
+# unacknowledged presentation gets the ordinary drain warning, and that drain
+# presents the rows to it again. An absent, malformed, unreadable, or
+# mismatched file counts 0, which keeps callers on the ordinary drain warning.
+fm_wake_main_presented_count() {  # [<main-rows-file> <presented-rows-file>]
+  local rows=${1:-$STATE/.main-eligible-rows} shown=${2:-$STATE/.main-presented-rows} count=''
+  [ -f "$FM_WAKE_QUEUE" ] || { printf '0\n'; return 0; }
+  fm_wake_main_presented_session_current || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$rows" 2>/dev/null || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$shown" 2>/dev/null || { printf '0\n'; return 0; }
+  count=$(awk -F '\t' -v seqs="$rows" -v shown="$shown" '
+    BEGIN {
+      while ((getline line < seqs) > 0) claimed[line] = 1
+      while ((getline line < shown) > 0) if (line in claimed) keep[line] = 1
+    }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in keep) { n++ }
+    END { print n + 0 }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null) || count=''
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
   printf '%s\n' "$count"
 }
 

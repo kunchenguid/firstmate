@@ -674,6 +674,28 @@ test_matrix_omp_status_row_bounds_bare_composer() {
     && fail "typed text opening 'pi ·' must not be mistaken for omp status furniture"
   _fm_composer_row_is_omp_status ' ⣾ 3s  · ◔ GPT-6-Astra' \
     || fail "the status-set omp spinner row must be recognized as furniture"
+  # Live omp v19.2.1 footers on a 1M-context model (minimal and compact
+  # presets, captured in a tmux pane): the usage cell is `%/1M`, so only the
+  # leading identity cell proves furniture.
+  local row omp_minimal omp_compact
+  omp_minimal='  ·  …fa/01M8FT5SXKYCGT67EZA5GYEXHR ·  detached                                        4.2%/1M 󰁨'
+  omp_compact='  ·  Opus 5.5 ·  detached                                                              4.2%/1M 󰁨'
+  for row in "$omp_minimal" "$omp_compact" ' π  · ◔ GPT-6-Astra · ◫ 7%/1M'; do
+    _fm_composer_row_is_omp_status "$row" \
+      || fail "a live omp 1M footer must be recognized as furniture: '$row'"
+    assert_screen "idle omp with 1M footer '$row'" empty "$CAPS_STYLED" $'transcript line\n\n❯\n'"$row"
+  done
+  assert_screen "typed omp text above a 1M footer is pending" pending "$CAPS_STYLED" $'transcript line\n\n❯ ship it\n'"$omp_compact"
+  _fm_composer_row_is_omp_status 'deploy · eta 50%/3m' \
+    && fail "a draft line with a lowercase minutes cell must not be mistaken for omp status furniture"
+  # A wrapped draft whose continuation row merely contains `%/1M` is typed
+  # input, not the 1M footer: the whole draft must read back, or a backend
+  # proving its payload before Enter refuses to submit it.
+  _fm_composer_row_is_omp_status 'usage · 7%/1M' \
+    && fail "a draft line carrying '%/1M' must not be mistaken for omp status furniture"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" $'transcript line\n\n❯ please document\nusage · 7%/1M')
+  [ "$out" = 'please document usage · 7%/1M' ] \
+    || fail "a wrapped draft ending in '%/1M' should extract whole, got '$out'"
   assert_screen "idle omp (unicode preset)" empty "$CAPS_STYLED" "$idle_unicode"
   assert_screen "idle omp (nerd preset)" empty "$CAPS_STYLED" "$idle_nerd"
   assert_screen "busy omp keeps an empty composer" empty "$CAPS_STYLED" "$busy"
@@ -1896,15 +1918,12 @@ test_dialog_heading_and_footer_must_be_the_recorded_lines() {
   pass "a buried heading or a different last line is not the exit picker"
 }
 
-test_dialog_note_skips_the_match_when_no_sink_is_set() {
-  local screen out rc before after
+test_dialog_classification_without_a_sink() {
+  local screen out before after
   screen=$(exit_picker_screen)
   unset FM_COMPOSER_DIALOG_SINK
-  out=$(fm_composer_note_blocking_dialog "$screen"); rc=$?
-  [ "$rc" -eq 1 ] || fail "a note without a sink should return 1, got $rc"
-  [ -z "$out" ] || fail "a note without a sink should print nothing, got '$out'"
-  [ -z "${FM_COMPOSER_DIALOG_SINK:-}" ] || fail "a note without a sink must not create one"
   out=$(fm_composer_classify_screen 'styled=1' "$screen" 1)
+  [ -z "${FM_COMPOSER_DIALOG_SINK:-}" ] || fail "a classify without a sink must not create one"
   [ "$out" = pending ] || fail "classify without a sink should stay pending, got '$out'"
   trap 'true' RETURN
   before=$(trap -p RETURN)
@@ -1913,7 +1932,7 @@ test_dialog_note_skips_the_match_when_no_sink_is_set() {
   after=$(trap -p RETURN)
   trap - RETURN
   [ "$before" = "$after" ] || fail "release replaced the caller RETURN trap: $after"
-  pass "a dialog note without a sink skips the match, and release leaves a caller RETURN trap"
+  pass "classifying a Claude picker without a sink preserves its verdict, and release leaves a caller RETURN trap"
 }
 
 test_quoted_exit_picker_text_is_not_a_dialog() {
@@ -1948,9 +1967,61 @@ test_quoted_exit_picker_text_is_not_a_dialog() {
   pass "picker text quoted above a normal composer is not read as a live picker"
 }
 
+test_codex_hook_screens_hide_the_composer() {
+  local FM_COMPOSER_DIALOG_SINK='' screen capture name view caps cy hidden
+  local fixtures="$ROOT/tests/fixtures/codex-0.172.0-hooks"
+  # The captured panes above the overlay may hold a draft. The overlay is
+  # not proof of an empty composer, with or without a caller's dialog sink.
+  hidden='› a draft the operator has not submitted'
+  assert_screen 'Codex draft without an overlay' pending "$CAPS_STYLED_NOID" "$hidden"
+  for view in picker browser event; do
+    capture=$(<"$fixtures/$view.txt")
+    case "$view" in
+      picker) name='Codex hook review picker' ;;
+      *) name='Codex hook browser' ;;
+    esac
+    screen=${capture/›/$'\033[1;7m›\033[0m'}
+    assert_screen "Codex styled $view without a sink" unknown "$CAPS_STYLED_NOID" "$screen"
+    fm_composer_dialog_sink_prepare || fail 'could not prepare the dialog sink'
+    for caps in "$CAPS_STYLED_NOID" "$CAPS_PLAIN"; do
+      assert_screen "Codex $view over an unsubmitted draft" unknown "$caps" "$hidden"$'\n\n'"$screen"
+      [ "$(fm_composer_blocking_dialog_noted)" = "$name" ] || fail "did not name Codex $view"
+    done
+    cy=$(printf '%s\n' "$capture" | awk '/^›/ { print NR - 1; exit }')
+    assert_screen "Codex $view with the cursor on the selected row" unknown "$CAPS_STYLED_NOID"$'\ncursor=1' "$screen" "$cy"
+    assert_screen "Codex $view quoted above an idle composer" empty "$CAPS_STYLED_NOID" "$screen"$'\n\n› '
+    [ ! -s "$FM_COMPOSER_DIALOG_SINK" ] || fail "quoted Codex $view left a stale dialog note"
+    fm_composer_dialog_sink_release
+  done
+
+  # The published Codex 0.170.0 snapshot wraps the last item at 40 columns.
+  fm_composer_dialog_sink_prepare || fail 'could not prepare the dialog sink'
+  screen=$(printf '%s\n' '  Hooks need review' '  2 hooks are new or changed.' \
+    '  Hooks can run outside the sandbox' '  after you trust them.' '' \
+    '  1. Review hooks' '› 2. Trust all and continue' \
+    '  3. Continue without trusting (hooks' "     won't run)" '' \
+    '  enter confirm · esc skip')
+  assert_screen 'narrow multi-hook picker with another option selected' unknown "$CAPS_STYLED_NOID" "$screen"
+  [ "$(fm_composer_blocking_dialog_noted)" = 'Codex hook review picker' ] || fail 'did not name the narrow picker'
+  screen=$(printf '%s\n' '  Hooks need review' '  12 hooks are new or changed.' \
+    '> 1. Review hooks' '  2. Trust all and continue' "  3. Continue without trusting (hooks won't run)" \
+    'Press enter to confirm or esc to go back')
+  assert_screen 'classic Codex startup picker' unknown "$CAPS_PLAIN" "$screen"
+  [ "$(fm_composer_blocking_dialog_noted)" = 'Codex hook review picker' ] || fail 'did not name the classic picker'
+  screen=$(printf '%s\n' '  Hooks' '  Lifecycle hooks from config and' '  enabled plugins.' '' \
+    '  Event               Active/Installed' '› PostModelRequest    0/0' '' '  enter details · esc close')
+  assert_screen 'compact Codex hook browser' unknown "$CAPS_STYLED_NOID" "$screen"
+  [ "$(fm_composer_blocking_dialog_noted)" = 'Codex hook browser' ] || fail 'did not name the compact browser'
+  assert_screen 'ordinary Codex draft whose text resembles a menu selection' pending "$CAPS_STYLED_NOID" '› 1. Review hooks'
+  [ ! -s "$FM_COMPOSER_DIALOG_SINK" ] || fail 'a normal Codex draft was noted as a dialog'
+  fm_composer_dialog_sink_release
+  pass 'Codex hook review and browser selections do not classify as composer input or empty'
+}
+
 test_background_exit_picker_stays_pending_and_blocks_retry
+test_codex_hook_screens_hide_the_composer
 test_dialog_heading_and_footer_must_be_the_recorded_lines
-test_dialog_note_skips_the_match_when_no_sink_is_set
+test_dialog_classification_without_a_sink
 test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
