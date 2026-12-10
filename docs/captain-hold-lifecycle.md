@@ -591,6 +591,7 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
 - Interrupted answer closure retains the stamp until close and restores resolution-first ordering on retry.
 - Deferral through `--until` leaves `captain_actionable` false until due.
 - `test_board_later_answer_keeps_the_original_hold`, `test_board_deferral_rechecks_hold_after_concurrent_release`, and `test_board_deferral_invalidates_pr_policy` cover dated board answers through captured input, concurrent release, PR settlement, and the due-date snapshot.
+- The keyed-deferral PR-policy tests cover a stop after the re-hold with a new or the same date, a failed re-hold, a failed policy move, an exact replay after a newer policy and date, and a policy saved in the old shape for undated and dated holds.
 
 ### Legacy paths
 
