@@ -290,6 +290,11 @@ test_build_refuses_malformed_payloads_before_touching_the_board() {
     && mv "$data.tmp" "$data"
   set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
   [ "$rc" -ne 0 ] || fail "a merge-card deferral was accepted"
+  write_valid_payload "$data"
+  jq '.captains_call[0].options += [.captains_call[0].options[0] + {label:"Later", defer_until:"2099-07-20"}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -ne 0 ] || fail "duplicate option values in one decision were accepted"
 
   write_valid_payload "$data"
   jq '.captains_call[0].allow_freeform = "yes"' "$data" > "$data.tmp" && mv "$data.tmp" "$data"

@@ -2495,6 +2495,65 @@ EOF
   pass "board deferrals invalidate prior PR close and release policies without changing the question"
 }
 
+# <case> [<hold-until>]: with a hold-until equal to the deferral date, the
+# re-hold changes no hold field, so only the deferral record can reject the policy.
+check_board_deferral_rejects_policy_left_by_failed_removal() {
+  local home before show rc=0 url=https://github.com/sample/sample/pull/42
+  local -a until_args=()
+  [ -z "${2:-}" ] || until_args=(--until "$2")
+  home=$(make_home "board-later-policy-left-$1")
+  : > "$home/config/hold-pr-settle"
+  run_captain "$home" hold sample-later-left --title "Deployment route" \
+    --reason "Staged rollout or direct rollout?" --repo sample "${until_args[@]}" >/dev/null \
+    || fail "could not create the policy-backed decision ($1)"
+  run_captain "$home" pr-policy sample-later-left "$url" merged close >/dev/null \
+    || fail "could not declare the close policy"
+  # The deferral re-holds the task, then cannot remove the policy file. This
+  # leaves the same durable state as a stop between those two steps.
+  cat > "$home/fakebin/rm" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in */hold-pr-policy.json) exit 1 ;; esac
+done
+exec /bin/rm "$@"
+SH
+  chmod +x "$home/fakebin/rm"
+  if printf 'sample-later-left\tlater\tLater\t\t2099-07-20\n' \
+    | run_captain "$home" answers --source "captured board deferral" >/dev/null 2>&1; then
+    fail "a deferral reported success after its policy removal failed"
+  fi
+  /bin/rm -f -- "$home/fakebin/rm"
+  [ -f "$home/data/sample-later-left/hold-pr-policy.json" ] \
+    || fail "the removal failure did not leave the policy behind"
+  before=$(tasks_in "$home" show sample-later-left --full)
+  assert_contains "$before" "hold_until: 2099-07-20" "the re-hold did not record the deferral"
+  jq -n --arg url "$url" '{
+    schema:"fm-contributions.v1",task:"sample-later-left",records:[{
+      url:$url,kind:"pr",checked_at:"2026-07-14T12:00:00Z",error:null,
+      pending:[],seen:[],verdict:null,
+      observation:{head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",state:"merged",
+        draft:false,mergeable:"mergeable",review_decision:"APPROVED",can_merge:false,
+        checks:[],reviews:[],events:[]}
+    }]}' > "$home/data/sample-later-left/contributions.json" \
+    || fail "could not record the observed merge"
+  run_captain "$home" settle-pr sample-later-left "$url" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "settlement accepted a policy recorded before the deferral"
+  show=$(tasks_in "$home" show sample-later-left --full)
+  [ "$show" = "$before" ] || fail "the policy left by a failed removal overrode the deferral"
+  assert_absent "$home/data/sample-later-left/hold-pr-policy.json" \
+    "settlement kept the policy recorded before the deferral"
+}
+
+test_board_deferral_rejects_policy_left_by_failed_removal() {
+  check_board_deferral_rejects_policy_left_by_failed_removal new-date
+  pass "settlement rejects a PR policy that a deferral could not remove"
+}
+
+test_same_date_deferral_rejects_policy_left_by_failed_removal() {
+  check_board_deferral_rejects_policy_left_by_failed_removal same-date 2099-07-20
+  pass "settlement rejects a PR policy that a same-date deferral could not remove"
+}
+
 test_board_deferral_rechecks_hold_after_concurrent_release() {
   local home release_pid defer_pid before show real_sleep rc=0
   real_sleep=$(command -v sleep) || fail "sleep is required for the concurrent decision test"
@@ -3040,6 +3099,8 @@ test_legacy_identities_keep_working
 test_board_answer_reaches_the_keyed_answer_intake
 test_board_later_answer_keeps_the_original_hold
 test_board_deferral_invalidates_pr_policy
+test_board_deferral_rejects_policy_left_by_failed_removal
+test_same_date_deferral_rejects_policy_left_by_failed_removal
 test_board_deferral_rechecks_hold_after_concurrent_release
 test_chat_channel_feeds_the_same_keyed_answer_intake
 test_origin_slug_validation_precedes_path_construction
