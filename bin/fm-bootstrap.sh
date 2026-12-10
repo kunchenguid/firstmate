@@ -66,7 +66,8 @@
 #          treehouse is OUTDATED when its installed version is older than
 #          3.0.1, or when it lacks "treehouse get --lease" or "--root" support.
 #          no-mistakes is OUTDATED when its installed version is older than
-#          1.46.0 (structured pipeline attestation floor; see CONTRIBUTING.md).
+#          1.80.0 (the worker contract's `--no-publish-intent` flag; structured
+#          pipeline attestation alone needs 1.46.0; see CONTRIBUTING.md).
 #          The AXI-family floor policy is owned beside GH_AXI_MIN and
 #          LAVISH_AXI_MIN below; the per-tool owners point there.
 #          Missing or board-incompatible lavish-axi reports PRESENTATION_UNAVAILABLE;
@@ -926,7 +927,7 @@ if ! BACKEND_TOOLS=$(fm_backend_required_tools "$BACKEND"); then
   BACKEND_TOOLS=""
 fi
 TOOLS="$BACKEND_TOOLS $COMMON_TOOLS"
-NO_MISTAKES_MIN=1.46.0
+NO_MISTAKES_MIN=1.80.0
 TREEHOUSE_MIN=3.0.1
 # AXI-FAMILY FLOOR POLICY. Every axi-family floor is the CURRENT LATEST published
 # version of that tool, captain-bumped periodically to keep the whole fleet on the
