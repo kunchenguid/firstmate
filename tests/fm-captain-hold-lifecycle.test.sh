@@ -2543,6 +2543,13 @@ SH
   run_captain "$home" settle-pr "$id" https://github.com/sample/sample/pull/42 >/dev/null 2>&1 || rc=$?
   show=$(tasks_in "$home" show "$id" --full)
   [ "$show" = "$before" ] || fail "a policy from before the deferral settled the deferred call ($1, rc=$rc)"
+  printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" \
+    | run_captain "$home" answers --source "captured board deferral" >/dev/null \
+    || fail "a retry could not complete the stopped deferral ($1)"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "Captain hold deferred until: 2099-07-20" \
+    "a retry did not record the stopped deferral ($1)"
+  assert_contains "$show" "hold_until: 2099-07-20" "a retry lost the deferral date ($1)"
 }
 
 test_deferral_stopped_before_record_rejects_policy() {
@@ -2608,6 +2615,35 @@ SH
   show=$(tasks_in "$home" show "$id" --full)
   assert_contains "$show" "state: done" "a failed policy move left the PR policy unusable"
   pass "a deferral whose PR policy cannot be moved aside changes nothing"
+}
+
+# An exact repeat of a deferral that was already applied keeps a later PR
+# policy and a later hold date.
+test_deferral_replay_keeps_newer_policy_and_date() {
+  local home show policy id=sample-later-replay url=https://github.com/sample/sample/pull/42
+  home=$(make_home board-later-replay)
+  run_captain "$home" hold "$id" --title "Deployment route" \
+    --reason "Staged rollout or direct rollout?" --repo sample >/dev/null \
+    || fail "could not create the replayed decision"
+  : > "$home/config/hold-pr-settle"
+  printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" > "$home/deferral.tsv"
+  run_captain "$home" answers --source "the captured result board sequence 1" \
+    < "$home/deferral.tsv" >/dev/null || fail "could not apply the first deferral"
+  run_captain "$home" pr-policy "$id" "$url" merged close >/dev/null \
+    || fail "could not declare the policy after the deferral"
+  policy="$home/data/$id/hold-pr-policy.json"
+  cp "$policy" "$home/policy-before.json" || fail "could not copy the policy"
+  run_captain "$home" answers --source "the captured result board sequence 1" \
+    < "$home/deferral.tsv" >/dev/null || fail "the deferral replay failed"
+  [ -e "$policy" ] || fail "a deferral replay removed the newer PR policy"
+  cmp -s "$policy" "$home/policy-before.json" || fail "a deferral replay changed the newer PR policy"
+  run_captain "$home" hold "$id" --reason "Staged rollout or direct rollout?" \
+    --until 2099-08-01 >/dev/null || fail "could not re-date the deferred call"
+  run_captain "$home" answers --source "the captured result board sequence 1" \
+    < "$home/deferral.tsv" >/dev/null || fail "the second deferral replay failed"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "hold_until: 2099-08-01" "a deferral replay reverted the newer hold date"
+  pass "an exact deferral replay keeps a newer PR policy and a newer hold date"
 }
 
 # A policy saved before deferrals existed hashes only the shown reason, the title,
@@ -3206,6 +3242,7 @@ test_deferral_stopped_before_record_rejects_policy
 test_same_date_deferral_stopped_before_record_rejects_policy
 test_failed_deferral_rehold_keeps_policy_usable
 test_failed_policy_move_refuses_deferral
+test_deferral_replay_keeps_newer_policy_and_date
 test_policy_saved_in_old_shape_settles_unchanged_hold
 test_board_deferral_rechecks_hold_after_concurrent_release
 test_chat_channel_feeds_the_same_keyed_answer_intake

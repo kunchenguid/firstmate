@@ -110,9 +110,9 @@
 # and answer provenance in its body. Eligibility is rechecked under the task
 # control lock used to apply the date.
 # Invalid dates are skipped, never downgraded to closing answers.
-# A successful deferral reports `deferred: <task-id> until <date>`; an exact
-# retry of the latest deferral keeps one body note while the task remains
-# captain-held and the date is still future.
+# A successful deferral reports `deferred: <task-id> until <date>`. An exact
+# retry of a deferral whose note the body already records changes neither the
+# hold date nor the PR policy, while the task remains captain-held.
 # A `release` line without a deferral date while the away-posture
 # record exists is reported as `refused:` under the same attended-only rule as
 # `answer --release` and feeds nothing. A key that names no task, a task that is
@@ -1631,20 +1631,20 @@ defer_keyed_answer() (
   note=$(printf 'Captain hold deferred until: %s\n%s' "$until" "$DECISION_TEXT")
   policy="$DATA/$id/hold-pr-policy.json"
   aside="$DATA/$id/.hold-pr-policy.deferring"
-  moved=0
-  if [ -e "$policy" ] || [ -L "$policy" ]; then
-    mv -f -- "$policy" "$aside" || fail "could not set aside the PR policy of $id"
-    moved=1
-  fi
-  if ! tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null; then
-    [ "$moved" = 0 ] || mv -f -- "$aside" "$policy" \
-      || fail "could not defer task $id for the captain, and its PR policy stays at $aside"
-    fail "could not defer task $id for the captain"
-  fi
-  rm -f -- "$aside"
-  case "$body" in
-    "$note"|*"$NL_SEP$NL_SEP$note") ;;
+  case "$NL_SEP$NL_SEP$body$NL_SEP$NL_SEP" in
+    *"$NL_SEP$NL_SEP$note$NL_SEP$NL_SEP"*) ;;
     *)
+      moved=0
+      if [ -e "$policy" ] || [ -L "$policy" ]; then
+        mv -f -- "$policy" "$aside" || fail "could not set aside the PR policy of $id"
+        moved=1
+      fi
+      if ! tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null; then
+        [ "$moved" = 0 ] || mv -f -- "$aside" "$policy" \
+          || fail "could not defer task $id for the captain, and its PR policy stays at $aside"
+        fail "could not defer task $id for the captain"
+      fi
+      rm -f -- "$aside"
       tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-defer.XXXXXX") \
         || fail "cannot stage the deferral record"
       if ! printf '%s\n\n%s\n' "$body" "$note" > "$tmp" \
