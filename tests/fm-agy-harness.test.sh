@@ -12,8 +12,9 @@
 #      fragment, and a structural agy ancestor now outranks a retained or
 #      inherited CLAUDECODE - tests/fm-harness-precedence.test.sh owns the
 #      general boundary.
-#   3. The launch carries the brief via --prompt-interactive with --model,
-#      --effort, and --dangerously-skip-permissions; a requested model a
+#   3. The launch carries the brief via --prompt-interactive with --model
+#      and --dangerously-skip-permissions. Verified effort-family ids replace
+#      --effort; other ids keep the legacy flag behavior. A requested model a
 #      reachable `agy models` omits refuses loudly instead of wedging a pane,
 #      while a hung or unreachable listing is cut off and never blocks.
 #   4. A fresh worktree would park agy on its folder-trust dialog, so the spawn
@@ -38,6 +39,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/agy-live-helpers.sh
+. "$ROOT/tests/agy-live-helpers.sh"
 
 # bin/fm-harness.sh checks verified ENV markers before ancestry. A suite run
 # from inside another harness inherits those markers, which outrank the fake
@@ -75,6 +78,51 @@ assert_agy_trusted() {  # <store> <path> <msg>
 assert_agy_not_trusted() {  # <store> <path> <msg>
   agy_trusted_paths "$1" | grep -Fqx "$2" && fail "$3"
   return 0
+}
+
+test_agy_live_stage_home_preserves_colour_and_legacy_files() {
+  local source_home="$TMP_ROOT/live-source" lab_home="$TMP_ROOT/live-lab"
+  local source_dir="$source_home/.gemini/antigravity-cli"
+  local staged_dir="$lab_home/.gemini/antigravity-cli" auth_file
+  local auth_files=(antigravity-oauth-token installation_id jetski_state.pbtxt)
+
+  mkdir -p "$source_dir" || fail "could not create the synthetic agy settings directory"
+  printf '%s\n' '{"colorScheme":"dark","trustedWorkspaces":["/synthetic/workspace"]}' \
+    > "$source_dir/settings.json" || fail "could not write synthetic agy settings"
+  for auth_file in "${auth_files[@]}"; do
+    printf 'synthetic fixture for %s\n' "$auth_file" > "$source_dir/$auth_file" \
+      || fail "could not write the synthetic $auth_file fixture"
+  done
+
+  HOME="$source_home" agy_live_stage_home "$lab_home" || fail "could not stage the synthetic agy home"
+  # The staged settings contract carries the colour scheme alone.
+  jq -es '. == [{"colorScheme":"dark"}]' "$staged_dir/settings.json" >/dev/null \
+    || fail "staged settings must preserve the colour scheme and exclude workspace trust"
+  for auth_file in "${auth_files[@]}"; do
+    cmp -s "$source_dir/$auth_file" "$staged_dir/$auth_file" \
+      || fail "staged $auth_file must match its synthetic fixture"
+  done
+  pass "agy live helpers: staging preserves the colour scheme and legacy files without workspace trust"
+}
+
+test_agy_live_failure_tail_preserves_the_diagnostic_and_redacts_credentials() {
+  local diagnostic='SessionStart hook not observed' output credential
+  local url_value=synthetic-url-code bearer_value=synthetic-bearer
+  local oauth_value=ya29.synthetic-oauth field_value=synthetic-field
+  local opaque_value=synthetic-opaque-value-0123456789abcdef
+
+  output=$(printf '%s\n' "$diagnostic" \
+    "Sign in at https://example.invalid/auth?code=$url_value" \
+    "Authorization: Bearer $bearer_value" \
+    "Stored credential: $oauth_value" \
+    "{\"refresh_token\":\"$field_value\"}" \
+    "Opaque credential: $opaque_value" | agy_live_failure_tail) \
+    || fail "could not redact the synthetic agy failure tail"
+  assert_contains "$output" "$diagnostic" "redacted agy failure tail must keep the diagnostic"
+  for credential in "$url_value" "$bearer_value" "$oauth_value" "$field_value" "$opaque_value"; do
+    assert_not_contains "$output" "$credential" "agy failure tail leaked a synthetic credential"
+  done
+  pass "agy live helpers: the failure tail keeps the diagnostic and redacts credentials"
 }
 
 test_agy_ancestry_detects_the_native_command_name() {
@@ -773,6 +821,8 @@ if [ "${1:-}" = models ]; then
   printf 'gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n'
   printf 'gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\n'
   printf 'gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n'
+  printf 'fixture-reasoner-high\tFixture Reasoner (High)\n'
+  printf 'fixture-reasoner-preview-low\tFixture Reasoner Preview (Low)\n'
   exit 0
 fi
 echo "fake agy must never execute" >&2
@@ -853,13 +903,13 @@ test_agy_launch_carries_the_brief_with_model_effort_and_autonomy() {
   rec=$(make_agy_spawn_case launch "$id")
   read_agy_spawn_record "$rec"
   out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
-    --model gemini-3.8-flash-low --effort low)
+    --model fixture-reasoner-high --effort low)
   rc=$?
   expect_code 0 "$rc" "agy spawn with a listed model should succeed"
   launch=$(cat "$CASE_DIR/launch.log")
   assert_contains "$launch" "$FAKEBIN_DIR/agy" "agy launch did not pin the resolved absolute binary"
   assert_contains "$launch" "--prompt-interactive" "agy launch did not carry the brief via --prompt-interactive"
-  assert_contains "$launch" "--model 'gemini-3.8-flash-low'" "agy launch did not carry the requested model"
+  assert_contains "$launch" "--model 'fixture-reasoner-high'" "agy launch did not carry the requested model"
   assert_contains "$launch" "--effort 'low'" "agy launch did not carry the requested effort"
   assert_contains "$launch" "--dangerously-skip-permissions" "agy launch omitted unattended autonomy"
   assert_contains "$launch" "env -u CLAUDECODE" "agy launch did not clear the inherited launcher marker"
@@ -868,9 +918,23 @@ test_agy_launch_carries_the_brief_with_model_effort_and_autonomy() {
   assert_not_contains "$launch" "__BRIEF__" "agy launch left its brief placeholder unsubstituted"
   meta="$HOME_DIR/state/$id.meta"
   assert_grep 'harness=agy' "$meta" "agy meta did not record its harness"
-  assert_grep 'model=gemini-3.8-flash-low' "$meta" "agy meta did not record its model"
+  assert_grep 'model=fixture-reasoner-high' "$meta" "agy meta did not record its model"
   assert_grep 'effort=low' "$meta" "agy meta did not record its effort"
-  pass "fm-spawn: agy launch carries brief, model, effort, and autonomy with cleared markers"
+  pass "fm-spawn: agy forwards effort for a model without catalog siblings"
+}
+
+test_agy_catalog_family_owns_effort() {
+  local id="agy-family-conflicting-$$" rec out rc launch
+  rec=$(make_agy_spawn_case family-conflicting "$id")
+  read_agy_spawn_record "$rec"
+  rc=0
+  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
+    --model gemini-3.8-flash-high --effort low) || rc=$?
+  expect_code 0 "$rc" "agy spawn with a listed effort family should succeed ($out)"
+  launch=$(cat "$CASE_DIR/launch.log")
+  assert_contains "$launch" "--model 'gemini-3.8-flash-high'" "agy launch dropped the effort-suffixed model"
+  assert_not_contains "$launch" "--effort" "agy passed --effort for a verified family"
+  pass "fm-spawn: agy takes effort from the model id when --effort conflicts"
 }
 
 test_agy_effort_xhigh_is_recorded_but_omitted() {
@@ -879,7 +943,7 @@ test_agy_effort_xhigh_is_recorded_but_omitted() {
   rec=$(make_agy_spawn_case xhigh "$id")
   read_agy_spawn_record "$rec"
   out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
-    --model gemini-3.8-flash-low --effort xhigh)
+    --model fixture-reasoner-high --effort xhigh)
   rc=$?
   expect_code 0 "$rc" "agy spawn with an unsupported effort should still succeed"
   launch=$(cat "$CASE_DIR/launch.log")
@@ -910,10 +974,11 @@ test_agy_unreachable_listing_launches_unvalidated() {
   read_agy_spawn_record "$rec"
   rc=0
   out=$(FM_FAKE_AGY_MODELS_FAIL=1 run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" \
-    "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low) || rc=$?
+    "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low --effort high) || rc=$?
   expect_code 0 "$rc" "an unreachable model listing must not block the spawn"
   [ -s "$CASE_DIR/launch.log" ] || fail "an unreachable listing produced no launch command"
   assert_contains "$out" "listing is unreachable" "an unreachable listing launched without its notice"
+  assert_contains "$(cat "$CASE_DIR/launch.log")" "--effort 'high'" "an unreachable listing suppressed the requested effort"
   pass "fm-spawn: an unreachable agy listing establishes nothing and launches"
 }
 
@@ -1136,6 +1201,8 @@ test_agy_spawn_arms_no_busy_wiring() {
   pass "fm-spawn: agy arms no busy wiring and writes no sidecar"
 }
 
+test_agy_live_stage_home_preserves_colour_and_legacy_files
+test_agy_live_failure_tail_preserves_the_diagnostic_and_redacts_credentials
 test_agy_ancestry_detects_the_native_command_name
 test_agy_ancestry_detects_the_antigravity_binary_and_sandbox_init
 test_agy_ancestry_detects_the_antigravity_command_name
@@ -1158,6 +1225,7 @@ test_agy_launch_carries_the_brief_with_model_effort_and_autonomy
 test_agy_effort_xhigh_is_recorded_but_omitted
 test_agy_unlisted_model_refuses_before_pane_creation
 test_agy_unreachable_listing_launches_unvalidated
+test_agy_catalog_family_owns_effort
 test_agy_hung_listing_is_cut_off_and_launches
 test_agy_zero_model_timeout_is_clamped_to_the_default_bound
 test_agy_trust_registers_the_logical_and_resolved_worktree_paths
