@@ -28,8 +28,9 @@
 #          deny object on stdout unless --claude was supplied.
 #   DENY, --cursor - exit 0 and Cursor's own decision object on stdout. Cursor
 #          reads the returned object rather than the exit status.
-#   INERT - not the real primary checkout (a crewmate/scout task worktree or a
-#           non-firstmate repo): exit 0 with no output, exactly like ALLOW.
+#   INERT - not the real primary checkout (a pane FM_TASK_ID marks as a task
+#           worker, a crewmate/scout task worktree, or a non-firstmate repo):
+#           exit 0 with no output, exactly like ALLOW, in every harness mode.
 #   FAIL OPEN - malformed or empty stdin, missing jq for stdin transport,
 #               missing Node or policy owner, or an invalid policy response.
 #
@@ -104,6 +105,8 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+[ -z "${FM_TASK_ID:-}" ] || exit 0
 
 # Strict-superset prefilter (transport only; owns zero classification
 # semantics). The classifier joins quoted, escaped, and line-continued fragments

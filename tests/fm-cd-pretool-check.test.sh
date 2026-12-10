@@ -250,6 +250,37 @@ test_inert_in_child_worktree() {
   pass "cd-guard: inert in a crewmate/scout task worktree (linked git worktree)"
 }
 
+# A worker inherits FM_HOME and an FM_ROOT_OVERRIDE naming the plain primary
+# checkout, so only FM_TASK_ID tells it apart from the primary (issue #8696).
+test_task_marker_stands_down_with_inherited_root_override() {
+  local base dir payload mode out rc
+  base="$TMP_ROOT/marker-base"
+  dir="$TMP_ROOT/marker-wt"
+  make_child_worktree_fixture "$base" "$dir" >/dev/null
+  payload=$(jq -cn '{tool_input:{command:"cd projects/foo"}, toolInput:{command:"cd projects/foo"}, toolCall:{args:{CommandLine:"cd projects/foo"}}}')
+  for mode in --claude --cursor --agy default; do
+    out=$(printf '%s' "$payload" | FM_HOME="$PRIMARY" FM_ROOT_OVERRIDE="$PRIMARY" \
+      "$dir/bin/fm-cd-pretool-check.sh" ${mode#default} 2>&1); rc=$?
+    case $mode in
+      --claude) expect_code 2 "$rc" "unmarked $mode with the override must still deny" ;;
+      --cursor) printf '%s' "$out" | jq -e '.permission == "deny"' >/dev/null 2>&1 \
+        || fail "unmarked $mode with the override must still deny, got: $out" ;;
+      --agy) printf '%s' "$out" | jq -e '.decision == "deny"' >/dev/null 2>&1 \
+        || fail "unmarked $mode with the override must still deny, got: $out" ;;
+      default) expect_code 2 "$rc" "unmarked default mode with the override must still deny" ;;
+    esac
+    assert_contains "$out" '[persistent-cd]' "unmarked $mode deny must carry the reason code"
+    out=$(printf '%s' "$payload" | FM_TASK_ID=task-probe FM_HOME="$PRIMARY" FM_ROOT_OVERRIDE="$PRIMARY" \
+      "$dir/bin/fm-cd-pretool-check.sh" ${mode#default} 2>&1); rc=$?
+    expect_code 0 "$rc" "task-worker $mode must allow"
+    [ -z "$out" ] || fail "task-worker $mode allow must be silent, got: $out"
+  done
+  out=$(FM_TASK_ID=task-probe FM_ROOT_OVERRIDE="$PRIMARY" "$dir/bin/fm-cd-pretool-check.sh" --command 'cd projects/foo' 2>&1); rc=$?
+  expect_code 0 "$rc" "task-worker --command mode must allow"
+  [ -z "$out" ] || fail "task-worker --command allow must be silent, got: $out"
+  pass "cd-guard: stands down under FM_TASK_ID despite an inherited override, still denies unmarked"
+}
+
 test_inert_when_not_firstmate_repo() {
   local dir out rc
   dir="$TMP_ROOT/not-firstmate"
@@ -531,6 +562,7 @@ test_scripts_are_shellcheck_clean() {
 test_full_acceptance_matrix
 test_fires_in_secondmate_home
 test_inert_in_child_worktree
+test_task_marker_stands_down_with_inherited_root_override
 test_inert_when_not_firstmate_repo
 test_inert_when_not_a_git_repo
 test_e2e_cwd_leak_regression
