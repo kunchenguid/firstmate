@@ -7034,8 +7034,14 @@ EOF
 // shared by the server hook and the setup subscription: the record serializes
 // only on its lock, so a turn's terminal busy - emitted a millisecond before
 // its idle, delivered without awaiting this hook - would otherwise be free to
-// win the last write and leave an idle worker recorded busy.
+// win the last write and leave an idle worker recorded busy. The subscribed
+// stream is the whole server's, so setup() admits each event inside that same
+// queue only when the code root's shared OpenCode 2 session scope does not
+// place its session in another location; a session it cannot place keeps the
+// unscoped behavior, so a server whose sessions carry no location still works.
 import { execFile } from "node:child_process";
+import { pathToFileURL } from "node:url";
+const { createSessionScope } = await import(pathToFileURL("$FM_ROOT/.opencode/plugins/lib/fm-opencode2.js").href);
 const notifyTurnEnd = $busy_notify_turnend;
 const busyEvent = (state, event) =>
   new Promise((resolve) => {
@@ -7107,12 +7113,26 @@ const makeHandler = () => {
       if (notifyTurnEnd) await touchTurnEnded();
     }
   };
-  return (event) => {
-    queue = queue.then(() => apply(event), () => apply(event));
+  // admit, when given, runs inside the queue so a slow session lookup never
+  // lets a later event overtake an earlier one.
+  const run = async (event, admit) => {
+    if (admit && !(await admit(event))) return;
+    await apply(event);
+  };
+  return (event, admit) => {
+    queue = queue.then(() => run(event, admit), () => run(event, admit));
     return queue;
   };
 };
 const handleEvent = makeHandler();
+const LIFECYCLE = new Set([
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.interrupted",
+  "session.execution.failed",
+  "session.status",
+  "session.idle",
+]);
 export const FmBusyState = async () => {
   return {
     event: async ({ event }) => handleEvent(event),
@@ -7123,7 +7143,13 @@ export default {
   id: "fm.busy-state",
   server: FmBusyState,
   setup(ctx) {
-    setupEventSubscription(ctx, handleEvent);
+    const scope = createSessionScope(ctx);
+    const admit = async (event) =>
+      LIFECYCLE.has(eventType(event)) && scope.actsForOwnSession(await scope.classify(sessionID(event)));
+    setupEventSubscription(ctx, (event) => {
+      scope.observe(event);
+      return handleEvent(event, admit);
+    });
   },
 };
 EOF
