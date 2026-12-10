@@ -1964,11 +1964,23 @@ SH
     if FM_TEST_OC_SHAPE=service-direct FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid' >/dev/null; then
       fail "($comm_shape) a shell directly under the shared --service daemon resolved an anchor"
     fi
-    # A lone pty daemon whose serve process died fronts a session that is gone:
+    # A pty daemon whose serve process died fronts a session that is gone:
     # no verdict, so its lock reads as reclaimable rather than held by a daemon.
     if FM_TEST_OC_SHAPE=orphan-pty FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid' >/dev/null; then
       fail "($comm_shape) a lone pty daemon with no serve above it resolved an anchor"
     fi
+    # The recorded-owner reclaim decision reads the same structure: a daemon
+    # backed by a live serve still blocks, a daemon below the shared
+    # --service daemon still blocks, and a daemon backed by nothing does not.
+    FM_TEST_OC_SHAPE=standalone FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4999' \
+      || fail "($comm_shape) a pty daemon backed by a live serve stopped blocking reclaim"
+    if FM_TEST_OC_SHAPE=orphan-pty FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4999'; then
+      fail "($comm_shape) an orphaned pty daemon still blocked reclaim"
+    fi
+    FM_TEST_OC_SHAPE=service FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4999' \
+      || fail "($comm_shape) a pty daemon below the shared --service daemon stopped blocking reclaim"
+    FM_TEST_OC_SHAPE=service-direct FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4997' \
+      || fail "($comm_shape) the shared --service daemon itself stopped blocking reclaim"
   done
   pass "session-lock: an opencode pty runtime daemon extends the run to the session above it, and the shared --service daemon anchors nothing"
 }
@@ -1985,14 +1997,16 @@ write_oc_runtime_tree() {  # <dir>
   ln -s /bin/bash "$dir/bin/opencode-pty"
   cat > "$dir/serve" <<'SH'
 # Plays `opencode serve`: stay alive while the pty runtime daemon I host runs.
+# With OC_SERVE_EXIT=1 exit right after starting it, orphaning the daemon the
+# way a session crash or reboot does.
 printf '%s\n' "$$" > "$OC_DIR/serve.pid"
 PATH="$OC_DIR:$PATH" "$OC_DIR/bin/opencode-pty" pty-daemon &
-wait
+[ "${OC_SERVE_EXIT:-}" = 1 ] || wait
 SH
   cat > "$dir/pty-daemon" <<'SH'
 printf '%s\n' "$$" > "$OC_DIR/pty.pid"
 bash "$OC_DIR/probe.sh"
-sleep 5
+sleep "${OC_DAEMON_SLEEP:-5}"
 SH
   cat > "$dir/probe.sh" <<'SH'
 . "$OC_LIB"
@@ -2003,14 +2017,45 @@ printf '%s\n' "$?" > "$OC_DIR/prc"
 fm_session_lock_anchor_pid > "$OC_DIR/anchor"
 printf '%s\n' "$?" > "$OC_DIR/arc"
 SH
+  # A replacement session: one live opencode-named process asking the real
+  # bin/fm-lock.sh to acquire the home. OC_TAG separates repeated attempts'
+  # result files; OC_CASE names which reclaim outcome it belongs to.
+  cat > "$dir/session" <<'SH'
+printf '%s\n' "$$" > "$OC_DIR/replace-$OC_CASE.pid"
+"$FM_LOCK" > "$OC_DIR/replace-$OC_CASE.out" 2>&1
+printf '%s\n' "$?" > "$OC_DIR/replace-$OC_CASE.rc"
+sleep "${OC_DAEMON_SLEEP:-5}"
+SH
+}
+
+# Run one replacement session and wait for its fm-lock verdict.
+run_oc_replacement_session() {  # <dir> <case-name>
+  local dir=$1 case=$2
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID OC_DIR="$dir" OC_LIB="$LIB" \
+    OC_CASE="$case" FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" \
+    sh -c 'cd "$OC_DIR" && PATH="$OC_DIR:$PATH" exec "$OC_DIR/bin/opencode" session' &
+  BG_FIXTURE_PIDS+=("$!")
+  local i
+  for ((i = 0; i < 300; i++)); do
+    [ -f "$dir/replace-$case.rc" ] && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 # Start the tree above and wait for the probe verdict. The extra arguments
-# become the serve process's arguments after `serve` itself.
+# become the serve process's arguments after `serve` itself. OC_SERVE_EXIT=1
+# orphans the daemon (the serve exits after starting it) and
+# OC_DAEMON_SLEEP=<s> stretches how long the fixtures live; both pass
+# through from the caller's environment only when set.
 start_oc_runtime_tree() {  # <dir> [serve-arg ...]
   local dir=$1
   shift
+  local -a tree_env=()
+  [ -z "${OC_SERVE_EXIT:-}" ] || tree_env+=("OC_SERVE_EXIT=$OC_SERVE_EXIT")
+  [ -z "${OC_DAEMON_SLEEP:-}" ] || tree_env+=("OC_DAEMON_SLEEP=$OC_DAEMON_SLEEP")
   env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID OC_DIR="$dir" OC_LIB="$LIB" \
+    ${tree_env[@]+"${tree_env[@]}"} \
     sh -c 'cd "$OC_DIR" && PATH="$OC_DIR:$PATH" exec "$OC_DIR/bin/opencode" serve "$@"' sh "$@" &
   BG_FIXTURE_PIDS+=("$!")
   local i
@@ -2063,6 +2108,66 @@ test_e2e_shared_opencode_service_anchors_nothing_in_a_real_tree() {
   pass "session-lock e2e: the shared opencode --service daemon yields no lock anchor, and the walk refuses"
 }
 
+# The same daemon from the recorded-owner side. A lock written before the
+# anchor fix can record the pty runtime daemon's pid. Greptile's P1 on PR
+# 9082: while that daemon is still alive, the name-shaped reclaim check read
+# it as a live harness owner forever, so a replacement session could never
+# reclaim the home - the same stranded-home symptom, arriving through the
+# recorded-owner path. Both halves run against real processes and assert
+# the divergence: the identical live daemon blocks the replacement while a
+# real session is behind it and must not block it after that session dies.
+test_e2e_orphaned_opencode_pty_daemon_lock_is_reclaimable() {
+  local dir serve_pid pty_pid rcA rcB rcC
+  # Backed half: a live session behind the daemon. A legacy lock recording
+  # the daemon's pid stays that session's lock, and one recording the live
+  # serve's pid likewise.
+  dir="$TMP_ROOT/e2e-opencode-pty-reclaim-backed"
+  write_oc_runtime_tree "$dir"
+  mkdir -p "$dir/state"
+  OC_DAEMON_SLEEP=60 start_oc_runtime_tree "$dir" --stdio --port 0 \
+    || fail "the backed-daemon fixture never produced a probe verdict: $(ls "$dir")"
+  serve_pid=$(cat "$dir/serve.pid")
+  pty_pid=$(cat "$dir/pty.pid")
+  printf '%s\n' "$pty_pid" > "$dir/state/.lock"
+  run_oc_replacement_session "$dir" hosted \
+    || fail "the hosted-half replacement never produced an fm-lock verdict"
+  rcB=$(cat "$dir/replace-hosted.rc")
+  [ "$rcB" != 0 ] \
+    || fail "a replacement acquired a lock recorded on a pty daemon that still hosts the live session $serve_pid"
+  [ "$(cat "$dir/state/.lock")" = "$pty_pid" ] \
+    || fail "the refused hosted-half attempt rewrote .lock to $(cat "$dir/state/.lock"), expected the daemon $pty_pid untouched"
+  printf '%s\n' "$serve_pid" > "$dir/state/.lock"
+  run_oc_replacement_session "$dir" live-session \
+    || fail "the live-session-half replacement never produced an fm-lock verdict"
+  rcC=$(cat "$dir/replace-live-session.rc")
+  [ "$rcC" != 0 ] || fail "a replacement acquired a lock recorded on the live session $serve_pid"
+  [ "$(cat "$dir/state/.lock")" = "$serve_pid" ] \
+    || fail "the refused live-session-half attempt rewrote .lock to $(cat "$dir/state/.lock"), expected $serve_pid untouched"
+  kill "$serve_pid" "$pty_pid" 2>/dev/null
+  # Orphan half: the daemon outlives its serve and is reparented, fronting a
+  # session that is gone. The same replacement session must now reclaim.
+  dir="$TMP_ROOT/e2e-opencode-pty-reclaim-orphan"
+  write_oc_runtime_tree "$dir"
+  mkdir -p "$dir/state"
+  OC_SERVE_EXIT=1 OC_DAEMON_SLEEP=60 start_oc_runtime_tree "$dir" --stdio --port 0 \
+    || fail "the orphan-daemon fixture never produced a probe verdict: $(ls "$dir")"
+  pty_pid=$(cat "$dir/pty.pid")
+  kill -0 "$pty_pid" 2>/dev/null \
+    || fail "the orphan fixture's daemon died too early; the divergence needs it alive"
+  printf '%s\n' "$pty_pid" > "$dir/state/.lock"
+  run_oc_replacement_session "$dir" orphan \
+    || fail "the orphan-half replacement never produced an fm-lock verdict"
+  rcA=$(cat "$dir/replace-orphan.rc")
+  [ "$rcA" = 0 ] \
+    || fail "a replacement session could not reclaim a lock pinned by an orphaned pty daemon $pty_pid (fm-lock said: $(cat "$dir/replace-orphan.out"))"
+  kill -0 "$pty_pid" 2>/dev/null \
+    || fail "the reclaim only worked because the daemon died; it must stay alive to prove the structural rule"
+  [ "$(cat "$dir/state/.lock")" = "$(cat "$dir/replace-orphan.pid")" ] \
+    || fail "the acquired .lock holds $(cat "$dir/state/.lock"), expected the replacement session $(cat "$dir/replace-orphan.pid")"
+  kill "$pty_pid" 2>/dev/null
+  pass "session-lock e2e: a live session's lock stays refused but an orphaned pty daemon's lock is reclaimed by a replacement session"
+}
+
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
 test_capitalized_claude_launch_is_identified
@@ -2100,3 +2205,4 @@ test_e2e_fm_lock_under_omp_daemon_worker
 test_opencode_pty_daemon_extends_the_run_and_shared_service_anchors_nothing
 test_e2e_opencode_pty_daemon_is_transparent_in_a_real_tree
 test_e2e_shared_opencode_service_anchors_nothing_in_a_real_tree
+test_e2e_orphaned_opencode_pty_daemon_lock_is_reclaimable

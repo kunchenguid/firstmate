@@ -140,6 +140,36 @@ fm_opencode_shared_service() {  # <comm> <args>
   return 1
 }
 
+# True when pid $1, already known to be a live opencode-pty runtime daemon,
+# fronts no session anymore: its session's serve has exited and nothing
+# harness-shaped remains above the (possibly nested) daemon chain, so the
+# recorded-owner path must read its lock as reclaimable - the same
+# stranded-home contract the anchor walk holds from below. A reparented
+# daemon's chain ends at launchd/init or at the ordinary process that
+# adopted it, either of which answers "orphaned".
+#
+# A live harness anywhere above the daemon means it is still backed - which
+# includes the shared `opencode serve --service` daemon: a session attached
+# through that daemon could never anchor a lock here, and a shared-service
+# tree must never be reclaimed out from under another home, so a daemon it
+# still hosts keeps blocking. An ancestry this caller cannot read is not
+# proof of orphanhood either: the verdict stays "blocking".
+fm_opencode_pty_daemon_orphaned() {  # <daemon-pid>
+  local pid=$1
+  local _
+  for _ in 1 2 3 4 5 6; do
+    case "$pid" in '' | *[!0-9]* | 0 | 1) return 0 ;; esac
+    fm_proc_info "$pid" || return 1
+    if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+      fm_opencode_pty_daemon "$FM_PROC_COMM" "$FM_PROC_ARGS" || return 1
+    else
+      return 0
+    fi
+    pid=$FM_PROC_PPID
+  done
+  return 0
+}
+
 # Portable single-pid process introspection.
 #
 # procps/BSD `ps -o comm=/args=/ppid=` custom-format columns are the primary
@@ -931,7 +961,10 @@ fm_session_pid_identity() {  # <value>
 # that still matches holds the lock, and an unreadable-but-live owner is refused
 # rather than guessed at. A dead record, a reused pid whose readable identity is
 # not a verified harness, a malformed or all-zero record, and an owner this
-# session can read but cannot signal are all reclaimable.
+# session can read but cannot signal are all reclaimable. The one structural
+# exception: an opencode pty runtime daemon whose session is gone no longer
+# owns the lock it once fronted, so its record is reclaimable too - see
+# fm_opencode_pty_daemon_orphaned.
 #
 # The all-zero form is refused here rather than in the shared
 # fm_session_pid_valid, because that predicate answers "is this value usable at
@@ -953,7 +986,21 @@ fm_session_lock_pid_blocks_reclaim() {
     dead) return 1 ;;
     unreadable) return 0 ;;
     unknown) return 1 ;;
-    readable) fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" ;;
+    readable)
+      fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || return 1
+      # A tagged Windows owner is answered from the Windows table above and
+      # has no POSIX ancestry to walk here, so only a local numeric pid is
+      # asked the orphan question.
+      case "$1" in
+        *[!0-9]*) ;;
+        *)
+          if fm_opencode_pty_daemon "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+            fm_opencode_pty_daemon_orphaned "$1" && return 1
+          fi
+          ;;
+      esac
+      return 0
+      ;;
   esac
 }
 
