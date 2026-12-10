@@ -718,10 +718,19 @@ subsection "LOCK"
 # restored while its seat was still unshipped, so a live session acquired the
 # lock, printed `error: hermes is a crewmate/scout adapter only`, and then ended
 # with no operating block at all. Refusing the lock keeps that state impossible.
-if ! "$SCRIPT_DIR/fm-supervision-instructions.sh" --harness "$PRIMARY_HARNESS" --read-only 1 >/dev/null 2>&1; then
-  LOCK_OUT="error: harness '$PRIMARY_HARNESS' has no verified supervision protocol; this session does not take the fleet lock"
+# Only the renderer's own "no protocol for this harness" verdict (exit 3) may
+# cost the session its lock. Any other renderer failure is a fault in supported
+# machinery: the session keeps its lock and the digest names the fault, because
+# stranding a healthy harness over a broken renderer is the worse failure.
+"$SCRIPT_DIR/fm-supervision-instructions.sh" --harness "$PRIMARY_HARNESS" --read-only 1 >/dev/null 2>&1
+PROTOCOL_RC=$?
+if [ "$PROTOCOL_RC" = 3 ]; then
+  LOCK_OUT="error: harness '$PRIMARY_HARNESS' has no supervision protocol; this session does not take the fleet lock"
   LOCK_RC=1
 else
+  if [ "$PROTOCOL_RC" -ne 0 ]; then
+    printf 'warning: the supervision protocol renderer failed (exit %s); keeping the fleet lock\n' "$PROTOCOL_RC"
+  fi
   LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
   LOCK_RC=$?
 fi
