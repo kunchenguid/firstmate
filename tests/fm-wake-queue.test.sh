@@ -2388,6 +2388,42 @@ test_drain_reconciles_stale_rows_in_a_home_path_with_spaces() {
   pass "wake queue: a home path with spaces still reconciles its stale rows correctly"
 }
 
+# Three watcher stale reasons name the inbox directory before the record itself
+# ("<inbox>/.busy-state cannot be written while <record> stays unhandled"), so
+# the record has to be recovered from wherever it appears in the payload, not
+# only after the first state-dir mention. Those rows were presented with no
+# reconciliation at all.
+test_drain_reconciles_stale_rows_naming_the_inbox_before_the_record() {
+  local dir state out inbox rec shape key=0 count
+  dir=$(make_case stale-row-inbox-first)
+  state="$dir/state"
+  inbox="$state/t1.inbox"
+  out="$dir/drain.out"
+  mkdir -p "$inbox/handled"
+  rec="$inbox/002.msg"
+  printf 'schema=fm-task-inbox.v1\n--\nbody\n' > "$rec"
+  while IFS= read -r shape; do
+    key=$((key + 1))
+    append_wake "$state" stale "sess:fm-first-$key" \
+      "stale: sess:fm-first-$key ($shape)" || fail "stale append failed"
+  done <<EOF
+steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory
+steering-inbox ladder bookkeeping unwritable: ${rec%/*}/.ring-state cannot be written while $rec stays unhandled; the doorbell cannot advance toward escalation - inspect the inbox directory
+steering-inbox retry mark unremovable: ${rec%/*}/.retry-ring cannot be removed, so $rec would ring on every poll - inspect the inbox directory
+EOF
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "drain failed"
+  ! grep -F 'resolved:' "$out" >/dev/null \
+    || fail "a still-pending record named after its inbox directory was annotated as resolved"
+
+  mv "$rec" "$inbox/handled/"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "drain failed"
+  count=$(grep -cF '[resolved: 002.msg was acknowledged before this row was read]' "$out" || true)
+  [ "$count" -eq 3 ] \
+    || fail "stale rows naming their inbox directory before the record were not reconciled (got $count of 3)"
+  pass "wake queue: stale rows naming the inbox before the record are reconciled"
+}
+
 # Sequence identifiers are exact digit-only decimals end to end. The allocator
 # keeps bash's 64-bit counter contract whatever the counter's state; the drain
 # compares sequences as awk numbers, so presentation and acknowledgement are
@@ -4153,6 +4189,7 @@ test_recovery_mint_and_delivery_log_avoid_sibling_subst
 test_drain_annotates_a_stale_row_whose_record_was_acknowledged
 test_drain_annotates_a_stale_row_whose_inbox_is_gone
 test_drain_reconciles_stale_rows_in_a_home_path_with_spaces
+test_drain_reconciles_stale_rows_naming_the_inbox_before_the_record
 test_large_sequences_stay_exact_decimal_identifiers
 test_legacy_generationless_wake_is_adopted
 test_handover_restore_undoes_only_its_own_stop
