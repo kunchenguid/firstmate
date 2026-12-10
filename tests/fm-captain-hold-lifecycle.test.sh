@@ -2495,63 +2495,119 @@ EOF
   pass "board deferrals invalidate prior PR close and release policies without changing the question"
 }
 
-# <case> [<hold-until>]: with a hold-until equal to the deferral date, the
-# re-hold changes no hold field, so only the deferral record can reject the policy.
-check_board_deferral_rejects_policy_left_by_failed_removal() {
-  local home before show rc=0 url=https://github.com/sample/sample/pull/42
+# <home> <id> [<hold-until>]: a captain call with a merged-close PR policy and
+# the observed merge that the policy would settle.
+make_policy_backed_call() {
+  local home=$1 id=$2 url=https://github.com/sample/sample/pull/42
   local -a until_args=()
-  [ -z "${2:-}" ] || until_args=(--until "$2")
-  home=$(make_home "board-later-policy-left-$1")
+  [ -z "${3:-}" ] || until_args=(--until "$3")
   : > "$home/config/hold-pr-settle"
-  run_captain "$home" hold sample-later-left --title "Deployment route" \
+  run_captain "$home" hold "$id" --title "Deployment route" \
     --reason "Staged rollout or direct rollout?" --repo sample ${until_args[@]+"${until_args[@]}"} >/dev/null \
-    || fail "could not create the policy-backed decision ($1)"
-  run_captain "$home" pr-policy sample-later-left "$url" merged close >/dev/null \
-    || fail "could not declare the close policy"
-  # The deferral re-holds the task, then cannot remove the policy file. This
-  # leaves the same durable state as a stop between those two steps.
-  cat > "$home/fakebin/rm" <<'SH'
-#!/usr/bin/env bash
-for arg in "$@"; do
-  case "$arg" in */hold-pr-policy.json) exit 1 ;; esac
-done
-exec /bin/rm "$@"
-SH
-  chmod +x "$home/fakebin/rm"
-  if printf 'sample-later-left\tlater\tLater\t\t2099-07-20\n' \
-    | run_captain "$home" answers --source "captured board deferral" >/dev/null 2>&1; then
-    fail "a deferral reported success after its policy removal failed"
-  fi
-  /bin/rm -f -- "$home/fakebin/rm"
-  [ -f "$home/data/sample-later-left/hold-pr-policy.json" ] \
-    || fail "the removal failure did not leave the policy behind"
-  before=$(tasks_in "$home" show sample-later-left --full)
-  assert_contains "$before" "hold_until: 2099-07-20" "the re-hold did not record the deferral"
-  jq -n --arg url "$url" '{
-    schema:"fm-contributions.v1",task:"sample-later-left",records:[{
+    || fail "could not create the policy-backed decision $id"
+  run_captain "$home" pr-policy "$id" "$url" merged close >/dev/null \
+    || fail "could not declare the close policy on $id"
+  jq -n --arg url "$url" --arg task "$id" '{
+    schema:"fm-contributions.v1",task:$task,records:[{
       url:$url,kind:"pr",checked_at:"2026-07-14T12:00:00Z",error:null,
       pending:[],seen:[],verdict:null,
       observation:{head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",state:"merged",
         draft:false,mergeable:"mergeable",review_decision:"APPROVED",can_merge:false,
         checks:[],reviews:[],events:[]}
-    }]}' > "$home/data/sample-later-left/contributions.json" \
-    || fail "could not record the observed merge"
-  run_captain "$home" settle-pr sample-later-left "$url" >/dev/null 2>&1 || rc=$?
-  [ "$rc" -ne 0 ] || fail "settlement accepted a policy recorded before the deferral"
-  show=$(tasks_in "$home" show sample-later-left --full)
-  [ "$show" = "$before" ] || fail "the policy left by a failed removal overrode the deferral"
-  assert_absent "$home/data/sample-later-left/hold-pr-policy.json" \
-    "settlement kept the policy recorded before the deferral"
+    }]}' > "$home/data/$id/contributions.json" \
+    || fail "could not record the observed merge on $id"
 }
 
-test_board_deferral_rejects_policy_left_by_failed_removal() {
-  check_board_deferral_rejects_policy_left_by_failed_removal new-date
-  pass "settlement rejects a PR policy that a deferral could not remove"
+# <case> [<hold-until>]: the re-hold succeeds, then the deferral record cannot
+# be written. This is the durable state of a stop between those two steps. With
+# a hold-until equal to the deferral date, the re-hold changes no hold field.
+check_deferral_stopped_before_record_rejects_policy() {
+  local home before show rc=0 id=sample-later-stop
+  home=$(make_home "board-later-stop-$1")
+  make_policy_backed_call "$home" "$id" "${2:-}"
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-} ${3:-}" != "update sample-later-stop --body-file" ] || exit 1
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  if printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" \
+    | run_captain "$home" answers --source "captured board deferral" >/dev/null 2>&1; then
+    fail "a deferral reported success after its record write failed ($1)"
+  fi
+  rm -f -- "$home/fakebin/tasks-axi"
+  before=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$before" "hold_until: 2099-07-20" "the re-hold did not apply the deferral date ($1)"
+  assert_not_contains "$before" "Captain hold deferred until:" \
+    "the failed record write still recorded the deferral ($1)"
+  run_captain "$home" settle-pr "$id" https://github.com/sample/sample/pull/42 >/dev/null 2>&1 || rc=$?
+  show=$(tasks_in "$home" show "$id" --full)
+  [ "$show" = "$before" ] || fail "a policy from before the deferral settled the deferred call ($1, rc=$rc)"
 }
 
-test_same_date_deferral_rejects_policy_left_by_failed_removal() {
-  check_board_deferral_rejects_policy_left_by_failed_removal same-date 2099-07-20
-  pass "settlement rejects a PR policy that a same-date deferral could not remove"
+test_deferral_stopped_before_record_rejects_policy() {
+  check_deferral_stopped_before_record_rejects_policy new-date
+  pass "a deferral stopped before its record leaves no PR policy that can settle the call"
+}
+
+test_same_date_deferral_stopped_before_record_rejects_policy() {
+  check_deferral_stopped_before_record_rejects_policy same-date 2099-07-20
+  pass "a same-date deferral stopped before its record leaves no PR policy that can settle the call"
+}
+
+test_failed_deferral_rehold_keeps_policy_usable() {
+  local home before show id=sample-later-rehold
+  home=$(make_home board-later-rehold-fails)
+  make_policy_backed_call "$home" "$id"
+  before=$(tasks_in "$home" show "$id" --full)
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-}" != "hold sample-later-rehold" ] || exit 1
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  if printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" \
+    | run_captain "$home" answers --source "captured board deferral" >/dev/null 2>&1; then
+    fail "a deferral reported success after its re-hold failed"
+  fi
+  rm -f -- "$home/fakebin/tasks-axi"
+  show=$(tasks_in "$home" show "$id" --full)
+  [ "$show" = "$before" ] || fail "a failed re-hold changed the task"
+  run_captain "$home" settle-pr "$id" https://github.com/sample/sample/pull/42 >/dev/null \
+    || fail "the policy kept after a failed re-hold could not settle"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "state: done" "a failed re-hold left the PR policy unusable"
+  pass "a failed deferral re-hold keeps the existing PR policy usable"
+}
+
+test_failed_policy_move_refuses_deferral() {
+  local home before show id=sample-later-move policy
+  home=$(make_home board-later-move-fails)
+  make_policy_backed_call "$home" "$id"
+  policy="$home/data/$id/hold-pr-policy.json"
+  cp "$policy" "$home/policy-before.json" || fail "could not copy the policy"
+  before=$(tasks_in "$home" show "$id" --full)
+  cat > "$home/fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in */hold-pr-policy.json) exit 1 ;; esac
+done
+exec /bin/mv "$@"
+SH
+  chmod +x "$home/fakebin/mv"
+  if printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" \
+    | run_captain "$home" answers --source "captured board deferral" >/dev/null 2>&1; then
+    fail "a deferral reported success after its policy could not be moved aside"
+  fi
+  rm -f -- "$home/fakebin/mv"
+  show=$(tasks_in "$home" show "$id" --full)
+  [ "$show" = "$before" ] || fail "a failed policy move still changed the task"
+  cmp -s "$policy" "$home/policy-before.json" || fail "a failed policy move changed the policy"
+  run_captain "$home" settle-pr "$id" https://github.com/sample/sample/pull/42 >/dev/null \
+    || fail "the policy kept after a failed move could not settle"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "state: done" "a failed policy move left the PR policy unusable"
+  pass "a deferral whose PR policy cannot be moved aside changes nothing"
 }
 
 # A policy saved before deferrals existed hashes only the shown reason, the title,
@@ -2572,8 +2628,13 @@ test_policy_saved_in_old_shape_settles_unchanged_hold() {
       || fail "could not declare the $label policy"
     show=$(tasks_in "$home" show sample-old-policy --full)
     reason=$(printf '%s\n' "$show" | sed -n 's/^  hold_reason: //p')
-    fingerprint=$(printf '%s\n %s\n%s\n%s' "$reason" "Deployment route" 2026-07-14T12:00:00Z 0 \
-      | sha256sum | awk '{print $1}')
+    if command -v shasum >/dev/null 2>&1; then
+      fingerprint=$(printf '%s\n %s\n%s\n%s' "$reason" "Deployment route" 2026-07-14T12:00:00Z 0 \
+        | shasum -a 256 | awk '{print $1}')
+    else
+      fingerprint=$(printf '%s\n %s\n%s\n%s' "$reason" "Deployment route" 2026-07-14T12:00:00Z 0 \
+        | sha256sum | awk '{print $1}')
+    fi
     jq --arg fingerprint "$fingerprint" '.fingerprint = $fingerprint' \
       "$home/data/sample-old-policy/hold-pr-policy.json" > "$home/old-policy.json" \
       || fail "could not save the $label policy in the old shape"
@@ -3141,8 +3202,10 @@ test_legacy_identities_keep_working
 test_board_answer_reaches_the_keyed_answer_intake
 test_board_later_answer_keeps_the_original_hold
 test_board_deferral_invalidates_pr_policy
-test_board_deferral_rejects_policy_left_by_failed_removal
-test_same_date_deferral_rejects_policy_left_by_failed_removal
+test_deferral_stopped_before_record_rejects_policy
+test_same_date_deferral_stopped_before_record_rejects_policy
+test_failed_deferral_rehold_keeps_policy_usable
+test_failed_policy_move_refuses_deferral
 test_policy_saved_in_old_shape_settles_unchanged_hold
 test_board_deferral_rechecks_hold_after_concurrent_release
 test_chat_channel_feeds_the_same_keyed_answer_intake

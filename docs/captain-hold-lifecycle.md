@@ -238,7 +238,10 @@ Each key without a deferral date is reported as follows:
 | A replay with a mode mismatch | Skipped. |
 
 The command exits nonzero when any key was skipped.
-A keyed deferral re-holds the task first, then invalidates its PR-settlement policy; therefore a failed re-hold cannot destroy a still-valid policy. If policy invalidation fails after the re-hold, the command reports the failure while leaving the deferred hold and policy visible for recovery.
+A keyed deferral moves the task's PR-settlement policy aside before it re-holds the task, so settlement cannot use a policy from before the deferral, even if the command stops after the re-hold.
+If the policy cannot be moved aside, the deferral fails and changes nothing.
+If the re-hold fails, the policy is moved back and stays usable.
+After a successful re-hold, the moved policy is deleted.
 `--source` is provenance text recorded in the durable decision, never a behavior switch, and the command carries no per-channel branch.
 
 ### Source bindings

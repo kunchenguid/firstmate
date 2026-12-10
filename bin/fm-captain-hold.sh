@@ -234,15 +234,14 @@
 # answer this particular hold. It adds the structured PR link and atomically
 # records data/<task>/hold-pr-policy.json: schema fm-hold-pr.v1, task, url, on,
 # action, fingerprint (SHA-256 of the shown reason, title without its structured
-# links, hold-set timestamp and resolution count; once the body records a
-# keyed deferral, also the hold-until date and the deferral record count),
-# occurrence.
+# links, hold-set timestamp and resolution count), occurrence.
 # `close` asserts the task contains only the decision; `release` preserves
 # unfinished work. `terminal` accepts either merge or unmerged closure.
-# No policy is inferred from links or prose. Re-holding, including a keyed
-# deferral, invalidates the policy under the same task control lock used for
-# the hold update. Editing the reason or title makes it stale; linking another
-# PR does not.
+# No policy is inferred from links or prose. Re-holding invalidates the policy,
+# and editing the reason or title makes it stale; linking another PR does not.
+# A keyed deferral, under the task control lock, moves the policy aside before
+# its re-hold, so a stop after the re-hold leaves no policy to settle. A failed
+# move refuses the deferral; a failed re-hold moves the policy back.
 # A policy that can no longer settle is removed: silently once the task is done
 # or no longer a captain hold, and with a non-zero exit naming the cause when
 # the question changed or the PR ended in the other terminal state.
@@ -1619,7 +1618,7 @@ sanitize_reconcile_provenance() {
 }
 
 defer_keyed_answer() (
-  local id=$1 until=$2 decision_file=$3 show reason body note tmp occurrence
+  local id=$1 until=$2 decision_file=$3 show reason body note tmp occurrence policy aside moved
   trap captain_hold_cleanup EXIT
   acquire_task_control_lock "$id" || fail "cannot acquire task control for $id"
   task_show_or_fail "$id" "captain-held task $id is absent"
@@ -1630,8 +1629,19 @@ defer_keyed_answer() (
   body=$(show_field_value "$show" body) || fail "could not decode the existing body for $id"
   load_decision "$decision_file"
   note=$(printf 'Captain hold deferred until: %s\n%s' "$until" "$DECISION_TEXT")
-  tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null \
-    || fail "could not defer task $id for the captain"
+  policy="$DATA/$id/hold-pr-policy.json"
+  aside="$DATA/$id/.hold-pr-policy.deferring"
+  moved=0
+  if [ -e "$policy" ] || [ -L "$policy" ]; then
+    mv -f -- "$policy" "$aside" || fail "could not set aside the PR policy of $id"
+    moved=1
+  fi
+  if ! tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null; then
+    [ "$moved" = 0 ] || mv -f -- "$aside" "$policy" \
+      || fail "could not defer task $id for the captain, and its PR policy stays at $aside"
+    fail "could not defer task $id for the captain"
+  fi
+  rm -f -- "$aside"
   case "$body" in
     "$note"|*"$NL_SEP$NL_SEP$note") ;;
     *)
@@ -1645,9 +1655,6 @@ defer_keyed_answer() (
       rm -f -- "$tmp"
       ;;
   esac
-  if ! rm -f -- "$DATA/$id/hold-pr-policy.json"; then
-    fail "task $id was deferred, but its PR policy could not be invalidated"
-  fi
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   show=$(printf '%s\n' "$show" | fm_hold_reason_decode_stream toon) \
     || fail "could not decode the hold reason for $id"
@@ -1958,7 +1965,7 @@ command_reconcile_requests() {
 }
 
 pr_hold_fingerprint() { # <show-output>
-  local links=, word title='' until deferrals
+  local links=, word title=''
   local -a words=()
   # The markdown backend shows structured links inside the title, and linking a
   # follow-up PR or a retained report does not change the question.
@@ -1968,19 +1975,10 @@ pr_hold_fingerprint() { # <show-output>
   for word in ${words[@]+"${words[@]}"}; do
     case "$links" in *",$word,"*) ;; *) title="$title $word" ;; esac
   done
-  # A deferral keeps every other field, so its body record and date must
-  # invalidate an older policy even if the policy file is not removed. Add them
-  # only after a deferral, so a policy saved before this rule stays valid.
-  deferrals=$(decode_shown_value "$(show_field "$1" body)" \
-    | grep -c '^Captain hold deferred until: ' || true)
-  [ "$deferrals" != 0 ] || deferrals=''
-  [ -z "$deferrals" ] || until=$(show_field "$1" hold_until)
   sha256_text "$(show_field "$1" hold_reason)
 $title
 $(body_hold_set_timestamp "$(show_field_value "$1" body)")
-$(resolution_record_count "$(show_field "$1" body)")${deferrals:+
-until $until
-deferrals $deferrals}"
+$(resolution_record_count "$(show_field "$1" body)")"
 }
 
 command_pr_policy() {
