@@ -291,9 +291,9 @@ When the captain returned during a failed turn that recorded visible outcomes, t
 
 ### The broken-session latch
 
-The host copies the Pi branch's broken-session policy ([pi-supervision-branch.md](pi-supervision-branch.md#broken-branch-latch-and-recovery)), with an engine error in place of a provider error: a turn that exited nonzero, hit its bound, or ended without a complete successful result.
+The host copies the Pi branch's broken-session policy ([pi-supervision-branch.md](pi-supervision-branch.md#broken-branch-latch-and-recovery)), with an engine error in place of a provider error: a turn that exited nonzero, hit its bound, or ended without a complete successful result, other than a usage-limit result.
 Two consecutive engine errors latch the session: every wake reaches main for a five-minute cooldown, the attended close unchanged and the away close with a `supervision-host:` line, after which one wake probes the engine, and each probe that ends in another engine error doubles the cooldown up to one hour.
-A turn that records a report without an engine error clears the latch; a turn with a complete engine result but no report neither counts toward it nor clears it, while an engine error counts even if no report was recorded.
+A turn that records a report without an engine error clears the latch; a turn with a complete engine result but no report, or with a usage-limit result, neither counts toward it nor clears it, while an engine error counts even if no report was recorded.
 The first trip adds one `supervision-host:` line to the failing turn's handback; a recovery is only recorded in the host ledger, so a routine probe stays off main.
 The away return brief (`bin/fm-afk-return.sh`) reports engine errors in the window and any latch visible at return, using a lower bound for the window's error count because the host ledger is bounded.
 It names the trip time only when the ledger retains the initial-trip row: a failed-probe row cannot establish that time or prove the latch predated the window, and a paused latch with no initial-trip row is reported with "trip time unavailable" even if the ledger is missing.
@@ -431,6 +431,9 @@ Today the only verified engine is Claude's print mode, measured on Claude Code 2
   - `is_error` is false.
   - `total_cost_usd`, `num_turns`, and the four `usage` token counts (input, cache read, cache creation, output) are finite numbers.
 - Any other result fails the turn and hands its wake to main.
+- A usage-limit result is the one failed result that is not an engine error.
+  The engine exits 1 with a result whose `is_error` is true and whose `api_error` is `usage_limit_reached`, as captured on Claude Code 2.1.336 in [the usage-limit fixture](../tests/fixtures/claude-2.1.336-usage-limit-result.json).
+  The turn hands its wake to main with the reason that the engine hit its usage limit, and the next wake tries the engine again.
 
 **Tool process reaping**
 
