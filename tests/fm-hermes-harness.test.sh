@@ -26,7 +26,8 @@ fm_control_harness_supports_kind hermes ship || fail 'ship refused'
 fm_control_harness_supports_kind hermes scout || fail 'scout refused'
 ! fm_control_harness_supports_kind hermes secondmate || fail 'secondmate accepted'
 ! fm_control_harness_supports_kind hermes primary || fail 'primary accepted'
-! "$ROOT/bin/fm-supervision-instructions.sh" --harness hermes >/dev/null 2>&1 || fail 'primary supervision accepted'
+"$ROOT/bin/fm-supervision-instructions.sh" --harness hermes >/dev/null 2>&1
+[ "$?" = 3 ] || fail 'primary supervision refusal must exit 3 so session start does not take the lock'
 for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui' \
   '/usr/bin/python3 -I -c import os, re, sys; from hermes_bootstrap import launch' ; do
   fm_hermes_process_matches "$args" || fail "structural identity lost: $args"

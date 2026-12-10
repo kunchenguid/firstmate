@@ -940,6 +940,27 @@ EOF
   pass "session start stays read-only when lock ownership cannot be published"
 }
 
+test_hermes_primary_never_claims_the_fleet_lock() {
+  local rec root home fakebin out status
+  rec=$(new_world hermes-no-supervision-protocol)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_harness "$fakebin" hermes
+
+  status=0
+  out=$(run_named_harness_session_start hermes "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
+
+  expect_code 0 "$status" "fm-session-start.sh must exit 0 when refusing the lock for a hermes primary"
+  assert_contains "$out" "READ-ONLY SESSION" "a hermes primary did not fall back to a read-only session"
+  assert_contains "$out" "has no supervision protocol" "the read-only banner did not name the missing supervision protocol"
+  assert_contains "$out" "Skipping every mutating step" "the refused hermes session did not skip mutating steps"
+  [ ! -e "$home/state/.lock" ] || fail "a hermes primary with no supervision protocol claimed the fleet lock"
+
+  pass "a hermes primary with no supervision protocol never claims the fleet lock"
+}
+
 test_trace_context_effective_state_is_frozen_after_lock() {
   local rec root home fakebin out frozen
   rec=$(new_world trace-context-session-state)
@@ -3246,6 +3267,7 @@ test_pr_follow_guidance_is_opt_in
 test_context_digest_absent_empty_present
 test_lock_refusal_read_only_path
 test_lock_write_failure_read_only_path
+test_hermes_primary_never_claims_the_fleet_lock
 test_trace_context_effective_state_is_frozen_after_lock
 test_session_lock_concurrent_single_winner
 test_output_ordering_diagnostics_lead
