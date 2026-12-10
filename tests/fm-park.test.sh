@@ -273,7 +273,7 @@ test_github_gate_clean_and_each_unclean_condition() {
 test_github_gate_keeps_reported_checks_independent() {
   local w variant contexts rollup red out rc=0
   w=$(make_world gh-independent-checks "$GH_URL")
-  for variant in cross-app cross-workflow unknown-app unknown-workflow success late-cancel queued aggregate-green status-context all-green; do
+  for variant in cross-app cross-workflow unknown-app unknown-workflow success late-cancel queued stale-failure-pending aggregate-green status-context all-green; do
     contexts=$(jq -nc --arg variant "$variant" '
       [{__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"FAILURE",
         startedAt:"2026-01-01T00:00:00Z", completedAt:"2026-01-01T00:01:00Z"},
@@ -288,6 +288,9 @@ test_github_gate_keeps_reported_checks_independent() {
         elif $variant == "late-cancel" then .[0] += {conclusion:"CANCELLED", completedAt:"2026-01-01T00:04:00Z"}
         elif ($variant | IN("queued", "aggregate-green")) then
           .[0] += {status:"QUEUED", conclusion:null, startedAt:null, completedAt:null}
+        elif $variant == "stale-failure-pending" then
+          .[0].conclusion = "CANCELLED"
+          | .[2] += {status:"QUEUED", conclusion:null, startedAt:null, completedAt:null}
         elif $variant == "status-context" then .[0] = {__typename:"StatusContext", context:"Full suite", state:"FAILURE", createdAt:"2026-01-01T00:01:00Z"}
         elif $variant == "all-green" then .[0].conclusion = "NEUTRAL"
         else . end') || fail "independent-$variant: fixture"
@@ -298,7 +301,7 @@ test_github_gate_keeps_reported_checks_independent() {
     fi
     case "$variant" in
       success|late-cancel|all-green) expect_clean "$w" "reruns-$variant" ;;
-      aggregate-green) expect_unclean "$w" "independent-$variant" "CI is pending" ;;
+      queued|stale-failure-pending|aggregate-green) expect_unclean "$w" "independent-$variant" "CI is pending" ;;
       *) expect_unclean "$w" "independent-$variant" "CI is failure" ;;
     esac
     rollup=$(jq -nc --argjson contexts "$contexts" '{statusCheckRollup:$contexts}')
@@ -307,7 +310,7 @@ test_github_gate_keeps_reported_checks_independent() {
     case "$variant:$red" in
       success:|late-cancel:|all-green:) ;;
       success:*|late-cancel:*|all-green:*) fail "reruns-$variant: unexpected red checks: $red" ;;
-      *:'Full suite') ;;
+      stale-failure-pending:Lint|*:'Full suite') ;;
       *) fail "independent-$variant: merge guard disagrees: $red" ;;
     esac
   done
@@ -996,14 +999,30 @@ test_edited_comment_beyond_first_hundred_triggers_relaunch() {
   pass "an edited comment older than the latest 100 is detected and relaunches the parked lane"
 }
 
-test_behind_base_does_not_relaunch() {
-  local w out
+test_behind_base_and_pending_checks_do_not_relaunch() {
+  local w out contexts
   w=$(make_world trig-behind "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
   gh_fixture "$w/gh.1.json" mss=BEHIND
   out=$(run_park "$w" tick 2>&1)
   [ -z "$out" ] && [ ! -e "$w/control.log" ] || fail "behind: tick acted: $out"
   [ -e "$w/state/lane.review-park" ] || fail "behind: park record lost"
-  pass "a parked branch that merely fell behind its base stays parked"
+
+  w=$(make_world trig-pending-stale-failure "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  contexts=$(jq -nc '[
+    {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"CANCELLED",
+     startedAt:"2026-01-01T00:00:00Z", completedAt:"2026-01-01T00:01:00Z",
+     checkSuite:{app:{databaseId:1}, workflowRun:{workflow:{databaseId:42}}}},
+    {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"SUCCESS",
+     startedAt:"2026-01-01T00:02:00Z", completedAt:"2026-01-01T00:03:00Z",
+     checkSuite:{app:{databaseId:1}, workflowRun:{workflow:{databaseId:42}}}},
+    {__typename:"CheckRun", name:"lint", status:"QUEUED", conclusion:null,
+     startedAt:null, completedAt:null}
+  ]') || fail "pending-stale-failure: fixture"
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"' "contexts=$contexts"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] && [ ! -e "$w/control.log" ] || fail "pending-stale-failure: tick acted: $out"
+  [ -e "$w/state/lane.review-park" ] || fail "pending-stale-failure: park record lost"
+  pass "a parked branch that fell behind or has only pending checks stays parked"
 }
 
 # A relaunch that takes longer than the whole tick budget still completes: the
@@ -1405,7 +1424,7 @@ fm_test_run \
   test_repark_reuses_its_own_lease_and_refuses_a_foreign_one \
   test_each_relaunch_trigger_relaunches_a_fresh_worker \
   test_edited_comment_beyond_first_hundred_triggers_relaunch \
-  test_behind_base_does_not_relaunch \
+  test_behind_base_and_pending_checks_do_not_relaunch \
   test_slow_relaunch_is_never_cut_short_by_the_tick \
   test_tick_resumes_where_the_last_one_ran_out_of_time \
   test_quiet_parked_lane_and_approval_do_not_relaunch \

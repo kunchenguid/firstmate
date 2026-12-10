@@ -345,7 +345,8 @@ GITHUB_NORMALIZE='
                       then null else $p.mergeStateStatus end),
       ci: (if $r.state == null then "none"
            elif $checks_green and ($r.state == "SUCCESS" or ($r.contexts.nodes | length) > 0) then "success"
-           elif $checks_failed or ($r.state | IN("FAILURE","ERROR")) then "failure" else "pending" end),
+           elif $checks_failed or (($r.contexts.nodes | length) == 0 and ($r.state | IN("FAILURE","ERROR"))) then "failure"
+           else "pending" end),
       ci_done_at: ([$r.contexts.nodes[]? | (.completedAt // .createdAt)] | map(select(. != null)) | max),
       pushed_at: ([$c.checkSuites.nodes[]?.createdAt | select(. != null)] | min // $c.committedDate),
       changes_requested: ($p.reviewDecision == "CHANGES_REQUESTED"),
