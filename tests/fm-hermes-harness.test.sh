@@ -29,7 +29,8 @@ fm_control_harness_supports_kind hermes scout || fail 'scout refused'
 "$ROOT/bin/fm-supervision-instructions.sh" --harness hermes >/dev/null 2>&1
 [ "$?" = 3 ] || fail 'primary supervision refusal must exit 3 so session start does not take the lock'
 for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui' \
-  '/usr/bin/python3 -I -c import os, re, sys; from hermes_bootstrap import launch' ; do
+  '/usr/bin/python3 -I -c import os, re, sys; from hermes_bootstrap import launch' \
+  '/usr/bin/python3 -I -I -c import sys, runpy; sys.path.insert(0, "/opt/hermes-agent"); sys._hermes_relaunched = True; exec("import os, re, sys; from hermes_bootstrap import launch")' ; do
   fm_hermes_process_matches "$args" || fail "structural identity lost: $args"
 done
 for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -c tui_gateway.entry' 'node -e hermes' 'hermes-helper' \
