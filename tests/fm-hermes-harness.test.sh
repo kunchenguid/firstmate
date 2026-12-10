@@ -26,11 +26,20 @@ fm_control_harness_supports_kind hermes ship || fail 'ship refused'
 fm_control_harness_supports_kind hermes scout || fail 'scout refused'
 ! fm_control_harness_supports_kind hermes secondmate || fail 'secondmate accepted'
 ! fm_control_harness_supports_kind hermes primary || fail 'primary accepted'
-! "$ROOT/bin/fm-supervision-instructions.sh" --harness hermes >/dev/null 2>&1 || fail 'primary supervision accepted'
-for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui'; do
+"$ROOT/bin/fm-supervision-instructions.sh" --harness hermes >/dev/null 2>&1
+[ "$?" = 3 ] || fail 'primary supervision refusal must exit 3 so session start does not take the lock'
+for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui' \
+  '/usr/bin/python3 -I -c import os, re, sys; from hermes_bootstrap import launch' \
+  '/usr/bin/python3 -I -I -c import sys, runpy; sys.path.insert(0, "/opt/hermes-agent"); sys._hermes_relaunched = True; exec("import os, re, sys; from hermes_bootstrap import launch")' ; do
   fm_hermes_process_matches "$args" || fail "structural identity lost: $args"
 done
-for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -c tui_gateway.entry' 'node -e hermes' 'hermes-helper'; do
+for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -c tui_gateway.entry' 'node -e hermes' 'hermes-helper' \
+  'python3 -I -c import os, sys; print(1)' \
+  'python3 -c print("from hermes_bootstrap import launch")' \
+  'python3 -c import os -- note from hermes_bootstrap import launch' \
+  'python3 -c import os, re, sys -- hermes_bootstrap' \
+  'python3 -c import os, re, sys; _token = "hermes_bootstrap"' \
+  'python3 -I -c import os, re; from hermes_bootstrap import launch' ; do
   ! fm_hermes_process_matches "$args" || fail "false identity: $args"
 done
 ! fm_hermes_process_matches '' || fail 'empty args matched under set -u'
@@ -44,7 +53,23 @@ for _ in $(seq 1 100); do [ -f "$TMP_ROOT/process/tui_gateway/ready" ] && break;
 native_args=$(ps -o args= -p "$process_pid")
 native_name=$(ps -o comm= -p "$process_pid")
 [ "$native_name" != hermes ] || fail 'identity fixture failed to separate name and module argv'
-[ "$(fm_agent_process_classify unrelated unrelated '' "$process_pid")" = agent ] || fail 'NUL argv identity lost when names/ps args are blind'
+# The NUL argv surface comes from procfs; where it is absent (macOS) there is
+# no argv source to be blind to, so only the flattened ps argv can be checked.
+if [ -r "/proc/$process_pid/cmdline" ]; then
+  [ "$(fm_agent_process_classify unrelated unrelated '' "$process_pid")" = agent ] || fail 'NUL argv identity lost when names/ps args are blind'
+  # Exact argv must not be widened by the flattened ps line: a Hermes import
+  # clause carried only by a later argument is not the bootstrap program.
+  python3 -c 'import os, re, sys; import time; time.sleep(30)' 'from hermes_bootstrap import launch' &
+  smuggled_pid=$!
+  for _ in $(seq 1 100); do [ -r "/proc/$smuggled_pid/cmdline" ] && break; sleep 0.02; done
+  [ -r "/proc/$smuggled_pid/cmdline" ] || fail 'exact-argv fixture never exposed its argv'
+  if fm_hermes_process_matches "$(ps -o args= -p "$smuggled_pid")" "$smuggled_pid"; then
+    kill "$smuggled_pid" 2>/dev/null
+    fail 'a later argument supplied Hermes identity despite exact procfs boundaries'
+  fi
+  kill "$smuggled_pid" 2>/dev/null
+  wait "$smuggled_pid" 2>/dev/null || true
+fi
 [ "$(fm_agent_process_classify "$native_name" '' "$native_args")" = agent ] || fail 'ps argv identity lost when NUL argv is absent'
 [ "$(fm_agent_process_classify "$native_name" '' '')" = other ] || fail 'bare interpreter falsely identified without either argv source'
 kill "$process_pid"

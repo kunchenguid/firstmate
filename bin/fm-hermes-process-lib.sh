@@ -1,12 +1,25 @@
 #!/usr/bin/env bash
 # Hermes process identity, shared by detection, liveness and the tmux composer.
-# Match only argv[0], a Node TUI script argument, or Python's exact -m module;
+# Match only argv[0], a Node TUI script argument, Python's exact -m module, or
+# the exact bootstrap program Hermes 0.23 and later pass to `python -I -c`;
 # never a later prompt argument or a working-directory path. Linux argv fields
 # preserve spaces; the ps fallback conservatively rejects ambiguous paths.
+# The `-c` arm exists because the 0.23 launcher stopped running a module path
+# and now hands the interpreter one long bootstrap program, so a matcher that
+# refused every `-c` lost structural identity on every backend.
+# It stays a conjunction: the argument after `-c` must itself open with one of
+# the launcher's bootstrap programs and carry a Hermes import clause. A bare
+# name, a print of the import text, and a name that appears only in a later
+# argument all fail. Exact argv from procfs is never widened by the flattened
+# ps line; only where ps cannot expose boundaries does that fallback run, and
+# it then requires the interpreter's own `-c import` prefix. Process argv is
+# structural identity, not an adversarial proof: any process can set its own
+# argv.
 fm_hermes_process_matches() {  # <args> [pid]
-  local args=${1:-} pid=${2:-} word first=1 interpreter='' module=0
+  local args=${1:-} pid=${2:-} word first=1 interpreter='' module=0 payload=0 exact=0
   local words=()
   if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ]; then
+    exact=1
     while IFS= read -r -d '' word; do words+=("$word"); done < "/proc/$pid/cmdline"
   else
     read -r -a words <<< "$args"
@@ -17,10 +30,38 @@ fm_hermes_process_matches() {  # <args> [pid]
       case "${word##*/}" in
         hermes) return 0 ;;
         node|node-*|node[0-9]*|MainThread) interpreter=node ;;
-        python|python[0-9]*) interpreter=python ;;
+        # macOS re-execs a detached interpreter as the framework binary
+        # `Python`, capital P, so the launcher's own argv[0] keeps that casing.
+        python|python[0-9]*|Python|Python[0-9]*) interpreter=python ;;
         *) return 1 ;;
       esac
       continue
+    fi
+    if [ "$payload" = 1 ]; then
+      payload=0
+      # Hermes' venv-sync relaunch wrapper replaces the steady-state opening
+      # with its own `import sys, runpy;` preamble, so both launcher-generated
+      # openings are accepted; nothing else is, and the Hermes name must be an
+      # import clause rather than a bare token buried in another statement.
+      case "$word" in
+        'import os, re, sys'*|'import sys, runpy;'*)
+          case "$word" in
+            *'from hermes_bootstrap'*|*'hermes_cli.main'*) return 0 ;;
+          esac ;;
+      esac
+      # procfs preserved argument boundaries, so the payload alone decides:
+      # a later argument must not be able to supply Hermes identity.
+      [ "$exact" = 0 ] || return 1
+      # ps flattens argv, so require the launcher's exact opening statement as
+      # well as a Hermes import clause. A name carried only by a later argument
+      # cannot satisfy both.
+      case "$args" in
+        *'-c import os, re, sys'*|*'-c import sys, runpy;'*)
+          case "$args" in
+            *'from hermes_bootstrap'*|*'hermes_cli.main'*) return 0 ;;
+          esac ;;
+      esac
+      return 1
     fi
     if [ "$module" = 1 ]; then
       [ "$word" = tui_gateway.entry ] && return 0
@@ -28,7 +69,8 @@ fm_hermes_process_matches() {  # <args> [pid]
     fi
     case "$word" in
       -m) [ "$interpreter" = python ] || return 1; module=1; continue ;;
-      -c|-e|--eval|--print) return 1 ;;
+      -c) [ "$interpreter" = python ] || return 1; payload=1; continue ;;
+      -e|--eval|--print) return 1 ;;
       -*) continue ;;
     esac
     case "$interpreter:$word" in

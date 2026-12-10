@@ -105,8 +105,11 @@ fi
 
 case "$HARNESS" in
   hermes)
+    # Exit 3 is the "this harness has no primary supervision protocol" verdict,
+    # distinct from exit 1 for an unexpected rendering failure. Session start
+    # reads the two apart: only this verdict may cost a session its fleet lock.
     echo 'error: hermes is a crewmate/scout adapter only; primary supervision is unsupported' >&2
-    exit 1 ;;
+    exit 3 ;;
   claude|codex|opencode|pi|grok|cursor|omp|agy) SNIPPET="$DOC_DIR/$HARNESS.md" ;;
   pi-signed) SNIPPET="$DOC_DIR/pi.md" ;;
   *) HARNESS=unknown; SNIPPET="$DOC_DIR/unknown.md" ;;
