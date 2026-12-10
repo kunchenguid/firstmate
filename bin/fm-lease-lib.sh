@@ -42,12 +42,18 @@
 #     supervising process, so it stays alive for the whole session while the
 #     other actor is refused every steer, control action, and cleanup on that
 #     task. The second, independent staleness proof is activity
-#     (fm_lease_silent): a handling refreshes its claim when it takes it and
-#     records its outcome when it ends, so a claim silent for longer than
+#     (fm_lease_silent): a handling refreshes its claim when it takes it, every
+#     guarded mutation it runs refreshes it again (fm_lease_refresh_own, called
+#     from fm_lease_guard), and it records its outcome when it ends, so a claim
+#     silent for longer than
 #     FM_LEASE_SILENCE_SECS (default 1800, capped at 86400) - no refresh of
 #     the claim and no outcome recorded for that task since it - is a claim from
 #     a finished handling, and the next claim, guard, or sweep clears it like a
-#     dead one.
+#     dead one. A same-actor claim that went silent is not dropped by its own
+#     holder: the holder's next guarded call proves the handling is running and
+#     revives the claim instead (the same fm_lease_refresh_own), so a handling
+#     never loses its own lease to a long step, while the other actor still
+#     reads that step as stale and may reclaim the task.
 #     A genuinely mid-handling claim is never reclaimed: any refresh inside the
 #     bound, or any outcome recorded for that task at or after the claim, keeps
 #     the lease live, and a claim whose recorded epoch is missing or unreadable
@@ -270,31 +276,63 @@ fm_lease_silent() {
   return 0
 }
 
-# fm_lease_live <task>: 0 iff a well-formed lease exists, its recorded pid is
-# alive, that pid IS the current session-lock holder, and the claim has not been
-# silent past the silence bound (the staleness contract above). The calling
-# context never enters the verdict.
-fm_lease_live() {
-  local lock_pid
-  fm_lease_read "$1" || return 1
-  [ -n "$FM_LEASE_ACTOR" ] || return 1
-  [ -n "$FM_LEASE_PID" ] || return 1
+# fm_lease_holder_alive <pid>: the pid half of the liveness record test - the
+# recorded holder is alive and IS the current session-lock holder. Says nothing
+# about activity; fm_lease_live adds the silence proof.
+fm_lease_holder_alive() {
+  local pid=$1 lock_pid
+  [ -n "$pid" ] || return 1
   lock_pid=$(head -n 1 "$STATE/.lock" 2>/dev/null || true)
   # A Windows-tagged holder is outside this process table, so kill -0 cannot
-  # see it; the lease is live while it is still the lock holder and that
+  # see it; it counts as alive while it is still the lock holder and that
   # holder is a live verified harness.
-  case "$FM_LEASE_PID" in
+  case "$pid" in
     win:*)
-      [ "$FM_LEASE_PID" = "$lock_pid" ] || return 1
+      [ "$pid" = "$lock_pid" ] || return 1
       fm_lease_tagged_holder_live "$lock_pid" || return 1
-      fm_lease_silent "$1" && return 1
       return 0
       ;;
   esac
-  kill -0 "$FM_LEASE_PID" 2>/dev/null || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
   case "$lock_pid" in ''|0|1|*[!0-9]*) return 1 ;; esac
-  [ "$FM_LEASE_PID" = "$lock_pid" ] || return 1
+  [ "$pid" = "$lock_pid" ] || return 1
+  return 0
+}
+
+# fm_lease_live <task>: 0 iff a well-formed lease exists, its recorded holder is
+# alive and is the current session-lock holder, and the claim has not been silent
+# past the silence bound (the staleness contract above). The calling context
+# never enters the verdict.
+fm_lease_live() {
+  fm_lease_read "$1" || return 1
+  [ -n "$FM_LEASE_ACTOR" ] || return 1
+  fm_lease_holder_alive "$FM_LEASE_PID" || return 1
   fm_lease_silent "$1" && return 1
+  return 0
+}
+
+# fm_lease_refresh_own <task> <actor>: rewrite the claim's epoch when the calling
+# actor holds it and its recorded holder is alive, WITHOUT requiring the claim to
+# have stayed inside the silence bound. A handling that is still working says so
+# by running a guarded script, so that call refreshes the claim; the same call
+# revives a claim of its own that went silent, because the call itself proves the
+# handling is running. 0 when the claim was rewritten, 1 when it is not the
+# caller's own live-holder claim - another actor's, a dead holder, or a torn
+# record - which callers treat exactly as before. Never touches the other actor's
+# claim, which keeps the silence proof's whole point: a branch that stopped
+# acting is still reclaimable by MAIN. The caller holds the lease-command lock.
+fm_lease_refresh_own() {
+  local task=$1 actor=$2 holder file tmp
+  fm_lease_read "$task" || return 1
+  [ -n "$FM_LEASE_ACTOR" ] && [ "$FM_LEASE_ACTOR" = "$actor" ] || return 1
+  fm_lease_holder_alive "$FM_LEASE_PID" || return 1
+  holder=$FM_LEASE_PID
+  file=$(fm_lease_path "$task")
+  tmp=$(mktemp "$STATE/.fm-lease-tmp.XXXXXX" 2>/dev/null) || return 1
+  if ! { printf '%s\t%s\t%s\n' "$actor" "$holder" "$(date +%s)" > "$tmp" && mv -f -- "$tmp" "$file"; } 2>/dev/null; then
+    rm -f -- "$tmp"
+    return 1
+  fi
   return 0
 }
 
@@ -354,6 +392,11 @@ fm_lease_guard() {
     FM_LEASE_GUARD_LOCK=$lock
   fi
   if ! fm_lease_live "$task"; then
+    # A claim of the CALLER's own that reads stale only because it went silent is
+    # still that actor's handling: this guarded call is its activity, so refresh
+    # it instead of dropping it (the staleness contract above). Another actor's
+    # claim, or one whose holder is gone, is not revived and clears as before.
+    fm_lease_refresh_own "$task" "$actor" && return 0
     fm_lease_clear_stale "$task" || { fm_lease_guard_release; return 1; }
     return 0
   fi
@@ -363,6 +406,11 @@ fm_lease_guard() {
     echo "error: $action refused - task '$task' is leased to the $lease_actor supervision actor (state/.lease-$task), which is handling that task right now; leave the lease alone (never remove or clear it) and retry after that actor releases it, which it does when its handling ends" >&2
     exit "$FM_LEASE_REFUSE_EXIT"
   fi
+  # The holder is acting on this task right now, so every guarded mutation it
+  # runs is a refresh: a handling that keeps acting cannot go silent, and only a
+  # single uninterrupted step longer than the bound can (bin/fm-branch-prompt.sh
+  # keeps such a step from being the only thing a handling does).
+  fm_lease_refresh_own "$task" "$actor" || true
 }
 
 # Release the claim/guard serialization lock retained by fm_lease_guard.

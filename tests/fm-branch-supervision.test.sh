@@ -920,6 +920,61 @@ test_mid_handling_claim_is_never_reclaimed() {
   pass "a genuinely mid-handling claim is never reclaimed by the silence proof"
 }
 
+test_active_handling_refreshes_its_own_claim() {
+  local home out status now
+  local -x PI_CODING_AGENT=true
+  home="$TMP_ROOT/active-refresh-home"
+  mkdir -p "$home/state"
+  printf '%s\n' "$$" > "$home/state/.lock"
+
+  # A handling whose one long step outlasted the bound: its claim went silent
+  # with no outcome recorded, and it is the caller's OWN claim.
+  now=$(date +%s)
+  printf 'branch\t%s\t%s\n' "$$" "$((now - 3000))" > "$home/state/.lease-task-long"
+  out=$(FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-lease.sh" check task-long)
+  case "$out" in
+    *" stale") ;;
+    *) fail "the silent fixture claim did not read stale: $out" ;;
+  esac
+
+  # The holder's next guarded command IS the handling's activity: it refreshes
+  # the claim instead of dropping it, so a long step never costs the handling
+  # its own lease.
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$$ FM_LEASE_SILENCE_SECS=1 \
+    "$ROOT/bin/fm-control.sh" task-long interrupt 2>&1)
+  status=$?
+  [ "$status" -ne 6 ] || fail "a silent claim refused its own holder's guarded call: $out"
+  out=$(FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-lease.sh" check task-long)
+  case "$out" in
+    "branch $$ "*" live") ;;
+    *) fail "the holder's guarded call did not refresh its own silent claim: $out" ;;
+  esac
+
+  # The refresh is the holder's own record, not a role change: the other actor
+  # is still refused while the handling is acting.
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID=$$ FM_LEASE_SILENCE_SECS=1 \
+    "$ROOT/bin/fm-lease.sh" claim task-long 2>&1)
+  status=$?
+  [ "$status" -eq 6 ] || fail "main claimed a task the branch was acting on: $status: $out"
+
+  # An unrelated task's guarded call refreshes nothing here, and once the holder
+  # stops acting its claim is provably stale and reclaimable again.
+  sleep 2
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$$ FM_LEASE_SILENCE_SECS=1 \
+    "$ROOT/bin/fm-control.sh" task-other interrupt 2>&1)
+  status=$?
+  [ "$status" -ne 6 ] || fail "an unrelated task's guarded call was refused: $out"
+  out=$(FM_HOME="$home" FM_LEASE_SILENCE_SECS=1 "$ROOT/bin/fm-lease.sh" check task-long)
+  case "$out" in
+    *" stale") ;;
+    *) fail "an unrelated task's guarded call refreshed task-long: $out" ;;
+  esac
+  FM_HOME="$home" FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID=$$ FM_LEASE_SILENCE_SECS=1 \
+    "$ROOT/bin/fm-lease.sh" claim task-long \
+    || fail "main could not reclaim a claim whose holder stopped acting"
+  pass "a holder's own guarded call refreshes (and revives) its claim, and only its own"
+}
+
 # --- guards in the mutating entrypoints ---------------------------------------
 
 test_mutating_scripts_refuse_the_other_actors_lease() {
@@ -1804,6 +1859,7 @@ test_outcome_rows_carry_their_recorded_age
 test_lease_exclusivity_release_stale_and_sweep
 test_finished_handling_claim_is_provably_stale
 test_mid_handling_claim_is_never_reclaimed
+test_active_handling_refreshes_its_own_claim
 test_mutating_scripts_refuse_the_other_actors_lease
 test_main_owned_actions_refuse_the_branch_actor
 test_home_without_branch_is_untouched

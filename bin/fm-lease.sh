@@ -12,8 +12,9 @@
 #   fm-lease.sh claim <task> [--actor main|branch]
 #       Take the lease for the calling actor. Idempotent for the holder (the
 #       claim refreshes its own lease, which is also how a live handling records
-#       that it is still working). Refuses with exit 6 while the other
-#       actor holds a live lease. A stale lease (dead pid, a torn record, or a
+#       that it is still working; every guarded mutation the holder then runs
+#       refreshes it again, bin/fm-lease-lib.sh). Refuses with exit 6 while the
+#       other actor holds a live lease. A stale lease (dead pid, a torn record, or a
 #       claim from a handling that has gone silent past the silence bound) is
 #       cleared and re-claimed.
 #   fm-lease.sh release <task> [--actor main|branch]
