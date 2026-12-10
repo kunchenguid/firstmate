@@ -124,17 +124,37 @@ fm_opencode_pty_daemon() {  # <comm> <args>
 # flattened ps args carry the whole prompt text, which can contain the word
 # `--service` (this very fix's brief does), and a substring check would strand
 # every such session.
+#
+# Word derivation is argv0-aware, because the executable's path may contain
+# spaces (`/Users/u/My Apps/opencode`, a mise data dir, a spaced $HOME): a
+# naive split then reports `Apps/opencode` where `serve` should be, the shared
+# daemon reads as an ordinary session, and two homes pin one shared anchor.
 fm_opencode_shared_service() {  # <comm> <args>
-  local name i
+  local name argv0 rest i
   local -a words
-  read -r -a words <<<"$2"
   name=${1##*/}
+  argv0=$1
   if [ "$name" != opencode ]; then
-    name=${words[0]##*/}
-    [ "$name" = opencode ] || return 1
+    # comm names a loader, not the executable: the executable must then be
+    # the first whitespace-split arg word, which cannot contain a space.
+    read -r -a words <<<"$2"
+    argv0=${words[0]:-}
+    [ "${argv0##*/}" = opencode ] || return 1
   fi
-  [ "${words[1]:-}" = serve ] || return 1
-  for ((i = 2; i < ${#words[@]}; i++)); do
+  rest=$2
+  case $2 in
+    "$argv0 "*) rest=${2#"$argv0" } ;;
+    *)
+      # comm is a bare or truncated form of a spaced argv0: take the first
+      # "<name> " word boundary, which is argv0's own - prompt text cannot
+      # precede it, and if any later word consumed the boundary instead,
+      # the subcommand check below simply declines (the safe direction).
+      rest=${2#*"$name" }
+      ;;
+  esac
+  read -r -a words <<<"$rest"
+  [ "${words[0]:-}" = serve ] || return 1
+  for ((i = 1; i < ${#words[@]}; i++)); do
     [ "${words[i]}" = --service ] && return 0
   done
   return 1
@@ -1261,10 +1281,28 @@ fm_session_lock_inspect() {  # <state>
       ;;
     readable)
       if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
+        # One structural exception is shared with fm_session_lock_pid_blocks_-
+        # reclaim, so the two never contradict each other on the same facts:
+        # a recorded owner that is an opencode pty runtime daemon whose
+        # session is gone no longer owns anything. A tagged Windows owner is
+        # answered from the Windows table and has no POSIX ancestry to walk
+        # here, exactly as in reclaim, so only a local numeric pid is asked.
         # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
         FM_LOCK_INSPECT_STATE=held
-        # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
+        # shellcheck disable=SC2034 # Output global, read by lock status and inbox ready.
         FM_LOCK_INSPECT_LIVE_HARNESS=true
+        case "$pid" in
+          *[!0-9]*) ;;
+          *)
+            if fm_opencode_pty_daemon "$FM_PROC_COMM" "$FM_PROC_ARGS" &&
+              fm_opencode_pty_daemon_orphaned "$pid"; then
+              # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
+              FM_LOCK_INSPECT_STATE=stale
+              # shellcheck disable=SC2034 # Output global, read by lock status and inbox ready.
+              FM_LOCK_INSPECT_LIVE_HARNESS=false
+            fi
+            ;;
+        esac
       else
         # shellcheck disable=SC2034 # Output global, read by lock status and inbox ready.
         FM_LOCK_INSPECT_LIVE_HARNESS=false

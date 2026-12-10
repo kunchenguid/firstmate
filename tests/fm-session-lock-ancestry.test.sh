@@ -1896,6 +1896,21 @@ ocname() {
     *) printf '%s\n' "/opt/homebrew/bin/$1" ;;
   esac
 }
+# A spaced install path (mise XDG dirs, a volume with spaces, a spaced
+# $HOME): the same launches as above from "/Users/u/My Apps/..." (or the
+# Linux equivalent), where the argv0 prefix swallows a naive word split.
+ocspaced() {
+  case "${FM_TEST_OC_COMM:-macos}" in
+    linux) printf '%s\n' "/home/u/My Apps/$1" ;;
+    *) printf '%s\n' "/Users/u/My Apps/$1" ;;
+  esac
+}
+occomm_spaced() {
+  case "${FM_TEST_OC_COMM:-macos}" in
+    linux) printf '%s\n' "$1" ;;
+    *) ocspaced "$1" ;;
+  esac
+}
 case "$pid:${field%%=*}" in
   4999:comm) ocname opencode-pty ;;
   4999:args) printf '%s\n' /opt/homebrew/bin/opencode-pty ;;
@@ -1926,12 +1941,26 @@ case "$pid:${field%%=*}" in
   4996:ppid) printf '%s\n' 1 ;;
   1:comm) case "$shape" in
     pid1-serve) ocname opencode ;;
+    spaced-pid1-service) occomm_spaced opencode ;;
     *) printf '%s\n' launchd ;;
   esac ;;
   1:args) case "$shape" in
     pid1-serve) printf '%s\n' '/opt/homebrew/bin/opencode serve --stdio --port 0' ;;
+    spaced-pid1-service) printf '%s\n' "$(ocspaced opencode) serve --service --port 0" ;;
     *) printf '%s\n' '/sbin/launchd' ;;
   esac ;;
+  4993:comm) occomm_spaced opencode-pty ;;
+  4993:args) printf '%s\n' "$(ocspaced opencode-pty)" ;;
+  4993:ppid) case "$shape" in
+    spaced-pid1-service) printf '%s\n' 1 ;;
+    *) printf '%s\n' 4994 ;;
+  esac ;;
+  4994:comm) occomm_spaced opencode ;;
+  4994:args) printf '%s\n' "$(ocspaced opencode) serve --service --port 0" ;;
+  4994:ppid) printf '%s\n' 1 ;;
+  4995:comm) occomm_spaced opencode ;;
+  4995:args) printf '%s\n' "$(ocspaced opencode) --standalone --prompt Fix the --service anchoring in the walk" ;;
+  4995:ppid) printf '%s\n' 1 ;;
   1:ppid) printf '\n' ;;
   *:comm) printf '%s\n' bash ;;
   *:args) printf '%s\n' 'bash -c source-lock-lib' ;;
@@ -1939,6 +1968,10 @@ case "$pid:${field%%=*}" in
     noppty) printf '%s\n' 4998 ;;
     service-direct) printf '%s\n' 4997 ;;
     tui-prompt) printf '%s\n' 4996 ;;
+    spaced-service) printf '%s\n' 4994 ;;
+    spaced-service-pty) printf '%s\n' 4993 ;;
+    spaced-pid1-service) printf '%s\n' 4993 ;;
+    spaced-tui) printf '%s\n' 4995 ;;
     *) printf '%s\n' 4999 ;;
   esac ;;
 esac
@@ -2010,6 +2043,45 @@ SH
     # ...and neither is a harness-shaped chain longer than the walk's hop bound.
     FM_TEST_OC_SHAPE=deep-daemons FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4999' \
       || fail "($comm_shape) hop-bound exhaustion through pty daemons read as orphaned"
+    # Review finding F4 (P1): installs under a path containing a space shift
+    # every naive word split past argv0, so the shared --service daemon must
+    # be recognized from the words AFTER the exact argv0 prefix, not from
+    # position 1 of a blind split. The spaced shapes carry "/Users/u/My Apps/"
+    # (Linux: "/home/u/My Apps/"): a shell directly under the shared daemon,
+    # a shell under its pty runtime daemon, and the same shared daemon
+    # running as pid 1 must all refuse to anchor, while a spaced --standalone
+    # session whose prompt mentions --service still anchors to itself.
+    if FM_TEST_OC_SHAPE=spaced-service FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid' >/dev/null; then
+      fail "($comm_shape) a shell directly under a spaced-path shared --service daemon resolved an anchor"
+    fi
+    if FM_TEST_OC_SHAPE=spaced-service-pty FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid' >/dev/null; then
+      fail "($comm_shape) a shell under a pty daemon of a spaced-path shared --service daemon resolved an anchor"
+    fi
+    if FM_TEST_OC_SHAPE=spaced-pid1-service FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid' >/dev/null; then
+      fail "($comm_shape) a spaced-path shared --service daemon at pid 1 resolved an anchor"
+    fi
+    FM_TEST_OC_SHAPE=spaced-pid1-service FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 4993' \
+      || fail "($comm_shape) a pty daemon hosted by a spaced-path shared --service daemon at pid 1 stopped blocking reclaim"
+    got=$(FM_TEST_OC_SHAPE=spaced-tui FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" 'fm_session_lock_anchor_pid') \
+      || fail "($comm_shape) a spaced-path --standalone session resolved no anchor"
+    [ "$got" = 4995 ] || fail "($comm_shape) the spaced-path prompt-text chain anchored '$got', expected the session 4995"
+    # Review finding F5: the read-only classification must not contradict the
+    # reclaim decision on the same facts. A lock recorded on an orphaned pty
+    # daemon reads stale/not-live (so fm-lock.sh acquisition and primary boot
+    # proceed); the same lock with a live serve behind the daemon stays
+    # held/live. Both directions, so neither half passes vacuously.
+    mkdir -p "$dir/state"
+    printf '%s\n' 4999 > "$dir/state/.lock"
+    got=$(FM_TEST_OC_SHAPE=orphan-pty FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" \
+      "fm_session_lock_inspect '$dir/state'; printf '%s %s' \"\$FM_LOCK_INSPECT_STATE\" \"\$FM_LOCK_INSPECT_LIVE_HARNESS\"") \
+      || fail "($comm_shape) inspect failed outright on an orphaned-pty-daemon lock"
+    [ "$got" = 'stale false' ] \
+      || fail "($comm_shape) inspect read an orphaned pty daemon's lock as '$got', expected 'stale false' to agree with reclaim"
+    got=$(FM_TEST_OC_SHAPE=standalone FM_TEST_OC_COMM=$comm_shape lib_eval "$fakebin" \
+      "fm_session_lock_inspect '$dir/state'; printf '%s %s' \"\$FM_LOCK_INSPECT_STATE\" \"\$FM_LOCK_INSPECT_LIVE_HARNESS\"") \
+      || fail "($comm_shape) inspect failed outright on a hosted-pty-daemon lock"
+    [ "$got" = 'held true' ] \
+      || fail "($comm_shape) inspect read a live session's pty-daemon lock as '$got', expected 'held true'"
   done
   pass "session-lock: an opencode pty runtime daemon extends the run to the session above it, and the shared --service daemon anchors nothing"
 }
