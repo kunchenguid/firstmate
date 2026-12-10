@@ -226,13 +226,17 @@
 #
 # Routed review (--routed-review): the one supported way a home merges a pull
 # request whose ship task another home dispatched, for a reviewing home such as
-# a review-and-merge secondmate. It is off by default and granted per project:
+# a review-and-merge secondmate. It is off by default and enabled per project:
 # the flag is refused unless this home's config/routed-review-merge, a regular
 # file, lists the PR's project as one whole line <host>/<project-path> (for
 # example github.com/owner/repo; blank lines and # comment lines are ignored).
-# That file is the captain's standing consent for this home to land that
-# project's routed PRs, so the review report below is evidence the grant
-# requires, never the authority itself. The reviewing home has no task record for the PR, and
+# That file only enables the flag and is never merge authority: a routed merge
+# needs both the listing and this home's ordinary merge authority for that
+# project (its captain-approved yolo posture or a current explicit captain
+# instruction), which the invoking agent holds exactly as for any other merge.
+# The listing alone never suffices, and the review report below is evidence
+# the flag requires, never authority either. The reviewing home has no task
+# record for the PR, and
 # none is created: the first argument names this home's own review record, the
 # regular file data/<review-id>/report.md, and that report is the gate. It must
 # name the canonical PR URL and the full --expected-head commit, each as a
@@ -760,7 +764,7 @@ require_routed_review_record() {
     return 1
   fi
   if ! routed_grant_lists_project "$grant"; then
-    echo "error: PR merge refused - $grant does not list $PR_HOST/$PR_PATH; --routed-review lands only the projects the captain granted this home there" >&2
+    echo "error: PR merge refused - $grant does not list $PR_HOST/$PR_PATH; --routed-review is enabled only for the projects the captain listed there" >&2
     return 1
   fi
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
