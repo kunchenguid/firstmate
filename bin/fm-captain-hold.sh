@@ -89,27 +89,37 @@
 # ONE KEYED-ANSWER INTAKE, FED BY EVERY CHANNEL.
 # "A keyed answer resolves its matching captain-held task" is a single
 # capability, owned here and nowhere else. `answers` reads
-# `<task-id>\t<answer>\t<label>[\t<mode>]` lines on stdin and resolves each named
-# task through the very same `answer` path above, so every guard applies
-# identically no matter which channel the answer arrived on. The key IS the
+# `<task-id>\t<answer>\t<label>[\t<mode>[\t<defer-until>]]` lines on stdin and resolves each named
+# task through `answer` or a locked deferral update, so the same
+# guards apply no matter which channel the answer arrived on. The key IS the
 # task id - no identity arithmetic. With config/hold-answer-words present, an
 # answer that is only an option selection (surrounding blanks ignored) needs
 # the label carrying the option words as the captain saw them; a missing or
-# blank label reports the row `skipped:` and
-# feeds nothing, because missing words are never inferred. With that same flag,
-# blank labels are omitted and a non-reconciled resolution record ends with one
-# `Selected answer:` line only when it holds a single-line selection: the
-# displayed label when present, else the answer, else a decision that is one
-# line long. A multi-line decision with no `Answer:` or `Answer as shown to
-# the captain:` line has no `Selected answer:` line.
-# The optional fourth field selects the close:
+# blank label reports the row `skipped:` and feeds nothing, because missing
+# words are never inferred. With that same flag, blank labels are omitted and a
+# non-reconciled resolution record ends with one `Selected answer:` line only
+# when it holds a single-line selection: the displayed label when present, else
+# the answer, else a decision that is one line long. A multi-line decision with
+# no `Answer:` or `Answer as shown to the captain:` line has no `Selected
+# answer:` line. The optional fourth field selects the close:
 # empty or `done` completes the task, `release` lifts the hold so held work
-# resumes; anything else is skipped. A `release` line while the away-posture
+# resumes; anything else is skipped. A non-empty fifth field is a future UTC
+# YYYY-MM-DD deferral date: it overrides the close mode and re-holds the original
+# captain-held task through `tasks-axi hold --until`, preserving its question,
+# options, origin, and hold-set timestamp, and recording the selected deferral
+# and answer provenance in its body. Eligibility is rechecked under the task
+# control lock used to apply the date.
+# Invalid dates are skipped, never downgraded to closing answers.
+# A successful deferral reports `deferred: <task-id> until <date>`. An exact
+# retry of a deferral whose note the body already records changes neither the
+# hold date nor the PR policy, while the task remains captain-held.
+# A `release` line without a deferral date while the away-posture
 # record exists is reported as `refused:` under the same attended-only rule as
 # `answer --release` and feeds nothing. A key that names no task, a task that is
 # not held for the captain, or a task already closed is reported as `skipped:`
-# and feeds nothing. A replayed delivery whose answer digest and requested
-# close mode both match the newest record is reported `closed:` and is a no-op;
+# and feeds nothing. Without a deferral date, a replayed delivery whose answer
+# digest and requested close mode both match the newest record is reported
+# `closed:` and is a no-op;
 # a mode mismatch is skipped. The command exits nonzero when any key was
 # skipped. `--source` is provenance text recorded in the
 # durable decision, never a behavior switch: this command has no per-channel
@@ -229,6 +239,9 @@
 # unfinished work. `terminal` accepts either merge or unmerged closure.
 # No policy is inferred from links or prose. Re-holding invalidates the policy,
 # and editing the reason or title makes it stale; linking another PR does not.
+# A keyed deferral, under the task control lock, moves the policy aside before
+# its re-hold, so a stop after the re-hold leaves no policy to settle. A failed
+# move refuses the deferral; a failed re-hold moves the policy back.
 # A policy that can no longer settle is removed: silently once the task is done
 # or no longer a captain hold, and with a non-zero exit naming the cause when
 # the question changed or the PR ended in the other terminal state.
@@ -358,7 +371,7 @@ validate_one_line() {  # <label> <value>
 
 acquire_task_control_lock() {  # <task-id>
   CAPTAIN_CONTROL_LOCK="$STATE/.control-$1.lock"
-  fm_lock_acquire_wait "$CAPTAIN_CONTROL_LOCK"
+  fm_lock_acquire_wait "$CAPTAIN_CONTROL_LOCK" || return $?
   CAPTAIN_CONTROL_LOCK_HELD=1
 }
 
@@ -1604,10 +1617,58 @@ sanitize_reconcile_provenance() {
   printf '%s' "$1" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177' | cut -c1-1024
 }
 
+defer_keyed_answer() (
+  local id=$1 until=$2 decision_file=$3 show reason body note tmp occurrence policy aside moved
+  trap captain_hold_cleanup EXIT
+  acquire_task_control_lock "$id" || fail "cannot acquire task control for $id"
+  task_show_or_fail "$id" "captain-held task $id is absent"
+  [ "$(show_field "$show" state)" != "done" ] || fail "task $id is already closed"
+  [ "$(show_field_value "$show" hold_kind)" = captain ] \
+    || fail "task $id is not held for the captain"
+  reason=$(show_field_value "$show" hold_reason) || fail "could not read the hold reason for $id"
+  body=$(show_field_value "$show" body) || fail "could not decode the existing body for $id"
+  load_decision "$decision_file"
+  note=$(printf 'Captain hold deferred until: %s\n%s' "$until" "$DECISION_TEXT")
+  policy="$DATA/$id/hold-pr-policy.json"
+  aside="$DATA/$id/.hold-pr-policy.deferring"
+  case "$NL_SEP$NL_SEP$body$NL_SEP$NL_SEP" in
+    *"$NL_SEP$NL_SEP$note$NL_SEP$NL_SEP"*)
+      # A replay keeps a newer date, so the parent must see the current one.
+      until=$(show_field_value "$show" hold_until) || fail "could not read the hold date of $id"
+      ;;
+    *)
+      moved=0
+      if [ -e "$policy" ] || [ -L "$policy" ]; then
+        mv -f -- "$policy" "$aside" || fail "could not set aside the PR policy of $id"
+        moved=1
+      fi
+      if ! tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null; then
+        [ "$moved" = 0 ] || mv -f -- "$aside" "$policy" \
+          || fail "could not defer task $id for the captain, and its PR policy stays at $aside"
+        fail "could not defer task $id for the captain"
+      fi
+      rm -f -- "$aside"
+      tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-defer.XXXXXX") \
+        || fail "cannot stage the deferral record"
+      if ! printf '%s\n\n%s\n' "$body" "$note" > "$tmp" \
+        || ! tasks_axi update "$id" --body-file "$tmp" --archive-body >/dev/null; then
+        rm -f -- "$tmp"
+        fail "could not record the deferral on $id"
+      fi
+      rm -f -- "$tmp"
+      ;;
+  esac
+  occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  show=$(printf '%s\n' "$show" | fm_hold_reason_decode_stream toon) \
+    || fail "could not decode the hold reason for $id"
+  reason=$(show_field_value "$show" hold_reason) || fail "could not read the hold reason for $id"
+  publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
+)
+
 command_answers() {
   local origin='' source='' row rest key answer label mode id show state hold_kind body digest legacy_digest legacy_key
   local recorded_digest recorded_mode occurrence tmp err closed=0 skipped=0 reason release_flag tab=$'\t'
-  local resolve_rc
+  local resolve_rc until deferred=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --source) shift; source=${1:-} ;;
@@ -1636,7 +1697,9 @@ command_answers() {
     answer=${rest%%"$tab"*}
     case "$rest" in *"$tab"*) rest=${rest#*"$tab"} ;; *) rest='' ;; esac
     label=${rest%%"$tab"*}
-    case "$rest" in *"$tab"*) mode=${rest#*"$tab"} ;; *) mode='' ;; esac
+    case "$rest" in *"$tab"*) rest=${rest#*"$tab"} ;; *) rest='' ;; esac
+    mode=${rest%%"$tab"*}
+    case "$rest" in *"$tab"*) until=${rest#*"$tab"} ;; *) until='' ;; esac
     [ -n "${key:-}" ] || continue
     case "$key" in *[!A-Za-z0-9._-]*) continue ;; esac
     [ "${#key}" -le 128 ] || continue
@@ -1666,7 +1729,16 @@ command_answers() {
         continue
         ;;
     esac
-    if [ "$release_flag" = --release ] && ! release_attended; then
+    if [ -n "$until" ] && ! jq -en --arg date "$until" '
+      $date | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+        and (try (((. + "T00:00:00Z") | fromdateiso8601 | strftime("%Y-%m-%d")) == $date) catch false)
+        and (. > (now | strftime("%Y-%m-%d")))
+    ' >/dev/null; then
+      printf 'skipped: %s (deferral must be a future YYYY-MM-DD date)\n' "$key"
+      skipped=$((skipped + 1))
+      continue
+    fi
+    if [ -z "$until" ] && [ "$release_flag" = --release ] && ! release_attended; then
       printf 'refused: %s (%s)\n' "$key" "$RELEASE_AWAY_REASON"
       skipped=$((skipped + 1))
       continue
@@ -1713,7 +1785,7 @@ command_answers() {
     body=$(show_field "$show" body)
     recorded_digest=$(recorded_decision_digest "$body" || true)
     recorded_mode=$(recorded_resolution_mode "$body" || true)
-    if body_has_resolution_record "$body" \
+    if [ -z "$until" ] && body_has_resolution_record "$body" \
       && { [ "$recorded_digest" = "$digest" ] \
         || { case "$body" in *"Resolution recorded by fm-decision-hold."*) true ;; *) false ;; esac \
           && [ -n "$legacy_digest" ] && [ "$recorded_digest" = "$legacy_digest" ]; }; }; then
@@ -1742,6 +1814,19 @@ command_answers() {
       skipped=$((skipped + 1))
       continue
     fi
+    if [ -n "$until" ]; then
+      if defer_keyed_answer "$id" "$until" "$tmp" \
+        </dev/null >/dev/null 2>"$err"; then
+        [ ! -s "$err" ] || cat "$err" >&2
+        printf 'deferred: %s until %s\n' "$id" "$until"
+        deferred=$((deferred + 1))
+      else
+        reason=$(tr -d '\n' < "$err" | sed 's/^fm-captain-hold: //')
+        printf 'skipped: %s (%s)\n' "$id" "$reason"
+        skipped=$((skipped + 1))
+      fi
+      continue
+    fi
     # shellcheck disable=SC2086  # release_flag is empty or a single literal flag.
     if "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
       # A parent-channel delivery problem is reported on stderr by the answer
@@ -1756,6 +1841,7 @@ command_answers() {
     fi
   done
   rm -f -- "$tmp" "$err"
+  [ "$deferred" -eq 0 ] || printf 'answers: deferred=%s\n' "$deferred"
   printf 'answers: closed=%s skipped=%s\n' "$closed" "$skipped"
   [ "$skipped" -eq 0 ]
 }

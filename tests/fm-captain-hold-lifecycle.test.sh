@@ -2346,6 +2346,456 @@ SH
   pass "a board answer reaches the keyed-answer intake and wakes firstmate"
 }
 
+test_board_later_answer_keeps_the_original_hold() {
+  local home sid stub out show snapshot invalid question before
+  home=$(make_home board-later)
+  sid=lavish-b0a4d0000000defe
+  question=$'Choose the deployment route:\nA (staged rollout) or B (direct rollout)?'
+  fm_test_track_procevent_home "$home" "$home/procevent-claims"
+  tasks_in "$home" add sample-route-review "Review deployment routes" --kind scout --repo sample >/dev/null \
+    || fail "could not create the route review"
+  write_origin_meta "$home" sample-route-review
+  FM_CAPTAIN_HOLD_NOW=2026-07-14T12:00:00Z run_captain "$home" hold sample-later-call \
+    --title "Deployment route" --reason "$question" --repo sample --origin sample-route-review >/dev/null \
+    || fail "could not register the later call"
+  run_captain "$home" complete sample-route-review sample-later-call >/dev/null \
+    || fail "could not register the review's captain call"
+  stub="$home/board-source.sh"
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+cat <<'OUT'
+session:
+  status: feedback
+  session_ended: false
+prompts[1]{tag,text,prompt}:
+  "choice","Revisit after the release","Context data: {\"schema\":\"fm-bearings-answer.v1\",\"question\":\"sample-later-call\",\"selection\":\"later\",\"note\":\"after the release\",\"defer_until\":\"2099-07-20\"}"
+OUT
+SH
+  chmod +x "$stub"
+  run_procevent "$home" register lavish "$sid" -- "$stub" >/dev/null \
+    || fail "could not register the later source"
+  run_captain "$home" bind "$sid" >/dev/null || fail "could not bind the later source"
+  out=$(run_procevent "$home" start "$sid" 2>&1) \
+    || fail "the later source runner did not complete: $out"
+  assert_contains "$out" "answers-fed: $sid" "the later answer did not reach intake: $out"
+  show=$(tasks_in "$home" show sample-later-call --full)
+  assert_contains "$show" "state: queued" "later closed the original task"
+  assert_contains "$show" "hold_kind: captain" "later removed the captain hold"
+  assert_contains "$show" "hold_until: 2099-07-20" "later lost the selected date"
+  assert_contains "$show" "Origin: sample-route-review" "later lost the original review context"
+  assert_contains "$show" "Captain hold origin: sample-route-review" "later lost its recorded origin"
+  assert_contains "$show" "Captain hold set: 2026-07-14T12:00:00Z" "later reset the original hold's age"
+  run_captain "$home" verify sample-route-review >/dev/null \
+    || fail "later invalidated the review's captain-call inventory"
+  before=$show
+  # Decode the stored reason through its public reader before checking words.
+  # shellcheck source=bin/fm-hold-reason-lib.sh
+  . "$ROOT/bin/fm-hold-reason-lib.sh"
+  show=$(printf '%s\n' "$show" | fm_hold_reason_decode_stream toon)
+  assert_contains "$show" "after the release" "later lost the displayed answer"
+  assert_contains "$show" "the captured result $sid sequence 1" "later lost its answer provenance"
+  snapshot=$(run_bearings "$home")
+  printf '%s' "$snapshot" | jq -e '
+    ([.decisions_open[] | select(.id == "sample-later-call")] | length) == 0
+    and ([.gates[] | select(.id == "sample-later-call" and (.reason | startswith("until 2099-07-20")))] | length) == 1
+  ' >/dev/null || fail "the deferred call disappeared instead of moving to Charted Next: $snapshot"
+  # Re-delivery must remain a hold, never fall through to the card close mode.
+  run_lavish "$home" answers "$home/state/procevent-inbox/$sid.1.result" \
+    | run_captain "$home" answers --source "the captured result $sid sequence 1" >/dev/null \
+    || fail "later replay failed"
+  show=$(tasks_in "$home" show sample-later-call --full)
+  [ "$show" = "$before" ] || fail "later replay changed the original decision or duplicated its deferral"
+  assert_contains "$show" "hold_until: 2099-07-20" "later replay lost the hold date"
+  assert_contains "$show" "state: queued" "later replay closed the task"
+  snapshot=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_BEARINGS_NOW=2099-07-20T12:00:00Z \
+    "$BEARINGS" --json) || fail "could not read the board when the deferral became due"
+  printf '%s' "$snapshot" | jq -e --arg question "Deployment route: $question" '
+    [.decisions_open[] | select(.id == "sample-later-call")] as $calls
+    | ($calls | length) == 1 and $calls[0].question == $question
+  ' >/dev/null || fail "the due card lost the original question or options: $snapshot"
+  # A dated option overrides a work card's release mode too, including away.
+  : > "$home/state/.afk"
+  printf 'sample-later-call\tlater\tRevisit after the release\trelease\t2099-07-20\n' \
+    | run_captain "$home" answers --source "release deferral" >/dev/null \
+    || fail "a deferral was treated as a release while away"
+  for invalid in 2099-02-29 2000-01-01 2099-7-20 nonsense; do
+    if printf 'sample-later-call\tlater\tLater\t\t%s\n' "$invalid" \
+      | run_captain "$home" answers --source "invalid deferral" >/dev/null; then
+      fail "invalid deferral date was accepted: $invalid"
+    fi
+  done
+  show=$(tasks_in "$home" show sample-later-call --full)
+  assert_contains "$show" "hold_until: 2099-07-20" "a refused deferral changed the hold"
+  run_captain "$home" hold sample-prose-later --title "Unmarked option" \
+    --reason "decide" --repo sample >/dev/null || fail "could not create the unmarked call"
+  printf 'sample-prose-later\tlater\tLater\n' \
+    | run_captain "$home" answers --source "unmarked option" >/dev/null \
+    || fail "an unmarked option changed behavior"
+  show=$(tasks_in "$home" show sample-prose-later --full)
+  assert_contains "$show" "state: done" "the word later was parsed as a deferral"
+  if printf 'sample-prose-later\tlater\tLater\t\t2099-07-20\n' \
+    | run_captain "$home" answers --source "closed call" >/dev/null; then
+    fail "a dated option reopened a closed task"
+  fi
+  pass "a bound board later answer keeps the original captain hold with its date"
+}
+
+test_board_deferral_invalidates_pr_policy() {
+  local home action before show reason url=https://github.com/sample/sample/pull/42
+  for action in close release; do
+    home=$(make_home "board-later-policy-$action")
+    : > "$home/config/hold-pr-settle"
+    run_captain "$home" hold sample-later-policy --title "Deployment route" \
+      --reason "Staged rollout or direct rollout?" --repo sample >/dev/null \
+      || fail "could not create the policy-backed decision"
+    run_captain "$home" pr-policy sample-later-policy "$url" merged "$action" >/dev/null \
+      || fail "could not declare the $action policy"
+    reason=$(tasks_in "$home" show sample-later-policy --full | sed -n 's/^  hold_reason: //p')
+    cat > "$home/board.result" <<'EOF'
+session:
+  status: feedback
+  session_ended: false
+prompts[1]{tag,text,prompt}:
+  "choice","Revisit after the release","Context data: {\"schema\":\"fm-bearings-answer.v1\",\"question\":\"sample-later-policy\",\"selection\":\"later\",\"note\":\"\",\"defer_until\":\"2099-07-20\"}"
+EOF
+    run_lavish "$home" answers "$home/board.result" \
+      | run_captain "$home" answers --source "captured board deferral" >/dev/null \
+      || fail "could not defer the policy-backed decision"
+    before=$(tasks_in "$home" show sample-later-policy --full)
+    assert_contains "$before" "hold_until: 2099-07-20" "the policy-backed call was not deferred"
+    [ "$(printf '%s\n' "$before" | sed -n 's/^  hold_reason: //p')" = "$reason" ] \
+      || fail "deferring the policy-backed call changed its question"
+    jq -n --arg url "$url" '{
+      schema:"fm-contributions.v1",task:"sample-later-policy",records:[{
+        url:$url,kind:"pr",checked_at:"2026-07-14T12:00:00Z",error:null,
+        pending:[],seen:[],verdict:null,
+        observation:{head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",state:"merged",
+          draft:false,mergeable:"mergeable",review_decision:"APPROVED",can_merge:false,
+          checks:[],reviews:[],events:[]}
+      }]}' > "$home/data/sample-later-policy/contributions.json" \
+      || fail "could not record the observed merge"
+    run_captain "$home" settle-pr sample-later-policy "$url" >/dev/null \
+      || fail "could not process the merge after deferral"
+    show=$(tasks_in "$home" show sample-later-policy --full)
+    [ "$show" = "$before" ] || fail "the stale $action policy overrode the board deferral"
+    assert_absent "$home/data/sample-later-policy/hold-pr-policy.json" \
+      "the board deferral retained the stale $action policy"
+    run_captain "$home" pr-policy sample-later-policy "$url" merged "$action" >/dev/null \
+      || fail "could not declare a new $action policy"
+    run_captain "$home" settle-pr sample-later-policy "$url" >/dev/null \
+      || fail "the same merge evidence could not settle a new $action policy"
+    show=$(tasks_in "$home" show sample-later-policy --full)
+    if [ "$action" = close ]; then
+      assert_contains "$show" "state: done" "the new close policy did not consume the merge evidence"
+    else
+      assert_contains "$show" "held: no" "the new release policy did not consume the merge evidence"
+      assert_not_contains "$show" "state: done" "the new release policy closed unfinished work"
+    fi
+  done
+  pass "board deferrals invalidate prior PR close and release policies without changing the question"
+}
+
+# <home> <id> [<hold-until>]: a captain call with a merged-close PR policy and
+# the observed merge that the policy would settle.
+make_policy_backed_call() {
+  local home=$1 id=$2 url=https://github.com/sample/sample/pull/42
+  local -a until_args=()
+  [ -z "${3:-}" ] || until_args=(--until "$3")
+  : > "$home/config/hold-pr-settle"
+  run_captain "$home" hold "$id" --title "Deployment route" \
+    --reason "Staged rollout or direct rollout?" --repo sample ${until_args[@]+"${until_args[@]}"} >/dev/null \
+    || fail "could not create the policy-backed decision $id"
+  run_captain "$home" pr-policy "$id" "$url" merged close >/dev/null \
+    || fail "could not declare the close policy on $id"
+  jq -n --arg url "$url" --arg task "$id" '{
+    schema:"fm-contributions.v1",task:$task,records:[{
+      url:$url,kind:"pr",checked_at:"2026-07-14T12:00:00Z",error:null,
+      pending:[],seen:[],verdict:null,
+      observation:{head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",state:"merged",
+        draft:false,mergeable:"mergeable",review_decision:"APPROVED",can_merge:false,
+        checks:[],reviews:[],events:[]}
+    }]}' > "$home/data/$id/contributions.json" \
+    || fail "could not record the observed merge on $id"
+}
+
+# <case> [<hold-until>]: the re-hold succeeds, then the deferral record cannot
+# be written. This is the durable state of a stop between those two steps. With
+# a hold-until equal to the deferral date, the re-hold changes no hold field.
+check_deferral_stopped_before_record_rejects_policy() {
+  local home before show rc=0 id=sample-later-stop
+  home=$(make_home "board-later-stop-$1")
+  make_policy_backed_call "$home" "$id" "${2:-}"
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-} ${3:-}" != "update sample-later-stop --body-file" ] || exit 1
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  if printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" \
+    | run_captain "$home" answers --source "captured board deferral" >/dev/null 2>&1; then
+    fail "a deferral reported success after its record write failed ($1)"
+  fi
+  rm -f -- "$home/fakebin/tasks-axi"
+  before=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$before" "hold_until: 2099-07-20" "the re-hold did not apply the deferral date ($1)"
+  assert_not_contains "$before" "Captain hold deferred until:" \
+    "the failed record write still recorded the deferral ($1)"
+  run_captain "$home" settle-pr "$id" https://github.com/sample/sample/pull/42 >/dev/null 2>&1 || rc=$?
+  show=$(tasks_in "$home" show "$id" --full)
+  [ "$show" = "$before" ] || fail "a policy from before the deferral settled the deferred call ($1, rc=$rc)"
+  printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" \
+    | run_captain "$home" answers --source "captured board deferral" >/dev/null \
+    || fail "a retry could not complete the stopped deferral ($1)"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "Captain hold deferred until: 2099-07-20" \
+    "a retry did not record the stopped deferral ($1)"
+  assert_contains "$show" "hold_until: 2099-07-20" "a retry lost the deferral date ($1)"
+}
+
+test_deferral_stopped_before_record_rejects_policy() {
+  check_deferral_stopped_before_record_rejects_policy new-date
+  pass "a deferral stopped before its record leaves no PR policy that can settle the call"
+}
+
+test_same_date_deferral_stopped_before_record_rejects_policy() {
+  check_deferral_stopped_before_record_rejects_policy same-date 2099-07-20
+  pass "a same-date deferral stopped before its record leaves no PR policy that can settle the call"
+}
+
+test_failed_deferral_rehold_keeps_policy_usable() {
+  local home before show id=sample-later-rehold
+  home=$(make_home board-later-rehold-fails)
+  make_policy_backed_call "$home" "$id"
+  before=$(tasks_in "$home" show "$id" --full)
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-}" != "hold sample-later-rehold" ] || exit 1
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  if printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" \
+    | run_captain "$home" answers --source "captured board deferral" >/dev/null 2>&1; then
+    fail "a deferral reported success after its re-hold failed"
+  fi
+  rm -f -- "$home/fakebin/tasks-axi"
+  show=$(tasks_in "$home" show "$id" --full)
+  [ "$show" = "$before" ] || fail "a failed re-hold changed the task"
+  run_captain "$home" settle-pr "$id" https://github.com/sample/sample/pull/42 >/dev/null \
+    || fail "the policy kept after a failed re-hold could not settle"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "state: done" "a failed re-hold left the PR policy unusable"
+  pass "a failed deferral re-hold keeps the existing PR policy usable"
+}
+
+test_failed_policy_move_refuses_deferral() {
+  local home before show id=sample-later-move policy
+  home=$(make_home board-later-move-fails)
+  make_policy_backed_call "$home" "$id"
+  policy="$home/data/$id/hold-pr-policy.json"
+  cp "$policy" "$home/policy-before.json" || fail "could not copy the policy"
+  before=$(tasks_in "$home" show "$id" --full)
+  cat > "$home/fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in */hold-pr-policy.json) exit 1 ;; esac
+done
+exec /bin/mv "$@"
+SH
+  chmod +x "$home/fakebin/mv"
+  if printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" \
+    | run_captain "$home" answers --source "captured board deferral" >/dev/null 2>&1; then
+    fail "a deferral reported success after its policy could not be moved aside"
+  fi
+  rm -f -- "$home/fakebin/mv"
+  show=$(tasks_in "$home" show "$id" --full)
+  [ "$show" = "$before" ] || fail "a failed policy move still changed the task"
+  cmp -s "$policy" "$home/policy-before.json" || fail "a failed policy move changed the policy"
+  run_captain "$home" settle-pr "$id" https://github.com/sample/sample/pull/42 >/dev/null \
+    || fail "the policy kept after a failed move could not settle"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "state: done" "a failed policy move left the PR policy unusable"
+  pass "a deferral whose PR policy cannot be moved aside changes nothing"
+}
+
+# An exact repeat of a deferral that was already applied keeps a later PR
+# policy and a later hold date.
+test_deferral_replay_keeps_newer_policy_and_date() {
+  local home show policy id=sample-later-replay url=https://github.com/sample/sample/pull/42
+  home=$(make_home board-later-replay)
+  run_captain "$home" hold "$id" --title "Deployment route" \
+    --reason "Staged rollout or direct rollout?" --repo sample >/dev/null \
+    || fail "could not create the replayed decision"
+  : > "$home/config/hold-pr-settle"
+  printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" > "$home/deferral.tsv"
+  run_captain "$home" answers --source "the captured result board sequence 1" \
+    < "$home/deferral.tsv" >/dev/null || fail "could not apply the first deferral"
+  run_captain "$home" pr-policy "$id" "$url" merged close >/dev/null \
+    || fail "could not declare the policy after the deferral"
+  policy="$home/data/$id/hold-pr-policy.json"
+  cp "$policy" "$home/policy-before.json" || fail "could not copy the policy"
+  run_captain "$home" answers --source "the captured result board sequence 1" \
+    < "$home/deferral.tsv" >/dev/null || fail "the deferral replay failed"
+  [ -e "$policy" ] || fail "a deferral replay removed the newer PR policy"
+  cmp -s "$policy" "$home/policy-before.json" || fail "a deferral replay changed the newer PR policy"
+  run_captain "$home" hold "$id" --reason "Staged rollout or direct rollout?" \
+    --until 2099-08-01 >/dev/null || fail "could not re-date the deferred call"
+  run_captain "$home" answers --source "the captured result board sequence 1" \
+    < "$home/deferral.tsv" >/dev/null || fail "the second deferral replay failed"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "hold_until: 2099-08-01" "a deferral replay reverted the newer hold date"
+  pass "an exact deferral replay keeps a newer PR policy and a newer hold date"
+}
+
+# In a secondmate home the parent uses the latest line of a key for reminders,
+# so a deferral replay must publish the task's current date, not its own.
+test_deferral_replay_publishes_current_date_to_parent() {
+  local parent mate fakebin channel id=sample-replay-parent
+  parent=$(make_home replay-parent-channel)
+  mate="$TMP_ROOT/replay-channel-mate-home"
+  mkdir -p "$mate/data" "$mate/state" "$mate/config" "$mate/projects"
+  fm_test_tasks_toml "$mate/.tasks.toml"
+  printf '# Synthetic secondmate home\n' > "$mate/AGENTS.md"
+  printf 'replay-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$mate/data/backlog.md"
+  fakebin=$(fm_fakebin "$mate")
+  fm_fake_exit0 "$fakebin" tmux treehouse no-mistakes gh gh-axi
+  channel="$parent/state/replay-mate.status"
+  run_captain "$mate" hold "$id" --title "Deployment route" \
+    --reason "Staged rollout or direct rollout?" --repo sample >/dev/null \
+    || fail "could not create the replayed mate decision"
+  printf '%s\tlater\tLater\t\t2099-07-20\n' "$id" > "$mate/deferral.tsv"
+  run_captain "$mate" answers --source "the captured result board sequence 1" \
+    < "$mate/deferral.tsv" >/dev/null || fail "could not apply the first mate deferral"
+  assert_equals "needs-decision [key=captain-hold-$id-1] [until=2099-07-20]" \
+    "$(grep -F "captain-hold-$id-1" "$channel" | tail -n 1 | sed -E 's/ \[at=[0-9]+\]//; s/: captain hold .*//')" \
+    "the first deferral did not publish its date to the parent"
+  run_captain "$mate" hold "$id" --reason "Staged rollout or direct rollout?" \
+    --until 2099-08-01 >/dev/null || fail "could not re-date the deferred mate call"
+  run_captain "$mate" answers --source "the captured result board sequence 1" \
+    < "$mate/deferral.tsv" >/dev/null || fail "the mate deferral replay failed"
+  assert_equals "needs-decision [key=captain-hold-$id-1] [until=2099-08-01]" \
+    "$(grep -F "captain-hold-$id-1" "$channel" | tail -n 1 | sed -E 's/ \[at=[0-9]+\]//; s/: captain hold .*//')" \
+    "a deferral replay published an older date to the parent: $(cat "$channel")"
+  pass "a deferral replay publishes the task's current date to the parent"
+}
+
+# A policy saved before deferrals existed hashes only the shown reason, the title,
+# the hold-set timestamp and the resolution count. It must still settle.
+test_policy_saved_in_old_shape_settles_unchanged_hold() {
+  local home label show reason fingerprint url=https://github.com/sample/sample/pull/42
+  local -a until_args
+  for label in undated dated; do
+    home=$(make_home "old-shape-policy-$label")
+    : > "$home/config/hold-pr-settle"
+    until_args=()
+    [ "$label" = undated ] || until_args=(--until 2099-07-20)
+    FM_CAPTAIN_HOLD_NOW=2026-07-14T12:00:00Z run_captain "$home" hold sample-old-policy \
+      --title "Deployment route" --reason "Staged rollout or direct rollout?" --repo sample \
+      ${until_args[@]+"${until_args[@]}"} >/dev/null \
+      || fail "could not create the $label old-shape decision"
+    run_captain "$home" pr-policy sample-old-policy "$url" merged close >/dev/null \
+      || fail "could not declare the $label policy"
+    show=$(tasks_in "$home" show sample-old-policy --full)
+    reason=$(printf '%s\n' "$show" | sed -n 's/^  hold_reason: //p')
+    if command -v shasum >/dev/null 2>&1; then
+      fingerprint=$(printf '%s\n %s\n%s\n%s' "$reason" "Deployment route" 2026-07-14T12:00:00Z 0 \
+        | shasum -a 256 | awk '{print $1}')
+    else
+      fingerprint=$(printf '%s\n %s\n%s\n%s' "$reason" "Deployment route" 2026-07-14T12:00:00Z 0 \
+        | sha256sum | awk '{print $1}')
+    fi
+    jq --arg fingerprint "$fingerprint" '.fingerprint = $fingerprint' \
+      "$home/data/sample-old-policy/hold-pr-policy.json" > "$home/old-policy.json" \
+      || fail "could not save the $label policy in the old shape"
+    mv "$home/old-policy.json" "$home/data/sample-old-policy/hold-pr-policy.json" \
+      || fail "could not replace the $label policy"
+    jq -n --arg url "$url" '{
+      schema:"fm-contributions.v1",task:"sample-old-policy",records:[{
+        url:$url,kind:"pr",checked_at:"2026-07-14T12:00:00Z",error:null,
+        pending:[],seen:[],verdict:null,
+        observation:{head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",state:"merged",
+          draft:false,mergeable:"mergeable",review_decision:"APPROVED",can_merge:false,
+          checks:[],reviews:[],events:[]}
+      }]}' > "$home/data/sample-old-policy/contributions.json" \
+      || fail "could not record the observed merge"
+    run_captain "$home" settle-pr sample-old-policy "$url" >/dev/null 2>&1 \
+      || fail "settlement rejected the unchanged $label policy saved in the old shape"
+    show=$(tasks_in "$home" show sample-old-policy --full)
+    assert_contains "$show" "state: done" "the $label old-shape policy did not close the call"
+  done
+  pass "a PR policy saved in the old shape still settles an unchanged hold"
+}
+
+test_board_deferral_rechecks_hold_after_concurrent_release() {
+  local home release_pid defer_pid before show real_sleep rc=0
+  real_sleep=$(command -v sleep) || fail "sleep is required for the concurrent decision test"
+  home=$(make_home board-later-race)
+  run_captain "$home" hold sample-later-race --title "Deployment route" \
+    --reason "Staged rollout or direct rollout?" --repo sample >/dev/null \
+    || fail "could not create the concurrent decision"
+  cat > "$home/board.result" <<'EOF'
+session:
+  status: feedback
+  session_ended: false
+prompts[1]{tag,text,prompt}:
+  "choice","Revisit after the release","Context data: {\"schema\":\"fm-bearings-answer.v1\",\"question\":\"sample-later-race\",\"selection\":\"later\",\"note\":\"\",\"defer_until\":\"2099-07-20\"}"
+EOF
+  run_lavish "$home" answers "$home/board.result" > "$home/answers.tsv" \
+    || fail "could not parse the captured board deferral"
+  [ -s "$home/answers.tsv" ] || fail "the board did not emit a deferral"
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = unhold ] && [ "${2:-}" = sample-later-race ]; then
+  : > "$FM_HOME/release-ready"
+  for ((i=0; i<3000; i++)); do
+    [ ! -e "$FM_HOME/release-go" ] || break
+    "$FM_TEST_REAL_SLEEP" 0.01
+  done
+  [ -e "$FM_HOME/release-go" ] || exit 91
+fi
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  cat > "$home/fakebin/sleep" <<'SH'
+#!/usr/bin/env bash
+if [ "${FM_TEST_DEFER_WAIT:-}" = 1 ] && [ "${1:-}" = 0.1 ]; then
+  : > "$FM_HOME/defer-waiting"
+  for ((i=0; i<3000; i++)); do
+    [ ! -e "$FM_HOME/defer-go" ] || break
+    "$FM_TEST_REAL_SLEEP" 0.01
+  done
+  [ -e "$FM_HOME/defer-go" ] || exit 92
+fi
+exec "$FM_TEST_REAL_SLEEP" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi" "$home/fakebin/sleep"
+  printf 'Use the staged rollout.\n' > "$home/release.txt"
+  FM_TEST_REAL_SLEEP="$real_sleep" run_captain "$home" answer sample-later-race \
+    --release --decision-file "$home/release.txt" \
+    > "$home/release.out" 2> "$home/release.err" &
+  release_pid=$!
+  wait_for_test_file "$home/release-ready" "$release_pid" \
+    || fail "the chat release did not reach the locked backend transition"
+  FM_TEST_REAL_SLEEP="$real_sleep" FM_TEST_DEFER_WAIT=1 \
+    run_captain "$home" answers --source "captured board deferral" \
+    < "$home/answers.tsv" > "$home/defer.out" 2> "$home/defer.err" &
+  defer_pid=$!
+  wait_for_test_file "$home/defer-waiting" "$defer_pid" \
+    || fail "the captured deferral did not wait behind the chat release"
+  : > "$home/release-go"
+  wait "$release_pid" || fail "the chat release failed: $(cat "$home/release.err")"
+  before=$(tasks_in "$home" show sample-later-race --full)
+  assert_contains "$before" "held: no" "the chat answer did not release the task"
+  : > "$home/defer-go"
+  wait "$defer_pid" || rc=$?
+  show=$(tasks_in "$home" show sample-later-race --full)
+  [ "$show" = "$before" ] || fail "the stale board deferral changed the released task"
+  [ "$rc" -ne 0 ] || fail "the stale board deferral succeeded after the chat release"
+  assert_grep "not held for the captain" "$home/defer.out" "the stale deferral did not explain its refusal"
+  pass "a waiting board deferral cannot re-hold work released by a concurrent chat answer"
+}
+
 # The intake is channel-agnostic, so chat must reach it the same way a captured
 # review does - for a task-id key, and for a legacy composed identity.
 test_chat_channel_feeds_the_same_keyed_answer_intake() {
@@ -2821,6 +3271,16 @@ test_reconcile_outcomes_retry_partial_failures_once
 test_unbound_source_closes_no_hold
 test_legacy_identities_keep_working
 test_board_answer_reaches_the_keyed_answer_intake
+test_board_later_answer_keeps_the_original_hold
+test_board_deferral_invalidates_pr_policy
+test_deferral_stopped_before_record_rejects_policy
+test_same_date_deferral_stopped_before_record_rejects_policy
+test_failed_deferral_rehold_keeps_policy_usable
+test_failed_policy_move_refuses_deferral
+test_deferral_replay_keeps_newer_policy_and_date
+test_deferral_replay_publishes_current_date_to_parent
+test_policy_saved_in_old_shape_settles_unchanged_hold
+test_board_deferral_rechecks_hold_after_concurrent_release
 test_chat_channel_feeds_the_same_keyed_answer_intake
 test_origin_slug_validation_precedes_path_construction
 test_status_resolution_over_an_open_hold_is_signalled
