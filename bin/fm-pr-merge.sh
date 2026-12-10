@@ -28,9 +28,9 @@
 # default_merge_style, read live, and a merge is refused when it cannot be read.
 # A GitHub merge is refused unless every pre-merge condition holds, each read
 # live at merge time rather than taken from recorded metadata: the pull request
-# is open, not a draft, mergeable, and free of conflicts. Every separately
-# reported check at the exact current head must be green under
-# github_checks_not_green in bin/fm-pr-lib.sh or explicitly waived. Every
+# is open, not a draft, mergeable, and free of conflicts. Every check entry
+# that remains non-green after github_checks_not_green in bin/fm-pr-lib.sh
+# applies its producer-scoped rerun rule must be explicitly waived. Every
 # unwaived check required by the base branch must have reported at that head.
 # When mergeable is the only failing condition and reads UNKNOWN,
 # meaning GitHub has not finished recomputing it, the caller re-reads and

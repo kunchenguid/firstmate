@@ -451,8 +451,9 @@ A `https://<host>/<owner>/<repo>/pull/<n>` URL ([accepted GitHub hosts](configur
 [`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh)'s header owns reviewed-head pinning and explicit consent for updating a behind GitHub source branch.
 A required check that never reported is absent from the checks list rather than red; [`bin/fm-pr-merge.sh`](../bin/fm-pr-merge.sh)'s header owns required-context sources, producer identity, partial-read refusals, and attended check waivers.
 GitHub can leave a cancelled run beside its passing rerun when the base branch advances.
-The GitHub merge and park gates share [`github_checks_not_green`](../bin/fm-pr-lib.sh), which recognizes reruns only within the same identifiable producer.
-Non-green entries block parking and block merging unless explicitly waived in an attended merge.
+The GitHub merge and park gates share [`github_checks_not_green`](../bin/fm-pr-lib.sh), which recognizes a later green rerun only when its name and identifiable producer match the older run.
+Producer identity is the app plus the workflow when GitHub reports one; a run whose producer cannot be identified remains independent and supersedes nothing.
+After that narrow supersession, non-green entries block parking and block merging unless explicitly waived in an attended merge.
 [`tests/fm-pr-merge.test.sh`](../tests/fm-pr-merge.test.sh) and [`tests/fm-park.test.sh`](../tests/fm-park.test.sh) cover reruns and same-named checks from unrelated producers.
 `--auto`, `--admin`, and branch-deletion flags are refused unless `--attended-override` is passed for an explicit captain instruction; that override never skips the live green check, the away-record read, or a captain hold.
 Because away merge authority is read from that record and then acted on by the forge, the authority read and synchronous forge command share the record's cross-subsystem lock, closing the common live-owner TOCTOU.
