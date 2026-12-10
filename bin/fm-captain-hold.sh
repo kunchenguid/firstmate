@@ -234,8 +234,9 @@
 # answer this particular hold. It adds the structured PR link and atomically
 # records data/<task>/hold-pr-policy.json: schema fm-hold-pr.v1, task, url, on,
 # action, fingerprint (SHA-256 of the shown reason, title without its structured
-# links, hold-set timestamp, resolution count, hold-until date and deferral
-# record count), occurrence.
+# links, hold-set timestamp and resolution count; once the body records a
+# keyed deferral, also the hold-until date and the deferral record count),
+# occurrence.
 # `close` asserts the task contains only the decision; `release` preserves
 # unfinished work. `terminal` accepts either merge or unmerged closure.
 # No policy is inferred from links or prose. Re-holding, including a keyed
@@ -1967,17 +1968,18 @@ pr_hold_fingerprint() { # <show-output>
   for word in ${words[@]+"${words[@]}"}; do
     case "$links" in *",$word,"*) ;; *) title="$title $word" ;; esac
   done
-  # A deferral keeps every other field, so its date and its body record must
-  # invalidate an older policy even if the policy file is not removed.
-  until=$(show_field "$1" hold_until)
+  # A deferral keeps every other field, so its body record and date must
+  # invalidate an older policy even if the policy file is not removed. Add them
+  # only after a deferral, so a policy saved before this rule stays valid.
   deferrals=$(decode_shown_value "$(show_field "$1" body)" \
     | grep -c '^Captain hold deferred until: ' || true)
   [ "$deferrals" != 0 ] || deferrals=''
+  [ -z "$deferrals" ] || until=$(show_field "$1" hold_until)
   sha256_text "$(show_field "$1" hold_reason)
 $title
 $(body_hold_set_timestamp "$(show_field_value "$1" body)")
-$(resolution_record_count "$(show_field "$1" body)")${until:+
-until $until}${deferrals:+
+$(resolution_record_count "$(show_field "$1" body)")${deferrals:+
+until $until
 deferrals $deferrals}"
 }
 

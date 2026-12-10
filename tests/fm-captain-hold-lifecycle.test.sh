@@ -2504,7 +2504,7 @@ check_board_deferral_rejects_policy_left_by_failed_removal() {
   home=$(make_home "board-later-policy-left-$1")
   : > "$home/config/hold-pr-settle"
   run_captain "$home" hold sample-later-left --title "Deployment route" \
-    --reason "Staged rollout or direct rollout?" --repo sample "${until_args[@]}" >/dev/null \
+    --reason "Staged rollout or direct rollout?" --repo sample ${until_args[@]+"${until_args[@]}"} >/dev/null \
     || fail "could not create the policy-backed decision ($1)"
   run_captain "$home" pr-policy sample-later-left "$url" merged close >/dev/null \
     || fail "could not declare the close policy"
@@ -2552,6 +2552,48 @@ test_board_deferral_rejects_policy_left_by_failed_removal() {
 test_same_date_deferral_rejects_policy_left_by_failed_removal() {
   check_board_deferral_rejects_policy_left_by_failed_removal same-date 2099-07-20
   pass "settlement rejects a PR policy that a same-date deferral could not remove"
+}
+
+# A policy saved before deferrals existed hashes only the shown reason, the title,
+# the hold-set timestamp and the resolution count. It must still settle.
+test_policy_saved_in_old_shape_settles_unchanged_hold() {
+  local home label show reason fingerprint url=https://github.com/sample/sample/pull/42
+  local -a until_args
+  for label in undated dated; do
+    home=$(make_home "old-shape-policy-$label")
+    : > "$home/config/hold-pr-settle"
+    until_args=()
+    [ "$label" = undated ] || until_args=(--until 2099-07-20)
+    FM_CAPTAIN_HOLD_NOW=2026-07-14T12:00:00Z run_captain "$home" hold sample-old-policy \
+      --title "Deployment route" --reason "Staged rollout or direct rollout?" --repo sample \
+      ${until_args[@]+"${until_args[@]}"} >/dev/null \
+      || fail "could not create the $label old-shape decision"
+    run_captain "$home" pr-policy sample-old-policy "$url" merged close >/dev/null \
+      || fail "could not declare the $label policy"
+    show=$(tasks_in "$home" show sample-old-policy --full)
+    reason=$(printf '%s\n' "$show" | sed -n 's/^  hold_reason: //p')
+    fingerprint=$(printf '%s\n %s\n%s\n%s' "$reason" "Deployment route" 2026-07-14T12:00:00Z 0 \
+      | sha256sum | awk '{print $1}')
+    jq --arg fingerprint "$fingerprint" '.fingerprint = $fingerprint' \
+      "$home/data/sample-old-policy/hold-pr-policy.json" > "$home/old-policy.json" \
+      || fail "could not save the $label policy in the old shape"
+    mv "$home/old-policy.json" "$home/data/sample-old-policy/hold-pr-policy.json" \
+      || fail "could not replace the $label policy"
+    jq -n --arg url "$url" '{
+      schema:"fm-contributions.v1",task:"sample-old-policy",records:[{
+        url:$url,kind:"pr",checked_at:"2026-07-14T12:00:00Z",error:null,
+        pending:[],seen:[],verdict:null,
+        observation:{head:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",state:"merged",
+          draft:false,mergeable:"mergeable",review_decision:"APPROVED",can_merge:false,
+          checks:[],reviews:[],events:[]}
+      }]}' > "$home/data/sample-old-policy/contributions.json" \
+      || fail "could not record the observed merge"
+    run_captain "$home" settle-pr sample-old-policy "$url" >/dev/null 2>&1 \
+      || fail "settlement rejected the unchanged $label policy saved in the old shape"
+    show=$(tasks_in "$home" show sample-old-policy --full)
+    assert_contains "$show" "state: done" "the $label old-shape policy did not close the call"
+  done
+  pass "a PR policy saved in the old shape still settles an unchanged hold"
 }
 
 test_board_deferral_rechecks_hold_after_concurrent_release() {
@@ -3101,6 +3143,7 @@ test_board_later_answer_keeps_the_original_hold
 test_board_deferral_invalidates_pr_policy
 test_board_deferral_rejects_policy_left_by_failed_removal
 test_same_date_deferral_rejects_policy_left_by_failed_removal
+test_policy_saved_in_old_shape_settles_unchanged_hold
 test_board_deferral_rechecks_hold_after_concurrent_release
 test_chat_channel_feeds_the_same_keyed_answer_intake
 test_origin_slug_validation_precedes_path_construction
