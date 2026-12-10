@@ -37,6 +37,8 @@ for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python
   'python3 -I -c import os, sys; print(1)' \
   'python3 -c print("from hermes_bootstrap import launch")' \
   'python3 -c import os -- note from hermes_bootstrap import launch' \
+  'python3 -c import os, re, sys -- hermes_bootstrap' \
+  'python3 -c import os, re, sys; _token = "hermes_bootstrap"' \
   'python3 -I -c import os, re; from hermes_bootstrap import launch' ; do
   ! fm_hermes_process_matches "$args" || fail "false identity: $args"
 done
@@ -55,6 +57,18 @@ native_name=$(ps -o comm= -p "$process_pid")
 # no argv source to be blind to, so only the flattened ps argv can be checked.
 if [ -r "/proc/$process_pid/cmdline" ]; then
   [ "$(fm_agent_process_classify unrelated unrelated '' "$process_pid")" = agent ] || fail 'NUL argv identity lost when names/ps args are blind'
+  # Exact argv must not be widened by the flattened ps line: a Hermes import
+  # clause carried only by a later argument is not the bootstrap program.
+  python3 -c 'import os, re, sys; import time; time.sleep(30)' 'from hermes_bootstrap import launch' &
+  smuggled_pid=$!
+  for _ in $(seq 1 100); do [ -r "/proc/$smuggled_pid/cmdline" ] && break; sleep 0.02; done
+  [ -r "/proc/$smuggled_pid/cmdline" ] || fail 'exact-argv fixture never exposed its argv'
+  if fm_hermes_process_matches "$(ps -o args= -p "$smuggled_pid")" "$smuggled_pid"; then
+    kill "$smuggled_pid" 2>/dev/null
+    fail 'a later argument supplied Hermes identity despite exact procfs boundaries'
+  fi
+  kill "$smuggled_pid" 2>/dev/null
+  wait "$smuggled_pid" 2>/dev/null || true
 fi
 [ "$(fm_agent_process_classify "$native_name" '' "$native_args")" = agent ] || fail 'ps argv identity lost when NUL argv is absent'
 [ "$(fm_agent_process_classify "$native_name" '' '')" = other ] || fail 'bare interpreter falsely identified without either argv source'

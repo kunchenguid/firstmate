@@ -1770,7 +1770,8 @@ test_e2e_hermes_bootstrap_session_claims_the_home() {
   out="$home/result.txt"
   # A real process tree whose ancestor carries the 0.23 launcher's argv shape:
   # `python -I -c <program>` where the program opens with `import os, re, sys`
-  # and names hermes_bootstrap, exactly as `ps` flattens the real launcher.
+  # and carries `from hermes_bootstrap import launch`, exactly as `ps`
+  # flattens the real launcher.
   # Without the structural rule this session cannot locate itself and the fleet
   # lock is refused as read-only.
   #
@@ -1780,7 +1781,7 @@ test_e2e_hermes_bootstrap_session_claims_the_home() {
   # ancestor is init, so the pid the lock records must be the worker itself.
   (cd "$ROOT" && python3 -I -c "import os, re, sys
 import subprocess
-_hermes_token = 'hermes_bootstrap'
+_hermes_token = 'from hermes_bootstrap import launch'
 if os.fork() > 0:
     os._exit(0)
 os.setsid()

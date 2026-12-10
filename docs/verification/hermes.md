@@ -162,7 +162,7 @@ Hermes 0.23.6 launches its TUI as an interpreter running one long inline bootstr
     /Users/<user>/.hermes/tools/python-3.14.9/bin/python3 -I -c import os, re, sys ... from hermes_bootstrap import ...
 
 The pre-0.23 structural identity rule rejected every `-c` payload, so it matched no live Hermes 0.23.6 process: `bin/fm-harness.sh ancestry <pid>` printed nothing, a tmux or Herdr pane carried no Hermes identity, and `bin/fm-lock.sh` refused a Hermes session with `cannot locate harness process in ancestry`, which leaves the session read-only.
-The rule now accepts a `-c` payload only when it begins with an import and carries a Hermes import token, and the `ps` fallback additionally requires one of the launcher's own `-c import` openings.
+The rule now accepts a `-c` payload only when the argument after `-c` opens with one of the launcher's own bootstrap programs and carries a `from hermes_bootstrap` import clause; exact procfs argv is never widened by the flattened `ps` line, and the `ps` fallback additionally requires one of the launcher's own `-c import` openings.
 Hermes's venv-sync relaunch wrapper replaces the steady-state `import os, re, sys` opening with its own `import sys, runpy;` preamble, so both launcher-generated openings are accepted:
 
     $ fm_hermes_process_matches "$(ps -o args= -p <pid>)" <pid>      # live 0.23.6 process
