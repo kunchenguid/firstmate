@@ -11,7 +11,7 @@ The skill tree rooted at [`.agents/skills/harness-adapters/SKILL.md`](../../.age
 | Verified | 2026-09-10 |
 | Binary | `/home/andpod/.local/bin/agy`, an ELF 64-bit Go-compiled single executable |
 | Platform | Linux x64 (Arch, kernel 7.2.3) |
-| macOS process name | `agy 1.5.20` on macOS arm64 (2026-12-02): `/opt/homebrew/bin/agy` launches a process that `ps -axo pid,comm` reports as `antigravity`; nothing else in this record was re-verified on macOS |
+| macOS process name | `agy 1.5.20` on macOS arm64 (2026-12-02): `/opt/homebrew/bin/agy` launches a process that `ps -axo pid,comm` reports as `antigravity`. |
 | Backend | Herdr, in an isolated non-`default` lab session (`fm-lab-firstmate-agy-ad-*` via `bin/fm-herdr-lab.sh`); the live `default` session was unchanged throughout |
 
 Every command below ran inside the disposable firstmate task worktree or the named Herdr lab session.
@@ -75,6 +75,8 @@ This limitation predates the argv[0] rule: in the `/usr/bin/agy` run the walk an
 Handling a namespace-local anchor differently is not implemented.
 
 ## Launch: positional prompt-interactive with auto-submit
+
+The agy 1.2.0 probe used this command to verify auto-submit.
 
 ```
 $ agy --prompt-interactive "Reply with exactly AGY_LIVE_PROBE_OK and nothing else" --model gemini-3.8-flash-low --effort low --dangerously-skip-permissions
@@ -268,3 +270,4 @@ If agy requires its signed-in user home, set `FM_AGY_LIVE_USE_LOGIN_HOME=1` for 
 The primary guard supplies workspace trust through session-only settings and runs the Firstmate hooks in temporary project homes.
 When a print-mode check fails, the primary guard reports agy's exit status and a redacted tail of any captured output.
 The signals guard reports a redacted pane tail when available before closing the lab pane.
+The portable suite checks that staged settings exclude the operator's workspace trust and that the failure tail keeps the diagnostic while redacting synthetic credentials.

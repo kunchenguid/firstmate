@@ -6,7 +6,8 @@
 # temporary Firstmate home so SessionStart, PreToolUse, and Stop hooks run
 # end-to-end against the installed agy binary, then pre-seeds workspace trust
 # for a --secondmate agy home and launches agy into it.
-# FM_AGY_LIVE_MODEL selects a model; without it agy uses its own default.
+# FM_AGY_LIVE_MODEL passes --model without --effort.
+# With no model override, the guard passes --effort low to agy's default model.
 # FM_AGY_LIVE_USE_LOGIN_HOME=1 uses the signed-in user home, with synthetic
 # workspace trust supplied through agy's session-only --settings option.
 set -u
