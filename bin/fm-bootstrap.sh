@@ -1180,7 +1180,7 @@ crew_dispatch_validate() {
   cred="$CONFIG/dispatch-credential-sources.json"
   if [ -n "$typed_key" ]; then
     typed_active=true
-  elif [ -f "$cred" ] && fm_credsrc_check "$cred" typesafe openrouter >/dev/null &&
+  elif [ -f "$cred" ] && fm_credsrc_check "$cred" typesafe openrouter openai >/dev/null &&
     fm_credsrc_declares "$cred" typesafe; then
     typed_active=true
   fi
