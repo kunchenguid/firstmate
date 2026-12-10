@@ -1019,7 +1019,9 @@ The [captain-hold policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#poli
 
 ## Pool slot reclaim (config/reclaim-pool-slots)
 
-Returning a Treehouse pool slot resets its tracked git state but leaves every git-ignored build artifact behind (`node_modules`, `.next`, `dist`, Electron builds, and the like), so a pool only ever grows across finished tasks.
+Firstmate handles [cleanup of the reserved worker scratch directory](../bin/fm-teardown.sh) before handing the slot back to Treehouse.
+Treehouse resets the slot's tracked Git state and leaves ignored build artifacts, such as `node_modules`, `.next`, `dist`, and Electron builds, in place for reuse.
+Those artifacts can accumulate across tasks.
 The optional local, gitignored `config/reclaim-pool-slots` presence flag opts this home into reclaiming that disk: after a ship or scout task's own worktree slot is successfully returned, `bin/fm-teardown.sh` then runs `treehouse destroy <slot> --yes` on that same slot.
 Destroy is safe by default - it removes only a merged, clean, idle, unleased worktree and otherwise skips it - so teardown adds no extra landed-work check of its own, and a skip or failure only warns rather than failing an otherwise-successful teardown.
 Create an empty file to enable the flag.
@@ -1458,6 +1460,7 @@ The tracked [`.no-mistakes.yaml`](../.no-mistakes.yaml) sets `test.evidence.stor
 Storing evidence in the repo publishes each run's test artifacts to the orphan `no-mistakes/evidence` branch and links them from the PR body, instead of keeping them on local disk under the no-mistakes home.
 
 That branch shares no history with code branches, so evidence never enters a pushed feature branch or the default branch; the worktree's `.no-mistakes/` stays local and CI rejects tracked entries under that path.
+The repository's [`.gitignore`](../.gitignore) also excludes `.fm-scratch/` at the worktree root, including in gate worktrees, for disposable files covered by the [gate's scratch instructions](../.no-mistakes.yaml).
 The [`firstmate-coding-guidelines` skill](../.agents/skills/firstmate-coding-guidelines/SKILL.md#no-mistakes-test-configuration) owns why `commands.test` stays absent and targeted validation belongs to the evidence path.
 
 `commands.test` executes code, so no-mistakes honors it only from the default-branch copy of `.no-mistakes.yaml`; a pushed branch cannot change what the gate runs.
