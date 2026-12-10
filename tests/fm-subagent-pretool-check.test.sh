@@ -485,6 +485,47 @@ not-an-address
   pass "a missing, empty, comment-only, malformed, or symlinked peer file allows nothing"
 }
 
+test_peer_file_with_nul_byte_allows_nothing() {
+  local content
+  # Bash's read drops NUL bytes, so without the NUL refusal the first file
+  # would list bridge:session_01PEERabc although its bytes never spell it.
+  for content in 'bridge:sess\0ion_01PEERabc\n' "$PEER_ADDR"'\0 junk\n' "$PEER_ADDR"'\n\0' "$PEER_ADDR"'\nbridge:other\0\n'; do
+    mkdir -p "$PRIMARY/config"
+    printf '%b' "$content" > "$PEER_FILE"
+    [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")")" = 2 ] \
+      || fail "a peer file with a NUL byte ($content) must allow nothing"
+  done
+  write_peer_file "$PEER_ADDR laptop
+"
+  [ "$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")")" = 0 ] \
+    || fail "the same peer without a NUL byte must still allow"
+  rm -f "$PEER_FILE"
+  pass "a peer file containing any NUL byte allows nothing"
+}
+
+test_peer_split_home_secondmate_cannot_use_exception() {
+  local second="$TMP_ROOT/second" opshome="$TMP_ROOT/split-sm-home" rc
+  # FM_ROOT is the primary checkout while FM_HOME (or FM_CONFIG_OVERRIDE)
+  # names a secondmate's operational home: the peer file there must not count.
+  mkdir -p "$opshome/state" "$opshome/config"
+  printf 'sm-split\n' > "$opshome/.fm-secondmate-home"
+  printf '%s laptop\n' "$PEER_ADDR" > "$opshome/config/peer-firstmates"
+  rc=$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")" FM_HOME="$opshome" FM_STATE_OVERRIDE="$opshome/state")
+  [ "$rc" = 2 ] || fail "FM_HOME at a secondmate's home must not use the peer exception, got $rc"
+  rc=$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")" FM_CONFIG_OVERRIDE="$opshome/config")
+  [ "$rc" = 2 ] || fail "FM_CONFIG_OVERRIDE inside a secondmate's home must not use the peer exception, got $rc"
+  # The same split layout without the marker is a primary and still allows,
+  # so the denials above come from the secondmate check, not the layout.
+  rm -f "$opshome/.fm-secondmate-home"
+  rc=$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")" FM_HOME="$opshome" FM_STATE_OVERRIDE="$opshome/state")
+  [ "$rc" = 0 ] || fail "an unmarked split home is a primary and must allow a listed peer, got $rc"
+  [ -d "$second" ] || fail "secondmate fixture missing"
+  rc=$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")" FM_HOME="$second" FM_STATE_OVERRIDE="$second/state" FM_CONFIG_OVERRIDE="$opshome/config")
+  [ "$rc" = 2 ] || fail "FM_HOME at a marked secondmate worktree must not use the peer exception, got $rc"
+  rm -rf "$opshome"
+  pass "a split home whose FM_HOME or config dir is a secondmate's home cannot use the peer exception"
+}
+
 test_peer_listed_does_not_release_other_tools_or_scopes() {
   local tool rc second="$TMP_ROOT/second"
   write_peer_file "$PEER_ADDR laptop
@@ -531,6 +572,8 @@ test_peer_listed_address_allowed
 test_peer_unlisted_and_inexact_targets_denied
 test_peer_file_missing_empty_or_malformed_denies
 test_peer_listed_does_not_release_other_tools_or_scopes
+test_peer_file_with_nul_byte_allows_nothing
+test_peer_split_home_secondmate_cannot_use_exception
 test_stdin_transports_and_output_shapes
 test_malformed_transport_fails_open
 test_missing_jq_stdin_transport_fails_open

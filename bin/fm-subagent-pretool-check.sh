@@ -248,34 +248,38 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 # plain message to another machine's first mate creates no work in this fleet,
 # so the primary may send one to an address the captain listed in
 # config/peer-firstmates. Load peer addresses into PEERS; return 1 - allowing
-# nothing - when the file is missing, a symlink, unreadable, empty, or has any
-# malformed line. A line is `<address> [label]`; the address must look like a
+# nothing - when the file is missing, a symlink, unreadable, empty, contains a
+# NUL byte, or has any malformed line. Bash's read silently drops NUL bytes,
+# which would turn `brid<NUL>ge:x` into a listed `bridge:x` the file never
+# spelled, so the whole file is read up to the first NUL and any NUL refuses
+# it. A line is `<address> [label]`; the address must look like a
 # cross-session address (`<scheme>:<id>`, printable ASCII, no spaces), so a
 # self-chosen display name can never be listed by accident.
 PEERS=()
 load_peer_firstmates() {  # <file>
-  local file=$1 line addr LC_ALL=C
+  local file=$1 content="" line addr LC_ALL=C
   local addr_re='^[A-Za-z][A-Za-z0-9_-]*:[!-~]+$' skip_re='^[[:space:]]*(#.*)?$'
   [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
+  # read -d '' succeeds only when it stops at a NUL delimiter.
+  ! IFS= read -r -d '' content < "$file" || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
     [[ $line =~ $skip_re ]] && continue
     addr=${line%%[[:space:]]*}
     [[ $addr =~ $addr_re ]] || { PEERS=(); return 1; }
     PEERS+=("$addr")
-  done < "$file"
+  done <<<"$content"
   [ "${#PEERS[@]}" -gt 0 ]
 }
 
 # Return 0 when this Claude-shaped call is a peer message the list allows:
 # SendMessage whose tool_input.to exactly equals a listed address. Exact
 # string equality only: no prefix, wildcard, case folding, or label match.
-# Only the tracked Claude hook
-# (--claude, stdin .tool_name) reaches this, and never in a secondmate home.
+# Only the tracked Claude hook (--claude, stdin .tool_name) reaches this.
 peer_message_allowed() {
   local to peer
   [ "$TOOL" = SendMessage ] || return 1
-  load_peer_firstmates "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/peer-firstmates" || return 1
+  load_peer_firstmates "$PEER_CONFIG_DIR/peer-firstmates" || return 1
   to=$(jq -r 'select(.tool_name == "SendMessage") | .tool_input.to | select(type == "string" and test("\\A[!-~]+\\z"))' 2>/dev/null <<<"$PAYLOAD") || return 1
   [ -n "$to" ] || return 1
   for peer in "${PEERS[@]}"; do
@@ -284,7 +288,19 @@ peer_message_allowed() {
   return 1
 }
 
-if [ "$TOOL_SET" -eq 0 ] && [ "$CLAUDE_MODE" -eq 1 ] && [ "$AGY_MODE" -eq 0 ] && ! fm_root_is_secondmate_home "$FM_ROOT"; then
+# Never in a secondmate home. The code root, the operational home, and the
+# directory holding the config dir are each checked, because FM_HOME or
+# FM_CONFIG_OVERRIDE can point at a secondmate's home while FM_ROOT is the
+# primary checkout (a split home), and the peer file is read from there.
+PEER_CONFIG_DIR=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+peer_scope_is_primary() {
+  local dir
+  for dir in "$FM_ROOT" "$FM_HOME" "${PEER_CONFIG_DIR%/*}"; do
+    ! fm_root_is_secondmate_home "$dir" || return 1
+  done
+}
+
+if [ "$TOOL_SET" -eq 0 ] && [ "$CLAUDE_MODE" -eq 1 ] && [ "$AGY_MODE" -eq 0 ] && peer_scope_is_primary; then
   peer_message_allowed && exit 0
 fi
 

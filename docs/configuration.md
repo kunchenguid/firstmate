@@ -549,7 +549,7 @@ The script's own header and `--help` own its CLI, exit codes, and the checked ta
 The optional local, gitignored `config/peer-firstmates` lists other machines' first mates that this primary may message despite the delegation guard; [`subagent-guard.md`](subagent-guard.md#peer-first-mates) owns what it allows and why.
 Each non-blank line that does not start with `#` is `<address> [label]`: the exact cross-session address as it appears in a received message's `from=` attribute, such as `bridge:session_<id>`, then optional free text after whitespace.
 An address is `<scheme>:<id>` in printable ASCII with no spaces; the label is a note for people and is never matched.
-A missing, symlinked, unreadable, or empty file, or any malformed line, allows nothing.
+A missing, symlinked, unreadable, or empty file, or any NUL byte or malformed line, allows nothing.
 `FM_CONFIG_OVERRIDE` overrides where the file is read, and the file is home-local and not inherited by secondmate homes.
 
 ## Backlog backend (.tasks.toml / config/backlog-backend)
