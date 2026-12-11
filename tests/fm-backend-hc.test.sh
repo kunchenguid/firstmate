@@ -528,7 +528,7 @@ def verdict(record=idle, *, parent_pid=1, session=worker,
     client = MagicMock()
     client.__enter__.return_value = client
     client.makefile.return_value = io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in replies))
-    args = [probe, socket_path, "t1", "fixture", "test", inbox, "probe", recorded_worktree]
+    args = [probe, socket_path, "t1", "fixture", "test", inbox, "probe", recorded_worktree, "0"]
     stdout = io.StringIO()
     with patch.object(sys, "argv", args), patch.object(subprocess, "check_output", return_value=rows.encode()), \
          patch("socket.socket", return_value=client), patch.object(Path, "read_bytes", read_proc), \

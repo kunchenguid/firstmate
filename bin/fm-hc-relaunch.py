@@ -231,7 +231,7 @@ def request(number, method, **params):
     return json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params}).encode()
 
 
-def run(sock, socket_path, address, home, task, inbox, line, worktree):
+def run(sock, socket_path, address, home, task, inbox, line, worktree, keep):
     def send(channel, kind, payload):
         sock.sendall(FRAME.pack(channel, kind, len(payload)) + payload)
 
@@ -245,7 +245,10 @@ def run(sock, socket_path, address, home, task, inbox, line, worktree):
         if (terminal["address"] != address or labels.get("firstmate.task") != f"fm-{task}"
                 or labels.get("firstmate.home") != home):
             return "foreign"
-        return process_state(terminal, socket_path, task, inbox, worktree)
+        verdict = process_state(terminal, socket_path, task, inbox, worktree)
+        if verdict == "idle" and bool(terminal.get("keep")) != keep:
+            return "unreadable"
+        return verdict
 
     deadline = time.monotonic() + 15
 
@@ -289,7 +292,7 @@ def run(sock, socket_path, address, home, task, inbox, line, worktree):
         # The initial paint may arrive before the attach reply.
         attachment = framed_result(stream, 3)
         attached_terminal = attachment["terminal"]
-        if any(attached_terminal[key] != terminal[key] for key in ("address", "state", "pid", "labels", "foreground")):
+        if any(attached_terminal[key] != terminal[key] for key in ("address", "state", "pid", "labels", "foreground", "keep")):
             return "unreadable"
         verdict = state(attached_terminal)
         if verdict != "idle":
@@ -310,11 +313,11 @@ def run(sock, socket_path, address, home, task, inbox, line, worktree):
 
 if __name__ == "__main__":
     try:
-        socket_path, address, home, task, inbox, operation, worktree = sys.argv[1:]
+        socket_path, address, home, task, inbox, operation, worktree, keep = sys.argv[1:]
         line = sys.stdin.buffer.read(4096) if operation == "submit" else None
         if line is not None and (not line or len(line) >= 4096 or any(byte < 32 for byte in line)):
             raise ValueError("invalid shell line")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            print(run(client, socket_path, address, home, task, inbox, line, worktree))
+            print(run(client, socket_path, address, home, task, inbox, line, worktree, keep == "1"))
     except (OSError, AttributeError, KeyError, TypeError, ValueError, struct.error, subprocess.SubprocessError):
         print("unreadable")

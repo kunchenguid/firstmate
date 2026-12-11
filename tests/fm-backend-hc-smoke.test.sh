@@ -308,8 +308,17 @@ if "$relaunch_supported"; then
     "finished terminal proof still sees surviving worker identity after rebinding"
   pass "hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout"
 
+  keep_of() { fm_backend_hc_cli "$SES" get --json "$1" | jq -r '.keep // false'; }
+  relaunch_fixture "hcplain-$$" /bin/sh -c 'exit 0'
+  wait_for 10 terminal_finished || fail "the plain terminal did not prove it was finished"
+  out=$(FM_HC_KEEP_TASKS=1 run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
+  replacement=$(fm_meta_get "$META" hc_terminal)
+  [ "$replacement" != "$ADDR" ] || fail "a finished terminal should be rebound"
+  assert_equals "$(keep_of "$replacement")" false "an ordinary task ignores the ambient keep variable"
+  assert_equals "$(fm_meta_get "$META" hc_keep)" "" "the record stays without hc_keep"
+  pass "hc smoke: relaunch of an ordinary task ignores the ambient keep variable"
+
   if bash -c '. "$1/bin/fm-backend.sh"; fm_backend_source hc && fm_backend_hc_version_check 0.1.15' _ "$ROOT" 2>/dev/null; then
-    keep_of() { fm_backend_hc_cli "$SES" get --json "$1" | jq -r '.keep'; }
     FIXTURE_KEEP=1 relaunch_fixture "hckept-$$" /bin/sh -c 'exit 0'
     wait_for 10 terminal_finished || fail "the kept terminal did not prove it was finished"
     out=$(unset FM_HC_KEEP_TASKS; run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
@@ -317,15 +326,7 @@ if "$relaunch_supported"; then
     [ "$replacement" != "$ADDR" ] || fail "a finished kept terminal should be rebound"
     assert_equals "$(keep_of "$replacement")" true "a recorded kept task stays kept without the ambient variable"
     assert_equals "$(fm_meta_get "$META" hc_keep)" 1 "the record keeps hc_keep"
-
-    relaunch_fixture "hcplain-$$" /bin/sh -c 'exit 0'
-    wait_for 10 terminal_finished || fail "the plain terminal did not prove it was finished"
-    out=$(FM_HC_KEEP_TASKS=1 run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
-    replacement=$(fm_meta_get "$META" hc_terminal)
-    [ "$replacement" != "$ADDR" ] || fail "a finished terminal should be rebound"
-    assert_equals "$(keep_of "$replacement")" false "an ordinary task ignores the ambient keep variable"
-    assert_equals "$(fm_meta_get "$META" hc_keep)" "" "the record stays without hc_keep"
-    pass "hc smoke: relaunch keeps the recorded retention mode in both directions"
+    pass "hc smoke: relaunch keeps a recorded kept task kept"
   fi
 fi
 echo FM_TEST_COMPLETE
