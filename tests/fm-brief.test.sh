@@ -764,8 +764,8 @@ test_herdr_lab_omission_is_loud_for_ship_and_scout() {
     brief="$home/data/$id/brief.md"
     assert_grep "# Herdr lifecycle declaration - NOT ENABLED" "$brief" \
       "$kind brief silently omitted the Herdr declaration"
-    assert_grep "regenerate the brief with \`--herdr-lab\` before dispatch" "$brief" \
-      "$kind brief missing the fail-visible regeneration instruction"
+    assert_grep "drive Herdr lifecycle behavior, stop and report to firstmate" "$brief" \
+      "$kind brief missing the worker stop condition"
   done
   pass "fm-brief.sh: ship and scout scaffolds make omitted Herdr intent fail-visible"
 }
@@ -868,7 +868,7 @@ test_documented_global_replace_leaves_the_herdr_gate_intact() {
     count=$(printf '%s\n' "$filled" | grep -c -F "$spec")
     [ "$count" = 1 ] \
       || fail "$kind brief: the {FIRSTMATE_SPEC} replace duplicated the spec body $count times"
-    printf '%s\n' "$filled" | grep -qF 'this scaffold cannot inspect the task text' \
+    printf '%s\n' "$filled" | grep -qF 'drive Herdr lifecycle behavior, stop and report to firstmate' \
       || fail "$kind brief: the Herdr safety gate did not survive the documented fill"
   done
   pass "fm-brief.sh: the documented {TASK} and {FIRSTMATE_SPEC} fills cannot corrupt the Herdr safety gate"
@@ -1270,7 +1270,7 @@ test_scout_completion_write_exception_is_task_scoped() {
 # including older builds that use the legacy reply path.
 test_scout_lavish_line_follows_presentation_floor() {
   local base label version expect case_dir fakebin brief n=0
-  local hosting='use the lavish-axi rule'
+  local hosting='Crew-hosted Lavish review boards'
   local text_only='deliver your findings as a text report without Lavish'
   base=$(fm_test_base_path_sans "${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}" lavish-axi)
   while IFS='^' read -r label version expect; do
@@ -1888,11 +1888,15 @@ test_crewmate_scaffolds_forbid_pool_administration() {
     || fail "scout brief leading-cd rule is missing or differs from the ship brief"
   assert_grep "every sub-agent you launch" "$brief" "scout brief did not pass the leading-cd rule to sub-agents"
 
-  # The daemon half of the rule survived the fold.
+  # Scouts keep the shared daemon ban. Only pipeline workers troubleshoot a run.
   assert_grep "no-mistakes" "$brief" "scout brief lost the shared no-mistakes daemon rule"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
-  assert_grep 'blocked [at=<epoch>]: {the daemon error}' "$brief" \
-    "scout brief lost the daemon-error reporting instruction"
+  assert_grep 'blocked [at=<epoch>]: {the daemon error}' "$home/data/brief-pool-no-mistakes/brief.md" \
+    "no-mistakes brief lost the daemon-error reporting instruction"
+  for id in brief-pool-direct-PR brief-pool-local-only brief-pool-scout; do
+    assert_no_grep "no-mistakes daemon status" "$home/data/$id/brief.md" \
+      "$id received pipeline troubleshooting"
+  done
 
   # A secondmate runs its own home and legitimately allocates and returns slots
   # for its own crewmates, so the crewmate prohibition must NOT reach its charter.

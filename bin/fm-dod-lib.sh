@@ -503,8 +503,11 @@ This replaces the no-mistakes skill's advice to enrich \`--intent\` with decisio
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
 
 $drive_block
-A killed or timed-out call is never evidence the daemon died: the daemon accepts your response immediately and runs the round in the background, so the call was only ever waiting for a read while the run kept working.
-Reattach and keep going rather than reporting the pipeline blocked; rule 7 owns the checks that decide when a pipeline block is real.
+Before you append \`blocked:\` about the pipeline, run \`no-mistakes daemon status\` and \`no-mistakes axi status\`.
+If the daemon socket refuses connections or is missing, append \`blocked [at=<epoch>]: {the daemon error}\` and stop even when the local run record still says running or fixing, because that record can be stale after the daemon exits.
+A run record failed with a daemon error is also a real block.
+Only after ruling out socket refusal, if the run is still running or fixing, reattach and keep going.
+A drive-call error, timeout, slow read, or generic unreachability is NOT a daemon error: the daemon accepts \`respond\` immediately and runs the round in the background, so a killed or timed-out call was only waiting for a read while the run kept working.
 
 Two firstmate-specific rules layer on top of that guidance:
 - ask-user findings are never yours to answer: escalate to firstmate using rule 6's ask-user format and stop.

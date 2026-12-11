@@ -3407,6 +3407,7 @@ Re-arm acknowledges that round and registers the next listener: the board is arm
 
 **Post an agent reply**
 
+For a scout review, re-arm with the reply after each nonterminal round.
 Re-arm never acquires, releases, or hands off the source claim.
 It may carry `--agent-reply-file <path>`.
 With lavish-axi 0.1.80 or newer, the reply is posted through `lavish-axi reply` under the source lock only after the arm passes its endpoint, ownership, and pending-round checks, and the server's acceptance is awaited before the listener is registered or armed.
@@ -3420,6 +3421,8 @@ When `lavish-axi` is missing, its version cannot be read, or it is below the boa
 The Lavish version floors and feature probe are owned by `bin/fm-bootstrap.sh`.
 
 **Deliver feedback to the worker**
+
+When the captain owes a decision on a scout board, write `needs-decision [key=board-review]` with the live board URL.
 
 - The captured result is stored with immutable task-owner routing evidence and delivered directly to that task's steering inbox, without a firstmate `check` wake for the captain's words.
 - The doorbell rings only when that idempotent write creates a fresh inbox record; filing the note into `handled/` is the worker's own acknowledgement of the delivery, so a later reconcile never moves an already-filed note back into the active inbox or re-rings its owner, and re-delivery of a note still open in the inbox is left to the steering inbox's own re-ring ladder.
