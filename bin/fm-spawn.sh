@@ -5236,7 +5236,11 @@ if [ "$RELAUNCH" -eq 1 ]; then
       exit 1
     fi
     HC_SES=${RELAUNCH_TARGET%%:*}
-    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$WT" "$STATE") || exit 1
+    if [ "$(fm_meta_get "$RELAUNCH_META" hc_keep)" = 1 ]; then
+      HC_TERMINAL=$(FM_HC_KEEP_TASKS=1 fm_backend_hc_create_task "$HC_SES" "$W" "$WT" "$STATE") || exit 1
+    else
+      HC_TERMINAL=$(FM_HC_KEEP_TASKS=0 fm_backend_hc_create_task "$HC_SES" "$W" "$WT" "$STATE") || exit 1
+    fi
     T="$HC_SES:$HC_TERMINAL"
     WT_TARGET=$T
   elif [ "$BACKEND" = rex ]; then

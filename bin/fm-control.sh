@@ -1059,7 +1059,11 @@ relaunch_rollback() {
         # reconciles. Rewriting it back to the old harness would be a second,
         # worse inaccuracy.
         journal_write "failed:$RELAUNCH_PHASE" "rollback=none-new-record-kept" || true
-        echo "error: $ID was relaunched on $TARGET_HARNESS but no running agent could be confirmed; its work is preserved at $WT" >&2
+        if [ "$BACKEND" = hc ]; then
+          echo "error: $ID's new record on $TARGET_HARNESS was retained, but the launch could not be confirmed and no running agent was confirmed; its work is preserved at $WT" >&2
+        else
+          echo "error: $ID was relaunched on $TARGET_HARNESS but no running agent could be confirmed; its work is preserved at $WT" >&2
+        fi
       else
         journal_write "failed:$RELAUNCH_PHASE" "rollback=prior-record-kept" || true
         if [ "$BACKEND" = hc ]; then
