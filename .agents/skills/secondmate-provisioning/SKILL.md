@@ -1,7 +1,7 @@
 ---
 name: secondmate-provisioning
 description: >-
-  Load when creating, seeding, validating, launching, recovering, handing backlog to, pushing inherited local material into, or retiring a secondmate home, or when editing data/secondmates.md.
+  Load when creating, seeding, validating, launching, recovering, or retiring a secondmate home, handing it backlog, pushing inherited local material into it, or editing data/secondmates.md.
 user-invocable: false
 metadata:
   internal: true
