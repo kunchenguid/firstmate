@@ -2313,6 +2313,9 @@ Firstmate generates `state/<id>.sbx/relay-helper` for it, so the contract holds 
 The wrapper passes the launch environment through to the command: the pane exports more than the worker's own variables, such as the `GIT_CONFIG_*` entries that set the git hooks path, and `FM_HOME`.
 Each `--env NAME` names a variable the worker needs at minimum, which a wrapper that otherwise filters the environment must still keep, and a name unset at launch is skipped.
 
+Linked-worktree git metadata (the shared common git dir) is not exposed by firstmate: it passes no bind for it, so a wrapper that grants only `--worktree` cannot run `git commit` in a strict profile.
+Granting that directory read-write is an escape, because `commondir`, `config`, and `hooks/` under it are read by the host's git; exposing it safely is left to a follow-up.
+
 ### Busy relay
 
 The omp busy extension cannot run `bin/fm-busy-event.sh` inside the sandbox, because that needs a writable `state/`, which would let the worker rewrite other workers' inboxes and extensions.
