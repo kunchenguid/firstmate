@@ -103,11 +103,13 @@
 # New fm-terminal-outcome.v1 receipts contain schema, fingerprint, task_id,
 # incarnation, state, outcome_key, origin, phase, pr, created_epoch, and
 # notice_emitted, plus optional status_head and ledger_claim fields. The
-# inactive-path fingerprint binds only the spawn incarnation, task id, terminal
-# state, and PR text, never the child's last status line, so a child that keeps
-# appending routine prose after one terminal outcome yields at most one parent
-# event across scans and restarts; the last line is retained in status_head as
-# evidence. The ledger-path fingerprint instead binds the incarnation, task id,
+# secondmate inactive-path fingerprint binds only the spawn incarnation, task id,
+# terminal state, and PR text, so continuation prose yields at most one parent
+# event across scans and restarts. Main-home fingerprints also bind the status
+# file identity, terminal event endpoint, and status_head, so a repeated terminal
+# line is a separate outcome while continuation prose is not. A direct-status
+# acknowledgement requires the event's own time tag; file mtime cannot prove
+# which incarnation emitted it. The ledger-path fingerprint binds the incarnation, task id,
 # terminal state, literal `ledger` origin, and complete terminal ledger line.
 # When a terminal ledger append races just after the inactive path's final read,
 # ledger_claim binds that one ledger fingerprint to the already-delivered
@@ -430,7 +432,59 @@ terminal_note_pr() {
 }
 
 direct_outcome_fingerprint() {
-  sha256_text "$1|$2|$3|$4"
+  sha256_text "$1|$2|$3|$4${5:+|$5}"
+}
+
+terminal_status_snapshot() { # <status-file> <endpoint> <identity>
+  local status=$1 endpoint=$2 ident=$3 window=65536 start position line scratch before_size partial
+  local legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
+  TERMINAL_EVENT_LINE='' TERMINAL_EVENT_ENDPOINT=''
+  case "$endpoint" in ''|*[!0-9]*|0) return 1 ;; esac
+  _fm_status_read_ident_size "$status" || return 1
+  before_size=${_FM_STAT_SIZE//[[:space:]]/}
+  [ "$_FM_STAT_IDENTITY" = "$ident" ] && [ "$before_size" -ge "$endpoint" ] || return 1
+  scratch="$(_fm_status_span_scratch "$status").terminal"
+  while :; do
+    start=$((endpoint - window))
+    [ "$start" -ge 0 ] || start=0
+    _fm_status_read_span "$status" "$start" "$((endpoint - start))" > "$scratch" 2>/dev/null \
+      || { rm -f "$scratch"; return 1; }
+    position=$start
+    partial=0
+    {
+      # A window can begin inside a line; only complete events prove coverage.
+      if [ "$start" -gt 0 ]; then
+        IFS= read -r line || :
+        position=$((position + ${#line} + 1))
+      fi
+      while IFS= read -r line; do
+        position=$((position + ${#line} + 1))
+        if _fm_status_line_is_event "$line" "$legacy_re"; then
+          TERMINAL_EVENT_LINE=$line
+          TERMINAL_EVENT_ENDPOINT=$position
+        fi
+      done
+      if [ -n "$line" ] && _fm_status_line_is_event "$line" "$legacy_re"; then partial=1; fi
+    } < "$scratch"
+    rm -f "$scratch"
+    [ "$partial" -eq 0 ] || return 1
+    [ -z "$TERMINAL_EVENT_LINE" ] && [ "$start" -gt 0 ] || break
+    window=$((window * 2))
+  done
+  [ -n "$TERMINAL_EVENT_LINE" ] || return 1
+  _fm_status_read_ident_size "$status" || return 1
+  [ "$_FM_STAT_IDENTITY" = "$ident" ] && [ "${_FM_STAT_SIZE//[[:space:]]/}" -eq "$before_size" ]
+}
+
+main_status_event_identity() { # <status-file> <last-status-line>
+  local status=$1 last=$2 size ident
+  _fm_status_read_ident_size "$status" || { printf 'unproven'; return 0; }
+  size=${_FM_STAT_SIZE//[[:space:]]/} ident=$_FM_STAT_IDENTITY
+  if terminal_status_snapshot "$status" "$size" "$ident" && [ "$TERMINAL_EVENT_LINE" = "$last" ]; then
+    printf '%s|%s|%s' "$ident" "$TERMINAL_EVENT_ENDPOINT" "$(sha256_text "$last")"
+  else
+    printf 'unproven|%s|%s|%s' "$ident" "$size" "$(sha256_text "$last")"
+  fi
 }
 
 # Enforce the header's independent captain-facing corroboration contract. A
@@ -714,11 +768,13 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <timeou
   terminal_outcome_corroborated "$state" "$last" "$state_line" || return 0
   pr=$(terminal_outcome_pr "$state_line" "$kind")
   incarnation=$(meta_incarnation "$meta")
-  # The receipt identity binds structured fields only: a persistent child that
-  # keeps appending routine prose after one terminal outcome must not mint a
-  # fresh parent event per sentence. The last line stays in the record as
-  # status_head evidence.
-  fingerprint=$(direct_outcome_fingerprint "$incarnation" "$id" "$state" "$pr")
+  # Parent delivery retains its structured identity; main must distinguish
+  # repeated terminal events at different positions in the same status file.
+  if [ -n "$self" ]; then
+    fingerprint=$(direct_outcome_fingerprint "$incarnation" "$id" "$state" "$pr")
+  else
+    fingerprint=$(direct_outcome_fingerprint "$incarnation" "$id" "$state" "$pr" "$(main_status_event_identity "$status" "$last")")
+  fi
   if [ -n "$self" ]; then
     outcome_key="inactive-outcome-$self-$id-$state"
   else
@@ -847,7 +903,7 @@ retire_queued_presentation() { # <fingerprint>; caller holds FM_WAKE_QUEUE_LOCK
 acknowledge_status() { # <task-id> [<status-endpoint> <status-identity>]
   local id=$1 endpoint=${2:-} ident=${3:-} status="$STATE/$1.status" meta="$STATE/$1.meta"
   local incarnation kind size current_ident line state state_line pr fingerprint spawn_epoch status_epoch rc=0
-  local home_rc=0 scratch event_mtime
+  local home_rc=0 event_endpoint event_identity
   home_secondmate_id >/dev/null || home_rc=$?
   [ "$home_rc" -eq 1 ] || return 0
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
@@ -864,18 +920,16 @@ acknowledge_status() { # <task-id> [<status-endpoint> <status-identity>]
     ident=$current_ident
   fi
   [ "$ident" = "$current_ident" ] || return 0
-  scratch=$(_fm_status_span_scratch "$status").ack
-  _fm_status_read_span "$status" 0 "$endpoint" > "$scratch" 2>/dev/null || { rm -f "$scratch"; return 0; }
-  line=$(last_status_line "$scratch")
-  rm -f "$scratch"
-  [ -n "$line" ] && [ "$line" = "$(last_status_line "$status")" ] || return 0
-  _fm_status_read_ident_size "$status" && [ "$_FM_STAT_IDENTITY" = "$ident" ] || return 0
-  event_mtime=$(_fm_status_file_mtime "$status") || return 0
+  terminal_status_snapshot "$status" "$endpoint" "$ident" || return 0
+  line=$TERMINAL_EVENT_LINE event_endpoint=$TERMINAL_EVENT_ENDPOINT
   state=$(status_line_verb "$line")
   case "$state" in done|failed) ;; *) return 0 ;; esac
+  terminal_status_snapshot "$status" "$size" "$ident" || return 0
+  [ "$event_endpoint" = "$TERMINAL_EVENT_ENDPOINT" ] && [ "$line" = "$TERMINAL_EVENT_LINE" ] || return 0
+  event_identity="$ident|$event_endpoint|$(sha256_text "$line")"
   spawn_epoch=${incarnation#s}
   spawn_epoch=${spawn_epoch%%.*}
-  status_epoch=$(status_line_at_epoch "$line") || status_epoch=$event_mtime
+  status_epoch=$(status_line_at_epoch "$line") || return 0
   case "$spawn_epoch" in ''|*[!0-9]*) ;; *) [ "$spawn_epoch" -le "$status_epoch" ] || return 0 ;; esac
 
   pr=
@@ -887,11 +941,11 @@ acknowledge_status() { # <task-id> [<status-endpoint> <status-identity>]
       pr=$(terminal_outcome_pr "$state_line" "$kind")
     fi
   fi
-  fingerprint=$(direct_outcome_fingerprint "$incarnation" "$id" "$state" "$pr")
+  fingerprint=$(direct_outcome_fingerprint "$incarnation" "$id" "$state" "$pr" "$event_identity")
   # The queue lock serializes this receipt with queue_presentation's guard.
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   if [ -f "$meta" ] && [ ! -L "$meta" ] && [ "$(meta_incarnation "$meta")" = "$incarnation" ] \
-    && _fm_status_read_ident_size "$status" && [ "$_FM_STAT_IDENTITY" = "$ident" ] \
+    && _fm_status_read_ident_size "$status" && [ "$_FM_STAT_IDENTITY" = "$ident" ] && [ "${_FM_STAT_SIZE//[[:space:]]/}" -eq "$size" ] \
     && terminal_presentation_missing "$fingerprint"; then
     write_record "$(record_path "$fingerprint" presented)" "$fingerprint" "$id" "$incarnation" "$state" \
       "inactive-outcome-main-$id-$state" direct presentation "$pr" "$(sha256_text "$line")" || rc=$?
