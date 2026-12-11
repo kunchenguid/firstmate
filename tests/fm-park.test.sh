@@ -273,18 +273,19 @@ test_github_gate_clean_and_each_unclean_condition() {
 test_github_gate_keeps_reported_checks_independent() {
   local w variant contexts rollup red out rc=0
   w=$(make_world gh-independent-checks "$GH_URL")
-  for variant in cross-app cross-workflow unknown-app unknown-workflow success late-cancel queued stale-failure-pending aggregate-green status-context all-green; do
+  for variant in cross-app cross-workflow unknown-app unknown-workflow malformed-workflow success late-cancel queued stale-failure-pending aggregate-green status-context all-green; do
     contexts=$(jq -nc --arg variant "$variant" '
       [{__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"FAILURE",
         startedAt:"2026-01-01T00:00:00Z", completedAt:"2026-01-01T00:01:00Z"},
        {__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"SUCCESS",
         startedAt:"2026-01-01T00:02:00Z", completedAt:"2026-01-01T00:03:00Z"},
        {__typename:"CheckRun", name:"Lint", status:"COMPLETED", conclusion:"SUCCESS"}]
-      | .[0:2] |= map(. + {checkSuite:{app:{databaseId:15368}, workflowRun:{workflow:{databaseId:42}}}})
+      | .[0:2] |= map(. + {checkSuite:{app:{databaseId:15368}, workflowRun:{workflow:{databaseId:"42"}}}})
       | if $variant == "cross-app" then .[1].checkSuite.app.databaseId = 999
-        elif $variant == "cross-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = 43
+        elif $variant == "cross-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = "43"
         elif $variant == "unknown-app" then del(.[1].checkSuite.app)
         elif $variant == "unknown-workflow" then .[1].checkSuite.workflowRun.workflow = null
+        elif $variant == "malformed-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = "42x"
         elif $variant == "late-cancel" then .[0] += {conclusion:"CANCELLED", completedAt:"2026-01-01T00:04:00Z"}
         elif ($variant | IN("queued", "aggregate-green")) then
           .[0] += {status:"QUEUED", conclusion:null, startedAt:null, completedAt:null}
@@ -332,7 +333,7 @@ test_github_gate_reads_check_reruns_and_requirements_across_pages() {
   contexts=$(jq -nc '
     {__typename:"CheckRun", name:"suite", status:"COMPLETED", conclusion:"CANCELLED",
      startedAt:"2026-01-01T00:00:01Z", completedAt:"2026-01-01T00:00:10Z",
-     checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:42}}}}
+     checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:"42"}}}}
     | [., (range(99) | {__typename:"StatusContext", context:"shard-\(.)", state:"SUCCESS"})]')
   gh_fixture "$w/gh.1.json" 'rollup="FAILURE"' "contexts=$contexts"
   jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo =

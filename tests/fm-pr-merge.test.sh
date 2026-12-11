@@ -4188,18 +4188,19 @@ test_github_draft_or_unreadable_draft_state_refuses() {
 test_same_named_checks_keep_independent_failures() {
   local case_dir head rc variant
   head=cccccccccccccccccccccccccccccccccccccccc
-  for variant in cross-app cross-workflow unknown-app unknown-workflow stale-head switched-head truncated cancelled-rerun late-cancel app-only-rerun paginated-rerun; do
+  for variant in cross-app cross-workflow unknown-app unknown-workflow malformed-workflow stale-head switched-head truncated cancelled-rerun late-cancel app-only-rerun paginated-rerun; do
     case_dir=$(make_case "github-$variant")
     add_gh_mocks "$case_dir" "$head"
     jq -n --arg head "$head" --arg variant "$variant" '
       [{__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"CANCELLED", startedAt:"2026-01-01T00:00:01Z", completedAt:null},
        {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"SUCCESS", startedAt:"2026-01-01T00:00:09Z", completedAt:"2026-01-01T00:00:09Z"},
        {__typename:"StatusContext", context:"legacy-ci", state:"SUCCESS", createdAt:"2026-01-01T00:00:04Z"}]
-      | .[0:2] |= map(. + {checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:42}}}})
+      | .[0:2] |= map(. + {checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:"42"}}}})
       | if $variant == "cross-app" then .[1].checkSuite.app.databaseId = 999
-        elif $variant == "cross-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = 43
+        elif $variant == "cross-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = "43"
         elif $variant == "unknown-app" then .[1].checkSuite.app = null
         elif $variant == "unknown-workflow" then .[1].checkSuite.workflowRun = null
+        elif $variant == "malformed-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = "42x"
         elif $variant == "app-only-rerun" then
           .[0:2] |= map(.checkSuite = {app:{databaseId:999, slug:"external-ci"}, workflowRun:null})
         elif $variant == "late-cancel" then .[0].completedAt = "2026-01-01T00:00:10Z"
@@ -4271,7 +4272,7 @@ write_github_known_producer_rollup() {
   local case_dir=$1 head=$2
   shift 2
   printf '%s\n' "$@" | jq -sc --arg head "$head" '
-    map(. + {checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:42}}}})
+    map(. + {checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:"42"}}}})
     | {data:{repository:{pullRequest:{state:"OPEN", isDraft:false, mergeable:"MERGEABLE", mergeStateStatus:"CLEAN",
         baseRefName:"main", headRefOid:$head, commits:{nodes:[{commit:{oid:$head,
           statusCheckRollup:{state:"FAILURE", contexts:{pageInfo:{hasNextPage:false}, nodes:.}}

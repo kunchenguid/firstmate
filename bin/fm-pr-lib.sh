@@ -1211,15 +1211,21 @@ github_read_required_contexts() {
 github_checks_not_green() {
   local json=$1
   printf '%s' "$json" | jq -r --argjson settled_only "${2:-false}" '
-    def known_id: type == "number" and . > 0;
+    def known_id:
+      if type == "number" and . > 0 then tostring
+      elif type == "string" and test("^[0-9]+$") then
+        sub("^0+"; "") | if . == "" then null else . end
+      else null end;
     def producer:
       .checkSuite as $suite
-      | if ($suite.app.databaseId | known_id) and ($suite | has("workflowRun")) then
-          if ($suite.workflowRun.workflow.databaseId | known_id) then
-            [$suite.app.databaseId, $suite.workflowRun.workflow.databaseId]
+      | ($suite.app.databaseId | known_id) as $app
+      | ($suite.workflowRun.workflow.databaseId | known_id) as $workflow
+      | if $app != null and ($suite | has("workflowRun")) then
+          if $workflow != null then
+            [$app, $workflow]
           elif $suite.workflowRun == null and ($suite.app.slug | type) == "string"
             and $suite.app.slug != "" and $suite.app.slug != "github-actions" then
-            [$suite.app.databaseId, null]
+            [$app, null]
           else null end
         else null end;
     def start_time:
