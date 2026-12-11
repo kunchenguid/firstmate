@@ -118,7 +118,9 @@
 #     still gets its continuation. state/.claude-turn-failure-count carries the
 #     count across firings. A stop records one keyed claude-turn-failure blocker
 #     in state/supervisor-health.status and on a secondmate's parent channel; the
-#     next ordinary Stop resolves it and resets the count. It runs before the
+#     next ordinary Stop resolves it and resets the count; a resolution it cannot
+#     deliver leaves "resolving" (alone or after a restarted count), which the
+#     next Stop retries while StopFailures count from 0 again. It runs before the
 #     AFK and need gates, because an idle or away mate still owes its parent the
 #     report. With the flag absent nothing here runs on StopFailure.
 #   - StopFailure storm bound: an error-ended turn can precede another error
@@ -281,7 +283,7 @@ fi
 # --- opt-in turn-failure stop (header "StopFailure circuit breaker") ---------
 # Returns 1 only when this StopFailure must not schedule another turn.
 turn_failure_stop() {
-  local count error line rc=0
+  local count= pending= error line rc=0
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
     [ -e "$CONFIG/claude-turn-failure-stop" ] || return 0
   else
@@ -289,21 +291,22 @@ turn_failure_stop() {
     [ -f "$TURN_FAILURE_COUNT" ] || return 0
   fi
   fm_lock_acquire_wait "$TURN_FAILURE_COUNT.lock" || return 0
-  count=$(cat "$TURN_FAILURE_COUNT" 2>/dev/null || true)
-  case "$count" in 1|2|3) ;; *) count=0 ;; esac
+  { read -r count pending < "$TURN_FAILURE_COUNT"; } 2>/dev/null || true
+  case "$count" in 1|2|3) ;; resolving) pending=resolving; count=0 ;; *) count=0 ;; esac
+  [ "$pending" = resolving ] || pending=
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
     error=$(printf '%s' "$PAYLOAD" | jq -r '.error // empty | strings' 2>/dev/null || true)
     case "$error" in
       authentication_failed|oauth_org_not_allowed|account_on_hold|billing_error|invalid_request|model_not_found|cloud_credential_error) count=3 ;;
       *) error=transient_or_unknown; [ "$count" -ge 3 ] || count=$((count + 1)) ;;
     esac
-    printf '%s\n' "$count" > "$TURN_FAILURE_COUNT" 2>/dev/null
+    printf '%s\n' "$count${pending:+ $pending}" > "$TURN_FAILURE_COUNT" 2>/dev/null
     if [ "$count" -lt 3 ]; then
       fm_lock_release "$TURN_FAILURE_COUNT.lock"
       return 0
     fi
     line="blocked [key=claude-turn-failure]: Claude cannot complete turns ($error). Automatic continuations stopped. Correct the account or service error and send a new prompt."
-  elif [ "$count" -ge 3 ]; then
+  elif [ "$count" -ge 3 ] || [ -n "$pending" ]; then
     line='resolved [key=claude-turn-failure]: Claude completed a turn; automatic continuations can resume.'
   else
     rm -f "$TURN_FAILURE_COUNT"
@@ -320,8 +323,12 @@ turn_failure_stop() {
     fm_lock_release "$TURN_FAILURE_COUNT.lock"
     return 1
   fi
-  # Keep the count when the resolution was not delivered, so the next Stop retries it.
-  [ "$rc" -ne 0 ] || rm -f "$TURN_FAILURE_COUNT"
+  # An undelivered resolution is retried by the next Stop without holding the StopFailure count at 3.
+  if [ "$rc" -eq 0 ]; then
+    rm -f "$TURN_FAILURE_COUNT"
+  else
+    printf 'resolving\n' > "$TURN_FAILURE_COUNT" 2>/dev/null
+  fi
   fm_lock_release "$TURN_FAILURE_COUNT.lock"
   return 0
 }
