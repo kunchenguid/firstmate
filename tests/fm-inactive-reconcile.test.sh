@@ -276,6 +276,7 @@ test_terminal_receipt_event_identity() {
   [ "$state" = 'done' ] || note='build failed'
   line="$state [at=$(date +%s)]: $note"
   case "$variant" in unstamped|relaunch) line="$state: $note"; expected_receipts=0 ;; esac
+  [ "$variant" != stale ] || { line="$state [at=$(( $(date +%s) - 100 ))]: $note"; expected_receipts=0; }
   write_child "$MAIN" child "$line"
   {
     export FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state"
@@ -289,10 +290,10 @@ test_terminal_receipt_event_identity() {
     fi
     case "$variant" in
       before-ack) printf '%s\n' "$line" >> "$MAIN/state/child.status"; expected_receipts=0 ;;
-      relaunch)
+      relaunch|stale)
         sed "s/^spawn_gen=.*/spawn_gen=s$(date +%s).2.1/" "$MAIN/state/child.meta" > "$WORLD/relaunched.meta"
         mv "$WORLD/relaunched.meta" "$MAIN/state/child.meta"
-        printf 'The worker started again.\n' >> "$MAIN/state/child.status"
+        [ "$variant" = stale ] || printf 'The worker started again.\n' >> "$MAIN/state/child.status"
         ;;
     esac
     if [ "$path" = branch ]; then
@@ -1658,7 +1659,7 @@ SH
 
 for receipt_path in signal branch; do
   for receipt_state in 'done' failed; do
-    for receipt_variant in after-ack before-ack unstamped relaunch prose; do
+    for receipt_variant in after-ack before-ack unstamped relaunch stale prose; do
       test_terminal_receipt_event_identity "$receipt_path" "$receipt_state" "$receipt_variant"
     done
   done
