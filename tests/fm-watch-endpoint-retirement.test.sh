@@ -425,6 +425,164 @@ test_no_wake_when_record_is_retired_before_resurface_absorbed() {
   pass "a cleanup that retires a task record before resurface_absorbed leaves no stale wake or throttle marker"
 }
 
+# --- per-iteration sweep scoping across two endpoints -------------------------
+# The sweep must re-scope SWEEP_ENDPOINT and reset SWEEP_RETIRED on EVERY
+# iteration: retire_unrecorded_endpoint only acts on the endpoint the sweep is
+# currently holding, and the iteration-tail reconciliation reads the same scope.
+# These lanes run a retired endpoint and a recorded endpoint through ONE sweep,
+# in both processing orders, and pin both directions: the retired endpoint is
+# absorbed with its marker family dropped, while the recorded endpoint keeps its
+# own stale detection and markers. A scope that is missing, set once outside the
+# loop, or leaked from the previous iteration fails one of these lanes.
+PAIR_FREED_WINDOW="test:fm-aaa-freed"
+PAIR_KEPT_WINDOW="test:fm-zzz-kept"
+PAIR_PANE_TEXT='idle prompt, finished'
+
+assert_window_markers_gone() {  # <state> <window> <label>
+  local state=$1 window=$2 label=$3 marker
+  while IFS= read -r marker; do
+    [ -n "$marker" ] || continue
+    [ ! -e "$marker" ] || fail "$label: a retired endpoint kept $marker"
+  done < <(watcher_endpoint_markers "$state" "$window")
+}
+
+# Two recorded endpoints whose metas sort into a fixed processing order, both
+# stably stale at the same recorded hash. The case-local fake tmux serves each
+# window its own capture and retires the chosen record while serving that
+# window's capture, so the retirement lands mid-sweep, after the iteration's
+# record check passed.
+make_sweep_pair_case() {  # <name> <retire: freed|kept>
+  local name=$1 retire=$2 dir state w key retire_meta retire_match retire_capture other_capture
+  dir=$(make_case "$name"); state="$dir/state"
+  printf '%s' "$PAIR_PANE_TEXT" > "$dir/pane-freed.txt"
+  printf '%s' "$PAIR_PANE_TEXT" > "$dir/pane-kept.txt"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$PAIR_FREED_WINDOW" > "$state/aaa-freed.meta"
+  printf 'working: implementing\n' > "$state/aaa-freed.status"
+  printf '%s' "$(seen_sig "$state/aaa-freed.status")" > "$state/.seen-aaa-freed_status"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$PAIR_KEPT_WINDOW" > "$state/zzz-kept.meta"
+  printf 'working: implementing\n' > "$state/zzz-kept.status"
+  printf '%s' "$(seen_sig "$state/zzz-kept.status")" > "$state/.seen-zzz-kept_status"
+  for w in "$PAIR_FREED_WINDOW" "$PAIR_KEPT_WINDOW"; do
+    key=$(watch_window_key "$w")
+    printf '%s' "$(hash_text "$PAIR_PANE_TEXT")" > "$state/.hash-$key"
+    printf '1\n' > "$state/.count-$key"
+  done
+  if [ "$retire" = freed ]; then
+    retire_meta="$state/aaa-freed.meta"; retire_match=fm-aaa-freed
+    retire_capture="$dir/pane-freed.txt"; other_capture="$dir/pane-kept.txt"
+  else
+    retire_meta="$state/zzz-kept.meta"; retire_match=fm-zzz-kept
+    retire_capture="$dir/pane-kept.txt"; other_capture="$dir/pane-freed.txt"
+  fi
+  cat > "$dir/fakebin/tmux" <<SH
+#!/usr/bin/env bash
+set -u
+if [ "\${1:-}" = list-windows ]; then
+  case "\$*" in
+    *'#{session_name}:#{window_name}'*) printf '%s\n' '$PAIR_FREED_WINDOW' '$PAIR_KEPT_WINDOW' ;;
+    *) printf '%s\n' fm-aaa-freed fm-zzz-kept ;;
+  esac
+  exit 0
+fi
+if [ "\${1:-}" = capture-pane ]; then
+  _target= _prev=
+  for _arg in "\$@"; do
+    [ "\$_prev" = -t ] && _target=\$_arg
+    _prev=\$_arg
+  done
+  case "\$_target" in
+    *$retire_match*)
+      rm -f '$retire_meta'
+      cat '$retire_capture'
+      ;;
+    *) cat '$other_capture' ;;
+  esac
+  exit 0
+fi
+if [ "\${1:-}" = display-message ]; then
+  case "\$*" in
+    *pane_current_command*) printf '%s\n' grok; exit 0 ;;
+  esac
+fi
+exit 1
+SH
+  chmod +x "$dir/fakebin/tmux"
+  printf '%s\n' "$dir"
+}
+
+test_sweep_scoping_retired_first_neighbor_still_surfaces() {
+  local dir state label key_k
+  dir=$(make_sweep_pair_case scoping-retired-first freed); state="$dir/state"
+  label="sweep scoping, retired first"
+  key_k=$(watch_window_key "$PAIR_KEPT_WINDOW")
+
+  launch_stale_round "$dir"
+  wait_for_exit "$ROUND_PID" 100 || { reap "$ROUND_PID"; fail "$label: the recorded endpoint after the retired one did not surface: $(cat "$dir/watch.out")" ; }
+  grep -Fx "stale: $PAIR_KEPT_WINDOW" "$dir/watch.out" >/dev/null \
+    || fail "$label: expected the recorded neighbor's stale wake: $(cat "$dir/watch.out")"
+  [ "$(queued_stale_rows "$state" "$PAIR_FREED_WINDOW")" = 0 ] \
+    || fail "$label: a stale wake was queued for the retired endpoint"
+  [ "$(queued_stale_rows "$state" "$PAIR_KEPT_WINDOW")" = 1 ] \
+    || fail "$label: the recorded neighbor's stale wake was not queued"
+  [ "$(cat "$state/.stale-$key_k" 2>/dev/null || true)" = "$(hash_text "$PAIR_PANE_TEXT")" ] \
+    || fail "$label: the recorded neighbor's stale suppressor was not advanced on surface"
+  assert_window_markers_gone "$state" "$PAIR_FREED_WINDOW" "$label"
+  grep -Fq "retired the watcher markers of an endpoint no task record names: $PAIR_FREED_WINDOW" "$state/.watch-triage.log" \
+    || fail "$label: the retirement was not recorded in the triage log"
+  ack_stopped_cycle "$state" || fail "$label: could not acknowledge the intentional stop"
+  pass "a retirement absorbed for one endpoint leaves the recorded endpoint processed after it surfacing normally"
+}
+
+test_sweep_scoping_retirement_does_not_strip_the_next_recorded_endpoint() {
+  local dir state label key_k working_verdict
+  working_verdict='state: working · source: run-step · run 01TEST running (review)'
+  dir=$(make_sweep_pair_case scoping-reset freed); state="$dir/state"
+  label="sweep scoping, retirement reset"
+  key_k=$(watch_window_key "$PAIR_KEPT_WINDOW")
+
+  launch_stale_round "$dir" "FM_FAKE_CREW_STATE_zzz_kept=$working_verdict"
+  wait_two_poll_cycles "$state" "$ROUND_PID" || { reap "$ROUND_PID"; fail "$label: watcher exited instead of absorbing both endpoints: $(cat "$dir/watch.out")" ; }
+  [ "$(queued_stale_rows "$state" "$PAIR_FREED_WINDOW")" = 0 ] \
+    || { reap "$ROUND_PID"; fail "$label: a stale wake was queued for the retired endpoint" ; }
+  [ "$(queued_stale_rows "$state" "$PAIR_KEPT_WINDOW")" = 0 ] \
+    || { reap "$ROUND_PID"; fail "$label: a stale wake was queued for the recorded working endpoint" ; }
+  [ ! -s "$dir/watch.out" ] || { reap "$ROUND_PID"; fail "$label: the watcher printed a wake: $(cat "$dir/watch.out")" ; }
+  assert_window_markers_gone "$state" "$PAIR_FREED_WINDOW" "$label"
+  [ -e "$state/.stale-$key_k" ] \
+    || { reap "$ROUND_PID"; fail "$label: the previous iteration's retirement stripped the recorded endpoint's .stale- marker" ; }
+  [ -e "$state/.stale-since-$key_k" ] \
+    || { reap "$ROUND_PID"; fail "$label: the previous iteration's retirement stripped the recorded endpoint's .stale-since- marker" ; }
+  grep -Fq "absorbed non-terminal stale (provably working): $PAIR_KEPT_WINDOW" "$state/.watch-triage.log" \
+    || { reap "$ROUND_PID"; fail "$label: expected provably-working absorb triage line for the recorded endpoint" ; }
+  reap "$ROUND_PID"
+  pass "a retirement absorbed for one endpoint does not strip the next recorded endpoint's stale tracking"
+}
+
+test_sweep_scoping_retired_second_after_recorded_first() {
+  local dir state label key_f working_verdict
+  working_verdict='state: working · source: run-step · run 01TEST running (review)'
+  dir=$(make_sweep_pair_case scoping-retired-second kept); state="$dir/state"
+  label="sweep scoping, retired second"
+  key_f=$(watch_window_key "$PAIR_FREED_WINDOW")
+
+  launch_stale_round "$dir" "FM_FAKE_CREW_STATE_aaa_freed=$working_verdict"
+  wait_two_poll_cycles "$state" "$ROUND_PID" || { reap "$ROUND_PID"; fail "$label: watcher exited instead of absorbing both endpoints: $(cat "$dir/watch.out")" ; }
+  [ "$(queued_stale_rows "$state" "$PAIR_FREED_WINDOW")" = 0 ] \
+    || { reap "$ROUND_PID"; fail "$label: a stale wake was queued for the recorded working endpoint" ; }
+  [ "$(queued_stale_rows "$state" "$PAIR_KEPT_WINDOW")" = 0 ] \
+    || { reap "$ROUND_PID"; fail "$label: a stale wake was queued for the endpoint retired mid-sweep" ; }
+  [ ! -s "$dir/watch.out" ] || { reap "$ROUND_PID"; fail "$label: the watcher printed a wake: $(cat "$dir/watch.out")" ; }
+  assert_window_markers_gone "$state" "$PAIR_KEPT_WINDOW" "$label"
+  [ -e "$state/.stale-$key_f" ] \
+    || { reap "$ROUND_PID"; fail "$label: the recorded endpoint processed first lost its .stale- marker" ; }
+  [ -e "$state/.stale-since-$key_f" ] \
+    || { reap "$ROUND_PID"; fail "$label: the recorded endpoint processed first lost its .stale-since- marker" ; }
+  grep -Fq "retired the watcher markers of an endpoint no task record names: $PAIR_KEPT_WINDOW" "$state/.watch-triage.log" \
+    || { reap "$ROUND_PID"; fail "$label: the retirement was not recorded in the triage log" ; }
+  reap "$ROUND_PID"
+  pass "an endpoint retired during its own iteration is absorbed even after a recorded endpoint was processed first"
+}
+
 fm_test_run \
   test_control_lane_still_surfaces_a_recorded_endpoint \
   test_no_wake_when_the_record_is_retired_during_the_capture \
@@ -432,4 +590,7 @@ fm_test_run \
   test_retirement_never_touches_legacy_orphans \
   test_no_markers_recreated_when_record_is_retired_during_working_classification \
   test_no_wake_or_count_when_record_is_retired_during_wedge_guard \
-  test_no_wake_when_record_is_retired_before_resurface_absorbed
+  test_no_wake_when_record_is_retired_before_resurface_absorbed \
+  test_sweep_scoping_retired_first_neighbor_still_surfaces \
+  test_sweep_scoping_retirement_does_not_strip_the_next_recorded_endpoint \
+  test_sweep_scoping_retired_second_after_recorded_first
