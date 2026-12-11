@@ -46,13 +46,17 @@
 # variables (the GIT_CONFIG_* hooks path, FM_HOME). Each --env NAME is a name
 # the worker needs at minimum, kept even by a wrapper that otherwise filters the
 # environment, and skipped when unset at launch.
-# Linked-worktree git metadata (the shared common git dir) is NOT exposed: no
-# bind is passed for it, so a wrapper granting only --worktree cannot commit in
-# a strict profile. Granting it read-write is an escape (commondir, config and
-# hooks/ are read by the host's git), so exposing it is left to a follow-up.
 # Each --ro, --rw and --rw-create PATH is exposed at that same path inside the
 # sandbox; a path the worker names by a non-physical spelling arrives under both
-# spellings, so the wrapper exposes nothing more.
+# spellings.
+# No bind is passed for linked-worktree git metadata. A treehouse worktree's
+# .git points into the clone's shared common git dir, so a wrapper granting only
+# --worktree and the listed binds supports scouts, not ships (no git status,
+# commit or push). A wrapper that runs ships must expose that git metadata
+# itself, at the wrapper author's choice and risk: the host's git reads
+# commondir, config and hooks/ under it, so a writable common dir lets the
+# worker run code outside the sandbox. A safe firstmate-provided bind is a
+# follow-up.
 
 # fm_sandbox_profile_valid <name>: `off` is reserved, because sandbox=off in the
 # task record is the waiver a relaunch honors without the wrapper.

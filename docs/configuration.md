@@ -2247,7 +2247,7 @@ Per-machine Cursor `cli-config.json` attribution-off is not this contract: it do
 
 ## Worker sandbox (config/sandbox)
 
-The optional local, gitignored `config/sandbox` runs a ship or scout worker inside an operator-supplied sandbox wrapper, so it sees only its own worktree and task files instead of the owner's credentials, other workers' worktrees, and the fleet's `state/`.
+The optional local, gitignored `config/sandbox` runs a ship or scout worker inside an operator-supplied sandbox wrapper, so it sees only its own worktree and task files (plus whatever git metadata the wrapper itself exposes, see [Wrapper contract consumed](#wrapper-contract-consumed)) instead of the owner's credentials, other workers' worktrees, and the fleet's `state/`.
 Absent, every worker launches exactly as before.
 Firstmate ships no sandbox: the wrapper and what a profile isolates belong to the operator, and this section owns when Firstmate applies a profile and what it passes the wrapper.
 The file is not inherited into secondmate homes, and a secondmate is never sandboxed.
@@ -2314,10 +2314,13 @@ Firstmate generates `state/<id>.sbx/relay-helper` for it, so the contract holds 
 
 The wrapper passes the launch environment through to the command: the pane exports more than the worker's own variables, such as the `GIT_CONFIG_*` entries that set the git hooks path, and `FM_HOME`.
 Each `--env NAME` names a variable the worker needs at minimum, which a wrapper that otherwise filters the environment must still keep, and a name unset at launch is skipped.
-Each `--ro`, `--rw` and `--rw-create` PATH is exposed at that same path inside the sandbox; firstmate passes every spelling the worker uses, so the wrapper exposes nothing beyond `--worktree` and those binds.
+Each `--ro`, `--rw` and `--rw-create` PATH is exposed at that same path inside the sandbox, and firstmate passes every spelling of a task path the worker uses.
 
-Linked-worktree git metadata (the shared common git dir) is not exposed by firstmate: it passes no bind for it, so a wrapper that grants only `--worktree` cannot run `git commit` in a strict profile.
-Granting that directory read-write is an escape, because `commondir`, `config`, and `hooks/` under it are read by the host's git; exposing it safely is left to a follow-up.
+Firstmate passes no bind for linked-worktree git metadata.
+A treehouse worktree is a linked worktree whose `.git` points into the project clone's shared common git dir, so a wrapper that grants only `--worktree` and the listed binds supports scouts, but a ship cannot run `git status`, `git commit` or `git push` under it.
+A wrapper that should run ships must expose the worktree's git metadata itself.
+That is the wrapper author's choice and risk: the host's git reads `commondir`, `config` and `hooks/` under the common dir, so a writable common dir lets the worker run code outside the sandbox through any host git call in that clone.
+A safe firstmate-provided bind for it is a follow-up.
 
 ### Busy relay
 
