@@ -541,7 +541,11 @@ test_ring_submits_its_own_wrapped_or_truncated_doorbell() {
     ': Firstmate instruction waiting: list my own draft' \
     ': Firstmate instruction' \
     "draft $doorbell" \
-    "draft $(doorbell_rows_prefix "$doorbell" 24 2)"; do
+    "draft $(doorbell_rows_prefix "$doorbell" 24 2)" \
+    $': Firstmate instruction waiting: list\n\ndo not send: half-written note' \
+    "$(doorbell_rows_prefix "$doorbell" 24 2)"$'\n\n\nactually, stop and wait for me' \
+    "$doorbell"$'\n\nfull-line case draft' \
+    $': Firstmate instruction waiting: list\n\n────────────\ndraft under a typed rule'; do
     for width in 24 60; do
       : > "$log"; printf '%s' "$sample" > "$composer"
       rc=0; ring "$width" || rc=$?
@@ -627,7 +631,8 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
       || fail "our own doorbell on a narrow herdr pane should be submitted as it stands:"$'\n'"$(cat "$log")"
     [ ! -s "$composer" ] || fail "our own doorbell was left in the narrow herdr composer"
   done
-  for sample in 'a half-typed draft' ': Firstmate instruction waiting: list my own draft'; do
+  for sample in 'a half-typed draft' ': Firstmate instruction waiting: list my own draft' \
+    $': Firstmate instruction waiting: list\n\ndo not send: half-written note'; do
     : > "$log"; printf '%s' "$sample" > "$composer"
     rc=0; herdr_env inbox_lib "$state" fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 || rc=$?
     [ "$rc" = 1 ] || fail "other pending text on a herdr pane should skip the ring, got rc $rc for: $sample"
@@ -635,6 +640,31 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
     [ "$(cat "$composer")" = "$sample" ] || fail "other pending text on a herdr pane was changed: $(cat "$composer")"
   done
   pass "inbox: on a narrow herdr Claude pane the ring submits its own whole or truncated doorbell and skips other text"
+}
+
+# A Codex composer has no rule under it, only a footer after a blank row: that
+# footer must not block the ring, and a draft between the two still does.
+test_composer_proof_reads_past_blank_rows_without_a_closing_rule() {
+  local state line footer
+  state="$TMP_ROOT/proof-ruleless/state"
+  mkdir -p "$state"
+  line=': Firstmate instruction waiting: list'
+  footer='  gpt-5 default · 100% left'
+  holds() {  # <screen>
+    # shellcheck disable=SC2016
+    FM_FAKE_SCREEN="$1" FM_STATE_OVERRIDE="$state" bash -c '
+      . "$0/bin/fm-task-inbox-lib.sh"
+      . "$0/bin/fm-backend.sh"
+      fm_backend_source() { . "$0/bin/fm-composer-lib.sh"; }
+      fm_backend_capture() { printf "%s\n" "$FM_FAKE_SCREEN"; }
+      fm_task_inbox_composer_holds tmux sess:fm-t1 "$1 rest of the doorbell"
+    ' "$ROOT" "$line"
+  }
+  holds "• done"$'\n\n'"› $line"$'\n\n'"$footer" \
+    || fail "our own doorbell above a Codex footer should be proven"
+  ! holds "• done"$'\n\n'"› $line"$'\n\n  do not send: half-written note\n\n'"$footer" \
+    || fail "a draft under a blank row above a Codex footer must fail the proof"
+  pass "inbox: the composer proof allows a rule-less footer and rejects a draft above it"
 }
 
 test_idempotent_write_dedups_exact_body() {
@@ -1715,6 +1745,7 @@ test_ring_submits_its_own_stuck_doorbell
 test_ring_stuck_doorbell_needs_native_and_recorded_busy
 test_ring_submits_its_own_wrapped_or_truncated_doorbell
 test_herdr_ring_submits_its_own_truncated_doorbell
+test_composer_proof_reads_past_blank_rows_without_a_closing_rule
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies

@@ -476,12 +476,14 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
 # then skipped), and it is still only our constant text. The prefix must
 # cover at least FM_TASK_INBOX_DOORBELL_HEAD, so a shorter fragment
 # proves nothing, and any other byte before, inside, or after it (someone's
-# draft) fails the proof, so such text is never submitted.
+# draft), including below a blank line, fails the proof, so such text is never
+# submitted.
 fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
   local cap held want head
   fm_backend_source "$1" || return 1
   cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
   held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
+  ! fm_composer_text_follows_selected "$cap" || return 1
   held=${held//[[:space:]]/}
   want=${3//[[:space:]]/}
   head=${FM_TASK_INBOX_DOORBELL_HEAD//[[:space:]]/}
