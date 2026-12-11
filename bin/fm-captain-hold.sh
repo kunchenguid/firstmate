@@ -1249,8 +1249,11 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
+    fi
+    if [ "$existing_hold_kind" = captain ]; then
       # The task records one key per occurrence, so a second key would leave
-      # the first parent decision open with nothing left to close it.
+      # the first parent decision open with nothing left to close it. A
+      # date-expired hold reads held=no but its occurrence is still open.
       if [ -n "$key" ]; then
         occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
         [ "$(body_hold_key "$(decode_shown_value "$(show_field "$show" body)")" "$occurrence")" = "$key" ] \

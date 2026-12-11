@@ -1693,6 +1693,22 @@ test_hold_key_refuses_a_different_key_for_an_active_occurrence() {
   pass "a hold occurrence keeps the one decision key it was held with"
 }
 
+# A date-expired hold reads as no longer held but its occurrence and key are
+# still open, so it must refuse a different key the same way.
+test_hold_key_refuses_a_different_key_after_its_deferral_expires() {
+  local mate channel out
+  read -r mate channel <<<"$(make_linked_key_mate expired-key-mate)"
+  printf 'needs-decision [key=first] [at=%s]: which one?\n' "$(date +%s)" > "$channel"
+  run_captain "$mate" hold late-call --title "Pick one later" --reason "which one?" \
+    --repo sample --key first --until 2020-01-01 >/dev/null || fail "expired keyed hold failed"
+  if out=$(run_captain "$mate" hold late-call --reason "which one?" --key second 2>&1); then
+    fail "a date-expired keyed hold accepted a different --key"
+  fi
+  assert_contains "$out" "already held for the captain" "the expired key-change refusal did not say why: $out"
+  assert_no_grep '[key=second]' "$channel" "a refused key change on an expired hold still published its key"
+  pass "a date-expired hold occurrence keeps the one decision key it was held with"
+}
+
 # Dots are valid key characters, so `api.v1` must not read as a pattern that
 # also matches a later occurrence's `api-v1` key line.
 test_linked_hold_key_compares_dotted_keys_literally() {
@@ -3075,6 +3091,7 @@ test_status_resolution_over_an_open_hold_is_signalled
 test_legitimate_holds_produce_no_divergence_signal
 test_linked_hold_key_divergence_reads_both_directions
 test_hold_key_refuses_a_different_key_for_an_active_occurrence
+test_hold_key_refuses_a_different_key_after_its_deferral_expires
 test_linked_hold_key_compares_dotted_keys_literally
 test_linked_hold_key_answered_ignores_key_mentions_in_notes
 test_linked_hold_key_reconciled_report_names_its_retry
