@@ -117,7 +117,9 @@
 #     consecutive other errors stop them too, so an ordinary transient error
 #     still gets its continuation. state/.claude-turn-failure-count carries the
 #     count across firings. A stop records one keyed claude-turn-failure blocker
-#     in state/supervisor-health.status and on a secondmate's parent channel; the
+#     in state/supervisor-health.status and on a secondmate's parent channel,
+#     and while it stands no hook commits a continuation, including one an
+#     earlier Stop started; a blocker it cannot record undoes the stop. The
 #     next ordinary Stop resolves it and resets the count; a resolution it cannot
 #     deliver leaves "resolving" (alone or after a restarted count), which the
 #     next Stop retries while StopFailures count from 0 again. It runs before the
@@ -283,7 +285,7 @@ fi
 # --- opt-in turn-failure stop (header "StopFailure circuit breaker") ---------
 # Returns 1 only when this StopFailure must not schedule another turn.
 turn_failure_stop() {
-  local count='' pending='' error line rc=0
+  local prev='' count='' pending='' error line rc=0
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
     [ -e "$CONFIG/claude-turn-failure-stop" ] || return 0
   else
@@ -291,7 +293,8 @@ turn_failure_stop() {
     [ -f "$TURN_FAILURE_COUNT" ] || return 0
   fi
   fm_lock_acquire_wait "$TURN_FAILURE_COUNT.lock" || return 0
-  { read -r count pending < "$TURN_FAILURE_COUNT"; } 2>/dev/null || true
+  { IFS= read -r prev < "$TURN_FAILURE_COUNT"; } 2>/dev/null || true
+  read -r count pending <<< "$prev"
   case "$count" in 1|2|3) ;; resolving) pending=resolving; count=0 ;; *) count=0 ;; esac
   [ "$pending" = resolving ] || pending=
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
@@ -317,7 +320,19 @@ turn_failure_stop() {
   fi
   # shellcheck source=bin/fm-parent-channel-lib.sh
   . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
-  fm_parent_channel_append_once "$STATE/supervisor-health.status" "$(status_stamp_line "$line")" claude-turn-failure || rc=1
+  if ! fm_parent_channel_append_once "$STATE/supervisor-health.status" "$(status_stamp_line "$line")" claude-turn-failure 2>/dev/null; then
+    rc=1
+    if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+      # A stop with no blocker on record would leave nothing to explain the silence, so undo the trip and keep the continuation.
+      if [ -n "$prev" ]; then
+        printf '%s\n' "$prev" > "$TURN_FAILURE_COUNT" 2>/dev/null || rm -f "$TURN_FAILURE_COUNT"
+      else
+        rm -f "$TURN_FAILURE_COUNT"
+      fi
+      fm_lock_release "$TURN_FAILURE_COUNT.lock"
+      return 0
+    fi
+  fi
   fm_parent_channel_report "$FM_HOME" "$STATE" "$line" claude-turn-failure
   # 1 is a main home, which has no parent to tell.
   [ "$?" -le 1 ] || rc=1
@@ -337,6 +352,13 @@ turn_failure_stop() {
 if [ "$RECOVER_SESSION_LOCK" -eq 0 ]; then
   turn_failure_stop || exit 0
 fi
+
+# A count of 3 is a recorded stop; an earlier hook still waiting on its watcher must not commit a continuation past it.
+turn_failure_tripped() {
+  local count=''
+  { read -r count _ < "$TURN_FAILURE_COUNT"; } 2>/dev/null || true
+  [ "$count" = 3 ]
+}
 
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------
 [ -e "$STATE/.afk" ] && exit 0
@@ -414,6 +436,7 @@ MY_GEN=$FM_AUTOARM_MY_GEN
 autoarm_commit() {  # <outcome> [marker-file] [interrupted-session-identity]
   local outcome=$1 marker=${2:-} marker_identity=${3:-} session_pid recovery
   stopfailure_pace
+  turn_failure_tripped && return 2
   if [ "$outcome" = rewake ]; then
     fm_session_lock_owned_by_self "$STATE" || return 2
     session_pid=$(sed -n '1p' "$STATE/.lock" 2>/dev/null || true)
@@ -489,6 +512,7 @@ stopfailure_paced() {
 autoarm_commit_attended_alarm() {
   local session_id budget_session budget_count rc=1 i=0
   stopfailure_pace
+  turn_failure_tripped && return 1
   fm_lock_try_acquire "$OWNER_LOCK" || return 1
   while ! fm_lock_try_acquire "$BUDGET_LOCK"; do
     if [ "$i" -ge 20 ]; then

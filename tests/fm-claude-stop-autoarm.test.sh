@@ -695,6 +695,56 @@ test_turn_failure_stop_unsaved_count_keeps_continuation() {
   pass "auto-arm: with the flag, an unsaved failure count publishes no blocker and keeps the continuation"
 }
 
+# With the flag, a stop whose blocker cannot be recorded would leave the
+# session silent with nothing on record, so the failure keeps its continuation.
+test_turn_failure_stop_unrecorded_blocker_keeps_continuation() {
+  local dir rc i
+  dir=$(make_primary_dir "$TMP_ROOT/turn-failure-unrecorded")
+  : > "$dir/config/claude-turn-failure-stop"
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  mkdir "$dir/state/supervisor-health.status"
+  for i in 1 2; do
+    FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed"}' >/dev/null 2>&1; rc=$?
+    expect_code 2 "$rc" "account error $i whose blocker cannot be recorded must keep its continuation"
+  done
+  [ ! -e "$dir/state/.claude-turn-failure-count" ] || fail "an unrecorded stop must not leave the count tripped"
+  pass "auto-arm: with the flag, a blocker that cannot be recorded keeps the continuation"
+}
+
+# With the flag, a Stop hook from an earlier turn may still be waiting on its
+# watcher when the next turn fails with an account error. Once the breaker
+# stops continuations, that earlier hook must not wake the session either.
+test_turn_failure_stop_silences_an_earlier_waiting_hook() {
+  local dir a_rc b_rc
+  dir=$(make_primary_dir "$TMP_ROOT/turn-failure-earlier-hook")
+  : > "$dir/config/claude-turn-failure-stop"
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" blocking-actionable
+  FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    fire() { printf "%s\n" "$2" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/$1.out" 2>&1; echo $? > "$FM_HOME/state/$1.rc"; }
+    fire a "{\"session_id\":\"s\",\"stop_hook_active\":false}" &
+    a_pid=$!
+    i=0
+    while ! grep -q "outcome=arming" "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null || [ ! -e "$FM_HOME/state/arm-ran" ]; do
+      [ "$i" -lt 50 ] || { echo "the earlier hook never published its arming claim" > "$FM_HOME/state/scenario-fail"; exit 1; }
+      sleep 0.1; i=$((i + 1))
+    done
+    fire b "{\"session_id\":\"s\",\"hook_event_name\":\"StopFailure\",\"error\":\"authentication_failed\"}"
+    kill -0 "$a_pid" 2>/dev/null || { echo "the earlier hook finished before the breaker tripped" > "$FM_HOME/state/scenario-fail"; exit 1; }
+    wait "$a_pid"
+  '
+  [ ! -e "$dir/state/scenario-fail" ] || fail "$(cat "$dir/state/scenario-fail")"
+  b_rc=$(cat "$dir/state/b.rc"); a_rc=$(cat "$dir/state/a.rc")
+  expect_code 0 "$b_rc" "the account error must stop continuations"
+  assert_grep 'blocked [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "the stop must be on record"
+  # Claude delivers a hook's stderr only on exit 2, so exit 0 is what keeps the session asleep.
+  expect_code 0 "$a_rc" "the earlier hook must not wake the session after the stop"
+  [ "$(epoch_outcome "$dir")" != rewake ] || fail "the earlier hook committed a rewake after the stop"
+  pass "auto-arm: with the flag, a stop also silences a Stop hook still waiting from an earlier turn"
+}
+
 # A persistent API error with a broken watcher start reaches the failure
 # continuations instead of an actionable rewake. They are StopFailure-driven
 # exit-2 continuations too, so the same pace must bound the notice and every
@@ -2566,6 +2616,8 @@ test_turn_failure_stop_transient_errors_stop_after_three
 test_turn_failure_stop_account_error_reports_once
 test_turn_failure_stop_undelivered_resolution_keeps_transient_continuation
 test_turn_failure_stop_unsaved_count_keeps_continuation
+test_turn_failure_stop_unrecorded_blocker_keeps_continuation
+test_turn_failure_stop_silences_an_earlier_waiting_hook
 test_stopfailure_failure_continuations_are_paced
 test_stopfailure_paced_rewake_honors_afk_and_need_after_wait
 test_attached_cycle_end_starts_handling_successor

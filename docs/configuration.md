@@ -483,7 +483,8 @@ The optional local, gitignored `config/claude-turn-failure-stop` presence flag o
 It is off by default: with the file absent, every error-ended turn keeps its paced continuation, so a failure that cannot clear by itself, such as an expired sign-in, re-wakes the session once per `FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN` window with no end.
 With it present, an account, credential, or configuration error stops continuations at once, and three consecutive other errors stop them too, so an ordinary transient API error still gets its continuation.
 A stop records one `claude-turn-failure` blocker in `state/supervisor-health.status`, which the away return brief shows under supervisor health, and a secondmate also reports it once on its parent channel.
-Nothing re-wakes the session after a stop: correct the account or service error and send a new prompt.
+When that blocker cannot be written, the session does not stop and keeps its continuation, so a stop is never left without a record.
+Nothing re-wakes the session after a stop, not even a Stop hook from an earlier turn still waiting on its watcher: correct the account or service error and send a new prompt.
 The next successful turn resolves the blocker, on the parent channel too, and resets the count, even if the flag was removed in between.
 The flag is a home-local preference and is not inherited by secondmate homes, so create it in each home that should stop.
 The `bin/fm-claude-stop-autoarm.sh` header owns the error classes and the count.
