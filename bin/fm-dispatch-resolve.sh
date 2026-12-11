@@ -659,7 +659,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
       .scope == "all_models" or .scope == "all_products" or
       (.scope == "included_quota" and $h == "devin" and $m != "" and (devin_free($m) | not)) or
       ($m != "" and (.scope == ("model:" + $bare) or .scope == ("product:" + $bare))) or
-      ($qs != null and .scope == $qs)
+      ($qs != null and .scope == $qs and .scope != "included_quota")
     )];
   def floor_state($f; $p; $lane):
     if $f == null then "none"

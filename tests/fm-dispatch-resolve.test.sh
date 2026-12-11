@@ -2158,6 +2158,28 @@ assert_not_contains "$out" "candidate: pi:$DEVIN_PI_MODEL  provider=devin  scope
 assert_contains "$out" '  status: clear' "a pi provider-devin lane leaves the other candidate to clear"
 assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet' --effort 'high'" "the ranked claude candidate is chosen over an unranked pi provider-devin lane"
 assert_not_contains "$out" "--harness 'pi'" "an unranked pi provider-devin lane is never the chosen profile"
+
+jq --arg m "$DEVIN_PI_MODEL" '
+  .rules[0].use |= (
+    map(if .harness == "devin" then .quota_scope = "included_quota" else . end)
+    + [{"harness":"pi","model":$m,"provider":"devin","quota_scope":"included_quota"}]
+  )
+' "$DEVIN_RULES" > "$RULES"
+DEVIN_SCOPE_UNRANKED='provider=devin  scope=included_quota  remaining=-%  spendPriority=-  runway=-  -> eligible, unranked: declared quota_scope included_quota has no quota row for provider devin: not rankable'
+for snapshot in "$DEVIN_QUOTA" "$DEVIN_EXHAUSTED"; do
+  TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$snapshot" run code out err "$BRIEF"
+  expect_code 0 "$code" "explicit included_quota profiles exit 0"
+  assert_contains "$out" "candidate: devin:swe-2-medium  $DEVIN_SCOPE_UNRANKED" "an explicit included_quota never binds the plan window to Free Devin"
+  assert_contains "$out" "candidate: devin:-  $DEVIN_SCOPE_UNRANKED" "an explicit included_quota never binds the plan window to modelless Devin"
+  assert_contains "$out" "candidate: pi:$DEVIN_PI_MODEL  $DEVIN_SCOPE_UNRANKED" "an explicit included_quota never binds the plan window to Pi"
+  if [ "$snapshot" = "$DEVIN_QUOTA" ]; then
+    assert_contains "$out" "$DEVIN_PRICED_APPROVAL" "a winning explicit priced Devin profile still escalates"
+  else
+    assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet' --effort 'high'" "an exhausted included window still vetoes the explicit priced Devin profile"
+  fi
+done
+pass "an explicit included_quota respects the Devin exemptions for both healthy and exhausted windows"
+
 cp "$BASE_RULES" "$RULES"
 write_response "$RESPONSE" rule_4 0.9
 pass "devin ranks priced lines on included_quota but escalates them for approval, and keeps Free and modelless lines eligible"
