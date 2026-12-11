@@ -168,8 +168,9 @@
 # stay out of the startup digest; the same never-bound-a-held-or-blocked-row
 # rule applies, recognized there from the title line's own hold/blocked-by
 # markers.
-# Truncated tasks-axi titles retain their truncation marker; one shared backlog
-# footer replaces their repeated per-title lookup hints.
+# With Perl available, truncated tasks-axi titles retain their truncation marker;
+# one shared backlog footer replaces their repeated per-title lookup hints.
+# Without Perl, the original listing passes through unchanged.
 # Full titles and bodies are targeted follow-up only:
 # `bin/fm-tasks-axi.sh show <id> --full` when compatible tasks-axi is available,
 # or `data/backlog.md` when the full text is truly needed.
