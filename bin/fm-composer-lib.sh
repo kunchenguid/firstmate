@@ -2270,6 +2270,38 @@ EOF
   printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
 }
 
+# fm_composer_text_follows_selected: 0 when typed text may sit below the rows
+# fm_composer_extract_selected_content returns for <screen>. A bare composer's
+# extraction stops at its first blank row, so a draft under a blank line is not
+# in that content. Below those rows, a ruled composer may hold only blank rows
+# before the screen's bottom-most rule; with no rule there, one blank-separated
+# block (the harness footer) is allowed. Other composer kinds extract every row.
+fm_composer_text_follows_selected() {  # <screen>
+  local plain row total trimmed prior='' first=-1 rule=-1 blocks=0
+  plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
+  _fm_composer_scan_screen "$plain" '' 1
+  _fm_composer_select_cursorless "$plain" "$1" 0 || return 0
+  [ "$FM_COMPOSER_SELECTED_KIND" = bare ] || return 1
+  total=$(printf '%s\n' "$plain" | wc -l)
+  row=$((FM_COMPOSER_SELECTED_LAST + 1))
+  while [ "$row" -lt "$total" ]; do
+    trimmed=$(_fm_composer_screen_row "$row" "$plain")
+    fm_composer_normalize_trim_var trimmed
+    if [ -n "$trimmed" ]; then
+      [ "$first" -ge 0 ] || first=$row
+      [ -n "$prior" ] || blocks=$((blocks + 1))
+      ! _fm_composer_pi_separator_row "$trimmed" || rule=$row
+    fi
+    prior=$trimmed
+    row=$((row + 1))
+  done
+  if [ "$rule" -ge 0 ]; then
+    [ "$first" -ne "$rule" ]
+  else
+    [ "$blocks" -gt 1 ]
+  fi
+}
+
 # Skip the extra scan on ordinary panes without starting a subshell.
 _fm_composer_dialog_candidate() {  # <plain-screen>
   case "$1" in
