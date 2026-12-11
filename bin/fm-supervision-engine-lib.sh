@@ -367,7 +367,8 @@ fm_supervision_engine_turn() {
       if [ "$mode" = new ]; then
         args+=(--session-id "$session")
       else
-        args+=(--resume "$session")
+        # --allow-account-switch: resume continues under a newly logged-in account.
+        args+=(--resume "$session" --allow-account-switch)
       fi
       ;;
     *)
