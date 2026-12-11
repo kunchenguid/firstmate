@@ -21,7 +21,8 @@
 #
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
-#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD]
+#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
+#     [--key <decision-key>]
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -262,6 +263,16 @@
 # open-decision reminders read to keep the relayed key quiet until that date
 # (bin/fm-watch.sh open_decision_reminder_tick). A main home has no channel and
 # publishes nothing.
+# `hold --key <slug>` is the optional per-call link: it publishes this
+# occurrence under <slug> instead, for a call the mate already raised as
+# `needs-decision [key=<slug>]`, so the hold and its answer reopen and close
+# that one parent decision rather than opening a second one the answer never
+# closes. The key is recorded on a `Captain hold key: <slug> (occurrence <n>)`
+# body line, so every later publication of that occurrence reads it from the
+# task; a re-hold without --key keeps an active occurrence's key, and a new
+# occurrence falls back to the derived key. Nothing links a held task to a
+# status key unless --key says so. A main home has no parent decision to link,
+# so it refuses --key.
 # The hold or answer is already durable in the backlog, so a channel that
 # cannot be written is reported as `actionable:` on stderr rather than undoing
 # the record; bin/fm-inactive-reconcile.sh's diagnostics name a broken binding.
@@ -298,13 +309,28 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
-  local id=$1 occurrence=$2 verb=$3 note=$4 until=${5:-} head rc=0
+  local id=$1 occurrence=$2 verb=$3 note=$4 until=${5:-} head key shown rc=0
   PARENT_HOLD_PUBLISHED=0
-  head="$verb [key=captain-hold-$id-$occurrence]"
+  fm_parent_channel_home_id "$FM_HOME" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    PARENT_HOLD_PUBLISHED=1
+    return 0
+  fi
+  rc=0
+  # A read in a command substitution, so the caller's TASK_SHOW_OUTPUT survives.
+  # Guessing the derived key on a failed read would open a second parent
+  # decision for a call held with --key.
+  shown=$(fm_backlog_row_show "$(fm_backlog_data_absolute "$DATA")" "$id" --full 2>/dev/null) || {
+    printf 'actionable: task %s is held for the captain in this home but its decision key could not be read for the parent channel\n' "$id" >&2
+    return 0
+  }
+  key=$(body_hold_key "$(decode_shown_value "$(show_field "$shown" body)")" "$occurrence")
+  [ -n "$key" ] || key="captain-hold-$id-$occurrence"
+  head="$verb [key=$key]"
   [ -z "$until" ] || head="$head [until=$until]"
   fm_parent_channel_report "$FM_HOME" "$STATE" \
     "$head: captain hold $id: $(fm_parent_channel_clean_note "$note")" \
-    "captain-hold-$id-$occurrence" || rc=$?
+    "$key" || rc=$?
   case "$rc" in
     0|1) PARENT_HOLD_PUBLISHED=1 ;;
     *) printf 'actionable: task %s is held for the captain in this home but that did not reach the parent channel (rc=%s)\n' "$id" "$rc" >&2 ;;
@@ -928,6 +954,10 @@ body_hold_origin() {  # <decoded-task-body>
   printf '%s\n' "$1" | sed -n 's/^Captain hold origin: \(.*\)$/\1/p' | head -1
 }
 
+body_hold_key() {  # <decoded-task-body> <occurrence>
+  printf '%s\n' "$1" | sed -n "s/^Captain hold key: \\([A-Za-z0-9._-]*\\) (occurrence $2)\$/\\1/p" | head -1
+}
+
 task_identity() {
   local id=$1
   if task_show "$id"; then
@@ -939,28 +969,30 @@ task_identity() {
   printf '%s' "$id"
 }
 
-write_hold_origin() {  # <task-id> <shown-body> <origin>
-  local id=$1 body=$2 origin=$3 stamp rest new_body tmp
+# Replaces every `Captain hold <name>:` line with one carrying <value>, placed
+# directly under the leading hold-set stamp.
+write_hold_annotation() {  # <task-id> <shown-body> <name> <value>
+  local id=$1 body=$2 name=$3 value=$4 stamp rest new_body tmp
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
   stamp=$(printf '%s\n' "$body" | sed -n 1p)
   [ -n "$(body_hold_set_timestamp "$body")" ] \
-    || fail "task $id lost its hold-set stamp before its origin was recorded"
-  rest=$(printf '%s\n' "$body" | sed 1d | awk '!/^Captain hold origin: /' \
+    || fail "task $id lost its hold-set stamp before its $name was recorded"
+  rest=$(printf '%s\n' "$body" | sed 1d | awk -v p="Captain hold $name: " 'index($0, p) != 1' \
     | awk 'NF || started { started = 1; print }')
-  new_body=$(printf '%s\nCaptain hold origin: %s' "$stamp" "$origin")
+  new_body=$(printf '%s\nCaptain hold %s: %s' "$stamp" "$name" "$value")
   if [ -n "$rest" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
   fi
-  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-origin.XXXXXX") \
-    || fail "cannot stage the hold origin"
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-$name.XXXXXX") \
+    || fail "cannot stage the hold $name"
   if ! printf '%s\n' "$new_body" > "$tmp"; then
     rm -f -- "$tmp"
-    fail "cannot stage the hold origin for $id"
+    fail "cannot stage the hold $name for $id"
   fi
   if ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
     rm -f -- "$tmp"
-    printf 'fm-captain-hold: could not record the hold origin on %s\n' "$id" >&2
+    printf 'fm-captain-hold: could not record the hold %s on %s\n' "$name" "$id" >&2
     return 1
   fi
   rm -f -- "$tmp"
@@ -1167,7 +1199,7 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 }
 
 command_hold() {
-  local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
+  local id=${1:-} title='' reason='' repo='' origin='' until='' key='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -1178,12 +1210,18 @@ command_hold() {
       --repo) shift; repo=${1:-} ;;
       --origin) shift; origin=${1:-} ;;
       --until) shift; until=${1:-} ;;
+      --key) shift; key=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
   [ -n "$reason" ] || fail "reason must not be empty"
+  if [ -n "$key" ]; then
+    validate_slug key "$key"
+    fm_parent_channel_home_id "$FM_HOME" >/dev/null 2>&1 || [ "$?" -ne 1 ] \
+      || fail "--key links a hold to a decision on the parent channel, and this main home has none"
+  fi
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then
@@ -1211,6 +1249,16 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
+    fi
+    if [ "$existing_hold_kind" = captain ]; then
+      # The task records one key per occurrence, so a second key would leave
+      # the first parent decision open with nothing left to close it. A
+      # date-expired hold reads held=no but its occurrence is still open.
+      if [ -n "$key" ]; then
+        occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+        [ "$(body_hold_key "$(decode_shown_value "$(show_field "$show" body)")" "$occurrence")" = "$key" ] \
+          || fail "task $id is already held for the captain without --key $key; answer it before holding it under a different key"
+      fi
     fi
     if [ -n "$title" ]; then
       existing_title=$(show_field_value "$show" title)
@@ -1274,9 +1322,13 @@ command_hold() {
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id lost its hold-set stamp while being held"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  if [ -n "$key" ]; then
+    write_hold_annotation "$id" "$(show_field "$show" body)" key "$key (occurrence $occurrence)" || exit $?
+    task_show_or_fail "$id" "task $id disappeared while recording its decision key"
+  fi
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
-    write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
+    write_hold_annotation "$id" "$(show_field "$show" body)" origin "$origin" || exit $?
   fi
   printf '%s\n' "$id"
 }
@@ -2316,8 +2368,18 @@ EOF
 # still-open task. If tasks-axi is unavailable or its listing cannot be parsed,
 # the guard cannot read the structured record and prints nothing.
 #
+# A call held with `hold --key` is the one place a held task names a status key
+# other than its own id, so in a secondmate home the parent channel is read for
+# that link in both directions: the key closed by the RESOLVE verb while the
+# same hold occurrence is still held, and that occurrence answered while the key
+# still reads open, as when the answer's channel write was lost. Only a hold
+# that recorded --key is linked; candidates come from the channel lines the
+# hold itself published, so an unkeyed home pays one grep of its channel.
+#
 # Output: one `<task-id>\t<origin>\t<key>\t<title>` line per divergence, in
-# status-log then key order; nothing when the two records agree.
+# status-log then key order, then the linked-key lines; an answered call whose
+# key still reads open adds a fifth `answered` field and a sixth field with
+# that occurrence's resolution mode. Nothing is printed when the records agree.
 
 # Every still-open task id in this home's backlog, one per line. Only the first
 # two comma-separated listing fields are read - both are slugs that precede any
@@ -2363,7 +2425,8 @@ command_diverged() {
   # simply yields no candidates and the report stays silent.
   command -v tasks-axi >/dev/null 2>&1 || return 0
   ids=$(open_task_ids) || return 0
-  [ -n "$ids" ] || return 0
+  # An answered linked call is already closed, so it needs no open task.
+  [ -n "$ids" ] || { diverged_linked_keys; return 0; }
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   for f in "$STATE"/*.status; do
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
@@ -2399,6 +2462,54 @@ INNER
 $ids
 EOF
   done
+  diverged_linked_keys
+}
+
+diverged_linked_keys() {
+  local channel origin pairs id key show body occurrence answered verb title opening line line_key mode
+  channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE" 2>/dev/null) || return 0
+  [ -f "$channel" ] && [ -r "$channel" ] && [ ! -L "$channel" ] || return 0
+  origin=${channel##*/}; origin=${origin%.status}
+  pairs=$(sed -n 's/^[a-z-]* \[key=\([A-Za-z0-9._-]*\)\][^:]*: captain hold \([A-Za-z0-9._-]*\): .*/\2 \1/p' "$channel" \
+    | LC_ALL=C sort -u)
+  while read -r id key; do
+    [ -n "$key" ] || continue
+    case "$key" in "captain-hold-$id-"*) continue ;; esac
+    task_show "$id" || continue
+    show=$TASK_SHOW_OUTPUT
+    body=$(decode_shown_value "$(show_field "$show" body)") || continue
+    occurrence=$(printf '%s\n' "$body" | awk -v p="Captain hold key: $key (occurrence " '
+      index($0, p) == 1 { n = substr($0, length(p) + 1); if (n ~ /^[0-9]+\)$/) { print substr(n, 1, length(n) - 1); exit } }')
+    [ -n "$occurrence" ] || continue
+    answered=0
+    [ "$(resolution_record_count "$(show_field "$show" body)")" -lt "$occurrence" ] || answered=1
+    verb=$(status_key_closing_verb "$channel" "$key")
+    title=$(sanitize_field "$(show_field_value "$show" title)")
+    if [ "$answered" -eq 1 ]; then
+      case "$verb" in needs-decision|blocked) ;; *) continue ;; esac
+      # A newer opening line under a reused key is a new question the lost answer must not close.
+      opening=''
+      while IFS= read -r line; do
+        _fm_decision_key "$line" default line_key || continue
+        [ "$line_key" != "$key" ] || opening=$line
+      done <<INNER
+$(grep -E '^[[:space:]]*(needs-decision|blocked)[[:space:]:[]' "$channel")
+INNER
+      case "$opening" in *": captain hold $id: "*) ;; *) continue ;; esac
+      # Records are prepended, so this occurrence's record is counted from the newest.
+      mode=$(printf '%s\n' "$body" | sed -n 's/^Resolution mode: //p' \
+        | sed -n "$(( $(resolution_record_count "$(show_field "$show" body)") - occurrence + 1 ))p")
+      printf '%s\t%s\t%s\t%s\tanswered\t%s\n' "$id" "$origin" "$key" "$title" "$mode"
+    elif [ "$verb" = "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}" ] \
+      && [ "$(show_field "$show" state)" != "done" ] \
+      && [ "$(show_field_value "$show" hold_kind)" = captain ] \
+      && { [ "$key" != "$id" ] || [ "${channel%/*}" != "$STATE" ]; }; then
+      # A key equal to the id in a channel under $STATE was already reported above.
+      printf '%s\t%s\t%s\t%s\n' "$id" "$origin" "$key" "$title"
+    fi
+  done <<EOF
+$pairs
+EOF
 }
 
 # Still an open captain call? Exit 0 yes, 1 no, 2 cannot tell (see the header).

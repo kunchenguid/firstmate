@@ -54,7 +54,7 @@ It works in this order:
 2. It records the task's UTC hold-set timestamp as the leading line of the task body.
 3. It invokes the underlying tasks-axi hold operation.
 4. It verifies the captain-hold annotations and timestamp.
-5. In a secondmate home, it publishes the verified hold to the parent channel.
+5. In a secondmate home, it publishes the verified hold to the parent channel, under the optional `--key` decision key when one is given.
 6. When `--origin` is supplied, it records the origin on the task, replacing any previous association only after the backend hold succeeds.
 
 Publishing the stamp first ensures a snapshot cannot observe a newly captain-held task without the timestamp that defines its age.
@@ -68,6 +68,13 @@ Repeat and edge cases:
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
   The association lives on its own `Captain hold origin:` body line; [completion inventory checks](#recording-a-reviewed-inventory-complete) own how it is verified.
   The ordering above prevents an interrupted or refused backend hold from publishing the new association, even when an old captain hold is still active or date-expired.
+- `--key <slug>` is optional.
+  A secondmate may pass it to hold a call it already raised as `needs-decision [key=<slug>]`.
+  The hold and its answer then reopen and close that one parent decision, rather than opening a second one the answer never closes.
+  The key lives on a `Captain hold key: <slug> (occurrence <n>)` body line, so it applies to that hold occurrence only, and a later re-hold falls back to the derived key.
+  Without `--key`, nothing links a held task to an existing status key.
+  A re-hold of a still-held occurrence may repeat its key but cannot change it or add one, because the first parent decision would then stay open with nothing left to close it.
+  A main home has no parent channel, so it refuses `--key` before recording anything.
 - If the backend hold fails, `hold` attempts to restore the previous body.
   If restoration also fails, the new stamp can remain, but the previous origin is unchanged.
   If the subsequent origin write fails, the command returns nonzero, but the successful captain hold and its stamp remain with the previous association (or with no recorded origin for a new task).
@@ -478,6 +485,21 @@ It flags exactly one condition, where all of these hold:
 - The task still carries the captain-hold annotations.
 - The task's key was closed on the status side by the resolve verb, resolved through the collapsed identity (the key is the task id) or the legacy derived one.
 
+A call held with `hold --key` adds a link the guard reads in both directions on the parent channel:
+
+- The linked key was closed by the resolve verb while that hold occurrence is still held, which reports as above.
+- That hold occurrence was answered while its linked key still reads open, for example when the answer's channel write failed.
+  This direction applies only while the newest opening line for that key is the hold's own `captain hold <task>` line.
+  A newer opening line under a reused key is a new question, and re-running the answer must not close it.
+  The report adds a fifth `answered` field and a sixth field with that occurrence's resolution mode.
+  The drain names that mode, saying for example that the call was answered or reconciled in the backlog but still reads open in the status log.
+  The retry depends on the mode.
+  For a captain answer, re-run the same `answer` with its decision file.
+  For a `reconciled` close, re-run `reconcile close` with the same evidence file.
+  For a `forge-closed` or `forge-released` close, re-run `settle-pr` with the same PR URL.
+
+An unkeyed hold records no link, so neither direction applies to it.
+
 It closes nothing, ever.
 A captain call closed wrongly leaves review entirely, so both reconciliation directions stay human-owned, and the printed hint names both.
 
@@ -494,6 +516,7 @@ Three states are deliberately not divergence:
 ### Cost and scope
 
 Cost stays flat: one `tasks-axi list`, one key scan per status log, and the precise per-key fold only for a key that already names a still-open task.
+In a secondmate home the guard also scans its parent channel once, and reads a task only when a channel line names a key other than the derived one.
 The comparison is refused unless the status directory is the active home's own.
 Because tasks-axi reads that home's backlog, a mismatch would report one home's logs against another's tasks.
 If tasks-axi is unavailable or its listing cannot be parsed, the guard cannot read the structured record and prints nothing.
