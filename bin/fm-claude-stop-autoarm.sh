@@ -283,7 +283,7 @@ fi
 # --- opt-in turn-failure stop (header "StopFailure circuit breaker") ---------
 # Returns 1 only when this StopFailure must not schedule another turn.
 turn_failure_stop() {
-  local count= pending= error line rc=0
+  local count='' pending='' error line rc=0
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
     [ -e "$CONFIG/claude-turn-failure-stop" ] || return 0
   else
