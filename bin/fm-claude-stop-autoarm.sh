@@ -356,6 +356,7 @@ fi
 # A count of 3 is a recorded stop; an earlier hook still waiting on its watcher must not commit a continuation past it.
 turn_failure_tripped() {
   local count=''
+  [ -e "$CONFIG/claude-turn-failure-stop" ] || return 1
   { read -r count _ < "$TURN_FAILURE_COUNT"; } 2>/dev/null || true
   [ "$count" = 3 ]
 }
