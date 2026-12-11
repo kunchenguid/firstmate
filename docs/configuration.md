@@ -770,10 +770,9 @@ Target detection uses `FM_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_
 
 An hc target composed from the terminal markers names that terminal only on its own core, because hc terminal addresses are per-core: the daemon refuses at startup unless `HC_TERMINAL_SOCKET` accepts connections and is the core socket that session resolves to (the `FM_HC_SOCKET` pin, else hc's own per-session path; [hc runtime auto-detection](hc-backend.md#runtime-auto-detection) owns that layout).
 Set `HC_SESSION` to the terminal's session, or set `FM_SUPERVISOR_TARGET` explicitly, when they disagree.
-The hc supervisor path requires `python3` to probe the core's socket before reading the target.
-If the probe fails, the daemon treats the endpoint as gone and skips the hc read that could start a new core.
+The daemon reads an hc supervisor only while its core accepts connections, so a stopped core reads as a gone endpoint rather than being started empty by the read.
 For hc submission and confirmation, see [hc limits](hc-backend.md#limits).
-For a new daemon on an hc primary, use the [`start-native` procedure](../bin/fm-afk-launch.sh) with the harness's tracked background-job tool.
+When an hc primary uses daemon-backed supervision, prepare the launch with `start-native` and run the daemon through the harness's tracked background-job tool.
 If the harness lacks that tool, the requested posture needs a separate supervision path, such as the [supervision host](#supervision-host-configsupervision-host).
 
 Selecting or discovering any other supervisor backend, including `zellij`, `orca`, `cmux`, or `tern`, refuses at daemon startup instead of trying tmux injection primitives against a non-tmux pane.

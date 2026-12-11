@@ -3731,7 +3731,7 @@ hc_case_terminal() {  # <address> <status>
 
 # hc_case_env <cmd...>: run <cmd> against the fake core.
 hc_case_env() {
-  FAKE_HC_DIR=$HC_CASE_DIR FM_HC_BIN="$HC_CASE_FB/herdr-core" XDG_RUNTIME_DIR=$HC_CASE_RUN \
+  FM_HC_SOCKET=${HC_CASE_PIN:-} FAKE_HC_DIR=$HC_CASE_DIR FM_HC_BIN="$HC_CASE_FB/herdr-core" XDG_RUNTIME_DIR=$HC_CASE_RUN \
     FM_STATE_OVERRIDE=$HC_CASE_STATE FM_DAEMON_PRIMARY_HARNESS=claude "$@"
 }
 
@@ -3758,7 +3758,7 @@ test_hc_supervisor_identity_and_live_core() {
     fail "a terminal on the default core must not claim session other's t4"
   fi
   assert_contains "$out" "would reach another terminal" "the identity refusal must say why the address is not trusted"
-  if out=$(HC_TERMINAL_ID=t4 HC_TERMINAL_SOCKET="$sock" HC_SESSION='' FM_HC_SOCKET="$other" \
+  if out=$(HC_TERMINAL_ID=t4 HC_TERMINAL_SOCKET="$sock" HC_SESSION='' HC_CASE_PIN="$other" \
     hc_case_env fm_supervisor_hc_identity_check default:t4); then
     fail "a terminal off the FM_HC_SOCKET-pinned core must fail the identity check"
   fi
