@@ -1615,7 +1615,7 @@ test_linked_hold_key_divergence_reads_both_directions() {
   rmdir "$channel"
   mv "$channel.saved" "$channel"
   out=$(run_captain "$mate" diverged) || fail "diverged failed on an answered linked call"
-  assert_equals "$(printf 'db-call\tlinked-key-mate\tdb-engine\tChoose the database engine\tanswered')" "$out" \
+  assert_equals "$(printf 'db-call\tlinked-key-mate\tdb-engine\tChoose the database engine\tanswered\tanswered')" "$out" \
     "an answered call whose linked key still reads open was not reported"
   drain=$(run_drain "$mate") || fail "the drain failed on an answered linked call"
   assert_contains "$drain" "db-call [key=db-engine] was answered in the backlog but still reads open in linked-key-mate's status log" \
@@ -1640,6 +1640,128 @@ test_linked_hold_key_divergence_reads_both_directions() {
   out=$(run_captain "$mate" diverged) || fail "diverged failed on a reused linked key"
   assert_equals '' "$out" "a new decision raised under a released call's key was reported as that call's answer"
   pass "diverged reads a --key link in both directions and leaves unkeyed holds alone"
+}
+
+make_linked_key_mate() {  # <name> -> prints "<mate-home> <channel>"
+  local parent mate
+  parent=$(make_home "$1-parent")
+  mate=$(make_home "$1")
+  printf '%s\n' "$1" > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  printf '%s %s\n' "$mate" "$parent/state/$1.status"
+}
+
+# Run <command...> while the parent channel cannot be written, as when a
+# publication is lost after the backlog already recorded the close.
+with_lost_channel() {  # <channel> <command...>
+  local channel=$1 rc=0
+  shift
+  mv "$channel" "$channel.saved"
+  mkdir "$channel"
+  "$@" >/dev/null 2>&1 || rc=$?
+  rmdir "$channel"
+  mv "$channel.saved" "$channel"
+  return "$rc"
+}
+
+# A hold occurrence records one decision key, so a re-hold of an active
+# occurrence may repeat its key but not change it or add one; a second key would
+# leave the first parent decision open with nothing left to close it.
+test_hold_key_refuses_a_different_key_for_an_active_occurrence() {
+  local mate channel out
+  read -r mate channel <<<"$(make_linked_key_mate key-change-mate)"
+  printf 'needs-decision [key=first] [at=%s]: which one?\n' "$(date +%s)" > "$channel"
+  run_captain "$mate" hold key-call --title "Pick one" --reason "which one?" \
+    --repo sample --key first >/dev/null || fail "keyed hold failed"
+  if out=$(run_captain "$mate" hold key-call --reason "which one?" --key second 2>&1); then
+    fail "an active keyed hold accepted a different --key"
+  fi
+  assert_contains "$out" "already held for the captain" "the key-change refusal did not say why: $out"
+  run_captain "$mate" hold key-call --reason "which one?" --key first >/dev/null \
+    || fail "a re-hold repeating the same --key was refused"
+  assert_no_grep '[key=second]' "$channel" "a refused key change still published its key"
+
+  run_captain "$mate" hold plain-call --title "Pick another" --reason "which other?" \
+    --repo sample >/dev/null || fail "unkeyed hold failed"
+  if run_captain "$mate" hold plain-call --reason "which other?" --key late >/dev/null 2>&1; then
+    fail "an active unkeyed hold accepted a --key"
+  fi
+  run_captain "$mate" hold plain-call --reason "which other?" >/dev/null \
+    || fail "an unkeyed re-hold was refused"
+  assert_no_grep '[key=late]' "$channel" "a refused added key still published its key"
+  pass "a hold occurrence keeps the one decision key it was held with"
+}
+
+# Dots are valid key characters, so `api.v1` must not read as a pattern that
+# also matches a later occurrence's `api-v1` key line.
+test_linked_hold_key_compares_dotted_keys_literally() {
+  local mate channel decision out
+  read -r mate channel <<<"$(make_linked_key_mate dotted-key-mate)"
+  decision="$mate/decision.txt"
+  printf 'needs-decision [key=api.v1] [at=%s]: v1 shape?\n' "$(date +%s)" > "$channel"
+  run_captain "$mate" hold api-call --title "Choose the API shape" --reason "v1 shape?" \
+    --repo sample --key api.v1 >/dev/null || fail "dotted keyed hold failed"
+  printf 'REST\n' > "$decision"
+  run_captain "$mate" answer api-call --decision-file "$decision" --release >/dev/null \
+    || fail "dotted keyed answer failed"
+  printf 'needs-decision [key=api-v1] [at=%s]: v1 errors?\n' "$(date +%s)" >> "$channel"
+  run_captain "$mate" hold api-call --reason "v1 errors?" --key api-v1 >/dev/null \
+    || fail "second keyed occurrence failed"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on dotted keys"
+  assert_equals '' "$out" "a resolved api.v1 key was linked to the open api-v1 occurrence"
+  pass "diverged compares a recorded hold key literally"
+}
+
+# The newest opening for a key is read with the fold's own key reader, so a
+# later line that only mentions the key in its note does not hide a lost answer.
+test_linked_hold_key_answered_ignores_key_mentions_in_notes() {
+  local mate channel decision out
+  read -r mate channel <<<"$(make_linked_key_mate mention-key-mate)"
+  decision="$mate/decision.txt"
+  printf 'needs-decision [key=db-engine] [at=%s]: Postgres or SQLite?\n' "$(date +%s)" > "$channel"
+  run_captain "$mate" hold db-call --title "Choose the database engine" \
+    --reason "Postgres or SQLite?" --repo sample --key db-engine >/dev/null \
+    || fail "keyed hold failed"
+  printf 'Postgres\n' > "$decision"
+  with_lost_channel "$channel" run_captain "$mate" answer db-call --decision-file "$decision" \
+    || fail "an answer whose parent line was lost did not keep its durable close"
+  printf 'needs-decision [key=other] [at=%s]: compare with [key=db-engine]\n' "$(date +%s)" >> "$channel"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on a key mention"
+  assert_equals "$(printf 'db-call\tmention-key-mate\tdb-engine\tChoose the database engine\tanswered\tanswered')" "$out" \
+    "a note mentioning the key hid the lost answer"
+  pass "a key mentioned in another decision's note does not hide a lost answer"
+}
+
+# A reconciled call carries evidence, not a captain answer, so a lost closing
+# line is reported with its mode and retried through reconcile close.
+test_linked_hold_key_reconciled_report_names_its_retry() {
+  local mate channel evidence out drain
+  read -r mate channel <<<"$(make_linked_key_mate reconciled-key-mate)"
+  evidence="$mate/evidence.txt"
+  printf 'needs-decision [key=release-gate] [at=%s]: ship now?\n' "$(date +%s)" > "$channel"
+  run_captain "$mate" hold gate-call --title "Gate the release" --reason "ship now?" \
+    --repo sample --key release-gate >/dev/null || fail "keyed hold failed"
+  request_reconciles "$mate" reconcile-board gate-call || fail "could not request reconciliation"
+  printf 'The release already shipped.\n' > "$evidence"
+  if with_lost_channel "$channel" run_captain "$mate" reconcile close gate-call --evidence-file "$evidence"; then
+    fail "reconcile close reported success while its closing line was lost"
+  fi
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on a reconciled linked call"
+  assert_equals "$(printf 'gate-call\treconciled-key-mate\trelease-gate\tGate the release\tanswered\treconciled')" "$out" \
+    "the reconciled call did not carry its resolution mode"
+  drain=$(run_drain "$mate") || fail "the drain failed on a reconciled linked call"
+  assert_contains "$drain" "gate-call [key=release-gate] was reconciled in the backlog but still reads open" \
+    "the drain called a reconciled call answered: $drain"
+  assert_contains "$drain" "reconcile close <task> with the same evidence file" \
+    "the drain did not name the reconcile retry: $drain"
+  assert_not_contains "$drain" "re-run the same answer" \
+    "the drain advised an answer retry for a reconciled call: $drain"
+  run_captain "$mate" reconcile close gate-call --evidence-file "$evidence" >/dev/null \
+    || fail "the reconcile retry failed"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed after the reconcile retry"
+  assert_equals '' "$out" "the reconcile retry did not close the linked key"
+  pass "a reconciled linked call names reconcile close as its retry"
 }
 
 test_secondmate_reconcile_publishes_before_request_retirement() {
@@ -2952,6 +3074,10 @@ test_origin_slug_validation_precedes_path_construction
 test_status_resolution_over_an_open_hold_is_signalled
 test_legitimate_holds_produce_no_divergence_signal
 test_linked_hold_key_divergence_reads_both_directions
+test_hold_key_refuses_a_different_key_for_an_active_occurrence
+test_linked_hold_key_compares_dotted_keys_literally
+test_linked_hold_key_answered_ignores_key_mentions_in_notes
+test_linked_hold_key_reconciled_report_names_its_retry
 test_verify_resolves_a_hold_migrated_to_beads_notes
 test_verify_resolves_a_hold_migrated_under_the_configured_prefix
 test_marker_noted_row_wins_over_a_prefix_namesake

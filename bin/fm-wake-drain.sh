@@ -567,7 +567,8 @@ EOF
 # never changes the drain's exit status - a supervision turn must still present
 # its wakes when the backlog tool is having a bad day.
 print_record_divergence_section() {
-  local diverged task origin key title direction line rest shown=0 omitted=0 answered=0 bound
+  local diverged task origin key title direction mode line rest shown=0 omitted=0 bound
+  local answered=0 retry_answer=0 retry_reconcile=0 retry_settle=0
   local output='' used=0 bytes item_bytes=220 global_bytes=2000
 
   # Apply bin/fm-timeout-lib.sh's bound contract, defaulting a bad override.
@@ -589,10 +590,17 @@ print_record_divergence_section() {
     title=${rest%%$'\t'*}
     direction=''
     [ "$title" = "$rest" ] || direction=${rest#*$'\t'}
+    mode=${direction#*$'\t'}
+    direction=${direction%%$'\t'*}
     [ -n "$task" ] || continue
     if [ "$direction" = answered ]; then
-      line="$task [key=$key] was answered in the backlog but still reads open in $origin's status log"
+      line="$task [key=$key] was $mode in the backlog but still reads open in $origin's status log"
       answered=1
+      case "$mode" in
+        reconciled) retry_reconcile=1 ;;
+        forge-closed|forge-released) retry_settle=1 ;;
+        *) retry_answer=1 ;;
+      esac
     else
       line="$task [key=$key] reads resolved in $origin's status log but is still held for the captain"
     fi
@@ -627,8 +635,14 @@ EOF
   # fact. Reconcile with what actually happened - never by closing on the
   # strength of this line.
   printf 'RECORD DIVERGENCE: reconcile each one - record the captain'"'"'s own words with bin/fm-captain-hold.sh answer <task> --decision-file <path>, or re-open the status decision when that resolution was not the captain'"'"'s word.\n' || return 1
-  if [ "$answered" -eq 1 ]; then
-    printf 'RECORD DIVERGENCE: for a call answered in the backlog, re-run the same answer with its decision file to close the open key.\n' || return 1
+  if [ "$retry_answer" -eq 1 ]; then
+    printf 'RECORD DIVERGENCE: for a call answered by the captain in the backlog, re-run the same answer with its decision file to close the open key.\n' || return 1
+  fi
+  if [ "$retry_reconcile" -eq 1 ]; then
+    printf 'RECORD DIVERGENCE: for a reconciled call, re-run bin/fm-captain-hold.sh reconcile close <task> with the same evidence file to close the open key.\n' || return 1
+  fi
+  if [ "$retry_settle" -eq 1 ]; then
+    printf 'RECORD DIVERGENCE: for a call settled by its PR, re-run bin/fm-captain-hold.sh settle-pr <task> <PR-url> to close the open key.\n' || return 1
   fi
 }
 

@@ -1249,6 +1249,13 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
+      # The task records one key per occurrence, so a second key would leave
+      # the first parent decision open with nothing left to close it.
+      if [ -n "$key" ]; then
+        occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+        [ "$(body_hold_key "$(decode_shown_value "$(show_field "$show" body)")" "$occurrence")" = "$key" ] \
+          || fail "task $id is already held for the captain without --key $key; answer it before holding it under a different key"
+      fi
     fi
     if [ -n "$title" ]; then
       existing_title=$(show_field_value "$show" title)
@@ -2368,8 +2375,8 @@ EOF
 #
 # Output: one `<task-id>\t<origin>\t<key>\t<title>` line per divergence, in
 # status-log then key order, then the linked-key lines; an answered call whose
-# key still reads open adds a fifth `answered` field. Nothing is printed when
-# the records agree.
+# key still reads open adds a fifth `answered` field and a sixth field with
+# that occurrence's resolution mode. Nothing is printed when the records agree.
 
 # Every still-open task id in this home's backlog, one per line. Only the first
 # two comma-separated listing fields are read - both are slugs that precede any
@@ -2456,7 +2463,7 @@ EOF
 }
 
 diverged_linked_keys() {
-  local channel origin pairs id key show body occurrence answered verb title
+  local channel origin pairs id key show body occurrence answered verb title opening line line_key mode
   channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE" 2>/dev/null) || return 0
   [ -f "$channel" ] && [ -r "$channel" ] && [ ! -L "$channel" ] || return 0
   origin=${channel##*/}; origin=${origin%.status}
@@ -2468,8 +2475,8 @@ diverged_linked_keys() {
     task_show "$id" || continue
     show=$TASK_SHOW_OUTPUT
     body=$(decode_shown_value "$(show_field "$show" body)") || continue
-    occurrence=$(printf '%s\n' "$body" \
-      | sed -n "s/^Captain hold key: $key (occurrence \\([0-9][0-9]*\\))\$/\\1/p" | head -1)
+    occurrence=$(printf '%s\n' "$body" | awk -v p="Captain hold key: $key (occurrence " '
+      index($0, p) == 1 { n = substr($0, length(p) + 1); if (n ~ /^[0-9]+\)$/) { print substr(n, 1, length(n) - 1); exit } }')
     [ -n "$occurrence" ] || continue
     answered=0
     [ "$(resolution_record_count "$(show_field "$show" body)")" -lt "$occurrence" ] || answered=1
@@ -2478,10 +2485,18 @@ diverged_linked_keys() {
     if [ "$answered" -eq 1 ]; then
       case "$verb" in needs-decision|blocked) ;; *) continue ;; esac
       # A newer opening line under a reused key is a new question the lost answer must not close.
-      case "$(grep -E '^[[:space:]]*(needs-decision|blocked)[[:space:]:[]' "$channel" \
-        | grep -F "[key=$key]" | tail -n 1)" in
-        *": captain hold $id: "*) printf '%s\t%s\t%s\t%s\tanswered\n' "$id" "$origin" "$key" "$title" ;;
-      esac
+      opening=''
+      while IFS= read -r line; do
+        _fm_decision_key "$line" default line_key || continue
+        [ "$line_key" != "$key" ] || opening=$line
+      done <<INNER
+$(grep -E '^[[:space:]]*(needs-decision|blocked)[[:space:]:[]' "$channel")
+INNER
+      case "$opening" in *": captain hold $id: "*) ;; *) continue ;; esac
+      # Records are prepended, so this occurrence's record is counted from the newest.
+      mode=$(printf '%s\n' "$body" | sed -n 's/^Resolution mode: //p' \
+        | sed -n "$(( $(resolution_record_count "$(show_field "$show" body)") - occurrence + 1 ))p")
+      printf '%s\t%s\t%s\t%s\tanswered\t%s\n' "$id" "$origin" "$key" "$title" "$mode"
     elif [ "$verb" = "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}" ] \
       && [ "$(show_field "$show" state)" != "done" ] \
       && [ "$(show_field_value "$show" hold_kind)" = captain ] \

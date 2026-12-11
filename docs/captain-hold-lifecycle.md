@@ -73,6 +73,7 @@ Repeat and edge cases:
   The hold and its answer then reopen and close that one parent decision, rather than opening a second one the answer never closes.
   The key lives on a `Captain hold key: <slug> (occurrence <n>)` body line, so it applies to that hold occurrence only, and a later re-hold falls back to the derived key.
   Without `--key`, nothing links a held task to an existing status key.
+  A re-hold of a still-held occurrence may repeat its key but cannot change it or add one, because the first parent decision would then stay open with nothing left to close it.
   A main home has no parent channel, so it refuses `--key` before recording anything.
 - If the backend hold fails, `hold` attempts to restore the previous body.
   If restoration also fails, the new stamp can remain, but the previous origin is unchanged.
@@ -490,8 +491,12 @@ A call held with `hold --key` adds a link the guard reads in both directions on 
 - That hold occurrence was answered while its linked key still reads open, for example when the answer's channel write failed.
   This direction applies only while the newest opening line for that key is the hold's own `captain hold <task>` line.
   A newer opening line under a reused key is a new question, and re-running the answer must not close it.
-  The report adds a fifth `answered` field, and the drain says the call was answered in the backlog but still reads open in the status log.
-  Re-running the same `answer` with its decision file republishes the closing line.
+  The report adds a fifth `answered` field and a sixth field with that occurrence's resolution mode.
+  The drain names that mode, saying for example that the call was answered or reconciled in the backlog but still reads open in the status log.
+  The retry depends on the mode.
+  For a captain answer, re-run the same `answer` with its decision file.
+  For a `reconciled` close, re-run `reconcile close` with the same evidence file.
+  For a `forge-closed` or `forge-released` close, re-run `settle-pr` with the same PR URL.
 
 An unkeyed hold records no link, so neither direction applies to it.
 
