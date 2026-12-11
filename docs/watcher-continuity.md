@@ -562,6 +562,7 @@ It checks that a newly appended keyed decision is classified without rereading e
 - Benign live-watcher cycle ends.
 - One-notice failure episodes.
 - Exit-2 translation.
+- The opt-in turn-failure stop's error classes, count, blocker record, and commit refusal, with [configuration](configuration.md#claude-turn-failure-stop-configclaude-turn-failure-stop) owning the behavior.
 - The handling successor an ended attached cycle starts with the closed arm as its predecessor and that outlives the rewake.
 - An unconfirmed successor reported in the banner without withholding the wake.
 - The [session-bound HUP/TERM/INT failure handoff](turnend-guard.md#failure-progression-and-block-budget) and replacement-session notice isolation.

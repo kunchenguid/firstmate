@@ -481,13 +481,17 @@ The file is local to each home and is not inherited by secondmate homes.
 
 The optional local, gitignored `config/claude-turn-failure-stop` presence flag opts this home's Claude primary into stopping automatic continuations when every turn fails.
 It is off by default: with the file absent, every error-ended turn keeps its paced continuation, so a failure that cannot clear by itself, such as an expired sign-in, re-wakes the session once per `FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN` window with no end.
-With it present, an account, credential, or configuration error stops continuations at once, and three consecutive other errors stop them too, so an ordinary transient API error still gets its continuation.
+With it present, a StopFailure whose `error` field is `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `invalid_request`, `model_not_found`, or `cloud_credential_error` stops continuations at once.
+Any other `error` value, including none, counts toward three in a row, so an ordinary transient API error still gets its continuation.
 A stop records one `claude-turn-failure` blocker in `state/supervisor-health.status`, which the away return brief shows under supervisor health, and a secondmate also reports it once on its parent channel.
 When that blocker cannot be written, the session does not stop and keeps its continuation, so a stop is never left without a record.
-Nothing re-wakes the session after a stop, not even a Stop hook from an earlier turn still waiting on its watcher: correct the account or service error and send a new prompt.
+A stop does not re-wake the session.
+An earlier Stop hook still waiting on its watcher does not commit a continuation after a stop either.
+The one exception is a stop that lands during that hook's commit, which can still wake the session once.
+Correct the account or service error and send a new prompt.
 The next successful turn resolves the blocker, on the parent channel too, and resets the count, even if the flag was removed in between.
 The flag is a home-local preference and is not inherited by secondmate homes, so create it in each home that should stop.
-The `bin/fm-claude-stop-autoarm.sh` header owns the error classes and the count.
+The `bin/fm-claude-stop-autoarm.sh` header owns the count and the breaker's commit rules.
 
 ## Warm-cache compaction (config/warm-compact)
 
