@@ -70,7 +70,7 @@ def read_environment(read_process, pid):
 
 def terminal_processes(root, processes):
     children = {}
-    for pid, (_, parent) in processes.items():
+    for pid, (_, parent, _) in processes.items():
         children.setdefault(parent, []).append(pid)
     tree = set()
     pending = [root] if root is not None else []
@@ -123,7 +123,7 @@ def process_state(terminal, socket_path, task, inbox, worktree):
     for row in snapshot.splitlines():
         uid, pid, ppid, state = row.split()
         if not state.startswith(b"Z"):
-            processes[int(pid)] = (int(uid), int(ppid))
+            processes[int(pid)] = (int(uid), int(ppid), state)
     if os.getpid() not in processes:
         return "unreadable"
 
@@ -157,8 +157,8 @@ def process_state(terminal, socket_path, task, inbox, worktree):
         if os.getsid(pid) != session or os.getpgid(pid) != pid:
             return "unreadable"
         while pid in processes and pid not in shell_chain:
-            uid, parent = processes[pid]
-            if uid != os.geteuid():
+            uid, parent, pstate = processes[pid]
+            if uid != os.geteuid() or pstate[:1] in (b"T", b"t"):
                 return "unreadable"
             exe, argv, env = read_process(pid, command=True)
             if address_marker not in env or socket_marker not in env:
@@ -185,7 +185,7 @@ def process_state(terminal, socket_path, task, inbox, worktree):
 
     tree = terminal_processes(root_pid, processes)
     slot = worktree_mount(worktree) if sys.platform == "linux" and worktree else None
-    for pid, (uid, _) in processes.items():
+    for pid, (uid, _, _) in processes.items():
         if pid in shell_chain:
             continue
         try:
