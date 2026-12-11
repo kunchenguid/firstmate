@@ -145,6 +145,7 @@ A live terminal can be reused only when it holds a proven idle shell already in 
 If the recorded terminal is finished, the task gets a replacement terminal in the same core and worktree.
 For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
 A retry can reuse an idle replacement terminal left by an earlier attempt.
+The terminal's retention mode must match the task record's `hc_keep`, and a replacement keeps the recorded mode regardless of `FM_HC_KEEP_TASKS`.
 Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
 
 Any process in the old terminal's process tree or OS session blocks relaunch, apart from the verified idle shell and its terminal parent chain.
