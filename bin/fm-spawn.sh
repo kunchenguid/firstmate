@@ -4403,7 +4403,14 @@ spawn_sandbox_resolve() {
 # extensions, which run unsandboxed (the reason the busy edge goes through
 # bin/fm-sandbox-relay.sh instead). The --env names are static words, so the
 # launch text parses in any pane shell, fish included; the wrapper skips a name
-# unset at launch.
+# unset at launch. A task path the brief or launch names by a spelling other
+# than its physical one is bound under both, so a wrapper that binds paths
+# as given exposes it whichever spelling the worker uses.
+spawn_sandbox_bind() {  # <flag> <physical> <logical>
+  binds+=("$1" "$2")
+  [ "$3" = "$2" ] || binds+=("$1" "$3")
+}
+
 spawn_sandbox_wrap() {
   local root_real dirs role path word prefix
   local binds=()
@@ -4414,18 +4421,21 @@ spawn_sandbox_wrap() {
   }
   binds=(--profile "$SANDBOX_PROFILE" --worktree "$WT")
   for path in bin .agents .omp; do
-    [ ! -e "$root_real/$path" ] || binds+=(--ro "$root_real/$path")
+    [ ! -e "$root_real/$path" ] || spawn_sandbox_bind --ro "$root_real/$path" "$FM_ROOT/$path"
   done
-  binds+=(--rw-create "$STATE_REAL/$ID.status" --rw-create "$TURNEND")
+  spawn_sandbox_bind --rw-create "$STATE_REAL/$ID.status" "$STATE/$ID.status"
+  binds+=(--rw-create "$TURNEND")
   while IFS=$'\t' read -r role path; do
     case "$role" in
-    inbox | data) binds+=(--rw "$path") ;;
+    inbox) spawn_sandbox_bind --rw "$path" "$STATE/$ID.inbox" ;;
+    data) spawn_sandbox_bind --rw "$path" "$DATA/$ID" ;;
     esac
   done <<EOF
 $dirs
 EOF
   [ "$GIT_HOOKS_INSTALLED" != 1 ] || binds+=(--ro "$GIT_HOOKS_DIR")
-  binds+=(--ro "$STATE_REAL/$ID.omp-ext.ts" --rw "$TASK_TMP"
+  spawn_sandbox_bind --ro "$STATE_REAL/$ID.omp-ext.ts" "$STATE/$ID.omp-ext.ts"
+  binds+=(--rw "$TASK_TMP"
     --rw "$(fm_sandbox_events_dir "$STATE_REAL" "$ID" "$BUSY_GEN")"
     --env COMPACT_ADVISER_DISABLE --env FM_TASK_INBOX --env FM_TASK_ID --env GOTMPDIR
     --env TRACEPARENT --env LAVISH_AXI_HOST --env LAVISH_AXI_PORT --host-helper "$SANDBOX_HELPER")

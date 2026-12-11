@@ -2289,7 +2289,9 @@ Rollback is `enforce=off`, deleting the file, or `--sandbox off` for one spawn u
 
 Only the agent command is wrapped, at one point after the launch template is filled in: `<wrapper> --profile <name> <binds> --host-helper <helper> -- <agent command>`.
 The pane-side status reporter, the `FM_TASK_INBOX` export, the compact-adviser switch, and the [launch environment allowlist](#worker-launch-environment-configlaunch-env-allowlist) stay outside it and compose unchanged; the encoded launch brief is expanded by the pane shell before the wrapper starts.
-The binds name only the task's own files, never `state/` or `FM_HOME`: its status and turn-ended files (created if missing), its steering inbox and data directory (writable), git hooks, busy extension and the Firstmate code root's `bin/`, `.agents/` and `.omp/` (read-only), its private `/tmp/fm-<id>` root, and the busy relay spool below. The shared `state/operational-inbox` is never bound: it holds every task's launch records, and omp takes its brief on the command line.
+The binds name only the task's own files, never `state/` or `FM_HOME`: its status and turn-ended files (created if missing), its steering inbox and data directory (writable), git hooks, busy extension and the Firstmate code root's `bin/`, `.agents/` and `.omp/` (read-only), its private `/tmp/fm-<id>` root, and the busy relay spool below.
+A task path the brief or launch names through a spelling that is not physical, such as a home reached through a symlink, is bound under that spelling as well as the physical one.
+The shared `state/operational-inbox` is never bound: it holds every task's launch records, and omp takes its brief on the command line.
 The code root itself is never bound, because with `FM_HOME` unset it is `FM_HOME`, and the read-only code binds come before the writable task binds so a wrapper that applies binds in order never shadows one.
 The wrapper is also passed `--env` for `COMPACT_ADVISER_DISABLE`, `FM_TASK_INBOX`, `FM_TASK_ID`, `GOTMPDIR`, `TRACEPARENT`, `LAVISH_AXI_HOST` and `LAVISH_AXI_PORT`, as static words so the launch parses in any pane shell, fish included.
 `bin/fm-spawn.sh` (`task_channel_dirs`) is the single owner of the channel directories, shared with the Claude `--add-dir` grant.
@@ -2312,6 +2314,7 @@ Firstmate generates `state/<id>.sbx/relay-helper` for it, so the contract holds 
 
 The wrapper passes the launch environment through to the command: the pane exports more than the worker's own variables, such as the `GIT_CONFIG_*` entries that set the git hooks path, and `FM_HOME`.
 Each `--env NAME` names a variable the worker needs at minimum, which a wrapper that otherwise filters the environment must still keep, and a name unset at launch is skipped.
+Each `--ro`, `--rw` and `--rw-create` PATH is exposed at that same path inside the sandbox; firstmate passes every spelling the worker uses, so the wrapper exposes nothing beyond `--worktree` and those binds.
 
 Linked-worktree git metadata (the shared common git dir) is not exposed by firstmate: it passes no bind for it, so a wrapper that grants only `--worktree` cannot run `git commit` in a strict profile.
 Granting that directory read-write is an escape, because `commondir`, `config`, and `hooks/` under it are read by the host's git; exposing it safely is left to a follow-up.
