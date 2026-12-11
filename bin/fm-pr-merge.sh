@@ -1532,12 +1532,25 @@ github_read_outcome_with_gh_axi() {
   FM_PR_GITHUB_QUEUE_OBSERVED=false
 }
 
+# A routed review skips require_recorded_pr_identity and record_pr_metadata, so
+# this home arms no merge poll and keeps no PR metadata to defer the outcome to.
+# A read failure there cannot promise a watch that will confirm the merge or
+# publish it later, so routed callers are pointed at a manual check instead, the
+# way routed_refuse_unproved handles its own read-back cases.
+github_read_outcome_unrecorded_tail() {
+  if [ "$ROUTED_REVIEW" = true ]; then
+    printf 'a routed review arms no merge poll in this home; confirm its state on the forge or from the home that dispatched it'
+  else
+    printf 'PR metadata and merge poll remain recorded'
+  fi
+}
+
 github_read_outcome() {
   if ! command -v gh >/dev/null 2>&1; then
     if github_read_outcome_with_gh_axi && [ "$FM_PR_GITHUB_MERGED" = true ]; then
       return 0
     fi
-    echo "error: could not read the GitHub pull request outcome after the merge attempt; PR metadata and merge poll remain recorded" >&2
+    echo "error: could not read the GitHub pull request outcome after the merge attempt; $(github_read_outcome_unrecorded_tail)" >&2
     return 1
   fi
   # Only a failed gh read falls back. A gh read that completes and reports the
@@ -1548,7 +1561,7 @@ github_read_outcome() {
   if github_read_outcome_with_gh_axi && [ "$FM_PR_GITHUB_MERGED" = true ]; then
     return 0
   fi
-  echo "error: could not read the GitHub pull request outcome after the merge attempt: the gh read failed and the gh-axi view could not prove the outcome either; PR metadata and merge poll remain recorded" >&2
+  echo "error: could not read the GitHub pull request outcome after the merge attempt: the gh read failed and the gh-axi view could not prove the outcome either; $(github_read_outcome_unrecorded_tail)" >&2
   return 1
 }
 

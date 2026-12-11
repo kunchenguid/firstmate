@@ -5858,6 +5858,42 @@ test_routed_review_merges_without_a_task_record() {
   pass "fm-pr-merge --routed-review merges a PR this home reviewed without creating a task record, poll, or backlog item"
 }
 
+test_routed_review_unreadable_outcome_points_to_manual_check() {
+  local case_dir rc
+  case_dir=$(make_home_case routed-review-unreadable-outcome remote)
+  add_gh_mocks "$case_dir" "$ROUTED_HEAD"
+  : > "$case_dir/gh-axi.log"
+  # The forge accepts the merge, but neither reader can establish the outcome.
+  add_gh_mock_outcome_read_fails "$case_dir"
+  add_gh_axi_mock_view_fails "$case_dir"
+  write_routed_report "$case_dir" "$ROUTED_ID" \
+    "# Review: example/repo PR #71" "" "PR: $ROUTED_URL" \
+    "Reviewed head: $ROUTED_HEAD (4 files, +11 -6)." "" "## Verdict" "Clean."
+
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" "$ROUTED_ID" "$ROUTED_URL" \
+    --routed-review --expected-head "$ROUTED_HEAD" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" \
+    "routed-review-unreadable-outcome: an unreadable routed outcome must fail the run"
+  assert_logged_gh_merge "$case_dir" 71 example/repo --squash
+  assert_grep 'could not read the GitHub pull request outcome after the merge attempt' \
+    "$case_dir/stderr" \
+    "routed-review-unreadable-outcome: the unreadable outcome was not reported"
+  assert_grep 'a routed review arms no merge poll in this home' "$case_dir/stderr" \
+    "routed-review-unreadable-outcome: routed caller was not pointed at a manual check: $(cat "$case_dir/stderr")"
+  assert_no_grep 'PR metadata and merge poll remain recorded' "$case_dir/stderr" \
+    "routed-review-unreadable-outcome: promised a poll a routed review never armed"
+  assert_absent "$case_dir/state/$ROUTED_ID.check.sh" \
+    "routed-review-unreadable-outcome: a merge poll was armed on a routed review"
+  assert_no_grep 'verified: ' "$case_dir/stdout" \
+    "routed-review-unreadable-outcome: an unproved merge was reported as verified"
+  pass "fm-pr-merge --routed-review points to a manual check when the outcome is unreadable, never to a poll it did not arm"
+}
+
 test_routed_review_gate_refuses_an_unreviewed_pr() {
   local case_dir label rc want_rc want id
   for label in no-grant other-project-grant commented-grant symlinked-grant \
@@ -6069,6 +6105,7 @@ test_routed_review_gitlab_merges_only_immediately() {
 }
 
 test_routed_review_merges_without_a_task_record
+test_routed_review_unreadable_outcome_points_to_manual_check
 test_routed_review_gate_refuses_an_unreviewed_pr
 test_routed_review_binds_the_merge_to_the_reviewed_head
 test_routed_review_accepts_a_live_scout_record
