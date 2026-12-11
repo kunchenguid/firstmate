@@ -1628,6 +1628,17 @@ test_linked_hold_key_divergence_reads_both_directions() {
     || fail "the answer retry failed"
   out=$(run_captain "$mate" diverged) || fail "diverged failed after the answer retry"
   assert_equals '' "$out" "re-running the answer did not close the linked key"
+
+  printf 'needs-decision [key=queue-kind] [at=%s]: Kafka or SQS?\n' "$(date +%s)" >> "$channel"
+  run_captain "$mate" hold queue-call --title "Choose the queue" \
+    --reason "Kafka or SQS?" --repo sample --key queue-kind >/dev/null \
+    || fail "third keyed hold failed"
+  printf 'SQS\n' > "$decision"
+  run_captain "$mate" answer queue-call --decision-file "$decision" --release >/dev/null \
+    || fail "keyed answer --release failed"
+  printf 'needs-decision [key=queue-kind] [at=%s]: which SQS region?\n' "$(date +%s)" >> "$channel"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on a reused linked key"
+  assert_equals '' "$out" "a new decision raised under a released call's key was reported as that call's answer"
   pass "diverged reads a --key link in both directions and leaves unkeyed holds alone"
 }
 

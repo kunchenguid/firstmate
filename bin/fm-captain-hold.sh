@@ -2476,8 +2476,11 @@ diverged_linked_keys() {
     verb=$(status_key_closing_verb "$channel" "$key")
     title=$(sanitize_field "$(show_field_value "$show" title)")
     if [ "$answered" -eq 1 ]; then
-      case "$verb" in
-        needs-decision|blocked) printf '%s\t%s\t%s\t%s\tanswered\n' "$id" "$origin" "$key" "$title" ;;
+      case "$verb" in needs-decision|blocked) ;; *) continue ;; esac
+      # A newer opening line under a reused key is a new question the lost answer must not close.
+      case "$(grep -E '^[[:space:]]*(needs-decision|blocked)[[:space:]:[]' "$channel" \
+        | grep -F "[key=$key]" | tail -n 1)" in
+        *": captain hold $id: "*) printf '%s\t%s\t%s\t%s\tanswered\n' "$id" "$origin" "$key" "$title" ;;
       esac
     elif [ "$verb" = "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}" ] \
       && [ "$(show_field "$show" state)" != "done" ] \
