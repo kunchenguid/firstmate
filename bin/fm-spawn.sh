@@ -74,38 +74,36 @@
 #   secondmate's charter.
 #        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--account <entry>]
 #   --relaunch launches a replacement agent for an EXISTING task into that
-#   task's own recorded worktree, reusing its recorded endpoint when that
-#   endpoint still exists, instead of creating either from scratch. It is
-#   the launch half of the control plane (bin/fm-control.sh relaunch), which
-#   owns the checkpoint, the progress note, stopping the previous agent, and the
-#   transaction; call fm-control rather than this flag directly unless you are
-#   deliberately re-launching an already-stopped task. Every identity axis -
+#   task's recorded worktree. It keeps the endpoint if it is proven idle.
+#   bin/fm-control.sh relaunch owns the checkpoint, progress note, proof that
+#   the previous agent stopped, and transaction. Use this flag directly only
+#   to relaunch an already-stopped task. Every identity axis -
 #   backend, kind, project or home, worktree, endpoint - comes from the task's
 #   validated state/<id>.meta, so --backend, --scout, --secondmate, a project
 #   positional, and batch pairs are all refused alongside it; only harness,
 #   model, effort, and a declared Claude or Codex account may change, which
 #   is what makes a harness switch one ordinary relaunch. It refuses unless the
 #   recorded endpoint is positively agent-free on a backend with both a
-#   recovery-grade agent-state classifier and replacement-agent support
-#   (tmux or herdr), and clears the previous harness's per-task wiring
+#   recovery-grade classifier and replacement-agent support (tmux, Herdr,
+#   Rex, or hc's relaunch-only proof), and clears the previous harness's wiring
 #   before arming the new incarnation. T3 Code has the classifier but refuses
 #   relaunch because a thread keeps its conversation across turns and provider
 #   changes. Two verdicts are agent-free: a `dead`
 #   endpoint is ADOPTED as-is, while an endpoint PROVEN gone is RE-CREATED in the recorded
 #   worktree and the republished record rebinds the task to it. That proof is
 #   its own step, because a backend's `missing` also covers an endpoint that is
-#   merely unreachable from here - and it is only available on HERDR, which must
-#   still read the recorded pane as gone once that session's server is running
-#   again. A tmux `missing` always refuses: a task record carries no socket
+#   merely unreachable from here. Herdr and Rex can prove missing endpoints
+#   through fm_control_endpoint_absence_verdict. For hc's idle-shell and
+#   finished-terminal checks, see docs/hc-backend.md.
+#   A tmux `missing` always refuses: a task record carries no socket
 #   identity for its endpoint, so no read here can tell a destroyed window from
 #   one on a tmux server this process cannot address. An endpoint that turns out
 #   to have survived refuses too. The worktree is reused untouched either way; a
 #   rebind is a recovery, never a teardown. Only a crewmate or scout rebinds: a
 #   secondmate whose endpoint is gone is respawned by its own owner
 #   (`--secondmate`, driven by the session-start liveness sweep).
-#   Every fresh ship/scout launch and replacement explicitly enters the recorded
-#   worktree immediately before trust setup and brief delivery, and a pre-launch
-#   cwd check refuses any endpoint that still reports another copy; a Herdr shell
+#   The pre-launch cwd check refuses an endpoint that reports another copy.
+#   hc relaunch requires the shell to already be in the worktree. A Herdr shell
 #   that has drifted out of the recorded worktree is told once to return, and
 #   only a shell that will not go refuses.
 #   --harness <name> is the explicit per-spawn harness/profile adapter. The old
@@ -2563,9 +2561,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
   fm_backend_source "$BACKEND" || exit 1
   # A relaunch must PROVE the previous agent is gone before it launches another
   # one into the same endpoint, and only a backend with a recovery-grade
-  # classifier can (its state-verified answer in bin/fm-backend.sh's
-  # capability table).
-  fm_control_backend_state_verified "$BACKEND" || {
+  # classifier can. hc's relaunch-specific proof is independent of the
+  # general-purpose capability the other backends advertise.
+  [ "$BACKEND" = hc ] || fm_control_backend_state_verified "$BACKEND" || {
     echo "error: backend '$BACKEND' has no recovery-grade agent-state classifier, so a relaunch cannot prove the previous agent exited; refusing rather than risking two agents in one endpoint" >&2
     exit 1
   }
@@ -2608,11 +2606,22 @@ if [ "$RELAUNCH" -eq 1 ]; then
   #           with the reason stated rather than guessed past.
   # Every transient or self-contradicting read stays `unreadable`/`ambiguous`
   # and refuses as it always did (bin/fm-backend.sh's fm_backend_agent_state
-  # owns that vocabulary). The proof itself lives in one place for the whole
-  # control plane - fm_control_endpoint_absence_verdict - so `exit` and
-  # `relaunch` cannot reach two different answers about one endpoint.
-  RELAUNCH_STATE=$(fm_backend_agent_state "$BACKEND" "$RELAUNCH_TARGET")
-  if fm_control_absence_recheck_applies "$BACKEND" "$RELAUNCH_STATE"; then
+  # owns that vocabulary). `exit` and `relaunch` share the absence proof on
+  # Herdr and Rex through fm_control_endpoint_absence_verdict.
+  if [ "$BACKEND" = hc ]; then
+    RELAUNCH_STATE=$(fm_backend_hc_relaunch_probe "$RELAUNCH_TARGET" "$ID" "$STATE")
+    case "$RELAUNCH_STATE" in
+      idle) RELAUNCH_STATE=dead ;;
+      finished) RELAUNCH_STATE=missing ;;
+      *)
+        echo "error: task $ID's hc terminal reads '$RELAUNCH_STATE'; relaunch requires a proven idle shell or finished terminal with no surviving worker processes" >&2
+        exit 1
+        ;;
+    esac
+  else
+    RELAUNCH_STATE=$(fm_backend_agent_state "$BACKEND" "$RELAUNCH_TARGET")
+  fi
+  if [ "$BACKEND" != hc ] && fm_control_absence_recheck_applies "$BACKEND" "$RELAUNCH_STATE"; then
     RELAUNCH_ABSENCE=$(fm_control_endpoint_absence_verdict "$BACKEND" "$RELAUNCH_TARGET" "$RELAUNCH_META")
     case "${RELAUNCH_ABSENCE%%$'\t'*}" in
       gone) RELAUNCH_STATE=missing ;;
@@ -5191,6 +5200,24 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # uncommitted changes are exactly as the previous agent left them, and nothing
   # below may touch them.
   [ "$KIND" = secondmate ] || WT=$RELAUNCH_WT
+  if [ "$BACKEND" = hc ] && [ "$RELAUNCH_REBIND" -eq 1 ] && fm_treehouse_pool_slot "$PROJ_ABS" "$WT"; then
+    # A finished terminal can outlive its interactive Treehouse lease. Hold
+    # the allocator lock and confirm the slot is still this task's before
+    # rebinding the terminal.
+    SPAWN_TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$PROJ_ABS") || exit 1
+    if ! fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
+      echo "error: another Treehouse slot allocation or return is in progress for $PROJ_ABS; refusing to race it" >&2
+      exit 1
+    fi
+    SPAWN_TREEHOUSE_PROJECT_LOCK_HELD=1
+    fm_treehouse_slot_owner_state "$WT" "$ID"
+    SLOT_CLAIM_HOME=$(CDPATH='' cd -P -- "$FM_TREEHOUSE_SLOT_OWNER_HOME" 2>/dev/null && pwd -P) || SLOT_CLAIM_HOME=
+    SLOT_THIS_HOME=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || SLOT_THIS_HOME=
+    if [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ] || [ -z "$SLOT_CLAIM_HOME" ] || [ "$SLOT_CLAIM_HOME" != "$SLOT_THIS_HOME" ]; then
+      echo "error: task $ID's recorded Treehouse slot no longer has a verifiable claim for this task and home (owner: $FM_TREEHOUSE_SLOT_OWNER${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch" >&2
+      exit 1
+    fi
+  fi
   if [ "$RELAUNCH_REBIND" -eq 0 ]; then
     # Adopt the recorded endpoint instead of creating one. This is what keeps a
     # relaunch a REPLACEMENT rather than a second copy of the task: no new
@@ -5199,6 +5226,25 @@ if [ "$RELAUNCH" -eq 1 ]; then
     T=$RELAUNCH_TARGET
     WT_TARGET=$T
     SES=${T%%:*}
+    if [ "$BACKEND" = hc ]; then
+      HC_SES=$SES
+      HC_TERMINAL=${T#*:}
+    fi
+  elif [ "$BACKEND" = hc ]; then
+    validate_spawn_worktree "hc relaunch" "$RELAUNCH_TARGET"
+    RELAUNCH_STATE=$(fm_backend_hc_relaunch_probe "$RELAUNCH_TARGET" "$ID" "$STATE")
+    if [ "$RELAUNCH_STATE" != finished ]; then
+      echo "error: the hc terminal for $ID reads '$RELAUNCH_STATE' before creating its replacement; expected a proven finished terminal" >&2
+      exit 1
+    fi
+    HC_SES=${RELAUNCH_TARGET%%:*}
+    if [ "$(fm_meta_get "$RELAUNCH_META" hc_keep)" = 1 ]; then
+      HC_TERMINAL=$(FM_HC_KEEP_TASKS=1 fm_backend_hc_create_task "$HC_SES" "$W" "$WT" "$STATE") || exit 1
+    else
+      HC_TERMINAL=$(FM_HC_KEEP_TASKS=0 fm_backend_hc_create_task "$HC_SES" "$W" "$WT" "$STATE") || exit 1
+    fi
+    T="$HC_SES:$HC_TERMINAL"
+    WT_TARGET=$T
   elif [ "$BACKEND" = rex ]; then
     # The recorded endpoint is authoritatively gone, so there is nothing to
     # adopt: create ONE fresh endpoint for the same task, opened directly in the
@@ -5798,6 +5844,11 @@ spawn_enter_recorded_worktree() {
   # T3 starts the agent in the leased worktree its thread launch bound;
   # there is no shell endpoint to receive a cd command.
   [ "$BACKEND" = t3code ] && return 0
+  # hc relaunch already checks the shell is in the recorded worktree. The
+  # one raw launch line below is its only input to that shell.
+  if [ "$BACKEND" = hc ] && [ "$RELAUNCH" -eq 1 ]; then
+    return 0
+  fi
   spawn_send_text_line "$WT_TARGET" "cd -- $(shell_quote "$WT")" || {
     echo "error: task $ID's endpoint could not be moved into its recorded worktree '$WT'; refusing to launch outside the copy holding its work" >&2
     exit 1
@@ -6062,6 +6113,10 @@ rovo_spawn_fail() { # <detail>
 # the exact terminal is closed: that stops the CLI while its worktree stays
 # for the record's own teardown, which owns worktree deletion.
 rovo_endpoint_cleanup() {
+  # hc relaunch never stops a process, even when replacement readiness fails.
+  if [ "$RELAUNCH" -eq 1 ] && [ "$BACKEND" = hc ]; then
+    return 0
+  fi
   if [ "$BACKEND" = orca ]; then
     fm_backend_kill orca "$T" 2>/dev/null && SPAWN_ENDPOINT_CLOSED=1 || true
     return 0
@@ -8247,6 +8302,15 @@ if [ "$BACKEND" = t3code ]; then
       exit 1
     }
   fi
+elif [ "$BACKEND" = hc ] && [ "$RELAUNCH" -eq 1 ]; then
+  # A shell left behind by a TUI can still receive TUI-encoded keystrokes.
+  # Put every launch export in the staged file so relaunch sends one raw line.
+  if [ -n "$SPAWN_TRACEPARENT" ] && spawn_record_traceparent; then
+    LAUNCH="export TRACEPARENT=$(shell_quote "$SPAWN_TRACEPARENT"); $LAUNCH"
+  else
+    LAUNCH="unset TRACEPARENT; $LAUNCH"
+  fi
+  LAUNCH="export GOTMPDIR=$(shell_quote "$TASK_TMP/gotmp") FM_TASK_ID=$(shell_quote "$ID"); $LAUNCH"
 else
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
@@ -8428,7 +8492,15 @@ else
     # keep an errexit pane shell open in both cases.
     LAUNCH_SOURCE_TEXT="if [ -e $(shell_quote "$LAUNCH_FILE") ]; then $LAUNCH_SOURCE_TEXT || true; else echo 'error: private launch file was already removed; refusing worker launch' >&2; fi"
   fi
-  if ! spawn_send_literal "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_SOURCE_TEXT"; then
+  if [ "$BACKEND" = hc ] && [ "$RELAUNCH" -eq 1 ]; then
+    HC_SUBMIT=$(fm_backend_hc_relaunch_probe "$T" "$ID" "$STATE_REAL" \
+      "${SPAWN_SHELL_PREFIX}cd -- $(shell_quote "$WT") && $LAUNCH_SOURCE_TEXT")
+    if [ "$HC_SUBMIT" != submitted ]; then
+      echo "error: hc relaunch could not confirm launch input for $ID (terminal reads '$HC_SUBMIT'); inspect $T before retrying" >&2
+      exit 1
+    fi
+    SPAWN_HC_LINE_SUBMITTED=1
+  elif ! spawn_send_literal "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_SOURCE_TEXT"; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
   fi

@@ -110,6 +110,7 @@
 #              secondmate reconciles its own home's records at startup, so its
 #              standing charter is never rewritten.
 #              Records a durable checkpoint and that note, exits the old agent,
+#              or on hc verifies that it has already stopped without input,
 #              then delegates the launch to its single owner,
 #              bin/fm-spawn.sh --relaunch. A failure before publication keeps
 #              the prior durable record in place and reports the concrete
@@ -1058,10 +1059,18 @@ relaunch_rollback() {
         # reconciles. Rewriting it back to the old harness would be a second,
         # worse inaccuracy.
         journal_write "failed:$RELAUNCH_PHASE" "rollback=none-new-record-kept" || true
-        echo "error: $ID was relaunched on $TARGET_HARNESS but no running agent could be confirmed; its work is preserved at $WT" >&2
+        if [ "$BACKEND" = hc ]; then
+          echo "error: $ID's new record on $TARGET_HARNESS was retained, but the launch could not be confirmed and no running agent was confirmed; its work is preserved at $WT" >&2
+        else
+          echo "error: $ID was relaunched on $TARGET_HARNESS but no running agent could be confirmed; its work is preserved at $WT" >&2
+        fi
       else
         journal_write "failed:$RELAUNCH_PHASE" "rollback=prior-record-kept" || true
-        echo "error: $ID's agent was stopped but the replacement did not launch; no agent is running, and its work plus the recorded progress note are preserved at $WT" >&2
+        if [ "$BACKEND" = hc ]; then
+          echo "error: $ID's replacement did not launch and its prior record was retained; see the launch error above for whether an agent is still running. Its work plus the recorded progress note are preserved at $WT" >&2
+        else
+          echo "error: $ID's agent was stopped but the replacement did not launch; no agent is running, and its work plus the recorded progress note are preserved at $WT" >&2
+        fi
       fi
       ;;
   esac
@@ -1308,7 +1317,17 @@ do_relaunch() {
   local exit_result state note_line
   local -a spawn_args
 
-  require_state_verified_backend relaunch
+  if [ "$BACKEND" = hc ]; then
+    fm_backend_source hc || return 1
+    state=$(fm_backend_hc_relaunch_probe "$T" "$ID" "$STATE")
+    case "$state" in
+      idle) exit_result=already-stopped ;;
+      finished) exit_result='endpoint-finished' ;;
+      *) die "task $ID's hc terminal reads '$state'; relaunch requires a proven idle shell or finished terminal with no surviving worker processes" ;;
+    esac
+  else
+    require_state_verified_backend relaunch
+  fi
   fm_control_backend_relaunch_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
   resolve_relaunch_profile
@@ -1344,8 +1363,10 @@ do_relaunch() {
   record_note
   journal_write noted "${CHECKPOINT_LINES[@]}" "$note_line"
 
-  journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
-  exit_result=$(do_exit)
+  if [ "$BACKEND" != hc ]; then
+    journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
+    exit_result=$(do_exit)
+  fi
   journal_write exited "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
 
   # The launch owner (fm-spawn --relaunch) clears the previous incarnation's

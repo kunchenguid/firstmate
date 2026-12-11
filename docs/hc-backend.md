@@ -133,10 +133,41 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
 
+## Relaunch
+
+Stop the previous worker before running `bin/fm-control.sh <task-id> relaunch --note '<progress>'`.
+Both that command and `bin/fm-spawn.sh <task-id> --relaunch` require Python 3 on Linux or macOS.
+Before sending input, both commands check the terminal's task and home labels and the local process table.
+The check connects to the recorded core without starting it.
+The separate `exit` verb requires a recovery-grade classifier, so it refuses on hc.
+
+A live terminal can be reused only when it holds a proven idle shell already in the recorded worktree.
+If the recorded terminal is finished, the task gets a replacement terminal in the same core and worktree.
+For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
+A retry can reuse an idle replacement terminal left by an earlier attempt.
+The terminal's retention mode must match the task record's `hc_keep`, and a replacement keeps the recorded mode regardless of `FM_HC_KEEP_TASKS`.
+Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
+
+Any process in the old terminal's process tree or OS session blocks relaunch, apart from the verified idle shell and its terminal parent chain.
+Outside that tree and session, a process running as the relaunching user blocks if its readable environment carries the task's exact steering inbox or both the recorded core socket and terminal address.
+
+On Linux, the check can also identify a worker outside the terminal's tree and session by its worktree mount.
+The mount records must show a different root filesystem from the host and a bind mount of the exact recorded worktree.
+If the process runs as the relaunching user, an exact `FM_TASK_ID` match plus that mount evidence blocks relaunch.
+This covers slot launchers that forward the task ID without the inbox or core socket.
+For a live process under the same user with an unreadable environment, relaunch requires mount records that rule out that container bind.
+For a process under another user, relaunch blocks only if readable mount records identify that container bind.
+On macOS, relaunch can proceed past unreadable environments outside the terminal's tree and session.
+An unavailable core, a missing terminal record, or mismatched labels still block relaunch.
+
+Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
+If submission cannot be confirmed, inspect the terminal named in the error before retrying.
+See the [relaunch verification record](verification/runtime-backends.md#relaunch) for real-core smoke and task-boundary regression results.
+
 ## Limits
 
 - `hc send` always presses Enter, so hc cannot type without submitting.
-  `bin/fm-spawn.sh` pastes and submits the spawn launch line with `hc send` and consumes the Enter that follows it.
+  A fresh spawn submits its launch line with `hc send` and consumes the Enter that follows it.
 - Submitting a message uses one bounded `hc send --wait`.
   A started turn or a still-working wait confirms it natively; otherwise the adapter falls back to the composer screen, with Enter retries only for a proven pending composer.
   A blocked terminal (exit 9) returns `unknown` without typing or retrying and is never forced.

@@ -466,6 +466,114 @@ test_required_tool_check_uses_the_adapter_resolver() {
   pass "hc: the bootstrap tool check resolves hc exactly as the adapter does"
 }
 
+test_relaunch_scopes_unreadable_processes() {
+  [ "$(uname -s)" = Linux ] || return 0
+  python3 - "$FM_TEST_ROOT/bin/fm-hc-relaunch.py" <<'PY' || fail "hc relaunch misclassified an unreadable process"
+import contextlib
+import errno
+import io
+import json
+import os
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+probe = sys.argv[1]
+uid = os.geteuid()
+terminal, worker, parent = 200, 300, 400
+socket_path = "/fixture/core.sock"
+inbox = "/fixture/test.inbox"
+worktree = "/fixture/slots/my task"
+markers = b"HC_TERMINAL_ID=t1\0HC_TERMINAL_SOCKET=/fixture/core.sock\0"
+idle = dict(address="t1", state="live", pid=terminal, foreground={"pid": terminal},
+            labels={"firstmate.task": "fm-test", "firstmate.home": "fixture"})
+finished = dict(idle, state="finished", foreground=None, finished_ms=1)
+
+# The slot binds the checkout from a separate host filesystem and has its own root.
+root_mount = b"20 1 8:1 / / rw - ext4 /dev/root rw\n"
+checkout_fs = b"23 20 8:2 /projects /fixture/slots rw - ext4 /dev/work rw\n"
+container_root = b"40 1 0:42 / / rw - overlay overlay rw\n"
+checkout_bind = rb"41 40 8:2 /projects/my\040task /workspaces/task rw - ext4 /dev/work rw" + b"\n"
+
+
+def verdict(record=idle, *, parent_pid=1, session=worker,
+            mounts=root_mount + checkout_fs, environment=None, recorded_worktree=worktree,
+            worker_uid=uid):
+    rows = f"0 1 0 S\n{uid} {os.getpid()} 1 S\n{worker_uid} {worker} {parent} S\n{uid} {parent} {parent_pid} S\n"
+    if record["state"] == "live":
+        rows += f"{uid} {terminal} 1 S\n"
+
+    def read_proc(path):
+        if path == Path(f"/proc/{worker}/environ"):
+            if environment is None:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            return environment
+        if path == Path(f"/proc/{worker}/stat"):
+            return f"{worker} (sshd-session) S {parent}".encode()
+        if path == Path("/proc/self/mountinfo"):
+            return root_mount + checkout_fs
+        if path == Path(f"/proc/{worker}/mountinfo"):
+            if mounts is None:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            return mounts
+        if path == Path(f"/proc/{terminal}/environ"):
+            return markers
+        if path == Path(f"/proc/{terminal}/cmdline"):
+            return b"/bin/sh\0"
+        return b""
+
+    replies = [{"id": 1, "result": {"generation": 1}}, {"id": 2, "result": record}]
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.makefile.return_value = io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in replies))
+    args = [probe, socket_path, "t1", "fixture", "test", inbox, "probe", recorded_worktree, "0"]
+    stdout = io.StringIO()
+    with patch.object(sys, "argv", args), patch.object(subprocess, "check_output", return_value=rows.encode()), \
+         patch("socket.socket", return_value=client), patch.object(Path, "read_bytes", read_proc), \
+         patch.object(os, "getsid", side_effect=lambda pid: session if pid == worker else pid), \
+         patch.object(os, "getpgid", return_value=terminal), patch.object(os, "readlink", return_value=b"/bin/sh"), \
+         contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+        runpy.run_path(probe, run_name="__main__")
+    return stdout.getvalue().strip()
+
+
+for record, ready in ((idle, "idle"), (finished, "finished")):
+    for reason, expected, params in (
+        ("unreadable SSH client outside the task tree and slot", ready, {}),
+        ("unreadable process in another slot", ready,
+         dict(mounts=container_root + checkout_bind.replace(rb"my\040task", b"another-task"))),
+        ("unreadable process in the task slot", "unreadable", dict(mounts=container_root + checkout_bind)),
+        ("unreadable foreign-UID process in the task slot", "unreadable",
+         dict(worker_uid=uid + 1, mounts=container_root + checkout_bind)),
+        ("unreadable foreign-UID host process", ready, dict(worker_uid=uid + 1)),
+        ("foreign-UID process with unavailable mounts", ready, dict(worker_uid=uid + 1, mounts=None)),
+        ("unreadable process in the task terminal session", "occupied", dict(session=terminal)),
+        ("unreadable task subprocess in a new session", "occupied", dict(parent_pid=terminal)),
+        ("detached process with the task's exact inbox", "occupied", dict(environment=b"FM_TASK_INBOX=" + inbox.encode())),
+        ("detached process with a matching terminal and core socket", "occupied", dict(environment=markers)),
+        ("same task ID in another home", ready, dict(environment=b"FM_TASK_INBOX=/another/test.inbox")),
+        ("detached worker identified by exact task ID and slot", "occupied",
+         dict(environment=b"FM_TASK_ID=test", mounts=container_root + checkout_bind)),
+        ("same task ID in another slot", ready,
+         dict(environment=b"FM_TASK_ID=test",
+              mounts=container_root + checkout_bind.replace(rb"my\040task", b"another-task"))),
+        ("same task ID on the host", ready, dict(environment=b"FM_TASK_ID=test")),
+        ("different task ID in the same slot", ready,
+         dict(environment=b"FM_TASK_ID=another", mounts=container_root + checkout_bind)),
+        ("same terminal address on another core", ready,
+         dict(environment=markers.replace(b"/fixture/core.sock", b"/another/core.sock"))),
+        ("host without a recorded slot", ready, dict(recorded_worktree="")),
+    ):
+        actual = verdict(record, **params)
+        if actual != expected:
+            raise SystemExit(f'{record["state"]}: {reason}: expected {expected}, got {actual}')
+PY
+  pass "hc: relaunch refuses surviving task processes and ignores unreadable processes outside the task"
+
+}
+
 fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
@@ -485,4 +593,5 @@ fm_test_run \
   test_endpoint_validation_binds_hc_meta \
   test_container_ensure_gates_binary_version_and_generation \
   test_send_text_submit_confirms_through_send_wait \
-  test_send_delimiters_and_binary_socket_pins
+  test_send_delimiters_and_binary_socket_pins \
+  test_relaunch_scopes_unreadable_processes
