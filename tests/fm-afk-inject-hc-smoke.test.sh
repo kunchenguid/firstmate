@@ -31,10 +31,10 @@ DAEMON="$ROOT/bin/fm-supervise-daemon.sh"
 # shellcheck source=tests/lib.sh
 . "$ROOT/tests/lib.sh"
 
-# Binary resolution identical to the adapter, installer, and lab.
-HC_BIN=${FM_HC_BIN:-}
-[ -n "$HC_BIN" ] || HC_BIN=$(command -v herdr-core 2>/dev/null || true)
-[ -n "$HC_BIN" ] || HC_BIN=$(command -v hc 2>/dev/null || true)
+# shellcheck source=bin/fm-backend.sh
+. "$ROOT/bin/fm-backend.sh"
+fm_backend_source hc || { echo "skip: could not source the hc adapter"; exit 0; }
+HC_BIN=$(fm_backend_hc_bin || true)
 if [ -z "$HC_BIN" ] || [ ! -x "$HC_BIN" ]; then
   echo "skip: hc not found (install via bin/fm-install-hc.sh or set FM_HC_BIN)"
   exit 0
@@ -130,7 +130,7 @@ redraw() {
 }
 submit_line() {
   local line=$_buf class=user hex
-  [ "${line:0:1}" != "$MARK" ] || class=injection
+  [[ $line != "$MARK"* ]] || class=injection
   hex=$(printf '%s' "$line" | od -An -tx1 | tr -d ' \n')
   printf '%s\t%s\t%s\n' "$hex" "$line" "$class" >> "$LOG"
   _buf=
@@ -252,6 +252,7 @@ reset_state() {
 }
 
 digest_logged() { grep -q 'Supervisor escalate' "$LOG_FILE"; }
+digest_has() { grep 'Supervisor escalate' "$LOG_FILE" | grep -qF "$1"; }
 marker_count() { awk -F '\t' '{ hex=$1; n += gsub(/e281a3/, "", hex) } END { print n + 0 }' "$LOG_FILE"; }
 
 # Scenario: a normal captain status injects exactly one clean digest.
@@ -266,6 +267,7 @@ case "$(grep 'Supervisor escalate' "$LOG_FILE" | head -1)" in
   e281a3*injection) ;;
   *) fail "the digest must arrive whole, envelope first: $(grep 'Supervisor escalate' "$LOG_FILE" | head -1)" ;;
 esac
+digest_has "https://example.test/pr/300" || fail "the digest must carry the event, not just the heading: $(cat "$LOG_FILE")"
 [ "$(grep -c $'\tuser$' "$LOG_FILE" || true)" -eq 0 ] || fail "a spurious user line was submitted: $(cat "$LOG_FILE")"
 stop_daemon
 pass "real hc: the daemon accepts backend=hc and delivers exactly one clean envelope-first digest through send --wait"
@@ -285,6 +287,7 @@ grep -q 'composer not confirmed-empty' "$STATE_DIR/.supervise-daemon.log" \
 fm_backend_send_key hc "$TARGET" Enter || fail "could not submit the staged draft"
 wait_for 20 digest_logged || fail "the digest never arrived after the draft was submitted"
 grep -q $'\thuman draft text\tuser$' "$LOG_FILE" || fail "the draft must be submitted on its own line: $(cat "$LOG_FILE")"
+digest_has "https://example.test/pr/100" || fail "the digest must carry the event, not just the heading: $(cat "$LOG_FILE")"
 ! grep -q 'human draft text.*Supervisor escalate' "$LOG_FILE" || fail "the draft and the digest merged"
 stop_daemon
 pass "real hc: a composer holding a draft defers the digest; it arrives clean once the draft is submitted"

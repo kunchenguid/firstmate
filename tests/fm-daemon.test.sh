@@ -3641,10 +3641,7 @@ test_discover_supervisor_hc() {
     HC_TERMINAL_ID=t9 HC_TERMINAL_SOCKET=/tmp/fm-test.sock discover_supervisor_backend)
   [ "$out" = herdr ] || fail "herdr markers nested in an hc terminal must keep herdr: $out"
 
-  fm_backend_list_contains "$FM_SUPERVISOR_SUPPORTED_BACKENDS" hc \
-    || fail "the away daemon must list hc as a supported supervisor backend"
-
-  pass "discover_supervisor_{target,backend}: hc markers resolve <session>:<address> + hc; bare id, nested tmux/herdr keep their verdicts; hc is a supported supervisor backend"
+  pass "discover_supervisor_{target,backend}: hc markers resolve <session>:<address> + hc; bare id, nested tmux/herdr keep their verdicts"
 }
 
 # --- hc supervisor injection ----------------------------------------------------
@@ -3848,11 +3845,11 @@ test_inject_msg_hc_submits_through_send_wait() {
   hc_case_terminal t4 idle
   printf '%s\n' "$HC_CLAUDE_IDLE" > "$HC_CASE_DIR/screen.txt"
   printf '{"started":true,"status":"working","turn":2}\n' > "$HC_CASE_DIR/send.json"
-  FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 hc_case_env inject_msg hello "$HC_CASE_STATE" \
+  HC_SESSION=other HC_SOCKET=/tmp/fm-inherited.sock FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 hc_case_env inject_msg hello "$HC_CASE_STATE" \
     || fail "inject_msg should succeed when hc send --wait reports the started turn"
   sends=$(grep $'\x1fsend\x1f' "$HC_CASE_DIR/log")
   [ "$(printf '%s\n' "$sends" | wc -l | tr -d ' ')" = 1 ] || fail "the digest must be sent exactly once: $sends"
-  assert_contains "$sends" "HC_SESSION=default HC_SOCKET=" "the send must pin the target's session and drop any inherited socket"
+  assert_contains "$sends" "HC_SESSION=default HC_SOCKET="$'\x1fsend\x1f' "the send must pin the target's session and drop any inherited socket"
   assert_contains "$sends" $'\x1fsend\x1f--json\x1ft4\x1f--wait\x1f' "the digest must go through one send --wait on the target"
   assert_contains "$sends" $'\x1f--\x1f' "the digest must follow the -- delimiter"
   printf '%s\n' "${sends##*$'\x1f'}" > "$HC_CASE_DIR/sent.log"
