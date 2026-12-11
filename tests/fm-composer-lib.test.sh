@@ -1294,8 +1294,15 @@ test_matrix_claude_fast_badge_top_rule() {
   # read as an unmatched separator, and every cursorless read was `unknown`, so
   # the Herdr payload proof refused every doorbell to such a Claude worker.
   # A typed doorbell also wraps onto a second composer row at that width.
+  #
+  # The badge is read only on a pane the caller names claude (the same
+  # FM_COMPOSER_HARNESS boundary the abacusai status-line title sits behind),
+  # which is what fm-send, fm-watch, fm-procevent and fm-control each name
+  # from the task's recorded harness; the refusals below pin the other
+  # direction.
   local rule idle_top typed_top bottom footer idle ansi typed out line claude_idle
-  local stranded wide_badge other_glyph
+  local stranded wide_badge other_glyph h
+  local FM_COMPOSER_HARNESS=claude
   claude_idle=$(printf 'claude\tidle')
   rule=$(printf '─%.0s' $(seq 1 109))
   bottom="$rule"'──────────'
@@ -1332,18 +1339,34 @@ test_matrix_claude_fast_badge_top_rule() {
   # Only that one glyph is accepted; another non-ASCII glyph still refuses.
   other_glyph="$rule"' ✳ /fast ─'$'\n'"❯$NBSP"$'\n'"$bottom"
   assert_screen "other non-ASCII badge glyph" unknown "$CAPS_STYLED_NOID" "$other_glyph"
+  # The other direction: claude is the ONLY harness that reads the badge. On
+  # any other named harness, and on a read that names no harness at all, the
+  # glyph still leaves residue and the shape is refused.
+  for h in codex ''; do
+    FM_COMPOSER_HARNESS=$h assert_screen "fast-badge idle rule, harness '${h:-none}'" \
+      unknown "$CAPS_STYLED" "$idle" '' "$claude_idle"
+    FM_COMPOSER_HARNESS=$h assert_screen "fast-badge wrapped draft, harness '${h:-none}'" \
+      unknown "$CAPS_STYLED" "$typed" '' "$claude_idle"
+  done
   pass "matrix: claude's fast-mode badge top rule proves an idle composer empty and a wrapped doorbell pending"
 }
 
 test_matrix_claude_titled_envelope_lower_candidates() {
   local prefix bottom top typed_top footer screen wrapped popup stranded caps want out claude_idle transcript popup_footer
+  # The fast-mode badge arm reads as a composer only on a pane the caller
+  # names claude; the plain ASCII title needs no harness named.
+  local FM_COMPOSER_HARNESS=
   claude_idle=$(printf 'claude\tidle')
   prefix=$(printf '─%.0s' $(seq 1 22))
   bottom="${prefix}──────────"
   footer=$'\n  → repo git:(main)\n  ⏵⏵ bypass permissions on (shift+tab to cycle)'
   for top in "${prefix} ↯ /fast ─" "${prefix} Andrew ──"; do
     typed_top=$top
-    [ "$top" != "${prefix} ↯ /fast ─" ] || typed_top="${prefix}────── ↯ ─"
+    FM_COMPOSER_HARNESS=
+    if [ "$top" = "${prefix} ↯ /fast ─" ]; then
+      typed_top="${prefix}────── ↯ ─"
+      FM_COMPOSER_HARNESS=claude
+    fi
     screen="$top"$'\n❯'"$NBSP"$'\n'"$bottom$footer"
     wrapped="$typed_top"$'\n❯ fix the login\n  bug\n'"$bottom$footer"
     stranded="$top"$'\n❯'"$NBSP"$'\n'"$bottom"$'\nlater transcript output\n'"$bottom"
