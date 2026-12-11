@@ -6,7 +6,7 @@ When you own supervision and away mode is inactive:
    Read every row, including OPEN DECISIONS, UNREAD STATUS and RECORD DIVERGENCE.
    Handle the wakes, reconcile those entries, then run the exact generation-bound `--ack-through` command printed as `WAKE_ACK_REQUIRED` once.
    Until then, interrupted work remains durable for idempotent re-handling.
-2. Act only on drain entries or a real watcher reason.
+2. On an attach-status line alone, still drain; act only on drain entries or a real watcher reason.
    `watcher: started` and `watcher: attached` confirm a live cycle only.
    Leave all arming to the Stop hook at turn end.
    Wait silently while parked.
