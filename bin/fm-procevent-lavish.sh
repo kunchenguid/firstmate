@@ -983,18 +983,25 @@ cmd_read() {
         }
         # A choice keeps its Context data out of the comment field, but the
         # note a captain typed with the choice is captain words, not context.
-        if ($tag eq "choice" && $comment =~ /Context data:\s*(\{.*\})/s) {
-          my $data = eval { decode_json($1) };
-          if (ref($data) eq "HASH" && defined $data->{note} && !ref($data->{note})
-              && length $data->{note}) {
-            # decode_json returns characters, while every other field here
-            # is UTF-8 bytes straight from the result file, so encode the note
-            # to match.
-            my $note = $data->{note};
-            utf8::encode($note);
-            print "note:\n";
-            emit_body($note);
+        # The note itself may contain the marker, and Lavish repeats it both
+        # before the block and inside it, so use the marker whose remainder
+        # decodes as one JSON object.
+        my $data;
+        if ($tag eq "choice") {
+          while ($comment =~ /Context data:\s*/g) {
+            my $d = eval { decode_json(substr($comment, pos($comment))) };
+            if (ref($d) eq "HASH") { $data = $d; last; }
           }
+        }
+        if (defined $data && defined $data->{note} && !ref($data->{note})
+            && length $data->{note}) {
+          # decode_json returns characters, while every other field here
+          # is UTF-8 bytes straight from the result file, so encode the note
+          # to match.
+          my $note = $data->{note};
+          utf8::encode($note);
+          print "note:\n";
+          emit_body($note);
         }
       }
       print "END ANNOTATIONS\n";

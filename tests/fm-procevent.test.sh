@@ -3635,6 +3635,20 @@ assert_contains "$out" $'| Opci\xc3\xb3n B\nnote:\n| keep the caf\xc3\xa9 line\n
   || fail "read warned while printing a non-ASCII choice note: $(cat "$TMP_ROOT/read-note.err")"
 pass "read prints a non-ASCII choice note byte for byte"
 
+# Lavish repeats the note in the readable part before the real context block,
+# and again inside it, so a note holding the marker must not hide itself.
+cat > "$READ" <<'EOF'
+session:
+  file: /review.html
+  status: feedback
+prompts[1]{uid,prompt,selector,tag,text}:
+  "el-choice","Pick: B\nNote: see Context data: {} above\n\nContext data: {\"schema\":\"fm-bearings-answer.v1\",\"question\":\"hero-pick\",\"selection\":\"b\",\"note\":\"see Context data: {} above\"}","form#hero",choice,"Option B"
+EOF
+out=$(read_out) || fail "read failed on a choice whose note holds the context marker"
+assert_contains "$out" $'| Option B\nnote:\n| see Context data: {} above\n' \
+  "read dropped a choice note that contains the context marker"
+pass "read prints a choice note that contains the context marker"
+
 cat > "$READ" <<'EOF'
 session:
   file: /review.html
