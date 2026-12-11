@@ -199,9 +199,12 @@ The crewmate/scout-only Command Code 1.74.1 adapter was verified on 2026-10-05 a
 Its node process sets its title to `command-code`, the anchored foreground identity that classified `alive` on both backends, while `command-code-helper` remained ambiguous in the portable regression.
 [`commandcode.md`](commandcode.md) owns that evidence, and `FM_COMMANDCODE_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-commandcode-signals-live-e2e.test.sh` refreshes it.
 
-The crewmate/scout-only Abacus AI CLI 2.10.23 adapter was verified on 2026-11-30 against tmux 3.8 and a Herdr 0.9.5 lab session on macOS arm64.
+The Abacus AI CLI 2.10.23 crewmate/scout adapter was verified on 2026-11-30 against tmux 3.8 and a Herdr 0.9.5 lab session on macOS arm64.
 Its native binary runs as `abacusai`, the anchored foreground identity that classified `alive` on both backends while a turn ran and `dead` after `/exit`, while `abacusai-helper` remained ambiguous in the portable regression.
 abacusai is not in Herdr's detection manifest, so its per-task hooks register the pane with Herdr; [`abacusai.md`](abacusai.md) owns that evidence, and `FM_ABACUSAI_SIGNALS_LIVE=1 FM_ABACUSAI_MODEL='<display name>' bin/fm-test-run.sh tests/fm-abacusai-signals-live-e2e.test.sh` refreshes it on tmux, with `FM_ABACUSAI_BACKEND=herdr` for Herdr.
+
+The Abacus AI CLI 2.10.23 primary seat started by `bin/fm-abacusai-primary.sh` was verified on 2026-12-10 on a pseudo-terminal on macOS arm64, outside any runtime backend.
+Every hook's parent process was the native `abacusai` and the session lock recorded that process; [`abacusai-primary.md`](abacusai-primary.md) owns that evidence, and `FM_ABACUSAI_PRIMARY_LIVE_E2E=1 tests/fm-abacusai-primary-live-e2e.test.sh` refreshes it.
 
 The crewmate/scout-only Rovo CLI 202609.1.2 adapter added `*rovo*` to the same glob family as `*grok*`/`*kimi*` in the shared process-name classifier (now `fm_agent_process_classify_name` in `bin/fm-agent-process-lib.sh`), and was relaunched live under tmux 3.6a in an isolated private socket.
 `#{pane_current_command}` reported the truncated on-disk binary name `atlassian_cli_r` - macOS's 15-char `comm` truncation cuts `atlassian_cli_rovodev` off just before the `rovo` substring begins, the same truncation-volatility class codex/kimi's own patch-release name drift shows above - while the foreground ps-based `comm` correctly reported `rovo`, so `fm_backend_tmux_agent_state` returned `alive` through that primary source; the two-independent-name-sources design is exactly why the truncated title does not break the verdict.
