@@ -1893,6 +1893,7 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   [ -n "$ship_lock_rule" ] || fail "ship brief emitted no index.lock retry rule"
   [ "$ship_lock_rule" = "$scout_lock_rule" ] \
     || fail "scout brief index.lock retry rule is missing or differs from the ship brief"
+  assert_grep "wait a few seconds and retry the command" "$brief" "scout brief index.lock rule lost its wait-and-retry clause"
   assert_grep "Never delete the lock file" "$brief" "scout brief index.lock rule lost its never-delete clause"
 
   # The daemon half of the rule survived the fold.
