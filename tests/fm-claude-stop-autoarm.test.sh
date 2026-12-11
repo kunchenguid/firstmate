@@ -680,6 +680,21 @@ test_turn_failure_stop_undelivered_resolution_keeps_transient_continuation() {
   pass "auto-arm: with the flag, an undelivered resolution is retried and never holds a transient error to a stop"
 }
 
+# With the flag, a count that cannot be saved must not publish a blocker that
+# no later Stop could find and resolve: the failure keeps its continuation.
+test_turn_failure_stop_unsaved_count_keeps_continuation() {
+  local dir rc
+  dir=$(make_primary_dir "$TMP_ROOT/turn-failure-unsaved")
+  : > "$dir/config/claude-turn-failure-stop"
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  mkdir "$dir/state/.claude-turn-failure-count.tmp"
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed"}' >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "an account error whose count cannot be saved must keep its continuation"
+  [ ! -e "$dir/state/supervisor-health.status" ] || fail "an unsaved count must not publish a blocker"
+  pass "auto-arm: with the flag, an unsaved failure count publishes no blocker and keeps the continuation"
+}
+
 # A persistent API error with a broken watcher start reaches the failure
 # continuations instead of an actionable rewake. They are StopFailure-driven
 # exit-2 continuations too, so the same pace must bound the notice and every
@@ -2550,6 +2565,7 @@ test_turn_failure_stop_off_keeps_every_continuation
 test_turn_failure_stop_transient_errors_stop_after_three
 test_turn_failure_stop_account_error_reports_once
 test_turn_failure_stop_undelivered_resolution_keeps_transient_continuation
+test_turn_failure_stop_unsaved_count_keeps_continuation
 test_stopfailure_failure_continuations_are_paced
 test_stopfailure_paced_rewake_honors_afk_and_need_after_wait
 test_attached_cycle_end_starts_handling_successor
