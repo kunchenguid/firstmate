@@ -1055,6 +1055,18 @@ A refused registration, such as a draft, or one cut at the scan's time bound, wh
 With the file absent, the check sweep does not run the scan, and `pr=` and the merge poll come only from a manual `bin/fm-pr-check.sh <id> <PR url>` run.
 The flag takes effect at the next check sweep, and is a home-local preference that is not inherited by secondmate homes.
 
+## Routed review merge (config/routed-review-merge)
+
+The optional local, gitignored `config/routed-review-merge` file opts this home into merging pull requests it reviewed for another home, one project at a time.
+It lists one project per line as `<host>/<project-path>`, such as `github.com/owner/repo`; blank lines and lines starting with `#` are ignored.
+With a project listed, `bin/fm-pr-merge.sh --routed-review` is available for that project's pull requests once this home's own review report records the PR and the reviewed commit; the script's `--help` owns that gate and every other refusal.
+With the file absent (the default), or for a project it does not list, the flag is refused and the home that dispatched the work merges its own PR as before.
+The file is a precondition, not merge authority: a routed merge needs both the project listed here and this home's ordinary merge authority for that project, meaning its captain-approved `yolo` posture or a current explicit captain instruction to merge.
+A listing alone never authorizes a merge, and with `yolo` off or the project unregistered in this home the captain still approves each routed merge.
+This home's away posture applies to a routed merge as it does to any other.
+Only the captain creates or changes the file, and an agent never edits it to unblock a merge.
+The file must be a regular file, takes effect on the next merge command, and is not inherited by secondmate homes.
+
 ## Degraded PR watch (config/pr-degraded-watch)
 
 The optional local, gitignored `config/pr-degraded-watch` presence flag opts this home into waking once when a ready PR or MR degrades, including a GitHub failing check, a GitLab failed pipeline, or a merge-train drop.
