@@ -2234,7 +2234,7 @@ This applies only to agents Firstmate launches; the captain's own primary Firstm
 
 Every agent Firstmate launches also starts with `GIT_OPTIONAL_LOCKS=0`, so background `git status` reads inside the worker do not take the index lock its own commit needs.
 Firstmate's own status probes of a live worker's copy pass `--no-optional-locks` for the same reason.
-Regression coverage lives in [`tests/fm-spawn-compact-adviser-disable.test.sh`](../tests/fm-spawn-compact-adviser-disable.test.sh).
+Regression coverage lives in [`tests/fm-spawn-compact-adviser-disable.test.sh`](../tests/fm-spawn-compact-adviser-disable.test.sh) for the launch environment and [`tests/fm-teardown.test.sh`](../tests/fm-teardown.test.sh) for the teardown status probe.
 
 ### Commit attribution
 
