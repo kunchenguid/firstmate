@@ -20,19 +20,20 @@
 # path they build is derived from window_key, so they can only ever name a v3
 # marker: a legacy or v2 suffix is never matched, migrated, or revived.
 #
-# Two owners call them. bin/fm-teardown.sh retires a freed endpoint's family when
-# it removes that endpoint's task record, and bin/fm-watch.sh retires it and queues
-# nothing for it when a cleanup removed the record while a poll was already
-# classifying that endpoint - a wake for work that is cleaned up and gone costs a
-# supervisor turn and answers nothing.
+# bin/fm-teardown.sh retires a freed endpoint's family after removing its task
+# record, unless another record names that endpoint. bin/fm-watch.sh rechecks
+# retirement during a pane sweep and reconciles its markers when teardown races
+# classification. Retirement and wake publication do not share a lock, so a
+# concurrent append can still race the final queue prune.
 # Neither reaches an orphan that predates them: the watcher's pane sweep
 # enumerates endpoints FROM the task records (recorded_windows in
 # bin/fm-watch.sh), so an endpoint no record names is never visited again. For
-# those, stop both the watcher and away daemon, then archive the obsolete files
-# outside STATE (or remove the reviewed files); watcher_endpoint_markers prints
-# exactly the current set to compare against, and only a family file whose suffix
-# is NOT the v3 key it prints is obsolete. Do not bulk-clear STATE: task records,
-# wake queues, and task-keyed markers (.paused-overdue-, the .subsuper-* set) are
+# those, stop both the watcher and away daemon, then archive reviewed obsolete
+# files outside STATE (or remove them). Preserve v3 markers unless their endpoint
+# is known to be unrecorded: a v3 key for one endpoint differs from the keys of
+# other recorded endpoints. watcher_endpoint_markers prints the family paths for
+# an endpoint whose identity is known. Do not bulk-clear STATE: task records, wake
+# queues, and task-keyed markers (.paused-overdue-, the .subsuper-* set) are
 # outside this cleanup. Leaving obsolete files in place is safe.
 #
 # This RETIREMENT set is deliberately wider than a PAUSE-RELEASE set, and the two

@@ -525,19 +525,14 @@ teardown_retire_status() {  # <state> <task-id> [<archive-relative-directory>]
 # teardown_retire_endpoint_markers: drop the watcher's per-endpoint marker family
 # for an endpoint whose task record is gone.
 #
-# Those markers are keyed on the endpoint, never on the task, and removing the
-# record is the only event that can retire them: the watcher's pane sweep
-# enumerates endpoints FROM the records (recorded_windows in bin/fm-watch.sh), so
-# once state/<id>.meta is gone the endpoint is never visited again and every
-# marker it left behind outlives the task forever. bin/fm-watch-key-lib.sh owns
-# the family list this consumes.
+# Those markers are keyed on the endpoint, never on the task. The watcher's pane
+# sweep enumerates endpoints from the records, so a freed endpoint cannot enter a
+# later sweep for retirement. bin/fm-watch-key-lib.sh owns the family list.
 #
-# Call it only after the record is gone, so the endpoint has already left that
-# enumeration and a concurrent poll cannot re-mark it, and only for an endpoint
-# NO other record names: two tasks can share one endpoint, and dropping the
-# survivor's watcher history is the cross-endpoint collision the v3 key exists to
-# prevent. Best effort by contract - an orphaned marker is inert, so a failure
-# warns and never fails a cleanup that has already proved the work landed.
+# Call it only after the record is gone and only for an endpoint NO other record
+# names: two tasks can share one endpoint, and the survivor still needs its
+# watcher history. Best effort by contract - an orphaned marker is inert, so a
+# failure warns and never fails a cleanup that has already proved the work landed.
 teardown_endpoint_shared() {  # <state-dir> <task-id> <endpoint>
   local state=$1 id=$2 endpoint=${3:-} meta other
   [ -n "$endpoint" ] && [ -d "$state" ] || return 1
