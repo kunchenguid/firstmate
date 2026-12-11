@@ -50,6 +50,9 @@
 # bind is passed for it, so a wrapper granting only --worktree cannot commit in
 # a strict profile. Granting it read-write is an escape (commondir, config and
 # hooks/ are read by the host's git), so exposing it is left to a follow-up.
+# Each --ro, --rw and --rw-create PATH is exposed at that same path inside the
+# sandbox; a path the worker names by a non-physical spelling arrives under both
+# spellings, so the wrapper exposes nothing more.
 
 # fm_sandbox_profile_valid <name>: `off` is reserved, because sandbox=off in the
 # task record is the waiver a relaunch honors without the wrapper.
