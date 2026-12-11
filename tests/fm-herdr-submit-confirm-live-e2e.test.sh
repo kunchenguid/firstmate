@@ -76,6 +76,14 @@ export PATH="$FAKEBIN:$ORIGINAL_PATH"
 # shellcheck source=/dev/null
 . "$ROOT/bin/backends/herdr.sh"
 
+# Every pane this guard drives runs Claude Code, so name that harness the way
+# fm-send and fm-watch name it from the task's recorded harness. Claude's
+# harness-scoped composer shapes - the fast-mode badge a fresh session burns
+# into its top rule - are read only on a pane recorded as claude, so a guard
+# that stands in for those steering paths must read its pane the same way.
+# shellcheck disable=SC2034
+FM_COMPOSER_HARNESS=claude
+
 lab() { env PATH="$ORIGINAL_PATH" "$LAB_HELPER" run "$SESSION" "$@"; }
 WS_JSON=$(lab workspace create --cwd "$ROOT" --label fm-submitlive --no-focus) \
   || fail "could not create the isolated submit-confirm workspace"

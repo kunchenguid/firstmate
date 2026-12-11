@@ -998,23 +998,28 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
 # requires. Width is proven by comparing canonical space strings, never by
 # `${#row}`, which counts characters under UTF-8 and bytes under LC_ALL=C
 # (issue #1988). Title text is ASCII-printable only, the same boundary
-# _fm_composer_titled_bottom_ok holds, apart from the two shapes below; any
-# other glyph leaves residue, and the verdict stays `unknown`, the safe
-# direction.
+# _fm_composer_titled_bottom_ok holds, apart from the two harness-scoped
+# shapes below; any other glyph leaves residue, and the verdict stays
+# `unknown`, the safe direction.
 #
-# For every harness, Claude Code's single-column fast-mode badge `↯` (U+21AF)
-# maps to one space before the width comparison. The dated captures and
-# refresh commands live in docs/verification/runtime-backends.md, "claude
-# fast-mode badge top rule through Herdr".
+# Both exceptions stay behind the harness the caller names through
+# FM_COMPOSER_HARNESS (see fm_composer_kiro_scope), so a vendor's own screen
+# shape is only ever read on a pane recorded as running that vendor:
 #
-# A second, harness-scoped shape: the Abacus AI CLI 2.10.23 status line is
-# its composer's top rule, `──── <model> • <cwd>`, where a long cwd is cut
-# short with `…` (verified on Herdr, which has no cursor row to anchor the
-# composer instead). Only when the caller names the pane's harness as abacusai
-# (FM_COMPOSER_HARNESS, see fm_composer_kiro_scope) does a title holding
-# exactly one ` • ` map that bullet and any `…` to single ASCII columns; every
-# other harness, a read with no harness named, and every other glyph except
-# the badge still leave residue.
+#   - claude, and no other harness, maps Claude Code's single-column
+#     fast-mode badge `↯` (U+21AF) to one space before the width comparison.
+#     Claude Code 2.1.327+ burns it into a fresh session's top rule; the dated
+#     captures and refresh commands live in
+#     docs/verification/runtime-backends.md, "claude fast-mode badge top rule
+#     through Herdr".
+#   - abacusai, and no other harness, maps the Abacus AI CLI 2.10.23 status
+#     line, which is its composer's top rule, `──── <model> • <cwd>`, where a
+#     long cwd is cut short with `…` (verified on Herdr, which has no cursor
+#     row to anchor the composer instead): a title holding exactly one ` • `
+#     has that bullet and any `…` mapped to single ASCII columns.
+#
+# Every other harness, a read with no harness named, and every other glyph
+# still leave residue.
 _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
   local row=$1 expected=$2 spaces title=
   case "$row" in
@@ -1031,7 +1036,7 @@ _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
       ;;
   esac
   spaces=${row//─/ }
-  spaces=${spaces//↯/ }
+  [ "${FM_COMPOSER_HARNESS:-}" != claude ] || spaces=${spaces//↯/ }
   spaces=$(printf '%s' "$spaces" | LC_ALL=C sed 's/[!-~]/ /g')
   case "$spaces" in
     *[![:space:]]*) return 1 ;;

@@ -1137,10 +1137,16 @@ The titled-rule predicate accepted ASCII titles only, so the badge rule never ma
 Herdr's Claude payload proof requires a readable empty composer before typing, so every doorbell to such a worker reported `send-failed`; tmux, which anchors on the cursor row and runs no payload proof, delivered normally.
 A typed doorbell also wraps onto a second composer row at the lab's 119-column panes; the existing [named-session wrap support](#2026-09-29-claude-21284-named-session-through-herdr) (#8501) handles those continuation rows once the badge rule is recognized.
 
+The badge is read on a **claude pane only**, and claude is the only harness with that exception: a caller that knows the target's recorded harness names it through `FM_COMPOSER_HARNESS` (the same boundary [`kiro.md`](kiro.md) and the [abacusai status-line title](abacusai.md) sit behind), and `_fm_composer_titled_rule_row` in `bin/fm-composer-lib.sh` maps `↯` to a column only for `claude`.
+Every other named harness, and a read with no harness named, still read residue in that rule and refuse the shape.
+`bin/fm-send.sh`, `bin/fm-watch.sh`, `bin/fm-procevent.sh` and `bin/fm-control.sh` each name the task's recorded harness, so the doorbell, the steering-inbox ladder, and guarded exit/relaunch all get the mapping; a reader that names no harness does not.
+
 The [classifier's titled-rule and sandwich comments](../../bin/fm-composer-lib.sh) own the accepted title, width, continuation, and envelope-selection constraints.
-`test_matrix_claude_fast_badge_top_rule` in `tests/fm-composer-lib.test.sh` pins the idle, wrapped-draft, extraction, broken-wrap-region, width, and foreign-glyph cases on every capability profile.
-`test_matrix_claude_titled_envelope_lower_candidates` covers titled and badge composers with a `→ repo git:(main)` footer or marked slash popup, both with and without an earlier transcript separator and prompt, plus lower live drafts and stale-envelope refusals.
-The composer-matrix guard's plain `claude` arm now also requires a cursorless `empty`, and its `claude-fast` arm forces fast mode on so the badge shape is proven whatever the operator's settings say:
+`test_matrix_claude_fast_badge_top_rule` in `tests/fm-composer-lib.test.sh` pins the idle, wrapped-draft, extraction, broken-wrap-region, width, and foreign-glyph cases on every capability profile, and both harness directions: the badge rule classifies `empty` on a pane named `claude` and `unknown` both on another named harness and with no harness named.
+`test_matrix_claude_titled_envelope_lower_candidates` covers titled and badge composers with a `→ repo git:(main)` footer or marked slash popup, both with and without an earlier transcript separator and prompt, plus lower live drafts and stale-envelope refusals; its badge arm names `claude` while its plain ASCII title needs no harness.
+The composer-matrix guard's plain `claude` arm now also requires a cursorless `empty`, and its `claude-fast` arm forces fast mode on so the badge shape is proven whatever the operator's settings say.
+Each arm of that guard names its own launch binary as the pane's harness, and the Herdr submit-confirm guard names `claude`, so both read their panes the way the real steering paths do.
+The `claude-fast` arm additionally requires the `↯` badge in the real pane's top rule before it counts as verified: a login that cannot run fast mode falls back to the solid rule the plain arm already covers, so that arm reports `fast mode unavailable` and is **not** counted rather than passing on a shape it never exercised.
 
 ```sh
 FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh
