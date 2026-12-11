@@ -2218,6 +2218,68 @@ EOF
   pass "unavailable or incompatible tasks-axi falls back to compact manual backlog rendering"
 }
 
+test_backlog_compact_title_help_preserves_fields_and_decoys() {
+  local rec root home fakebin out
+  rec=$(new_world backlog-compact-title-edges)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_compact "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  write_long_body_backlog "$home/data/backlog.md"
+  mv "$fakebin/tasks-axi" "$fakebin/tasks-axi-fixture"
+  cat > "$fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'list '*'--state in_flight'*)
+    printf '%s\n' 'count: 3' \
+      'tasks[3]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason}:' \
+      '  truncated-title,in_flight,ship,firstmate,"Long title\n... (truncated, 170 chars total - use show truncated-title --full to see complete text)",none,captain,"choice pending, needs review"' \
+      '  marker-lookalike,in_flight,ship,firstmate,"Decoy title\n... (truncated, 170 chars total - use show other-task --full to see complete text)",none,"-","-"' \
+      '  literal-backslash,in_flight,ship,firstmate,"Literal \\n... (truncated, 170 chars total - use show literal-backslash --full to see complete text)",none,"-","-"'
+    ;;
+  *) exec "$(dirname "$0")/tasks-axi-fixture" "$@" ;;
+esac
+SH
+  chmod +x "$fakebin/tasks-axi"
+
+  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+
+  assert_contains "$out" '  truncated-title,in_flight,ship,firstmate,"Long title\n... (truncated, 170 chars total)",none,captain,"choice pending, needs review"' \
+    "trimming a title hint changed the marker or following hold fields"
+  assert_contains "$out" '  marker-lookalike,in_flight,ship,firstmate,"Decoy title\n... (truncated, 170 chars total - use show other-task --full to see complete text)",none,"-","-"' \
+    "marker-like title text with another task ID must remain unchanged"
+  assert_contains "$out" '  literal-backslash,in_flight,ship,firstmate,"Literal \\n... (truncated, 170 chars total - use show literal-backslash --full to see complete text)",none,"-","-"' \
+    "an escaped literal newline must not be treated as a title truncation marker"
+  pass "the startup title filter preserves following fields and marker-like title text"
+}
+
+test_backlog_compact_without_perl_keeps_ready_rows() {
+  local rec root home fakebin path out
+  rec=$(new_world backlog-compact-no-perl)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_compact "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  write_long_body_backlog "$home/data/backlog.md"
+  path="$fakebin:$(fm_test_base_path_sans "$BASE_PATH" perl)"
+  PATH="$path" command -v perl >/dev/null 2>&1 \
+    && fail "the no-Perl fixture still resolves Perl"
+
+  out=$(run_session_start "$home" "$root" "$path")
+
+  assert_contains "$out" '  ready-1,queued,ship,firstmate,"Ready item 1, with \"quotes\" and λ\n... (truncated, 170 chars total - use show ready-1 --full to see complete text)"' \
+    "without Perl the original truncated ready title must pass through unfiltered"
+  assert_contains "$out" '  ready-2,queued,ship,firstmate,Ready item 2' \
+    "without Perl a plain ready row disappeared from the startup digest"
+  assert_present "$home/state/.session-start-complete" \
+    "the no-Perl startup did not complete"
+  pass "without Perl startup preserves the unfiltered ready listing"
+}
+
 # --- runtime bound -----------------------------------------------------------
 #
 # The digest runs on a session-open hook that blocks session initialization, so
@@ -3283,6 +3345,8 @@ test_backlog_compact_tasks_axi_omits_bodies_and_keeps_metadata
 test_backlog_queued_bound_discloses_its_remainder
 test_backlog_compact_manual_backend_skips_indented_bodies
 test_backlog_compact_tasks_axi_unavailable_uses_manual_fallback
+test_backlog_compact_title_help_preserves_fields_and_decoys
+test_backlog_compact_without_perl_keeps_ready_rows
 test_fleet_digest_empty_fleet
 test_next_step_sources_x_mode_cadence
 test_next_step_afk_delegates_to_daemon

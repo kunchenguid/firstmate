@@ -566,6 +566,10 @@ print_backlog_tasks_axi_compact() {
 # Keep the truncation marker in the TOON title field. The backlog footer names
 # the full-title lookup once for all groups.
 strip_axi_title_help() {
+  if ! command -v perl >/dev/null 2>&1; then
+    cat
+    return
+  fi
   perl -pe '
     $titles = /^(?:tasks|ready)\[\d+\]\{id,state,kind,repo,title[,}]/ unless /^  /;
     if ($titles) {
