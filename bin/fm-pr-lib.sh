@@ -235,15 +235,8 @@ fm_github_host_allowed() {  # <host>
   return 1
 }
 
-# gh and gh-axi address the host in GH_HOST, from the pull request URL, or from
-# the clone's own origin, in that order of specificity. A GitHub Enterprise host
-# is not any tool's default one, so every GitHub call on a pull request path
-# exports it once through here and its children inherit it. github.com keeps the
-# ambient behavior it always had, byte for byte.
 fm_pr_github_host_export() {  # <host>
-  case ${1-} in
-    ''|github.com) return 0 ;;
-  esac
+  [ -n "${1-}" ] || return 0
   GH_HOST=$1
   export GH_HOST
 }
@@ -1203,85 +1196,97 @@ github_read_required_contexts() {
   [ -z "$FM_PR_GITHUB_REQUIRED_ERROR" ]
 }
 
-# Every GitHub check that is not green in the given live pull-request JSON, one
+# Every GitHub check that is not green in the given live check-rollup JSON, one
 # name per line. An entry is green when it is a status context whose state is
 # SUCCESS, or a check run that completed with SUCCESS, NEUTRAL, or SKIPPED (so
 # a pending check is not green either). Exits nonzero when the rollup cannot be
 # read, so a malformed answer is a failed read and never an empty red set.
-#
-# The rollup can hold several runs of one check name at the same head, because
-# GitHub cancels a pull request's in-flight run when the base branch advances
-# and re-triggers it; the cancelled run stays in the rollup beside the passing
-# re-run. A check is therefore judged by its current run rather than by any run
-# that a later one superseded, which is what makes this agree with GitHub's own
-# CLEAN mergeStateStatus instead of refusing a pull request GitHub considers
-# mergeable.
-#
-# Supersession applies only among check runs with the same reported name. A
-# name is dropped from the red set only when every non-green run is COMPLETED,
-# has a whole-second UTC startedAt, and started strictly before a green run.
-# Status contexts are never grouped or superseded, and every non-green one is
-# reported independently. A still-running, queued, undated, or tied check run
-# stays red. A name whose runs are all green needs no timestamp, while a name
-# with no green run stays red.
-#
-# The reported name is also what --allow-red matches. An unnamed check run is
-# grouped alone and can neither supersede nor be superseded, because unrelated
-# unnamed checks must not be treated as one.
+# A later green run supersedes a completed non-green run only when the name,
+# app and (when present) workflow match and both start times are readable.
+# Unidentified runs and status contexts are never superseded or superseding.
+# A null workflow run identifies an app-only producer outside GitHub Actions;
+# for GitHub Actions it does not establish which workflow produced the check.
+# Pass true as the second argument to report only settled non-green entries,
+# so merge and park can distinguish failures from checks that are still pending.
 github_checks_not_green() {
   local json=$1
   printf '%s' "$json" | jq -r --argjson settled_only "${2:-false}" '
-    def settled_at:
+    def known_id:
+      if type == "number" and . > 0 then tostring
+      elif type == "string" and test("^[0-9]+$") then
+        sub("^0+"; "") | if . == "" then null else . end
+      else null end;
+    def producer:
+      .checkSuite as $suite
+      | ($suite.app.databaseId | known_id) as $app
+      | ($suite.workflowRun.workflow.databaseId | known_id) as $workflow
+      | if $app != null and ($suite | has("workflowRun")) then
+          if $workflow != null then
+            [$app, $workflow]
+          elif $suite.workflowRun == null and ($suite.app.slug | type) == "string"
+            and $suite.app.slug != "" and $suite.app.slug != "github-actions" then
+            [$app, null]
+          else null end
+        else null end;
+    def start_time:
       if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
       then . else null end;
-    if (.statusCheckRollup | type) != "array" then error("no check rollup") else . end
-    | [ .statusCheckRollup
-        | to_entries[]
-        | .key as $i
-        | .value
-        | select($settled_only == false or
-            (if .__typename == "CheckRun" then .status == "COMPLETED"
-             else .state != "PENDING" and .state != "EXPECTED" end))
-        | if .__typename == "CheckRun" then
-            {
-              kind: "check_run",
-              name: (.name // ""),
-              completed: (.status == "COMPLETED"),
-              ok: (.status == "COMPLETED" and (.conclusion == "SUCCESS" or .conclusion == "NEUTRAL" or .conclusion == "SKIPPED")),
-              at: (.startedAt | settled_at)
-            }
-            | . + {group: (if .name == "" then ["", $i] else [.name, -1] end)}
-          else
-            {kind: "status_context", name: (.context // ""), ok: (.state == "SUCCESS")}
-          end
-      ]
+    .statusCheckRollup
+    | if type != "array" then error("no check rollup") else . end
     | . as $entries
     | (
-        ($entries[]
-          | select(.kind == "status_context" and (.ok | not))
-          | .name
-        ),
-        ($entries
-          | [.[] | select(.kind == "check_run")]
+        ($entries[] | select(.__typename != "CheckRun" and .state != "SUCCESS")
+          | select(($settled_only | not) or (.state | IN("PENDING", "EXPECTED") | not))
+          | .context),
+        ($entries | to_entries
+          | map(select(.value.__typename == "CheckRun") | .key as $i | .value
+            | (try producer catch null) as $producer
+            | {name: .name, completed: (.status == "COMPLETED"), at: (.startedAt | start_time),
+               ok: (.status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED"))),
+               group: (if (.name // "") == "" or $producer == null then [$i] else [.name, $producer] end)})
           | group_by(.group)[]
-          | {
-              name: .[0].name,
-              reds: [.[] | select(.ok | not)],
-              newest_green: ([.[] | select(.ok) | .at | select(. != null)] | max)
-            }
-          | select(
-              (.reds | length) > 0
-              and (
-                .newest_green == null
-                or any(.reds[]; (.completed | not) or .at == null)
-                or ([.reds[] | .at] | max) >= .newest_green
-              )
-            )
-          | .name
-        )
+          | ([.[] | select(.ok) | .at | select(. != null)] | max) as $newest_green
+          | .[] | select(.ok | not)
+          | select((.completed or ($settled_only | not))
+            and ((.completed | not) or .at == null or $newest_green == null or .at >= $newest_green))
+          | .name)
       )
-    | if . == "" then "(unnamed check)" else . end
+    | if (. // "") == "" then "(unnamed check)" else . end
   ' 2>/dev/null || return 1
+}
+
+GITHUB_CHECK_ROLLUP_FIELDS='__typename ... on CheckRun{name status conclusion startedAt completedAt checkSuite{app{databaseId slug} workflowRun{workflow{databaseId}}}} ... on StatusContext{context state createdAt}'
+github_read_pr_checks() {  # <owner> <repo> <number> [expected-head] [updating-from]
+  local raw
+  # shellcheck disable=SC2016
+  raw=$(gh api graphql --paginate -f query='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){state isDraft mergeable mergeStateStatus headRefOid baseRefName commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{'"$GITHUB_CHECK_ROLLUP_FIELDS"'}}}}}}}}}' \
+    -F "owner=$1" -F "repo=$2" -F "number=$3" 2>/dev/null) || return 1
+  printf '%s' "$raw" | jq -sce --arg expected "${4-}" --arg updating_from "${5-}" '
+    select(length > 0 and all(.[]; .errors == null))
+    | map(.data.repository.pullRequest)
+    | .[0] as $pr
+    | $pr.headRefOid as $head
+    | select(($head | type) == "string" and ($expected == "" or $head == $expected))
+    | map(.headRefOid) as $heads
+    | select(all(.[]; .headRefOid as $oid | .commits.nodes[0].commit
+                 | .oid == $oid and has("statusCheckRollup")))
+    | map(.commits.nodes[0].commit.statusCheckRollup)
+    | select(all(.[]; . == null or (.contexts.nodes | type) == "array")
+        and all(.[0:-1][]; .contexts.pageInfo.hasNextPage == true)
+        and (.[-1] == null or .[-1].contexts.pageInfo.hasNextPage == false))
+    | if all($heads[]; . == $head) then .
+      elif $expected == "" and $head != "" and $updating_from == $head
+        and ($heads | unique | length) == 2
+        and ($heads[-1] | strings | test("\\A([0-9a-f]{40}|[0-9a-f]{64})\\z"))
+        and ($heads | rindex($head)) < ($heads | index($heads[-1]))
+      then "" | halt_error(10)
+      else empty end
+    | (if . == [null] then {state:null, contexts:{nodes:[]}}
+       else select(.[-1] != null)
+         | {state:.[0].state, contexts:{nodes:[.[].contexts.nodes[]]}}
+       end) as $checks
+    | $pr | del(.commits) | .statusCheckRollup = $checks
+  ' 2>/dev/null
 }
 
 github_required_checks_missing() {
