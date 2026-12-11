@@ -1977,6 +1977,13 @@ _fm_composer_locate_footer_zone() {  # <plain>
     FM_COMPOSER_FOOTER_GLYPH=$FM_COMPOSER_SCAN_PI_GLYPH_ROW
     proof=$FM_COMPOSER_SCAN_PI_GLYPH
   fi
+  # A titled or badge envelope the scan proved locally
+  # (_fm_composer_bare_rule_sandwich) outranks a broad separator pair that
+  # shares its closing row, so this candidate compares `-ge` where the others
+  # compare `-gt`: on that shared row the pair's proving glyph is an older
+  # transcript prompt, while the local envelope's is the live composer. If that
+  # row no longer leads with an agent glyph the envelope is unproven, and
+  # refusing the whole zone is the safe direction.
   if [ "$FM_COMPOSER_SCAN_BARE_RULE_ROW" -ge 0 ] \
      && [ "$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR" -ge "$FM_COMPOSER_FOOTER_AFTER" ]; then
     FM_COMPOSER_FOOTER_AFTER=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
