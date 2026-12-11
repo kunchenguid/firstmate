@@ -111,6 +111,16 @@
 #     consumed block count is over the guard's budget it commits the alarm in
 #     the same owned critical section as its failed-suppressed write and
 #     delivers the one loud final rewake; later generations exit 0.
+#   - StopFailure circuit breaker (opt-in): only while config/claude-turn-failure-stop
+#     exists, a StopFailure whose documented error field names an account,
+#     credential, or configuration error stops continuations at once, and three
+#     consecutive other errors stop them too, so an ordinary transient error
+#     still gets its continuation. state/.claude-turn-failure-count carries the
+#     count across firings. A stop records one keyed claude-turn-failure blocker
+#     in state/supervisor-health.status and on a secondmate's parent channel; the
+#     next ordinary Stop resolves it and resets the count. It runs before the
+#     AFK and need gates, because an idle or away mate still owes its parent the
+#     report. With the flag absent nothing here runs on StopFailure.
 #   - StopFailure storm bound: an error-ended turn can precede another error
 #     end when the API is still down, and no Stop phase runs to charge the
 #     guard's block budget, so every StopFailure-triggered exit-2
@@ -182,6 +192,7 @@ STOPFAIL_REWAKE_MARKER="$STATE/.claude-autoarm-stopfailure-rewake"
 STOPFAIL_REWAKE_COOLDOWN=${FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN:-300}
 case "$STOPFAIL_REWAKE_COOLDOWN" in ''|*[!0-9]*) STOPFAIL_REWAKE_COOLDOWN=300 ;; esac
 STOPFAIL_REWAKE_COOLDOWN=$((10#$STOPFAIL_REWAKE_COOLDOWN))
+TURN_FAILURE_COUNT="$STATE/.claude-turn-failure-count"
 # Only this invocation's commit must survive an interruption as a final rewake.
 AUTOARM_COMMITTED_ALARM=0
 # The guard's attended-block budget (bin/fm-turnend-guard.sh --claude owns the
@@ -265,6 +276,57 @@ if ! fm_session_lock_owned_by_self "$STATE"; then
   fm_session_pid_valid "$LOCK_PID" || exit 0
   fm_session_lock_pid_blocks_reclaim "$LOCK_PID" && exit 0
   RECOVER_SESSION_LOCK=1
+fi
+
+# --- opt-in turn-failure stop (header "StopFailure circuit breaker") ---------
+# Returns 1 only when this StopFailure must not schedule another turn.
+turn_failure_stop() {
+  local count error line rc=0
+  if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+    [ -e "$CONFIG/claude-turn-failure-stop" ] || return 0
+  else
+    # Not gated on the flag: a blocker recorded before the flag was removed still resolves.
+    [ -f "$TURN_FAILURE_COUNT" ] || return 0
+  fi
+  fm_lock_acquire_wait "$TURN_FAILURE_COUNT.lock" || return 0
+  count=$(cat "$TURN_FAILURE_COUNT" 2>/dev/null || true)
+  case "$count" in 1|2|3) ;; *) count=0 ;; esac
+  if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+    error=$(printf '%s' "$PAYLOAD" | jq -r '.error // empty | strings' 2>/dev/null || true)
+    case "$error" in
+      authentication_failed|oauth_org_not_allowed|account_on_hold|billing_error|invalid_request|model_not_found|cloud_credential_error) count=3 ;;
+      *) error=transient_or_unknown; [ "$count" -ge 3 ] || count=$((count + 1)) ;;
+    esac
+    printf '%s\n' "$count" > "$TURN_FAILURE_COUNT" 2>/dev/null
+    if [ "$count" -lt 3 ]; then
+      fm_lock_release "$TURN_FAILURE_COUNT.lock"
+      return 0
+    fi
+    line="blocked [key=claude-turn-failure]: Claude cannot complete turns ($error). Automatic continuations stopped. Correct the account or service error and send a new prompt."
+  elif [ "$count" -ge 3 ]; then
+    line='resolved [key=claude-turn-failure]: Claude completed a turn; automatic continuations can resume.'
+  else
+    rm -f "$TURN_FAILURE_COUNT"
+    fm_lock_release "$TURN_FAILURE_COUNT.lock"
+    return 0
+  fi
+  # shellcheck source=bin/fm-parent-channel-lib.sh
+  . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+  fm_parent_channel_append_once "$STATE/supervisor-health.status" "$(status_stamp_line "$line")" claude-turn-failure || rc=1
+  fm_parent_channel_report "$FM_HOME" "$STATE" "$line" claude-turn-failure
+  # 1 is a main home, which has no parent to tell.
+  [ "$?" -le 1 ] || rc=1
+  if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+    fm_lock_release "$TURN_FAILURE_COUNT.lock"
+    return 1
+  fi
+  # Keep the count when the resolution was not delivered, so the next Stop retries it.
+  [ "$rc" -ne 0 ] || rm -f "$TURN_FAILURE_COUNT"
+  fm_lock_release "$TURN_FAILURE_COUNT.lock"
+  return 0
+}
+if [ "$RECOVER_SESSION_LOCK" -eq 0 ]; then
+  turn_failure_stop || exit 0
 fi
 
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------

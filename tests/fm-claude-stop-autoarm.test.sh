@@ -28,6 +28,7 @@ install_autoarm_scripts() {
   mkdir -p "$dir/bin"
   cp "$ROOT/bin/fm-claude-stop-autoarm.sh" "$dir/bin/fm-claude-stop-autoarm.sh"
   cp "$ROOT/bin/fm-primary-scope-lib.sh" "$dir/bin/fm-primary-scope-lib.sh"
+  cp "$ROOT/bin/fm-parent-channel-lib.sh" "$ROOT/bin/fm-secondmate-parent-lib.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-supervision-lib.sh" "$dir/bin/fm-supervision-lib.sh"
   cp "$ROOT/bin/fm-wake-lib.sh" "$dir/bin/fm-wake-lib.sh"
   cp "$ROOT/bin/fm-path-lib.sh" "$dir/bin/fm-path-lib.sh"
@@ -586,6 +587,80 @@ test_stopfailure_close_rewakes_paced_per_cooldown() {
 # exit-2 continuations too, so the same pace must bound the notice and every
 # suppressed retry after it, or error -> failure rewake -> error runs at full
 # speed with no Stop phase to charge the guard's budget.
+# config/claude-turn-failure-stop absent: every StopFailure keeps its
+# continuation, an account error included, and the hook records nothing new.
+test_turn_failure_stop_off_keeps_every_continuation() {
+  local dir rc error i
+  dir=$(make_primary_dir "$TMP_ROOT/turn-failure-off")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  for error in server_error authentication_failed; do
+    for i in 1 2 3 4; do
+      FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" \
+        "{\"session_id\":\"sess-autoarm\",\"hook_event_name\":\"StopFailure\",\"error\":\"$error\"}" >/dev/null 2>&1; rc=$?
+      expect_code 2 "$rc" "without the flag, $error firing $i must keep its continuation"
+    done
+  done
+  [ ! -e "$dir/state/supervisor-health.status" ] || fail "without the flag, no turn-failure blocker may be written"
+  [ ! -e "$dir/state/.claude-turn-failure-count" ] || fail "without the flag, no failure count may be kept"
+  pass "auto-arm: without config/claude-turn-failure-stop every StopFailure keeps its continuation"
+}
+
+# With the flag, a transient error keeps its continuation until three in a row
+# fail; a successful turn resolves the blocker and resets the count, so the
+# next transient error gets its continuation again.
+test_turn_failure_stop_transient_errors_stop_after_three() {
+  local dir rc payload i
+  dir=$(make_primary_dir "$TMP_ROOT/turn-failure-transient")
+  : > "$dir/config/claude-turn-failure-stop"
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  payload='{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"server_error"}'
+  for i in 1 2; do
+    FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+    expect_code 2 "$rc" "transient error $i must keep its continuation"
+  done
+  [ ! -e "$dir/state/supervisor-health.status" ] || fail "two transient errors must not report a blocker"
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "the third consecutive failure must stop continuations"
+  assert_grep 'blocked [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "three failures in a row must report a keyed blocker"
+  assert_grep 'transient_or_unknown' "$dir/state/supervisor-health.status" "the blocker must name the error class"
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "a fourth failure must stay stopped"
+  [ "$(grep -c 'blocked' "$dir/state/supervisor-health.status")" -eq 1 ] || fail "a repeated failure must not repeat the blocker"
+
+  run_autoarm "$dir" >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "a successful turn must keep its ordinary rewake"
+  assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "a successful turn must resolve the blocker"
+  [ ! -e "$dir/state/.claude-turn-failure-count" ] || fail "a successful turn must reset the count"
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "a transient error after recovery must keep its continuation"
+  pass "auto-arm: with the flag, transient errors keep continuations until three in a row, and a good turn resets"
+}
+
+# With the flag, an account error stops at once and reaches a secondmate's
+# parent once; a successful turn tells the parent it recovered.
+test_turn_failure_stop_account_error_reports_once() {
+  local dir rc payload
+  dir=$(make_secondmate_dir "$TMP_ROOT/turn-failure-auth")
+  : > "$dir/config/claude-turn-failure-stop"
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=parent\n' > "$dir/.fm-secondmate-parent"
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  payload='{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed"}'
+  run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "an authentication failure must not schedule another turn"
+  assert_grep 'Claude cannot complete turns (authentication_failed)' "$dir/state/parent-replies.status" "the parent must learn why its mate cannot answer"
+  assert_grep 'blocked [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "the home's own record must show the failure"
+  run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "a repeated authentication failure must stay stopped"
+  [ "$(wc -l < "$dir/state/parent-replies.status")" -eq 1 ] || fail "the same failure must reach the parent only once"
+  run_autoarm "$dir" >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "a successful turn must keep its ordinary rewake"
+  assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/parent-replies.status" "a successful turn must tell the parent it recovered"
+  pass "auto-arm: with the flag, an account error stops at once and reaches the parent once"
+}
+
 test_stopfailure_failure_continuations_are_paced() {
   local dir out status fail_payload marker t0 elapsed
   fail_payload='{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed","transcript_path":"/tmp/sess.jsonl"}'
@@ -2447,6 +2522,9 @@ test_inert_when_fleet_idle
 test_actionable_close_rewakes_with_reason
 test_actionable_close_with_live_successor_rewakes_once
 test_stopfailure_close_rewakes_paced_per_cooldown
+test_turn_failure_stop_off_keeps_every_continuation
+test_turn_failure_stop_transient_errors_stop_after_three
+test_turn_failure_stop_account_error_reports_once
 test_stopfailure_failure_continuations_are_paced
 test_stopfailure_paced_rewake_honors_afk_and_need_after_wait
 test_attached_cycle_end_starts_handling_successor
