@@ -488,6 +488,8 @@ A call held with `hold --key` adds a link the guard reads in both directions on 
 
 - The linked key was closed by the resolve verb while that hold occurrence is still held, which reports as above.
 - That hold occurrence was answered while its linked key still reads open, for example when the answer's channel write failed.
+  This direction applies only while the newest opening line for that key is the hold's own `captain hold <task>` line.
+  A newer opening line under a reused key is a new question, and re-running the answer must not close it.
   The report adds a fifth `answered` field, and the drain says the call was answered in the backlog but still reads open in the status log.
   Re-running the same `answer` with its decision file republishes the closing line.
 
