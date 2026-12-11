@@ -305,6 +305,47 @@ test_github_gate_uses_merge_guard_check_supersession() {
   pass "github gate and merge guard agree on reruns, keeping unfinished, undated, tied, unrelated, and unread failures unclean"
 }
 
+test_github_gate_parks_past_named_maintainer_checks() {
+  local w contexts
+  w=$(make_world gh-maintainer "$GH_URL")
+  contexts=$(jq -nc '[{__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"FAILURE"},
+    {__typename:"CheckRun", name:"Lint", status:"COMPLETED", conclusion:"SUCCESS"}]')
+  gh_fixture "$w/gh.1.json" mss=UNSTABLE 'rollup="FAILURE"' "contexts=$contexts"
+  expect_unclean "$w" maintainer-unnamed "CI is failure"
+  printf '# waits for the full-ci label\n\nFull suite\n' > "$w/config/park-maintainer-checks"
+  expect_clean "$w" maintainer-named
+  printf 'full suite\nFull\n' > "$w/config/park-maintainer-checks"
+  expect_unclean "$w" maintainer-inexact "CI is failure"
+  printf 'Full suite\n' > "$w/config/park-maintainer-checks"
+  gh_fixture "$w/gh.1.json" mss=UNSTABLE 'rollup="FAILURE"' \
+    "contexts=$(printf '%s' "$contexts" | jq -c '.[1].conclusion = "FAILURE"')"
+  expect_unclean "$w" maintainer-other-red "CI is failure"
+  gh_fixture "$w/gh.1.json" mss=UNSTABLE 'rollup="PENDING"' \
+    "contexts=$(printf '%s' "$contexts" | jq -c '.[1] += {status:"IN_PROGRESS", conclusion:null}')"
+  expect_unclean "$w" maintainer-other-pending "CI is pending"
+  gh_fixture "$w/gh.1.json" mss=UNSTABLE 'rollup="FAILURE"' "contexts=$contexts"
+  printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"contexts":["Full suite"]}}}' > "$w/gh.branch.json"
+  expect_unclean "$w" maintainer-required "required check(s) Full suite are waiting on a maintainer"
+  pass "github gate parks a PR whose only red checks are named in config/park-maintainer-checks by exact name, and stays unclean with no list, an inexact name, another red or pending check, or a named check the base branch requires"
+}
+
+test_parked_lane_waiting_on_a_named_maintainer_check_stays_parked() {
+  local w contexts out
+  contexts=$(jq -nc '[{__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"FAILURE"},
+    {__typename:"CheckRun", name:"Lint", status:"COMPLETED", conclusion:"SUCCESS"}]')
+  w=$(make_world maintainer-parked "$GH_URL")
+  printf 'Full suite\n' > "$w/config/park-maintainer-checks"
+  gh_fixture "$w/gh.1.json" mss=UNSTABLE 'rollup="FAILURE"' "contexts=$contexts"
+  out=$(run_park "$w" park lane 2>&1) || fail "maintainer-parked: park refused: $out"
+  rm -f "$w/control.log"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] && [ ! -e "$w/control.log" ] || fail "maintainer-parked: the named check relaunched the lane: $out"
+  gh_fixture "$w/gh.1.json" mss=UNSTABLE 'rollup="FAILURE"' \
+    "contexts=$(printf '%s' "$contexts" | jq -c '.[1].conclusion = "FAILURE"')"
+  expect_relaunch "$w" maintainer-other-red "checks are failing"
+  pass "a lane parked while a named check waits on a maintainer stays parked, and another red check relaunches it"
+}
+
 test_github_gate_refuses_until_every_required_check_reports() {
   local w
   w=$(make_world gh-required "$GH_URL")
@@ -1331,6 +1372,8 @@ test_land_waits_for_an_action_under_way() {
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
   test_github_gate_uses_merge_guard_check_supersession \
+  test_github_gate_parks_past_named_maintainer_checks \
+  test_parked_lane_waiting_on_a_named_maintainer_check_stays_parked \
   test_github_gate_refuses_until_every_required_check_reports \
   test_github_gate_waits_for_review_bots_or_quiet_window \
   test_gitlab_gate_clean_and_unclean_conditions \
