@@ -76,6 +76,12 @@ if [ -z "$exe" ] || [ ! -x "$exe" ]; then
   echo 'error: abacusai not found; install the Abacus AI CLI or set FM_ABACUSAI_BIN to its executable' >&2
   exit 1
 fi
+# The launch below runs from FM_ROOT, so a relative path must be made absolute
+# against the caller's directory first.
+case "$exe" in
+  /*) ;;
+  *) exe="$(CDPATH='' cd -- "$(dirname -- "$exe")" && pwd -P)/${exe##*/}" ;;
+esac
 
 mkdir -p "$STATE"
 fm_abacusai_write_primary_settings "$SCRIPT_DIR" "$STATE" || {

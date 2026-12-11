@@ -136,6 +136,16 @@ test_resume_options_pass_through() {
   pass '-c and --resume <id> pass through ahead of the settings and the session-start instruction'
 }
 
+test_relative_executable_survives_the_root_cd() {
+  # launch runs from $TMP_ROOT, so exe/abacusai names the fake only there.
+  launch FM_ABACUSAI_BIN=exe/abacusai --
+  [ "$CODE" -eq 0 ] || fail "a relative FM_ABACUSAI_BIN must launch from the checkout root: $ERR"
+  assert_contains "$(cat "$LOG")" "cwd=$PRIMARY" 'the relative executable must run at the checkout root'
+  [ "$(sed -n 's/^executable=//p' "$PRIMARY/state/.abacusai-primary")" = "$(cd "$TMP_ROOT/exe" && pwd -P)/abacusai" ] \
+    || fail "the record must hold the absolute executable: $(cat "$PRIMARY/state/.abacusai-primary")"
+  pass 'a relative FM_ABACUSAI_BIN is resolved against the caller before the launch changes to the checkout root'
+}
+
 test_version_mismatch_warns_and_is_recorded() {
   launch FAKE_ABACUS_VERSION=2.10.28 --
   [ "$CODE" -eq 0 ] || fail "an unverified version must still launch: $ERR"
@@ -280,6 +290,7 @@ test_session_lock_records_the_abacusai_process() {
 fm_test_run \
   test_launch_argv_environment_and_records \
   test_resume_options_pass_through \
+  test_relative_executable_survives_the_root_cd \
   test_version_mismatch_warns_and_is_recorded \
   test_refusals \
   test_settings_stop_hook_guards_the_turn_end \

@@ -17,9 +17,10 @@
 # .notebook_path. A relative path resolves against the payload's .cwd when it
 # is absolute, else against this checkout. A leading `~/` is the caller's HOME.
 # The target counts as inside projects/ when its lexical form or its physical
-# form (the longest existing ancestor resolved with `cd -P`) equals or sits
-# under either form of "${FM_HOME:-<checkout>}/projects", so neither `..` nor a
-# symlink into a clone slips past.
+# form (the longest existing ancestor resolved with `cd -P`, then a final
+# symlink followed to its target, even a file or a not-yet-existing one) equals
+# or sits under either form of "${FM_HOME:-<checkout>}/projects", so neither
+# `..` nor a directory or file symlink into a clone slips past.
 #
 # Scope: a genuine primary root only (fm_primary_root_matches in
 # bin/fm-primary-scope-lib.sh: a plain checkout or a marked secondmate home);
@@ -109,6 +110,24 @@ physical() {  # <normalized-absolute-path>
   printf '%s' "${resolved}${tail:-}"
 }
 
+# Resolve $1 physically, then follow a final-component symlink chain (bounded
+# against a loop): `cd -P` resolves only directories, so a link whose target is
+# a file, or does not exist yet, would otherwise be checked where it sits.
+follow() {  # <normalized-absolute-path>
+  local path link hops=0
+  path=$(physical "$1")
+  while [ -L "$path" ] && [ "$hops" -lt 40 ]; do
+    link=$(readlink -- "$path") || break
+    case "$link" in
+      /*) ;;
+      *) link="${path%/*}/$link" ;;
+    esac
+    path=$(physical "$(normalize "$link")")
+    hops=$((hops + 1))
+  done
+  printf '%s' "$path"
+}
+
 absolute() {  # <path> <base>
   # shellcheck disable=SC2088  # matching a literal leading ~ in the payload
   case "$1" in
@@ -129,7 +148,7 @@ case "$HOME_DIR" in
 esac
 
 TARGET_LOGICAL=$(normalize "$(absolute "$TARGET" "$BASE")")
-TARGET_PHYSICAL=$(physical "$TARGET_LOGICAL")
+TARGET_PHYSICAL=$(follow "$TARGET_LOGICAL")
 PROJECTS_LOGICAL=$(normalize "$HOME_DIR/projects")
 PROJECTS_PHYSICAL=$(physical "$PROJECTS_LOGICAL")
 
