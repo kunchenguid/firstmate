@@ -664,7 +664,11 @@ test_composer_proof_reads_past_blank_rows_without_a_closing_rule() {
     || fail "our own doorbell above a Codex footer should be proven"
   ! holds "• done"$'\n\n'"› $line"$'\n\n  do not send: half-written note\n\n'"$footer" \
     || fail "a draft under a blank row above a Codex footer must fail the proof"
-  pass "inbox: the composer proof allows a rule-less footer and rejects a draft above it"
+  holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" \
+    || fail "our own doorbell above Cursor's ▀ closing rule should be proven"
+  ! holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n\n'"do not send: half-written note"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" \
+    || fail "a draft under a blank row above Cursor's ▀ closing rule must fail the proof"
+  pass "inbox: the composer proof allows rule-less and Cursor footers and rejects drafts above them"
 }
 
 test_idempotent_write_dedups_exact_body() {

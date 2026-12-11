@@ -2237,12 +2237,29 @@ EOF
   printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
 }
 
+# _fm_composer_closing_rule_row: 0 when <trimmed-row> is a bare composer's
+# closing rule - either a solid `─` separator (Claude, Pi) or a solid `▀`
+# half-block floor (Cursor on Herdr, at least 8 columns wide).
+_fm_composer_closing_rule_row() {  # <trimmed-row>
+  local row=$1
+  if _fm_composer_pi_separator_row "$row"; then
+    return 0
+  fi
+  [ -n "$row" ] || return 1
+  [ -z "${row//▀/}" ] || return 1
+  case "$row" in
+    *▀▀▀▀▀▀▀▀*) return 0 ;;
+  esac
+  return 1
+}
+
 # fm_composer_text_follows_selected: 0 when typed text may sit below the rows
 # fm_composer_extract_selected_content returns for <screen>. A bare composer's
 # extraction stops at its first blank row, so a draft under a blank line is not
 # in that content. Below those rows, a ruled composer may hold only blank rows
-# before the screen's bottom-most rule; with no rule there, one blank-separated
-# block (the harness footer) is allowed. Other composer kinds extract every row.
+# before the screen's bottom-most closing rule (`─` or Cursor's `▀` floor);
+# with no rule there, one blank-separated block (the harness footer) is
+# allowed. Other composer kinds extract every row.
 fm_composer_text_follows_selected() {  # <screen>
   local plain row total trimmed prior='' first=-1 rule=-1 blocks=0
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
@@ -2257,7 +2274,7 @@ fm_composer_text_follows_selected() {  # <screen>
     if [ -n "$trimmed" ]; then
       [ "$first" -ge 0 ] || first=$row
       [ -n "$prior" ] || blocks=$((blocks + 1))
-      ! _fm_composer_pi_separator_row "$trimmed" || rule=$row
+      ! _fm_composer_closing_rule_row "$trimmed" || rule=$row
     fi
     prior=$trimmed
     row=$((row + 1))
