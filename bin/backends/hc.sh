@@ -24,8 +24,9 @@
 # Identity: each task terminal carries the labels firstmate.task=<window-label>
 # and firstmate.home=<hometag> (bin/fm-backend-hometag-lib.sh). Operations that
 # receive an expected label refuse a terminal whose labels do not match, so a
-# recorded address can never steer input into another home's terminal. hc
-# names are not used: they allow only 1-32 of [a-z0-9_-], narrower than task ids.
+# recorded address can never steer input into another home's terminal. The hc
+# name create_task sets is display only and never identifies a terminal: hc
+# names are narrower than task ids and one home's name can be taken by another.
 #
 # Visibility in Herdr.app: the app shows a terminal that carries
 # herdr.space=<id> and herdr.tab=<id> labels, and an unknown id becomes a new
