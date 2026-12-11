@@ -33,8 +33,9 @@
 #     the rollup holds only checks that reported; an unreadable requirement
 #     is unclean. On GitHub only, a check named exactly in
 #     config/park-maintainer-checks (one name per line, # comments) waits on a
-#     maintainer: when every check that is not green is named there and none
-#     of them is required by the base branch, CI reads awaiting_maintainer,
+#     maintainer: when every check that is not green is named there and the
+#     base branch's required checks read and hold none of them, CI reads
+#     awaiting_maintainer,
 #     which this gate and the relaunch triggers accept as pending. Nothing
 #     else reads the list, so bin/fm-pr-merge.sh and away merges still see
 #     the check as red;
@@ -358,7 +359,6 @@ GITHUB_NORMALIZE='
              and ($r.contexts.nodes | length) > 0) then "success"
            elif ($waits | length) > 0 then "awaiting_maintainer"
            elif ($r.state | IN("FAILURE","ERROR")) then "failure" else "pending" end),
-      maintainer_waits: $waits,
       ci_done_at: ([$r.contexts.nodes[]? | (.completedAt // .createdAt)] | map(select(. != null)) | max),
       pushed_at: ([$c.checkSuites.nodes[]?.createdAt | select(. != null)] | min // $c.committedDate),
       changes_requested: ($p.reviewDecision == "CHANGES_REQUESTED"),
@@ -463,11 +463,18 @@ snapshot() {  # <pr-url> [--required]
       # The checks not green, when every one is named as waiting on a maintainer.
       waits=$(printf '%s' "$red" | jq -Rsc --argjson named "$(config_names_json park-maintainer-checks)" '
         split("\n") | map(select(length > 0)) | if length > 0 and all(.[]; IN($named[])) then . else [] end') || return 1
+      required='{"required":null,"missing":null}'
+      if [ "$waits" != "[]" ] || [ "${2-}" = --required ]; then
+        required=$(github_required_unreported "$raw") || required='{"required":null,"missing":null}'
+      fi
+      # A required named check, or an unreadable requirement, keeps every check red
+      # for every reader, so a parked lane still wakes on it.
+      waits=$(jq -nc --argjson w "$waits" --argjson r "$required" \
+        'if ($r.required | type) == "array" and all($w[]; IN($r.required[]) | not) then $w else [] end')
       snap=$(printf '%s' "$raw" | jq -c --argjson checks_green "$([ -z "$red" ] && echo true || echo false)" \
         --argjson waits "$waits" "$GITHUB_NORMALIZE" 2>/dev/null) || return 1
       [ "${2-}" = --required ] || { printf '%s\n' "$snap"; return 0; }
-      required=$(github_required_unreported "$raw") || required='{"required":null,"missing":null}'
-      printf '%s' "$snap" | jq -c --argjson r "$required" '. + {required_missing: $r.missing, required_contexts: $r.required}'
+      printf '%s' "$snap" | jq -c --argjson r "$required" '. + {required_missing: $r.missing}'
       ;;
     gitlab)
       command -v glab >/dev/null 2>&1 || return 1
@@ -517,9 +524,6 @@ GATE_PROGRAM="$JQ_TIME"'
        elif $s.conflict == "unknown" then "mergeability is not computed yet (\($s.merge_status))" else empty end),
       (if $s.blocked_other != null then "the forge reports merge status \($s.blocked_other)" else empty end),
       (if $ci_ready | not then "CI is \($s.ci) on head \($s.head[0:12])" else empty end),
-      (if $s.ci != "awaiting_maintainer" or ($s.required_contexts | type) != "array" then empty
-       else [$s.maintainer_waits[] | select(IN($s.required_contexts[]))]
-         | if length > 0 then "required check(s) \(join(", ")) are waiting on a maintainer on head \($s.head[0:12])" else empty end end),
       (if ($s | has("required_missing") | not) then empty
        elif $s.required_missing == null then "the required checks of the base branch could not be read"
        elif ($s.required_missing | length) > 0 then "required check(s) \($s.required_missing | join(", ")) have not reported on head \($s.head[0:12])"
