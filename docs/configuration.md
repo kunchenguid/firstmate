@@ -538,6 +538,14 @@ Captain rows have no Beads due semantics, so that create path waives a Beads `du
 
 Do not register a Beads `types.custom` `captain` type for this: captain is a hold kind, and the fleet Beads `due.required` policy for ordinary work stays in the federated beads config.
 
+### Linking a held call to its decision key (hold --key)
+
+In a secondmate home, `bin/fm-captain-hold.sh hold --key <slug>` is an optional per-call switch.
+It publishes the hold and its answer under a decision key the mate already raised, instead of the derived `captain-hold-<task>-<n>` key.
+With the switch absent, `hold` behaves exactly as before, and nothing infers a link between a held task and a status key.
+There is no file or environment setting for it.
+The [captain-hold lifecycle](captain-hold-lifecycle.md) owns how the key is recorded and how record divergence reads it.
+
 ### Automatic dispatch and completion
 
 When the automatic transition gate applies, dispatch and completion each move the work item in the same run that creates or removes its task record.

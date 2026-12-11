@@ -554,7 +554,8 @@ EOF
 
 # Print the RECORD DIVERGENCE section: every captain call whose two records
 # contradict each other - the status log says a key was resolved outright while
-# the task held for the captain is still open. Nothing here closes anything; the
+# the task held for the captain is still open, or, for a call held with --key,
+# the task was answered while its key still reads open. Nothing here closes anything; the
 # section exists because posting the resolution alone reads as complete on the
 # status side, so the durable record can keep saying the captain owes an answer
 # with no warning at all. bin/fm-captain-hold.sh's `diverged` owns which pairs
@@ -566,7 +567,7 @@ EOF
 # never changes the drain's exit status - a supervision turn must still present
 # its wakes when the backlog tool is having a bad day.
 print_record_divergence_section() {
-  local diverged task origin key title line shown=0 omitted=0 bound
+  local diverged task origin key title direction line rest shown=0 omitted=0 answered=0 bound
   local output='' used=0 bytes item_bytes=220 global_bytes=2000
 
   # Apply bin/fm-timeout-lib.sh's bound contract, defaulting a bad override.
@@ -579,9 +580,22 @@ print_record_divergence_section() {
   diverged=$(fm_run_timed "$bound" "$SCRIPT_DIR/fm-captain-hold.sh" diverged 2>/dev/null) || return 0
   [ -n "$diverged" ] || return 0
 
-  while IFS=$(printf '\t') read -r task origin key title; do
+  # Split by hand: read would collapse an empty title and shift the direction
+  # field into its place, because a tab is IFS whitespace.
+  while IFS= read -r rest; do
+    task=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+    origin=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+    key=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+    title=${rest%%$'\t'*}
+    direction=''
+    [ "$title" = "$rest" ] || direction=${rest#*$'\t'}
     [ -n "$task" ] || continue
-    line="$task [key=$key] reads resolved in $origin's status log but is still held for the captain"
+    if [ "$direction" = answered ]; then
+      line="$task [key=$key] was answered in the backlog but still reads open in $origin's status log"
+      answered=1
+    else
+      line="$task [key=$key] reads resolved in $origin's status log but is still held for the captain"
+    fi
     [ -z "$title" ] || line="$line: $title"
     fm_cap_line_var "$line" $((item_bytes - 1))
     line=$FM_LINE_CAP_LINE
@@ -599,7 +613,11 @@ $diverged
 EOF
 
   [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || return 0
-  printf 'RECORD DIVERGENCE (answered in the status log, still held in the backlog - nothing was closed automatically):\n' || return 1
+  if [ "$answered" -eq 1 ]; then
+    printf 'RECORD DIVERGENCE (the status log and the backlog disagree about a captain call - nothing was closed automatically):\n' || return 1
+  else
+    printf 'RECORD DIVERGENCE (answered in the status log, still held in the backlog - nothing was closed automatically):\n' || return 1
+  fi
   printf '%s' "$output" || return 1
   if [ "$omitted" -gt 0 ]; then
     printf 'RECORD DIVERGENCE: %d more omitted (byte cap)\n' "$omitted" || return 1
@@ -609,6 +627,9 @@ EOF
   # fact. Reconcile with what actually happened - never by closing on the
   # strength of this line.
   printf 'RECORD DIVERGENCE: reconcile each one - record the captain'"'"'s own words with bin/fm-captain-hold.sh answer <task> --decision-file <path>, or re-open the status decision when that resolution was not the captain'"'"'s word.\n' || return 1
+  if [ "$answered" -eq 1 ]; then
+    printf 'RECORD DIVERGENCE: for a call answered in the backlog, re-run the same answer with its decision file to close the open key.\n' || return 1
+  fi
 }
 
 # Print BRANCH OUTCOMES: what the supervision host's session recorded since
@@ -843,7 +864,13 @@ print_status_presentation() {  # [<deduped-raw-rows>]
       fully_presented=$(printf '%s\n' "$annotation_manifest" | awk -F '\t' '$2 == "direct" { sub(/\.status$/, "", $1); print $1 }') || rc=1
     fi
   fi
-  if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
+  if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then
+    print_status_sections "$snapshot" "$fully_presented" || rc=1
+  elif [ "$rc" -eq 0 ]; then
+    # A secondmate's call held with --key is linked to a key on its parent
+    # channel, which can diverge while this home has no status log of its own.
+    print_record_divergence_section || rc=1
+  fi
   fm_lock_release "$lock"
   return "$rc"
 }

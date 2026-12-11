@@ -1517,6 +1517,120 @@ EOF
   pass "a secondmate home publishes each hold occurrence and its answer on the parent channel"
 }
 
+# A call the mate already raised as `needs-decision [key=<slug>]` is held with
+# --key <slug>, so the hold and its answer reopen and close that one parent
+# decision instead of leaving the mate's line open after the answer. The key
+# belongs to its hold occurrence only, and a main home has no parent decision
+# to link, so it refuses the option before recording anything.
+test_secondmate_hold_key_closes_the_mates_own_decision() {
+  local parent mate channel decision open out
+  parent=$(make_home hold-key-parent)
+  mate=$(make_home hold-key-mate)
+  printf 'hold-key-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  channel="$parent/state/hold-key-mate.status"
+  decision="$mate/decision.txt"
+
+  printf 'needs-decision [key=api-shape] [at=%s]: REST or gRPC?\n' "$(date +%s)" > "$channel"
+  run_captain "$mate" hold api-call --title "Choose the API shape" --reason "REST or gRPC?" \
+    --repo sample --key api-shape >/dev/null || fail "keyed mate hold failed"
+  run_captain "$mate" hold api-call --reason "REST or gRPC?" >/dev/null \
+    || fail "repeated keyed mate hold failed"
+  assert_no_grep 'captain-hold-api-call' "$channel" "a keyed hold published a second decision key"
+  printf 'REST\n' > "$decision"
+  run_captain "$mate" answer api-call --decision-file "$decision" --release >/dev/null \
+    || fail "keyed mate answer failed"
+  assert_grep 'resolved [key=api-shape]: captain hold api-call: released' \
+    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "the answer did not close the mate's own decision key"
+  open=$(bash -c '. "$1"; status_open_decisions "$2"' _ "$ROOT/bin/fm-classify-lib.sh" "$channel")
+  assert_equals '' "$open" "the answered call still shows an open parent decision"
+
+  run_captain "$mate" hold api-call --reason "a new question" >/dev/null \
+    || fail "unkeyed re-hold failed"
+  assert_grep 'needs-decision [key=captain-hold-api-call-2]: captain hold api-call: a new question' \
+    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "a re-held occurrence reused the previous occurrence's key"
+
+  if out=$(run_captain "$parent" hold main-key-call --title "Choose the main shape" \
+    --reason "main shape pending" --repo sample --key api-shape 2>&1); then
+    fail "a main home accepted --key with no parent decision to link"
+  fi
+  assert_contains "$out" "parent channel" "the main-home refusal did not say why: $out"
+  assert_no_grep 'main-key-call' "$parent/data/backlog.md" "a refused --key hold still recorded the call"
+  pass "a keyed hold and its answer reopen and close the mate's own parent decision"
+}
+
+# A call held with --key has one parent decision and one held task, so
+# `diverged` reads that link in both directions: the parent closing the key
+# while the task stays held, and the task answered while the key still reads
+# open. An unkeyed hold records no link, so the same channel shapes stay silent.
+test_linked_hold_key_divergence_reads_both_directions() {
+  local parent mate channel decision out drain
+  parent=$(make_home linked-key-parent)
+  mate=$(make_home linked-key-mate)
+  printf 'linked-key-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  channel="$parent/state/linked-key-mate.status"
+  decision="$mate/decision.txt"
+
+  printf 'needs-decision [key=cache-size] [at=%s]: small or large cache?\n' "$(date +%s)" > "$channel"
+  run_captain "$mate" hold cache-call --title "Choose the cache size" \
+    --reason "small or large cache?" --repo sample >/dev/null || fail "unkeyed hold failed"
+  printf 'small\n' > "$decision"
+  run_captain "$mate" answer cache-call --decision-file "$decision" >/dev/null \
+    || fail "unkeyed answer failed"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on an unkeyed hold"
+  assert_equals '' "$out" "an unkeyed hold was linked to the mate's own status key"
+
+  printf 'needs-decision [key=api-shape] [at=%s]: REST or gRPC?\n' "$(date +%s)" >> "$channel"
+  run_captain "$mate" hold api-call --title "Choose the API shape" --reason "REST or gRPC?" \
+    --repo sample --key api-shape >/dev/null || fail "keyed hold failed"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on an open linked call"
+  assert_equals '' "$out" "a linked call open on both sides was reported as diverged"
+  printf 'resolved [key=api-shape] [at=%s]: answered: REST\n' "$(date +%s)" >> "$channel"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on a parent-closed linked key"
+  assert_equals "$(printf 'api-call\tlinked-key-mate\tapi-shape\tChoose the API shape')" "$out" \
+    "a linked key closed on the parent channel while the task stays held was not reported"
+  drain=$(run_drain "$mate") || fail "the drain failed on a parent-closed linked key"
+  assert_contains "$drain" "api-call [key=api-shape] reads resolved in linked-key-mate's status log but is still held for the captain" \
+    "the drain did not report the parent-closed linked key: $drain"
+  assert_contains "$drain" "RECORD DIVERGENCE (answered in the status log, still held in the backlog" \
+    "the drain changed its header for a parent-closed key: $drain"
+  printf 'REST\n' > "$decision"
+  run_captain "$mate" answer api-call --decision-file "$decision" >/dev/null \
+    || fail "keyed answer failed"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed once the linked call was answered"
+  assert_equals '' "$out" "a linked call closed on both sides was reported as diverged"
+
+  printf 'needs-decision [key=db-engine] [at=%s]: Postgres or SQLite?\n' "$(date +%s)" >> "$channel"
+  run_captain "$mate" hold db-call --title "Choose the database engine" \
+    --reason "Postgres or SQLite?" --repo sample --key db-engine >/dev/null \
+    || fail "second keyed hold failed"
+  mv "$channel" "$channel.saved"
+  mkdir "$channel"
+  printf 'Postgres\n' > "$decision"
+  run_captain "$mate" answer db-call --decision-file "$decision" >/dev/null 2>&1 \
+    || fail "an answer whose parent line was lost did not keep its durable close"
+  rmdir "$channel"
+  mv "$channel.saved" "$channel"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on an answered linked call"
+  assert_equals "$(printf 'db-call\tlinked-key-mate\tdb-engine\tChoose the database engine\tanswered')" "$out" \
+    "an answered call whose linked key still reads open was not reported"
+  drain=$(run_drain "$mate") || fail "the drain failed on an answered linked call"
+  assert_contains "$drain" "db-call [key=db-engine] was answered in the backlog but still reads open in linked-key-mate's status log" \
+    "the drain did not report the answered linked call: $drain"
+  assert_contains "$drain" "re-run the same answer" \
+    "the drain did not say how to close the open linked key: $drain"
+  assert_contains "$drain" "RECORD DIVERGENCE (the status log and the backlog disagree about a captain call" \
+    "the drain kept the one-direction header for an answered call: $drain"
+  run_captain "$mate" answer db-call --decision-file "$decision" >/dev/null \
+    || fail "the answer retry failed"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed after the answer retry"
+  assert_equals '' "$out" "re-running the answer did not close the linked key"
+  pass "diverged reads a --key link in both directions and leaves unkeyed holds alone"
+}
+
 test_secondmate_reconcile_publishes_before_request_retirement() {
   local parent mate channel evidence out show rc request
   parent=$(make_home reconcile-parent-channel)
@@ -2812,6 +2926,7 @@ test_completion_replaces_a_pair_recorded_after_pr
 test_terminal_single_owner_status_decision_does_not_block_empty_inventory
 test_secondmate_hold_stays_in_authoritative_home
 test_secondmate_home_publishes_holds_and_answers
+test_secondmate_hold_key_closes_the_mates_own_decision
 test_secondmate_reconcile_publishes_before_request_retirement
 test_bound_channel_answers_close_at_answer_time
 test_reconcile_never_closes_through_the_keyed_answer_intake
@@ -2825,6 +2940,7 @@ test_chat_channel_feeds_the_same_keyed_answer_intake
 test_origin_slug_validation_precedes_path_construction
 test_status_resolution_over_an_open_hold_is_signalled
 test_legitimate_holds_produce_no_divergence_signal
+test_linked_hold_key_divergence_reads_both_directions
 test_verify_resolves_a_hold_migrated_to_beads_notes
 test_verify_resolves_a_hold_migrated_under_the_configured_prefix
 test_marker_noted_row_wins_over_a_prefix_namesake
