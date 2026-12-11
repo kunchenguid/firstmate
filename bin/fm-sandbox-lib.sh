@@ -46,6 +46,10 @@
 # variables (the GIT_CONFIG_* hooks path, FM_HOME). Each --env NAME is a name
 # the worker needs at minimum, kept even by a wrapper that otherwise filters the
 # environment, and skipped when unset at launch.
+# Linked-worktree git metadata (the shared common git dir) is NOT exposed: no
+# bind is passed for it, so a wrapper granting only --worktree cannot commit in
+# a strict profile. Granting it read-write is an escape (commondir, config and
+# hooks/ are read by the host's git), so exposing it is left to a follow-up.
 
 # fm_sandbox_profile_valid <name>: `off` is reserved, because sandbox=off in the
 # task record is the waiver a relaunch honors without the wrapper.
