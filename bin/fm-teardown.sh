@@ -538,15 +538,10 @@ teardown_retire_status() {  # <state> <task-id> [<archive-relative-directory>]
 # survivor's watcher history is the cross-endpoint collision the v3 key exists to
 # prevent. Best effort by contract - an orphaned marker is inert, so a failure
 # warns and never fails a cleanup that has already proved the work landed.
-teardown_retire_endpoint_markers() {  # <state-dir> <task-id> <endpoint>
+teardown_endpoint_recorded() {  # <state-dir> <task-id> <endpoint>
   local state=$1 id=$2 endpoint=${3:-} meta other
-  [ -n "$endpoint" ] || return 0
-  [ -d "$state" ] || return 0
-  # A record that still stands has not retired its endpoint, so its watcher
-  # history is still in use.
-  if [ -e "$state/$id.meta" ]; then
-    return 0
-  fi
+  [ -n "$endpoint" ] && [ -d "$state" ] || return 1
+  [ ! -e "$state/$id.meta" ] || return 0
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     other=$(fm_backend_target_of_meta "$meta" 2>/dev/null) || other=
@@ -554,6 +549,13 @@ teardown_retire_endpoint_markers() {  # <state-dir> <task-id> <endpoint>
       return 0
     fi
   done
+  return 1
+}
+
+teardown_retire_endpoint_markers() {  # <state-dir> <task-id> <endpoint>
+  local state=$1 id=$2 endpoint=${3:-}
+  [ -n "$endpoint" ] && [ -d "$state" ] || return 0
+  teardown_endpoint_recorded "$state" "$id" "$endpoint" && return 0
   watcher_endpoint_markers_clear "$state" "$endpoint"
 }
 
@@ -561,6 +563,9 @@ teardown_finalize_removed_endpoint() {  # <state-dir> <task-id> <endpoint>
   local state=$1 id=$2 endpoint=${3:-}
   teardown_retire_endpoint_markers "$state" "$id" "$endpoint" || \
     echo "warning: some watcher markers for $id's endpoint ${endpoint:-none} survived cleanup; they are inert" >&2
+  if teardown_endpoint_recorded "$state" "$id" "$endpoint"; then
+    endpoint=
+  fi
   # fm-watcher-retirement-lock-q1: this post-removal prune closes queued rows
   # created before removal; publication and retirement are not one lock boundary,
   # so a concurrent append remains a residual race for the outer fix.

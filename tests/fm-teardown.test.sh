@@ -6839,14 +6839,39 @@ test_cleanup_keeps_watchers_markers_of_a_shared_endpoint() {
     "mode=no-mistakes" \
     "spawn_gen=teardown-test-task-x2"
 
+  printf '1\t1\tsignal\ttask-x1\tinitial\n' > "$state/.wake-queue"
+  cat > "$case_dir/fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+real=${REAL_MV_FOR_TEST:?}
+dest=${!#}
+case "$dest" in
+  */state/.wake-queue)
+    "$real" "$@" || exit $?
+    if [ ! -e "${FM_TEST_WAKE_INJECTED:?}" ]; then
+      : > "$FM_TEST_WAKE_INJECTED"
+      printf '2\t2\tstale\tfirstmate:fm-task-x1\tsurvivor\n3\t3\tsignal\ttask-x1\tremoved\n4\t4\tcheck\t%s/task-x1.check.sh\tremoved\n' "${dest%/.wake-queue}" >> "$dest"
+    fi
+    ;;
+  *) exec "$real" "$@" ;;
+esac
+SH
+  chmod +x "$case_dir/fakebin/mv"
+
   set +e
-  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  FM_TEST_WAKE_INJECTED="$case_dir/wake-injected" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
   expect_code 0 "$rc" "shared-endpoint: cleanup failed: $(cat "$case_dir/stderr")"
   assert_absent "$state/task-x1.meta" "shared-endpoint: the retired task record survived"
   assert_present "$state/task-x2.meta" "shared-endpoint: the surviving task record was removed"
   assert_endpoint_markers_present "$state" "$window" "shared-endpoint"
+  assert_present "$case_dir/wake-injected" "shared-endpoint: late wakes were not injected"
+  awk -F '\t' -v window="$window" -v state="$state" '
+    $3 == "stale" && $4 == window && $5 == "survivor" { stale++ }
+    $3 == "signal" && $4 == "task-x1" { removed++ }
+    $3 == "check" && $4 == state "/task-x1.check.sh" { removed++ }
+    END { exit !(stale == 1 && removed == 0) }
+  ' "$state/.wake-queue" || fail "shared-endpoint: survivor wake was lost or retired task wakes remain"
   pass "cleanup of one task keeps every watcher marker of an endpoint a second task record still names"
 }
 
