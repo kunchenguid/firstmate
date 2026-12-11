@@ -414,6 +414,7 @@ Today the only verified engine is Claude's print mode, measured on Claude Code 2
 **Conversation and input**
 
 - The conversation starts with `--session-id` and continues with `--resume`.
+- A resume also passes `--allow-account-switch`, so a claude.ai account switch continues the conversation under the new account instead of failing the turn.
 - The prompt is the first argument and stdin is `/dev/null`, because an open stdin costs a three-second wait.
 - The engine runs from the tracked code root.
   So its session files land in Claude's own project store for that directory and appear in that directory's resume list.
