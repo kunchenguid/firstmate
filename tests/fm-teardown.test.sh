@@ -6839,7 +6839,7 @@ test_cleanup_keeps_watchers_markers_of_a_shared_endpoint() {
     "mode=no-mistakes" \
     "spawn_gen=teardown-test-task-x2"
 
-  printf '1\t1\tsignal\ttask-x1\tinitial\n' > "$state/.wake-queue"
+  printf '1\t1\tsignal\ttask-x1\tinitial\n5\t5\tstale\t%s\tbefore\n' "$window" > "$state/.wake-queue"
   cat > "$case_dir/fakebin/mv" <<'SH'
 #!/usr/bin/env bash
 real=${REAL_MV_FOR_TEST:?}
@@ -6868,9 +6868,10 @@ SH
   assert_present "$case_dir/wake-injected" "shared-endpoint: late wakes were not injected"
   awk -F '\t' -v window="$window" -v state="$state" '
     $3 == "stale" && $4 == window && $5 == "survivor" { stale++ }
+    $3 == "stale" && $4 == window && $5 == "before" { before++ }
     $3 == "signal" && $4 == "task-x1" { removed++ }
     $3 == "check" && $4 == state "/task-x1.check.sh" { removed++ }
-    END { exit !(stale == 1 && removed == 0) }
+    END { exit !(stale == 1 && before == 1 && removed == 0) }
   ' "$state/.wake-queue" || fail "shared-endpoint: survivor wake was lost or retired task wakes remain"
   pass "cleanup of one task keeps every watcher marker of an endpoint a second task record still names"
 }

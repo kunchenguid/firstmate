@@ -538,18 +538,33 @@ teardown_retire_status() {  # <state> <task-id> [<archive-relative-directory>]
 # survivor's watcher history is the cross-endpoint collision the v3 key exists to
 # prevent. Best effort by contract - an orphaned marker is inert, so a failure
 # warns and never fails a cleanup that has already proved the work landed.
-teardown_endpoint_recorded() {  # <state-dir> <task-id> <endpoint>
+teardown_endpoint_shared() {  # <state-dir> <task-id> <endpoint>
   local state=$1 id=$2 endpoint=${3:-} meta other
   [ -n "$endpoint" ] && [ -d "$state" ] || return 1
-  [ ! -e "$state/$id.meta" ] || return 0
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
+    [ "$meta" != "$state/$id.meta" ] || continue
     other=$(fm_backend_target_of_meta "$meta" 2>/dev/null) || other=
     if [ "$other" = "$endpoint" ]; then
       return 0
     fi
   done
   return 1
+}
+
+teardown_endpoint_recorded() {  # <state-dir> <task-id> <endpoint>
+  local state=$1 id=$2 endpoint=${3:-}
+  [ -n "$endpoint" ] && [ -d "$state" ] || return 1
+  [ ! -e "$state/$id.meta" ] || return 0
+  teardown_endpoint_shared "$state" "$id" "$endpoint"
+}
+
+teardown_prune_task_wakes() {  # <state-dir> <task-id> <endpoint>
+  local state=$1 id=$2 endpoint=${3:-}
+  if teardown_endpoint_shared "$state" "$id" "$endpoint"; then
+    endpoint=
+  fi
+  fm_wake_queue_prune_task "$state" "$id" "$endpoint"
 }
 
 teardown_retire_endpoint_markers() {  # <state-dir> <task-id> <endpoint>
@@ -3781,7 +3796,7 @@ cleanup_firstmate_home_children() {
     fi
     retire_busy_state "$sub_state" "$child_id" "$child_busy_gen" || return 1
     teardown_retire_status "$sub_state" "$child_id" "$archive_parent/children/$child_id" || return 1
-    fm_wake_queue_prune_task "$sub_state" "$child_id" "$child_t" 2>/dev/null || true
+    teardown_prune_task_wakes "$sub_state" "$child_id" "$child_t" 2>/dev/null || true
     fm_backlog_atomic_transition remove "$sub_state/$child_id.meta" "task record" "$sub_state" || return 1
     teardown_finalize_removed_endpoint "$sub_state" "$child_id" "$child_t"
     rm -f "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.progress" \
@@ -4342,7 +4357,7 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 # retired so its last lines are captured; off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
 teardown_retire_status "$STATE" "$ID" || exit 1
-fm_wake_queue_prune_task "$STATE" "$ID" "$T" 2>/dev/null || true
+teardown_prune_task_wakes "$STATE" "$ID" "$T" 2>/dev/null || true
 rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
   "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.grok-turnend-token" \
