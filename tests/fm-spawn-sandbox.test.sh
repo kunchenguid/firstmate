@@ -173,7 +173,8 @@ test_mapped_project_is_wrapped_at_the_seam() {
   s=$STATE_DIR
   launch=$(cat "$LAUNCH_LOG")
   assert_contains "$launch" "'$FAKEBIN_DIR/worker-sandbox' '--profile' 'strict' '--worktree' '$WT_DIR'" "the wrapper must lead with the profile and worktree"
-  assert_contains "$launch" "'--rw-create' '$s/$id.status' '--rw-create' '$s/$id.turn-ended'" "status and turn-ended must be created-and-writable file binds"
+  assert_contains "$launch" "'--rw-create' '$s/$id.status'" "status must be a created-and-writable file bind"
+  assert_contains "$launch" "'--rw-create' '$s/$id.turn-ended'" "turn-ended must be a created-and-writable file bind"
   assert_contains "$launch" "'--rw' '$s/$id.inbox'" "the steering inbox must be writable"
   assert_contains "$launch" "'--rw' '$HOME_DIR/data/$id'" "the task data directory must be writable"
   assert_contains "$launch" "'--ro' '$s/$id.omp-ext.ts'" "the busy extension must be read-only"
@@ -294,6 +295,32 @@ test_other_tasks_launch_record_is_never_bound() {
 $binds
 EOF
   pass "fm-spawn: the sandbox is never handed another task's launch record"
+}
+
+# The brief and the launch name task paths through FM_HOME as given, so a home
+# reached through a symlink must be bound under that spelling too: a wrapper
+# that binds paths as given would otherwise hide the status file, inbox, data
+# directory, busy extension, and code tools the worker is told to use.
+test_symlinked_home_binds_the_spelling_the_worker_uses() {
+  local id=sbx-link-a1 out status binds real link want
+  read_case "$(make_case linked "$id")"
+  real=$(cd "$HOME_DIR" && pwd -P)
+  link="$CASE_DIR/home-link"
+  ln -s "$real" "$link"
+  HOME_DIR=$link
+  write_sandbox_config 'project:project=strict'
+  out=$(run_spawn "$id" "$PROJ_DIR" --scout --harness omp)
+  status=$?
+  expect_code 0 "$status" "a mapped spawn from a symlinked home should succeed: $out"
+  assert_contains "$(cat "$LAUNCH_LOG")" "'$link/state/$id.omp-ext.ts'" "the launch must name the extension by the home's given spelling"
+  binds=$(wrapper_binds "$(cat "$LAUNCH_LOG")") || fail "the wrapper prefix failed to run"
+  for want in "--rw-create $link/state/$id.status" "--rw-create $real/state/$id.status" \
+    "--rw $link/state/$id.inbox" "--rw $real/state/$id.inbox" \
+    "--rw $link/data/$id" "--rw $real/data/$id" \
+    "--ro $link/state/$id.omp-ext.ts" "--ro $real/state/$id.omp-ext.ts"; do
+    printf '%s\n' "$binds" | grep -qxF -- "$want" || fail "missing bind '$want': $binds"
+  done
+  pass "fm-spawn: a symlinked home binds both the given and the physical spelling of each task path"
 }
 
 test_ship_kind_default_and_explicit_precedence() {
@@ -823,6 +850,7 @@ test_secondmate_is_never_sandboxed
 test_relaunch_rewraps_with_the_recorded_profile
 test_home_at_the_code_root_is_never_bound
 test_other_tasks_launch_record_is_never_bound
+test_symlinked_home_binds_the_spelling_the_worker_uses
 test_sandboxed_extension_reports_through_the_relay
 test_default_launch_is_byte_identical
 test_env_words_parse_in_every_pane_shell
