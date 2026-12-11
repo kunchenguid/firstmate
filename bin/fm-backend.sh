@@ -541,8 +541,9 @@ fm_backend_validate_spawn() {  # <name>
 #   secondmate         flag: bin/fm-spawn.sh accepts a --secondmate spawn.
 #   remote-secondmate  flag: a remote secondmate's endpoint can run on it
 #                      (bin/fm-remote-secondmate-control.sh says why).
-#   supervisor         flag: the away-mode daemon can supervise a firstmate
-#                      pane on it (bin/fm-supervise-daemon.sh says why).
+#   supervisor         flag: shared declaration for away-mode supervision.
+#                      bin/fm-supervise-daemon.sh also accepts hc through its
+#                      own transport with a live-core guard.
 #   required-tools     list: the backend-specific CLI tools a home on it needs
 #                      (fm_backend_required_tools says why each is).
 #
