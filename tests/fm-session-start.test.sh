@@ -162,7 +162,11 @@ case "${1:-}" in
     printf 'ready[%s]{id,state,kind,repo,title}:\n' "$ready_count"
     i=1
     while [ "$i" -le "$ready_count" ]; do
-      printf '  ready-%s,queued,ship,firstmate,Ready item %s\n' "$i" "$i"
+      if [ "$i" -eq 1 ]; then
+        printf '%s\n' '  ready-1,queued,ship,firstmate,"Ready item 1, with \"quotes\" and λ\n... (truncated, 170 chars total - use show ready-1 --full to see complete text)"'
+      else
+        printf '  ready-%s,queued,ship,firstmate,Ready item %s\n' "$i" "$i"
+      fi
       i=$((i + 1))
     done
     printf 'ready_public_followups: 0 delivery-ready obligations\n'
@@ -1138,10 +1142,7 @@ EOF
     "the read-once contract lost its core instruction"
   assert_contains "$out" "STARTUP TRUNCATED banner named the stage that would have printed it" \
     "the read-once contract does not void itself for a stage that never ran"
-  assert_contains "$out" "The READ-ONCE CONTRACT" \
-    "the closing reminder does not point back at the contract"
-
-  contract_count=$(printf '%s\n' "$out" | grep -c 'Do NOT re-read any of them')
+  contract_count=$(printf '%s\n' "$out" | grep -c 'READ-ONCE CONTRACT')
   [ "$contract_count" -eq 1 ] \
     || fail "the read-once contract is stated $contract_count times instead of once: $out"
 
@@ -2094,13 +2095,15 @@ EOF
   assert_not_contains "$out" "DONE-ROW-LINE" "tasks-axi compact digest listed a done row at startup"
   assert_contains "$out" "--- compact-startup ---" "in-flight meta identity disappeared from startup recovery digest"
   assert_contains "$out" "worktree=$home/projects/firstmate" "in-flight recovery worktree identity disappeared from startup digest"
-  assert_contains "$out" "Full task bodies remain available on demand: bin/fm-tasks-axi.sh show <id> --full" \
-    "compact digest omitted the full-body lookup pointer"
+  assert_contains "$out" "Full task titles and bodies remain available on demand: bin/fm-tasks-axi.sh show <id> --full" \
+    "compact digest omitted the shared title and body lookup pointer"
   assert_contains "$out" "ready_public_followups: 0 delivery-ready obligations" \
     "the composed listing dropped a real signal from the dispatchable set"
   # One section pointer, not one repeated help block per composed group.
   assert_not_contains "$out" "help[1]:" \
     "the composed listing repeated tasks-axi's per-group help block"
+  assert_contains "$out" 'ready-1,queued,ship,firstmate,"Ready item 1, with \"quotes\" and λ\n... (truncated, 170 chars total)"' \
+    "the truncated title lost its marker or kept the row-specific help"
 
   # The fake refuses a body field, an unfiltered listing, and a done listing, so
   # a clean render already proves those were never asked for; pin the group

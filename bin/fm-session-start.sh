@@ -445,7 +445,7 @@ print_file_or_absent() {
 }
 
 print_backlog_pointer() {
-  printf 'Full task bodies remain available on demand: bin/fm-tasks-axi.sh show <id> --full when compatible tasks-axi is available, or data/backlog.md.\n'
+  printf 'Full task titles and bodies remain available on demand: bin/fm-tasks-axi.sh show <id> --full when compatible tasks-axi is available, or data/backlog.md.\n'
 }
 
 # A queued title line whose own text already marks it held or blocked. The
@@ -561,6 +561,21 @@ print_backlog_tasks_axi_compact() {
   print_backlog_manual_compact "$path" "fallback"
 }
 
+# Keep the truncation marker in the TOON title field. The backlog footer names
+# the full-title lookup once for all groups.
+strip_axi_title_help() {
+  perl -pe '
+    $titles = /^(?:tasks|ready)\[\d+\]\{id,state,kind,repo,title[,}]/ unless /^  /;
+    if ($titles) {
+      s{
+        ^([ ]{2}([^,"]+),(?:(?:"(?:[^"\\]|\\.)*"|[^,\n"]*),){3}
+        "(?:[^"\\]|\\.)*\\n\.\.\.[ ]\(truncated,[ ]\d+[ ]chars[ ]total)
+        [ ]-[ ]use[ ]show[ ]\2[ ]--full[ ]to[ ]see[ ]complete[ ]text\)"(?=,|$)
+      }{$1)"}x;
+    }
+  '
+}
+
 print_backlog_compact() {
   local path=$1 label=$2
   subsection "$label"
@@ -569,7 +584,7 @@ print_backlog_compact() {
       print_reemit_pointer "$path" "(or bin/fm-tasks-axi.sh list) when this turn needs the backlog"
     elif [ -s "$path" ]; then
       if fm_tasks_axi_backend_available "$CONFIG"; then
-        print_backlog_tasks_axi_compact "$path"
+        print_backlog_tasks_axi_compact "$path" | strip_axi_title_help
       elif fm_backlog_backend_manual "$CONFIG"; then
         print_backlog_manual_compact "$path" "manual backend"
       else
@@ -1141,10 +1156,6 @@ This script never starts supervision itself.
 
 EOF
 fi
-cat <<'EOF'
-The digest above is complete for this session start. The READ-ONCE CONTRACT
-section near the top of it governs what may still be read from disk.
-EOF
 
 if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
   COMPLETION_RECORDED=0
