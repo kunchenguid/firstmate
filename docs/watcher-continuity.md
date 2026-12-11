@@ -288,7 +288,7 @@ The Pi branch extension injects its branch actor into its own bash tool calls.
 
 Every presented row is claimed to exactly one actor under the durable queue lock.
 
-- Main records its presented set in `state/.main-eligible-rows`.
+- Main records its claimed set in `state/.main-eligible-rows` before presentation, and its session-bound presented record in `state/.main-presented-rows` and `state/.main-presented-session` only after the `WAKE_ACK_REQUIRED` line prints.
 - A branch grant is published through `bin/fm-wake-grant.sh` under that same lock in `state/.branch-eligible-rows`.
   The grant is bound to the live branch process and extension generation recorded in `state/.branch-eligible-owner`.
   Publication is refused if main already claimed any requested row.
@@ -312,6 +312,10 @@ Acknowledgement invocations and every other mutation-critical queue-lock acquire
 
 Because the main drain's exclusion makes branch-granted rows invisible to main, `bin/fm-guard.sh`'s queued-wake warning counts only the rows the calling actor can itself present or retire.
 So an actor is never sent to a drain that provably has nothing for it.
+Rows main already presented and has not yet acknowledged are not undrained, so when they are all main has queued the guard reports them as awaiting the `WAKE_ACK_REQUIRED` command instead of the drain warning, and the drain's own guard call stays silent about them.
+A row counts as presented only after the drain has printed its `WAKE_ACK_REQUIRED` line, because main's claim is written before presentation and a drain that stops in between leaves a claim main never saw.
+That presented record is bound to the session lock of the session that saw the line, so after a restart or `/clear` the new session gets the ordinary drain warning and its drain presents the rows again.
+A conversation that shares the session lock without having seen the line, such as a resumed conversation, still gets that notice, and the notice tells it to run `bin/fm-wake-drain.sh`, which presents main's claimed rows again.
 `bin/fm-wake-lib.sh` owns that per-actor count (`fm_wake_actor_pending_count`) alongside the grant row-list and owner-record reads that the drain and `bin/fm-wake-grant.sh` share.
 
 A row a live grant reserves is therefore never counted as drainable for main.
