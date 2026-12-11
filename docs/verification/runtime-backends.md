@@ -199,6 +199,10 @@ The crewmate/scout-only Command Code 1.74.1 adapter was verified on 2026-10-05 a
 Its node process sets its title to `command-code`, the anchored foreground identity that classified `alive` on both backends, while `command-code-helper` remained ambiguous in the portable regression.
 [`commandcode.md`](commandcode.md) owns that evidence, and `FM_COMMANDCODE_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-commandcode-signals-live-e2e.test.sh` refreshes it.
 
+The crewmate/scout-only Abacus AI CLI 2.10.23 adapter was verified on 2026-11-30 against tmux 3.8 and a Herdr 0.9.5 lab session on macOS arm64.
+Its native binary runs as `abacusai`, the anchored foreground identity that classified `alive` on both backends while a turn ran and `dead` after `/exit`, while `abacusai-helper` remained ambiguous in the portable regression.
+abacusai is not in Herdr's detection manifest, so its per-task hooks register the pane with Herdr; [`abacusai.md`](abacusai.md) owns that evidence, and `FM_ABACUSAI_SIGNALS_LIVE=1 FM_ABACUSAI_MODEL='<display name>' bin/fm-test-run.sh tests/fm-abacusai-signals-live-e2e.test.sh` refreshes it on tmux, with `FM_ABACUSAI_BACKEND=herdr` for Herdr.
+
 The crewmate/scout-only Rovo CLI 202609.1.2 adapter added `*rovo*` to the same glob family as `*grok*`/`*kimi*` in the shared process-name classifier (now `fm_agent_process_classify_name` in `bin/fm-agent-process-lib.sh`), and was relaunched live under tmux 3.6a in an isolated private socket.
 `#{pane_current_command}` reported the truncated on-disk binary name `atlassian_cli_r` - macOS's 15-char `comm` truncation cuts `atlassian_cli_rovodev` off just before the `rovo` substring begins, the same truncation-volatility class codex/kimi's own patch-release name drift shows above - while the foreground ps-based `comm` correctly reported `rovo`, so `fm_backend_tmux_agent_state` returned `alive` through that primary source; the two-independent-name-sources design is exactly why the truncated title does not break the verdict.
 [`rovo.md`](rovo.md#backend-liveness-tmux-verified-live-herdr-placement-verified-live-with-a-herdr-side-agent-detection-gap) owns the fuller record, including the busy/interrupt/exit facts captured in that same live tmux session and the herdr agent-detection gap found when herdr placement was verified live in an isolated lab session.
@@ -410,8 +414,7 @@ Any other read failure - a momentarily unresponsive server, or a teardown PATH w
 
 Two bounds of the refusal are known and deliberately not closed here.
 
-`--force` overrides it at exactly one site, the generic close for backends other than Herdr, Orca, and T3 Code.
-That is the only close where continuing is actually reachable: the worktree is already returned by then and nothing after it needs the backend that could not close, so `--force` - the operator's existing authority to discard a task's records - can mean something there.
+A failed late close can continue under `--force` as described by `endpoint_close_refusal` in [`bin/fm-teardown.sh`](../../bin/fm-teardown.sh).
 A forced run still prints the full diagnosis naming the backend, the target, and that the close failed, so what may survive is never silent.
 It states what `--force` authorizes rather than what will have happened, because the later inactive-reconcile delivery gate can still stop it with every record retained.
 T3 Code uses the [native cleanup path](../t3code-backend.md#current-lifecycle-and-safety) instead.
@@ -419,6 +422,7 @@ T3 Code uses the [native cleanup path](../t3code-backend.md#current-lifecycle-an
 The Orca close refuses under `--force` too.
 The step immediately after it removes the Orca worktree through the same CLI whose absence is the only thing that arm ever reports, so a forced continue would die there having removed nothing while claiming the records were already gone.
 The two child close sites inside forced secondmate cleanup also keep refusing: that path is only ever reached under `--force`, so honoring force there would delete the refusal rather than override it, and would contradict the adjacent Herdr child gate that stops forced cleanup for the same hazard.
+`tests/fm-teardown-endpoint-safety.test.sh` exercises a mismatched task label for a [kept hc terminal](../hc-backend.md#keep-task-terminals-across-a-restart) and checks that forced teardown preserves the worktree process, task record, and slot claim.
 
 [`bin/fm-teardown.sh`](../../bin/fm-teardown.sh)'s header and `endpoint_close_refusal` comment own cleanup ordering and the limits of record retention after a close refusal.
 Reconcile the surviving endpoint rather than assuming the retained record guarantees a later retry.
@@ -3886,7 +3890,7 @@ The default socket path under the scratchpad temp directory exceeded the 103-byt
 | `hc kill <t>` on a live shell | Exit 0; `hc get` then reports `state: finished`, `reason: killed`. |
 | `hc rm <t>` after kill | Exit 0; `hc get` then exits 3. |
 | `hc send <t> 'cd /usr'` | Pasted and submitted; `foreground.cwd` became `/usr`. |
-| `hc --version` (0.1.14, 2026-10-30) | Prints `hc 0.1.14`; the adapter's binary gate requires this `hc x.y.z` shape at or above 0.1.14. |
+| `hc --version` (0.1.14, 2026-10-30) | Prints `hc 0.1.14`. See [Setup](../hc-backend.md#setup) for current version requirements. |
 | `hello` over `hc connect --session <s>` (0.1.14, 2026-10-30) | Answered `{"result":{"generation":1,...}}`; the adapter refuses any other generation. |
 | `hc send <t> --wait --timeout <n> -- <text>` (0.1.14, 2026-10-30) | Returns `{"started":<bool|null>,"wait":{"status",...}}`; `started:true` or `wait.status:working` natively confirms the submit. Exit 9 is `blocked` (never forced), 3 `not_found`, 11 `finished`; text after `--` survives leading dashes. |
 | `hc keys <t> -- <key>` (0.1.14, 2026-10-30) | Accepts the `--` delimiter before key names. |
@@ -3910,6 +3914,14 @@ FM_TEST_COMPLETE
 
 A real Claude Code launch through the user's `claude` wrapper, typed into a task terminal with `fm_backend_hc_send_text_line` and never given a prompt, read `alive` from `fm_backend_agent_state` within three polls, and `fm_backend_kill` returned 0 with no surviving member of its process group.
 Before reading the process group, the same launch read `ambiguous`.
+
+On 2026-12-07, Linux aarch64 with hc 0.1.15 and Treehouse 3.1.8 passed `FM_HC_BIN=/path/to/hc-0.1.15 bash bin/fm-test-run.sh tests/fm-backend-hc-appdetect-smoke.test.sh`.
+The test stopped and restarted only its isolated `fm-hclab-*` core.
+It compared the kept terminal's address, task labels, worktree cwd, and PID across the restart and verified that teardown removed the terminal.
+
+```text
+ok - keep: the lab core restores only the opted-in terminal in its leased worktree, and teardown removes it
+```
 
 ### Spawn, steer, peek, and teardown
 

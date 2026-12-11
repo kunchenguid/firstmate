@@ -8,6 +8,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$ROOT/tests/lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-hc-lab-tests)
 LAB=${1:-$ROOT/bin/fm-hc-lab.sh}
+LAB=$(cd "$(dirname "$LAB")" && pwd)/$(basename "$LAB")
 export FM_HC_LAB_DIR="$TMP_ROOT/lab" FM_HC_LAB_SOCK_DIR="$TMP_ROOT/sockets"
 export XDG_STATE_HOME="$TMP_ROOT/state" XDG_RUNTIME_DIR="$TMP_ROOT/runtime"
 mkdir -p "$TMP_ROOT/fakebin" "$XDG_STATE_HOME/herdr-core"
@@ -87,3 +88,155 @@ refuse 'could not record the fleet-state tripwire' env FAIL_READ=find bash "$LAB
 bash "$LAB" teardown fm-hclab-good
 [ ! -e "$FM_HC_LAB_DIR/fm-hclab-good" ] || fail 'successful teardown retained session'
 printf 'ok - private roots, exclusive sessions, and fail-closed tripwire\n'
+
+# A real core holds an exclusive flock on its session's core.lock while live.
+if [ ! -r /proc/locks ]; then
+  printf 'skip: /proc/locks not readable; live-session tripwire cases need it\n'
+  exit 0
+fi
+# The lab trusts a lock holder only when it runs the binary the lab resolves.
+# A symlink to the real bash stands in for that core: the lab's
+# `herdr-core server ...` calls run the `server` stub found on PATH, and a core
+# holder is a lock-taking process that then execs it. The fixture root is the
+# working directory so a stray `server` file in the caller's is never run.
+CORE="$TMP_ROOT/core/herdr-core"
+mkdir -p "$TMP_ROOT/core"
+ln -s "$(PATH=${PATH#"$TMP_ROOT/fakebin:"} command -v bash)" "$CORE"
+REAL_SLEEP=$(PATH=${PATH#"$TMP_ROOT/fakebin:"} command -v sleep)
+# Like a real lab core, `server stop` drains the lab's terminals.json.
+cat > "$TMP_ROOT/fakebin/server" <<'SH'
+#!/usr/bin/env bash
+own="$XDG_STATE_HOME/herdr-core/$HC_SESSION/terminals.json"
+[ "$1" != stop ] || [ ! -e "$own" ] || printf '{"holder":null,"terminals":{}}\n' > "$own"
+printf '{"pid":123}\n'
+SH
+chmod +x "$TMP_ROOT/fakebin/server"
+export FM_HC_BIN="$CORE"
+mkfifo "$TMP_ROOT/hold.fifo"
+cd "$TMP_ROOT"
+HOLDERS=()
+trap 'kill ${HOLDERS[@]+"${HOLDERS[@]}"} 2>/dev/null || true; fm_test_cleanup' EXIT
+hold() { # <core|impostor> <lock|open> <session-dir>
+  mkdir -p "$3"
+  python3 - "$@" "$CORE" "$TMP_ROOT/hold.fifo" > "$TMP_ROOT/held" <<'PY' &
+import fcntl, os, sys, time
+who, mode, session, core, fifo = sys.argv[1:]
+fd = os.open(os.path.join(session, "core.lock"), os.O_RDWR | os.O_CREAT)
+if mode == "lock":
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+if who == "core":
+    # exec keeps this pid and the locked descriptor, so /proc/locks names the
+    # core binary's process; it reports held only once it runs that binary.
+    os.set_inheritable(fd, True)
+    os.execv(core, [core, "-c", 'echo held; read -r -t 120 _ <> "$1"', "core", fifo])
+with open("/proc/self/comm", "w") as comm:
+    comm.write("herdr-core")
+print("held", flush=True)
+time.sleep(120)
+PY
+  HOLDERS+=("$!")
+  until grep -q held "$TMP_ROOT/held" 2>/dev/null; do
+    kill -0 "$!" 2>/dev/null || fail "could not $2 $3/core.lock as $1"
+    "$REAL_SLEEP" 0.05
+  done
+  rm -f "$TMP_ROOT/held"
+}
+trips() { # <session>
+  refuse 'FLEET-STATE TRIPWIRE FAILED' bash "$LAB" teardown "$1"
+  [ -d "$FM_HC_LAB_DIR/$1" ] || fail "tripped teardown removed evidence for $1"
+}
+rewrite_terminals() { # <session-dir>
+  printf '{"t1":{}}\n' > "$1/terminals.tmp"
+  mv "$1/terminals.tmp" "$1/terminals.json"
+}
+STATE="$XDG_STATE_HOME/herdr-core"
+mkdir -p "$STATE/stopped"
+printf '{}\n' > "$STATE/stopped/terminals.json"
+hold core lock "$STATE/live"
+printf '{}\n' > "$STATE/live/terminals.json"
+printf '{}\n' > "$STATE/live/core.json"
+
+lab_terminal() { # <session> <scope>: the lab core's own record of one terminal
+  mkdir -p "$FM_HC_LAB_DIR/$1/env/xdg-state/herdr-core/$1"
+  printf '{"next_id":2,"holder":null,"terminals":{"1":{"address":"t1","scope":"%s"}}}\n' "$2" \
+    > "$FM_HC_LAB_DIR/$1/env/xdg-state/herdr-core/$1/terminals.json"
+}
+
+bash "$LAB" provision fm-hclab-quiet
+# The live core's own t1 shares only its address with the lab's t1.
+lab_terminal fm-hclab-quiet 7-quietscope
+rewrite_terminals "$STATE/live"
+printf 'transient\n' > "$STATE/live/terminals.tmp"
+bash "$LAB" teardown fm-hclab-quiet || fail "a live session's own terminals.json rewrite tripped teardown"
+[ ! -e "$FM_HC_LAB_DIR/fm-hclab-quiet" ] || fail 'passing teardown retained session'
+rm "$STATE/live/terminals.tmp"
+
+# A lab write into a live session's terminals.json names the lab, so it trips.
+for mark in dir socket scope; do
+  bash "$LAB" provision "fm-hclab-w$mark"
+  case $mark in
+    dir) text="$FM_HC_LAB_DIR/fm-hclab-w$mark" ;;
+    socket) text="$FM_HC_LAB_SOCK_DIR/fm-hclab-w$mark.sock" ;;
+    scope) text=9-labscope; lab_terminal "fm-hclab-w$mark" "$text" ;;
+  esac
+  printf '{"t1":{"cwd":"%s"}}\n' "$text" > "$STATE/live/terminals.json"
+  trips "fm-hclab-w$mark"
+done
+# A retried teardown still knows the scope the first one read before the drain.
+trips fm-hclab-wscope
+# JSON escapes decode to a lab mark, as a value or as a key; unparsable content trips.
+bash "$LAB" provision fm-hclab-escscope
+lab_terminal fm-hclab-escscope 9-labscope
+printf '{"t1":{"scope":"9-lab\\u0073cope"}}\n' > "$STATE/live/terminals.json"
+trips fm-hclab-escscope
+bash "$LAB" provision fm-hclab-escdir
+printf '{"%s":{}}\n' "${FM_HC_LAB_DIR//\//\\/}\\/fm-hclab-escdir" > "$STATE/live/terminals.json"
+trips fm-hclab-escdir
+bash "$LAB" provision fm-hclab-invalid
+printf '{"t1":\n' > "$STATE/live/terminals.json"
+trips fm-hclab-invalid
+bash "$LAB" provision fm-hclab-wdelete
+rm "$STATE/live/terminals.json"
+trips fm-hclab-wdelete
+printf '{}\n' > "$STATE/live/terminals.json"
+
+bash "$LAB" provision fm-hclab-livecore
+printf '{"lab":1}\n' > "$STATE/live/core.json"
+trips fm-hclab-livecore
+
+bash "$LAB" provision fm-hclab-livenew
+printf 'x\n' > "$STATE/live/written-by-lab"
+trips fm-hclab-livenew
+
+hold core open "$STATE/openonly"
+printf '{}\n' > "$STATE/openonly/terminals.json"
+bash "$LAB" provision fm-hclab-openonly
+rewrite_terminals "$STATE/openonly"
+trips fm-hclab-openonly
+
+hold impostor lock "$STATE/impostor"
+printf '{}\n' > "$STATE/impostor/terminals.json"
+bash "$LAB" provision fm-hclab-impostor
+rewrite_terminals "$STATE/impostor"
+trips fm-hclab-impostor
+
+bash "$LAB" provision fm-hclab-newdir
+mkdir "$STATE/written-by-lab"
+printf 'x\n' > "$STATE/written-by-lab/terminals.json"
+trips fm-hclab-newdir
+
+bash "$LAB" provision fm-hclab-stopped
+printf 'x\n' >> "$STATE/stopped/terminals.json"
+trips fm-hclab-stopped
+
+hold core lock "$STATE/fm-hclab-leaked"
+bash "$LAB" provision fm-hclab-labnamed
+printf 'x\n' > "$STATE/fm-hclab-leaked/terminals.json"
+trips fm-hclab-labnamed
+
+bash "$LAB" provision fm-hclab-restarted
+kill "${HOLDERS[0]}"
+wait "${HOLDERS[0]}" 2>/dev/null || true
+hold core lock "$STATE/live"
+trips fm-hclab-restarted
+printf 'ok - live sessions keep their own terminals.json; every other write still trips\n'

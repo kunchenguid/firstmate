@@ -10,6 +10,8 @@
 # The fm-afk-inject-hc-smoke weight is provisional for the portable lane,
 # where the script takes the optional-binary skip path (86 ms locally).
 path	duration_ms
+tests/fm-abacusai-harness.test.sh	15000
+tests/fm-abacusai-signals-live-e2e.test.sh	345
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
 tests/fm-afk-inject-hc-smoke.test.sh	250
