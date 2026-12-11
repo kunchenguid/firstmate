@@ -253,15 +253,29 @@ test_acknowledgement_retires_queued_duplicate() {
   pass "acknowledgement retires the queued duplicate outcome"
 }
 
+present_signal() {
+  bash -c '. "$1"; fm_wake_append signal child.status "status changed"' _ "$ROOT/bin/fm-wake-lib.sh" || return 1
+  "$DRAIN" > "$WORLD/drain.out" 2> "$WORLD/drain.err"
+}
+
+ack_presented() {
+  local seq generation
+  seq=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation .*/\1/p' "$WORLD/drain.err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$WORLD/drain.err")
+  [ -n "$seq" ] && [ -n "$generation" ] || return 1
+  "$DRAIN" --ack-through "$seq" --recovery-generation "$generation"
+}
+
 # PR 8833 cases 1 and 4: a receipt covers one event, and an unknown event time
 # cannot prove that the event belongs to a relaunched worker.
 test_terminal_receipt_event_identity() {
   local path=$1 state=$2 variant=$3 branch="$ROOT/bin/fm-branch-outcome.sh"
-  local line seq ident endpoint queued expected_receipts=1
+  local line seq queued note='PR https://example.test/owner/repo/pull/1 checks green' expected_receipts=1
   local FM_HOME FM_STATE_OVERRIDE FM_INACTIVE_CREW_STATE_BIN FM_FAKE_CREW_STATE FM_FAKE_CREW_SOURCE FM_FAKE_CREW_DETAIL
   make_world "receipt-$path-$state-$variant"
-  line="$state [at=$(date +%s)]: PR https://example.test/owner/repo/pull/1 checks green"
-  case "$variant" in unstamped|relaunch) line="$state: PR https://example.test/owner/repo/pull/1 checks green"; expected_receipts=0 ;; esac
+  [ "$state" = 'done' ] || note='build failed'
+  line="$state [at=$(date +%s)]: $note"
+  case "$variant" in unstamped|relaunch) line="$state: $note"; expected_receipts=0 ;; esac
   write_child "$MAIN" child "$line"
   {
     export FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state"
@@ -271,9 +285,7 @@ test_terminal_receipt_event_identity() {
     if [ "$path" = branch ]; then
       seq=$("$branch" append --task child --verdict captain --summary 'terminal outcome') || exit 1
     else
-      . "$ROOT/bin/fm-classify-lib.sh"
-      _fm_status_read_ident_size "$MAIN/state/child.status" || exit 1
-      endpoint=$_FM_STAT_SIZE ident=$_FM_STAT_IDENTITY
+      present_signal || exit 1
     fi
     case "$variant" in
       before-ack) printf '%s\n' "$line" >> "$MAIN/state/child.status"; expected_receipts=0 ;;
@@ -286,7 +298,7 @@ test_terminal_receipt_event_identity() {
     if [ "$path" = branch ]; then
       "$branch" mark-read --through "$seq" && "$branch" mark-processed --through "$seq" || exit 1
     else
-      "$RECON" acknowledge-status child "$endpoint" "$ident" || exit 1
+      ack_presented || exit 1
     fi
     [ "$(outcome_count "$MAIN" presented)" = "$expected_receipts" ] || fail "$variant: incorrect terminal receipt"
     case "$variant" in
@@ -307,9 +319,10 @@ test_terminal_receipt_event_identity() {
 # Greptile's open thread requires bounded reads without losing a terminal event
 # behind continuation prose. The span seam records real reads, not fake results.
 test_terminal_acknowledgement_read_window() {
-  local prose=$1 ident endpoint bytes calls
-  local FM_HOME FM_STATE_OVERRIDE
-  make_world "receipt-window-$prose"
+  local path=$1 prose=$2 seq bytes calls branch="$ROOT/bin/fm-branch-outcome.sh"
+  local FM_HOME FM_STATE_OVERRIDE FM_INACTIVE_CREW_STATE_BIN
+  local -a acknowledge
+  make_world "receipt-window-$path-$prose"
   write_child "$MAIN" child 'working: building'
   awk 'BEGIN { for (i=0; i<6000; i++) print "working: building the project" }' >> "$MAIN/state/child.status"
   printf 'done [at=%s]: PR https://example.test/owner/repo/pull/1 checks green\n' "$(date +%s)" >> "$MAIN/state/child.status"
@@ -326,21 +339,26 @@ SH
   chmod +x "$WORLD/span-reader"
   {
     export FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state"
-    . "$ROOT/bin/fm-classify-lib.sh"
-    _fm_status_read_ident_size "$MAIN/state/child.status" || exit 1
-    ident=$_FM_STAT_IDENTITY endpoint=$_FM_STAT_SIZE
+    export FM_INACTIVE_CREW_STATE_BIN="$WORLD/fakebin/fm-crew-state.sh"
+    if [ "$path" = branch ]; then
+      seq=$("$branch" append --task child --verdict captain --summary 'terminal outcome') || exit 1
+      "$branch" mark-read --through "$seq" || exit 1
+      acknowledge=("$branch" mark-processed --through "$seq")
+    else
+      present_signal || exit 1
+      acknowledge=(ack_presented)
+    fi
     FM_STATUS_SPAN_READER="$WORLD/span-reader" FM_SPAN_LOG="$WORLD/reads.log" FM_CLASSIFY_LIB="$ROOT/bin/fm-classify-lib.sh" \
-      FM_INACTIVE_CREW_STATE_BIN="$WORLD/fakebin/fm-crew-state.sh" \
-      "$RECON" acknowledge-status child "$endpoint" "$ident" || exit 1
-    [ "$(outcome_count "$MAIN" presented)" = 1 ] || fail "$prose: bounded read lost the terminal event"
-  } || fail "$prose: acknowledgement failed"
+      "${acknowledge[@]}" || exit 1
+    [ "$(outcome_count "$MAIN" presented)" = 1 ] || fail "$path $prose: bounded read lost the terminal event"
+  } || fail "$path $prose: acknowledgement failed"
   bytes=$(awk '{sum += $2} END {print sum}' "$WORLD/reads.log")
   calls=$(wc -l < "$WORLD/reads.log" | tr -d ' ')
   case "$prose" in
-    short) [ "$bytes" -le 131072 ] || fail "recent event copied the whole history ($bytes bytes)" ;;
-    long) [ "$calls" -gt 2 ] || fail "reader did not widen past continuation prose" ;;
+    short) [ "$bytes" -le 131072 ] || fail "$path: recent event copied the whole history ($bytes bytes)" ;;
+    long) [ "$calls" -gt 2 ] || fail "$path: reader did not widen past continuation prose" ;;
   esac
-  pass "$prose continuation uses bounded terminal-event reads ($bytes bytes)"
+  pass "$path $prose continuation uses bounded terminal-event reads ($bytes bytes)"
 }
 
 arm_claude_busy() { # <home> <id> <busy|idle>
@@ -1645,8 +1663,10 @@ for receipt_path in signal branch; do
     done
   done
 done
-test_terminal_acknowledgement_read_window short
-test_terminal_acknowledgement_read_window long
+for receipt_path in signal branch; do
+  test_terminal_acknowledgement_read_window "$receipt_path" short
+  test_terminal_acknowledgement_read_window "$receipt_path" long
+done
 
 test_acknowledged_terminal_status signal
 test_acknowledged_terminal_status branch
