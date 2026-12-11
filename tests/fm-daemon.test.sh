@@ -3679,8 +3679,11 @@ case "${1:-}" in
     [ -f "$D/$last.json" ] || { printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3; }
     cat "$D/$last.json"
     ;;
-  read) cat "$D/screen.txt" 2>/dev/null ;;
+  read)
+    if [ -f "$D/sent" ] && [ -f "$D/screen-after.txt" ]; then cat "$D/screen-after.txt"; else cat "$D/screen.txt" 2>/dev/null; fi
+    ;;
   send)
+    : > "$D/sent"
     if [ -f "$D/send.exit" ]; then
       printf '{"error":{"kind":"blocked"}}\n' >&2
       exit "$(cat "$D/send.exit")"
@@ -3845,11 +3848,18 @@ test_inject_msg_hc_submits_through_send_wait() {
   hc_case_terminal t4 idle
   printf '%s\n' "$HC_CLAUDE_IDLE" > "$HC_CASE_DIR/screen.txt"
   printf '{"started":true,"status":"working","turn":2}\n' > "$HC_CASE_DIR/send.json"
+  printf 'no composer on this screen\n' > "$HC_CASE_DIR/screen-after.txt"
   HC_SESSION=other HC_SOCKET=/tmp/fm-inherited.sock FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 hc_case_env inject_msg hello "$HC_CASE_STATE" \
     || fail "inject_msg should succeed when hc send --wait reports the started turn"
   sends=$(grep $'\x1fsend\x1f' "$HC_CASE_DIR/log")
   [ "$(printf '%s\n' "$sends" | wc -l | tr -d ' ')" = 1 ] || fail "the digest must be sent exactly once: $sends"
   assert_contains "$sends" "HC_SESSION=default HC_SOCKET="$'\x1fsend\x1f' "the send must pin the target's session and drop any inherited socket"
+  local calls stray
+  calls=$(grep -E $'\x1f(get|read|send|keys)\x1f' "$HC_CASE_DIR/log")
+  stray=$(printf '%s\n' "$calls" | grep -v -E "^HC_SESSION=default HC_SOCKET=.(get|read|send|keys).*t4(\$|.)" || true)
+  [ -z "$stray" ] || fail "every get, read, send, and keys call must reach t4 on the target's session with no inherited socket: $stray"
+  assert_contains "$calls" $'\x1fget\x1f' "the existence and busy reads must reach hc"
+  assert_contains "$calls" $'\x1fread\x1f' "the composer read must reach hc"
   assert_contains "$sends" $'\x1fsend\x1f--json\x1ft4\x1f--wait\x1f' "the digest must go through one send --wait on the target"
   assert_contains "$sends" $'\x1f--\x1f' "the digest must follow the -- delimiter"
   printf '%s\n' "${sends##*$'\x1f'}" > "$HC_CASE_DIR/sent.log"
@@ -3859,6 +3869,7 @@ test_inject_msg_hc_submits_through_send_wait() {
 
   # A blocked terminal refuses the send before typing; the daemon never forces it.
   : > "$HC_CASE_DIR/log"
+  rm -f "$HC_CASE_DIR/sent"
   printf '9\n' > "$HC_CASE_DIR/send.exit"
   if FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 hc_case_env inject_msg hello "$HC_CASE_STATE"; then
     fail "inject_msg must not report delivery to a blocked hc terminal"
@@ -3902,7 +3913,8 @@ test_afk_start_hc_supervisor_startup() {
   [ "$status" -ne 0 ] || fail "the daemon must refuse an hc target that does not exist"
   assert_not_contains "$out" "is not provably this hc terminal" "the terminal's own core must pass the identity check"
   assert_contains "$out" "supervisor target 'default:t4' does not resolve to a hc pane" "an absent hc terminal must refuse at the startup existence check"
-  assert_contains "$(grep $'\x1fget\x1f' "$HC_CASE_DIR/log")" "HC_SESSION=default" "the existence read must reach the composed session"
+  assert_contains "$(grep $'\x1fget\x1f' "$HC_CASE_DIR/log")" "HC_SESSION=default HC_SOCKET="$'\x1fget\x1f' "the existence read must reach the composed session with no socket pin"
+  assert_contains "$(grep $'\x1fget\x1f' "$HC_CASE_DIR/log")" $'\x1ft4' "the existence read must name the composed terminal address"
   hc_case_cleanup
   pass "fm-afk-start.sh: an hc supervisor passes the supported-backend check, refuses another core's address, and validates existence on its own core"
 }

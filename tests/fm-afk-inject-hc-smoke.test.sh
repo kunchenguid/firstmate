@@ -33,7 +33,7 @@ DAEMON="$ROOT/bin/fm-supervise-daemon.sh"
 
 # shellcheck source=bin/fm-backend.sh
 . "$ROOT/bin/fm-backend.sh"
-fm_backend_source hc || { echo "skip: could not source the hc adapter"; exit 0; }
+fm_backend_source hc || { echo "not ok - could not source the hc adapter"; exit 1; }
 HC_BIN=$(fm_backend_hc_bin || true)
 if [ -z "$HC_BIN" ] || [ ! -x "$HC_BIN" ]; then
   echo "skip: hc not found (install via bin/fm-install-hc.sh or set FM_HC_BIN)"
@@ -83,7 +83,7 @@ export XDG_STATE_HOME="$HC_LAB_DIR/env/xdg-state" \
   XDG_CONFIG_HOME="$HC_LAB_DIR/env/xdg-config" \
   XDG_DATA_HOME="$HC_LAB_DIR/env/xdg-data"
 unset HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE HC_SOCKET
-unset FM_SUPERVISOR_TARGET FM_SUPERVISOR_BACKEND
+unset FM_SUPERVISOR_TARGET FM_SUPERVISOR_BACKEND FM_HC_KEEP_TASKS
 
 STATE_DIR="$TMP_ROOT/state"
 FIX="$TMP_ROOT/fixture"
@@ -190,12 +190,15 @@ probe_in_terminal() {  # <out-file> [env assignments...]
   res=$(fm_backend_hc_cli "$SES" run --bg --json --no-parent --outlive-parent --no-notify \
     --cwd "$FIX" -- env FM_HC_SOCKET="$HC_TEST_SOCK" "$@" bash "$PROBE" "$out" 2>&1) \
     || fail "hc run of the discovery probe failed: $res"
+  RUN_ADDR=$(printf '%s' "$res" | jq -r '.address // empty')
+  fm_backend_hc_address_valid "$RUN_ADDR" || fail "hc run returned no terminal address: $res"
   wait_for 10 test -s "$out" || fail "the discovery probe wrote nothing"
 }
 
 probe_in_terminal "$FIX/probe-own.txt"
 IFS=$'\t' read -r P_TARGET P_BACKEND P_ID P_VERDICT < "$FIX/probe-own.txt"
-[ "$P_TARGET" = "$SES:$P_ID" ] || fail "real markers must resolve this terminal's own target, got '$P_TARGET' (id $P_ID)"
+[ "$P_ID" = "$RUN_ADDR" ] || fail "the terminal must see the address hc run assigned it ($RUN_ADDR), got '$P_ID'"
+[ "$P_TARGET" = "$SES:$RUN_ADDR" ] || fail "real markers must resolve this terminal's own target $SES:$RUN_ADDR, got '$P_TARGET'"
 [ "$P_BACKEND" = hc ] || fail "real markers must resolve backend hc, got '$P_BACKEND'"
 [ "$P_VERDICT" = ok ] || fail "this terminal's own core must pass the identity check: $P_VERDICT"
 probe_in_terminal "$FIX/probe-other.txt" FM_HC_SOCKET="$TMP_ROOT/not-this-core.sock"
@@ -252,7 +255,14 @@ reset_state() {
 }
 
 digest_logged() { grep -q 'Supervisor escalate' "$LOG_FILE"; }
-digest_has() { grep 'Supervisor escalate' "$LOG_FILE" | grep -qF "$1"; }
+away_count() {  # <event-substring>: submitted lines the operational parser types as away-supervisor and carrying the event
+  local n=0 text kind
+  while IFS=$'\t' read -r _ text _; do
+    fm_operational_input_kind "$text" kind && [ "$kind" = away-supervisor ] || continue
+    case $text in *"$1"*) n=$((n + 1)) ;; esac
+  done < "$LOG_FILE"
+  printf '%s' "$n"
+}
 marker_count() { awk -F '\t' '{ hex=$1; n += gsub(/e281a3/, "", hex) } END { print n + 0 }' "$LOG_FILE"; }
 
 # Scenario: a normal captain status injects exactly one clean digest.
@@ -267,7 +277,7 @@ case "$(grep 'Supervisor escalate' "$LOG_FILE" | head -1)" in
   e281a3*injection) ;;
   *) fail "the digest must arrive whole, envelope first: $(grep 'Supervisor escalate' "$LOG_FILE" | head -1)" ;;
 esac
-digest_has "https://example.test/pr/300" || fail "the digest must carry the event, not just the heading: $(cat "$LOG_FILE")"
+[ "$(away_count "https://example.test/pr/300")" -eq 1 ] || fail "exactly one typed away-supervisor message must carry the event: $(cat "$LOG_FILE")"
 [ "$(grep -c $'\tuser$' "$LOG_FILE" || true)" -eq 0 ] || fail "a spurious user line was submitted: $(cat "$LOG_FILE")"
 stop_daemon
 pass "real hc: the daemon accepts backend=hc and delivers exactly one clean envelope-first digest through send --wait"
@@ -287,7 +297,8 @@ grep -q 'composer not confirmed-empty' "$STATE_DIR/.supervise-daemon.log" \
 fm_backend_send_key hc "$TARGET" Enter || fail "could not submit the staged draft"
 wait_for 20 digest_logged || fail "the digest never arrived after the draft was submitted"
 grep -q $'\thuman draft text\tuser$' "$LOG_FILE" || fail "the draft must be submitted on its own line: $(cat "$LOG_FILE")"
-digest_has "https://example.test/pr/100" || fail "the digest must carry the event, not just the heading: $(cat "$LOG_FILE")"
+sleep 2
+[ "$(away_count "https://example.test/pr/100")" -eq 1 ] || fail "exactly one typed away-supervisor message must carry the event: $(cat "$LOG_FILE")"
 ! grep -q 'human draft text.*Supervisor escalate' "$LOG_FILE" || fail "the draft and the digest merged"
 stop_daemon
 pass "real hc: a composer holding a draft defers the digest; it arrives clean once the draft is submitted"
