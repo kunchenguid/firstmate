@@ -490,6 +490,10 @@
       "audience": "maintainer-architecture"
     },
     {
+      "path": "docs/supervision-protocols/abacusai.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": "docs/supervision-protocols/agy.md",
       "audience": "agent-runtime"
     },
@@ -563,6 +567,10 @@
     },
     {
       "path": "docs/verification/abacusai.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/verification/abacusai-primary.md",
       "audience": "maintainer-verification"
     },
     {

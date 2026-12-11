@@ -272,6 +272,7 @@ Each enabled primary harness adapts its own turn-end mechanism to the shared gua
 | Cursor | `stop` hook in `.cursor/hooks.json` | Cannot block, so it parks and returns at most one follow-up |
 | Grok | `Stop` hook in `.grok/hooks/fm-primary-turnend-guard.json` | Native blocking, or one legacy `grok --resume` fallback |
 | Antigravity | `Stop` hook in `.agents/hooks.json` | [Synchronous Stop-hook park by default, with an opt-in detached rewaker](#antigravity-park) |
+| Abacus AI CLI | `Stop` hook in the launcher's per-run `state/.abacusai-primary-settings.json` | Blocks with exit status 2, once per turn, under abacusai's cap of 8 continuations |
 
 The registrations in detail:
 
@@ -315,6 +316,12 @@ The registrations in detail:
   The discriminator is the payload's own `transcript_path`, not the environment and not the shared foreign-host predicate above.
   pi-code stamps it with Pi's session file under `/.pi/`, a path component a Claude transcript never carries.
   The stand-down fails toward running, matching the guards above, so no payload, no `jq`, or no `transcript_path` still arms, and every other Claude-shaped hook pi-code delivers keeps running.
+- The Abacus AI CLI has no tracked registration: `bin/fm-abacusai-primary.sh` writes a per-run settings file and passes it with `--settings`, because a project `.abacusai/` config would raise abacusai's folder-trust dialog.
+  Its `Stop` entry runs `bin/fm-turnend-guard.sh` in default mode, which abacusai accepts as a block through exit status 2 plus stderr.
+  The payload's `stop_hook_active` is false on the first stop of every turn, including a turn abacusai resumed for a finished background task, and true on a continuation's stop, so the guard blocks at most once per turn.
+  abacusai's own cap is the second backstop: after 8 consecutive Stop-hook continuations since the last typed message it ends the turn anyway with `Stop hooks kept the agent going 8 times in a row, so it stopped anyway.`, and the next wake or typed message resumes work, as for omp.
+  The seat does not park in `Stop`, because abacusai holds a message typed during a Stop hook until the hook returns.
+  [Abacus primary verification](verification/abacusai-primary.md) owns the live evidence.
 - Antigravity registers a `Stop` hook in `.agents/hooks.json` with a 28800s timeout, anchoring commands safely to the project root and delegating the turn boundary to `bin/fm-turnend-guard-agy.sh`.
   In linked crewmate worktrees or foreign checkouts, the wrapper stands down immediately with `{}`.
   In primary or persistent secondmate homes, see [Antigravity park](#antigravity-park) for the turn handoff.
@@ -651,11 +658,13 @@ It also covers true-reason banner wording and reason-keyed episode dedup survivi
 `tests/fm-kimi-harness.test.sh` covers the separate Kimi crew hook's format preservation, idempotence, refusal cases, token guard, spawn registration, and teardown cleanup.
 `tests/fm-supervision-instructions.test.sh` covers recovery-line ownership and pi-signed's identity-preserving reuse of Pi's protocol.
 `tests/fm-omp-harness.test.sh` covers the omp extension pair over a fake omp API (forced continuation on exit 2, the `stop_hook_active` bound, the seatbelt block, the ownership proof).
+`tests/fm-abacusai-primary.test.sh` runs the Abacus AI CLI launcher's generated `Stop` and `PreToolUse` entries under a process named `abacusai` (the idle allow, the once-per-turn block with the Abacus repair line, and the seatbelt and project-write denies).
 
 The opt-in live tests are:
 
 - `FM_CURSOR_PRIMARY_LIVE_E2E=1 tests/fm-cursor-primary-live-e2e.test.sh` is the opt-in guard that proves the Cursor park behavior covered by `tests/fm-cursor-primary.test.sh` against the installed cursor-agent and fails naming the harness and version.
 - `FM_PI_LIVE_E2E=1 tests/fm-pi-primary-live-e2e.test.sh` is the opt-in isolated Pi path.
 - `FM_OMP_LIVE_E2E=1 tests/fm-omp-primary-live-e2e.test.sh` is the opt-in isolated omp path.
+- `FM_ABACUSAI_PRIMARY_LIVE_E2E=1 tests/fm-abacusai-primary-live-e2e.test.sh` is the opt-in Abacus AI CLI primary path on a pseudo-terminal.
 
 [`verification/supervision.md`](verification/supervision.md#turn-end-guard) records the active cross-harness empirical evidence, including the current Claude `asyncRewake` revalidation.

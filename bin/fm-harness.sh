@@ -300,7 +300,8 @@ harness_process_verdict() {  # <pid>
     # marker on its own process and passes an inherited CLAUDECODE through to
     # its hooks and tools, so anchored ancestry is what keeps a leaked marker
     # from reading it as claude; bin/fm-abacusai-exec.sh also clears the Claude
-    # markers at the launch boundary. Crewmate/scout only.
+    # markers at the launch boundary. A crewmate, a scout, or a primary seat
+    # launched by bin/fm-abacusai-primary.sh; never a secondmate.
     abacusai) echo "comm abacusai"; return ;;
     hermes) echo "comm hermes"; return ;;
     # Command Code runs as a node bundle that sets its own process title, so
