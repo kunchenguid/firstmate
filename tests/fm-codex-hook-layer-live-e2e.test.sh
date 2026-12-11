@@ -692,7 +692,7 @@ def park():
 
 def registration():
     path = state / '.codex-park-session'
-    return path.read_text().split() if path.exists() else []
+    return path.read_text().splitlines()[:2] if path.exists() else []
 
 def lock():
     return (state / '.lock').read_text().strip()
@@ -782,6 +782,25 @@ try:
     print(f'ok - codex {version}: a session resumed in a replaced app-server re-registers its park, '
           f'receives a decision written while no watcher ran exactly once, '
           f'polls {quiet}s with no model call, and receives one real wake')
+
+    # Freeze only this private app-server. Its hook and queue CLI still run,
+    # but the thread cannot consume the next wake before the deadline.
+    os.kill(second.process.pid, signal.SIGSTOP)
+    try:
+        (state / 'lab-trigger').touch()
+        deadline = time.monotonic() + 75
+        while True:
+            receipt = json.loads((state / '.codex-park.json').read_text())
+            assert receipt['outcome'] != 'delivered', 'the suspended thread cannot consume a wake'
+            if receipt['outcome'] == 'delivery-failed' and (state / '.codex-park-fallback').exists():
+                break
+            assert time.monotonic() < deadline, ('missing delivery failure', receipt)
+            time.sleep(0.2)
+        assert (state / '.codex-park-fallback').read_text().strip() == session
+        assert 'LAB_REAL_EVENT' in (state / '.wake-queue').read_text()
+        print(f"ok - codex {version}: suspended consumer left the wake pending ({receipt['reason']})")
+    finally:
+        os.kill(second.process.pid, signal.SIGCONT)
 except Exception as error:
     held = (state / '.lock').read_text().strip() if (state / '.lock').exists() else None
     raise SystemExit(f'not ok - codex {version}: resumed Stop park failed: {error!r} '
