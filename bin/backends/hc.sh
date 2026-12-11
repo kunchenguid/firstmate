@@ -328,9 +328,12 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [relaunch-state-
   scoped=$(fm_backend_hc_scoped_label "$label")
   dup=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.task=$label" --label "firstmate.home=$home" 2>/dev/null) \
     || { echo "error: 'hc ls' failed for session '$session'; cannot create $label" >&2; return 1; }
-  dup=$(printf '%s' "$dup" | jq -r '.terminals[]?.address' 2>/dev/null) || return 1
+  local dup_json=$dup want_keep=false dup_keep
+  [ "${#keep[@]}" -eq 0 ] || want_keep=true
+  dup=$(printf '%s' "$dup_json" | jq -r '.terminals[]?.address' 2>/dev/null) || return 1
   if [ -n "$dup" ]; then
-    if [ -n "$relaunch_state" ] && fm_backend_hc_address_valid "$dup" &&
+    dup_keep=$(printf '%s' "$dup_json" | jq -r '[.terminals[]? | (.keep // false)] | if length == 1 then .[0] else "" end' 2>/dev/null) || dup_keep=
+    if [ -n "$relaunch_state" ] && fm_backend_hc_address_valid "$dup" && [ "$dup_keep" = "$want_keep" ] &&
       [ "$(fm_backend_hc_relaunch_probe "$session:$dup" "${label#fm-}" "$relaunch_state")" = idle ]; then
       printf '%s\n' "$dup"
       return 0

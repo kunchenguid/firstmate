@@ -5211,7 +5211,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
     fi
     SPAWN_TREEHOUSE_PROJECT_LOCK_HELD=1
     fm_treehouse_slot_owner_state "$WT" "$ID"
-    if [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ] || [ "$FM_TREEHOUSE_SLOT_OWNER_HOME" != "$FM_HOME" ]; then
+    SLOT_CLAIM_HOME=$(CDPATH='' cd -P -- "$FM_TREEHOUSE_SLOT_OWNER_HOME" 2>/dev/null && pwd -P) || SLOT_CLAIM_HOME=
+    SLOT_THIS_HOME=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || SLOT_THIS_HOME=
+    if [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ] || [ -z "$SLOT_CLAIM_HOME" ] || [ "$SLOT_CLAIM_HOME" != "$SLOT_THIS_HOME" ]; then
       echo "error: task $ID's recorded Treehouse slot no longer has a verifiable claim for this task and home (owner: $FM_TREEHOUSE_SLOT_OWNER${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch" >&2
       exit 1
     fi
