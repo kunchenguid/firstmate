@@ -486,6 +486,7 @@ test_worker_place_rules_follow_the_footprint_opt_in() {
       scout_rule="2. Stay inside this worktree; outside it, write only the report and status file below"
     fi
     printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\n' "$id" > "$home/state/$id.meta"
+    [ "$config" != enabled-on ] || printf 'scratch=%s\n' "$TMP_ROOT/place-rule-$config/scratch/$id" >> "$home/state/$id.meta"
     FM_HOME="$home" "$BRIEF" "$id" fixture-project --scout >/dev/null 2>&1 \
       || fail "$config: scout brief generation should succeed"
     assert_grep "$scout_rule" "$home/data/$id/brief.md" "$config: the scout brief named the wrong place rule"
@@ -506,6 +507,68 @@ test_worker_place_rules_follow_the_footprint_opt_in() {
     fi
   done
   pass "the scout brief, ship brief, and promotion contract name the scratch area only in a home that opts in"
+}
+
+# Promotion steers the running scout instead of relaunching it, so its place
+# rule follows the task's own record, not the live switch: a scout spawned
+# before the home opted in has no scratch area or Docker label in its
+# environment, and a scout spawned with them keeps them after the home opts out.
+test_promotion_place_rule_follows_the_task_record_not_the_live_switch() {
+  local home id payload sendroot out contract original enabled
+  sendroot="$TMP_ROOT/promote-record/sendroot"
+  mkdir -p "$sendroot/bin"
+  cat > "$sendroot/bin/fm-send.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s' "$2" > "$FM_TEST_CAPTURE"
+STUB
+  chmod +x "$sendroot/bin/fm-send.sh"
+
+  home="$TMP_ROOT/promote-record/opt-in/home"
+  id=promote-record-opt-in
+  mkdir -p "$home/state" "$home/config"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\n' "$id" > "$home/state/$id.meta"
+  FM_HOME="$home" "$BRIEF" "$id" fixture-project --scout >/dev/null 2>&1 \
+    || fail "opt-in: scout brief generation should succeed"
+  fill_brief_subsections "$home/data/$id/brief.md" \
+    "Ship the delivery-contract change." "Preserve the selected delivery mode."
+  printf 'enabled on\n' > "$home/config/footprint"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode local-only --yolo off 2>&1) \
+    || fail "opt-in: promotion should succeed: $out"
+  payload="$TMP_ROOT/promote-record/payload-$id"
+  ( cd "$sendroot" \
+    && FM_TEST_CAPTURE="$payload" \
+       eval "$(printf '%s\n' "$out" | sed -n 's/^next: //p' | grep 'fm-send\.sh')" ) \
+    || fail "opt-in: promotion's delivery command did not run"
+  original="Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$home/data/$id/\` or a temporary directory."
+  for contract in "$payload" "$home/data/$id/brief.md"; do
+    assert_grep "$original" "$contract" "opt-in: $contract lost the original place rule for a scout with no scratch area"
+    assert_no_grep 'FM_TASK_SCRATCH' "$contract" "opt-in: $contract names a scratch area the running scout was never given"
+    assert_no_grep 'FM_DOCKER_LABEL' "$contract" "opt-in: $contract names a Docker label the running scout was never given"
+  done
+
+  home="$TMP_ROOT/promote-record/opt-out/home"
+  id=promote-record-opt-out
+  mkdir -p "$home/state" "$home/config"
+  printf 'enabled on\n' > "$home/config/footprint"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nscratch=%s\n' "$id" "$TMP_ROOT/promote-record/opt-out/scratch/$id" > "$home/state/$id.meta"
+  FM_HOME="$home" "$BRIEF" "$id" fixture-project --scout >/dev/null 2>&1 \
+    || fail "opt-out: scout brief generation should succeed"
+  fill_brief_subsections "$home/data/$id/brief.md" \
+    "Ship the delivery-contract change." "Preserve the selected delivery mode."
+  rm "$home/config/footprint"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode local-only --yolo off 2>&1) \
+    || fail "opt-out: promotion should succeed: $out"
+  payload="$TMP_ROOT/promote-record/payload-$id"
+  ( cd "$sendroot" \
+    && FM_TEST_CAPTURE="$payload" \
+       eval "$(printf '%s\n' "$out" | sed -n 's/^next: //p' | grep 'fm-send\.sh')" ) \
+    || fail "opt-out: promotion's delivery command did not run"
+  enabled="Keep project edits inside this worktree; keep proof outside it, under \`$home/data/$id/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it."
+  for contract in "$payload" "$home/data/$id/brief.md"; do
+    assert_grep "$enabled" "$contract" "opt-out: $contract dropped the scratch area the running scout still has"
+    assert_grep "Pass \`--label \"\$FM_DOCKER_LABEL\"\` to every" "$contract" "opt-out: $contract dropped the Docker label the running scout still has"
+  done
+  pass "fm-promote: the promotion place rule follows the scout's scratch= record, not the live config/footprint switch"
 }
 
 test_promotion_persists_the_selected_ship_branch() {
@@ -2100,6 +2163,7 @@ test_promote_names_origin_for_a_publishing_mode_in_an_opted_in_home
 test_promote_refuses_a_symlinked_task_record
 test_promotion_delivers_the_real_definition_of_done
 test_worker_place_rules_follow_the_footprint_opt_in
+test_promotion_place_rule_follows_the_task_record_not_the_live_switch
 test_promotion_persists_the_selected_ship_branch
 test_promotion_branch_command_is_shell_safe
 test_local_merge_uses_the_recorded_ship_branch

@@ -6591,20 +6591,27 @@ mkdir -p "$TASK_TMP/gotmp"
 # relaunch whose recorded area no longer matches scratch-root refuses. An
 # area a failed spawn leaves behind has no task record, so the daily footprint
 # pass removes it after its grace period. All of it is opt-in: unless
-# config/footprint says "enabled on" (fm_footprint_enabled), spawn makes no
-# area, exports nothing, and records no scratch=; a malformed file refuses.
+# config/footprint says "enabled on" (fm_footprint_enabled), a fresh spawn
+# makes no area, exports nothing, and records no scratch=; a malformed file
+# refuses. A relaunch follows the task's own record instead of the live
+# switch: a task recorded with scratch= keeps that area, its exports, and the
+# record after the home opts out, and a task recorded without one stays off.
 SPAWN_FOOTPRINT=off
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   SPAWN_FOOTPRINT_RC=0
   fm_footprint_enabled "$CONFIG" || SPAWN_FOOTPRINT_RC=$?
   case "$SPAWN_FOOTPRINT_RC" in
-    0) SPAWN_FOOTPRINT=on ;;
-    1) ;;
+    0 | 1) ;;
     *)
       echo "error: $FP_CONFIG_ERROR; refusing to launch $ID" >&2
       exit 1
       ;;
   esac
+  if [ "$RELAUNCH" = 1 ]; then
+    [ -z "$RELAUNCH_PRIOR_SCRATCH" ] || SPAWN_FOOTPRINT=on
+  elif [ "$SPAWN_FOOTPRINT_RC" = 0 ]; then
+    SPAWN_FOOTPRINT=on
+  fi
 fi
 if [ "$SPAWN_FOOTPRINT" = on ]; then
   SPAWN_SCRATCH_MODE=fresh

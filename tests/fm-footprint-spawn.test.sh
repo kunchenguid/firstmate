@@ -165,6 +165,89 @@ compose=unset" "$seen" "an unconfigured $kind worker ($config) must start with i
   pass "without \"enabled on\" in config/footprint a ship or scout spawn makes, records, and exports no scratch area or labels"
 }
 
+# A relaunch follows the task's own record, not the live switch: a task
+# spawned with a scratch area keeps it, its exports, and its record after the
+# home opts out, and a task spawned without one gets none after the home opts
+# in. A malformed config/footprint still refuses.
+# The pane a relaunch adopts must read as agent-free, so the fake pane reports
+# a bare shell as its foreground command and defers everything else to the
+# shared spawn fake.
+relaunch_spawn() {  # <id>
+  : > "$LAUNCH_LOG"
+  : > "$PANE_LOG"
+  if [ ! -e "$FAKEBIN_DIR/tmux.spawn" ]; then
+    mv "$FAKEBIN_DIR/tmux" "$FAKEBIN_DIR/tmux.spawn"
+    cat > "$FAKEBIN_DIR/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}:$*" in
+  display-message:*pane_current_command*) printf 'zsh\n'; exit 0 ;;
+esac
+exec "$(dirname "$0")/tmux.spawn" "$@"
+SH
+    chmod +x "$FAKEBIN_DIR/tmux"
+  fi
+  printf 'fm-%s\n' "$1" > "$FAKEBIN_DIR/.spawn-window"
+  run_spawn "$1" --relaunch
+}
+
+test_relaunch_follows_the_task_record_not_the_live_switch() {
+  local out status key scratch gen seen optout id
+  for optout in removed enabled-off; do
+    id="fp-rl-$optout"
+    make_case "relaunch-$optout" codex "$id"
+    printf 'enabled on\n' > "$HOME_DIR/config/footprint"
+    out=$(run_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+    status=$?
+    expect_code 0 "$status" "the enabled ship spawn ($optout) should succeed: $out"
+    key=$(home_key)
+    scratch="$SHORT/$key/$id"
+    gen=$(cat "$scratch/.fm-generation")
+    printf 'work in progress\n' > "$scratch/notes"
+    if [ "$optout" = removed ]; then
+      rm "$HOME_DIR/config/footprint"
+    else
+      printf 'enabled off\n' > "$HOME_DIR/config/footprint"
+    fi
+    out=$(relaunch_spawn "$id")
+    status=$?
+    expect_code 0 "$status" "a relaunch after the home opts out ($optout) should succeed: $out"
+    assert_grep "scratch=$scratch" "$HOME_DIR/state/$id.meta" "a relaunch after the home opts out ($optout) must keep the scratch= record"
+    assert_grep 'work in progress' "$scratch/notes" "a relaunch after the home opts out ($optout) must keep the recorded area's work"
+    install_env_probe codex
+    seen=$(emitted_launch_env) || fail "the emitted relaunch failed to run"
+    assert_equals "scratch=$scratch
+tmpdir=$scratch/tmp
+label=firstmate.task=$key/$id/$gen
+compose=fm-$key-$id-$gen" "$seen" "a relaunch after the home opts out ($optout) must start the worker with its recorded scratch area, temp, and labels"
+    printf 'cache-cap-gb lots\n' > "$HOME_DIR/config/footprint"
+    out=$(relaunch_spawn "$id")
+    status=$?
+    [ "$status" -ne 0 ] || fail "a relaunch under a malformed config/footprint ($optout) must refuse"
+    assert_contains "$out" "cache-cap-gb' must be a number of GB" "the relaunch refusal ($optout) must name the bad line"
+    assert_equals "" "$(cat "$LAUNCH_LOG")" "nothing may be relaunched after the refusal ($optout)"
+  done
+
+  id=fp-rl-optin
+  make_case relaunch-optin codex "$id"
+  out=$(run_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "the unconfigured ship spawn should succeed: $out"
+  printf 'enabled on\n' > "$HOME_DIR/config/footprint"
+  out=$(relaunch_spawn "$id")
+  status=$?
+  expect_code 0 "$status" "a relaunch after the home opts in should succeed: $out"
+  key=$(home_key)
+  assert_no_regex '^scratch=' "$HOME_DIR/state/$id.meta" "a relaunch of a task with no scratch= record must record none after the home opts in"
+  [ ! -e "$SHORT/$key/$id" ] || fail "a relaunch of a task with no scratch= record must create no scratch area"
+  install_env_probe codex
+  seen=$(emitted_launch_env) || fail "the emitted relaunch failed to run"
+  assert_equals "scratch=unset
+tmpdir=/ambient/tmp
+label=unset
+compose=unset" "$seen" "a relaunch of a task with no scratch= record must start with its inherited temp and no footprint variables"
+  pass "a relaunch keeps a recorded scratch area after the home opts out and gives none to a task recorded without one"
+}
+
 test_malformed_footprint_config_refuses_before_launch() {
   local out status
   make_case bad-config codex fp-bad
@@ -199,5 +282,6 @@ fm_test_run \
   test_ship_spawn_exports_scratch_for_a_verified_tool \
   test_scout_spawn_respects_switches \
   test_unconfigured_spawn_makes_no_scratch_area \
+  test_relaunch_follows_the_task_record_not_the_live_switch \
   test_malformed_footprint_config_refuses_before_launch \
   test_secondmate_gets_no_scratch

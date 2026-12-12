@@ -69,8 +69,6 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
-# shellcheck source=bin/fm-footprint-lib.sh
-. "$SCRIPT_DIR/fm-footprint-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
 . "$SCRIPT_DIR/fm-role-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
@@ -258,6 +256,7 @@ if [ -n "$PROMOTE_PROJECT" ]; then
   [ "$MODE" != no-mistakes ] || PR_TEXT=${PROMOTE_STANDING_PR:-auto}
 fi
 BASE_BRANCH=$(sed -n 's/^base_branch=//p' "$META" | head -n 1)
+PROMOTE_SCRATCH=$(sed -n 's/^scratch=//p' "$META" | head -n 1)
 fm_base_branch_valid "$BASE_BRANCH" "$MODE" "$FORGE" "fm-promote.sh $ID" || exit 1
 if [ "$CLOSES_SET" -eq 1 ]; then
   [ -n "$CLOSES" ] || { echo "error: --closes requires a positive issue number" >&2; exit 1; }
@@ -342,12 +341,14 @@ If these promotion steps were already completed before a relaunch, preserve the 
 6. Treat the scout-time Firstmate spec and any unmarked legacy \`# Task\` text as investigation context, not captain intent or current ship-time instructions.
 7. Everything else in your original instructions carries over unchanged: the status protocol; the instruction inbox and its acknowledgement; the escalation rules, including ask-user; and every safety rule, except where the current delivery contract below explicitly replaces scout-only delivery rules.
 EOF
-# promote_place_rule: the rule naming where the promoted worker writes. The task
-# scratch area and Docker label are opt-in (config/footprint "enabled on",
-# bin/fm-footprint-lib.sh); without them the rule stays exactly as it was
-# before that feature.
+# promote_place_rule: the rule naming where the promoted worker writes. It
+# follows the task's own record, not the live config/footprint switch: only a
+# scout spawned with a scratch area (scratch= in its record) has
+# FM_TASK_SCRATCH and FM_DOCKER_LABEL in its environment, and promotion steers
+# that running worker rather than relaunching it. Without scratch= the rule
+# stays exactly as it was before that feature.
 promote_place_rule() {
-  if fm_footprint_enabled "$CONFIG" >/dev/null 2>&1; then
+  if [ -n "$PROMOTE_SCRATCH" ]; then
     printf '%s\n' "Keep project edits inside this worktree; keep proof outside it, under \`$DATA/$ID/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it." \
       "Pass \`--label \"\$FM_DOCKER_LABEL\"\` to every \`docker run\`, \`docker create\`, \`docker build\`, \`docker volume create\`, and \`docker network create\`; compose projects are already named for this task, so cleanup removes them too."
   else
