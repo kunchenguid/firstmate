@@ -1,13 +1,12 @@
 # Performance and readability redesign
 
-Status: Phase 1 landed on branch `fm/perf-readability-redesign` (December 2026).
-Scope so far is deliberately narrow: prove the two structural fixes on the
-hottest paths, measure them, and set the rules the rest of the tree migrates
-to. God-file splits are Phase 2 candidates, not this change.
+Phase 1 establishes two structural fixes on the hottest paths, measures them,
+and sets the rules the rest of the tree migrates to. Its scope is deliberately
+narrow. God-file splits are Phase 2 candidates, not part of Phase 1.
 
 ## Audit (what the numbers said)
 
-`bin/` holds 261 scripts, about 148k lines. The largest files mix parsing,
+`bin/` holds 261 scripts, about 160k lines. The largest files mix parsing,
 classification, rendering, and process control in one process-wide namespace:
 
 | file | lines | functions |
@@ -67,10 +66,10 @@ Four layers, each with one owner:
 - **Renderers** - digestion and snapshot rows consume loaded records. They
   never re-read a file per field.
 
-## Phase 1 (this branch)
+## Phase 1
 
-- `bin/fm-meta-lib.sh` and `bin/fm-parallel-lib.sh` added (commit `176e376c`),
-  each with a behavior suite (`tests/fm-meta-lib.test.sh`,
+- `bin/fm-meta-lib.sh` and `bin/fm-parallel-lib.sh` each have a behavior suite
+  (`tests/fm-meta-lib.test.sh`,
   `tests/fm-parallel-lib.test.sh`) registered in `bin/fm-test-run.sh`.
 - `bin/fm-session-start.sh`: fleet-state endpoint reads now prefetch in
   bounded parallel batches (`FM_SESSION_START_ENDPOINT_CONCURRENCY`, default
@@ -89,14 +88,11 @@ Four layers, each with one owner:
 
 Measured micro-benchmark for the reader (21-field record, 200 records):
 per-field `fm_meta_get` 7.0-7.3s vs one `fm_meta_load` + in-memory fields
-0.29-0.30s, about 24x. Lesson recorded in the lib: the first implementation
-forked per line (`$(printf %q ...)`) and erased the entire gain; fork-free
-quoting fixed it - and `printf %q` itself was later replaced with
-single-quoted assignment words after an independent review showed bash
-3.2's `%q` leaves leading/post-colon tildes unescaped for eval to expand.
+0.29-0.30s, about 24x. The loader uses fork-free, single-quoted assignment
+words because bash 3.2's `printf %q` leaves leading/post-colon tildes
+unescaped for `eval` to expand.
 
-Hardening pass (commit `878fa412`, from an independent read-only review of
-the transport code): job names carry a hash suffix over the full original
+Transport invariants: job names carry a hash suffix over the full original
 name so sanitization collisions and overlong names cannot share a status
 file; session-start records each submitted (backend, target, window)
 tuple and trusts a prefetched verdict only when the reloaded record still
