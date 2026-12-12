@@ -91,7 +91,20 @@ Measured micro-benchmark for the reader (21-field record, 200 records):
 per-field `fm_meta_get` 7.0-7.3s vs one `fm_meta_load` + in-memory fields
 0.29-0.30s, about 24x. Lesson recorded in the lib: the first implementation
 forked per line (`$(printf %q ...)`) and erased the entire gain; fork-free
-`printf -v %q` fixed it.
+quoting fixed it - and `printf %q` itself was later replaced with
+single-quoted assignment words after an independent review showed bash
+3.2's `%q` leaves leading/post-colon tildes unescaped for eval to expand.
+
+Hardening pass (commit `878fa412`, from an independent read-only review of
+the transport code): job names carry a hash suffix over the full original
+name so sanitization collisions and overlong names cannot share a status
+file; session-start records each submitted (backend, target, window)
+tuple and trusts a prefetched verdict only when the reloaded record still
+matches - unsubmitted or retargeted records probe inline, never printing
+a borrowed or fabricated verdict; status validation is digits-only;
+command-less submits are refused; cleanup settles outstanding jobs;
+`fm_par_begin` refuses re-entry and owns cap normalization; no-argument
+entry points are guarded under `set -u`.
 
 ## Rules going forward
 
