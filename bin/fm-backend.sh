@@ -271,21 +271,18 @@ fm_backend_detect() {
 
 # fm_backend_unix_sock_live: a process is accepting unix-socket connections
 # at <path> right now - a real connect, not liveness by file shape: a stale
-# socket file refuses, an absent one never binds. python3 is required
-# (firstmate's toolchain already relies on it); nc's -U/-z flags are
-# unreliable for this on macOS.
+# socket file refuses, an absent one never binds. node does the connect
+# because it is in the universal toolchain every home already requires
+# (docs/configuration.md "Toolchain"); nc's -U/-z flags are unreliable for
+# this on macOS.
 fm_backend_unix_sock_live() {  # <path>
-  command -v python3 >/dev/null 2>&1 || return 1
   [ -S "$1" ] || return 1
-  python3 - "$1" <<'PY' >/dev/null 2>&1
-import socket, sys
-s = socket.socket(socket.AF_UNIX)
-s.settimeout(0.75)
-try:
-    s.connect(sys.argv[1])
-except OSError:
-    sys.exit(1)
-PY
+  node -e '
+const s = require("net").connect(process.argv[1]);
+s.setTimeout(750, () => process.exit(1));
+s.on("connect", () => process.exit(0));
+s.on("error", () => process.exit(1));
+' "$1" >/dev/null 2>&1
 }
 
 # fm_backend_detect_hc_usable: check the base toolchain before selecting hc.
@@ -303,8 +300,11 @@ fm_backend_detect_hc_usable() {
 # hc's own layout for ${HC_SESSION:-default}, measured on hc 0.1.14:
 # $XDG_RUNTIME_DIR/herdr-core/<session>.sock when XDG_RUNTIME_DIR is set,
 # else ${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/<session>/<session>.sock.
-# A layout this misses only fails the liveness probe - no switch, never a
-# wrong or newly started core.
+# fm_backend_hc_get (bin/backends/hc.sh) gates every passive hc read on this
+# same socket, so a layout this misses fails detection's liveness probe (no
+# switch, never a wrong or newly started core) and blocks every hc task's
+# passive reads: endpoint and agent state are unreadable, busy state is
+# unknown, and current_path returns no path.
 fm_backend_detect_hc_core_sock() {
   local session=${HC_SESSION:-default}
   if [ -n "${FM_HC_SOCKET:-}" ]; then
@@ -611,7 +611,7 @@ fm_backend_capability() {  # <backend> <cap>
     hc)
       cap_visible_capture=yes cap_push=no cap_keys='Escape Enter C-c C-u'
       cap_state_verified=no cap_exit=yes cap_relaunch=no
-      cap_secondmate=no cap_remote_secondmate=no cap_supervisor=no
+      cap_secondmate=yes cap_remote_secondmate=yes cap_supervisor=no
       cap_required_tools='hc jq treehouse'
       ;;
     *)
