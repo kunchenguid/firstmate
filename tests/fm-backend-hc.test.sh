@@ -74,14 +74,16 @@ setup_case() {  # <name> -> sets D, FB, HOMEDIR
 # herdr-core never wins; CASE_HC_BIN overrides it for binary-resolution cases,
 # and CASE_PATH_PREFIX puts stub tools such as a platform `uname` first on PATH.
 # HOMETAG is exported so the script can build matching labels.
-hc_shell() {  # <script>
+hc_shell() {  # <script> [args...]
+  local script=$1
+  shift
   FAKE_HC_DIR=$D PATH="${CASE_PATH_PREFIX:+$CASE_PATH_PREFIX:}$FB:$PATH" FM_HC_BIN=${CASE_HC_BIN:-$FB/hc} \
     FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
     HC_SESSION=fmtest FM_HC_KEEP_TASKS=${CASE_HC_KEEP_TASKS:-0} bash -c '
       . "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"
       fm_backend_source hc || { echo "source failed" >&2; exit 90; }
       HOMETAG=$(fm_backend_hometag)
-      '"$1"
+      '"$script" _ "$@"
 }
 
 # terminal_json <address> <state> <task-label> <home> <fg-name> <fg-argv0>
@@ -369,6 +371,57 @@ test_capture_and_current_path_read_the_recorded_terminal() {
   pass "hc: capture, visible capture, and current path read the recorded terminal"
 }
 
+test_busy_fallback_reads_only_current_owned_native_status() {
+  local tag valid filter sample harness expected gen classify
+  setup_case busy-fallback
+  tag=$(hometag_of)
+  valid=$(jq -nc --arg home "$tag" '
+    {address:"t2", state:"live", labels:{"firstmate.task":"fm-a1","firstmate.home":$home},
+     reported:true, created_ms:1000, status_ms:2000, status:{state:"working",app:"codex"}}
+  ')
+  mkdir -p "$HOMEDIR/state"
+  printf '%s\n' "$valid" > "$D/t2.json"
+  # shellcheck disable=SC2016 # Expanded by hc_shell's bash with the test home and harness.
+  classify='. "'"$FM_TEST_ROOT"'/bin/fm-busy-lib.sh"; fm_busy_classify hc fmtest:t2 "$1" a1 "$FM_HOME/state"'
+  for harness in claude codex; do
+    assert_equals "$(hc_shell "$classify" "$harness")" "busy hc-native" \
+      "$harness can read working without a hook record"
+  done
+  for sample in idle 'done' blocked error; do
+    jq --arg status "$sample" '.status.state = $status' <<< "$valid" > "$D/t2.json"
+    case "$sample" in
+      idle|done) expected="idle hc-native" ;;
+      *) expected="unknown missing" ;;
+    esac
+    assert_equals "$(hc_shell "$classify" claude)" "$expected" "$sample classification"
+  done
+  for filter in '.state = "finished"' '.address = "t3"' '.labels["firstmate.task"] = "fm-other"' \
+    '.labels["firstmate.home"] = "other-home"' '.reported = false' 'del(.status)' \
+    '.status_ms = 999' '.status_ms = null' '.status.app = "firstmate-claude"'; do
+    jq "$filter" <<< "$valid" > "$D/t2.json"
+    assert_equals "$(hc_shell 'fm_backend_busy_state hc fmtest:t2 fm-a1')" unknown "refuse $filter"
+  done
+  printf 'not JSON\n' > "$D/t2.json"
+  assert_equals "$(hc_shell 'fm_backend_busy_state hc fmtest:t2 fm-a1')" unknown "refuse malformed JSON"
+  printf '3\n' > "$D/t2.exit"
+  assert_equals "$(hc_shell 'fm_backend_busy_state hc fmtest:t2 fm-a1')" unknown "a missing terminal is unknown"
+  rm -f "$D/t2.exit"
+  printf '%s\n' "$valid" > "$D/t2.json"
+  : > "$D/log"
+  gen=$(bash "$FM_TEST_ROOT/bin/fm-busy-event.sh" arm "$HOMEDIR/state" a1)
+  bash "$FM_TEST_ROOT/bin/fm-busy-event.sh" apply "$HOMEDIR/state" a1 idle --gen "$gen" \
+    --source claude-hook --event stop || fail "could not write the Claude hook record"
+  assert_equals "$(hc_shell "$classify" claude)" \
+    "idle claude-hook" "the hook record outranks conflicting hc status"
+  assert_equals "$(cat "$D/log")" "" "a hook verdict needs no native query"
+  assert_equals "$(hc_shell "$classify" codex)" \
+    "unknown codex-unverified" "an existing record rules out native fallback even for unverified Codex"
+  printf 'malformed\n' > "$HOMEDIR/state/a1.busy-state"
+  assert_equals "$(hc_shell "$classify" claude)" \
+    "unknown malformed" "a malformed record must never activate the fallback"
+  pass "hc: the native fallback binds terminal identity and freshness and yields to the hook record"
+}
+
 test_endpoint_validation_binds_hc_meta() {
   local meta out
   setup_case meta
@@ -482,6 +535,7 @@ fm_test_run \
   test_kill_proves_the_terminal_is_gone \
   test_kill_refuses_another_tasks_terminal \
   test_capture_and_current_path_read_the_recorded_terminal \
+  test_busy_fallback_reads_only_current_owned_native_status \
   test_endpoint_validation_binds_hc_meta \
   test_container_ensure_gates_binary_version_and_generation \
   test_send_text_submit_confirms_through_send_wait \

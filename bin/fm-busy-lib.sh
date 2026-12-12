@@ -68,7 +68,8 @@
 #                    unknown invalidation fm-control writes after a Devin interrupt
 #   fm-recovery      a documented recovery reset after relaunch
 # Classifier-only sources (never written into a record):
-#   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
+#   endpoint-gone, herdr-native, hc-native, rex-native, t3code-native, tern-native,
+#   grok-regex, rovo-regex, agy-regex, muse-session-log,
 #   cursor-transcript, missing, malformed, gen-mismatch, source-mismatch,
 #   kimi-unverified, codex-unverified, capture-failed, no-target,
 #   launch-prompt, launch-auth
@@ -92,7 +93,9 @@
 #      before agent_start likewise reads unknown launch-auth. Neither rule
 #      changes a real hook verdict: a record that has advanced past fm-spawn
 #      is never reclassified this way, however its rendered tail looks.
-#   5. no record at all: a native busy verdict from herdr, rex, or tern is trusted as busy
+#   5. no record at all: hc can report busy or idle from the task's own
+#      native terminal status, including for Codex without verified hooks.
+#      A native busy verdict from herdr, rex, or tern is trusted as busy
 #      (generation state is sufficient for busy, not for idle), then the
 #      muse session-log and cursor transcript pull sources, then the
 #      Grok/Rovo/AGY temporary regex fallbacks classify a grok, rovo, or agy
@@ -154,8 +157,8 @@
 # fm_busy_codex_hooks_verified): the approved contract prefers Codex's
 # app-server turn lifecycle with capability negotiation, and sanctions its
 # stable lifecycle hooks as the intermediate. Neither is usable on the
-# installed binary, so Codex classifies unknown codex-unverified rather than
-# falling back to idle, and fm-spawn installs no Codex busy wiring.
+# installed binary, so fm-spawn installs no Codex busy wiring. Without a
+# native t3code or hc verdict, Codex reports unknown codex-unverified.
 # docs/verification/supervision.md owns the evidence for both probes.
 #
 # Sourcing: set -u and set -e safe; no subshell-unfriendly globals.
@@ -215,7 +218,7 @@ fm_busy_codex_hooks_verified() {
 
 # fm_busy_codex_semantic_source: 0 when ANY verified Codex semantic source
 # exists. fm-spawn arms and wires Codex only behind this gate, and the
-# classifier reports unknown codex-unverified until it opens.
+# classifier keeps Codex records untrusted until it opens.
 fm_busy_codex_semantic_source() {
   fm_busy_codex_appserver_observable || fm_busy_codex_hooks_verified
 }
@@ -1150,7 +1153,7 @@ fm_busy_launch_prompt_parked() {  # <harness>
 # at the fm-spawn seed keeps reading busy fm-spawn, unchanged.
 fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [rendered]
   local backend=$1 target=$2 harness=$3 id=$4 state=$5 tail40=${6-} tail_source=${7-}
-  local out rc r_state r_source native log
+  local out rc r_state r_source native log missing_source=missing
   # t3code first: the T3 server reports the session status for claude and
   # codex alike. Native uncertainty must not fall through to a stale idle
   # record or a harness-specific fallback.
@@ -1172,8 +1175,11 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
       ;;
     codex*)
       if ! fm_busy_codex_semantic_source; then
-        printf 'unknown codex-unverified'
-        return 0
+        if [ "$backend" != hc ]; then
+          printf 'unknown codex-unverified'
+          return 0
+        fi
+        missing_source=codex-unverified
       fi
       ;;
     cursor*)
@@ -1196,6 +1202,11 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
       ;;
   esac
   out=$(fm_busy_record_read "$state" "$id") && rc=0 || rc=$?
+  # An unverified Codex record still precludes using the native fallback.
+  if [ "$missing_source" = codex-unverified ] && [ "$out" != missing ]; then
+    printf 'unknown codex-unverified'
+    return 0
+  fi
   if [ "$rc" = 0 ]; then
     r_state=${out%% *}
     out=${out#* }
@@ -1227,6 +1238,17 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
   # block's foreground chain); native idle is narrower than turn state (a long
   # foreground tool call reads idle) and stays unknown here.
   case "$backend" in
+    hc)
+      if [ -n "$id" ] && command -v fm_backend_busy_state >/dev/null 2>&1; then
+        native=$(fm_backend_busy_state hc "$target" "fm-$id" 2>/dev/null) || native=
+        case "$native" in
+          busy|idle)
+            printf '%s hc-native' "$native"
+            return 0
+            ;;
+        esac
+      fi
+      ;;
     herdr|rex|tern)
       if command -v fm_backend_busy_state >/dev/null 2>&1; then
         native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
@@ -1317,7 +1339,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
       return 0
       ;;
   esac
-  printf 'unknown missing'
+  printf 'unknown %s' "$missing_source"
 }
 
 # fm_busy_classify_live: fm_busy_classify behind the one process-level

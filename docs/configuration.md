@@ -856,9 +856,9 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 ## Codex done head latch (config/done-head-latch)
 
 The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.
-It is off by default: with the file absent, a Codex pane, which is unverified by design, keeps reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
+It is off by default, so `bin/fm-crew-state.sh` leaves an `unknown codex-unverified` verdict unresolved unless this flag is present.
 With it present, when the pane verdict is `unknown codex-unverified` and the worker's current status line is a ship `done:`, the reading runs the same named-head gate an idle pane runs: an accepted claim reads done from the status log, names the unverified pane, and latches a local-only lane's landing head, while a refused claim stays unknown and carries the refusal reason.
-Because the Codex pane cannot show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
+The unknown pane verdict cannot show whether the worker resumed after its `done:`, so this path requires a clean worktree and the `done:` line to still be the status log's last line.
 A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
 The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
 Every other line, an unreadable endpoint, and every other harness are unchanged.
