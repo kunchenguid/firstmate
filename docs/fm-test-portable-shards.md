@@ -27,6 +27,9 @@ The 2026-12-02 `tests/fm-abacusai-harness.test.sh` serial hint of 15000 ms is pr
 The 2026-11-30 `tests/fm-abacusai-signals-live-e2e.test.sh` hint of 345 ms is the slowest of three skipped opt-in runs (328-345 ms) on a macOS arm64 host.
 Replace both with Ubuntu timing-artifact maxima at the next CI refresh; this is not whole-shard CI timing evidence.
 
+The 2026-11-16 allowance-savings serial hints are provisional local measurements from one run on a macOS host, rounded up, until the next CI refresh replaces them with Ubuntu timing-artifact medians: `tests/fm-context-ceiling.test.sh` 32000 ms, `tests/fm-send-fresh-worker-advice.test.sh` 27000 ms, `tests/fm-fresh-start.test.sh` 50000 ms (its final-check race case waits out the prompt hook's lock bound), `tests/fm-outcome-batch.test.sh` 13000 ms, `tests/fm-outcome-batch-host.test.sh` 30000 ms, and the live guards `tests/fm-context-ceiling-live.test.sh` 23000 ms, `tests/fm-supervision-engine-start-size-live.test.sh` 2500 ms, `tests/fm-context-ceiling-codex-live.test.sh` 300 ms (its opt-in skip), and `tests/fm-fresh-start-block-live.test.sh` 6000 ms.
+`tests/fm-check-audience.test.sh` is weighted 550000 ms, its 239000 ms local run scaled by ~2.3 for CI, because its 1000-check scale case runs real watcher passes.
+
 ## Parallel lanes
 
 The two parallel lanes use longest-processing-time assignment over the committed hints.

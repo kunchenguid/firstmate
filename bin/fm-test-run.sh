@@ -402,14 +402,17 @@ family_for_basename() {
     fm-herdr-submit-confirm-live-e2e.test.sh|\
     fm-backend-rex-composer-live-e2e.test.sh|\
     fm-watch-wedge-cap-live.test.sh|fm-read-repetition-live.test.sh|\
-    fm-claude-tool-exclude-live.test.sh)
+    fm-claude-tool-exclude-live.test.sh|\
+    fm-context-ceiling-live.test.sh|fm-context-ceiling-codex-live.test.sh|\
+    fm-fresh-start-block-live.test.sh|\
+    fm-supervision-engine-start-size-live.test.sh)
       printf '%s\n' live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
     fm-backend-t3code.test.sh|fm-t3-mcp.test.sh|fm-tmux-agent-liveness.test.sh|\
     fm-control.test.sh|fm-control-relaunch.test.sh|\
     fm-herdr-session-cleanup.test.sh|fm-send-resolve-key.test.sh|fm-send-strict.test.sh|\
-    fm-send-inbox.test.sh|fm-spawn-batch.test.sh|\
+    fm-send-inbox.test.sh|fm-send-fresh-worker-advice.test.sh|fm-spawn-batch.test.sh|\
     fm-spawn-dispatch-profile.test.sh|fm-claude-trust.test.sh|\
     fm-worker-account.test.sh|\
     fm-git-strip-ai-trailers.test.sh|\
@@ -418,6 +421,7 @@ family_for_basename() {
     fm-spawn-compact-adviser-disable.test.sh|\
     fm-spawn-compact-adviser-disable-remote.test.sh|\
     fm-project-capacity.test.sh|fm-lane-capacity-integration.test.sh|\
+    fm-context-ceiling.test.sh|\
     fm-teardown-endpoint-safety.test.sh)
       printf '%s\n' backend-dispatch
       ;;
@@ -1430,6 +1434,34 @@ families_for_changed_path() {
       ;;
     bin/fm-dispatch-resolve.sh)
       printf '%s\n' "__script__:fm-dispatch-resolve.test.sh"
+      printf '%s\n' "__script__:fm-context-ceiling.test.sh"
+      ;;
+    bin/fm-check-register.sh|bin/fm-check-lib.sh)
+      printf '%s\n' "__script__:fm-check-audience.test.sh"
+      printf '%s\n' "__script__:fm-check-unregister.test.sh"
+      printf '%s\n' "__script__:fm-wake-queue.test.sh"
+      ;;
+    bin/fm-outcome-batch-lib.sh)
+      printf '%s\n' "__script__:fm-outcome-batch.test.sh"
+      printf '%s\n' "__script__:fm-outcome-batch-host.test.sh"
+      printf '%s\n' "__script__:fm-supervision-host.test.sh"
+      ;;
+    bin/fm-fresh-start-lib.sh|bin/fm-fresh-start.sh|bin/fm-chat-question.sh)
+      printf '%s\n' "__script__:fm-fresh-start.test.sh"
+      printf '%s\n' "__script__:fm-fresh-start-block-live.test.sh"
+      printf '%s\n' "__script__:fm-warm-compact.test.sh"
+      ;;
+    bin/fm-branch-prompt.sh)
+      printf '%s\n' "__script__:fm-supervision-engine-start-size-live.test.sh"
+      ;;
+    bin/fm-session-size-lib.sh)
+      printf '%s\n' "__script__:fm-send-fresh-worker-advice.test.sh"
+      ;;
+    bin/fm-context-ceiling-lib.sh)
+      printf '%s\n' "__script__:fm-send-fresh-worker-advice.test.sh"
+      printf '%s\n' "__script__:fm-context-ceiling.test.sh"
+      printf '%s\n' "__script__:fm-context-ceiling-live.test.sh"
+      printf '%s\n' "__script__:fm-context-ceiling-codex-live.test.sh"
       ;;
     bin/fm-capacity.sh)
       printf '%s\n' "__script__:fm-capacity.test.sh"
@@ -1466,6 +1498,7 @@ families_for_changed_path() {
       # these suites sit in four different families, so that pulls in dozens
       # of suites with nothing to do with Pi.
       printf '%s\n' __script__:fm-pi-branch-extension.test.sh
+      printf '%s\n' __script__:fm-check-audience.test.sh
       printf '%s\n' __script__:fm-pi-watch-extension.test.sh
       printf '%s\n' __script__:fm-calm-pi-extension.test.sh
       printf '%s\n' __script__:fm-watch-recovery-loop.test.sh
