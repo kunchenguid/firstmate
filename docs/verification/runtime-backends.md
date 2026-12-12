@@ -3878,6 +3878,20 @@ It drives the app-server protocol the TUI uses, with a loopback model that runs 
 Measured on 2026-10-29 with `hc 0.1.13` on macOS (Darwin 27.0.0, `/bin/bash` 3.2.57), against private cores only: a unique `HC_SESSION`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` under a short `/tmp/fmhc.*` directory, and `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` unset.
 The default socket path under the scratchpad temp directory exceeded the 103-byte unix socket limit, which `hc` reports as a usage error, so the private root must be short.
 
+### Native busy fallback
+
+On 2026-12-12 with hc 0.1.23 on Linux, `bash tests/fm-backend-hc-smoke.test.sh` printed `ok - hc smoke: hc 0.1.23 maps OSC 7501 working and done to busy and idle with no hook record`.
+The smoke test uses a controlled OSC reporter in a private lab core.
+
+In separate labeled lab terminals, I compared `hc get --json "$addr"`, `fm_busy_classify hc "$target" "$harness" "$id" "$FM_HOME/state"` and `bash bin/fm-crew-state.sh "$id"` with a paused status log.
+Both interactive clients reported `idle` before a turn and `working` during it.
+With no record, the latter produced `busy hc-native` and `state: working · source: pane · harness busy (hc-native)`.
+
+| Client | Observed state and precedence |
+| --- | --- |
+| Claude Code 2.1.346 (`claude --setting-sources '' --model sonnet`, local simulated API response) | During `working`, inserting an idle record with `fm-busy-event.sh` changed the verdict to `idle claude-hook`. With the record removed, `done` produced `idle hc-native`. |
+| Codex CLI 0.177.3 (`codex --no-alt-screen -s read-only`) | A text reply ended with `done` and `idle hc-native`. During a second turn, inserting a Codex hook record produced `unknown codex-unverified`. With that record removed, an approval prompt reported `blocked` and the verdict remained `unknown codex-unverified`. |
+
 ### CLI facts the adapter depends on
 
 | Probe | Result |
