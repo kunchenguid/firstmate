@@ -31,10 +31,10 @@
 #
 # Job stdout/stderr go to /dev/null: this lib transports exit statuses only.
 # Callers that need output capture it to per-job files themselves inside
-# their submitted command. Job names must be file-name safe
-# ([A-Za-z0-9._-]+); an unsafe name runs synchronously instead and still
-# records its status, so a surprising task id degrades to serial for that
-# one job rather than failing the batch.
+# their submitted command. Job names are sanitized for use as file names
+# ([^A-Za-z0-9._-] becomes '_', an empty name becomes 'job'); fm_par_submit
+# and fm_par_rc sanitize identically, so a surprising task id still
+# round-trips to its own status file.
 
 FM_PAR_DIR=''
 FM_PAR_MAX=8
