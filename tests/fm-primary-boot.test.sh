@@ -194,8 +194,23 @@ case "$1" in
   connect) printf '{"result":{"generation":%s}}\n' "${BOOT_TEST_GENERATION:-1}" ;;
   run)
     [ -s "$BOOT_TEST_HOME/config/monitoring-autostart/attempt" ] || exit 99
+    shift
+    declare -A options=()
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+      case "$1" in
+        --cwd|--label) shift ;;
+        *) options["$1"]=1 ;;
+      esac
+      shift
+    done
+    [ "$#" -gt 0 ] || exit 99
+    for required in --bg --json --no-parent --outlive-parent --no-notify; do
+      if [ -z "${options[$required]-}" ]; then
+        printf 'hc run missing required option %s before --\n' "$required" >&2
+        exit 99
+      fi
+    done
     if [ -n "${BOOT_TEST_BAD_ADDRESS:-}" ]; then echo '{"address":"other:t1"}'; exit; fi
-    while [ "$1" != -- ]; do shift; done
     shift
     [ "$#" = 3 ] && [ "$2" = --pane ] || exit 99
     "$@" > "$BOOT_TEST_ROOT/claude-out"
@@ -216,7 +231,7 @@ assert_absent "$attempt"
 pass 'hc stands down before core contact and checks protocol before recording an attempt'
 
 if BOOT_TEST_BAD_ADDRESS=1 run_boot > "$TMP_ROOT/out" 2>&1; then fail 'invalid hc address accepted'; fi
-assert_contains "$(cat "$TMP_ROOT/out")" 'invalid hc terminal address'
+assert_contains "$(cat "$TMP_ROOT/out")" 'invalid hc terminal address' 'hc run must reach address validation'
 if run_boot > "$TMP_ROOT/out" 2>&1; then fail 'ambiguous hc launch repeated'; fi
 assert_contains "$(cat "$TMP_ROOT/out")" 'this boot already attempted'
 assert_absent "$TMP_ROOT/claude-out"
