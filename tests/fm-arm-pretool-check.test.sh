@@ -14,14 +14,6 @@ set -u
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$ROOT/bin/fm-timeout-lib.sh"
 
-multibyte_text() {
-  # Include repeated ASCII quotes: a long string without matches does not
-  # exercise Bash 3.2's costly per-match substitutions.
-  local i=0 text="Línea áéíóú ñ 'comillas' — → "
-  while [ "$i" -lt 11 ]; do text="$text$text"; i=$((i + 1)); done
-  printf '%s' "$text"
-}
-
 CHECK="$ROOT/bin/fm-arm-pretool-check.sh"
 POLICY="$ROOT/bin/fm-arm-command-policy.mjs"
 
@@ -512,12 +504,12 @@ test_shellcheck_clean
 test_multibyte_prefilter_bounded() {
   local locale_name text dir fakebin marker tool tool_path check protected rc
   locale_name=$(fm_test_utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
-  text=$(multibyte_text)
+  text=$(fm_test_multibyte_text)
   dir=$(fm_test_tmproot multibyte-prefilter)
   fakebin="$dir/fakebin"
   mkdir -p "$fakebin" "$dir/home"
   marker="$dir/node-called"
-  for tool in dirname tr git; do
+  for tool in dirname tr; do
     tool_path=$(command -v "$tool") || continue
     ln -s "$tool_path" "$fakebin/$tool"
   done

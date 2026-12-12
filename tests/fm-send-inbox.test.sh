@@ -38,11 +38,6 @@ set -u
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$ROOT/bin/fm-timeout-lib.sh"
 
-multibyte_text() {
-  local i=0 text='Línea áéíóú ñ «comillas» — → '
-  while [ "$i" -lt 11 ]; do text="$text$text"; i=$((i + 1)); done
-  printf '%s' "$text"
-}
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-marker-lib.sh"
 
@@ -573,7 +568,7 @@ test_multibyte_steer_bounded() {
   local dir locale_name message
   locale_name=$(fm_test_utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
   dir=$(setup_case multibyte)
-  message=$(multibyte_text)
+  message=$(fm_test_multibyte_text)
   printf '%s' "$message" > "$dir/expected"
   fm_run_timed 20 env LC_ALL="$locale_name" PATH="$dir/fakebin:$PATH" \
     FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/home" FM_SEND_LOG="$dir/send.log" \

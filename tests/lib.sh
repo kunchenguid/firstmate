@@ -1136,3 +1136,11 @@ fm_test_utf8_locale() {
   done
   return 1
 }
+
+fm_test_multibyte_text() {
+  # Include repeated ASCII quotes: a long string without matches does not
+  # exercise Bash 3.2's costly per-match substitutions.
+  local i=0 text="Línea áéíóú ñ 'comillas' — → "
+  while [ "$i" -lt 11 ]; do text="$text$text"; i=$((i + 1)); done
+  printf '%s' "$text"
+}
