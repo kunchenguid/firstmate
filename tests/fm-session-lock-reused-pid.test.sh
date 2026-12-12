@@ -297,7 +297,7 @@ test_fm_lock_status_reports_a_reused_pid_as_stale() {
   printf '%s %s\n' "$pid" "$earlier" > "$home/state/.lock-start"
   out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$ROOT/bin/fm-lock.sh" status 2>&1)
-  [ "$out" = "lock: stale (pid $pid dead or not a harness)" ] || fail "status-reused: $out"
+  [ "$out" = "lock: stale (pid $pid dead, reused, or not a harness)" ] || fail "status-reused: $out"
 
   # The recorded owner itself still reads as held.
   start=$(start_time_of "$home" "$pid") || fail "status-reused: cannot read the stand-in's start time"

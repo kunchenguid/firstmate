@@ -87,7 +87,7 @@ if [ "${1:-}" = "status" ]; then
     free) echo "lock: free" ;;
     unreadable) echo "lock: unreadable" ;;
     held) echo "lock: held by live harness pid $FM_LOCK_INSPECT_PID" ;;
-    *) echo "lock: stale (pid $FM_LOCK_INSPECT_PID dead or not a harness)" ;;
+    *) echo "lock: stale (pid $FM_LOCK_INSPECT_PID dead, reused, or not a harness)" ;;
   esac
   exit 0
 fi
