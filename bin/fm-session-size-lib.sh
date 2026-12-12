@@ -26,8 +26,8 @@
 # usage's input + cache_read + cache_creation, the sum warm-cache compaction
 # reads (bin/fm-warm-compact-lib.sh).
 #
-# Codex: the newest rollout-*.jsonl under the account root, else CODEX_HOME (or
-# ~/.codex), /sessions,
+# Codex: the newest rollout-*.jsonl under <root>/sessions, where <root> is the
+# account root, else CODEX_HOME or ~/.codex,
 # modified in the last FM_SESSION_SIZE_DAYS days (default 30), whose first
 # session_meta line names <worktree>, as given or with symlinks resolved, as its
 # cwd. Calls are its token_count
