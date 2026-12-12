@@ -213,6 +213,22 @@ wait_for 20 state_is dead || fail "the second agent's terminal never read dead"
 lab kill "$ADDR2" --json >/dev/null || fail "could not finish the mate's terminal"
 wait_for 20 state_is missing || fail "a finished terminal must read missing (state: $(fm_backend_agent_state hc "$(meta_field window)"))"
 [ "$(lab get "$ADDR2" --json | jq -r .state)" = finished ] || fail "the finished record must still exist before recovery"
+# A stale route can resolve to another task's terminal in this home. Recovery
+# must preserve both the record and the terminal until ownership is proven.
+lab label "$ADDR2" firstmate.task=fm-other-task >/dev/null || fail "could not change the finished terminal's identity"
+BEFORE=$(cat "$STATE/$ID.meta")
+fm_secondmate_liveness_lock "$ID" || fail "could not take the mate's liveness lock"
+fm_secondmate_liveness_probe "$STATE/$ID.meta" "$ID" full
+if fm_secondmate_liveness_relaunch "$STATE/$ID.meta" "$ID"; then
+  fm_secondmate_liveness_unlock "$ID"
+  fail "recovery succeeded even though the terminal belongs to another task"
+fi
+fm_secondmate_liveness_unlock "$ID"
+[ "$FM_SM_LIVE_STATUS" = skipped ] || fail "a refused close must skip recovery"
+[ "$(cat "$STATE/$ID.meta")" = "$BEFORE" ] || fail "the refused close changed the mate's record"
+[ "$(lab get "$ADDR2" --json | jq -r '.labels["firstmate.task"]')" = fm-other-task ] || fail "recovery changed another task's terminal"
+pass "hc secondmate smoke: recovery preserves the route and terminal when the close refuses a foreign task label"
+lab label "$ADDR2" "firstmate.task=fm-$ID" >/dev/null || fail "could not restore the finished terminal's identity"
 recover
 ADDR3=$(meta_field hc_terminal)
 [ -n "$ADDR3" ] && [ "$ADDR3" != "$ADDR2" ] || fail "the respawn after a finished terminal must bind a fresh one"

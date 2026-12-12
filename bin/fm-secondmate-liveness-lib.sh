@@ -296,12 +296,11 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
 # becomes a kill that must prove the thread archived, and the T3 environment
 # the old launch wrote into the home is removed before the respawn on the
 # target. Without it a local mate is respawned on its recorded backend.
-# On t3code a close that cannot be proven stops there: the thread and its
-# metadata stay as recorded, the verdict becomes skipped, and nothing is
-# spawned, because a second thread beside a live one is the duplicate
-# supervisor recovery must never create. Other backends keep their existing
-# best-effort kill. FM_SM_LIVE_RESUME instead sends the endpoint's backend
-# resume turn and spawns nothing.
+# On hc, t3code, and explicit moves, recovery must prove the old endpoint
+# closed before replacing it. A failed close preserves the record and skips
+# the spawn. Other recovery paths keep their existing best-effort close.
+# FM_SM_LIVE_RESUME instead sends the endpoint's backend resume turn and
+# spawns nothing.
 # The header owns the lock-wait bounds. A positive timeout separately
 # wraps the spawn in fm_run_timed so a watcher poll stays bounded; 124/137 mean
 # the bound fired. Returns the spawn exit status; combined spawn output is in
@@ -339,25 +338,27 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs] [backend]
     return 1
   fi
   if [ "$FM_SM_LIVE_KILL" = 1 ]; then
-    local backend target window
+    local backend target close_rc=0
     backend=$(fm_backend_of_meta "$meta")
     target=$(fm_backend_target_of_meta "$meta")
-    if [ -z "$target" ]; then
-      window=$(fm_meta_get "$meta" window)
-      target=$window
-    fi
-    if [ "$backend" != t3code ]; then
-      if [ -n "$target" ]; then
-        if [ "$backend" = rex ]; then
+    [ -n "$target" ] || target=$(fm_meta_get "$meta" window)
+    if [ -n "$target" ]; then
+      case "$backend" in
+        hc)
+          fm_backend_kill hc "$target" "" "fm-$id" 2>/dev/null || close_rc=$?
+          ;;
+        rex)
           local home
           home=$(fm_meta_get "$meta" home)
           [ -n "$home" ] || home=$(fm_meta_get "$meta" worktree)
-          ( unset FM_ROOT_OVERRIDE; FM_HOME="$home" FM_ROOT="$home" STATE="$home/state" fm_backend_kill "$backend" "$target" ) 2>/dev/null || true
-        else
-          fm_backend_kill "$backend" "$target" 2>/dev/null || true
-        fi
-      fi
-    elif [ -n "$target" ] && ! fm_backend_kill "$backend" "$target" 2>/dev/null; then
+          ( unset FM_ROOT_OVERRIDE; FM_HOME="$home" FM_ROOT="$home" STATE="$home/state" fm_backend_kill rex "$target" ) 2>/dev/null || close_rc=$?
+          ;;
+        *)
+          fm_backend_kill "$backend" "$target" 2>/dev/null || close_rc=$?
+          ;;
+      esac
+    fi
+    if [ "$close_rc" -ne 0 ] && { [ "$backend" = hc ] || [ "$backend" = t3code ] || [ -n "$move_backend" ]; }; then
       fm_secondmate_liveness_ledger_add "$id" failed || true
       FM_SM_LIVE_STATUS=skipped
       fm_lock_release "$relaunch_lock" || true
