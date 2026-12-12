@@ -211,6 +211,28 @@ test_fresh_spawn_reusing_an_id_never_shares_the_earlier_area() {
   pass "a fresh spawn reusing an id keeps the earlier area aside and gets a new area, label and compose project"
 }
 
+test_relaunch_keeps_the_recorded_area_when_scratch_root_moves() {
+  local root moved key area out
+  CASE=relaunch-root
+  new_home "$CASE"
+  root="$SHORT/$CASE"
+  moved="$SHORT/$CASE-moved"
+  printf 'scratch-root %s\n' "$root" > "$H/config/footprint"
+  key=$(home_key)
+  area="$root/$key/fix-db"
+  lib 'fm_footprint_task_env "$H/config" "$H" fix-db codex fresh' >/dev/null
+  printf 'work in progress\n' > "$area/notes"
+  out=$(lib 'fm_footprint_task_env "$H/config" "$H" fix-db codex relaunch '"$area")
+  assert_contains "$out" "FM_TASK_SCRATCH=$area" "a relaunch with an unchanged root keeps the recorded area"
+  printf 'scratch-root %s\n' "$moved" > "$H/config/footprint"
+  out=$(lib 'fm_footprint_task_env "$H/config" "$H" fix-db codex relaunch '"$area"' && echo accepted || echo refused')
+  assert_contains "$out" "refused" "a relaunch whose recorded area no longer matches scratch-root must refuse"
+  assert_contains "$out" "record names the scratch area $area" "the refusal must name the recorded area"
+  assert_absent "$moved/$key/fix-db" "a refused relaunch must create nothing at the new root"
+  assert_grep 'work in progress' "$area/notes" "the recorded area keeps its work"
+  pass "a relaunch after scratch-root moves refuses instead of abandoning the recorded area"
+}
+
 test_two_homes_never_share_scratch() {
   local a b
   new_home homes-a
@@ -667,6 +689,7 @@ test_report_json_kinds_docker_absent_and_allowance() {
 other claude 1 1 9 0 0 9 9
 worker claude 2 2 6 2 3 5 6
 worker codex 1 2 50 0 200 30 150" "$lanes" "allowance must be summed per lane with duplicate messages counted once"
+  assert_equals false "$(printf '%s' "$out" | jq -r .allowance.partial)" "a complete scan must not be marked partial"
   out=$(fp report)
   assert_contains "$out" "Docker
   not present" "the text report must say Docker is not present"
@@ -706,11 +729,16 @@ test_report_empty_malformed_and_unreadable_inputs() {
   assert_equals "other claude 1 1 3 2" "$(printf '%s' "$out" | jq -r '.allowance.lanes[] | "\(.lane) \(.tool) \(.sessions) \(.calls) \(.fresh) \(.output)"')" \
     "only the readable, well-formed line may count"
   assert_equals "true" "$(printf '%s' "$out" | jq -r '.disk.records_and_evidence_partial')" "an unreadable task folder must mark the size partial"
+  assert_equals true "$(printf '%s' "$out" | jq -r .allowance.partial)" "an unreadable transcript must mark the allowance partial"
   [ "$(printf '%s' "$out" | jq -r '.disk.records_and_evidence_kb')" -ge 39 ] || fail "the readable part must still be measured: $out"
   chmod 000 "$H/data/locked"
   out=$(fp report)
   chmod 700 "$H/data/locked"
   assert_contains "$out" "(part of data/ was unreadable)" "the text report must say the size is partial"
+  chmod 000 "$proj/locked.jsonl"
+  out=$(fp report)
+  chmod 600 "$proj/locked.jsonl"
+  assert_contains "$out" "these figures are a lower bound" "the text report must say the allowance is a lower bound"
   unset FM_FOOTPRINT_TMP_ROOT FM_FOOTPRINT_SYSTEM_TMPDIR FM_FOOTPRINT_CACHE_NAMES
   pass "the report completes on missing, malformed, and unreadable inputs and marks a partial size"
 }
@@ -746,6 +774,7 @@ fm_test_run \
   test_config_defaults_and_refusals \
   test_task_env_creates_private_area_and_exports \
   test_fresh_spawn_reusing_an_id_never_shares_the_earlier_area \
+  test_relaunch_keeps_the_recorded_area_when_scratch_root_moves \
   test_two_homes_never_share_scratch \
   test_task_close_removes_scratch_and_labelled_docker_only \
   test_task_close_with_its_own_temp_inside_scratch \

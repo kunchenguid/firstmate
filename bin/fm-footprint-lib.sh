@@ -342,7 +342,7 @@ fm_footprint_keep_aside() {  # <dir>
   printf '%s\n' "$to"
 }
 
-# fm_footprint_task_env <config-dir> <home> <task-id> <harness> [fresh]
+# fm_footprint_task_env <config-dir> <home> <task-id> <harness> [fresh|relaunch] [recorded]
 #   Creates the task's private scratch area and prints the exports for it as
 #   NAME=VALUE lines: FM_TASK_SCRATCH always; FM_DOCKER_LABEL and
 #   COMPOSE_PROJECT_NAME unless docker-labels is off; TMPDIR, TMP and TEMP
@@ -350,10 +350,14 @@ fm_footprint_keep_aside() {  # <dir>
 #   off. Prints "#" note lines for anything left uncovered. With fresh (a new
 #   task, not a relaunch) an existing private area for the id is kept aside
 #   (fm_footprint_keep_aside) so the task never shares its area, label or
-#   compose project. Returns 1 with a reason on stderr for a malformed config
-#   or an unsafe scratch path.
-fm_footprint_task_env() {  # <config-dir> <home> <task-id> <harness> [fresh]
-  local config=$1 home=$2 id=$3 harness=$4 mode=${5:-} root key dir tmp gen kept=
+#   compose project. A relaunch given the area its task record names keeps
+#   using exactly that area: when the configured root now resolves the task
+#   elsewhere (scratch-root changed while the task ran), it returns 1 before
+#   creating anything, so the record, the worker's files and its Docker
+#   generation stay bound together. Returns 1 with a reason on stderr for a
+#   malformed config or an unsafe scratch path.
+fm_footprint_task_env() {  # <config-dir> <home> <task-id> <harness> [fresh|relaunch] [recorded]
+  local config=$1 home=$2 id=$3 harness=$4 mode=${5:-} recorded=${6:-} root key dir tmp gen kept=
   if ! fm_footprint_config_read "$config"; then
     printf 'error: %s\n' "$FP_CONFIG_ERROR" >&2
     return 1
@@ -369,6 +373,10 @@ fm_footprint_task_env() {  # <config-dir> <home> <task-id> <harness> [fresh]
   }
   dir="$root/$key/$id"
   tmp="$dir/tmp"
+  if [ "$mode" = relaunch ] && [ -n "$recorded" ] && [ "$recorded" != "$dir" ]; then
+    printf 'error: this task'"'"'s record names the scratch area %s, but scratch-root now places it at %s; restore the scratch-root this task was spawned with, or close the task, then retry\n' "$recorded" "$dir" >&2
+    return 1
+  fi
   if ! fm_footprint_private_dir "$root" || ! fm_footprint_private_dir "$root/$key" ||
     ! fm_footprint_key_dir_bind "$root/$key" "$home"; then
     printf 'error: task scratch area %s is not a private directory owned by this user with a valid .fm-generation; inspect and remove it, then retry\n' "$dir" >&2

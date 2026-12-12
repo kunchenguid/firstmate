@@ -1305,7 +1305,8 @@ fp_docker_retry_retire() {  # <retired-file>
 
 # fp_docker_retry_run <dry>: retries each listed closed task's Docker cleanup
 # while Docker answers; sets FP_DOCKER_PENDING to the entries still pending.
-# A malformed entry is kept and counted, never acted on.
+# A malformed entry is kept and counted, never acted on. While task-cleanup is
+# off nothing is retried: every entry stays queued and counts as pending.
 fp_docker_retry_run() {  # <dry>
   local dry=$1 id at gen n=0 snap retired
   FP_DOCKER_PENDING=0
@@ -1318,8 +1319,8 @@ fp_docker_retry_run() {  # <dry>
   fp_docker_retry_unlock
   while IFS='	' read -r id at gen; do
     [ -n "$id$at$gen" ] || continue
-    if [ "$dry" = 1 ] || ! fm_task_id_path_safe "$id" || ! fm_footprint_generation_valid "$gen" ||
-      ! fp_docker_up || ! fp_task_lock "$id"; then
+    if [ "$dry" = 1 ] || [ "$FP_TASK_CLEANUP" = off ] || ! fm_task_id_path_safe "$id" ||
+      ! fm_footprint_generation_valid "$gen" || ! fp_docker_up || ! fp_task_lock "$id"; then
       n=$((n + 1))
       continue
     fi
@@ -2047,6 +2048,7 @@ cmd_old_tasks() {  # [--days N] | --apply <id>
 cmd_sweep() {  # [--dry-run]
   local dry=0 base area id age_cut now uid work removed=0 removed_kb=0 kb path aside entry
   local kept=0 kept_ids='' busy=0 findings='' leftover=0 leftover_names='' back=0 inuse=0 inuse_ids='' unlisted=0 changed=0 changed_ids='' kb
+  local untrusted=0 untrusted_ids=''
   local -a cands=() orphans=() asides=()
   [ "${1:-}" = --dry-run ] && dry=1
   fp_config
@@ -2103,6 +2105,14 @@ cmd_sweep() {  # [--dry-run]
         [ "$kept" -gt 5 ] || kept_ids="$kept_ids${kept_ids:+, }$id"
         continue
       fi
+      # The same per-area proof task close applies (fp_scratch_owned): an
+      # area another user can write to, or that is not physically this home's
+      # child for the id, is never trusted, however old it is.
+      if ! fp_scratch_owned "$area" "$id"; then
+        untrusted=$((untrusted + 1))
+        [ "$untrusted" -gt 5 ] || untrusted_ids="$untrusted_ids${untrusted_ids:+, }$id"
+        continue
+      fi
       if [ "$dry" = 1 ]; then
         printf 'would remove orphaned scratch %s (%s)\n' "$area" "$(fp_human "$(fp_du_kb "$area" 60)")"
         continue
@@ -2114,7 +2124,8 @@ cmd_sweep() {  # [--dry-run]
         busy=$((busy + 1))
         continue
       fi
-      if fp_task_live "$id" || [ ! -d "$area" ] || [ -L "$area" ] || ! aside=$(fp_set_aside "$area" reclaim); then
+      if fp_task_live "$id" || [ ! -d "$area" ] || [ -L "$area" ] || ! fp_scratch_owned "$area" "$id" ||
+        ! aside=$(fp_set_aside "$area" reclaim); then
         fp_task_unlock "$id"
         continue
       fi
@@ -2204,9 +2215,17 @@ cmd_sweep() {  # [--dry-run]
   fi
   [ "$back" = 0 ] || printf '%s kept area(s) could not be put back under their task name and stay set aside.\n' "$back"
   [ "$busy" = 0 ] || printf 'Skipped %s orphaned scratch area(s) whose task was being spawned.\n' "$busy"
+  if [ "$untrusted" -gt 0 ]; then
+    printf 'Kept %s orphaned scratch area(s) not proven to be this home'"'"'s own (writable by another user, owned by someone else, or not a direct child of the key directory): %s.\n' "$untrusted" "$untrusted_ids"
+    findings="${findings:+$findings; }$untrusted orphaned scratch area(s) kept because they are not proven to be this home's own ($untrusted_ids)"
+  fi
   fp_docker_retry_run "$dry"
   if [ "$FP_DOCKER_PENDING" -gt 0 ]; then
-    printf 'Docker cleanup is pending for %s closed task(s).\n' "$FP_DOCKER_PENDING"
+    if [ "$FP_TASK_CLEANUP" = off ]; then
+      printf 'Docker cleanup is pending for %s closed task(s), held while task-cleanup is off.\n' "$FP_DOCKER_PENDING"
+    else
+      printf 'Docker cleanup is pending for %s closed task(s).\n' "$FP_DOCKER_PENDING"
+    fi
     findings="${findings:+$findings; }Docker cleanup is pending for $FP_DOCKER_PENDING closed task(s)"
   fi
   FP_TRIM_FINDING=
@@ -2333,13 +2352,17 @@ fp_firstmate_home() {  # <dir>
 }
 
 # fp_transcript_rows <days> <out>: "tool<TAB>cwd<TAB>worker<TAB>calls<TAB>fresh<TAB>cache_write<TAB>cache_read<TAB>output<TAB>max_ctx"
+# Sets FP_TRANSCRIPTS_PARTIAL=1 when a scan timed out or could not read every
+# transcript, so the figures are only a lower bound.
 fp_transcript_rows() {  # <days> <out>
   local days=$1 out=$2 claude codex
+  FP_TRANSCRIPTS_PARTIAL=0
   claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
   codex="${CODEX_HOME:-$HOME/.codex}/sessions"
   : > "$out"
   if [ -d "$claude" ]; then
-    fm_run_timed 120 find "$claude" -name '*.jsonl' -type f -mtime "-$days" -exec grep -Hn -e '"usage":{' \
+    # shellcheck disable=SC2016 # the wrapper's "$@" and "$?" belong to sh -c.
+    fm_run_timed 120 find "$claude" -name '*.jsonl' -type f -mtime "-$days" -exec sh -c 'grep -Hn "$@"; [ "$?" -le 1 ]' sh -e '"usage":{' \
       -e 'FIRSTMATE_OP: v1 launch-brief' -e 'Firstmate operational input waiting' /dev/null {} + 2>/dev/null | awk '
       function num(s, key,   r) { if (match(s, "\"" key "\":[0-9]+")) { r = substr(s, RSTART, RLENGTH); sub(/.*:/, "", r); return r + 0 } return 0 }
       {
@@ -2361,9 +2384,11 @@ fp_transcript_rows() {  # <days> <out>
         # A subagent transcript (<session>/subagents/*.jsonl) belongs to its parent session'"'"'s lane.
         w = worker[f] + 0; p = index(f, "/subagents/"); if (p) { parent = substr(f, 1, p - 1) ".jsonl"; if (worker[parent]) w = 1 }
         printf "claude\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", cwd[f], w, calls[f], fr[f], cwr[f], crd[f], out[f], mx[f] } }' >> "$out"
+    [ "${PIPESTATUS[0]}" = 0 ] || FP_TRANSCRIPTS_PARTIAL=1
   fi
   if [ -d "$codex" ]; then
-    fm_run_timed 120 find "$codex" -name '*.jsonl' -type f -mtime "-$days" -exec grep -Hn -e '"type":"session_meta"' -e '"type":"token_count"' \
+    # shellcheck disable=SC2016 # the wrapper's "$@" and "$?" belong to sh -c.
+    fm_run_timed 120 find "$codex" -name '*.jsonl' -type f -mtime "-$days" -exec sh -c 'grep -Hn "$@"; [ "$?" -le 1 ]' sh -e '"type":"session_meta"' -e '"type":"token_count"' \
       -e 'FIRSTMATE_OP: v1 launch-brief' -e 'Firstmate operational input waiting' /dev/null {} + 2>/dev/null | awk '
       function num(s, key,   r) { if (match(s, "\"" key "\":[0-9]+")) { r = substr(s, RSTART, RLENGTH); sub(/.*:/, "", r); return r + 0 } return 0 }
       {
@@ -2381,6 +2406,7 @@ fp_transcript_rows() {  # <days> <out>
       END { for (k = 1; k <= nf; k++) { f = order[k]; if (calls[f] == 0) continue
         fresh = ti[f] - tc[f]; if (fresh < 0) fresh = 0
         printf "codex\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", cwd[f], worker[f] + 0, calls[f], fresh, tw[f], tc[f], to[f], mx[f] } }' >> "$out"
+    [ "${PIPESTATUS[0]}" = 0 ] || FP_TRANSCRIPTS_PARTIAL=1
   fi
 }
 
@@ -2547,7 +2573,7 @@ cmd_report() {  # [--json] [--days N]
       --arg docker_state "$FP_DOCKER_STATE" --arg docker_rows "$docker_rows" --arg lab_c "$docker_lab_c" --arg lab_v "$docker_lab_v" --arg img "${docker_img_kb:-}" \
       --rawfile caches "$work/caches" --arg cap "${cap:-}" --arg ctotal "$caches_total" \
       --rawfile procs "$work/procs" --arg procs_unreadable "$FP_PROCS_UNREADABLE" \
-      --rawfile lanes "$work/lanes" --arg days "$days" '
+      --rawfile lanes "$work/lanes" --arg days "$days" --arg allowance_partial "$FP_TRANSCRIPTS_PARTIAL" '
       def n: if . == "" then null else (tonumber? // null) end;
       def rows: split("\n") | map(select(length > 0) | split("\t"));
       { schema: "fm-footprint-report.v1", host: $host, platform: $platform, free_kb: ($free | n),
@@ -2564,7 +2590,7 @@ cmd_report() {  # [--json] [--days N]
                   entries: ($caches | rows | map({ name: .[0], path: .[1], kb: (.[2] | n), last_used: (.[3] | n), trim: (if .[4] == "-" then null else .[4] end) })) },
         leftover_processes: { unreadable: ($procs_unreadable == "1"),
                   entries: ($procs | rows | map({ pid: (.[0] | n), mem_kb: (.[1] | n), class: .[2], cwd: .[3] })) },
-        allowance: { days: ($days | n), unmeasured_tools: "every tool other than claude and codex",
+        allowance: { days: ($days | n), partial: ($allowance_partial == "1"), unmeasured_tools: "every tool other than claude and codex",
                   lanes: ($lanes | rows | map({ lane: .[0], tool: .[1], sessions: (.[2] | n), calls: (.[3] | n), fresh: (.[4] | n), cache_write: (.[5] | n), cache_read: (.[6] | n), output: (.[7] | n), largest_context: (.[8] | n) })) } }'
     rm -rf "$work"
     return 0
@@ -2609,8 +2635,12 @@ cmd_report() {  # [--json] [--days N]
     printf '  pid %-7s %10s  %-10s %s\n' "$pid" "$(fp_human "$mem")" "$class" "$cwd"
   done < "$work/procs"
   printf '\nAllowance used, last %s days, from transcripts (tokens; tools other than claude and codex unmeasured)\n' "$days"
-  if [ ! -s "$work/lanes" ]; then
+  [ "$FP_TRANSCRIPTS_PARTIAL" = 0 ] ||
+    printf '  partial: a transcript scan timed out or could not read every transcript, so these figures are a lower bound\n'
+  if [ ! -s "$work/lanes" ] && [ "$FP_TRANSCRIPTS_PARTIAL" = 0 ]; then
     printf '  no transcripts found\n'
+  elif [ ! -s "$work/lanes" ]; then
+    printf '  no transcript could be read in full\n'
   else
     printf '  %-10s %-6s %8s %8s %14s %14s %16s %12s %14s\n' lane tool sessions calls fresh cache-write cache-read output largest-ctx
     while IFS='	' read -r lane tool s c f w r o m; do

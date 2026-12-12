@@ -2013,12 +2013,55 @@ SH
   pass "a Docker listing failure is recorded as unknown, queued, and retried by the daily pass"
 }
 
+test_sweep_keeps_an_area_another_user_can_write() {
+  local s out
+  new_home sweep-perm
+  s=$(scratch_for task-p1)
+  printf 'cache\n' > "$s/cache"
+  chmod 777 "$s"
+  age 3 "$s"
+  out=$(fp sweep --dry-run)
+  assert_not_contains "$out" "would remove orphaned scratch $s" "a dry run must not offer an area another user can write to"
+  out=$(fp sweep)
+  assert_present "$s/cache" "an orphan writable by another user must be kept"
+  assert_contains "$out" "Kept 1 orphaned scratch area(s) not proven to be this home's own" "the pass must report the untrusted area"
+  assert_contains "$out" "finding: 1 orphaned scratch area(s) kept because they are not proven to be this home's own (task-p1)" "the untrusted area must be a finding"
+  chmod 700 "$s"
+  age 3 "$s"
+  out=$(fp sweep)
+  assert_absent "$s" "the same orphan is removed once only this user can write to it"
+  pass "the daily pass applies the task-close ownership proof and keeps an area another user can write to"
+}
+
+test_task_cleanup_off_holds_queued_docker_retries() {
+  local s gen dir out
+  new_home retry-off
+  dir="$TMP_ROOT/retry-off/docker"
+  s=$(scratch_for task-q1)
+  gen=$(lib 'fm_footprint_task_generation '"$s")
+  docker_standin "$dir"
+  printf 'old\tfirstmate.task=%s/task-q1/%s\n' "$(home_key)" "$gen" > "$dir/objects"
+  printf 'task-q1\t1\t%s\n' "$gen" > "$H/state/footprint-docker-retry"
+  printf 'scratch-root %s\ntask-cleanup off\n' "$SHORT/retry-off" > "$H/config/footprint"
+  out=$(fp sweep)
+  assert_grep "old" "$dir/objects" "with task-cleanup off the pass must not remove a queued task's Docker objects"
+  assert_present "$H/state/footprint-docker-retry" "with task-cleanup off the queue entry must stay"
+  assert_contains "$out" "Docker cleanup is pending for 1 closed task(s), held while task-cleanup is off" "the pass must say the retry is held"
+  printf 'scratch-root %s\n' "$SHORT/retry-off" > "$H/config/footprint"
+  fp sweep >/dev/null
+  assert_equals "" "$(cat "$dir/objects")" "with task-cleanup back on the queued retry removes the object"
+  assert_absent "$H/state/footprint-docker-retry" "the finished retry leaves the queue"
+  pass "task-cleanup off holds queued Docker retries until cleanup is back on"
+}
+
 fm_test_run \
   test_scratch_with_version_control_is_kept_whole \
   test_work_added_after_the_first_check_is_caught \
   test_set_aside_folders_are_never_removed_by_name \
   test_key_directory_identity_is_required \
   test_sweep_respects_the_spawn_lock_and_live_records \
+  test_sweep_keeps_an_area_another_user_can_write \
+  test_task_cleanup_off_holds_queued_docker_retries \
   test_docker_identity_is_the_task_generation \
   test_docker_retry_never_touches_a_later_task \
   test_a_close_during_the_daily_retry_keeps_its_queue_entry \

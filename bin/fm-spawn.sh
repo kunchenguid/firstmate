@@ -2539,6 +2539,7 @@ RAW_LAUNCH=0
 # refuses here exactly as it refuses there.
 RELAUNCH_PRIOR_HARNESS=
 RELAUNCH_PRIOR_CLAUDE_SESSION=
+RELAUNCH_PRIOR_SCRATCH=
 # 1 when the recorded endpoint is authoritatively gone and this relaunch must
 # create a fresh one for the task rather than adopt its recorded address.
 RELAUNCH_REBIND=0
@@ -2641,6 +2642,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   esac
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
+  RELAUNCH_PRIOR_SCRATCH=$(fm_meta_get "$RELAUNCH_META" scratch)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
   # A secondmate whose endpoint is gone already has ONE owner for that
@@ -6585,13 +6587,14 @@ mkdir -p "$TASK_TMP/gotmp"
 # config/footprint, the exported names, and which worker tools also get a
 # redirected TMPDIR; a malformed config or an unsafe existing area refuses
 # here, before any launch. A relaunch keeps the task's area and generation; a
-# fresh spawn sets an earlier area for the id aside and gets a new one. An
+# fresh spawn sets an earlier area for the id aside and gets a new one; a
+# relaunch whose recorded area no longer matches scratch-root refuses. An
 # area a failed spawn leaves behind has no task record, so the daily footprint
 # pass (on by default) removes it after its grace period.
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   SPAWN_SCRATCH_MODE=fresh
   [ "$RELAUNCH" != 1 ] || SPAWN_SCRATCH_MODE=relaunch
-  if ! SPAWN_SCRATCH_OUT=$(fm_footprint_task_env "$CONFIG" "$FM_HOME" "$ID" "$HARNESS" "$SPAWN_SCRATCH_MODE"); then
+  if ! SPAWN_SCRATCH_OUT=$(fm_footprint_task_env "$CONFIG" "$FM_HOME" "$ID" "$HARNESS" "$SPAWN_SCRATCH_MODE" "$RELAUNCH_PRIOR_SCRATCH"); then
     echo "error: could not prepare the task scratch area for $ID; refusing to launch" >&2
     exit 1
   fi
