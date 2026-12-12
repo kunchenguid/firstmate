@@ -62,9 +62,7 @@ Live testing against the real app confirmed the ambiguity - marker-less processe
 A captain who wants a shell outside the app to spawn hc workers sets `config/backend`, `FM_BACKEND`, or `--backend` explicitly.
 
 The signal binds the core a spawn would actually reach, the `HC_SESSION` (else `default`) session, and requires it to be running already, because the adapter's container ensure starts a missing core and detection must never start one.
-`bin/fm-backend.sh` resolves that core's socket without calling `hc`: an `FM_HC_SOCKET` pin, else `$XDG_RUNTIME_DIR/herdr-core/<session>.sock` when `XDG_RUNTIME_DIR` is set, else `${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/<session>.sock`, the layout measured on hc 0.1.14.
-The resolver's header in [`bin/fm-backend.sh`](../bin/fm-backend.sh) owns its effect on every hc task's passive reads, including when the socket layout cannot be resolved.
-`app-terminal` additionally requires `HC_TERMINAL_SOCKET` to be that same socket, so a labeled terminal on some other core never steers a spawn.
+`app-terminal` requires `HC_TERMINAL_SOCKET` to match the [resolved core socket](#core-socket-and-passive-reads), so a labeled terminal on some other core never steers a spawn.
 The app shows the session it bound at launch, so a captain whose app runs a session other than `default` sets the same `HC_SESSION` for Firstmate or selects hc explicitly.
 
 An explicit `--backend`, `FM_BACKEND`, or `config/backend` always wins over detection.
@@ -131,6 +129,12 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
 
+### Core socket and passive reads
+
+`bin/fm-backend.sh` resolves the socket without calling `hc`: an `FM_HC_SOCKET` pin, else `$XDG_RUNTIME_DIR/herdr-core/<session>.sock` when `XDG_RUNTIME_DIR` is set, else `${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/<session>.sock`, the layout measured on hc 0.1.14.
+Passive task reads require a live socket for the task's recorded session, since an hc call with a missing socket can start an empty core.
+If that socket cannot be resolved or reached, endpoint and agent state read `unreadable`, busy state reads `unknown`, and the current-path probe returns no path.
+
 ## Second mates
 
 `bin/fm-spawn.sh <id> [<home>] --secondmate --backend hc`, or the same launch under a `config/backend` of `hc`, runs a persistent second mate in one hc terminal started like any task terminal, with the user's login shell in the mate's home.
@@ -148,7 +152,7 @@ The session-start sweep and the watcher's liveness tick classify the mate's term
 A terminal whose agent ended reads `dead`, and a terminal whose program finished reads `missing` even while the core still lists its labels and tab under `hc ls --all`.
 Recovery verifies the task and home labels on any terminal still present and requires a confirmed close before spawning a replacement.
 A failed close preserves the record, an already absent terminal satisfies the close, and an alive mate is left alone.
-The [socket check](../bin/backends/hc.sh) makes an unreachable core read `unreadable`, so it cannot authorize recovery.
+An `unreadable` core cannot authorize recovery.
 For a deliberate backend change, see [moving a local second mate](agent-control.md#moving-a-local-second-mate).
 The [control plane capability matrix](agent-control.md#capability-matrix) governs lifecycle verbs.
 

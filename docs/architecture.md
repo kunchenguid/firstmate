@@ -561,7 +561,7 @@ The refresh also prunes local branches whose remote is gone and that no worktree
 
 `/updatefirstmate` fast-forwards the running firstmate repo and registered secondmate homes from `origin`, or from the one branch an optional [`config/self-update-source`](configuration.md#self-update-source-configself-update-source) names, without touching project clones.
 It requests a persist-gated restart for every live second mate whose home the pass left on the target commit, including a home that needed no advance, because a restart re-resolves launch-time harness wiring.
-Live agents whose runtime cannot prove a restart receive a fallback re-read nudge.
+The [restart command](../bin/fm-secondmate-restart.sh) owns the fallback re-read nudge for a live mate whose runtime cannot prove a restart or whose persist acknowledgment did not arrive.
 For a remote route, the configured code root updates from its own origin on that host before the persistent home fast-forwards to the code-root commit.
 The primary update is fast-forward only, while a clean secondmate divergence may reconcile with `reset --keep` only when a three-way temporary-index proof shows its complete local tree result is already present at the target, including after a squash merge.
 Dirty, uniquely diverged, offline, and off-default targets are reported and left untouched, and genuine secondmate divergence remains visible through a durable reconciliation record until a later successful convergence clears it.

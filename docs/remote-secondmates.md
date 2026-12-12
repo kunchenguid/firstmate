@@ -684,7 +684,8 @@ The [`secondmate-provisioning` skill](../.agents/skills/secondmate-provisioning/
 
 ### Relaunch a live remote second mate
 
-A live remote second mate is restarted with `relaunch`, which runs the ordinary [control plane](agent-control.md) on that host.
+On a backend that supports [control-plane relaunch](agent-control.md#capability-matrix), use [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) to restart a live remote second mate or change its harness, model, or effort.
+The wrapper runs the ordinary control plane on the remote host, reads the confirmed identity from the host's endpoint record, and republishes the primary's route metadata to match.
 The endpoint record there was written by a host-local launch and carries no remote placement.
 So the transaction, its checkpoint, and its postconditions are the local ones.
 
@@ -694,8 +695,6 @@ Letting the far side re-resolve it would silently move the mate onto another run
 SSH exit 255 leaves completion unknown and the route preserved, exactly as every other verb here.
 For hc, the remote relaunch reports the [host control plane's refusal](agent-control.md#capability-matrix).
 Dead and finished remote hc mates use [liveness recovery](#liveness-recovery).
-Where the backend supports relaunch, use [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) to change a live remote second mate's harness, model, or effort.
-The wrapper reads the confirmed identity from the host's endpoint record and republishes the primary's route metadata to match.
 
 ### Firstmate code convergence
 
