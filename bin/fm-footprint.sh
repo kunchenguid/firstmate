@@ -238,7 +238,9 @@
 #   state/.footprint-daily.lock, result state/.footprint-daily.result) and
 #   returns at once; a later check prints that run's finding only when it
 #   differs from the last one reported (record: state/.footprint-check).
-#   disarm removes the shim, its trust binding, the record, and the result.
+#   disarm removes the shim, its trust binding, the record, and the result. A
+#   state/footprint.check.sh that is not the shim arm writes belongs to another
+#   check: it and its trust binding are left in place.
 set -u
 export LC_ALL=C
 
@@ -2353,8 +2355,24 @@ cmd_arm() {
   printf 'armed: state/%s.check.sh\n' "$CHECK_ID"
 }
 
+fp_check_shim_is_foreign() {
+  local last
+  [ -e "$CHECK_SHIM" ] || [ -L "$CHECK_SHIM" ] || return 1
+  [ -f "$CHECK_SHIM" ] && [ ! -L "$CHECK_SHIM" ] || return 0
+  last=$(tail -n 1 -- "$CHECK_SHIM" 2>/dev/null) || return 0
+  case "$last" in
+    'exec '*'fm-footprint.sh check') return 1 ;;
+  esac
+  return 0
+}
+
 cmd_disarm() {
-  rm -f -- "$CHECK_SHIM" "$CHECK_TRUST" "$CHECK_RECORD" "$DAILY_RESULT"
+  rm -f -- "$CHECK_RECORD" "$DAILY_RESULT"
+  if fp_check_shim_is_foreign; then
+    printf 'state/%s.check.sh is not the footprint daily check; left in place\n' "$CHECK_ID"
+    return 0
+  fi
+  rm -f -- "$CHECK_SHIM" "$CHECK_TRUST"
   printf 'disarmed: state/%s.check.sh\n' "$CHECK_ID"
 }
 

@@ -1233,7 +1233,7 @@ When Docker does not answer, a listing fails, or some objects remain, the task a
 The queue has its own short lock, and the daily pass removes only the entries it finished from the queue as it is then, so a task closing during the pass keeps its entry.
 Shared caches are never touched at task cleanup.
 
-Startup (`bin/fm-bootstrap.sh`) runs `bin/fm-footprint.sh arm`, which registers the daily pass through the watcher's existing check mechanism only with `enabled on` and `daily-pass` on (its default); without `enabled on`, or with `daily-pass off`, arm disarms it instead and the check starts nothing.
+Startup (`bin/fm-bootstrap.sh`) runs `bin/fm-footprint.sh arm`, which registers the daily pass through the watcher's existing check mechanism only with `enabled on` and `daily-pass` on (its default); without `enabled on`, or with `daily-pass off`, arm disarms it instead and the check starts nothing. Disarming removes `state/footprint.check.sh` and its trust binding only when that file is the shim arm wrote; a check of another owner registered under the id `footprint` is left in place.
 The pass runs whenever this home's watcher runs; its registration alone never makes a home need a watcher.
 The check starts the pass as a detached run and returns at once, because one check may run for at most `FM_CHECK_TIMEOUT`, and a later check reports the finished run.
 While `task-cleanup` is off the pass removes no scratch area at all and only counts the ones it leaves, so a kept area stays kept, and it holds queued Docker cleanups as pending.

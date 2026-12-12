@@ -645,6 +645,33 @@ test_check_runs_daily_and_reports_changes_once() {
   pass "the check runs at most daily, reports a finding once, arms and disarms, and daily-pass off or no opt-in turns it off"
 }
 
+test_disarm_leaves_a_foreign_check_in_place() {
+  local out unset_cfg shim trust
+  CASE=foreign-check
+  new_home "$CASE"
+  shim="$H/state/footprint.check.sh"
+  trust="$H/state/footprint.check-trust"
+  for unset_cfg in missing-file settings-only off-explicit daily-pass-off; do
+    printf '#!/usr/bin/env bash\necho "pr poll for task footprint"\n' > "$shim"
+    printf 'foreign-binding\n' > "$trust"
+    case "$unset_cfg" in
+      missing-file) rm -f "$H/config/footprint" ;;
+      settings-only) printf 'scratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint" ;;
+      off-explicit) printf 'enabled off\n' > "$H/config/footprint" ;;
+      daily-pass-off) printf 'enabled on\ndaily-pass off\n' > "$H/config/footprint" ;;
+    esac
+    out=$(fp arm)
+    assert_contains "$out" "not armed" "arm ($unset_cfg) must not arm"
+    assert_equals 'pr poll for task footprint' "$(bash "$shim")" "arm ($unset_cfg) must leave another owner's check runnable"
+    assert_equals 'foreign-binding' "$(cat "$trust")" "arm ($unset_cfg) must leave another owner's trust binding"
+    out=$(fp disarm)
+    assert_contains "$out" "is not the footprint daily check; left in place" "disarm ($unset_cfg) must say it left the foreign check"
+    assert_equals 'pr poll for task footprint' "$(bash "$shim")" "disarm ($unset_cfg) must leave another owner's check runnable"
+    assert_equals 'foreign-binding' "$(cat "$trust")" "disarm ($unset_cfg) must leave another owner's trust binding"
+  done
+  pass "arm without the opt-in and disarm leave a check they did not write, and its trust binding, in place"
+}
+
 test_enabled_reports_the_opt_in() {
   local out rc
   CASE=enabled
@@ -828,6 +855,7 @@ fm_test_run \
   test_old_tasks_preview_offers_only_rebuildable_outside_repositories \
   test_sweep_removes_only_old_orphaned_scratch \
   test_check_runs_daily_and_reports_changes_once \
+  test_disarm_leaves_a_foreign_check_in_place \
   test_enabled_reports_the_opt_in \
   test_report_json_kinds_docker_absent_and_allowance \
   test_report_empty_malformed_and_unreadable_inputs \
