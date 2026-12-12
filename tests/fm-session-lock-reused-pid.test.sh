@@ -394,8 +394,9 @@ test_fm_lock_killed_after_line_1_leaves_line_1_its_start_record() {
     || fail "killed: fm-lock never wrote line 1 (line 1 $(cat "$home/state/.lock")): $(cat "$home/lock.out")"
   kill -9 "$lock_pid" 2>/dev/null || fail "killed: fm-lock had already exited, so it was not stopped after line 1: $(cat "$home/lock.out")"
   out=$(cat "$home/state/.lock-start" 2>/dev/null)
-  : > "$home/state/stop"
+  # Read before stop: the session process exits once it sees that file.
   start=$(start_time_of "$home" "$model_pid") || fail "killed: cannot read the session's start time"
+  : > "$home/state/stop"
   case $'\n'"$out"$'\n' in
     *$'\n'"$model_pid $start"$'\n'*) ;;
     *) fail "killed: line 1 names $model_pid but .lock-start is '$out'" ;;
