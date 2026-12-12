@@ -584,7 +584,7 @@ printf '%s' "$2" > "$FM_TEST_CAPTURE"
 STUB
   chmod +x "$sendroot/bin/fm-send.sh"
   home="$TMP_ROOT/label-rule/home"
-  id=label-rule-off
+  id='label-rule-off'
   mkdir -p "$home/state" "$home/config"
   printf 'enabled on\ndocker-labels off\n' > "$home/config/footprint"
   printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nscratch=%s\nscratch_exports=FM_TASK_SCRATCH TMPDIR TMP TEMP\n' "$id" "$TMP_ROOT/label-rule/scratch/$id" > "$home/state/$id.meta"
