@@ -43,10 +43,13 @@
 # the sidecar, as for a line 1 in the ancestry, and a later acquisition
 # re-anchors.
 #
-# Each verified acquisition also records the owner's process start time in
+# Each acquisition also records the owner's process start time in
 # state/.lock-start, so a pid the OS has handed to another process (after a
-# reboot, say) reads as gone; bin/fm-session-lock-lib.sh
-# (fm_session_lock_pid_reused) owns that record's format and verdict.
+# reboot, say) reads as gone, both to the reclaim verdict and to the ownership
+# test; bin/fm-session-lock-lib.sh (fm_session_lock_pid_reused) owns that
+# record's format, the order it is written in relative to line 1, and its
+# verdict. A same-session confirmation records only a line 1 in this session's
+# harness ancestry, never a live pid it owns through the trusted id alone.
 #
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
 #        fm-lock.sh status    print holder and liveness; always exits 0.
@@ -128,9 +131,12 @@ LOCK_SESSION_PHASE=0
 LOCK_SESSION_KIND=0
 LOCK_SESSION_PREV="$STATE/.lock-session.prev"
 LOCK_LINE_PRE=
-# The previous owner's .lock-start, moved aside while line 1 is rewritten.
+# The previous .lock-start, kept while the staged record (stage_lock_start)
+# stands beside a line 1 that is not yet written.
 LOCK_START_PREV="$STATE/.lock-start.prev"
-LOCK_START_SAVED=0
+# 0: nothing staged. 1: staged over the copy in $LOCK_START_PREV. 2: staged
+# where there was no record.
+LOCK_START_STAGED=0
 release_autoarm_lock() {
   if [ "$AUTOARM_LOCK_HELD" -eq 1 ]; then
     fm_lock_release "$AUTOARM_LOCK"
@@ -171,17 +177,24 @@ lock_line_unchanged() {
     [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]
   fi
 }
-# Put the moved-aside .lock-start back while line 1 still names its pid, so a
-# failed write does not leave a reused pid with no record to show it reused;
-# drop it once line 1 has changed.
+# Put the previous .lock-start back when a failed write left line 1 as it was,
+# so no line for this pid outlives the attempt; once line 1 has changed the
+# staged record is the one that names it, and the copy is dropped. A kill that
+# skips this leaves the staged record, which is still true of either line 1.
 restore_uncommitted_lock_start() {
-  [ "$LOCK_START_SAVED" -eq 1 ] || return 0
-  if lock_line_unchanged; then
-    mv -f "$LOCK_START_PREV" "$LOCK_START" 2>/dev/null || true
-  else
-    rm -f "$LOCK_START_PREV" 2>/dev/null || true
-  fi
-  LOCK_START_SAVED=0
+  case "$LOCK_START_STAGED" in
+    1|2)
+      if lock_line_unchanged; then
+        if [ "$LOCK_START_STAGED" -eq 1 ]; then
+          mv -f "$LOCK_START_PREV" "$LOCK_START" 2>/dev/null || true
+        else
+          rm -f "$LOCK_START" 2>/dev/null || true
+        fi
+      fi
+      rm -f "$LOCK_START_PREV" 2>/dev/null || true
+      ;;
+  esac
+  LOCK_START_STAGED=0
 }
 commit_lock_session() {
   LOCK_SESSION_PHASE=0
@@ -242,6 +255,13 @@ publish_lock_session_or_die() {
   exit 1
 }
 
+# True when lock line $1 is this session's anchor pid and state/.lock-start does
+# not show that pid reused: a stale record of a previous owner with the same
+# number is not this session's lock.
+lock_names_me() {  # <line-1>
+  [ "$1" = "$me" ] && ! fm_session_lock_pid_reused "$STATE" "$1"
+}
+
 # This session already holds the lock, recorded as pid $1. Line 1 stays exactly
 # as recorded while that pid is alive and in this session's ancestry; only the
 # sidecar is refreshed, under the claim lock, so a /clear re-key inside the same
@@ -255,24 +275,31 @@ publish_lock_session_or_die() {
 # prior-session-sweep-is-finishing refusal is a takeover rule and does not
 # apply here.
 confirm_own_lock() {  # <recorded-pid>
-  local recorded pids waited=0
+  local recorded pids waited=0 in_ancestry
   if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
     fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable || exit 1
     CLAIM_LOCK_HELD=1
     waited=1
   fi
   recorded=$(cat "$LOCK" 2>/dev/null || true)
-  if [ "$recorded" = "$me" ] || fm_session_lock_owned_by_self "$STATE"; then
-    if [ "$recorded" != "$me" ] && pids=$(fm_harness_ancestry_pids) \
-      && ! fm_harness_pid_listed "$recorded" "$pids" \
-      && fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
-      LEASE_LOCK_HELD=1
-      REANCHOR=$recorded
-      return 0
+  if lock_names_me "$recorded" || fm_session_lock_owned_by_self "$STATE"; then
+    in_ancestry=0
+    if [ "$recorded" = "$me" ]; then
+      in_ancestry=1
+    elif pids=$(fm_harness_ancestry_pids); then
+      if fm_harness_pid_listed "$recorded" "$pids"; then
+        in_ancestry=1
+      elif fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
+        LEASE_LOCK_HELD=1
+        REANCHOR=$recorded
+        return 0
+      fi
     fi
     publish_lock_session_or_die
     commit_lock_session
-    record_lock_start "$recorded"
+    # Only a pid in this session's ancestry is known to be this session's
+    # process; a live pid owned through the trusted id alone may be another.
+    [ "$in_ancestry" -eq 1 ] && record_lock_start "$recorded"
     release_claim_lock
     echo "lock acquired: harness pid $recorded"
     exit 0
@@ -300,6 +327,42 @@ record_lock_start() {  # <pid>
   return 0
 }
 
+# Before line 1 is written: publish a record holding this session's own line
+# beside the line of pid $1, the outgoing line 1, when that is another pid, so
+# line 1 has its record before and after the write. Called only while the claim
+# lock is held. A record that cannot be staged is removed, never left to call
+# this session's pid reused; this pid is then judged alone, as before.
+stage_lock_start() {  # <outgoing-pid>
+  local outgoing=$1 rec start keep='' tmp
+  if [ -e "$LOCK_START" ] || [ -L "$LOCK_START" ]; then
+    rm -f "$LOCK_START_PREV" 2>/dev/null || true
+    if cp -P "$LOCK_START" "$LOCK_START_PREV" 2>/dev/null; then
+      LOCK_START_STAGED=1
+    else
+      LOCK_START_STAGED=0
+    fi
+    if [ -n "$outgoing" ] && [ "$outgoing" != "$me" ] && [ -f "$LOCK_START" ] && [ ! -L "$LOCK_START" ]; then
+      while IFS= read -r rec || [ -n "$rec" ]; do
+        [ "${rec%% *}" = "$outgoing" ] && keep="$keep$rec"$'\n'
+      done < "$LOCK_START" 2>/dev/null
+    fi
+  else
+    LOCK_START_STAGED=2
+  fi
+  if start=$(fm_pid_start_time "$me"); then
+    keep="$keep$me $start"$'\n'
+  fi
+  if [ -z "$keep" ]; then
+    rm -f "$LOCK_START" 2>/dev/null || true
+    return 0
+  fi
+  if ! tmp=$(mktemp "$STATE/.lock-start.XXXXXX" 2>/dev/null) \
+    || ! { printf '%s' "$keep" > "$tmp" && mv -f "$tmp" "$LOCK_START"; } 2>/dev/null; then
+    rm -f "${tmp:-}" "$LOCK_START" 2>/dev/null || true
+  fi
+  return 0
+}
+
 refuse_live_owner() {  # <recorded-pid>
   local recorded
   if recorded=$(fm_session_lock_recorded_session_id "$STATE"); then
@@ -312,7 +375,7 @@ refuse_live_owner() {  # <recorded-pid>
 
 if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
   old=$(cat "$LOCK" 2>/dev/null || true)
-  if [ "$old" = "$me" ] || fm_session_lock_owned_by_self "$STATE"; then
+  if lock_names_me "$old" || fm_session_lock_owned_by_self "$STATE"; then
     confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
   fi
@@ -373,16 +436,9 @@ if [ -f "$LOCK" ]; then
   fi
 fi
 LOCK_SESSION_PHASE=2
-# The previous owner's start time must not stand beside this pid: were the two
-# pids equal, it would read this live owner as a reused pid. It is moved aside
-# rather than removed, and on_lock_exit puts it back if line 1 is left unchanged.
-if [ -e "$LOCK_START" ] || [ -L "$LOCK_START" ]; then
-  if mv -f "$LOCK_START" "$LOCK_START_PREV" 2>/dev/null; then
-    LOCK_START_SAVED=1
-  else
-    rm -f "$LOCK_START" 2>/dev/null || true
-  fi
-fi
+# This session's start time is recorded before line 1 names it, beside the
+# outgoing owner's, so no interruption leaves line 1 without its record.
+stage_lock_start "$( { [ -f "$LOCK" ] && [ ! -L "$LOCK" ] && cat "$LOCK"; } 2>/dev/null || true)"
 if ! { printf '%s\n' "$me" > "$LOCK"; } 2>/dev/null; then
   if lock_line_unchanged; then
     if [ "$LOCK_SESSION_KIND" -ne 0 ]; then
@@ -394,10 +450,10 @@ if ! { printf '%s\n' "$me" > "$LOCK"; } 2>/dev/null; then
   echo "error: cannot write session lock; operate read-only until resolved" >&2
   exit 1
 fi
-# Line 1 now names this session, possibly the same pid it named before, so the
-# previous owner's start time is dropped rather than restored.
+# Line 1 now names this session, so the previous record is not restored; the
+# outgoing owner's line is dropped by record_lock_start below.
 rm -f "$LOCK_START_PREV" 2>/dev/null || true
-LOCK_START_SAVED=0
+LOCK_START_STAGED=0
 written=$(cat "$LOCK" 2>/dev/null) || {
   echo "error: cannot verify session lock ownership; operate read-only until resolved" >&2
   exit 1

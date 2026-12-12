@@ -238,11 +238,11 @@ CLAUDE_CODE_SESSION_ID=S-new CLAUDE_PID=$$ "$0" 2>&1; rc=$?; exit $rc' "$ROOT/bi
   pass "fm-lock: takes the lock over a reused pid and records its own start time"
 }
 
-# Acquisition removes the previous owner's start time before it writes line 1.
-# When that write fails and leaves .lock as it was, the removed record is put
-# back: without it the reused pid in line 1 would block every later acquisition,
-# even after the write is possible again. A read-only .lock in a writable state
-# dir is that failure.
+# Acquisition stages its own start time in .lock-start before it writes line 1.
+# When that write fails and leaves .lock as it was, the previous record is put
+# back exactly: the reused pid in line 1 stays reclaimable once the write is
+# possible again, and no line for the failed session is left behind. A
+# read-only .lock in a writable state dir is that failure.
 test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock() {
   local home pid out rc record earlier
   if ! host_has_proc_start_time; then
@@ -308,6 +308,101 @@ test_fm_lock_status_reports_a_reused_pid_as_stale() {
   pass "fm-lock status: reports a reused pid as stale and the recorded owner as held"
 }
 
+# After a reboot the new session's own harness can be handed the previous
+# owner's pid. Line 1 then lists a pid in this session's ancestry, but the
+# record shows it is not the process that took the lock, so the session does
+# not read the lock as already its own (the Stop auto-arm and turn-end guards
+# ask exactly this), and fm-lock.sh takes it over, recording its own start time.
+test_a_stale_record_of_this_sessions_own_pid_is_not_its_lock() {
+  local home out rc session_pid
+  if ! host_has_proc_start_time; then
+    pass "session-lock: a stale record of this session's own pid is not its lock (skipped where /proc gives no start time)"
+    return 0
+  fi
+  home=$(new_home own-pid-reused)
+  printf '%s\n' S-old > "$home/state/.lock-session"
+  out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" STATE="$home/state" \
+    FM_STATE_OVERRIDE="$home/state" FM_ROOT_OVERRIDE="$home" \
+    "$CLAUDE_BIN" -c '
+      . "$0/bin/fm-wake-lib.sh"
+      printf "%s\n" "$$" > "$FM_HOME/session-pid"
+      fm_pid_start_time "$$" > "$FM_HOME/session-start"
+      case "$(cat "$FM_HOME/session-start")" in proc-starttime=1) earlier=2 ;; *) earlier=1 ;; esac
+      printf "%s\n" "$$" > "$STATE/.lock"
+      printf "%s proc-starttime=%s\n" "$$" "$earlier" > "$STATE/.lock-start"
+      if bash -c ". \"\$0/bin/fm-wake-lib.sh\"; . \"\$0/bin/fm-session-lock-lib.sh\"; fm_session_lock_owned_by_self \"\$STATE\"" "$0"; then
+        echo owned
+      else
+        echo not-owned
+      fi
+      "$0/bin/fm-lock.sh" > "$FM_HOME/lock.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/lock.rc"
+      exit 0' "$ROOT")
+  rc=$(cat "$home/lock.rc")
+  session_pid=$(cat "$home/session-pid")
+  [ "$out" = not-owned ] || fail "own-pid-reused: the session read a stale owner's record of its own pid as its lock ($out)"
+  [ "$rc" -eq 0 ] || fail "own-pid-reused: fm-lock refused ($rc): $(cat "$home/lock.out")"
+  [ "$(cat "$home/state/.lock")" = "$session_pid" ] || fail "own-pid-reused: line 1 is $(cat "$home/state/.lock")"
+  [ "$(cat "$home/state/.lock-start")" = "$session_pid $(cat "$home/session-start")" ] \
+    || fail "own-pid-reused: .lock-start is '$(cat "$home/state/.lock-start")'"
+  pass "session-lock: a stale record of this session's own pid is not its lock, and fm-lock takes it over"
+}
+
+# An acquisition killed after it wrote line 1 must not leave line 1 without
+# its start record, or that one lock is judged by its pid alone and a reboot
+# that reuses the pid pins it again. A same-session re-anchor waits for the
+# Claude auto-arm lock after line 1 is written, so holding that lock stops the
+# acquisition there to be killed, as a crash or an OOM kill would.
+test_fm_lock_killed_after_line_1_leaves_line_1_its_start_record() {
+  local home holder front out model_pid lock_pid i=0 start
+  if ! host_has_proc_start_time; then
+    pass "fm-lock: a killed acquisition leaves line 1 its start record (skipped where /proc gives no start time)"
+    return 0
+  fi
+  home=$(new_home killed)
+  start_standin; front=$STANDIN
+  printf '%s\n' "$front" > "$home/state/.lock"
+  printf 'S1\n' > "$home/state/.lock-session"
+  printf '%s %s\n' "$front" "$(start_time_of "$home" "$front")" > "$home/state/.lock-start"
+  printf 'epoch=7 owner_pid=1 outcome=rewake updated_at=1 session_pid=%s recovery_generation=g1\nidentity-1\n' \
+    "$front" > "$home/state/.claude-autoarm-epoch"
+  FM_HOME="$home" STATE="$home/state" bash -c '
+    . "$0/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$STATE/.claude-autoarm.lock" || exit 1
+    : > "$STATE/autoarm-held"
+    while [ ! -e "$STATE/stop" ] && [ "$SECONDS" -lt 120 ]; do sleep 0.05; done
+    fm_lock_release "$STATE/.claude-autoarm.lock"' "$ROOT" </dev/null >/dev/null 2>&1 &
+  holder=$!
+  STANDINS+=("$holder")
+  while [ ! -e "$home/state/autoarm-held" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+  [ -e "$home/state/autoarm-held" ] || fail "killed: the auto-arm lock holder never took the lock"
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$CLAUDE_BIN" -c '
+      printf "%s\n" "$$" > "$FM_HOME/model-pid"
+      CLAUDE_CODE_SESSION_ID=S1 CLAUDE_PID=$$ "$0" > "$FM_HOME/lock.out" 2>&1 &
+      printf "%s\n" "$!" > "$FM_HOME/lock-pid"
+      while [ ! -e "$FM_HOME/state/stop" ] && [ "$SECONDS" -lt 120 ]; do sleep 0.05; done
+      exit 0' "$ROOT/bin/fm-lock.sh" </dev/null >/dev/null 2>&1 &
+  STANDINS+=("$!")
+  i=0
+  while { [ ! -s "$home/lock-pid" ] || [ ! -s "$home/model-pid" ]; } && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+  model_pid=$(cat "$home/model-pid")
+  lock_pid=$(cat "$home/lock-pid")
+  i=0
+  while [ "$(cat "$home/state/.lock" 2>/dev/null)" != "$model_pid" ] && [ "$i" -lt 80 ]; do sleep 0.05; i=$((i + 1)); done
+  [ "$(cat "$home/state/.lock")" = "$model_pid" ] \
+    || fail "killed: fm-lock never wrote line 1 (line 1 $(cat "$home/state/.lock")): $(cat "$home/lock.out")"
+  kill -9 "$lock_pid" 2>/dev/null || fail "killed: fm-lock had already exited, so it was not stopped after line 1: $(cat "$home/lock.out")"
+  out=$(cat "$home/state/.lock-start" 2>/dev/null)
+  : > "$home/state/stop"
+  start=$(start_time_of "$home" "$model_pid") || fail "killed: cannot read the session's start time"
+  case $'\n'"$out"$'\n' in
+    *$'\n'"$model_pid $start"$'\n'*) ;;
+    *) fail "killed: line 1 names $model_pid but .lock-start is '$out'" ;;
+  esac
+  pass "fm-lock: an acquisition killed after line 1 leaves line 1 its start record"
+}
+
 fm_test_run \
   test_a_lock_without_a_start_time_is_judged_by_its_pid_as_before \
   test_the_owner_with_its_own_start_time_holds_the_lock \
@@ -317,4 +412,6 @@ fm_test_run \
   test_a_start_time_in_the_other_format_is_not_compared \
   test_fm_lock_takes_the_lock_over_a_reused_pid_and_records_its_start \
   test_fm_lock_keeps_the_start_time_when_it_cannot_write_the_lock \
-  test_fm_lock_status_reports_a_reused_pid_as_stale
+  test_fm_lock_status_reports_a_reused_pid_as_stale \
+  test_a_stale_record_of_this_sessions_own_pid_is_not_its_lock \
+  test_fm_lock_killed_after_line_1_leaves_line_1_its_start_record

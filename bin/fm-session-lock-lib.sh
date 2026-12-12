@@ -867,10 +867,14 @@ fm_session_pid_identity() {  # <value>
 # (another live firstmate session holds the lock), or, exiting between the
 # liveness and identity reads, as a live owner whose identity is unreadable.
 # bin/fm-lock.sh therefore records the owner's start time (fm_pid_start_time in
-# bin/fm-wake-lib.sh) beside the lock, in state/.lock-start, as
-# "<pid> <start-time>". A live pid whose start time differs is another process:
-# the recorded owner is gone. No sidecar, a sidecar for another pid, or a start
-# time that cannot be read leaves the verdict to the pid alone, exactly as before.
+# bin/fm-wake-lib.sh) beside the lock, in state/.lock-start, one
+# "<pid> <start-time>" line per owner. The new owner's line is published before
+# line 1 names it, beside the outgoing owner's line, and the outgoing line is
+# dropped only once line 1 has moved on, so line 1 never names a pid without its
+# record, whichever step an interrupted acquisition stopped at. A live pid that
+# has recorded lines, none of them its own start time, is another process: the
+# recorded owner is gone. No sidecar, no line for this pid, or a start time that
+# cannot be read leaves the verdict to the pid alone, exactly as before.
 # Only the proc-starttime=<ticks> form of fm_pid_start_time is compared: it
 # counts from boot, so it is stable for a process's whole life. Its ps lstart
 # fallback (no readable /proc: macOS, hidepid, another user) is a wall-clock date
@@ -878,20 +882,25 @@ fm_session_pid_identity() {  # <value>
 # would make a live owner's lock reclaimable. When either side is not the
 # proc-starttime form, the verdict is left to the pid alone, as with no record.
 
-# True when state dir $1's lock recorded pid $2 with a start time that the live
-# process now holding pid $2 does not have.
+# True when state dir $1's lock recorded pid $2 only with start times that the
+# live process now holding pid $2 does not have.
 fm_session_lock_pid_reused() {  # <state> <pid>
-  local state=$1 pid=$2 rec rec_pid rec_start now
+  local state=$1 pid=$2 rec rec_pid rec_start now='' recorded=0
   command -v fm_pid_start_time >/dev/null 2>&1 || return 1
-  [ -f "$state/.lock-start" ] && [ ! -L "$state/.lock-start" ] || return 1
-  IFS= read -r rec < "$state/.lock-start" 2>/dev/null || [ -n "${rec:-}" ] || return 1
-  rec_pid=${rec%% *}
-  rec_start=${rec#* }
-  [ -n "$rec_pid" ] && [ "$rec_pid" = "$pid" ] && [ "$rec_start" != "$rec" ] && [ -n "$rec_start" ] || return 1
-  case "$rec_start" in proc-starttime=?*) ;; *) return 1 ;; esac
-  now=$(fm_pid_start_time "$pid") || return 1
-  case "$now" in proc-starttime=?*) ;; *) return 1 ;; esac
-  [ "$now" != "$rec_start" ]
+  [ -n "$pid" ] && [ -f "$state/.lock-start" ] && [ ! -L "$state/.lock-start" ] || return 1
+  while IFS= read -r rec || [ -n "$rec" ]; do
+    rec_pid=${rec%% *}
+    rec_start=${rec#* }
+    if [ "$rec_pid" != "$pid" ] || [ "$rec_start" = "$rec" ]; then continue; fi
+    case "$rec_start" in proc-starttime=?*) ;; *) return 1 ;; esac
+    if [ "$recorded" -eq 0 ]; then
+      now=$(fm_pid_start_time "$pid") || return 1
+      case "$now" in proc-starttime=?*) ;; *) return 1 ;; esac
+      recorded=1
+    fi
+    [ "$now" = "$rec_start" ] && return 1
+  done < "$state/.lock-start" 2>/dev/null
+  [ "$recorded" -eq 1 ]
 }
 
 # True when session-lock pid $1 must not be reclaimed: a readable harness owner
@@ -1083,11 +1092,15 @@ fm_session_lock_agy_delegate() {  # <state> <lock-pid>
 # bin/fm-lock.sh's ordinary stale-owner path, which refreshes line 1, rather than
 # silently owned with a dead anchor. A missing lock, a malformed lock, a lock
 # held by a harness outside this ancestry under another (or no) session id, or
-# an ancestry that cannot be resolved all fail closed.
+# an ancestry that cannot be resolved all fail closed. So does a recorded pid
+# that state/.lock-start shows was reused (fm_session_lock_pid_reused): it names
+# a process that only has the owner's number, which may be this session's own
+# harness after a reboot, and it is reclaimed through the stale-owner path.
 fm_session_lock_owned_by_self() {
   local state=$1 lock_pid pids
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
+  fm_session_lock_pid_reused "$state" "$lock_pid" && return 1
   fm_session_lock_agy_delegate "$state" "$lock_pid" && return 0
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0
