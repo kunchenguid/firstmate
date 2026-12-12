@@ -221,6 +221,9 @@ esac
 # shellcheck source=bin/fm-backend.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-meta-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-meta-lib.sh"  # single-pass meta reader for the per-task rows below
 # The classifier also loads fm_run_timed; reuse that bounded-execution owner.
 # shellcheck source=bin/fm-classify-lib.sh
 # shellcheck disable=SC1091
@@ -318,6 +321,9 @@ path_present_json() {  # <contract-path> [<observed-path>]
     '{path:$path,present:$present}'
 }
 
+# Legacy per-field reader, retained for the two-call generation check in
+# snapshot_task_generation_is_current. Hot per-task paths load the record
+# once with fm_meta_load (fm-meta-lib.sh) instead of rescanning per field.
 meta_value() {  # <meta-file> <key>
   fm_meta_get "$1" "$2"
 }
@@ -643,7 +649,9 @@ prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
   local status_log status_capture report_path report_capture open_file
   local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
-  remote_host=$(meta_value "$meta" remote_host)
+  fm_meta_load "$meta"
+  fm_meta_field remote_host
+  remote_host=$FM_META_VALUE
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
   endpoint_file="$SNAPSHOT_TASK_DIR/$id.endpoint"
   open_file="$SNAPSHOT_TASK_DIR/$id.open-decisions"
@@ -651,7 +659,8 @@ prefetch_task_observations() {  # <meta> <id>
   status_capture="$SNAPSHOT_TASK_DIR/$id.status"
   report_path="$DATA/$id/report.md"
   report_capture="$SNAPSHOT_TASK_DIR/$id.report"
-  kind=$(meta_value "$meta" kind)
+  fm_meta_field kind
+  kind=$FM_META_VALUE
   [ -n "$kind" ] || kind=ship
 
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
@@ -667,8 +676,10 @@ prefetch_task_observations() {  # <meta> <id>
   elif [ "$generation_current" = 1 ]; then
     crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
     current_pid=$!
-    backend=$(fm_backend_of_meta "$meta")
-    target=$(fm_backend_target_of_meta "$meta")
+    fm_meta_loaded_backend
+    backend=$FM_META_VALUE
+    fm_meta_loaded_target
+    target=$FM_META_VALUE
     if [ -n "$target" ]; then
       if fm_backend_target_exists "$backend" "$target" "fm-$id" >/dev/null 2>&1; then
         endpoint_exists=true
@@ -768,35 +779,39 @@ prefetch_task_current_states() {
 task_json_row() {  # <captured-meta> <id>
   local meta=$1 id=$2 original_meta kind harness mode yolo project worktree home projects spawn_gen branch backend target status_log report_path
   local remote_host remote_root current_file endpoint_file observation_line
-  local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
+  local pr pr_head pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
   local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
   local open_decisions_tsv open_decisions_json
 
   original_meta="$STATE/$id.meta"
-  kind=$(meta_value "$meta" kind)
+  # One pass over the captured record replaces the former per-field
+  # $(meta_value ...) subshells (16 file scans per task -> 1).
+  fm_meta_load "$meta"
+  fm_meta_field kind; kind=$FM_META_VALUE
   [ -n "$kind" ] || kind=ship
-  harness=$(meta_value "$meta" harness)
-  mode=$(meta_value "$meta" mode)
-  yolo=$(meta_value "$meta" yolo)
-  project=$(meta_value "$meta" project)
-  worktree=$(meta_value "$meta" worktree)
-  home=$(meta_value "$meta" home)
-  projects=$(meta_value "$meta" projects)
-  spawn_gen=$(meta_value "$meta" spawn_gen)
-  branch=$(meta_value "$meta" branch)
-  remote_host=$(meta_value "$meta" remote_host)
-  remote_root=$(meta_value "$meta" remote_root)
+  fm_meta_field harness; harness=$FM_META_VALUE
+  fm_meta_field mode; mode=$FM_META_VALUE
+  fm_meta_field yolo; yolo=$FM_META_VALUE
+  fm_meta_field project; project=$FM_META_VALUE
+  fm_meta_field worktree; worktree=$FM_META_VALUE
+  fm_meta_field home; home=$FM_META_VALUE
+  fm_meta_field projects; projects=$FM_META_VALUE
+  fm_meta_field spawn_gen; spawn_gen=$FM_META_VALUE
+  fm_meta_field branch; branch=$FM_META_VALUE
+  fm_meta_field remote_host; remote_host=$FM_META_VALUE
+  fm_meta_field remote_root; remote_root=$FM_META_VALUE
   if [ -n "$remote_host" ]; then
-    backend=$(meta_value "$meta" remote_backend)
+    fm_meta_field remote_backend; backend=$FM_META_VALUE
     [ -n "$backend" ] || backend=unknown
-    target=$(meta_value "$meta" remote_target)
+    fm_meta_field remote_target; target=$FM_META_VALUE
   else
-    backend=$(fm_backend_of_meta "$meta")
-    target=$(fm_backend_target_of_meta "$meta")
+    fm_meta_loaded_backend; backend=$FM_META_VALUE
+    fm_meta_loaded_target; target=$FM_META_VALUE
   fi
   status_log="$SNAPSHOT_TASK_DIR/$id.status"
   report_path="$SNAPSHOT_TASK_DIR/$id.report"
-  pr=$(meta_value "$meta" pr)
+  fm_meta_field pr; pr=$FM_META_VALUE
+  fm_meta_field pr_head; pr_head=$FM_META_VALUE
   pr_source=meta
   if [ -z "$pr" ]; then
     pr_from_status=$(first_pr_url_in_file "$status_log" || true)
@@ -886,7 +901,7 @@ task_json_row() {  # <captured-meta> <id>
     --arg remote_root "$remote_root" \
     --arg pr "$pr" \
     --arg pr_source "$pr_source" \
-    --arg pr_head "$(meta_value "$meta" pr_head)" \
+    --arg pr_head "$pr_head" \
     --arg agent_alive "$agent_alive" \
     --arg observed_at "$SNAPSHOT_NOW" \
     --arg last_event_raw "$last_event_raw" \
@@ -2002,7 +2017,7 @@ scout_report_lines() {
 
 BACKLOG_JSON=$(backlog_json) || { echo "fm-fleet-snapshot: backlog read failed" >&2; exit 1; }
 contribution_tasks_json() {
-  local meta id merge_authority
+  local meta id merge_authority kind url head
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] && [ ! -L "$meta" ] || continue
     id=$(basename "$meta" .meta)
@@ -2010,8 +2025,12 @@ contribution_tasks_json() {
     if fm_merge_authority_resolve "$FM_HOME" "$STATE" "$meta" "$id"; then
       merge_authority=$FM_MERGE_AUTHORITY
     fi
-    jq -n --arg id "$id" --arg kind "$(meta_value "$meta" kind)" \
-      --arg url "$(meta_value "$meta" pr)" --arg head "$(meta_value "$meta" pr_head)" \
+    fm_meta_load "$meta"
+    fm_meta_field kind; kind=$FM_META_VALUE
+    fm_meta_field pr; url=$FM_META_VALUE
+    fm_meta_field pr_head; head=$FM_META_VALUE
+    jq -n --arg id "$id" --arg kind "$kind" \
+      --arg url "$url" --arg head "$head" \
       --arg merge_authority "$merge_authority" '{id:$id,kind:$kind,pr:{url:$url,head:$head},merge_authority:$merge_authority}'
   done | jq -s .
 }

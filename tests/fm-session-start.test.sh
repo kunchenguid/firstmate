@@ -1578,6 +1578,168 @@ EOF
   pass "a padded-zero per-read bound falls back to the 10s default instead of removing the bound"
 }
 
+test_endpoint_reads_run_in_parallel_batches() {
+  local rec root home fakebin out status=0 start serial_elapsed parallel_elapsed i
+  local expected_order actual_order
+  rec=$(new_world endpoint-parallel)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  # Slow tmux: the liveness inventory read (list-windows) sleeps 1s. Six
+  # tasks read serially pay ~6s of probe time; bounded parallel batches pay
+  # ~1s. The assertion compares this world's own serial-equivalent run
+  # (concurrency 1) against the default run, so unrelated digest overhead
+  # cancels instead of being guessed at.
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-windows)
+    sleep 1
+    printf 'par-1\npar-2\npar-3\npar-4\npar-5\npar-6\n'
+    exit 0
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/tmux"
+
+  for i in 1 2 3 4 5 6; do
+    printf 'window=fm-sess:par-%s\nkind=ship\nbackend=tmux\n' "$i" > "$home/state/task-par-$i.meta"
+  done
+  # A seventh window the fake inventory never lists: its probe verdict is
+  # dead, mixed into the same batch as the alive reads.
+  printf 'window=fm-sess:par-7\nkind=ship\nbackend=tmux\n' > "$home/state/task-par-dead.meta"
+
+  start=$(date +%s)
+  out=$(FM_SESSION_START_ENDPOINT_CONCURRENCY=1 run_session_start "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
+  serial_elapsed=$(( $(date +%s) - start ))
+  expect_code 0 "$status" "serial-equivalent endpoint reads must not fail the digest"
+
+  start=$(date +%s)
+  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
+  parallel_elapsed=$(( $(date +%s) - start ))
+  expect_code 0 "$status" "parallel endpoint reads must not fail the digest"
+  for i in 1 2 3 4 5 6; do
+    assert_contains "$out" "endpoint: alive (backend=tmux window=fm-sess:par-$i)" \
+      "task-par-$i was not reported alive under parallel reads"
+  done
+  assert_contains "$out" "endpoint: dead (backend=tmux window=fm-sess:par-7)" \
+    "task-par-dead was not reported dead under parallel reads"
+  assert_not_contains "$out" "endpoint: error" \
+    "a parallel read was misreported as a failed read"
+  expected_order=$({ printf 'task-par-%s\n' 1 2 3 4 5 6; printf 'task-par-dead\n'; })
+  actual_order=$(printf '%s\n' "$out" | grep '^--- task-par-' | sed 's/^--- //; s/ ---$//')
+  assert_equals "$expected_order" "$actual_order" \
+    "endpoint verdicts must render in record order, not completion order"
+  [ $((serial_elapsed - parallel_elapsed)) -ge 3 ] || fail "six 1s endpoint probes: serial run took ${serial_elapsed}s, parallel run ${parallel_elapsed}s (expected a >=3s saving; bounded batches must overlap)"
+
+  pass "endpoint reads run in bounded parallel batches and still render alive and dead verdicts in record order"
+}
+
+test_endpoint_reads_fall_back_to_serial_when_batch_setup_fails() {
+  local rec root home fakebin out status=0
+  rec=$(new_world endpoint-serial-fallback)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-windows)
+    printf 'ser-1\n'
+    exit 0
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/tmux"
+  printf 'window=fm-sess:ser-1\nkind=ship\nbackend=tmux\n' > "$home/state/task-ser-1.meta"
+  printf 'window=fm-sess:ser-9\nkind=ship\nbackend=tmux\n' > "$home/state/task-ser-dead.meta"
+  # Force fm_par_begin failure surgically: a PATH-shadowed mktemp that
+  # refuses only the fm-par pattern (delegating everything else), so the
+  # batch setup fails while the rest of the digest runs untouched.
+  printf '#!/usr/bin/env bash\ncase " $* " in *fm-par*) exit 1 ;; esac\nexec %s "$@"\n' \
+    "$(command -v mktemp)" > "$fakebin/mktemp"
+  chmod +x "$fakebin/mktemp"
+
+  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
+  expect_code 0 "$status" "a failed batch setup must not fail the digest"
+  assert_contains "$out" "endpoint: alive (backend=tmux window=fm-sess:ser-1)" \
+    "task-ser-1 was not reported alive on the serial fallback path"
+  assert_contains "$out" "endpoint: dead (backend=tmux window=fm-sess:ser-9)" \
+    "task-ser-dead was not reported dead on the serial fallback path"
+  assert_not_contains "$out" "endpoint: error" \
+    "the serial fallback misreported a read as a failed read"
+
+  pass "endpoint reads fall back to the serial inline path when batch setup fails"
+}
+
+test_endpoint_prefetch_rechecks_changed_and_new_records() {
+  local rec root home fakebin marker release output pid i status=0
+  rec=$(new_world endpoint-prefetch-record-changes)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  marker="$root/probe-started"
+  release="$root/probe-release"
+  output="$root/session-start.out"
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-windows)
+    case " $* " in
+      *' =fm-sess '*)
+        : > "$FM_TEST_ENDPOINT_MARKER"
+        while [ ! -f "$FM_TEST_ENDPOINT_RELEASE" ]; do sleep 0.05; done
+        ;;
+    esac
+    printf 'old-window\n'
+    exit 0
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/tmux"
+  printf 'window=fm-sess:old-window\nkind=ship\nbackend=tmux\n' \
+    > "$home/state/task-retargeted.meta"
+
+  FM_TEST_ENDPOINT_MARKER="$marker" FM_TEST_ENDPOINT_RELEASE="$release" \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH" > "$output" 2>&1 &
+  pid=$!
+  for i in $(seq 1 200); do
+    [ -f "$marker" ] && break
+    sleep 0.05
+  done
+  if [ ! -f "$marker" ]; then
+    : > "$release"
+    wait "$pid" || true
+    fail "the endpoint prefetch never reached its blocked tmux probe"
+  fi
+
+  # The prefetched task moves while its old-target probe is blocked. A second
+  # record appears after prefetch has started and therefore has no saved tuple.
+  printf 'window=fm-sess:new-window\nkind=ship\nbackend=tmux\n' \
+    > "$home/state/task-retargeted.meta"
+  printf 'window=fm-sess:created-window\nkind=ship\nbackend=tmux\n' \
+    > "$home/state/task-created.meta"
+  : > "$release"
+  wait "$pid" || status=$?
+  out=$(cat "$output")
+  expect_code 0 "$status" "changed and new endpoint records must not fail the digest"
+  assert_contains "$out" "endpoint: dead (backend=tmux window=fm-sess:new-window)" \
+    "a retargeted task reused the alive verdict for its old endpoint"
+  assert_contains "$out" "endpoint: dead (backend=tmux window=fm-sess:created-window)" \
+    "a record created after prefetch did not probe its own endpoint inline"
+
+  pass "endpoint prefetch rechecks retargeted records and probes records created mid-batch"
+}
+
 test_perl_timeout_fallback_reports_signal_death_nonzero() {
   local toolbin cmd rc=0
   command -v perl >/dev/null 2>&1 || { echo "skip: perl not found (this case pins the perl mechanism only)"; return 0; }
@@ -3270,6 +3432,9 @@ test_endpoint_liveness_herdr
 test_endpoint_read_death_is_isolated_and_reported
 test_endpoint_read_hang_is_bounded_and_reported
 test_endpoint_bound_rejects_padded_zero
+test_endpoint_reads_run_in_parallel_batches
+test_endpoint_reads_fall_back_to_serial_when_batch_setup_fails
+test_endpoint_prefetch_rechecks_changed_and_new_records
 test_perl_timeout_fallback_reports_signal_death_nonzero
 test_abnormal_digest_death_banners_and_exits_zero
 test_composition_invokes_real_scripts

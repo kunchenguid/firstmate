@@ -462,6 +462,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/performance-redesign.md",
+      "audience": "maintainer-architecture"
+    },
+    {
       "path": "docs/pi-supervision-branch.md",
       "audience": "maintainer-architecture"
     },
