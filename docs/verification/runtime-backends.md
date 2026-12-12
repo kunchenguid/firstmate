@@ -3883,7 +3883,7 @@ The default socket path under the scratchpad temp directory exceeded the 103-byt
 On 2026-12-12 with hc 0.1.23 on Linux, `bash tests/fm-backend-hc-smoke.test.sh` printed `ok - hc smoke: hc 0.1.23 maps OSC 7501 working and done to busy and idle with no hook record`.
 The smoke test uses a controlled OSC reporter in a private lab core.
 
-In separate labeled lab terminals, I compared `hc get --json "$addr"`, `fm_busy_classify hc "$target" "$harness" "$id" "$FM_HOME/state"` and `bash bin/fm-crew-state.sh "$id"` with a paused status log.
+In separate labeled lab terminals with clients launched directly, the comparison used `hc get --json "$addr"`, `fm_busy_classify hc "$target" "$harness" "$id" "$FM_HOME/state"` and `bash bin/fm-crew-state.sh "$id"` with a paused status log.
 Both interactive clients reported `idle` before a turn and `working` during it.
 With no record, the latter produced `busy hc-native` and `state: working · source: pane · harness busy (hc-native)`.
 
@@ -3891,6 +3891,9 @@ With no record, the latter produced `busy hc-native` and `state: working · sour
 | --- | --- |
 | Claude Code 2.1.346 (`claude --setting-sources '' --model sonnet`, local simulated API response) | During `working`, inserting an idle record with `fm-busy-event.sh` changed the verdict to `idle claude-hook`. With the record removed, `done` produced `idle hc-native`. |
 | Codex CLI 0.177.3 (`codex --no-alt-screen -s read-only`) | A text reply ended with `done` and `idle hc-native`. During a second turn, inserting a Codex hook record produced `unknown codex-unverified`. With that record removed, an approval prompt reported `blocked` and the verdict remained `unknown codex-unverified`. |
+
+`tests/fm-backend-hc.test.sh` covers ownership, report freshness, bridge exclusion, and record precedence.
+`tests/fm-crew-state.test.sh` covers the no-run pane verdict and checks that an active pipeline still takes precedence.
 
 ### CLI facts the adapter depends on
 
