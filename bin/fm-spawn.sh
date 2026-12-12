@@ -466,7 +466,9 @@
 #   REX_BLOCK REX_SERVER REX_BIN_DIR TERN_IDENTITY TERN_PANE
 #   TERN_PANE_SOCKET TERN_WINDOW_KEY TERN_WINDOW_SOCKET HC_SESSION
 #   HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE, plus the task
-#   marker FM_TASK_ID that ship and scout panes receive above, plus the
+#   marker FM_TASK_ID that ship and scout panes receive above and, in a home
+#   whose config/footprint opts in, their scratch exports FM_TASK_SCRATCH
+#   FM_DOCKER_LABEL COMPOSE_PROJECT_NAME (bin/fm-footprint-lib.sh), plus the
 #   compact-adviser kill switch COMPACT_ADVISER_DISABLE, which the floor also
 #   pins to 1 with a literal assignment so it survives the cleared environment
 #   even on a host that never had it set.
@@ -1036,6 +1038,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+# shellcheck source=bin/fm-footprint-lib.sh
+. "$SCRIPT_DIR/fm-footprint-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -1793,6 +1797,9 @@ SPAWN_SLOT_CLAIMED=0
 SPAWN_FRESH_ENDPOINT_OPENED=0
 SPAWN_FRESH_WIRING_PENDING=0
 SPAWN_TASK_TMP_CREATED=0
+TASK_SCRATCH=
+TASK_SCRATCH_EXPORTS=
+SPAWN_SCRATCH_ENV=()
 RELAUNCH_REPLACEMENT_PENDING=0
 RELAUNCH_REPLACEMENT_BUSY_GEN=
 RELAUNCH_REPLACEMENT_HARNESS=
@@ -1920,6 +1927,8 @@ spawn_abort_cleanup() {
             [ -z "${YOLO:-}" ] || echo "yolo=$YOLO"
             [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
             echo "tasktmp=${TASK_TMP:-}"
+            [ -z "${TASK_SCRATCH:-}" ] || echo "scratch=$TASK_SCRATCH"
+            [ -z "${TASK_SCRATCH_EXPORTS:-}" ] || echo "scratch_exports=$TASK_SCRATCH_EXPORTS"
             echo "model=${MODEL:-default}"
             echo "effort=${EFFORT:-default}"
             echo "backend=orca"
@@ -2532,6 +2541,8 @@ RAW_LAUNCH=0
 # refuses here exactly as it refuses there.
 RELAUNCH_PRIOR_HARNESS=
 RELAUNCH_PRIOR_CLAUDE_SESSION=
+RELAUNCH_PRIOR_SCRATCH=
+RELAUNCH_PRIOR_SCRATCH_EXPORTS=
 # 1 when the recorded endpoint is authoritatively gone and this relaunch must
 # create a fresh one for the task rather than adopt its recorded address.
 RELAUNCH_REBIND=0
@@ -2634,6 +2645,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
   esac
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
+  RELAUNCH_PRIOR_SCRATCH=$(fm_meta_get "$RELAUNCH_META" scratch)
+  RELAUNCH_PRIOR_SCRATCH_EXPORTS=$(fm_meta_get "$RELAUNCH_META" scratch_exports)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
   # A secondmate whose endpoint is gone already has ONE owner for that
@@ -6571,6 +6584,73 @@ else
 fi
 mkdir -p "$TASK_TMP/gotmp"
 
+# Per-task scratch area and Docker label set for a ship or scout. Unlike the
+# temp root above it lives outside /tmp (RAM on some hosts) and outside data/,
+# and teardown removes it with the task's labelled Docker material only after
+# every landed-work check passes. bin/fm-footprint-lib.sh owns the layout,
+# config/footprint, the exported names, and which worker tools also get a
+# redirected TMPDIR; a malformed config or an unsafe existing area refuses
+# here, before any launch. A relaunch keeps the task's area and generation; a
+# fresh spawn sets an earlier area for the id aside and gets a new one; a
+# relaunch whose recorded area no longer matches scratch-root refuses. An
+# area a failed spawn leaves behind has no task record, so the daily footprint
+# pass removes it after its grace period. All of it is opt-in: unless
+# config/footprint says "enabled on" (fm_footprint_enabled), a fresh spawn
+# makes no area, exports nothing, and records no scratch=; a malformed file
+# refuses. A relaunch follows the task's own record instead of the live
+# switch: a task recorded with scratch= keeps that area, its exports, and the
+# record after the home opts out, and a task recorded without one stays off.
+# In a home that no longer opts in, that relaunch takes the area and the
+# exported names from the record (scratch=, scratch_exports=) under the
+# ownership proof, so a removed scratch-root, docker-labels or task-tmpdir
+# line changes nothing for the task; a home that still opts in keeps reading
+# config/footprint and its moved-root refusal.
+SPAWN_FOOTPRINT=off
+if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
+  SPAWN_FOOTPRINT_RC=0
+  fm_footprint_enabled "$CONFIG" || SPAWN_FOOTPRINT_RC=$?
+  case "$SPAWN_FOOTPRINT_RC" in
+    0 | 1) ;;
+    *)
+      echo "error: $FP_CONFIG_ERROR; refusing to launch $ID" >&2
+      exit 1
+      ;;
+  esac
+  if [ "$RELAUNCH" = 1 ]; then
+    [ -z "$RELAUNCH_PRIOR_SCRATCH" ] || SPAWN_FOOTPRINT=on
+  elif [ "$SPAWN_FOOTPRINT_RC" = 0 ]; then
+    SPAWN_FOOTPRINT=on
+  fi
+fi
+if [ "$SPAWN_FOOTPRINT" = on ]; then
+  SPAWN_SCRATCH_MODE=fresh
+  [ "$RELAUNCH" != 1 ] || SPAWN_SCRATCH_MODE=relaunch
+  if [ "$SPAWN_FOOTPRINT_RC" = 0 ]; then
+    SPAWN_SCRATCH_OUT=$(fm_footprint_task_env "$CONFIG" "$FM_HOME" "$ID" "$HARNESS" "$SPAWN_SCRATCH_MODE" "$RELAUNCH_PRIOR_SCRATCH")
+  else
+    SPAWN_SCRATCH_OUT=$(fm_footprint_recorded_env "$FM_HOME" "$ID" "$HARNESS" "$RELAUNCH_PRIOR_SCRATCH" "$RELAUNCH_PRIOR_SCRATCH_EXPORTS")
+  fi || {
+    echo "error: could not prepare the task scratch area for $ID; refusing to launch" >&2
+    exit 1
+  }
+  while IFS= read -r SPAWN_SCRATCH_LINE; do
+    case "$SPAWN_SCRATCH_LINE" in
+      '') ;;
+      '#'*) echo "note: ${SPAWN_SCRATCH_LINE#\# }" >&2 ;;
+      FM_TASK_SCRATCH=*)
+        TASK_SCRATCH=${SPAWN_SCRATCH_LINE#*=}
+        SPAWN_SCRATCH_ENV+=("$SPAWN_SCRATCH_LINE")
+        ;;
+      *) SPAWN_SCRATCH_ENV+=("$SPAWN_SCRATCH_LINE") ;;
+    esac
+  done <<EOF
+$SPAWN_SCRATCH_OUT
+EOF
+  for SPAWN_SCRATCH_LINE in "${SPAWN_SCRATCH_ENV[@]+"${SPAWN_SCRATCH_ENV[@]}"}"; do
+    TASK_SCRATCH_EXPORTS="${TASK_SCRATCH_EXPORTS:+$TASK_SCRATCH_EXPORTS }${SPAWN_SCRATCH_LINE%%=*}"
+  done
+fi
+
 # Per-harness turn-end hook where enabled: a file that touches
 # state/<id>.turn-ended when the agent finishes a turn. Worktree-resident hooks
 # and token pointers stay out of git's view so they never block teardown's dirty
@@ -7627,7 +7707,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp scratch scratch_exports base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7650,6 +7730,8 @@ preserve_relaunch_meta() {
   [ -z "$YOLO" ] || echo "yolo=$YOLO"
   [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
   echo "tasktmp=$TASK_TMP"
+  [ -z "$TASK_SCRATCH" ] || echo "scratch=$TASK_SCRATCH"
+  [ -z "$TASK_SCRATCH_EXPORTS" ] || echo "scratch_exports=$TASK_SCRATCH_EXPORTS"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"
@@ -8225,7 +8307,7 @@ if [ "$BACKEND" = t3code ]; then
     T3CODE_ENV+=("LAVISH_AXI_HOST=$LAVISH_AXI_HOST")
   fi
   if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
-    T3CODE_ENV+=("FM_TASK_ID=$ID" "FM_HOME=$FM_HOME")
+    T3CODE_ENV+=("FM_TASK_ID=$ID" "FM_HOME=$FM_HOME" "${SPAWN_SCRATCH_ENV[@]+"${SPAWN_SCRATCH_ENV[@]}"}")
   fi
   if [ -n "$SPAWN_TRACEPARENT" ] && spawn_record_traceparent; then
     T3CODE_ENV+=("TRACEPARENT=$SPAWN_TRACEPARENT")
@@ -8267,6 +8349,15 @@ fi
 # syntax of its own.
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   spawn_send_text_line "$T" "export FM_TASK_ID=$ID"
+  # The task scratch area, Docker label set, and any redirected temp dir from
+  # bin/fm-footprint-lib.sh, in one line through the same pre-launch channel.
+  if [ "${#SPAWN_SCRATCH_ENV[@]}" -gt 0 ]; then
+    SPAWN_SCRATCH_EXPORT="export"
+    for SPAWN_SCRATCH_LINE in "${SPAWN_SCRATCH_ENV[@]}"; do
+      SPAWN_SCRATCH_EXPORT="$SPAWN_SCRATCH_EXPORT ${SPAWN_SCRATCH_LINE%%=*}=$(shell_quote "${SPAWN_SCRATCH_LINE#*=}")"
+    done
+    spawn_send_text_line "$T" "$SPAWN_SCRATCH_EXPORT"
+  fi
 fi
 # Export FM_HOME into the pane shell on the same pre-launch channel as GOTMPDIR
 # and COMPACT_ADVISER_DISABLE so the worker window never inherits another home's
@@ -8299,6 +8390,15 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   # names, so a name the source leaves unset cannot revive a personal pane value.
   LAUNCH_ENV_FORWARD_NAMES=$LAUNCH_ENV_NAMES
   [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || LAUNCH_ENV_FORWARD_NAMES=
+  # The footprint names join the floor only when this spawn exported them, so
+  # a home that has not opted in still drops an ambient pane value as before.
+  LAUNCH_ENV_SCRATCH_NAMES=
+  for env_entry in "${SPAWN_SCRATCH_ENV[@]+"${SPAWN_SCRATCH_ENV[@]}"}"; do
+    case "${env_entry%%=*}" in
+      FM_TASK_SCRATCH|FM_DOCKER_LABEL|COMPOSE_PROJECT_NAME)
+        LAUNCH_ENV_SCRATCH_NAMES="$LAUNCH_ENV_SCRATCH_NAMES ${env_entry%%=*}" ;;
+    esac
+  done
   # COMPACT_ADVISER_DISABLE is the intentional declarative floor-membership
   # entry; the explicit COMPACT_ADVISER_DISABLE=1 assignment below is the
   # authoritative setter.
@@ -8310,6 +8410,7 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
     TERN_IDENTITY TERN_PANE TERN_PANE_SOCKET TERN_WINDOW_KEY TERN_WINDOW_SOCKET \
     HC_SESSION HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE \
     FM_TASK_ID COMPACT_ADVISER_DISABLE LAVISH_AXI_HOST \
+    $LAUNCH_ENV_SCRATCH_NAMES \
     $LAUNCH_ENV_FORWARD_NAMES; do
     if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
       case $'\n'"$LAUNCH_ENV_NAMES"$'\n' in

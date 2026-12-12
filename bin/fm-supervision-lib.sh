@@ -21,6 +21,19 @@ fm_sup_stat_mtime() {
   fi
 }
 
+# fm_sup_footprint_daily_shim <path>: true when <path> is the daily-pass shim
+# bin/fm-footprint.sh arm writes, a regular file whose last line execs
+# "fm-footprint.sh check". Anything else at that path belongs to another owner.
+fm_sup_footprint_daily_shim() {
+  local last
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  last=$(tail -n 1 -- "$1" 2>/dev/null) || return 1
+  case "$last" in
+    'exec '*'fm-footprint.sh check') return 0 ;;
+  esac
+  return 1
+}
+
 # fm_supervision_status <state-dir> [grace-seconds]
 # Populates, for the state dir at $1:
 #   FM_SUP_IN_FLIGHT      count of state/*.meta (in-flight tasks)
@@ -30,7 +43,13 @@ fm_sup_stat_mtime() {
 #                         bin/fm-check-register.sh writes. Task PR polls carry no
 #                         such binding and are torn down with their task, and the
 #                         relay shim keeps its own trust path, so neither counts
-#                         here. Presence of the binding is the whole test: whether
+#                         here. Nor does the footprint daily pass, which startup
+#                         arms in a home that opts in (bin/fm-footprint.sh): it is
+#                         housekeeping that rides any running watcher and never
+#                         by itself needs one. Only the shim arm wrote is
+#                         skipped (fm_sup_footprint_daily_shim); another owner's
+#                         check registered under the id footprint counts like
+#                         any other. Presence of the binding is the whole test: whether
 #                         those bytes are still the registered ones is the check
 #                         sweep's call at execution time, and a home whose check
 #                         no longer validates needs the watcher precisely so the
@@ -67,6 +86,9 @@ fm_supervision_status() {
     id=${check##*/}
     id=${id%.check.sh}
     if [ "$id" = x-watch ]; then
+      continue
+    fi
+    if [ "$id" = footprint ] && fm_sup_footprint_daily_shim "$check"; then
       continue
     fi
     [ -e "$state/$id.check-trust" ] || continue

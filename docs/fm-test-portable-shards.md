@@ -26,6 +26,7 @@ The new `tests/fm-ask-freshness.test.sh` serial hint is provisionally 1000 ms, a
 The 2026-12-02 `tests/fm-abacusai-harness.test.sh` serial hint of 15000 ms is provisional pending a Linux CI measurement, lowered so the suite packs into the existing 19 serial shards; local runs took about 35000 ms on Linux arm64 and up to 46979 ms on macOS arm64.
 The 2026-11-30 `tests/fm-abacusai-signals-live-e2e.test.sh` hint of 345 ms is the slowest of three skipped opt-in runs (328-345 ms) on a macOS arm64 host.
 Replace both with Ubuntu timing-artifact maxima at the next CI refresh; this is not whole-shard CI timing evidence.
+The 2026-11-16 `tests/fm-footprint.test.sh` (16025 ms), `tests/fm-footprint-safety.test.sh` (18355 ms), `tests/fm-footprint-scale.test.sh` (100000 ms, above a 92800 ms sample), `tests/fm-footprint-spawn.test.sh` (17936 ms), and `tests/fm-footprint-tmpdir-live.test.sh` (149 ms opt-in skip) serial hints are provisional local measurements from `bin/fm-test-run.sh` on a macOS host, until the next CI refresh replaces them with Ubuntu timing-artifact medians.
 
 ## Parallel lanes
 

@@ -1557,6 +1557,57 @@ test_pr_health_monitor_arms_only_with_its_flag() {
   pass "bootstrap arms the PR health monitor only when config/pr-health-monitor exists"
 }
 
+# The footprint daily pass is opt-in: an unconfigured home is left exactly as
+# before, "enabled on" arms it, and daily-pass off (or enabled off) disarms it.
+test_footprint_daily_pass_arms_only_when_enabled() {
+  local case_dir fakebin out before
+  case_dir="$TMP_ROOT/footprint-pass"
+  mkdir -p "$case_dir/home/config" "$case_dir/home/data" "$case_dir/home/state"
+  printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
+  fakebin=$(make_fake_toolchain "$case_dir")
+  add_real_jq "$fakebin"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "bootstrap in an unconfigured home printed: $out"
+  [ ! -e "$case_dir/home/state/footprint.check.sh" ] && [ ! -e "$case_dir/home/state/footprint.check-trust" ] \
+    || fail "bootstrap armed the footprint pass in a home that never enabled it: $(ls -A "$case_dir/home/state")"
+  before=$(find "$case_dir/home/state" -maxdepth 1 -iname '*footprint*' -print)
+  [ -z "$before" ] || fail "bootstrap in an unconfigured home left footprint state: $before"
+  printf 'enabled on\n' > "$case_dir/home/config/footprint"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "bootstrap arming the footprint pass printed: $out"
+  [ -f "$case_dir/home/state/footprint.check.sh" ] && [ -f "$case_dir/home/state/footprint.check-trust" ] \
+    || fail "bootstrap did not register the enabled footprint daily pass: $(ls -A "$case_dir/home/state")"
+  printf 'enabled on\ndaily-pass off\n' > "$case_dir/home/config/footprint"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "bootstrap with daily-pass off printed: $out"
+  [ ! -e "$case_dir/home/state/footprint.check.sh" ] && [ ! -e "$case_dir/home/state/footprint.check-trust" ] \
+    || fail "bootstrap with daily-pass off left the footprint pass armed: $(ls -A "$case_dir/home/state")"
+  printf 'enabled on\n' > "$case_dir/home/config/footprint"
+  PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh" >/dev/null
+  [ -f "$case_dir/home/state/footprint.check.sh" ] || fail "bootstrap did not re-arm the enabled footprint pass"
+  printf 'enabled off\n' > "$case_dir/home/config/footprint"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "bootstrap with enabled off printed: $out"
+  [ ! -e "$case_dir/home/state/footprint.check.sh" ] && [ ! -e "$case_dir/home/state/footprint.check-trust" ] \
+    || fail "bootstrap with enabled off left the footprint pass armed: $(ls -A "$case_dir/home/state")"
+  printf 'enabled on\n' > "$case_dir/home/config/footprint"
+  PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh" >/dev/null
+  [ -f "$case_dir/home/state/footprint.check.sh" ] || fail "bootstrap did not re-arm the enabled footprint pass"
+  printf 'daily-pass on\ncache-cap-gb 5\n' > "$case_dir/home/config/footprint"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "bootstrap with settings but no opt-in printed: $out"
+  [ ! -e "$case_dir/home/state/footprint.check.sh" ] && [ ! -e "$case_dir/home/state/footprint.check-trust" ] \
+    || fail "bootstrap with settings but no opt-in left the footprint pass armed: $(ls -A "$case_dir/home/state")"
+  pass "bootstrap arms the footprint daily pass only when config/footprint enables it, and disarms it otherwise"
+}
+
 test_preferred_provider_validation() {
   local case_dir fakebin out value key
   case_dir="$TMP_ROOT/preferred-provider"
@@ -2030,5 +2081,6 @@ test_network_phases_record_per_step_elapsed_times
 test_tasks_axi_verdict_handoff_is_consumed_once
 test_crew_dispatch_active_rules_are_verbose_bootstrap_info
 test_pr_health_monitor_arms_only_with_its_flag
+test_footprint_daily_pass_arms_only_when_enabled
 test_preferred_provider_validation
 test_crew_dispatch_validation
