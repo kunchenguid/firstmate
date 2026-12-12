@@ -1678,6 +1678,68 @@ SH
   pass "endpoint reads fall back to the serial inline path when batch setup fails"
 }
 
+test_endpoint_prefetch_rechecks_changed_and_new_records() {
+  local rec root home fakebin marker release output pid i status=0
+  rec=$(new_world endpoint-prefetch-record-changes)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  marker="$root/probe-started"
+  release="$root/probe-release"
+  output="$root/session-start.out"
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-windows)
+    case " $* " in
+      *' =fm-sess '*)
+        : > "$FM_TEST_ENDPOINT_MARKER"
+        while [ ! -f "$FM_TEST_ENDPOINT_RELEASE" ]; do sleep 0.05; done
+        ;;
+    esac
+    printf 'old-window\n'
+    exit 0
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/tmux"
+  printf 'window=fm-sess:old-window\nkind=ship\nbackend=tmux\n' \
+    > "$home/state/task-retargeted.meta"
+
+  FM_TEST_ENDPOINT_MARKER="$marker" FM_TEST_ENDPOINT_RELEASE="$release" \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH" > "$output" 2>&1 &
+  pid=$!
+  for i in $(seq 1 200); do
+    [ -f "$marker" ] && break
+    sleep 0.05
+  done
+  if [ ! -f "$marker" ]; then
+    : > "$release"
+    wait "$pid" || true
+    fail "the endpoint prefetch never reached its blocked tmux probe"
+  fi
+
+  # The prefetched task moves while its old-target probe is blocked. A second
+  # record appears after prefetch has started and therefore has no saved tuple.
+  printf 'window=fm-sess:new-window\nkind=ship\nbackend=tmux\n' \
+    > "$home/state/task-retargeted.meta"
+  printf 'window=fm-sess:created-window\nkind=ship\nbackend=tmux\n' \
+    > "$home/state/task-created.meta"
+  : > "$release"
+  wait "$pid" || status=$?
+  out=$(cat "$output")
+  expect_code 0 "$status" "changed and new endpoint records must not fail the digest"
+  assert_contains "$out" "endpoint: dead (backend=tmux window=fm-sess:new-window)" \
+    "a retargeted task reused the alive verdict for its old endpoint"
+  assert_contains "$out" "endpoint: dead (backend=tmux window=fm-sess:created-window)" \
+    "a record created after prefetch did not probe its own endpoint inline"
+
+  pass "endpoint prefetch rechecks retargeted records and probes records created mid-batch"
+}
+
 test_perl_timeout_fallback_reports_signal_death_nonzero() {
   local toolbin cmd rc=0
   command -v perl >/dev/null 2>&1 || { echo "skip: perl not found (this case pins the perl mechanism only)"; return 0; }
@@ -3372,6 +3434,7 @@ test_endpoint_read_hang_is_bounded_and_reported
 test_endpoint_bound_rejects_padded_zero
 test_endpoint_reads_run_in_parallel_batches
 test_endpoint_reads_fall_back_to_serial_when_batch_setup_fails
+test_endpoint_prefetch_rechecks_changed_and_new_records
 test_perl_timeout_fallback_reports_signal_death_nonzero
 test_abnormal_digest_death_banners_and_exits_zero
 test_composition_invokes_real_scripts

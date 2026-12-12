@@ -1000,9 +1000,10 @@ if fm_par_begin "$ENDPOINT_CONCURRENCY"; then
     fm_meta_loaded_target
     _endpoint_target=${FM_META_VALUE:-$_endpoint_window}
     if fm_par_submit "$id" fm_session_start_endpoint_read "$_endpoint_backend" "$_endpoint_target" "fm-$id"; then
-      fm_par_sanitize "$id"
-      printf '%s\t%s\t%s\n' "$_endpoint_backend" "$_endpoint_target" "$_endpoint_window" \
-        > "$FM_PAR_DIR/$FM_PAR_NAME.tuple" 2>/dev/null || true
+      if fm_par_sanitize "$id"; then
+        printf '%s\t%s\t%s\n' "$_endpoint_backend" "$_endpoint_target" "$_endpoint_window" \
+          > "$FM_PAR_DIR/$FM_PAR_NAME.tuple" 2>/dev/null || true
+      fi
     fi
   done
   fm_par_finish
@@ -1032,15 +1033,16 @@ for meta in "$STATE"/*.meta; do
       # the same failure class as its bound firing (124).
       fm_meta_loaded_target
       _endpoint_target=${FM_META_VALUE:-$window}
-      fm_par_sanitize "$id"
       _endpoint_tuple_ok=0
-      if [ -f "$FM_PAR_DIR/$FM_PAR_NAME.tuple" ]; then
-        IFS=$'\t' read -r _endpoint_tuple_backend _endpoint_tuple_target _endpoint_tuple_window \
-          < "$FM_PAR_DIR/$FM_PAR_NAME.tuple" || true
-        if [ "$_endpoint_tuple_backend" = "$backend" ] \
-          && [ "$_endpoint_tuple_target" = "$_endpoint_target" ] \
-          && [ "$_endpoint_tuple_window" = "$window" ]; then
-          _endpoint_tuple_ok=1
+      if fm_par_sanitize "$id"; then
+        if [ -f "$FM_PAR_DIR/$FM_PAR_NAME.tuple" ]; then
+          IFS=$'\t' read -r _endpoint_tuple_backend _endpoint_tuple_target _endpoint_tuple_window \
+            < "$FM_PAR_DIR/$FM_PAR_NAME.tuple" || true
+          if [ "$_endpoint_tuple_backend" = "$backend" ] \
+            && [ "$_endpoint_tuple_target" = "$_endpoint_target" ] \
+            && [ "$_endpoint_tuple_window" = "$window" ]; then
+            _endpoint_tuple_ok=1
+          fi
         fi
       fi
       if [ "$_endpoint_tuple_ok" -eq 1 ]; then

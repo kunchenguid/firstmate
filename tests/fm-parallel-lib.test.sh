@@ -103,11 +103,9 @@ test_failed_begin_reports_for_serial_fallback() {
 }
 
 test_colliding_names_stay_distinct() {
-  # Names that sanitize to the same string (punctuation -> '_') must still
-  # land on distinct status files via the hash suffix, and an empty name
-  # must not collide with the literal name 'job'. A 300-char name must
-  # round-trip inside filename limits.
-  local longname
+  # Arbitrary byte names must map to distinct status files, including the
+  # reported rolling-hash collision. Empty and long names must also round-trip.
+  local longname crafted_one='!\' crafted_two='";'
   longname=$(printf 'x%.0s' $(seq 1 300))
   fm_par_begin 4 || fail "fm_par_begin failed"
   fm_par_submit 'a:b' exit_with 7
@@ -115,6 +113,8 @@ test_colliding_names_stay_distinct() {
   fm_par_submit 'a b' exit_with 5
   fm_par_submit '' exit_with 9
   fm_par_submit 'job' exit_with 11
+  fm_par_submit "$crafted_one" exit_with 17
+  fm_par_submit "$crafted_two" exit_with 19
   fm_par_submit "$longname" exit_with 13
   fm_par_finish
   fm_par_rc 'a:b'; assert_equals 7 "$FM_PAR_RC" "name 'a:b' keeps its own status"
@@ -122,6 +122,8 @@ test_colliding_names_stay_distinct() {
   fm_par_rc 'a b'; assert_equals 5 "$FM_PAR_RC" "name 'a b' keeps its own status"
   fm_par_rc '';    assert_equals 9 "$FM_PAR_RC" "an empty name keeps its own status"
   fm_par_rc 'job'; assert_equals 11 "$FM_PAR_RC" "the literal name 'job' does not collide with the empty name"
+  fm_par_rc "$crafted_one"; assert_equals 17 "$FM_PAR_RC" "exclamation plus backslash keeps its own status"
+  fm_par_rc "$crafted_two"; assert_equals 19 "$FM_PAR_RC" "quote plus semicolon keeps its own status"
   fm_par_rc "$longname"; assert_equals 13 "$FM_PAR_RC" "a 300-char name round-trips its status"
   fm_par_cleanup
   pass "names that sanitize alike (and overlong names) still map to distinct status files"
@@ -177,7 +179,7 @@ test_no_arg_calls_do_not_kill_the_shell() {
   local out rc=0
   out=$(fm_par_sanitize; printf %s "$FM_PAR_NAME") || rc=$?
   assert_equals 0 "$rc" "fm_par_sanitize with no argument must not kill the shell"
-  assert_equals "job.00001505" "$out" "fm_par_sanitize with no argument yields the empty-name file stem"
+  assert_equals "job" "$out" "fm_par_sanitize with no argument yields the empty-name file stem"
   rc=0
   ( fm_par_rc ) 2>/dev/null || rc=$?
   assert_equals 1 "$rc" "fm_par_rc with no argument reports missing (rc 1), never 127"

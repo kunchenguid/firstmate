@@ -39,12 +39,10 @@
 #
 # Job stdout/stderr go to /dev/null: this lib transports exit statuses only.
 # Callers that need output capture it to per-job files themselves inside
-# their submitted command. Job names map to file names by sanitizing
-# ([^A-Za-z0-9._-] becomes '_', an empty name becomes 'job', the sanitized
-# part is truncated to 150 chars) and appending a hash of the full original
-# name, so distinct names never share one status file and long names stay
-# within filename limits. fm_par_submit and fm_par_rc map identically, so
-# a surprising task id still round-trips to its own status file.
+# their submitted command. Names up to 100 bytes map to their bytewise hex
+# encoding, which is collision-free and keeps the status filename below the
+# filesystem limit. Longer names use a readable prefix plus their full
+# SHA-256 digest. Submit, read, and tuple-sidecar paths share this mapping.
 
 FM_PAR_DIR=''
 FM_PAR_MAX=8
@@ -88,17 +86,36 @@ fm_par_wait_batch() {
 # shellcheck disable=SC2034 # Scratch global shared by the helpers below.
 FM_PAR_NAME=''
 fm_par_sanitize() {  # <name> -> FM_PAR_NAME holds the file-safe job name
-  local _fm_par_raw=${1:-} _fm_par_h=5381 _fm_par_i _fm_par_c _fm_par_code _fm_par_hash
-  FM_PAR_NAME=${_fm_par_raw//[!A-Za-z0-9._-]/_}
-  [ -n "$FM_PAR_NAME" ] || FM_PAR_NAME=job
-  [ ${#FM_PAR_NAME} -le 150 ] || FM_PAR_NAME=${FM_PAR_NAME:0:150}
-  for ((_fm_par_i = 0; _fm_par_i < ${#_fm_par_raw}; _fm_par_i++)); do
+  local LC_ALL=C
+  local _fm_par_raw=${1:-} _fm_par_i _fm_par_c _fm_par_code _fm_par_hex='' _fm_par_hash
+  local _fm_par_length=${#_fm_par_raw} _fm_par_prefix_length
+  FM_PAR_NAME=''
+  if [ "$_fm_par_length" -le 100 ]; then
+    _fm_par_prefix_length=$_fm_par_length
+  else
+    _fm_par_prefix_length=40
+  fi
+  for ((_fm_par_i = 0; _fm_par_i < _fm_par_prefix_length; _fm_par_i++)); do
     _fm_par_c=${_fm_par_raw:_fm_par_i:1}
-    printf -v _fm_par_code '%d' "'$_fm_par_c"
-    _fm_par_h=$(( (_fm_par_h * 33 + _fm_par_code) & 0xffffffff ))
+    printf -v _fm_par_code '%02x' "'$_fm_par_c"
+    _fm_par_hex="$_fm_par_hex$_fm_par_code"
   done
-  printf -v _fm_par_hash '%08x' "$_fm_par_h"
-  FM_PAR_NAME="$FM_PAR_NAME.$_fm_par_hash"
+  if [ "$_fm_par_length" -le 100 ]; then
+    FM_PAR_NAME=${_fm_par_hex:-job}
+    return 0
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    _fm_par_hash=$(printf '%s' "$_fm_par_raw" | shasum -a 256 2>/dev/null | awk '{print $1}') || return 1
+  elif command -v sha256sum >/dev/null 2>&1; then
+    _fm_par_hash=$(printf '%s' "$_fm_par_raw" | sha256sum 2>/dev/null | awk '{print $1}') || return 1
+  elif command -v openssl >/dev/null 2>&1; then
+    _fm_par_hash=$(printf '%s' "$_fm_par_raw" | openssl dgst -sha256 2>/dev/null | awk '{print $NF}') || return 1
+  else
+    return 1
+  fi
+  [ ${#_fm_par_hash} -eq 64 ] || return 1
+  case "$_fm_par_hash" in *[!0-9a-fA-F]*) return 1 ;; esac
+  FM_PAR_NAME="${_fm_par_hex:0:80}.$_fm_par_hash"
 }
 
 fm_par_submit() {  # <name> <cmd...>
@@ -106,7 +123,7 @@ fm_par_submit() {  # <name> <cmd...>
   [ $# -ge 1 ] || return 1
   shift
   [ $# -ge 1 ] || return 1
-  fm_par_sanitize "$_fm_par_name"
+  fm_par_sanitize "$_fm_par_name" || return 1
   _fm_par_name=$FM_PAR_NAME
   [ -n "$FM_PAR_DIR" ] && [ -d "$FM_PAR_DIR" ] || return 1
   _fm_par_rc_file="$FM_PAR_DIR/$_fm_par_name.rc"
@@ -127,7 +144,7 @@ fm_par_finish() {
 
 fm_par_rc() {  # <name> -> FM_PAR_RC, rc 1 when no status was recorded
   local _fm_par_name=${1:-}
-  fm_par_sanitize "$_fm_par_name"
+  fm_par_sanitize "$_fm_par_name" || return 1
   _fm_par_name=$FM_PAR_NAME
   FM_PAR_RC=''
   [ -n "$FM_PAR_DIR" ] && [ -f "$FM_PAR_DIR/$_fm_par_name.rc" ] || return 1
