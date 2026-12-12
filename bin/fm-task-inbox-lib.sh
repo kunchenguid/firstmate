@@ -54,9 +54,9 @@
 # attempt may ring or be skipped to protect another draft in a proven pending
 # composer; an unsubmitted copy of this doorbell, or a prefix of it, is
 # retried. After FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it
-# escalates. The
-# caller owns the busy and recovery-grade endpoint checks: due actions deferred
-# by the caller's delivery guard consume a separate durable consecutive-poll budget,
+# escalates. The caller owns the busy and recovery-grade endpoint checks: due
+# actions deferred by the caller's delivery guard consume a separate durable
+# consecutive-poll budget,
 # FM_TASK_INBOX_BUSY_MAX. At that bound the same escalation path surfaces a
 # stuck-busy reason without submission. With config/task-inbox-busy-bound present,
 # the watcher instead waits for BUSY_TURN_MAX_SECS since the first consecutive
