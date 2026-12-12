@@ -2789,7 +2789,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
     esac
     fm_backend_validate_spawn "$MOVE_BACKEND" || exit 1
     fm_backend_source "$MOVE_BACKEND" || exit 1
-    fm_backend_runtime_check "$MOVE_BACKEND" || exit 1
+    fm_backend_move_target_check "$MOVE_BACKEND" || exit 1
     if ! fm_control_backend_state_verified "$MOVE_BACKEND" || ! fm_control_backend_relaunch_supported "$MOVE_BACKEND"; then
       echo "error: backend '$MOVE_BACKEND' cannot prove an agent stopped or host a replacement, so a task moved there could never be relaunched; refusing to move $ID" >&2
       exit 1
@@ -7723,7 +7723,8 @@ META_WINDOW=$T
 # Claude conversation identity, through Claude's own --session-id and --resume
 # flags. A crewmate or scout Claude launch names its conversation with a fresh
 # id that the record keeps as claude_session_id. A move to another backend
-# resumes the recorded id, so the replacement continues the old agent's
+# resumes the recorded id while Claude still holds its transcript under the
+# replacement's config root, so the replacement continues the old agent's
 # conversation; an in-place relaunch replaces an agent that may be confused or
 # out of context, so it starts a new conversation from the brief and the
 # progress note. A move with no usable recorded id starts fresh and says so.
@@ -7733,9 +7734,11 @@ if [ "$HARNESS" = claude ] && [ "$RAW_LAUNCH" = 0 ] && [ "$KIND" != secondmate ]
   if [ -n "$MOVE_FROM_BACKEND" ]; then
     claude_recorded_session=
     [ "$RELAUNCH_PRIOR_HARNESS" != claude ] || claude_recorded_session=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
-    if fm_control_claude_session_id_valid "$claude_recorded_session"; then
+    if fm_control_claude_resumable_session "$(claude_config_root)" claude "$claude_recorded_session" >/dev/null; then
       CLAUDE_SESSION_ID=$claude_recorded_session
       CLAUDE_SESSION_ARGS="--resume $CLAUDE_SESSION_ID "
+    elif [ "$RELAUNCH_PRIOR_HARNESS" = claude ] && fm_control_claude_session_id_valid "$claude_recorded_session"; then
+      echo "notice: Claude has no transcript for task $ID's recorded session under $(claude_config_root), so the moved Claude agent starts a fresh conversation from the brief and the progress note" >&2
     elif [ "$RELAUNCH_PRIOR_HARNESS" = claude ]; then
       echo "notice: task $ID's record names no Claude session id, so the moved Claude agent starts a fresh conversation from the brief and the progress note" >&2
     else

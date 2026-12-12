@@ -1972,14 +1972,24 @@ fm_backend_transition_note() {  # <backend> <record>
   esac
 }
 
-# Early spawn checks for API-owned sessions, and for hc, whose core must answer
-# before a move stops the agent it would replace. Other backends keep their
+# Early spawn checks for API-owned sessions. Other backends keep their
 # existing admission checks in container_ensure at endpoint provisioning.
 fm_backend_runtime_check() {  # <backend>
   fm_backend_source "$1" || return 1
   case "$1" in
     orca) fm_backend_orca_runtime_check ;;
     t3code) fm_backend_t3code_runtime_check ;;
+    *) return 0 ;;
+  esac
+}
+
+# fm_backend_move_target_check: the checks a move to <backend> must pass
+# before the agent it would replace is stopped. hc's core must answer
+# (container_ensure: binary, version, jq, server, and generation); a fresh
+# spawn runs that same ensure at provisioning, so it is not repeated there.
+fm_backend_move_target_check() {  # <backend>
+  fm_backend_runtime_check "$1" || return 1
+  case "$1" in
     hc) fm_backend_hc_container_ensure >/dev/null ;;
     *) return 0 ;;
   esac

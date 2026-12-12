@@ -1241,7 +1241,7 @@ resolve_move_backend() {
     *) die "task $ID records kind '$KIND'; relaunch --backend moves ship and scout tasks only" ;;
   esac
   fm_backend_validate_spawn "$NEW_BACKEND" || exit 1
-  fm_backend_runtime_check "$NEW_BACKEND" || exit 1
+  fm_backend_move_target_check "$NEW_BACKEND" || exit 1
   # Herdr's own tool, version, and server checks run in the launch owner's
   # container ensure, after the stop; run them here, against the session a
   # moved task lands in, so a Herdr that cannot run refuses the move first.

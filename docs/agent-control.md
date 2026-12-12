@@ -113,9 +113,9 @@ The old endpoint is closed only after that record is committed, and only while i
 The worktree, branch, and every uncommitted change are reused untouched.
 The target's spawn, core, and harness checks run before the old agent stops, so a move hc cannot take refuses with nothing changed.
 A Pi replacement resumes the session the old endpoint's runtime recorded, as an in-place relaunch does.
-A Claude replacement resumes the conversation the old Claude agent was running: every crewmate and scout Claude launch off Rex starts its conversation with a fresh `--session-id`, the task record keeps it as `claude_session_id`, and a move launches the replacement with `--resume` on that id.
+A Claude replacement resumes the conversation the old Claude agent was running: every crewmate and scout Claude launch off Rex starts its conversation with a fresh `--session-id`, the task record keeps it as `claude_session_id`, and a move launches the replacement with `--resume` on that id while Claude still holds that conversation's transcript under the replacement's config directory.
 A task moved off Rex resumes only when the Rex opt-in recorded an id.
-When the record names no session id, or the old agent ran another harness, the move prints a notice and the replacement starts a fresh conversation from the brief and the progress note; every other harness also starts fresh.
+When the record names no session id, Claude holds no transcript for it, or the old agent ran another harness, the move prints a notice and the replacement starts a fresh conversation from the brief and the progress note; every other harness also starts fresh.
 Apart from the Rex opt-in above, an in-place relaunch never resumes a Claude conversation, because it replaces an agent that may be confused or out of context.
 `relaunch --backend herdr` moves a task back from hc the same way, into this seat's Herdr session.
 hc and herdr are the only move targets.

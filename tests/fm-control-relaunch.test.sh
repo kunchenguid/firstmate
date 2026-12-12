@@ -3787,6 +3787,8 @@ test_control_move_resumes_the_recorded_claude_session() {
   dir=$(new_case control-move-resume rl96)
   add_ship_task "$dir" rl96 claude
   printf 'claude_session_id=%s\n' "$sid" >> "$dir/home/state/rl96.meta"
+  mkdir -p "$dir/user-home/.claude/projects/p"
+  printf '{"type":"user"}\n' > "$dir/user-home/.claude/projects/p/$sid.jsonl"
   make_hc_stub "$dir"
   out=$(run_control_hc "$dir" rl96 relaunch --backend hc --note "moved") || rc=$?
   expect_code 0 "$rc" "the move should succeed"$'\n'"$out"
@@ -3817,6 +3819,23 @@ test_control_move_without_a_recorded_session_starts_fresh_and_says_so() {
   esac
   assert_contains "$launched" "--session-id $sid " "the fresh conversation must start with the recorded id"
   pass "fm-control relaunch --backend hc: without a recorded session id the replacement starts fresh with a notice"
+}
+
+test_control_move_without_the_recorded_transcript_starts_fresh_and_says_so() {
+  local dir out rc=0 sid=1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d launched
+  dir=$(new_case control-move-no-transcript rl94)
+  add_ship_task "$dir" rl94 claude
+  printf 'claude_session_id=%s\n' "$sid" >> "$dir/home/state/rl94.meta"
+  make_hc_stub "$dir"
+  out=$(run_control_hc "$dir" rl94 relaunch --backend hc --note "moved") || rc=$?
+  expect_code 0 "$rc" "the move should succeed"$'\n'"$out"
+  launched=$(cat "$dir/fake/hc/launched-command")
+  assert_not_contains "$launched" "--resume" "a session Claude holds no transcript for must not be resumed"
+  assert_contains "$out" "notice: Claude has no transcript for task rl94's recorded session" \
+    "a move that cannot resume must say so rather than start fresh silently"
+  [ "$(meta_field "$dir" rl94 claude_session_id)" != "$sid" ] \
+    || fail "the moved record must name the fresh conversation, not the unresumable one"
+  pass "fm-control relaunch --backend hc: a recorded session without its transcript starts fresh with a notice"
 }
 
 test_in_place_relaunch_starts_a_new_claude_session() {
@@ -4017,6 +4036,7 @@ test_control_move_refuses_before_stop_when_herdr_cannot_run
 test_control_move_refuses_a_hermes_task_before_stop
 test_control_move_resumes_the_recorded_claude_session
 test_control_move_without_a_recorded_session_starts_fresh_and_says_so
+test_control_move_without_the_recorded_transcript_starts_fresh_and_says_so
 test_in_place_relaunch_starts_a_new_claude_session
 test_hc_task_moves_back_to_herdr
 test_move_to_hc_without_a_core_id_records_none
