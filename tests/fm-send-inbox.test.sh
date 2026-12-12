@@ -38,15 +38,6 @@ set -u
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$ROOT/bin/fm-timeout-lib.sh"
 
-utf8_locale() {
-  local candidate charmap
-  for candidate in C.UTF-8 C.utf8 en_US.UTF-8; do
-    charmap=$(LC_ALL="$candidate" locale charmap 2>/dev/null) || continue
-    case "$charmap" in UTF-8|UTF8|utf8) printf '%s\n' "$candidate"; return 0 ;; esac
-  done
-  return 1
-}
-
 multibyte_text() {
   local i=0 text='Línea áéíóú ñ «comillas» — → '
   while [ "$i" -lt 11 ]; do text="$text$text"; i=$((i + 1)); done
@@ -580,7 +571,7 @@ test_empty_message_refused
 
 test_multibyte_steer_bounded() {
   local dir locale_name message
-  locale_name=$(utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
+  locale_name=$(fm_test_utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
   dir=$(setup_case multibyte)
   message=$(multibyte_text)
   printf '%s' "$message" > "$dir/expected"
@@ -601,7 +592,7 @@ test_multibyte_steer_bounded
 # space) follow the host instead of a hard-coded table.
 test_nonempty_check_keeps_locale_space_class() {
   local locale_name i message expect dir rc
-  locale_name=$(utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
+  locale_name=$(fm_test_utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
   local -a messages=(
     ''
     '   '

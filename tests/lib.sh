@@ -1127,3 +1127,12 @@ fm_test_base_path_sans() {
   done
   printf '%s\n' "$dir"
 }
+
+fm_test_utf8_locale() {
+  local candidate charmap
+  for candidate in C.UTF-8 C.utf8 en_US.UTF-8; do
+    charmap=$(LC_ALL="$candidate" locale charmap 2>/dev/null) || continue
+    case "$charmap" in UTF-8|UTF8|utf8) printf '%s\n' "$candidate"; return 0 ;; esac
+  done
+  return 1
+}

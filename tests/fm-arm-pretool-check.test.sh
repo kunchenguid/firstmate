@@ -14,15 +14,6 @@ set -u
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$ROOT/bin/fm-timeout-lib.sh"
 
-utf8_locale() {
-  local candidate charmap
-  for candidate in C.UTF-8 C.utf8 en_US.UTF-8; do
-    charmap=$(LC_ALL="$candidate" locale charmap 2>/dev/null) || continue
-    case "$charmap" in UTF-8|UTF8|utf8) printf '%s\n' "$candidate"; return 0 ;; esac
-  done
-  return 1
-}
-
 multibyte_text() {
   # Include repeated ASCII quotes: a long string without matches does not
   # exercise Bash 3.2's costly per-match substitutions.
@@ -520,11 +511,11 @@ test_shellcheck_clean
 
 test_multibyte_prefilter_bounded() {
   local locale_name text dir fakebin marker tool tool_path check protected rc
-  locale_name=$(utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
+  locale_name=$(fm_test_utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
   text=$(multibyte_text)
   dir=$(fm_test_tmproot multibyte-prefilter)
   fakebin="$dir/fakebin"
-  mkdir -p "$fakebin"
+  mkdir -p "$fakebin" "$dir/home"
   marker="$dir/node-called"
   for tool in dirname tr git; do
     tool_path=$(command -v "$tool") || continue
@@ -534,12 +525,12 @@ test_multibyte_prefilter_bounded() {
   chmod +x "$fakebin/node"
   check="$CHECK"
   protected="bin/fm-\"watch\"-arm.sh &"
-  fm_run_timed 20 env LC_ALL="$locale_name" PATH="$fakebin" /bin/bash "$check" \
+  fm_run_timed 20 env LC_ALL="$locale_name" FM_HOME="$dir/home" PATH="$fakebin" /bin/bash "$check" \
     --command "echo '$text'" > "$dir/out" 2>&1 \
     || fail "multibyte fast allowance failed or exceeded 20 seconds"
   [ ! -e "$marker" ] || fail "multibyte fast allowance invoked Node"
   protected="$protected # $text"$'\\\n\r'"'"
-  fm_run_timed 20 env LC_ALL="$locale_name" PATH="$fakebin" /bin/bash "$check" \
+  fm_run_timed 20 env LC_ALL="$locale_name" FM_HOME="$dir/home" PATH="$fakebin" /bin/bash "$check" \
     --command "$protected" > "$dir/out" 2>&1
   rc=$?
   # The Node stub exits 2. A failed classifier must leave the hook silent.
@@ -635,7 +626,7 @@ assert_spied_deny() { # <case-dir> <label>
 
 test_strip_failure_delegates_original_command() {
   local locale_name dir command
-  locale_name=$(utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
+  locale_name=$(fm_test_utf8_locale) || { printf 'SKIP: UTF-8 locale unavailable\n'; return; }
   dir=$(fm_test_tmproot arm-strip-failure)
 
   # 0xc3 opens a UTF-8 sequence that never completes. BSD tr rejects it and can
@@ -665,7 +656,7 @@ test_strip_failure_delegates_original_command
 
 test_failed_strip_delegates_portably() {
   local locale_name dir command
-  locale_name=$(utf8_locale) || locale_name=""
+  locale_name=$(fm_test_utf8_locale) || locale_name=""
   dir=$(fm_test_tmproot arm-forced-strip-failure)
   write_failing_strip_tr "$dir/trfail" || fail "tr is required for the forced strip failure"
   command='bin/fm-"watch"-arm.sh &'
@@ -676,13 +667,21 @@ test_failed_strip_delegates_portably() {
   spied_check "$dir/innocuous" "$locale_name" "$command" "$dir/trfail"
   assert_spied_allow "$dir/innocuous" "an innocuous command whose strip failed"
   assert_one_exact_delegation "$dir/innocuous" "$command" "an innocuous command whose strip failed"
+  command=$'echo ok\n\n'
+  write_node_spy "$dir/json/fakebin" "$dir/json/calls" || fail "Node is required for the JSON delegation regression"
+  mkdir -p "$dir/json/home"
+  printf '%s' '{"tool_input":{"command":"echo ok\n\n"}}' |
+    env PATH="$dir/trfail:$dir/json/fakebin:$PATH" FM_HOME="$dir/json/home" /bin/bash "$CHECK" > "$dir/json/out" 2> "$dir/json/err"
+  SPIED_RC=$?
+  assert_spied_allow "$dir/json" "JSON command with trailing newlines"
+  assert_one_exact_delegation "$dir/json" "$command" "JSON command with trailing newlines"
   pass "hook: a failed prefilter strip never fast-allows; the classifier decides on the original command"
 }
 test_failed_strip_delegates_portably
 
 test_prefilter_normalization_delegates_to_classifier() {
   local locale_name dir i command expected actual
-  locale_name=$(utf8_locale) || locale_name=""
+  locale_name=$(fm_test_utf8_locale) || locale_name=""
   dir=$(fm_test_tmproot arm-prefilter-normalization)
   local -a commands=(
     'bin/fm-"watch"-arm.sh &'
