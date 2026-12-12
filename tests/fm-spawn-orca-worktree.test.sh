@@ -74,6 +74,20 @@ case "$1 $2" in
     touch "$DIR/terminal-closed"
     exit 0
     ;;
+  "terminal read")
+    if [ -n "${FM_TEST_ORCA_AGY_FRAME:-}" ]; then
+      source=stream
+      tail='"Generating..."'
+      case " $* " in
+        *" --screen "*) source=$FM_TEST_ORCA_AGY_FRAME ;;
+      esac
+      if [ "$source" = screen ] || [ "$FM_TEST_ORCA_AGY_FRAME" = screen-unavailable ]; then
+        tail+=',"esc to cancel"'
+      fi
+      printf '{"ok":true,"result":{"terminal":{"source":"%s","tail":[%s]}}}\n' "$source" "$tail"
+    fi
+    exit 0
+    ;;
   "terminal send")
     if [ -n "${FM_TEST_ORCA_LOG:-}" ]; then
       prev=
@@ -181,6 +195,65 @@ EOF
   [ "$(cd "$wt_recorded" && git rev-parse --show-toplevel)" = "$(cd "$wt_recorded" && pwd -P)" ] \
     || fail "the recorded worktree is not the isolated worktree Orca created"
   pass "an Orca-backed fresh spawn enters the worktree Orca created for it, instead of hard-refusing on the post-launch proof"
+}
+
+test_orca_agy_readiness_and_busy_classification() {
+  local frame case_dir home id fb out rc verdict
+  for frame in screen screen-unavailable; do
+    case_dir="$TMP_ROOT/agy-$frame"
+    home="$case_dir/home"
+    id="agy-$frame"
+    mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config" "$case_dir/user-home"
+    touch "$home/state/.last-watcher-beat"
+    printf 'manual\n' > "$home/config/backlog-backend"
+    fm_git_init_commit "$case_dir/project"
+    cat > "$home/data/$id/brief.md" <<'EOF'
+# Task
+## Captain's intent
+Exercise the agy startup gate.
+
+## Firstmate spec
+Launch agy on Orca.
+EOF
+    fb=$(make_orca_fakebin "$case_dir")
+    printf '#!/bin/sh\nexit 0\n' > "$fb/agy"
+    chmod +x "$fb/agy"
+
+    rc=0
+    out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+      FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+      FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_AGY_FRAME="$frame" \
+      FM_AGY_READY_POLLS=4 FM_AGY_POLL_INTERVAL=0 PATH="$fb:$PATH" \
+      "$SPAWN" "$id" "$case_dir/project" --mode no-mistakes --yolo off --backend orca --harness agy 2>&1) || rc=$?
+    verdict=$(FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_AGY_FRAME="$frame" PATH="$fb:$PATH" \
+      bash -c '
+        . "$1/bin/fm-backend.sh"
+        . "$1/bin/fm-busy-lib.sh"
+        tail=$(fm_backend_capture orca term-1 40) || exit 1
+        if [ "$FM_TEST_ORCA_AGY_FRAME" = screen ]; then
+          [ "$tail" = "Generating..." ] || exit 1
+        else
+          printf "%s\n" "$tail" | fm_busy_agy_tail_busy || exit 1
+        fi
+        fm_busy_classify orca term-1 agy "$2" "$3" "$tail"
+      ' \
+      _ "$ROOT" "$id" "$home/state")
+
+    if [ "$frame" = screen ]; then
+      expect_code 0 "$rc" "agy should start when only the rendered screen shows the busy footer"$'\n'"$out"$'\n'"classifier: $verdict"
+      assert_contains "$out" "spawned $id harness=agy" "agy spawn did not report success"
+      [ ! -e "$case_dir/terminal-closed" ] || fail "the ready terminal was closed"
+      [ "$verdict" = "busy agy-regex" ] || fail "rendered busy footer classified as '$verdict'"
+    else
+      expect_code 1 "$rc" "agy should refuse a fallback stream even if it contains a busy footer"$'\n'"$out"
+      assert_contains "$out" "did not start processing its brief in the pre-trusted worktree" \
+        "agy did not reach the readiness check with a pre-trusted worktree"
+      [ -e "$case_dir/terminal-closed" ] || fail "the unconfirmed terminal was not cleaned up"
+      [ "$verdict" = "unknown capture-failed" ] || fail "fallback stream classified as '$verdict'"
+    fi
+  done
+  pass "agy on Orca: spawn and busy classification require a rendered screen"
 }
 
 test_orca_relaunch_is_refused_before_the_worktree_carveout_could_run() {
@@ -868,6 +941,7 @@ PY
   pass "real tmux preserves absent/C locale values and reported raw bytes, rejects missing/phantom names and excludes the automatic SSH agent"
 }
 
+test_orca_agy_readiness_and_busy_classification
 test_orca_source_preserves_values_without_utf8_locale
 test_orca_launch_uses_controlled_tmux_environment
 test_orca_allowlist_without_source_warns

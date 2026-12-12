@@ -34,6 +34,7 @@ async function resolveRoot(anchor) {
 }
 
 export const FmPrimarySessionstartNudge = async ({ client, directory, worktree }) => {
+  if (process.env.FM_TASK_ID) return {};
   const root = worktree ? resolvePath(worktree) : await resolveRoot(directory);
 
   return {
@@ -87,6 +88,7 @@ export default {
   id: "fm.primary.sessionstart-nudge",
   server: FmPrimarySessionstartNudge,
   setup(ctx) {
+    if (process.env.FM_TASK_ID) return;
     installSessionstartNudge(ctx);
   },
 };

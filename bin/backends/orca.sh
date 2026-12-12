@@ -251,7 +251,15 @@ fm_backend_orca_capture() {  # <terminal-id> <lines>
   fm_backend_orca_json_text "$out"
 }
 
-fm_backend_orca_json_text() {  # <json>
+# A screen request can return accumulated output with source=screen-unavailable.
+fm_backend_orca_screen_capture() {  # <terminal-id>
+  local out
+  fm_backend_orca_tool_check || return 1
+  out=$(orca terminal read --terminal "$1" --screen --json) || return 1
+  fm_backend_orca_json_text "$out" screen
+}
+
+fm_backend_orca_json_text() {  # <json> [required-terminal-source]
   printf '%s' "$1" | node -e '
 const fs = require("fs");
 const data = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -261,6 +269,11 @@ if (data.ok === false) {
   process.exit(2);
 }
 const r = data.result || {};
+const requiredSource = process.argv[1];
+if (requiredSource && (!r.terminal || r.terminal.source !== requiredSource)) {
+  console.error("Orca terminal read did not return source=" + requiredSource);
+  process.exit(1);
+}
 if (r.terminal && Array.isArray(r.terminal.tail)) {
   process.stdout.write(r.terminal.tail.join("\n"));
 } else if (Array.isArray(r.tail)) {
@@ -268,7 +281,7 @@ if (r.terminal && Array.isArray(r.terminal.tail)) {
 } else {
   process.stdout.write(r.text || r.output || r.content || r.preview || "");
 }
-'
+' "${2-}"
 }
 
 # fm_backend_orca_composer_capture: the orca composer screen - one bounded

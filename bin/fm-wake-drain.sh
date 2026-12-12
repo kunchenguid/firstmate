@@ -10,6 +10,7 @@
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
 # Every scratch file this script mints (.main-eligible-rows.tmp.*,
+# .main-presented-rows.tmp.*, .main-presented-session.tmp.*,
 # .wake-rows.consume.*, .wake-queue.retire.*, .wake-queue.ack.*,
 # .wake-queue.actor-view.*) is created and removed under the queue lock, so one
 # found while taking that lock was left by a drain that died mid-write; each
@@ -78,19 +79,30 @@ ACTOR=$(fm_lease_actor) || exit 2
 ELIGIBLE_ROWS_FILE="$STATE/.branch-eligible-rows"
 ELIGIBLE_OWNER_FILE="$STATE/.branch-eligible-owner"
 MAIN_ROWS_FILE="$STATE/.main-eligible-rows"
+# The rows main was actually shown with their WAKE_ACK_REQUIRED line. The claim
+# above is written before presentation, so only this record proves main saw them.
+MAIN_PRESENTED_FILE="$STATE/.main-presented-rows"
+# The session those rows were shown to; fm_wake_main_presented_count ignores the
+# record once the session lock names another session.
+MAIN_PRESENTED_SESSION_FILE="$STATE/.main-presented-session"
 
 rows_file_valid() { fm_wake_grant_rows_valid "$1"; }
 
 # rotate_scratch_locked: remove scratch a dead drain left behind (header).
 rotate_scratch_locked() {
   local scratch
-  for scratch in "$STATE"/.main-eligible-rows.tmp.* "$STATE"/.wake-rows.consume.* \
+  for scratch in "$STATE"/.main-eligible-rows.tmp.* "$STATE"/.main-presented-rows.tmp.* \
+    "$STATE"/.main-presented-session.tmp.* \
+    "$STATE"/.wake-rows.consume.* \
     "$STATE"/.wake-queue.retire.* "$STATE"/.wake-queue.ack.* "$STATE"/.wake-queue.actor-view.*; do
     [ -e "$scratch" ] || [ -L "$scratch" ] || continue
     rm -f -- "$scratch"
   done
 }
 
+# Main reclaims stale grants. A branch drain uses the grant just published for
+# its turn, and its sandbox may not be able to inspect the host's PID via ps.
+# Reclaiming from that actor would delete its own snapshot before it can drain.
 reclaim_stale_branch_grant_locked() {
   [ -e "$ELIGIBLE_ROWS_FILE" ] || [ -L "$ELIGIBLE_ROWS_FILE" ] || return 0
   if ! fm_wake_branch_grant_live "$ELIGIBLE_ROWS_FILE" "$ELIGIBLE_OWNER_FILE"; then
@@ -180,6 +192,22 @@ claim_main_rows_locked() {
   DRAIN_TMP=
 }
 
+# record_main_presented_rows_locked: after main's WAKE_ACK_REQUIRED line is
+# printed, record the claimed rows as presented to the current session. Until
+# then a claim proves nothing, so the guard keeps its drain warning for rows
+# main never saw. The session stamp is written first, so a record never pairs
+# these rows with an earlier session's stamp.
+record_main_presented_rows_locked() {
+  DRAIN_TMP=$(mktemp "$STATE/.main-presented-session.tmp.XXXXXX") || return 1
+  fm_wake_main_session_stamp > "$DRAIN_TMP" || return 1
+  chmod 0600 "$DRAIN_TMP" || return 1
+  _fm_atomic_replace "$DRAIN_TMP" "$MAIN_PRESENTED_SESSION_FILE" || return 1
+  DRAIN_TMP=$(mktemp "$STATE/.main-presented-rows.tmp.XXXXXX") || return 1
+  cat -- "$MAIN_ROWS_FILE" > "$DRAIN_TMP" || return 1
+  write_rows_file_locked "$MAIN_PRESENTED_FILE" "$DRAIN_TMP" || return 1
+  DRAIN_TMP=
+}
+
 consume_actor_rows_locked() { # <rows-file> <cutoff>
   local rows=$1 cutoff=$2
   if [ ! -e "$rows" ] && [ ! -L "$rows" ]; then
@@ -250,7 +278,7 @@ esac
 # Persistent-watcher models still require the live identity-matched watcher.
 # Never let a guard hiccup change the drain's exit status.
 assert_watcher_liveness() {
-  "$SCRIPT_DIR/fm-guard.sh" || true
+  FM_GUARD_CALLER=wake-drain "$SCRIPT_DIR/fm-guard.sh" || true
 }
 
 # Mark presentation-stage inactive terminal outcomes only after the handling
@@ -483,9 +511,15 @@ print_open_decisions_section() {
 
   while IFS=$(printf '\t') read -r task key verb note; do
     [ -n "$task" ] || continue
-    line="$task"
-    [ "$key" = default ] || line="$line [key=$key]"
-    line="$line $verb: $note"
+    # State the folded key on EVERY entry, "default" included. This section's
+    # own hint asks the operator to pass that key to fm-send, and the note is
+    # unedited worker prose that may itself carry a "[key=...]" token the key
+    # grammar reads as prose rather than a stated key. Suppressing the key for
+    # "default" left exactly one bracket token visible on such a line - the one
+    # that is NOT the key - so the listing read as naming a key it had not
+    # folded, and the advised command then refused. An entry must always carry
+    # the token that closes it.
+    line="$task [key=$key] $verb: $note"
     # The shared cut counts the item's own characters; the trailing newline this
     # section's global budget also pays for is this caller's, so the per-item
     # allowance passed down is one short of the cap.
@@ -515,6 +549,7 @@ EOF
   # depends on the busy worker writing a matching resolved line (contract:
   # bin/fm-send.sh header).
   printf "OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'\n" || return 1
+  printf 'OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.\n' || return 1
 }
 
 # Print the RECORD DIVERGENCE section: every captain call whose two records
@@ -534,8 +569,7 @@ print_record_divergence_section() {
   local diverged task origin key title line shown=0 omitted=0 bound
   local output='' used=0 bytes item_bytes=220 global_bytes=2000
 
-  # A non-positive bound is not a bound (bin/fm-timeout-lib.sh), so a bad
-  # override falls back to the default rather than disabling the deadline.
+  # Apply bin/fm-timeout-lib.sh's bound contract, defaulting a bad override.
   bound=${FM_DIVERGENCE_TIMEOUT:-20}
   case "$bound" in ''|*[!0-9]*|0) bound=20 ;; esac
 
@@ -845,7 +879,7 @@ else
 fi
 DRAIN_LOCK_HELD=true
 rotate_scratch_locked
-reclaim_stale_branch_grant_locked || exit 1
+[ "$ACTOR" = branch ] || reclaim_stale_branch_grant_locked || exit 1
 [ "$ACTOR" != main ] || retire_unconsumable_rows_locked
 [ "$ACTOR" != branch ] || require_branch_eligible_rows || exit 1
 
@@ -958,6 +992,7 @@ if [ -n "$ACK_THROUGH" ]; then
     consume_actor_rows_locked "$ELIGIBLE_ROWS_FILE" "$ACK_THROUGH" || exit 1
   else
     consume_actor_rows_locked "$MAIN_ROWS_FILE" "$ACK_THROUGH" || exit 1
+    consume_actor_rows_locked "$MAIN_PRESENTED_FILE" "$ACK_THROUGH" || exit 1
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
@@ -1083,10 +1118,14 @@ case "$RECOVERY_MARKER_TOKEN" in
   pending:*|announced:*|acked:*) ;;
   *) echo "wake drain: durable wakes have no recovery generation" >&2; exit 1 ;;
 esac
+# Record main's rows as presented only once their acknowledgement line is out;
+# a failed print or record only keeps the guard on its ordinary drain warning.
+if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
+  "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2 && [ "$ACTOR" = main ]; then
+  record_main_presented_rows_locked || rm -f -- "$MAIN_PRESENTED_FILE" || true
+fi
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
-printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
-  "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2
 
 (print_status_presentation "$RAW_ROWS") || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1

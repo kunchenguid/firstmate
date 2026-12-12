@@ -83,7 +83,7 @@
 #                                   under tmux, "<session>:<pane-id>" from
 #                                   $HERDR_PANE_ID under herdr,
 #                                   "<session-uuid>:<block-uuid>" from
-#                                   $REX_SESSION/$REX_BLOCK under rex, or the
+#                                   $REX_BLOCK and its resolved session under rex, or the
 #                                   home's one live T3 thread - then firstmate:0
 #                                   fallback). Accepts a tmux target, a herdr
 #                                   "<session>:<pane-id>", a rex target, or a T3
@@ -179,6 +179,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 
 # shellcheck source=bin/fm-backend.sh
 . "$FM_DAEMON_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-watch-key-lib.sh
+. "$FM_DAEMON_DIR/fm-watch-key-lib.sh"
 
 # Canonical construction and parsing for every Firstmate operational input.
 # shellcheck source=bin/fm-operational-input.sh
@@ -216,8 +218,16 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # harness-verification discipline. Selecting one refuses loudly at startup
 # instead of silently running tmux primitives against a pane that is not a tmux
 # pane. t3code injects through the adapter's t3_thread_send, with its
-# thread status table as the busy verdict.
-FM_SUPERVISOR_SUPPORTED_BACKENDS="tmux herdr rex t3code"
+# thread status table as the busy verdict. The supervisor capability
+# (fm_backend_capability) answers which backends those are; this list, in
+# FM_BACKEND_KNOWN order, is what the startup refusal prints.
+FM_SUPERVISOR_SUPPORTED_BACKENDS=
+for _fm_supervisor_backend in $FM_BACKEND_KNOWN; do
+  if fm_backend_capable "$_fm_supervisor_backend" supervisor; then
+    FM_SUPERVISOR_SUPPORTED_BACKENDS="${FM_SUPERVISOR_SUPPORTED_BACKENDS:+$FM_SUPERVISOR_SUPPORTED_BACKENDS }$_fm_supervisor_backend"
+  fi
+done
+unset _fm_supervisor_backend
 INJECT_SKIP_DEFAULT="heartbeat"
 STALE_ESCALATE_SECS_DEFAULT=240
 ESCALATE_BATCH_SECS_DEFAULT=90
@@ -384,8 +394,10 @@ classify_signal() {  # <reason-after-colon> <state>
     case "$f" in *.status) ;; *) continue ;; esac
     [ -e "$f" ] || [ -L "$f" ] || continue
     task=$(basename "$f"); task="${task%.status}"
+    reconcile_overdue_pause "$state" "$task" || true
     record=$(status_span_first_actionable_record "$f" \
-      "$(status_seen_offset "$state" "$task")")
+      "$(status_seen_offset "$state" "$task")" '' '' \
+      "$(overdue_delivered_key "$state" "$task")")
     rc=$?
     [ "$rc" -eq 1 ] && [ -z "$record" ] && continue
     if [ "$rc" -eq 2 ]; then
@@ -437,8 +449,10 @@ classify_stale() {  # <window> <state> [<span-record> <span-status>]
   local win=$1 state=$2 record=${3-} rc=${4-} task last declared event rest
   task=$(window_to_task "$win" "$state")
   if [ -z "$rc" ]; then
+    reconcile_overdue_pause "$state" "$task" || true
     record=$(status_span_first_actionable_record "$state/$task.status" \
-      "$(status_seen_offset "$state" "$task")")
+      "$(status_seen_offset "$state" "$task")" '' '' \
+      "$(overdue_delivered_key "$state" "$task")")
     rc=$?
   fi
   last=$(last_status_line "$state/$task.status")
@@ -600,7 +614,7 @@ clear_pause_tracking() {  # <window> <state>
   local win=$1 state=$2 task key watcher_key
   task=$(window_to_task "$win" "$state")
   key=$(_stale_key "$task")
-  watcher_key=$(_stale_key "$win")
+  watcher_key=$(window_key "$win")
   # This list mirrors the watcher's own per-window markers, cap markers included:
   # releasing a window's wedge timer and escalation count releases them with it,
   # which is what bin/fm-watch.sh's wedge_episode_end does on the routes that
@@ -625,7 +639,7 @@ reconcile_pause_tracking() {  # <window> <state> <last-status-line>
   task=$(window_to_task "$win" "$state")
   key=$(_stale_key "$task")
   marker="$state/.subsuper-paused-$key"
-  watcher_key=$(_stale_key "$win")
+  watcher_key=$(window_key "$win")
   if status_is_paused_or_captain_held "$last"; then
     stale_marker_remove "$win" "$state"
     pause_marker_record "$win" "$state"
@@ -642,7 +656,7 @@ migrate_watcher_pause_markers() {  # <state>
     [ -n "$win" ] || continue
     task=$(basename "$meta"); task=${task%.meta}
     key=$(_stale_key "$task")
-    watcher_key=$(_stale_key "$win")
+    watcher_key=$(window_key "$win")
     last=$(status_declared_wait_line "$state/$task.status")
     if status_is_paused_or_captain_held "$last" || [ -e "$state/.subsuper-paused-$key" ] || [ -e "$state/.paused-$watcher_key" ]; then
       reconcile_pause_tracking "$win" "$state" "$last"
@@ -1026,19 +1040,21 @@ escalate_flush() {  # <state>
 #                    (marker + flash remain)
 #   auto | default   platform default: macOS -> osascript; otherwise none
 #   osascript        macOS Notification Center banner (backend-independent)
+#   sound:off        silence macOS banners (default sound otherwise)
 #   herdr            herdr UI notification (herdr notification show)
 #   command:<cmd>    run <cmd> via `sh -c`, summary on $1 and on stdin
 # An absent config means auto, i.e. default-ON on macOS: the alarm's whole
-# purpose is to never be silent, so the reachable OS channel fires unless the
-# captain explicitly disables it.
+# purpose is to remain visible, so the reachable OS channel fires unless
+# explicitly disabled; sound:off keeps the banner without sound.
 
 # Print the configured channel directives, one per line. FM_WEDGE_ALARM_CHANNEL
 # wins (a single directive); else each non-empty, non-comment line of
-# config/wedge-alarm; else "auto".
+# config/wedge-alarm; "auto" follows when only sound:off (or nothing) was set.
 wedge_alarm_configured_channels() {
   local cfg line found=
   if [ -n "${FM_WEDGE_ALARM_CHANNEL:-}" ]; then
     printf '%s\n' "$FM_WEDGE_ALARM_CHANNEL"
+    [ "$FM_WEDGE_ALARM_CHANNEL" = sound:off ] && printf 'auto\n'
     return 0
   fi
   cfg="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/wedge-alarm"
@@ -1049,7 +1065,7 @@ wedge_alarm_configured_channels() {
       [ -n "$line" ] || continue
       case "$line" in '#'*) continue ;; esac
       printf '%s\n' "$line"
-      found=1
+      [ "$line" = sound:off ] || found=1
     done < "$cfg"
   fi
   [ -n "$found" ] || printf 'auto\n'
@@ -1136,9 +1152,17 @@ wedge_alarm_os_notifier_override() {  # <channel> <summary>
 # Post a macOS Notification Center banner. `display notification` is OS-level,
 # independent of any terminal pane or multiplexer status-line. The summary is
 # passed as an argv item (never interpolated into the AppleScript source) so its
-# text can never break the script. Best-effort: logs and returns 1 on failure.
+# text can never break the script. sound:off omits the `sound name` clause
+# entirely, because macOS still treats an empty `sound name ""` as a sounding
+# notification. Best-effort: logs and returns 1 on failure.
 wedge_alarm_via_osascript() {  # <summary>
-  local summary=$1 rc
+  local summary=$1 rc sound=${WEDGE_ALARM_SOUND:-Basso}
+  local script='display notification (item 1 of argv) with title "firstmate: away-mode escalations WEDGED"'
+  local -a args=("$summary")
+  if [ "$sound" != off ]; then
+    script="$script sound name (item 2 of argv)"
+    args+=("$sound")
+  fi
   wedge_alarm_os_notifier_override osascript "$summary"
   rc=$?
   case "$rc" in
@@ -1148,8 +1172,8 @@ wedge_alarm_via_osascript() {  # <summary>
   command -v osascript >/dev/null 2>&1 || {
     log "wedge alarm: osascript not found; cannot post a macOS notification"; return 1; }
   wedge_alarm_run_bounded osascript osascript -e 'on run argv' \
-    -e 'display notification (item 1 of argv) with title "firstmate: away-mode escalations WEDGED" sound name "Basso"' \
-    -e 'end run' "$summary" >/dev/null 2>&1 && return 0
+    -e "$script" \
+    -e 'end run' "${args[@]}" >/dev/null 2>&1 && return 0
   log "wedge alarm: osascript notification failed"
   return 1
 }
@@ -1252,7 +1276,7 @@ wedge_alarm_emit() {  # <channel> <summary>
 # `auto` (no OS channel on this platform) logs that the durable marker is the
 # only signal. Every notifier routes through the test-forced recorder seam.
 wedge_alarm_notify() {  # <summary> <marker>
-  local summary=$1 marker=$2 ch
+  local summary=$1 marker=$2 ch WEDGE_ALARM_SOUND=Basso
   local -a channels=()
   while IFS= read -r ch; do
     [ -n "$ch" ] || continue
@@ -1260,10 +1284,12 @@ wedge_alarm_notify() {  # <summary> <marker>
   done < <(wedge_alarm_configured_channels)
   for ch in "${channels[@]}"; do
     [ "$ch" = off ] && return 0
+    [ "$ch" = sound:off ] && WEDGE_ALARM_SOUND=off
   done
   for ch in "${channels[@]}"; do
     case "$ch" in auto|default) ch=$(wedge_alarm_platform_default) ;; esac
     case "$ch" in
+      sound:off) ;;
       '') log "wedge alarm: no OS-level alert channel on $(uname); durable marker $marker is the only signal - set config/wedge-alarm (e.g. a command: directive)" ;;
       osascript|herdr|rex) wedge_alarm_emit "$ch" "$summary" || true ;;
       command:*) wedge_alarm_emit command "$summary" "${ch#command:}" || true ;;
@@ -1349,9 +1375,68 @@ _oldest_line_age() {  # <buf> -> seconds since the oldest buffered item first ar
 #     the window (repeating bounded re-surface, never a wedge).
 #  3) heartbeat scan: every HEARTBEAT_SCAN_SECS, run the catch-all status scan in
 #     the block below and escalate what it finds; that block owns its file set.
+reconcile_overdue_pause() {  # <state> <task> -> reconcile worker events after overdue decision
+  local state=$1 task=$2 statusf="$1/$2.status" marker="$1/.paused-overdue-$2" identity marker_identity offset size added line verb key resume=0 rc prior_pause new_pause pause_verb=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT} resolve_verb=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT} legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
+  fm_pause_ceiling_enabled || return 1
+  [ -f "$marker" ] || return 1
+  [ -f "$statusf" ] || return 2
+  if [ "$(uname)" = Darwin ]; then
+    identity=$(/usr/bin/stat -f '%d %i' "$statusf" 2>/dev/null) || return 2
+  else
+    identity=$(stat -c '%d %i' "$statusf" 2>/dev/null) || return 2
+  fi
+  IFS=: read -r marker_identity offset < "$marker" || [ -n "$offset" ] || { rm -f "$marker"; return 1; }
+  size=$(_fm_status_file_size "$statusf") || return 2
+  case "$offset:$size" in *[!0-9:]*) rm -f "$marker"; return 1 ;; esac
+  if [ "$identity" != "$marker_identity" ] || [ "$size" -lt "$offset" ]; then
+    rm -f "$marker"; return 1
+  fi
+  [ "$size" -gt "$offset" ] || return 0
+  added=$(_fm_status_read_span "$statusf" "$offset" "$((size - offset))") || return 2
+  pause_line=$(_fm_status_read_span "$statusf" 0 "$offset" | grep -E "^$pause_verb([[:space:]]|:)" | tail -n 1)
+  _fm_status_unstamped "$pause_line" prior_pause
+  while IFS= read -r line || [ -n "$line" ]; do
+    verb=$(status_line_verb "$line")
+    _fm_status_line_is_event "$line" "$legacy_re" || continue
+    case "$verb" in
+      blocked) ;;
+      "$resolve_verb")
+        key=$(_fm_decision_key "$line" '') || key=
+        [ "$key" = "paused-overdue-$task" ] && { rm -f "$marker"; return 1; }
+        ;;
+      "$pause_verb")
+        _fm_status_unstamped "$line" new_pause
+        [ "$new_pause" = "$prior_pause" ] || resume=1
+        ;;
+      *) resume=1 ;;
+    esac
+  done <<EOF
+$added
+EOF
+  [ "$resume" -eq 1 ] || return 0
+  fm_wake_status_append_self_announced "$state" "$statusf" "$resolve_verb [key=paused-overdue-$task]: worker pause changed"
+  rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ] || return 2
+  rm -f "$marker"
+  return 1
+}
+
+# The overdue marker's second line records that the daemon queued the alert. Only
+# that hides the blocker from wake classification: a marker without it is the
+# watcher's, or an enqueue that failed, and either way the supervisor heard nothing.
+overdue_delivered_key() {  # <state> <task>
+  fm_pause_ceiling_enabled || return 0
+  [ -z "$(sed -n 2p "$1/.paused-overdue-$2" 2>/dev/null)" ] || printf 'paused-overdue-%s' "$2"
+}
+
 housekeeping() {  # <state>
-  local state=$1 now due f key task win marker age last max_defer oldest pause_secs marker_epoch until bounded_until pause_reason dialog_name persisted
+  local state=$1 now due f key task win marker age last max_defer oldest pause_secs marker_epoch until bounded_until pause_reason dialog_name persisted append_rc size seen_identity overdue_marker overdue_task pause_identity pause_size record
   now=$(_now)
+  for overdue_marker in "$state"/.paused-overdue-*; do
+    [ -f "$overdue_marker" ] || continue
+    overdue_task=${overdue_marker##*/}; overdue_task=${overdue_task#.paused-overdue-}
+    reconcile_overdue_pause "$state" "$overdue_task" || true
+  done
   migrate_watcher_pause_markers "$state"
 
   # (1) batch flush
@@ -1452,6 +1537,14 @@ housekeeping() {  # <state>
       rm -f "$marker"; continue
     fi
     task=$(window_to_task "$win" "$state")
+    if fm_pause_ceiling_enabled; then
+      if [ "$(uname)" = Darwin ]; then
+        pause_identity=$(/usr/bin/stat -f '%d %i' "$state/$task.status" 2>/dev/null) || continue
+      else
+        pause_identity=$(stat -c '%d %i' "$state/$task.status" 2>/dev/null) || continue
+      fi
+      pause_size=$(_fm_status_file_size "$state/$task.status") || continue
+    fi
     last=$(status_declared_wait_line "$state/$task.status")
     if [ -z "$last" ] || ! status_is_paused_or_captain_held "$last"; then
       reconcile_pause_tracking "$win" "$state" "$last"
@@ -1464,6 +1557,34 @@ housekeeping() {  # <state>
     until=
     bounded_until=0
     if status_is_captain_held "$last" && fm_afk_contract_away_present "$state"; then
+      continue
+    fi
+    status_mtime=$(_stat_file_mtime "$state/$task.status" 2>/dev/null || echo "$now")
+    status_age=$(status_pause_age "$last" "$(( now - status_mtime ))" "$now")
+    if fm_afk_contract_present "$state" && status_is_paused "$last" && status_pause_is_overdue "$last" "$status_age" "$now"; then
+      overdue_marker="$state/.paused-overdue-$task"
+      if [ ! -e "$overdue_marker" ] && ! status_open_decisions "$state/$task.status" | grep -Fq "paused-overdue-$task"; then
+        blocked_line="blocked [key=paused-overdue-$task]: paused ${status_age}s, wait overdue - decide or release"
+        fm_wake_status_append_self_announced "$state" "$state/$task.status" "$blocked_line"; append_rc=$?
+        [ "$append_rc" -eq 0 ] || [ "$append_rc" -eq 1 ] || continue
+        size=$(LC_ALL=C awk -v prefix="blocked [key=paused-overdue-$task]" '
+          { end = offset + length($0) + 1; if (index($0, prefix) == 1) found = end; offset = end }
+          END { if (found) print found; else exit 1 }
+        ' "$state/$task.status") || continue
+        printf '%s:%s\n' "$pause_identity" "$pause_size" > "$overdue_marker" || continue
+        reconcile_overdue_pause "$state" "$task" || continue
+        # A failed enqueue leaves the decision open for the next scan to raise.
+        if escalate_add "$state" "stale: $win (paused ${status_age}s, wait overdue - decide or release)"; then
+          printf 'delivered\n' >> "$overdue_marker"
+          record=$(status_span_first_actionable_record "$state/$task.status" \
+            "$(status_seen_offset "$state" "$task")" '' '' "paused-overdue-$task")
+          if [ "$?" -eq 1 ]; then
+            seen_identity=$(_fm_open_decisions_file_ident "$state/$task.status") || seen_identity=
+            [ -n "$seen_identity" ] && mark_status_seen "$state" "$task" "$size" "$seen_identity" || true
+          fi
+        fi
+        _now > "$marker"
+      fi
       continue
     fi
     if until=$(status_paused_until "$last"); then
@@ -1530,7 +1651,8 @@ housekeeping() {  # <state>
       [ "$f" = "$exclude" ] && continue
       task=$(basename "$f"); task="${task%.status}"
       record=$(status_span_first_actionable_record "$f" \
-        "$(status_seen_offset "$state" "$task")")
+        "$(status_seen_offset "$state" "$task")" '' '' \
+        "$(overdue_delivered_key "$state" "$task")")
       rc=$?
       if [ "$rc" -eq 2 ]; then
         ident=$(status_observed_signature "$f")
@@ -1765,8 +1887,10 @@ handle_wake() {  # <reason> <state>
               dialog_name=$(stale_dialog_name "$stale_detail") || dialog_name=''
               task=$(window_to_task "$arg" "$state")
               if [ -n "$task" ]; then
+                reconcile_overdue_pause "$state" "$task" || true
                 span_record=$(status_span_first_actionable_record "$state/$task.status" \
-                  "$(status_seen_offset "$state" "$task")")
+                  "$(status_seen_offset "$state" "$task")" '' '' \
+                  "$(overdue_delivered_key "$state" "$task")")
                 span_rc=$?
                 case "$span_rc" in
                   0|1)
@@ -2038,7 +2162,7 @@ fm_super_main() {
   # AGENTS.md section 4 harness-verification discipline). This is the clear
   # refusal the task calls for, instead of a confusing "does not resolve to a
   # tmux pane" error.
-  if ! fm_backend_list_contains "$FM_SUPERVISOR_SUPPORTED_BACKENDS" "$BACKEND"; then
+  if ! fm_backend_capable "$BACKEND" supervisor; then
     echo "error: away-mode daemon does not support supervisor backend '$BACKEND' yet (supported: $FM_SUPERVISOR_SUPPORTED_BACKENDS); set FM_SUPERVISOR_BACKEND=tmux|herdr|rex|t3code and FM_SUPERVISOR_TARGET to run firstmate's own pane under a supported backend" >&2
     log "startup failed: unsupported supervisor backend '$BACKEND' (source=$backend_source)"
     fm_lock_release "$LOCK" 2>/dev/null || true
@@ -2050,7 +2174,7 @@ fm_super_main() {
   # Priority: FM_SUPERVISOR_TARGET override > $TMUX_PANE (tmux; inherited from
   # the pane that launched the daemon, normally firstmate's own) >
   # $HERDR_PANE_ID (herdr, composed into "<session>:<pane-id>") >
-  # $REX_SESSION/$REX_BLOCK (rex, composed into "<session-uuid>:<block-uuid>") >
+  # $REX_BLOCK (rex, with its server-resolved session, composed into "<session-uuid>:<block-uuid>") >
   # the live T3 thread in this home (t3code) > firstmate:0 fallback. Exporting
   # the result into FM_SUPERVISOR_TARGET makes inject_msg (which reads that env
   # var) use the discovered endpoint without an extra global.

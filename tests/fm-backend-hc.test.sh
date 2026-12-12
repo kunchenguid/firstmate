@@ -71,12 +71,13 @@ setup_case() {  # <name> -> sets D, FB, HOMEDIR
 
 # hc_shell <script>: run <script> in bash with the adapter sourced against the
 # stub. FM_HC_BIN pins the stub so an inherited FM_HC_BIN or an installed
-# herdr-core never wins; CASE_HC_BIN overrides it for binary-resolution cases.
+# herdr-core never wins; CASE_HC_BIN overrides it for binary-resolution cases,
+# and CASE_PATH_PREFIX puts stub tools such as a platform `uname` first on PATH.
 # HOMETAG is exported so the script can build matching labels.
 hc_shell() {  # <script>
-  FAKE_HC_DIR=$D PATH="$FB:$PATH" FM_HC_BIN=${CASE_HC_BIN:-$FB/hc} \
+  FAKE_HC_DIR=$D PATH="${CASE_PATH_PREFIX:+$CASE_PATH_PREFIX:}$FB:$PATH" FM_HC_BIN=${CASE_HC_BIN:-$FB/hc} \
     FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
-    HC_SESSION=fmtest bash -c '
+    HC_SESSION=fmtest FM_HC_KEEP_TASKS=${CASE_HC_KEEP_TASKS:-0} bash -c '
       . "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"
       fm_backend_source hc || { echo "source failed" >&2; exit 90; }
       HOMETAG=$(fm_backend_hometag)
@@ -104,17 +105,20 @@ expect_refused() {
 
 FM_TEST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-test_hc_is_spawn_capable_and_never_autodetected() {
+test_hc_is_spawn_capable_and_needs_app_signals() {
   local out
+  # HC_TERMINAL_ID alone is never a selection: it reaches every process an hc
+  # terminal starts. This env lacks the app-terminal claim defined in
+  # docs/hc-backend.md "Runtime auto-detection"; an open window is irrelevant.
   out=$(bash -c '. "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"
     fm_backend_validate_spawn hc && echo spawn-ok
-    unset TMUX HERDR_ENV CMUX_WORKSPACE_ID TERM_PROGRAM REX_BLOCK __CFBundleIdentifier
-    HC_TERMINAL_ID=t7 HC_SESSION=x fm_backend_detect >/dev/null && echo detected || echo not-detected
+    unset TMUX HERDR_ENV CMUX_WORKSPACE_ID TERM_PROGRAM REX_BLOCK __CFBundleIdentifier HC_TERMINAL_SOCKET
+    HC_TERMINAL_ID=t7 HC_SESSION=x HERDR_APP_HOME="'"$TMP_ROOT"'/no-app-home" fm_backend_detect >/dev/null && echo detected || echo not-detected
     fm_backend_required_tools hc' 2>&1)
   assert_contains "$out" spawn-ok "hc must be spawn-capable"
-  assert_contains "$out" not-detected "an inherited HC_TERMINAL_ID must not select hc"
+  assert_contains "$out" not-detected "bare HC_TERMINAL_* markers without an app signal must not select hc"
   assert_contains "$out" "hc jq treehouse" "hc needs hc, jq and treehouse"
-  pass "hc: explicit-only, spawn-capable, with its tool set"
+  pass "hc: spawn-capable, detects only on the Herdr app signals, with its tool set"
 }
 
 test_create_task_is_independent_labeled_and_refuses_duplicates() {
@@ -125,6 +129,7 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   assert_equals "$out" t9 "create_task prints the new address"
   tag=$(hometag_of)
   out=$(grep $'\x1frun\x1f' "$D/log")
+  assert_not_contains "$out" --keep "default task terminals must not be kept"
   for want in HC_SESSION=fmtest --no-parent --outlive-parent --no-notify $'--cwd\x1f/proj' \
     "firstmate.task=fm-a1" "firstmate.home=$tag" "herdr.space=fm-$tag" "herdr.tab=$tag-fm-a1"; do
     assert_contains "$out" "$want" "hc run must carry $want"
@@ -134,6 +139,107 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj'
   assert_not_contains "$(cat "$D/log")" $'\x1frun\x1f' "a live duplicate must not start a second terminal"
   pass "hc: create_task starts an independent labeled terminal and refuses a duplicate"
+}
+
+test_create_task_keeps_terminal_only_when_requested() {
+  setup_case keep
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  CASE_HC_KEEP_TASKS=1 hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /worktree' \
+    >/dev/null || fail "opted-in create_task must succeed"
+  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" $'\x1f--keep\x1f' "an opted-in terminal must pass --keep to hc run"
+  pass "hc: create_task passes --keep on opt-in"
+}
+
+# make_platform_fakebin <dir>: a `uname` that reports FAKE_UNAME (or fails
+# when FAKE_UNAME_FAIL is set) and a `cygpath` that logs its arguments and,
+# per FAKE_CYGPATH (ok|fail|empty), prints a Windows bash path, fails, or
+# prints nothing. Prepended to PATH, it stands in for the host platform.
+make_platform_fakebin() {  # <dir> -> echoes fakebin dir
+  local pb="$1/platformbin"
+  mkdir -p "$pb"
+  cat > "$pb/uname" <<'SH'
+#!/usr/bin/env bash
+[ -z "${FAKE_UNAME_FAIL:-}" ] || exit 1
+printf '%s\n' "${FAKE_UNAME:?}"
+SH
+  cat > "$pb/cygpath" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FAKE_HC_DIR:?}/cygpath.log"
+case "${FAKE_CYGPATH:-ok}" in
+  ok) printf '%s\n' 'C:\Git\usr\bin\bash.exe' ;;
+  empty) : ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$pb/uname" "$pb/cygpath"
+  printf '%s\n' "$pb"
+}
+
+# expected_run_line <hometag> [program...]: the exact logged `hc run` call for
+# task fm-a1 in /proj, with any program appended after the labels.
+expected_run_line() {  # <hometag> [program...]
+  local tag=$1 a
+  shift
+  printf 'HC_SESSION=fmtest HC_SOCKET='
+  for a in run --bg --json --no-parent --outlive-parent --no-notify --cwd /proj \
+    --label firstmate.task=fm-a1 --label "firstmate.home=$tag" \
+    --label "herdr.space=fm-$tag" --label "herdr.tab=$tag-fm-a1" "$@"; do
+    printf '\x1f%s' "$a"
+  done
+  printf '\n'
+}
+
+# Workers must start in the shell fm-spawn types into: on a native-Windows bash
+# (uname MINGW*, MSYS*, CYGWIN*) hc run gets Git Bash as a login shell, while
+# every other platform keeps hc's default shell with unchanged arguments.
+test_create_task_shell_follows_the_host_platform() {
+  local tag pb os want out
+  setup_case platform
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  pb=$(make_platform_fakebin "$D")
+  tag=$(hometag_of)
+  for os in MINGW64_NT-10.0-26100 MINGW32_NT-10.0 MSYS_NT-10.0-26100 CYGWIN_NT-10.0-26100 \
+    Linux Darwin FreeBSD; do
+    : > "$D/log"
+    rm -f "$D/cygpath.log"
+    case "$os" in
+      MINGW*|MSYS*|CYGWIN*) want=$(expected_run_line "$tag" 'C:\Git\usr\bin\bash.exe' -l) ;;
+      *) want=$(expected_run_line "$tag") ;;
+    esac
+    out=$(FAKE_UNAME=$os CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+    assert_equals t9 "$out" "create_task on $os prints the new address"
+    assert_equals "$want" "$(grep $'\x1frun\x1f' "$D/log")" "hc run arguments on $os"
+    case "$os" in
+      MINGW*|MSYS*|CYGWIN*)
+        assert_equals "-w /usr/bin/bash" "$(cat "$D/cygpath.log")" "$os resolves Git Bash as a Windows path" ;;
+      *) [ ! -e "$D/cygpath.log" ] || fail "$os must not consult cygpath" ;;
+    esac
+  done
+  : > "$D/log"
+  out=$(FAKE_UNAME_FAIL=1 CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+  assert_equals t9 "$out" "create_task without a readable platform prints the new address"
+  assert_equals "$(expected_run_line "$tag")" "$(grep $'\x1frun\x1f' "$D/log")" \
+    "an unreadable platform keeps hc's default shell"
+  pass "hc: create_task starts Git Bash on native-Windows bash and the default shell elsewhere"
+}
+
+# A Windows host whose Git Bash path cannot be resolved must refuse before any
+# hc call instead of starting hc's default shell or an empty program.
+test_create_task_refuses_an_unresolved_git_bash() {
+  local pb mode err rc
+  setup_case nobash
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  pb=$(make_platform_fakebin "$D")
+  for mode in fail empty; do
+    : > "$D/log"
+    rc=0
+    err=$(FAKE_UNAME=MINGW64_NT-10.0 FAKE_CYGPATH=$mode CASE_PATH_PREFIX=$pb \
+      hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj' 2>&1 >/dev/null) || rc=$?
+    [ "$rc" -ne 0 ] || fail "an unresolved Git Bash ($mode) must refuse"
+    assert_contains "$err" "Git Bash" "the refusal ($mode) names Git Bash"
+    assert_equals "" "$(cat "$D/log")" "an unresolved Git Bash ($mode) must not reach hc"
+  done
+  pass "hc: create_task refuses when Git Bash cannot be resolved on Windows"
 }
 
 test_control_interrupt_delivers_the_harness_keys() {
@@ -283,6 +389,9 @@ test_container_ensure_gates_binary_version_and_generation() {
   : > "$D/log"
   FAKE_HC_VERSION=0.1.9 expect_refused hc_shell 'fm_backend_hc_container_ensure'
   FAKE_HC_VERSION=bogus expect_refused hc_shell 'fm_backend_hc_container_ensure'
+  CASE_HC_KEEP_TASKS=1 FAKE_HC_VERSION=0.1.14 expect_refused hc_shell 'fm_backend_hc_container_ensure'
+  CASE_HC_KEEP_TASKS=1 FAKE_HC_VERSION=0.1.15 hc_shell 'fm_backend_hc_container_ensure' >/dev/null \
+    || fail "hc 0.1.15 must accept kept tasks"
   FAKE_HC_GENERATION=2 expect_refused hc_shell 'fm_backend_hc_container_ensure'
   FAKE_HC_GENERATION=1 hc_shell 'fm_backend_hc_container_ensure' >/dev/null \
     || fail "generation 1 must be accepted"
@@ -386,11 +495,47 @@ test_absence_proof_needs_the_recorded_core_or_a_finished_own_terminal() {
   pass "hc: absence is proven only on the recorded core or by the task's own finished terminal"
 }
 
+test_task_agent_state_trusts_only_this_tasks_terminal_on_the_recorded_core() {
+  local tag out meta
+  setup_case task-state
+  tag=$(hometag_of)
+  meta="$D/a1.meta"
+  printf 'endpoint_task_id=a1\nhc_core=c0ffee\n' > "$meta"
+  printf '{"core":{"id":"c0ffee"}}\n' > "$D/server.json"
+  write_terminal "$D" t1 live fm-a1 "$tag" zsh /bin/zsh
+  write_terminal "$D" t2 live "" "" zsh /bin/zsh
+  write_terminal "$D" t3 live fm-other "$tag" zsh /bin/zsh
+  write_terminal "$D" t4 live fm-a1 other-home zsh /bin/zsh
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell 'for a in t1 t2 t3 t4; do printf "%s=%s " $a "$(fm_backend_agent_state hc fmtest:$a "'"$meta"'")"; done')
+  assert_equals "$out" "t1=dead t2=unreadable t3=unreadable t4=unreadable " \
+    "own shell, unlabeled shell, another task's shell, another home's shell"
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell 'fm_backend_agent_state hc fmtest:t2')
+  assert_equals "$out" dead "a passive read without the record still classifies the foreground"
+  printf '{"core":{"id":"beef"}}\n' > "$D/server.json"
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell 'fm_backend_agent_state hc fmtest:t1 "'"$meta"'"')
+  assert_equals "$out" unreadable "the task's own labels on another core prove nothing"
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell '. "'"$FM_TEST_ROOT"'/bin/fm-control-lib.sh"; v=$(fm_control_endpoint_absence_verdict hc fmtest:t1 "'"$meta"'"); printf "%s" "${v%%$(printf "\t")*}"')
+  assert_equals "$out" unproven "the absence recheck on another core proves nothing either"
+  printf 'endpoint_task_id=a1\n' > "$meta"
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell 'fm_backend_agent_state hc fmtest:t1 "'"$meta"'"')
+  assert_equals "$out" dead "a record without hc_core relies on the task labels"
+  pass "hc: a stop-proving read trusts only this task's terminal on the recorded core"
+}
+
 fm_test_run \
+  test_task_agent_state_trusts_only_this_tasks_terminal_on_the_recorded_core \
   test_absence_proof_needs_the_recorded_core_or_a_finished_own_terminal \
-  test_hc_is_spawn_capable_and_never_autodetected \
+  test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
   test_create_task_is_independent_labeled_and_refuses_duplicates \
+  test_create_task_keeps_terminal_only_when_requested \
+  test_create_task_shell_follows_the_host_platform \
+  test_create_task_refuses_an_unresolved_git_bash \
   test_control_interrupt_delivers_the_harness_keys \
   test_foreign_or_unlabeled_terminal_gets_no_input_and_no_close \
   test_invalid_session_never_reaches_hc \

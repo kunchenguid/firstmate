@@ -226,8 +226,12 @@ SH
   chmod +x "$fakebin/gh"
   cat > "$fakebin/treehouse" <<'SH'
 #!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf '%s\n' "${FM_FAKE_TREEHOUSE_VERSION:-treehouse version v3.1.8 (fake)}"
+  exit 0
+fi
 if [ "${1:-}" = get ] && [ "${2:-}" = --help ]; then
-  printf '%s\n' 'Usage: treehouse get [--lease]'
+  printf '%s\n' 'Usage: treehouse get [--lease] [--root <dir>]'
 fi
 exit 0
 SH
@@ -404,6 +408,25 @@ test_sweep_respawns_confirmed_dead_secondmate() {
   assert_grep 'relaunched' "$w/home/state/.secondmate-relaunch-sm1" \
     "the shared library did not leave the durable per-mate relaunch record"
   pass "sweep: a confirmed-dead secondmate endpoint is killed and respawned"
+}
+
+test_sweep_respawns_on_the_recorded_backend() {
+  local w fb tmuxfb log out
+  w=$(new_world sweep-pinned-backend)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  # The home now selects hc for new spawns; the dead mate is recorded on tmux.
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" FM_BACKEND=hc)
+
+  assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1:" \
+    "the respawn should succeed on the recorded backend: $out"
+  assert_contains "$(cat "$log")" "new-window" \
+    "the respawn must land on the backend the mate is recorded on, not the configured default"
+  assert_no_grep 'backend=hc' "$w/home/state/sm1.meta" \
+    "the respawned record must stay on its recorded backend"
+  pass "sweep: a dead secondmate respawns on its recorded backend, not a changed default"
 }
 
 test_sweep_recovers_the_durable_secondmate_account() {
@@ -954,6 +977,27 @@ test_remote_full_probe_rex_readiness_verdicts() {
   pass "full probe: rex readiness gaps and unreachable hosts stay explicit"
 }
 
+test_remote_full_probe_readiness_reason_ignores_notes() {
+  local w out doctor_out
+  w=$(make_remote_probe_world probe-readiness-note)
+
+  # bin/fm-remote-doctor.sh's line protocol: a note never blocks readiness, so
+  # a failed gate whose only blocker is a missing required tool must name that
+  # tool, never the note's operator action.
+  doctor_out=$(printf '%s\n' \
+    'mode=check' \
+    'required tasks-axi=OUTDATED (incompatible)' \
+    'check herdr-server=ok: session fm-remote is running' \
+    "check herdr-detached=note: session fm-remote's server does not lead its own session (detached_server_daemon=false)" \
+    'action: herdr-detached: only to save this host in herdr, replace the server by live handoff' \
+    'error: required tools do not resolve on the remote runtime PATH: tasks-axi' \
+    'error: this host is not ready for a remote second mate')
+  out=$(probe_remote "$w" full FM_FAKE_REMOTE_RC=1 FM_FAKE_REMOTE_REPLY="$doctor_out")
+  [ "$out" = 'skipped|unknown|0|||remote readiness failed on lab-host: error: required tools do not resolve on the remote runtime PATH: tasks-axi' ] \
+    || fail "a readiness failure must name its blocking cause, not a note's action, got: $out"
+  pass "full probe: a non-blocking doctor note never becomes the readiness failure reason"
+}
+
 test_remote_full_probe_legacy_record_defaults_herdr() {
   local w out
   w=$(make_remote_probe_world_rex probe-legacy)
@@ -976,6 +1020,7 @@ test_tmux_agent_state_rejects_malformed_targets_before_probe
 test_herdr_agent_state_preserves_husk_classifier
 test_agent_state_dispatcher_and_compatibility
 test_sweep_respawns_confirmed_dead_secondmate
+test_sweep_respawns_on_the_recorded_backend
 test_sweep_recovers_the_durable_secondmate_account
 test_sweep_serializes_distinct_secondmate_relaunches
 test_sweep_keeps_tmux_best_effort_kill_when_close_fails
@@ -997,6 +1042,7 @@ test_remote_poll_probe_unreachable_preserves_route
 test_remote_full_probe_rex_route
 test_remote_full_probe_rex_backend_drift
 test_remote_full_probe_rex_readiness_verdicts
+test_remote_full_probe_readiness_reason_ignores_notes
 test_remote_full_probe_legacy_record_defaults_herdr
 
 echo "# all fm-secondmate-liveness tests passed"

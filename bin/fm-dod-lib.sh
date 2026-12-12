@@ -18,8 +18,10 @@
 # and is the immutable task branch rendered in every delivery contract.
 # The optional fifth argument is the task's base branch from bin/fm-brief.sh
 # --base-branch; empty means the repository default. A named base is the branch
-# the worker starts from, never pushes to, and targets with its pull request, and
-# fm_base_branch_valid refuses it where no pull request carries the work.
+# the worker starts from and never pushes to: a pull-request mode targets it
+# with the pull request, and local-only lands by fast-forwarding that branch in
+# the project's local copy (bin/fm-merge-local.sh), never the branch the clone's
+# origin/HEAD record names. fm_base_branch_valid refuses it only on a forge.
 # The optional seventh argument is the task's PR-text posture, auto|manual,
 # defaulting to auto: `manual` is bin/fm-brief.sh --pr manual, the registry's
 # `pr=manual` token (bin/fm-project-mode.sh owns what the binding means). It
@@ -32,10 +34,23 @@
 # captain-approved <host>/<owner>/<repo> publication scope for this one task,
 # rendered as an `upstream-consent=<scope>` suffix token on the Delivery
 # contract line so brief, spawn record, and worker instructions agree.
+# The optional eighth argument is the issue the task fixes, from bin/fm-brief.sh
+# --closes: an explicit positive number, never inferred from the task id, title,
+# or branch. It renders a `closes=<n>` suffix token on the Delivery contract line
+# and tells the worker to pass `--closes <n>` on every `no-mistakes axi run` that
+# starts a run, because a run started without it drops the reference; under
+# pr=manual, which skips the pr step that `--closes` cannot combine with, it
+# names only the plain `Closes #<n>` line the worker writes into the PR body it
+# owns. Empty renders nothing, so a brief without one is unchanged.
+# fm_closes_valid refuses it outside a no-mistakes ship on no forge binding.
 # Callers of the gate are bin/fm-crew-state.sh (current-state done),
 # bin/fm-pr-check.sh (PR registration), and bin/fm-inactive-reconcile.sh
 # (secondmate ledger-first publish of a child done). A ship `done:` is not
 # accepted while the named head exists only in the worker's disposable copy.
+# Only PR registration, including the merge-time re-record bin/fm-pr-merge.sh
+# makes through it, refreshes remote-tracking refs before it refuses
+# (fm_dod_named_head_reachable_outside_worktree); the other callers read the
+# refs as that refresh left them.
 # The check tests that head, not whether some branch moved. In no-mistakes
 # mode the pre-validation `done: {summary}` is the pipeline handoff and is
 # not gated; only the later CI-ready `done: PR <url> checks green` is, or on a
@@ -226,6 +241,28 @@ fm_pr_text_valid() {  # <pr> <mode> <forge> <caller>
   return 0
 }
 
+# Closed-set gate for the linked issue a task closes. Only a no-mistakes ship
+# with no forge binding passes `--closes` to a pipeline whose pull request
+# GitHub can link; every other delivery has no run to carry it.
+fm_closes_valid() {  # <issue> <mode> <forge> <caller>
+  local closes=$1 mode=$2 forge=$3 caller=$4
+  [ -n "$closes" ] || return 0
+  case "$closes" in
+    0* | *[!0-9]*)
+      echo "error: $caller: closes '$closes' is not a positive issue number" >&2
+      return 1 ;;
+  esac
+  if [ "$mode" != no-mistakes ]; then
+    echo "error: $caller: a linked issue is carried by the no-mistakes pipeline only, not mode=$mode" >&2
+    return 1
+  fi
+  if [ "$forge" != none ]; then
+    echo "error: $caller: a linked issue is supported on a GitHub-style forge with no forge binding only, not forge=$forge" >&2
+    return 1
+  fi
+  return 0
+}
+
 # The task branch prefix: <branch> with its trailing <task-id> removed, or
 # empty when the branch is the bare task id or does not end with it.
 fm_ship_branch_prefix() {  # <branch> <task-id>
@@ -237,22 +274,20 @@ fm_ship_branch_prefix() {  # <branch> <task-id>
 }
 
 # A task's optional base branch replaces the repository default as the branch
-# its copy starts from and its pull request targets. bin/fm-brief.sh records it
-# as a "Base branch: <name>" line under the brief's `# Setup` heading,
-# bin/fm-spawn.sh takes it as --base-branch, refuses a brief whose Base branch
-# lines (fm_brief_base_branches) disagree, and records base_branch= in the task
-# metadata, and every later consumer reads that metadata field. It is
-# refused on local-only, whose landing fast-forwards local main, and on a Gerrit
-# forge, whose publish path targets the change's own branch.
+# its copy starts from and its delivery lands on: the pull request's base for
+# no-mistakes and direct-PR, the locally fast-forwarded branch for local-only.
+# bin/fm-brief.sh records it as a "Base branch: <name>" line under the brief's
+# `# Setup` heading, bin/fm-spawn.sh takes it as --base-branch, refuses a brief
+# whose Base branch lines (fm_brief_base_branches) disagree, and records
+# base_branch= in the task metadata, and every later consumer reads that
+# metadata field rather than the clone's origin/HEAD record. It is refused on
+# every forge other than none; a Gerrit publish path, for one, targets the
+# change's own branch.
 fm_base_branch_valid() {  # <base> <mode> <forge> <caller>
   local base=$1 mode=$2 forge=$3 caller=$4
   [ -n "$base" ] || return 0
   if [ "${base#-}" != "$base" ] || ! git check-ref-format --branch "$base" >/dev/null 2>&1; then
     echo "error: $caller: base branch '$base' is not a valid git branch name" >&2
-    return 1
-  fi
-  if [ "$mode" = local-only ]; then
-    echo "error: $caller: a base branch cannot ship mode=local-only, whose landing fast-forwards local main; ship no-mistakes or direct-PR, which open a pull request against the base" >&2
     return 1
   fi
   if [ "$forge" != none ]; then
@@ -275,10 +310,14 @@ fm_brief_base_branches() {  # <brief>
 
 fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>] [<base>]
   local mode=$1 id=$2 forge=${4:-none} base=${5:-}
-  local branch=${3:-fm/$id} target='the default branch'
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  local branch=${3:-fm/$id} target='the default branch' landing='the merge into local `main`'
   fm_forge_valid_for_mode "$forge" "$mode" fm_ship_rule_one || return 1
   fm_base_branch_valid "$base" "$mode" "$forge" fm_ship_rule_one || return 1
-  [ -z "$base" ] || target="the base branch \`$base\` or the default branch"
+  if [ -n "$base" ]; then
+    target="the base branch \`$base\` or the default branch"
+    landing="the fast-forward of the local base branch \`$base\`"
+  fi
   if [ "$forge" = gerrit ]; then
     printf '%s\n' "1. Never push with git and never create a change except through the one \`gerrit-axi publish --squash\` your Definition of done names. Never run \`gerrit-axi submit\`, never vote or review a change by any path, including \`gerrit review\` or a label option on a push, and never abandon one: a human reviewer approves and submits it on the server."
     return 0
@@ -300,7 +339,7 @@ fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<
       printf '%s\n' "1. Never push to $target (push only your \`$branch\` branch). Never merge a PR."
       ;;
     local-only)
-      printf '%s\n' "1. Never push to any remote and never open a PR. Work only on your \`$branch\` branch; firstmate handles the merge into local \`main\`."
+      printf '%s\n' "1. Never push to any remote and never open a PR. Work only on your \`$branch\` branch; firstmate handles $landing."
       ;;
     no-mistakes)
       printf '%s\n' "1. Never push to $target. Never merge a PR."
@@ -535,12 +574,24 @@ If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the 
 EOF
 }
 
-fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>]
-  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto}
-  local branch=${3:-fm/$id} pr_base='' nm_base='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
+  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
+  local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  local lo_track='Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.'
+  # shellcheck disable=SC2016
+  local lo_land='The configured merge authority approves the ready branch, then firstmate merges it into local `main` through the guarded fast-forward path.'
   fm_forge_valid_for_mode "$forge" "$mode" fm_dod_block || return 1
   fm_base_branch_valid "$base" "$mode" "$forge" fm_dod_block || return 1
   fm_pr_text_valid "$pr" "$mode" "$forge" fm_dod_block || return 1
+  fm_closes_valid "$closes" "$mode" "$forge" fm_dod_block || return 1
+  if [ -n "$closes" ]; then
+    contract_closes=" closes=$closes"
+    nm_closes="This task closes issue #$closes: pass \`--closes $closes\` on every \`no-mistakes axi run\` that starts a run, including a new run after a failed or cancelled one, because a run started without it drops the closing reference from the PR body.
+"
+    nm_closes_manual="This task closes issue #$closes: put a plain \`Closes #$closes\` line in the PR body you write, because the skipped \`pr\` step writes no closing reference.
+"
+  fi
   if [ -n "$consent" ]; then
     if [ "$mode" = local-only ]; then
       echo "error: fm_dod_block: upstream consent authorizes a publication that local-only never performs; drop it" >&2
@@ -556,6 +607,8 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
   fi
   if [ -n "$base" ]; then
     printf -v base_q '%q' "$base"
+    lo_track="This task's base branch is \`$base\`, not the repository default: keep your branch a clean fast-forward onto it - if \`$base\` has advanced, rebase onto it so the eventual landing stays a fast-forward - and never rebase onto the default branch."
+    lo_land="The configured merge authority approves the ready branch, then firstmate fast-forwards the local base branch \`$base\` to it through the guarded landing path; the clone's default-branch record plays no part."
     pr_base=", against the base branch \`$base\` (\`--base $base_q\`), not the repository default"
     nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto, opens its PR against, and watches CI for that branch.
 "
@@ -662,27 +715,27 @@ Ship branch: $branch
 This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch \`$branch\`. Do NOT push, do NOT open a PR, do NOT merge.
 A \`done:\` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.
-Keep your branch a clean fast-forward onto the current default branch - if \`main\` has advanced, rebase onto it so the eventual merge stays a fast-forward.
+$lo_track
 When it is implemented and committed, append \`done [at=<epoch>]: ready in branch $branch\` to the status file and stop.
-The configured merge authority approves the ready branch, then firstmate merges it into local \`main\` through the guarded fast-forward path.
+$lo_land
 EOF
       ;;
     no-mistakes:*)
       if [ "$pr" = manual ]; then
         [ -z "$nm_base" ] || nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto that branch, and open the PR against it with \`--base $base_q\`.
 "
-        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent" "$nm_base" "$pr_base"
+        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base"
         return
       fi
       cat <<EOF
 # Definition of done
-Delivery contract: mode=no-mistakes$contract_forge$contract_consent
+Delivery contract: mode=no-mistakes$contract_forge$contract_consent$contract_closes
 Ship branch: $branch
 The task is complete only when committed on your branch.
 When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
-${nm_base}
+${nm_base}${nm_closes}
 EOF
       fm_nm_driving_block "$forge"
       cat <<EOF
@@ -700,15 +753,24 @@ EOF
   esac
 }
 
-# 0 when <sha> is contained in a ref under <namespace> in <repo>.
+# 0 when <sha> is contained in a ref under <namespace> in <repo>, ignoring
+# refs that match the optional <excluded-ref-glob>.
 # --contains tests that exact commit, so a branch that moved to a different
 # tip does not count.
-fm_dod_ref_contains() {  # <repo> <ref-namespace> <sha>
-  local repo=$1 ns=$2 sha=$3 hit
+fm_dod_ref_contains() {  # <repo> <ref-namespace> <sha> [<excluded-ref-glob>]
+  local repo=$1 ns=$2 sha=$3 exclude=${4:-} refs ref
   [ -n "$repo" ] && [ -d "$repo" ] || return 1
   [ -n "$sha" ] || return 1
-  hit=$(git -C "$repo" for-each-ref --format='%(refname)' --contains="$sha" --count=1 "$ns" 2>/dev/null) || return 1
-  [ -n "$hit" ]
+  refs=$(git -C "$repo" for-each-ref --format='%(refname)' --contains="$sha" "$ns" 2>/dev/null) || return 1
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    # shellcheck disable=SC2254 # the exclusion is a glob by contract
+    [ -n "$exclude" ] && case "$ref" in $exclude) continue ;; esac
+    return 0
+  done <<EOF
+$refs
+EOF
+  return 1
 }
 
 # 0 when a done: note reports the no-mistakes CI-ready PR (`PR <url> checks
@@ -818,6 +880,28 @@ fm_dod_pr_url_from_done_note() {  # <note>
   printf '%s\n' "$url"
 }
 
+# The URL of a note that is exactly a ready report (`PR <url>`, `PR <url> checks
+# green`, or Gerrit's `PR <url> published for review`), or empty. Anything else
+# around the URL is prose, so the caller claims no delivered PR from it.
+fm_dod_ready_note_url() {  # <note>
+  local url=$1
+  case "$url" in 'PR '*) url=${url#PR } ;; *) return 1 ;; esac
+  case "$url" in
+    *' checks green') url=${url% checks green} ;;
+    *' published for review') url=${url% published for review} ;;
+  esac
+  case "$url" in ''|*[[:space:]]*) return 1 ;; esac
+  printf '%s\n' "$url"
+}
+
+# 0 when the status log names <url>. A task's newest ready line replaces its
+# recorded PR only on this proof that the line is newer than that PR; a recorded
+# PR the log never named is the supervisor's own choice.
+fm_dod_status_names_pr() {  # <status-file> <url>
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  tr -s '[:space:]' '\n' < "$1" | grep -Fx -- "$2" > /dev/null
+}
+
 # The last recorded <key>= value in <meta>, or empty.
 fm_dod_meta_value() {  # <meta> <key>
   grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-
@@ -837,8 +921,10 @@ fm_dod_local_done_head() {  # <meta>
 # Latch the head before reporting readiness, not at landing time. Snapshot
 # callers may supply captured meta; compare it with the live record under the
 # existing control/meta locks before publishing to the live owner only. A caller
-# already holding the live meta lock passes meta-locked and retains its locks.
-fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [meta-locked]
+# already holding the live control lock passes control-locked and only the live
+# meta lock is taken; one already holding the live meta lock passes meta-locked
+# and retains its locks.
+fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [control-locked|meta-locked]
   local state=$1 id=$2 meta=$3 sha=$4 captured=$5 script_dir live control='' lock='' tmp='' pinned
   script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   # These lazy imports are canonical lint roots. Keep their subshell-local
@@ -848,13 +934,20 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [met
   # shellcheck source=/dev/null
   . "$script_dir/fm-backlog-transition-lib.sh"
   live="$state/$id.meta"
-  if [ "${6:-}" != meta-locked ]; then
-    control="$state/.control-$id.lock"
-    lock=$(fm_meta_lock_path "$live") || return 1
-    fm_lock_try_acquire "$control" || return 1
-    trap 'fm_lock_release "$control" || true' EXIT
-    fm_lock_try_acquire "$lock" || return 1
-  fi
+  case "${6:-}" in
+    meta-locked) ;;
+    control-locked)
+      lock=$(fm_meta_lock_path "$live") || return 1
+      fm_lock_try_acquire "$lock" || return 1
+      ;;
+    *)
+      control="$state/.control-$id.lock"
+      lock=$(fm_meta_lock_path "$live") || return 1
+      fm_lock_try_acquire "$control" || return 1
+      trap 'fm_lock_release "$control" || true' EXIT
+      fm_lock_try_acquire "$lock" || return 1
+      ;;
+  esac
   trap '[ -z "$tmp" ] || rm -f -- "$tmp"; [ -z "$lock" ] || fm_lock_release "$lock" || true; [ -z "$control" ] || fm_lock_release "$control" || true' EXIT
   fm_backlog_record_present "$live" 'local readiness metadata' "$state" || return 1
   cmp -s "$meta" "$live" || return 1
@@ -966,13 +1059,108 @@ fm_dod_nm_custody_returned() {  # <worktree>
   return 0
 }
 
-# 0 when <sha> is reachable from a ref that survives the disposable worktree:
-# any remote-tracking ref, or - for local-only - heads in the project clone.
-fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> <sha>
-  local wt=$1 project=$2 mode=$3 sha=$4
-  fm_dod_ref_contains "$wt" refs/remotes "$sha" && return 0
-  fm_dod_ref_contains "$project" refs/remotes "$sha" && return 0
+# Refreshes <repo>'s remote-tracking refs from every remote except the local
+# no-mistakes gate, which is a validation copy on this machine: fetching it
+# would count work that no real remote holds. When <project> is given, its
+# remotes are refreshed the same way after <repo>'s. In each repository origin,
+# when there is one, is fetched first, then the other remotes. Each fetch is
+# bounded to <seconds> (default 30) and is non-interactive. When <deadline>
+# (epoch seconds) is given, each fetch is also bounded to an even share of the
+# time left before it among the remotes still to fetch in both repositories,
+# so one remote that hangs cannot take the time of the ones after it, <project>'s
+# included; a remote whose turn comes after <deadline> is not fetched.
+# --no-prune keeps a branch a remote has dropped visible whatever fetch.prune
+# says, and the explicit refspec covers every branch even when a clone tracks
+# only some of them.
+# A fetch that fails, times out, or is not made only leaves the last-known refs
+# in place; its remote is appended to FM_DOD_REFRESH_FAILED (", "-separated),
+# with " (project clone)" after a <project> remote, so a refusal can say its
+# verdict used those refs. Always returns 0.
+# bin/fm-teardown.sh and the named-head gate below share this one refresh.
+FM_DOD_REFRESH_FAILED=
+fm_dod_refresh_remote_refs() {  # <repo> [<seconds>] [<deadline>] [<project>]
+  local repo=$1 seconds=${2:-30} deadline=${3:-} project=${4:-} where dir label remote first rest remotes='' pending=0 bound left
+  [ -n "$repo" ] && [ -d "$repo" ] || return 0
+  for where in repo project; do
+    dir=$repo
+    [ "$where" = repo ] || dir=$project
+    [ -n "$dir" ] && [ -d "$dir" ] || continue
+    first='' rest=''
+    while IFS= read -r remote; do
+      case "$remote" in
+        ''|no-mistakes) continue ;;
+        origin) first="$where origin"$'\n' ;;
+        *) rest="$rest$where $remote"$'\n' ;;
+      esac
+      pending=$((pending + 1))
+    done <<EOF
+$(git -C "$dir" remote 2>/dev/null)
+EOF
+    remotes="$remotes$first$rest"
+  done
+  while read -r where remote; do
+    [ -n "$remote" ] || continue
+    dir=$repo label=''
+    [ "$where" = repo ] || { dir=$project; label=' (project clone)'; }
+    bound=$seconds
+    if [ -n "$deadline" ]; then
+      left=$((deadline - $(date +%s)))
+      [ "$left" -le 0 ] || left=$(((left + pending - 1) / pending))
+      [ "$left" -ge "$bound" ] || bound=$left
+    fi
+    pending=$((pending - 1))
+    [ "$bound" -gt 0 ] \
+      && GIT_TERMINAL_PROMPT=0 fm_run_timed "$bound" git -C "$dir" fetch --quiet --no-prune --no-tags --no-recurse-submodules \
+        "$remote" "+refs/heads/*:refs/remotes/$remote/*" </dev/null >/dev/null 2>&1 \
+      || FM_DOD_REFRESH_FAILED="$FM_DOD_REFRESH_FAILED${FM_DOD_REFRESH_FAILED:+, }$remote$label"
+  done <<EOF
+$remotes
+EOF
+  return 0
+}
+
+# 0 when <sha> is on a ref that survives the disposable worktree, read from the
+# refs as they are now.
+fm_dod_named_head_on_surviving_ref() {  # <worktree> <project> <mode> <sha>
+  local wt=$1 project=$2 mode=$3 sha=$4 gate_mirror='refs/remotes/no-mistakes/*'
+  fm_dod_ref_contains "$wt" refs/remotes "$sha" "$gate_mirror" && return 0
+  fm_dod_ref_contains "$project" refs/remotes "$sha" "$gate_mirror" && return 0
   [ "$mode" = local-only ] && fm_dod_ref_contains "$project" refs/heads "$sha"
+}
+
+# 0 when <sha> is reachable from a ref that survives the disposable worktree:
+# any remote-tracking ref except the local no-mistakes gate mirror
+# (refs/remotes/no-mistakes/*, which never leaves this machine), or - for
+# local-only - heads in the project clone. The gate mirror does not count even
+# after a refresh.
+# In no-mistakes mode the pipeline pushes from its own gate clone, so origin
+# can hold a head that neither this copy nor the project clone has fetched.
+# When the caller sets FM_DOD_REFRESH_REMOTES=1, a head those refs do not show
+# triggers one fm_dod_refresh_remote_refs of the copy, and of the project clone
+# when its git directory differs, bounded at 30 seconds per fetch, and is then
+# checked again. When FM_DOD_REFRESH_DEADLINE (epoch seconds) is also set, the
+# whole refresh, every fetch in both repositories together, ends by then, and
+# none is made once it has passed. Without FM_DOD_REFRESH_REMOTES the check
+# reads the refs as they are and makes no network call. FM_DOD_REFRESH_FAILED
+# names any remote that could not be refreshed, including one left unfetched
+# because the deadline had passed.
+fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> <sha>
+  local wt=$1 project=$2 deadline=${FM_DOD_REFRESH_DEADLINE:-} wt_common project_common separate=''
+  FM_DOD_REFRESH_FAILED=
+  fm_dod_named_head_on_surviving_ref "$@" && return 0
+  [ "${FM_DOD_REFRESH_REMOTES:-0}" = 1 ] || return 1
+  case "$deadline" in
+    0*|*[!0-9]*) return 1 ;;
+  esac
+  if [ -n "$project" ] && [ -d "$project" ]; then
+    wt_common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || wt_common=
+    project_common=$(git -C "$project" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || project_common=
+    if [ -n "$project_common" ] && [ "$project_common" != "$wt_common" ]; then
+      separate=$project
+    fi
+  fi
+  fm_dod_refresh_remote_refs "$wt" 30 "$deadline" "$separate"
+  fm_dod_named_head_on_surviving_ref "$@"
 }
 
 # 0 when <line> is not a ship done: to gate, when the task's meta records
@@ -987,7 +1175,7 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # output. <state> <id> <meta> supply pr=,
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
-fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [meta-locked]]
+fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked]]
   local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
@@ -1044,6 +1232,10 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
       fi
     fi
     return 0
+  fi
+  if [ -n "$FM_DOD_REFRESH_FAILED" ]; then
+    printf '%s\n' "named head $sha is unreachable outside the worker copy; could not refresh remote: $FM_DOD_REFRESH_FAILED, so this verdict used the last-known refs and the work may be there; retry once the remote is reachable"
+    return 1
   fi
   printf '%s\n' "named head $sha is unreachable outside the worker copy"
   return 1

@@ -342,11 +342,11 @@ case "${1:-}" in
     fi
     exit 0 ;;
   display-message)
-    case "$*" in *cursor_y*) printf '2\n'; exit 0 ;; esac
+    case "$*" in *cursor_y*) printf '%s\n' "${FM_FAKE_TRANSCRIPT:-● done}" | awk 'END { print NR + 1 }'; exit 0 ;; esac
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     rule=$(printf '─%.0s' $(seq 64))
-    printf '● done\n%s\n' "$rule"
+    printf '%s\n%s\n' "${FM_FAKE_TRANSCRIPT:-● done}" "$rule"
     if [ -s "$FM_FAKE_COMPOSER" ]; then
       fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
     else
@@ -408,6 +408,76 @@ test_ring_submits_its_own_stuck_doorbell() {
     || fail "the retry Enter should submit the doorbell once:"$'\n'"$(cat "$log")"
   [ ! -s "$composer" ] || fail "a lost Enter left the doorbell unsubmitted"
   pass "inbox: the ring submits its own stuck doorbell, skips other pending text, and retries a lost Enter once on both paths"
+}
+
+# The stuck-doorbell submit defers only when the native verdict is busy and the
+# recorded task's shared classifier does not overrule it. Neither a stale native
+# `busy` (a Herdr `working` left over a Claude pane whose hooks report idle) nor
+# a stale recorded `busy` (an interrupted turn that fired no Stop hook) may keep
+# skipping our own doorbell in an idle worker's composer.
+test_ring_stuck_doorbell_needs_native_and_recorded_busy() {
+  local dir state rec doorbell log composer gen rc native
+  dir="$TMP_ROOT/ring-stuck-busy"
+  state="$dir/state"
+  mkdir -p "$state"
+  make_composer_stub "$dir"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  log="$dir/send.log"; composer="$dir/composer"
+  # Ring with the backend's native read pinned to <verdict>.
+  ring_native() {  # <verdict>
+    PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
+      FM_FAKE_DROP_ENTERS="$dir/drops" FM_STATE_OVERRIDE="$state" \
+      FM_FAKE_NATIVE="$1" bash -c '
+        . "$1"
+        fm_backend_busy_state() { printf "%s" "$FM_FAKE_NATIVE"; }
+        fm_task_inbox_ring tmux sess:fm-t1 "$2" fm-t1
+      ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$rec"
+  }
+
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  rc=0; ring_native busy || rc=$?
+  [ "$rc" = 1 ] || fail "with no task metadata the native busy verdict should still skip, got rc $rc"
+  [ ! -s "$log" ] || fail "a native-busy pane without metadata was submitted to:"$'\n'"$(cat "$log")"
+
+  printf 'harness=claude\nbackend=tmux\nwindow=sess:fm-t1\n' > "$state/t1.meta"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" t1) || fail "busy arm failed"
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop \
+    || fail "busy apply idle failed"
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  rc=0; ring_native busy || rc=$?
+  [ "$rc" = 0 ] || fail "an idle recorded worker should get its stuck doorbell submitted despite native busy, got rc $rc"
+  [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
+    || fail "the stuck doorbell should be submitted once:"$'\n'"$(cat "$log")"
+
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit \
+    || fail "busy apply busy failed"
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  rc=0; ring_native busy || rc=$?
+  [ "$rc" = 1 ] || fail "a recorded busy worker should keep its stuck doorbell pending, got rc $rc"
+  [ ! -s "$log" ] || fail "a recorded busy worker was submitted to:"$'\n'"$(cat "$log")"
+  [ "$(cat "$composer")" = "$doorbell" ] || fail "the pending doorbell was changed: $(cat "$composer")"
+
+  for native in idle unknown; do
+    : > "$log"; printf '%s' "$doorbell" > "$composer"
+    rc=0; ring_native "$native" || rc=$?
+    [ "$rc" = 0 ] || fail "a stale recorded busy should not block the stuck doorbell on a native-$native pane, got rc $rc"
+    [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
+      || fail "the stuck doorbell should be submitted once on a native-$native pane:"$'\n'"$(cat "$log")"
+  done
+
+  printf 'harness=pi\nbackend=tmux\nwindow=sess:fm-t1\n' > "$state/t1.meta"
+  "$ROOT/bin/fm-busy-event.sh" arm "$state" t1 >/dev/null || fail "busy re-arm failed"
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  rc=0; ring_native busy || rc=$?
+  [ "$rc" = 1 ] || fail "a launching worker should keep its stuck doorbell pending, got rc $rc"
+  rc=0
+  FM_FAKE_TRANSCRIPT=$'Error: No API key found for lab-oauth.\n\nUse /login to log into a provider via OAuth or API key.' \
+    ring_native busy || rc=$?
+  [ "$rc" = 0 ] || fail "a launch seed whose prompt was rejected should not block the stuck doorbell, got rc $rc"
+  [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
+    || fail "the rejected launch's stuck doorbell should be submitted once:"$'\n'"$(cat "$log")"
+  pass "inbox: the stuck-doorbell submit defers only to a native busy the recorded verdict does not overrule"
 }
 
 test_idempotent_write_dedups_exact_body() {
@@ -890,10 +960,12 @@ test_watcher_rerings_idle_pane_quietly() {
 }
 
 # A fresh process for each check proves the busy budget survives watcher restarts.
-busy_steer_check() {  # <case-dir> [capture] [busy-max]
+busy_steer_check() {  # <case-dir> [capture] [busy-max] [busy-turn-max-secs]
   PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
+    FM_CONFIG_OVERRIDE="$1/config" \
     FM_FAKE_TMUX_CAPTURE="${2:-$1/busy.capture}" FM_BUSY_REGEX=BUSYTOKEN \
     FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_BUSY_MAX="${3-2}" \
+    FM_BUSY_TURN_MAX_SECS="${4-}" \
     bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$1/check.out" 2>&1
 }
 
@@ -909,35 +981,141 @@ busy_case() {
 test_watcher_waits_on_busy_pane() {
   local dir wakes
   dir=$(busy_case busywait)
-  busy_steer_check "$dir"
+  mkdir -p "$dir/config"
+  busy_steer_check "$dir" "" ''
   [ ! -s "$dir/state/.wake-queue" ] || fail "first busy deferral must wait"
-  busy_steer_check "$dir"
-  grep -q 'stuck-busy' "$dir/state/.wake-queue" \
-    || fail "consecutive busy deferrals did not escalate across watcher restart"
+  busy_steer_check "$dir" "" ''
+  grep -q 'stuck-busy after 2 consecutive busy-deferred due doorbells' "$dir/state/.wake-queue" \
+    || fail "without the flag, two busy deferrals did not escalate across watcher restart"
   [ ! -s "$dir/send.log" ] || fail "busy escalation typed into the pane"
   wakes=$(wc -l < "$dir/state/.wake-queue")
-  busy_steer_check "$dir"
+  busy_steer_check "$dir" "" ''
   [ "$(wc -l < "$dir/state/.wake-queue")" = "$wakes" ] || fail "busy escalation repeated"
   [ -f "$dir/state/t1.inbox/001.msg" ] || fail "busy escalation lost the steer"
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
 }
 
+test_watcher_busy_bound_poll_loop() {
+  local dir state pid i count=0
+  dir=$(busy_case busy-bound-loop)
+  state="$dir/state"
+  mkdir -p "$dir/config"
+  : > "$dir/config/task-inbox-busy-bound"
+  watch_bg "$state" "$dir/fakebin" "$dir/watch.out" \
+    FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_CAPTURE="$dir/busy.capture" \
+    FM_BUSY_REGEX=BUSYTOKEN FM_BUSY_TURN_MAX_SECS=3600 FM_SEND_LOG="$dir/send.log"
+  pid=$!
+  for ((i=0; i<200; i++)); do
+    count=$(cut -f2 "$state/t1.inbox/.busy-state" 2>/dev/null || true)
+    [ "${count:-0}" -lt 2 ] || break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+  [ "${count:-0}" -ge 2 ] || fail "watcher did not defer two due doorbells"
+  [ ! -s "$state/.wake-queue" ] || fail "watcher poll loop escalated before the busy time bound"
+  printf '001.msg\t%s\t%s\n' "$count" "$(( $(date +%s) - 3601 ))" > "$state/t1.inbox/.busy-state"
+  watch_bg "$state" "$dir/fakebin" "$dir/watch.out" \
+    FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_CAPTURE="$dir/busy.capture" \
+    FM_BUSY_REGEX=BUSYTOKEN FM_BUSY_TURN_MAX_SECS=3600 FM_SEND_LOG="$dir/send.log"
+  pid=$!
+  wait_watcher_gone "$pid" 200 || { kill "$pid" 2>/dev/null; fail "watcher did not surface the expired busy run"; }
+  wait "$pid" 2>/dev/null || true
+  grep -q 'stuck-busy after [0-9]*s and .*consecutive busy-deferred due doorbells' "$state/.wake-queue" \
+    || fail "watcher lost the busy time or deferral count"
+  [ "$(wc -l < "$state/.wake-queue" | tr -d ' ')" = 1 ] || fail "watcher did not queue exactly one busy-bound alert"
+  [ ! -s "$dir/send.log" ] || fail "watcher typed into the busy pane"
+  pass "watcher: executable poll loop defers a busy steer and resumes its durable bound after restart"
+}
+
+test_watcher_busy_time_bound() {  # [time-bound override] [busy-max]
+  local dir real_date check bound=${1:-3600}
+  dir=$(busy_case "busy-time-bound-$bound")
+  mkdir -p "$dir/config"
+  : > "$dir/config/task-inbox-busy-bound"
+  real_date=$(command -v date)
+  cat > "$dir/fakebin/date" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = +%s ]; then
+  cat "$dir/now"
+else
+  exec "$real_date" "\$@"
+fi
+SH
+  chmod +x "$dir/fakebin/date"
+  printf '2000000000\n' > "$dir/now"
+  busy_steer_check "$dir" "" "${2-2}" "${1-}"
+  printf '%s\n' "$((2000000000 + bound - 1))" > "$dir/now"
+  for check in 1 2; do
+    busy_steer_check "$dir" "" "${2-2}" "${1-}"
+    [ ! -s "$dir/state/.wake-queue" ] || fail "opted-in busy steer escalated before the ${bound}s bound"
+  done
+  printf '%s\n' "$((2000000000 + bound))" > "$dir/now"
+  busy_steer_check "$dir" "" "${2-2}" "${1-}"
+  grep -q "stuck-busy after ${bound}s.*4 consecutive busy-deferred due doorbells" "$dir/state/.wake-queue" \
+    || fail "opted-in busy steer did not report elapsed time and deferrals at the bound"
+  busy_steer_check "$dir" "" "${2-2}" "${1-}"
+  [ "$(wc -l < "$dir/state/.wake-queue" | tr -d ' ')" = 1 ] || fail "busy time bound repeated escalation"
+  [ ! -s "$dir/send.log" ] || fail "busy time bound typed into the pane"
+  [ -f "$dir/state/t1.inbox/001.msg" ] || fail "busy time bound lost the unread steer"
+  pass "watcher: opted-in busy steer survives restarts silently until the time bound, then escalates once"
+}
+
+test_watcher_busy_time_bound_unreadable() {
+  local dir
+  dir=$(busy_case busy-time-unreadable)
+  mkdir -p "$dir/config"
+  : > "$dir/config/task-inbox-busy-bound"
+  busy_steer_check "$dir" "" 99 1h
+  grep -q 'stuck-busy' "$dir/state/.wake-queue" 2>/dev/null \
+    || fail "a non-numeric busy time bound silenced the stuck-busy alert"
+  busy_steer_check "$dir" "" 99 1h
+  [ "$(wc -l < "$dir/state/.wake-queue" | tr -d ' ')" = 1 ] || fail "unreadable busy time bound repeated escalation"
+  pass "watcher: an opted-in busy steer with a non-numeric time bound alerts once instead of never"
+}
+
+test_watcher_busy_time_legacy_record() {
+  local dir since before after old_since
+  dir=$(busy_case busy-time-legacy)
+  mkdir -p "$dir/config"
+  : > "$dir/config/task-inbox-busy-bound"
+  for old_since in '' invalid 0 9999999999 99999999999999999999999; do
+    printf '001.msg\t1\t%s\n' "$old_since" > "$dir/state/t1.inbox/.busy-state"
+    before=$(date +%s)
+    busy_steer_check "$dir"
+    after=$(date +%s)
+    [ ! -s "$dir/state/.wake-queue" ] || fail "legacy or invalid busy start escalated immediately"
+    since=$(cut -f3 "$dir/state/t1.inbox/.busy-state")
+    [ "$since" -ge "$before" ] && [ "$since" -le "$after" ] || fail "busy start was not initialized durably"
+    [ "$(cut -f2 "$dir/state/t1.inbox/.busy-state")" = 2 ] || fail "initializing the busy start reset its count"
+  done
+  pass "watcher: legacy or invalid busy timestamps start a durable time bound without resetting the count"
+}
+
 test_watcher_busy_budget_resets_on_ring_and_ack() {
-  local dir rec
-  dir=$(busy_case busy-reset)
+  local dir rec mode=${1:-count}
+  dir=$(busy_case "busy-reset-$mode")
+  if [ "$mode" = time ]; then
+    mkdir -p "$dir/config"
+    : > "$dir/config/task-inbox-busy-bound"
+  fi
   busy_steer_check "$dir"
   busy_steer_check "$dir" "$(idle_capture "$dir")"
   grep -q 'Firstmate instruction waiting' "$dir/send.log" || fail "idle transition did not ring"
+  [ ! -e "$dir/state/t1.inbox/.busy-state" ] || fail "idle transition retained the busy record"
   busy_steer_check "$dir"
   [ ! -s "$dir/state/.wake-queue" ] || fail "delivered ring did not reset busy budget"
   rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "next steer")
+  # An acknowledged predecessor must not donate an expired time bound.
+  printf '001.msg\t1\t1\n' > "$dir/state/t1.inbox/.busy-state"
   mv "$dir/state/t1.inbox/001.msg" "$dir/state/t1.inbox/handled/"
   busy_steer_check "$dir"
   [ ! -s "$dir/state/.wake-queue" ] || fail "ack did not reset busy budget for already queued successor"
   mv "$rec" "$dir/state/t1.inbox/handled/"
   busy_steer_check "$dir"
   [ ! -e "$dir/state/t1.inbox/.busy-state" ] || fail "empty inbox retained busy budget"
-  pass "watcher: delivery and acknowledgement reset the durable busy budget"
+  pass "watcher: delivery and acknowledgement reset the durable busy $mode budget"
 }
 
 test_watcher_busy_bookkeeping_failure_surfaces() {
@@ -1377,6 +1555,7 @@ test_doorbell_is_a_shell_noop
 test_doorbell_rejects_terminal_controls
 test_ring_skips_dead_agent
 test_ring_submits_its_own_stuck_doorbell
+test_ring_stuck_doorbell_needs_native_and_recorded_busy
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies
@@ -1393,7 +1572,13 @@ test_fire_and_forget_retry_is_quiet_without_the_flag
 test_ring_ladder_policy
 test_watcher_rerings_idle_pane_quietly
 test_watcher_waits_on_busy_pane
+test_watcher_busy_bound_poll_loop
+test_watcher_busy_time_bound
+test_watcher_busy_time_bound 60 99
+test_watcher_busy_time_bound_unreadable
+test_watcher_busy_time_legacy_record
 test_watcher_busy_budget_resets_on_ring_and_ack
+test_watcher_busy_budget_resets_on_ring_and_ack time
 test_watcher_busy_bookkeeping_failure_surfaces
 test_watcher_successor_busy_reset_failure_surfaces idle
 test_watcher_successor_busy_reset_failure_surfaces busy
