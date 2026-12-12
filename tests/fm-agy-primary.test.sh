@@ -712,9 +712,9 @@ SH
 # ownership check, the real fm_session_lock_owned_by_self, and stands down
 # exactly as the host does when it fails, so a lost owner identity leaves no
 # wake at all.
-test_turnend_guard_agy_async_rewake_host_mode() {
-  local dir other identity out
-  dir=$(make_primary_dir "$TMP_ROOT/stop-async-host")
+check_async_rewake_host_owner() {
+  local name=$1 dir other identity out
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async-host-$name")
   write_async_fixtures "$dir"
   : > "$dir/config/supervision-host"
   cat > "$dir/bin/fm-supervision-host.sh" <<'SH'
@@ -734,9 +734,10 @@ printf '%s\n' "$close"
 SH
   chmod +x "$dir/bin/fm-supervision-host.sh"
   AGY_CHILD_CMD=$ASYNC_CHILD_CMD
-  run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 2>/dev/null </dev/null || fail "host mode: the wake arrived before the Stop hook returned"
-  [ -s "$dir/state/host-ran" ] || fail "host mode: the detached host did not accept the verified agy session owner"
-  assert_two_async_wakes "$dir" "host mode"
+  FAKE_AGY="$FAKEBIN/$name" run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 2>/dev/null </dev/null \
+    || fail "host mode ($name): the wake arrived before the Stop hook returned"
+  [ -s "$dir/state/host-ran" ] || fail "host mode: the detached host did not accept the verified $name session owner"
+  assert_two_async_wakes "$dir" "host mode ($name)"
 
   rm -f "$dir/state/host-ran"
   sleep 30 &
@@ -749,7 +750,13 @@ SH
   kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
   assert_contains "$out" "stood down" "host mode: a live non-agy lock owner must not own supervision through the agy identity"
   [ ! -e "$dir/state/host-ran" ] || fail "host mode: a non-agy owner identity reached the watcher"
-  pass "fm-turnend-guard-agy: host-mode async rewake keeps supervision with the verified agy owner"
+}
+
+test_turnend_guard_agy_async_rewake_host_mode() {
+  cp "$FAKE_AGY" "$FAKEBIN/antigravity" || fail "could not copy the antigravity fixture"
+  check_async_rewake_host_owner agy
+  check_async_rewake_host_owner antigravity
+  pass "fm-turnend-guard-agy: host-mode async rewake accepts verified agy and antigravity owners"
 }
 
 # The host-mode delegate is reachable only in a config/agy-async home and only
