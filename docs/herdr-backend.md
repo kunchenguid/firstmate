@@ -809,24 +809,26 @@ No Herdr-specific copy of that protocol exists.
 
 ### Opt-in primary startup after boot
 
-A Linux home can opt in to starting its Claude Code primary in a named Herdr session after boot.
-The home must pass the shared [primary scope check](turnend-guard.md#primary-scope) and explicitly select `herdr` in `config/backend`.
-Use the same user account that runs the home interactively, with Claude Code signed in, the project's native hooks enabled, and `claude`, `herdr`, `jq`, and `flock` available to the service.
+A Linux home can opt in to starting its Claude Code primary in a named session after boot.
+The home must pass the shared [primary scope check](turnend-guard.md#primary-scope) and set `config/backend` to `herdr` or [`hc`](hc-backend.md#opt-in-primary-startup-after-boot).
+The launcher reads the backend from that file and ignores `FM_BACKEND`.
+Use the same user account that runs the home interactively, with Claude Code signed in, the project's native hooks enabled, and `claude`, `jq`, `flock`, and the selected backend's binary available to the service.
 
-Install a private executable copy of the launcher in the home and configure a user oneshot service to call that copy with the absolute Firstmate home and the Herdr session name.
+Install a private executable copy of the launcher in the home and configure a user oneshot service to call that copy with the absolute Firstmate home and the session name.
 The [launcher header](../bin/fm-primary-boot.sh) gives the install path, arguments, and service settings.
 For unattended startup, enable the service for boot and ensure the user service manager starts without an interactive login.
 
 The launcher stands down successfully when the home's session lock names a live harness or another boot activation is already running, and refuses an unclassifiable lock.
-It follows the [server ownership rules below](#externally-managed-servers) and records the boot's attempt before creating a fresh `firstmate-boot` workspace.
-That record blocks another launch in the same boot, including after an ambiguous workspace response.
-The launcher leaves existing panes and workspaces in place.
+The launcher records the boot's attempt before creating a workspace or terminal.
+That record blocks another launch in the same boot, including after an ambiguous creation response.
+The launcher leaves existing panes, workspaces, and terminals in place.
+For Herdr, the launcher follows the [server ownership rules below](#externally-managed-servers) and creates a fresh `firstmate-boot` workspace.
 
 Claude acquires the home lock through the normal [SessionStart hook](sessionstart-nudge.md#claude) and uses the startup digest to reconcile recorded work.
 The normal [Stop hook](watcher-continuity.md#claude-stop-hook) arms monitoring, including registered checks.
 A new launch reports `ready` only after it observes a live primary and a watcher that passes the [strict health check](turnend-guard.md#strict-watcher-check-at-the-turn-boundary).
-If readiness times out, inspect the service output, the `attempt` record beside the installed launcher, and the primary pane before authorizing another attempt.
-The focused [boot regression](../tests/fm-primary-boot.test.sh) exercises the launcher with stubbed Herdr and [hc](hc-backend.md#opt-in-primary-startup-after-boot) boundaries, including duplicate-activation protection and watcher handoff during readiness.
+If readiness times out, inspect the service output, the `attempt` record beside the installed launcher, and the primary pane or terminal before authorizing another attempt.
+The focused [boot regression](../tests/fm-primary-boot.test.sh) exercises the launcher with stubbed Herdr and hc boundaries, including duplicate-activation protection and watcher handoff during readiness.
 
 ### Externally managed servers
 

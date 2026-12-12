@@ -26,10 +26,10 @@ The Herdr app shows the terminals of the session it bound at launch, `default` u
 
 ### Opt-in primary startup after boot
 
-For a Linux Claude Code primary, follow the [boot service setup](herdr-backend.md#opt-in-primary-startup-after-boot) with `hc` in `config/backend` and Herdr Core available to the service in place of Herdr 1.
-Pass the desired core session name as the second argument.
-The launcher checks the core protocol, starts the private launcher directly in a new terminal and records its address as `terminal` in the boot attempt file.
-The same lock, single-attempt and watcher readiness checks apply.
+Follow the [shared Linux primary boot service setup](herdr-backend.md#opt-in-primary-startup-after-boot).
+For hc, the session argument selects the core and overrides any inherited `HC_SESSION`.
+The launcher checks the core protocol before starting the private launcher as the program in a new terminal.
+It records the terminal address as `terminal` in the boot attempt file.
 
 ### Keep task terminals across a restart
 
