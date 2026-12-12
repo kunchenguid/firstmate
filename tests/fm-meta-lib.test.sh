@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Behavior tests for bin/fm-meta-lib.sh: the single-pass meta reader must be
-# indistinguishable from the per-field fm_meta_get it replaces (fm-backend.sh)
-# - last value wins, values keep '=', spaces, quotes and $(...) literally,
+# value-identical to the per-field fm_meta_get it replaces (fm-backend.sh) for
+# stored keys - last value wins, values keep '=', spaces, quotes, leading
+# tildes and $(...) literally,
 # missing files/keys read empty without erroring, a reload replaces the
 # previous record wholesale, and the backend/target derivations mirror
 # fm_backend_of_meta / fm_backend_target_of_meta for every backend shape.
@@ -38,6 +39,9 @@ rich_meta() {
     printf '=orphan-value\n'
     printf 'bad-key=unreadable\n'
     printf 'emptyval=\n'
+    printf 'home=~/worktree\n'
+    printf 'tilde=~-\n'
+    printf 'colon=a:~root\n'
     printf 'lastfield=tail' # no trailing newline on purpose
   } > "$file"
 }
@@ -47,7 +51,7 @@ test_fields_match_fm_meta_get() {
   rich_meta "$meta"
   fm_meta_load "$meta"
   assert_equals 1 "$FM_META_LOADED" "load marks the record loaded"
-  for key in kind window backend title note dup boom emptyval lastfield absent_key; do
+  for key in kind window backend title note dup boom emptyval home tilde colon lastfield absent_key; do
     fm_meta_field "$key"
     expected=$(fm_meta_get "$meta" "$key")
     assert_equals "$expected" "$FM_META_VALUE" "field $key matches fm_meta_get"
@@ -70,7 +74,7 @@ test_unsafe_key_reads_empty() {
   rich_meta "$meta"
   fm_meta_load "$meta"
   fm_meta_field bad-key
-  assert_equals "" "$FM_META_VALUE" "an out-of-alphabet key reads empty, exactly as fm_meta_get does for a key no writer emits"
+  assert_equals "" "$FM_META_VALUE" "an out-of-alphabet key reads empty by design (not stored; fm_meta_get can read such keys but no writer emits them)"
   fm_meta_field ""
   assert_equals "" "$FM_META_VALUE" "an empty key reads empty"
   pass "keys outside [A-Za-z0-9_] read empty instead of reaching the variable namespace"

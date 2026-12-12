@@ -55,10 +55,12 @@
 #                       endpoint-liveness read, each bounded and crash-
 #                       isolated so one task's read can never abort the
 #                       digest: read-only, always runs. The per-task reads
-#                       run serially, so with a wedged backend the stage's
-#                       ceiling is tasks x the per-read bound
-#                       (FM_SESSION_START_ENDPOINT_TIMEOUT, default 10s) and
-#                       can itself reach the digest's runtime bound.
+#                       run in bounded parallel batches
+#                       (FM_SESSION_START_ENDPOINT_CONCURRENCY, default 8,
+#                       normalized by fm_parallel-lib), so with a wedged
+#                       backend the stage's ceiling is
+#                       ceil(tasks / concurrency) per-read bounds
+#                       (FM_SESSION_START_ENDPOINT_TIMEOUT, default 10s).
 #   7. network checks - the result of the deferred network stage started back at
 #                       step 1, harvested WITHOUT waiting for it.
 #   8. context digest - data/projects.md, data/secondmates.md, data/captain.md,
@@ -412,12 +414,10 @@ ENDPOINT_TIMEOUT=${FM_SESSION_START_ENDPOINT_TIMEOUT:-10}
 case "$ENDPOINT_TIMEOUT" in ''|*[!0-9]*) ENDPOINT_TIMEOUT=10 ;; esac
 [ "$ENDPOINT_TIMEOUT" -gt 0 ] 2>/dev/null || ENDPOINT_TIMEOUT=10
 # Endpoint reads are independent per task, so they run in bounded parallel
-# batches; an unusable value falls back to the default rather than choosing
-# serial (0) or an unbounded fork storm.
+# batches. The raw value goes to fm_par_begin, which owns validation,
+# leading-zero normalization, and clamping; this defaults only the unset
+# case (an explicit empty value still reaches the lib's fallback).
 ENDPOINT_CONCURRENCY=${FM_SESSION_START_ENDPOINT_CONCURRENCY:-8}
-case "$ENDPOINT_CONCURRENCY" in ''|*[!0-9]*) ENDPOINT_CONCURRENCY=8 ;; esac
-[ "$ENDPOINT_CONCURRENCY" -gt 0 ] 2>/dev/null || ENDPOINT_CONCURRENCY=8
-[ "$ENDPOINT_CONCURRENCY" -le 32 ] || ENDPOINT_CONCURRENCY=32
 BACKLOG_FIELDS=blocked_by,hold_kind,hold_reason
 
 RULE='================================================================================'
@@ -979,12 +979,15 @@ fi
 # loop below replays them in glob order, so concurrency never changes the
 # digest's lines or their order. Batch-wait semantics bound this stage at
 # ceil(tasks / ENDPOINT_CONCURRENCY) per-read bounds instead of tasks x bound.
-# A batch-setup failure falls back to the serial reads inline below. The
-# render loop re-loads each record for printing, so a record replaced while
-# its read was in flight still prints its current contents; only the endpoint
-# verdict may describe the record as it stood at prefetch.
+# A batch-setup failure falls back to the serial reads inline below. Each
+# submission also records its (backend, target, window) tuple beside the
+# status file; the render loop trusts a prefetched verdict only when the
+# tuple it reloads still matches, and otherwise probes inline - so a
+# record created or retargeted while the batch ran never borrows another
+# record's verdict (nowhere does a never-run read print as an error).
 ENDPOINT_PAR_ACTIVE=0
 if fm_par_begin "$ENDPOINT_CONCURRENCY"; then
+  trap fm_par_cleanup EXIT
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
     id=$(basename "$meta" .meta)
@@ -996,7 +999,11 @@ if fm_par_begin "$ENDPOINT_CONCURRENCY"; then
     _endpoint_backend=$FM_META_VALUE
     fm_meta_loaded_target
     _endpoint_target=${FM_META_VALUE:-$_endpoint_window}
-    fm_par_submit "$id" fm_session_start_endpoint_read "$_endpoint_backend" "$_endpoint_target" "fm-$id" || true
+    if fm_par_submit "$id" fm_session_start_endpoint_read "$_endpoint_backend" "$_endpoint_target" "fm-$id"; then
+      fm_par_sanitize "$id"
+      printf '%s\t%s\t%s\n' "$_endpoint_backend" "$_endpoint_target" "$_endpoint_window" \
+        > "$FM_PAR_DIR/$FM_PAR_NAME.tuple" 2>/dev/null || true
+    fi
   done
   fm_par_finish
   ENDPOINT_PAR_ACTIVE=1
@@ -1017,12 +1024,33 @@ for meta in "$STATE"/*.meta; do
     backend=$FM_META_VALUE
     endpoint_rc=0
     if [ "$ENDPOINT_PAR_ACTIVE" -eq 1 ]; then
-      # Prefetched verdict. A missing status file means the read died before
-      # recording one - the same failure class as its bound firing (124).
-      if fm_par_rc "$id"; then
-        endpoint_rc=$FM_PAR_RC
+      # Prefetched verdict, valid only for the exact tuple that was
+      # submitted. No tuple (or a different one) means this record was
+      # never submitted or changed while the batch ran: probe it inline
+      # now rather than fabricate or borrow a verdict. A matching tuple
+      # with no status file means the read died before recording one -
+      # the same failure class as its bound firing (124).
+      fm_meta_loaded_target
+      _endpoint_target=${FM_META_VALUE:-$window}
+      fm_par_sanitize "$id"
+      _endpoint_tuple_ok=0
+      if [ -f "$FM_PAR_DIR/$FM_PAR_NAME.tuple" ]; then
+        IFS=$'\t' read -r _endpoint_tuple_backend _endpoint_tuple_target _endpoint_tuple_window \
+          < "$FM_PAR_DIR/$FM_PAR_NAME.tuple" || true
+        if [ "$_endpoint_tuple_backend" = "$backend" ] \
+          && [ "$_endpoint_tuple_target" = "$_endpoint_target" ] \
+          && [ "$_endpoint_tuple_window" = "$window" ]; then
+          _endpoint_tuple_ok=1
+        fi
+      fi
+      if [ "$_endpoint_tuple_ok" -eq 1 ]; then
+        if fm_par_rc "$id"; then
+          endpoint_rc=$FM_PAR_RC
+        else
+          endpoint_rc=124
+        fi
       else
-        endpoint_rc=124
+        fm_session_start_endpoint_read "$backend" "$_endpoint_target" "fm-$id" || endpoint_rc=$?
       fi
     else
       fm_meta_loaded_target

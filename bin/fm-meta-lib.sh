@@ -9,16 +9,22 @@
 # 21 fm_meta_get calls cost ~33ms; one fm_meta_load plus in-memory lookups
 # costs a small fraction of that and scales with tasks, not fields x tasks.
 #
-# Contract (identical to fm_meta_get):
+# Contract (value-identical to fm_meta_get for stored keys):
 #   - lines are `key=value`; the LAST occurrence of a key wins
 #   - a missing file or key yields an empty value; loading never errors
 #   - only keys matching [A-Za-z0-9_]+ are stored (the meta format's key
-#     alphabet); any other key reads back empty, exactly as a lookup for a
-#     key no writer emits
+#     alphabet); any other key reads back empty and is NOT stored, unlike
+#     fm_meta_get which can read some out-of-alphabet keys - no writer
+#     emits those, and migrated callers must not depend on them
+#   - fm_meta_loaded_target mirrors fm_backend_target_of_meta's VALUE
+#     only; it returns 0 always, where the legacy helper returns 1 when
+#     no target exists (migrated callers ignore the code)
 #
 # Bash 3.2 safe: no associative arrays. Loaded values live in
-# FM_META_VALUE_<KEY> variables, assigned once per line through %q-quoted
-# eval, and read back through indirect expansion - no subshell, no file IO.
+# FM_META_VALUE_<KEY> variables, assigned once per line through a
+# single-quoted eval word (printf %q is not used: on bash 3.2 it leaves
+# a leading or post-colon tilde unescaped and eval would expand it), and
+# read back through indirect expansion - no subshell, no file IO.
 #
 # Usage:
 #   fm_meta_load "$meta"          # once per record, per process
@@ -39,7 +45,8 @@ FM_META_LOADED=0
 FM_META_VALUE=''
 
 fm_meta_load() {  # <meta-file>
-  local _fm_meta_file=$1 _fm_meta_line _fm_meta_key _fm_meta_val _fm_meta_old _fm_meta_q
+  local _fm_meta_file=${1:-} _fm_meta_line _fm_meta_key _fm_meta_val _fm_meta_old _fm_meta_q _fm_meta_c
+  local _fm_meta_i
   for _fm_meta_old in $FM_META_KEYS; do
     unset "FM_META_VALUE_${_fm_meta_old}" 2>/dev/null || true
   done
@@ -59,10 +66,25 @@ fm_meta_load() {  # <meta-file>
           *" $_fm_meta_key "*) ;;
           *) FM_META_KEYS="$FM_META_KEYS $_fm_meta_key" ;;
         esac
-        # printf -v %q makes the value a single safe shell word without a
-        # command-substitution fork (a fork per line would erase the gain);
+        # Single-quoted assignment word: literal by construction on every
+        # bash (no tilde expansion, no command substitution). The wrap is
+        # O(1) unless the value contains a quote, which takes the loop;
         # the key charset above is validated, so the variable name is safe.
-        printf -v _fm_meta_q '%q' "$_fm_meta_val"
+        case "$_fm_meta_val" in
+          *"'"*)
+            _fm_meta_q="'"
+            for ((_fm_meta_i = 0; _fm_meta_i < ${#_fm_meta_val}; _fm_meta_i++)); do
+              _fm_meta_c=${_fm_meta_val:_fm_meta_i:1}
+              if [ "$_fm_meta_c" = "'" ]; then
+                _fm_meta_q="$_fm_meta_q'\\''"
+              else
+                _fm_meta_q="$_fm_meta_q$_fm_meta_c"
+              fi
+            done
+            _fm_meta_q="$_fm_meta_q'"
+            ;;
+          *) _fm_meta_q="'$_fm_meta_val'" ;;
+        esac
         eval "FM_META_VALUE_${_fm_meta_key}=${_fm_meta_q}"
         ;;
     esac
@@ -73,10 +95,10 @@ fm_meta_load() {  # <meta-file>
 
 fm_meta_field() {  # <key> -> FM_META_VALUE (empty when absent)
   local _fm_meta_name
-  case "$1" in
+  case "${1:-}" in
     ''|*[!A-Za-z0-9_]*) FM_META_VALUE=''; return 0 ;;
   esac
-  _fm_meta_name="FM_META_VALUE_$1"
+  _fm_meta_name="FM_META_VALUE_${1:-}"
   FM_META_VALUE="${!_fm_meta_name:-}"
 }
 
