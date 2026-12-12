@@ -3883,7 +3883,7 @@ bash tests/fm-codex-hook-layer-live-e2e.test.sh
 Selected exact output:
 
 ```text
-codex-cli 0.177.1: suspended consumer left the wake pending (unconfirmed)
+ok - codex codex-cli 0.177.1: suspended consumer left the wake pending (unconfirmed)
 ```
 
 ## hc

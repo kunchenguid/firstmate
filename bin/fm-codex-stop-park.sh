@@ -22,9 +22,10 @@
 # existing foreground checkpoint and turn-end guard.
 #
 # state/.codex-park-session binds selection to the native session, fleet
-# lock PID and transcript path. state/.codex-park.lock is the shared lock library's single-flight
-# claim. state/.codex-park.json records the claim's PID identity, session,
-# outcome and timestamp; it never acknowledges or alters the wake queue.
+# lock PID and transcript path. state/.codex-park.lock is the shared lock
+# library's single-flight claim. state/.codex-park.json records the claim's PID
+# identity, session, outcome and timestamp, plus a reason for delivery failures.
+# The park never acknowledges or alters the wake queue.
 # The arm remains the owner of watcher identity, recovery generations and
 # successor following. Quiet polls never return to the model.
 #
@@ -298,7 +299,7 @@ if [ "$MODE" = --guard ]; then
     # hook-start to claim-publication latency.
     for _ in $(seq 50); do
       park_alive && exit 0
-      # A queued wake owns the immediate handoff to the next model turn.
+      # A confirmed wake owns the immediate handoff to the next model turn.
       if jq -e --arg session "$SESSION" --argjson now "$(date +%s)" \
         '.session == $session and .outcome == "delivered" and ($now - .at) < 5' \
         "$RECORD" >/dev/null 2>&1; then exit 0; fi
