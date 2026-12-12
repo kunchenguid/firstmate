@@ -826,7 +826,7 @@ Claude acquires the home lock through the normal [SessionStart hook](sessionstar
 The normal [Stop hook](watcher-continuity.md#claude-stop-hook) arms monitoring, including registered checks.
 A new launch reports `ready` only after it observes a live primary and a watcher that passes the [strict health check](turnend-guard.md#strict-watcher-check-at-the-turn-boundary).
 If readiness times out, inspect the service output, the `attempt` record beside the installed launcher, and the primary pane before authorizing another attempt.
-The focused [boot regression](../tests/fm-primary-boot.test.sh) exercises the launcher with a stubbed Herdr boundary, including duplicate-activation protection and watcher handoff during readiness.
+The focused [boot regression](../tests/fm-primary-boot.test.sh) exercises the launcher with stubbed Herdr and [hc](hc-backend.md#opt-in-primary-startup-after-boot) boundaries, including duplicate-activation protection and watcher handoff during readiness.
 
 ### Externally managed servers
 

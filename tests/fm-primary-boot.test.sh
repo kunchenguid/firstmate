@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Linux boot-launch safety: held/unknown locks, concurrent activation, and
-# same-boot quarantine all stop before any Herdr operation. Cold launch and
+# same-boot quarantine all stop before any backend operation. Cold launch and
 # real Claude Stop-hook/check delivery are exercised separately in a live lab.
 # shellcheck disable=SC2016 # Fixture child expands its own parameters.
 set -eu
@@ -177,3 +177,55 @@ assert_contains "$(cat "$TMP_ROOT/out")" "ready: primary=$holder watcher=$succes
 assert_contains "$(cat "$FIXTURE/config/monitoring-autostart/attempt")" \
   "watcher=$successor"$'\n'"first_observed_beat_epoch=$BOOT_TEST_BEAT"
 pass 'readiness retries when the watcher changes during heartbeat sampling'
+
+printf 'hc\n' > "$FIXTURE/config/backend"
+attempt="$FIXTURE/config/monitoring-autostart/attempt"
+rm "$attempt" "$TMP_ROOT/claude-out"
+export FM_HC_BIN="$TMP_ROOT/bin/hc"
+unset FM_HC_SOCKET FM_HC_KEEP_TASKS
+cat > "$FM_HC_BIN" <<'SH'
+#!/usr/bin/env bash
+set -eu
+echo "$1" >> "$BOOT_TEST_ROOT/hc-calls"
+if [ "$1" = --version ]; then echo 'hc 0.1.14'; exit; fi
+[[ "$HC_SESSION" == isolated-test && -z "${HC_SOCKET-}${HC_TERMINAL_ID-}${HC_TERMINAL_SOCKET-}" ]] || exit 99
+case "$1" in
+  server) [ "$2" = status ] ;;
+  connect) printf '{"result":{"generation":%s}}\n' "${BOOT_TEST_GENERATION:-1}" ;;
+  run)
+    [ -s "$BOOT_TEST_HOME/config/monitoring-autostart/attempt" ] || exit 99
+    if [ -n "${BOOT_TEST_BAD_ADDRESS:-}" ]; then echo '{"address":"other:t1"}'; exit; fi
+    while [ "$1" != -- ]; do shift; done
+    shift
+    [ "$#" = 3 ] && [ "$2" = --pane ] || exit 99
+    "$@" > "$BOOT_TEST_ROOT/claude-out"
+    cp "$BOOT_TEST_ROOT/primary-pid" "$BOOT_TEST_HOME/state/.lock"
+    touch "$BOOT_TEST_HOME/state/.last-watcher-beat"
+    echo '{"address":"t7"}' ;;
+  *) exit 99 ;;
+esac
+SH
+chmod +x "$FM_HC_BIN"
+run_boot > "$TMP_ROOT/out"
+assert_contains "$(cat "$TMP_ROOT/out")" 'stand-down: primary'
+assert_absent "$TMP_ROOT/hc-calls"
+rm "$FIXTURE/state/.lock"
+if BOOT_TEST_GENERATION=2 run_boot > "$TMP_ROOT/out" 2>&1; then fail 'wrong hc generation accepted'; fi
+assert_contains "$(cat "$TMP_ROOT/out")" 'protocol generation'
+assert_absent "$attempt"
+pass 'hc stands down before core contact and checks protocol before recording an attempt'
+
+if BOOT_TEST_BAD_ADDRESS=1 run_boot > "$TMP_ROOT/out" 2>&1; then fail 'invalid hc address accepted'; fi
+assert_contains "$(cat "$TMP_ROOT/out")" 'invalid hc terminal address'
+if run_boot > "$TMP_ROOT/out" 2>&1; then fail 'ambiguous hc launch repeated'; fi
+assert_contains "$(cat "$TMP_ROOT/out")" 'this boot already attempted'
+assert_absent "$TMP_ROOT/claude-out"
+pass 'ambiguous hc response quarantines the launch'
+
+rm "$attempt" "$TMP_ROOT/hc-calls"
+HC_SESSION=ambient HC_SOCKET=/wrong HC_TERMINAL_ID=t2 HC_TERMINAL_SOCKET=/wrong FM_BACKEND=herdr run_boot > "$TMP_ROOT/out"
+assert_equals "$(cat "$TMP_ROOT/hc-calls")" $'--version\nserver\nconnect\nrun'
+assert_equals "$(cat "$TMP_ROOT/claude-out")" "$(printf '%s\n' "$FIXTURE" "$FIXTURE" unset)"
+assert_contains "$(cat "$attempt")" $'session=isolated-test\nterminal=t7'
+assert_contains "$(cat "$TMP_ROOT/out")" "ready: primary=$holder watcher=$successor "
+pass 'hc launches the private entry in the requested session and verifies primary and watcher'
