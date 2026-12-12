@@ -330,8 +330,15 @@ fm_fresh_start_step() {
   verdict=$(_fm_fresh_start_step_once "$@")
   # Turning the setting off forgets the history, so turning it on again starts
   # a new two-day count rather than reporting the time it was off.
-  if [ "$verdict" = off ]; then rm -f "$2/.daily-fresh-start-history"; else _fm_fresh_start_history "$1" "$2" "$verdict"; fi
+  if [ "$verdict" = off ]; then fm_fresh_start_forget "$2"; else _fm_fresh_start_history "$1" "$2" "$verdict"; fi
   printf '%s\n' "$verdict"
+}
+
+# fm_fresh_start_forget <state-dir>: drop the safety net's history. Called for
+# every step that finds the setting off, including the supervision host's tick
+# that skips the step entirely once config/daily-fresh-start is gone.
+fm_fresh_start_forget() {
+  rm -f "$1/.daily-fresh-start-history"
 }
 
 # _fm_fresh_start_reason_words <verdict>: the plain reason a stall note names.

@@ -49,6 +49,11 @@
 # when the setting was removed, or whenever the store cannot be read, so an
 # uncertainty reaches main rather than waiting. Main's next drain presents all
 # of them, whatever wakes it.
+# An engine turn already running when the window passes is never interrupted,
+# because stopping it would discard its work and replay its wake to main; the
+# host releases the held outcomes as soon as that turn ends, so the longest
+# wait is the window plus at most one engine turn
+# (FM_SUPERVISION_HOST_TURN_TIMEOUT bounds it).
 #
 # The hold record state/.outcome-batch holds only first=<epoch>, the time the
 # oldest held outcome was recorded; it is removed only once the store proves no

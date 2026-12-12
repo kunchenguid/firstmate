@@ -291,6 +291,24 @@ test_repeated_fresh_start_verdict_is_logged_once() {
   pass "host: a fresh-start verdict that repeats on every tick is logged once"
 }
 
+# Review finding: removing config/daily-fresh-start must forget the two-day
+# count even though the host then skips the step, so turning it on again
+# starts a new count instead of reporting the time it was off as a stall.
+test_removed_fresh_start_setting_forgets_the_count() {
+  local home
+  home=$(make_home fresh-start-off attended claude)
+  printf 'last=1\nnoted=\nreason=busy\n' > "$home/state/.daily-fresh-start-history"
+  FM_SUPERVISION_HOST_PRIMARY=claude FM_SUPERVISOR_TARGET=fm-demo FM_SUPERVISOR_BACKEND=tmux \
+    FM_WARM_COMPACT_TICK=1 FM_SUPERVISION_HOST_PARK_SECONDS=3000 \
+    FM_TEST_SUPERVISION_HOST_CLOCK="$home/park-clock" start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "fresh-start-off: no watcher started"
+  echo 10 > "$home/park-clock"
+  wait_until 150 sh -c '[ ! -e "$1" ]' _ "$home/state/.daily-fresh-start-history" \
+    || fail "fresh-start-off: the host kept the count after the setting was removed"
+  stop_home_processes "$home"
+  pass "host: a removed daily fresh start setting forgets its two-day count"
+}
+
 test_park_boundary_ends_the_park_before_the_hook_timeout() {
   local home token
   home=$(make_home boundary attended)
@@ -706,6 +724,7 @@ fm_test_run \
   test_engine_conversation_the_next_turn_would_not_resume_is_not_compacted \
   test_compaction_abandoned_at_the_park_boundary_is_not_marked_done \
   test_repeated_fresh_start_verdict_is_logged_once \
+  test_removed_fresh_start_setting_forgets_the_count \
   test_park_boundary_ends_the_park_before_the_hook_timeout \
   test_park_boundary_holds_under_back_to_back_closes \
   test_park_boundary_rechecked_just_before_the_engine_turn \

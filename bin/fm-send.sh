@@ -644,7 +644,7 @@ fm_send_hold_resolved_id() { # <task-id> <decision-key>
 # into a new piece of work (bin/fm-context-ceiling-lib.sh "THE ADVICE"). It
 # prints at most one line and never changes the steer or the exit status.
 fm_send_fresh_worker_advice() {  # <meta-file> <task-id>
-  local meta=$1 id=$2 kind harness wt reason config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+  local meta=$1 id=$2 kind harness wt account reason config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
   # No session is read unless the advice is on for this home.
   fm_context_ceiling_advice_enabled "$config" || return 0
   kind=$(fm_meta_get "$meta" kind)
@@ -652,7 +652,10 @@ fm_send_fresh_worker_advice() {  # <meta-file> <task-id>
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 0
   harness=$(fm_meta_get "$meta" harness)
   wt=$(fm_meta_get "$meta" worktree)
-  fm_session_size "$harness" "$wt" || return 0
+  # A worker launched on a declared account writes its session under that
+  # account's root, not the sender's.
+  account=$(fm_meta_get "$meta" account)
+  fm_session_size "$harness" "$wt" "$account" || return 0
   reason=$(fm_context_ceiling_advice "$config" "$FM_SESSION_CALLS" "$FM_SESSION_CONTEXT")
   [ -n "$reason" ] || return 0
   echo "advice: $id's conversation is already $reason; if this steer starts a new piece of work, a fresh worker is cheaper: let this one finish and spawn a new task for it" >&2

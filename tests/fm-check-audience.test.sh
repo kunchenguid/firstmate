@@ -119,6 +119,23 @@ test_routing() {
   pass "only a supervision registration the shell reader still accepts for the check's current bytes, in this state directory, moves its wake off main"
 }
 
+# Review finding: a home whose path holds a space still routes its
+# supervision-audience check; the wake text's path is everything up to the
+# first ".check.sh: ".
+test_routing_home_path_with_spaces() {
+  local state="$TMP_ROOT/route with spaces/my home/state"
+  mkdir -p "$state"
+  write_check "$state" helper 'found two'
+  write_check "$state" plain 'found one'
+  FM_STATE_OVERRIDE="$state" "$REGISTER" helper --audience supervision >/dev/null || fail "supervision registration failed"
+  FM_STATE_OVERRIDE="$state" "$REGISTER" plain >/dev/null || fail "default registration failed"
+  printf '1\t1\tcheck\t%s\tcheck: %s: found two\n' "$state/helper.check.sh" "$state/helper.check.sh" >"$state/.wake-queue"
+  assert_equals 1 "$(offer "$state" "check: $state/helper.check.sh: found two")" "a supervision-audience check under a spaced home path is branch-eligible while attended"
+  printf '1\t1\tcheck\t%s\tcheck: %s: found one\n' "$state/plain.check.sh" "$state/plain.check.sh" >"$state/.wake-queue"
+  assert_equals 0 "$(offer "$state" "check: $state/plain.check.sh: found one")" "a main-audience check under a spaced home path stays main's"
+  pass "a home path with spaces keeps each check's registered audience"
+}
+
 test_silent_checks_never_wake() {
   local n state dir i out start ms rows rc
   for n in 5 100 1000; do
@@ -154,4 +171,5 @@ test_silent_checks_never_wake() {
 
 test_registration_record
 test_routing
+test_routing_home_path_with_spaces
 test_silent_checks_never_wake

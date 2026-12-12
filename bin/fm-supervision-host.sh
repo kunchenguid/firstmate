@@ -612,7 +612,12 @@ FRESH_START_LAST_VERDICT=
 
 fresh_start_tick() {
   local backend target verdict transcript
-  [ "$PRIMARY" = claude ] && [ -f "$CONFIG/daily-fresh-start" ] || return 0
+  [ "$PRIMARY" = claude ] || return 0
+  # Off forgets the two-day count, so turning it on again starts a new one.
+  if [ ! -f "$CONFIG/daily-fresh-start" ]; then
+    fm_fresh_start_forget "$STATE"
+    return 0
+  fi
   # The session this host started for may have been replaced by a fresh
   # start; the primary's latest Stop names the current one.
   transcript=$(fm_fresh_start_transcript "$STATE" "${FM_WARM_COMPACT_TRANSCRIPT:-}")

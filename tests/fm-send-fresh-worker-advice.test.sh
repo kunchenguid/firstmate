@@ -59,9 +59,9 @@ setup_case() {  # <name> <harness> <kind>
 
 # A Claude Code transcript with <calls> responses, each split across two lines
 # the way Claude Code writes them, the last reading <context> tokens.
-write_claude_session() {  # <calls> <context>
+write_claude_session() {  # <calls> <context> [<config-root>]
   local dir i
-  dir="$USER_HOME/.claude/projects/$(printf '%s' "$WT" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')"
+  dir="${3:-$USER_HOME/.claude}/projects/$(printf '%s' "$WT" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')"
   mkdir -p "$dir"
   for i in $(seq 1 "$1"); do
     printf '{"type":"assistant","message":{"id":"msg_%s","usage":{"input_tokens":1,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' "$i" "$(($2 - 1))"
@@ -69,8 +69,8 @@ write_claude_session() {  # <calls> <context>
   done >"$dir/0b1c-session.jsonl"
 }
 
-write_codex_session() {  # <calls> <context>
-  local dir="$USER_HOME/.codex/sessions/2030/01/01" i
+write_codex_session() {  # <calls> <context> [<codex-root>]
+  local dir="${3:-$USER_HOME/.codex}/sessions/2030/01/01" i
   mkdir -p "$dir"
   {
     printf '{"type":"session_meta","payload":{"cwd":"%s"}}\n' "$WT"
@@ -84,7 +84,8 @@ write_codex_session() {  # <calls> <context>
 send() {  # -> sets ERR to stderr, returns fm-send's status
   ERR="$CASE/send.err"
   : >"$CASE/order.log"
-  env PATH="$CASE/fakebin:$PATH" HOME="$USER_HOME" CLAUDE_CONFIG_DIR= CODEX_HOME= ORDER_LOG="$CASE/order.log" \
+  env PATH="$CASE/fakebin:$PATH" HOME="$USER_HOME" CLAUDE_CONFIG_DIR="${SENDER_CLAUDE_CONFIG_DIR:-}" \
+    CODEX_HOME="${SENDER_CODEX_HOME:-}" ORDER_LOG="$CASE/order.log" \
     FM_ROOT_OVERRIDE="$CASE/home" FM_HOME="$CASE/home" FM_SEND_SETTLE=0 \
     "$SEND" t1 "start the next piece of work" >/dev/null 2>"$ERR"
 }
@@ -158,6 +159,36 @@ test_quiet_cases() {
   pass "secondmates, off lines, missing sessions, and unreadable settings stay silent and never block"
 }
 
+# Review finding: a worker launched on a declared account writes its session
+# under that account's root, so the advice reads that root, not the sender's
+# CLAUDE_CONFIG_DIR or CODEX_HOME; `ordinary` is the tool's default root.
+test_worker_account_root() {
+  setup_case account-claude claude ship
+  : >"$CASE/home/config/context-ceiling"
+  printf 'account=%s\n' "$CASE/claude-work" >>"$CASE/home/state/t1.meta"
+  write_claude_session 300 120000 "$CASE/claude-work"
+  write_claude_session 10 1000 "$CASE/sender-claude"
+  SENDER_CLAUDE_CONFIG_DIR="$CASE/sender-claude" send
+  expect_code 0 "$?" "an account-pinned steer exits 0"
+  assert_contains "$(cat "$ERR")" "advice: t1's conversation is already 300 model calls" \
+    "a Claude worker on a declared account is read under that account's root"
+  setup_case account-ordinary codex ship
+  : >"$CASE/home/config/context-ceiling"
+  printf 'account=ordinary\n' >>"$CASE/home/state/t1.meta"
+  write_codex_session 300 1000
+  write_codex_session 3 1000 "$CASE/sender-codex"
+  SENDER_CODEX_HOME="$CASE/sender-codex" send
+  assert_contains "$(cat "$ERR")" "advice: t1's conversation is already 300 model calls" \
+    "a Codex worker on the ordinary account is read under ~/.codex even when the sender sets CODEX_HOME"
+  setup_case account-unpinned claude ship
+  : >"$CASE/home/config/context-ceiling"
+  write_claude_session 300 120000 "$CASE/sender-claude"
+  SENDER_CLAUDE_CONFIG_DIR="$CASE/sender-claude" send
+  assert_contains "$(cat "$ERR")" "advice: t1's conversation is already 300 model calls" \
+    "a worker with no recorded account keeps the sender's root, as before"
+  pass "the advice reads the session under the worker's recorded account root"
+}
+
 # The Codex lookup reads the first line of each recent rollout, so its cost
 # grows with the machine's session count; time it at fleet sizes.
 test_scale_codex_lookup() {
@@ -214,6 +245,7 @@ test_no_session_read_unless_on_and_after_the_ring() {
 test_no_setting_no_advice
 test_claude_calls_advice
 test_codex_context_advice
+test_worker_account_root
 test_quiet_cases
 test_scale_codex_lookup
 test_no_session_read_unless_on_and_after_the_ring

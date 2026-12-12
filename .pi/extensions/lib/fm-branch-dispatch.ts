@@ -640,7 +640,7 @@ export function branchOfferForWake(state: string, message: string, afk: boolean,
   const heartbeat = /^heartbeat($|:)/.test(message);
   // One custom check's wake is "check: <path>.check.sh: <output>"; only that
   // single-check shape can carry the supervision audience.
-  const checkPath = /^check: (\S+\.check\.sh): /.exec(message)?.[1];
+  const checkPath = /^check: (\/.*?\.check\.sh): /.exec(message)?.[1];
   const isCheckTrigger = /^check:/.test(message) && !(checkPath && supervisionAudienceCheck(state, checkPath));
   const scope = scopeForUnreadWake(state, heartbeat, afk, attendedHost && !afk);
   const triggerKeys = /^signal:/.test(message)

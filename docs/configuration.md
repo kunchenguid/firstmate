@@ -587,6 +587,7 @@ The file may be empty or hold `window-seconds=<60-3600>`, the longest a routine 
 The feature is off when the file is absent, and every captain outcome then wakes main at once, as before.
 With it present, an attended engine turn whose captain outcomes the records prove routine is held: the outcomes stay unread in the outcome store, and main's next drain presents all of them, whatever wakes it.
 The parked host hands them to main once the oldest has waited the window, without starting a model, and also as soon as the setting is removed or the outcome store cannot be read; away, they wait for the captain's return as every captain outcome does.
+An engine turn already running when the window passes is not interrupted, because stopping it would discard its work and replay its wake to main; the held outcomes go to main as soon as that turn ends, so the longest wait is the window plus one engine turn, which the supervision host's turn bound limits.
 
 An outcome is held only when the engine marked it batchable as it reported it (`bin/fm-branch-report.sh --batchable true`, recorded in the outcome store), its explicit claim that the outcome is a finished result asking nothing of anyone; an outcome without that mark always goes at once, whatever its wording.
 The engine's prompt (`bin/fm-branch-prompt.sh`) carries the rule for that mark only while the file exists, so a home without it gets the prompt it had before.
