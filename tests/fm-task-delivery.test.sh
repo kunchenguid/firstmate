@@ -359,7 +359,7 @@ test_promote_refuses_a_symlinked_task_record() {
 # prints against a capturing fm-send.sh, and asserts on the message the worker would
 # actually receive - for every supported mode.
 test_promotion_delivers_the_real_definition_of_done() {
-  local home meta out sendroot payload mode id brief_dod delivered_dod contract place_rule scout_rule
+  local home meta out sendroot payload mode id brief_dod delivered_dod contract
   home="$TMP_ROOT/promote-dod/home"
   sendroot="$TMP_ROOT/promote-dod/sendroot"
   mkdir -p "$home/state" "$sendroot/bin"
@@ -373,22 +373,9 @@ STUB
   for mode in no-mistakes direct-PR local-only; do
     id="promote-dod-$(printf '%s' "$mode" | tr '[:upper:]' '[:lower:]')"
     meta="$home/state/$id.meta"
-    # The task scratch area is opt-in: an unconfigured home keeps the original
-    # place rule, and one that enables footprint names the scratch area.
-    mkdir -p "$home/config"
-    if [ "$mode" = local-only ]; then
-      printf 'enabled on\n' > "$home/config/footprint"
-      place_rule="Keep project edits inside this worktree; keep proof outside it, under \`$home/data/$id/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it."
-      scout_rule="2. Stay inside this worktree and \`\$FM_TASK_SCRATCH\` (rebuildable material, removed at cleanup; label Docker objects with \`--label \"\$FM_DOCKER_LABEL\"\`); outside them, write only the report and status file below"
-    else
-      rm -f "$home/config/footprint"
-      place_rule="Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$home/data/$id/\` or a temporary directory."
-      scout_rule="2. Stay inside this worktree; outside it, write only the report and status file below"
-    fi
     printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\n' "$id" > "$meta"
     FM_HOME="$home" "$BRIEF" "$id" fixture-project --scout >/dev/null 2>&1 \
       || fail "$mode: scout brief generation should succeed"
-    assert_grep "$scout_rule" "$home/data/$id/brief.md" "$mode: the scout brief named the wrong place rule"
     fill_brief_subsections "$home/data/$id/brief.md" \
       "Ship the delivery-contract change." "Preserve the selected delivery mode."
     out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode "$mode" --yolo off 2>&1) \
@@ -424,7 +411,7 @@ STUB
     for contract in "$payload" "$home/data/$id/brief.md"; do
       assert_grep "This replaces the scout rule limiting outside-worktree writes to the report and status file." "$contract" \
         "$mode: $contract retained the scout-only write restriction"
-      assert_grep "$place_rule" "$contract" \
+      assert_grep "Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$home/data/$id/\` or a temporary directory." "$contract" \
         "$mode: $contract omitted the ship scratch-location rule"
       assert_grep "Outside the worktree, write only that task material and the status and steering-inbox records authorized below." "$contract" \
         "$mode: $contract omitted the ship outside-worktree write boundary"
@@ -438,13 +425,6 @@ STUB
     rm "$home/data/$id/brief.md"
     FM_HOME="$home" "$BRIEF" "$id" fixture-project --mode "$mode" >/dev/null 2>&1 \
       || fail "$mode: ordinary ship brief generation should succeed"
-    assert_grep "2. $place_rule" "$home/data/$id/brief.md" "$mode: the ship brief named the wrong place rule"
-    if [ "$mode" = local-only ]; then
-      assert_grep "Pass \`--label \"\$FM_DOCKER_LABEL\"\` to every" "$home/data/$id/brief.md" "$mode: an enabled ship brief must name the Docker label"
-    else
-      assert_no_grep 'FM_TASK_SCRATCH' "$home/data/$id/brief.md" "$mode: an unconfigured ship brief must not name a scratch area"
-      assert_no_grep 'FM_DOCKER_LABEL' "$home/data/$id/brief.md" "$mode: an unconfigured ship brief must not name a Docker label"
-    fi
     brief_dod="$TMP_ROOT/promote-dod/brief-dod-$id"
     delivered_dod="$TMP_ROOT/promote-dod/delivered-dod-$id"
     awk '/^# Definition of done$/ { emit=1 } emit' "$home/data/$id/brief.md" > "$brief_dod"
@@ -480,6 +460,52 @@ STUB
   assert_no_grep "no-mistakes axi respond" "$TMP_ROOT/promote-dod/payload-promote-dod-direct-pr" \
     "promoted direct-PR worker received the pipeline gate contract"
   pass "fm-promote: a promoted worker receives the same mode-specific delivery contract a briefed one does"
+}
+
+# The task scratch area and Docker label are opt-in (config/footprint
+# "enabled on"). Every home that does not opt in - no file, "enabled off", or
+# other settings alone - keeps the original place rule in the scout brief, the
+# ship brief, and the promotion contract; a home that opts in names the scratch
+# area and the Docker label in all three.
+test_worker_place_rules_follow_the_footprint_opt_in() {
+  local home config id ship_rule scout_rule
+  for config in absent enabled-off settings-only enabled-on; do
+    home="$TMP_ROOT/place-rule-$config/home"
+    id="place-rule-$config"
+    mkdir -p "$home/state" "$home/config"
+    case "$config" in
+      enabled-off) printf 'enabled off\n' > "$home/config/footprint" ;;
+      settings-only) printf 'task-tmpdir on\ndocker-labels on\n' > "$home/config/footprint" ;;
+      enabled-on) printf 'enabled on\n' > "$home/config/footprint" ;;
+    esac
+    if [ "$config" = enabled-on ]; then
+      ship_rule="Keep project edits inside this worktree; keep proof outside it, under \`$home/data/$id/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it."
+      scout_rule="2. Stay inside this worktree and \`\$FM_TASK_SCRATCH\` (rebuildable material, removed at cleanup; label Docker objects with \`--label \"\$FM_DOCKER_LABEL\"\`); outside them, write only the report and status file below"
+    else
+      ship_rule="Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$home/data/$id/\` or a temporary directory."
+      scout_rule="2. Stay inside this worktree; outside it, write only the report and status file below"
+    fi
+    printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\n' "$id" > "$home/state/$id.meta"
+    FM_HOME="$home" "$BRIEF" "$id" fixture-project --scout >/dev/null 2>&1 \
+      || fail "$config: scout brief generation should succeed"
+    assert_grep "$scout_rule" "$home/data/$id/brief.md" "$config: the scout brief named the wrong place rule"
+    fill_brief_subsections "$home/data/$id/brief.md" \
+      "Ship the delivery-contract change." "Preserve the selected delivery mode."
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode local-only --yolo off >/dev/null 2>&1 \
+      || fail "$config: promotion should succeed"
+    assert_grep "$ship_rule" "$home/data/$id/brief.md" "$config: the promotion contract named the wrong place rule"
+    rm "$home/data/$id/brief.md"
+    FM_HOME="$home" "$BRIEF" "$id" fixture-project --mode local-only >/dev/null 2>&1 \
+      || fail "$config: ordinary ship brief generation should succeed"
+    assert_grep "2. $ship_rule" "$home/data/$id/brief.md" "$config: the ship brief named the wrong place rule"
+    if [ "$config" = enabled-on ]; then
+      assert_grep "Pass \`--label \"\$FM_DOCKER_LABEL\"\` to every" "$home/data/$id/brief.md" "$config: an enabled ship brief must name the Docker label"
+    else
+      assert_no_grep 'FM_TASK_SCRATCH' "$home/data/$id/brief.md" "$config: an unconfigured ship brief must not name a scratch area"
+      assert_no_grep 'FM_DOCKER_LABEL' "$home/data/$id/brief.md" "$config: an unconfigured ship brief must not name a Docker label"
+    fi
+  done
+  pass "the scout brief, ship brief, and promotion contract name the scratch area only in a home that opts in"
 }
 
 test_promotion_persists_the_selected_ship_branch() {
@@ -2073,6 +2099,7 @@ test_promote_requires_and_records_the_delivery_contract
 test_promote_names_origin_for_a_publishing_mode_in_an_opted_in_home
 test_promote_refuses_a_symlinked_task_record
 test_promotion_delivers_the_real_definition_of_done
+test_worker_place_rules_follow_the_footprint_opt_in
 test_promotion_persists_the_selected_ship_branch
 test_promotion_branch_command_is_shell_safe
 test_local_merge_uses_the_recorded_ship_branch

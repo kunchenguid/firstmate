@@ -49,11 +49,11 @@ SH
   chmod +x "$FAKEBIN_DIR/$1"
 }
 
-emitted_launch_env() {
+emitted_launch_env() {  # [<ambient NAME=value>...]
   local preamble
   preamble=$(grep '^export ' "$PANE_LOG")
   env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm TMUX=synthetic-pane \
-    TMPDIR=/ambient/tmp /bin/sh -c "$preamble
+    TMPDIR=/ambient/tmp "$@" /bin/sh -c "$preamble
 $(cat "$LAUNCH_LOG")"
 }
 
@@ -100,6 +100,22 @@ tmpdir=/ambient/tmp
 label=unset
 compose=unset" "$seen" "switched-off temp and labels must leave the worker's inherited values"
   assert_contains "$out" "note: task-tmpdir off" "the spawn must say temp stays where it is"
+  # Under a launch-env allowlist the cleared environment forwards only the
+  # footprint names this spawn exported, so docker-labels off keeps an ambient
+  # compose name or label out of the worker.
+  make_case scout-off-allowlist claude fp-scout-al
+  printf 'enabled on\ntask-tmpdir off\ndocker-labels off\n' > "$HOME_DIR/config/footprint"
+  : > "$HOME_DIR/config/launch-env-allowlist"
+  out=$(run_spawn fp-scout-al "$PROJ_DIR" --scout)
+  status=$?
+  expect_code 0 "$status" "scout spawn under an allowlist should succeed: $out"
+  key=$(home_key)
+  install_env_probe claude
+  seen=$(emitted_launch_env FM_DOCKER_LABEL=ambient-label COMPOSE_PROJECT_NAME=ambient-project) || fail "the emitted launch failed to run"
+  assert_equals "scratch=$SHORT/$key/fp-scout-al
+tmpdir=/ambient/tmp
+label=unset
+compose=unset" "$seen" "docker-labels off under an allowlist must keep ambient labels out of the worker"
   pass "a scout spawn gets its scratch area and honours task-tmpdir and docker-labels off"
 }
 
@@ -107,13 +123,21 @@ compose=unset" "$seen" "switched-off temp and labels must leave the worker's inh
 # "enabled on", a spawn behaves exactly as it did before the feature existed.
 test_unconfigured_spawn_makes_no_scratch_area() {
   local out status seen key config id kind
-  for config in absent off-explicit settings-only; do
+  # allowlist-ambient: with a launch-env allowlist the worker starts from a
+  # cleared environment, so footprint values already in the pane's environment
+  # must stay out of it, as they did before the feature.
+  local -a ambient
+  for config in absent off-explicit settings-only allowlist-ambient; do
     for kind in ship scout; do
       id="fp-plain-$kind-$config"
       make_case "plain-$kind-$config" codex "$id"
+      ambient=()
       case "$config" in
         off-explicit) printf 'enabled off\n' > "$HOME_DIR/config/footprint" ;;
         settings-only) printf 'task-tmpdir on\ndocker-labels on\n' > "$HOME_DIR/config/footprint" ;;
+        allowlist-ambient)
+          : > "$HOME_DIR/config/launch-env-allowlist"
+          ambient=(FM_TASK_SCRATCH=/ambient/scratch FM_DOCKER_LABEL=ambient-label COMPOSE_PROJECT_NAME=ambient-project) ;;
       esac
       if [ "$kind" = ship ]; then
         out=$(run_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
@@ -128,8 +152,10 @@ test_unconfigured_spawn_makes_no_scratch_area() {
       assert_no_grep 'FM_TASK_SCRATCH' "$PANE_LOG" "an unconfigured $kind pane ($config) must receive no scratch export"
       assert_no_grep 'FM_DOCKER_LABEL' "$PANE_LOG" "an unconfigured $kind pane ($config) must receive no Docker label"
       assert_no_grep 'COMPOSE_PROJECT_NAME' "$PANE_LOG" "an unconfigured $kind pane ($config) must receive no compose name"
+      assert_no_grep 'COMPOSE_PROJECT_NAME' "$LAUNCH_LOG" "an unconfigured $kind launch ($config) must not forward a compose name"
+      assert_no_grep 'FM_TASK_SCRATCH' "$LAUNCH_LOG" "an unconfigured $kind launch ($config) must not forward a scratch area"
       install_env_probe codex
-      seen=$(emitted_launch_env) || fail "the emitted launch failed to run"
+      seen=$(emitted_launch_env "${ambient[@]+"${ambient[@]}"}") || fail "the emitted launch failed to run"
       assert_equals "scratch=unset
 tmpdir=/ambient/tmp
 label=unset

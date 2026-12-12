@@ -624,12 +624,13 @@ test_check_runs_daily_and_reports_changes_once() {
   sleep 1
   assert_absent "$H/state/.footprint-daily.result" "check with daily-pass off must start no pass"
   # The whole pass is opt-in: without "enabled on" arm disarms and check starts nothing.
-  for unset_cfg in absent off-explicit; do
+  for unset_cfg in missing-file settings-only off-explicit; do
     printf 'enabled on\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint"
     fp arm >/dev/null
     assert_present "$H/state/footprint.check.sh" "arm with the feature enabled must write the shim"
     case "$unset_cfg" in
-      absent) printf 'scratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint" ;;
+      missing-file) rm -f "$H/config/footprint" ;;
+      settings-only) printf 'scratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint" ;;
       off-explicit) printf 'enabled off\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint" ;;
     esac
     out=$(fp arm)

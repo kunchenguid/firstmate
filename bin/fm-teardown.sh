@@ -4035,11 +4035,17 @@ fi
 # Close-time footprint cleanup is opt-in: it runs only while config/footprint
 # says "enabled on" (bin/fm-footprint.sh enabled); otherwise teardown neither
 # ends processes in a recorded scratch area nor removes anything there.
+# A malformed config/footprint removes nothing and says so, naming the line.
 TASK_FOOTPRINT=off
-if [ "$KIND" != secondmate ] && [ -x "$SCRIPT_DIR/fm-footprint.sh" ] &&
-  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG \
-    "$SCRIPT_DIR/fm-footprint.sh" enabled >/dev/null 2>&1; then
-  TASK_FOOTPRINT=on
+if [ "$KIND" != secondmate ] && [ -x "$SCRIPT_DIR/fm-footprint.sh" ]; then
+  TASK_FOOTPRINT_RC=0
+  TASK_FOOTPRINT_ERR=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG \
+    "$SCRIPT_DIR/fm-footprint.sh" enabled 2>&1 >/dev/null) || TASK_FOOTPRINT_RC=$?
+  case "$TASK_FOOTPRINT_RC" in
+    0) TASK_FOOTPRINT=on ;;
+    1) ;;
+    *) printf 'footprint: %s; removed nothing for %s\n' "${TASK_FOOTPRINT_ERR#fm-footprint: }" "$ID" >&2 ;;
+  esac
 fi
 
 # Only a scratch path proven to be this home's own area for the task may have

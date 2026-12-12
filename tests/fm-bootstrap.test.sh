@@ -1595,6 +1595,16 @@ test_footprint_daily_pass_arms_only_when_enabled() {
   [ -z "$out" ] || fail "bootstrap with enabled off printed: $out"
   [ ! -e "$case_dir/home/state/footprint.check.sh" ] && [ ! -e "$case_dir/home/state/footprint.check-trust" ] \
     || fail "bootstrap with enabled off left the footprint pass armed: $(ls -A "$case_dir/home/state")"
+  printf 'enabled on\n' > "$case_dir/home/config/footprint"
+  PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh" >/dev/null
+  [ -f "$case_dir/home/state/footprint.check.sh" ] || fail "bootstrap did not re-arm the enabled footprint pass"
+  printf 'daily-pass on\ncache-cap-gb 5\n' > "$case_dir/home/config/footprint"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "bootstrap with settings but no opt-in printed: $out"
+  [ ! -e "$case_dir/home/state/footprint.check.sh" ] && [ ! -e "$case_dir/home/state/footprint.check-trust" ] \
+    || fail "bootstrap with settings but no opt-in left the footprint pass armed: $(ls -A "$case_dir/home/state")"
   pass "bootstrap arms the footprint daily pass only when config/footprint enables it, and disarms it otherwise"
 }
 

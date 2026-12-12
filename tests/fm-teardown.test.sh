@@ -5751,7 +5751,7 @@ test_footprint_foreign_scratch_path_keeps_its_processes() {
 # asked about.
 test_footprint_unconfigured_teardown_leaves_scratch() {
   local case_dir rc config pid
-  for config in absent off-explicit; do
+  for config in absent off-explicit settings-only; do
     rc=0
     case_dir=$(make_case "footprint-unconfigured-$config")
     write_meta "$case_dir" no-mistakes ship
@@ -5759,6 +5759,7 @@ test_footprint_unconfigured_teardown_leaves_scratch() {
     case "$config" in
       absent) rm -f "$case_dir/config/footprint" ;;
       off-explicit) printf 'enabled off\n' > "$case_dir/config/footprint" ;;
+      settings-only) printf 'task-cleanup on\ndocker-labels on\n' > "$case_dir/config/footprint" ;;
     esac
     land_shippable_commit "$case_dir"
     ( cd "$FOOTPRINT_SCRATCH" && exec sleep 300 ) &
@@ -5779,6 +5780,33 @@ test_footprint_unconfigured_teardown_leaves_scratch() {
     assert_no_grep "footprint:" "$case_dir/stderr" "footprint-unconfigured ($config): teardown must not report a footprint cleanup"
   done
   pass "without \"enabled on\" in config/footprint teardown leaves the scratch area, its processes, and Docker untouched"
+}
+
+# A home that opted in and then broke its config/footprint keeps everything and
+# is told why, naming the line, rather than having cleanup skipped silently.
+test_footprint_malformed_config_teardown_removes_nothing_and_says_so() {
+  local case_dir rc=0 pid
+  case_dir=$(make_case footprint-malformed)
+  write_meta "$case_dir" no-mistakes ship
+  footprint_case "$case_dir"
+  printf 'enabled on\nfrobnicate 1\n' > "$case_dir/config/footprint"
+  land_shippable_commit "$case_dir"
+  ( cd "$FOOTPRINT_SCRATCH" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  FM_SCRATCH_ROOT_OVERRIDE=$FOOTPRINT_ROOT FM_FOOTPRINT_DOCKER="$case_dir/fakebin/docker" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "footprint-malformed: teardown should still succeed: $(cat "$case_dir/stderr")"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "footprint-malformed: a process in the scratch area was ended"
+  fi
+  kill -KILL "$pid" 2>/dev/null || true
+  assert_grep "removed nothing for task-x1" "$case_dir/stderr" "footprint-malformed: teardown must say it removed nothing"
+  assert_grep "$case_dir/config/footprint line 2" "$case_dir/stderr" "footprint-malformed: the message must name the bad line"
+  assert_present "$FOOTPRINT_SCRATCH/tmp/profile.bin" "footprint-malformed: the scratch area must be kept"
+  assert_absent "$case_dir/fakebin/docker.log" "footprint-malformed: Docker must not even be asked"
+  assert_absent "$case_dir/data/footprint-ledger.tsv" "footprint-malformed: no close may be recorded"
+  pass "a malformed config/footprint makes teardown remove nothing and say so, naming the line"
 }
 
 test_lsof_absent_reaps_tmux_process_group() {
@@ -7081,6 +7109,7 @@ test_footprint_refused_teardown_removes_nothing
 test_footprint_unlanded_scratch_checkout_survives_landed_teardown
 test_footprint_foreign_scratch_path_keeps_its_processes
 test_footprint_unconfigured_teardown_leaves_scratch
+test_footprint_malformed_config_teardown_removes_nothing_and_says_so
 test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed

@@ -8366,6 +8366,15 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   # names, so a name the source leaves unset cannot revive a personal pane value.
   LAUNCH_ENV_FORWARD_NAMES=$LAUNCH_ENV_NAMES
   [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || LAUNCH_ENV_FORWARD_NAMES=
+  # The footprint names join the floor only when this spawn exported them, so
+  # a home that has not opted in still drops an ambient pane value as before.
+  LAUNCH_ENV_SCRATCH_NAMES=
+  for env_entry in "${SPAWN_SCRATCH_ENV[@]+"${SPAWN_SCRATCH_ENV[@]}"}"; do
+    case "${env_entry%%=*}" in
+      FM_TASK_SCRATCH|FM_DOCKER_LABEL|COMPOSE_PROJECT_NAME)
+        LAUNCH_ENV_SCRATCH_NAMES="$LAUNCH_ENV_SCRATCH_NAMES ${env_entry%%=*}" ;;
+    esac
+  done
   # COMPACT_ADVISER_DISABLE is the intentional declarative floor-membership
   # entry; the explicit COMPACT_ADVISER_DISABLE=1 assignment below is the
   # authoritative setter.
@@ -8377,7 +8386,7 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
     TERN_IDENTITY TERN_PANE TERN_PANE_SOCKET TERN_WINDOW_KEY TERN_WINDOW_SOCKET \
     HC_SESSION HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE \
     FM_TASK_ID COMPACT_ADVISER_DISABLE LAVISH_AXI_HOST \
-    FM_TASK_SCRATCH FM_DOCKER_LABEL COMPOSE_PROJECT_NAME \
+    $LAUNCH_ENV_SCRATCH_NAMES \
     $LAUNCH_ENV_FORWARD_NAMES; do
     if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
       case $'\n'"$LAUNCH_ENV_NAMES"$'\n' in
