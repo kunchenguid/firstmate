@@ -218,8 +218,20 @@ remote_endpoint_require() {
 # second server on this host) could claim a live block missing, so the shared
 # absence recheck proves server identity before its verdict counts. unproven
 # reads as unreadable, never missing.
-remote_agent_state() { # <backend> <target> <meta>
-  local backend=$1 target=$2 meta=$3 rex_server verdict
+remote_agent_state() { # <backend> <target> <meta> <id>
+  local backend=$1 target=$2 meta=$3 id=$4 rex_server verdict
+  if [ "$backend" = hc ]; then
+    if ! fm_backend_source hc; then
+      printf 'unreadable\n'
+      return 0
+    fi
+    case "$(fm_backend_hc_endpoint_state "$target" "fm-$id")" in
+      ready) ;;
+      absent|finished) printf 'missing\n'; return 0 ;;
+      foreign) printf 'unverified\n'; return 0 ;;
+      *) printf 'unreadable\n'; return 0 ;;
+    esac
+  fi
   if [ "$backend" != rex ]; then
     fm_backend_agent_state "$backend" "$target" 2>/dev/null || printf 'unreadable\n'
     return 0
@@ -245,7 +257,7 @@ state_value() { # <id>; prints recovery-grade state
     printf 'unverified\n'
     return 0
   fi
-  remote_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$REMOTE_ENDPOINT_META"
+  remote_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$REMOTE_ENDPOINT_META" "$id"
 }
 
 print_route() { # <id>
@@ -327,24 +339,23 @@ cmd_launch() {
     else
       die "$REMOTE_ENDPOINT_ERROR"
     fi
-    current=$(remote_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$REMOTE_ENDPOINT_META")
+    current=$(remote_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$REMOTE_ENDPOINT_META" "$id")
     case "$current" in
       alive)
         print_route "$id"
         return 0
         ;;
-      dead)
-        fm_backend_kill "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" 2>/dev/null \
-          || die "could not remove the confirmed agent-less endpoint"
-        ;;
-      missing)
+      dead|missing)
         # An hc terminal reads missing once its program has finished, while
         # the finished record still carries the mate's labels and Herdr.app
         # tab; the adapter's idempotent close removes that husk, and is a
         # silent success on a terminal already gone.
         if [ "$REMOTE_ENDPOINT_BACKEND" = hc ]; then
-          fm_backend_kill hc "$REMOTE_ENDPOINT_TARGET" 2>/dev/null \
-            || die "could not remove the finished herdr-core terminal"
+          fm_backend_kill hc "$REMOTE_ENDPOINT_TARGET" "" "fm-$id" \
+            || die "could not remove the previous herdr-core terminal"
+        elif [ "$current" = dead ]; then
+          fm_backend_kill "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" 2>/dev/null \
+            || die "could not remove the confirmed agent-less endpoint"
         fi
         ;;
       *) die "remote endpoint state is $current; refusing duplicate launch" ;;

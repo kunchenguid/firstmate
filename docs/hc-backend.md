@@ -26,7 +26,7 @@ The Herdr app shows the terminals of the session it bound at launch, `default` u
 
 ### Keep task terminals across a restart
 
-Set `FM_HC_KEEP_TASKS=1` in the environment that runs `bin/fm-spawn.sh` to keep new hc task terminals.
+Set `FM_HC_KEEP_TASKS=1` in the environment that runs `bin/fm-spawn.sh` to keep new hc ship and scout terminals.
 This setting is off by default and requires Herdr Core 0.1.15 or later.
 If the installer pin is older, set `FM_HC_BIN` to a compatible executable.
 Firstmate leases the Treehouse worktree before creating the terminal, and the lease survives when the terminal processes exit.
@@ -135,25 +135,24 @@ An input, capture, or close that carries the task label refuses a terminal whose
 
 `bin/fm-spawn.sh <id> [<home>] --secondmate --backend hc`, or the same launch under a `config/backend` of `hc`, runs a persistent second mate in one hc terminal started like any task terminal, with the user's login shell in the mate's home.
 The record it publishes is the ordinary hc shape above plus `kind=secondmate` and `home=`.
-The terminal's `firstmate.task` and `firstmate.home` labels are the launching home's, because that home's record owns the terminal and every later read, input, and close checks them against that home.
+The terminal's `firstmate.task` and `firstmate.home` labels identify the launching home's task record, so task-scoped input and cleanup can verify ownership.
 Its presentation labels are the mate's own: `herdr.space` is `fm-<mate hometag>`, the tag the mate home derives for itself (`bin/fm-backend-hometag-lib.sh` resolves `2ndmate-<id>` plus a short hash of that home), and `herdr.tab` is the launching home's scoped label for the mate.
-A mate's own crew label their terminals with that same space, so Herdr.app shows the mate as its own agent with its crew as tabs beside it, apart from the primary's space.
+Crew the mate launches on hc use that same space by default, so Herdr.app can group the crew tabs beside the mate, apart from the primary's space.
 `FM_HC_SPACE` is not consulted for a `--secondmate` launch, because it would move the mate out of the space its crew uses.
+Second mates launch in their existing homes without a Treehouse lease or a retained terminal, even when `FM_HC_KEEP_TASKS=1`.
 Known limitation: when the mate's home is a linked git worktree, the app has been seen to show the mate's terminal in a space named after that folder and nested under the launching home's space rather than as its own top-level entry; the labels above are still applied, and this page records the behavior rather than working around it.
-The mate's own spawns select hc through the inherited `config/backend` when the primary sets one, otherwise through the app-terminal signal its own labeled terminal carries.
+The mate's own spawns follow [backend selection order](configuration.md#backend-selection-order), which gives inherited `config/backend` precedence over the app-terminal signal from its labeled terminal.
 
 Liveness and recovery follow the shared second-mate contract ([`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) "Recovery"; [`bin/fm-secondmate-liveness-lib.sh`](../bin/fm-secondmate-liveness-lib.sh) owns the mechanics).
 The session-start sweep and the watcher's liveness tick classify the mate's terminal through the agent-state read above.
-A terminal whose agent ended reads `dead` and is closed and removed before the respawn.
-A terminal whose program finished reads `missing` while the core still lists it under `hc ls --all` with the mate's labels and tab, so the same idempotent close removes that husk first.
-A terminal already gone is simply respawned, and an alive mate is never touched.
-Every `hc get` behind those reads first proves the recorded session's core socket live with a unix connect, because `hc` starts a fresh, empty core on a socket that is not live and that core would answer not found for every terminal; a dead or absent socket reads `unreadable`, so a probe whose environment resolves a socket with no running core never respawns a mate beside its live agent.
-The respawn is `bin/fm-spawn.sh <id> --secondmate` on the mate's recorded backend (PR #8082), so a local hc second mate stays on hc whatever `config/backend` says.
-[`bin/fm-secondmate-move.sh`](../bin/fm-secondmate-move.sh) `<id> --backend hc` moves an existing local mate from another local backend onto hc while keeping its home, records, and backlog, and recovery then keeps it on hc because the record names hc; its header owns the sequence and its refusals.
-Lifecycle control of an hc second mate (`bin/fm-control.sh <id> exit` and `relaunch`) is governed by the control plane's per-backend capability ([capability matrix](agent-control.md#capability-matrix)), which does not list hc, so both verbs refuse an hc task of any kind; this page adds no second-mate-specific exception.
+A terminal whose agent ended reads `dead`, and a terminal whose program finished reads `missing` even while the core still lists its labels and tab under `hc ls --all`.
+Recovery verifies the task and home labels on any terminal still present and requires a confirmed close before spawning a replacement.
+A failed close preserves the record, an already absent terminal satisfies the close, and an alive mate is left alone.
+The [socket check](../bin/backends/hc.sh) makes an unreachable core read `unreadable`, so it cannot authorize recovery.
+For a deliberate backend change, see [moving a local second mate](agent-control.md#moving-a-local-second-mate).
+The [control plane capability matrix](agent-control.md#capability-matrix) governs lifecycle verbs.
 
-A remote second mate can run on hc too, in the remote host's core that Herdr.app shows for that machine; [`remote-secondmates.md`](remote-secondmates.md#where-the-remote-agent-runs) owns that placement, its readiness checks, and its refusals.
-That remote host must run Linux today: herdr-core on macOS reports `keeps_running_after_logout: null`, so remote readiness never accepts a macOS core.
+See [remote second-mate placement](remote-secondmates.md#where-the-remote-agent-runs) for remote hc readiness and limits.
 On the remote host the launching home is that host's code root, so the terminal's identity labels are the code root's and its presentation labels are the mate home's, exactly as above.
 
 ## Limits
@@ -180,7 +179,7 @@ On the remote host the launching home is that host's code root, so the terminal'
 `tests/fm-backend-hc-smoke.test.sh` drives the real binary in an isolated lab; [`bin/fm-hc-lab.sh`](../bin/fm-hc-lab.sh) owns the isolation and metadata-tripwire contract, and [`tests/hc-test-safety.sh`](../tests/hc-test-safety.sh) owns guarded test teardown.
 `tests/fm-backend-hc-appdetect-smoke.test.sh` runs a real `bin/fm-spawn.sh` spawn in the same kind of lab for the app-terminal and explicit cases, and checks that a live app window never selects hc for a marker-less process and starts nothing for a session with no running core.
 `tests/fm-backend-hc-secondmate-smoke.test.sh` runs a real `--secondmate --backend hc` launch in the same kind of lab with a token-free stand-in agent, then drives the shared recovery library through a dead agent, a finished terminal, and an alive mate.
-`tests/fm-remote-secondmate-hc-smoke.test.sh` drives a remote mate's host-local control plane, `bin/fm-remote-secondmate-control.sh`, against the real binary in the same kind of lab: launch, steer, replacement of a finished terminal, and retirement.
+See [remote second-mate recovery](remote-secondmates.md#liveness-recovery) for the host-local hc smoke test.
 The fake-core cases for second mates live in `tests/fm-backend-hc.test.sh` (the launch and its labels), `tests/fm-secondmate-liveness.test.sh` (the sweep's hc recovery and `bin/fm-secondmate-move.sh`), `tests/fm-remote-secondmate-hc.test.sh` (a remote mate's host-local control plane), and `tests/fm-remote-doctor.test.sh` (remote hc readiness).
 For the restart smoke case and the version exercised, see [Adapter lifecycle](verification/runtime-backends.md#adapter-lifecycle).
 The smokes skip when no Core binary or `jq` is available.

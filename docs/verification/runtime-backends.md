@@ -4046,7 +4046,7 @@ A host whose real core is idle, such as the `tests-hc` CI lane, keeps the tripwi
 #### Remote second mates
 
 Measured on 2026-11-17 with `hc 0.1.21` on macOS 26.2 arm64, inside a `bin/fm-hc-lab.sh` session only, while the operator's own `default` core stayed live and untouched.
-The guard drives `bin/fm-remote-secondmate-control.sh`, the command a parent reaches over SSH, with `FM_REMOTE_HC_SESSION` naming the lab session in place of the remote host's `default` core.
+This run drove `bin/fm-remote-secondmate-control.sh`, the command a parent reaches over SSH, with `FM_REMOTE_HC_SESSION` naming the lab session in place of the remote host's `default` core.
 
 ```sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-hc-smoke.test.sh
@@ -4064,7 +4064,9 @@ FM_TEST_COMPLETE
 
 The mate's terminal carried `herdr.space=fm-2ndmate-<id>-<hash of the mate home>` and the code root's `firstmate.home` label, and the steer's doorbell reached it without reading the terminal as foreign.
 The lab teardown's fleet-state tripwire held on this run.
-Not covered: a real remote host's `default` core under its systemd user service, how Herdr.app displays that remote mate, and whether the mate's own workers land beside it in the app.
+This macOS run covered host-local control.
+The Linux run below covers SSH logout and reconnect against an isolated core.
+How Herdr.app displays the mate and its workers, and the standard `default` core under the account's user service, remain outside this evidence.
 
 #### SSH logout and reconnect
 

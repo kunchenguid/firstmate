@@ -23,7 +23,7 @@ Firstmate does not support placing an individual worker remotely or failing a re
 
 The remote second-mate agent runs on one of three session-provider backends, selected per launch.
 [Launch selection and placement](#launch-or-recover) define the backend contract.
-Provisioning checks any available supported backend; launch checks the selected one.
+The [seed's readiness gate](#the-seeds-readiness-gate) uses the doctor's default selection, and launch checks the selected backend.
 
 - The code root's Herdr remote session is reserved for remote fleet work and must not be used for personal work; [launch placement](#launch-or-recover) identifies that session.
 - The user's interactive Herdr session remains `default` and is not a remote-secondmate prerequisite.
@@ -32,10 +32,7 @@ Provisioning checks any available supported backend; launch checks the selected 
 - A remote Rex endpoint requires a persistent rex server started with `rex server start`, which is a detached daemon no SSH session owns.
   An ephemeral `rex server run --exit-empty` server exits when its last session or control connection disappears, so it can never satisfy remote readiness.
 - [Rex's server-stop limits](rex-backend.md#active-limits) explain session restoration and agent recovery.
-- A remote hc endpoint runs in the host's herdr-core core that Herdr.app shows for that machine, so the second mate appears in the captain's window as a native agent, and its own workers, which select hc automatically inside its labeled terminal, appear beside it.
-  That core must report that it keeps running after logout, which herdr-core does when it runs as the account's own user service.
-  Remote hc second mates are supported today only on Linux hosts, because herdr-core on macOS reports `keeps_running_after_logout: null`; on a macOS host the doctor reports that as a human gap and names Linux as the fix.
-  [`bin/fm-remote-hc-lib.sh`](../bin/fm-remote-hc-lib.sh) owns which core that is and how its socket is resolved under the remote job worker's scrubbed environment.
+- A remote hc endpoint requires a Linux host with a core that passes [hc readiness](#repair-with---fix).
 - Local second mates are unaffected and keep their ordinary backend and session selection.
   So do the workers a remote second mate supervises inside its own home.
 
@@ -234,10 +231,12 @@ Check any host against it directly:
 ```sh
 bin/fm-on.sh <secondmate-id|ssh-alias> fm-remote-doctor.sh
 bin/fm-on.sh <secondmate-id|ssh-alias> fm-remote-doctor.sh --backend rex
+bin/fm-on.sh <secondmate-id|ssh-alias> fm-remote-doctor.sh --backend hc
 ```
 
 `--backend` names the session backend to verify: `herdr`, `rex`, `hc`, or `any`.
-The default `any` resolves herdr when its CLI is present and rex otherwise, so a host offering both is verified for the default backend; it never resolves hc, which is always selected explicitly.
+The default `any` selects the first available CLI from herdr and rex, in that order.
+Checking an hc core requires an explicit `--backend hc`.
 The launch path passes the launch's own selection, so the gate a launch passes is the gate for the backend it will use.
 
 That run is read-only.
@@ -289,12 +288,12 @@ Under `--backend rex --fix`, the doctor starts the account's persistent Rex serv
 It never stops or restarts an answering Rex server, because a stop ends every process in that server's sessions, including unrelated work and sibling agents, and a restore brings back only shells.
 An answering exit-empty server is reported as a human gap: at a time when nothing runs there, an operator runs `rex server stop` and then `rex server start` on that account, and rex stays not ready until then.
 Because Rex starts a missing server as exit-empty, nothing else Firstmate runs for a remote second mate starts one: while no server answers, the remote endpoint state reads `unreadable`, and recovery waits for this repair to start the persistent server.
-Under `--backend hc`, the doctor reads the core only through a socket it has proven live, because hc starts an empty core on contact with a dead one.
+Under `--backend hc`, the doctor requires a live core socket before asking for server status.
 A core that does not report `keeps_running_after_logout: true`, or that speaks another protocol generation, is a human gap.
-On macOS that gap says remote hc second mates need a Linux host, because herdr-core there reports `keeps_running_after_logout: null` and no update changes it.
+On macOS, herdr-core reports `keeps_running_after_logout: null`, so the doctor directs the operator to a Linux host.
 A core that does not answer is a human gap too: connect the machine from Herdr.app or start the account's herdr-core user service.
 `--fix` never starts, stops, or restarts a core, because a core started from the doctor's session is not necessarily the one the app shows, and stopping one ends every terminal in it.
-Neither does a launch or recovery: the host-local hc launch proves the core answers right before it spawns and otherwise refuses with that same gap, so a core that stopped after the readiness gate is never replaced from the launch's session.
+The host-local hc launch checks the live socket again before spawning and refuses if the core has stopped since the readiness gate.
 
 ### How the Herdr launch agent starts its server
 
@@ -350,7 +349,7 @@ A file at `~/.local/bin/fm-remote-entrypoint.sh` that is not Firstmate's own sym
 
 | Requirement | Tools |
 | --- | --- |
-| Always required | `git`, `jq`, the selected backend's CLI (`herdr`, `rex`, or herdr-core, which resolves as the hc adapter does: `FM_HC_BIN`, then `herdr-core`, then its `hc` alias), compatible `tasks-axi`, and `treehouse` |
+| Always required | `git`, `jq`, the selected backend's CLI (`herdr`, `rex`, or [Herdr Core](hc-backend.md#setup)), compatible `tasks-axi`, and `treehouse` |
 | Additionally required for hc | `node`, which proves the core socket live before any read |
 | At least one of | `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, or `omp` |
 | Additionally required on macOS | `lsof`, so the doctor and guard can prove which process owns the session socket |
@@ -415,6 +414,7 @@ Launch records are created only when the secondmate is launched.
 ### The seed's readiness gate
 
 The seed uses [`bin/fm-remote-readiness-lib.sh`](../bin/fm-remote-readiness-lib.sh)'s check, automatic repair, and read-only recheck gate.
+The seed uses the [doctor's default backend selection](#check-a-host), so seeding requires Herdr or Rex readiness even for a route that will launch on hc.
 The [repair safety rules](#repair-with---fix) distinguish unattended repairs from gaps requiring an operator; older doctors that cannot accept safe automatic repair are left not ready rather than retried with unrestricted `--fix`.
 When a host stays red, the seed prints the doctor's remaining gaps and their operator steps, restores the registry, and creates nothing on the remote host.
 
@@ -462,7 +462,8 @@ Placement is per backend:
 
 - Herdr: all remote secondmates of one code root on a host share that root's remote session, `fm-remote` for the account's primary root, and retain separate `2ndmate-<id>` workspaces inside it.
 - Rex: each remote secondmate home gets its own `2ndmate-<id>-<hash>` session on the host's persistent personal rex server, the same placement rule a local secondmate home uses.
-- hc: each remote secondmate gets one terminal in the host's `default` herdr-core core, the core Herdr.app shows for that machine, labeled into its own home's Herdr.app space as a local hc second mate is ([`hc-backend.md`](hc-backend.md#second-mates)).
+- hc: each remote secondmate gets one terminal in the host's `default` core, with [hc presentation labels](hc-backend.md#second-mates) for the mate's own space.
+  [`bin/fm-remote-hc-lib.sh`](../bin/fm-remote-hc-lib.sh) owns the session choice and socket resolution under the remote job worker's environment.
 
 ### Refused and unsupported launches
 
@@ -471,7 +472,6 @@ Placement is per backend:
   Launch, liveness recovery, control, and retirement refuse it until an operator explicitly migrates it, instead of attempting a live cutover.
 - A launch after a host has drifted out of readiness fails with the doctor's own gap text instead of leaving a half-created endpoint.
 - Raw launch commands are not accepted for remote secondmates.
-- Backends that already refuse secondmate launch, currently Orca, cmux, and paseo, remain unsupported on the remote host.
 
 ### Liveness recovery
 
@@ -483,6 +483,10 @@ The watcher's liveness tick applies the identical rule during ordinary supervisi
 - The remote endpoint is probed read-only once per cadence.
 - Only a positive `dead` or `missing` reply relaunches through that command.
 - An unreachable transport or inconclusive state is left untouched rather than replaced locally.
+
+For hc, a mismatched task or home label reads `unverified`, including on a finished terminal.
+If recovery cannot confirm the old terminal's removal, it preserves the route and refuses to spawn a replacement.
+[`fm-remote-secondmate-hc-smoke.test.sh`](../tests/fm-remote-secondmate-hc-smoke.test.sh) exercises recovery against an isolated core.
 
 ### Inventory reconcile for markerless routes
 
@@ -688,9 +692,10 @@ The primary passes `<harness> <model|default|-> <effort|default|->` explicitly, 
 It passes them explicitly because `config/secondmate-harness` is not inherited into a second mate's home, and the file on that host belongs to a different home.
 Letting the far side re-resolve it would silently move the mate onto another runtime.
 SSH exit 255 leaves completion unknown and the route preserved, exactly as every other verb here.
-A remote hc second mate cannot be relaunched: the host-local control plane refuses `relaunch` for any hc task, as [`hc-backend.md`](hc-backend.md#second-mates) records, and the remote relaunch reports that refusal.
-A dead or finished remote hc mate is still recovered through liveness recovery, which launches it again.
-Move a live remote second mate onto a newly pinned harness, model, or effort with [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly: the host-local relaunch it drives can only rewrite the host's own endpoint record, so this wrapper reads the confirmed identity back from that record afterward and republishes the primary's own route metadata to match, the same way launch already records a fresh route.
+For hc, the remote relaunch reports the [host control plane's refusal](agent-control.md#capability-matrix).
+Dead and finished remote hc mates use [liveness recovery](#liveness-recovery).
+Where the backend supports relaunch, use [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) to change a live remote second mate's harness, model, or effort.
+The wrapper reads the confirmed identity from the host's endpoint record and republishes the primary's route metadata to match.
 
 ### Firstmate code convergence
 

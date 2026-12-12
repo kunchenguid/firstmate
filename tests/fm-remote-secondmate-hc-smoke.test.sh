@@ -152,6 +152,16 @@ pass "remote hc smoke: a steer is recorded and its doorbell reaches the mate"
 # --- 3. a finished terminal is replaced ----------------------------------------
 lab kill "$ADDR1" --json >/dev/null || fail "could not finish the mate's terminal"
 wait_for 20 state_is missing || fail "a finished terminal must read missing (state: $(ctl state "$ID" 2>&1))"
+lab label "$ADDR1" firstmate.task=fm-other-task >/dev/null || fail "could not seed a sibling task label"
+BEFORE=$(cat "$META")
+if ctl launch "$ID" opencode - - hc; then
+  fail "recovery accepted a finished terminal labeled for another task"
+fi
+[ "$(cat "$META")" = "$BEFORE" ] || fail "refused recovery rewrote the route"
+[ "$(lab get "$ADDR1" --json | jq -r '.labels["firstmate.task"]')" = fm-other-task ] \
+  || fail "refused recovery changed or removed the sibling terminal"
+pass "remote hc smoke: recovery refuses a sibling task label and preserves the route and terminal"
+lab label "$ADDR1" "firstmate.task=fm-$ID" >/dev/null || fail "could not restore the terminal identity"
 ctl launch "$ID" opencode - - hc > "$TMP_ROOT/relaunch.out" 2>&1 \
   || fail "the finished mate was not relaunched: $(cat "$TMP_ROOT/relaunch.out")"
 ADDR2=$(meta_field hc_terminal)
