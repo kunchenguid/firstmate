@@ -1886,6 +1886,30 @@ test_hermes_install_path_in_an_unrelated_argv_is_not_a_harness() {
   [ -z "$out" ] || fail "a ~/.hermes path in an unrelated argv claimed the harness anchor: $out"
 }
 
+test_hermes_import_clause_in_a_later_argument_is_not_a_harness() {
+  # The flattened ps line cannot see argument boundaries, so the ancestry walk
+  # must hand the matcher the pid it already read. With that pid, an argv whose
+  # `-c` program lacks the Hermes import clause is rejected even though a later
+  # argument carries it, and the real bootstrap program still matches. A
+  # matcher that ignored the pid would claim both.
+  local proc flat fakebin
+  proc="$TMP_ROOT/later-arg-proc"
+  fakebin=$(fm_fakebin "$TMP_ROOT/later-arg-bin")
+  mkdir -p "$proc/700" "$proc/701"
+  printf 'python3\0-c\0import os, re, sys; import time; time.sleep(30)\0from hermes_bootstrap import launch\0' > "$proc/700/cmdline"
+  printf 'python3\0-I\0-c\0import os, re, sys; from hermes_bootstrap import launch\0' > "$proc/701/cmdline"
+  flat=$(tr '\0' ' ' < "$proc/700/cmdline")
+  if FM_PROC_ROOT_OVERRIDE="$proc" lib_eval "$fakebin" \
+    "fm_harness_process_matches python3 '$flat' '' 700"; then
+    fail "a Hermes import clause carried only by a later argument claimed the harness anchor"
+  fi
+  flat=$(tr '\0' ' ' < "$proc/701/cmdline")
+  FM_PROC_ROOT_OVERRIDE="$proc" lib_eval "$fakebin" \
+    "fm_harness_process_matches python3 '$flat' '' 701" \
+    || fail "the real bootstrap program lost harness identity through the pid"
+  pass "session-lock: a Hermes import clause in a later argument is rejected once the pid supplies exact argv"
+}
+
 test_omp_daemon_worker_is_never_the_session() {
   local dir fakebin got
   dir="$TMP_ROOT/omp-daemon-worker"
@@ -2024,5 +2048,6 @@ test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
 test_e2e_hermes_bootstrap_session_claims_the_home
 test_hermes_install_path_in_an_unrelated_argv_is_not_a_harness
+test_hermes_import_clause_in_a_later_argument_is_not_a_harness
 test_omp_daemon_worker_is_never_the_session
 test_e2e_fm_lock_under_omp_daemon_worker

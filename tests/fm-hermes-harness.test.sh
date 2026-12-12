@@ -42,6 +42,19 @@ for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python
   'python3 -I -c import os, re; from hermes_bootstrap import launch' ; do
   ! fm_hermes_process_matches "$args" || fail "false identity: $args"
 done
+# Where argv boundaries are readable, the pid decides: a Hermes import clause
+# carried only by a later argument is rejected even though the flattened line
+# still contains the launcher's opening. The flattened fallback cannot see the
+# boundary, so it stays positive evidence and pid-holding callers pass the pid.
+argv_root="$TMP_ROOT/argv-fixture"
+mkdir -p "$argv_root/700" "$argv_root/701"
+printf 'python3\0-c\0import os, re, sys; import time; time.sleep(30)\0from hermes_bootstrap import launch\0' > "$argv_root/700/cmdline"
+printf 'python3\0-I\0-c\0import os, re, sys; from hermes_bootstrap import launch\0' > "$argv_root/701/cmdline"
+if FM_PROC_ROOT_OVERRIDE="$argv_root" fm_hermes_process_matches '' 700; then
+  fail 'exact argv let a later argument supply Hermes identity'
+fi
+FM_PROC_ROOT_OVERRIDE="$argv_root" fm_hermes_process_matches '' 701 \
+  || fail 'exact argv lost the real bootstrap program'
 ! fm_hermes_process_matches '' || fail 'empty args matched under set -u'
 # Use a real interpreter process so kernel-name loss and argv loss are
 # independent regressions, not expectations encoded into a fake harness.

@@ -7,20 +7,25 @@
 # The `-c` arm exists because the 0.23 launcher stopped running a module path
 # and now hands the interpreter one long bootstrap program, so a matcher that
 # refused every `-c` lost structural identity on every backend.
-# It stays a conjunction: the argument after `-c` must itself open with one of
-# the launcher's bootstrap programs and carry a Hermes import clause. A bare
-# name, a print of the import text, and a name that appears only in a later
-# argument all fail. Exact argv from procfs is never widened by the flattened
-# ps line; only where ps cannot expose boundaries does that fallback run, and
-# it then requires the interpreter's own `-c import` prefix. Process argv is
+# It stays a conjunction where argv boundaries are readable (procfs, or the
+# pid's cmdline through FM_PROC_ROOT_OVERRIDE): the argument after `-c` must
+# itself open with one of the launcher's bootstrap programs and carry a Hermes
+# import clause. A bare name, a print of the import text, and a name that
+# appears only in a later argument all fail there. Exact argv from procfs is
+# never widened by the flattened ps line. Where only the flattened ps line is
+# available the argument boundary is gone, so that fallback requires the
+# interpreter's own `-c import` opening as well as a Hermes import clause
+# anywhere in the line; it cannot separate an import clause carried by a later
+# argument, so it is positive evidence only and every caller that holds a pid
+# passes it so the exact branch above decides instead. Process argv is
 # structural identity, not an adversarial proof: any process can set its own
 # argv.
 fm_hermes_process_matches() {  # <args> [pid]
   local args=${1:-} pid=${2:-} word first=1 interpreter='' module=0 payload=0 exact=0
-  local words=()
-  if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ]; then
+  local words=() proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+  if [ -n "$pid" ] && [ -r "$proc_root/$pid/cmdline" ]; then
     exact=1
-    while IFS= read -r -d '' word; do words+=("$word"); done < "/proc/$pid/cmdline"
+    while IFS= read -r -d '' word; do words+=("$word"); done < "$proc_root/$pid/cmdline"
   else
     read -r -a words <<< "$args"
   fi
@@ -53,8 +58,9 @@ fm_hermes_process_matches() {  # <args> [pid]
       # a later argument must not be able to supply Hermes identity.
       [ "$exact" = 0 ] || return 1
       # ps flattens argv, so require the launcher's exact opening statement as
-      # well as a Hermes import clause. A name carried only by a later argument
-      # cannot satisfy both.
+      # well as a Hermes import clause. Both may be found anywhere in the line:
+      # the flattened fallback cannot tell which argument supplied the clause,
+      # so it stays positive evidence and pid-carrying callers never reach it.
       case "$args" in
         *'-c import os, re, sys'*|*'-c import sys, runpy;'*)
           case "$args" in
