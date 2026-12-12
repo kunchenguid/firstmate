@@ -882,11 +882,24 @@ fm_session_pid_identity() {  # <value>
 # would make a live owner's lock reclaimable. When either side is not the
 # proc-starttime form, the verdict is left to the pid alone, as with no record.
 
+# fm_pid_start_time of pid $2, loading the wake library for a caller that has
+# not: in a subshell, so its source-time state stays out of the caller.
+_fm_session_lock_start_time() {  # <state> <pid>
+  (
+    if ! command -v fm_pid_start_time >/dev/null 2>&1; then
+      STATE=$1
+      FM_STATE_OVERRIDE=$1
+      # shellcheck source=/dev/null
+      . "$(dirname -- "${BASH_SOURCE[0]}")/fm-wake-lib.sh" || exit 1
+    fi
+    fm_pid_start_time "$2"
+  )
+}
+
 # True when state dir $1's lock recorded pid $2 only with start times that the
 # live process now holding pid $2 does not have.
 fm_session_lock_pid_reused() {  # <state> <pid>
   local state=$1 pid=$2 rec rec_pid rec_start now='' recorded=0
-  command -v fm_pid_start_time >/dev/null 2>&1 || return 1
   [ -n "$pid" ] && [ -f "$state/.lock-start" ] && [ ! -L "$state/.lock-start" ] || return 1
   while IFS= read -r rec || [ -n "$rec" ]; do
     rec_pid=${rec%% *}
@@ -894,7 +907,7 @@ fm_session_lock_pid_reused() {  # <state> <pid>
     if [ "$rec_pid" != "$pid" ] || [ "$rec_start" = "$rec" ]; then continue; fi
     case "$rec_start" in proc-starttime=?*) ;; *) return 1 ;; esac
     if [ "$recorded" -eq 0 ]; then
-      now=$(fm_pid_start_time "$pid") || return 1
+      now=$(_fm_session_lock_start_time "$state" "$pid") || return 1
       case "$now" in proc-starttime=?*) ;; *) return 1 ;; esac
       recorded=1
     fi

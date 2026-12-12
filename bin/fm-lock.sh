@@ -77,8 +77,7 @@ mkdir -p "$STATE" 2>/dev/null || {
 # Stop auto-arm applies the exact same identity contract.
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
-# The wake library supplies fm_pid_start_time, which the reused-pid verdict
-# needs; status loads it too, so it reports the lock as acquisition judges it.
+# The wake library supplies fm_pid_start_time and the auto-arm lock helpers.
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 
