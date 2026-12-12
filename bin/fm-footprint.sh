@@ -55,8 +55,9 @@
 #     reported as unmeasured.
 #   Every measurement is bounded (du 60 s per path, docker 15 s, lsof 8 s,
 #   each transcript scan 120 s) and an unmeasurable value prints as "unknown"
-#   rather than failing the report; a transcript scan cut short leaves the
-#   allowance figures a lower bound.
+#   rather than failing the report; a transcript scan that times out or
+#   cannot read every transcript leaves the allowance figures a lower bound,
+#   marked partial in the text and as allowance.partial in the JSON.
 #   FM_FOOTPRINT_TMP_ROOT (default /tmp) and FM_FOOTPRINT_SYSTEM_TMPDIR
 #   (default the macOS per-user temp directory, empty for none) replace the
 #   temp directories measured (tests and diagnosis).
@@ -197,21 +198,24 @@
 #   passes the ownership test, it removes the scratch areas there whose task
 #   has no record (including an earlier task's area a fresh spawn kept aside
 #   as .fm-kept-<id>.<n>), unless task-cleanup is off (then it removes none
-#   and only counts them), that are older than orphan-grace-hours, and that
-#   hold nothing in the never-removed list; each is set aside only after taking
-#   that task's spawn lock (bin/fm-spawn.sh holds it from before it makes the
+#   and only counts them), that are older than orphan-grace-hours, that pass
+#   task-close's per-area ownership test (checked before the area is offered
+#   and again under the task lock; one that fails is kept and reported), and
+#   that hold nothing in the never-removed list; each is set aside only after
+#   taking that task's spawn lock (bin/fm-spawn.sh holds it from before it makes the
 #   area until the task is recorded) and rechecking that no record exists, so
 #   a spawn reusing the id either is recorded first and keeps its area or
 #   starts later with a fresh one. Every set-aside copy is checked again and
-#   put back if it now blocks. It then retries queued Docker cleanups: each
-#   only while Docker answers, under the task's spawn lock with no task
-#   record present, and only for the queued generation, so a later task that
+#   put back if it now blocks. It then retries queued Docker cleanups,
+#   unless task-cleanup is off (then every entry stays queued and counts as
+#   pending): each only while Docker answers, under the task's spawn lock
+#   with no task record present, and only for the queued generation, so a later task that
 #   reuses the id is never touched (the lock is held while Docker removes, so
 #   a spawn of that id in that moment is refused and can be retried). Then it
 #   runs trim-caches when a cap is set. It prints one finding line naming
-#   kept areas, set-aside folders left from an interrupted removal, an
-#   untrusted key directory, pending Docker cleanups, and caches still over
-#   the cap or a failed trim command.
+#   kept areas, areas not proven to be this home's own, set-aside folders
+#   left from an interrupted removal, an untrusted key directory, pending
+#   Docker cleanups, and caches still over the cap or a failed trim command.
 #
 # check / arm / disarm
 #   The daily pass is on by default: bin/fm-bootstrap.sh runs arm at every

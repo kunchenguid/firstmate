@@ -1173,7 +1173,7 @@ An unknown key, a repeated key, or a malformed value is an error naming the line
 
 ```text
 scratch-root /mnt/big/fm-scratch   # default: ~/Library/Caches/firstmate/scratch on macOS, ${XDG_CACHE_HOME:-~/.cache}/firstmate/scratch elsewhere
-task-cleanup on                    # remove a closed task's scratch area and labelled Docker material (default on); off also stops the daily pass removing any scratch area
+task-cleanup on                    # remove a closed task's scratch area and labelled Docker material (default on); off also stops the daily pass removing any scratch area or retrying a queued Docker cleanup
 task-tmpdir on                     # point TMPDIR, TMP, and TEMP into the scratch area for a verified worker tool (default on)
 docker-labels on                   # export FM_DOCKER_LABEL and COMPOSE_PROJECT_NAME (default on)
 daily-pass on                      # arm the daily orphan pass at startup (default on); off disarms it
@@ -1187,7 +1187,7 @@ removal-grace-seconds 5            # how long a frozen, set-aside directory wait
 `scratch-root` must be absolute, at most 64 bytes, and outside this home's `data/` and `projects/`, because temp paths under it must stay within the 104-byte Unix socket limit on macOS.
 A task's area is `<scratch-root>/<home-key>/<task-id>/`, where the home key separates homes on one machine that reuse a task id, and spawn records it as `scratch=` in the task record.
 Spawn writes the home's physical path into `<home-key>/.fm-home` when it creates that directory; every removal requires it, so a key directory that is a link, lies elsewhere, has no `.fm-home`, or names another home is never trusted.
-Spawn also writes the task's generation, 16 random hex digits, into `<area>/.fm-generation` when it creates the area; a relaunch keeps the area and its generation.
+Spawn also writes the task's generation, 16 random hex digits, into `<area>/.fm-generation` when it creates the area; a relaunch keeps the area and its generation, and refuses before creating anything when `scratch-root` now places the task somewhere other than the recorded `scratch=` area, until the original `scratch-root` is restored or the task is closed.
 A fresh spawn that finds an earlier area for its id (one that survived its task's close, for example because it held a repository or `task-cleanup` was off) never reuses it: spawn renames it to `<home-key>/.fm-kept-<task-id>.<n>`, removing nothing, names it in a note, and creates a new area with a new generation; the daily pass then judges the kept area like any other orphaned area.
 
 Spawn exports, for a ship or scout:
@@ -1220,16 +1220,16 @@ Every removal refuses what it cannot prove disposable, so fewer cases are cleane
 - Docker objects are selected only by the generation read from an area proven to be the task's; without one, nothing in Docker is removed.
 
 Docker absent is skipped, Docker is never pruned, and unlabelled Docker material is only reported.
-When Docker does not answer, a listing fails, or some objects remain, the task and its generation are queued in `state/footprint-docker-retry`; the daily pass retries each entry under the task's spawn lock while no task record exists, and only for that generation.
+When Docker does not answer, a listing fails, or some objects remain, the task and its generation are queued in `state/footprint-docker-retry`; the daily pass retries each entry under the task's spawn lock while no task record exists, and only for that generation; while `task-cleanup` is off it retries none, and every entry stays queued and is reported as pending.
 The queue has its own short lock, and the daily pass removes only the entries it finished from the queue as it is then, so a task closing during the pass keeps its entry.
 Shared caches are never touched at task cleanup.
 
 The daily pass is on by default: startup (`bin/fm-bootstrap.sh`) runs `bin/fm-footprint.sh arm`, which registers it through the watcher's existing check mechanism, and with `daily-pass off` arm disarms it instead and the check starts nothing.
 The pass runs whenever this home's watcher runs; its registration alone never makes a home need a watcher.
 The check starts the pass as a detached run and returns at once, because one check may run for at most `FM_CHECK_TIMEOUT`, and a later check reports the finished run.
-While `task-cleanup` is off the pass removes no scratch area at all and only counts the ones it leaves, so a kept area stays kept.
-Otherwise the pass removes this home's scratch areas whose task has no record, including areas a fresh spawn kept aside, once they are older than `orphan-grace-hours` and that hold nothing it may not remove, each under that task's spawn lock with the record rechecked, retries queued Docker cleanups, and with `cache-cap-gb` set trims the shared cache with the oldest modification time first, only through that tool's own command, until the total is under the cap.
-It reports one line only when something needs a person (kept areas, including areas a running process still uses, set-aside folders left by an interrupted removal, pending Docker cleanups, caches still over the cap, a failed trim), and only when that finding changes.
+While `task-cleanup` is off the pass removes no scratch area at all and only counts the ones it leaves, so a kept area stays kept, and it holds queued Docker cleanups as pending.
+Otherwise the pass removes this home's scratch areas whose task has no record, including areas a fresh spawn kept aside, once they are older than `orphan-grace-hours`, that pass the same per-area ownership proof task close applies (owned by this user, writable by nobody else, physically the key directory's direct child on the same filesystem), and that hold nothing it may not remove, each under that task's spawn lock with the record and that proof rechecked, retries queued Docker cleanups, and with `cache-cap-gb` set trims the shared cache with the oldest modification time first, only through that tool's own command, until the total is under the cap.
+It reports one line only when something needs a person (kept areas, including areas a running process still uses and areas not proven to be this home's own, set-aside folders left by an interrupted removal, pending Docker cleanups, caches still over the cap, a failed trim), and only when that finding changes.
 
 `bin/fm-footprint.sh old-tasks` previews rebuildable directories inside finished task folders older than `old-task-days`; records, reports, decisions, the backlog, evidence files, and anything inside a repository are never offered.
 A rebuildable name only makes a candidate: a directory holding version-controlled work or a record is never offered, nor is anything in a folder holding a name with a control character or a backslash.
