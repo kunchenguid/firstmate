@@ -264,6 +264,8 @@ CHECK_INTERVAL=86400
 . "$SCRIPT_DIR/fm-footprint-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-supervision-lib.sh
+. "$SCRIPT_DIR/fm-supervision-lib.sh"
 FP_OS=$(fm_footprint_os)
 
 usage() {
@@ -2355,20 +2357,9 @@ cmd_arm() {
   printf 'armed: state/%s.check.sh\n' "$CHECK_ID"
 }
 
-fp_check_shim_is_foreign() {
-  local last
-  [ -e "$CHECK_SHIM" ] || [ -L "$CHECK_SHIM" ] || return 1
-  [ -f "$CHECK_SHIM" ] && [ ! -L "$CHECK_SHIM" ] || return 0
-  last=$(tail -n 1 -- "$CHECK_SHIM" 2>/dev/null) || return 0
-  case "$last" in
-    'exec '*'fm-footprint.sh check') return 1 ;;
-  esac
-  return 0
-}
-
 cmd_disarm() {
   rm -f -- "$CHECK_RECORD" "$DAILY_RESULT"
-  if fp_check_shim_is_foreign; then
+  if { [ -e "$CHECK_SHIM" ] || [ -L "$CHECK_SHIM" ]; } && ! fm_sup_footprint_daily_shim "$CHECK_SHIM"; then
     printf 'state/%s.check.sh is not the footprint daily check; left in place\n' "$CHECK_ID"
     return 0
   fi
