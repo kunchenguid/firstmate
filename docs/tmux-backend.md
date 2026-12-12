@@ -62,9 +62,10 @@ The same scoping covers multi-process launchers without a special case, so the P
 Direct executable identities `pi`, `pi-signed`, and `Pi` remain accepted exactly, and similar or prefixed process names are not accepted through those exact Pi-family entries.
 Muse is likewise anchored to the exact `muse` launcher identity or the installed `muse-bin-<version>` prefix, so unrelated names such as `musescore` and `amuse` remain ambiguous.
 omp is anchored to the exact `omp` identity for the same reason, so `ompd` and `comp` remain ambiguous.
-AGY, Devin, and Command Code are anchored to the exact `agy`, `devin`, and `command-code` identities for the same reason, so unrelated names containing any of those fragments remain ambiguous.
+AGY, Devin, and Command Code are anchored to the exact `agy` or `antigravity`, `devin`, and `command-code` identities for the same reason, so unrelated names containing any of those fragments remain ambiguous.
+AGY's sandbox-init process name `exe` counts only with agy CLI evidence in argv[0] through `bin/fm-agy-process-lib.sh`, so an unrelated `exe` remains ambiguous; where procfs is readable each foreground pid's structured argv[0] carries that evidence, so an install path containing a space still reads alive; [agy verification](verification/agy.md) owns that evidence.
 Polytoken is anchored to the exact `polytoken` identity for the same reason, so unrelated names containing that fragment remain ambiguous.
-Cortex is anchored to the exact `cortex` identity for the same reason.
+Cortex is anchored to the exact `cortex` identity for the same reason, and the Abacus AI CLI to the exact `abacusai` basename of its versioned native binary.
 Hermes uses anchored native TUI script or Python module argv through `bin/fm-hermes-process-lib.sh`; [Hermes verification](verification/hermes.md) owns the current process and composer evidence.
 An unrelated tool that ships a binary named exactly `cortex` is still classified as an agent when it is a pane's foreground process, because the exact name is the only identity Cortex Code carries.
 Kiro is anchored to the exact `kiro-cli` foreground identity for the same reason (its toolbox/aim-sandbox wrapper is the foreground process, with the compiled binary a descendant), so unrelated names containing that fragment remain ambiguous.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Detect the agent harness this process tree runs on.
-# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|kiro|hermes|unknown
+# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|kiro|hermes|abacusai|unknown
 #        fm-harness.sh crew             print the effective CREWMATE harness
 #                                        (config/crew-harness; "default" resolves to own)
 #        fm-harness.sh secondmate [id]  print the harness the PRIMARY uses to launch
@@ -83,6 +83,14 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "${SCRIPT_DIR:-/}/fm-hermes-process-lib.sh"
 # shellcheck source=bin/fm-omp-process-lib.sh
 . "${SCRIPT_DIR:-/}/fm-omp-process-lib.sh"
+# shellcheck source=bin/fm-agy-process-lib.sh
+. "${SCRIPT_DIR:-/}/fm-agy-process-lib.sh"
+
+# Keep the parent walks in sync with fm_harness_ancestry_pids in
+# bin/fm-session-lock-lib.sh. Otherwise the deeply nested Codex SessionStart
+# probes can miss the native process while the session lock still names it.
+# See docs/verification/runtime-backends.md for measured hook depths.
+HARNESS_ANCESTRY_HOPS=16
 
 # Print the harness named by a verified environment marker, or nothing when no
 # marker is present. Markers only report what the environment CLAIMS; detect_own
@@ -153,7 +161,7 @@ harness_marker() {
   # identified, and any rule that must be RELIABLE under grok has to test the hook
   # markers too (see .claude/settings.json Stop entries, docs/turnend-guard.md).
   [ "${GROK_AGENT:-}" = "1" ] && { echo grok; return; }
-  # codex, opencode, kimi, muse, agy, devin, commandcode, polytoken, cortex, and kiro publish no harness-identity marker at all, so
+  # codex, opencode, kimi, muse, agy, devin, commandcode, polytoken, cortex, kiro, and abacusai publish no harness-identity marker at all, so
   # they are never named here and are identified by ancestry alone. That is the
   # whole reason a foreign marker must not outrank ancestry: with markers winning
   # unconditionally, any retained CLAUDECODE would silently rename one of them.
@@ -165,13 +173,14 @@ harness_marker() {
   return 0
 }
 
-# True when an omp process sits within eight parents of this one. The same
+# True when an omp process sits within the walk's reach of this one. The same
 # identity as the ancestry walk below (bin/fm-omp-process-lib.sh), kept separate
 # so the marker precedence above can demand real process evidence before
 # trusting FM_OMP_HARNESS.
 ancestry_names_omp() {
-  local pid=$$ comm args
-  for _ in 1 2 3 4 5 6 7 8; do
+  local pid=$$ comm args hop=0
+  while [ "$hop" -lt "$HARNESS_ANCESTRY_HOPS" ]; do
+    hop=$((hop + 1))
     comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
     args=$(ps -o args= -p "$pid" 2>/dev/null) || args=
     fm_omp_process_matches "$comm" "$args" && return 0
@@ -246,15 +255,24 @@ harness_process_verdict() {  # <pid>
     # is why detect_own keeps a marker that agrees on the family.
     pi-signed) echo "comm pi"; return ;;
     pi) echo "comm pi"; return ;;
-    # agy (Antigravity CLI) is a Go-compiled single binary whose process name
-    # is exactly `agy` (verified, agy 1.2.0: `ps -o comm=` reports agy and
-    # Herdr's process-info reports name agy with argv[0] agy). Anchored, never
-    # *agy*, so unrelated commands cannot be misread as this harness. agy
-    # publishes no harness-identity marker of its own (a live 1.2.0 TUI
+    # agy (Antigravity CLI) has used the exact process names `agy` and
+    # `antigravity` (verified, agy 1.5.20: the Homebrew wrapper launches a
+    # process named antigravity). Anchored, never *agy* or *antigravity*, so
+    # unrelated commands cannot be misread as this harness. Its Linux sandbox
+    # init runs as `exe`, which counts only with agy CLI evidence in argv[0];
+    # bin/fm-agy-process-lib.sh owns that rule. agy
+    # publishes no harness-identity marker of its own (a live TUI
     # carries no AGY_* or ANTIGRAVITY_* variable; AGENT=1 seen there is an
     # inherited launcher value, not an agy identity), so like muse it is
     # detected by ancestry alone.
-    agy) echo "comm agy"; return ;;
+    agy|antigravity|exe)
+      # argv0 is the unflattened argv[0] read above, so an install path with
+      # spaces keeps the antigravity-cli or agy evidence `exe` needs.
+      if fm_agy_process_matches "$comm" "$argv0"; then
+        echo "comm agy"
+        return
+      fi
+      ;;
     # polytoken (Polytoken CLI) is a daemon-plus-TUI whose per-session daemon
     # process name is exactly `polytoken` (verified live on 0.8.19: a TUI
     # session's daemon runs as comm `polytoken` at ppid 1, and a shell tool
@@ -275,6 +293,15 @@ harness_process_verdict() {  # <pid>
     # marker a parent harness could not also carry, so like devin it is
     # detected by anchored ancestry alone.
     cortex) echo "comm cortex"; return ;;
+    # The Abacus AI CLI (abacusai) is a native single binary whose process name
+    # is exactly `abacusai` (verified, abacusai 2.10.23 on macOS: `ps -o comm=`
+    # prints ~/.abacusai/versions/<version>/abacusai, so only the basename is
+    # stable; the npm shim execs the binary in place). It sets no identity
+    # marker on its own process and passes an inherited CLAUDECODE through to
+    # its hooks and tools, so anchored ancestry is what keeps a leaked marker
+    # from reading it as claude; bin/fm-abacusai-exec.sh also clears the Claude
+    # markers at the launch boundary. Crewmate/scout only.
+    abacusai) echo "comm abacusai"; return ;;
     hermes) echo "comm hermes"; return ;;
     # Command Code runs as a node bundle that sets its own process title, so
     # the kernel process name is exactly `command-code` (verified, Command Code
@@ -314,8 +341,9 @@ harness_process_verdict() {  # <pid>
 # nothing when the walk finds none. The nearest match wins, so a worker nested
 # inside another harness resolves to its own harness.
 harness_ancestry() {  # [<pid>]
-  local pid=${1:-$$} verdict
-  for _ in 1 2 3 4 5 6 7 8; do
+  local pid=${1:-$$} verdict hop=0
+  while [ "$hop" -lt "$HARNESS_ANCESTRY_HOPS" ]; do
+    hop=$((hop + 1))
     verdict=$(harness_process_verdict "$pid")
     [ -z "$verdict" ] || { echo "$verdict"; return; }
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
@@ -335,8 +363,8 @@ harness_ancestry() {  # [<pid>]
 # Print the pids on the UPWARD path between the deepest descendant of <root> and
 # <root> itself, deepest first. Optional <eligible-leaf-pid> values restrict which
 # descendants may be chosen as that deepest one; with none given every descendant
-# is eligible. Bounded to the same eight levels harness_ancestry climbs, so a deep
-# or pathological tree cannot make this walk unbounded.
+# is eligible. Limit the search to HARNESS_ANCESTRY_HOPS edges below the root
+# so a deep or pathological tree cannot make this walk unbounded.
 process_descent_path() {  # <root> [<eligible-leaf-pid>...]
   local root=${1:-$$} eligible any hit pairs frontier next pid child parent verdict
   local parents='' depth=0 best best_depth=0 best_strength='' hops=0
@@ -348,7 +376,7 @@ process_descent_path() {  # <root> [<eligible-leaf-pid>...]
   pairs=$(ps -eo pid=,ppid= 2>/dev/null) || { printf '%s\n' "$root"; return 0; }
   best=$root
   frontier=$root
-  while [ -n "$frontier" ] && [ "$depth" -lt 8 ]; do
+  while [ -n "$frontier" ] && [ "$depth" -lt "$HARNESS_ANCESTRY_HOPS" ]; do
     next=
     for pid in $frontier; do
       while read -r child parent; do
@@ -390,7 +418,7 @@ EOF
   done
 
   pid=$best
-  while [ -n "$pid" ] && [ "$hops" -le 8 ]; do
+  while [ -n "$pid" ] && [ "$hops" -le "$HARNESS_ANCESTRY_HOPS" ]; do
     printf '%s\n' "$pid"
     [ "$pid" != "$root" ] || break
     parent=
