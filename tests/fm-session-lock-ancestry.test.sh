@@ -31,6 +31,8 @@ VERSIONED_CLAUDE="$CLAUDE_VERSION_DIR/2.1.220"
 FAKEBIN=$(fm_fakebin "$TMP_ROOT/harness-bin")
 ln -s /bin/bash "$FAKEBIN/claude"
 NAMED_CLAUDE="$FAKEBIN/claude"
+ln -s /bin/bash "$FAKEBIN/omp"
+NAMED_OMP="$FAKEBIN/omp"
 
 # --- unit layer: identity behind a deterministic process table ---------------
 
@@ -48,6 +50,7 @@ lib_eval() {  # <fakebin> <expression>
     PATH="$fakebin:$PATH" bash -c "
     . \"\$0\"
     kill() { return \${FM_TEST_KILL_RC:-0}; }
+    fm_pid_is_secondary_thread() { return 1; }
     $expr
   " "$LIB"
 }
@@ -138,6 +141,43 @@ SH
   lib_eval "$fakebin" "fm_session_lock_owned_by_self '$dir/state'" \
     || fail "the session holding the lock at namespace pid 1 did not recognize itself as the owner"
   pass "session-lock: a harness that is pid 1 of its own namespace is examined, not skipped"
+}
+
+# On macOS's case-insensitive filesystem a primary started by typing `Claude`
+# runs with comm and args both exactly `Claude`, no path, so the harness name
+# match has to ignore case or the session can never take its own lock.
+test_capitalized_claude_launch_is_identified() {
+  local dir fakebin got
+  dir="$TMP_ROOT/capitalized-claude"
+  fakebin=$(fm_fakebin "$dir")
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field" in
+  700:comm=|700:args=) printf '%s\n' Claude ;;
+  700:ppid=) printf '%s\n' 1 ;;
+  *:comm=) printf '%s\n' bash ;;
+  *:args=) printf '%s\n' 'bash /repo/bin/fm-claude-stop-autoarm.sh' ;;
+  *:ppid=) printf '%s\n' 700 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  got=$(lib_eval "$fakebin" 'fm_harness_ancestry_pid') \
+    || fail "a primary launched as 'Claude' was not found in the ancestry at all"
+  [ "$got" = 700 ] || fail "ancestry resolved '$got', expected the 'Claude' session pid 700"
+  got=$(lib_eval "$fakebin" "fm_harness_process_matches Claude Claude && printf '%s' \"\$FM_HARNESS_IS_CLAUDE\"") \
+    || fail "a process named 'Claude' was not matched as a harness"
+  [ "$got" = 1 ] || fail "a process named 'Claude' was not classified as Claude (FM_HARNESS_IS_CLAUDE=$got)"
+  pass "session-lock: a primary launched as 'Claude' is identified and classified as Claude"
 }
 
 test_bun_run_omp_is_identified_on_both_platforms() {
@@ -285,6 +325,64 @@ SH
   lib_eval "$fakebin" 'fm_harness_pid_alive 600' \
     || fail "a live competing version-named session was classified as a dead lock owner"
   pass "session-lock: a live version-named session holding the lock is not mistaken for a stale owner"
+}
+
+# A recorded owner pid can come back after a reboot as a thread id inside some
+# other live process: kill -0 accepts it, ps names nothing, and the identity
+# read fails. That id owns nothing, so the stale lock must be reclaimable, while
+# a real live thread-group leader still blocks whether or not its identity can
+# be read. Real processes, real kill, real /proc; Linux-only by construction.
+test_thread_id_of_a_live_process_is_not_a_lock_owner() {
+  local dir fakebin holder tidfile tid leader rc got
+  dir="$TMP_ROOT/thread-id-owner"
+  mkdir -p "$dir"
+  if ! command -v python3 >/dev/null 2>&1 || [ ! -r "/proc/$$/status" ]; then
+    pass "session-lock: thread-id owner case skipped (needs python3 and Linux /proc)"
+    return 0
+  fi
+  tidfile="$dir/tid"
+  python3 -c '
+import sys, threading, time
+def hold():
+    with open(sys.argv[1] + ".tmp", "w") as f:
+        f.write(str(threading.get_native_id()))
+    import os; os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+    time.sleep(120)
+threading.Thread(target=hold, daemon=True).start()
+time.sleep(120)
+' "$tidfile" &
+  holder=$!
+  until [ -s "$tidfile" ] || ! kill -0 "$holder" 2>/dev/null; do sleep 0.1; done
+  tid=$(cat "$tidfile" 2>/dev/null)
+  case $tid in ''|*[!0-9]*) kill "$holder" 2>/dev/null; fail "the thread fixture did not report a thread id" ;; esac
+  # Prove the divergence the case depends on, so it cannot pass vacuously.
+  [ "$tid" != "$holder" ] || { kill "$holder"; fail "the fixture thread id equals its process id"; }
+  kill -0 "$tid" 2>/dev/null || { kill "$holder"; fail "kill -0 refused the live thread id, so the case proves nothing"; }
+  rc=0
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID bash -c '. "$0"; fm_session_lock_pid_blocks_reclaim "$1"' "$LIB" "$tid" || rc=$?
+  [ "$rc" = 1 ] || { kill "$holder"; fail "a thread id of a live process blocked reclaim of a stale lock (rc=$rc)"; }
+  got=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID bash -c '. "$0"; fm_session_lock_pid_verdict "$1"; printf %s "$FM_SESSION_LOCK_PID_VERDICT"' "$LIB" "$tid")
+  [ "$got" = dead ] || { kill "$holder"; fail "a thread id of a live process was classified '$got', expected dead"; }
+  # The leader of that same process is a live owner whose identity is
+  # unreadable behind a ps that names nothing: it must still block.
+  fakebin=$(fm_fakebin "$dir/bin")
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/ps"
+  chmod +x "$fakebin/ps"
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID PATH="$fakebin:$PATH" \
+    bash -c '. "$0"; fm_session_lock_pid_blocks_reclaim "$1"' "$LIB" "$holder" \
+    || { kill "$holder"; fail "a live thread-group leader with an unreadable identity was reclaimable"; }
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  # A live leader with a readable harness identity still blocks. On TERM it
+  # stops and reaps its own sleep child so no process outlives the case.
+  "$NAMED_CLAUDE" -c 'sleep 120 & child=$!; trap "kill \$child; wait \$child; exit 0" TERM; wait "$child"' &
+  leader=$!
+  sleep 0.2
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID bash -c '. "$0"; fm_session_lock_pid_blocks_reclaim "$1"' "$LIB" "$leader" \
+    || { kill "$leader"; fail "a live harness thread-group leader was reclaimable"; }
+  kill "$leader" 2>/dev/null
+  wait "$leader" 2>/dev/null
+  pass "session-lock: a thread id of a live process is reclaimable while a live leader still blocks"
 }
 
 # A background Claude session's process table. The hook fires inside
@@ -880,6 +978,7 @@ install_autoarm_scripts() {
   cp "$ROOT/bin/fm-path-lib.sh" "$dir/bin/fm-path-lib.sh"
   cp "$ROOT/bin/fm-session-lock-lib.sh" "$dir/bin/fm-session-lock-lib.sh"
   cp "$ROOT/bin/fm-omp-process-lib.sh" "$dir/bin/fm-omp-process-lib.sh"
+  cp "$ROOT/bin/fm-agy-process-lib.sh" "$dir/bin/fm-agy-process-lib.sh"
   cp "$ROOT/bin/fm-cursor-lib.sh" "$dir/bin/fm-cursor-lib.sh"
   # Launch probe sibling of fm-cursor-lib.sh; keep it next to the copy so a
   # fixture that ever verifies an executable does not source a missing file.
@@ -1657,12 +1756,122 @@ test_reanchor_keeps_autoarm_midturn_healthy() {
   pass "session-lock: a re-anchor during a rewake turn keeps the mid-turn auto-arm proof healthy"
 }
 
+# omp's daemon broker (`omp __omp_worker_daemon_broker`) runs every bash call
+# made with `name`, carries the bare name `omp`, and is shared by every omp in
+# one project directory, so it outlives sessions and its parent is whichever
+# omp started it. Recording it as the lock owner pinned a home's lock for days
+# (omp 18.8.0-18.8.4). The table is: tool shell 900 -> broker 800 -> session 700.
+test_omp_daemon_worker_is_never_the_session() {
+  local dir fakebin got
+  dir="$TMP_ROOT/omp-daemon-worker"
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/state"
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field:${FM_TEST_OMP_SHAPE:-broker}" in
+  800:comm=:*) printf '%s\n' /opt/homebrew/Cellar/omp/18.8.4/bin/omp ;;
+  800:args=:*) printf '%s\n' '/opt/homebrew/Cellar/omp/18.8.4/bin/omp __omp_worker_daemon_broker' ;;
+  800:ppid=:*) printf '%s\n' 700 ;;
+  700:comm=:*) printf '%s\n' omp ;;
+  700:args=:*) printf '%s\n' 'omp --resume 01a0d36d' ;;
+  700:ppid=:*) printf '%s\n' 1 ;;
+  *:comm=:*) printf '%s\n' bash ;;
+  *:args=:*) printf '%s\n' 'bash /repo/bin/fm-lock.sh' ;;
+  *:ppid=:broker) printf '%s\n' 800 ;;
+  *:ppid=:direct) printf '%s\n' 700 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  # Non-vacuity: an ordinary tool call straight under the session resolves it.
+  got=$(FM_TEST_OMP_SHAPE=direct lib_eval "$fakebin" 'fm_harness_ancestry_pid') \
+    || fail "an omp session directly above the tool shell was not found"
+  [ "$got" = 700 ] || fail "direct ancestry resolved '$got', expected the omp session pid 700"
+  if FM_TEST_OMP_SHAPE=direct lib_eval "$fakebin" 'fm_harness_ancestry_under_omp_worker'; then
+    fail "a direct tool call was reported as running under an omp daemon worker"
+  fi
+
+  # Under the broker the walk must stop with no verdict, not climb to 700: the
+  # broker's parent is not necessarily the session that asked for the command.
+  if got=$(lib_eval "$fakebin" 'fm_harness_ancestry_pid'); then
+    fail "a broker-hosted command resolved harness pid '$got'; the walk must stop at the omp daemon worker"
+  fi
+  lib_eval "$fakebin" 'fm_harness_ancestry_under_omp_worker' \
+    || fail "a broker-hosted command was not reported as running under an omp daemon worker"
+
+  # A lock pinned to the broker is stale, so the next session can reclaim it.
+  if lib_eval "$fakebin" 'fm_harness_pid_alive 800'; then
+    fail "a live omp daemon broker was recognized as a harness"
+  fi
+  lib_eval "$fakebin" 'fm_harness_pid_alive 700' \
+    || fail "a live omp session was not recognized as a harness"
+  printf '800\n' > "$dir/state/.lock"
+  got=$(lib_eval "$fakebin" "fm_session_lock_inspect '$dir/state'; printf '%s' \"\$FM_LOCK_INSPECT_STATE\"")
+  [ "$got" != held ] || fail "a lock recorded with the omp daemon broker pid read as held"
+  pass "session-lock: an omp daemon worker is never the session, and a lock pinned to one is stale"
+}
+
+# The same shape through the real bin/fm-lock.sh, in a real process tree. The
+# fake worker is invoked exactly as omp starts one - `omp __omp_worker_daemon_broker`
+# - by running a script of that name from its own directory. Under it the
+# acquisition must fail and say why instead of recording the worker; the session
+# acquiring directly must then reclaim a lock that a live worker pid pinned.
+test_e2e_fm_lock_under_omp_daemon_worker() {
+  local dir session_pid
+  dir="$TMP_ROOT/e2e-omp-daemon-worker"
+  mkdir -p "$dir/state" "$dir/worker"
+  cat > "$dir/worker/__omp_worker_daemon_broker" <<'SH'
+case "$WORKER_MODE" in
+  lock)
+    "$FM_LOCK" > "$FM_HOME/state/worker.out" 2>&1
+    printf '%s\n' "$?" > "$FM_HOME/state/worker.rc"
+    ;;
+  hold) sleep 30 ;;
+esac
+SH
+  cat > "$dir/session.sh" <<'SH'
+cd "$FM_HOME/worker" || exit 1
+WORKER_MODE=lock "$OMP" __omp_worker_daemon_broker
+printf '%s\n' "$$" > "$FM_HOME/state/session-pid"
+WORKER_MODE=hold "$OMP" __omp_worker_daemon_broker &
+held=$!
+printf '%s\n' "$held" > "$FM_HOME/state/.lock"
+"$FM_LOCK" > "$FM_HOME/state/session.out" 2>&1
+printf '%s\n' "$?" > "$FM_HOME/state/session.rc"
+kill "$held" 2>/dev/null
+SH
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" OMP="$NAMED_OMP" \
+    "$NAMED_OMP" "$dir/session.sh"
+  expect_code 1 "$(tr -d '[:space:]' < "$dir/state/worker.rc")" \
+    "fm-lock.sh under an omp daemon worker must refuse: $(cat "$dir/state/worker.out")"
+  grep -q 'omp daemon worker' "$dir/state/worker.out" \
+    || fail "the refusal does not name the omp daemon worker: $(cat "$dir/state/worker.out")"
+  session_pid=$(tr -d '[:space:]' < "$dir/state/session-pid")
+  expect_code 0 "$(tr -d '[:space:]' < "$dir/state/session.rc")" \
+    "the session could not reclaim a lock pinned to a live omp daemon worker: $(cat "$dir/state/session.out")"
+  [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = "$session_pid" ] \
+    || fail "the reclaimed lock names $(cat "$dir/state/.lock"), expected the omp session $session_pid"
+  pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
+}
+
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
+test_capitalized_claude_launch_is_identified
 test_bun_run_omp_is_identified_on_both_platforms
 test_ordinary_paths_are_never_harness_processes
 test_harness_beyond_a_gap_never_owns_the_lock
 test_competing_version_named_session_is_seen_as_live
+test_thread_id_of_a_live_process_is_not_a_lock_owner
 test_same_session_id_owns_a_recycled_background_chain
 test_anchor_pid_is_the_model_loop_process_only_for_a_trusted_id
 test_windows_session_is_identified_from_its_published_pid
@@ -1687,3 +1896,5 @@ test_failed_lock_write_removes_new_sidecar_when_none_existed
 test_verified_reclaim_keeps_new_sidecar
 test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
+test_omp_daemon_worker_is_never_the_session
+test_e2e_fm_lock_under_omp_daemon_worker

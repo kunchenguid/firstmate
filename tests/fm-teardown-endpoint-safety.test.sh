@@ -1561,6 +1561,47 @@ test_orca_close_failure_refuses_even_under_force() {
   pass "fm-teardown: an Orca close its missing CLI never attempted refuses even under --force, keeping the record naming the terminal"
 }
 
+test_kept_hc_label_mismatch_preserves_worktree_process() (
+  local dir id=kept-task worker hometag rc=0
+  command -v lsof >/dev/null 2>&1 || { pass "skip: lsof is required to exercise the worktree reaper"; return 0; }
+  dir=$(make_case kept-hc-label-mismatch)
+  mark_case_as_treehouse_pool "$dir"
+  claim_pool_slot "$dir" "$id"
+  fm_write_meta "$dir/home/state/$id.meta" \
+    "window=lab:t1" "endpoint_task_id=$id" "backend=hc" \
+    "hc_session=lab" "hc_terminal=t1" "hc_keep=1" \
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+  hometag=$(FM_HOME="$dir/home" FM_ROOT="$ROOT" bash -c \
+    '. "$1"; fm_backend_hometag' _ "$ROOT/bin/fm-backend-hometag-lib.sh")
+
+  # Model a terminal relabeled to another task. The process is real so an
+  # early worktree reap cannot hide behind a simulated terminal response.
+  cat > "$dir/fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  --version) echo 'hc 0.1.15' ;;
+  get) printf '{"state":"live","labels":{"firstmate.task":"fm-other-task","firstmate.home":"%s"}}\n' "$FM_TEST_HC_HOME" ;;
+  *) printf 'hc <%s>\n' "$*" >> "${FM_RUNTIME_LOG:?}"; exit 1 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/hc"
+  ( cd "$dir/worktree" && exec sleep 120 ) &
+  worker=$!
+  trap 'kill "$worker" 2>/dev/null || true; wait "$worker" 2>/dev/null || true' EXIT
+  kill -0 "$worker" 2>/dev/null || fail "kept terminal fixture process did not start"
+
+  FM_HC_BIN="$dir/fakebin/hc" FM_TEST_HC_HOME="$hometag" \
+    run_case "$dir" "$id" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
+  expect_code 1 "$rc" "forced teardown must refuse a kept terminal with a mismatched task label"
+  assert_grep "does not carry this task's labels" "$dir/stderr" \
+    "forced teardown must reach the hc label guard: $(cat "$dir/stderr")"
+  kill -0 "$worker" 2>/dev/null || fail "label refusal killed the worktree process: $(cat "$dir/stderr")"
+  assert_present "$dir/home/state/$id.meta" "label refusal removed the task record"
+  assert_present "$dir/pool/1/.fm-slot-owner" "label refusal removed the slot claim"
+  [ ! -s "$dir/runtime.log" ] || fail "label refusal attempted endpoint or slot cleanup: $(cat "$dir/runtime.log")"
+  pass "fm-teardown: forced teardown of a mismatched kept hc terminal preserves its process and slot"
+)
+
 test_already_gone_endpoint_still_completes_without_a_refusal() {
   local dir socket session='already gone' id=gone-task
   [ -n "$REAL_TMUX" ] || { echo "skip - tmux not installed"; return 0; }
@@ -1618,6 +1659,7 @@ test_forced_teardown_continues_past_a_close_it_could_not_make
 test_unreadable_close_read_refuses_while_a_definitive_absence_completes
 test_forced_secondmate_child_close_failure_still_refuses
 test_orca_close_failure_refuses_even_under_force
+test_kept_hc_label_mismatch_preserves_worktree_process
 test_already_gone_endpoint_still_completes_without_a_refusal
 test_bare_relative_origin_shares_project_lock_with_clone
 test_reused_pool_slot_refuses_before_touching_the_other_task

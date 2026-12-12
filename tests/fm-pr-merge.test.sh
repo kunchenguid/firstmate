@@ -5009,6 +5009,30 @@ test_required_producer_identity() {
   pass "fm-pr-merge enforces required producer identity and named waivers"
 }
 
+# A head with hundreds of long-named check runs makes even the retained
+# producer set (name and app id per run) larger than the 128 KB Linux allows
+# one command-line argument, so it must reach jq without passing through argv.
+test_required_producer_identity_survives_a_large_check_run_set() {
+  local case_dir head
+  head=a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2
+  case_dir=$(make_case required-producer-large)
+  add_gh_mocks "$case_dir" "$head"
+  write_github_required "$case_dir" classic:ci
+  jq '.protection.required_status_checks.checks[0].app_id = 15368' \
+    "$case_dir/github-branch.json" > "$case_dir/updated.json"
+  mv "$case_dir/updated.json" "$case_dir/github-branch.json"
+  jq -nc --arg head "$head" --arg pad "$(printf '%0500d' 0)" '
+    {check_runs: ([range(300) | {name: "job-\(.)-\($pad)", app: {id: 42}, head_sha: $head}]
+      + [{name: "ci", app: {id: 15368}, head_sha: $head}])}' \
+    > "$case_dir/github-runs.json"
+  [ "$(jq -c '[.check_runs[] | {name, app: {id: .app.id}}]' "$case_dir/github-runs.json" | wc -c)" -gt 131072 ] \
+    || fail "producer-large: the retained producer set must exceed one argument's 128 KB limit"
+  run_required_case "$case_dir" 112 --attended-override -- --admin
+  expect_code 0 "$RC" "producer-large: a green required check must merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" "producer-large: the accepted producer did not merge"
+  pass "fm-pr-merge reads a check-run set larger than one command-line argument"
+}
+
 # A commit status carries no app id to compare, so an app-bound required context
 # that arrives as a green status matches by name, while the same context left
 # unreported still refuses.
@@ -5544,6 +5568,7 @@ test_allow_missing_waives_only_the_named_unreported_check
 test_allow_missing_follows_the_allow_red_rules
 
 test_required_producer_identity
+test_required_producer_identity_survives_a_large_check_run_set
 test_app_bound_required_status_context_matches_by_name
 test_required_partial_reads_report_all_failures
 test_allow_red_refused_on_forgejo
