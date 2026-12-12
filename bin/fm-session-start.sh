@@ -372,6 +372,10 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-meta-lib.sh
+. "$SCRIPT_DIR/fm-meta-lib.sh"
+# shellcheck source=bin/fm-parallel-lib.sh
+. "$SCRIPT_DIR/fm-parallel-lib.sh"
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-public-followup-lib.sh
@@ -407,6 +411,13 @@ case "$QUEUED_LIMIT" in ''|*[!0-9]*|0) QUEUED_LIMIT=20 ;; esac
 ENDPOINT_TIMEOUT=${FM_SESSION_START_ENDPOINT_TIMEOUT:-10}
 case "$ENDPOINT_TIMEOUT" in ''|*[!0-9]*) ENDPOINT_TIMEOUT=10 ;; esac
 [ "$ENDPOINT_TIMEOUT" -gt 0 ] 2>/dev/null || ENDPOINT_TIMEOUT=10
+# Endpoint reads are independent per task, so they run in bounded parallel
+# batches; an unusable value falls back to the default rather than choosing
+# serial (0) or an unbounded fork storm.
+ENDPOINT_CONCURRENCY=${FM_SESSION_START_ENDPOINT_CONCURRENCY:-8}
+case "$ENDPOINT_CONCURRENCY" in ''|*[!0-9]*) ENDPOINT_CONCURRENCY=8 ;; esac
+[ "$ENDPOINT_CONCURRENCY" -gt 0 ] 2>/dev/null || ENDPOINT_CONCURRENCY=8
+[ "$ENDPOINT_CONCURRENCY" -le 32 ] || ENDPOINT_CONCURRENCY=32
 BACKLOG_FIELDS=blocked_by,hold_kind,hold_reason
 
 RULE='================================================================================'
@@ -963,6 +974,33 @@ if [ "$REEMIT" -eq 1 ]; then
   printf '%s/<id>.meta and its wake-EVENT history in <id>.status (bin/fm-crew-state.sh <id>\n' "$STATE"
   printf 'owns current state); read one only when this turn needs it.\n'
 fi
+# Endpoint reads are independent per task, so they run in bounded parallel
+# batches (fm-parallel-lib.sh) and land as per-task exit statuses; the render
+# loop below replays them in glob order, so concurrency never changes the
+# digest's lines or their order. Batch-wait semantics bound this stage at
+# ceil(tasks / ENDPOINT_CONCURRENCY) per-read bounds instead of tasks x bound.
+# A batch-setup failure falls back to the serial reads inline below. The
+# render loop re-loads each record for printing, so a record replaced while
+# its read was in flight still prints its current contents; only the endpoint
+# verdict may describe the record as it stood at prefetch.
+ENDPOINT_PAR_ACTIVE=0
+if fm_par_begin "$ENDPOINT_CONCURRENCY"; then
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] || continue
+    id=$(basename "$meta" .meta)
+    fm_meta_load "$meta"
+    fm_meta_field window
+    [ -n "$FM_META_VALUE" ] || continue
+    _endpoint_window=$FM_META_VALUE
+    fm_meta_loaded_backend
+    _endpoint_backend=$FM_META_VALUE
+    fm_meta_loaded_target
+    _endpoint_target=${FM_META_VALUE:-$_endpoint_window}
+    fm_par_submit "$id" fm_session_start_endpoint_read "$_endpoint_backend" "$_endpoint_target" "fm-$id" || true
+  done
+  fm_par_finish
+  ENDPOINT_PAR_ACTIVE=1
+fi
 META_FOUND=0
 for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
@@ -971,12 +1009,25 @@ for meta in "$STATE"/*.meta; do
   printf '\n--- %s ---\n' "$id"
   [ "$REEMIT" -eq 1 ] || cat "$meta"
 
-  window=$(fm_meta_get "$meta" window)
-  target=$(fm_backend_target_of_meta "$meta")
+  fm_meta_load "$meta"
+  fm_meta_field window
+  window=$FM_META_VALUE
   if [ -n "$window" ]; then
-    backend=$(fm_backend_of_meta "$meta")
+    fm_meta_loaded_backend
+    backend=$FM_META_VALUE
     endpoint_rc=0
-    fm_session_start_endpoint_read "$backend" "${target:-$window}" "fm-$id" || endpoint_rc=$?
+    if [ "$ENDPOINT_PAR_ACTIVE" -eq 1 ]; then
+      # Prefetched verdict. A missing status file means the read died before
+      # recording one - the same failure class as its bound firing (124).
+      if fm_par_rc "$id"; then
+        endpoint_rc=$FM_PAR_RC
+      else
+        endpoint_rc=124
+      fi
+    else
+      fm_meta_loaded_target
+      fm_session_start_endpoint_read "$backend" "${FM_META_VALUE:-$window}" "fm-$id" || endpoint_rc=$?
+    fi
     # Only the timeout owner's own statuses mean the read itself failed: 124 is
     # the bound firing and >=128 is a signal death. Every other nonzero status
     # is the probe's own verdict that the endpoint is gone.
@@ -1000,6 +1051,7 @@ for meta in "$STATE"/*.meta; do
   fi
 done
 [ "$META_FOUND" -eq 1 ] || printf '(none)\n'
+if [ "$ENDPOINT_PAR_ACTIVE" -eq 1 ]; then fm_par_cleanup; fi
 
 subsection "Orphan status logs (state/*.status without matching .meta)"
 [ "$REEMIT" -eq 0 ] || printf 'Only ids are reprinted in a context re-emit; each log is %s/<id>.status.\n' "$STATE"

@@ -1578,6 +1578,61 @@ EOF
   pass "a padded-zero per-read bound falls back to the 10s default instead of removing the bound"
 }
 
+test_endpoint_reads_run_in_parallel_batches() {
+  local rec root home fakebin out status=0 start serial_elapsed parallel_elapsed i
+  local expected_order actual_order
+  rec=$(new_world endpoint-parallel)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  # Slow tmux: the liveness inventory read (list-windows) sleeps 1s. Six
+  # tasks read serially pay ~6s of probe time; bounded parallel batches pay
+  # ~1s. The assertion compares this world's own serial-equivalent run
+  # (concurrency 1) against the default run, so unrelated digest overhead
+  # cancels instead of being guessed at.
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-windows)
+    sleep 1
+    printf 'par-1\npar-2\npar-3\npar-4\npar-5\npar-6\n'
+    exit 0
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/tmux"
+
+  for i in 1 2 3 4 5 6; do
+    printf 'window=fm-sess:par-%s\nkind=ship\nbackend=tmux\n' "$i" > "$home/state/task-par-$i.meta"
+  done
+
+  start=$(date +%s)
+  out=$(FM_SESSION_START_ENDPOINT_CONCURRENCY=1 run_session_start "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
+  serial_elapsed=$(( $(date +%s) - start ))
+  expect_code 0 "$status" "serial-equivalent endpoint reads must not fail the digest"
+
+  start=$(date +%s)
+  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
+  parallel_elapsed=$(( $(date +%s) - start ))
+  expect_code 0 "$status" "parallel endpoint reads must not fail the digest"
+  for i in 1 2 3 4 5 6; do
+    assert_contains "$out" "endpoint: alive (backend=tmux window=fm-sess:par-$i)" \
+      "task-par-$i was not reported alive under parallel reads"
+  done
+  assert_not_contains "$out" "endpoint: error" \
+    "a parallel read was misreported as a failed read"
+  expected_order=$(printf 'task-par-%s\n' 1 2 3 4 5 6)
+  actual_order=$(printf '%s\n' "$out" | grep '^--- task-par-' | sed 's/^--- //; s/ ---$//')
+  assert_equals "$expected_order" "$actual_order" \
+    "endpoint verdicts must render in record order, not completion order"
+  [ $((serial_elapsed - parallel_elapsed)) -ge 3 ] || fail "six 1s endpoint probes: serial run took ${serial_elapsed}s, parallel run ${parallel_elapsed}s (expected a >=3s saving; bounded batches must overlap)"
+
+  pass "endpoint reads run in bounded parallel batches and still render alive verdicts in record order"
+}
+
 test_perl_timeout_fallback_reports_signal_death_nonzero() {
   local toolbin cmd rc=0
   command -v perl >/dev/null 2>&1 || { echo "skip: perl not found (this case pins the perl mechanism only)"; return 0; }
@@ -3270,6 +3325,7 @@ test_endpoint_liveness_herdr
 test_endpoint_read_death_is_isolated_and_reported
 test_endpoint_read_hang_is_bounded_and_reported
 test_endpoint_bound_rejects_padded_zero
+test_endpoint_reads_run_in_parallel_batches
 test_perl_timeout_fallback_reports_signal_death_nonzero
 test_abnormal_digest_death_banners_and_exits_zero
 test_composition_invokes_real_scripts
