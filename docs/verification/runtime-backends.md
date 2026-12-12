@@ -4066,6 +4066,39 @@ The mate's terminal carried `herdr.space=fm-2ndmate-<id>-<hash of the mate home>
 The lab teardown's fleet-state tripwire held on this run.
 Not covered: a real remote host's `default` core under its systemd user service, how Herdr.app displays that remote mate, and whether the mate's own workers land beside it in the app.
 
+#### SSH logout and reconnect
+
+On 2026-12-12, a Linux arm64 host running `hc 0.1.23` kept a second mate reachable across SSH logout.
+The disposable account had systemd user lingering enabled and a project-free second-mate home.
+Its lab shell exported `FM_REMOTE_HC_SESSION` and `FM_HC_SOCKET` for the doctor and worker, both pointing to the same isolated `bin/fm-hc-lab.sh` core.
+The doctor confirmed logout persistence and the remote job worker's probe before launch.
+The parent ran these commands over separate SSH connections, with the state and send commands issued after logout:
+
+```sh
+bash bin/fm-on.sh sshmate fm-remote-doctor.sh --backend hc --fix --automatic
+bash bin/fm-spawn.sh sshmate --secondmate --backend hc
+bash bin/fm-on.sh sshmate fm-remote-secondmate-control.sh state sshmate
+bash bin/fm-send.sh sshmate --fire-and-forget 2026121220251201 'post-logout SSH verification 2026121220251201'
+```
+
+Between launch and reconnect, a systemd user timer observed no active SSH login or SSH session process.
+The worker's old login scope was closing.
+The observer recorded the foreground stand-in's PID and Linux process start time from `/proc/2248992/stat`:
+
+```text
+active_sshd_logins=0
+stand_in_pid=2248992 start_ticks=397723832
+```
+
+After reconnect, the state command returned `alive`.
+The lab helper's `get t1 --json` showed the same foreground PID and task label, and the process start time was unchanged.
+The remote inbox contained the delivery ID and message.
+The stand-in printed this receipt in `read --lines 20 t1` after reading the notification:
+
+```text
+Received notification pid=2248992
+```
+
 ### Not verified
 
 - A spawn with a real harness rather than the stand-in.
