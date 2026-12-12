@@ -5617,9 +5617,12 @@ test_leaked_tasktmp_process_is_reaped() {
 # Close-time footprint cleanup (bin/fm-footprint.sh task-close) runs through
 # the real teardown. footprint_case seeds the task's scratch area through the
 # library under a short scratch root, a process living in it, and a recording
-# docker whose only object carries the task's label.
+# docker whose only object carries the task's label. The feature is opt-in, so
+# the case home says "enabled on" in config/footprint.
 footprint_case() {  # <case-dir>
   local case_dir=$1 root
+  mkdir -p "$case_dir/config"
+  printf 'enabled on\n' > "$case_dir/config/footprint"
   root=$(mktemp -d /tmp/fmtd.XXXXXX)
   root=$(cd -P "$root" && pwd -P)
   FM_TEST_CLEANUP_DIRS+=("$root")
@@ -5725,6 +5728,8 @@ test_footprint_foreign_scratch_path_keeps_its_processes() {
   mkdir -p "$foreign"
   printf 'other task data\n' > "$foreign/data"
   printf 'scratch=%s\n' "$foreign" >> "$case_dir/state/task-x1.meta"
+  mkdir -p "$case_dir/config"
+  printf 'enabled on\n' > "$case_dir/config/footprint"
   ( cd "$foreign" && exec sleep 300 ) &
   pid=$!
   disown
@@ -5738,6 +5743,42 @@ test_footprint_foreign_scratch_path_keeps_its_processes() {
   assert_present "$foreign/data" "footprint-foreign-scratch: the foreign directory must survive"
   assert_grep "is not this home's area for the task; left it in place" "$case_dir/stderr" "footprint-foreign-scratch: cleanup must refuse the path"
   pass "a recorded scratch path the task does not own keeps its processes and its files"
+}
+
+# Close-time footprint cleanup is opt-in: in a home whose config/footprint does
+# not say "enabled on", teardown behaves exactly as it did before the feature,
+# so a recorded scratch area keeps its files and processes and Docker is never
+# asked about.
+test_footprint_unconfigured_teardown_leaves_scratch() {
+  local case_dir rc config pid
+  for config in absent off-explicit; do
+    rc=0
+    case_dir=$(make_case "footprint-unconfigured-$config")
+    write_meta "$case_dir" no-mistakes ship
+    footprint_case "$case_dir"
+    case "$config" in
+      absent) rm -f "$case_dir/config/footprint" ;;
+      off-explicit) printf 'enabled off\n' > "$case_dir/config/footprint" ;;
+    esac
+    land_shippable_commit "$case_dir"
+    ( cd "$FOOTPRINT_SCRATCH" && exec sleep 300 ) &
+    pid=$!
+    disown
+    sleep 0.3
+    FM_SCRATCH_ROOT_OVERRIDE=$FOOTPRINT_ROOT FM_FOOTPRINT_DOCKER="$case_dir/fakebin/docker" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 0 "$rc" "footprint-unconfigured ($config): teardown should succeed: $(cat "$case_dir/stderr")"
+    if ! kill -0 "$pid" 2>/dev/null; then
+      fail "footprint-unconfigured ($config): a process in the scratch area was ended"
+    fi
+    kill -KILL "$pid" 2>/dev/null || true
+    assert_present "$FOOTPRINT_SCRATCH/tmp/profile.bin" "footprint-unconfigured ($config): the scratch area must be kept"
+    assert_equals "container	c1	$FOOTPRINT_LABEL" \
+      "$(cat "$case_dir/fakebin/docker.objects")" "footprint-unconfigured ($config): the labelled Docker material must be kept"
+    assert_absent "$case_dir/fakebin/docker.log" "footprint-unconfigured ($config): Docker must not even be asked"
+    assert_absent "$case_dir/data/footprint-ledger.tsv" "footprint-unconfigured ($config): no close may be recorded"
+    assert_no_grep "footprint:" "$case_dir/stderr" "footprint-unconfigured ($config): teardown must not report a footprint cleanup"
+  done
+  pass "without \"enabled on\" in config/footprint teardown leaves the scratch area, its processes, and Docker untouched"
 }
 
 test_lsof_absent_reaps_tmux_process_group() {
@@ -7039,6 +7080,7 @@ test_footprint_cleanup_after_landed_teardown
 test_footprint_refused_teardown_removes_nothing
 test_footprint_unlanded_scratch_checkout_survives_landed_teardown
 test_footprint_foreign_scratch_path_keeps_its_processes
+test_footprint_unconfigured_teardown_leaves_scratch
 test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed

@@ -98,19 +98,19 @@ SH
 test_config_defaults_and_refusals() {
   local out
   new_home config
-  out=$(lib 'fm_footprint_config_read "$H/config"; echo "$FP_TASK_CLEANUP $FP_TASK_TMPDIR $FP_DOCKER_LABELS $FP_DAILY_PASS [$FP_CACHE_CAP_GB] $FP_ORPHAN_GRACE_HOURS $FP_OLD_TASK_DAYS"; fm_footprint_scratch_root "$H"; echo "$FP_SCRATCH_ROOT"')
+  out=$(lib 'fm_footprint_config_read "$H/config"; echo "$FP_ENABLED $FP_TASK_CLEANUP $FP_TASK_TMPDIR $FP_DOCKER_LABELS $FP_DAILY_PASS [$FP_CACHE_CAP_GB] $FP_ORPHAN_GRACE_HOURS $FP_OLD_TASK_DAYS"; fm_footprint_scratch_root "$H"; echo "$FP_SCRATCH_ROOT"')
   case "$(uname -s)" in
-    Darwin) assert_equals "on on on on [] 24 30
-$U/Library/Caches/firstmate/scratch" "$out" "absent config must give the defaults" ;;
-    *) assert_equals "on on on on [] 24 30
-${XDG_CACHE_HOME:-$U/.cache}/firstmate/scratch" "$out" "absent config must give the defaults" ;;
+    Darwin) assert_equals "off on on on on [] 24 30
+$U/Library/Caches/firstmate/scratch" "$out" "absent config must give the defaults, with the feature off" ;;
+    *) assert_equals "off on on on on [] 24 30
+${XDG_CACHE_HOME:-$U/.cache}/firstmate/scratch" "$out" "absent config must give the defaults, with the feature off" ;;
   esac
   out=$(lib 'fm_footprint_config_read "$H/config"; echo "$FP_REMOVAL_GRACE_SECONDS"')
   assert_equals 5 "$out" "the removal grace window must default to 5 seconds"
-  printf '# local choices\ncache-cap-gb 50\ntask-tmpdir off   # trailing comment\n\nold-task-days 7\nremoval-grace-seconds 12\ndaily-pass off\n' > "$H/config/footprint"
-  out=$(lib 'fm_footprint_config_read "$H/config" && echo "$FP_CACHE_CAP_GB $FP_TASK_TMPDIR $FP_OLD_TASK_DAYS $FP_REMOVAL_GRACE_SECONDS $FP_DAILY_PASS"')
-  assert_equals "50 off 7 12 off" "$out" "valid keys must be read"
-  for bad in 'cache-cap-gb lots' 'task-cleanup maybe' 'daily-pass yes' 'frobnicate 1' 'old-task-days 1.5' 'cache-cap-gb 1 2' 'scratch-root' \
+  printf '# local choices\nenabled on\ncache-cap-gb 50\ntask-tmpdir off   # trailing comment\n\nold-task-days 7\nremoval-grace-seconds 12\ndaily-pass off\n' > "$H/config/footprint"
+  out=$(lib 'fm_footprint_config_read "$H/config" && echo "$FP_ENABLED $FP_CACHE_CAP_GB $FP_TASK_TMPDIR $FP_OLD_TASK_DAYS $FP_REMOVAL_GRACE_SECONDS $FP_DAILY_PASS"')
+  assert_equals "on 50 off 7 12 off" "$out" "valid keys must be read"
+  for bad in 'enabled maybe' 'enabled' 'cache-cap-gb lots' 'task-cleanup maybe' 'daily-pass yes' 'frobnicate 1' 'old-task-days 1.5' 'cache-cap-gb 1 2' 'scratch-root' \
     'removal-grace-seconds 0' 'removal-grace-seconds 601' 'removal-grace-seconds 2.5'; do
     printf '%s\n' "$bad" > "$H/config/footprint"
     out=$(lib 'fm_footprint_config_read "$H/config" && echo accepted || echo "refused: $FP_CONFIG_ERROR"')
@@ -586,7 +586,7 @@ test_check_runs_daily_and_reports_changes_once() {
   now=$(date +%s)
   fake_cache_tool uv "$U/c/uv" 2000 $((now - 3 * 86400)) fail
   export FM_FOOTPRINT_CACHE_NAMES=uv
-  printf 'cache-cap-gb 0.001\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint"
+  printf 'enabled on\ncache-cap-gb 0.001\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint"
   # check starts the pass detached and returns at once; a later check reports it.
   out=$(FM_FOOTPRINT_NOW=$now fp check)
   assert_equals "" "$out" "check must return before the detached pass finishes"
@@ -600,7 +600,7 @@ test_check_runs_daily_and_reports_changes_once() {
   wait_daily_result $((now + 90000))
   out=$(FM_FOOTPRINT_NOW=$((now + 90060)) fp check)
   assert_equals "" "$out" "an unchanged finding must not be reported again"
-  printf 'cache-cap-gb 1\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint"
+  printf 'enabled on\ncache-cap-gb 1\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint"
   FM_FOOTPRINT_NOW=$((now + 180000)) fp check >/dev/null
   wait_daily_result $((now + 180000))
   out=$(FM_FOOTPRINT_NOW=$((now + 180060)) fp check)
@@ -614,7 +614,7 @@ test_check_runs_daily_and_reports_changes_once() {
   assert_absent "$H/state/footprint.check.sh" "disarm must remove the shim"
   assert_absent "$H/state/footprint.check-trust" "disarm must remove the binding"
   fp arm >/dev/null
-  printf 'daily-pass off\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint"
+  printf 'enabled on\ndaily-pass off\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint"
   out=$(fp arm)
   assert_contains "$out" "daily-pass is off in config/footprint; not armed" "arm must say the pass is off"
   assert_absent "$H/state/footprint.check.sh" "arm with daily-pass off must remove the shim"
@@ -623,7 +623,50 @@ test_check_runs_daily_and_reports_changes_once() {
   assert_equals "" "$out" "check with daily-pass off must say nothing"
   sleep 1
   assert_absent "$H/state/.footprint-daily.result" "check with daily-pass off must start no pass"
-  pass "the check runs at most daily, reports a finding once, arms and disarms, and daily-pass off turns it off"
+  # The whole pass is opt-in: without "enabled on" arm disarms and check starts nothing.
+  for unset_cfg in absent off-explicit; do
+    printf 'enabled on\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint"
+    fp arm >/dev/null
+    assert_present "$H/state/footprint.check.sh" "arm with the feature enabled must write the shim"
+    case "$unset_cfg" in
+      absent) printf 'scratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint" ;;
+      off-explicit) printf 'enabled off\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint" ;;
+    esac
+    out=$(fp arm)
+    assert_contains "$out" "footprint is not enabled in config/footprint; not armed" "arm ($unset_cfg) must say the feature is not enabled"
+    assert_absent "$H/state/footprint.check.sh" "arm ($unset_cfg) must remove the shim"
+    assert_absent "$H/state/footprint.check-trust" "arm ($unset_cfg) must remove the binding"
+    out=$(FM_FOOTPRINT_NOW=$((now + 500000)) fp check)
+    assert_equals "" "$out" "check ($unset_cfg) must say nothing"
+    sleep 1
+    assert_absent "$H/state/.footprint-daily.result" "check ($unset_cfg) must start no pass"
+  done
+  pass "the check runs at most daily, reports a finding once, arms and disarms, and daily-pass off or no opt-in turns it off"
+}
+
+test_enabled_reports_the_opt_in() {
+  local out rc
+  CASE=enabled
+  new_home "$CASE"
+  rc=0; out=$(fp enabled 2>&1) || rc=$?
+  expect_code 1 "$rc" "enabled must exit 1 with no config/footprint"
+  assert_equals "" "$out" "enabled must stay silent when the feature is off"
+  printf 'cache-cap-gb 5\n' > "$H/config/footprint"
+  rc=0; fp enabled >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "enabled must exit 1 when config/footprint does not opt in"
+  printf 'enabled off\n' > "$H/config/footprint"
+  rc=0; fp enabled >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "enabled must exit 1 for enabled off"
+  printf 'enabled on\n' > "$H/config/footprint"
+  rc=0; fp enabled >/dev/null 2>&1 || rc=$?
+  expect_code 0 "$rc" "enabled must exit 0 for enabled on"
+  printf 'enabled yes\n' > "$H/config/footprint"
+  rc=0; out=$(fp enabled 2>&1) || rc=$?
+  expect_code 2 "$rc" "enabled must exit 2 for a malformed config/footprint"
+  assert_contains "$out" "$H/config/footprint line 1" "the malformed refusal must name its line"
+  rc=0; fp enabled extra >/dev/null 2>&1 || rc=$?
+  expect_code 2 "$rc" "enabled must refuse an argument"
+  pass "enabled reports whether config/footprint opts in, and refuses a malformed file"
 }
 
 # --- report ---------------------------------------------------------------------
@@ -784,6 +827,7 @@ fm_test_run \
   test_old_tasks_preview_offers_only_rebuildable_outside_repositories \
   test_sweep_removes_only_old_orphaned_scratch \
   test_check_runs_daily_and_reports_changes_once \
+  test_enabled_reports_the_opt_in \
   test_report_json_kinds_docker_absent_and_allowance \
   test_report_empty_malformed_and_unreadable_inputs \
   test_report_platform_linux_and_wsl

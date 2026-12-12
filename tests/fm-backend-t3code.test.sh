@@ -1523,6 +1523,8 @@ test_spawn_leases_slot_creates_thread_and_starts_launch_turn() {
   mkdir -p "$data/$id" "$state" "$CASE_DIR/home/state"
   write_spawn_brief "$data" "$id"
   touch "$state/.last-watcher-beat"
+  # Footprint is opt-in; this home enables it so the env block below carries the scratch area.
+  printf 'enabled on\n' > "$CONFIG/footprint"
   FM_T3_PROJ="$proj" t3_world_set 'w.projects[0].workspaceRoot = process.env.FM_T3_PROJ'
   fb=$(make_treehouse_fakebin "$CASE_DIR")
   out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$fb:$PATH" FM_T3_TREEHOUSE_LOG="$LOG" FM_T3_TREEHOUSE_WT="$wt" \

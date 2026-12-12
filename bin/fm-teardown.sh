@@ -4032,11 +4032,21 @@ if [ "$BACKEND" = hc ] && [ "$TEARDOWN_WINDOWLESS" != 1 ] &&
   HC_KEEP_CLOSED=1
 fi
 
+# Close-time footprint cleanup is opt-in: it runs only while config/footprint
+# says "enabled on" (bin/fm-footprint.sh enabled); otherwise teardown neither
+# ends processes in a recorded scratch area nor removes anything there.
+TASK_FOOTPRINT=off
+if [ "$KIND" != secondmate ] && [ -x "$SCRIPT_DIR/fm-footprint.sh" ] &&
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG \
+    "$SCRIPT_DIR/fm-footprint.sh" enabled >/dev/null 2>&1; then
+  TASK_FOOTPRINT=on
+fi
+
 # Only a scratch path proven to be this home's own area for the task may have
 # its processes ended; a recorded path naming anything else is left alone here
 # and refused again by the footprint cleanup below.
 TASK_SCRATCH_REAP=
-if [ -n "$TASK_SCRATCH" ] && [ "$KIND" != secondmate ] && [ -x "$SCRIPT_DIR/fm-footprint.sh" ] &&
+if [ -n "$TASK_SCRATCH" ] && [ "$TASK_FOOTPRINT" = on ] &&
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG \
     "$SCRIPT_DIR/fm-footprint.sh" owns-scratch "$ID" "$TASK_SCRATCH" >/dev/null 2>&1; then
   TASK_SCRATCH_REAP=$TASK_SCRATCH
@@ -4275,7 +4285,7 @@ fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # above: bin/fm-footprint.sh task-close removes the task's scratch area and its
 # labelled Docker material and records one ledger line. It owns every safety
 # check and always exits 0, so a failure is printed but never fails cleanup.
-if [ "$KIND" != secondmate ] && [ -x "$SCRIPT_DIR/fm-footprint.sh" ]; then
+if [ "$TASK_FOOTPRINT" = on ]; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG \
     "$SCRIPT_DIR/fm-footprint.sh" task-close "$ID" "$TASK_SCRATCH" "$PROJ" >&2 || true
 fi

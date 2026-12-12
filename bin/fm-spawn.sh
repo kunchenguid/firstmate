@@ -466,9 +466,9 @@
 #   REX_BLOCK REX_SERVER REX_BIN_DIR TERN_IDENTITY TERN_PANE
 #   TERN_PANE_SOCKET TERN_WINDOW_KEY TERN_WINDOW_SOCKET HC_SESSION
 #   HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE, plus the task
-#   marker FM_TASK_ID that ship and scout panes receive above and their
-#   scratch exports FM_TASK_SCRATCH FM_DOCKER_LABEL COMPOSE_PROJECT_NAME
-#   (bin/fm-footprint-lib.sh), plus the
+#   marker FM_TASK_ID that ship and scout panes receive above and, in a home
+#   whose config/footprint opts in, their scratch exports FM_TASK_SCRATCH
+#   FM_DOCKER_LABEL COMPOSE_PROJECT_NAME (bin/fm-footprint-lib.sh), plus the
 #   compact-adviser kill switch COMPACT_ADVISER_DISABLE, which the floor also
 #   pins to 1 with a literal assignment so it survives the cleared environment
 #   even on a host that never had it set.
@@ -6590,8 +6590,23 @@ mkdir -p "$TASK_TMP/gotmp"
 # fresh spawn sets an earlier area for the id aside and gets a new one; a
 # relaunch whose recorded area no longer matches scratch-root refuses. An
 # area a failed spawn leaves behind has no task record, so the daily footprint
-# pass (on by default) removes it after its grace period.
+# pass removes it after its grace period. All of it is opt-in: unless
+# config/footprint says "enabled on" (fm_footprint_enabled), spawn makes no
+# area, exports nothing, and records no scratch=; a malformed file refuses.
+SPAWN_FOOTPRINT=off
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
+  SPAWN_FOOTPRINT_RC=0
+  fm_footprint_enabled "$CONFIG" || SPAWN_FOOTPRINT_RC=$?
+  case "$SPAWN_FOOTPRINT_RC" in
+    0) SPAWN_FOOTPRINT=on ;;
+    1) ;;
+    *)
+      echo "error: $FP_CONFIG_ERROR; refusing to launch $ID" >&2
+      exit 1
+      ;;
+  esac
+fi
+if [ "$SPAWN_FOOTPRINT" = on ]; then
   SPAWN_SCRATCH_MODE=fresh
   [ "$RELAUNCH" != 1 ] || SPAWN_SCRATCH_MODE=relaunch
   if ! SPAWN_SCRATCH_OUT=$(fm_footprint_task_env "$CONFIG" "$FM_HOME" "$ID" "$HARNESS" "$SPAWN_SCRATCH_MODE" "$RELAUNCH_PRIOR_SCRATCH"); then

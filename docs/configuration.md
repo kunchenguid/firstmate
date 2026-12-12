@@ -1162,16 +1162,21 @@ The script's header owns the report line, the published document's fields, the v
 
 ## Footprint (config/footprint)
 
-Every ship and scout task gets a private scratch area outside `data/` and outside `/tmp`, and cleanup removes it, with everything the task labelled in Docker, once the task's work has landed.
+In a home that opts in with `enabled on` in `config/footprint`, every ship and scout task gets a private scratch area outside `data/` and outside `/tmp`, and cleanup removes it, with everything the task labelled in Docker, once the task's work has landed.
+The feature is opt-in: with the file absent, or without `enabled on`, spawn creates no scratch area, exports none of the variables below, records no `scratch=`, and gives workers the original rule to keep scratch output under the task's data folder or a temporary directory; teardown ends no process in a scratch area and removes nothing there or in Docker; and startup does not arm the daily pass (it disarms one armed earlier).
+Spawn, cleanup, and startup then behave exactly as they did before this feature existed.
+The commands below still run when called directly.
+`bin/fm-footprint.sh enabled` exits 0 when the home opts in, 1 when it does not, and 2 naming the line when the file is malformed.
 `bin/fm-footprint.sh report` shows this machine's footprint in one page without calling a model: disk by kind, Docker, temp, shared caches against the cap, leftover processes, and allowance used per lane from the worker tools' own transcripts, on macOS, Linux, and Linux under WSL.
 
 The optional local, gitignored `config/footprint` file holds this machine's choices, one key and its value per line, with `#` starting a comment.
 It is not inherited by secondmate homes, so each machine sets its own.
-With the file absent every default below applies, and no cache is ever trimmed.
-Close-time cleanup, temp redirection, Docker labels, and the daily pass each have an off key below; the scratch area itself is always created for a ship or scout; the cache cap stays off until `cache-cap-gb` is set; old-folder removal never runs on its own, only through `old-tasks --apply` with a preview id.
+With the file absent the feature is off; with `enabled on`, every default below applies, and no cache is ever trimmed.
+Close-time cleanup, temp redirection, Docker labels, and the daily pass each have an off key below; with `enabled on` the scratch area itself is always created for a ship or scout; the cache cap stays off until `cache-cap-gb` is set; old-folder removal never runs on its own, only through `old-tasks --apply` with a preview id.
 An unknown key, a repeated key, or a malformed value is an error naming the line: spawn refuses before launch, and cleanup removes nothing rather than guessing.
 
 ```text
+enabled on                         # opt in to everything below (default off: spawn, cleanup, and startup behave as before the feature)
 scratch-root /mnt/big/fm-scratch   # default: ~/Library/Caches/firstmate/scratch on macOS, ${XDG_CACHE_HOME:-~/.cache}/firstmate/scratch elsewhere
 task-cleanup on                    # remove a closed task's scratch area and labelled Docker material (default on); off also stops the daily pass removing any scratch area or retrying a queued Docker cleanup
 task-tmpdir on                     # point TMPDIR, TMP, and TEMP into the scratch area for a verified worker tool (default on)
@@ -1224,7 +1229,7 @@ When Docker does not answer, a listing fails, or some objects remain, the task a
 The queue has its own short lock, and the daily pass removes only the entries it finished from the queue as it is then, so a task closing during the pass keeps its entry.
 Shared caches are never touched at task cleanup.
 
-The daily pass is on by default: startup (`bin/fm-bootstrap.sh`) runs `bin/fm-footprint.sh arm`, which registers it through the watcher's existing check mechanism, and with `daily-pass off` arm disarms it instead and the check starts nothing.
+Startup (`bin/fm-bootstrap.sh`) runs `bin/fm-footprint.sh arm`, which registers the daily pass through the watcher's existing check mechanism only with `enabled on` and `daily-pass` on (its default); without `enabled on`, or with `daily-pass off`, arm disarms it instead and the check starts nothing.
 The pass runs whenever this home's watcher runs; its registration alone never makes a home need a watcher.
 The check starts the pass as a detached run and returns at once, because one check may run for at most `FM_CHECK_TIMEOUT`, and a later check reports the finished run.
 While `task-cleanup` is off the pass removes no scratch area at all and only counts the ones it leaves, so a kept area stays kept, and it holds queued Docker cleanups as pending.

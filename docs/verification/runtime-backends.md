@@ -763,7 +763,7 @@ bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 
 ## Redirected task temp directory
 
-Spawn points `TMPDIR`, `TMP`, and `TEMP` at a ship or scout task's scratch area only for the worker tools listed in `bin/fm-footprint-lib.sh`; [Footprint](../configuration.md#footprint-configfootprint) owns the contract and this record owns the measurement.
+In a home that enables footprint, spawn points `TMPDIR`, `TMP`, and `TEMP` at a ship or scout task's scratch area only for the worker tools listed in `bin/fm-footprint-lib.sh`; [Footprint](../configuration.md#footprint-configfootprint) owns the contract and this record owns the measurement.
 Verified on 2026-11-16 on macOS 27.0.1 (Darwin 27.0.0), each tool launched non-interactively with the three variables pointing at a fresh `/tmp/fmtl.*/tmp` directory and asked to run `f="$TMPDIR/fm-live-probe.$$"; : > "$f"; echo "$f"` with its shell tool:
 
 | Tool | Version | Exit | Probe file | Own temp entries in the redirected directory |

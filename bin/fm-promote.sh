@@ -69,6 +69,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-footprint-lib.sh
+. "$SCRIPT_DIR/fm-footprint-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
 . "$SCRIPT_DIR/fm-role-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
@@ -340,7 +342,21 @@ If these promotion steps were already completed before a relaunch, preserve the 
 6. Treat the scout-time Firstmate spec and any unmarked legacy \`# Task\` text as investigation context, not captain intent or current ship-time instructions.
 7. Everything else in your original instructions carries over unchanged: the status protocol; the instruction inbox and its acknowledgement; the escalation rules, including ask-user; and every safety rule, except where the current delivery contract below explicitly replaces scout-only delivery rules.
 EOF
+# promote_place_rule: the rule naming where the promoted worker writes. The task
+# scratch area and Docker label are opt-in (config/footprint "enabled on",
+# bin/fm-footprint-lib.sh); without them the rule stays exactly as it was
+# before that feature.
+promote_place_rule() {
+  if fm_footprint_enabled "$CONFIG" >/dev/null 2>&1; then
+    printf '%s\n' "Keep project edits inside this worktree; keep proof outside it, under \`$DATA/$ID/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it." \
+      "Pass \`--label \"\$FM_DOCKER_LABEL\"\` to every \`docker run\`, \`docker create\`, \`docker build\`, \`docker volume create\`, and \`docker network create\`; compose projects are already named for this task, so cleanup removes them too."
+  else
+    printf '%s\n' "Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$DATA/$ID/\` or a temporary directory."
+  fi
+}
 promote_delivery_contract() {
+  local PROMOTE_PLACE_RULE
+  PROMOTE_PLACE_RULE=$(promote_place_rule)
   cat <<EOF
 # Current delivery mode contract
 This task is now kind=ship with mode=$MODE$PROMOTE_FORGE_WORDS$PROMOTE_PR_WORDS$PROMOTE_CONSENT_WORDS.
@@ -348,8 +364,7 @@ This section supersedes every earlier brief instruction about delivery mode.
 These current ship instructions supersede the scout delivery rules and report-based Definition of done.
 Any earlier "Never push" or scout-only delivery language in this file is superseded.
 This replaces the scout rule limiting outside-worktree writes to the report and status file.
-Keep project edits inside this worktree; keep proof outside it, under \`$DATA/$ID/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it.
-Pass \`--label "\$FM_DOCKER_LABEL"\` to every \`docker run\`, \`docker create\`, \`docker build\`, \`docker volume create\`, and \`docker network create\`; compose projects are already named for this task, so cleanup removes them too.
+$PROMOTE_PLACE_RULE
 Outside the worktree, write only that task material and the status and steering-inbox records authorized below.
 Leave the worktree clean before reporting done.
 The mode-specific Definition of done below is the current delivery contract.

@@ -10,8 +10,11 @@
 # first.
 #
 # config/footprint is optional and per machine; docs/configuration.md
-# "Footprint" owns its keys and defaults. fm_footprint_config_read parses it:
-# one "key value" per line, "#" starts a comment, blank lines are ignored, and
+# "Footprint" owns its keys and defaults. The whole feature is opt-in: unless
+# the file says "enabled on", spawn creates no scratch area and exports
+# nothing, teardown removes nothing, and startup arms no daily pass, exactly
+# as a home without this feature (fm_footprint_enabled is that gate).
+# fm_footprint_config_read parses it: one "key value" per line, "#" starts a comment, blank lines are ignored, and
 # an unknown key, a repeated key, or a malformed value is an error naming the
 # line rather than a silently ignored setting.
 #
@@ -92,12 +95,13 @@ _fm_footprint_whole() {  # <value>
 
 # shellcheck disable=SC2034 # FP_* are output globals read by the sourcing script.
 # fm_footprint_config_read <config-dir>
-#   Sets FP_SCRATCH_ROOT_CFG, FP_TASK_CLEANUP, FP_TASK_TMPDIR, FP_DOCKER_LABELS,
-#   FP_DAILY_PASS, FP_CACHE_CAP_GB (empty means no cap), FP_ORPHAN_GRACE_HOURS,
+#   Sets FP_ENABLED (default off), FP_SCRATCH_ROOT_CFG, FP_TASK_CLEANUP,
+#   FP_TASK_TMPDIR, FP_DOCKER_LABELS, FP_DAILY_PASS, FP_CACHE_CAP_GB (empty means no cap), FP_ORPHAN_GRACE_HOURS,
 #   FP_OLD_TASK_DAYS, FP_KEEP_WARN_MB and FP_REMOVAL_GRACE_SECONDS. Returns 1 with FP_CONFIG_ERROR set for an unsafe,
 #   unreadable or malformed file, leaving the defaults in place.
 fm_footprint_config_read() {  # <config-dir>
   local file="$1/footprint" line key value rest n=0 seen=' '
+  FP_ENABLED=off
   FP_SCRATCH_ROOT_CFG=
   FP_TASK_CLEANUP=on
   FP_TASK_TMPDIR=on
@@ -140,12 +144,13 @@ fm_footprint_config_read() {  # <config-dir>
     case "$key" in
       scratch-root)
         FP_SCRATCH_ROOT_CFG=$value ;;
-      task-cleanup|task-tmpdir|docker-labels|daily-pass)
+      enabled|task-cleanup|task-tmpdir|docker-labels|daily-pass)
         _fm_footprint_onoff "$value" || {
           FP_CONFIG_ERROR="$file line $n: '$key' must be on or off"
           return 1
         }
         case "$key" in
+          enabled) FP_ENABLED=$value ;;
           task-cleanup) FP_TASK_CLEANUP=$value ;;
           task-tmpdir) FP_TASK_TMPDIR=$value ;;
           docker-labels) FP_DOCKER_LABELS=$value ;;
@@ -228,6 +233,17 @@ fm_footprint_scratch_root() {  # <home>
       ;;
   esac
   FP_SCRATCH_ROOT=$root
+}
+
+# fm_footprint_enabled <config-dir>
+#   The opt-in gate every caller that acts on its own (spawn, teardown, the
+#   startup arm and the daily check) consults first: returns 0 when
+#   config/footprint says "enabled on", 1 when it is absent or does not, and 2
+#   with FP_CONFIG_ERROR set when the file is malformed. Sets the FP_* globals
+#   as fm_footprint_config_read does.
+fm_footprint_enabled() {  # <config-dir>
+  fm_footprint_config_read "$1" || return 2
+  [ "$FP_ENABLED" = on ]
 }
 
 # fm_footprint_private_dir <dir>

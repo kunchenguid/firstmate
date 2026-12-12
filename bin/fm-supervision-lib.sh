@@ -31,7 +31,7 @@ fm_sup_stat_mtime() {
 #                         such binding and are torn down with their task, and the
 #                         relay shim keeps its own trust path, so neither counts
 #                         here. Nor does the footprint daily pass, which startup
-#                         arms in every home (bin/fm-footprint.sh): it is
+#                         arms in a home that opts in (bin/fm-footprint.sh): it is
 #                         housekeeping that rides any running watcher and never
 #                         by itself needs one. Presence of the binding is the whole test: whether
 #                         those bytes are still the registered ones is the check

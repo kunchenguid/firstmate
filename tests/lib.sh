@@ -457,7 +457,8 @@ trap 'fm_test_cleanup; exit 143' TERM
 trap 'fm_test_cleanup; exit 129' HUP
 trap 'fm_test_cleanup; exit 131' QUIT
 
-# Every ship or scout spawn creates a task scratch area (bin/fm-footprint-lib.sh).
+# A ship or scout spawn in a home whose config/footprint says "enabled on" creates
+# a task scratch area (bin/fm-footprint-lib.sh).
 # When no runner chose a root, keep it in a short, cleaned test directory rather
 # than the user's real cache.
 if [ -z "${FM_SCRATCH_ROOT_OVERRIDE:-}" ]; then

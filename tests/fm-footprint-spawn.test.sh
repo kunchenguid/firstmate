@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# tests/fm-footprint-spawn.test.sh - a ship or scout spawn creates the task's
-# scratch area, records it, and hands the worker FM_TASK_SCRATCH, the Docker
-# label set, and (for a verified tool) the redirected temp directory; a
-# malformed config/footprint refuses before launch; a secondmate gets none.
+# tests/fm-footprint-spawn.test.sh - in a home whose config/footprint says
+# "enabled on", a ship or scout spawn creates the task's scratch area, records
+# it, and hands the worker FM_TASK_SCRATCH, the Docker label set, and (for a
+# verified tool) the redirected temp directory; without that line a spawn
+# makes, records, and exports none of it; a malformed config/footprint refuses
+# before launch; a secondmate gets none.
 #
 # The assertions drive the real bin/fm-spawn.sh against a fake pane and a real
 # isolated git worktree, then EXECUTE the launch command the pane received with
@@ -63,6 +65,7 @@ test_ship_spawn_exports_scratch_for_a_verified_tool() {
   local out status key scratch seen allow
   for allow in absent enabled; do
     make_case "ship-$allow" codex "fp-ship-$allow"
+    printf 'enabled on\n' > "$HOME_DIR/config/footprint"
     [ "$allow" = absent ] || : > "$HOME_DIR/config/launch-env-allowlist"
     out=$(run_spawn "fp-ship-$allow" "$PROJ_DIR" --mode no-mistakes --yolo off)
     status=$?
@@ -85,7 +88,7 @@ compose=fm-$key-fp-ship-$allow-$(cat "$scratch/.fm-generation")" "$seen" "a code
 test_scout_spawn_respects_switches() {
   local out status seen key
   make_case scout-off claude fp-scout
-  printf 'task-tmpdir off\ndocker-labels off\n' > "$HOME_DIR/config/footprint"
+  printf 'enabled on\ntask-tmpdir off\ndocker-labels off\n' > "$HOME_DIR/config/footprint"
   out=$(run_spawn fp-scout "$PROJ_DIR" --scout)
   status=$?
   expect_code 0 "$status" "scout spawn should succeed: $out"
@@ -98,6 +101,42 @@ label=unset
 compose=unset" "$seen" "switched-off temp and labels must leave the worker's inherited values"
   assert_contains "$out" "note: task-tmpdir off" "the spawn must say temp stays where it is"
   pass "a scout spawn gets its scratch area and honours task-tmpdir and docker-labels off"
+}
+
+# The feature is opt-in: with no config/footprint, or one that does not say
+# "enabled on", a spawn behaves exactly as it did before the feature existed.
+test_unconfigured_spawn_makes_no_scratch_area() {
+  local out status seen key config id kind
+  for config in absent off-explicit settings-only; do
+    for kind in ship scout; do
+      id="fp-plain-$kind-$config"
+      make_case "plain-$kind-$config" codex "$id"
+      case "$config" in
+        off-explicit) printf 'enabled off\n' > "$HOME_DIR/config/footprint" ;;
+        settings-only) printf 'task-tmpdir on\ndocker-labels on\n' > "$HOME_DIR/config/footprint" ;;
+      esac
+      if [ "$kind" = ship ]; then
+        out=$(run_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+      else
+        out=$(run_spawn "$id" "$PROJ_DIR" --scout)
+      fi
+      status=$?
+      expect_code 0 "$status" "an unconfigured $kind spawn ($config) should succeed: $out"
+      key=$(home_key)
+      assert_no_regex '^scratch=' "$HOME_DIR/state/$id.meta" "an unconfigured $kind spawn ($config) must record no scratch area"
+      [ ! -e "$SHORT/$key/$id" ] || fail "an unconfigured $kind spawn ($config) must create no scratch area"
+      assert_no_grep 'FM_TASK_SCRATCH' "$PANE_LOG" "an unconfigured $kind pane ($config) must receive no scratch export"
+      assert_no_grep 'FM_DOCKER_LABEL' "$PANE_LOG" "an unconfigured $kind pane ($config) must receive no Docker label"
+      assert_no_grep 'COMPOSE_PROJECT_NAME' "$PANE_LOG" "an unconfigured $kind pane ($config) must receive no compose name"
+      install_env_probe codex
+      seen=$(emitted_launch_env) || fail "the emitted launch failed to run"
+      assert_equals "scratch=unset
+tmpdir=/ambient/tmp
+label=unset
+compose=unset" "$seen" "an unconfigured $kind worker ($config) must start with its inherited temp and no footprint variables"
+    done
+  done
+  pass "without \"enabled on\" in config/footprint a ship or scout spawn makes, records, and exports no scratch area or labels"
 }
 
 test_malformed_footprint_config_refuses_before_launch() {
@@ -133,5 +172,6 @@ test_secondmate_gets_no_scratch() {
 fm_test_run \
   test_ship_spawn_exports_scratch_for_a_verified_tool \
   test_scout_spawn_respects_switches \
+  test_unconfigured_spawn_makes_no_scratch_area \
   test_malformed_footprint_config_refuses_before_launch \
   test_secondmate_gets_no_scratch

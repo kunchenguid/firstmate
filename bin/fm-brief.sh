@@ -191,6 +191,24 @@ esac
 . "$SCRIPT_DIR/fm-dod-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
 . "$SCRIPT_DIR/fm-role-lib.sh"
+# shellcheck source=bin/fm-footprint-lib.sh
+. "$SCRIPT_DIR/fm-footprint-lib.sh"
+
+# brief_place_rules: sets SCOUT_PLACE_RULE and SHIP_PLACE_RULE, the rule naming
+# where a worker writes. The task scratch area and Docker label are opt-in
+# (config/footprint "enabled on", bin/fm-footprint-lib.sh); without them the
+# rule stays exactly as it was before that feature.
+# shellcheck disable=SC2016 # the worker reads $FM_TASK_SCRATCH and $FM_DOCKER_LABEL literally.
+brief_place_rules() {
+  if fm_footprint_enabled "$CONFIG" >/dev/null 2>&1; then
+    SCOUT_PLACE_RULE='2. Stay inside this worktree and `$FM_TASK_SCRATCH` (rebuildable material, removed at cleanup; label Docker objects with `--label "$FM_DOCKER_LABEL"`); outside them, write only the report and status file below, except for the task'"'"'s empty-inventory attestation through `fm-captain-hold.sh complete --none`, exactly as specified under Definition of done.'
+    SHIP_PLACE_RULE="2. Keep project edits inside this worktree; keep proof outside it, under \`$DATA/$ID/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it.
+   Pass \`--label \"\$FM_DOCKER_LABEL\"\` to every \`docker run\`, \`docker create\`, \`docker build\`, \`docker volume create\`, and \`docker network create\`; compose projects are already named for this task, so cleanup removes them too."
+  else
+    SCOUT_PLACE_RULE='2. Stay inside this worktree; outside it, write only the report and status file below, except for the task'"'"'s empty-inventory attestation through `fm-captain-hold.sh complete --none`, exactly as specified under Definition of done.'
+    SHIP_PLACE_RULE="2. Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$DATA/$ID/\` or a temporary directory."
+  fi
+}
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
    Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - when deliberately waiting for work or an external condition expected to clear on its own.
@@ -760,6 +778,7 @@ if "$SCRIPT_DIR/fm-bootstrap.sh" lavish-compatible >/dev/null 2>&1; then
 else
   LAVISH_LINE='Lavish is unavailable (lavish-axi is missing or below its supported version floor), so deliver your findings as a text report without Lavish, even for a visual deliverable.'
 fi
+brief_place_rules
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.${STATUS_FIRST_SCOUT}
 
@@ -775,7 +794,7 @@ The report is the only thing that survives, so anything worth keeping must be in
 
 # Rules
 1. Never push to any remote and never open a PR.
-2. Stay inside this worktree and \`\$FM_TASK_SCRATCH\` (rebuildable material, removed at cleanup; label Docker objects with \`--label "\$FM_DOCKER_LABEL"\`); outside them, write only the report and status file below, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
+$SCOUT_PLACE_RULE
 3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations.
 4. Report status by appending one line:
    \`$STATUS_APPEND\`
@@ -833,6 +852,7 @@ case "$MODE" in
 2. Run \`no-mistakes doctor\`; if it reports the repo is not initialized here, run \`no-mistakes init\`."
     ;;
 esac
+brief_place_rules
 RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exit 1
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES") || exit 1
 
@@ -854,8 +874,7 @@ If the top-level path is the primary checkout or not the worktree you were launc
 
 # Rules
 $RULE1
-2. Keep project edits inside this worktree; keep proof outside it, under \`$DATA/$ID/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it.
-   Pass \`--label "\$FM_DOCKER_LABEL"\` to every \`docker run\`, \`docker create\`, \`docker build\`, \`docker volume create\`, and \`docker network create\`; compose projects are already named for this task, so cleanup removes them too.
+$SHIP_PLACE_RULE
    Outside the worktree, write only that task material and the status and steering-inbox records authorized below.
    Leave the worktree clean before reporting done.
 3. $FORGE_RULE_LINE

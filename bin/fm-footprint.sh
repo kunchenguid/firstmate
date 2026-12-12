@@ -12,7 +12,7 @@
 #   fm-footprint.sh old-tasks --apply <preview-id>
 #   fm-footprint.sh sweep [--dry-run]
 #   fm-footprint.sh owns-scratch <task-id> <scratch-dir>
-#   fm-footprint.sh check | arm | disarm
+#   fm-footprint.sh check | arm | disarm | enabled
 #   fm-footprint.sh --help
 #
 # Every command takes only the flags shown: anything else, including a flag
@@ -21,7 +21,16 @@
 #
 # Settings come from the optional config/footprint (docs/configuration.md
 # "Footprint" owns its keys and defaults); bin/fm-footprint-lib.sh owns the
-# scratch layout and the Docker label set.
+# scratch layout and the Docker label set. The feature is opt-in: unless
+# config/footprint says "enabled on", nothing acts on its own - spawn makes no
+# scratch area, teardown calls neither owns-scratch nor task-close, arm
+# disarms, and check starts nothing. The commands above still run when called
+# directly.
+#
+# enabled
+#   Exits 0 when config/footprint says "enabled on", 1 when it is absent or
+#   does not, and 2 naming the line when it is malformed. Teardown consults it
+#   before any close-time cleanup.
 #
 # report
 #   Read-only. Prints this machine's footprint in one page, or one JSON
@@ -218,11 +227,12 @@
 #   Docker cleanups, and caches still over the cap or a failed trim command.
 #
 # check / arm / disarm
-#   The daily pass is on by default: bin/fm-bootstrap.sh runs arm at every
-#   startup. arm writes state/footprint.check.sh and binds it through
-#   bin/fm-check-register.sh, so the existing watcher slow-check cadence calls
-#   check. With daily-pass off in config/footprint, arm disarms instead and
-#   check starts nothing, so the switch holds even before the next startup. Because one check may run for at most FM_CHECK_TIMEOUT (default
+#   bin/fm-bootstrap.sh runs arm at every startup. With "enabled on" and
+#   daily-pass on (its default), arm writes state/footprint.check.sh and binds
+#   it through bin/fm-check-register.sh, so the existing watcher slow-check
+#   cadence calls check. Without "enabled on", or with daily-pass off, arm
+#   disarms instead and check starts nothing, so the switch holds even before
+#   the next startup. Because one check may run for at most FM_CHECK_TIMEOUT (default
 #   30 s), check starts sweep at most once every 86400 seconds as a detached
 #   run in its own process group (daily-run; one at a time, lock
 #   state/.footprint-daily.lock, result state/.footprint-daily.result) and
@@ -256,6 +266,14 @@ FP_OS=$(fm_footprint_os)
 
 usage() {
   sed -n '2,15{s/^# \{0,1\}//;p;}' "$0"
+}
+
+cmd_enabled() {
+  local rc=0
+  fm_footprint_enabled "$CONFIG_DIR" || rc=$?
+  [ "$rc" != 2 ] || printf 'fm-footprint: %s
+' "$FP_CONFIG_ERROR" >&2
+  exit "$rc"
 }
 
 die() {
@@ -2276,7 +2294,7 @@ cmd_daily_run() {
 cmd_check() {
   local now last finished finding previous reported_at
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || exit 0
-  if fm_footprint_config_read "$CONFIG_DIR" && [ "$FP_DAILY_PASS" = off ]; then
+  if fm_footprint_config_read "$CONFIG_DIR" && { [ "$FP_ENABLED" = off ] || [ "$FP_DAILY_PASS" = off ]; }; then
     exit 0
   fi
   now=$(now_epoch)
@@ -2309,6 +2327,11 @@ cmd_arm() {
   local home device want
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || die "state directory is unavailable"
   fm_footprint_config_read "$CONFIG_DIR" || die "$FP_CONFIG_ERROR"
+  if [ "$FP_ENABLED" = off ]; then
+    cmd_disarm >/dev/null
+    printf 'footprint is not enabled in config/footprint; not armed\n'
+    return 0
+  fi
   if [ "$FP_DAILY_PASS" = off ]; then
     cmd_disarm >/dev/null
     printf 'daily-pass is off in config/footprint; not armed\n'
@@ -2681,6 +2704,7 @@ case "${1:-}" in
   daily-run) shift; fp_only_flags "" "$@"; cmd_daily_run ;;
   arm) shift; fp_only_flags "" "$@"; cmd_arm ;;
   disarm) shift; fp_only_flags "" "$@"; cmd_disarm ;;
+  enabled) shift; fp_only_flags "" "$@"; cmd_enabled ;;
   -h|--help|help) sed -n '2,/^set -u$/{/^set -u$/d;s/^# \{0,1\}//;p;}' "$0" ;;
   *) usage >&2; exit 2 ;;
 esac

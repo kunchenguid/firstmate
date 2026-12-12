@@ -1841,8 +1841,9 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
     "$SCRIPT_DIR/fm-contributions.sh" arm --if-owned >/dev/null \
       || echo "MISSING: contribution observation could not be armed; coverage is unconfirmed"
   fi
-  # The footprint daily pass is on by default; arm honours daily-pass off in
-  # config/footprint by disarming instead.
+  # The footprint daily pass is opt-in: arm registers it only when
+  # config/footprint says "enabled on" with daily-pass on, and otherwise
+  # disarms, leaving an unconfigured home's state untouched.
   if local_phase && [ -d "$STATE" ] && [ -x "$SCRIPT_DIR/fm-footprint.sh" ]; then
     FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG \
       "$SCRIPT_DIR/fm-footprint.sh" arm >/dev/null \
