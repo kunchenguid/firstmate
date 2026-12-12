@@ -414,6 +414,8 @@ test_busy_fallback_reads_only_current_owned_native_status() {
   assert_equals "$(hc_shell "$classify" claude)" \
     "idle claude-hook" "the hook record outranks conflicting hc status"
   assert_equals "$(cat "$D/log")" "" "a hook verdict needs no native query"
+  assert_equals "$(hc_shell "$classify" codex)" \
+    "unknown codex-unverified" "an existing record rules out native fallback even for unverified Codex"
   printf 'malformed\n' > "$HOMEDIR/state/a1.busy-state"
   assert_equals "$(hc_shell "$classify" claude)" \
     "unknown malformed" "a malformed record must never activate the fallback"
