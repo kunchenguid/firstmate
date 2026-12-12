@@ -2921,12 +2921,16 @@ SH
   printf 'paused: waiting for review\n' > "$d/state/hc-busy.status"
   FM_FAKE_AXI_STATUS=""
   FM_FAKE_RUNS_LIST=""
-  out=$(FM_HOME="$d" FM_ROOT_OVERRIDE="$d" FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" hc-busy)
-  assert_contains "$out" "state: working" "native working overrides the paused log"
-  assert_contains "$out" "harness busy (hc-native)" "crew state identifies the native source"
   arm_idle_record "$d/state" hc-busy
   out=$(FM_HOME="$d" FM_ROOT_OVERRIDE="$d" FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" hc-busy)
   assert_contains "$out" "state: paused" "Claude hook idle leaves the paused log in force"
+
+  "$ROOT/bin/fm-busy-event.sh" retire "$d/state" hc-busy --current-gen \
+    || fail "retire the idle hook record before checking native activity"
+  out=$(FM_HOME="$d" FM_ROOT_OVERRIDE="$d" FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" hc-busy)
+  assert_contains "$out" "state: working" "native working overrides the paused log"
+  assert_contains "$out" "harness busy (hc-native)" "crew state identifies the native source"
+
   FM_FAKE_AXI_STATUS="$(run_running fm/hc-busy)"
   out=$(FM_HOME="$d" FM_ROOT_OVERRIDE="$d" FM_HC_BIN="$d/fakebin/hc" run_crew_state "$d" hc-busy)
   assert_contains "$out" "source: run-step" "an active pipeline is authoritative"
