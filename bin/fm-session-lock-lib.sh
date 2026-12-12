@@ -1009,7 +1009,7 @@ fm_session_lock_agy_delegate_adopt() {
 # True only when the home of state dir $1 has config/agy-async, the adopted
 # secret is non-empty and equals the channel file's delegate_secret, the channel
 # names lock pid $2, the owner env names exactly that pid, it is still a live
-# process named agy, and its identity (fm_session_pid_identity) is unchanged.
+# process recognized by fm_agy_process_matches, and its identity is unchanged.
 # A dead, reused, or replaced owner, a missing or foreign channel, a rotated
 # secret, or a home without config/agy-async fails closed, leaving ownership to
 # the ancestry test below.
@@ -1026,7 +1026,7 @@ fm_session_lock_agy_delegate() {  # <state> <lock-pid>
   recorded=$(awk -F= '$1 == "delegate_secret" { sub(/^[^=]*=/, ""); print; exit }' "$channel" 2>/dev/null)
   [ -n "$recorded" ] && [ "$recorded" = "$FM_AGY_DELEGATE_SECRET" ] || return 1
   fm_harness_pid_alive "$pid" || return 1
-  [ "$(basename -- "$FM_PROC_COMM")" = agy ] || return 1
+  fm_agy_process_matches "$FM_PROC_COMM" "${FM_PROC_ARGV0:-${FM_PROC_ARGS%% *}}" || return 1
   [ "$(fm_session_pid_identity "$pid" 2>/dev/null)" = "$identity" ]
 }
 
