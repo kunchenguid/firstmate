@@ -468,10 +468,13 @@ Removing it, or turning the supervision host off, stops further cycle replacemen
 
 Create the empty, home-local `config/codex-stop-park` file to let a Codex primary wait for watcher wakes outside the model between turns.
 The feature is off when the file is absent, and every Codex session then keeps the bounded foreground checkpoint protocol.
-The park requires a native interactive Codex session registered through the project SessionStart hook and holding this home's session lock.
+The park requires a native interactive Codex session with a readable native transcript registered through the project SessionStart hook and holding this home's session lock.
 A session resumed in a new Codex process, such as after an app-server restart or upgrade, re-registers through that hook and parks again once the session start it is asked to run takes the lock.
 The running Codex executable must report a canonical `codex-cli major.minor.patch` release at or above `0.163.0`, without leading zeroes, prerelease suffixes, or build metadata.
 A version below the minimum, malformed output, or a failed version probe leaves the session on the foreground checkpoint.
+The park confirms delivery when the submitted wake appears as new user input in the registered transcript for the owning session.
+If delivery fails, inspect `state/.codex-park.json`, drain any pending wakes, and follow the foreground checkpoint protocol.
+A wake that arrives late can still be handled, but the session stays in foreground fallback.
 [Runtime verification](verification/runtime-backends.md#native-codex-supervision-park) lists the releases exercised live.
 The supervision protocol is chosen when the session starts, so create or remove the file before starting the Codex session.
 The file is local to each home and is not inherited by secondmate homes.
