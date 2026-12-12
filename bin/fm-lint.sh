@@ -77,10 +77,13 @@
 # removes the owned process group. Bounds mode proves the watchdog can
 # actually bound a probe command and that the host accepts the memory limit
 # BEFORE any root starts; when either check fails the run refuses with a
-# named error, so a required-bounds run never lints uncapped. Without
-# FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
-# cannot apply the address-space limit at all) each root still runs in its
-# own ShellCheck process with identical diagnostics, just unbounded.
+# named error, so a required-bounds run never lints uncapped.
+# FM_LINT_REQUIRE_BOUNDS=auto, which the no-mistakes pre-push gate sets,
+# runs the same checks and applies the same envelope wherever the host can
+# enforce it; where a check fails (macOS cannot apply the address-space limit
+# at all) it names the failure and lints unbounded instead of refusing.
+# Without FM_LINT_REQUIRE_BOUNDS (a local developer lint) each root still runs
+# in its own ShellCheck process with identical diagnostics, just unbounded.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -1136,8 +1139,9 @@ fi
 # Per-root bounded-execution envelope. Under FM_LINT_REQUIRE_BOUNDS=1 the
 # watchdog is probed and the host's acceptance of ulimit -v is checked before
 # any root starts; failed checks refuse with a named error. A required-bounds run
-# never lints uncapped. Without it each root still runs alone in its own
-# ShellCheck process, unbounded, for local developer lint.
+# never lints uncapped. FM_LINT_REQUIRE_BOUNDS=auto runs the same checks but
+# names a failure and continues unbounded. Without either each root still runs
+# alone in its own ShellCheck process, unbounded, for local developer lint.
 ROOT_SECONDS=${FM_LINT_ROOT_SECONDS:-1200}
 ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # 12 GiB of virtual address space per analysis process. ulimit -v caps
@@ -1170,7 +1174,8 @@ for bound_pair in \
 done
 
 BOUND_MECH=none
-if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
+REQUIRE_BOUNDS=${FM_LINT_REQUIRE_BOUNDS:-0}
+if [ "$ROOT_COUNT" -gt 0 ] && { [ "$REQUIRE_BOUNDS" = 1 ] || [ "$REQUIRE_BOUNDS" = auto ]; }; then
   bounds_problems=()
   if declare -F fm_exec_timed >/dev/null 2>&1; then
     # perl is mandatory above, so fm_exec_timed always takes its perl watchdog.
@@ -1199,7 +1204,13 @@ if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
   fi
   ( ulimit -v "$ROOT_MEMORY_KIB" ) 2>/dev/null \
     || bounds_problems+=("per-root memory limit FM_LINT_ROOT_MEMORY_KIB=$ROOT_MEMORY_KIB KiB is not enforceable on this host (ulimit -v)")
-  if [ "${#bounds_problems[@]}" -gt 0 ]; then
+  if [ "${#bounds_problems[@]}" -gt 0 ] && [ "$REQUIRE_BOUNDS" = auto ]; then
+    for problem in "${bounds_problems[@]}"; do
+      printf 'fm-lint.sh: bounds not applied: %s.\n' "$problem" >&2
+    done
+    printf 'fm-lint.sh: linting unbounded under FM_LINT_REQUIRE_BOUNDS=auto.\n' >&2
+    BOUND_MECH=none
+  elif [ "${#bounds_problems[@]}" -gt 0 ]; then
     for problem in "${bounds_problems[@]}"; do
       printf 'fm-lint.sh: bounds required but %s.\n' "$problem" >&2
     done
