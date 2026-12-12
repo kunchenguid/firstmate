@@ -882,18 +882,15 @@ fm_session_pid_identity() {  # <value>
 # would make a live owner's lock reclaimable. When either side is not the
 # proc-starttime form, the verdict is left to the pid alone, as with no record.
 
-# fm_pid_start_time of pid $2, loading the wake library for a caller that has
-# not: in a subshell, so its source-time state stays out of the caller.
+# fm_pid_start_time of pid $2, asking a separate bash that loads the wake library
+# for a caller that has not: its source-time state stays out of the caller.
 _fm_session_lock_start_time() {  # <state> <pid>
-  (
-    if ! command -v fm_pid_start_time >/dev/null 2>&1; then
-      STATE=$1
-      FM_STATE_OVERRIDE=$1
-      # shellcheck source=/dev/null
-      . "$(dirname -- "${BASH_SOURCE[0]}")/fm-wake-lib.sh" || exit 1
-    fi
+  if command -v fm_pid_start_time >/dev/null 2>&1; then
     fm_pid_start_time "$2"
-  )
+    return
+  fi
+  FM_STATE_OVERRIDE=$1 "${BASH:-bash}" -c ". \"\$1\" || exit 1; fm_pid_start_time \"\$2\"" \
+    _ "$(dirname -- "${BASH_SOURCE[0]}")/fm-wake-lib.sh" "$2"
 }
 
 # True when state dir $1's lock recorded pid $2 only with start times that the
