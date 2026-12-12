@@ -1798,6 +1798,7 @@ SPAWN_FRESH_ENDPOINT_OPENED=0
 SPAWN_FRESH_WIRING_PENDING=0
 SPAWN_TASK_TMP_CREATED=0
 TASK_SCRATCH=
+TASK_SCRATCH_EXPORTS=
 SPAWN_SCRATCH_ENV=()
 RELAUNCH_REPLACEMENT_PENDING=0
 RELAUNCH_REPLACEMENT_BUSY_GEN=
@@ -1927,6 +1928,7 @@ spawn_abort_cleanup() {
             [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
             echo "tasktmp=${TASK_TMP:-}"
             [ -z "${TASK_SCRATCH:-}" ] || echo "scratch=$TASK_SCRATCH"
+            [ -z "${TASK_SCRATCH_EXPORTS:-}" ] || echo "scratch_exports=$TASK_SCRATCH_EXPORTS"
             echo "model=${MODEL:-default}"
             echo "effort=${EFFORT:-default}"
             echo "backend=orca"
@@ -2540,6 +2542,7 @@ RAW_LAUNCH=0
 RELAUNCH_PRIOR_HARNESS=
 RELAUNCH_PRIOR_CLAUDE_SESSION=
 RELAUNCH_PRIOR_SCRATCH=
+RELAUNCH_PRIOR_SCRATCH_EXPORTS=
 # 1 when the recorded endpoint is authoritatively gone and this relaunch must
 # create a fresh one for the task rather than adopt its recorded address.
 RELAUNCH_REBIND=0
@@ -2643,6 +2646,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
   RELAUNCH_PRIOR_SCRATCH=$(fm_meta_get "$RELAUNCH_META" scratch)
+  RELAUNCH_PRIOR_SCRATCH_EXPORTS=$(fm_meta_get "$RELAUNCH_META" scratch_exports)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
   # A secondmate whose endpoint is gone already has ONE owner for that
@@ -6596,6 +6600,11 @@ mkdir -p "$TASK_TMP/gotmp"
 # refuses. A relaunch follows the task's own record instead of the live
 # switch: a task recorded with scratch= keeps that area, its exports, and the
 # record after the home opts out, and a task recorded without one stays off.
+# In a home that no longer opts in, that relaunch takes the area and the
+# exported names from the record (scratch=, scratch_exports=) under the
+# ownership proof, so a removed scratch-root, docker-labels or task-tmpdir
+# line changes nothing for the task; a home that still opts in keeps reading
+# config/footprint and its moved-root refusal.
 SPAWN_FOOTPRINT=off
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   SPAWN_FOOTPRINT_RC=0
@@ -6616,10 +6625,14 @@ fi
 if [ "$SPAWN_FOOTPRINT" = on ]; then
   SPAWN_SCRATCH_MODE=fresh
   [ "$RELAUNCH" != 1 ] || SPAWN_SCRATCH_MODE=relaunch
-  if ! SPAWN_SCRATCH_OUT=$(fm_footprint_task_env "$CONFIG" "$FM_HOME" "$ID" "$HARNESS" "$SPAWN_SCRATCH_MODE" "$RELAUNCH_PRIOR_SCRATCH"); then
+  if [ "$SPAWN_FOOTPRINT_RC" = 0 ]; then
+    SPAWN_SCRATCH_OUT=$(fm_footprint_task_env "$CONFIG" "$FM_HOME" "$ID" "$HARNESS" "$SPAWN_SCRATCH_MODE" "$RELAUNCH_PRIOR_SCRATCH")
+  else
+    SPAWN_SCRATCH_OUT=$(fm_footprint_recorded_env "$FM_HOME" "$ID" "$HARNESS" "$RELAUNCH_PRIOR_SCRATCH" "$RELAUNCH_PRIOR_SCRATCH_EXPORTS")
+  fi || {
     echo "error: could not prepare the task scratch area for $ID; refusing to launch" >&2
     exit 1
-  fi
+  }
   while IFS= read -r SPAWN_SCRATCH_LINE; do
     case "$SPAWN_SCRATCH_LINE" in
       '') ;;
@@ -6633,6 +6646,9 @@ if [ "$SPAWN_FOOTPRINT" = on ]; then
   done <<EOF
 $SPAWN_SCRATCH_OUT
 EOF
+  for SPAWN_SCRATCH_LINE in "${SPAWN_SCRATCH_ENV[@]+"${SPAWN_SCRATCH_ENV[@]}"}"; do
+    TASK_SCRATCH_EXPORTS="${TASK_SCRATCH_EXPORTS:+$TASK_SCRATCH_EXPORTS }${SPAWN_SCRATCH_LINE%%=*}"
+  done
 fi
 
 # Per-harness turn-end hook where enabled: a file that touches
@@ -7691,7 +7707,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp scratch base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp scratch scratch_exports base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7715,6 +7731,7 @@ preserve_relaunch_meta() {
   [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
   echo "tasktmp=$TASK_TMP"
   [ -z "$TASK_SCRATCH" ] || echo "scratch=$TASK_SCRATCH"
+  [ -z "$TASK_SCRATCH_EXPORTS" ] || echo "scratch_exports=$TASK_SCRATCH_EXPORTS"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"

@@ -425,3 +425,49 @@ fm_footprint_task_env() {  # <config-dir> <home> <task-id> <harness> [fresh|rela
   fi
   [ -z "$kept" ] || printf '# an earlier scratch area for %s was kept aside at %s; this task got a new one\n' "$id" "$kept"
 }
+
+# fm_footprint_recorded_env <home> <task-id> <harness> <recorded-area> <exported-names>
+#   The exports for a relaunch in a home that no longer opts in, taken from the
+#   task's own record instead of config/footprint: <recorded-area> is the
+#   record's scratch= and <exported-names> its scratch_exports=. The recorded
+#   path is trusted only under the ownership proof (this home's key directory,
+#   fm_footprint_key_dir_trusted, holding the area as a private direct child
+#   with a valid .fm-generation); scratch-root is not consulted. Prints
+#   FM_TASK_SCRATCH always, FM_DOCKER_LABEL and COMPOSE_PROJECT_NAME rebuilt
+#   from the area's generation only when the task was spawned with them, and
+#   TMPDIR, TMP and TEMP only when it was spawned with them and <harness> is
+#   still a covered tool. Creates nothing but a missing tmp directory inside
+#   the area. Returns 1 with a reason on stderr otherwise.
+fm_footprint_recorded_env() {  # <home> <task-id> <harness> <recorded-area> <exported-names>
+  local home=$1 id=$2 harness=$3 dir=$4 names=" $5 " keydir root key gen
+  keydir=${dir%/*}
+  root=${keydir%/*}
+  key=${keydir##*/}
+  if [ "$dir" != "$root/$key/$id" ] || [ "$key" != "$(fm_footprint_home_key "$home")" ] ||
+    ! fm_footprint_key_dir_trusted "$root" "$key" "$home" ||
+    [ -L "$dir" ] || [ ! -d "$dir" ] || ! fm_footprint_private_dir "$dir" ||
+    [ "$(fm_footprint_physical_dir "$dir")" != "$(fm_footprint_physical_dir "$keydir")/$id" ] ||
+    ! gen=$(fm_footprint_task_generation "$dir"); then
+    printf 'error: the scratch area %s this task'"'"'s record names is not a private directory owned by this user, under this home'"'"'s key directory, with a valid .fm-generation; inspect it, or close the task, then retry\n' "$dir" >&2
+    return 1
+  fi
+  printf 'FM_TASK_SCRATCH=%s\n' "$dir"
+  case "$names" in
+    *" FM_DOCKER_LABEL "*)
+      printf 'FM_DOCKER_LABEL=%s\n' "$(fm_footprint_docker_label "$key" "$id" "$gen")"
+      printf 'COMPOSE_PROJECT_NAME=%s\n' "$(fm_footprint_compose_project "$key" "$id" "$gen")"
+      ;;
+  esac
+  case "$names" in
+    *" TMPDIR "*)
+      if ! fm_footprint_tmpdir_covered "$harness"; then
+        printf '# %s is not verified with a redirected TMPDIR: temp stays where it inherits it\n' "$harness"
+      elif ! fm_footprint_private_dir "$dir/tmp"; then
+        printf 'error: the temp directory %s is not a private directory owned by this user; inspect it, then retry\n' "$dir/tmp" >&2
+        return 1
+      else
+        printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$dir/tmp" "$dir/tmp" "$dir/tmp"
+      fi
+      ;;
+  esac
+}

@@ -257,6 +257,7 @@ if [ -n "$PROMOTE_PROJECT" ]; then
 fi
 BASE_BRANCH=$(sed -n 's/^base_branch=//p' "$META" | head -n 1)
 PROMOTE_SCRATCH=$(sed -n 's/^scratch=//p' "$META" | head -n 1)
+PROMOTE_SCRATCH_EXPORTS=$(sed -n 's/^scratch_exports=//p' "$META" | head -n 1)
 fm_base_branch_valid "$BASE_BRANCH" "$MODE" "$FORGE" "fm-promote.sh $ID" || exit 1
 if [ "$CLOSES_SET" -eq 1 ]; then
   [ -n "$CLOSES" ] || { echo "error: --closes requires a positive issue number" >&2; exit 1; }
@@ -346,11 +347,16 @@ EOF
 # scout spawned with a scratch area (scratch= in its record) has
 # FM_TASK_SCRATCH and FM_DOCKER_LABEL in its environment, and promotion steers
 # that running worker rather than relaunching it. Without scratch= the rule
-# stays exactly as it was before that feature.
+# stays exactly as it was before that feature, and the Docker label is named
+# only when the record's scratch_exports= lists it.
 promote_place_rule() {
   if [ -n "$PROMOTE_SCRATCH" ]; then
-    printf '%s\n' "Keep project edits inside this worktree; keep proof outside it, under \`$DATA/$ID/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it." \
-      "Pass \`--label \"\$FM_DOCKER_LABEL\"\` to every \`docker run\`, \`docker create\`, \`docker build\`, \`docker volume create\`, and \`docker network create\`; compose projects are already named for this task, so cleanup removes them too."
+    printf '%s\n' "Keep project edits inside this worktree; keep proof outside it, under \`$DATA/$ID/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it."
+    case " $PROMOTE_SCRATCH_EXPORTS " in
+      *" FM_DOCKER_LABEL "*)
+        printf '%s\n' "Pass \`--label \"\$FM_DOCKER_LABEL\"\` to every \`docker run\`, \`docker create\`, \`docker build\`, \`docker volume create\`, and \`docker network create\`; compose projects are already named for this task, so cleanup removes them too."
+        ;;
+    esac
   else
     printf '%s\n' "Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$DATA/$ID/\` or a temporary directory."
   fi

@@ -227,6 +227,48 @@ compose=fm-$key-$id-$gen" "$seen" "a relaunch after the home opts out ($optout) 
     assert_equals "" "$(cat "$LAUNCH_LOG")" "nothing may be relaunched after the refusal ($optout)"
   done
 
+  # A home that opted in with its own scratch-root and docker-labels off, then
+  # removed the file: the relaunch takes the area and the exported names from
+  # the task record, not from the defaults an absent file would give.
+  id=fp-rl-custom
+  make_case relaunch-custom codex "$id"
+  printf 'enabled on\nscratch-root %s\ndocker-labels off\n' "$SHORT/custom" > "$HOME_DIR/config/footprint"
+  out=$(unset FM_SCRATCH_ROOT_OVERRIDE; run_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "the custom scratch-root ship spawn should succeed: $out"
+  key=$(home_key)
+  scratch="$SHORT/custom/$key/$id"
+  assert_grep "scratch=$scratch" "$HOME_DIR/state/$id.meta" "the custom scratch-root spawn must record its area"
+  printf 'work in progress\n' > "$scratch/notes"
+  rm "$HOME_DIR/config/footprint"
+  out=$(unset FM_SCRATCH_ROOT_OVERRIDE; relaunch_spawn "$id")
+  status=$?
+  expect_code 0 "$status" "a relaunch after removing a config/footprint with a custom scratch-root should succeed: $out"
+  assert_grep "scratch=$scratch" "$HOME_DIR/state/$id.meta" "a relaunch after removing a custom scratch-root must keep the scratch= record"
+  assert_grep 'work in progress' "$scratch/notes" "a relaunch after removing a custom scratch-root must keep the recorded area's work"
+  install_env_probe codex
+  seen=$(emitted_launch_env) || fail "the emitted relaunch failed to run"
+  assert_equals "scratch=$scratch
+tmpdir=$scratch/tmp
+label=unset
+compose=unset" "$seen" "a relaunch after removing the file must keep the recorded area and temp and add no Docker label or compose name"
+  out=$(unset FM_SCRATCH_ROOT_OVERRIDE; relaunch_spawn "$id")
+  status=$?
+  expect_code 0 "$status" "a second relaunch after the opt-out should succeed: $out"
+  install_env_probe codex
+  seen=$(emitted_launch_env) || fail "the emitted second relaunch failed to run"
+  assert_equals "scratch=$scratch
+tmpdir=$scratch/tmp
+label=unset
+compose=unset" "$seen" "a second relaunch after the opt-out must keep the same exports"
+  chmod 777 "$scratch"
+  out=$(unset FM_SCRATCH_ROOT_OVERRIDE; relaunch_spawn "$id")
+  status=$?
+  chmod 700 "$scratch"
+  [ "$status" -ne 0 ] || fail "a relaunch whose recorded area is writable by others must refuse"
+  assert_contains "$out" "is not a private directory owned by this user" "the refusal must say the recorded area failed the ownership proof"
+  assert_equals "" "$(cat "$LAUNCH_LOG")" "nothing may be relaunched into an area that fails the ownership proof"
+
   id=fp-rl-optin
   make_case relaunch-optin codex "$id"
   out=$(run_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)

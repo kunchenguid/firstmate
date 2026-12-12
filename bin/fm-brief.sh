@@ -197,13 +197,19 @@ esac
 # brief_place_rules: sets SCOUT_PLACE_RULE and SHIP_PLACE_RULE, the rule naming
 # where a worker writes. The task scratch area and Docker label are opt-in
 # (config/footprint "enabled on", bin/fm-footprint-lib.sh); without them the
-# rule stays exactly as it was before that feature.
+# rule stays exactly as it was before that feature. The Docker label is named
+# only when docker-labels is on, since spawn exports it only then.
 # shellcheck disable=SC2016 # the worker reads $FM_TASK_SCRATCH and $FM_DOCKER_LABEL literally.
 brief_place_rules() {
+  local scout_label='' ship_label=''
   if fm_footprint_enabled "$CONFIG" >/dev/null 2>&1; then
-    SCOUT_PLACE_RULE='2. Stay inside this worktree and `$FM_TASK_SCRATCH` (rebuildable material, removed at cleanup; label Docker objects with `--label "$FM_DOCKER_LABEL"`); outside them, write only the report and status file below, except for the task'"'"'s empty-inventory attestation through `fm-captain-hold.sh complete --none`, exactly as specified under Definition of done.'
-    SHIP_PLACE_RULE="2. Keep project edits inside this worktree; keep proof outside it, under \`$DATA/$ID/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it.
-   Pass \`--label \"\$FM_DOCKER_LABEL\"\` to every \`docker run\`, \`docker create\`, \`docker build\`, \`docker volume create\`, and \`docker network create\`; compose projects are already named for this task, so cleanup removes them too."
+    if [ "$FP_DOCKER_LABELS" = on ]; then
+      scout_label='; label Docker objects with `--label "$FM_DOCKER_LABEL"`'
+      ship_label='
+   Pass `--label "$FM_DOCKER_LABEL"` to every `docker run`, `docker create`, `docker build`, `docker volume create`, and `docker network create`; compose projects are already named for this task, so cleanup removes them too.'
+    fi
+    SCOUT_PLACE_RULE='2. Stay inside this worktree and `$FM_TASK_SCRATCH` (rebuildable material, removed at cleanup'"$scout_label"'); outside them, write only the report and status file below, except for the task'"'"'s empty-inventory attestation through `fm-captain-hold.sh complete --none`, exactly as specified under Definition of done.'
+    SHIP_PLACE_RULE="2. Keep project edits inside this worktree; keep proof outside it, under \`$DATA/$ID/\`, and put everything rebuildable (caches, environments, toolchains, downloads, test temp) under \`\$FM_TASK_SCRATCH\`, which cleanup removes unless it holds a repository; delete any extra checkout you make there once you no longer need it.$ship_label"
   else
     SCOUT_PLACE_RULE='2. Stay inside this worktree; outside it, write only the report and status file below, except for the task'"'"'s empty-inventory attestation through `fm-captain-hold.sh complete --none`, exactly as specified under Definition of done.'
     SHIP_PLACE_RULE="2. Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$DATA/$ID/\` or a temporary directory."
