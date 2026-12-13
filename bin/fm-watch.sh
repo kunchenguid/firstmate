@@ -120,6 +120,10 @@
 #                          classification still reads running resets the timer
 #                          while its latest turn boundary is under
 #                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
+#   stale: <window> (<how seen>, agent dead|missing - ...)
+#                          direct liveness verdict for a recorded ship or
+#                          scout (direct_report_gone_check); see
+#                          docs/architecture.md for the direct check's scope.
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
@@ -2014,68 +2018,59 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
   triage_log "absorbed $label (no-mistakes run $run validating ($step), idle ${age}s): $win"
 }
 
-# The question the wedge timer never asked before it alarmed: is there still an
-# agent here to BE wedged? A wedge is something stuck that might recover, so
-# re-alarming it earns its cost; an agent that is gone never moves again, its pane
-# never churns, the idle timer never resets, and the escalate path below clears its
-# own timer and re-arms with nothing bounding the count by default (FM_WEDGE_MAX_ESCALATIONS is the opt-in ceiling).
-# docs/architecture.md owns that contract and why only these two verdicts license
-# it; what the code needs stated here is the rest.
-#
-# fm_backend_agent_state (bin/fm-backend.sh) owns the vocabulary and the
-# process-level proof behind it. Every verdict short of proof - `alive`,
-# `ambiguous`, `unreadable`, `unverified`, or a read that failed outright - keeps
-# the unchanged escalation schedule, reason and count, so this narrows WHICH panes
-# escalate and never how loudly the ones that still do.
-#
-# Deliberately NOT a deferral like the two above it. They restart the idle timer
-# because the pane might still be working; this is terminal for as long as the
-# endpoint stays gone, because there is nothing left to re-probe on a cadence and a
-# repeat is exactly the noise it exists to stop. WHICH verdict fired is named for
-# the same reason wedge_wait_evidence names its kind of wait: the two ask the supervisor
-# for different things.
-#
-# The marker is owned entirely by this function and records the verdict together
-# with the agent incarnation it was reported for: the task's per-incarnation busy
-# gen (bin/fm-busy-lib.sh, state/<id>.busy-gen), which changes exactly when the
-# agent is replaced, so a repeat is absorbed only while BOTH still match, a read
-# that stops being gone still drops it, and no other reset site has to know this
-# file exists. The incarnation half re-arms a relaunch: a successor's own later
-# death is reported in full even when its dead display hashes identically to the
-# reported one. Only when no incarnation token is readable for the task does the
-# pane hash stand in as the discriminator - an unreadable token must never mean
-# re-report on every threshold, so that fallback keeps today's hash-keyed absorb,
-# with the residual that a record-less successor dying into a byte-identical dead
-# display stays absorbed. Under one unchanged incarnation a dead pane's static
-# display absorbs on every threshold either way.
+# Check for a gone worker before escalating a wedge. docs/architecture.md owns
+# the liveness contract shared with direct_report_gone_check.
+# This path reuses the wedge timer to bound backend reads even when the shared
+# reporter absorbs a repeat. The verdict in the wake tells the supervisor
+# whether there is still an endpoint to inspect.
 # Returns 0 when it has handled the window, 1 to escalate on the unchanged path.
 wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-hash> <task>
-  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 key marker agent_state detail reason gen id
-  key=$(window_key "$win")
-  marker="$STATE/.dead-reported-$key"
+  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state id
+  id=$(direct_report_incarnation "$task" "$hash")
   agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
   case "$agent_state" in
-    dead) detail='the endpoint is still there with no agent running in it' ;;
-    missing) detail='the recorded endpoint is gone' ;;
-    *) rm -f "$marker"; return 1 ;;
+    dead|missing) ;;
+    alive) rm -f "$STATE/.dead-reported-$(window_key "$win")"; return 1 ;;
+    *) return 1 ;;
   esac
   # Re-arm the idle timer on BOTH paths below, so the backend probe above stays on
   # its once-per-STALE_ESCALATE_SECS budget instead of running on every poll.
   date +%s > "$since_file"
-  id=$hash
-  if gen=$(fm_busy_current_gen "$STATE" "$task"); then
-    id=$gen
-  fi
-  if [ "$(cat "$marker" 2>/dev/null || true)" = "$agent_state $id" ]; then
-    triage_log "absorbed $label (agent $agent_state, already reported once, idle ${age}s): $win"
-    return 0
-  fi
-  reason="stale: $win (idle ${age}s, agent $agent_state - $detail, so this is not a wedge; reported once and not re-escalated while it stays that way - reconcile this record, and check for unlanded work before any cleanup)"
+  dead_endpoint_report "$win" "$agent_state" "idle ${age}s" "$id" "$label (idle ${age}s)"
+}
+
+# The report-once half of wedge_dead_record, shared with the direct-report
+# liveness probe. Both routes use the same marker and reason shape, and each
+# passes an incarnation key from direct_report_incarnation.
+# <agent-state> must already be the recovery-grade `dead` or `missing`.
+# A shell's later disappearance is part of the same episode.
+# Returns 0 when it absorbs a repeat (the first wake exits instead).
+dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> [direct-task]
+  local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=${6-} key marker detail reason rc=0
+  key=$(window_key "$win")
+  marker="$STATE/.dead-reported-$key"
+  case "$agent_state" in
+    dead) detail='the endpoint is still there with no agent running in it' ;;
+    *) detail='the recorded endpoint is gone' ;;
+  esac
+  case "$(cat "$marker" 2>/dev/null || true)" in
+    "dead $id"|"missing $id")
+      triage_log "absorbed $label (agent $agent_state, already reported once): $win"
+      return 0
+      ;;
+  esac
+  reason="stale: $win ($seen, agent $agent_state - $detail, so this is not a wedge; reported once and not re-escalated while it stays that way - reconcile this record, and check for unlanded work before any cleanup)"
   # Append before the marker, for the reason stale_wait_record gives: a marker
   # written ahead of a failed append outlives it, and the next sighting would then
   # absorb the retry - the one way this bound could swallow the report outright
   # rather than deliver it once.
-  fm_wake_append stale "$win" "$reason" || exit 1
+  if [ -n "$task" ]; then
+    fm_wake_append_guarded direct_report_current stale "$win" "$reason" "$win" "$task" "$id" || rc=$?
+    [ "$rc" -ne 3 ] || return 1
+    [ "$rc" -eq 0 ] || exit 1
+  else
+    fm_wake_append stale "$win" "$reason" || exit 1
+  fi
   printf '%s %s' "$agent_state" "$id" > "$marker"
   clear_write_tracking "$key"
   wake "$reason"
@@ -2216,6 +2211,78 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
       exit 1
     fi
   fi
+}
+
+
+# See docs/architecture.md for the direct liveness contract. The launch and
+# control locks protect an endpoint that temporarily holds a bare shell.
+# A declared pause can explain a static display after the agent has exited.
+direct_report_exempt() {  # <window> <task>
+  local win=$1 task=$2 meta lock pid gen
+  [ -n "$task" ] || return 0
+  meta="$STATE/$task.meta"
+  [ -f "$meta" ] || return 0
+  [ "$(window_kind "$win")" != secondmate ] || return 0
+  for lock in "$STATE/.spawn-$task.lock" "$STATE/.control-$task.lock"; do
+    [ -e "$lock" ] || [ -L "$lock" ] || continue
+    pid=$(cat "$lock/pid" 2>/dev/null || true)
+    if fm_lock_holder_alive "$lock" "$pid" || fm_lock_mid_acquire_is_fresh "$lock" "$pid"; then
+      return 0
+    fi
+  done
+  if [ -f "$STATE/$task.control-exit" ]; then
+    gen=$(fm_meta_get "$meta" spawn_gen)
+    [ "$(fm_meta_get "$STATE/$task.control-exit" spawn_gen)" != "$gen" ] || return 0
+  fi
+  [ -f "$STATE/$task.review-park" ] && [ "$(fm_meta_get "$STATE/$task.review-park" pending)" != 1 ]
+}
+
+# New task records name their launch. Older records keep the busy generation
+# when available and the caller's existing fallback otherwise.
+direct_report_incarnation() {  # <task> [fallback]
+  local task=$1 fallback=${2-} gen
+  gen=$(fm_meta_get "$STATE/$task.meta" spawn_gen)
+  if [ -z "$gen" ]; then
+    gen=$(fm_busy_current_gen "$STATE" "$task") || gen=$fallback
+  fi
+  [ -n "$gen" ] || gen="meta@$(stat_mtime "$STATE/$task.meta")"
+  printf '%s' "$gen"
+}
+
+# Recheck the record after waiting on the queue lock to publish a direct report.
+direct_report_current() {  # <window> <task> <incarnation>
+  ! direct_report_exempt "$1" "$2" && [ "$(direct_report_incarnation "$2")" = "$3" ]
+}
+
+direct_report_agent_state() {  # <backend> <window>
+  if [ "$1" = herdr ]; then
+    fm_backend_source herdr && fm_backend_herdr_watch_agent_state "$2"
+  else
+    fm_backend_agent_state "$1" "$2"
+  fi
+}
+
+# Returns 0 when it handled the window (reported, or absorbed a repeat), 1 to
+# leave it to the unchanged scan.
+# A recent marker with the same observation throttles the probe for a minute.
+# Exempt windows are not marked, so the probe runs once the exemption lapses.
+direct_report_gone_check() {  # <window> <task> <how-seen> <probe-marker> <observation>
+  local win=$1 task=$2 seen=$3 probed=$4 observation=$5 inc token backend agent_state
+  direct_report_exempt "$win" "$task" && return 1
+  inc=$(direct_report_incarnation "$task")
+  token="$inc $observation"
+  if [ "$(cat "$probed" 2>/dev/null || true)" = "$token" ] \
+    && [ "$(age_of "$probed")" -lt 60 ]; then
+    return 1
+  fi
+  printf '%s' "$token" > "$probed"
+  backend=$(window_backend "$win")
+  watcher_waited direct_report_agent_state "$backend" "$win" || return 1
+  agent_state=$WATCHER_CAPTURE
+  case "$agent_state" in
+    dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" ;;
+    *) return 1 ;;
+  esac
 }
 
 # Repeat-poll wedge-timer bookkeeping for an already-classified stale hash
@@ -4961,7 +5028,23 @@ EOF
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
       continue
     fi
-    watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || continue
+    capture_backend=$(window_backend "$w")
+    capture_target=$w
+    if [ -n "$task" ] && [ "$kind" != secondmate ]; then
+      case "$capture_backend:$w" in
+        tmux:?*:*) capture_target="=${w#=}" ;;
+      esac
+    fi
+    if ! watcher_capture "$capture_backend" "$capture_target" 40 "$(window_label "$w")"; then
+      # An unreadable pane used to drop the window from the scan entirely, so a
+      # vanished endpoint never woke anyone (direct_report_gone_check). Probed
+      # at most once a minute: the window stays unreadable on every poll.
+      if [ "$kind" != secondmate ]; then
+        direct_report_gone_check "$w" "$task" "its pane could not be read" \
+          "$STATE/.gone-probed-$key" capture-failed || true
+      fi
+      continue
+    fi
     tail40=$WATCHER_CAPTURE
     # The matcher is already defined in this shell. It reads the capture this
     # poll already takes, and a miss drops a name the away daemon saved.
@@ -4981,6 +5064,21 @@ EOF
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
     if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
+    if [ "$kind" != secondmate ]; then
+      # A busy verdict on an unchanged display may be a record nothing will ever
+      # settle over a dead agent, and a declared `paused:` wait parks an unchanged
+      # display on the long recheck cadence; either may hide a gone agent, so
+      # probe again even when the display stays unchanged.
+      if [ "$h" = "$prev" ]; then
+        if [ "$busy_now" -eq 0 ]; then
+          direct_report_gone_check "$w" "$task" "its pane reads busy but has not changed since the last poll" \
+            "$STATE/.gone-probed-$key" "$h" || true
+        elif status_is_paused "$last"; then
+          direct_report_gone_check "$w" "$task" "its pane has not changed since the last poll under a declared wait" \
+            "$STATE/.gone-probed-$key" "$h" || true
+        fi
+      fi
+    fi
     if [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"

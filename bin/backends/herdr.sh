@@ -2592,6 +2592,22 @@ fm_backend_herdr_agent_state() {  # <target>
   esac
 }
 
+fm_backend_herdr_watch_agent_state() {  # <target>
+  local target=$1 socket marker='' verdict
+  fm_backend_herdr_parse_target "$target" || { printf 'unreadable'; return 0; }
+  socket=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" status --json 2>/dev/null \
+    | jq -r '.server.socket // empty' 2>/dev/null)
+  if [ -n "$socket" ]; then
+    marker="$(dirname "$socket")/$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
+    [ ! -e "$marker" ] || { printf 'unreadable'; return 0; }
+  fi
+  verdict=$(fm_backend_herdr_agent_state "$target")
+  if [ -n "$marker" ] && [ -e "$marker" ]; then
+    verdict=unreadable
+  fi
+  printf '%s' "$verdict"
+}
+
 # fm_backend_herdr_endpoint_absence_recheck: re-read <target> with its own
 # session's server running, and print the resulting fm_backend_agent_state
 # verdict. For a recovery that is about to RE-CREATE an endpoint, this is the

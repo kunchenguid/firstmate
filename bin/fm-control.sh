@@ -42,6 +42,8 @@
 #              every uncommitted change. Interrupts first when the task reads
 #              busy, then submits the harness's exit command. Postcondition:
 #              the backend's recovery-grade classifier reports the agent gone.
+#              See record_control_exit for the deliberate-stop marker used by
+#              the watcher's direct liveness check.
 #              Already-stopped is success (idempotent). An endpoint that reads
 #              `missing` (or, on Rex, `unreadable`, which is how a stopped Rex
 #              server reads without starting it) is put through the control
@@ -797,6 +799,20 @@ retire_busy_incarnation() {
   fi
 }
 
+# record_control_exit: publish the stopped launch's spawn_gen for the direct
+# liveness check (bin/fm-watch.sh direct_report_exempt). Only the explicit
+# exit verb writes the marker. bin/fm-teardown.sh removes it.
+record_control_exit() {
+  local tmp
+  tmp=$(mktemp "$STATE/.$ID.control-exit.XXXXXX") || return 0
+  if printf 'spawn_gen=%s\n' "$(fm_meta_get "$META" spawn_gen)" > "$tmp" \
+    && mv -f "$tmp" "$STATE/$ID.control-exit"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  echo "warning: could not record that $ID was stopped on purpose; the watcher may report its endpoint once" >&2
+}
+
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
@@ -1413,6 +1429,7 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit)
+    record_control_exit
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"
     ;;
   relaunch)
