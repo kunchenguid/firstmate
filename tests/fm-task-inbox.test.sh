@@ -703,7 +703,7 @@ test_ring_uses_recorded_harness_without_native_identity() {
         fm_task_inbox_ring zellij sess:pane_7 "$1" fm-t1
       ' "$ROOT" "$rec"
   }
-  for harness in '' unknown pi pi-signed polytoken; do
+  for harness in '' unknown env pi pi-signed polytoken; do
     if [ -n "$harness" ]; then
       printf 'harness=%s\nbackend=zellij\nwindow=sess:pane_7\n' "$harness" > "$state/t1.meta"
     fi
@@ -718,7 +718,7 @@ test_ring_uses_recorded_harness_without_native_identity() {
       || fail "${harness:-missing} harness should submit the full doorbell once without retrying on the draft"
     [ "$(cat "$composer")" = "$draft" ] || fail "the read-back glyph draft was changed"
   done
-  pass "inbox: recorded separated and unknown harnesses require a full doorbell before either Enter"
+  pass "inbox: recorded separated and unrecognized harnesses require a full doorbell before either Enter"
 }
 
 test_composer_proof_checks_doorbell_and_closing_rule() {

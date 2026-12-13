@@ -500,9 +500,9 @@ fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label] [
     ''|unknown|probe-absent) identity=$harness ;;
   esac
   case "$identity" in
-    ''|unknown|probe-absent|pi|pi-signed|polytoken) return 1 ;;
+    claude|codex|cursor) return 0 ;;
+    *) return 1 ;;
   esac
-  return 0
 }
 
 fm_task_inbox_is_fire_and_forget() {  # <record-path>
