@@ -481,6 +481,19 @@ make_tooling_bin() {
   done
 }
 
+assert_real_jj_bookmark() {
+  local brief=$1 expected=$2 dir=$3 jj command actual
+  jj=$(command -v jj) || { echo 'skip: jj not found for bookmark regression'; return; }
+  # shellcheck disable=SC2016 # The backticks delimit the rendered shell command.
+  command=$(sed -n 's/.*`\(jj bookmark create [^`]*\)`.*/\1/p' "$brief")
+  [ -n "$command" ] || fail 'brief omitted bookmark command'
+  mkdir -p "$(dirname "$dir")"
+  "$jj" git init "$dir" >/dev/null 2>&1 || fail 'jj fixture initialization failed'
+  (cd "$dir" && "$jj" new >/dev/null 2>&1 && bash -c "$command" >/dev/null 2>&1) || fail 'generated bookmark command failed'
+  actual=$(cd "$dir" && "$jj" bookmark list -T 'name.substr(0) ++ "\n"')
+  [ "$actual" = "$expected" ] || fail "brief created wrong bookmark: $actual"
+}
+
 test_jj_token_selects_jj_branch_step() {
   local home data brief toolbin prefix out
   home="$TMP_ROOT/jj-token-home"
@@ -504,6 +517,7 @@ EOF
   # shellcheck disable=SC2016 # Match the literal shell quoting in the generated command.
   assert_grep 'jj bookmark create \"topic/\$HOTFIX-brief-jj-a9\"' "$brief" \
     "jj-token brief did not quote the explicitly selected bookmark name"
+  assert_real_jj_bookmark "$brief" "${prefix}brief-jj-a9" "$home/custom-jj-repo"
   assert_no_grep 'git checkout -b' "$brief" \
     "jj-token project brief still scaffolds the git branch step"
   assert_grep 'Delivery contract: mode=local-only' "$brief" \
@@ -539,6 +553,7 @@ EOF
     "FM_DATA_OVERRIDE relocated registry token was ignored"
   assert_grep '1. Create your branch. This repo is jj-managed' "$brief" \
     "jj bookmark step did not preserve the status-first opening"
+  assert_real_jj_bookmark "$brief" 'fm/brief-jj-c9' "$home/default-jj-repo"
   pass "fm-brief.sh: jj registry token selects the jj branch step through FM_DATA_OVERRIDE"
 }
 

@@ -2044,6 +2044,71 @@ EOF
   pass "fm-project-mode: --branch-prefix resolves order-independently and defaults to the legacy fm/ prefix"
 }
 
+test_promoted_jj_bookmarks_and_tool_checks() {
+  local jj rec home proj fakebin id prefix instructions command actual out status toolbin tool
+  jj=$(command -v jj || true)
+  # shellcheck disable=SC2016 # The dollar sign is part of the bookmark name.
+  for prefix in 'fm/' 'topic/$HOTFIX-'; do
+    rec=$(make_home "jj-${#prefix}" '- proj [local-only] jj - fixture')
+    IFS='|' read -r home proj fakebin <<EOF
+$rec
+EOF
+    id=promote-jj-a1
+    write_brief "$home" "$id"
+    printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=%s\n' "$id" "$proj" > "$home/state/$id.meta"
+    toolbin="$home/tools"
+    mkdir -p "$toolbin"
+    for tool in env sh bash awk cat mkdir dirname basename pwd sed grep tail tr git uname rm mv date sleep ps mktemp rmdir ln readlink perl head; do
+      ln -s "$(command -v "$tool")" "$toolbin/$tool"
+    done
+    out=$(FM_HOME="$home" PATH="$toolbin" "$PROMOTE" "$id" --mode local-only --yolo off --branch-prefix "$prefix" 2>&1); status=$?
+    [ "$status" -ne 0 ] || fail 'jj promotion without jj tools should refuse'
+    assert_contains "$out" 'jj/jjhouse is not on PATH' 'missing jj refusal'
+    assert_grep 'kind=scout' "$home/state/$id.meta" 'missing tools changed scout metadata'
+    if [ -n "$jj" ]; then
+      ln -s "$jj" "$toolbin/jj"
+    else
+      printf '#!/bin/sh\nexit 0\n' > "$toolbin/jj"
+      chmod +x "$toolbin/jj"
+    fi
+    out=$(FM_HOME="$home" PATH="$toolbin" "$PROMOTE" "$id" --mode local-only --yolo off --branch-prefix "$prefix" 2>&1); status=$?
+    [ "$status" -ne 0 ] || fail 'jj promotion without jjhouse should refuse'
+    assert_contains "$out" 'jj/jjhouse is not on PATH' 'missing jjhouse refusal'
+    printf '#!/bin/sh\nexit 0\n' > "$toolbin/jjhouse"
+    chmod +x "$toolbin/jjhouse"
+    out=$(FM_HOME="$home" PATH="$toolbin:$PATH" "$PROMOTE" "$id" --mode local-only --yolo off --branch-prefix "$prefix" 2>&1); status=$?
+    expect_code 0 "$status" "jj promotion should succeed: $out"
+    instructions="$home/data/$id/ship-instructions.md"
+    assert_grep 'command -v jj && command -v jjhouse' "$instructions" 'worker tool check missing'
+    assert_grep 'jj tooling missing in worker environment' "$instructions" 'worker refusal missing'
+    assert_no_grep 'git checkout -b' "$instructions" 'jj promotion used Git branch command'
+    # shellcheck disable=SC2016 # The backticks delimit the rendered shell command.
+    command=$(sed -n 's/.*`\(jj bookmark create [^`]*\)`.*/\1/p' "$instructions")
+    [ -n "$command" ] || fail 'promotion omitted bookmark command'
+    if [ -n "$jj" ]; then
+      "$jj" git init "$home/jj-repo" >/dev/null 2>&1 || fail 'jj fixture initialization failed'
+      (cd "$home/jj-repo" && "$jj" new >/dev/null 2>&1 && PATH="$toolbin:$PATH" bash -c "$command" >/dev/null 2>&1) || fail 'generated promotion bookmark command failed'
+      actual=$(cd "$home/jj-repo" && "$jj" bookmark list -T 'name.substr(0) ++ "\n"')
+      [ "$actual" = "$prefix$id" ] || fail "promotion created wrong bookmark: $actual"
+    else
+      echo 'skip: jj not found for real bookmark regression'
+    fi
+  done
+  rec=$(make_home jj-git '- proj [local-only] - fixture')
+  IFS='|' read -r home proj fakebin <<EOF
+$rec
+EOF
+  id=promote-git-a1
+  write_brief "$home" "$id"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=%s\n' "$id" "$proj" > "$home/state/$id.meta"
+  out=$(FM_HOME="$home" "$PROMOTE" "$id" --mode local-only --yolo off 2>&1); status=$?
+  expect_code 0 "$status" "Git promotion should succeed: $out"
+  assert_grep 'git checkout -b fm/promote-git-a1 --' "$home/data/$id/ship-instructions.md" 'Git branch step changed'
+  assert_no_grep 'jj bookmark create' "$home/data/$id/ship-instructions.md" 'Git project received jj step'
+  pass 'fm-promote: jj opt-in creates exact bookmarks and refuses missing tools; Git is unchanged'
+}
+
+test_promoted_jj_bookmarks_and_tool_checks
 test_ship_spawn_requires_a_valid_delivery_contract
 test_scout_and_secondmate_refuse_delivery_flags
 test_spawn_refuses_a_brief_mode_mismatch

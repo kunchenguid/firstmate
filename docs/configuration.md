@@ -2902,9 +2902,9 @@ It uses the same live secondmate discovery and propagation helper as bootstrap; 
 
 Append the standalone `jj` token immediately after a project's mode bracket to opt that project into jj-managed worktrees, for example `[no-mistakes] jj`.
 The token is orthogonal to the delivery mode and does not belong in the project description or in a legacy registry row.
-`bin/fm-project-mode.sh --jj-managed <name>` reads the opt-in, while `bin/fm-brief.sh` owns the branch-step rendering.
-Scaffolding refuses a jj-managed project unless both `jj` and `jjhouse` are available on the host.
-The generated worker brief requires both commands in the worker environment before it creates the bookmark with `jj bookmark create` using the resolved ship-branch name.
+`bin/fm-project-mode.sh --jj-managed <name>` reads the opt-in for fresh ship briefs and scout promotion.
+Both paths refuse a jj-managed project unless `jj` and `jjhouse` are available on the host.
+Their worker instructions require both commands in the worker environment before creating the bookmark with `jj bookmark create` using the resolved ship-branch name.
 There is no raw-Git fallback for a jj-managed project, because the opt-in's purpose is to preserve the project's version-control policy.
 
 ## Forge selection (data/projects.md forge= token)

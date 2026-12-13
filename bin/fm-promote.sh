@@ -25,9 +25,9 @@
 # --branch-prefix are written into the meta alongside the kind= flip. Firstmate resolves all three at promotion time, having just
 # read the scout's report (AGENTS.md section 7); data/projects.md holds the
 # captain's standing posture as context, and this script never looks that posture
-# up. The registry IS read for one thing only: the project's forge binding, which
-# is a project fact rather than a per-task decision, so promotion takes it from
-# there instead of asking firstmate to remember it.
+# up. Promotion reads the project's forge and PR-text bindings and jj opt-in
+# from the registry rather than treating those project facts as per-task decisions.
+# The jj opt-in requires jj and jjhouse on both host and worker.
 # no-mistakes-prod-only is a registry policy rather than a task mode and is refused.
 # A scout spawned on a named base records base_branch= in its meta; promotion
 # keeps that base as the ship's starting point and landing target (the pull
@@ -39,9 +39,8 @@
 # branch instead, so commits origin has never received cannot ride along in
 # what it publishes.
 # There is no --forge flag here: the binding comes from the registry, and for a
-# task record naming no project it is none. bin/fm-brief.sh takes --forge instead
-# because that script has no registry access at all, and bin/fm-spawn.sh checks
-# its value against the registry; bin/fm-project-mode.sh's header owns the
+# task record naming no project it is none. bin/fm-brief.sh takes --forge instead,
+# and bin/fm-spawn.sh checks its value against the registry; bin/fm-project-mode.sh's header owns the
 # binding and bin/fm-dod-lib.sh owns what it changes for the worker, including
 # the refusal of a forge on local-only. A forge=external project is refused
 # outright, because its push guard is installed only by a ship spawn.
@@ -241,6 +240,7 @@ grep -qx 'kind=scout' "$META" || { echo "error: task $ID is not a scout task (ki
 # captain's project binding, so promotion takes it from the registry rather than
 # from a flag firstmate must remember.
 PROMOTE_PROJECT=$(sed -n 's/^project=//p' "$META" | head -n 1)
+PROMOTE_JJ_MANAGED=no
 if [ -n "$PROMOTE_PROJECT" ]; then
   PROMOTE_PROJECT_NAME=$(basename "$PROMOTE_PROJECT")
   if ! PROMOTE_STANDING_FORGE=$("$FM_ROOT/bin/fm-project-mode.sh" --forge "$PROMOTE_PROJECT_NAME"); then
@@ -254,6 +254,11 @@ if [ -n "$PROMOTE_PROJECT" ]; then
     exit 1
   fi
   [ "$MODE" != no-mistakes ] || PR_TEXT=${PROMOTE_STANDING_PR:-auto}
+  PROMOTE_JJ_MANAGED=$(FM_DATA_OVERRIDE="$DATA" "$FM_ROOT/bin/fm-project-mode.sh" --jj-managed "$PROMOTE_PROJECT_NAME") || exit 1
+  if [ "$PROMOTE_JJ_MANAGED" = yes ] && { ! command -v jj >/dev/null 2>&1 || ! command -v jjhouse >/dev/null 2>&1; }; then
+    echo "error: $PROMOTE_PROJECT_NAME is registered jj-managed in data/projects.md but jj/jjhouse is not on PATH; a jj-managed project forbids raw git writes, so there is no branch step this host can run - provision jjhouse here or remove the jj token, then promote again" >&2
+    exit 1
+  fi
 fi
 BASE_BRANCH=$(sed -n 's/^base_branch=//p' "$META" | head -n 1)
 fm_base_branch_valid "$BASE_BRANCH" "$MODE" "$FORGE" "fm-promote.sh $ID" || exit 1
@@ -330,11 +335,17 @@ PROMOTION_ASK_USER_BLOCK=
 if [ "$MODE" = no-mistakes ]; then
   PROMOTION_ASK_USER_BLOCK=$(fm_ask_user_escalation_block "$DATA" "$ID")
 fi
+if [ "$PROMOTE_JJ_MANAGED" = yes ]; then
+  printf -v JJ_BOOKMARK_Q '%q' "\"${BRANCH//\"/\\\"}\""
+  PROMOTE_BRANCH_STEP="This repo is jj-managed (its AGENTS.md forbids raw git write commands): run \`command -v jj && command -v jjhouse\` in your environment; if either is missing, append \`blocked [at=<epoch>]: jj tooling missing in worker environment\` to the status file and stop; if both are present, run \`jj bookmark create $JJ_BOOKMARK_Q\`."
+else
+  PROMOTE_BRANCH_STEP="\`git checkout -b $BRANCH_Q --\`."
+fi
 IFS= read -r -d '' PROMOTION_SHIP_SPEC <<EOF || true
 If these promotion steps were already completed before a relaunch, preserve the existing \`$BRANCH_Q\` branch and continue from its current state; do not repeat them destructively.
 1. **Verify isolation before anything else.** Run \`pwd -P\` and \`git rev-parse --show-toplevel\`; both must resolve to the disposable task worktree you were launched in, such as a treehouse pool path or an Orca-managed worktree, not the primary checkout firstmate operates from. If either does not resolve to the worktree you were launched in, stop and escalate to firstmate.
 2. Inventory this worktree's scratch state with \`git status\` and \`git log\` before changing anything.
-3. Return to a clean $PROMOTE_BASE_WORDS, then create your branch: \`git checkout -b $BRANCH_Q --\`.
+3. Return to a clean $PROMOTE_BASE_WORDS, then create your branch: $PROMOTE_BRANCH_STEP
 4. Carry over only the intended fix changes. Leave scratch commits, debug edits, and experiment files behind.
 5. If you reproduced a bug, turn that reproduction into a regression test.
 6. Treat the scout-time Firstmate spec and any unmarked legacy \`# Task\` text as investigation context, not captain intent or current ship-time instructions.
