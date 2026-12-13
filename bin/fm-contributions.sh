@@ -675,7 +675,6 @@ terminal_hold_event() { # task canonical-url
   jq -e --arg url "$url" '.records[] | select(.url == $url and .kind == "pr"
     and .error == null and .retired == null and (.observation.state | IN("merged","closed")))' \
     "$DATA/$task/contributions.json" > "$TMP/terminal.json" || return 0
-  jq -r '"\(.url)\t\(.observation.state)"' "$TMP/terminal.json" >> "$TMP/fresh-prs.tsv"
   if [ -f "$policy" ]; then
     # The watcher discards a check's stderr, so the cause rides the poll line.
     if err=$("$SCRIPT_DIR/fm-captain-hold.sh" settle-pr "$task" "$url" 2>&1 >/dev/null); then
@@ -703,7 +702,7 @@ terminal_hold_event() { # task canonical-url
 # The parent folds a mate's channel as one log, so a merge seen here is the only
 # durable event that can retire a decision the mate relayed about that PR.
 close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
-  local rows=$1 channel key url state line word found resolve held stop=$((SECONDS + 5))
+  local rows=$1 channel key url state line word found other resolve held stop=$((SECONDS + 5))
   local -a words
   local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE
   [ -s "$rows" ] || return 0
@@ -737,13 +736,16 @@ close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
     [ "$SECONDS" -lt "$stop" ] || break
     _fm_decision_fold_action "$line" "$resolve" "$held" secondmate
     [ "$_FM_FOLD_ACTION:$_FM_FOLD_KEY" = "open:$key" ] || continue
-    found=0
+    found=0 other=0
     read -r -a words <<< "$_FM_FOLD_NOTE" || true
     for word in ${words[@]+"${words[@]}"}; do
       word=${word#[(<]}; word=${word%[.,;:)>]}
-      [ "$word" != "$url" ] || { found=1; break; }
+      case "$word" in
+        "$url") found=1 ;;
+        *://*) other=1 ;;
+      esac
     done
-    [ "$found" -eq 1 ] || continue
+    [ "$found" -eq 1 ] && [ "$other" -eq 0 ] || continue
     [ "$state" = merged ] || state='closed without merging'
     fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
       || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
@@ -882,8 +884,6 @@ poll() {
   done < "$TMP/known.tsv"
   mv "$TMP/live.tsv" "$TMP/known.tsv"
   close_parent_pr_keys "$TMP/terminal-prs.tsv"
-  # Only URLs this poll observes terminal are left for the scan after the budget.
-  : > "$TMP/fresh-prs.tsv"
   DEADLINE=$(( $(date +%s) + BUDGET ))
   OBSERVATION_RESERVE=$((BUDGET < 15 ? BUDGET : 15))
   while IFS=$'\t' read -r -a row; do
@@ -985,7 +985,6 @@ poll() {
       terminal_hold_event "$task" "$url"
     done
   done < "$TMP/known.tsv"
-  close_parent_pr_keys "$TMP/fresh-prs.tsv"
 }
 
 arm() {

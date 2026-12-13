@@ -2636,6 +2636,7 @@ needs-decision [key=moved]: PR https://github.com/o/r/pull/8 is ready to merge
 needs-decision [key=moved]: PR https://github.com/o/r/pull/9 replaces it and is ready to merge
 needs-decision [key=answered]: PR https://github.com/o/r/pull/8 is ready to merge
 resolved [key=answered]: merge it
+needs-decision [key=both]: PR https://github.com/o/r/pull/9 replaces https://github.com/o/r/pull/8, ready to merge
 EOF
     cp "$channel" "$home/channel-before"
     if [ "$mode" = off ]; then printf 'merged\n'; else touch "$home/config/hold-pr-settle"; printf '%s\n' "$mode"; fi > "$home/forge/state"
@@ -2645,7 +2646,9 @@ EOF
       cmp -s "$home/channel-before" "$channel" || fail "the disabled switch changed the parent channel: $(cat "$channel")"
       continue
     fi
-    [ "$(parent_open_keys "$parent")" = moved,other,pr80-ready ] \
+    cmp -s "$home/channel-before" "$channel" || fail "the first $mode poll closed a key before the next poll saved the PR"
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail "second poll failed ($mode)"
+    [ "$(parent_open_keys "$parent")" = both,moved,other,pr80-ready ] \
       || fail "a $mode PR left the wrong parent keys open: $(parent_open_keys "$parent")"
     [ "$(grep -c '^resolved' "$channel")" -eq 2 ] || fail "a $mode PR wrote other than one close: $(cat "$channel")"
     if [ "$mode" = merged ]; then want='PR https://github.com/o/r/pull/8 merged'; else want='PR https://github.com/o/r/pull/8 closed without merging'; fi
@@ -2656,7 +2659,7 @@ EOF
     cmp -s "$home/channel-closed" "$channel" || fail "a repeat $mode poll closed the key again"
     printf 'blocked [key=late]: PR https://github.com/o/r/pull/8. needs a rebase\n' >> "$channel"
     with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail "late-key poll failed ($mode)"
-    [ "$(parent_open_keys "$parent")" = moved,other,pr80-ready ] \
+    [ "$(parent_open_keys "$parent")" = both,moved,other,pr80-ready ] \
       || fail "a key opened after the $mode PR settled stayed open: $(parent_open_keys "$parent")"
   done
   pass "a merged or closed PR closes only the mate's open parent keys that name it, and only with the switch on"
