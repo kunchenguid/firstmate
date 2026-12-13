@@ -115,7 +115,12 @@
 # nothing, and a policy that could not be applied prints one diagnostic line.
 # Unmerged closure of a PR owned by a task that is still an open captain hold
 # becomes one durable `closed` pending event per owner, acknowledged like a review.
-# With the flag absent, neither settlement nor this extra notification runs.
+# In a secondmate home, the flag also closes each open keyed needs-decision or
+# blocked line on the parent channel whose latest note names, as one exact
+# word, the URL of an error-free merged or closed PR this home owns. Poll
+# appends `resolved [key=<key>]: PR <url> merged` (or `closed without merging`)
+# once, and prints nothing unless the append fails.
+# With the flag absent, neither settlement nor these extra writes run.
 #
 # An eligible owner's error-free merged or closed observation makes a supported
 # URL final. Final observations stay fresh. Before the forge budget starts, poll
@@ -220,6 +225,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-path-lib.sh
 . "$SCRIPT_DIR/fm-path-lib.sh"
+# shellcheck source=bin/fm-parent-channel-lib.sh
+. "$SCRIPT_DIR/fm-parent-channel-lib.sh"
 
 fail() { printf 'fm-contributions: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0"; }
@@ -668,6 +675,7 @@ terminal_hold_event() { # task canonical-url
   jq -e --arg url "$url" '.records[] | select(.url == $url and .kind == "pr"
     and .error == null and .retired == null and (.observation.state | IN("merged","closed")))' \
     "$DATA/$task/contributions.json" > "$TMP/terminal.json" || return 0
+  jq -r '"\(.url)\t\(.observation.state)"' "$TMP/terminal.json" >> "$TMP/fresh-prs.tsv"
   if [ -f "$policy" ]; then
     # The watcher discards a check's stderr, so the cause rides the poll line.
     if err=$("$SCRIPT_DIR/fm-captain-hold.sh" settle-pr "$task" "$url" 2>&1 >/dev/null); then
@@ -690,6 +698,56 @@ terminal_hold_event() { # task canonical-url
   "$SCRIPT_DIR/fm-captain-hold.sh" open "$task" 2>/dev/null || return 0
   write_record "$task" "$TMP/terminal-event.json"
   publish_pending "$task" "$url" "$TMP/terminal-event.json"
+}
+
+# The parent folds a mate's channel as one log, so a merge seen here is the only
+# durable event that can retire a decision the mate relayed about that PR.
+close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
+  local rows=$1 channel key url state line word found resolve held stop=$((SECONDS + 5))
+  local -a words
+  local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE
+  [ -s "$rows" ] || return 0
+  channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || return 0
+  [ -f "$channel" ] && [ ! -L "$channel" ] || return 0
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
+  # A bash fold of a long channel outgrows the watcher's check bound, so awk only
+  # picks each key's latest keyed line that is open and names a terminal URL as a
+  # word; the shared fold below still decides every line that could be closed.
+  awk -v resolve="$resolve" -v held="$held" '
+    FNR == NR { state[$1] = $2; next }
+    $1 != "needs-decision" && $1 != "blocked" && $1 != resolve && $1 != held { next }
+    match($0, /^[^ ]+ \[key=[^]]+\]/) {
+      key = substr($0, RSTART, RLENGTH); sub(/^[^ ]+ \[key=/, "", key); sub(/\]$/, "", key)
+      last[key] = $0; open[key] = ($1 == "needs-decision" || $1 == "blocked")
+    }
+    END {
+      for (key in last) {
+        if (!open[key]) continue
+        n = split(last[key], words, /[ \t]+/)
+        for (i = 1; i <= n; i++) {
+          word = words[i]; sub(/^[(<]/, "", word); sub(/[.,;:)>]$/, "", word)
+          if (word in state) { print key "\t" word "\t" state[word] "\t" last[key]; break }
+        }
+      }
+    }' "$rows" "$channel" | sort > "$TMP/terminal-keys"
+  while IFS=$'\t' read -r key url state line; do
+    # The first poll after enabling may owe many closures; later polls finish them
+    # so this check stays inside the watcher's bound.
+    [ "$SECONDS" -lt "$stop" ] || break
+    _fm_decision_fold_action "$line" "$resolve" "$held" secondmate
+    [ "$_FM_FOLD_ACTION:$_FM_FOLD_KEY" = "open:$key" ] || continue
+    found=0
+    read -r -a words <<< "$_FM_FOLD_NOTE" || true
+    for word in ${words[@]+"${words[@]}"}; do
+      word=${word#[(<]}; word=${word%[.,;:)>]}
+      [ "$word" != "$url" ] || { found=1; break; }
+    done
+    [ "$found" -eq 1 ] || continue
+    [ "$state" = merged ] || state='closed without merging'
+    fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
+      || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
+  done < "$TMP/terminal-keys"
 }
 
 settle_final() { # canonical-url eligible-task...
@@ -789,6 +847,12 @@ poll() {
     | [(if all($final[]; .) then "settled" elif any($final[]; . != null) then "final" else "live" end), $known.url]
       + $known.tasks | @tsv' > "$TMP/known.tsv"
   : > "$TMP/live.tsv"
+  : > "$TMP/terminal-prs.tsv"
+  if [ -f "$CONFIG/hold-pr-settle" ]; then
+    jq -r '.[].records[] | select(.kind == "pr" and .error == null and .retired == null
+      and (.observation.state | IN("merged","closed"))) | "\(.url)\t\(.observation.state)"' \
+      "$TMP/saved.json" > "$TMP/terminal-prs.tsv"
+  fi
   # One pass picks the retained closures still owed to an open captain hold, so
   # a home's settled history costs no process per row.
   if [ -f "$CONFIG/hold-pr-settle" ]; then
@@ -817,6 +881,9 @@ poll() {
     esac
   done < "$TMP/known.tsv"
   mv "$TMP/live.tsv" "$TMP/known.tsv"
+  close_parent_pr_keys "$TMP/terminal-prs.tsv"
+  # Only URLs this poll observes terminal are left for the scan after the budget.
+  : > "$TMP/fresh-prs.tsv"
   DEADLINE=$(( $(date +%s) + BUDGET ))
   OBSERVATION_RESERVE=$((BUDGET < 15 ? BUDGET : 15))
   while IFS=$'\t' read -r -a row; do
@@ -918,6 +985,7 @@ poll() {
       terminal_hold_event "$task" "$url"
     done
   done < "$TMP/known.tsv"
+  close_parent_pr_keys "$TMP/fresh-prs.tsv"
 }
 
 arm() {
