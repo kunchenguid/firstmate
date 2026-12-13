@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -530,11 +530,20 @@
 #   firstmate observes a bypass approval prompt or policy refusal; no polling.
 #   T3 Code always uses full-access, so it refuses Claude `auto` and Codex
 #   `approve-for-me` or `restricted` before mutation.
-# Worker tool exclusions:
-#   docs/configuration.md "Worker tool exclusions" owns config/crew-exclude-tools
-#   and its operator contract. Resolve it with bin/fm-exclude-tools-lib.sh
-#   before provisioning; __PIEXCLUDE__ and __CLAUDEEXCLUDE__ below own the Pi and
-#   Claude launch substitutions.
+# Worker tool exclusions and lean worker tools (--opt-in-tools <list>):
+#   docs/configuration.md "Worker tool exclusions" owns config/crew-exclude-tools,
+#   and "Lean worker tools" owns config/crew-opt-in-tools and its per-task
+#   opt-in, including precedence. A ship or scout spawn passes the comma-joined
+#   entries of config/crew-opt-in-tools this task needs as --opt-in-tools; the
+#   spawn refuses an entry that file does not list or that
+#   config/crew-exclude-tools hides, records the list as opt_in_tools= in
+#   state/<id>.meta, and a relaunch reuses it (the flag is refused on
+#   --relaunch, --secondmate, and batch spawns, because it names one task's
+#   tools). Both files resolve through bin/fm-exclude-tools-lib.sh before
+#   provisioning; __PIEXCLUDE__, __CLAUDEEXCLUDE__, and __CLAUDESETTINGS__ below
+#   own the Pi and Claude launch substitutions, and the launch brief gains a
+#   short "# Worker tools" section naming the task's opted-in and unloaded lean
+#   tools whenever the lean list applies.
 # Worker account pin (config/claude-account, config/pi-account):
 #   Opt-in. docs/configuration.md's "Worker account pin" section owns unpinned
 #   account selection. A present file pins every supported launch of
@@ -580,17 +589,24 @@
 #                  supplies its own trailing space, empty never used)
 #     __CLAUDESETTINGS__ the single claude --settings value: a quoted inline
 #                  JSON object for a crewmate or scout, or a quoted path to
-#                  state/<task-id>.claude-settings.json for a secondmate
+#                  state/<task-id>.claude-settings.json for a secondmate. The
+#                  inline object carries "disableClaudeAiConnectors":true when
+#                  the launch hides the reserved claude.ai-connectors entry, and
+#                  "env":{"ENABLE_TOOL_SEARCH":"true"} whenever the lean list
+#                  applies, so both ride the launch itself rather than an
+#                  inherited environment a terminal daemon's pane would not
+#                  receive.
 #     __PIBIN__    quoted concrete Pi-family executable path resolved from PATH
 #     __PITUIMODE__ optional --tui-mode regular when that executable advertises it
 #     __PIAPPROVE__ optional --approve on a seeded Pi/pi-signed secondmate when
 #                  that executable advertises the flag (empty otherwise; session
 #                  trust for the launch cwd only, never a trust.json rewrite)
 #     __PIEXCLUDE__ optional ` --exclude-tools '<comma-joined names>'` from
-#                  config/crew-exclude-tools on Pi/pi-signed ship and scout
-#                  launches (supplies its own leading space, empty otherwise)
+#                  config/crew-exclude-tools plus the lean entries this task
+#                  did not opt in to, on Pi/pi-signed ship and scout launches
+#                  (supplies its own leading space, empty otherwise)
 #     __CLAUDEEXCLUDE__ optional `--disallowedTools '<comma-joined names>' ` from
-#                  config/crew-exclude-tools on Claude ship and scout launches
+#                  the same two lists on Claude ship and scout launches
 #                  (supplies its own trailing space, empty otherwise). Claude
 #                  Code drops a disallowed tool's schema from every request, and
 #                  a later flag always follows so the variadic option cannot
@@ -1073,6 +1089,8 @@ CLOSES_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
+OPT_IN_TOOLS=
+OPT_IN_TOOLS_SET=0
 RELAUNCH=0
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
@@ -1140,6 +1158,10 @@ for a in "$@"; do
     account)
       ACCOUNT_ARG=$a
       ACCOUNT_SET=1
+      ;;
+    opt-in-tools)
+      OPT_IN_TOOLS=$a
+      OPT_IN_TOOLS_SET=1
       ;;
     *)
       echo "error: internal parser state for --$want_value" >&2
@@ -1224,6 +1246,11 @@ for a in "$@"; do
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
     ;;
+  --opt-in-tools) want_value=opt-in-tools ;;
+  --opt-in-tools=*)
+    OPT_IN_TOOLS=${a#--opt-in-tools=}
+    OPT_IN_TOOLS_SET=1
+    ;;
   *) POS+=("$a") ;;
   esac
 done
@@ -1277,6 +1304,21 @@ fi
 }
 [ "$ACCOUNT_SET" -eq 0 ] || [ -n "$ACCOUNT_ARG" ] || {
   echo "error: --account requires a non-empty value" >&2
+  exit 1
+}
+[ "$OPT_IN_TOOLS_SET" -eq 0 ] || [ -n "$OPT_IN_TOOLS" ] || {
+  echo "error: --opt-in-tools requires a non-empty comma-separated list" >&2
+  exit 1
+}
+# The lean worker tool list covers ship and scout workers only, and an opt-in
+# names one task's tools, so a secondmate or a relaunch (which reuses the
+# recorded opt-in) refuses it rather than ignoring it.
+[ "$OPT_IN_TOOLS_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
+  echo "error: --opt-in-tools applies to ship and scout spawns; a secondmate's own agent is not covered by config/crew-opt-in-tools" >&2
+  exit 1
+}
+[ "$OPT_IN_TOOLS_SET" -eq 0 ] || [ "$RELAUNCH" -eq 0 ] || {
+  echo "error: --relaunch reuses the task's recorded opt-in tools; --opt-in-tools cannot override it" >&2
   exit 1
 }
 # A secondmate, local or remote, never launches on a declared account list, so
@@ -2252,6 +2294,10 @@ if [ "$RELAUNCH" -eq 1 ] && [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart"
   exit 1
 fi
 if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in */*) false ;; *) true ;; esac then
+  if [ "$OPT_IN_TOOLS_SET" -eq 1 ]; then
+    echo "error: --opt-in-tools names one task's extra tools, so a batch refuses it; spawn that task on its own" >&2
+    exit 1
+  fi
   if [ "$KIND" != secondmate ] && [ -z "$HARNESS_ARG" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
     echo "error: config/crew-dispatch.json is active - pass an explicit harness resolved from the dispatch rules (the consultation backstop, so the rules are never silently skipped)." >&2
     exit 1
@@ -3470,11 +3516,24 @@ if [ "$HARNESS" = hermes ]; then
   fm_hermes_gateway_check "$HERMES_PROFILE_HOME" "${HERMES_PROFILE:-${HERMES_PROFILE_HOME##*/}}" || exit 1
 fi
 
-# config/crew-exclude-tools (header above): refuse before worker provisioning
-# if this launch cannot honor the list. Secondmate agents are not covered.
+# config/crew-exclude-tools and config/crew-opt-in-tools (header above):
+# resolve before worker provisioning, refusing an invalid file, an opt-in
+# naming a tool the lean list does not hide, or a hard exclusion list this
+# launch cannot honor. A relaunch reuses the task's recorded opt-in. Secondmate
+# agents are not covered.
 EXCLUDE_TOOLS=
+HIDDEN_TOOLS=
+FM_TOOLS_CONNECTORS_OFF=0
+FM_TOOLS_LEAN=none
 if [ "$KIND" != secondmate ]; then
-  EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG") || exit 1
+  if [ "$RELAUNCH" -eq 1 ]; then
+    OPT_IN_TOOLS=$(fm_meta_get "$RELAUNCH_META" opt_in_tools)
+  elif [ "$OPT_IN_TOOLS_SET" -eq 1 ]; then
+    OPT_IN_TOOLS=$(fm_opt_in_tools_request "$CONFIG" "$OPT_IN_TOOLS") || exit 1
+  fi
+  fm_worker_tools_resolve "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$CONFIG" "$OPT_IN_TOOLS" || exit 1
+  EXCLUDE_TOOLS=$FM_TOOLS_HARD
+  HIDDEN_TOOLS=$FM_TOOLS_HIDDEN
 fi
 
 case "$HARNESS" in
@@ -3530,7 +3589,7 @@ pi | pi-signed)
   fi
   LAUNCH=${LAUNCH//__PIAPPROVE__/$PI_APPROVE}
   PI_EXCLUDE=
-  [ -z "$EXCLUDE_TOOLS" ] || PI_EXCLUDE=" --exclude-tools $(shell_quote "$EXCLUDE_TOOLS")"
+  [ -z "$HIDDEN_TOOLS" ] || PI_EXCLUDE=" --exclude-tools $(shell_quote "$HIDDEN_TOOLS")"
   LAUNCH=${LAUNCH//__PIEXCLUDE__/$PI_EXCLUDE}
   LAUNCH="FM_PI_HARNESS=$HARNESS $LAUNCH"
   ;;
@@ -4582,10 +4641,13 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   SOURCE_BRIEF=$BRIEF
   BRIEF="$DATA/$ID/launch-brief.md"
   BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
+  # The worker-tools section precedes the intent overlay, which must stay last
+  # because it claims everything from its heading to the end of the brief.
   {
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
       cat "$SOURCE_BRIEF" &&
+      fm_worker_tools_brief_section &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
       fi
@@ -7654,7 +7716,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes opt_in_tools forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7680,6 +7742,9 @@ preserve_relaunch_meta() {
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"
+  # The task's lean-tool opt-in (bin/fm-exclude-tools-lib.sh), written only when
+  # one was named, so every other task record stays byte-identical.
+  [ -z "$OPT_IN_TOOLS" ] || echo "opt_in_tools=$OPT_IN_TOOLS"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"
@@ -7895,14 +7960,21 @@ fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
-[ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
+[ -z "$HIDDEN_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$HIDDEN_TOOLS") "
 LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
 case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
   else
-    claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}'"
+    claude_lean_settings=
+    [ "$FM_TOOLS_CONNECTORS_OFF" != 1 ] || claude_lean_settings=',"disableClaudeAiConnectors":true'
+    # A lean launch keeps tool search on: under ENABLE_TOOL_SEARCH=auto,
+    # Claude Code turns it off once the hidden servers drop the deferrable
+    # schemas below its threshold, and then sends every deferrable built-in
+    # tool's schema eagerly (docs/verification/runtime-backends.md).
+    [ "$FM_TOOLS_LEAN" != applied ] || claude_lean_settings="$claude_lean_settings"',"env":{"ENABLE_TOOL_SEARCH":"true"}'
+    claude_settings="'{\"feedbackDrafts\":\"off\"${claude_lean_settings}__CLAUDEATTRIBUTION__}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
   fi
   ;;
@@ -8690,6 +8762,7 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
+[ -z "$OPT_IN_TOOLS" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT opt_in_tools=$OPT_IN_TOOLS"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
