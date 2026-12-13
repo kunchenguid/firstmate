@@ -123,7 +123,8 @@
 #   CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 on its launch command, leaving every
 #   other worker and the user's settings untouched (Code Mode turns off Claude
 #   in Chrome, Remote Control and computer use for that session). It is refused
-#   on any other harness, a raw launch, and --secondmate. A model alias (opus,
+#   on any other harness, a raw launch, backend=t3code, and a secondmate,
+#   including a secondmate --relaunch. A model alias (opus,
 #   sonnet, haiku, fable) becomes its full Code Mode model name. That alias
 #   table pins current full names and must be bumped when Claude ships new
 #   models; pass a full model name to override it. The task
@@ -2501,6 +2502,10 @@ if [ "$RELAUNCH" -eq 0 ]; then
   fi
   fm_backend_validate_spawn "$BACKEND" || exit 1
   fm_backend_source "$BACKEND" || exit 1
+  if [ "$BACKEND" = t3code ] && [ "$CODE_MODE" = 1 ]; then
+    echo "error: --code-mode needs a Firstmate-built claude launch command; backend=t3code starts the agent itself" >&2
+    exit 1
+  fi
   if [ "$KIND" = secondmate ] && ! fm_backend_capable "$BACKEND" secondmate; then
     echo "error: backend=$BACKEND does not support --secondmate spawns yet" >&2
     exit 1
@@ -2656,6 +2661,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
+  if [ "$KIND" = secondmate ] && [ "$CODE_MODE" = 1 ]; then
+    echo 'error: --code-mode is for crewmate/scout launches, never a secondmate' >&2
+    exit 1
+  fi
   # A secondmate whose endpoint is gone already has ONE owner for that
   # recovery: the session-start liveness sweep respawns it with
   # `fm-spawn.sh <id> --secondmate`, which stands its home's own workspace back
@@ -3739,7 +3748,9 @@ if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ]; then
   fi
 fi
 if [ "$CODE_MODE" -eq 1 ] && ! grep -Eq '"codeModeCaveatsAcceptedV1"[[:space:]]*:[[:space:]]*true' "${CLAUDE_CONFIG_DIR:-${HOME:-}}/.claude.json" 2>/dev/null; then
-  echo "notice: no accepted Code Mode confirmation found in ${CLAUDE_CONFIG_DIR:-${HOME:-}}/.claude.json; the worker will wait on Claude's one-time 'Yes, turn on Code Mode' question (Down, then Enter; Enter alone declines). Accept it once beforehand with: CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude" >&2
+  code_mode_accept_env=
+  [ -z "${CLAUDE_CONFIG_DIR:-}" ] || code_mode_accept_env="CLAUDE_CONFIG_DIR=$(shell_quote "$CLAUDE_CONFIG_DIR") "
+  echo "notice: no accepted Code Mode confirmation found in ${CLAUDE_CONFIG_DIR:-${HOME:-}}/.claude.json; the worker will wait on Claude's one-time 'Yes, turn on Code Mode' question (Down, then Enter; Enter alone declines). Accept it once beforehand with: ${code_mode_accept_env}CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude" >&2
 fi
 
 secondmate_registry_value() {
