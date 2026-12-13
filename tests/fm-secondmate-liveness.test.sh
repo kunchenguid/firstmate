@@ -1203,6 +1203,65 @@ test_move_refuses_before_stopping_anything() {
   pass "move: an unmovable or unavailable target, a remote mate, an unclassifiable endpoint, and a refused stop all leave the mate untouched"
 }
 
+test_move_preserves_live_mate_when_replacement_profile_is_invalid() {
+  local scenario out rc expected pin config BASE_PATH=$BASE_PATH
+  for scenario in executable model effort account cursor-catalog; do
+    move_world "move-invalid-$scenario" claude
+    config="$W_DIR/home/config"
+    case "$scenario" in
+      executable)
+        if PATH="$W_PATH:$BASE_PATH" type -P pi >/dev/null; then
+          BASE_PATH=$(fm_test_base_path_sans "$BASE_PATH" pi) || fail "could not isolate Pi from PATH"
+        fi
+        pin=pi
+        expected='pi executable not found on PATH'
+        ;;
+      model)
+        mkdir "$W_DIR/pi-account"
+        printf '%s\n' "$W_DIR/pi-account" anthropic > "$config/pi-account"
+        pin='pi-signed claude-sonnet'
+        expected='a Pi launch needs --model <provider>/<id>'
+        ;;
+      effort)
+        pin='pi-signed anthropic/claude-sonnet ultra'
+        expected='ultra effort requires pi or pi-signed with an explicit codex-native/<model> model'
+        ;;
+      account)
+        mkdir -p "$config/secondmate-accounts/sm1"
+        printf '%s\n' "$W_DIR/missing-account" anthropic > "$config/secondmate-accounts/sm1/pi-account"
+        pin='pi-signed anthropic/claude-sonnet high'
+        expected='must name a readable, searchable existing directory'
+        ;;
+      cursor-catalog)
+        cat > "$W_DIR/fakebin/cursor-agent" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --help) printf '%s\n' 'Start the Cursor Agent' ;;
+  --list-models) printf '%s\n' 'Available models' 'cursor-grok-4.5-high - Grok 4.5 High' ;;
+  *) exit 2 ;;
+esac
+SH
+        chmod +x "$W_DIR/fakebin/cursor-agent"
+        pin='cursor cursor-grok-4.5'
+        expected="Cursor model 'cursor-grok-4.5' is not available"
+        ;;
+    esac
+    printf '%s\n' "$pin" > "$config/secondmate-harness"
+    cp "$W_DIR/home/state/sm1.meta" "$W_DIR/before.meta"
+    rc=0
+    out=$(run_move sm1 --backend hc) || rc=$?
+    expect_code 1 "$rc" "a move with an invalid replacement $scenario must fail"$'\n'"$out"
+    assert_contains "$out" "$expected" "the move must report the launch refusal for $scenario"
+    [ ! -s "$W_MV/literal" ] && [ ! -e "$W_MV/keys" ] || fail "$scenario must send no lifecycle input"
+    [ "$(cat "$W_MV/command")" = claude ] || fail "$scenario must leave Claude running"
+    [ "$(cat "$W_MV/windows")" = fm-sm1 ] && [ ! -s "$W_LOG" ] || fail "$scenario must leave the terminal open"
+    cmp -s "$W_DIR/before.meta" "$W_DIR/home/state/sm1.meta" || fail "$scenario must leave the record byte-identical"
+    [ ! -e "$W_DIR/home/state/.secondmate-relaunch-sm1" ] || fail "$scenario must leave no relaunch ledger entry"
+    assert_not_contains "$(cat "$W_DIR/hc/log" 2>/dev/null || true)" $'\x1frun\x1f' "$scenario must not start a replacement"
+  done
+  pass "move: invalid replacement executable, model, effort, or account leaves the live mate untouched"
+}
+
 test_move_restores_the_previous_record_when_the_launch_fails() {
   local out rc=0 before
   move_world move-launch-fails zsh
@@ -1237,6 +1296,11 @@ test_move_leaves_a_newer_record_in_place_when_the_launch_fails() {
   done
   cat > "$fake_root/bin/fm-spawn.sh" <<SH
 #!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = --check-secondmate-launch ]; then
+    exec env -u FM_ROOT_OVERRIDE '$ROOT/bin/fm-spawn.sh' "\$@"
+  fi
+done
 rc=0
 env -u FM_ROOT_OVERRIDE '$ROOT/bin/fm-spawn.sh' "\$@" || rc=\$?
 printf 'window=fm-sm1-newer\nkind=secondmate\nbackend=tmux\nhome=$W_DIR/sm1\n' > '$W_DIR/newer.meta'
@@ -1614,6 +1678,7 @@ test_sweep_leaves_an_alive_hc_secondmate_untouched
 test_move_stops_a_live_tmux_secondmate_and_relaunches_it_on_hc
 test_move_relaunches_an_already_stopped_tmux_secondmate_on_hc
 test_move_refuses_before_stopping_anything
+test_move_preserves_live_mate_when_replacement_profile_is_invalid
 test_move_restores_the_previous_record_when_the_launch_fails
 test_move_leaves_a_newer_record_in_place_when_the_launch_fails
 test_move_names_the_stopped_state_when_the_relaunch_is_skipped

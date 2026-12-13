@@ -162,6 +162,13 @@ fm_secondmate_liveness_lock "$ID" \
   || die "another liveness check or recovery is in progress for second mate $ID; retry once it finishes"
 LIVENESS_LOCK_HELD=1
 
+# Ask the same spawn path that will replace the mate to resolve and validate
+# its launch profile before the move can stop an agent or close an endpoint.
+if ! PREFLIGHT_OUT=$("$FM_ROOT/bin/fm-spawn.sh" \
+    "$ID" --secondmate --backend "$TARGET" --check-secondmate-launch 2>&1); then
+  die "backend=$TARGET cannot launch second mate $ID; nothing was stopped or moved: $(first_line "$PREFLIGHT_OUT")"
+fi
+
 STOPPED=0
 fm_secondmate_liveness_probe "$META" "$ID" poll
 case "$FM_SM_LIVE_STATUS" in
