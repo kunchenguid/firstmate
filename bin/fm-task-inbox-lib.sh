@@ -51,14 +51,13 @@
 #
 # Re-ring ladder (fm_task_inbox_due_action): an unhandled message older than
 # FM_TASK_INBOX_GRACE_SECS is due one delivery attempt per grace period; an
-# attempt may ring or be skipped to protect another draft in a proven pending
-# composer; an unsubmitted copy of this doorbell, or a prefix of it, is
-# retried. After FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it
-# escalates. The caller owns the busy and recovery-grade endpoint checks: due
-# actions deferred by the caller's delivery guard consume a separate durable
-# consecutive-poll budget,
-# FM_TASK_INBOX_BUSY_MAX. At that bound the same escalation path surfaces a
-# stuck-busy reason without submission. With config/task-inbox-busy-bound present,
+# attempt follows fm_task_inbox_ring's composer check. After
+# FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it escalates.
+# The caller owns the busy and recovery-grade endpoint checks: due actions
+# deferred by the caller's delivery guard consume a separate durable
+# consecutive-poll budget, FM_TASK_INBOX_BUSY_MAX. At that bound the same
+# escalation path surfaces a stuck-busy reason without submission.
+# With config/task-inbox-busy-bound present,
 # the watcher instead waits for BUSY_TURN_MAX_SECS since the first consecutive
 # busy-deferred due check; the reason includes elapsed seconds and deferral count.
 # An allowed due check or acknowledgement resets both the count and start time.
@@ -114,8 +113,7 @@ FM_TASK_INBOX_GRACE_DEFAULT=90
 FM_TASK_INBOX_RING_MAX_DEFAULT=3
 FM_TASK_INBOX_BUSY_MAX_DEFAULT=2
 FM_TASK_INBOX_LOCK_WAIT_DEFAULT=5
-# The doorbell line's fixed opening; the shortest prefix that proves a
-# composer holds our own doorbell (fm_task_inbox_composer_holds).
+# The fixed opening shared by the generated line and the recovery match.
 FM_TASK_INBOX_DOORBELL_HEAD=': Firstmate instruction waiting:'
 
 fm_task_inbox_grace_secs() {
@@ -391,24 +389,18 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
 # composer pre-check, then the backend's submit machinery with a minimal retry
 # budget, verdict discarded.
-# Returns 0 rang, 1 skipped because the composer PROVENLY holds pending text
-# other than our own doorbell (the watcher re-rings later), 2 the backend send
+# Returns 0 rang, 1 skipped at the pending-input check, 2 the backend send
 # failed, 3 skipped because the endpoint is positively dead or missing (nothing
 # typed; recovery owns the record). No return value is delivery proof; the
 # acknowledgement move is the only delivery signal.
 # The skip is deliberately narrow: only an exact `pending` verdict can defer,
 # because there our Enter could submit someone's real half-typed content.
-# `pending-unproven` and `unknown` still ring - the worst outcome is a garbled
-# CONSTANT line the worker recovers semantically, while skipping on ambiguous
-# verdicts would starve a harness whose idle screen the classifier cannot
-# positively identify (that classifier is advisory here by design).
-# A pending composer holding only our own doorbell line, or a prefix of it, is
-# a previous ring whose Enter never landed (fm_task_inbox_composer_holds owns
-# that proof), so on an agent not reported busy it is submitted rather than
-# skipped; skipping it would block every later ring. On both paths a lost
-# first Enter gets one confirmed retry. "Busy" there needs a native busy
-# verdict that the recorded task's shared classifier does not overrule
-# (fm_task_inbox_ring_busy).
+# `pending-unproven` and `unknown` still ring so an ambiguous idle screen
+# cannot starve a harness the classifier cannot positively identify.
+# For pending input, fm_task_inbox_composer_holds identifies a stalled
+# doorbell eligible for submission. Skipping it would block every later ring.
+# On both paths a lost first Enter gets one retry after read-back.
+# fm_task_inbox_ring_busy owns the native and recorded busy checks.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
@@ -469,17 +461,10 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
   fm_busy_is_busy "$1" "$2" "$harness" "$task" "$state" "$tail40" 2>/dev/null
 }
 
-# Whether the composer holds nothing but our own doorbell <line>: the whole
-# line or a prefix of it, compared with all whitespace removed so a wrapped
-# line matches. A prefix is the shape left when only the line's first wrapped
-# rows remain (observed on a narrow Herdr Claude pane, where every later ring
-# then skipped), and it is still only our constant text. The prefix must
-# cover at least FM_TASK_INBOX_DOORBELL_HEAD, so a shorter fragment
-# proves nothing, and any other byte before, inside, or after it in the
-# extracted content fails the proof. For a bare composer, the comparison
-# extends to the bottom rule when present (fm_composer_text_follows_selected).
-# Without a bottom rule it ends at the first blank line, so Enter can also
-# submit a draft below that blank line.
+# Match the selected text against <line>. Stripping whitespace keeps terminal
+# wraps from changing the match. fm_composer_text_follows_selected checks
+# beyond the selected rows. See docs/configuration.md, "Steering-inbox
+# doorbell recovery", for the operator contract.
 fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
   local cap held want head
   fm_backend_source "$1" || return 1

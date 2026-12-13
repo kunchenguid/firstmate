@@ -2286,10 +2286,9 @@ _fm_composer_closing_rule_row() {  # <trimmed-row>
   return 1
 }
 
-# fm_composer_text_follows_selected: 0 when a bare composer contains text
-# between the extracted rows and its bottom-most closing rule (`─` or Cursor's
-# `▀` floor). Without a closing rule, the comparison ends at the first blank
-# row. Other composer kinds extract every row.
+# fm_composer_text_follows_selected: check the rows after the selected bare
+# composer run for extra input before its bottom-most recognized closing rule.
+# The closing rule distinguishes extra input from the status footer.
 fm_composer_text_follows_selected() {  # <screen>
   local plain row total trimmed first=-1 rule=-1
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)

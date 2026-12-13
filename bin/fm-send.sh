@@ -23,7 +23,7 @@
 # the task's steering inbox (newlines are legal) - state/<id>.inbox/ for a
 # local task, or the remote home's host-local inbox reached through fm-on.sh
 # for a remote secondmate - and the endpoint receives only one short constant
-# self-describing doorbell, best-effort. Pane backends type its line plus Enter;
+# self-describing doorbell, best-effort. Pane backends use terminal input;
 # T3 Code starts one native turn. The durable record IS
 # the delivery, so the record's fate alone governs the exit: 0 = the steer is
 # durably sent (recorded); nonzero = nothing was confirmed delivered and a
@@ -52,11 +52,9 @@
 # ordinary record by the worker's acknowledgement move into handled/.
 # bin/fm-task-inbox-lib.sh owns the record format, doorbell line, and retry and
 # escalation policy for ordinary and fire-and-forget records.
-# On pane backends, the composer pre-check before the ring is ADVISORY only: when
-# the composer visibly holds pending text other than our own unsubmitted
-# doorbell (fm_task_inbox_ring owns that case) the ring is skipped with a notice
-# and the watcher re-rings an ordinary record later; no composer verdict is
-# delivery proof on this plane, and a failed ring never fails the send.
+# See docs/configuration.md, "Steering-inbox doorbell recovery", for the pane
+# recovery behavior and draft limitation. A skipped or failed ring never
+# fails the send.
 #
 # TYPED - the LOCAL text submitted directly instead of through the inbox. On a
 # pane backend, a harness-native invocation (a leading "/", or a leading "$" to

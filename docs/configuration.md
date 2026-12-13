@@ -891,6 +891,19 @@ This does not mark the instruction read or handled.
 `bin/fm-task-inbox-lib.sh` owns the durable record and legacy-record transition.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Steering-inbox doorbell recovery
+
+When a pane reports pending input, both the initial send and the watcher's re-ring can recover a doorbell left in the input box.
+The recovery check matches the captured input against the full doorbell or a truncated prefix that includes `: Firstmate instruction waiting:`.
+The match ignores whitespace so the doorbell can wrap across rows.
+If the check passes and the worker is not reported busy, Firstmate presses Enter without typing another copy.
+If a second capture still matches, Firstmate retries Enter once.
+
+For a bare input box with a recognized bottom border, extra text before that border makes the check fail even when it follows a blank line.
+A failed check or a busy worker leaves the pending input untouched by that ring.
+In a Codex-style input box without a bottom border, the check stops at the first blank line, so a draft below it can be submitted with the doorbell.
+See the [portable steering-inbox regression cases](../tests/fm-task-inbox.test.sh).
+
 ## Explicit PR follows (config/pr-follow)
 
 The optional local, gitignored `config/pr-follow` presence flag enables direct outcome lines for GitHub pull requests and GitLab merge requests the captain explicitly names.
