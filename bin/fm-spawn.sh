@@ -8425,6 +8425,12 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   done
   if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
     LAUNCH_ENV_PREFIX="$LAUNCH_ENV_PREFIX $ORCA_LAUNCH_ENV_ARGS GIT_CONFIG_NOSYSTEM=1"
+    # This spawn's footprint exports follow the source's values, so a footprint
+    # name that is also allowlisted starts with the task's value, not the
+    # session's (`env` applies assignments left to right).
+    for env_entry in "${SPAWN_SCRATCH_ENV[@]+"${SPAWN_SCRATCH_ENV[@]}"}"; do
+      LAUNCH_ENV_PREFIX="$LAUNCH_ENV_PREFIX ${env_entry%%=*}=$(shell_quote "${env_entry#*=}")"
+    done
   fi
   # COMPACT_ADVISER_DISABLE is retained by the floor loop above, which forwards
   # whatever the pane export set, and then pinned here to the one value Firstmate

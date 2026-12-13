@@ -672,6 +672,39 @@ test_disarm_leaves_a_foreign_check_in_place() {
   pass "arm without the opt-in and disarm leave a check they did not write, and its trust binding, in place"
 }
 
+test_arm_leaves_a_foreign_check_in_place_when_enabled() {
+  local out shim trust
+  CASE=foreign-check-enabled
+  new_home "$CASE"
+  shim="$H/state/footprint.check.sh"
+  trust="$H/state/footprint.check-trust"
+  printf 'enabled on\nscratch-root %s\n' "$SHORT/$CASE" > "$H/config/footprint"
+  printf '#!/usr/bin/env bash\necho "pr poll for task footprint"\n' > "$shim"
+  printf 'foreign-binding\n' > "$trust"
+  out=$(fp arm)
+  expect_code 0 "$?" "arm over another owner's check must not fail: $out"
+  assert_contains "$out" "is not the footprint daily check; left in place" "arm must say it left the foreign check"
+  assert_not_contains "$out" "armed: state/footprint.check.sh" "arm must not claim another owner's check"
+  assert_equals 'pr poll for task footprint' "$(bash "$shim")" "an enabled arm must leave another owner's check runnable"
+  assert_equals 'foreign-binding' "$(cat "$trust")" "an enabled arm must leave another owner's trust binding"
+  # A symlink at the path is another owner's too.
+  rm -f "$shim"
+  printf '#!/usr/bin/env bash\necho "linked check"\n' > "$H/state/elsewhere.sh"
+  ln -s "$H/state/elsewhere.sh" "$shim"
+  out=$(fp arm)
+  assert_contains "$out" "is not the footprint daily check; left in place" "arm must say it left the linked check"
+  [ -L "$shim" ] || fail "an enabled arm must leave a symlinked check as a symlink"
+  assert_equals 'linked check' "$(bash "$shim")" "an enabled arm must leave the linked check's target unchanged"
+  assert_equals 'foreign-binding' "$(cat "$trust")" "an enabled arm must leave the binding beside a linked check"
+  # Positive control: with the path free, the same home arms, and arming again replaces its own shim.
+  rm -f "$shim" "$trust"
+  out=$(fp arm)
+  assert_contains "$out" "armed: state/footprint.check.sh" "arm must arm once the path is free"
+  out=$(fp arm)
+  assert_contains "$out" "armed: state/footprint.check.sh" "arm must replace its own daily shim"
+  pass "an enabled arm leaves a check it did not write, and its trust binding, in place and replaces only its own shim"
+}
+
 test_enabled_reports_the_opt_in() {
   local out rc
   CASE=enabled
@@ -856,6 +889,7 @@ fm_test_run \
   test_sweep_removes_only_old_orphaned_scratch \
   test_check_runs_daily_and_reports_changes_once \
   test_disarm_leaves_a_foreign_check_in_place \
+  test_arm_leaves_a_foreign_check_in_place_when_enabled \
   test_enabled_reports_the_opt_in \
   test_report_json_kinds_docker_absent_and_allowance \
   test_report_empty_malformed_and_unreadable_inputs \

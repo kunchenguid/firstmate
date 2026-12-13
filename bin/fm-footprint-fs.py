@@ -725,7 +725,9 @@ def cmd_remove(args: list[str]) -> int:
 def write_pid_file() -> bool:
     """Names this engine in FM_FOOTPRINT_ENGINE_PID_FILE, so the script can
     stop and wait for it before undoing a run it was stopped in. Returns
-    False when the run is being undone (FM_FOOTPRINT_ENGINE_STOP_FILE
+    False when that file could not be written and renamed into place, so an
+    engine the script cannot find changes nothing, and when the run is being
+    undone (FM_FOOTPRINT_ENGINE_STOP_FILE
     exists): the marker is made before the pid file is read, and checked here
     only after this pid is in place, so either the undoing side sees this
     engine and stops it, or this engine sees the marker and does nothing."""
@@ -744,6 +746,7 @@ def write_pid_file() -> bool:
                 os.unlink(tmp)
             except OSError:
                 pass
+            return False
     marker = os.environ.get("FM_FOOTPRINT_ENGINE_STOP_FILE", "")
     return not (marker and os.path.lexists(marker))
 
@@ -776,7 +779,7 @@ def main(argv: list[str]) -> int:
         sys.stderr.write("usage: fm-footprint-fs.py freeze|snapshot|thaw|remove ...\n")
         return 2
     if not write_pid_file():
-        sys.stderr.write("fm-footprint-fs: the run is being undone\n")
+        sys.stderr.write("fm-footprint-fs: the run is being undone, or the engine pid file could not be written\n")
         return 75
     raise_open_file_limit()
     try:

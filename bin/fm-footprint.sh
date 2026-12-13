@@ -2341,6 +2341,12 @@ cmd_arm() {
     printf 'daily-pass is off in config/footprint; not armed\n'
     return 0
   fi
+  # Only our own daily shim is replaced: another owner's check registered
+  # under this id, and its trust binding, stay as they are.
+  if { [ -e "$CHECK_SHIM" ] || [ -L "$CHECK_SHIM" ]; } && ! fm_sup_footprint_daily_shim "$CHECK_SHIM"; then
+    printf 'state/%s.check.sh is not the footprint daily check; left in place, not armed\n' "$CHECK_ID"
+    return 0
+  fi
   home=$(fm_footprint_physical_dir "$FM_HOME") || die "cannot resolve FM_HOME $FM_HOME"
   device=$(fm_pr_file_device "$STATE") || die "state directory is unavailable"
   fm_pr_regular_destination_on_device_or_absent "$CHECK_SHIM" "$device" || die "check shim path is unavailable"

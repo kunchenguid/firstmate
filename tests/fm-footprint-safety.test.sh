@@ -1722,6 +1722,35 @@ PY2
   pass "an engine that dies part way through removal leaves a writable copy, and a cut-short record still thaws"
 }
 
+test_an_engine_that_cannot_publish_its_pid_changes_nothing() {
+  local d snap modes out status
+  d="$TMP_ROOT/engine-nopid/copy"
+  snap="$TMP_ROOT/engine-nopid/snap"
+  modes="$TMP_ROOT/engine-nopid/modes"
+  mkdir -p "$d/inner"
+  printf 'own\n' > "$d/inner/own.txt"
+  python3 -I -B "$ROOT/bin/fm-footprint-fs.py" snapshot "$d" > "$snap"
+  : > "$modes"
+  # The pid file's directory does not exist, so it can be neither written nor renamed into place.
+  out=$(FM_FOOTPRINT_ENGINE_PID_FILE="$TMP_ROOT/engine-nopid/absent/engine" \
+    python3 -I -B "$ROOT/bin/fm-footprint-fs.py" remove "$snap" "$modes" "$d" 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "an engine that cannot publish its pid must not report success: $out"
+  assert_present "$d/inner/own.txt" "an engine that cannot publish its pid must remove nothing"
+  out=$(FM_FOOTPRINT_ENGINE_PID_FILE="$TMP_ROOT/engine-nopid/absent/engine" \
+    python3 -I -B "$ROOT/bin/fm-footprint-fs.py" freeze "$modes" "$d" 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a freeze that cannot publish its pid must not report success: $out"
+  [ ! -s "$modes" ] || fail "a freeze that cannot publish its pid must record no permission change"
+  [ -w "$d/inner" ] || fail "a freeze that cannot publish its pid must leave the copy writable"
+  # Positive control: with a writable pid file the same removal goes through.
+  out=$(FM_FOOTPRINT_ENGINE_PID_FILE="$TMP_ROOT/engine-nopid/engine" \
+    python3 -I -B "$ROOT/bin/fm-footprint-fs.py" remove "$snap" "$modes" "$d" 2>&1)
+  expect_code 0 "$?" "the removal must run once the pid file can be written: $out"
+  assert_absent "$d" "the removal must remove the copy once the pid file can be written: $out"
+  pass "an engine that cannot write and publish its pid file freezes and removes nothing"
+}
+
 test_an_interrupted_close_leaves_its_copy_writable() {
   local s pids n left out
   new_home halt-term
@@ -2090,6 +2119,7 @@ fm_test_run \
   test_a_close_stopped_as_its_engine_starts_changes_nothing \
   test_a_killed_close_is_repaired_only_after_its_engine_ends \
   test_an_engine_that_dies_during_removal_leaves_a_writable_copy \
+  test_an_engine_that_cannot_publish_its_pid_changes_nothing \
   test_control_character_names_hide_the_whole_folder \
   test_only_rebuildable_directories_free_of_work_are_offered \
   test_preview_binds_contents_and_identity \
