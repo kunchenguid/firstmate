@@ -941,16 +941,25 @@ EOF
 }
 
 test_hermes_primary_never_claims_the_fleet_lock() {
-  local rec root home fakebin out status
+  local rec root home fakebin out status proc
   rec=$(new_world hermes-no-supervision-protocol)
   IFS='|' read -r root home fakebin <<EOF
 $rec
 EOF
   make_fake_toolchain "$fakebin"
   make_fake_ps_harness "$fakebin" hermes
+  # The ancestry walk reads the harness pid's structured argv where the platform
+  # exposes it, and on Linux that is the test shell's real Bash argv, not the
+  # name the fake ps prints. Give the fixture a Hermes 0.23 bootstrap cmdline for
+  # that pid so detection resolves to hermes from the argv Hermes actually
+  # exposes on every host, rather than depending on the runner's process tree.
+  proc="$TMP_ROOT/hermes-primary-proc"
+  mkdir -p "$proc/$SESSION_START_TEST_HARNESS_PID"
+  printf 'python3\0-I\0-c\0import os, re, sys; from hermes_bootstrap import launch\0' \
+    > "$proc/$SESSION_START_TEST_HARNESS_PID/cmdline"
 
   status=0
-  out=$(run_named_harness_session_start hermes "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
+  out=$(FM_PROC_ROOT_OVERRIDE="$proc" run_named_harness_session_start hermes "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
 
   expect_code 0 "$status" "fm-session-start.sh must exit 0 when refusing the lock for a hermes primary"
   assert_contains "$out" "READ-ONLY SESSION" "a hermes primary did not fall back to a read-only session"
