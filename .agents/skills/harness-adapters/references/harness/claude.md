@@ -82,6 +82,7 @@ Two vendor settings are opt-in per home, never part of the shared contract:
 - `skillOverrides` set to `"name-only"` lists a skill by name without its description ([visibility overrides](https://code.claude.com/docs/en/skills#override-skill-visibility-from-settings)); use it only for a skill this home never needs, such as `fmx-respond` without Relay or `firstmate-orca` without Orca, because it removes that skill's trigger.
 
 Put either in user settings or the untracked `.claude/settings.local.json`, never the tracked project `.claude/settings.json`, which would impose one home's choice on every home and worker copy.
+Separately, a ship or scout launch on firstmate's own repository sets `skillOverrides` to `"off"` for the supervisor-only skills in its per-launch `--settings`, so those workers do not list them; `../../../../../bin/fm-worker-skills-lib.sh` owns the list and its classification rule.
 
 ## Primary integration
 
