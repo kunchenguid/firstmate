@@ -897,7 +897,8 @@ When a pane reports pending input, both the initial send and the watcher's re-ri
 The recovery check compares the text selected from the pane capture with the doorbell for that inbox.
 A composer with a left vertical bar requires the selected text to match the full doorbell.
 Other composers also accept a prefix that starts with the complete opening `: Firstmate instruction waiting:`.
-A truncated doorbell in a Claude input box bounded by horizontal rules must start on the first input line.
+Firstmate uses the visible rules and prompt glyphs to check whether a truncated doorbell starts on the first input line of a ruled Claude composer.
+In a ruled composer, a draft containing its own rule-like line or prompt glyph can defeat the first-input-line check and be submitted with a quoted doorbell.
 The match ignores whitespace so the doorbell can wrap across rows.
 A truncated doorbell can still stall in a composer with a left vertical bar, such as OpenCode.
 

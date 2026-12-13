@@ -670,6 +670,8 @@ test_composer_proof_checks_doorbell_and_closing_rule() {
   titled='─────────────────────── Andrew ─'
   holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n'"❯ $line"$'\n'"$rule" \
     || fail "a truncated doorbell at the start of a titled Claude composer should be proven"
+  FM_COMPOSER_PI_MAX_LINES=1 holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n❯ : Firstmate instruction\n  waiting: list\n'"$rule" \
+    || fail "a wrapped and truncated doorbell in a titled Claude composer should be proven despite the Pi row limit"
   ! holds "$rule"$'\n'"$titled"$'\n❯ do not send: half-written note\n'"❯ $line"$'\n'"$rule" \
     || fail "a truncated doorbell quoted on a later line in a titled Claude composer must fail the proof"
   leftbar_footer=$'  ┃  Build · gpt-oss-120b Internal OVHcloud\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀'
