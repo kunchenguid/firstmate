@@ -10,8 +10,10 @@
 # observe reads the task's active no-mistakes run in its worktree. For the first
 # active run it opens exactly one monitor terminal running
 # `no-mistakes attach --run <run-id>`. When a newer run id appears it replaces the
-# earlier monitor rather than adding a second one. Re-observing the same run changes
-# nothing. Only backend=hc tasks are handled; other backends exit 0 untouched.
+# earlier monitor rather than adding a second one, as it does for a monitor that has
+# finished. Re-observing the same run with a live monitor changes nothing. The
+# terminal attaches in the same no-mistakes home the status read used (config/nm-home-resolver
+# or NM_HOME). observe runs under the task's meta lock and skips when teardown holds it. Only backend=hc tasks are handled; other backends exit 0 untouched.
 #
 # Safety contract (AGENTS.md section 1; the brief's Herdr isolation rules):
 #   - The monitor carries firstmate.monitor=fm-<task> and firstmate.home=<hometag>
@@ -38,6 +40,8 @@ export FM_ROOT FM_HOME FM_BACKEND_LIB_DIR
 
 # shellcheck source=bin/backends/hc.sh
 . "$SCRIPT_DIR/backends/hc.sh"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-nm-run-lib.sh
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 
@@ -56,13 +60,16 @@ monitor_label() { printf 'fm-%s' "$1"; }
 # monitor_tab <task>: the monitor's own tab, grouped beside the worker's tab.
 monitor_tab() { printf '%s pipeline monitor' "$(fm_backend_hc_scoped_label "$1")"; }
 
-# monitor_terminal_owned <session> <address> <task> <home>: 0 when the terminal's
-# labels name exactly this task's monitor in this home and it carries no worker label.
+# monitor_terminal_owned <session> <address> <task> <home> [live]: 0 when the
+# terminal's labels name exactly this task's monitor in this home and it carries no
+# worker label. With "live" it must also still be running, so a finished monitor is
+# not mistaken for a current one; close and replace omit it and still reach it.
 monitor_terminal_owned() {
-  local session=$1 address=$2 task=$3 home=$4 fields
+  local session=$1 address=$2 task=$3 home=$4 want_live=${5:-} fields state=
+  [ -z "$want_live" ] || state=live
   fields=$(fm_backend_hc_cli "$session" get --json "$address" 2>/dev/null \
-    | jq -r '[.labels["firstmate.monitor"] // "", .labels["firstmate.home"] // "", (.labels["firstmate.task"] // "")] | @tsv' 2>/dev/null) || return 1
-  [ "$fields" = "$(printf '%s\t%s\t' "$(monitor_label "$task")" "$home")" ]
+    | jq -r --arg live "$state" '[(if $live == "" then "" else (.state // "") end), .labels["firstmate.monitor"] // "", .labels["firstmate.home"] // "", (.labels["firstmate.task"] // "")] | @tsv' 2>/dev/null) || return 1
+  [ "$fields" = "$(printf '%s\t%s\t%s\t' "$state" "$(monitor_label "$task")" "$home")" ]
 }
 
 # monitor_list <session> <task> <home>: addresses of this task's monitor terminals.
@@ -117,17 +124,36 @@ active_run_id() {
   printf '%s' "$run_id"
 }
 
+# cmd_observe <task>: opens or refreshes the monitor under the task's meta lock, the
+# lock fm-teardown.sh holds for the whole teardown, so an observe can never open a
+# terminal after teardown closed it. A busy lock means teardown or another lifecycle
+# action is running; the next poll retries.
 cmd_observe() {
-  local task=$1 meta session wt run_id home record recorded addr live out
+  local task=$1 meta lock rc
   # Opt-in: with config/hc-pipeline-monitor absent, observe opens nothing. close still runs.
   [ -e "$CONFIG/hc-pipeline-monitor" ] || return 0
   meta="$STATE/$task.meta"
+  [ -f "$meta" ] || return 0
+  lock=$(fm_meta_lock_path "$meta") || return 1
+  fm_lock_try_acquire "$lock" || return 0
+  observe_locked "$task" "$meta"
+  rc=$?
+  fm_lock_release "$lock"
+  return "$rc"
+}
+
+observe_locked() {
+  local task=$1 meta=$2 session wt run_id home record recorded addr live out nm_home
   [ -f "$meta" ] || return 0
   [ "$(meta_value "$meta" backend)" = hc ] || return 0
   session=$(meta_value "$meta" hc_session)
   wt=$(meta_value "$meta" worktree)
   fm_backend_hc_atom_valid "$session" || { echo "error: $task has no valid hc session; pipeline monitor not opened" >&2; return 1; }
   [ -d "$wt" ] || return 0
+  # Resolve the no-mistakes home once: the status read and the attach terminal must
+  # see the same runs, so the terminal gets the home explicitly.
+  nm_home=$(fm_nm_home_resolver_home "$wt")
+  [ -z "$nm_home" ] || export NM_HOME=$nm_home
   run_id=$(active_run_id "$wt")
   [ -n "$run_id" ] || return 0
 
@@ -136,18 +162,18 @@ cmd_observe() {
   recorded=$(cat "$record" 2>/dev/null || true)
   if [ "${recorded%%$'\t'*}" = "$run_id" ]; then
     addr=${recorded#*$'\t'}
-    if fm_backend_hc_address_valid "$addr" && monitor_terminal_owned "$session" "$addr" "$task" "$home"; then
+    if fm_backend_hc_address_valid "$addr" && monitor_terminal_owned "$session" "$addr" "$task" "$home" live; then
       return 0
     fi
   fi
 
-  # A new run, or a monitor that vanished: close any owned monitor first so exactly one remains.
+  # A new run, or a monitor that vanished or finished: close any owned monitor first so exactly one remains.
   monitor_close_all "$session" "$task" "$home" || { echo "error: could not clear the old pipeline monitor for $task; not opening a second one" >&2; return 1; }
   out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
     --cwd "$wt" \
     --label "herdr.space=$(worker_space "$session" "$(meta_value "$meta" hc_terminal)" "$home")" --label "herdr.tab=$(monitor_tab "$task")" \
     --label "firstmate.monitor=$(monitor_label "$task")" --label "firstmate.home=$home" \
-    -- no-mistakes attach --run "$run_id" 2>&1) \
+    -- ${NM_HOME:+env "NM_HOME=$NM_HOME"} no-mistakes attach --run "$run_id" 2>&1) \
     || { echo "error: could not open the pipeline monitor for $task: $out" >&2; return 1; }
   live=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
   fm_backend_hc_address_valid "$live" || { echo "error: hc run did not return a monitor address for $task (got: $out)" >&2; return 1; }

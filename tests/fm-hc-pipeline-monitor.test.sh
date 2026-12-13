@@ -66,7 +66,9 @@ case "$cmd" in
   get)
     addr=${pos[0]:-}
     [ -f "$T/$addr" ] || { echo '{"error":"not_found"}' >&2; exit 3; }
-    printf '{"state":"live","labels":%s}\n' "$(json_labels "$T/$addr")" ;;
+    state=live
+    [ -e "$D/finished-$addr" ] && state=finished
+    printf '{"state":"%s","labels":%s}\n' "$state" "$(json_labels "$T/$addr")" ;;
   run)
     n=$(cat "$D/next" 2>/dev/null || echo 1)
     echo $((n + 1)) > "$D/next"
@@ -90,7 +92,7 @@ chmod +x "$FB/hc" "$FB/no-mistakes"
 
 export FAKE_HC_DIR FAKE_NM_STATUS
 export FM_HC_BIN="$FB/hc" PATH="$FB:$PATH" FM_HOME="$HOMEDIR" FM_ROOT_OVERRIDE="$HOMEDIR"
-unset HC_SESSION HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE
+unset HC_SESSION HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE NM_HOME
 
 write_meta() {  # <task> <backend> [hc_terminal]
   fm_write_meta "$STATE/$1.meta" "window=firstmate:fm-$1" "endpoint_task_id=$1" \
@@ -208,6 +210,56 @@ test_close_reports_unreadable_listing() {
   pass "close reports an unreadable listing or failed removal"
 }
 
+test_finished_monitor_is_replaced() {
+  write_meta t7 hc
+  set_run run-7 running
+  run_mon observe t7
+  old=$(monitor_for t7)
+  : > "$FAKE_HC_DIR/finished-$old"
+  run_mon observe t7
+  assert_equals 1 "$(monitor_for t7 | wc -l | tr -d ' ')" "a finished monitor is replaced, not duplicated"
+  new=$(monitor_for t7)
+  [ "$new" != "$old" ] || fail "the finished monitor must be replaced by a new terminal"
+  grep -qx 'argv=no-mistakes attach --run run-7' "$FAKE_HC_DIR/terminals/$new" || fail "replacement attaches to the active run"
+  run_mon close t7
+  pass "a finished monitor is replaced while its run stays active"
+}
+
+test_monitor_attaches_in_resolved_home() {
+  printf '%s\n' "$TMP_ROOT/resolver" > "$HOMEDIR/config/nm-home-resolver"
+  mkdir -p "$TMP_ROOT/nmhome"
+  printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$TMP_ROOT/nmhome" > "$TMP_ROOT/resolver"
+  chmod +x "$TMP_ROOT/resolver"
+  write_meta t8 hc
+  set_run run-8 running
+  run_mon observe t8
+  addr=$(monitor_for t8)
+  grep -qx "argv=env NM_HOME=$TMP_ROOT/nmhome no-mistakes attach --run run-8" "$FAKE_HC_DIR/terminals/$addr" \
+    || fail "the monitor terminal must attach in the resolved no-mistakes home"
+  run_mon close t8
+  rm -f "$HOMEDIR/config/nm-home-resolver"
+  pass "the monitor attaches in the resolved no-mistakes home"
+}
+
+test_observe_yields_to_task_lifecycle_lock() {
+  write_meta t9 hc
+  set_run run-9 running
+  (
+    cd "$ROOT" && . bin/fm-wake-lib.sh && fm_lock_acquire_wait "$(fm_meta_lock_path "$STATE/t9.meta")" \
+      && FM_TEST_HOLD=1 sleep 3
+  ) &
+  holder=$!
+  sleep 1
+  run_mon observe t9
+  assert_equals 0 "$(monitor_for t9 | wc -l | tr -d ' ')" "observe opens nothing while the task's lifecycle lock is held"
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -f "$STATE/t9.meta"
+  run_mon observe t9
+  assert_equals 0 "$(monitor_for t9 | wc -l | tr -d ' ')" "observe opens nothing once the task record is gone"
+  pass "observe yields to teardown's lifecycle lock"
+}
+
 fm_test_run \
   test_observe_opens_nothing_without_flag \
   test_observe_opens_one_monitor_for_active_run \
@@ -218,4 +270,7 @@ fm_test_run \
   test_close_removes_only_owned_monitor \
   test_close_is_noop_without_monitor \
   test_monitor_opens_in_worker_space \
-  test_close_reports_unreadable_listing
+  test_close_reports_unreadable_listing \
+  test_finished_monitor_is_replaced \
+  test_monitor_attaches_in_resolved_home \
+  test_observe_yields_to_task_lifecycle_lock
