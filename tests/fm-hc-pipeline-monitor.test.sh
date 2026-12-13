@@ -221,8 +221,17 @@ test_finished_monitor_is_replaced() {
   new=$(monitor_for t7)
   [ "$new" != "$old" ] || fail "the finished monitor must be replaced by a new terminal"
   grep -qx 'argv=no-mistakes attach --run run-7' "$FAKE_HC_DIR/terminals/$new" || fail "replacement attaches to the active run"
+  : > "$FAKE_HC_DIR/finished-$new"
+  run_mon observe t7
+  assert_equals "$new" "$(monitor_for t7)" "a monitor that finishes twice for one run is replaced only once"
+  set_run run-7b running
+  run_mon observe t7
+  newer=$(monitor_for t7)
+  [ "$newer" != "$new" ] || fail "a newer run must open a fresh monitor"
+  grep -qx 'argv=no-mistakes attach --run run-7b' "$FAKE_HC_DIR/terminals/$newer" || fail "the newer run's monitor attaches to it"
+  assert_equals 1 "$(monitor_for t7 | wc -l | tr -d ' ')" "a newer run leaves exactly one monitor"
   run_mon close t7
-  pass "a finished monitor is replaced while its run stays active"
+  pass "a finished monitor is replaced once per run while its run stays active"
 }
 
 test_monitor_attaches_in_resolved_home() {

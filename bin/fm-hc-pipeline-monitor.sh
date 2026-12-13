@@ -10,8 +10,9 @@
 # observe reads the task's active no-mistakes run in its worktree. For the first
 # active run it opens exactly one monitor terminal running
 # `no-mistakes attach --run <run-id>`. When a newer run id appears it replaces the
-# earlier monitor rather than adding a second one, as it does for a monitor that has
-# finished. Re-observing the same run with a live monitor changes nothing. The
+# earlier monitor rather than adding a second one. A monitor that has finished or
+# vanished is replaced once per run id; a replacement that ends too is left alone
+# until a newer run id appears. Re-observing the same run with a live monitor changes nothing. The
 # terminal attaches in the same no-mistakes home the status read used
 # (config/nm-home-resolver or NM_HOME). observe takes the task's meta lock only to
 # close and open, and skips the poll when teardown holds it. Only backend=hc tasks
@@ -132,7 +133,7 @@ active_run_id() {
 # it. A busy lock means teardown or another lifecycle action is running; the next poll
 # retries. The lock covers only the close and open, never the slow status reads.
 cmd_observe() {
-  local task=$1 meta lock rc session wt run_id home record recorded addr space nm_home
+  local task=$1 meta lock rc session wt run_id home record recorded rec_run addr rec_flag replaced='' space nm_home
   # Opt-in: with config/hc-pipeline-monitor absent, observe opens nothing. close still runs.
   [ -e "$CONFIG/hc-pipeline-monitor" ] || return 0
   meta="$STATE/$task.meta"
@@ -152,18 +153,20 @@ cmd_observe() {
   home=$(fm_backend_hometag)
   record="$STATE/.hc-monitor-$task"
   recorded=$(cat "$record" 2>/dev/null || true)
-  if [ "${recorded%%$'\t'*}" = "$run_id" ]; then
-    addr=${recorded#*$'\t'}
+  IFS=$'\t' read -r rec_run addr rec_flag <<< "$recorded"
+  if [ "$rec_run" = "$run_id" ]; then
     if fm_backend_hc_address_valid "$addr" && monitor_terminal_owned "$session" "$addr" "$task" "$home" live; then
       return 0
     fi
+    [ "$rec_flag" != replaced ] || return 0
+    replaced=replaced
   fi
   space=$(worker_space "$session" "$(meta_value "$meta" hc_terminal)" "$home")
 
   lock=$(fm_meta_lock_path "$meta") || return 1
   fm_lock_try_acquire "$lock" || return 0
   if [ -f "$meta" ]; then
-    open_monitor "$task" "$session" "$wt" "$run_id" "$home" "$space" "$record"
+    open_monitor "$task" "$session" "$wt" "$run_id" "$home" "$space" "$record" "$replaced"
     rc=$?
   else
     rc=0
@@ -172,10 +175,11 @@ cmd_observe() {
   return "$rc"
 }
 
-# open_monitor <task> <session> <worktree> <run-id> <home> <space> <record>: replaces
-# any owned monitor with one attached to the run. Called with the meta lock held.
+# open_monitor <task> <session> <worktree> <run-id> <home> <space> <record> <replaced>: replaces
+# any owned monitor with one attached to the run; <replaced> is "replaced" when this run's
+# earlier monitor is being replaced, so a monitor that ends again is left alone. Called with the meta lock held.
 open_monitor() {
-  local task=$1 session=$2 wt=$3 run_id=$4 home=$5 space=$6 record=$7 out live
+  local task=$1 session=$2 wt=$3 run_id=$4 home=$5 space=$6 record=$7 replaced=${8:-} out live
   # A new run, or a monitor that vanished or finished: close any owned monitor first so exactly one remains.
   monitor_close_all "$session" "$task" "$home" || { echo "error: could not clear the old pipeline monitor for $task; not opening a second one" >&2; return 1; }
   out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
@@ -186,7 +190,7 @@ open_monitor() {
     || { echo "error: could not open the pipeline monitor for $task: $out" >&2; return 1; }
   live=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
   fm_backend_hc_address_valid "$live" || { echo "error: hc run did not return a monitor address for $task (got: $out)" >&2; return 1; }
-  printf '%s\t%s\n' "$run_id" "$live" > "$record.tmp" && mv -f "$record.tmp" "$record"
+  printf '%s\t%s\t%s\n' "$run_id" "$live" "$replaced" > "$record.tmp" && mv -f "$record.tmp" "$record"
 }
 
 cmd_close() {
