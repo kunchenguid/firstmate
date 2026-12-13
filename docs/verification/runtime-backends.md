@@ -1004,7 +1004,7 @@ after:  ok - opencode (1.19.0): real idle composer classifies empty
 
 The same two guard failures appear in BOTH runs and are the documented environmental ones, not this change's: `claude` 2.1.287 parks on its first-run theme picker, and `pi` 1.2.0 parks on an untrusted-folder dialog for this disposable worktree's parent path, which the guard's header states it correctly refuses to confirm.
 Codex, Grok, Kimi, Muse, and zellij were not installed, so they were reported absent rather than verified.
-The cursorless arm read `unknown` on the recorded live pane, a verdict that allows a doorbell attempt to proceed.
+The cursorless read returned `unknown` on the recorded live pane.
 A cursorless read selects the bottom-most shape on screen, so the rows below OpenCode's floor determined the live verdict.
 On this record's capture, which keeps only the composer, the cursorless read reached the same run as the cursor-anchored read and returned `empty`.
 

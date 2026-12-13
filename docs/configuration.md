@@ -893,15 +893,17 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Steering-inbox doorbell recovery
 
-When a pane reports `pending`, both the initial send and the watcher's re-ring compare the selected input with the doorbell for that inbox.
+When a pane reports `pending`, a ring attempt compares the selected input with the doorbell for that inbox.
+The same check runs on send and on the watcher's re-ring for a local inbox.
 The comparison ignores whitespace so the doorbell can wrap across rows.
 A pane that reports `pending-unproven` or `unknown` follows the usual ring path.
 
 Firstmate can recover a truncated doorbell if the selected text matches a prefix that includes the complete opening `: Firstmate instruction waiting:`.
 Prefix matching is limited to the harness identities `claude`, `codex`, and `cursor`.
-Firstmate uses the backend's composer identity and falls back to the task's recorded `harness` if the probe fails or reports an empty identity, `unknown`, or `probe-absent`.
+The backend's composer identity takes precedence over the task's recorded `harness`.
+Firstmate uses the recorded `harness` when the probe is unavailable, fails, or reports an empty identity, `unknown`, or `probe-absent`.
 A left-bar selection such as OpenCode, a Pi-style separator selection, or a task recorded as `pi`, `pi-signed`, or `polytoken` requires the full doorbell.
-If neither source establishes an eligible identity, Firstmate requires the full doorbell, including for a wrapper recorded only as `harness=env`.
+An identity outside the allowed set requires the full doorbell, including when the task record supplies only a wrapper name such as `harness=env`.
 
 When a pair of horizontal rules contains an earlier `❯` prompt, recovering a truncated doorbell from a later selected row requires a matching titled top rule and an unbroken run of input to the closing rule.
 A draft containing its own rule-like line or prompt glyph can defeat this check and be submitted with a quoted doorbell.
@@ -916,7 +918,7 @@ If a status bar row counts as a second closing rule, the real closing rule becom
 
 If the composer check passes and the busy check allows submission, Firstmate presses Enter without typing another copy.
 If either check blocks the first Enter, that ring leaves the pending input untouched.
-Firstmate retries Enter once if a fresh capture passes the same composer check.
+Firstmate retries Enter at most once, and only if a fresh capture passes the same composer check.
 See the [portable steering-inbox regression cases](../tests/fm-task-inbox.test.sh).
 
 ## Explicit PR follows (config/pr-follow)
