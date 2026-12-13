@@ -451,6 +451,23 @@ ok - a claim pinned before a re-anchor records the live lock holder; a dead pin 
 FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 duration_ms=43472
 ```
 
+OpenCode 2 parents shell-tool commands with an `opencode-pty` daemon that is a child of the plugin host, so the watch-arm plugin can recognize the session lock only when line 1 is an ancestor of that host.
+`bin/fm-session-lock-lib.sh` owns that anchor: a `--standalone` session records its own outer OpenCode pid, and a detached `opencode serve --service` is never recorded.
+The regression ran on 2026-12-13 on macOS arm64 with bash 3.2.57:
+
+```sh
+bin/fm-test-run.sh tests/fm-session-lock-ancestry.test.sh tests/fm-pi-watch-extension.test.sh
+```
+
+Observed output, bounded to the lines this coverage adds:
+
+```text
+ok - session-lock: an OpenCode PTY-daemon session anchors above the plugin host, never at a shared service
+ok - OpenCode PTY-daemon session: the plugin host arms on a lock anchored above it
+ok - OpenCode shared-service topology: the plugin host refuses a home it does not own
+FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 duration_ms=76811
+```
+
 No live unattended Claude background session ran on the verifying machine: that topology is documented by the real process listings in issues #3902, #2314, #3398, and #4066, and the coverage above is the structural predicate plus those executable fixtures, not a live pass.
 [`sessionstart-nudge.md`](../sessionstart-nudge.md#shared-wrapper-and-safety) owns the nudge wrapper's separate ancestry check and its redundant-nudge behavior after helper-chain recycling.
 `tests/fm-watch-arm.test.sh` runs real watcher and arm cycles against durable on-disk state to verify that a delivered reason survives until post-handling acknowledgement and stops replaying after acknowledgement, while an unrelated queue append cannot make a watcher cycle that delivered nothing look successful.

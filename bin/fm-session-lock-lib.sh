@@ -682,8 +682,8 @@ fm_agy_sandbox_session_pid() {  # <pid>
 # --standalone). Every one of those three matches this file's harness identity,
 # so the run is extended through it exactly as for Claude: the plugin host is an
 # ANCESTOR of the daemon, so only a pid above the daemon can ever be a lock
-# owner the plugin can recognise. The extension stops at the first OpenCode pid
-# that is not OpenCode, so an unrelated harness above the TUI stays out of the
+# owner the plugin can recognise. The extension stops at the first pid that is
+# not OpenCode, so an unrelated harness above the TUI stays out of the
 # run and the cross-harness gap rule is preserved.
 fm_harness_ancestry_pids() {
   local pid=$$ extending=0 printed=0 family=''
