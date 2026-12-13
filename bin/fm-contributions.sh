@@ -702,7 +702,8 @@ terminal_hold_event() { # task canonical-url
 # The parent folds a mate's channel as one log, so a merge seen here is the only
 # durable event that can retire a decision the mate relayed about that PR.
 close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
-  local rows=$1 channel key url state line word found other resolve held stop=$((SECONDS + 5))
+  local rows=$1 channel line key verb note url state word found folded open='' resolve held
+  local stop=$((SECONDS + 5))
   local -a words
   local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE
   [ -s "$rows" ] || return 0
@@ -710,46 +711,31 @@ close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
   [ -f "$channel" ] && [ ! -L "$channel" ] || return 0
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
-  # A bash fold of a long channel outgrows the watcher's check bound, so awk only
-  # picks each key's latest keyed line that is open and names a terminal URL as a
-  # word; the shared fold below still decides every line that could be closed.
-  awk -v resolve="$resolve" -v held="$held" '
-    FNR == NR { state[$1] = $2; next }
-    $1 != "needs-decision" && $1 != "blocked" && $1 != resolve && $1 != held { next }
-    match($0, /^[^ ]+ \[key=[^]]+\]/) {
-      key = substr($0, RSTART, RLENGTH); sub(/^[^ ]+ \[key=/, "", key); sub(/\]$/, "", key)
-      last[key] = $0; open[key] = ($1 == "needs-decision" || $1 == "blocked")
-    }
-    END {
-      for (key in last) {
-        if (!open[key]) continue
-        n = split(last[key], words, /[ \t]+/)
-        for (i = 1; i <= n; i++) {
-          word = words[i]; sub(/^[(<]/, "", word); sub(/[.,;:)>]$/, "", word)
-          if (word in state) { print key "\t" word "\t" state[word] "\t" last[key]; break }
-        }
-      }
-    }' "$rows" "$channel" | sort > "$TMP/terminal-keys"
-  while IFS=$'\t' read -r key url state line; do
+  grep -F -- '[key=' "$channel" > "$TMP/keyed-lines" || true
+  while IFS= read -r line || [ -n "$line" ]; do
+    _fm_decision_fold_line "$open" "$line" "$resolve" "$held" secondmate '' folded
+    open=$folded
+  done < "$TMP/keyed-lines"
+  printf '%s\n' "$open" > "$TMP/open-keys"
+  while IFS=$'\t' read -r key verb note; do
     # The first poll after enabling may owe many closures; later polls finish them
     # so this check stays inside the watcher's bound.
     [ "$SECONDS" -lt "$stop" ] || break
-    _fm_decision_fold_action "$line" "$resolve" "$held" secondmate
-    [ "$_FM_FOLD_ACTION:$_FM_FOLD_KEY" = "open:$key" ] || continue
-    found=0 other=0
-    read -r -a words <<< "$_FM_FOLD_NOTE" || true
+    found=
+    read -r -a words <<< "$note" || true
     for word in ${words[@]+"${words[@]}"}; do
       word=${word#[(<]}; word=${word%[.,;:)>]}
-      case "$word" in
-        "$url") found=1 ;;
-        *://*) other=1 ;;
-      esac
+      case "$word" in *://*/pull/*) found=$word; break ;; esac
     done
-    [ "$found" -eq 1 ] && [ "$other" -eq 0 ] || continue
-    [ "$state" = merged ] || state='closed without merging'
-    fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
-      || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
-  done < "$TMP/terminal-keys"
+    [ -n "$found" ] || continue
+    while IFS=$'\t' read -r url state; do
+      [ "$url" = "$found" ] || continue
+      [ "$state" = merged ] || state='closed without merging'
+      fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
+        || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
+      break
+    done < "$rows"
+  done < "$TMP/open-keys"
 }
 
 settle_final() { # canonical-url eligible-task...
