@@ -337,7 +337,10 @@ fm_fresh_start_step() {
 # fm_fresh_start_forget <state-dir>: drop the safety net's history. Called for
 # every step that finds the setting off, including the supervision host's tick
 # that skips the step entirely once config/daily-fresh-start is gone.
+# The supervision host calls this on every park poll while the setting is
+# off, so it starts no process unless there is a history to remove.
 fm_fresh_start_forget() {
+  [ -e "$1/.daily-fresh-start-history" ] || [ -L "$1/.daily-fresh-start-history" ] || return 0
   rm -f "$1/.daily-fresh-start-history"
 }
 

@@ -299,6 +299,26 @@ test_stall_note_once() {
   pass "two days and one window without a fresh start queue one note naming the reason, then nothing until it runs again; off resets the count"
 }
 
+# Review finding: the supervision host forgets the count on every park poll
+# while the setting is off, so forgetting with nothing to forget starts no
+# process; a history that exists, even as a link, is still removed.
+test_forget_starts_no_process_when_there_is_nothing_to_forget() {
+  local dir="$TMP_ROOT/forget" bin="$TMP_ROOT/forget/bin"
+  mkdir -p "$dir/state" "$bin"
+  printf '#!/usr/bin/env bash\nprintf "rm\\n" >>"%s"\nexec /bin/rm "$@"\n' "$dir/calls" >"$bin/rm"
+  chmod +x "$bin/rm"
+  forget() { PATH="$bin:$PATH" bash -c '. "$1/bin/fm-fresh-start-lib.sh"; fm_fresh_start_forget "$2"' _ "$ROOT" "$dir/state"; }
+  forget || fail "forgetting an absent history failed"
+  [ ! -e "$dir/calls" ] || fail "forgetting an absent history started rm"
+  printf 'last=1\n' >"$dir/state/.daily-fresh-start-history"
+  forget || fail "forgetting a history failed"
+  [ ! -e "$dir/state/.daily-fresh-start-history" ] || fail "an existing history was not removed"
+  ln -s "$dir/nowhere" "$dir/state/.daily-fresh-start-history"
+  forget || fail "forgetting a dangling history link failed"
+  [ ! -L "$dir/state/.daily-fresh-start-history" ] || fail "a dangling history link was not removed"
+  pass "forgetting the count starts no process when there is nothing to forget, and still removes a history or its link"
+}
+
 test_settled_records_do_not_hold() {
   new_case settled
   printf 'needs-decision [at=1] [key=pick]: A or B\nresolved [at=2] [key=pick]: B\n' >"$CASE/state/t1.status"
@@ -740,6 +760,7 @@ test_a_window_past_midnight_is_one_day
 test_unknown_size_is_not_a_run
 test_the_current_session_follows_each_stop
 test_settled_records_do_not_hold
+test_forget_starts_no_process_when_there_is_nothing_to_forget
 test_busy_and_composer
 test_save_then_clear_once
 test_only_an_attested_save_clears
