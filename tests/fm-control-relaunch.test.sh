@@ -1506,6 +1506,162 @@ test_exclude_tools_refusals_happen_before_the_agent_stops() {
   pass "fm-control relaunch: exclusion-list refusals happen before the running agent stops"
 }
 
+# config/crew-opt-in-tools (docs/configuration.md "Lean worker tools"): the
+# task's recorded opt-in rides every relaunch. These cases execute the launch
+# the stub received against an argv-capturing stand-in for the harness, kept
+# off the relaunch's own PATH so no probe can reach it.
+write_lean_list() {  # <case-dir>
+  mkdir -p "$1/home/config"
+  printf '%s\n' '# opt-in tools' 'mcp__claude-in-chrome' 'mcp__meta-ads' 'Artifact' 'claude.ai-connectors' \
+    > "$1/home/config/crew-opt-in-tools"
+}
+
+# relaunch_argv <case-dir> <harness>: execute the replacement launch the stub
+# received after the previous agent's exit and write its NUL-separated argv to
+# <case-dir>/argv.
+relaunch_argv() {
+  local dir=$1 harness=$2 launch
+  launch=$(awk '$0 == "/exit" || $0 == "/quit" { buf = ""; next } { buf = buf $0 "\n" } END { printf "%s", buf }' "$dir/fake/literal")
+  launch=$(fm_test_launch_unframe "${launch%$'\n'}")
+  mkdir -p "$dir/argvbin"
+  cat > "$dir/argvbin/$harness" <<'SH'
+#!/usr/bin/env bash
+printf '%s\0' "$@" > "$FM_ARGV_OUT"
+SH
+  chmod +x "$dir/argvbin/$harness"
+  : > "$dir/argv"
+  FM_ARGV_OUT="$dir/argv" PATH="$dir/argvbin:$PATH" bash -c "$launch" >/dev/null 2>&1 \
+    || fail "could not execute the replacement $harness launch"
+  [ -s "$dir/argv" ] || fail "the replacement launch never reached $harness"
+}
+
+relaunch_argv_after() {  # <case-dir> <flag>
+  tr '\0' '\n' < "$1/argv" | awk -v flag="$2" 'found { print; exit } $0 == flag { found = 1 }'
+}
+
+test_lean_tools_opt_in_follows_the_relaunch_and_a_harness_switch() {
+  local dir out rc id=rl-lean
+  dir=$(new_case lean "$id")
+  add_ship_task "$dir" "$id" claude
+  printf 'opt_in_tools=mcp__meta-ads\n' >> "$dir/home/state/$id.meta"
+  write_lean_list "$dir"
+  out=$(run_control "$dir" "$id" relaunch --note "keep the opt-in"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch with a recorded opt-in should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" opt_in_tools)" = mcp__meta-ads ] || fail "the relaunch dropped the recorded opt-in"
+  [ "$(grep -c '^opt_in_tools=' "$dir/home/state/$id.meta")" = 1 ] || fail "the relaunch duplicated the opt-in record"
+  relaunch_argv "$dir" claude
+  [ "$(relaunch_argv_after "$dir" --disallowedTools)" = 'mcp__claude-in-chrome,Artifact' ] \
+    || fail "the Claude replacement must hide the lean entries the task did not opt in to: $(relaunch_argv_after "$dir" --disallowedTools)"
+  printf '%s' "$(relaunch_argv_after "$dir" --settings)" | jq -e '.disableClaudeAiConnectors == true and .env.ENABLE_TOOL_SEARCH == "true"' >/dev/null \
+    || fail "the Claude replacement must switch connector loading off and pin tool search literally"
+  assert_grep 'Opted in for this task: mcp__meta-ads.' "$dir/home/data/$id/launch-brief.md" \
+    "the replacement's launch brief must name its opted-in tools"
+
+  # A runtime that cannot hide tools relaunches with its usual tools and a
+  # visible notice, and the record keeps the opt-in for a later switch back.
+  : > "$dir/fake/literal"
+  printf claude > "$dir/fake/command"
+  printf codex > "$dir/fake/becomes"
+  out=$(run_control "$dir" "$id" relaunch --harness codex --note "switch to codex"); rc=$?
+  expect_code 0 "$rc" "the lean list must not block a relaunch onto codex"$'\n'"$out"
+  assert_contains "$out" "notice: config/crew-opt-in-tools is not applied to this codex launch" \
+    "the skipped lean list must be visible on relaunch"
+  [ "$(meta_field "$dir" "$id" opt_in_tools)" = mcp__meta-ads ] || fail "a harness switch dropped the recorded opt-in"
+  relaunch_argv "$dir" codex
+  tr '\0' '\n' < "$dir/argv" | grep -q -e '--disallowedTools' -e 'disableClaudeAiConnectors' \
+    && fail "the codex replacement must receive no Claude tool flags"
+  assert_not_contains "$(cat "$dir/home/data/$id/launch-brief.md")" '# Worker tools' \
+    "a skipped lean list must not tell the codex worker tools are missing"
+
+  : > "$dir/fake/literal"
+  printf codex > "$dir/fake/command"
+  printf claude > "$dir/fake/becomes"
+  out=$(run_control "$dir" "$id" relaunch --harness claude --note "back to claude"); rc=$?
+  expect_code 0 "$rc" "a relaunch back onto Claude should succeed"$'\n'"$out"
+  relaunch_argv "$dir" claude
+  [ "$(relaunch_argv_after "$dir" --disallowedTools)" = 'mcp__claude-in-chrome,Artifact' ] \
+    || fail "switching back to Claude must restore the same opt-in"
+  pass "fm-control relaunch: the recorded opt-in follows the replacement, survives a codex switch with a notice, and applies again on Claude"
+}
+
+test_lean_tools_relaunch_refusals_and_unlisted_opt_in() {
+  local dir out rc id=rl-lean-refuse
+  dir=$(new_case lean-refuse "$id")
+  add_ship_task "$dir" "$id" claude
+  printf 'opt_in_tools=mcp__retired-server\n' >> "$dir/home/state/$id.meta"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' 'two words' > "$dir/home/config/crew-opt-in-tools"
+  out=$(run_control "$dir" "$id" relaunch --note "bad list"); rc=$?
+  expect_code 1 "$rc" "a malformed lean list must refuse the relaunch"
+  assert_contains "$out" "config/crew-opt-in-tools has a malformed entry" "the refusal must name the entry"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a malformed lean list stopped the running agent"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
+
+  # An opt-in entry the list no longer names is simply available, not a refusal.
+  write_lean_list "$dir"
+  out=$(run_control "$dir" "$id" relaunch --note "list changed"); rc=$?
+  expect_code 0 "$rc" "a recorded opt-in the list no longer names must not block the relaunch"$'\n'"$out"
+  relaunch_argv "$dir" claude
+  [ "$(relaunch_argv_after "$dir" --disallowedTools)" = 'mcp__claude-in-chrome,mcp__meta-ads,Artifact' ] \
+    || fail "the replacement must hide every current lean entry"
+  out=$(run_spawn "$dir" "$id" --relaunch --opt-in-tools mcp__meta-ads); rc=$?
+  expect_code 1 "$rc" "fm-spawn --relaunch must refuse a new opt-in"
+  assert_contains "$out" "--relaunch reuses the task's recorded opt-in tools" "the refusal must explain itself"
+  pass "fm-control relaunch: a malformed lean list refuses before the agent stops, and a stale opt-in entry does not"
+}
+
+test_lean_tools_promotion_records_the_opt_in_for_the_relaunch() {
+  local dir home id=rl-lean-promote brief out
+  dir=$(new_case lean-promote "$id")
+  home="$dir/home"
+  fm_git_worktree "$dir/proj" "$dir/wt" "task-$id"
+  FM_HOME="$home" "$BRIEF" "$id" firstmate --scout >/dev/null || fail "could not scaffold the scout brief"
+  brief="$home/data/$id/brief.md"
+  sed 's/{TASK}/Check the lean tool opt-in on promotion./; s/{FIRSTMATE_SPEC}/Keep the opt-in for the ship./' \
+    "$brief" > "$brief.filled"
+  mv "$brief.filled" "$brief"
+  {
+    echo "window=fmses:fm-$id"
+    echo "endpoint_task_id=$id"
+    echo "worktree=$dir/wt"
+    echo "project=$dir/proj"
+    echo "harness=claude"
+    echo "kind=scout"
+    echo "tasktmp=/tmp/fm-$id"
+    echo "model=default"
+    echo "effort=default"
+    echo "opt_in_tools=mcp__claude-in-chrome"
+  } > "$home/state/$id.meta"
+  TASK_TMPS+=("/tmp/fm-$id")
+  printf '%s\n' "fm-$id" > "$dir/fake/windows"
+  printf '%s' "$dir/wt" > "$dir/fake/cwd"
+  write_lean_list "$dir"
+
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    "$PROMOTE" "$id" --mode no-mistakes --yolo off --opt-in-tools mcp__google-ads-ro 2>&1)
+  expect_code 1 "$?" "promotion must refuse an opt-in the lean list does not name"
+  assert_contains "$out" "config/crew-opt-in-tools does not list" "the promotion refusal must explain itself"
+  grep -qx 'kind=scout' "$home/state/$id.meta" || fail "a refused promotion changed the task record"
+
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    "$PROMOTE" "$id" --mode no-mistakes --yolo off --opt-in-tools mcp__meta-ads,mcp__claude-in-chrome 2>&1) \
+    || fail "promotion with a listed opt-in should succeed: $out"
+  [ "$(meta_field "$dir" "$id" opt_in_tools)" = mcp__meta-ads,mcp__claude-in-chrome ] \
+    || fail "promotion must replace the recorded opt-in"
+  [ "$(grep -c '^opt_in_tools=' "$home/state/$id.meta")" = 1 ] || fail "promotion duplicated the opt-in record"
+  assert_contains "$out" "the running worker keeps the tools it launched with" "promotion must say how the opt-in is adopted"
+  assert_contains "$out" "bin/fm-control.sh $id relaunch" "promotion must name the relaunch that adopts the opt-in"
+
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" "$id" --relaunch) || fail "the promoted relaunch should succeed: $out"
+  relaunch_argv "$dir" claude
+  [ "$(relaunch_argv_after "$dir" --disallowedTools)" = 'Artifact' ] \
+    || fail "the promoted replacement must hide only the entries the ship did not opt in to: $(relaunch_argv_after "$dir" --disallowedTools)"
+  assert_grep 'Opted in for this task: mcp__claude-in-chrome, mcp__meta-ads.' "$home/data/$id/launch-brief.md" \
+    "the promoted replacement's launch brief must name the ship's opt-in"
+  pass "fm-promote --opt-in-tools: the ship's opt-in is validated, recorded once, and adopted by the next relaunch"
+}
+
 test_explicit_model_wins_over_the_recorded_one() {
   local dir out rc
   dir=$(new_case explicit rl7)
@@ -3676,6 +3832,9 @@ test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops
+test_lean_tools_opt_in_follows_the_relaunch_and_a_harness_switch
+test_lean_tools_relaunch_refusals_and_unlisted_opt_in
+test_lean_tools_promotion_records_the_opt_in_for_the_relaunch
 test_explicit_model_wins_over_the_recorded_one
 test_relaunch_onto_an_unverified_harness_is_refused
 test_prior_harness_turnend_registry_entry_is_cleared
