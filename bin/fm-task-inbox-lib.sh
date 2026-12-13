@@ -462,17 +462,17 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
 }
 
 # Match the selected text against <line>. Stripping whitespace keeps terminal
-# wraps from changing the match. fm_composer_text_follows_selected checks
-# beyond the selected rows. See docs/configuration.md, "Steering-inbox
+# wraps from changing the match. See docs/configuration.md, "Steering-inbox
 # doorbell recovery", for the operator contract.
 fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
-  local cap held want head
+  local cap held want head full_match=0
   fm_backend_source "$1" || return 1
   cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
   held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
-  ! fm_composer_text_follows_selected "$cap" || return 1
   held=${held//[[:space:]]/}
   want=${3//[[:space:]]/}
+  [ "$held" != "$want" ] || full_match=1
+  ! fm_composer_doorbell_has_extra_text "$cap" "$full_match" || return 1
   if [ "$FM_COMPOSER_SELECTED_KIND" = leftbar ]; then
     [ -n "$held" ] && [ "$held" = "$want" ]
     return

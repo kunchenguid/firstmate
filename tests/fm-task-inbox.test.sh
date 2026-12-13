@@ -559,9 +559,8 @@ test_ring_submits_its_own_wrapped_or_truncated_doorbell() {
 
 # The same proof on the Herdr capture path the stalled pane used: a fake herdr
 # CLI renders a narrow Claude pane (transcript, rule, composer wrapped by word,
-# rule, wrapped footer) from FM_FAKE_COMPOSER for both the viewport read and
-# the bounded recent read, reports an idle Claude agent, and submits the
-# composer on Enter.
+# rule, wrapped footer) from FM_FAKE_COMPOSER for the visible viewport,
+# reports an idle Claude agent, and submits the composer on Enter.
 make_herdr_composer_stub() {  # <dir>
   mkdir -p "$1/fakebin"
   cat > "$1/fakebin/herdr" <<'SH'
@@ -570,7 +569,7 @@ set -u
 render() {
   local w=${FM_FAKE_WIDTH:-40} rule i
   rule=$(printf '─%.0s' $(seq "$w"))
-  for i in $(seq 1 "${FM_FAKE_HISTORY:-30}"); do printf '● transcript line %s\n' "$i"; done
+  for i in $(seq 1 30); do printf '● transcript line %s\n' "$i"; done
   printf '%s\n' "$rule"
   if [ -s "$FM_FAKE_COMPOSER" ]; then
     fold -s -w $((w - 2)) "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
@@ -587,7 +586,6 @@ case "${1:-} ${2:-}" in
   'pane read')
     case " $* " in
       *' --source visible '*) render | tail -n 24; exit 0 ;;
-      *' --source recent '*) FM_FAKE_HISTORY=300 render | tail -n 200; exit 0 ;;
     esac ;;
   'pane send-keys')
     if [ "${4:-}" = enter ] && [ -s "$FM_FAKE_COMPOSER" ]; then
@@ -632,6 +630,7 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
     [ ! -s "$composer" ] || fail "our own doorbell was left in the narrow herdr composer"
   done
   for sample in 'a half-typed draft' ': Firstmate instruction waiting: list my own draft' \
+    $'do not send: half-written note\n❯ : Firstmate instruction waiting: list' \
     $': Firstmate instruction waiting: list\n\ndo not send: half-written note'; do
     : > "$log"; printf '%s' "$sample" > "$composer"
     rc=0; herdr_env inbox_lib "$state" fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 || rc=$?
@@ -643,7 +642,7 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
 }
 
 test_composer_proof_checks_doorbell_and_closing_rule() {
-  local state line expected footer leftbar_footer path_row
+  local state line expected footer rule titled leftbar_footer path_row
   state="$TMP_ROOT/proof-ruleless/state"
   mkdir -p "$state"
   line=': Firstmate instruction waiting: list'
@@ -667,6 +666,12 @@ test_composer_proof_checks_doorbell_and_closing_rule() {
     || fail "our own doorbell above Cursor's ▀ closing rule should be proven"
   ! holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n\n'"do not send: half-written note"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" \
     || fail "a draft under a blank row above Cursor's ▀ closing rule must fail the proof"
+  rule='────────────────────────────────'
+  titled='─────────────────────── Andrew ─'
+  holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n'"❯ $line"$'\n'"$rule" \
+    || fail "a truncated doorbell at the start of a titled Claude composer should be proven"
+  ! holds "$rule"$'\n'"$titled"$'\n❯ do not send: half-written note\n'"❯ $line"$'\n'"$rule" \
+    || fail "a truncated doorbell quoted on a later line in a titled Claude composer must fail the proof"
   leftbar_footer=$'  ┃  Build · gpt-oss-120b Internal OVHcloud\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀'
   path_row=$(printf '  ┃%80s' '~/notes.md')
   holds "• done"$'\n'"  ┃  $line"$'\n  ┃  rest of the doorbell\n'"$leftbar_footer" \

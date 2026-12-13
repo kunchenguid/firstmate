@@ -2285,17 +2285,22 @@ _fm_composer_closing_rule_row() {  # <trimmed-row>
   return 1
 }
 
-# fm_composer_text_follows_selected: check the rows after the selected bare
-# composer run for extra input before its bottom-most recognized closing rule.
+# fm_composer_doorbell_has_extra_text: check the bare composer for extra input.
 # The rule is a heuristic boundary between extra input and the status footer.
 # See docs/configuration.md, "Steering-inbox doorbell recovery", for the
 # operator-facing draft limitations.
-fm_composer_text_follows_selected() {  # <screen>
+fm_composer_doorbell_has_extra_text() {  # <screen> <full-match>
   local plain row total trimmed first=-1 rule=-1
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$1" 0 || return 0
   [ "$FM_COMPOSER_SELECTED_KIND" = bare ] || return 1
+  if [ "$2" = 0 ] && [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] \
+     && [ "$FM_COMPOSER_SELECTED_FIRST" -gt "$FM_COMPOSER_SCAN_PI_GLYPH_ROW" ] \
+     && [ "$FM_COMPOSER_SELECTED_FIRST" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ] \
+     && ! _fm_composer_bare_rule_sandwich "$plain" "$FM_COMPOSER_SELECTED_FIRST"; then
+    return 0
+  fi
   total=$(printf '%s\n' "$plain" | wc -l)
   row=$((FM_COMPOSER_SELECTED_LAST + 1))
   while [ "$row" -lt "$total" ]; do
