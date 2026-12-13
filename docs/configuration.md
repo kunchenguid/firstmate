@@ -902,6 +902,7 @@ If a second capture still matches, Firstmate retries Enter once.
 For a bare input box with a recognized bottom border, extra text before that border makes the check fail even when it follows a blank line.
 A failed check or a busy worker leaves the pending input untouched by that ring.
 In a Codex-style input box without a bottom border, the check stops at the first blank line, so a draft below it can be submitted with the doorbell.
+In a composer without a bottom rule, if a human draft below a blank line contains a full-width line of rule-like characters (such as `▀▀▀▀▀▀▀▀`), the check reads it as the bottom rule and skips the doorbell until the draft is cleared, leaving the draft unsubmitted.
 See the [portable steering-inbox regression cases](../tests/fm-task-inbox.test.sh).
 
 ## Explicit PR follows (config/pr-follow)
