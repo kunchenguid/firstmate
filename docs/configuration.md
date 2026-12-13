@@ -1006,6 +1006,7 @@ Removing it restores the default intake without rewriting existing records.
 ## PR hold settlement (config/hold-pr-settle)
 
 The optional local, gitignored `config/hold-pr-settle` presence flag enables settlement of explicitly declared PR-dependent captain holds.
+In a secondmate home, it also closes parent-channel decisions about the home's own PRs, as described below.
 Create the empty flag in the owning home and use `bin/fm-captain-hold.sh pr-policy` to declare each hold's settlement policy.
 The command's `--help` owns its arguments and durable record format.
 The existing contribution observer applies matching GitHub merge or closure evidence, including observations retained after the worker stops.
