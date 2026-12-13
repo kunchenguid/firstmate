@@ -2319,6 +2319,25 @@ test_claude_crewmate_launch_carries_the_attribution_policy() {
   pass "a claude crewmate launch carries the attribution-off policy in its own settings"
 }
 
+test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks() {
+  local rec id out status launch
+  id=profile-claude-keep-attribution-z25
+  rec=$(make_spawn_case profile-claude-keep-attribution claude "$id")
+  read_case_record "$rec"
+  : > "$HOME_DIR/config/keep-ai-trailers"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn with keep-ai-trailers should succeed"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  assert_attribution_policy_absent "$launch" "opted-in claude"
+  assert_not_contains "$launch" 'fm-git-strip-ai-trailers.sh' \
+    "opted-in launch still overrides the repository hooksPath"
+  [ ! -e "$HOME_DIR/state/$id.git-hooks" ] \
+    || fail "opted-in launch installed AI trailer strip hooks"
+  pass "keep-ai-trailers omits Claude attribution settings and the pane strip hooks"
+}
+
 # A Claude ship or scout whose worktree is firstmate's own repository is told by
 # its brief to follow the brief, not the root AGENTS.md supervisor contract, so
 # its launch settings exclude that worktree's root CLAUDE.md and AGENTS.md and
@@ -2352,25 +2371,6 @@ test_claude_firstmate_repo_worker_skips_supervisor_contract_and_memory() {
       || fail "firstmate-repo claude $kind launch does not skip the worktree's supervisor contract and memory: $settings"
   done
   pass "a claude ship or scout in a firstmate-repo worktree skips the root supervisor contract and the operator's memory index"
-}
-
-test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks() {
-  local rec id out status launch
-  id=profile-claude-keep-attribution-z25
-  rec=$(make_spawn_case profile-claude-keep-attribution claude "$id")
-  read_case_record "$rec"
-  : > "$HOME_DIR/config/keep-ai-trailers"
-
-  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
-  status=$?
-  expect_code 0 "$status" "claude spawn with keep-ai-trailers should succeed"$'\n'"$out"
-  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
-  assert_attribution_policy_absent "$launch" "opted-in claude"
-  assert_not_contains "$launch" 'fm-git-strip-ai-trailers.sh' \
-    "opted-in launch still overrides the repository hooksPath"
-  [ ! -e "$HOME_DIR/state/$id.git-hooks" ] \
-    || fail "opted-in launch installed AI trailer strip hooks"
-  pass "keep-ai-trailers omits Claude attribution settings and the pane strip hooks"
 }
 
 test_keep_ai_trailers_reaches_secondmate_crew_launches() {
@@ -3147,8 +3147,8 @@ test_claude_task_launch_carries_control_channel_authority
 test_claude_secondmate_launch_omits_task_control_channel_authority
 test_claude_long_launch_is_delivered_intact
 test_claude_crewmate_launch_carries_the_attribution_policy
-test_claude_firstmate_repo_worker_skips_supervisor_contract_and_memory
 test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks
+test_claude_firstmate_repo_worker_skips_supervisor_contract_and_memory
 test_keep_ai_trailers_reaches_secondmate_crew_launches
 test_claude_secondmate_launch_carries_the_attribution_policy
 test_active_dispatch_profile_does_not_block_secondmate_launch

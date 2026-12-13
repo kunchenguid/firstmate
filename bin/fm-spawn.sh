@@ -7898,11 +7898,18 @@ case "$LAUNCH" in
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
   else
-    claude_context=$(spawn_claude_self_repo_context_keys "$WT" "$FM_ROOT")
-    claude_context=${claude_context//\'/\'\\\'\'}
-    claude_settings="'{\"feedbackDrafts\":\"off\"${claude_context}__CLAUDEATTRIBUTION__}'"
-    LAUNCH=${LAUNCH//__CLAUDESETTINGS__/"$claude_settings"}
+    claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}'"
+    LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
   fi
+  ;;
+esac
+# Only a crewmate's or scout's inline --settings object carries the attribution
+# placeholder, so the firstmate-repo context keys land in exactly that object.
+case "$LAUNCH" in
+*__CLAUDEATTRIBUTION__*)
+  claude_context=$(spawn_claude_self_repo_context_keys "$WT" "$FM_ROOT")
+  claude_context=${claude_context//\'/\'\\\'\'}
+  LAUNCH=${LAUNCH//__CLAUDEATTRIBUTION__/"${claude_context}__CLAUDEATTRIBUTION__"}
   ;;
 esac
 LAUNCH=${LAUNCH//__CODEXAPPROVALFLAG__/$CODEX_APPROVAL_FLAG}
