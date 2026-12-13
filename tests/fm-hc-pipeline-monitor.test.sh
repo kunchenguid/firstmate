@@ -242,18 +242,26 @@ test_monitor_attaches_in_resolved_home() {
 }
 
 test_observe_yields_to_task_lifecycle_lock() {
+  local sync="$TMP_ROOT/lock-sync" holder held
   write_meta t9 hc
   set_run run-9 running
-  (
-    cd "$ROOT" && . bin/fm-wake-lib.sh && fm_lock_acquire_wait "$(fm_meta_lock_path "$STATE/t9.meta")" \
-      && FM_TEST_HOLD=1 sleep 3
-  ) &
+  mkdir -p "$sync"
+  mkfifo "$sync/held" "$sync/release"
+  # The holder is its own process: fm_lock_try_acquire reclaims a lock recorded
+  # under the caller's own pid. The FIFOs order "lock held" before observe and
+  # observe before the release, so the test never guesses timing.
+  FM_STATE_OVERRIDE="$STATE" bash -c '
+    . "$1/bin/fm-wake-lib.sh" || exit 1
+    if fm_lock_acquire_wait "$(fm_meta_lock_path "$2")"; then echo held; else echo failed; fi > "$3/held"
+    read -r _ < "$3/release"
+  ' _ "$ROOT" "$STATE/t9.meta" "$sync" &
   holder=$!
-  sleep 1
+  read -r held < "$sync/held"
+  assert_equals held "$held" "the test holds the task's lifecycle lock"
   run_mon observe t9
   assert_equals 0 "$(monitor_for t9 | wc -l | tr -d ' ')" "observe opens nothing while the task's lifecycle lock is held"
-  kill "$holder" 2>/dev/null || true
-  wait "$holder" 2>/dev/null || true
+  echo release > "$sync/release"
+  wait "$holder"
   rm -f "$STATE/t9.meta"
   run_mon observe t9
   assert_equals 0 "$(monitor_for t9 | wc -l | tr -d ' ')" "observe opens nothing once the task record is gone"
