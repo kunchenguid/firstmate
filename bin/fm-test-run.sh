@@ -1436,28 +1436,37 @@ families_for_changed_path() {
       printf '%s\n' "__script__:fm-dispatch-resolve.test.sh"
       printf '%s\n' "__script__:fm-context-ceiling.test.sh"
       ;;
+    # The arms below add suites that do not name the changed file to the
+    # reference scan an unmapped bin/ path gets, never replace it: each still
+    # selects every test that names the file and its consumers' families.
     bin/fm-check-register.sh|bin/fm-check-lib.sh)
+      families_for_unmapped_bin "$path" || true
       printf '%s\n' "__script__:fm-check-audience.test.sh"
       printf '%s\n' "__script__:fm-check-unregister.test.sh"
       printf '%s\n' "__script__:fm-wake-queue.test.sh"
       ;;
     bin/fm-outcome-batch-lib.sh)
+      families_for_unmapped_bin "$path" || true
       printf '%s\n' "__script__:fm-outcome-batch.test.sh"
       printf '%s\n' "__script__:fm-outcome-batch-host.test.sh"
       printf '%s\n' "__script__:fm-supervision-host.test.sh"
       ;;
     bin/fm-fresh-start-lib.sh|bin/fm-fresh-start.sh|bin/fm-chat-question.sh)
+      families_for_unmapped_bin "$path" || true
       printf '%s\n' "__script__:fm-fresh-start.test.sh"
       printf '%s\n' "__script__:fm-fresh-start-block-live.test.sh"
       printf '%s\n' "__script__:fm-warm-compact.test.sh"
       ;;
     bin/fm-branch-prompt.sh)
+      families_for_unmapped_bin "$path" || true
       printf '%s\n' "__script__:fm-supervision-engine-start-size-live.test.sh"
       ;;
     bin/fm-session-size-lib.sh)
+      families_for_unmapped_bin "$path" || true
       printf '%s\n' "__script__:fm-send-fresh-worker-advice.test.sh"
       ;;
     bin/fm-context-ceiling-lib.sh)
+      families_for_unmapped_bin "$path" || true
       printf '%s\n' "__script__:fm-send-fresh-worker-advice.test.sh"
       printf '%s\n' "__script__:fm-context-ceiling.test.sh"
       printf '%s\n' "__script__:fm-context-ceiling-live.test.sh"

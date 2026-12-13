@@ -486,6 +486,42 @@ test_changed_bin_reference_selects_per_script_not_per_family() {
   pass "a bin reference selects the referencing scripts, and consumers still select their curated families"
 }
 
+# Review finding: a curated arm for a bin/ path adds suites to the reference
+# scan instead of replacing it, so a change still selects every test that
+# names the file as well as the arm's extra suites.
+test_changed_curated_bin_arm_keeps_its_reference_scan() {
+  local tmp repo listed script
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-curated-arm.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+  : >"$repo/bin/fm-branch-prompt.sh"
+  : >"$repo/bin/fm-check-register.sh"
+  for script in fm-supervision-engine-start-size-live.test.sh fm-check-audience.test.sh \
+    fm-check-unregister.test.sh fm-wake-queue.test.sh; do
+    printf '#!/usr/bin/env bash\n' >"$repo/tests/$script"
+    chmod +x "$repo/tests/$script"
+  done
+  printf '#!/usr/bin/env bash\n# bin/fm-branch-prompt.sh\n' >"$repo/tests/fm-branch-supervision.test.sh"
+  printf '#!/usr/bin/env bash\n# bin/fm-check-register.sh\n' >"$repo/tests/fm-claude-stop-autoarm.test.sh"
+  chmod +x "$repo/tests/fm-branch-supervision.test.sh" "$repo/tests/fm-claude-stop-autoarm.test.sh"
+  git -C "$repo" add -A
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm curated-arm-fixture
+
+  printf '\n' >>"$repo/bin/fm-branch-prompt.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-branch-supervision.test.sh" "a branch prompt change still selects the suite that names it"
+  assert_contains "$listed" "tests/fm-supervision-engine-start-size-live.test.sh" "a branch prompt change still selects the arm's live guard"
+  git -C "$repo" checkout -q -- bin/fm-branch-prompt.sh
+
+  printf '\n' >>"$repo/bin/fm-check-register.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-claude-stop-autoarm.test.sh" "a check registration change still selects a suite that names it"
+  assert_contains "$listed" "tests/fm-wake-queue.test.sh" "a check registration change still selects the arm's extra suite"
+
+  rm -rf "$tmp"
+  pass "a curated bin/ arm adds its suites to the reference scan rather than replacing it"
+}
+
 # Exercise begin/end markers from real fixture processes to prove the automatic
 # changed-suite default and its explicit serial override.
 test_changed_uses_bounded_automatic_concurrency() {
@@ -2006,6 +2042,7 @@ test_shell_line_ending_policy_selects_runner_contract
 test_changed_remote_inheritance_selects_generation_contract
 test_changed_dependency_selection_and_unmapped_failure
 test_changed_bin_reference_selects_per_script_not_per_family
+test_changed_curated_bin_arm_keeps_its_reference_scan
 test_changed_uses_bounded_automatic_concurrency
 test_windows_posix_mode_emulation_does_not_fail_parallel_runs
 test_script_list_uses_bounded_automatic_concurrency
