@@ -27,14 +27,14 @@
 # retire     Stop the aggregate watch, or the matching provider watch when
 #            --provider is supplied, and retire the registration.
 #
-# The canonical source id is `quota` for the aggregate tracked provider.
-# A provider named with --provider sets the tracked provider and the source id
-# becomes `quota-<provider>`.
+# With --provider, each poll asks quota-axi for only that provider so it
+# does not consume other providers' rate limits. The source id is
+# `quota-<provider>`. Without a provider, the aggregate watch (`quota`)
+# requests all providers.
 #
 # Snapshots may be quota-axi schema 5 or 6 (bin/fm-quota-axi-lib.sh owns the
-# validator). Both watches read every matching account row independently,
-# without combining quotas. A --provider watch restricts those rows to the
-# requested provider; details preserve each row's accountKey when present.
+# validator). Both watches evaluate each matching account row independently,
+# without combining quotas. Details preserve each row's accountKey when present.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
