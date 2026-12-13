@@ -2011,6 +2011,17 @@ fm_backend_validate_harness() {  # <backend> <harness>
           ;;
       esac
       ;;
+    abacusai)
+      # abacusai's per-task hooks, Herdr self-registration, and launch screen
+      # gate were built for tmux and Herdr only.
+      case "$1" in
+        tmux|herdr) ;;
+        *)
+          echo "error: abacusai is verified on the tmux and herdr backends only; backend=$1 is unsupported. Select backend tmux or herdr." >&2
+          return 1
+          ;;
+      esac
+      ;;
     hermes)
       # Hermes is verified only as a visible tmux worker. Other backends do not
       # yet prove its profile-prefixed composer or native process identity.

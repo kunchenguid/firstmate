@@ -3526,7 +3526,7 @@ term_set() {  # <address> <jq-filter> [args...]
   jq "$@" "$filter" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 }
 case "$cmd" in
-  --version) printf 'hc 0.1.14\n' ;;
+  --version) printf 'hc %s\n' "$(cat "$D/version" 2>/dev/null || printf 0.1.14)" ;;
   connect)
     IFS= read -r _req || true
     printf '{"jsonrpc":"2.0","id":1,"result":{"generation":1}}\n'
@@ -3782,6 +3782,20 @@ test_control_move_refuses_a_hermes_task_before_stop() {
   pass "fm-control relaunch --backend hc: refuses a Hermes task before the old agent stops"
 }
 
+test_control_move_refuses_an_abacusai_task_before_stop() {
+  local dir out rc=0
+  dir=$(new_case control-move-abacusai rl93)
+  add_ship_task "$dir" rl93 abacusai
+  make_hc_stub "$dir"
+  cp "$dir/home/state/rl93.meta" "$dir/meta.before"
+  out=$(run_control_hc "$dir" rl93 relaunch --backend hc --note "moved") || rc=$?
+  expect_code 1 "$rc" "an abacusai task must refuse a move to hc"$'\n'"$out"
+  assert_contains "$out" "abacusai is verified on the tmux and herdr backends only" "the refusal must name the abacusai limit"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused move must not touch the running agent"
+  cmp -s "$dir/meta.before" "$dir/home/state/rl93.meta" || fail "a refused move must leave the record unchanged"
+  pass "fm-control relaunch --backend hc: refuses an abacusai task before the old agent stops"
+}
+
 test_control_move_resumes_the_recorded_claude_session() {
   local dir out rc=0 sid=0f1e2d3c-4b5a-4697-8877-665544332211 launched
   dir=$(new_case control-move-resume rl96)
@@ -3893,6 +3907,32 @@ test_move_to_hc_without_a_core_id_records_none() {
   [ "$(meta_field "$dir" rl99 window)" = fmhc:t1 ] || fail "the record must name the new hc terminal"
   [ -z "$(meta_field "$dir" rl99 hc_core)" ] || fail "a core without an id must leave hc_core unrecorded"
   pass "fm-spawn --relaunch --move-backend hc: a core without an id records no hc_core instead of refusing"
+}
+
+test_move_to_hc_records_hc_keep_from_how_the_terminal_was_made() {
+  local dir out rc=0 keep
+  for keep in 1 0; do
+    rc=0
+    herdr_case_or_skip "move-hc-keep-$keep" rl88 || { echo "skip - needs jq"; return 0; }
+    dir=$HERDR_CASE_DIR
+    rm -f "$dir/fake/herdr-stopped"
+    printf '{"result":{"agent":{"agent":"claude","agent_status":"idle"}}}\n' > "$dir/fake/herdr-agent-registration"
+    make_hc_stub "$dir"
+    printf '0.1.15' > "$dir/fake/hc/version"
+    if [ "$keep" = 1 ]; then
+      out=$(FM_HC_KEEP_TASKS=1 run_spawn_hc "$dir" rl88 --relaunch --move-backend hc) || rc=$?
+    else
+      out=$(FM_HC_KEEP_TASKS='' run_spawn_hc "$dir" rl88 --relaunch --move-backend hc) || rc=$?
+    fi
+    expect_code 0 "$rc" "the move to hc should succeed (FM_HC_KEEP_TASKS=$keep)"$'\n'"$out"
+    if [ "$keep" = 1 ]; then
+      [ "$(meta_field "$dir" rl88 hc_keep)" = 1 ] || fail "a move that made a kept terminal must record hc_keep=1"
+      [ "$(grep -c '^hc_keep=' "$dir/home/state/rl88.meta")" = 1 ] || fail "the record must carry exactly one hc_keep line"
+    else
+      [ -z "$(meta_field "$dir" rl88 hc_keep)" ] || fail "a move without FM_HC_KEEP_TASKS must not record hc_keep"
+    fi
+  done
+  pass "fm-spawn --relaunch --move-backend hc: hc_keep follows whether the replacement terminal was made kept"
 }
 
 test_aborted_hc_rebind_keeps_the_finished_terminal() {
@@ -4034,10 +4074,12 @@ test_control_relaunch_moves_a_running_task_to_hc
 test_control_move_refuses_before_stop_when_hc_is_unreachable
 test_control_move_refuses_before_stop_when_herdr_cannot_run
 test_control_move_refuses_a_hermes_task_before_stop
+test_control_move_refuses_an_abacusai_task_before_stop
 test_control_move_resumes_the_recorded_claude_session
 test_control_move_without_a_recorded_session_starts_fresh_and_says_so
 test_control_move_without_the_recorded_transcript_starts_fresh_and_says_so
 test_in_place_relaunch_starts_a_new_claude_session
 test_hc_task_moves_back_to_herdr
 test_move_to_hc_without_a_core_id_records_none
+test_move_to_hc_records_hc_keep_from_how_the_terminal_was_made
 test_aborted_hc_rebind_keeps_the_finished_terminal

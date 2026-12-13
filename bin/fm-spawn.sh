@@ -2803,10 +2803,12 @@ if [ "$RELAUNCH" -eq 1 ]; then
     HC_SES=$(fm_meta_get "$RELAUNCH_META" hc_session)
     HC_TERMINAL=$(fm_meta_get "$RELAUNCH_META" hc_terminal)
     HC_CORE=$(fm_meta_get "$RELAUNCH_META" hc_core)
+    [ "$(fm_meta_get "$RELAUNCH_META" hc_keep)" != 1 ] || HC_KEEP_LEASED=1
     if [ "$MOVE_BACKEND_SET" -eq 1 ]; then
       HC_SES=
       HC_TERMINAL=
       HC_CORE=
+      HC_KEEP_LEASED=0
     fi
   fi
   if [ "$BACKEND" = herdr ]; then
@@ -3507,15 +3509,10 @@ fi
 # owns them) refuse before any worker provisioning.
 fm_backend_validate_harness "$BACKEND" "$HARNESS" || exit 1
 
-# abacusai's per-task hooks, Herdr self-registration, and launch screen gate
-# were built for tmux and Herdr only; every other backend is refused. A home
+# abacusai's backend limit is in fm_backend_validate_harness above. A home
 # with config/launch-env-allowlist is refused as well: that file starts every
 # launch under `env -i`, which is not verified safe for the abacusai login, so
 # as a precaution this adapter never runs there.
-if [ "$HARNESS" = abacusai ] && [ "$BACKEND" != tmux ] && [ "$BACKEND" != herdr ]; then
-  echo "error: abacusai is verified on the tmux and herdr backends only; backend=$BACKEND is unsupported. Select backend tmux or herdr." >&2
-  exit 1
-fi
 if [ "$HARNESS" = abacusai ] && [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   echo "error: abacusai cannot launch under config/launch-env-allowlist: that file starts the worker under env -i, which is not verified safe for the abacusai login (the CLI has set its saved login aside as unreadable before). Remove that file or select another harness." >&2
   exit 1
@@ -5338,6 +5335,10 @@ EOF
     HC_CORE=$(fm_backend_hc_core_id "$HC_SES") || HC_CORE=
     [ "$MOVE_BACKEND_SET" -eq 1 ] || SPAWN_HC_REBIND_OLD=$RELAUNCH_TARGET
     HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$WT") || exit 1
+    # The record's hc_keep follows how this terminal was created, as a fresh
+    # kept spawn records it, so teardown closes a kept terminal first.
+    HC_KEEP_LEASED=0
+    [ "${FM_HC_KEEP_TASKS:-}" != 1 ] || HC_KEEP_LEASED=1
     T="$HC_SES:$HC_TERMINAL"
     SPAWN_HC_REBIND_TARGET=$T
     SES=$HC_SES
@@ -7774,7 +7775,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal hc_core home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal hc_core hc_keep home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
