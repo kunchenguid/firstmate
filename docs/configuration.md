@@ -902,12 +902,12 @@ In a ruled composer, a draft containing its own rule-like line or prompt glyph c
 The match ignores whitespace so the doorbell can wrap across rows.
 A truncated doorbell can still stall in a composer with a left vertical bar, such as OpenCode.
 A wrapped Claude doorbell can still stall when a non-default Pi row limit rejects the bounded capture used for submission.
+When a Claude status bar line consists entirely of block characters, a complete doorbell can stall instead of submitting.
 
 For a bare input box, where a prompt glyph marks the input start, Firstmate also checks the rows below the selected text.
-Firstmate uses the confirmed Claude closing rule when available and otherwise uses the last candidate rule below the selection.
-Any nonblank row between the selection and that closing rule blocks recovery, even after a blank line.
+If Firstmate recognizes a closing rule there, any nonblank row between the selection and the last recognized rule blocks recovery, even after a blank line.
 If Firstmate finds no closing rule, a draft separated from the doorbell by a blank line in a Codex-style input box can be submitted with it.
-A row made entirely of eight or more `─` characters or eight or more `▀` characters can count as a candidate closing rule.
+A row made entirely of eight or more `─` characters or eight or more `▀` characters can count as a closing rule.
 Draft text above such a row can block recovery even if the input box has no drawn bottom border.
 
 If the composer check passes and the busy check allows submission, Firstmate presses Enter without typing another copy.
