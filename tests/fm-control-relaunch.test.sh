@@ -266,7 +266,7 @@ run_control() {  # <case-dir> <args...>
   # without it this suite would write the developer's real ~/.claude.json.
   mkdir -p "$dir/user-home"
   env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
-    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
+    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID -u ENABLE_TOOL_SEARCH \
     PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
     FM_SPAWN_NO_GUARD=1 GROK_HOME="$dir/grokhome" \
@@ -288,7 +288,7 @@ run_spawn() {  # <case-dir> <args...>
   # without it this suite would write the developer's real ~/.claude.json.
   mkdir -p "$dir/user-home"
   env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
-    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
+    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID -u ENABLE_TOOL_SEARCH \
     PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
     FM_SPAWN_NO_GUARD=1 GROK_HOME="$dir/grokhome" \
@@ -1607,6 +1607,23 @@ test_lean_tools_relaunch_refusals_and_unlisted_opt_in() {
   out=$(run_spawn "$dir" "$id" --relaunch --opt-in-tools mcp__meta-ads); rc=$?
   expect_code 1 "$rc" "fm-spawn --relaunch must refuse a new opt-in"
   assert_contains "$out" "--relaunch reuses the task's recorded opt-in tools" "the refusal must explain itself"
+
+  # A recorded single-connector opt-in the list no longer allows (the list now
+  # hides the other connectors only through claude.ai-connectors) keeps
+  # connector loading off and reports that connector as not loaded.
+  sed 's/^opt_in_tools=.*/opt_in_tools=mcp__claude_ai_Higgsfield/' "$dir/home/state/$id.meta" > "$dir/meta.tmp"
+  mv "$dir/meta.tmp" "$dir/home/state/$id.meta"
+  printf '%s\n' 'mcp__claude_ai_Higgsfield' >> "$dir/home/config/crew-opt-in-tools"
+  : > "$dir/fake/literal"
+  printf claude > "$dir/fake/command"
+  printf claude > "$dir/fake/becomes"
+  out=$(run_control "$dir" "$id" relaunch --note "connector no longer allowed"); rc=$?
+  expect_code 0 "$rc" "a recorded connector opt-in the list no longer allows must not block the relaunch"$'\n'"$out"
+  relaunch_argv "$dir" claude
+  printf '%s' "$(relaunch_argv_after "$dir" --settings)" | jq -e '.disableClaudeAiConnectors == true' >/dev/null \
+    || fail "an unallowed connector opt-in must leave connector loading off"
+  assert_grep 'Not loaded for this task: mcp__claude-in-chrome, mcp__meta-ads, Artifact, claude.ai-connectors (automatic claude.ai connector loading), mcp__claude_ai_Higgsfield.' \
+    "$dir/home/data/$id/launch-brief.md" "the replacement's brief must report the connector as not loaded"
   pass "fm-control relaunch: a malformed lean list refuses before the agent stops, and a stale opt-in entry does not"
 }
 

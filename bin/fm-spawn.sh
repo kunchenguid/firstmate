@@ -536,7 +536,9 @@
 #   opt-in, including precedence. A ship or scout spawn passes the comma-joined
 #   entries of config/crew-opt-in-tools this task needs as --opt-in-tools; the
 #   spawn refuses an entry that file does not list or that
-#   config/crew-exclude-tools hides, records the list as opt_in_tools= in
+#   config/crew-exclude-tools hides, and a single claude.ai connector entry
+#   whose opt-in cannot turn connector loading on for this task alone,
+#   records the list as opt_in_tools= in
 #   state/<id>.meta, and a relaunch reuses it (the flag is refused on
 #   --relaunch, --secondmate, and batch spawns, because it names one task's
 #   tools). Both files resolve through bin/fm-exclude-tools-lib.sh before
@@ -593,9 +595,12 @@
 #                  inline object carries "disableClaudeAiConnectors":true when
 #                  the launch hides the reserved claude.ai-connectors entry, and
 #                  "env":{"ENABLE_TOOL_SEARCH":"true"} whenever the lean list
-#                  applies, so both ride the launch itself rather than an
-#                  inherited environment a terminal daemon's pane would not
-#                  receive.
+#                  applies and ENABLE_TOOL_SEARCH is unset, auto, or auto:N in
+#                  the launch environment and the worker's user and project
+#                  Claude settings (claude_tool_search_unset_or_auto), so both
+#                  ride the launch itself rather than an inherited environment
+#                  a terminal daemon's pane would not receive, and an explicit
+#                  operator value stays in force.
 #     __PIBIN__    quoted concrete Pi-family executable path resolved from PATH
 #     __PITUIMODE__ optional --tui-mode regular when that executable advertises it
 #     __PIAPPROVE__ optional --approve on a seeded Pi/pi-signed secondmate when
@@ -3934,6 +3939,29 @@ claude_config_root() {
   else
     printf '%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   fi
+}
+
+# claude_tool_search_unset_or_auto: succeed when ENABLE_TOOL_SEARCH is unset,
+# auto, or auto:N in the launch environment and in the env of every Claude
+# settings file the worker reads (its config root's settings.json and the
+# worktree's .claude/settings.json and .claude/settings.local.json), so the
+# lean launch's tool-search pin never overrides an explicit operator value.
+claude_tool_search_unset_or_auto() {
+  local file value
+  for file in "" "$(claude_config_root)/settings.json" "$WT/.claude/settings.json" "$WT/.claude/settings.local.json"; do
+    if [ -z "$file" ]; then
+      value=${ENABLE_TOOL_SEARCH:-}
+    elif [ -f "$file" ]; then
+      value=$(jq -r '.env.ENABLE_TOOL_SEARCH? | select(. != null) | tostring' "$file" 2>/dev/null) || value=
+    else
+      continue
+    fi
+    case "$value" in
+    '' | auto | auto:[0-9]*) ;;
+    *) return 1 ;;
+    esac
+  done
+  return 0
 }
 
 # relaunch_claude_resume_args: `--resume <session-id> ` for a Claude worker
@@ -7972,8 +8000,10 @@ case "$LAUNCH" in
     # A lean launch keeps tool search on: under ENABLE_TOOL_SEARCH=auto,
     # Claude Code turns it off once the hidden servers drop the deferrable
     # schemas below its threshold, and then sends every deferrable built-in
-    # tool's schema eagerly (docs/verification/runtime-backends.md).
-    [ "$FM_TOOLS_LEAN" != applied ] || claude_lean_settings="$claude_lean_settings"',"env":{"ENABLE_TOOL_SEARCH":"true"}'
+    # tool's schema eagerly (docs/verification/runtime-backends.md). An
+    # explicit operator value is left alone.
+    [ "$FM_TOOLS_LEAN" != applied ] || ! claude_tool_search_unset_or_auto \
+      || claude_lean_settings="$claude_lean_settings"',"env":{"ENABLE_TOOL_SEARCH":"true"}'
     claude_settings="'{\"feedbackDrafts\":\"off\"${claude_lean_settings}__CLAUDEATTRIBUTION__}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
   fi

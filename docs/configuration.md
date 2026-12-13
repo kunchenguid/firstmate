@@ -2104,11 +2104,13 @@ Each relaunch installs a fresh worker extension with the home's current list, so
 The optional local, gitignored `config/crew-opt-in-tools` keeps extra tools out of this home's ship and scout workers unless a task opts in to them, so a short-lived worker stops sending the schemas of tools its task never uses with every model request.
 Every worker launches without the listed tools, firstmate names the ones a task needs when it dispatches that task, and only that task gets them.
 With no file, or a file with no entries, every launch on every runtime is unchanged.
+The file names what to hide rather than what to keep, so a newly added MCP server or connector loads on workers until it is listed in `config/crew-opt-in-tools`.
 
 ### Entries
 
 The file follows the [exclusion list's format and validation](#validation): one entry per line, blank lines and `#` comment lines allowed, and a malformed entry or an unreadable file refuses every ship or scout launch from this home before anything is created.
 An entry is a tool name such as `Artifact` or `mcp__<server>__<tool>`, a whole MCP server such as `mcp__<server>`, or the reserved entry `claude.ai-connectors`, which turns off Claude Code's automatic loading of the account's claude.ai connectors.
+A single claude.ai connector is named `mcp__claude_ai_<Name>`, for example `mcp__claude_ai_Higgsfield`; list each of the account's connectors individually alongside `claude.ai-connectors` so a task can opt in to one of them.
 Hide both `Artifact` and the artifacts MCP server to drop every artifact schema, as [Trimming Claude tool schemas](#trimming-claude-tool-schemas) explains.
 
 ```text
@@ -2118,11 +2120,14 @@ mcp__meta-ads
 mcp__google-ads-ro
 Artifact
 claude.ai-connectors
+mcp__claude_ai_Higgsfield
+mcp__claude_ai_Gmail
+mcp__claude_ai_Google_Drive
 ```
 
 ### Opting a task in
 
-A ship or scout spawn names the entries its task needs as `bin/fm-spawn.sh --opt-in-tools <entry>[,<entry>...]`, for example `--opt-in-tools mcp__meta-ads,mcp__google-ads-ro` for an ad analysis or `--opt-in-tools mcp__claude-in-chrome` for UI work.
+A ship or scout spawn names the entries its task needs as `bin/fm-spawn.sh --opt-in-tools <entry>[,<entry>...]`, for example `--opt-in-tools mcp__meta-ads,mcp__google-ads-ro` for an ad analysis, `--opt-in-tools mcp__claude_ai_Higgsfield` for drink images, or `--opt-in-tools mcp__claude-in-chrome` for UI work.
 An opt-in only restores a tool this file hides and never grants anything new, so an entry the file does not list, including any opt-in in a home without the file, refuses the spawn before anything is created.
 The spawn records the list as `opt_in_tools=` in the task record and on its `spawned` line.
 While the list applies, the worker's launch brief gains a short `# Worker tools` section naming its opted-in tools and the listed tools it does not have.
@@ -2134,13 +2139,15 @@ The promoted worker keeps the tools it launched with, so promotion prints the re
 
 1. `config/crew-exclude-tools` hides its entries from every worker, and no opt-in restores them; a spawn or promotion naming one refuses.
 2. A task's opt-in restores the entries of `config/crew-opt-in-tools` it names.
-3. Every other entry of `config/crew-opt-in-tools` stays hidden from that task.
+3. An opted-in `mcp__claude_ai_<Name>` entry turns automatic claude.ai connector loading on for that task even though the file lists `claude.ai-connectors`, so a connector the file does not list also loads for that task.
+   The spawn or promotion refuses such an opt-in when `config/crew-exclude-tools` hides `claude.ai-connectors`, or when the file lists no other `mcp__claude_ai_<Name>` entry, because loading would then restore every connector.
+4. Every other entry of `config/crew-opt-in-tools` stays hidden from that task.
 
 ### Runtime behavior
 
 | Runtime | With a non-empty lean list |
 | --- | --- |
-| `claude` | Hidden names join `--disallowedTools`. A hidden `claude.ai-connectors` adds `"disableClaudeAiConnectors":true` to the launch's inline `--settings` JSON, and whenever the lean list applies that JSON also pins `"env":{"ENABLE_TOOL_SEARCH":"true"}`, because under `ENABLE_TOOL_SEARCH=auto` Claude Code turns tool search off once the hidden servers drop the deferrable schemas below its threshold and then sends every deferrable built-in tool eagerly, so the lean launch would cost more than the full one ([measured](verification/runtime-backends.md#lean-worker-tools)). Both travel in the emitted launch command itself, because a terminal daemon's pane does not inherit the launcher's environment. |
+| `claude` | Hidden names join `--disallowedTools`. A hidden `claude.ai-connectors` adds `"disableClaudeAiConnectors":true` to the launch's inline `--settings` JSON, and whenever the lean list applies and `ENABLE_TOOL_SEARCH` is unset, `auto`, or `auto:N` that JSON also pins `"env":{"ENABLE_TOOL_SEARCH":"true"}`, because under `ENABLE_TOOL_SEARCH=auto` Claude Code turns tool search off once the hidden servers drop the deferrable schemas below its threshold and then sends every deferrable built-in tool eagerly, so the lean launch would cost more than the full one ([measured](verification/runtime-backends.md#lean-worker-tools)). An explicit value in the launch environment or in the `env` of the worker's user settings (`settings.json` under its `CLAUDE_CONFIG_DIR`, or `~/.claude`) or the worktree's `.claude/settings.json` or `.claude/settings.local.json` keeps the pin off. Both travel in the emitted launch command itself, because a terminal daemon's pane does not inherit the launcher's environment. |
 | `pi`, `pi-signed` | Hidden names join `--exclude-tools`. Entries for Claude-only tools and settings, such as `Artifact` and `claude.ai-connectors`, have no effect there, and the worker's [unmatched-entry warning](#validation) covers only `config/crew-exclude-tools`. |
 | Every other runtime, a raw launch command, and `backend=t3code` | The lean list is skipped: the launch proceeds with the worker's usual tools and prints a `notice:` naming the file, because T3 Code starts the agent itself and no Firstmate-built flag reaches it. A non-empty `config/crew-exclude-tools` still refuses every other runtime and a raw launch command. |
 
@@ -2149,6 +2156,7 @@ The promoted worker keeps the tools it launched with, so promotion prints the re
 The file is read on every spawn and relaunch, so an edit reaches the next launch without a restart.
 A [relaunch](agent-control.md) reuses the task's recorded opt-in, including across a harness switch, checks both files before it stops the running worker, and refuses a new `--opt-in-tools`.
 An entry a recorded opt-in names that the file no longer lists is simply available, while a newly added hard exclusion wins over it.
+A recorded `mcp__claude_ai_<Name>` opt-in that the files no longer allow, as described under [Precedence](#precedence), leaves connector loading off and the brief lists that connector as not loaded, instead of refusing the relaunch.
 The file is not inherited: a secondmate home's workers follow that home's own `config/crew-opt-in-tools`, so create the file in each home that wants it, and a secondmate's own agent is not covered.
 [`bin/fm-exclude-tools-lib.sh`](../bin/fm-exclude-tools-lib.sh) owns the resolution, and [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
 
