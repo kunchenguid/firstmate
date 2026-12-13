@@ -114,6 +114,8 @@ valid_percent() {
 # unsupported or unparseable version string.
 quota_json() {
   local timeout=${1:-} output rc=0
+  local -a provider_args=()
+  [ -z "$PROVIDER" ] || provider_args=(--provider "$PROVIDER")
   if ! command -v quota-axi >/dev/null 2>&1; then
     return 2
   fi
@@ -128,7 +130,7 @@ quota_json() {
     fi
     fm_quota_axi_version_compatible "$output" || return 3
     rc=0
-    output=$(fm_run_timed "$timeout" quota-axi --json 2>/dev/null </dev/null) || rc=$?
+    output=$(fm_run_timed "$timeout" quota-axi --json ${provider_args[@]+"${provider_args[@]}"} 2>/dev/null </dev/null) || rc=$?
     if [ "$rc" -ne 0 ]; then
       if fm_timed_out "$rc"; then
         return 1
@@ -140,7 +142,7 @@ quota_json() {
     output=$(quota-axi --version 2>/dev/null </dev/null) || rc=$?
     [ "$rc" -eq 0 ] || return 4
     fm_quota_axi_version_compatible "$output" || return 3
-    output=$(quota-axi --json 2>/dev/null </dev/null) || return 4
+    output=$(quota-axi --json ${provider_args[@]+"${provider_args[@]}"} 2>/dev/null </dev/null) || return 4
   fi
   printf '%s\n' "$output"
 }
