@@ -213,13 +213,15 @@ for timeout in timed untimed; do
   args_log="$LAB/args-$timeout"
   timeout_args=()
   [ "$timeout" = untimed ] || timeout_args=(--timeout 1)
-  QUOTA_AXI_ARGS_LOG="$args_log" QUOTA_AXI_EXHAUSTED_DETAIL=1 QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
-    "$BIN/fm-procevent-quota.sh" poll --provider claude ${timeout_args[@]+"${timeout_args[@]}"} --threshold 100 >/dev/null
+  out=$(QUOTA_AXI_ARGS_LOG="$args_log" QUOTA_AXI_COUNT="$args_log.count" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --provider claude ${timeout_args[@]+"${timeout_args[@]}"} --threshold 100)
+  printf '%s\n' "$out" | grep -qx 'status: low' || fail "$timeout claude poll did not report low quota"
   [ "$(cat "$args_log")" = "$(printf '<%s>\n' --json --provider claude)" ] \
     || fail "$timeout provider poll did not request only claude"
   : > "$args_log"
-  QUOTA_AXI_ARGS_LOG="$args_log" QUOTA_AXI_EXHAUSTED_DETAIL=1 QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
-    "$BIN/fm-procevent-quota.sh" poll --provider '' ${timeout_args[@]+"${timeout_args[@]}"} >/dev/null
+  out=$(QUOTA_AXI_ARGS_LOG="$args_log" QUOTA_AXI_EXHAUSTED_DETAIL=1 QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --provider '' ${timeout_args[@]+"${timeout_args[@]}"})
+  printf '%s\n' "$out" | grep -qx 'status: exhausted' || fail "$timeout aggregate poll did not report exhaustion"
   [ "$(cat "$args_log")" = '<--json>' ] || fail "$timeout aggregate poll filtered providers"
 done
 ok "timed and untimed polls scope named providers and preserve aggregate reads"
