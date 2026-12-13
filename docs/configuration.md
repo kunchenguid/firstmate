@@ -1012,7 +1012,13 @@ The existing contribution observer applies matching GitHub merge or closure evid
 It also reports an unmerged closure through the contribution notification channel, once for each owning task that is still an open captain hold after settlement.
 A task without a captain hold gets no closure notification, so enabling the flag does not replay historical closed PRs.
 No captain answer is invented, and unrelated holds remain open.
-With the flag absent, no settlement or new closure notification occurs.
+In a secondmate home, the flag also closes the keyed decisions that the secondmate relayed to its parent about its own PRs.
+When the observer records an error-free merge or closure of a PR owned by one of the home's tasks, it looks for parent-channel keys whose latest line is an open `needs-decision` or `blocked` line naming that exact PR URL as a word.
+It appends `resolved [key=<key>]: PR <url> merged`, or `closed without merging`, once for each such key.
+A key whose latest line names another URL, or names the PR only by number, stays open.
+A successful closure prints nothing, and a closure that fails prints one diagnostic line.
+A main home has no parent channel, so this step does nothing there.
+With the flag absent, no settlement, new closure notification, or decision closure occurs.
 The flag takes effect on the next contribution poll and is not inherited by secondmate homes.
 The observer's existing `bin/fm-contributions.sh arm` command enables polling when it is not already armed.
 The [captain-hold policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) owns when a forge event may settle a question.
