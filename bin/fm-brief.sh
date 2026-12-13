@@ -40,15 +40,7 @@
 #   omitted contract cannot be silent.
 # For ship tasks, --mode is REQUIRED and shapes the definition of done. Firstmate
 # resolves it per task at intake (AGENTS.md section 7); data/projects.md holds the
-# captain's standing posture as context plus the optional `jj` opt-in token that
-# selects jj bookmarks for jj-managed projects when the jj/jjhouse tooling is
-# installed (a jj-managed project without that tooling refuses to scaffold: its
-# AGENTS.md forbids raw git writes, so no branch command this host could emit
-# would be runnable and the token must never mandate one; the generated brief
-# also makes the worker verify the tooling in its own environment, which may
-# not inherit this host's PATH, and report `blocked:` if it is missing); the
-# delivery mode itself is never read from it here - the explicit --mode is
-# authoritative:
+# captain's standing posture as context, but the explicit --mode is authoritative:
 #   no-mistakes  implement -> /no-mistakes pipeline -> PR -> configured merge authority
 #   direct-PR    implement -> push + open PR via gh-axi (no pipeline) -> configured merge authority
 #   local-only   implement on branch, stop and report "ready in branch" (no push/PR);
@@ -68,6 +60,11 @@
 # standing per-project preference, and firstmate resolves it per task at intake
 # and passes the explicit flag. Refused on --scout and --secondmate: a scout
 # makes no branch and a charter is not a delivery contract.
+# The registry's separate jj opt-in (fm-project-mode.sh --jj-managed) selects
+# `jj bookmark create` for that same resolved name instead of `git checkout -b`.
+# Scaffolding refuses when jj or jjhouse is unavailable on the host. The
+# generated brief also requires both in the worker's PATH before creating the
+# bookmark; a Git fallback would violate the project's version-control policy.
 # --base-branch <branch> starts the task from origin's <branch> instead of the
 # repository default, for work that belongs on a named integration, feature, or
 # release branch. It writes a "Base branch: <branch>" line under `# Setup`, which
@@ -848,52 +845,18 @@ esac
 RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exit 1
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES") || exit 1
 
-# jj-managed projects (registry token `jj` after the mode bracket) get a jj
-# branch step instead of `git checkout -b`: their AGENTS.md forbids raw git
-# write commands and jj is their version control. The token is part of the
-# registry line format documented in bin/fm-project-mode.sh, so firstmate
-# records it once per project instead of hand-patching every brief.
-#
-# The token takes effect only when the tooling that makes the step executable
-# is present on this host (the same host the crew worktrees live on): `jj`
-# runs the bookmark command and `jjhouse` provisions the jj workspace pool.
-# A jj-managed project without that tooling cannot be worked on from this host
-# at all: `jj bookmark create` would fail and the git fallback would violate
-# the project's raw-git-write ban, so the scaffold refuses instead of emitting
-# a mandatory first action the worker cannot run. The scaffold PATH check is a
-# fast-fail only, not the whole gate: the worker runs in a daemon-owned pane
-# that does not inherit this PATH, so the generated branch step makes the
-# worker verify jj/jjhouse in its own environment and report a `blocked:`
-# status if either is missing there.
-JJ_MANAGED=0
-if [ -f "$DATA/projects.md" ]; then
-  # The token is read only from the documented registry line format: the mode
-  # bracket must open at field 3 right after the project name. Legacy rows
-  # without a bracket are never scanned, so bracket-like description text
-  # cannot be mistaken for an opt-in.
-  JJ_TOKEN=$(awk -v n="$REPO" '
-    $1=="-" && $2==n {
-      if ($3 ~ /^\[/) {
-        for (i=3; i<=NF; i++)
-          if ($i ~ /\]$/) {
-            if ($(i+1)=="jj") print "jj"
-            break
-          }
-      }
-      exit
-    }
-  ' "$DATA/projects.md")
-  [ "$JJ_TOKEN" = jj ] && JJ_MANAGED=1
-fi
-if [ "$JJ_MANAGED" = 1 ]; then
-  if command -v jj >/dev/null 2>&1 && command -v jjhouse >/dev/null 2>&1; then
-    BRANCH_STEP="1. First action: create your branch. This repo is jj-managed (its AGENTS.md forbids raw git write commands): first verify the jj tooling exists in YOUR environment, not just firstmate's - run \`command -v jj && command -v jjhouse\`; if either is missing, append \`blocked: jj tooling missing in worker environment\` to the status file and stop; if both are present, run \`jj bookmark create fm/$ID\`."
-  else
+JJ_MANAGED=$(FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-project-mode.sh" --jj-managed "$REPO") || exit 1
+if [ "$JJ_MANAGED" = yes ]; then
+  if ! command -v jj >/dev/null 2>&1 || ! command -v jjhouse >/dev/null 2>&1; then
     echo "error: $REPO is registered jj-managed in data/projects.md but jj/jjhouse is not on PATH; a jj-managed project forbids raw git writes, so there is no branch step this host can run - provision jjhouse here or remove the jj token, then re-scaffold" >&2
     exit 1
   fi
+  # Shell quoting alone does not protect characters that jj parses as revset syntax.
+  printf -v JJ_BOOKMARK_Q '%q' "\"${BRANCH//\"/\\\"}\""
+  # A daemon-owned worker may not inherit the scaffold process's PATH.
+  BRANCH_STEP="1. ${BRANCH_STEP_LEAD}reate your branch. This repo is jj-managed (its AGENTS.md forbids raw git write commands): run \`command -v jj && command -v jjhouse\` in your environment; if either is missing, append \`blocked [at=<epoch>]: jj tooling missing in worker environment\` to the status file and stop; if both are present, run \`jj bookmark create $JJ_BOOKMARK_Q\`."
 else
-  BRANCH_STEP="1. First action: create your branch: \`git checkout -b fm/$ID\`"
+  BRANCH_STEP="1. ${BRANCH_STEP_LEAD}reate your branch: \`git checkout -b $BRANCH_Q --\`"
 fi
 
 cat > "$BRIEF" <<EOF

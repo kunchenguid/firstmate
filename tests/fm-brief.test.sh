@@ -465,50 +465,52 @@ test_ship_mode_is_explicit_not_registry() {
   pass "fm-brief.sh: the explicit ship mode wins over the registered posture"
 }
 
-# A `jj` token after the mode bracket opts the scaffold into the jj bookmark
-# branch step; its absence keeps the git branch step. The token is honoured
-# through the FM_DATA_OVERRIDE seam like the rest of the script, and only when
-# the jj/jjhouse tooling is present. Tooling presence is simulated with a
-# minimal PATH so the tests are deterministic whether or not the host (or CI
-# runner) has jujutsu installed.
+# The PR's jj opt-in is a PATH check, not a tool invocation. Isolate PATH so
+# the result is independent of which jj tools are installed on the runner.
 make_tooling_bin() {
   local dir=$1; shift
   mkdir -p "$dir"
   local tool real
-  for tool in env bash awk cat mkdir dirname basename pwd sed grep tail tr; do
+  for tool in env bash awk cat mkdir dirname basename pwd sed grep tail tr git uname; do
     real=$(command -v "$tool") || continue
     ln -sf "$real" "$dir/$tool"
   done
-  local fake
-  for fake in "$@"; do
-    printf '%s\n' '#!/bin/sh' 'exit 0' > "$dir/$fake"
-    chmod +x "$dir/$fake"
+  for tool in "$@"; do
+    printf '%s\n' '#!/bin/sh' 'exit 97' > "$dir/$tool"
+    chmod +x "$dir/$tool"
   done
 }
 
 test_jj_token_selects_jj_branch_step() {
-  local home data brief toolbin
+  local home data brief toolbin prefix out
   home="$TMP_ROOT/jj-token-home"
   data="$TMP_ROOT/jj-token-data"
   toolbin="$TMP_ROOT/jj-toolbin"
   make_tooling_bin "$toolbin" jj jjhouse
   mkdir -p "$data"
   cat > "$data/projects.md" <<'EOF'
-- jj-proj [no-mistakes] jj - fixture for jj-managed (added 2026-07-01)
-- git-proj [no-mistakes] - fixture for git-managed (added 2026-07-01)
+- Jujutsu Project [no-mistakes branch=registered/] jj - managed project
+- git-proj [no-mistakes] - Git-managed project
 EOF
 
-  FM_HOME="$home" FM_DATA_OVERRIDE="$data" PATH="$toolbin" \
-    "$ROOT/bin/fm-brief.sh" brief-jj-a9 jj-proj --mode no-mistakes >/dev/null 2>&1 \
-    || fail "jj-token brief should scaffold"
+  # The upstream --branch-prefix contract wins over the registered prefix for
+  # the PR's bookmark step too, with shell and jj metacharacters kept literal.
+  # shellcheck disable=SC2016 # The literal dollar sign must reach the scaffold.
+  prefix='topic/$HOTFIX-'
+  out=$(FM_HOME="$home" FM_DATA_OVERRIDE="$data" PATH="$toolbin" \
+    "$ROOT/bin/fm-brief.sh" brief-jj-a9 'Jujutsu Project' --mode local-only --branch-prefix "$prefix" 2>&1) \
+    || fail "jj-token brief should scaffold: $out"
   brief="$data/brief-jj-a9/brief.md"
-  assert_grep 'jj bookmark create fm/brief-jj-a9' "$brief" \
-    "jj-token project brief did not scaffold the jj bookmark step"
-  assert_no_grep 'git checkout -b fm/brief-jj-a9' "$brief" \
+  # shellcheck disable=SC2016 # Match the literal shell quoting in the generated command.
+  assert_grep 'jj bookmark create \"topic/\$HOTFIX-brief-jj-a9\"' "$brief" \
+    "jj-token brief did not quote the explicitly selected bookmark name"
+  assert_no_grep 'git checkout -b' "$brief" \
     "jj-token project brief still scaffolds the git branch step"
+  assert_grep 'Delivery contract: mode=local-only' "$brief" \
+    "jj opt-in changed the explicit delivery mode"
   assert_grep 'command -v jj && command -v jjhouse' "$brief" \
     "jj-token brief does not make the worker verify the jj tooling in its own environment"
-  assert_grep 'blocked: jj tooling missing in worker environment' "$brief" \
+  assert_grep 'blocked [at=<epoch>]: jj tooling missing in worker environment' "$brief" \
     "jj-token brief does not give the worker a blocked path when the jj tooling is missing in the worker env"
 
   FM_HOME="$home" FM_DATA_OVERRIDE="$data" PATH="$toolbin" \
@@ -517,23 +519,26 @@ EOF
   brief="$data/brief-git-b9/brief.md"
   assert_grep 'git checkout -b fm/brief-git-b9' "$brief" \
     "project without the jj token did not keep the git branch step"
-  assert_no_grep 'jj bookmark create fm/brief-git-b9' "$brief" \
+  assert_no_grep 'jj bookmark create' "$brief" \
     "project without the jj token got the jj bookmark step"
   assert_no_grep 'command -v jj' "$brief" \
     "git-managed brief carries the worker-side jj tooling check it should not need"
 
   # A relocated data dir (FM_DATA_OVERRIDE) is where the token is read from;
   # a home whose default-location registry has no jj token must not flip it.
-  mkdir -p "$home/data"
+  mkdir -p "$home/data" "$home/config"
+  : > "$home/config/brief-status-first"
   cat > "$home/data/projects.md" <<'EOF'
-- jj-proj [no-mistakes] - no jj token in the default-location registry (added 2026-07-01)
+- Jujutsu Project [no-mistakes] - Git-managed in the default data directory
 EOF
   FM_HOME="$home" FM_DATA_OVERRIDE="$data" PATH="$toolbin" \
-    "$ROOT/bin/fm-brief.sh" brief-jj-c9 jj-proj --mode no-mistakes >/dev/null 2>&1 \
+    "$ROOT/bin/fm-brief.sh" brief-jj-c9 'Jujutsu Project' --mode no-mistakes >/dev/null 2>&1 \
     || fail "jj-token brief with relocated data should scaffold"
   brief="$data/brief-jj-c9/brief.md"
-  assert_grep 'jj bookmark create fm/brief-jj-c9' "$brief" \
+  assert_grep 'jj bookmark create \"fm/brief-jj-c9\"' "$brief" \
     "FM_DATA_OVERRIDE relocated registry token was ignored"
+  assert_grep '1. Create your branch. This repo is jj-managed' "$brief" \
+    "jj bookmark step did not preserve the status-first opening"
   pass "fm-brief.sh: jj registry token selects the jj branch step through FM_DATA_OVERRIDE"
 }
 
@@ -563,10 +568,8 @@ EOF
   pass "fm-brief.sh: jj token without jj/jjhouse tooling refuses the scaffold instead of a git fallback"
 }
 
-# The jj scan reads only the documented registry line format: the mode bracket
-# must open at field 3 right after the project name. Legacy rows without a
-# bracket, and bracket-like description text after the mode bracket, must never
-# be misread as an opt-in even when the jj tooling is installed.
+# The PR's jj opt-in is metadata after a mode bracket, not free-form text in
+# either a legacy or an annotated project description.
 test_jj_scan_ignores_legacy_description_brackets() {
   local home data brief toolbin
   home="$TMP_ROOT/jj-legacy-home"
@@ -585,7 +588,7 @@ EOF
   brief="$data/brief-legacy-e1/brief.md"
   assert_grep 'git checkout -b fm/brief-legacy-e1' "$brief" \
     "legacy row without a mode bracket was misread as jj-managed"
-  assert_no_grep 'jj bookmark create fm/brief-legacy-e1' "$brief" \
+  assert_no_grep 'jj bookmark create' "$brief" \
     "legacy description bracket text flipped the branch step to jj"
 
   FM_HOME="$home" FM_DATA_OVERRIDE="$data" PATH="$toolbin" \
@@ -594,7 +597,7 @@ EOF
   brief="$data/brief-v2legacy-f3/brief.md"
   assert_grep 'git checkout -b fm/brief-v2legacy-f3' "$brief" \
     "legacy [v2] jj description row was misread as jj-managed"
-  assert_no_grep 'jj bookmark create fm/brief-v2legacy-f3' "$brief" \
+  assert_no_grep 'jj bookmark create' "$brief" \
     "legacy [v2] jj description row flipped the branch step to jj"
 
   FM_HOME="$home" FM_DATA_OVERRIDE="$data" PATH="$toolbin" \
@@ -603,7 +606,7 @@ EOF
   brief="$data/brief-bracket-e2/brief.md"
   assert_grep 'git checkout -b fm/brief-bracket-e2' "$brief" \
     "description text after the mode bracket flipped the branch step to jj"
-  assert_no_grep 'jj bookmark create fm/brief-bracket-e2' "$brief" \
+  assert_no_grep 'jj bookmark create' "$brief" \
     "description bracket text after the mode bracket was misread as a jj token"
   pass "fm-brief.sh: jj scan reads only the documented registry line format"
 }
