@@ -473,6 +473,10 @@ fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
   ! fm_composer_text_follows_selected "$cap" || return 1
   held=${held//[[:space:]]/}
   want=${3//[[:space:]]/}
+  if [ "$FM_COMPOSER_SELECTED_KIND" = leftbar ]; then
+    [ -n "$held" ] && [ "$held" = "$want" ]
+    return
+  fi
   head=${FM_TASK_INBOX_DOORBELL_HEAD//[[:space:]]/}
   [ "${#held}" -ge "${#head}" ] && [ "${want:0:${#held}}" = "$held" ] && [ "${held:0:${#head}}" = "$head" ]
 }

@@ -895,8 +895,10 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 When a pane reports pending input, both the initial send and the watcher's re-ring can recover a doorbell left in the input box.
 The recovery check compares the text selected from the pane capture with the doorbell for that inbox.
-The selected text must match the full doorbell or a prefix that starts with the complete opening `: Firstmate instruction waiting:`.
+A composer with a left vertical bar requires the selected text to match the full doorbell.
+Other composers also accept a prefix that starts with the complete opening `: Firstmate instruction waiting:`.
 The match ignores whitespace so the doorbell can wrap across rows.
+A truncated doorbell can still stall in a composer with a left vertical bar, such as OpenCode.
 
 For a bare input box, where a prompt glyph marks the input start, Firstmate also checks the rows below the selected text.
 If Firstmate recognizes a closing rule there, any nonblank row between the selection and the last recognized rule blocks recovery, even after a blank line.

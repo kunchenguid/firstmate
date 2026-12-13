@@ -642,11 +642,12 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
   pass "inbox: on a narrow herdr Claude pane the ring submits its own whole or truncated doorbell and skips other text"
 }
 
-test_composer_proof_checks_past_blank_rows_with_a_closing_rule() {
-  local state line footer
+test_composer_proof_checks_doorbell_and_closing_rule() {
+  local state line expected footer leftbar_footer path_row
   state="$TMP_ROOT/proof-ruleless/state"
   mkdir -p "$state"
   line=': Firstmate instruction waiting: list'
+  expected="$line rest of the doorbell"
   footer='  gpt-5 default · 100% left'
   holds() {  # <screen>
     # shellcheck disable=SC2016
@@ -655,8 +656,8 @@ test_composer_proof_checks_past_blank_rows_with_a_closing_rule() {
       . "$0/bin/fm-backend.sh"
       fm_backend_source() { . "$0/bin/fm-composer-lib.sh"; }
       fm_backend_capture() { printf "%s\n" "$FM_FAKE_SCREEN"; }
-      fm_task_inbox_composer_holds tmux sess:fm-t1 "$1 rest of the doorbell"
-    ' "$ROOT" "$line"
+      fm_task_inbox_composer_holds tmux sess:fm-t1 "$1"
+    ' "$ROOT" "$expected"
   }
   holds "• done"$'\n\n'"› $line"$'\n\n'"$footer" \
     || fail "our own doorbell above a Codex footer should be proven"
@@ -666,7 +667,13 @@ test_composer_proof_checks_past_blank_rows_with_a_closing_rule() {
     || fail "our own doorbell above Cursor's ▀ closing rule should be proven"
   ! holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n\n'"do not send: half-written note"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" \
     || fail "a draft under a blank row above Cursor's ▀ closing rule must fail the proof"
-  pass "inbox: the composer proof checks for drafts below blank rows with a closing rule"
+  leftbar_footer=$'  ┃  Build · gpt-oss-120b Internal OVHcloud\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀'
+  path_row=$(printf '  ┃%80s' '~/notes.md')
+  holds "• done"$'\n'"  ┃  $line"$'\n  ┃  rest of the doorbell\n'"$leftbar_footer" \
+    || fail "a full wrapped doorbell in a left-bar composer should be proven"
+  ! holds "• done"$'\n'"  ┃  $line"$'\n'"$path_row"$'\n'"$leftbar_footer" \
+    || fail "a truncated doorbell above a right-aligned draft in a left-bar composer must fail the proof"
+  pass "inbox: the composer proof checks closing rules and requires the full doorbell in left-bar composers"
 }
 
 test_idempotent_write_dedups_exact_body() {
@@ -1747,7 +1754,7 @@ test_ring_submits_its_own_stuck_doorbell
 test_ring_stuck_doorbell_needs_native_and_recorded_busy
 test_ring_submits_its_own_wrapped_or_truncated_doorbell
 test_herdr_ring_submits_its_own_truncated_doorbell
-test_composer_proof_checks_past_blank_rows_with_a_closing_rule
+test_composer_proof_checks_doorbell_and_closing_rule
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies
