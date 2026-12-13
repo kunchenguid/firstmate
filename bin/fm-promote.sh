@@ -40,7 +40,8 @@
 # what it publishes.
 # There is no --forge flag here: the binding comes from the registry, and for a
 # task record naming no project it is none. bin/fm-brief.sh takes --forge instead,
-# and bin/fm-spawn.sh checks its value against the registry; bin/fm-project-mode.sh's header owns the
+# because its forge binding is an explicit per-task input; bin/fm-spawn.sh checks
+# that value against the registry; bin/fm-project-mode.sh's header owns the
 # binding and bin/fm-dod-lib.sh owns what it changes for the worker, including
 # the refusal of a forge on local-only. A forge=external project is refused
 # outright, because its push guard is installed only by a ship spawn.
