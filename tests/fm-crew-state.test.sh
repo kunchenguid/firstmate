@@ -3672,7 +3672,7 @@ test_idle_scout_reconciles_attested_report() {
   touch -t 202001010001 "$report"
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
   assert_contains "$out" 'state: working · source: status-log' 'an unreviewed report does not supersede status'
-  printf 'decisions_reviewed=1\ndecision_keys=\n' >> "$d/state/$id.meta"
+  FM_HOME="$d" "$ROOT/bin/fm-captain-hold.sh" complete "$id" --none >/dev/null || fail 'review first idle scout report'
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
   assert_contains "$out" 'state: done · source: scout-report' 'a reviewed report supersedes old working status when idle'
   touch -r "$report" "$turn_start"
@@ -3705,6 +3705,7 @@ test_idle_scout_reconciles_attested_report() {
   touch -t 202001010004 "$report"
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source polytoken-hook --event pre-model-turn
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" idle --gen "$gen" --source claude-hook --event stop
+  FM_HOME="$d" "$ROOT/bin/fm-captain-hold.sh" complete "$id" --none >/dev/null || fail 'refresh scout review with unchanged inventory'
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")
   assert_contains "$out" 'state: done · source: scout-report' 'a mid-turn busy event after the report write does not reopen the turn'
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
@@ -3713,7 +3714,13 @@ test_idle_scout_reconciles_attested_report() {
   assert_contains "$out" 'state: working · source: status-log' 'an interrupted follow-up turn invalidates the older report'
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
   touch -t 202001010005 "$turn_start"
+  printf '# Draft\nThe follow-up is unfinished.\n' > "$report"
   touch -t 202001010006 "$report"
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" idle --gen "$gen" --source fm-interrupt --event interrupt
+  out=$(FM_HOME="$d" run_crew_state "$d" "$id")
+  assert_contains "$out" 'state: working · source: status-log' 'a fresh draft saved before interruption cannot borrow the old inventory review'
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  touch -t 202001010005 "$turn_start"
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
   "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" idle --gen "$gen" --source claude-hook --event stop
   out=$(FM_HOME="$d" run_crew_state "$d" "$id")

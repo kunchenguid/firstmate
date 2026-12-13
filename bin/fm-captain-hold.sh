@@ -178,8 +178,10 @@
 # into the configured Done archive, where it counts only through a recorded
 # resolution; no other subcommand reads the archive.
 # Metadata compatibility: the attestation keeps the historical
-# `decisions_reviewed=1` and `decision_keys=` keys, and an inventory entry that
-# names no existing task resolves through the legacy `<origin>-decision-<entry>`
+# `decisions_reviewed=1` and `decision_keys=` keys. A scout's `complete` also
+# records `decisions_reviewed_idle=` when it observes an idle busy record.
+# This identifies the settled review for inferred completion only.
+# An inventory entry that names no existing task resolves through the legacy `<origin>-decision-<entry>`
 # identity, so pre-collapse metadata written by fm-decision-hold.sh verifies
 # unchanged. An entry that exists as a task id is always that task. On the
 # Beads backend an attested legacy markdown id that resolves to no task is
@@ -277,6 +279,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-classify-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-busy-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
@@ -2156,7 +2161,7 @@ reconcile_note() {
 
 command_complete() {
   local origin=${1:-} meta previous='' supplied='' keys='' entry key status_file open has_meta=0 transfer_rc transfers=() resolved
-  local resolved_how attested_by_prefix='' origin_state unrecorded_origin='' tmp
+  local resolved_how attested_by_prefix='' origin_state unrecorded_origin='' tmp reviewed_idle=''
   [ "$#" -ge 2 ] || { usage >&2; exit 2; }
   validate_slug origin-id "$origin"
   shift
@@ -2167,6 +2172,9 @@ command_complete() {
     fm_lock_acquire_wait "$CAPTAIN_META_LOCK"
     CAPTAIN_META_LOCK_HELD=1
     [ -f "$meta" ] || fail "task metadata disappeared while recording completion"
+    if [ "$(meta_value "$meta" kind)" = scout ]; then
+      reviewed_idle=$(fm_busy_idle_identity "$STATE" "$origin") || reviewed_idle=''
+    fi
   fi
   require_tasks_axi
   origin_exists_here "$origin" || fail "origin $origin is not owned by the active home $FM_HOME"
@@ -2210,14 +2218,20 @@ EOF
   fi
 
   if [ "$has_meta" = 1 ]; then
-    if [ "$(meta_value "$meta" decisions_reviewed)" != 1 ] || [ "$previous" != "$keys" ]; then
+    if [ "$(meta_value "$meta" decisions_reviewed)" != 1 ] || [ "$previous" != "$keys" ] \
+      || [ "$(meta_value "$meta" decisions_reviewed_idle)" != "$reviewed_idle" ]; then
       tmp=$(mktemp "$STATE/.$origin.meta.XXXXXX") \
         || fail "cannot stage the completion record for $origin"
-      if ! awk -v keys="$keys" '
-          /^(decisions_reviewed|decision_keys)=/ { next }
-          /^pr=/ && !done { print "decisions_reviewed=1"; print "decision_keys=" keys; done = 1 }
+      if ! awk -v keys="$keys" -v idle="$reviewed_idle" '
+          function review() {
+            print "decisions_reviewed=1"
+            print "decision_keys=" keys
+            if (idle != "") print "decisions_reviewed_idle=" idle
+          }
+          /^(decisions_reviewed|decision_keys|decisions_reviewed_idle)=/ { next }
+          /^pr=/ && !done { review(); done = 1 }
           { print }
-          END { if (!done) { print "decisions_reviewed=1"; print "decision_keys=" keys } }
+          END { if (!done) review() }
         ' "$meta" > "$tmp" || ! mv -f -- "$tmp" "$meta"; then
         rm -f -- "$tmp"
         fail "cannot record completion for $origin"

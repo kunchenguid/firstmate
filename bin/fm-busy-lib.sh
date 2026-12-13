@@ -241,6 +241,17 @@ fm_busy_turn_start_path() {  # <state-dir> <id>
   printf '%s/%s.busy-turn-start' "$1" "$2"
 }
 
+# An exact idle record identifies a settled observation of one work turn.
+# Its sequence changes on busy and idle writes, even within one second.
+fm_busy_idle_identity() {  # <state-dir> <id>
+  local generation record
+  generation=$(fm_busy_current_gen "$1" "$2") || return 1
+  record=$(fm_busy_record_read "$1" "$2") || return 1
+  case "$record" in 'idle '*) ;; *) return 1 ;; esac
+  [ "$(fm_busy_current_gen "$1" "$2")" = "$generation" ] || return 1
+  printf '%s:%s' "$generation" "${record##* }"
+}
+
 # Optional Pi model-stream contract. The busy writer owns every mutation under
 # its incarnation lock. model-stream is active evidence; model-stream-order
 # retains the latest request and active/closed phase after the marker is cleared.

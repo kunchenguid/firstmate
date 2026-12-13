@@ -2810,7 +2810,8 @@ test_reviewed_idle_scout_does_not_reescalate() {
   FM_HOME="$dir" ack_stopped_cycle "$state" || fail 'could not acknowledge the unfinished-scout wake'
   report="$dir/data/wedge/report.md"
   printf '# Findings\nThe investigation is complete.\n' > "$report"
-  printf 'decisions_reviewed=1\ndecision_keys=\n' >> "$state/wedge.meta"
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-captain-hold.sh" complete wedge --none >/dev/null \
+    || fail 'could not review current scout report'
   : > "$out"
   FM_HOME="$dir" FM_TEST_PANE_COMMAND=pi wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$win" '' absorb \
     || fail "the idle scout with attested completion escalated again: $(cat "$out")"
