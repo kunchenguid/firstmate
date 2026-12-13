@@ -114,14 +114,16 @@ fm_forge_safe_ssh_include_patterns() {
 }
 
 fm_forge_safe_ssh_config_file() {
-  local config=${1:-} depth=${2:-0} dir line key rest pattern condition candidate included
+  local config=${1:-} depth=${2:-0} root=${3:-} line key rest pattern condition candidate included
   local -a conditions
   local conditional_scope=0
 
   [ -e "$config" ] || return 0
   [ -r "$config" ] || return 1
   [ "$depth" -lt 16 ] || return 1
-  dir=$(dirname "$config")
+  if [ -z "$root" ]; then
+    root=$(dirname "$config") || return 1
+  fi
   while IFS= read -r line || [ -n "$line" ]; do
     line=$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     [ -n "$line" ] || continue
@@ -171,16 +173,16 @@ fm_forge_safe_ssh_config_file() {
         while IFS= read -r pattern; do
           [ -n "$pattern" ] || continue
           case "$pattern" in
-            ~/*) candidate="${HOME:-}/${pattern:2}" ;;
+            "~/"*) candidate="${HOME:-}/${pattern:2}" ;;
             "~"*|*\$*|*%*) return 1 ;;
             /*) candidate=$pattern ;;
-            *) candidate="$dir/$pattern" ;;
+            *) candidate="$root/$pattern" ;;
           esac
           included=$(compgen -G "$candidate" || true)
           if [ -n "$included" ]; then
             while IFS= read -r included; do
               [ -n "$included" ] || continue
-              fm_forge_safe_ssh_config_file "$included" $((depth + 1)) || return 1
+              fm_forge_safe_ssh_config_file "$included" $((depth + 1)) "$root" || return 1
             done <<< "$included"
           fi
         done <<< "$patterns"

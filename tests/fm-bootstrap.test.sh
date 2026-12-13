@@ -1155,9 +1155,11 @@ test_forge_custom_git_ssh_command_controls_provider_and_auth() {
   case_dir="$TMP_ROOT/forge-custom-git-ssh-command"
   project="$case_dir/home/projects/custom-ssh"
   custom="$case_dir/custom.conf"
-  mkdir -p "$project" "$case_dir/home/config"
+  mkdir -p "$project" "$case_dir/home/config" "$case_dir/ssh.d"
   printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
-  printf '%s\n' 'Host github.com' '  HostName review.example' > "$custom"
+  printf '%s\n' 'Include ssh.d/aliases' > "$custom"
+  printf '%s\n' 'Include nested.conf' > "$case_dir/ssh.d/aliases"
+  printf '%s\n' 'Host github.com' '  HostName review.example' > "$case_dir/nested.conf"
   git -C "$project" init -q
   git -C "$project" remote add origin git@github.com:example/project.git
   git -C "$project" config core.sshCommand "ssh -F $custom"
@@ -1859,6 +1861,23 @@ EOF
   result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_GITHUB_HOSTS=github.com \
     bash -c '. "$1"; fm_forge_resolve_host git@github-star-work:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
   [ "$result" = github.com ] || fail "Host * SSH Include must preserve a universally scoped alias, got: $result"
+
+  case_dir="$TMP_ROOT/forge-ssh-nested-include"
+  config_dir="$case_dir/home/.ssh"
+  mkdir -p "$config_dir/conf.d"
+  cat > "$config_dir/config" <<'EOF'
+Include conf.d/aliases
+EOF
+  cat > "$config_dir/conf.d/aliases" <<'EOF'
+Include nested.conf
+EOF
+  cat > "$config_dir/nested.conf" <<'EOF'
+Host github-nested-work
+  HostName github.com
+EOF
+  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_GITHUB_HOSTS=github.com \
+    bash -c '. "$1"; fm_forge_resolve_host git@github-nested-work:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
+  [ "$result" = github.com ] || fail "nested relative SSH Includes must use the top-level config root, got: $result"
 
   case_dir="$TMP_ROOT/forge-ssh-conditional-include"
   config_dir="$case_dir/home/.ssh"
