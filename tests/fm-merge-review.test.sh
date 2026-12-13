@@ -2017,7 +2017,8 @@ next_head() {  # <line>
 # ---- Converging review (config/merge-review ak=) ---------------------------
 # These cases run the real agent-kit ak, because ak review owns the rule:
 # FM_TEST_AK names it, or the vendored .cursor/bin/ak when it has the review
-# command. A host with neither skips them by name.
+# command. A host with neither skips them by name unless FM_TEST_REQUIRE_AK=1
+# is set, which fails closed instead of skipping.
 converge_ak() {
   local ak=${FM_TEST_AK:-$ROOT/.cursor/bin/ak}
   [ -x "$ak" ] || return 1
@@ -2029,6 +2030,15 @@ CONVERGE_AK=$(converge_ak) || CONVERGE_AK=
 
 converge_skip() {  # <case>
   [ -z "$CONVERGE_AK" ] || return 1
+  case "${FM_TEST_REQUIRE_AK:-0}" in
+    0 | '') ;;
+    1)
+      fail "$1: FM_TEST_REQUIRE_AK=1 requires a review-capable ak (set FM_TEST_AK)"
+      ;;
+    *)
+      fail "$1: invalid FM_TEST_REQUIRE_AK=${FM_TEST_REQUIRE_AK} (expected 0 or 1)"
+      ;;
+  esac
   pass "SKIP: $1 (no ak with the review command; set FM_TEST_AK)"
 }
 
@@ -4797,9 +4807,9 @@ test_converge_a_new_finding_without_a_repro_is_filed_not_blocking() {
   pass "after round 1 a new finding without a reproduction is filed as a follow-up, and no single seat vetoes"
 }
 
-test_converge_a_reproduced_new_finding_blocks() {
+test_converge_a_reproduced_blocking_severity_new_finding_blocks() {
   local rc=0 store
-  converge_skip 'converge: reproduced new finding' && return 0
+  converge_skip 'converge: reproduced blocking-severity new finding' && return 0
   converge_case converge-repro
   printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
   run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
@@ -4809,12 +4819,34 @@ test_converge_a_reproduced_new_finding_blocks() {
   printf '%s\n' "$FINDING_P1" 'REPRO-BEGIN' '[ ! -f feature.txt ]' 'REPRO-END' > "$STUB/agy.extra"
   rc=0
   run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
-  expect_code 1 "$rc" "converge repro: a closure round with a reproduced finding"
-  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/stdout" "converge repro: the reproduced finding did not block ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  expect_code 1 "$rc" "converge repro: a closure round with a reproduced P1 finding"
+  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/stdout" "converge repro: the reproduced P1 finding did not block ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
   store=$(store_dir)
   assert_present "$(find "$store/evidence" -path "$store/evidence/F1.*/result" 2>/dev/null | head -n 1)" "converge repro: the reproduction evidence is missing"
   assert_grep 'comes with a reproduction that fails at the head and passes at the merge base' "$STUB/agy.prompt" "converge repro: the closure prompt did not offer a blocking reproduction"
-  pass "a new finding whose reproduction fails at the head and passes at the merge base blocks"
+
+  # Subject to ak's severity rule: a reproduced P2 finding stays a follow-up and does not block.
+  converge_case converge-repro-p2
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge repro P2: round 1 ($(cat "$CASE/stderr"))"
+  converge_next_head 'a second change'
+  echo block > "$STUB/agy.mode"
+  printf '%s\n' \
+    'FINDING: P2 | correctness | introduced | feature.txt:1 | reader-edge | feature.txt edge case.' \
+    'REPRO-BEGIN' '[ ! -f feature.txt ]' 'REPRO-END' > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge repro P2: a closure round with a reproduced P2 finding ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_no_grep 'merge-review: blocked' "$CASE/stdout" "converge repro P2: a P2 finding blocked despite ak's severity rule ($(cat "$CASE/stdout"))"
+  assert_grep ' action=file-follow-ups ' "$CASE/stdout" "converge repro P2: the P2 finding was not filed as a follow-up ($(cat "$CASE/stdout"))"
+  store=$(store_dir)
+  assert_present "$(find "$store/evidence" -path "$store/evidence/F1.*/result" 2>/dev/null | head -n 1)" \
+    "converge repro P2: the reproduction did not run or store evidence"
+  assert_grep '"kind":"evidence"' "$(ledger_file)" "converge repro P2: reproduction evidence missing from ledger"
+  assert_grep '"base_exit":0' "$(ledger_file)" "converge repro P2: ledger evidence did not record base_exit=0"
+  pass "a new finding with an introduced reproduction blocks subject to ak's severity rule (P1 blocks, P2 is filed)"
 }
 
 test_converge_a_green_sibling_reproduction_keeps_the_introduced_one() {
@@ -5118,13 +5150,282 @@ test_converge_relative_home_and_parser_hardening() {
   pass "converging review supports relative FM_HOME, ignores REPRO-BEGIN when off or unterminated, rejects dot paths, and fails closed on conflicting closure votes"
 }
 
+test_converge_require_ak_fails_closed_without_review_capable_ak() {
+  local rc=0 dir ak_no_review ak_with_review detected
+  dir="$TMP_ROOT/require-ak"
+  mkdir -p "$dir"
+  ak_no_review="$dir/ak-no-review"
+  cat > "$ak_no_review" <<'SH'
+#!/bin/sh
+echo "Usage: ak doctor [--json]" >&2
+exit 2
+SH
+  chmod +x "$ak_no_review"
+  ak_with_review="$dir/ak-with-review"
+  cat > "$ak_with_review" <<'SH'
+#!/bin/sh
+echo "usage: ak review ledger add --ledger <ledger.jsonl> --event <file|->" >&2
+exit 2
+SH
+  chmod +x "$ak_with_review"
+
+  rc=0
+  detected=$(FM_TEST_AK="$ak_no_review" converge_ak) || rc=$?
+  [ "$rc" -ne 0 ] || fail "require-ak: converge_ak accepted an ak without review ($detected)"
+
+  rc=0
+  ( CONVERGE_AK='' FM_TEST_REQUIRE_AK=1 converge_skip 'probe case' ) > "$dir/req.out" 2> "$dir/req.err" || rc=$?
+  expect_code 1 "$rc" "require-ak: FM_TEST_REQUIRE_AK=1 must fail closed without review-capable ak"
+  assert_no_grep 'SKIP:' "$dir/req.out" "require-ak: FM_TEST_REQUIRE_AK=1 emitted SKIP"
+  assert_grep 'FM_TEST_REQUIRE_AK=1 requires a review-capable ak' "$dir/req.err" "require-ak: failure message did not name FM_TEST_REQUIRE_AK=1"
+
+  rc=0
+  ( CONVERGE_AK='' FM_TEST_REQUIRE_AK=yes converge_skip 'probe case' ) > "$dir/bad.out" 2> "$dir/bad.err" || rc=$?
+  expect_code 1 "$rc" "require-ak: invalid FM_TEST_REQUIRE_AK value must fail closed"
+  assert_no_grep 'SKIP:' "$dir/bad.out" "require-ak: invalid FM_TEST_REQUIRE_AK emitted SKIP"
+  assert_grep 'invalid FM_TEST_REQUIRE_AK=yes' "$dir/bad.err" "require-ak: invalid value error mismatch"
+
+  rc=0
+  ( CONVERGE_AK='' FM_TEST_REQUIRE_AK=0 converge_skip 'probe case' ) > "$dir/skip.out" 2> "$dir/skip.err" || rc=$?
+  expect_code 0 "$rc" "require-ak: default mode without FM_TEST_REQUIRE_AK=1 must skip"
+  assert_grep 'ok - SKIP: probe case ' "$dir/skip.out" "require-ak: default skip output mismatch"
+
+  rc=0
+  detected=$(FM_TEST_AK="$ak_with_review" converge_ak) || rc=$?
+  expect_code 0 "$rc" "require-ak: converge_ak rejected a review-capable ak"
+  assert_equals "$ak_with_review" "$detected" "require-ak: converge_ak returned unexpected path"
+  rc=0
+  ( CONVERGE_AK="$ak_with_review" FM_TEST_REQUIRE_AK=1 converge_skip 'probe case' ) > "$dir/have.out" 2> "$dir/have.err" || rc=$?
+  expect_code 1 "$rc" "require-ak: converge_skip must return 1 (do not skip) when review-capable ak is present"
+  [ ! -s "$dir/have.out" ] && [ ! -s "$dir/have.err" ] \
+    || fail "require-ak: converge_skip printed unexpected output when ak is present"
+  pass "FM_TEST_REQUIRE_AK=1 turns a missing review-capable ak into a failure while preserving default skip"
+}
+
+test_converge_repro_releases_ledger_lock_and_rechecks_state() {
+  local rc=0 bg_pid i store head1 head2 head3 store2
+  converge_skip 'converge: reproduction releases ledger lock and rechecks state' && return 0
+
+  # 1. Concurrent author respond and followup both succeed while verify-finding
+  #    is still in flight, and the closure round records all events cleanly.
+  converge_case converge-repro-concurrent-respond
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  echo block > "$STUB/claude.mode"
+  printf '%s\n%s\n' \
+    "$FINDING_P1" \
+    'FINDING: P2 | correctness | introduced | feature.txt:3 | minor-note | feature.txt minor note.' > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "repro-lock respond: round 1 ($(cat "$CASE/stderr"))"
+
+  converge_next_head 'fix attempt with new repro'
+  rm -f "$STUB/claude.extra"
+  echo not-addressed > "$STUB/claude.close"
+  echo block > "$STUB/agy.mode"
+  cat > "$STUB/agy.extra" <<EOF
+FINDING: P1 | correctness | introduced | feature.txt:2 | new-repro-break | feature.txt breaks a second reader.
+REPRO-BEGIN
+if [ -f feature.txt ]; then
+  : > "$CASE/repro.started"
+  i=0
+  while [ ! -f "$CASE/repro.gate" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+  exit 1
+fi
+exit 0
+REPRO-END
+EOF
+
+  (
+    FM_HOME="$HOME_DIR" FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w1 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" \
+      > "$CASE/bg.stdout" 2> "$CASE/bg.stderr"
+  ) &
+  bg_pid=$!
+
+  i=0
+  while [ ! -f "$CASE/repro.started" ] && [ "$i" -lt 600 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ ! -f "$CASE/repro.started" ]; then
+    : > "$CASE/repro.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock respond: reproduction never started ($(cat "$CASE/bg.stderr"))"
+  fi
+
+  rc=0
+  run_review respond "$PR_URL" --finding F1 --response dispute --claim unsupported --reason 'concurrent author response' || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    : > "$CASE/repro.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock respond: concurrent respond failed while reproduction ran (rc=$rc: $(cat "$CASE/stderr"))"
+  fi
+  rc=0
+  run_review followup "$PR_URL" --finding F2 --ref https://github.com/example/repo/issues/42 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    : > "$CASE/repro.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock respond: concurrent followup failed while reproduction ran (rc=$rc: $(cat "$CASE/stderr"))"
+  fi
+  if ! kill -0 "$bg_pid" 2>/dev/null; then
+    : > "$CASE/repro.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock respond: background run finished before repro.gate was released (respond/followup waited for timeout)"
+  fi
+  : > "$CASE/repro.gate"
+
+  rc=0
+  wait "$bg_pid" || rc=$?
+  expect_code 1 "$rc" "repro-lock respond: background closure run exited unexpectedly ($(cat "$CASE/bg.stdout") $(cat "$CASE/bg.stderr"))"
+  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/bg.stdout" "repro-lock respond: closure run did not finish blocked ($(cat "$CASE/bg.stdout"))"
+  assert_grep '"kind":"response"' "$(ledger_file)" "repro-lock respond: concurrent response missing from ledger"
+  assert_grep '"kind":"followup"' "$(ledger_file)" "repro-lock respond: concurrent followup missing from ledger"
+  assert_grep '"kind":"evidence"' "$(ledger_file)" "repro-lock respond: reproduction evidence missing from ledger"
+  assert_grep '"kind":"round-close"' <(tail -n 1 "$(ledger_file)") "repro-lock respond: closure round left open"
+  store=$(store_dir)
+  assert_present "$(find "$store/evidence" -path "$store/evidence/F3.*/result" 2>/dev/null | head -n 1)" \
+    "repro-lock respond: stored evidence for F3 is missing"
+
+  # 2. If another head records in the ledger while reproductions run, the stale
+  #    run fails closed after re-acquiring the lock and cleans up uncommitted evidence.
+  converge_case converge-repro-concurrent-head
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "repro-lock race: round 1 ($(cat "$CASE/stderr"))"
+
+  converge_next_head 'head 2 under slow repro'
+  head2=$HEAD_SHA
+  converge_next_head 'head 3 races ahead'
+  head3=$HEAD_SHA
+
+  echo block > "$STUB/agy.mode"
+  cat > "$STUB/agy.extra" <<EOF
+$FINDING_P1
+REPRO-BEGIN
+if [ -f feature.txt ]; then
+  : > "$CASE/race.started"
+  i=0
+  while [ ! -f "$CASE/race.gate" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+  exit 1
+fi
+exit 0
+REPRO-END
+EOF
+
+  (
+    FM_HOME="$HOME_DIR" FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w2 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$head2" --repo "$REPO" \
+      > "$CASE/bg2.stdout" 2> "$CASE/bg2.stderr"
+  ) &
+  bg_pid=$!
+
+  i=0
+  while [ ! -f "$CASE/race.started" ] && [ "$i" -lt 600 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ ! -f "$CASE/race.started" ]; then
+    : > "$CASE/race.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock race: head2 reproduction never started ($(cat "$CASE/bg2.stderr"))"
+  fi
+
+  rm -f "$STUB/agy.mode" "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$head3" --repo "$REPO" || rc=$?
+  : > "$CASE/race.gate"
+  expect_code 0 "$rc" "repro-lock race: concurrent head3 run failed while head2 reproduction ran ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$head3 " "$CASE/stdout" "repro-lock race: head3 did not approve ($(cat "$CASE/stdout"))"
+
+  rc=0
+  wait "$bg_pid" || rc=$?
+  expect_code 2 "$rc" "repro-lock race: stale head2 must fail closed after head3 recorded ($(cat "$CASE/bg2.stdout") $(cat "$CASE/bg2.stderr"))"
+  assert_grep 'another head was recorded in the review ledger while reproductions ran' "$CASE/bg2.stderr" \
+    "repro-lock race: stale head2 did not explain the ledger race ($(cat "$CASE/bg2.stderr"))"
+  store2="$HOME_DIR/data/merge-review/github/github.com/example/repo/7/$head2"
+  assert_absent "$store2/ledger.bind" "repro-lock race: stale head2 wrote ledger.bind"
+  assert_absent "$store2/evidence" "repro-lock race: stale head2 left orphaned evidence behind"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$head3" || rc=$?
+  expect_code 0 "$rc" "repro-lock race: head3 check broke after stale head2 exited ($(cat "$CASE/stdout"))"
+
+  # 3. If the ledger advances its round/row count at the same covered_head while
+  #    reproductions run, post_meta catches the mismatch and cleans up evidence.
+  converge_case converge-repro-meta-change
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  head1=$HEAD_SHA
+  rc=0
+  run_review run "$PR_URL" --head "$head1" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "repro-lock meta: round 1 ($(cat "$CASE/stderr"))"
+
+  converge_next_head 'head 2 under meta race'
+  head2=$HEAD_SHA
+  echo block > "$STUB/agy.mode"
+  cat > "$STUB/agy.extra" <<EOF
+$FINDING_P1
+REPRO-BEGIN
+if [ -f feature.txt ]; then
+  : > "$CASE/meta.started"
+  i=0
+  while [ ! -f "$CASE/meta.gate" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+  exit 1
+fi
+exit 0
+REPRO-END
+EOF
+
+  (
+    FM_HOME="$HOME_DIR" FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w3 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$head2" --repo "$REPO" \
+      > "$CASE/bg3.stdout" 2> "$CASE/bg3.stderr"
+  ) &
+  bg_pid=$!
+
+  i=0
+  while [ ! -f "$CASE/meta.started" ] && [ "$i" -lt 600 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ ! -f "$CASE/meta.started" ]; then
+    : > "$CASE/meta.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock meta: head2 reproduction never started ($(cat "$CASE/bg3.stderr"))"
+  fi
+
+  # Append a same-head round directly to the ledger so covered_head stays head1
+  # and open_head stays empty, while round and row count advance.
+  jq -n --arg h "$head1" '[
+    {kind: "round-open", head: $h},
+    {kind: "verdict", seat: "anthropic-claude-claude-test-1", word: "approve"},
+    {kind: "finding", seat: "anthropic-claude-claude-test-1", severity: "P2", category: "correctness", origin: "introduced", file: "feature.txt", line: 1, cause_key: "concurrent-row", text: "Row added while repro ran."},
+    {kind: "round-close"}
+  ]' > "$CASE/meta-add.json"
+  rc=0
+  ( cd / && "$CONVERGE_AK" review ledger add --ledger "$(ledger_file)" --event "$CASE/meta-add.json" >/dev/null 2>"$CASE/meta-add.err" ) || rc=$?
+  : > "$CASE/meta.gate"
+  expect_code 0 "$rc" "repro-lock meta: direct ledger add failed ($(cat "$CASE/meta-add.err"))"
+
+  rc=0
+  wait "$bg_pid" || rc=$?
+  expect_code 2 "$rc" "repro-lock meta: stale head2 must fail closed when ledger counters change ($(cat "$CASE/bg3.stdout") $(cat "$CASE/bg3.stderr"))"
+  assert_grep 'the review ledger changed while reproductions ran' "$CASE/bg3.stderr" \
+    "repro-lock meta: stale head2 did not report the ledger counter change ($(cat "$CASE/bg3.stderr"))"
+  store2="$HOME_DIR/data/merge-review/github/github.com/example/repo/7/$head2"
+  assert_absent "$store2/ledger.bind" "repro-lock meta: stale head2 wrote ledger.bind"
+  assert_absent "$store2/evidence" "repro-lock meta: stale head2 left orphaned evidence behind"
+  pass "reproductions run outside the ledger lock so concurrent respond and followup succeed, while raced heads and counter changes fail closed and clean up uncommitted evidence"
+}
+
 fm_test_run \
   test_converge_full_round_records_the_ledger_and_approves \
   test_converge_a_near_miss_category_is_dropped_not_recorded \
   test_converge_a_finding_in_a_path_with_a_space_blocks \
   test_converge_fix_only_round_closes_a_blocking_finding \
   test_converge_a_new_finding_without_a_repro_is_filed_not_blocking \
-  test_converge_a_reproduced_new_finding_blocks \
+  test_converge_a_reproduced_blocking_severity_new_finding_blocks \
   test_converge_a_green_sibling_reproduction_keeps_the_introduced_one \
   test_converge_a_red_at_both_reproduction_does_not_block \
   test_converge_a_red_at_both_security_reproduction_still_blocks \
@@ -5137,6 +5438,8 @@ fm_test_run \
   test_converge_new_scope_records_and_approves \
   test_converge_always_block_and_disputed_rows_accept_both_seats_closure \
   test_converge_relative_home_and_parser_hardening \
+  test_converge_require_ak_fails_closed_without_review_capable_ak \
+  test_converge_repro_releases_ledger_lock_and_rechecks_state \
   test_verify_finding_red_at_head_and_green_at_base_is_introduced_evidence \
   test_verify_finding_red_at_both_is_classified_red_at_both \
   test_verify_finding_red_at_both_on_a_script_the_head_adds \

@@ -3086,11 +3086,36 @@ mr_converge_parse() {  # <review> <ak-seat> <verdict> <out.json> <repro-dir>
   ' "$repro_dir/lines.tsv" > "$out"
 }
 
+# Remove uncommitted evidence directories this attempt created under
+# $MR_STORE/evidence while this run still owns its run lock; a reclaimed run
+# leaves the store untouched rather than deleting under another owner, and any
+# directory already referenced in the ledger is kept.
+mr_converge_evidence_discard() {
+  local dir
+  [ -f "$MR_WORK/ledger/evidence.dirs" ] || return 0
+  mr_run_owns_lock || return 0
+  [ ! -L "$MR_STORE/evidence" ] || return 0
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    case "$dir" in
+      "$MR_STORE/evidence/"*)
+        if [ -f "$MR_LEDGER" ] && grep -Fq -- "$dir/result" "$MR_LEDGER" 2>/dev/null; then
+          continue
+        fi
+        [ -d "$dir" ] && [ ! -L "$dir" ] && rm -rf -- "$dir" 2>/dev/null || true
+        ;;
+    esac
+  done < "$MR_WORK/ledger/evidence.dirs"
+  rmdir -- "$MR_STORE/evidence" 2>/dev/null || true
+  rm -f -- "$MR_WORK/ledger/evidence.dirs"
+}
+
 # Run the reproductions a closure round's new findings carry and append their
 # evidence lines to evidence.json. <round.out.json> maps each input line to the
 # row id ak gave it.
 mr_converge_evidence() {  # <repo> <round.out.json> <first-seat-input>
   local repo=$1 record=$2 idx=$3 seat line rec id suffix path result base_exit sha out
+  : > "$MR_WORK/ledger/evidence.dirs"
   while IFS= read -r seat; do
     while IFS= read -r line; do
       idx=$((idx + 1))
@@ -3099,9 +3124,11 @@ mr_converge_evidence() {  # <repo> <round.out.json> <first-seat-input>
       [ -s "$rec" ] || continue
       id=$(jq -r --argjson k "$idx" '.outcomes[] | select(.input == $k) | .id // empty' "$record")
       [[ "$id" =~ ^F[1-9][0-9]*$ ]] || continue
+      mr_run_owns_lock || mr_die 'the review run generation changed; refusing to record reproduction evidence'
       [ ! -L "$MR_STORE/evidence" ] || mr_die 'evidence directory is a symlink; refusing to write there'
       mkdir -p -- "$MR_STORE/evidence" || mr_die 'cannot prepare the evidence directory'
       out=$(mktemp -d "$MR_STORE/evidence/$id.XXXXXX") || mr_die 'cannot prepare the evidence directory'
+      printf '%s\n' "$out" >> "$MR_WORK/ledger/evidence.dirs"
       suffix=$(basename "$out")
       suffix=${suffix#"$id".}
       suffix=$(printf '%s' "$suffix" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cd 'a-z0-9')
@@ -3139,7 +3166,7 @@ mr_converge_evidence() {  # <repo> <round.out.json> <first-seat-input>
 # records nothing else.
 mr_converge_record() {  # <repo>
   local repo=$1 i id seat receipt events state covered initial_covered open_head families=0 fam='' repro=0 rec first
-  local scope_base prev_scope
+  local scope_base prev_scope pre_meta post_meta
   local -a seat_files=()
   mr_run_owns_lock || mr_die 'the review run generation changed; refusing to record in the ledger'
   mkdir -p -- "$MR_WORK/ledger" || mr_die 'cannot prepare the ledger events'
@@ -3252,29 +3279,51 @@ mr_converge_record() {  # <repo>
       --repo "$repo" --snapshot "$MR_WORK/snapshot" >/dev/null \
       || mr_die 'ak review ledger add refused the round; this head stays unrecorded'
     if [ "$repro" -eq 1 ]; then
+      pre_meta=$(printf '%s\n' "$state" | jq -er '
+        if (.state.scope | type) == "number"
+          and (.state.round | type) == "number"
+          and (.state.rows | type) == "array"
+        then "\(.state.scope):\(.state.round):\(.state.rows | length)"
+        else empty end
+      ') || mr_die 'cannot read the review ledger state'
       # Release PR-wide ledger lock while running bounded verify-finding calls,
-      # then re-acquire and re-verify covered_head + run lock ownership.
+      # then re-acquire and re-verify covered_head, ledger counters, and run lock ownership.
       mr_ledger_unlock
       mr_converge_evidence "$repo" "$events.trial.json" "$first"
       mr_ledger_lock
       state=$(mr_ledger_state) || mr_die 'ak review ledger show failed; repair the review ledger first'
       covered=$(printf '%s\n' "$state" | jq -r '.state.covered_head // empty')
       open_head=$(printf '%s\n' "$state" | jq -r '.state.open.head // empty')
+      post_meta=$(printf '%s\n' "$state" | jq -er '
+        if (.state.scope | type) == "number"
+          and (.state.round | type) == "number"
+          and (.state.rows | type) == "array"
+        then "\(.state.scope):\(.state.round):\(.state.rows | length)"
+        else empty end
+      ') || mr_die 'cannot read the review ledger state'
       [ -z "$open_head" ] || mr_die "the review ledger has an open round ($open_head) after verification; run again"
       [ "$covered" = "$initial_covered" ] \
         || mr_die 'another head was recorded in the review ledger while reproductions ran; run again'
+      [ "$post_meta" = "$pre_meta" ] \
+        || mr_die 'the review ledger changed while reproductions ran; run again'
     fi
   fi
   jq -s '.[0] + .[1] + [{kind: "round-close"}]' "$events.json" "$MR_WORK/ledger/evidence.json" > "$events.closed.json" \
     || mr_die 'cannot build the ledger events'
   mv -f -- "$events.closed.json" "$events.json"
   mr_run_owns_lock || mr_die 'the review run generation changed; refusing to record round'
+  if [ -e "$MR_STORE/ledger.bind" ] || [ -L "$MR_STORE/ledger.bind" ]; then
+    mr_die 'this head already has a ledger binding; refusing to record again'
+  fi
   if [ "$MR_SCOPE_OUTCOME" = new-scope ]; then
     prev_scope="${MR_SCOPE_PREVIOUS:-$MR_PR_DIR/$covered/scope.json}"
     mr_ledger_add "$MR_WORK/scope.json" "$events.scope.out.json" \
       --repo "$repo" --base "$MR_BASE" --previous "$prev_scope" \
       || mr_die 'ak review ledger add refused scope-open; this head stays unrecorded'
   fi
+  # Disarm evidence cleanup right before appending so a signal or partial write
+  # after ak appends to the ledger can never delete referenced evidence files.
+  rm -f -- "$MR_WORK/ledger/evidence.dirs"
   mr_ledger_add "$events.json" "$events.out.json" --repo "$repo" --snapshot "$MR_WORK/snapshot" \
     || mr_die 'ak review ledger add refused the round; this head stays unrecorded'
   mr_ledger_bind "$events.out.json" "$MR_CONVERGE_MODE" || mr_die 'cannot bind this head to the review ledger'
@@ -3424,6 +3473,9 @@ mr_run_cleanup() {
   local unlock=1 owns=0
   if mr_run_owns_lock; then
     owns=1
+    if [ -n "$MR_WORK" ] && [ -f "$MR_WORK/ledger/evidence.dirs" ]; then
+      mr_converge_evidence_discard
+    fi
     rm -f "$MR_LOCK/generation"
   fi
   if [ -n "$MR_WORK" ]; then
