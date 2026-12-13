@@ -257,7 +257,7 @@ forge_report_registry_refused() {
       refused=1
       if ! printf '%s\n' "$FORGE_REGISTRY_REFUSED_REPORTED_PROJECTS" \
         | grep -F -x -q -- "$_proj_id"; then
-        echo "FLEET_SYNC: $_proj_id: skipped: registry entry does not resolve to a delivery posture (run bin/fm-project-mode.sh $_proj_id for the refusal)"
+        echo "FLEET_SYNC: $_proj_id: skipped: registry entry does not resolve to a delivery posture (run bin/fm-project-mode.sh $(printf '%q' "$_proj_id") for the refusal)"
         FORGE_REGISTRY_REFUSED_REPORTED_PROJECTS="${FORGE_REGISTRY_REFUSED_REPORTED_PROJECTS}${_proj_id}"$'\n'
       fi
     fi

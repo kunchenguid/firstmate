@@ -1087,6 +1087,18 @@ out=$(PATH="$fakebin:$BASE_PATH" HOME="$case_dir/home" FM_HOME="$case_dir/home" 
     || fail "GitHub SSH origin must authenticate against canonical host, got: $(cat "$calls")"
   [ -z "$out" ] || fail "recognized GitHub SSH host must keep canonical auth host, got: $out"
 
+  case_dir="$TMP_ROOT/forge-overlapping-host-lists"
+  project="$case_dir/home/projects/overlap"
+  mkdir -p "$project" "$case_dir/home/config"
+  printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
+  git -C "$project" init -q
+  git -C "$project" remote add origin https://forge.example/team/project.git
+  out=$(HOME="$case_dir/home" FM_PROJECTS_OVERRIDE="$case_dir/home/projects" \
+    FM_GITHUB_HOSTS=forge.example FM_GITLAB_HOSTS=forge.example \
+    bash -c '. "$1"; fm_forge_detect_provider "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  [ "$out" = unknown ] || fail "an overlapping provider host must classify as unknown, got: $out"
+
   case_dir="$TMP_ROOT/forge-space-project-id"
   project="$case_dir/home/projects/project with spaces"
   mkdir -p "$project" "$case_dir/home/config"
@@ -1178,6 +1190,15 @@ SH
     || fail "core.sshCommand must determine the effective provider host, got: $out"
   [ ! -s "$calls" ] \
     || fail "core.sshCommand resolving to an unsupported host must not invoke GitHub auth, got: $(cat "$calls")"
+  printf '%s\n' 'Match user git' '  HostName review.example' > "$custom"
+  set +e
+  out=$(HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  status=$?
+  set -e
+  [ "$status" -ne 0 ] && [ -z "$out" ] \
+    || fail "custom SSH configs must reject unsupported Match context"
   pass "bootstrap honors repository core.sshCommand for forge classification"
 }
 
@@ -1695,6 +1716,21 @@ test_forge_provider_local_only_refusal_not_unsupported() {
     FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
   [ "$out" = "FLEET_SYNC: local-project: skipped: registry entry does not resolve to a delivery posture (run bin/fm-project-mode.sh local-project for the refusal)" ] \
     || fail "bootstrap must surface the local-only forge refusal, got: $out"
+
+  case_dir="$TMP_ROOT/forge-local-only-space-refusal"
+  project="$case_dir/home/projects/local project"
+  mkdir -p "$project" "$case_dir/home/config" "$case_dir/home/data"
+  printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
+  printf '%s\n' '- local project [local-only forge=gerrit] - local work (added 2026-09-15)' \
+    > "$case_dir/home/data/projects.md"
+  git -C "$project" init -q
+  git -C "$project" remote add origin https://review.example/team/project.git
+  fakebin=$(make_fake_toolchain "$case_dir")
+  rm -f "$fakebin/gh" "$fakebin/gh-axi"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ "$out" = "FLEET_SYNC: local project: skipped: registry entry does not resolve to a delivery posture (run bin/fm-project-mode.sh local\\ project for the refusal)" ] \
+    || fail "bootstrap must shell-quote a spaced refusal project ID, got: $out"
   pass "bootstrap preserves local-only forge posture refusals"
 }
 
@@ -1832,6 +1868,20 @@ EOF
   result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_GITHUB_HOSTS=github-match.example \
     bash -c '. "$1"; fm_forge_resolve_host git@github-match-work:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
   [ "$result" = github-match.example ] || fail "safe Match host HostName must resolve to its canonical host, got: $result"
+
+  case_dir="$TMP_ROOT/forge-ssh-unsupported-match-context"
+  config_dir="$case_dir/home/.ssh"
+  mkdir -p "$config_dir"
+  for scope in 'Match user git' 'Match originalcommand git-upload-pack' 'Match tagged ci'; do
+    printf '%s\n' "$scope" '  HostName review.example' > "$config_dir/config"
+    set +e
+    result=$(PATH="$BASE_PATH" HOME="$case_dir/home" \
+      bash -c '. "$1"; fm_forge_resolve_host git@github.com:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] && [ -z "$result" ] \
+      || fail "unsupported SSH Match context must fail closed: $scope"
+  done
 
   case_dir="$TMP_ROOT/forge-ssh-tilde-include"
   config_dir="$case_dir/home/.ssh"

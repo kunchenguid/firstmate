@@ -114,8 +114,8 @@ fm_forge_safe_ssh_include_patterns() {
 }
 
 fm_forge_safe_ssh_config_file() {
-  local config=${1:-} depth=${2:-0} root=${3:-} line key rest pattern condition candidate included
-  local -a conditions
+  local config=${1:-} depth=${2:-0} root=${3:-} line key rest pattern candidate included
+  local match_keyword='' match_value='' match_extra=''
   local conditional_scope=0
 
   [ -e "$config" ] || return 0
@@ -145,18 +145,20 @@ fm_forge_safe_ssh_config_file() {
         printf '%s\n' "$line"
         ;;
       match)
-        conditional_scope=1
-        for pattern in $rest; do
-          IFS=',' read -ra conditions <<< "$pattern"
-          for condition in "${conditions[@]}"; do
-            condition=${condition#\!}
-            condition=$(printf '%s' "$condition" | tr '[:upper:]' '[:lower:]')
-            case "$condition" in
-              exec|exec=*) return 1 ;;
-            esac
-          done
-        done
-        [ "$rest" = all ] && conditional_scope=0
+        case "$rest" in
+          all)
+            conditional_scope=0
+            ;;
+          host\ *)
+            match_keyword=''
+            match_value=''
+            match_extra=''
+            read -r match_keyword match_value match_extra <<< "$rest"
+            [ "$match_keyword" = host ] && [ -n "$match_value" ] && [ -z "$match_extra" ] || return 1
+            conditional_scope=1
+            ;;
+          *) return 1 ;;
+        esac
         printf '%s\n' "$line"
         ;;
       hostname)
@@ -415,6 +417,8 @@ fm_forge_detect_provider() {
   esac
   host=$(fm_forge_resolve_host "$remote_url" 1 "$checkout" 2>/dev/null) || host=""
   if [ -z "$host" ]; then
+    echo unknown
+  elif fm_forge_host_is_github "$host" && fm_forge_host_is_gitlab "$host"; then
     echo unknown
   elif fm_forge_host_is_github "$host"; then
     echo "github"

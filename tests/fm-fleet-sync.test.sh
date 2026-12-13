@@ -661,16 +661,18 @@ test_local_only_skipped() {
 test_unresolvable_registry_posture_skipped() {
   local home clone out before
   home=$(new_home)
-  clone=$(build_pair "$home" omicron)
-  advance_origin "$home" omicron C1
+  clone=$(build_pair "$home" "omicron project")
+  advance_origin "$home" "omicron project" C1
   before=$(head_sha "$clone")
   mkdir -p "$home/data"
-  printf -- '- omicron [local-only forge=githb] - test project (added 2026-06-27)\n' > "$home/data/projects.md"
+  printf -- '- omicron project [local-only forge=githb] - test project (added 2026-06-27)\n' > "$home/data/projects.md"
 
   out=$(run_sync "$home" "$clone")
 
-  assert_contains "$out" "omicron: skipped: registry entry does not resolve to a delivery posture" \
+  assert_contains "$out" "omicron project: skipped: registry entry does not resolve to a delivery posture" \
     "a refused registry entry was not reported as a skip"
+  assert_contains "$out" "bin/fm-project-mode.sh omicron\\ project for the refusal" \
+    "a refused spaced registry entry must have a copy-paste-safe remediation command"
   assert_not_contains "$out" "STUCK" "a refused registry entry was escalated to STUCK"
   [ "$(head_sha "$clone")" = "$before" ] || fail "a clone whose registry entry was refused was still fast-forwarded"
   pass "a clone whose registry entry the parser refuses is skipped, never synced on the default posture"
