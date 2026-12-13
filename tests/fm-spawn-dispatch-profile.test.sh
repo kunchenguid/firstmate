@@ -2356,7 +2356,7 @@ test_claude_worker_turns_off_supervisor_skills_only_on_firstmate_repo() {
     printf '%s' "$settings" | jq -e --arg n "$name" '.skillOverrides[$n] == "off"' >/dev/null \
       || fail "supervisor-only skill $name is not turned off for the worker: $settings"
   done
-  for name in firstmate-coding-guidelines diagnostic-reasoning captain-hold-lifecycle; do
+  for name in firstmate-coding-guidelines diagnostic-reasoning captain-hold-lifecycle harness-adapters operational-home-layout; do
     printf '%s' "$settings" | jq -e --arg n "$name" '.skillOverrides | has($n) | not' >/dev/null \
       || fail "worker-needed skill $name must stay listed: $settings"
   done
