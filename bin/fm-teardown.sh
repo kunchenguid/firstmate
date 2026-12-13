@@ -2717,8 +2717,8 @@ collect_local_firstmate_states() {
 # Read the exact endpoint without starting or closing anything. A stopped
 # Herdr server can preserve panes, so only its structured pane read can prove
 # absence here. Adapters without positive presence and absence stay unknown.
-teardown_slot_endpoint_state() {  # <backend> <validated-target>
-  local backend=$1 target=$2 session windows rc=0
+teardown_slot_endpoint_state() {  # <backend> <validated-target> [rex-server]
+  local backend=$1 target=$2 rex_server=${3:-} session windows rc=0
   fm_backend_source "$backend" || return 1
   case "$backend" in
     tmux)
@@ -2741,20 +2741,29 @@ teardown_slot_endpoint_state() {  # <backend> <validated-target>
         present) printf 'alive' ;;
       esac
       ;;
-    rex|tern) fm_backend_agent_state "$backend" "$target" ;;
+    rex)
+      # A Rex block id is meaningful only on its recorded server. A passive
+      # read of any other server can truthfully report it missing, but cannot
+      # prove that the recorded endpoint is gone.
+      [ "$(fm_backend_rex_server_endpoint_read)" = "$rex_server" ] || return 1
+      fm_backend_rex_agent_state "$target"
+      ;;
+    tern) fm_backend_agent_state "$backend" "$target" ;;
   esac
 }
 
 teardown_retire_stale_scout() {  # <other-meta> <other-id>
-  local other_meta=$1 other_id=$2 other_backend other_target
+  local other_meta=$1 other_id=$2 other_backend other_target own_rex_server other_rex_server
   [ "$KIND" = scout ] && [ -n "$T" ] || return 1
   [ "$(fm_meta_get "$other_meta" kind)" != secondmate ] || return 1
   fm_backend_validate_task_endpoint "$other_meta" "$other_id" 2>/dev/null || return 1
   other_backend=$FM_BACKEND_VALIDATED_BACKEND
   other_target=$FM_BACKEND_VALIDATED_TARGET
   [ "$BACKEND:$T" != "$other_backend:$other_target" ] || return 1
-  [ "$(teardown_slot_endpoint_state "$BACKEND" "$T")" = missing ] || return 1
-  [ "$(teardown_slot_endpoint_state "$other_backend" "$other_target")" = alive ] || return 1
+  own_rex_server=$(fm_meta_get "$META" rex_server)
+  other_rex_server=$(fm_meta_get "$other_meta" rex_server)
+  [ "$(teardown_slot_endpoint_state "$BACKEND" "$T" "$own_rex_server")" = missing ] || return 1
+  [ "$(teardown_slot_endpoint_state "$other_backend" "$other_target" "$other_rex_server")" = alive ] || return 1
   TEARDOWN_SLOT_RECORDS_ONLY=1
   TEARDOWN_SLOT_REASSIGNED=1
   TEARDOWN_SLOT_REASSIGNED_TO=$other_id
