@@ -480,6 +480,20 @@ printf 'not json' > "$BASE.bad"
 refused "unreadable baseline" "baseline is not a Board read document" "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --baseline "$BASE.bad"
 pass "a supplied baseline yields no operation when unchanged and one edit when the status changed"
 
+# --- Darwin bash here-document gate ------------------------------------------
+COMPAT_TRACE="$TMP_ROOT/compat.trace"
+: > "$COMPAT_TRACE"
+env -u BASH_COMPAT FM_HOME="$TEST_HOME" FM_TEST_SEAM=1 FM_TEST_BASH_RUNTIME='darwin25 5 3 9' \
+  FM_BASH_COMPAT_PROBE="$COMPAT_TRACE" "$ROOT/bin/fm-orca-board.sh" </dev/null >/dev/null 2>&1 \
+  || fail "bash-compat probe invocation failed"
+grep -qx $'fm-orca-board.sh\tapplied' "$COMPAT_TRACE" \
+  || fail "fm-orca-board.sh did not apply the Darwin bash here-document gate (trace: $(tr '\n' ' ' < "$COMPAT_TRACE"))"
+compat_out=$(unset BASH_COMPAT; FM_TEST_SEAM=1 FM_TEST_BASH_RUNTIME='darwin25 5 3 9' \
+  preview "$MAIN" plan --bot "Test Bot" --policy "$P_TWO" --now "$NOW") \
+  || fail "preview failed with Darwin bash-compat gate active"
+assert_equals "$expected" "$compat_out" "preview output is identical when BASH_COMPAT=50 is active"
+pass "fm-orca-board.sh applies the Darwin bash here-document gate on startup without altering preview output"
+
 # Checked once, after every scenario above: no run of any kind reached a
 # board CLI or gh, and none created anything in the home.
 [ ! -s "$SIDE_LOG" ] || fail "a preview called a board CLI or gh: $(cat "$SIDE_LOG")"
