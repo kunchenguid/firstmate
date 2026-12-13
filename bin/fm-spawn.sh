@@ -497,7 +497,9 @@
 #   keeps env -i and the operational floor, replaces destination expansion of
 #   allowlisted names with the snapshotted values, and sets
 #   GIT_CONFIG_NOSYSTEM=1 so a system credential helper cannot answer for the
-#   worker. Values are shell-quoted only in the owner-only staged launch file,
+#   worker. The task's footprint exports are assigned after the snapshotted
+#   values, so an allowlisted footprint name starts with the task's value, not
+#   the session's. Values are shell-quoted only in the owner-only staged launch file,
 #   never terminal input, and the pane deletes that file as sourcing starts,
 #   before the worker executes; a deletion failure refuses the worker launch and
 #   keeps the interactive shell, even with errexit set (a Bash 3.2 or dash

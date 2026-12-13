@@ -240,7 +240,8 @@
 #   differs from the last one reported (record: state/.footprint-check).
 #   disarm removes the shim, its trust binding, the record, and the result. A
 #   state/footprint.check.sh that is not the shim arm writes belongs to another
-#   check: it and its trust binding are left in place.
+#   check: arm and disarm both leave it and its trust binding in place, and arm
+#   then registers nothing.
 set -u
 export LC_ALL=C
 
