@@ -124,7 +124,9 @@
 #   other worker and the user's settings untouched (Code Mode turns off Claude
 #   in Chrome, Remote Control and computer use for that session). It is refused
 #   on any other harness, a raw launch, and --secondmate. A model alias (opus,
-#   sonnet, haiku, fable) becomes its full Code Mode model name. The task
+#   sonnet, haiku, fable) becomes its full Code Mode model name. That alias
+#   table pins current full names and must be bumped when Claude ships new
+#   models; pass a full model name to override it. The task
 #   records code_mode=1, which a claude relaunch replays because a Code Mode
 #   session resumes only with Code Mode on. Claude asks a one-time question per
 #   config dir before the first Code Mode session, defaulting to "No"; the

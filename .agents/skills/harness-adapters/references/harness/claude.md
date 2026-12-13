@@ -50,6 +50,7 @@ The workspace-trust dialog is unaffected by the permission mode and still needs 
 ## Code Mode
 
 `fm-spawn.sh --code-mode` starts one Claude crewmate or scout in Code Mode; the script header owns the flag's rules.
+Its alias table pins current full model names and must be bumped when Claude ships new models; pass a full model name to override it.
 Before the first Code Mode session in a Claude config dir, Claude asks "Yes, turn on Code Mode" with the selection on "No, start without it", so Enter declines and Escape starts without it.
 Firstmate cannot move that selection, and it never writes the answer into the store for the captain.
 A person accepts it once per config dir, either in the waiting worker's pane (Down, then Enter) or ahead of time by running `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude` interactively.
