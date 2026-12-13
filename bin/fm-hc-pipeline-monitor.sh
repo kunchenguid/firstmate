@@ -12,8 +12,10 @@
 # `no-mistakes attach --run <run-id>`. When a newer run id appears it replaces the
 # earlier monitor rather than adding a second one, as it does for a monitor that has
 # finished. Re-observing the same run with a live monitor changes nothing. The
-# terminal attaches in the same no-mistakes home the status read used (config/nm-home-resolver
-# or NM_HOME). observe takes the task's meta lock only to close and open, and skips when teardown holds it. Only backend=hc tasks are handled; other backends exit 0 untouched.
+# terminal attaches in the same no-mistakes home the status read used
+# (config/nm-home-resolver or NM_HOME). observe takes the task's meta lock only to
+# close and open, and skips the poll when teardown holds it. Only backend=hc tasks
+# are handled; other backends exit 0 untouched.
 #
 # Safety contract (AGENTS.md section 1; the brief's Herdr isolation rules):
 #   - The monitor carries firstmate.monitor=fm-<task> and firstmate.home=<hometag>
