@@ -642,7 +642,7 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
 }
 
 test_composer_proof_checks_doorbell_and_closing_rule() {
-  local state line expected footer rule titled leftbar_footer path_row
+  local state line expected footer rule titled leftbar_footer path_row delimiter
   state="$TMP_ROOT/proof-ruleless/state"
   mkdir -p "$state"
   line=': Firstmate instruction waiting: list'
@@ -667,6 +667,12 @@ test_composer_proof_checks_doorbell_and_closing_rule() {
   ! holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n\n'"do not send: half-written note"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" \
     || fail "a draft under a blank row above Cursor's ▀ closing rule must fail the proof"
   rule='────────────────────────────────'
+  holds "$rule"$'\n'"$line"$'\n  rest of the doorbell\n'"$rule" \
+    || fail "a full wrapped doorbell in a separated composer should be proven"
+  for delimiter in '' '│' '┃' '║' '|'; do
+    ! holds "$rule"$'\n'"$delimiter $line $delimiter"$'\n'"$rule" \
+      || fail "a separated composer must reject an incomplete doorbell with delimiter '$delimiter'"
+  done
   titled='─────────────────────── Andrew ─'
   holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n'"❯ $line"$'\n'"$rule" \
     || fail "a truncated doorbell at the start of a titled Claude composer should be proven"
@@ -680,7 +686,7 @@ test_composer_proof_checks_doorbell_and_closing_rule() {
     || fail "a full wrapped doorbell in a left-bar composer should be proven"
   ! holds "• done"$'\n'"  ┃  $line"$'\n'"$path_row"$'\n'"$leftbar_footer" \
     || fail "a truncated doorbell above a right-aligned draft in a left-bar composer must fail the proof"
-  pass "inbox: the composer proof checks closing rules and requires the full doorbell in left-bar composers"
+  pass "inbox: the composer proof checks closing rules and requires full doorbells in left-bar and separated composers"
 }
 
 test_idempotent_write_dedups_exact_body() {

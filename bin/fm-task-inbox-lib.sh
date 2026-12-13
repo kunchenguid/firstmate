@@ -473,7 +473,7 @@ fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
   want=${3//[[:space:]]/}
   [ "$held" != "$want" ] || full_match=1
   ! fm_composer_doorbell_has_extra_text "$cap" "$full_match" || return 1
-  if [ "$FM_COMPOSER_SELECTED_KIND" = leftbar ]; then
+  if [ "$FM_COMPOSER_SELECTED_KIND" = leftbar ] || [ "$FM_COMPOSER_SELECTED_KIND" = pi ]; then
     [ -n "$held" ] && [ "$held" = "$want" ]
     return
   fi
