@@ -4062,6 +4062,7 @@ resurface_after_downtime() {
 # Non-hc tasks are skipped by their meta, and a failure only logs: it never wakes firstmate.
 pipeline_monitor_observe_all() {
   local meta task
+  [ -e "$CONFIG/hc-pipeline-monitor" ] || return 0
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
     grep -qx 'backend=hc' "$meta" 2>/dev/null || continue
