@@ -2711,7 +2711,7 @@ Every tool below printed `interrupt-delivered ... verified=agent-alive cancel=un
 | Tool and version | Model | Program status (OSC 7501) | Busy source read on Rex | Composer |
 | --- | --- | --- | --- | --- |
 | Claude Code 2.1.308 | `haiku` | `working`, `done`, `blocked` (`claude-code`) | `claude-hook` | `empty` idle and after each submit |
-| Codex 0.163.0 | `gpt-6-luna` | `working`, `idle` (`codex`) | `unknown codex-unverified`, the shared Codex contract | `empty` |
+| Codex 0.163.0 | `gpt-6-luna` | `working`, `idle` (`codex`) | `unknown codex-unverified` | `empty` |
 | Grok 1.0.67 | default | `working`, `done`, `blocked` (`grok-build`) | `rex-native` while working, `grok-regex` after | `empty` |
 | OpenCode 1.19.3 | `openai/gpt-6-luna-fast` | none | `opencode-plugin` | `empty` with the cursor-anchored read |
 | Pi 0.87.0 and Pi signed 0.87.0 | `openai-codex/gpt-6-luna` | none | `pi-ext` | `empty` |
@@ -3884,6 +3884,7 @@ On 2026-12-12 with hc 0.1.23 on Linux, `bash tests/fm-backend-hc-smoke.test.sh` 
 The smoke test uses a controlled OSC reporter in a private lab core.
 
 In separate labeled lab terminals with clients launched directly, the comparison used `hc get --json "$addr"`, `fm_busy_classify hc "$target" "$harness" "$id" "$FM_HOME/state"` and `bash bin/fm-crew-state.sh "$id"` with a paused status log.
+The client probes establish native reporting for these direct launches, leaving reporting through Firstmate's worker launch path unverified here.
 Both interactive clients reported `idle` before a turn and `working` during it.
 With no record, the latter produced `busy hc-native` and `state: working · source: pane · harness busy (hc-native)`.
 

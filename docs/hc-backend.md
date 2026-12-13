@@ -135,12 +135,13 @@ An input, capture, or close that carries the task label refuses a terminal whose
 
 ### Worker activity
 
-When a task has no Firstmate busy-state record, the shared classifier can use the terminal's native OSC 7501 report, including for Codex without verified lifecycle hooks.
+The shared classifier can use the terminal's native OSC 7501 report as a fallback when a task has no Firstmate busy-state record, including for Codex without verified lifecycle hooks.
 The presence of a record prevents this fallback even if the record is malformed or untrusted.
-The classifier requires a live terminal that matches the task and home, with a report timestamp at or after the terminal's creation.
+The classifier requires a live terminal at the recorded address with matching task and home labels and a report timestamp at or after the terminal's creation.
+The timestamp check allows a report to stand throughout a long turn.
 Firstmate's own status bridge is a display source and its reports are excluded to avoid feeding synthesized state back into the classifier.
 Native `working` reads as `busy hc-native`, and `idle` or `done` reads as `idle hc-native`.
-Other native states, including `blocked`, and missing or rejected reports yield no native verdict.
+Other native states, including `blocked`, and missing or rejected reports leave the classifier to use any remaining harness fallback.
 
 See the [hc verification record](verification/runtime-backends.md#native-busy-fallback) for measured harness support and precedence checks.
 
