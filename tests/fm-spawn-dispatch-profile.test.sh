@@ -2394,6 +2394,103 @@ JS
   pass "Pi launches hide the lean names and keep the registry warning to the hard exclusion list"
 }
 
+test_lean_tools_claude_single_connector_opt_in_loads_only_that_connector() {
+  local rec id out status launch argv settings brief
+  id=lean-connector-y9
+  rec=$(make_spawn_case lean-connector claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  printf '%s\n' 'mcp__claude_ai_Higgsfield' 'mcp__claude_ai_Gmail' >> "$HOME_DIR/config/crew-opt-in-tools"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
+  status=$?
+  expect_code 0 "$status" "claude spawn opting in to one claude.ai connector should succeed"$'\n'"$out"
+  assert_line "$HOME_DIR/state/$id.meta" 'opt_in_tools=mcp__claude_ai_Higgsfield' "the task record must carry the connector opt-in"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  argv="$CASE_DIR/argv"
+  exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+  [ "$(argv_after "$argv" --disallowedTools)" = 'mcp__claude-in-chrome,mcp__meta-ads,Artifact,mcp__claude_ai_Gmail' ] \
+    || fail "the other listed connector must stay hidden while the opted-in one is not: $(argv_after "$argv" --disallowedTools)"
+  settings=$(argv_after "$argv" --settings)
+  printf '%s' "$settings" | jq -e '(has("disableClaudeAiConnectors") | not) and .env.ENABLE_TOOL_SEARCH == "true"' >/dev/null \
+    || fail "a single-connector opt-in must turn connector loading on for this task: $settings"
+  brief="$HOME_DIR/data/$id/launch-brief.md"
+  assert_line "$brief" 'Opted in for this task: mcp__claude_ai_Higgsfield.' "the launch brief must name the opted-in connector"
+  assert_line "$brief" 'Not loaded for this task: mcp__claude-in-chrome, mcp__meta-ads, Artifact, mcp__claude_ai_Gmail.' \
+    "the launch brief must list the hidden connector and not claim connector loading is off"
+  pass "a single claude.ai connector opt-in turns connector loading on while the other listed connectors stay hidden"
+}
+
+test_lean_tools_claude_single_connector_opt_in_refusals() {
+  local rec id out status label
+  id=lean-connector-refuse-y10
+  for label in blanket-only hard-connectors; do
+    rec=$(make_spawn_case "lean-connector-$label" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    printf '%s\n' 'mcp__claude_ai_Higgsfield' >> "$HOME_DIR/config/crew-opt-in-tools"
+    if [ "$label" = hard-connectors ]; then
+      printf '%s\n' 'mcp__claude_ai_Gmail' >> "$HOME_DIR/config/crew-opt-in-tools"
+      write_exclude_file "$HOME_DIR" 'claude.ai-connectors'
+    fi
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
+    status=$?
+    expect_code 1 "$status" "a $label single-connector opt-in must refuse"$'\n'"$out"
+    if [ "$label" = hard-connectors ]; then
+      assert_contains "$out" "config/crew-exclude-tools hides claude.ai-connectors from every worker" "the hard refusal must name the exclusion"
+    else
+      assert_contains "$out" "list the account's connectors individually in config/crew-opt-in-tools" \
+        "the refusal must tell the operator to list connectors individually"
+    fi
+    [ ! -s "$LAUNCH_LOG" ] || fail "a $label single-connector opt-in still launched"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "a $label single-connector opt-in still wrote a task record"
+  done
+  pass "a single-connector opt-in refuses where loading would restore every connector or a hard exclusion hides them"
+}
+
+test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
+  local rec id out status launch argv settings variant cfg want
+  for variant in env-auto user-auto-n env-false user-false project-false; do
+    id="lean-search-$variant-y11"
+    rec=$(make_spawn_case "lean-search-$variant" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    cfg="$CASE_DIR/claude-config"
+    mkdir -p "$cfg"
+    case "$variant" in
+    user-auto-n) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"auto:10"}}' > "$cfg/settings.json" ;;
+    user-false) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"false"}}' > "$cfg/settings.json" ;;
+    project-false)
+      # The project's shared settings reach the worker through its base branch.
+      mkdir -p "$PROJ_DIR/.claude"
+      printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"false"}}' > "$PROJ_DIR/.claude/settings.json"
+      git -C "$PROJ_DIR" add .claude/settings.json
+      git -C "$PROJ_DIR" commit -qm 'project claude settings'
+      git -C "$PROJ_DIR" push -q origin HEAD
+      ;;
+    esac
+    case "$variant" in
+    env-auto) export FM_TEST_ENABLE_TOOL_SEARCH=auto ;;
+    env-false) export FM_TEST_ENABLE_TOOL_SEARCH=false ;;
+    *) unset FM_TEST_ENABLE_TOOL_SEARCH ;;
+    esac
+    out=$(FM_TEST_CLAUDE_CONFIG_DIR="$cfg" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+    status=$?
+    unset FM_TEST_ENABLE_TOOL_SEARCH
+    expect_code 0 "$status" "claude $variant spawn with a lean list should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    argv="$CASE_DIR/argv"
+    exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+    settings=$(argv_after "$argv" --settings)
+    case "$variant" in
+    *-false) want='has("env") | not' ;;
+    *) want='.env.ENABLE_TOOL_SEARCH == "true"' ;;
+    esac
+    printf '%s' "$settings" | jq -e "$want" >/dev/null \
+      || fail "claude $variant: the tool-search pin must apply only to an unset or auto value: $settings"
+  done
+  pass "the lean launch pins tool search under auto and leaves an explicit operator value alone"
+}
+
 test_batch_forwards_shared_profile_flags() {
   local rec id1 id2 out status
   id1=profile-batch-a-z9
@@ -3386,6 +3483,9 @@ test_lean_tools_absent_or_empty_list_leaves_claude_launch_unchanged
 test_lean_tools_codex_launch_skips_the_list_with_a_notice
 test_lean_tools_opt_in_refusals_happen_before_anything_exists
 test_lean_tools_pi_launch_hides_names_without_registry_warnings
+test_lean_tools_claude_single_connector_opt_in_loads_only_that_connector
+test_lean_tools_claude_single_connector_opt_in_refusals
+test_lean_tools_claude_tool_search_pin_respects_an_explicit_value
 test_batch_forwards_shared_profile_flags
 test_claude_forwards_firstmate_config_dir_when_set
 test_lavish_server_address_is_exported_to_worker_launch

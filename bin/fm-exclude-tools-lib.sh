@@ -16,6 +16,8 @@
 # launch switches off with the disableClaudeAiConnectors setting rather than a
 # tool name. It never reaches a runtime's tool-name flag.
 FM_TOOLS_CONNECTORS_ENTRY=claude.ai-connectors
+# A single claude.ai connector's tools are named mcp__claude_ai_<Name>.
+FM_TOOLS_CONNECTOR_PREFIX=mcp__claude_ai_
 
 # fm_tool_list_names <config-dir> <file-name>: print the comma-joined entries of
 # config/<file-name>, empty when the file is absent or lists nothing. Non-zero
@@ -99,9 +101,10 @@ fm_exclude_tools_check() {
 # dispatch-time opt-in strictly and print it normalized (entries trimmed,
 # duplicates dropped, order kept). Every entry must be listed in
 # config/crew-opt-in-tools, because an opt-in only restores a tool that file
-# hides, and none may be a hard exclusion, which no opt-in restores.
+# hides, and none may be a hard exclusion, which no opt-in restores. An opt-in
+# of a single claude.ai connector must pass fm_tools_connector_opt_in.
 fm_opt_in_tools_request() {
-  local config=$1 request=$2 policy hard entry out='' rest
+  local config=$1 request=$2 policy hard entry out='' rest rc
   policy=$(fm_tool_list_names "$config" crew-opt-in-tools) || return 1
   hard=$(fm_exclude_tools_names "$config") || return 1
   rest=$request,
@@ -124,7 +127,49 @@ fm_opt_in_tools_request() {
     fi
     fm_tools_list_has "$out" "$entry" || out="${out:+$out,}$entry"
   done
+  rc=0
+  fm_tools_connector_opt_in "$policy" "$hard" "$out" || rc=$?
+  [ "$rc" != 2 ] || return 1
   printf '%s' "$out"
+}
+
+# fm_tools_connector_opt_in <lean> <hard> <opt-in>: decide whether a task's
+# opt-in of individual claude.ai connector entries of the lean list
+# (mcp__claude_ai_<Name>) turns automatic connector loading on for that task,
+# while the lean list's other connector entries stay hidden. Returns 0 when it
+# does, 1 when no such opt-in needs it (none named, or loading is on anyway),
+# and 2 with the reason on stderr when it cannot: config/crew-exclude-tools
+# hides the reserved entry, or the lean list hides no other connector
+# individually, so loading would restore every connector.
+fm_tools_connector_opt_in() {
+  local lean=$1 hard=$2 optin=$3 entry rest named='' others=0
+  rest=${lean:+$lean,}
+  while [ -n "$rest" ]; do
+    entry=${rest%%,*}
+    rest=${rest#*,}
+    case "$entry" in
+    "$FM_TOOLS_CONNECTOR_PREFIX"*)
+      if fm_tools_list_has "$optin" "$entry" && ! fm_tools_list_has "$hard" "$entry"; then
+        named="${named:+$named,}$entry"
+      else
+        others=1
+      fi
+      ;;
+    esac
+  done
+  [ -n "$named" ] || return 1
+  if fm_tools_list_has "$hard" "$FM_TOOLS_CONNECTORS_ENTRY"; then
+    echo "error: --opt-in-tools names the claude.ai connector '$named', but config/crew-exclude-tools hides $FM_TOOLS_CONNECTORS_ENTRY from every worker, so no claude.ai connector can load; an opt-in never restores a hard exclusion" >&2
+    return 2
+  fi
+  if ! fm_tools_list_has "$lean" "$FM_TOOLS_CONNECTORS_ENTRY" || fm_tools_list_has "$optin" "$FM_TOOLS_CONNECTORS_ENTRY"; then
+    return 1
+  fi
+  if [ "$others" = 0 ]; then
+    echo "error: --opt-in-tools names the claude.ai connector '$named', but config/crew-opt-in-tools hides the account's other connectors only through $FM_TOOLS_CONNECTORS_ENTRY, so turning connector loading on for it would load every connector; list the account's connectors individually in config/crew-opt-in-tools (for example ${FM_TOOLS_CONNECTOR_PREFIX}Higgsfield) alongside $FM_TOOLS_CONNECTORS_ENTRY" >&2
+    return 2
+  fi
+  return 0
 }
 
 # fm_worker_tools_resolve <harness> <raw-launch 0|1> <backend> <config-dir> <opt-in>:
@@ -133,7 +178,10 @@ fm_opt_in_tools_request() {
 # honor. The lean list is skipped, with a notice on stderr, where the launch
 # cannot hide tools, so it never blocks such a launch. <opt-in> is the task's
 # recorded opt-in; an entry the lean list no longer names is simply available,
-# and a hard exclusion wins over it. Sets, in the caller's shell:
+# and a hard exclusion wins over it. An opted-in claude.ai connector entry turns
+# connector loading on as fm_tools_connector_opt_in decides; where that refuses,
+# the recorded entry stays hidden and loading stays off. Sets, in the caller's
+# shell:
 #   FM_TOOLS_HARD           hard exclusions, reserved entry removed
 #   FM_TOOLS_HIDDEN         every tool name this launch hides, reserved entry removed
 #   FM_TOOLS_CONNECTORS_OFF 1 when automatic claude.ai connector loading is off
@@ -142,7 +190,7 @@ fm_opt_in_tools_request() {
 #   FM_TOOLS_OPTED_IN       lean entries this task's opt-in restores
 # shellcheck disable=SC2034 # Output globals, read by the sourcing caller.
 fm_worker_tools_resolve() {
-  local harness=$1 raw=$2 backend=$3 config=$4 optin=$5 hard lean entry rest all=''
+  local harness=$1 raw=$2 backend=$3 config=$4 optin=$5 hard lean entry rest all='' connectors
   FM_TOOLS_HARD=
   FM_TOOLS_HIDDEN=
   FM_TOOLS_CONNECTORS_OFF=0
@@ -154,11 +202,15 @@ fm_worker_tools_resolve() {
   if [ -n "$lean" ]; then
     if fm_tools_runtime_hides "$harness" "$raw" "$backend"; then
       FM_TOOLS_LEAN=applied
+      connectors=0
+      fm_tools_connector_opt_in "$lean" "$hard" "$optin" 2>/dev/null || connectors=$?
       rest=$lean,
       while [ -n "$rest" ]; do
         entry=${rest%%,*}
         rest=${rest#*,}
-        if fm_tools_list_has "$optin" "$entry" && ! fm_tools_list_has "$hard" "$entry"; then
+        [ "$connectors" != 0 ] || [ "$entry" != "$FM_TOOLS_CONNECTORS_ENTRY" ] || continue
+        if fm_tools_list_has "$optin" "$entry" && ! fm_tools_list_has "$hard" "$entry" \
+          && { [ "$connectors" != 2 ] || [ "${entry#"$FM_TOOLS_CONNECTOR_PREFIX"}" = "$entry" ]; }; then
           FM_TOOLS_OPTED_IN="${FM_TOOLS_OPTED_IN:+$FM_TOOLS_OPTED_IN,}$entry"
         else
           FM_TOOLS_LEAN_HIDDEN="${FM_TOOLS_LEAN_HIDDEN:+$FM_TOOLS_LEAN_HIDDEN,}$entry"
