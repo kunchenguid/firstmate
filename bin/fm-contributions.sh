@@ -116,10 +116,11 @@
 # Unmerged closure of a PR owned by a task that is still an open captain hold
 # becomes one durable `closed` pending event per owner, acknowledged like a review.
 # In a secondmate home, the flag also closes each open keyed needs-decision or
-# blocked line on the parent channel whose latest note names, as one exact
-# word, the URL of an error-free merged or closed PR this home owns. Poll
-# appends `resolved [key=<key>]: PR <url> merged` (or `closed without merging`)
-# once, and prints nothing unless the append fails.
+# blocked line on the parent channel whose latest note's first pull request URL
+# is exactly the URL of an error-free merged or closed PR this home owns; a
+# later pull request URL on the same line never closes it. Poll appends
+# `resolved [key=<key>]: PR <url> merged` (or `closed without merging`) once,
+# and prints nothing unless the append fails.
 # With the flag absent, neither settlement nor these extra writes run.
 #
 # An eligible owner's error-free merged or closed observation makes a supported
