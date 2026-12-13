@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Token-free installed Claude Code guard for config/crew-exclude-tools.
+# Token-free installed Claude Code guard for config/crew-exclude-tools and the
+# lean worker tools of config/crew-opt-in-tools.
 #
 # The hermetic suites pin the launch flag fm-spawn emits; only the real binary can
 # prove that flag removes a tool's schema from the model request, which is the whole
@@ -7,7 +8,10 @@
 # capture-only local server (tests/fixtures/fm-claude-request-capture.py) that records
 # the request body and answers 529, so no model is called and no tokens are spent.
 # The arms differ only in --disallowedTools, and the request's tool list must lose
-# exactly the excluded tool's schema.
+# exactly the excluded tool's schema. A second pair proves the tool-search pin a lean
+# launch carries in its inline --settings: under ENABLE_TOOL_SEARCH=auto with too few
+# deferrable schemas Claude Code sends every deferrable built-in eagerly, and the pin
+# must turn tool search back on.
 #
 # The launch gets a clean environment, a private config directory and a synthetic API
 # key, so it needs no Claude Code login and cannot reach any endpoint but the capture
@@ -43,8 +47,9 @@ unusable() {
 # capture_tools <label> [claude args...]: write the main request's tool names, one per line,
 # to $TMP_ROOT/<label>.tools. Runs in the main shell so unusable can end the script.
 capture_tools() {
-  local label=$1 port_file capture port
+  local label=$1 port_file capture port extra_env=()
   shift
+  [ -z "${CAPTURE_TOOL_SEARCH:-}" ] || extra_env=(ENABLE_TOOL_SEARCH="$CAPTURE_TOOL_SEARCH")
   port_file=$TMP_ROOT/$label.port
   capture=$TMP_ROOT/$label.jsonl
   python3 "$ROOT/tests/fixtures/fm-claude-request-capture.py" "$port_file" "$capture" &
@@ -65,6 +70,7 @@ capture_tools() {
       ANTHROPIC_API_KEY=sk-ant-synthetic-capture-only \
       ANTHROPIC_BASE_URL="http://127.0.0.1:$port" \
       DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+      "${extra_env[@]+"${extra_env[@]}"}" \
       claude -p "say hi" --max-turns 1 "$@" >/dev/null 2>&1 || true
   )
   stop_capture
@@ -98,3 +104,17 @@ printf '%s\n' "$trimmed" | grep -qx Workflow \
 [ "$(printf '%s\n' "$baseline" | grep -vx Workflow | sort | tr '\n' ' ')" = "$(printf '%s\n' "$trimmed" | sort | tr '\n' ' ')" ] \
   || fail "claude $CLAUDE_VERSION changed more than the excluded tool's schema"
 pass "Claude Code $CLAUDE_VERSION: --disallowedTools removes exactly the excluded tool's schema from the model request"
+
+CAPTURE_TOOL_SEARCH=auto
+capture_tools search-auto
+capture_tools search-pinned --settings '{"env":{"ENABLE_TOOL_SEARCH":"true"}}'
+CAPTURE_TOOL_SEARCH=
+search_auto=$(cat "$TMP_ROOT/search-auto.tools")
+search_pinned=$(cat "$TMP_ROOT/search-pinned.tools")
+printf '%s\n' "$search_auto" | grep -qx ToolSearch \
+  && unusable "claude $CLAUDE_VERSION keeps tool search on under ENABLE_TOOL_SEARCH=auto with no MCP server, so the pin comparison proves nothing"
+printf '%s\n' "$search_pinned" | grep -qx ToolSearch \
+  || fail "claude $CLAUDE_VERSION ignores the inline --settings ENABLE_TOOL_SEARCH pin a lean worker launch relies on"
+[ "$(printf '%s\n' "$search_pinned" | grep -c .)" -lt "$(printf '%s\n' "$search_auto" | grep -c .)" ] \
+  || fail "claude $CLAUDE_VERSION sends no fewer tool schemas with tool search pinned on"
+pass "Claude Code $CLAUDE_VERSION: an inline --settings ENABLE_TOOL_SEARCH=true pin turns tool search back on under auto"
