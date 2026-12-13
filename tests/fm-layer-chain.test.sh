@@ -193,15 +193,25 @@ exit 1
 SH
 chmod +x "$SS_FAKEBIN/ps"
 
-session_start() {  # <home> [env...]
+session_start() {  # <home> [VAR=VAL ...] [-- args...]
   local home=$1
+  local -a env_args=()
   shift
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = -- ]; then
+      shift
+      break
+    fi
+    env_args+=("$1")
+    shift
+  done
   printf '# Backlog\n' > "$home/data/backlog.md"
   env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT -u FM_STATE_OVERRIDE \
     -u FM_CONFIG_OVERRIDE -u FM_DATA_OVERRIDE \
     HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" PATH="$SS_FAKEBIN:$BASE_PATH" \
-    FAKE_CALLS="$CALLS" FM_HOME="$home" FM_ROOT_OVERRIDE="$SS_ROOT" "$@" \
-    "$ROOT/bin/fm-session-start.sh" > "$home/digest.out" 2>&1 || true
+    FAKE_CALLS="$CALLS" FM_HOME="$home" FM_ROOT_OVERRIDE="$SS_ROOT" \
+    ${env_args[@]+"${env_args[@]}"} \
+    "$ROOT/bin/fm-session-start.sh" "$@" > "$home/digest.out" 2>&1
 }
 
 monitor_calls() {  # <home>: monitor reads of this home's monitor unit
@@ -273,6 +283,38 @@ test_lock_refused_start_writes_nothing() {
   pass "a lock-refused session start writes no monitor record"
 }
 
+test_reemit_start_writes_nothing() {
+  local home
+  home=$(new_home "$TMP_ROOT/ss-reemit/home")
+  clear_units
+  install_unit watchdog "$home"
+  install_unit monitor "$home"
+  : > "$CALLS"
+  session_start "$home" FAKE_WD_STATE=disabled FAKE_MON_STATE=enabled -- --reemit \
+    || fail "re-emit session start should exit 0"
+  grep -q 'SESSION START (CONTEXT RE-EMIT)' "$home/digest.out" \
+    || fail "the fixture should run in context re-emit mode"$'\n'"$(head -n 20 "$home/digest.out")"
+  if grep -q 'READ-ONLY SESSION' "$home/digest.out"; then
+    fail "the re-emit fixture should hold the session lock"$'\n'"$(head -n 20 "$home/digest.out")"
+  fi
+  grep -q 'The digest above is complete for this session start.' "$home/digest.out" \
+    || fail "the re-emit fixture should print a complete digest"$'\n'"$(tail -n 20 "$home/digest.out")"
+  assert_absent "$home/state/monitor-status" "a context re-emit must not write the monitor record"
+  assert_equals 0 "$(monitor_calls "$home")" "a context re-emit must not read the monitor unit"
+  [ ! -s "$CALLS" ] || fail "a context re-emit must make no manager-status call, got:"$'\n'"$(cat "$CALLS")"
+  printf 'status=disabled at=1\n' > "$home/state/monitor-status"
+  : > "$CALLS"
+  session_start "$home" FAKE_WD_STATE=disabled FAKE_MON_STATE=enabled -- --reemit \
+    || fail "re-emit session start with an existing monitor record should exit 0"
+  if grep -q 'READ-ONLY SESSION' "$home/digest.out"; then
+    fail "the second re-emit fixture should hold the session lock"$'\n'"$(head -n 20 "$home/digest.out")"
+  fi
+  assert_equals "status=disabled at=1" "$(cat "$home/state/monitor-status" 2>/dev/null)" \
+    "a context re-emit must leave an existing monitor record untouched"
+  [ ! -s "$CALLS" ] || fail "a context re-emit with an existing record must make no manager-status call, got:"$'\n'"$(cat "$CALLS")"
+  pass "a context re-emit writes no monitor record and makes no manager-status call"
+}
+
 fm_test_run \
   test_pass_records_every_watched_home \
   test_pass_records_disabled_unit \
@@ -281,4 +323,5 @@ fm_test_run \
   test_session_start_reads_once_without_watchdog \
   test_session_start_reads_when_watchdog_disabled \
   test_session_start_skips_when_watchdog_enabled \
-  test_lock_refused_start_writes_nothing
+  test_lock_refused_start_writes_nothing \
+  test_reemit_start_writes_nothing
