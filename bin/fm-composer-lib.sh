@@ -2292,7 +2292,7 @@ _fm_composer_closing_rule_row() {  # <trimmed-row>
 # See docs/configuration.md, "Steering-inbox doorbell recovery", for the
 # operator-facing draft limitations.
 fm_composer_doorbell_has_extra_text() {  # <screen> <full-match>
-  local plain row total trimmed first=-1 rule=-1
+  local plain row total trimmed glyph first=-1 rule=-1
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$1" 0 || return 0
@@ -2304,6 +2304,16 @@ fm_composer_doorbell_has_extra_text() {  # <screen> <full-match>
     return 0
   fi
   total=$(printf '%s\n' "$plain" | wc -l)
+  if [ "$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR" -gt "$FM_COMPOSER_SELECTED_LAST" ]; then
+    trimmed=$(_fm_composer_screen_row "$FM_COMPOSER_SELECTED_FIRST" "$plain")
+    fm_composer_normalize_trim_var trimmed
+    if fm_composer_leading_agent_glyph_var glyph "$trimmed" && [ "$glyph" = '❯' ] \
+       && { [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 0 ] \
+            || [ "$FM_COMPOSER_SCAN_PI_GLYPH_ROW" = "$FM_COMPOSER_SELECTED_FIRST" ] \
+            || _fm_composer_bare_rule_sandwich "$plain" "$FM_COMPOSER_SELECTED_FIRST"; }; then
+      total=$((FM_COMPOSER_SCAN_PI_LAST_SEPARATOR + 1))
+    fi
+  fi
   row=$((FM_COMPOSER_SELECTED_LAST + 1))
   while [ "$row" -lt "$total" ]; do
     trimmed=$(_fm_composer_screen_row "$row" "$plain")

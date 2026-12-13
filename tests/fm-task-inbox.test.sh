@@ -567,7 +567,7 @@ make_herdr_composer_stub() {  # <dir>
 #!/usr/bin/env bash
 set -u
 render() {
-  local w=${FM_FAKE_WIDTH:-40} rule i
+  local w=40 rule i
   rule=$(printf '─%.0s' $(seq "$w"))
   for i in $(seq 1 30); do printf '● transcript line %s\n' "$i"; done
   printf '%s\n' "$rule"
@@ -642,7 +642,7 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
 }
 
 test_composer_proof_checks_doorbell_and_closing_rule() {
-  local state line expected footer rule titled leftbar_footer path_row
+  local state line expected footer rule titled top doorbell_rows leftbar_footer path_row
   state="$TMP_ROOT/proof-ruleless/state"
   mkdir -p "$state"
   line=': Firstmate instruction waiting: list'
@@ -668,6 +668,13 @@ test_composer_proof_checks_doorbell_and_closing_rule() {
     || fail "a draft under a blank row above Cursor's ▀ closing rule must fail the proof"
   rule='────────────────────────────────'
   titled='─────────────────────── Andrew ─'
+  doorbell_rows=$'❯ : Firstmate instruction\n  waiting: list rest of the\n  doorbell'
+  for top in "$rule" "$titled"; do
+    holds "• done"$'\n'"$top"$'\n'"$doorbell_rows"$'\n'"$rule"$'\n▀▀▀▀▀▀▀▀' \
+      || fail "a block-character status bar below the Claude closing rule must not block a full doorbell"
+  done
+  ! holds "• done"$'\n'"$rule"$'\n'"$doorbell_rows"$'\n\n  draft before the real bottom\n'"$rule"$'\n▀▀▀▀▀▀▀▀' \
+    || fail "a Claude draft above the closing rule must still block the doorbell"
   holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n'"❯ $line"$'\n'"$rule" \
     || fail "a truncated doorbell at the start of a titled Claude composer should be proven"
   FM_COMPOSER_PI_MAX_LINES=1 holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n❯ : Firstmate instruction\n  waiting: list\n'"$rule" \
