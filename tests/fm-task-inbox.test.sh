@@ -762,7 +762,7 @@ test_composer_proof_checks_doorbell_and_closing_rule() {
   ! holds "$rule"$'\n'"$titled"$'\n❯ do not send: half-written note\n'"❯ $line"$'\n'"$rule" claude \
     || fail "a truncated doorbell quoted on a later line in a titled Claude composer must fail the proof"
   leftbar_footer=$'  ┃  Build · gpt-oss-120b Internal OVHcloud\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀'
-  path_row=$(printf '  ┃%80s' '~/notes.md')
+  path_row=$(printf '  ┃%80s' \~/notes.md)
   holds "• done"$'\n'"  ┃  $line"$'\n  ┃  rest of the doorbell\n'"$leftbar_footer" \
     || fail "a full wrapped doorbell in a left-bar composer should be proven"
   ! holds "• done"$'\n'"  ┃  $line"$'\n'"$path_row"$'\n'"$leftbar_footer" opencode \
