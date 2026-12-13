@@ -283,6 +283,19 @@ fm_forge_ssh_command_config() {
     esac
     i=$((i + 1))
   done
+  if [ -n "$config" ]; then
+    for ((i = 0; i < ${#config}; i++)); do
+      token=${config:i:1}
+      case "$token" in
+        '~')
+          [ "$i" -eq 0 ] && [ "${config:1:1}" = / ] || return 2
+          ;;
+        '$'|'%'|'\\'|'"'|"'"|'`'|';'|'&'|'|'|'<'|'>'|'('|')'|'['|']'|'{'|'}'|'*'|'?'|'!')
+          return 2
+          ;;
+      esac
+    done
+  fi
   printf '%s\n' "$config"
 }
 
@@ -297,7 +310,7 @@ fm_forge_safe_ssh_config_for_checkout() {
     return 0
   fi
   case "$config" in
-    ~/*) config="${HOME:-}/${config:2}" ;;
+    "~/"*) config="${HOME:-}/${config:2}" ;;
     /*) ;;
     *)
       checkout_root=$(cd "$checkout" 2>/dev/null && pwd -P) || return 1

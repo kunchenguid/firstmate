@@ -1162,7 +1162,7 @@ SH
 }
 
 test_forge_custom_git_ssh_command_controls_provider_and_auth() {
-  local case_dir fakebin out project custom calls
+  local case_dir fakebin out project custom tilde_custom calls token option ssh_command status
 
   case_dir="$TMP_ROOT/forge-custom-git-ssh-command"
   project="$case_dir/home/projects/custom-ssh"
@@ -1199,6 +1199,38 @@ SH
   set -e
   [ "$status" -ne 0 ] && [ -z "$out" ] \
     || fail "custom SSH configs must reject unsupported Match context"
+  printf '%s\n' 'Host github.com' '  HostName review.example' > "$custom"
+  git -C "$project" config core.sshCommand "ssh -F$custom"
+  out=$(HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  [ "$out" = review.example ] || fail "attached literal SSH config paths must remain supported, got: $out"
+  tilde_custom="$case_dir/home/.ssh/custom.conf"
+  mkdir -p "${tilde_custom%/*}"
+  printf '%s\n' 'Host github.com' '  HostName review.example' > "$tilde_custom"
+  git -C "$project" config core.sshCommand 'ssh -F ~/.ssh/custom.conf'
+  out=$(HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  [ "$out" = review.example ] || fail "tilde SSH config paths must remain supported, got: $out"
+  for token in '$SSH_CFG' '~otheruser/.ssh/config' '%h.conf' "$case_dir/unsafe*.conf"; do
+    for option in spaced attached; do
+      if [ "$option" = spaced ]; then
+        ssh_command="ssh -F $token"
+      else
+        ssh_command="ssh -F$token"
+      fi
+      git -C "$project" config core.sshCommand "$ssh_command"
+      set +e
+      out=$(HOME="$case_dir/home" bash -c \
+        '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+        "$ROOT/bin/fm-forge-lib.sh" "$project")
+      status=$?
+      set -e
+      [ "$status" -ne 0 ] && [ -z "$out" ] \
+        || fail "unsupported SSH config token must fail closed: $option $token"
+    done
+  done
   pass "bootstrap honors repository core.sshCommand for forge classification"
 }
 
