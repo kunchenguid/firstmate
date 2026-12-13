@@ -497,6 +497,7 @@ test_ring_submits_its_own_wrapped_or_truncated_doorbell() {
   dir="$TMP_ROOT/ring-narrow"
   state="$dir/state"
   mkdir -p "$state"
+  printf 'harness=claude\nbackend=tmux\nwindow=sess:fm-t1\n' > "$state/t1.meta"
   make_composer_stub "$dir"
   rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
   doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
@@ -671,6 +672,55 @@ test_herdr_ring_keeps_separated_glyph_drafts() {
   pass "inbox: native Pi and Polytoken identity keeps glyph drafts untouched before either Enter"
 }
 
+test_ring_uses_recorded_harness_without_native_identity() {
+  local dir state rec doorbell log composer draft full harness rc
+  dir="$TMP_ROOT/ring-recorded-harness"
+  state="$dir/state"
+  mkdir -p "$state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  log="$dir/send.log"; composer="$dir/composer"
+  draft='❯ : Firstmate instruction waiting: list'
+  full="❯ $doorbell"
+  ring_without_native_identity() {
+    # shellcheck disable=SC2016
+    FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
+      FM_FAKE_READBACK="$draft" bash -c '
+        . "$0/bin/fm-task-inbox-lib.sh"
+        fm_backend_source zellij || exit 2
+        fm_backend_zellij_composer_capture() {
+          local rule
+          rule=$(printf "─%.0s" $(seq 180))
+          printf "%s\n" "$rule" "$(cat "$FM_FAKE_COMPOSER")" "$rule"
+        }
+        fm_backend_zellij_capture() { fm_backend_zellij_composer_capture; }
+        fm_backend_zellij_send_key() {
+          [ "$2" = Enter ] || return 2
+          printf "SUBMIT: %s\n" "$(cat "$FM_FAKE_COMPOSER")" >> "$FM_SEND_LOG"
+          printf "%s" "$FM_FAKE_READBACK" > "$FM_FAKE_COMPOSER"
+        }
+        fm_backend_zellij_send_text_submit() { printf send-failed; }
+        fm_task_inbox_ring zellij sess:pane_7 "$1" fm-t1
+      ' "$ROOT" "$rec"
+  }
+  for harness in '' unknown pi pi-signed polytoken; do
+    if [ -n "$harness" ]; then
+      printf 'harness=%s\nbackend=zellij\nwindow=sess:pane_7\n' "$harness" > "$state/t1.meta"
+    fi
+    : > "$log"; printf '%s' "$draft" > "$composer"
+    rc=0; ring_without_native_identity || rc=$?
+    [ "$rc" = 1 ] && [ ! -s "$log" ] || fail "${harness:-missing} harness should block the first Enter on the draft"
+    [ "$(cat "$composer")" = "$draft" ] || fail "the initial glyph draft was changed"
+
+    : > "$log"; printf '%s' "$full" > "$composer"
+    rc=0; ring_without_native_identity || rc=$?
+    [ "$rc" = 0 ] && [ "$(cat "$log")" = "SUBMIT: $full" ] \
+      || fail "${harness:-missing} harness should submit the full doorbell once without retrying on the draft"
+    [ "$(cat "$composer")" = "$draft" ] || fail "the read-back glyph draft was changed"
+  done
+  pass "inbox: recorded separated and unknown harnesses require a full doorbell before either Enter"
+}
+
 test_composer_proof_checks_doorbell_and_closing_rule() {
   local state line expected footer rule titled leftbar_footer path_row delimiter
   state="$TMP_ROOT/proof-ruleless/state"
@@ -678,7 +728,7 @@ test_composer_proof_checks_doorbell_and_closing_rule() {
   line=': Firstmate instruction waiting: list'
   expected="$line rest of the doorbell"
   footer='  gpt-5 default · 100% left'
-  holds() {  # <screen>
+  holds() {  # <screen> [recorded-harness]
     # shellcheck disable=SC2016
     FM_FAKE_SCREEN="$1" FM_STATE_OVERRIDE="$state" bash -c '
       . "$0/bin/fm-task-inbox-lib.sh"
@@ -686,36 +736,36 @@ test_composer_proof_checks_doorbell_and_closing_rule() {
       fm_backend_source() { . "$0/bin/fm-composer-lib.sh"; }
       fm_backend_capture() { printf "%s\n" "$FM_FAKE_SCREEN"; }
       fm_backend_composer_identity() { return 1; }
-      fm_task_inbox_composer_holds tmux sess:fm-t1 "$1"
-    ' "$ROOT" "$expected"
+      fm_task_inbox_composer_holds tmux sess:fm-t1 "$1" "" "$2"
+    ' "$ROOT" "$expected" "${2:-}"
   }
-  holds "• done"$'\n\n'"› $line"$'\n\n'"$footer" \
+  holds "• done"$'\n\n'"› $line"$'\n\n'"$footer" codex \
     || fail "our own doorbell above a Codex footer should be proven"
-  holds "• done"$'\n\n'"› $line"$'\n\n  do not send: half-written note\n\n'"$footer" \
+  holds "• done"$'\n\n'"› $line"$'\n\n  do not send: half-written note\n\n'"$footer" codex \
     || fail "known limitation: a draft below a blank row in a ruleless Codex composer may be submitted with the doorbell"
-  holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" \
+  holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" cursor \
     || fail "our own doorbell above Cursor's ▀ closing rule should be proven"
-  ! holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n\n'"do not send: half-written note"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" \
+  ! holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n\n'"do not send: half-written note"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" cursor \
     || fail "a draft under a blank row above Cursor's ▀ closing rule must fail the proof"
   rule='────────────────────────────────'
   holds "$rule"$'\n'"$line"$'\n  rest of the doorbell\n'"$rule" \
     || fail "a full wrapped doorbell in a separated composer should be proven"
   for delimiter in '' '│' '┃' '║' '|'; do
-    ! holds "$rule"$'\n'"$delimiter $line $delimiter"$'\n'"$rule" \
+    ! holds "$rule"$'\n'"$delimiter $line $delimiter"$'\n'"$rule" omp \
       || fail "a separated composer must reject an incomplete doorbell with delimiter '$delimiter'"
   done
   titled='─────────────────────── Andrew ─'
-  holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n'"❯ $line"$'\n'"$rule" \
+  holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n'"❯ $line"$'\n'"$rule" claude \
     || fail "a truncated doorbell at the start of a titled Claude composer should be proven"
-  FM_COMPOSER_PI_MAX_LINES=1 holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n❯ : Firstmate instruction\n  waiting: list\n'"$rule" \
+  FM_COMPOSER_PI_MAX_LINES=1 holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n❯ : Firstmate instruction\n  waiting: list\n'"$rule" claude \
     || fail "a wrapped and truncated doorbell in a titled Claude composer should be proven despite the Pi row limit"
-  ! holds "$rule"$'\n'"$titled"$'\n❯ do not send: half-written note\n'"❯ $line"$'\n'"$rule" \
+  ! holds "$rule"$'\n'"$titled"$'\n❯ do not send: half-written note\n'"❯ $line"$'\n'"$rule" claude \
     || fail "a truncated doorbell quoted on a later line in a titled Claude composer must fail the proof"
   leftbar_footer=$'  ┃  Build · gpt-oss-120b Internal OVHcloud\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀'
   path_row=$(printf '  ┃%80s' '~/notes.md')
   holds "• done"$'\n'"  ┃  $line"$'\n  ┃  rest of the doorbell\n'"$leftbar_footer" \
     || fail "a full wrapped doorbell in a left-bar composer should be proven"
-  ! holds "• done"$'\n'"  ┃  $line"$'\n'"$path_row"$'\n'"$leftbar_footer" \
+  ! holds "• done"$'\n'"  ┃  $line"$'\n'"$path_row"$'\n'"$leftbar_footer" opencode \
     || fail "a truncated doorbell above a right-aligned draft in a left-bar composer must fail the proof"
   pass "inbox: the composer proof checks closing rules and requires full doorbells in left-bar and separated composers"
 }
@@ -1799,6 +1849,7 @@ test_ring_stuck_doorbell_needs_native_and_recorded_busy
 test_ring_submits_its_own_wrapped_or_truncated_doorbell
 test_herdr_ring_submits_its_own_truncated_doorbell
 test_herdr_ring_keeps_separated_glyph_drafts
+test_ring_uses_recorded_harness_without_native_identity
 test_composer_proof_checks_doorbell_and_closing_rule
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history

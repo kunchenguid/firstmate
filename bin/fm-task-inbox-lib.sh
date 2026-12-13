@@ -386,6 +386,15 @@ fm_task_inbox_doorbell_line() {  # <record-path>
     "$FM_TASK_INBOX_DOORBELL_HEAD" "$quoted"
 }
 
+fm_task_inbox_record_meta() {  # <record-path>
+  local dir=${1%/*} task
+  dir=${dir%/handled}
+  task=${dir##*/}
+  task=${task%.inbox}
+  [ -n "$task" ] || return 1
+  printf '%s/%s.meta' "${dir%/*}" "$task"
+}
+
 # Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
 # composer pre-check, then the backend's submit machinery with a minimal retry
 # budget, verdict discarded.
@@ -402,7 +411,7 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # On both paths a lost first Enter gets one retry after read-back.
 # fm_task_inbox_ring_busy owns the native and recorded busy checks.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
-  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
+  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict meta harness
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
@@ -412,12 +421,14 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
   case "$cstate" in
     pending)
-      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" \
+      meta=$(fm_task_inbox_record_meta "$rec") || meta=
+      harness=$(fm_meta_get "$meta" harness)
+      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" "$harness" \
         && ! fm_task_inbox_ring_busy "$backend" "$target" "$rec" "$label" \
         || return 1
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
       sleep 0.3
-      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 0
+      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" "$harness" || return 0
       fm_backend_send_key "$backend" "$target" Enter "$label" >/dev/null 2>&1 || return 2
       return 0
       ;;
@@ -445,18 +456,18 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
 # gets the same 40-line tail the watcher passes, so its launch-prompt and
 # launch-auth checks apply here too. Without metadata the native verdict stands.
 fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
-  local dir=${3%/*} state task harness tail40
+  local meta state task harness tail40
   [ "$(fm_backend_busy_state "$1" "$2" 2>/dev/null)" = busy ] || return 1
-  dir=${dir%/handled}
-  task=${dir##*/}
-  task=${task%.inbox}
-  state=${dir%/*}
-  [ -n "$task" ] && [ -f "$state/$task.meta" ] || return 0
+  meta=$(fm_task_inbox_record_meta "$3") || return 0
+  [ -f "$meta" ] || return 0
+  task=${meta##*/}
+  task=${task%.meta}
+  state=${meta%/*}
   if ! declare -F fm_busy_is_busy >/dev/null; then
     # shellcheck source=/dev/null
     . "$_FM_TASK_INBOX_LIB_DIR/fm-busy-lib.sh" || return 0
   fi
-  harness=$(fm_meta_get "$state/$task.meta" harness)
+  harness=$(fm_meta_get "$meta" harness)
   tail40=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || tail40=
   fm_busy_is_busy "$1" "$2" "$harness" "$task" "$state" "$tail40" 2>/dev/null
 }
@@ -464,8 +475,8 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
 # Match the selected text against <line>. Stripping whitespace keeps terminal
 # wraps from changing the match. See docs/configuration.md, "Steering-inbox
 # doorbell recovery", for the operator contract.
-fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
-  local cap held want head identity full_match=0
+fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label] [recorded-harness]
+  local cap held want head identity harness=${5:-} full_match=0
   fm_backend_source "$1" || return 1
   cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
   held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
@@ -480,9 +491,16 @@ fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
   head=${FM_TASK_INBOX_DOORBELL_HEAD//[[:space:]]/}
   [ "${#held}" -ge "${#head}" ] && [ "${want:0:${#held}}" = "$held" ] && [ "${held:0:${#head}}" = "$head" ] || return 1
   [ "$full_match" = 0 ] || return 0
-  identity=$(fm_backend_composer_identity "$1" "$2" 2>/dev/null) || return 0
-  case "${identity%%$'\t'*}" in
-    pi|polytoken) return 1 ;;
+  case "$harness" in
+    pi|pi-signed|polytoken) return 1 ;;
+  esac
+  identity=$(fm_backend_composer_identity "$1" "$2" 2>/dev/null) || identity=
+  identity=${identity%%$'\t'*}
+  case "$identity" in
+    ''|unknown|probe-absent) identity=$harness ;;
+  esac
+  case "$identity" in
+    ''|unknown|probe-absent|pi|pi-signed|polytoken) return 1 ;;
   esac
   return 0
 }
