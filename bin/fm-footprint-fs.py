@@ -737,7 +737,9 @@ def write_pid_file() -> bool:
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
             try:
-                os.write(fd, f"{os.getpid()}\n".encode())
+                data = f"{os.getpid()}\n".encode()
+                if os.write(fd, data) != len(data):
+                    raise OSError("short write of the engine pid file")
             finally:
                 os.close(fd)
             os.rename(tmp, path)

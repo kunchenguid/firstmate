@@ -1743,6 +1743,17 @@ test_an_engine_that_cannot_publish_its_pid_changes_nothing() {
   [ "$status" -ne 0 ] || fail "a freeze that cannot publish its pid must not report success: $out"
   [ ! -s "$modes" ] || fail "a freeze that cannot publish its pid must record no permission change"
   [ -w "$d/inner" ] || fail "a freeze that cannot publish its pid must leave the copy writable"
+  # A short write of the pid file counts as a failure too: nothing is published.
+  out=$(FM_FOOTPRINT_ENGINE_PID_FILE="$TMP_ROOT/engine-nopid/short" python3 -I -B -c '
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("fp_fs", sys.argv[1])
+fs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fs)
+fs.os.write = lambda fd, data: len(data) - 1
+print("published" if fs.write_pid_file() else "refused")
+' "$ROOT/bin/fm-footprint-fs.py" 2>&1)
+  [ "$out" = refused ] || fail "an engine whose pid file is only partly written must refuse to run: $out"
+  assert_absent "$TMP_ROOT/engine-nopid/short" "a partly written pid file must not be published"
   # Positive control: with a writable pid file the same removal goes through.
   out=$(FM_FOOTPRINT_ENGINE_PID_FILE="$TMP_ROOT/engine-nopid/engine" \
     python3 -I -B "$ROOT/bin/fm-footprint-fs.py" remove "$snap" "$modes" "$d" 2>&1)
