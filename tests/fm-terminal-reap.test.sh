@@ -57,9 +57,49 @@ case "$1 $2" in
   *) printf '{"ok":false}\n'; exit 1 ;;
 esac
 SH
-cat > "$FB/lsof" <<'SH'
+REAL_LSOF=$(command -v lsof || true)
+cat > "$FB/lsof" <<SH
 #!/usr/bin/env bash
-cat "$FX/lsof.out"
+case " \$* " in
+  *" -d cwd "*)
+    cat "\$FX/lsof.out"
+    exit 0
+    ;;
+  *" -U "*)
+    if [ -x "\$FX/lsof-unix.hook" ]; then
+      "\$FX/lsof-unix.hook" "\$@"
+      exit \$?
+    fi
+    if [ -f "\$FX/lsof-unix.real" ] && [ -n '$REAL_LSOF' ]; then
+      exec '$REAL_LSOF' "\$@"
+    fi
+    if [ -f "\$FX/lsof-unix.fail" ]; then
+      [ -s "\$FX/lsof-unix.fail" ] && cat "\$FX/lsof-unix.fail" >&2
+      exit 1
+    fi
+    cat "\$FX/lsof-unix.out"
+    exit 0
+    ;;
+  *" -iTCP "*)
+    if [ -x "\$FX/lsof-tcp.hook" ]; then
+      "\$FX/lsof-tcp.hook" "\$@"
+      exit \$?
+    fi
+    if [ -f "\$FX/lsof-tcp.real" ] && [ -n '$REAL_LSOF' ]; then
+      exec '$REAL_LSOF' "\$@"
+    fi
+    if [ -f "\$FX/lsof-tcp.fail" ]; then
+      [ -s "\$FX/lsof-tcp.fail" ] && cat "\$FX/lsof-tcp.fail" >&2
+      exit 1
+    fi
+    cat "\$FX/lsof-tcp.out"
+    exit 0
+    ;;
+  *)
+    cat "\$FX/lsof.out"
+    exit 0
+    ;;
+esac
 SH
 # In the process-table snapshot, a pid with a ppid1-<pid> marker reads as an
 # orphan whose parent is pid 1.
@@ -138,6 +178,7 @@ fixture_reset() {  # <case>
   export FX
   mkdir -p "$FX"
   : > "$FX/orca.log"; : > "$FX/closed.log"; : > "$FX/lsof.out"
+  : > "$FX/lsof-unix.out"; : > "$FX/lsof-tcp.out"
   : > "$FX/terms.tsv"; : > "$FX/sessions.tsv"
 }
 term() {  # <handle> <pty> <path> <title> [host]
@@ -973,6 +1014,645 @@ test_registered_external_lanes_are_reaped() {
   pass "fm-terminal-reap: registered external lanes are reaped once idle or exited, with every re-proof"
 }
 
+# first_child_pid <pid>: wait briefly for <pid> to have a child in ps and print it.
+first_child_pid() {  # <pid>
+  local child="" i
+  for i in $(seq 1 50); do
+    child=$("$REAL_PS" -axo pid=,ppid= | awk -v p="$1" '$2 == p { print $1; exit }')
+    [ -n "$child" ] && { printf '%s' "$child"; return 0; }
+    sleep 0.1
+  done
+  return 1
+}
+
+test_browser_sockets_macos_and_linux_fixtures() {
+  fixture_reset browser-sock-fixtures
+  HOME_DIR="$FX/home"
+  mkdir -p "$HOME_DIR/state"
+  fixture_write
+
+  local mac_live mac_in mac_int mac_int_child mac_unres mac_zero mac_ident mac_nofd
+  local lin_live lin_int lin_int_child lin_nopeer lin_rootpeer lin_nostate lin_conn lin_unconn lin_queued lin_cmdcomma lin_dup
+  local tcp_live tcp_int tcp_int_child tcp_closed_listen tcp_out tcp_v6 tcp_queued tcp_unres client_pid devsrv_pid
+  idle_shell; client_pid=$PID
+  idle_shell; devsrv_pid=$PID
+
+  # macOS ->0x... and abnormal-entry fixture targets
+  fake_browser; mac_live=$PID
+  fake_script "$TMP_ROOT/lib/node_modules/chrome-devtools-axi/dist/bin/chrome-devtools-axi-bridge.js"; mac_in=$PID
+  fake_browser; mac_int=$PID
+  mac_int_child=$(first_child_pid "$mac_int") || fail "mac_int child never appeared"
+  fake_browser; mac_unres=$PID
+  fake_browser; mac_zero=$PID
+  fake_browser; mac_ident=$PID
+  fake_browser; mac_nofd=$PID
+
+  # Linux ->INO=... fixture targets
+  fake_script "$TMP_ROOT/lib/node_modules/chrome-devtools-axi/dist/bin/chrome-devtools-axi-bridge.js"; lin_live=$PID
+  fake_browser; lin_int=$PID
+  lin_int_child=$(first_child_pid "$lin_int") || fail "lin_int child never appeared"
+  fake_browser; lin_nopeer=$PID
+  fake_script "$TMP_ROOT/lib/node_modules/chrome-devtools-axi/dist/bin/chrome-devtools-axi-bridge.js"; lin_rootpeer=$PID
+  fake_browser; lin_nostate=$PID
+  fake_browser; lin_conn=$PID
+  fake_browser; lin_unconn=$PID
+  fake_browser; lin_queued=$PID
+  fake_browser; lin_cmdcomma=$PID
+  fake_browser; lin_dup=$PID
+
+  # TCP loopback fixture targets
+  fake_headless "$TMP_ROOT/browser-bin/chrome-headless-shell"; tcp_live=$PID
+  : > "$FX/ppid1-$tcp_live"
+  fake_browser; tcp_int=$PID
+  tcp_int_child=$(first_child_pid "$tcp_int") || fail "tcp_int child never appeared"
+  fake_headless "$TMP_ROOT/browser-bin/chrome-headless-shell"; tcp_closed_listen=$PID
+  : > "$FX/ppid1-$tcp_closed_listen"
+  fake_headless "$TMP_ROOT/browser-bin/chrome-headless-shell"; tcp_out=$PID
+  : > "$FX/ppid1-$tcp_out"
+  fake_headless "$TMP_ROOT/browser-bin/chrome-headless-shell"; tcp_v6=$PID
+  : > "$FX/ppid1-$tcp_v6"
+  fake_headless "$TMP_ROOT/browser-bin/chrome-headless-shell"; tcp_queued=$PID
+  : > "$FX/ppid1-$tcp_queued"
+  fake_headless "$TMP_ROOT/browser-bin/chrome-headless-shell"; tcp_unres=$PID
+  : > "$FX/ppid1-$tcp_unres"
+
+  local p
+  for p in "$mac_live" "$mac_in" "$mac_int" "$mac_unres" "$mac_zero" "$mac_ident" "$mac_nofd" \
+    "$lin_live" "$lin_int" "$lin_nopeer" "$lin_rootpeer" "$lin_nostate" "$lin_conn" "$lin_unconn" "$lin_queued" "$lin_cmdcomma" "$lin_dup" \
+    "$tcp_live" "$tcp_int" "$tcp_closed_listen" "$tcp_out" "$tcp_v6" "$tcp_queued" "$tcp_unres"; do
+    cwd_row "$p" "$FX/gone-$p"
+  done
+
+  cat > "$FX/lsof-unix.out" <<EOF
+p$mac_live
+f10
+tunix
+d0x00001000
+n/tmp/my daemon/agent-browser-mac-live.sock
+f11
+tunix
+d0x00001001
+n->0x2000
+p$client_pid
+f10
+tunix
+d0x00002000
+n->0x1001
+f11
+tunix
+d0x00003001
+n->0x3000
+p$mac_in
+f10
+tunix
+d0x00003000
+n/tmp/axi-mac-dgram.sock
+p$mac_int
+f10
+tunix
+d0x00004000
+n->0x4001
+f11
+tunix
+d0x00004002
+n/tmp/my daemon/agent-browser-mac-int.sock
+p$mac_int_child
+f10
+tunix
+d0x00004001
+n->0x4000
+p$mac_unres
+f10
+tunix
+d0x00005000
+n->0xdeadbeef
+p$mac_zero
+f10
+tunix
+d0x00006000
+n->0x0
+p$mac_ident
+f10
+tunix
+d0x00006100
+ncan't identify protocol
+p$mac_nofd
+fNOFD
+tunix
+n/proc/fd/read-denied
+p$lin_live
+f23
+tunix
+d0x0000000000000000
+i9000
+n/tmp/axi-lin-live.sock type=STREAM
+TST=LISTEN
+f24
+tunix
+d0x0000000000000000
+i9001
+n/tmp/axi-lin-live.sock type=STREAM ->INO=9002 $client_pid,worker,3u
+TST=CONNECTED
+p$client_pid
+f3
+tunix
+d0x0000000000000000
+i9002
+ntype=STREAM ->INO=9001 $lin_live,node,24u
+TST=CONNECTED
+f4
+tunix
+d0x0000000000000000
+i9501
+n@abstract-dup type=STREAM
+TST=LISTEN
+p$lin_int
+f23
+tunix
+d0x0000000000000000
+i9100
+n/tmp/ab-lin-int.sock type=STREAM
+TST=LISTEN
+f24
+tunix
+d0x0000000000000000
+i9101
+ntype=STREAM ->INO=9102 $lin_int_child,sleep,4u
+TST=CONNECTED
+p$lin_int_child
+f4
+tunix
+d0x0000000000000000
+i9102
+ntype=STREAM ->INO=9101 $lin_int,node,24u
+TST=CONNECTED
+p$lin_nopeer
+f24
+tunix
+d0x0000000000000000
+i9201
+n/tmp/ab-lin-nopeer.sock type=STREAM
+TST=CONNECTED
+p$lin_rootpeer
+f24
+tunix
+d0x0000000000000000
+i9301
+ntype=STREAM ->INO=99999
+TST=CONNECTED
+p$lin_nostate
+f24
+tunix
+d0x0000000000000000
+i9350
+ntype=STREAM
+p$lin_conn
+f24
+tunix
+d0x0000000000000000
+i9360
+ntype=STREAM
+TST=CONNECTING
+p$lin_unconn
+f24
+tunix
+d0x0000000000000000
+i9370
+ntype=STREAM
+TST=UNCONNECTED
+p$lin_queued
+f23
+tunix
+d0x0000000000000000
+i9400
+n/tmp/queued.sock type=STREAM ->INO=9401 $client_pid,worker,5u ->INO=9402 $devsrv_pid,srv,6u
+TST=LISTEN
+p$lin_cmdcomma
+f24
+tunix
+d0x0000000000000000
+i9450
+ntype=STREAM ->INO=9451 $client_pid,app 2,0,3u
+TST=CONNECTED
+p$lin_dup
+f23
+tunix
+d0x0000000000000000
+i9501
+n@abstract-dup type=STREAM
+TST=LISTEN
+EOF
+
+  cat > "$FX/lsof-tcp.out" <<EOF
+p$tcp_live
+f20
+tIPv4
+n127.0.0.1:9222
+TST=LISTEN
+TQR=0
+TQS=0
+f21
+tIPv4
+n127.0.0.1:9222->127.0.0.1:54321
+TST=ESTABLISHED
+p$client_pid
+f20
+tIPv4
+n127.0.0.1:54321->127.0.0.1:9222
+TST=ESTABLISHED
+f21
+tIPv4
+n127.0.0.1:54322->127.0.0.1:9229
+TST=ESTABLISHED
+f22
+tIPv6
+n[::1]:54323->[::1]:9555
+TST=ESTABLISHED
+f23
+tIPv4
+n127.0.0.1:54324->127.0.0.1:9666
+TST=ESTABLISHED
+p$tcp_int_child
+f20
+tIPv4
+n127.0.0.1:9333
+TST=LISTEN
+f21
+tIPv4
+n127.0.0.1:9333->127.0.0.1:55555
+TST=ESTABLISHED
+p$tcp_int
+f20
+tIPv4
+n127.0.0.1:55555->127.0.0.1:9333
+TST=ESTABLISHED
+p$tcp_closed_listen
+f21
+tIPv4
+n127.0.0.1:9229->127.0.0.1:54322
+TST=ESTABLISHED
+p$devsrv_pid
+f10
+tIPv4
+n127.0.0.1:3000
+TST=LISTEN
+f11
+tIPv4
+n127.0.0.1:3000->127.0.0.1:54400
+TST=ESTABLISHED
+p$tcp_out
+f20
+tIPv4
+n192.168.1.5:54399->93.184.216.34:443
+TST=ESTABLISHED
+f21
+tIPv4
+n127.0.0.1:54400->127.0.0.1:3000
+TST=ESTABLISHED
+p$tcp_v6
+f20
+tIPv6
+n[::1]:9555
+TST=LISTEN
+f21
+tIPv6
+n[::1]:9555->[::1]:54323
+TST=ESTABLISHED
+p$tcp_queued
+f20
+tIPv6
+n[::ffff:127.0.0.1]:9666
+TST=LISTEN
+p$tcp_unres
+f20
+tIPv4
+n*:9777
+TST=LISTEN
+f21
+tIPv4
+n127.0.0.1:9777->127.0.0.1:54999
+TST=ESTABLISHED
+EOF
+
+  sleep 1.2
+  run_reap
+  [ "$RC" = 0 ] || fail "socket fixture dry run must exit 0, got $RC: $(cat "$FX/stderr")"
+  expect "$mac_live" "keep client-live" "macOS ->0x peer outside process tree keeps daemon"
+  expect "$mac_in" "keep client-live" "macOS incoming ->0x DGRAM peer pointing at bound socket keeps bridge"
+  expect "$mac_int" "reap owner-gone" "macOS socket peer inside own process tree allows reap"
+  expect "$mac_unres" "keep socket-unknown" "macOS unresolved peer address fails closed"
+  expect "$mac_zero" "keep socket-unknown" "macOS ->0x0 ambiguous peer fails closed"
+  expect "$mac_ident" "keep socket-unknown" "unidentified Unix socket diagnostic text fails closed"
+  expect "$mac_nofd" "keep socket-unknown" "NOFD Unix entry fails closed"
+  expect "$lin_live" "keep client-live" "Linux ->INO peer outside process tree keeps bridge"
+  expect "$lin_int" "reap owner-gone" "Linux socket peer inside own process tree allows reap"
+  expect "$lin_nopeer" "keep socket-unknown" "Linux CONNECTED socket without peer info fails closed"
+  expect "$lin_rootpeer" "keep socket-unknown" "Linux ->INO with no visible peer pid fails closed"
+  expect "$lin_nostate" "keep socket-unknown" "Linux socket with no TST= state and no peer fails closed"
+  expect "$lin_conn" "keep socket-unknown" "Linux CONNECTING socket without peer fails closed"
+  expect "$lin_unconn" "reap owner-gone" "Linux UNCONNECTED socket allows reap"
+  expect "$lin_queued" "keep client-live" "Linux queued unaccepted clients on LISTEN socket keep daemon"
+  expect "$lin_cmdcomma" "keep client-live" "Linux peer command containing spaces and commas still resolves client pid"
+  expect "$lin_dup" "keep client-live" "dup'd @abstract unix socket shared with outside pid keeps daemon"
+  expect "$tcp_live" "keep client-live" "TCP loopback listener with outside client keeps browser"
+  expect "$tcp_int" "reap owner-gone" "TCP loopback listener connected only to own process tree allows reap"
+  expect "$tcp_closed_listen" "keep client-live" "accepted local TCP client after listener closed still keeps browser"
+  expect "$tcp_out" "reap owner-gone" "outgoing TCP connections to remote host or outside local server do not block reap"
+  expect "$tcp_v6" "keep client-live" "IPv6 [::1] TCP listener with outside client keeps browser"
+  expect "$tcp_queued" "keep client-live" "client-only queued TCP connection against IPv4-mapped IPv6 listener keeps browser"
+  expect "$tcp_unres" "keep socket-unknown" "wildcard TCP listener with unresolved peer fails closed"
+
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "socket fixture apply must exit 0, got $RC: $(cat "$FX/stderr")"
+  expect "$mac_int" "stopped owner-gone" "apply stops macOS daemon whose only peer is its own child"
+  expect "$lin_int" "stopped owner-gone" "apply stops Linux daemon whose only peer is its own child"
+  expect "$lin_unconn" "stopped owner-gone" "apply stops Linux daemon with only UNCONNECTED socket"
+  expect "$tcp_int" "stopped owner-gone" "apply stops daemon with only internal TCP peer"
+  expect "$tcp_out" "stopped owner-gone" "apply stops headless browser with only outgoing TCP connections"
+
+  for p in "$mac_live" "$mac_in" "$mac_unres" "$mac_zero" "$mac_ident" "$mac_nofd" \
+    "$lin_live" "$lin_nopeer" "$lin_rootpeer" "$lin_nostate" "$lin_conn" "$lin_queued" "$lin_cmdcomma" "$lin_dup" \
+    "$tcp_live" "$tcp_closed_listen" "$tcp_v6" "$tcp_queued" "$tcp_unres"; do
+    kill -0 "$p" 2>/dev/null || fail "apply stopped protected browser $p"
+  done
+  local i
+  for p in "$mac_int" "$lin_int" "$lin_unconn" "$tcp_int" "$tcp_out"; do
+    for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2>/dev/null || break; sleep 0.2; done
+    ! kill -0 "$p" 2>/dev/null || fail "apply did not stop idle browser $p"
+  done
+  pass "fm-terminal-reap: socket proof handles macOS ->0x, Linux ->INO, abnormal entries, and TCP peers"
+}
+
+test_browser_sockets_fail_closed_and_reprove_before_stop() {
+  fixture_reset browser-sock-failclosed
+  HOME_DIR="$FX/home"
+  mkdir -p "$HOME_DIR/state"
+  fixture_write
+
+  local b1 b2 client_pid
+  fake_browser; b1=$PID
+  idle_shell; client_pid=$PID
+  cwd_row "$b1" "$FX/gone-b1"
+  sleep 1.2
+
+  # 1) lsof -U fails with error message
+  printf 'lsof: permission denied\n' > "$FX/lsof-unix.fail"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "failed unix socket scan must exit 0 while keeping browser, got $RC"
+  expect "$b1" "keep socket-unknown" "failed lsof -U keeps browser root"
+  kill -0 "$b1" 2>/dev/null || fail "failed lsof -U stopped browser"
+
+  # 2) lsof -U fails silently (exit 1 with empty stderr)
+  : > "$FX/lsof-unix.fail"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "silent lsof -U exit 1 must exit 0 while keeping browser, got $RC"
+  expect "$b1" "keep socket-unknown" "silent lsof -U exit 1 fails closed"
+  kill -0 "$b1" 2>/dev/null || fail "silent lsof -U exit 1 stopped browser"
+  rm -f "$FX/lsof-unix.fail"
+
+  # 3) lsof -iTCP fails with error message, exit 2, or partial stdout on exit 1
+  printf 'lsof: tcp read failed\n' > "$FX/lsof-tcp.fail"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "failed lsof -iTCP must exit 0 while keeping browser, got $RC"
+  expect "$b1" "keep socket-unknown" "failed lsof -iTCP fails closed"
+  kill -0 "$b1" 2>/dev/null || fail "failed lsof -iTCP stopped browser"
+  rm -f "$FX/lsof-tcp.fail"
+
+  cat > "$FX/lsof-tcp.hook" <<'HOOK'
+#!/usr/bin/env bash
+printf 'p1\n'
+exit 1
+HOOK
+  chmod +x "$FX/lsof-tcp.hook"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "partial-stdout lsof -iTCP exit 1 must exit 0 while keeping browser, got $RC"
+  expect "$b1" "keep socket-unknown" "lsof -iTCP exit 1 with partial stdout fails closed"
+  kill -0 "$b1" 2>/dev/null || fail "partial-stdout lsof -iTCP stopped browser"
+
+  cat > "$FX/lsof-tcp.hook" <<'HOOK'
+#!/usr/bin/env bash
+exit 2
+HOOK
+  chmod +x "$FX/lsof-tcp.hook"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "lsof -iTCP exit 2 must exit 0 while keeping browser, got $RC"
+  expect "$b1" "keep socket-unknown" "lsof -iTCP exit 2 fails closed"
+  kill -0 "$b1" 2>/dev/null || fail "lsof -iTCP exit 2 stopped browser"
+
+  # Empty stdout+stderr with exit 1 on lsof -iTCP means zero TCP sockets (dry run stays reap)
+  cat > "$FX/lsof-tcp.hook" <<'HOOK'
+#!/usr/bin/env bash
+exit 1
+HOOK
+  chmod +x "$FX/lsof-tcp.hook"
+  run_reap
+  [ "$RC" = 0 ] || fail "empty lsof -iTCP exit 1 dry run must exit 0, got $RC"
+  expect "$b1" "reap owner-gone" "lsof -iTCP exit 1 with empty stdout and stderr means zero TCP sockets"
+  rm -f "$FX/lsof-tcp.hook"
+
+  # 4) malformed / unparseable lsof -U and -iTCP output, and exit 0 with stderr
+  printf 'not-a-valid-lsof-field-line\n' > "$FX/lsof-unix.out"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "malformed lsof -U output must exit 0 while keeping browser, got $RC"
+  expect "$b1" "keep socket-unknown" "malformed lsof -U output fails closed"
+  kill -0 "$b1" 2>/dev/null || fail "malformed lsof -U output stopped browser"
+  : > "$FX/lsof-unix.out"
+
+  printf 'bad-tcp-line\n' > "$FX/lsof-tcp.out"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "malformed lsof -iTCP output must exit 0 while keeping browser, got $RC"
+  expect "$b1" "keep socket-unknown" "malformed lsof -iTCP output fails closed"
+  kill -0 "$b1" 2>/dev/null || fail "malformed lsof -iTCP output stopped browser"
+  : > "$FX/lsof-tcp.out"
+
+  cat > "$FX/lsof-unix.hook" <<'HOOK'
+#!/usr/bin/env bash
+echo "lsof: incomplete output" >&2
+exit 0
+HOOK
+  chmod +x "$FX/lsof-unix.hook"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "stderr on lsof -U exit 0 must exit 0 while keeping browser, got $RC"
+  expect "$b1" "keep socket-unknown" "lsof -U exit 0 with non-empty stderr fails closed"
+  kill -0 "$b1" 2>/dev/null || fail "stderr on lsof -U exit 0 stopped browser"
+  rm -f "$FX/lsof-unix.hook"
+
+  # 4b) lsof missing from PATH entirely -> fail closed, browser kept
+  local nolsof="$FX/nolsof-bin" cmd path_cmd
+  mkdir -p "$nolsof"
+  ln -sf "$FB/orca" "$nolsof/orca"
+  ln -sf "$FB/ps" "$nolsof/ps"
+  for cmd in bash node awk sed tr cut grep cat date mktemp rm id uname env sleep head tail sort dirname basename; do
+    path_cmd=$(command -v "$cmd" 2>/dev/null || true)
+    [ -n "$path_cmd" ] && ln -sf "$path_cmd" "$nolsof/$cmd"
+  done
+  RC=0
+  OUT=$(PATH="$nolsof" FM_HOME="$HOME_DIR" bash "$REAP" --min-age 0 --browser-min-age 0 --apply --browsers 2>"$FX/stderr") || RC=$?
+  [ "$RC" = 0 ] || fail "missing lsof must exit 0 while keeping browser, got $RC: $(cat "$FX/stderr")"
+  expect "$b1" "keep unknown" "missing lsof fails closed and keeps browser"
+  kill -0 "$b1" 2>/dev/null || fail "missing lsof stopped browser"
+
+  # 5) Late-connecting client right before stop_browser signals b1:
+  # call 1 is read_inventory, call 2 is apply re-scan before classify_browsers,
+  # call 3 is stop_browser's fresh re-proof right before kill -TERM.
+  cat > "$FX/lsof-unix.hook" <<HOOK
+#!/usr/bin/env bash
+n=\$(( \$(cat '$FX/unix-calls' 2>/dev/null || echo 0) + 1 ))
+printf '%s\n' "\$n" > '$FX/unix-calls'
+if [ "\$n" -ge 3 ]; then
+  printf 'p%s\nf10\ntunix\nd0x1111\nn->0x2222\np%s\nf10\ntunix\nd0x2222\nn->0x1111\n' '$b1' '$client_pid'
+fi
+exit 0
+HOOK
+  chmod +x "$FX/lsof-unix.hook"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "late-client skip must exit 0, got $RC"
+  expect "$b1" "skipped owner-gone:now-client-live" "a client connecting before stop skips stopping the browser"
+  kill -0 "$b1" 2>/dev/null || fail "late-client browser was stopped"
+
+  # 6) Late socket scan failure right before stop_browser signals b2
+  rm -f "$FX/unix-calls" "$FX/lsof-unix.hook"
+  fake_script "$TMP_ROOT/lib/node_modules/chrome-devtools-axi/dist/bin/chrome-devtools-axi-bridge.js"; b2=$PID
+  : > "$FX/lsof.out"
+  cwd_row "$b2" "$FX/gone-b2"
+  sleep 1.2
+  cat > "$FX/lsof-unix.hook" <<HOOK
+#!/usr/bin/env bash
+n=\$(( \$(cat '$FX/unix-calls' 2>/dev/null || echo 0) + 1 ))
+printf '%s\n' "\$n" > '$FX/unix-calls'
+if [ "\$n" -ge 3 ]; then
+  echo "lsof: late scan failed" >&2
+  exit 1
+fi
+exit 0
+HOOK
+  chmod +x "$FX/lsof-unix.hook"
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "late-scan-failure skip must exit 0, got $RC"
+  expect "$b2" "skipped owner-gone:now-socket-unknown" "a socket read failing before stop skips stopping the browser"
+  kill -0 "$b2" 2>/dev/null || fail "late-scan-failure browser was stopped"
+  rm -f "$FX/lsof-unix.hook"
+  pass "fm-terminal-reap: socket read failures fail closed and stop_browser re-proves sockets"
+}
+
+test_browser_sockets_live_unix_socket_processes() {
+  if [ -z "$REAL_LSOF" ]; then
+    pass "SKIP: live unix-socket proof (lsof not installed)"
+    return 0
+  fi
+  fixture_reset browser-sock-live
+  HOME_DIR="$FX/home"
+  mkdir -p "$HOME_DIR/state" \
+    "$FX/node_modules/agent-browser/dist" \
+    "$FX/node_modules/chrome-devtools-axi/dist/bin"
+  fixture_write
+
+  # Short socket root so sun_path stays well under macOS's 104-byte limit even
+  # when fm-test-run.sh nests TMPDIR under a deep work directory.
+  local sock_root
+  sock_root=$(TMPDIR=/tmp fm_test_tmproot fm-reap-sock) || fail "cannot create short socket directory"
+  local live_sock="$sock_root/live.sock" int_sock="$sock_root/int.sock" idle_sock="$sock_root/idle.sock"
+  local live_daemon ext_client int_daemon idle_bridge live_tcp_daemon tcp_ext_client tcp_port
+  cat > "$FX/node_modules/agent-browser/dist/daemon.js" <<'JS'
+const net = require("net");
+const fs = require("fs");
+const { spawn } = require("child_process");
+const [target, mode] = process.argv.slice(2);
+const srv = net.createServer((c) => { c.on("data", () => {}); });
+if (mode === "tcp") {
+  srv.listen(0, "127.0.0.1", () => {
+    fs.writeFileSync(target + ".port", String(srv.address().port));
+  });
+  process.on("SIGTERM", () => process.exit(0));
+} else {
+  srv.listen(target, () => {
+    if (mode === "internal") {
+      const child = spawn(process.execPath, [
+        "-e",
+        'const net = require("net"); const c = net.createConnection(process.argv[1], () => { require("fs").writeFileSync(process.argv[1] + ".child", String(process.pid)); }); setTimeout(() => {}, 60000);',
+        target,
+      ], { stdio: "ignore" });
+      process.on("SIGTERM", () => { try { child.kill("SIGTERM"); } catch (_) {} process.exit(0); });
+    } else {
+      process.on("SIGTERM", () => process.exit(0));
+    }
+    fs.writeFileSync(target + ".ready", String(process.pid));
+  });
+}
+JS
+  cat > "$FX/node_modules/chrome-devtools-axi/dist/bin/chrome-devtools-axi-bridge.js" <<'JS'
+const net = require("net");
+const fs = require("fs");
+const sock = process.argv[2];
+const srv = net.createServer((c) => { c.on("data", () => {}); });
+srv.listen(sock, () => { fs.writeFileSync(sock + ".ready", String(process.pid)); });
+process.on("SIGTERM", () => process.exit(0));
+JS
+
+  # a) Daemon with live outside unix-socket client
+  node "$FX/node_modules/agent-browser/dist/daemon.js" "$live_sock" external >/dev/null 2>&1 </dev/null &
+  live_daemon=$!; disown "$live_daemon" 2>/dev/null || true; TRACKED_PIDS+=("$live_daemon")
+  local i
+  for i in $(seq 1 50); do [ -s "$live_sock.ready" ] && break; sleep 0.1; done
+  [ -s "$live_sock.ready" ] || fail "live unix daemon did not start"
+  node -e 'const net = require("net"), fs = require("fs"); const c = net.createConnection(process.argv[1], () => fs.writeFileSync(process.argv[1] + ".client", String(process.pid))); setTimeout(() => {}, 60000);' "$live_sock" >/dev/null 2>&1 </dev/null &
+  ext_client=$!; disown "$ext_client" 2>/dev/null || true; TRACKED_PIDS+=("$ext_client")
+  for i in $(seq 1 50); do [ -s "$live_sock.client" ] && break; sleep 0.1; done
+  [ -s "$live_sock.client" ] || fail "external unix socket client did not connect"
+
+  # b) Daemon whose only client is its own child process
+  node "$FX/node_modules/agent-browser/dist/daemon.js" "$int_sock" internal >/dev/null 2>&1 </dev/null &
+  int_daemon=$!; disown "$int_daemon" 2>/dev/null || true; TRACKED_PIDS+=("$int_daemon")
+  for i in $(seq 1 50); do [ -s "$int_sock.child" ] && break; sleep 0.1; done
+  [ -s "$int_sock.child" ] || fail "internal child client did not connect"
+
+  # c) Idle bridge listening on a unix socket with no client
+  node "$FX/node_modules/chrome-devtools-axi/dist/bin/chrome-devtools-axi-bridge.js" "$idle_sock" >/dev/null 2>&1 </dev/null &
+  idle_bridge=$!; disown "$idle_bridge" 2>/dev/null || true; TRACKED_PIDS+=("$idle_bridge")
+  for i in $(seq 1 50); do [ -s "$idle_sock.ready" ] && break; sleep 0.1; done
+  [ -s "$idle_sock.ready" ] || fail "idle bridge did not start"
+
+  # d) Daemon listening on loopback TCP with a live outside TCP client
+  node "$FX/node_modules/agent-browser/dist/daemon.js" "$FX/tcp-srv" tcp >/dev/null 2>&1 </dev/null &
+  live_tcp_daemon=$!; disown "$live_tcp_daemon" 2>/dev/null || true; TRACKED_PIDS+=("$live_tcp_daemon")
+  for i in $(seq 1 50); do [ -s "$FX/tcp-srv.port" ] && break; sleep 0.1; done
+  [ -s "$FX/tcp-srv.port" ] || fail "live TCP daemon did not start"
+  tcp_port=$(cat "$FX/tcp-srv.port")
+  node -e 'const net = require("net"), fs = require("fs"); const c = net.createConnection(Number(process.argv[1]), "127.0.0.1", () => fs.writeFileSync(process.argv[2], String(process.pid))); setTimeout(() => {}, 60000);' "$tcp_port" "$FX/tcp-cli.ready" >/dev/null 2>&1 </dev/null &
+  tcp_ext_client=$!; disown "$tcp_ext_client" 2>/dev/null || true; TRACKED_PIDS+=("$tcp_ext_client")
+  for i in $(seq 1 50); do [ -s "$FX/tcp-cli.ready" ] && break; sleep 0.1; done
+  [ -s "$FX/tcp-cli.ready" ] || fail "external TCP client did not connect"
+
+  cwd_row "$live_daemon" "$FX/gone-live"
+  cwd_row "$int_daemon" "$FX/gone-int"
+  cwd_row "$idle_bridge" "$FX/gone-idle"
+  cwd_row "$live_tcp_daemon" "$FX/gone-tcp"
+  : > "$FX/lsof-unix.real"
+  : > "$FX/lsof-tcp.real"
+
+  sleep 1.2
+  run_reap
+  [ "$RC" = 0 ] || fail "live unix-socket dry run must exit 0, got $RC: $(cat "$FX/stderr")"
+  expect "$live_daemon" "keep client-live" "real lsof keeps shared daemon with live outside unix client"
+  expect "$live_tcp_daemon" "keep client-live" "real lsof keeps shared daemon with live outside TCP client"
+  expect "$int_daemon" "reap owner-gone" "real lsof allows reaping daemon whose only socket peer is its own child"
+  expect "$idle_bridge" "reap owner-gone" "real lsof allows reaping idle bridge listening with no clients"
+
+  run_reap --apply --browsers
+  [ "$RC" = 0 ] || fail "live unix-socket apply must exit 0, got $RC: $(cat "$FX/stderr")"
+  expect "$live_daemon" "keep client-live" "apply keeps live shared unix daemon"
+  expect "$live_tcp_daemon" "keep client-live" "apply keeps live shared TCP daemon"
+  expect "$int_daemon" "stopped owner-gone" "apply stops daemon with only internal child peer"
+  expect "$idle_bridge" "stopped owner-gone" "apply stops idle bridge"
+  kill -0 "$live_daemon" 2>/dev/null || fail "apply stopped live shared unix daemon"
+  kill -0 "$live_tcp_daemon" 2>/dev/null || fail "apply stopped live shared TCP daemon"
+  for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$int_daemon" 2>/dev/null || break; sleep 0.2; done
+  ! kill -0 "$int_daemon" 2>/dev/null || fail "apply did not stop internal-peer daemon"
+  for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$idle_bridge" 2>/dev/null || break; sleep 0.2; done
+  ! kill -0 "$idle_bridge" 2>/dev/null || fail "apply did not stop idle bridge"
+  pass "fm-terminal-reap: real host lsof proves live unix/TCP clients keep daemons while idle/internal ones stop"
+}
+
 fm_test_run \
   test_browsers_reap_only_old_orphans \
   test_keep_list_protects_live_helpers \
@@ -986,4 +1666,7 @@ fm_test_run \
   test_unreadable_inventory_closes_nothing \
   test_help_prints_only_the_usage_header \
   test_browsers_are_reaped_only_without_a_live_owner \
-  test_registered_external_lanes_are_reaped
+  test_registered_external_lanes_are_reaped \
+  test_browser_sockets_macos_and_linux_fixtures \
+  test_browser_sockets_fail_closed_and_reprove_before_stop \
+  test_browser_sockets_live_unix_socket_processes
