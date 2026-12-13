@@ -894,15 +894,19 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 ## Steering-inbox doorbell recovery
 
 When a pane reports pending input, both the initial send and the watcher's re-ring can recover a doorbell left in the input box.
-The recovery check matches the captured input against the full doorbell or a truncated prefix that includes `: Firstmate instruction waiting:`.
+The recovery check compares the text selected from the pane capture with the doorbell for that inbox.
+The selected text must match the full doorbell or a prefix that starts with the complete opening `: Firstmate instruction waiting:`.
 The match ignores whitespace so the doorbell can wrap across rows.
-If the check passes and the worker is not reported busy, Firstmate presses Enter without typing another copy.
-If a second capture still matches, Firstmate retries Enter once.
 
-For a bare input box with a recognized bottom border, extra text before that border makes the check fail even when it follows a blank line.
-A failed check or a busy worker leaves the pending input untouched by that ring.
-In a Codex-style input box without a bottom border, the check stops at the first blank line, so a draft below it can be submitted with the doorbell.
-In a composer without a bottom rule, if a human draft below a blank line contains a full-width line of rule-like characters (such as `▀▀▀▀▀▀▀▀`), the check reads it as the bottom rule and skips the doorbell until the draft is cleared, leaving the draft unsubmitted.
+For a bare input box, where a prompt glyph marks the input start, Firstmate also checks the rows below the selected text.
+If Firstmate recognizes a closing rule there, any nonblank row between the selection and the last recognized rule blocks recovery, even after a blank line.
+If Firstmate finds no closing rule, a draft separated from the doorbell by a blank line in a Codex-style input box can be submitted with it.
+A row made entirely of eight or more `─` characters or eight or more `▀` characters can count as a closing rule.
+Draft text above such a row can block recovery even if the input box has no drawn bottom border.
+
+If the composer check passes and the busy check allows submission, Firstmate presses Enter without typing another copy.
+If either check blocks the first Enter, that ring leaves the pending input untouched.
+Firstmate retries Enter once if a fresh capture passes the same composer check.
 See the [portable steering-inbox regression cases](../tests/fm-task-inbox.test.sh).
 
 ## Explicit PR follows (config/pr-follow)

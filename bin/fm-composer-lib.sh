@@ -2270,9 +2270,8 @@ EOF
   printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
 }
 
-# _fm_composer_closing_rule_row: 0 when <trimmed-row> is a bare composer's
-# closing rule - either a solid `─` separator (Claude, Pi) or a solid `▀`
-# half-block floor (Cursor on Herdr, at least 8 columns wide).
+# _fm_composer_closing_rule_row: recognizes the candidate boundary drawn by
+# Claude and Pi as a solid `─` rule and by Cursor on Herdr as a `▀` floor.
 _fm_composer_closing_rule_row() {  # <trimmed-row>
   local row=$1
   if _fm_composer_pi_separator_row "$row"; then
@@ -2288,8 +2287,9 @@ _fm_composer_closing_rule_row() {  # <trimmed-row>
 
 # fm_composer_text_follows_selected: check the rows after the selected bare
 # composer run for extra input before its bottom-most recognized closing rule.
-# The closing rule distinguishes extra input from the status footer.
-# In a composer without a bottom rule, if a human draft below a blank line contains a full-width line of rule-like characters (such as `▀▀▀▀▀▀▀▀`), the check reads it as the bottom rule and skips the doorbell until the draft is cleared, leaving the draft unsubmitted.
+# The rule is a heuristic boundary between extra input and the status footer.
+# See docs/configuration.md, "Steering-inbox doorbell recovery", for the
+# operator-facing draft limitations.
 fm_composer_text_follows_selected() {  # <screen>
   local plain row total trimmed first=-1 rule=-1
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
