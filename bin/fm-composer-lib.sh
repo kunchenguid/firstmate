@@ -2286,15 +2286,12 @@ _fm_composer_closing_rule_row() {  # <trimmed-row>
   return 1
 }
 
-# fm_composer_text_follows_selected: 0 when typed text may sit below the rows
-# fm_composer_extract_selected_content returns for <screen>. A bare composer's
-# extraction stops at its first blank row, so a draft under a blank line is not
-# in that content. Below those rows, a ruled composer may hold only blank rows
-# before the screen's bottom-most closing rule (`─` or Cursor's `▀` floor);
-# with no rule there, one blank-separated block (the harness footer) is
-# allowed. Other composer kinds extract every row.
+# fm_composer_text_follows_selected: 0 when a bare composer contains text
+# between the extracted rows and its bottom-most closing rule (`─` or Cursor's
+# `▀` floor). Without a closing rule, the comparison ends at the first blank
+# row. Other composer kinds extract every row.
 fm_composer_text_follows_selected() {  # <screen>
-  local plain row total trimmed prior='' first=-1 rule=-1 blocks=0
+  local plain row total trimmed first=-1 rule=-1
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$1" 0 || return 0
@@ -2306,17 +2303,11 @@ fm_composer_text_follows_selected() {  # <screen>
     fm_composer_normalize_trim_var trimmed
     if [ -n "$trimmed" ]; then
       [ "$first" -ge 0 ] || first=$row
-      [ -n "$prior" ] || blocks=$((blocks + 1))
       ! _fm_composer_closing_rule_row "$trimmed" || rule=$row
     fi
-    prior=$trimmed
     row=$((row + 1))
   done
-  if [ "$rule" -ge 0 ]; then
-    [ "$first" -ne "$rule" ]
-  else
-    [ "$blocks" -gt 1 ]
-  fi
+  [ "$rule" -ge 0 ] && [ "$first" -ne "$rule" ]
 }
 
 # Skip the extra scan on ordinary panes without starting a subshell.

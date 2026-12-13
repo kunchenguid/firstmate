@@ -476,9 +476,10 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
 # then skipped), and it is still only our constant text. The prefix must
 # cover at least FM_TASK_INBOX_DOORBELL_HEAD, so a shorter fragment
 # proves nothing, and any other byte before, inside, or after it in the
-# extracted content (someone's draft) fails the proof. For text below a blank
-# line, fm_composer_text_follows_selected owns the check and its footer
-# allowance.
+# extracted content fails the proof. For a bare composer, the comparison
+# extends to the bottom rule when present (fm_composer_text_follows_selected).
+# Without a bottom rule it ends at the first blank line, so Enter can also
+# submit a draft below that blank line.
 fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
   local cap held want head
   fm_backend_source "$1" || return 1
