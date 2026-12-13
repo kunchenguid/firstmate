@@ -290,7 +290,7 @@ fm_forge_ssh_command_config() {
         '~')
           [ "$i" -eq 0 ] && [ "${config:1:1}" = / ] || return 2
           ;;
-        '$'|'%'|'\\'|'"'|"'"|'`'|';'|'&'|'|'|'<'|'>'|'('|')'|'['|']'|'{'|'}'|'*'|'?'|'!')
+        '$'|'%'|'\'|'"'|"'"|'`'|';'|'&'|'|'|'<'|'>'|'('|')'|'['|']'|'{'|'}'|'*'|'?'|'!')
           return 2
           ;;
       esac
@@ -300,7 +300,7 @@ fm_forge_ssh_command_config() {
 }
 
 fm_forge_safe_ssh_config_for_checkout() {
-  local checkout=${1:-} command config checkout_root
+  local checkout=${1:-} command config checkout_root ssh_config_root
 
   command=$(fm_forge_effective_ssh_command "$checkout") || return 1
   fm_forge_ssh_command_executable "$command" >/dev/null || return 1
@@ -318,7 +318,8 @@ fm_forge_safe_ssh_config_for_checkout() {
       ;;
   esac
   [ "$config" != /dev/stdin ] && [ -r "$config" ] || return 1
-  fm_forge_safe_ssh_config_file "$config" 0 || return 1
+  ssh_config_root="${HOME:-}/.ssh"
+  fm_forge_safe_ssh_config_file "$config" 0 "$ssh_config_root" || return 1
 }
 
 fm_forge_registered_project_id() {

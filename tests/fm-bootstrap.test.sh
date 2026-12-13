@@ -1162,16 +1162,16 @@ SH
 }
 
 test_forge_custom_git_ssh_command_controls_provider_and_auth() {
-  local case_dir fakebin out project custom tilde_custom calls token option ssh_command status
+  local case_dir fakebin out project custom tilde_custom backslash_custom calls token option ssh_command status
 
   case_dir="$TMP_ROOT/forge-custom-git-ssh-command"
   project="$case_dir/home/projects/custom-ssh"
   custom="$case_dir/custom.conf"
-  mkdir -p "$project" "$case_dir/home/config" "$case_dir/ssh.d"
+  mkdir -p "$project" "$case_dir/home/config" "$case_dir/home/.ssh/ssh.d"
   printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
   printf '%s\n' 'Include ssh.d/aliases' > "$custom"
-  printf '%s\n' 'Include nested.conf' > "$case_dir/ssh.d/aliases"
-  printf '%s\n' 'Host github.com' '  HostName review.example' > "$case_dir/nested.conf"
+  printf '%s\n' 'Include nested.conf' > "$case_dir/home/.ssh/ssh.d/aliases"
+  printf '%s\n' 'Host github.com' '  HostName review.example' > "$case_dir/home/.ssh/nested.conf"
   git -C "$project" init -q
   git -C "$project" remote add origin git@github.com:example/project.git
   git -C "$project" config core.sshCommand "ssh -F $custom"
@@ -1213,7 +1213,9 @@ SH
     '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$project")
   [ "$out" = review.example ] || fail "tilde SSH config paths must remain supported, got: $out"
-  for token in '$SSH_CFG' '~otheruser/.ssh/config' '%h.conf' "$case_dir/unsafe*.conf"; do
+  backslash_custom="$case_dir/unsafe\\config"
+  printf '%s\n' 'Host github.com' '  HostName github.com' > "$backslash_custom"
+  for token in '$SSH_CFG' '~otheruser/.ssh/config' '%h.conf' "$case_dir/unsafe*.conf" "$backslash_custom"; do
     for option in spaced attached; do
       if [ "$option" = spaced ]; then
         ssh_command="ssh -F $token"
