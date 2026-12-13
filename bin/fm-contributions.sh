@@ -700,12 +700,22 @@ terminal_hold_event() { # task canonical-url
   publish_pending "$task" "$url" "$TMP/terminal-event.json"
 }
 
+# The first pull request URL a decision note names, the PR the decision is about.
+first_pull_url() { # note
+  local -a words
+  local word
+  read -r -a words <<< "$1" || true
+  for word in ${words[@]+"${words[@]}"}; do
+    word=${word#[(<]}; word=${word%[.,;:)>]}
+    case "$word" in *://*/pull/*) printf '%s' "$word"; return 0 ;; esac
+  done
+}
+
 # The parent folds a mate's channel as one log, so a merge seen here is the only
 # durable event that can retire a decision the mate relayed about that PR.
 close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
-  local rows=$1 channel line key verb note url state word found folded open='' resolve held
+  local rows=$1 channel line key verb note url state found folded open='' resolve held latest
   local stop=$((SECONDS + 5))
-  local -a words
   local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE
   [ -s "$rows" ] || return 0
   channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || return 0
@@ -722,18 +732,19 @@ close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
     # The first poll after enabling may owe many closures; later polls finish them
     # so this check stays inside the watcher's bound.
     [ "$SECONDS" -lt "$stop" ] || break
-    found=
-    read -r -a words <<< "$note" || true
-    for word in ${words[@]+"${words[@]}"}; do
-      word=${word#[(<]}; word=${word%[.,;:)>]}
-      case "$word" in *://*/pull/*) found=$word; break ;; esac
-    done
+    found=$(first_pull_url "$note")
     [ -n "$found" ] || continue
     while IFS=$'\t' read -r url state; do
       [ "$url" = "$found" ] || continue
       [ "$state" = merged ] || state='closed without merging'
-      fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
-        || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
+      # The poll's snapshot can predate a newer line the mate wrote for this key.
+      _fm_parent_channel_latest_for_key "$channel" "$key" latest
+      _fm_decision_fold_action "$latest" "$resolve" "$held" secondmate
+      if [ "$_FM_FOLD_ACTION" = open ] && [ "$_FM_FOLD_KEY" = "$key" ] \
+        && [ "$(first_pull_url "$_FM_FOLD_NOTE")" = "$url" ]; then
+        fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
+          || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
+      fi
       break
     done < "$rows"
   done < "$TMP/open-keys"
