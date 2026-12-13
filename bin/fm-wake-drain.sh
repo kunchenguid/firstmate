@@ -784,6 +784,7 @@ count_ack_branch_outcomes() {
   ! fm_afk_contract_away_present "$STATE" || return 0
   if [ ! -s "$STATE/branch-outcomes.jsonl" ]; then
     count=0
+    ACK_OUTCOME_ROWS_READ=true
   elif command -v jq >/dev/null 2>&1 \
     && ACK_OUTCOME_ROWS=$("$SCRIPT_DIR/fm-branch-outcome.sh" present 2>/dev/null); then
     ACK_OUTCOME_ROWS_READ=true
