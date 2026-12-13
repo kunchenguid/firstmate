@@ -35,7 +35,7 @@ mkdir -p "$TMP_ROOT"
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd)
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-VERIFIED_HARNESSES="claude codex opencode pi pi-signed grok kimi cursor muse omp devin commandcode cortex"
+VERIFIED_HARNESSES="claude codex opencode pi pi-signed grok kimi cursor muse omp devin commandcode cortex abacusai"
 
 # The expectation table, written out independently of the implementation so a
 # silent change to either side shows up here. The fourth field is the composer
@@ -44,6 +44,7 @@ VERIFIED_HARNESSES="claude codex opencode pi pi-signed grok kimi cursor muse omp
 verified_adapter_contract() {  # <harness> -> exit command, interrupt key, repeat, clear key
   case "$1" in
     claude) printf '/exit\tEscape\t1\t\n' ;;
+    abacusai) printf '/exit\tEscape\t1\t\n' ;;
     codex) printf '/quit\tEscape\t1\t\n' ;;
     opencode) printf '/exit\tEscape\t2\t\n' ;;
     pi) printf '/quit\tEscape\t1\t\n' ;;
@@ -71,6 +72,8 @@ verified_adapter_contract() {  # <harness> -> exit command, interrupt key, repea
 #   pane     optional capture-pane override, for an adapter whose busy verdict
 #            is read from the rendered tail.
 #   key-times  every named key with its wall-clock send time.
+#   on-escape, on-capture  optional executables run on each Escape key and each
+#            capture-pane, for an event that must land at that exact moment.
 #   devin    optional Devin screen model, which capture-pane renders as the
 #            rows devin 3000.11.1 draws: `running`, `armed`, `cancelled`,
 #            `idle`, `primed`, or `picker`. Escape moves running->armed (the
@@ -138,6 +141,7 @@ case "${1:-}" in
     else
       printf '%s\n' "$payload" >> "$D/keys"
       printf '%s %s\n' "$(perl -MTime::HiRes=time -e 'printf "%.3f", time')" "$payload" >> "$D/key-times"
+      if [ "$payload" = Escape ] && [ -x "$D/on-escape" ]; then "$D/on-escape"; fi
       if [ "$payload" = Escape ] && [ -f "$D/devin" ]; then
         case "$(cat "$D/devin")" in
           running) printf armed > "$D/devin" ;;
@@ -183,6 +187,7 @@ case "${1:-}" in
     done
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
+    if [ -x "$D/on-capture" ]; then "$D/on-capture"; fi
     if [ -f "$D/after-enter" ] && [ -f "$D/keys" ] && grep -qx Enter "$D/keys"; then
       # after-enter-late holds how many captures after Enter still show the
       # ordinary pane, for a screen that renders after the submit has read it.
@@ -422,6 +427,137 @@ test_devin_interrupt_invalidates_busy() {
   awk -v g="$gap" 'BEGIN{exit !(g >= 0.5)}' \
     || fail "Devin's second Escape came ${gap}s after the first; under 0.5s a turn ending between them pairs into the revert picker"
   pass "fm-control Devin interrupt: second press only after the armed hint, then busy invalidated without fabricating idle"
+}
+
+# abacusai fires no hook on an interrupt, so fm-control settles its busy record
+# from the version-pinned screen read: idle only when the screen proves no turn
+# runs on the recorded verified version, unknown otherwise, and never fabricated
+# over a newer vendor event.
+abacusai_case() {  # <name> <version> <screen-rows...>
+  local dir name=$1 version=$2
+  shift 2
+  dir=$(new_case "$name")
+  add_task "$dir" t1 abacusai
+  printf 'abacusai_version=%s\n' "$version" >> "$dir/home/state/t1.meta"
+  alive_as "$dir" abacusai
+  printf '%s\n' "$@" > "$dir/fake/pane"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" t1)
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/home/state" t1 busy --gen "$gen" \
+    --source abacusai-hook --event user-prompt-submit >/dev/null
+  printf '%s\n' "$dir"
+}
+
+test_abacusai_interrupt_settles_busy_from_pinned_screen() {
+  local dir out gen status_row='────────────── Example Model • /work/project'
+  dir=$(abacusai_case abacusai-idle 2.10.23 '◌ 1 abandoned (ctrl+o to expand)' '● Interrupted by user' "$status_row" '❯' '────')
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'cancel=unconfirmed screen=idle' 'abacusai interrupt did not report the screen read'
+  assert_grep 'state=idle source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'interrupted abacusai turn stayed busy'
+  [ "$(keys_sent "$dir")" = Escape ] || fail "abacusai interrupt should send one Escape, got: $(keys_sent "$dir")"
+  dir=$(abacusai_case abacusai-working 2.10.23 ' ↑ Scripting... 9s (esc/ctrl+c to interrupt)' "$status_row" '❯ enter to queue · ctrl+x ctrl+s to steer' '────')
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=working' 'a still-running abacusai turn was not reported'
+  assert_grep 'state=unknown source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'a still-running abacusai turn was not invalidated'
+  dir=$(abacusai_case abacusai-unpinned 2.11.0 '● Interrupted by user' "$status_row" '❯' '────')
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=unverified-version' 'an unverified abacusai version trusted the screen'
+  assert_grep 'state=unknown source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'an unverified abacusai version closed the record idle'
+  pass "fm-control abacusai interrupt: one Escape, idle only from the pinned screen read, unknown otherwise"
+}
+
+# abacusai_busy_after_read <case-dir> <event>: after the Escape, abacusai's
+# viewport is read once for the Rewind picker and then by the settle read. At
+# that settle read, which still shows the idle pane, <event> lands as a busy
+# hook; every later read shows the running turn the event belongs to.
+# post-key-captures counts the reads so the test can prove the retry read
+# again.
+abacusai_busy_after_read() {  # <case-dir> <event>
+  local dir=$1 event=$2
+  printf '%s\n' ' ↑ Scripting... 9s (esc/ctrl+c to interrupt)' '────────────── Example Model • /work/project' \
+    '❯ enter to queue · ctrl+x ctrl+s to steer' '────' > "$dir/fake/working"
+  cat > "$dir/fake/on-capture" <<SH
+#!/bin/sh
+[ -e "$dir/fake/keys" ] || exit 0
+n=\$(( \$(cat "$dir/fake/post-key-captures" 2>/dev/null || echo 0) + 1 ))
+printf '%s\n' "\$n" > "$dir/fake/post-key-captures"
+if [ "\$n" -eq 2 ]; then
+  : > "$dir/fake/fired"
+  exec "$ROOT/bin/fm-busy-event.sh" apply "$dir/home/state" t1 busy --current-gen --source abacusai-hook --event $event
+fi
+[ "\$n" -lt 3 ] || cp "$dir/fake/working" "$dir/fake/pane"
+SH
+  chmod +x "$dir/fake/on-capture"
+}
+
+test_abacusai_interrupt_keeps_newer_and_idle_records() {
+  local dir out before status_row='────────────── Example Model • /work/project'
+  # The turn's own Stop lands with the Escape: the screen read must not
+  # overwrite that newer vendor event.
+  dir=$(abacusai_case abacusai-race 2.10.23 '● done' "$status_row" '❯' '────')
+  printf '#!/bin/sh\nexec "%s" apply "%s" t1 idle --current-gen --source abacusai-hook --event stop --turn-ended\n' \
+    "$ROOT/bin/fm-busy-event.sh" "$dir/home/state" > "$dir/fake/on-escape"
+  chmod +x "$dir/fake/on-escape"
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=superseded' 'a hook that landed after the Escape was overwritten'
+  assert_grep 'state=idle source=abacusai-hook event=stop' "$dir/home/state/t1.busy-state" 'the newer Stop record was not kept'
+  # A late PostToolUse from the interrupted turn over a screen that still reads
+  # idle when read again is not a reason to leave the record busy: the idle
+  # close is retried against the fresh seq.
+  dir=$(abacusai_case abacusai-busy-race 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
+  printf '#!/bin/sh\nexec "%s" apply "%s" t1 busy --current-gen --source abacusai-hook --event post-tool-use\n' \
+    "$ROOT/bin/fm-busy-event.sh" "$dir/home/state" > "$dir/fake/on-escape"
+  chmod +x "$dir/fake/on-escape"
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=idle' 'a busy event landing after the Escape left the record superseded'
+  assert_grep 'state=idle source=abacusai-screen event=interrupt' "$dir/home/state/t1.busy-state" 'a busy event landing after the Escape stayed busy over an idle screen'
+  # A busy event landing between the idle screen read and the write, from a
+  # turn that is running (a queued prompt's UserPromptSubmit, or a PostToolUse
+  # from work the Escape did not stop), shows on the screen read again: the
+  # record must stay busy, never closed idle.
+  local event
+  for event in user-prompt-submit post-tool-use; do
+    dir=$(abacusai_case "abacusai-$event-after-read" 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
+    abacusai_busy_after_read "$dir" "$event"
+    out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+    [ -e "$dir/fake/fired" ] || fail "the $event fixture never fired at the settle read"
+    [ "$(cat "$dir/fake/post-key-captures")" -ge 3 ] || fail "the idle close was not retried with a fresh screen read after $event"
+    assert_contains "$out" 'screen=superseded' "a $event after the idle read was overwritten"
+    assert_grep "state=busy source=abacusai-hook event=$event" "$dir/home/state/t1.busy-state" "a running turn's $event after the idle read was recorded idle"
+  done
+  # A late PostToolUse on the Escape followed by that UserPromptSubmit still
+  # leaves the new turn busy.
+  dir=$(abacusai_case abacusai-tool-then-submit 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
+  printf '#!/bin/sh\nexec "%s" apply "%s" t1 busy --current-gen --source abacusai-hook --event post-tool-use\n' \
+    "$ROOT/bin/fm-busy-event.sh" "$dir/home/state" > "$dir/fake/on-escape"
+  chmod +x "$dir/fake/on-escape"
+  abacusai_busy_after_read "$dir" user-prompt-submit
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  [ -e "$dir/fake/fired" ] || fail 'the UserPromptSubmit fixture never fired after the Escape'
+  assert_contains "$out" 'screen=superseded' 'a UserPromptSubmit after a late PostToolUse was overwritten'
+  assert_grep 'state=busy source=abacusai-hook event=user-prompt-submit' "$dir/home/state/t1.busy-state" 'a new turn after a late PostToolUse was recorded idle'
+  # An Escape on a worker its own Stop already closed keeps that record when
+  # the screen proves nothing either way (here a typed draft).
+  dir=$(abacusai_case abacusai-kept 2.10.23 '● done' "$status_row" '❯ a draft the captain typed' '────')
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/home/state" t1 idle --current-gen --source abacusai-hook --event stop >/dev/null
+  before=$(cat "$dir/home/state/t1.busy-state")
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'screen=unknown record=kept' 'an idle record was downgraded by an undecided screen'
+  [ "$(cat "$dir/home/state/t1.busy-state")" = "$before" ] || fail 'the kept idle record changed'
+  # A stray Escape that opens the Rewind picker is closed with one more Escape,
+  # never Enter, after the press gap.
+  dir=$(abacusai_case abacusai-rewind 2.10.23 '● Interrupted by user' "$status_row" '❯' '────')
+  printf '%s\n' '● Generation cancelled' ' Rewind to an earlier point' ' ↑/↓ select · Enter choose · Esc cancel' '❯ Run the command' > "$dir/fake/rewind"
+  cp "$dir/fake/pane" "$dir/fake/idle"
+  cat > "$dir/fake/on-escape" <<SH
+#!/bin/sh
+if [ -e "$dir/fake/escaped" ]; then cp "$dir/fake/idle" "$dir/fake/pane"; else : > "$dir/fake/escaped"; cp "$dir/fake/rewind" "$dir/fake/pane"; fi
+SH
+  chmod +x "$dir/fake/on-escape"
+  out=$(run_control "$dir" t1 interrupt) || fail "abacusai interrupt failed: $out"
+  assert_contains "$out" 'revert-picker=dismissed' 'the Rewind picker was not dismissed'
+  assert_contains "$out" 'screen=idle' 'the dismissed picker did not settle idle'
+  [ "$(keys_sent "$dir" | tr '\n' ' ')" = 'Escape Escape ' ] || fail "expected two Escapes and nothing else, got: $(keys_sent "$dir" | tr '\n' ' ')"
+  pass "fm-control abacusai interrupt: a newer non-busy hook wins, a late PostToolUse over a still-idle screen is closed idle, a running turn's busy event after the read stays busy, an idle record is kept, and the Rewind picker closes with Escape"
 }
 
 # The revert-picker hazard: on an idle Devin a fast double Escape opens the
@@ -1323,11 +1459,59 @@ EOF
   pass "fm-control-lib: only a runtime's own recorded session has a relaunch resume form"
 }
 
+test_claude_session_resume_needs_a_recorded_transcript_backed_session() {
+  local d root glob_root harness rid wt id other got
+  d=$(fm_test_tmproot claude-resume)
+  mkdir -p "$d"
+  root="$d/claude"
+  wt="$d/worktree"
+  id=0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+  other=ffffffff-eeee-4ddd-8ccc-bbbbbbbbbbbb
+  mkdir -p "$root/sessions" "$root/projects/-some-worktree"
+  printf '{"pid":4242,"sessionId":"%s","cwd":"%s"}\n' "$id" "$wt" > "$root/sessions/4242.json"
+  printf '{"pid":4343,"sessionId":"%s","cwd":"%s/elsewhere"}\n' "$other" "$d" > "$root/sessions/4343.json"
+  printf '{"pid":4444,"sessionId":"not-a-uuid","cwd":"%s"}\n' "$wt" > "$root/sessions/4444.json"
+
+  got=$(fm_control_claude_session_id "$root" "$wt" 4343 9999 4444 4242) \
+    || fail "the worktree's session file was not found among the candidate pids"
+  [ "$got" = "$id" ] || fail "expected session $id from the matching cwd, got '$got'"
+  fm_control_claude_session_id "$root" "$wt" 4343 4444 9999 >/dev/null \
+    && fail "a foreign cwd, a malformed id, and a missing file must each yield no session"
+
+  harness=claude rid=$id
+  fm_control_claude_resumable_session "$root" "$harness" "$rid" >/dev/null \
+    && fail "a session without a transcript must not be resumable"
+  : > "$root/projects/-some-worktree/$id.jsonl"
+  got=$(fm_control_claude_resumable_session "$root" "$harness" "$rid") \
+    || fail "a recorded session with a transcript must be resumable"
+  [ "$got" = "$id" ] || fail "expected resumable session $id, got '$got'"
+
+  glob_root="$d/claude[work]"
+  mkdir -p "$glob_root/projects/-some-worktree"
+  : > "$glob_root/projects/-some-worktree/$id.jsonl"
+  got=$(fm_control_claude_resumable_session "$glob_root" claude "$id") \
+    || fail "a Claude root whose name holds glob characters must still find its transcript"
+  [ "$got" = "$id" ] || fail "expected resumable session $id under the bracketed root, got '$got'"
+
+  harness=pi rid=$id
+  fm_control_claude_resumable_session "$root" "$harness" "$rid" >/dev/null \
+    && fail "a record whose harness is not claude must not resume"
+  harness=claude rid=
+  fm_control_claude_resumable_session "$root" "$harness" "$rid" >/dev/null \
+    && fail "a record with no session id must not resume"
+  harness=claude rid=../../etc
+  fm_control_claude_resumable_session "$root" "$harness" "$rid" >/dev/null \
+    && fail "a malformed session id must not resume"
+  pass "fm-control-lib: a Claude relaunch resumes only a recorded, transcript-backed session of the same harness"
+}
+
 test_exit_types_each_harness_verified_command
 test_opencode_exit_matches_recorded_major
 test_opencode2_exit_retries_ctrl_c_once
 test_interrupt_sends_each_harness_verified_key
 test_devin_interrupt_invalidates_busy
+test_abacusai_interrupt_settles_busy_from_pinned_screen
+test_abacusai_interrupt_keeps_newer_and_idle_records
 test_devin_idle_interrupt_sends_one_press
 test_devin_exit_after_turn_ended_types_quit_once
 test_devin_interrupt_dismisses_revert_picker
@@ -1336,6 +1520,7 @@ test_opencode_interrupts_twice_and_others_once
 test_unverified_harness_is_refused
 test_harness_family_resolution
 test_relaunch_resume_flag_is_per_adapter_and_reference_owner
+test_claude_session_resume_needs_a_recorded_transcript_backed_session
 test_prefixed_recorded_harness_reaches_each_control_verb
 test_backend_key_capability_matrix
 test_harness_kind_capability

@@ -252,7 +252,10 @@ fm_composer_normalize_trim_var() {  # <varname>
 # idle row, FM_COMPOSER_HINTED_IDLE_RE_DEFAULT). A caller that knows its target's
 # recorded harness sets it for its reads (bin/fm-send.sh, bin/fm-control.sh, the
 # watcher's and process-event re-rings); an unset or other value leaves every
-# read exactly as it was before kiro existed.
+# read exactly as it was before kiro existed. The same variable set to abacusai
+# turns on the abacusai-only rules: its titled top rule
+# (_fm_composer_titled_rule_row) and its busy rows for a tmux submit
+# (fm_tmux_submit_busy_harness in bin/fm-tmux-lib.sh).
 fm_composer_kiro_scope() {
   [ "${FM_COMPOSER_HARNESS:-}" = kiro ]
 }
@@ -460,6 +463,7 @@ fm_composer_strip_ghost() {
 # devin: "esc twice to interrupt" and its "❭ Guide Devin while it works" working composer;
 # cortex: "(esc to interrupt)" on its spinner row and "Type to queue message..." in its working composer;
 # commandcode: "esc to interrupt" beside a bullet-framed elapsed cell.
+# abacusai: "(esc/ctrl+c to interrupt)" on its spinner row and "enter to queue · ctrl+x ctrl+s to steer" in its working composer.
 # kiro: "Kiro is working".
 # Claude's current spinner has a rotating glyph and word, but every active-turn
 # line has an ellipsis followed by a parenthesized elapsed duration. Keep this
@@ -500,6 +504,16 @@ FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT='esc twice to interrupt|^[[:space:]]*❭ Gu
 # composer reads `Type to queue message...`, with a `Type to queue next message`
 # footer. Independent delivery signals, never semantic worker-state evidence.
 FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT='\(esc to interrupt\)|Type to queue message\.\.\.|Type to queue next message'
+# Abacus AI CLI 2.10.23: the spinner row ends `(esc/ctrl+c to interrupt)` and
+# the working composer row reads `❯ enter to queue · ctrl+x ctrl+s to steer`
+# on tmux and `❯ enter to queue · ctrl+enter to steer` on Herdr, which offers
+# the ctrl+enter chord (docs/verification/abacusai.md). Each is anchored to
+# its own row, so echoed text quoting either string elsewhere does not match.
+# Independent delivery signals. bin/fm-abacusai-lib.sh's version-pinned
+# interrupt check reads these same two signals through fm_busy_lines_match.
+# They are not part of the harness-less union above: a tmux submit to an
+# abacusai pane names the harness instead (fm_tmux_submit_busy_harness).
+FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT='\(esc/ctrl\+c to interrupt\)[[:space:]]*$|^[[:space:]]*❯[[:space:]]+enter to queue · (ctrl\+x ctrl\+s|ctrl\+enter) to steer[[:space:]]*$'
 # Command Code 1.74.1 renders one status row while a turn runs, for example
 # ` ○ Contemplificating…  esc to interrupt • 2s • ↓ 41`: the `esc to interrupt`
 # token and the bullet-framed elapsed cell are independent delivery signals, and
@@ -578,6 +592,7 @@ fm_busy_lines_match() {  # [harness]
       claude) regex=$FM_DELIVERY_CLAUDE_BUSY_REGEX_DEFAULT ;;
       devin) regex=$FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT ;;
       cortex) regex=$FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT ;;
+      abacusai) regex=$FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT ;;
       hermes) regex='^[[:space:]]*─.*·[[:space:]]*[0-9]+([.][0-9]+)?s[[:space:]]*│|^[[:space:]]*([a-z0-9][a-z0-9_-]*[[:space:]]+)?❯[[:space:]]+Ctrl[+]C to interrupt…' ;;
       commandcode) regex=$FM_DELIVERY_COMMANDCODE_BUSY_REGEX_DEFAULT ;;
       codex) regex=$FM_DELIVERY_CODEX_BUSY_REGEX_DEFAULT ;;
@@ -670,16 +685,20 @@ FM_COMPOSER_MODE_HINT_RE_DEFAULT='^[[:space:]]*(⏵|⏸)'
 # wrap region walks straight into that row and an idle omp pane reads
 # `pending`, the false verdict that skipped the doorbell on the first live omp
 # worker. A row is omp status furniture when it opens with omp's identity cell
-# then a middle dot (`π` under the unicode preset, `󰵗` under nerd: the
-# `icon.omp` of those omp 18.1.11 presets, never an arbitrary short token, so
+# then a middle dot (`π` under the unicode preset, `󰵗` under the omp 18.1.11
+# nerd preset, `` under the omp v19.2.1 nerd-icon minimal and compact
+# presets: the `icon.omp` of those presets, never an arbitrary short token, so
 # a wrapped typed row such as `fix · tests` stays composer input; the ascii
 # preset's `pi` is deliberately absent because that preset's `sep.dot` is
 # ` - `, so its status row never carries a middle dot and a `pi ·` alternative
 # could only ever match typed text), when it opens with one of omp's spinner
-# frames then an elapsed cell, or when it carries the context-usage cell after
-# a middle dot. It is consulted only as the boundary BELOW a bare composer,
-# never on the composer row itself.
-FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗)[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]].*[0-9]+(\.[0-9]+)?%/[0-9]+K'
+# frames then an elapsed cell, or when it carries the context-usage cell
+# (`%/NNNK`) after a middle dot. A 1M-context model renders the usage cell as
+# `%/1M`, which is ordinary in typed text (`usage · 7%/1M`), so a `%/1M` row is
+# furniture only through the identity or spinner opening, never by that cell.
+# It is consulted only as the boundary BELOW a bare composer, never on the
+# composer row itself.
+FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗|)[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]].*[0-9]+(\.[0-9]+)?%/[0-9]+K'
 # Pi's footer stats row opens at column 0 with the session cost when every
 # token counter is zero (`$0.000 (sub) 5.4%/272k (auto)` on pi 0.85.1).
 # That leading `$` is a cost cell, not a dead-shell prompt, only when a digit
@@ -980,11 +999,29 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
 # (issue #1988). Title text is ASCII-printable only, the same boundary
 # _fm_composer_titled_bottom_ok holds; any other glyph leaves residue, and the
 # verdict stays `unknown`, the safe direction.
+#
+# One non-ASCII title shape is known: the Abacus AI CLI 2.10.23 status line is
+# its composer's top rule, `──── <model> • <cwd>`, where a long cwd is cut
+# short with `…` (verified on Herdr, which has no cursor row to anchor the
+# composer instead). Only when the caller names the pane's harness as abacusai
+# (FM_COMPOSER_HARNESS, see fm_composer_kiro_scope) does a title holding
+# exactly one ` • ` map that bullet and any `…` to single ASCII columns; every
+# other harness, a read with no harness named, and every other glyph still
+# leave residue.
 _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
-  local row=$1 expected=$2 spaces
+  local row=$1 expected=$2 spaces title=
   case "$row" in
     ────────*) ;;
     *) return 1 ;;
+  esac
+  [ "${FM_COMPOSER_HARNESS:-}" != abacusai ] || title=${row##*─}
+  case "$title" in
+    ' '[!' ']*' • '[!' ']*)
+      if [ "${title#*•}" = "${title##*•}" ]; then
+        row=${row/ • / . }
+        row=${row//…/.}
+      fi
+      ;;
   esac
   spaces=${row//─/ }
   spaces=$(printf '%s' "$spaces" | LC_ALL=C sed 's/[!-~]/ /g')
@@ -2233,44 +2270,65 @@ EOF
   printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
 }
 
-# fm_composer_blocking_dialog: name a screen whose next Enter would answer it.
-# Prints the name and returns 0 only for the recorded structure of one dialog:
-# the heading on its own line, then its selected row alone on a row, with the
-# recorded footer as the last non-blank row. A heading buried in a sentence,
-# or a last line that only starts with the same words, is not that dialog.
-# The strings alone are not enough, because a diff, a note, or a test fixture
-# on the pane can quote all of them above a normal composer. A miss returns 1
-# and prints nothing.
-# Recorded 2026-10-05 on Claude Code 2.1.289: /exit while a background shell
-# is still running opens this picker, and its selected row is Exit and stop tasks.
-fm_composer_blocking_dialog() {  # <screen> -> dialog name
-  local screen=${1-}
-  [ -n "$screen" ] || return 1
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*Background work is running[ \t\r]*$/ { heading = 1 }
-    heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { selected = 1 }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Claude background-task exit picker'
-    return 0
-  fi
-  return 1
+# Skip the extra scan on ordinary panes without starting a subshell.
+_fm_composer_dialog_candidate() {  # <plain-screen>
+  case "$1" in
+    *'Background work is running'*|*'Hooks need review'*|*'Lifecycle hooks from config and'*|*'t trust · esc back'*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
-# A command substitution drops a shell variable, and every composer read runs
-# inside one. The name is therefore written to FM_COMPOSER_DIALOG_SINK when
-# that path is set. The classifier verdict is unchanged. When the sink is
-# unset the name would be discarded, so the match is skipped.
-fm_composer_note_blocking_dialog() {  # <screen>
-  local name=
-  [ -n "${FM_COMPOSER_DIALOG_SINK:-}" ] || return 1
-  if name=$(fm_composer_blocking_dialog "$1"); then
-    printf '%s' "$name" > "$FM_COMPOSER_DIALOG_SINK" || return 1
-    return 0
-  fi
-  : > "$FM_COMPOSER_DIALOG_SINK" || return 1
-  return 1
+# A dialog must have its own ordered rows and end at its footer. A diff,
+# note, or test fixture can quote the same text above a normal composer.
+_fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    # Claude Code 2.1.289: /exit while a background shell is still running.
+    /^[ \t]*Background work is running[ \t\r]*$/ { claude_heading = 1 }
+    claude_heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { claude_selected = 1 }
+
+    # Codex startup consent picker. Any selected option can look like a bare
+    # composer; only recognize the numbered choices below the hook count.
+    /^[ \t]*Hooks need review[ \t\r]*$/ { picker = 1 }
+    picker == 1 && /^[ \t]*(1 hook is|[0-9]+ hooks are) new or changed\.[ \t\r]*$/ { picker = 2 }
+    picker == 2 && /^[ \t]*((›|>) )?1\. Review hooks[ \t\r]*$/ { picker = 3 }
+    picker == 3 && /^[ \t]*((›|>) )?2\. Trust all and continue[ \t\r]*$/ { picker = 4 }
+    picker == 4 && /^[ \t]*((›|>) )?3\. Continue without trusting \(hooks won\047t run\)[ \t\r]*$/ { picker = 5 }
+    picker == 4 && /^[ \t]*((›|>) )?3\. Continue without trusting \(hooks[ \t\r]*$/ { picker = 6 }
+    picker == 6 && /^[ \t]*won\047t run\)[ \t\r]*$/ { picker = 5 }
+
+    # Codex hook browser event list, including the compact table header.
+    /^[ \t]*Hooks[ \t\r]*$/ { browser = 1 }
+    browser == 1 && /^[ \t]*Lifecycle hooks from config and enabled plugins\.[ \t\r]*$/ { browser = 2 }
+    browser == 1 && /^[ \t]*Lifecycle hooks from config and[ \t\r]*$/ { browser = 5 }
+    browser == 5 && /^[ \t]*enabled plugins\.[ \t\r]*$/ { browser = 2 }
+    browser == 2 && /^[ \t]*Event[ \t]+(Installed[ \t]+Active([ \t]+Review)?[ \t]+Description|Active\/Installed)[ \t\r]*$/ { browser = 3 }
+    browser == 3 && /^[ \t]*› [[:alpha:]][[:alnum:]]*[ \t]+[0-9]/ { browser = 4 }
+
+    # Selecting an event opens the per-hook review within the same browser.
+    /^[ \t]*[[:alpha:]][[:alnum:]]* hooks[ \t\r]*$/ { event = 1 }
+    event == 1 && /^[ \t]*› \[!\][ \t]+[0-9]+[ \t]+/ { event = 2 }
+    event == 2 && /^[ \t]*Trust[ \t]+.*review required[ \t\r]*$/ { event = 3 }
+
+    /[^ \t\r]/ { last = $0 }
+    END {
+      if (claude_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/)
+        printf "%s", "Claude background-task exit picker"
+      else if (picker == 5 && last ~ /^[ \t]*(enter confirm · esc skip|Press enter to confirm or esc to go back)[ \t\r]*$/)
+        printf "%s", "Codex hook review picker"
+      else if ((browser == 4 && last ~ /^[ \t]*(t trust all · enter review|enter details) · esc close[ \t\r]*$/) ||
+               (event == 3 && last ~ /^[ \t]*t trust · esc back[ \t\r]*$/))
+        printf "%s", "Codex hook browser"
+      else exit 1
+    }
+  '
+}
+
+# fm_composer_blocking_dialog: name a screen whose next Enter would act on
+# the UI rather than submit text. A miss returns 1 and prints nothing.
+fm_composer_blocking_dialog() {  # <screen> -> dialog name
+  local plain
+  plain=$(printf '%s\n' "${1-}" | fm_composer_strip_ansi)
+  _fm_composer_dialog_candidate "$plain" && _fm_composer_plain_blocking_dialog "$plain"
 }
 
 # fm_composer_blocking_dialog_noted: print the name the latest classify wrote
@@ -2330,9 +2388,22 @@ _fm_composer_hermes_state() {  # <screen> <styled>
 
 fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
   local caps=$1 screen=$2 cy=${3:-} identity=${4:-}
-  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain
-  # Note the dialog before any early return so a pending picker is still named.
-  fm_composer_note_blocking_dialog "$screen" || true
+  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain dialog=
+  plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  if _fm_composer_dialog_candidate "$plain"; then
+    dialog=$(_fm_composer_plain_blocking_dialog "$plain") || dialog=
+  fi
+  # Each read runs in a subshell, so a caller that needs the name supplies a
+  # file. Overwrite it on a miss too, so it never names a previous dialog.
+  if [ -n "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
+    printf '%s' "$dialog" > "$FM_COMPOSER_DIALOG_SINK" || true
+  fi
+  case "$dialog" in
+    'Codex hook review picker'|'Codex hook browser')
+      # The highlighted row belongs to the overlay, not the composer. A
+      # draft could be hidden behind it, so do not prove the composer empty.
+      printf 'unknown'; return 0 ;;
+  esac
   while IFS= read -r kv; do
     case "$kv" in
       styled=1) styled=1 ;;
@@ -2363,7 +2434,6 @@ EOF
     _fm_composer_hermes_state "$screen" "$styled"
     return
   fi
-  plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" "$cy" '' "$cortex_proven"
   # The lazy Cortex identity pass: only a caller that asked for it
   # (cortex=ask), has not yet supplied an identity, and sees a titled rounded

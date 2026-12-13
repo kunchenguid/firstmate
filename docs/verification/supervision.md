@@ -1073,5 +1073,5 @@ The retained native rollouts carry no paired hook-start and claim-publication ti
 The [Codex native Stop park configuration](../configuration.md#codex-native-stop-park-configcodex-stop-park) owns current opt-in, minimum-version, and native-session selection requirements.
 The foreground protocol's existing live guard remains `FM_CODEX_LIVE_E2E=1 tests/fm-codex-continuity-live-e2e.test.sh`.
 The native proof above was a real adapter smoke; it did not add a test case or modify the foreground live guard.
-`tests/fm-codex-stop-park.test.sh` separately covers the opt-in and version gates, single-flight claim, fallback latch, final-result delivery when supervision ends, owner-gone watcher exit and retained quiet boundary against a fake `codex`.
+`tests/fm-codex-stop-park.test.sh` separately covers the opt-in and version gates, single-flight claim, fallback latch, final-result delivery when supervision ends, resumed-session re-registration, its refusals and its bounded lock-claim wait, a decision written after an expired foreground checkpoint while no watcher runs, owner-gone watcher exit and retained quiet boundary against a fake `codex`.
 [The Codex protocol](../supervision-protocols/codex.md) owns operating instructions; script headers own registration, failure fallback and process ownership.

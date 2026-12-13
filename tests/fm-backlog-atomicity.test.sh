@@ -1374,6 +1374,106 @@ test_dispatch_leaves_no_record_when_the_transition_fails() {
   pass "a failed backlog transition fails the dispatch loudly and leaves no record"
 }
 
+# Model the terminal and pool at their CLI boundaries. Returning the lease
+# actually resets the test worktree, so a clean commit is still at risk.
+make_kept_hc_fixture() {
+  local fakebin=$1/fakebin
+  cat > "$fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+set -eu
+dir=$(dirname "$0")/..
+case "$1" in
+  --version) echo 'hc 0.1.15' ;;
+  server) echo '{}' ;;
+  connect) echo '{"jsonrpc":"2.0","id":1,"result":{"generation":1}}' ;;
+  ls) echo '{"terminals":[]}' ;;
+  run)
+    while [ "$#" -gt 1 ]; do
+      case "$1 $2" in
+        '--cwd '*) cwd=$2; shift ;;
+        '--label firstmate.task='*) task=${2#*=}; shift ;;
+        '--label firstmate.home='*) home=${2#*=}; shift ;;
+      esac
+      shift
+    done
+    jq -n --arg cwd "$cwd" --arg task "$task" --arg home "$home" '
+      {address:"t1", state:"live", cwd:$cwd,
+       labels:{"firstmate.task":$task, "firstmate.home":$home}}' > "$dir/terminal.json"
+    echo '{"address":"t1"}'
+    ;;
+  get) [ -f "$dir/terminal.json" ] || exit 3; cat "$dir/terminal.json" ;;
+  send)
+    case "${*: -1}" in
+      'cd -- '*) [ ! -e "$dir/refuse-cd" ] ;;
+      '. '*)
+        cd "$(jq -r .cwd "$dir/terminal.json")"
+        bash -c "${*: -1}"
+        git rev-parse HEAD > "$dir/worker-head"
+        ;;
+    esac
+    ;;
+  kill|keys) : ;;
+  rm) rm "$dir/terminal.json" ;;
+  *) exit 2 ;;
+esac
+SH
+  cat > "$fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+set -eu
+dir=$(cd "$(dirname "$0")/.." && pwd)
+case "$1 $2" in
+  'get --lease') printf '%s\n' "$4" > "$dir/holder"; echo "$dir/wt" ;;
+  'return --force')
+    [ "$3" = "$dir/wt" ]
+    [ ! -e "$dir/terminal.json" ]
+    git -C "$3" reset --hard origin/main
+    rm "$dir/holder"
+    ;;
+  *) exit 2 ;;
+esac
+SH
+  chmod +x "$fakebin/hc" "$fakebin/treehouse"
+}
+
+test_kept_hc_lease_after_failed_dispatch() {
+  local timing case_dir id out rc launch
+  launch="echo 'worker change' > README.md && git -c user.name=Worker -c user.email=worker@example.invalid commit -qam unpublished-worker"
+  for timing in before-launch after-launch; do
+    id=hc-abort-$timing
+    case_dir=$(make_home "$id" "$id")
+    add_item "$case_dir" "$id"
+    make_kept_hc_fixture "$case_dir"
+    case "$timing" in
+      before-launch) touch "$case_dir/refuse-cd" ;;
+      after-launch) break_verb "$case_dir" start ;;
+    esac
+
+    rc=0
+    out=$(FM_HC_BIN="$case_dir/fakebin/hc" HC_SESSION=fm-test FM_HC_KEEP_TASKS=1 \
+      run_spawn "$case_dir" "$id" "$case_dir/project" "$launch" --backend hc --mode no-mistakes --yolo off) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$timing: the kept spawn succeeded"
+    assert_absent "$(home_of "$case_dir")/state/$id.meta" "$timing: failed dispatch left a task record"
+    assert_equals queued "$(row_state "$case_dir" "$id")" "$timing: failed dispatch moved the backlog item"
+    assert_equals "" "$(git -C "$case_dir/wt" status --porcelain)" "$timing: fixture worktree must be clean"
+    if [ "$timing" = before-launch ]; then
+      assert_contains "$out" 'could not be moved into its recorded worktree' "spawn did not reach the pre-launch refusal: $out"
+      assert_absent "$case_dir/terminal.json" "pre-launch abort left the terminal open"
+      assert_absent "$case_dir/holder" "pre-launch abort did not return the lease"
+      assert_absent "$case_dir/worker-head" "worker ran before launch"
+    else
+      assert_contains "$out" 'its record was removed' "spawn did not reach late backlog rollback: $out"
+      assert_present "$case_dir/worker-head" "the terminal never ran the worker"
+      assert_equals unpublished-worker "$(git -C "$case_dir/wt" log origin/main..HEAD --format=%s)" \
+        "failed dispatch discarded the worker's unpublished commit"
+      assert_equals "$(cat "$case_dir/worker-head")" "$(git -C "$case_dir/wt" rev-parse HEAD)" \
+        "the worker's commit is no longer checked out"
+      assert_equals "$id" "$(cat "$case_dir/holder")" "failed dispatch lost the worker's lease"
+      assert_contains "$out" "stays leased to $id" "failed dispatch did not point to the retained lease"
+    fi
+  done
+  pass "kept hc dispatch returns a clean lease before launch and preserves unpublished work and its lease after launch"
+}
+
 test_dispatch_reports_an_incomplete_record_rollback() {
   local case_dir id meta out rc=0
   id=atomic-dispatch-remove-failure-b5
@@ -3137,6 +3237,7 @@ test_dispatch_reports_a_backlog_read_failure
 test_dispatch_refuses_a_closed_item
 test_dispatch_refuses_to_commit_without_a_published_record
 test_dispatch_leaves_no_record_when_the_transition_fails
+test_kept_hc_lease_after_failed_dispatch
 test_dispatch_reports_an_incomplete_record_rollback
 test_dispatch_reports_an_incomplete_busy_rollback
 test_dispatch_rolls_back_before_a_failed_launch_delivery

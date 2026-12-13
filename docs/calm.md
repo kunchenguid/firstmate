@@ -7,7 +7,7 @@ This page is for operators who turn Calm on and need to know what it hides and k
 
 | Harness | Support |
 | --- | --- |
-| Pi | Fully supported. |
+| Pi | Fully supported, except in a ship or scout pane marked by `FM_TASK_ID`, where the extension registers nothing. |
 | Claude Code | Available behind that harness's default-off early-access function-hooks flag, as the [Claude Code](#claude-code) section below describes. |
 
 Calm is off by default.

@@ -211,7 +211,10 @@
 #      proven historical head, or kind=scout): fall back to the recorded
 #      backend's pane busy state, then the resolved status declaration
 #      when its verb maps to a recognized run-state. Decision-only events such as
-#      `resolved` never become current state or detail.
+#      `resolved` never become current state or detail. With config/done-head-latch
+#      set, a Codex pane, which is unverified by design, stays unknown except
+#      that a ship `done:` the named-head gate accepts reads done from the
+#      status log and latches a local-only head.
 #   5. Missing meta or torn-down worktree: report unknown · none. If no run is
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
 #      than trusting a stale status log. On tmux, herdr, and rex, which own a
@@ -222,8 +225,10 @@
 #      classified by step 4. Backends with no classifier keep reading a failed
 #      capture as gone. The fallback's own comment owns the per-verdict rules.
 #
-# Read-only and side-effect free. Always exits 0 on a successful read regardless
-# of state; exit 2 only on a usage error (no id).
+# Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch, which
+# runs only for a Codex pane when config/done-head-latch is set. Always
+# exits 0 on a successful read regardless of state; exit 2 only on a usage
+# error (no id).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -742,8 +747,14 @@ nm_gate_findings_count() {
 # Residual bound, which no unquoted positional parse of this table escapes: a
 # comma inside a whitelisted field's own value (a path with a comma in it, say)
 # still shifts the walk.
+# On success it also sets GATE_FINDINGS_CHECKSUM to a digest of the raw table
+# (header plus its N rows), so a consumer can tell a repeat of this gate from a
+# changed table at the same step without the verdict exposing finding content;
+# it stays empty when no digest tool is available.
+GATE_FINDINGS_CHECKSUM=''
 nm_gate_awaits_human_decision() {
   local header count cols idx i name field rows row rest
+  GATE_FINDINGS_CHECKSUM=''
   header=$(printf '%s\n' "$RUN_OUT" | grep -E '^[[:space:]]*findings\[[0-9]+\]\{[^}]*\}:' | head -1)
   [ -n "$header" ] || return 1
   count=$(printf '%s' "$header" | sed -n 's/^[[:space:]]*findings\[\([0-9][0-9]*\)\].*/\1/p')
@@ -776,11 +787,24 @@ nm_gate_awaits_human_decision() {
     done
     [ -n "$rest" ] || continue
     field=$(strip_quotes "$(trim "${rest%%,*}")")
-    [ "$field" = ask-user ] && return 0
+    if [ "$field" = ask-user ]; then
+      GATE_FINDINGS_CHECKSUM=$(printf '%s\n%s\n' "$header" "$rows" | nm_findings_checksum) \
+        || GATE_FINDINGS_CHECKSUM=''
+      return 0
+    fi
   done <<EOF
 $rows
 EOF
   return 1
+}
+nm_findings_checksum() {
+  if command -v shasum >/dev/null 2>&1; then
+    LC_ALL=C shasum -a 256 | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    LC_ALL=C sha256sum | awk '{print $1}'
+  else
+    return 1
+  fi
 }
 log_reports_ci_ready() {
   [ "$LOG_VERB" = "done" ] || return 1
@@ -1364,6 +1388,8 @@ if [ "$HAVE_RUN" = 1 ]; then
       # later note happens to contain can mint it.
       if nm_gate_awaits_human_decision; then
         RUN_DETAIL="$RUN_DETAIL${SEP}$FM_GATE_HUMAN_DECISION"
+        [ -z "$GATE_FINDINGS_CHECKSUM" ] \
+          || RUN_DETAIL="$RUN_DETAIL${SEP}$FM_GATE_FINDINGS_CHECKSUM_PREFIX$GATE_FINDINGS_CHECKSUM"
       fi
     else
       case "$status" in
@@ -1578,25 +1604,24 @@ if ! pane_readable "$BACKEND_TARGET"; then
   # t3code answers from the server's own session status through the same
   # contract. Backends with no classifier (orca, zellij, cmux, and paseo all
   # report unverified, and tern's classifier is not promoted to recovery grade)
-  # keep their historical capture-failure-means-gone reading.
-  case "$TASK_BACKEND" in
-    tmux|herdr|rex|t3code) AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET") ;;
-    *) AGENT_STATE=none ;;
-  esac
-  case "$TASK_BACKEND:$AGENT_STATE" in
-    tmux:alive|herdr:alive|rex:alive|t3code:alive)
+  # keep their historical capture-failure-means-gone reading. The
+  # state-verified capability (fm_backend_capability) names the classifier-backed
+  # backends.
+  if ! fm_backend_capable "$TASK_BACKEND" state-verified; then
+    emit unknown none "backend target gone: $BACKEND_TARGET"
+  fi
+  AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
+  case "$AGENT_STATE" in
+    alive)
       ;;
-    tmux:missing|herdr:missing|rex:missing|t3code:missing)
+    missing)
       emit unknown none "backend target gone: $BACKEND_TARGET"
       ;;
-    tmux:dead|herdr:dead|rex:dead|t3code:dead)
+    dead)
       emit unknown none "backend target gone: $BACKEND_TARGET (agent gone, pane shell remains)"
       ;;
-    tmux:*|herdr:*|rex:*|t3code:*)
-      emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)"
-      ;;
     *)
-      emit unknown none "backend target gone: $BACKEND_TARGET"
+      emit unknown none "backend unreachable ($TASK_BACKEND endpoint state: $AGENT_STATE)"
       ;;
   esac
 fi
@@ -1611,7 +1636,32 @@ if [ "$KIND" != secondmate ]; then
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
     idle) ;;
-    *) emit unknown pane "harness state unavailable ($BUSY_VERDICT)" ;;
+    *)
+      # Opt-in (config/done-head-latch, docs/configuration.md): without it the
+      # unknown pane verdict stops here, exactly as before.
+      if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then
+        # Codex is unclassified by design (bin/fm-busy-lib.sh's Codex
+        # negotiation), so its pane can never read idle. A ship done: needs no
+        # pane verdict: the named-head gate proves it on its own and latches a
+        # local-only head. Only a claim that gate proves reads done, naming the
+        # unverified pane; any other line keeps the unknown pane reading.
+        # The pane cannot show a worker that resumed after done:, so the claim
+        # is judged only while the worktree is clean and the done: line is
+        # still the log's last line; otherwise nothing is gated or latched.
+        if [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
+          && fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
+          if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
+            || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
+            emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
+          fi
+          if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
+            emit "done" status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
+          fi
+          emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}done claim refused: $DONE_REFUSAL"
+        fi
+      fi
+      emit unknown pane "harness state unavailable ($BUSY_VERDICT)"
+      ;;
   esac
 fi
 

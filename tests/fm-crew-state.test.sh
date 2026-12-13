@@ -331,7 +331,7 @@ make_no_timeout_toolbin() {  # <dir> -> echoes toolbin path
 # Run the helper for one case dir. FM_FAKE_* env (run output, busy flag) are read
 # from the caller's environment by the fakes above.
 run_crew_state() {  # <case-dir> <id>
-  PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" "$CREW_STATE" "$2"
+  PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_CONFIG_OVERRIDE="$1/config" "$CREW_STATE" "$2"
 }
 
 new_case() {  # <name> -> echoes case dir with an empty state/
@@ -1202,6 +1202,66 @@ test_parked_human_decision_comes_from_the_action_column() {
   assert_not_contains "$out" " · ask-user: authority decision" \
     "rows from an earlier unbraced findings block must not mint the human-decision component"
   pass "the parked human-decision component is derived from the findings table's action column"
+}
+
+# The watcher's opt-in parked-gate notice keys "once per gate" on a digest of the
+# gate's raw findings table, so the digest must be stable for one table, move
+# when that table changes at the same step, and appear only beside the
+# human-decision component it qualifies.
+test_parked_human_gate_carries_a_findings_checksum() {
+  local d out first again changed expected digest_input
+  reset_fakes
+  d=$(new_case parked-findings-checksum)
+  make_repo_on_branch "$d/wt" fm/feat-fc
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-fc.meta" "window=fm:fm-feat-fc" "worktree=$d/wt" "kind=ship"
+  printf 'needs-decision: review gate\n' > "$d/state/feat-fc.status"
+  FM_FAKE_AXI_STATUS="$(run_parked fm/feat-fc)"
+  out=$(run_crew_state "$d" feat-fc)
+  assert_contains "$out" " · ask-user: authority decision · ask-user findings checksum: " \
+    "the checksum component follows the human-decision component"
+  first=$(printf '%s\n' "$out" | sed -n 's/.* · ask-user findings checksum: \([0-9a-f]*\).*/\1/p')
+  [ "${#first}" -eq 64 ] || fail "the findings checksum is not a sha256 digest: '$first' in $out"
+  digest_input=$(cat <<'EOF'
+  findings[2]{id,severity,file,line,action,description}:
+    r1,warning,a.go,,auto-fix,ignored error
+    r2,error,b.go,,ask-user,changes product behavior
+EOF
+)
+  if command -v shasum >/dev/null 2>&1; then
+    expected=$(printf '%s\n' "$digest_input" | shasum -a 256 | awk '{print $1}')
+  elif command -v sha256sum >/dev/null 2>&1; then
+    expected=$(printf '%s\n' "$digest_input" | sha256sum | awk '{print $1}')
+  else
+    fail "no independent SHA-256 tool is available"
+  fi
+  [ "$first" = "$expected" ] \
+    || fail "the findings checksum did not match the serialized table: '$first' vs '$expected'"
+  assert_not_contains "$out" "changes product behavior" "the verdict carries no finding text"
+
+  out=$(run_crew_state "$d" feat-fc)
+  again=$(printf '%s\n' "$out" | sed -n 's/.* · ask-user findings checksum: \([0-9a-f]*\).*/\1/p')
+  [ "$again" = "$first" ] || fail "the same findings table digested differently: '$first' then '$again'"
+
+  FM_FAKE_AXI_STATUS="$(run_parked fm/feat-fc | sed 's/changes product behavior/changes billing behavior/')"
+  out=$(run_crew_state "$d" feat-fc)
+  assert_contains "$out" " · ask-user: authority decision" "the changed table is still owed a human"
+  changed=$(printf '%s\n' "$out" | sed -n 's/.* · ask-user findings checksum: \([0-9a-f]*\).*/\1/p')
+  [ -n "$changed" ] && [ "$changed" != "$first" ] \
+    || fail "a changed findings table at the same step kept its checksum: '$first' vs '$changed'"
+
+  reset_fakes
+  d=$(new_case parked-findings-checksum-crewmate)
+  make_repo_on_branch "$d/wt" fm/ask-user-authority-fix
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-fx.meta" "window=fm:fm-feat-fx" "worktree=$d/wt" "kind=ship"
+  printf 'working: validation under way\n' > "$d/state/feat-fx.status"
+  FM_FAKE_AXI_STATUS="$(run_parked_crewmate_gate_with_ask_user_prose fm/ask-user-authority-fix)"
+  out=$(run_crew_state "$d" feat-fx)
+  assert_contains "$out" "state: parked" "a crewmate-owed gate still reports parked"
+  assert_not_contains "$out" "ask-user findings checksum" \
+    "a gate owed the crewmate's own answer carries no findings checksum"
+  pass "a human-owed parked gate carries a stable digest of its raw findings table"
 }
 
 test_scalar_gate_parked_not_superseded() {
@@ -2558,6 +2618,157 @@ test_unpushed_ship_done_is_blocked() {
   pass "unpushed ship done: is current-state blocked"
 }
 
+# A Codex pane is unverified by design, so it never reads idle and the no-run
+# fallback used to stop at it, leaving a finished local-only Codex worker with
+# no latched head for bin/fm-merge-local.sh. A ship done: the named-head gate
+# proves now reads done and latches the head; every other Codex line, and every
+# other harness, keeps its earlier reading.
+codex_local_only_case() {  # <name> <id> <harness> <status-line> -> echoes case dir
+  local d
+  d=$(new_case "$1")
+  mkdir -p "$d/config"
+  : > "$d/config/done-head-latch"
+  make_repo_on_branch "$d/wt" "fm/$2"
+  git -C "$d/wt" commit -q --allow-empty -m 'finished fix'
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/$2.meta" "window=fm:fm-$2" "worktree=$d/wt" "project=$d/wt" \
+    "kind=ship" "mode=local-only" "harness=$3"
+  printf '%s\n' "$4" > "$d/state/$2.status"
+  printf '%s\n' "$d"
+}
+
+test_codex_local_only_done_latches_head() {
+  reset_fakes
+  local d sha out
+  d=$(codex_local_only_case codex-done codexdone codex 'done: ready in branch fm/codexdone')
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  out=$(run_crew_state "$d" codexdone)
+  assert_contains "$out" "state: done" "a proven Codex local-only done must read done"
+  assert_contains "$out" "source: status-log" "the done verdict comes from the status log"
+  assert_contains "$out" "harness state unavailable (unknown codex-unverified)" \
+    "the Codex pane must still be named unverified"
+  [ "$(grep '^local_done_head=' "$d/state/codexdone.meta")" = "local_done_head=$sha" ] \
+    || fail "a proven Codex local-only done must latch its head: $(cat "$d/state/codexdone.meta")"
+  FM_STATE_OVERRIDE="$d/state" FM_ROOT_OVERRIDE="$d" bash -c \
+    '. "$1/bin/fm-dod-lib.sh"; [ "$(fm_dod_local_done_head "$2")" = "$3" ]' \
+    _ "$ROOT" "$d/state/codexdone.meta" "$sha" \
+    || fail "the latched head must be the one the landing guard reads"
+  pass "a proven Codex local-only done reads done and latches its head"
+}
+
+# Switch off (the default): a proven Codex done keeps the unknown pane reading
+# and latches nothing, exactly as before the opt-in existed.
+test_codex_done_without_switch_stays_unknown() {
+  reset_fakes
+  local d out
+  d=$(codex_local_only_case codex-off codexoff codex 'done: ready in branch fm/codexoff')
+  rm -f "$d/config/done-head-latch"
+  out=$(run_crew_state "$d" codexoff)
+  assert_contains "$out" "state: unknown" "without config/done-head-latch a Codex done stays unknown"
+  assert_contains "$out" "source: pane" "without the switch the pane source is kept"
+  assert_not_contains "$out" "done claim refused" "without the switch the done claim is not judged"
+  ! grep -q '^local_done_head=' "$d/state/codexoff.meta" \
+    || fail "without the switch no head may be latched"
+  pass "without config/done-head-latch a Codex done stays unknown and latches nothing"
+}
+
+test_codex_unfinished_records_no_head() {
+  reset_fakes
+  local d out
+  d=$(codex_local_only_case codex-working codexwork codex 'working: still implementing')
+  out=$(run_crew_state "$d" codexwork)
+  assert_contains "$out" "state: unknown" "an unfinished Codex worker stays unknown"
+  assert_contains "$out" "source: pane" "an unfinished Codex worker keeps the pane source"
+  assert_contains "$out" "harness state unavailable (unknown codex-unverified)" \
+    "an unfinished Codex worker keeps the unverified reading"
+  assert_not_contains "$out" "done claim refused" "a non-done line is not judged as a done claim"
+  ! grep -q '^local_done_head=' "$d/state/codexwork.meta" \
+    || fail "an unfinished Codex worker must not latch a head"
+  pass "an unfinished Codex worker records no head and stays unknown"
+}
+
+test_codex_unproven_done_stays_unknown() {
+  reset_fakes
+  local d out
+  d=$(codex_local_only_case codex-unproven codexunproven codex 'done: ready in branch fm/codexunproven')
+  # The named head lives only in the worker copy: the project clone is another
+  # repository that never received the branch.
+  make_repo_on_branch "$d/proj" main
+  fm_write_meta "$d/state/codexunproven.meta" "window=fm:fm-codexunproven" "worktree=$d/wt" \
+    "project=$d/proj" "kind=ship" "mode=local-only" "harness=codex"
+  out=$(run_crew_state "$d" codexunproven)
+  assert_contains "$out" "state: unknown" "an unproven Codex done must not read done"
+  assert_contains "$out" "source: pane" "an unproven Codex done keeps the pane source"
+  assert_contains "$out" "done claim refused: named head" "the refusal reason is named"
+  ! grep -q '^local_done_head=' "$d/state/codexunproven.meta" \
+    || fail "an unproven Codex done must not latch a head"
+  pass "an unproven Codex done stays unknown and names the refusal"
+}
+
+# A Codex pane that looks busy cannot show whether the worker resumed after its
+# done:. A dirty tree or a status line newer than the done: keeps the unknown
+# pane reading and latches nothing; the same lane with a clean tree and the
+# done: as the last line reads done and latches.
+test_codex_resumed_after_done_stays_unknown() {
+  reset_fakes
+  local d sha out
+  d=$(codex_local_only_case codex-resumed codexresumed codex 'done: ready in branch fm/codexresumed')
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  FM_FAKE_BUSY=1
+  printf 'edit in progress\n' > "$d/wt/new-file.txt"
+  out=$(run_crew_state "$d" codexresumed)
+  assert_contains "$out" "state: unknown" "a dirty Codex tree after done: must not read done"
+  assert_contains "$out" "source: pane" "a dirty Codex tree keeps the pane source"
+  assert_contains "$out" "work resumed after done" "a dirty Codex tree names the resumed work"
+  ! grep -q '^local_done_head=' "$d/state/codexresumed.meta" \
+    || fail "a dirty Codex tree must not latch a head"
+
+  rm -f "$d/wt/new-file.txt"
+  out=$(run_crew_state "$d" codexresumed)
+  assert_contains "$out" "state: done" "a clean Codex tree with done: last reads done"
+  [ "$(grep '^local_done_head=' "$d/state/codexresumed.meta")" = "local_done_head=$sha" ] \
+    || fail "a clean Codex tree must latch its head: $(cat "$d/state/codexresumed.meta")"
+
+  d=$(codex_local_only_case codex-newer codexnewer codex 'done: ready in branch fm/codexnewer')
+  printf 'picking the review notes back up\n' >> "$d/state/codexnewer.status"
+  out=$(run_crew_state "$d" codexnewer)
+  assert_contains "$out" "state: unknown" "a status line newer than done: must not read done"
+  assert_contains "$out" "work resumed after done" "a newer status line names the resumed work"
+  ! grep -q '^local_done_head=' "$d/state/codexnewer.meta" \
+    || fail "a newer status line must not latch a head"
+  pass "a Codex worker that resumed after done: stays unknown and latches nothing"
+}
+
+test_codex_unreadable_pane_still_reports_unreachable() {
+  reset_fakes
+  local d out
+  d=$(codex_local_only_case codex-unreadable codexunread codex 'done: ready in branch fm/codexunread')
+  FM_FAKE_TMUX_UNREADABLE=1
+  out=$(run_crew_state "$d" codexunread)
+  assert_contains "$out" "state: unknown" "an unreadable Codex pane stays unknown"
+  assert_contains "$out" "source: none" "an unreadable Codex pane has no state source"
+  assert_contains "$out" "backend unreachable" "an unreadable Codex pane still reads unreachable"
+  ! grep -q '^local_done_head=' "$d/state/codexunread.meta" \
+    || fail "an unreadable Codex pane must not latch a head"
+  pass "an unreadable Codex pane still reports unreachable"
+}
+
+test_other_unclassified_harnesses_keep_unknown_done() {
+  reset_fakes
+  local d out harness
+  for harness in kimi claude; do
+    # kimi is unverified by its own gate; claude here has no busy record.
+    d=$(codex_local_only_case "other-$harness" "other$harness" "$harness" "done: ready in branch fm/other$harness")
+    out=$(run_crew_state "$d" "other$harness")
+    assert_contains "$out" "state: unknown" "$harness without an idle verdict keeps unknown"
+    assert_contains "$out" "source: pane" "$harness without an idle verdict keeps the pane source"
+    assert_not_contains "$out" "done claim refused" "$harness is not judged on a done claim here"
+    ! grep -q '^local_done_head=' "$d/state/other$harness.meta" \
+      || fail "$harness without an idle verdict must not latch a head"
+  done
+  pass "other harnesses without an idle verdict keep their unknown reading"
+}
+
 # Fleet snapshot hands crew-state a captured meta copy outside state/. The
 # poll's merge marker stays in the live state dir, so a squash-merged PR whose
 # branch fleet sync pruned still reads done there.
@@ -3438,6 +3649,36 @@ test_scout_skips_run_lookup() {
   assert_not_contains "$out" "source: run-step" "scout ignores no-mistakes run-step"
   assert_contains "$out" "source: pane" "scout reads its semantic busy state"
   pass "scout skips the run lookup"
+}
+
+test_pi_launch_auth_is_not_working() {
+  reset_fakes
+  local h d id gen out
+  local auth_tail=$'Error: No API key found for lab-oauth.\n\nUse /login to log into a provider via OAuth or API key.'
+  local trust_tail=$'Trust project folder?\nDo not trust'
+  for h in pi pi-signed; do
+    id="launch-auth-$h"
+    d=$(new_case "$id")
+    mkdir "$d/wt"
+    make_fakebin "$d" >/dev/null
+    fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" kind=scout harness="$h"
+    gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" "$id")
+    FM_FAKE_BUSY=1
+    FM_FAKE_BUSY_TEXT="$auth_tail"
+    out=$(run_crew_state "$d" "$id")
+    assert_contains "$out" 'state: unknown' "$h credential rejection is not active work"
+    assert_contains "$out" 'launch-auth' "$h credential rejection names its launch state"
+    FM_FAKE_BUSY_TEXT="$trust_tail"
+    out=$(run_crew_state "$d" "$id")
+    assert_contains "$out" 'launch-prompt' "$h trust dialog keeps its launch-prompt verdict"
+    FM_FAKE_BUSY_TEXT="$auth_tail"
+    "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" \
+      --source pi-ext --event agent-start
+    out=$(run_crew_state "$d" "$id")
+    assert_contains "$out" 'state: working' "$h active turn remains working"
+    assert_not_contains "$out" 'launch-auth' "$h active turn does not use launch-auth"
+  done
+  pass 'Pi and pi-signed credential rejection is unknown only for the untouched launch seed'
 }
 
 # (j) torn-down worktree and missing meta are graceful (unknown/none, exit 0)
@@ -6773,6 +7014,7 @@ test_latest_status_preserves_legacy_completions
 test_latest_status_subshell_work_does_not_grow_with_history
 test_genuine_parked_not_superseded
 test_parked_human_decision_comes_from_the_action_column
+test_parked_human_gate_carries_a_findings_checksum
 test_scalar_gate_parked_not_superseded
 test_gate_block_parked_not_superseded
 test_ci_ready_done_log_beats_monitoring_run
@@ -6825,6 +7067,13 @@ test_terminal_run_without_live_sibling_is_unchanged
 test_coarse_run_does_not_probe_other_branch_ci_log_for_ready_status
 test_other_branch_run_ignored
 test_unpushed_ship_done_is_blocked
+test_codex_local_only_done_latches_head
+test_codex_done_without_switch_stays_unknown
+test_codex_unfinished_records_no_head
+test_codex_unproven_done_stays_unknown
+test_codex_resumed_after_done_stays_unknown
+test_codex_unreadable_pane_still_reports_unreachable
+test_other_unclassified_harnesses_keep_unknown_done
 test_merged_pr_reads_done_under_captured_meta
 test_no_mistakes_prevalidation_done_stays_done
 test_moved_remote_branch_without_named_head_is_blocked
@@ -6852,6 +7101,7 @@ test_dead_window_still_reports_terminal_run_step
 test_dead_window_still_reports_active_run_step
 test_no_timeout_uses_perl_bound
 test_scout_skips_run_lookup
+test_pi_launch_auth_is_not_working
 test_torn_down_worktree
 test_remote_alive_with_log_uses_status_log
 test_remote_alive_idle_is_healthy_not_gone
