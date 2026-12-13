@@ -112,6 +112,32 @@ test_other_harness_refused() {
   pass "--code-mode is refused on a non-claude harness"
 }
 
+test_t3code_backend_refused() {
+  local out status
+  make_case t3code claude cm-t3-a1
+  out=$(run_case_spawn cm-t3-a1 "$PROJ_DIR" --mode local-only --yolo off --backend t3code --code-mode)
+  status=$?
+  [ "$status" -ne 0 ] || fail "--code-mode on backend t3code must be refused: $out"
+  assert_contains "$out" "backend=t3code starts the agent itself" \
+    "the refusal should name the t3code backend"
+  [ ! -e "$HOME_DIR/state/cm-t3-a1.meta" ] || fail "a refused spawn must not publish a task record"
+  [ ! -s "$LAUNCH_LOG" ] || fail "a refused spawn must not launch anything"
+  pass "--code-mode is refused on backend t3code before anything is created"
+}
+
+test_custom_config_dir_in_accept_command() {
+  local out status store
+  make_case store claude cm-store-a1
+  store="$TMP_ROOT/store/claude account"
+  mkdir -p "$store"
+  out=$(FM_TEST_CLAUDE_CONFIG_DIR="$store" run_case_spawn cm-store-a1 "$PROJ_DIR" --mode local-only --yolo off --code-mode)
+  status=$?
+  expect_code 0 "$status" "claude --code-mode spawn on a custom store should succeed: $out"
+  assert_contains "$out" "Accept it once beforehand with: CLAUDE_CONFIG_DIR='$store' CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude" \
+    "the acceptance command must target the worker's config dir"
+  pass "the Code Mode acceptance command names a non-default config dir"
+}
+
 make_relaunch_stub() {  # <case-dir>
   local fb="$1/fakebin"
   mkdir -p "$fb"
@@ -170,6 +196,51 @@ SH
   chmod +x "$fb/sleep"
 }
 
+relaunch_case() {  # <name> <id> <kind>
+  local name=$1 id=$2 kind=$3 home proj wt
+  dir="$TMP_ROOT/$name"
+  home="$dir/home"
+  proj="$dir/proj"
+  wt="$dir/wt"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$dir/fake" "$dir/user-home"
+  touch "$home/state/.last-watcher-beat"
+  make_relaunch_stub "$dir"
+  fm_git_worktree "$proj" "$wt" "wt-$name"
+  fm_test_spawn_brief "$home" "$id"
+  : > "$dir/fake/literal"
+  : > "$dir/fake/keys"
+  printf 'zsh' > "$dir/fake/command"
+  printf '%s\n' "fm-$id" > "$dir/fake/windows"
+  printf '%s' "$wt" > "$dir/fake/cwd"
+  {
+    echo "window=fmses:fm-$id"
+    echo "endpoint_task_id=$id"
+    echo "worktree=$wt"
+    echo "project=$proj"
+    echo "home=$wt"
+    echo "harness=claude"
+    echo "kind=$kind"
+    echo "tasktmp=$dir/tasktmp"
+  } > "$home/state/$id.meta"
+}
+
+test_secondmate_relaunch_refused() {
+  local dir id out status
+  id=cm-sm-a1
+  relaunch_case sm-relaunch "$id" secondmate
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
+    FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
+    "$ROOT/bin/fm-spawn.sh" "$id" --relaunch --code-mode 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a secondmate --relaunch --code-mode must be refused: $out"
+  assert_contains "$out" "--code-mode is for crewmate/scout launches, never a secondmate" \
+    "the refusal should name the secondmate restriction"
+  [ ! -e "$dir/fake/launch" ] || fail "a refused secondmate relaunch must not launch anything"
+  ! grep -q '^code_mode=' "$dir/home/state/$id.meta" || fail "a refused relaunch must not record code_mode"
+  pass "--code-mode is refused on a secondmate relaunch"
+}
+
 test_relaunch_keeps_code_mode() {
   local dir home proj wt id out status seen
   id=cm-relaunch-a1
@@ -221,4 +292,7 @@ test_code_mode_spawn_sets_variable_and_full_model
 test_accepted_store_is_quiet
 test_default_spawn_stays_off
 test_other_harness_refused
+test_t3code_backend_refused
+test_custom_config_dir_in_accept_command
+test_secondmate_relaunch_refused
 test_relaunch_keeps_code_mode
