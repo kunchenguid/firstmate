@@ -557,21 +557,22 @@ test_ring_submits_its_own_wrapped_or_truncated_doorbell() {
   pass "inbox: the ring submits its own wrapped or truncated doorbell on a narrow pane and still skips any other pending text"
 }
 
-# The same proof on the Herdr capture path the stalled pane used: a fake herdr
-# CLI renders a narrow Claude pane (transcript, rule, composer wrapped by word,
-# rule, wrapped footer) from FM_FAKE_COMPOSER for the visible viewport,
-# reports an idle Claude agent, and submits the composer on Enter.
+# The fake herdr CLI renders a narrow pane from FM_FAKE_COMPOSER for the
+# visible viewport, reports an idle agent, and submits the composer on Enter.
 make_herdr_composer_stub() {  # <dir>
   mkdir -p "$1/fakebin"
   cat > "$1/fakebin/herdr" <<'SH'
 #!/usr/bin/env bash
 set -u
+agent=${FM_FAKE_HERDR_AGENT:-claude}
 render() {
   local w=40 rule i
   rule=$(printf '─%.0s' $(seq "$w"))
   for i in $(seq 1 30); do printf '● transcript line %s\n' "$i"; done
   printf '%s\n' "$rule"
-  if [ -s "$FM_FAKE_COMPOSER" ]; then
+  if [ "$agent" != claude ]; then
+    printf '%s\n' "$(fold -s -w "$w" "$FM_FAKE_COMPOSER")"
+  elif [ -s "$FM_FAKE_COMPOSER" ]; then
     fold -s -w $((w - 2)) "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
   else
     printf '❯ \n'
@@ -582,7 +583,7 @@ case "${1:-} ${2:-}" in
   'status --json')
     printf '{"client":{"version":"0.8.0","protocol":19},"server":{"running":true}}\n'; exit 0 ;;
   'agent get')
-    printf '{"result":{"agent":{"agent":"claude","agent_status":"idle"}}}\n'; exit 0 ;;
+    printf '{"result":{"agent":{"agent":"%s","agent_status":"idle"}}}\n' "$agent"; exit 0 ;;
   'pane read')
     case " $* " in
       *' --source visible '*) render | tail -n 24; exit 0 ;;
@@ -590,7 +591,7 @@ case "${1:-} ${2:-}" in
   'pane send-keys')
     if [ "${4:-}" = enter ] && [ -s "$FM_FAKE_COMPOSER" ]; then
       printf 'SUBMIT: %s\n' "$(cat "$FM_FAKE_COMPOSER")" >> "$FM_SEND_LOG"
-      : > "$FM_FAKE_COMPOSER"
+      printf '%s' "${FM_FAKE_HERDR_READBACK:-}" > "$FM_FAKE_COMPOSER"
     fi
     exit 0 ;;
   'pane send-text')
@@ -641,6 +642,35 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
   pass "inbox: on a narrow herdr Claude pane the ring submits its own whole or truncated doorbell and skips other text"
 }
 
+test_herdr_ring_keeps_separated_glyph_drafts() {
+  local dir state rec doorbell log composer draft agent sample rc
+  dir="$TMP_ROOT/ring-herdr-separated"
+  state="$dir/state"
+  mkdir -p "$state"
+  make_herdr_composer_stub "$dir"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  log="$dir/send.log"; composer="$dir/composer"
+  draft='❯ : Firstmate instruction waiting: list'
+  for agent in pi polytoken; do
+    for sample in "$draft" "$doorbell"; do
+      : > "$log"; printf '%s' "$sample" > "$composer"
+      rc=0
+      PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
+        FM_FAKE_HERDR_AGENT="$agent" FM_FAKE_HERDR_READBACK="$draft" \
+        inbox_lib "$state" fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 || rc=$?
+      if [ "$sample" = "$draft" ]; then
+        [ "$rc" = 1 ] && [ ! -s "$log" ] || fail "a $agent glyph draft should prevent the first Enter"
+      else
+        [ "$rc" = 0 ] && [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
+          || fail "a complete $agent doorbell should submit once without retrying on the glyph draft"
+      fi
+      [ "$(cat "$composer")" = "$draft" ] || fail "the $agent glyph draft was changed"
+    done
+  done
+  pass "inbox: native Pi and Polytoken identity keeps glyph drafts untouched before either Enter"
+}
+
 test_composer_proof_checks_doorbell_and_closing_rule() {
   local state line expected footer rule titled leftbar_footer path_row delimiter
   state="$TMP_ROOT/proof-ruleless/state"
@@ -655,6 +685,7 @@ test_composer_proof_checks_doorbell_and_closing_rule() {
       . "$0/bin/fm-backend.sh"
       fm_backend_source() { . "$0/bin/fm-composer-lib.sh"; }
       fm_backend_capture() { printf "%s\n" "$FM_FAKE_SCREEN"; }
+      fm_backend_composer_identity() { return 1; }
       fm_task_inbox_composer_holds tmux sess:fm-t1 "$1"
     ' "$ROOT" "$expected"
   }
@@ -1767,6 +1798,7 @@ test_ring_submits_its_own_stuck_doorbell
 test_ring_stuck_doorbell_needs_native_and_recorded_busy
 test_ring_submits_its_own_wrapped_or_truncated_doorbell
 test_herdr_ring_submits_its_own_truncated_doorbell
+test_herdr_ring_keeps_separated_glyph_drafts
 test_composer_proof_checks_doorbell_and_closing_rule
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history

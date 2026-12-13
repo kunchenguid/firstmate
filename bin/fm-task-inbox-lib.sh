@@ -465,7 +465,7 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
 # wraps from changing the match. See docs/configuration.md, "Steering-inbox
 # doorbell recovery", for the operator contract.
 fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
-  local cap held want head full_match=0
+  local cap held want head identity full_match=0
   fm_backend_source "$1" || return 1
   cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
   held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
@@ -478,7 +478,13 @@ fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
     return
   fi
   head=${FM_TASK_INBOX_DOORBELL_HEAD//[[:space:]]/}
-  [ "${#held}" -ge "${#head}" ] && [ "${want:0:${#held}}" = "$held" ] && [ "${held:0:${#head}}" = "$head" ]
+  [ "${#held}" -ge "${#head}" ] && [ "${want:0:${#held}}" = "$held" ] && [ "${held:0:${#head}}" = "$head" ] || return 1
+  [ "$full_match" = 0 ] || return 0
+  identity=$(fm_backend_composer_identity "$1" "$2" 2>/dev/null) || return 0
+  case "${identity%%$'\t'*}" in
+    pi|polytoken) return 1 ;;
+  esac
+  return 0
 }
 
 fm_task_inbox_is_fire_and_forget() {  # <record-path>
