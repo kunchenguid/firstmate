@@ -893,24 +893,26 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Steering-inbox doorbell recovery
 
-When a pane reports pending input, both the initial send and the watcher's re-ring can recover a doorbell left in the input box.
-The recovery check compares the text selected from the pane capture with the doorbell for that inbox.
-Left-bar and separated composer selections, as well as tasks identified as Pi, pi-signed, or Polytoken, require the selected text to match the full doorbell.
-Only the harness identities `claude`, `codex`, and `cursor` are eligible for matching a prefix that starts with the complete opening `: Firstmate instruction waiting:`.
-Firstmate uses the visible rules and prompt glyphs to check whether a truncated doorbell starts on the first input line of a ruled Claude composer.
-In a ruled composer, a draft containing its own rule-like line or prompt glyph can defeat the first-input-line check and be submitted with a quoted doorbell.
-The match ignores whitespace so the doorbell can wrap across rows.
-A truncated doorbell can still stall in a composer with a left vertical bar, such as OpenCode.
-A truncated doorbell can also stall in a separated composer.
-A truncated doorbell can still stall when the native backend identity or its task metadata fallback fails to establish one of those identities.
-A wrapped Claude doorbell can still stall when a non-default Pi row limit rejects the bounded capture used for submission.
-When a Claude status bar line consists entirely of block characters, a complete doorbell can stall instead of submitting.
+When a pane reports `pending`, both the initial send and the watcher's re-ring compare the selected input with the doorbell for that inbox.
+The comparison ignores whitespace so the doorbell can wrap across rows.
+A pane that reports `pending-unproven` or `unknown` follows the usual ring path.
+
+Firstmate can recover a truncated doorbell if the selected text matches a prefix that includes the complete opening `: Firstmate instruction waiting:`.
+Prefix matching is limited to the harness identities `claude`, `codex`, and `cursor`.
+Firstmate uses the backend's composer identity and falls back to the task's recorded `harness` if the probe fails or reports an empty identity, `unknown`, or `probe-absent`.
+A left-bar selection such as OpenCode, a Pi-style separator selection, or a task recorded as `pi`, `pi-signed`, or `polytoken` requires the full doorbell.
+If neither source establishes an eligible identity, Firstmate requires the full doorbell, including for a wrapper recorded only as `harness=env`.
+
+When a pair of horizontal rules contains an earlier `❯` prompt, recovering a truncated doorbell from a later selected row requires a matching titled top rule and an unbroken run of input to the closing rule.
+A draft containing its own rule-like line or prompt glyph can defeat this check and be submitted with a quoted doorbell.
+A wrapped Claude doorbell can still stall when a non-default `FM_COMPOSER_PI_MAX_LINES` rejects the bounded capture used for submission.
 
 For a bare input box, where a prompt glyph marks the input start, Firstmate also checks the rows below the selected text.
 If Firstmate recognizes a closing rule there, any nonblank row between the selection and the last recognized rule blocks recovery, even after a blank line.
 If Firstmate finds no closing rule, a draft separated from the doorbell by a blank line in a Codex-style input box can be submitted with it.
 A row made entirely of eight or more `─` characters or eight or more `▀` characters can count as a closing rule.
 Draft text above such a row can block recovery even if the input box has no drawn bottom border.
+If a status bar row counts as a second closing rule, the real closing rule becomes an intervening row and can block recovery of even a complete doorbell.
 
 If the composer check passes and the busy check allows submission, Firstmate presses Enter without typing another copy.
 If either check blocks the first Enter, that ring leaves the pending input untouched.
