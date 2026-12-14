@@ -5048,11 +5048,20 @@ EOF
             printf '%s' "$h" > "$sf"
             triage_log "absorbed stale (captain-held, never rechecked while the away-posture record exists): $w"
           elif [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
-            stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
-            fm_wake_append stale "$w" "$stale_reason" || exit 1
-            printf '%s' "$h" > "$sf"
-            _wedge_cap_markers_clear "$key"
-            wake "$stale_reason"
+            # A control park is bounded here too, before the handoff, so a
+            # stopped worker's churning prompt does not queue a wake per hash.
+            STALE_WAIT_DECLARATION=
+            if control_parked_stale_bound "$w" "$task"; then
+              printf '%s' "$h" > "$sf"
+              triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
+            else
+              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w}" "$dialog")
+              fm_wake_append stale "$w" "$stale_reason" || exit 1
+              stale_wait_record "$key"
+              printf '%s' "$h" > "$sf"
+              _wedge_cap_markers_clear "$key"
+              wake "$stale_reason"
+            fi
           fi
         elif fm_pause_ceiling_enabled && [ -e "$STATE/.paused-overdue-$task" ]; then
           printf '%s' "$h" > "$sf"
@@ -5109,6 +5118,9 @@ EOF
               printf '%s' "$h" > "$sf"
               # Pre-cap shape kept the count here (keep-count contract).
               wedge_episode_end "$key" 0 1
+              # Arm the idle timer so a pane that never redraws still reaches
+              # wedge_dead_record, which owns the park's long-cadence recheck.
+              date +%s > "$ssf"
               clear_write_tracking "$key"
               triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
             else
@@ -5118,6 +5130,8 @@ EOF
               printf '%s' "$h" > "$sf"
               # Pre-cap shape kept the count here (keep-count contract).
               wedge_episode_end "$key" 0 1
+              # A park recheck keeps its idle timer, as the absorb above does.
+              [ -z "$STALE_PARK_REASON" ] || date +%s > "$ssf"
               clear_write_tracking "$key"
               stale_status="$STATE/$(window_to_task "$w" "$STATE").status"
               stale_record=$(status_span_first_actionable_record "$stale_status" 0)
@@ -5130,7 +5144,8 @@ EOF
             fi
           elif [ -e "$ssf" ] \
             || { [ "$FM_WEDGE_MAX_ESCALATIONS" -gt 0 ] && [ -e "$STATE/.wedge-permanent-$key" ]; }; then
-            # This exact hash was already overridden as provably-working - keep
+            # This exact hash was already overridden as provably-working, or absorbed
+            # as a control park whose recheck the dead-record probe owns - keep
             # treating it that way without re-reading the crew state every poll,
             # and without letting the still-captain-relevant log line re-surface
             # it. A fired cap is the other way this hash belongs on the ladder:

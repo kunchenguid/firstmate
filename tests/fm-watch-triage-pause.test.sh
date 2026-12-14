@@ -2107,6 +2107,50 @@ test_control_parked_worker_churn_stays_quiet() {
   pass "a worker parked by fm-control exit stays quiet through display churn and rechecks once per cadence"
 }
 
+# A park absorbed on a pane that then never redraws must still resurface on the
+# park's long cadence: the forgotten park cannot go quiet for good just because
+# its shell prompt stopped changing.
+test_control_parked_quiet_pane_still_rechecks() {
+  local dir state out capture park
+  command -v tasks-axi >/dev/null 2>&1 \
+    || fail "tasks-axi is required (parked quiet pane)"
+  dir=$(make_hold_home parked-quiet 'done: PR https://example.invalid/pull/4 checks green' nohold) \
+    || fail "could not build a parked fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  park="$state/held-merge.control-parked"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+
+  hold_watch_churn "$dir" "$out" "$capture" 'quiet prompt' 1 \
+    || fail "watcher exited on the first sight of a parked worker: $(cat "$out")"
+  [ "$(hold_stale_wakes "$state")" -eq 0 ] || fail "a fresh park alarmed"
+
+  set_mtime "$(( $(date +%s) - 5000 ))" "$park"
+  FM_STALE_ESCALATE_SECS=1 hold_watch_surface "$dir" "$out" "$capture" 'quiet prompt 1' \
+    || fail "a park past the recheck cadence on an unchanged pane never re-surfaced"
+  [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "the quiet park recheck did not queue exactly one wake"
+  grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
+    || fail "the quiet park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
+  pass "a parked worker whose pane never redraws still rechecks on the park cadence"
+}
+
+# While .afk exists the daemon owns stale triage, but a control park is still
+# bounded before that handoff: a stopped worker's churning prompt queues nothing.
+test_control_parked_churn_stays_quiet_in_away_mode() {
+  local dir state out capture
+  command -v tasks-axi >/dev/null 2>&1 \
+    || fail "tasks-axi is required (parked away churn)"
+  dir=$(make_hold_home parked-afk 'working: implementing the fix' nohold) \
+    || fail "could not build a parked fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$state/held-merge.control-parked"
+  date '+%s' > "$state/.afk"
+
+  hold_watch_churn "$dir" "$out" "$capture" 'prompt clock' 2 \
+    || fail "watcher handed a parked worker's churn to the away daemon: $(cat "$out")"
+  [ "$(hold_stale_wakes "$state")" -eq 0 ] || fail "a parked worker queued stale wakes in away mode"
+  pass "a worker parked by fm-control exit stays quiet through churn while .afk exists"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -2165,4 +2209,6 @@ fm_test_run \
   test_silent_recheck_flag_on_wakes_when_declared_time_is_due \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
   test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \
-  test_control_parked_worker_churn_stays_quiet
+  test_control_parked_worker_churn_stays_quiet \
+  test_control_parked_quiet_pane_still_rechecks \
+  test_control_parked_churn_stays_quiet_in_away_mode
