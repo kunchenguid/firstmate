@@ -2008,7 +2008,7 @@ EOF
 
   case_dir="$TMP_ROOT/forge-ssh-global-hostname"
   config_dir="$case_dir/home/.ssh"
-  mkdir -p "$config_dir"
+  mkdir -p "$config_dir" "$case_dir/home/config"
   printf '%s\n' github-global.example > "$case_dir/home/config/github-hosts"
   cat > "$config_dir/config" <<'EOF'
 HostName github-global.example
@@ -2020,7 +2020,7 @@ EOF
 
   case_dir="$TMP_ROOT/forge-ssh-match-hostname"
   config_dir="$case_dir/home/.ssh"
-  mkdir -p "$config_dir"
+  mkdir -p "$config_dir" "$case_dir/home/config"
   printf '%s\n' github-match.example > "$case_dir/home/config/github-hosts"
   cat > "$config_dir/config" <<'EOF'
 Match host github-match-work
