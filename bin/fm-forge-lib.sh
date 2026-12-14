@@ -50,8 +50,8 @@ fm_forge_ssh_port_is_default() {
   [ "$port" = 22 ]
 }
 
-fm_forge_url_port_is_default() {
-  local scheme=${1:-} port=${2:-} expected
+fm_forge_url_port_is_allowed() {
+  local scheme=${1:-} port=${2:-} host=${3:-} expected
 
   case "$scheme" in
     https|git+https) expected=443 ;;
@@ -63,7 +63,13 @@ fm_forge_url_port_is_default() {
   while [ "${port#0}" != "$port" ]; do
     port=${port#0}
   done
-  [ "$port" = "$expected" ]
+  [ "$port" = "$expected" ] && return 0
+  [ "$scheme" = https ] || return 1
+  host=$(fm_forge_normalize_host "$host")
+  [ "$host" != gitlab.com ] || return 1
+  [ -n "${FM_GITLAB_HOSTS:-}" ] || return 1
+  fm_forge_host_is_github "$host" && return 1
+  fm_forge_host_is_gitlab "$host"
 }
 
 # fm_forge_detect_provider <path-to-checkout>
@@ -546,14 +552,14 @@ fm_forge_resolve_host() {
       case "$host" in
         \[*\]:*)
           url_port=${host##*]:}
-          fm_forge_url_port_is_default "$url_scheme" "$url_port" || return 1
           host=${host#\[}; host=${host%%\]*}
+          fm_forge_url_port_is_allowed "$url_scheme" "$url_port" "$host" || return 1
           ;;
         \[*\]) host=${host#\[}; host=${host%%\]*} ;;
         *:*)
           url_port=${host##*:}
-          fm_forge_url_port_is_default "$url_scheme" "$url_port" || return 1
           host=${host%%:*}
+          fm_forge_url_port_is_allowed "$url_scheme" "$url_port" "$host" || return 1
           ;;
       esac
       resolve_ssh=0

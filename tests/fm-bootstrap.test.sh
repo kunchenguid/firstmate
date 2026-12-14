@@ -1342,6 +1342,8 @@ test_forge_ssh_port_boundary() {
     git://github.com:29418/example/project.git \
     git+https://github.com:8443/example/project.git \
     git+http://github.com:8080/example/project.git \
+    https://gitlab.com:8443/example/project.git \
+    https://gitlab-unlisted.example:8443/example/project.git \
     https://github.com:not-a-port/example/project.git; do
     set +e
     out=$(HOME="$case_dir/home" bash -c \
@@ -1352,6 +1354,12 @@ test_forge_ssh_port_boundary() {
     [ "$status" -ne 0 ] && [ -z "$out" ] \
       || fail "non-default or invalid URL port must fail closed: $url -> $out"
   done
+  out=$(FM_GITLAB_HOSTS=gitlab.example HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host "$3" 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project" \
+    https://gitlab.example:8443/example/project.git)
+  [ "$out" = gitlab.example ] \
+    || fail "an explicitly configured self-hosted GitLab HTTPS port must remain supported: $out"
   pass "SSH provider classification enforces the supported port boundary"
 }
 
