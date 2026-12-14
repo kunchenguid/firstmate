@@ -20,6 +20,8 @@ A passing coverage guard does not establish a healthy job duration; refresh the 
 The native-Windows-only `tests/fm-pi-windows-shell-invocation.test.sh` is skipped by the portable CI shards, and the table records that Ubuntu skip duration.
 Measure a real Windows duration through the focused Git Bash runner rather than a portable skip.
 
+The table's header comments name the rows that are provisional estimates rather than CI samples; the next CI refresh replaces them.
+
 A timed-out shard may upload no artifact, so a complete green run is what keeps the slowest scripts measured in the shard that needs them most.
 
 The new `tests/fm-ask-freshness.test.sh` serial hint is provisionally 1000 ms, above the slowest of five successful local macOS arm64 `bin/fm-test-run.sh` samples (613-635 ms) on 2026-11-13, until the next CI refresh replaces it with an Ubuntu timing-artifact median.

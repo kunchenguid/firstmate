@@ -3,7 +3,9 @@
 # optionally acknowledge handled records,
 # annotate every unread line for validated signal status keys, surface unread
 # informational status lines, latest captain-facing statuses not covered by a
-# newer branch outcome, OPEN DECISIONS, captain-call record divergence, and on
+# newer branch outcome, opt-in completed results awaiting main's handling
+# acknowledgement (UNHANDLED RESULTS, config/result-replay), OPEN DECISIONS,
+# captain-call record divergence, and on
 # a supervision-host home the supervision session's new and unprocessed
 # outcomes (BRANCH OUTCOMES), then assert liveness.
 #
@@ -46,6 +48,8 @@ RECOVERY_ACK_MOVED=false
 ACK_THROUGH=
 ACK_GENERATION=
 ACK_REMOVED=0
+RESULTS_ACKED=
+RESULTS_ACK_RC=0
 PRESENTED_MAX=0
 ACK_FINGERPRINTS=
 ACK_NOTICE_FINGERPRINTS=
@@ -428,7 +432,7 @@ print_status_outcome_backstop_section() {  # <task-and-endpoint-snapshot>
     fi
     output="$output$line
 "
-    STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task$(printf '\t')$event_endpoint
+    STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task$(printf '\t')$event_endpoint$(printf '\t')$event
 "
     used=$((used + bytes))
     shown=$((shown + 1))
@@ -449,6 +453,148 @@ EOF
   if [ "$omitted" -gt 0 ]; then
     printf 'STATUS OUTCOME BACKSTOP: %d more omitted (byte cap)\n' "$omitted" || return 1
   fi
+}
+
+RESULT_REPLAY_PER_TASK=4
+STATUS_RESULT_RECEIPT_SET=0
+STATUS_RESULT_RECEIPT=
+result_text_capped() {  # <line> -> OUTCOME_LINE
+  local line=${1//$'\t'/ }
+  cap_outcome_line "${line//$'\r'/ }" 219
+}
+
+# config/result-replay: repeat completed results an earlier main drain
+# presented until main's matching acknowledgement, and hand the commit the
+# receipt field for every result this drain presented or repeated.
+# bin/fm-classify-lib.sh's status_result_replay_enabled owns the field format.
+print_unhandled_results_section() {  # <snapshot>
+  # C locale: the replay cap below is in bytes, so ${#line} must count bytes.
+  local LC_ALL=C snapshot=$1 nl=$'\n' tab=$'\t' task endpoint _ident offset spans end text verb
+  local pending new='' p_task p_end _p_shown p_text dup i first shown line field tasks=''
+  local notices='' output='' used=0 omitted=0 bytes global_bytes=4000
+  local -a ends texts now
+  STATUS_RESULT_RECEIPT_SET=0
+  STATUS_RESULT_RECEIPT=
+  [ "$ACTOR" = main ] && status_result_replay_enabled || return 0
+  pending=$(status_presentation_results "$STATE") || return 1
+
+  # Results this drain presents itself: every done line a signal annotation
+  # printed, and the backstop's latest event.
+  while IFS=$tab read -r task endpoint _ident; do
+    [ -n "$task" ] || continue
+    case "$nl$FM_WAKE_ANNOTATED_TASKS" in *"$nl$task$nl"*) ;; *) continue ;; esac
+    offset=$(status_presentation_cursor_offset "$STATE/$task.status") || return 1
+    spans=$(status_result_lines_in_span "$STATE/$task.status" "$offset" "$endpoint") || return 1
+    while IFS=$tab read -r end text; do
+      [ -n "$end" ] || continue
+      result_text_capped "$text"
+      new="$new$task$tab$end$tab$OUTCOME_LINE$nl"
+    done <<EOF
+$spans
+EOF
+  done <<EOF
+$snapshot
+EOF
+  while IFS=$tab read -r task end text; do
+    [ -n "$task" ] || continue
+    status_line_verb "$text" verb
+    [ "$verb" = "done" ] || continue
+    result_text_capped "$text"
+    new="$new$task$tab$end$tab$OUTCOME_LINE$nl"
+  done <<EOF
+${STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED:-}
+EOF
+
+  # A pending task whose log is missing (removed, replacement not installed
+  # yet) is in no snapshot row, and still repeats and keeps its receipt row.
+  while IFS=$tab read -r task _; do
+    [ -n "$task" ] || continue
+    case "$nl$tasks" in *"$nl$task$nl"*) ;; *) tasks="$tasks$task$nl" ;; esac
+  done <<EOF
+$snapshot
+$pending
+EOF
+  while IFS= read -r task; do
+    [ -n "$task" ] || continue
+    ends=() texts=() now=()
+    while IFS=$tab read -r p_task p_end _p_shown p_text; do
+      [ "$p_task" = "$task" ] || continue
+      ends+=("$p_end") texts+=("$p_text") now+=(0)
+    done <<EOF
+$pending
+EOF
+    while IFS=$tab read -r p_task p_end p_text; do
+      [ "$p_task" = "$task" ] || continue
+      dup=
+      for ((i = 0; i < ${#ends[@]}; i++)); do
+        if [ "${ends[i]}" = "$p_end" ] && [ "${texts[i]}" = "$p_text" ]; then now[i]=1; dup=1; fi
+      done
+      [ -n "$dup" ] || { ends+=("$p_end") texts+=("$p_text") now+=(1); }
+    done <<EOF
+$new
+EOF
+    [ "${#ends[@]}" -gt 0 ] || continue
+    first=0
+    if [ "${#ends[@]}" -gt "$RESULT_REPLAY_PER_TASK" ]; then
+      first=$(( ${#ends[@]} - RESULT_REPLAY_PER_TASK ))
+      notices="${notices}UNHANDLED RESULTS: $first older result(s) for $task exceed the replay bound and will not repeat; read its status log.$nl"
+    fi
+    field=
+    for ((i = first; i < ${#ends[@]}; i++)); do
+      shown=s
+      if [ "${now[i]}" = 0 ]; then
+        line="$task ${texts[i]}"
+        bytes=$(( ${#line} + 1 ))
+        if [ $((used + bytes)) -gt "$global_bytes" ]; then
+          shown=o
+          omitted=$((omitted + 1))
+        else
+          output="$output$line$nl"
+          used=$((used + bytes))
+        fi
+      fi
+      field="${field:+$field,}$(status_result_entry "${ends[i]}" "$shown" "${texts[i]}")"
+    done
+    STATUS_RESULT_RECEIPT="$STATUS_RESULT_RECEIPT$task$tab$field$nl"
+  done <<EOF
+$tasks
+EOF
+  STATUS_RESULT_RECEIPT_SET=1
+
+  if [ -n "$output" ] || [ "$omitted" -gt 0 ]; then
+    printf 'UNHANDLED RESULTS (presented earlier, repeated until the WAKE_ACK_REQUIRED acknowledgement):\n' || return 1
+    printf '%s' "$output" || return 1
+    if [ "$omitted" -gt 0 ]; then
+      printf 'UNHANDLED RESULTS: %d more omitted (byte cap)\n' "$omitted" || return 1
+    fi
+  fi
+  printf '%s' "$notices"
+}
+
+# config/result-replay: a pending result needs its handling acknowledgement
+# even when this drain presented no queue row, so open the same handling
+# episode a queued wake opens and print its acknowledgement.
+print_result_ack_required() {
+  local fields
+  [ "$ACTOR" = main ] && status_result_replay_enabled || return 0
+  fields=$(status_presentation_result_fields "$STATE") || return 1
+  [ -n "$fields" ] || return 0
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  DRAIN_LOCK_HELD=true
+  fm_recovery_marker_snapshot "$RECOVERY_MARKER" || return 1
+  case "$FM_RECOVERY_MARKER_TOKEN" in
+    pending:*|announced:*) ;;
+    acked:*) fm_recovery_marker_publish "$RECOVERY_MARKER" downtime || return 1 ;;
+    *)
+      if [ -e "$RECOVERY_MARKER" ] || [ -L "$RECOVERY_MARKER" ]; then return 1; fi
+      fm_recovery_marker_publish "$RECOVERY_MARKER" downtime || return 1
+      ;;
+  esac
+  fm_recovery_marker_begin_handling "$RECOVERY_MARKER" || return 1
+  RECOVERY_MARKER_TOKEN=$FM_RECOVERY_MARKER_TOKEN
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  DRAIN_LOCK_HELD=false
+  printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
 }
 
 # Print still-unread informational status lines (note: answers and pending-reply
@@ -788,14 +934,13 @@ cap_outcome_line() {  # <line> <max-bytes>
 }
 
 print_status_sections() {
-  local snapshot=${1:-} fully_presented=${2:-} acknowledged prepared
-  if [ -z "$snapshot" ]; then snapshot=$(status_presentation_snapshot "$STATE") || return 1; fi
-  [ -n "$snapshot" ] || return 0
+  local snapshot=$1 fully_presented=${2:-} acknowledged prepared
   acknowledged=$(status_acknowledge_presented_snapshot "$STATE" "$snapshot" "$fully_presented") || return 1
   prepared=$(mktemp "$STATE/.status-presentation.prepared.XXXXXX") || return 1
   if ! {
     print_unread_status_section "$snapshot" \
       && print_status_outcome_backstop_section "$snapshot" \
+      && print_unhandled_results_section "$snapshot" \
       && print_open_decisions_section "$snapshot" \
       && print_record_divergence_section
   } > "$prepared"; then
@@ -818,7 +963,7 @@ print_status_sections() {
 
 print_status_presentation() {  # [<deduped-raw-rows>]
   local rows=${1:-} lock="$STATE/.status-presentation-lock" snapshot annotation_manifest fully_presented='' rc=0
-  local lock_rc holder_pid
+  local lock_rc holder_pid pending_results=''
   if fm_lock_acquire_wait_bounded "$lock" "$PRESENTATION_LOCK_TIMEOUT"; then
     :
   else
@@ -843,7 +988,11 @@ print_status_presentation() {  # [<deduped-raw-rows>]
       fully_presented=$(printf '%s\n' "$annotation_manifest" | awk -F '\t' '$2 == "direct" { sub(/\.status$/, "", $1); print $1 }') || rc=1
     fi
   fi
-  if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
+  # config/result-replay: a pending result repeats even when no status log exists.
+  if [ "$rc" -eq 0 ] && [ -z "$snapshot" ] && [ "$ACTOR" = main ] && status_result_replay_enabled; then
+    pending_results=$(status_presentation_result_fields "$STATE") || rc=1
+  fi
+  if [ "$rc" -eq 0 ] && [ -n "$snapshot$pending_results" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
   fm_lock_release "$lock"
   return "$rc"
 }
@@ -962,6 +1111,17 @@ if [ -n "$ACK_THROUGH" ]; then
     fi
   fi
   ACK_REMOVED=$(( $(awk 'END { print NR }' "$FM_WAKE_QUEUE") - $(awk 'END { print NR }' "$DRAIN_TMP") ))
+  # Pending results retire only with the episode that presented them and only
+  # when the cutoff covers every presented row, so a replayed earlier
+  # acknowledgement cannot retire a newer result. Capture them here, while the
+  # queue lock still pins that episode: a main drain can save a newer result
+  # once the lock is released, and the retirement below must not take it.
+  if [ "$ACTOR" = main ] && status_result_replay_enabled \
+    && fm_recovery_marker_snapshot "$RECOVERY_MARKER" \
+    && [ "${FM_RECOVERY_MARKER_TOKEN##*:}" = "$ACK_GENERATION" ] \
+    && [ "$PRESENTED_MAX" -le "$ACK_THROUGH" ]; then
+    RESULTS_ACKED=$(status_presentation_result_fields "$STATE") || RESULTS_ACK_RC=1
+  fi
   if [ ! -s "$DRAIN_TMP" ]; then
     fm_recovery_marker_ack "$RECOVERY_MARKER" "$ACK_GENERATION"
     RECOVERY_ACK_STATUS=$?
@@ -996,6 +1156,13 @@ if [ -n "$ACK_THROUGH" ]; then
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
+  # Test-only seam: hold the acknowledgement between its check and the
+  # retirement, where a concurrent main drain can save a newer result.
+  while [ -e "${FM_WAKE_DRAIN_TEST_HOLD_BEFORE_RESULT_RETIRE:-}" ]; do sleep 0.1; done
+  if [ "$RESULTS_ACK_RC" -ne 0 ] || ! status_retire_shown_results "$STATE" "$RESULTS_ACKED"; then
+    echo "wake drain: handled results could not be retired safely; they repeat on the next drain" >&2
+    exit 1
+  fi
   if [ "$ACK_REMOVED" -eq 0 ] && [ "$PRESENTED_MAX" -gt "$ACK_THROUGH" ]; then
     # Nothing at or below the cutoff was this actor's to consume, while a
     # presented row above it is still waiting: the caller acknowledged an
@@ -1042,6 +1209,8 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
   print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
     printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
+  elif ! print_result_ack_required; then
+    echo "wake drain: pending results could not open a handling acknowledgement; they repeat on the next drain" >&2
   fi
   assert_watcher_liveness
   exit "$BRANCH_OUTCOMES_RC"
@@ -1062,6 +1231,8 @@ if [ "$ACTOR" = main ]; then
     DRAIN_LOCK_HELD=false
     (print_status_presentation) || true
     print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
+    print_result_ack_required \
+      || echo "wake drain: pending results could not open a handling acknowledgement; they repeat on the next drain" >&2
     assert_watcher_liveness
     exit "$BRANCH_OUTCOMES_RC"
   fi
