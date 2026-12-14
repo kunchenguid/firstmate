@@ -5075,8 +5075,15 @@ EOF
             fi
           elif [ -e "$ssf" ] && [ -e "$STATE/$task.control-parked" ] \
             && [ -e "$CONFIG/control-park-stale-bound" ]; then
-            # An unchanged parked pane: the dead-record probe owns its recheck.
-            wedge_timer_check "$w" "$ssf" "stale (parked by fm-control exit)" "$ewf" "$task" "$h" "$dialog"
+            # An unchanged parked pane: only the dead-record probe rechecks it
+            # here; the wedge ladder stays with the daemon while away.
+            park_since=$(cat "$ssf" 2>/dev/null || true)
+            case "$park_since" in ''|*[!0-9]*) park_since=0 ;; esac
+            park_age=$(( $(date +%s) - park_since ))
+            if [ "$park_age" -ge "$STALE_ESCALATE_SECS" ]; then
+              wedge_dead_record "$w" "$ssf" "stale (parked by fm-control exit)" "$park_age" "$h" "$task" \
+                || date +%s > "$ssf"
+            fi
           fi
         elif fm_pause_ceiling_enabled && [ -e "$STATE/.paused-overdue-$task" ]; then
           printf '%s' "$h" > "$sf"

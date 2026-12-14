@@ -625,7 +625,7 @@ HOLD_WATCH_PID=
 hold_watch_launch() {  # <dir> <out> <capture>
   local dir=$1 out=$2 capture=$3
   PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW=test:fm-held-merge \
-    FM_FAKE_TMUX_CAPTURE="$capture" FM_FAKE_TMUX_CURRENT_COMMAND=zsh \
+    FM_FAKE_TMUX_CAPTURE="$capture" FM_FAKE_TMUX_CURRENT_COMMAND="${HOLD_PANE_COMMAND-zsh}" \
     FM_FAKE_CREW_STATE='state: stopped · source: pane · bare shell' \
     FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_HOME="$dir" FM_DATA_OVERRIDE="$dir/data" FM_CONFIG_OVERRIDE="$dir/config" \
@@ -2229,6 +2229,36 @@ test_control_parked_quiet_pane_rechecks_after_away_mode() {
   pass "a park absorbed in away mode still rechecks on an unchanged pane after .afk is removed"
 }
 
+# While .afk exists an unchanged parked pane is rechecked only by the dead-record
+# probe: an endpoint that does not read dead or missing re-arms the park timer and
+# never falls through to the wedge ladder's escalation wake.
+test_control_parked_unreadable_endpoint_never_escalates_in_away_mode() {
+  local dir state out capture c=0
+  command -v tasks-axi >/dev/null 2>&1 \
+    || fail "tasks-axi is required (parked away unreadable endpoint)"
+  dir=$(make_hold_home parked-afk-unreadable 'done: PR https://example.invalid/pull/7 checks green' nohold) \
+    || fail "could not build a parked fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  park_fixture "$dir" on
+  date '+%s' > "$state/.afk"
+
+  hold_watch_churn "$dir" "$out" "$capture" 'quiet prompt' 1 \
+    || fail "watcher exited on the first sight of a parked worker in away mode: $(cat "$out")"
+  [ "$(hold_stale_wakes "$state")" -eq 0 ] || fail "a fresh park alarmed in away mode"
+
+  printf '%s\n' 'quiet prompt 1' > "$capture"
+  HOLD_PANE_COMMAND='' FM_STALE_ESCALATE_SECS=1 hold_watch_launch "$dir" "$out" "$capture"
+  while [ "$c" -lt 6 ]; do
+    wait_poll_cycle "$state" "$HOLD_WATCH_PID" 300 \
+      || { reap "$HOLD_WATCH_PID"; fail "watcher left the loop for an unreadable parked endpoint in away mode: $(cat "$out")"; }
+    c=$((c + 1))
+  done
+  reap "$HOLD_WATCH_PID"
+  [ "$(hold_stale_wakes "$state")" -eq 0 ] \
+    || fail "an unreadable parked endpoint queued a stale wake in away mode: $(cat "$state/.wake-queue")"
+  pass "an unchanged parked pane whose endpoint reads unreadable never escalates while .afk exists"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -2292,4 +2322,5 @@ fm_test_run \
   test_control_parked_quiet_pane_still_rechecks \
   test_control_parked_churn_stays_quiet_in_away_mode \
   test_control_parked_quiet_pane_rechecks_in_away_mode \
-  test_control_parked_quiet_pane_rechecks_after_away_mode
+  test_control_parked_quiet_pane_rechecks_after_away_mode \
+  test_control_parked_unreadable_endpoint_never_escalates_in_away_mode
