@@ -2066,6 +2066,47 @@ test_superseded_wait_check_skips_away_mode() {
   pass "with the away-mode flag present an armed busy paused worker at a human gate behaves exactly as with the flag absent: no superseded wake and no crew-state read"
 }
 
+# A worker firstmate stopped with fm-control exit sits at a shell whose prompt
+# can still churn, and its last line is whatever the worker wrote before the
+# stop. The park record that exit leaves makes that deliberate stop quiet on
+# both stale branches, then re-surfaces it once when the park outlives the long
+# cadence; the same fixtures without the record keep alarming on every new hash
+# (test_stale_churn_without_a_captain_call_still_alarms).
+test_control_parked_worker_churn_stays_quiet() {
+  local spec name line dir state out capture park wakes
+  command -v tasks-axi >/dev/null 2>&1 \
+    || fail "tasks-axi is required (parked worker churn)"
+  for spec in \
+    'parked-worker-line|working: implementing the fix' \
+    'parked-delivery|done: PR https://example.invalid/pull/3 checks green'
+  do
+    name=${spec%%|*}; line=${spec#*|}
+    dir=$(make_hold_home "$name" "$line" nohold) || fail "[$name] could not build a parked fixture"
+    state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+    park="$state/held-merge.control-parked"
+    printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+
+    hold_watch_churn "$dir" "$out" "$capture" 'prompt clock' 2 \
+      || fail "[$name] watcher exited on the idle display of a parked worker: $(cat "$out")"
+    wakes=$(hold_stale_wakes "$state")
+    [ "$wakes" -eq 0 ] || fail "[$name] a parked worker alarmed $wakes time(s)"
+
+    set_mtime "$(( $(date +%s) - 5000 ))" "$park"
+    hold_watch_surface "$dir" "$out" "$capture" 'prompt clock, much later' \
+      || fail "[$name] a park past the recheck cadence did not re-surface"
+    [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "[$name] the park recheck did not queue exactly one wake"
+    grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
+      || fail "[$name] the park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
+    ack_stopped_cycle "$state" || fail "[$name] could not acknowledge the park recheck"
+
+    hold_watch_churn "$dir" "$out" "$capture" 'prompt clock again' 2 \
+      || fail "[$name] watcher exited on churn after the park recheck: $(cat "$out")"
+    wakes=$(hold_stale_wakes "$state")
+    [ "$wakes" -eq 0 ] || fail "[$name] churn after the park recheck alarmed $wakes time(s)"
+  done
+  pass "a worker parked by fm-control exit stays quiet through display churn and rechecks once per cadence"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -2123,4 +2164,5 @@ fm_test_run \
   test_silent_recheck_flag_on_wakes_when_the_agent_exited \
   test_silent_recheck_flag_on_wakes_when_declared_time_is_due \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
-  test_paused_bg_job_until_timeout_rechecks_after_the_job_ends
+  test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \
+  test_control_parked_worker_churn_stays_quiet

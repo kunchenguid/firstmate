@@ -2062,6 +2062,21 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   # Re-arm the idle timer on BOTH paths below, so the backend probe above stays on
   # its once-per-STALE_ESCALATE_SECS budget instead of running on every poll.
   date +%s > "$since_file"
+  # A stop firstmate made itself is a park, not a death to report: absorbed, and
+  # rechecked on the park's own long cadence instead of this once-per-incarnation
+  # report.
+  STALE_WAIT_DECLARATION=
+  if control_parked_stale_bound "$win" "$task" "$agent_state"; then
+    triage_log "absorbed $label (agent $agent_state, parked by fm-control exit, idle ${age}s): $win"
+    return 0
+  fi
+  if [ -n "$STALE_WAIT_DECLARATION" ]; then
+    fm_wake_append stale "$win" "$STALE_PARK_REASON" || exit 1
+    stale_wait_record "$key"
+    clear_write_tracking "$key"
+    wake "$STALE_PARK_REASON"
+    return 0
+  fi
   id=$hash
   if gen=$(fm_busy_current_gen "$STATE" "$task"); then
     id=$gen
@@ -3395,6 +3410,7 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
   last=$(status_declared_wait_line "$STATE/$task.status")
   if paused_wait_superseded "$win" "$task"; then return 0; fi
   STALE_WAIT_DECLARATION=
+  STALE_PARK_REASON=
   if status_is_paused "$last"; then
     declared=0
     bounded=0
@@ -3427,11 +3443,14 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
   elif [ -z "$STALE_WAIT_DECLARATION" ] && unknown_alive_stale_bound "$win" "$task"; then
     bounded=0
     throttled=0
+  elif [ -z "$STALE_WAIT_DECLARATION" ] && control_parked_stale_bound "$win" "$task"; then
+    bounded=0
+    throttled=0
   elif [ -n "$STALE_WAIT_DECLARATION" ]; then
     bounded=0
   fi
   if [ "$throttled" -ne 0 ]; then
-    reason=$(stale_reason_naming_dialog "stale: $win" "$dialog")
+    reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $win}" "$dialog")
     fm_wake_append stale "$win" "$reason" || exit 1
     stale_wait_record "$key"
   fi
@@ -3503,6 +3522,35 @@ unknown_alive_progressing() {  # <task>
     && crew_worktree_written_since "$task" "$STATE" "$anchor" && rc=0
   rm -f "$anchor"
   return "$rc"
+}
+
+# A worker firstmate stopped on purpose (bin/fm-control.sh exit records
+# state/<task>.control-parked) is parked, not stale: its idle display can still
+# churn (a shell prompt clock), and every new hash used to re-alarm a stop the
+# supervisor itself made. While the record stands and the endpoint reads dead or
+# missing, the alarm is absorbed for PAUSE_RESURFACE_SECS after the park and then
+# re-surfaces once per that cadence, so a forgotten park still cannot rot. A live
+# agent at the endpoint ignores the record. Sets STALE_WAIT_DECLARATION to the
+# park's scope and STALE_PARK_REASON to its recheck wording whenever the record
+# applies; returns 0 to absorb, 1 otherwise (the caller alarms when the
+# declaration is set, and records the throttle through stale_wait_record).
+STALE_PARK_REASON=
+control_parked_stale_bound() {  # <window> <task> [agent-state]
+  local win=$1 task=$2 agent_state=${3-} record park age
+  STALE_PARK_REASON=
+  [ -n "$task" ] || return 1
+  park="$STATE/$task.control-parked"
+  [ -f "$park" ] || return 1
+  [ -n "$agent_state" ] \
+    || agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) \
+    || agent_state=unreadable
+  case "$agent_state" in dead|missing) ;; *) return 1 ;; esac
+  record=$(cat "$park" 2>/dev/null) || return 1
+  age=$(age_of "$park")
+  STALE_WAIT_DECLARATION="control-parked:$record|$(fm_wake_signal_sig "$STATE/$task.status" || true)"
+  STALE_PARK_REASON="stale: $win (parked ${age}s ago by fm-control exit, agent $agent_state - rechecked on a long cadence not a wedge; relaunch it, or clean it up once its work has landed)"
+  [ "$age" -lt "$PAUSE_RESURFACE_SECS" ] && return 0
+  stale_wait_throttled "$(window_key "$win")" "$STALE_WAIT_DECLARATION"
 }
 
 # Check and heartbeat cadence must survive actionable exits and restarts: the
@@ -5056,8 +5104,15 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (finished and parked: $FINISHED_PARKED_VERDICT, first sight of this record already surfaced): $w"
+            elif STALE_PARK_REASON= && [ -z "$STALE_WAIT_DECLARATION" ] \
+              && control_parked_stale_bound "$w" "$task"; then
+              printf '%s' "$h" > "$sf"
+              # Pre-cap shape kept the count here (keep-count contract).
+              wedge_episode_end "$key" 0 1
+              clear_write_tracking "$key"
+              triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
             else
-              stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
+              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w}" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
               stale_wait_record "$key"
               printf '%s' "$h" > "$sf"
