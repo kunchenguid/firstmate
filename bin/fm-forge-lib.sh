@@ -228,22 +228,18 @@ fm_forge_ssh_command_executable() {
   case "$first" in
     ~/*) first="${HOME:-}/${first#~/}" ;;
   esac
-  ssh_path=$(command -v ssh 2>/dev/null) || return 1
-  case "$ssh_path" in
-    /bin/ssh|/usr/bin/ssh)
-      [ -x "$ssh_path" ] || return 1
-      ;;
-    *) return 1 ;;
-  esac
   case "$first" in
     ssh)
-      printf '%s\n' "$ssh_path"
-      ;;
-    /*)
-      case "$first" in
-        /bin/ssh|/usr/bin/ssh) ;;
+      ssh_path=$(command -v ssh 2>/dev/null) || return 1
+      case "$ssh_path" in
+        /bin/ssh|/usr/bin/ssh)
+          [ -x "$ssh_path" ] || return 1
+          ;;
         *) return 1 ;;
       esac
+      printf '%s\n' "$ssh_path"
+      ;;
+    /bin/ssh|/usr/bin/ssh)
       [ -x "$first" ] || return 1
       printf '%s\n' "$first"
       ;;

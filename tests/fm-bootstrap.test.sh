@@ -1333,6 +1333,41 @@ SH
   pass "bootstrap rejects unverified PATH SSH executables"
 }
 
+test_forge_explicit_ssh_path_ignores_path_wrapper() {
+  local case_dir fakebin out project wrapper marker calls verified_ssh
+
+  case_dir="$TMP_ROOT/forge-explicit-ssh-path"
+  project="$case_dir/home/projects/explicit-ssh"
+  wrapper="$case_dir/custom-bin/ssh"
+  marker="$case_dir/explicit-wrapper-ran"
+  mkdir -p "$project" "$case_dir/home/config" "${wrapper%/*}"
+  printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
+  printf '%s\n' '#!/usr/bin/env bash' "printf wrapper-ran > \"\$EXPLICIT_WRAPPER_MARKER\"" > "$wrapper"
+  chmod +x "$wrapper"
+  if [ -x /usr/bin/ssh ]; then verified_ssh=/usr/bin/ssh
+  elif [ -x /bin/ssh ]; then verified_ssh=/bin/ssh
+  else fail "no approved absolute SSH executable is available"; fi
+  git -C "$project" init -q
+  git -C "$project" remote add origin git@github.com:example/project.git
+  git -C "$project" config core.sshCommand "$verified_ssh"
+  fakebin=$(make_fake_toolchain "$case_dir")
+  calls="$case_dir/gh.calls"
+  cat > "$fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_FAKE_GH_CALLS:?}"
+exit 0
+SH
+  chmod +x "$fakebin/gh"
+  out=$(PATH="$fakebin:${wrapper%/*}:$BASE_PATH" HOME="$case_dir/home" FM_HOME="$case_dir/home" \
+    FM_ROOT_OVERRIDE="$case_dir/home" EXPLICIT_WRAPPER_MARKER="$marker" FM_FAKE_GH_CALLS="$calls" \
+    FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "an approved absolute SSH executable must remain usable with a PATH wrapper, got: $out"
+  [ "$(cat "$calls")" = "auth status --hostname github.com" ] \
+    || fail "explicit SSH executable detection must authenticate against GitHub, got: $(cat "$calls")"
+  [ ! -e "$marker" ] || fail "provider detection executed the PATH wrapper instead of the explicit SSH executable"
+  pass "approved absolute SSH executables bypass untrusted PATH wrappers"
+}
+
 test_forge_effective_remote_rewrites() {
   local case_dir fakebin out project github_calls gitlab_calls
 
@@ -3107,6 +3142,7 @@ test_forge_custom_git_ssh_command_controls_provider_and_auth
 test_forge_explicit_ssh_config_ignores_default_system_config
 test_forge_custom_ssh_wrapper_fails_closed
 test_forge_path_ssh_wrapper_fails_closed
+test_forge_explicit_ssh_path_ignores_path_wrapper
 test_forge_effective_remote_rewrites
 test_forge_ssh_user_config_precedes_system_config
 test_forge_provider_explicit_gerrit_binding
