@@ -601,7 +601,7 @@ test_terminated_sweep_leaves_no_relaunch_running() {
   kill -TERM "$boot"
   wait "$boot" 2>/dev/null || true
 
-  ! ps -eo args= | grep -F "$tmuxfb/tmux kill-window" | grep -vq grep \
+  ! pgrep -f -- "$tmuxfb/tmux kill-window" >/dev/null \
     || fail "the relaunch outlived the terminated bootstrap"
   sleep 0.5
   assert_not_contains "$(cat "$log")" "new-window" "a cancelled relaunch must never spawn"
