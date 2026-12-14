@@ -2767,6 +2767,7 @@ It uses the same live secondmate discovery and propagation helper as bootstrap; 
 
 A project with no `forge=` token is classified from its origin against the configured GitHub and GitLab host lists.
 Recognized GitHub origins use `gh` and `gh-axi`, recognized GitLab origins use `glab`, and an origin outside those lists reports `FORGE_UNSUPPORTED` until its host is configured or an explicit supported forge binding is added.
+For a self-hosted GitLab HTTPS origin on a non-default port, list the hostname (without the port) in `FM_GITLAB_HOSTS`, keep the `glab` instance key as that hostname, and configure its HTTPS API host as `<host>:<port>`.
 Classification uses Git's effective `origin` URL, so `insteadOf` rewrites are included before host policy is applied.
 SSH remotes also use the effective Git SSH command and a safe projection of supported OpenSSH configuration to resolve aliases; unsupported custom executables, destination-affecting directives, or unresolved includes fail closed as `FORGE_UNSUPPORTED` instead of falling back to the raw host.
 An explicit `forge=` binding is resolved before origin classification only for the canonical registered checkout, with filesystem identity preserving bindings for registered symlinked clones and rejecting unrelated clones with the same basename.
