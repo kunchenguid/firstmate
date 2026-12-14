@@ -809,12 +809,16 @@ retire_busy_incarnation() {
 }
 
 # --discard-composer: delete text the composer read proved pending, one clear
-# key per press until the composer reads empty. The text is named on stderr
-# first so the discard is on record; a harness or backend with no verified
-# clear, and a composer that stays non-empty, refuse with the agent untouched.
+# key per press until the composer reads empty. The text is captured and named
+# on stderr before any key is sent, so the discard is on record; text that
+# cannot be named is refused untouched. After each press the composer is
+# polled for up to SETTLE_WAIT to redraw: `empty` succeeds, `pending` earns the
+# next press once the settle runs out, and any other read refuses at once. A
+# harness or backend with no verified clear, and a composer that stays
+# non-empty, refuse with the agent left running.
 DISCARD_PRESSES=${FM_CONTROL_DISCARD_PRESSES:-20}
 discard_pending_composer() {
-  local key cap held i=0 state
+  local key cap held i=0 state elapsed
   key=$(fm_control_composer_discard_key "$HARNESS") \
     || die "task $ID's composer holds pending text, but no composer clear is verified for $HARNESS; refusing to discard it blind. Clear it by hand, then retry '$VERB'"
   fm_control_backend_supports_key "$BACKEND" "$key" \
@@ -824,13 +828,25 @@ discard_pending_composer() {
     && cap=$(fm_backend_capture "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" "$LABEL" 2>/dev/null); then
     held=$(fm_composer_extract_selected_content styled=0 "$cap" 2>/dev/null) || held=
   fi
-  echo "fm-control: discarding $ID's pending composer text: ${held:-<unreadable>}" >&2
+  [ -n "$held" ] \
+    || die "task $ID's composer holds pending text that could not be captured to name it; refusing to discard text off the record. Clear it by hand, then retry '$VERB'"
+  echo "fm-control: discarding $ID's pending composer text: $held" >&2
   while [ "$i" -lt "$DISCARD_PRESSES" ]; do
     fm_backend_send_key "$BACKEND" "$T" "$key" "$LABEL" \
       || die "the composer clear key could not be sent to task $ID on $BACKEND"
     i=$((i + 1))
-    state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
-    [ "$state" != empty ] || return 0
+    elapsed=0
+    while :; do
+      state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+      case "$state" in
+        empty) return 0 ;;
+        pending) ;;
+        *) die "task $ID's composer reads '$state' after $i press(es) of $key, so the clear cannot be proven; refusing to press again or type the exit command" ;;
+      esac
+      awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
+      sleep "$POLL"
+      elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+    done
   done
   die "task $ID's composer still reads '$state' after $i presses of $key; refusing to type the exit command onto what remains"
 }

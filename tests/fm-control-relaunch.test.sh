@@ -96,7 +96,15 @@ case "${1:-}" in
         C-u)
           # A composer clear empties the modelled composer unless the test
           # models one whose text survives the key.
-          [ -n "${FM_FAKE_CLEAR_KEEPS_TEXT:-}" ] || : > "$D/composer"
+          # FM_FAKE_CLEAR_REDRAW_READS delays the redraw by that many composer
+          # reads; FM_FAKE_CLEAR_BREAKS_READ makes every later read fail.
+          if [ -n "${FM_FAKE_CLEAR_BREAKS_READ:-}" ]; then
+            : > "$D/read-broken"
+          elif [ -n "${FM_FAKE_CLEAR_REDRAW_READS:-}" ]; then
+            printf '%s' "$FM_FAKE_CLEAR_REDRAW_READS" > "$D/redraw-reads"
+          elif [ -z "${FM_FAKE_CLEAR_KEEPS_TEXT:-}" ]; then
+            : > "$D/composer"
+          fi
           ;;
         'export GOTMPDIR='*)
           if [ -n "${FM_FAKE_TRACE_PREPARE:-}" ]; then
@@ -126,6 +134,19 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
+    [ ! -f "$D/read-broken" ] || exit 1
+    # The plain-text capture (no -e) is what names the composer's text.
+    if [ -n "${FM_FAKE_TEXT_CAPTURE_FAIL:-}" ]; then
+      case " $* " in *' -e '*) ;; *) exit 1 ;; esac
+    fi
+    if [ -f "$D/redraw-reads" ]; then
+      left=$(cat "$D/redraw-reads")
+      if [ "$left" -le 0 ]; then
+        rm -f "$D/redraw-reads"; : > "$D/composer"
+      else
+        printf '%s' "$((left - 1))" > "$D/redraw-reads"
+      fi
+    fi
     if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else
@@ -484,7 +505,7 @@ test_discard_composer_refuses_what_it_cannot_clear() {
   dir=$(new_case discard-stuck rl55)
   add_ship_task "$dir" rl55 claude
   printf 'i' > "$dir/fake/composer"
-  out=$(FM_FAKE_CLEAR_KEEPS_TEXT=1 FM_CONTROL_DISCARD_PRESSES=3 \
+  out=$(FM_FAKE_CLEAR_KEEPS_TEXT=1 FM_CONTROL_DISCARD_PRESSES=3 FM_CONTROL_SETTLE_WAIT=0.05 \
     run_control "$dir" rl55 exit --discard-composer); rc=$?
   expect_code 1 "$rc" "a composer that stays pending must refuse"
   assert_contains "$out" "still reads 'pending' after 3 presses" "the refusal should say the clear did not take"
@@ -501,6 +522,49 @@ test_discard_composer_refuses_what_it_cannot_clear() {
   [ ! -s "$dir/fake/keys" ] || ! grep -qx 'C-u' "$dir/fake/keys" \
     || fail "no clear key may reach an unverified harness"
   pass "fm-control --discard-composer: refuses a clear that does not take or is not verified"
+}
+
+# The clear key returns before the agent redraws, so a press must wait for the
+# composer to settle rather than spend the press budget on stale reads, and a
+# read that turns unreadable stops the presses outright.
+test_discard_composer_waits_for_redraw_and_stops_on_unreadable() {
+  local dir out rc
+  dir=$(new_case discard-slow-redraw rl57)
+  add_ship_task "$dir" rl57 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(FM_FAKE_CLEAR_REDRAW_READS=3 FM_CONTROL_DISCARD_PRESSES=1 \
+    run_control "$dir" rl57 exit --discard-composer); rc=$?
+  expect_code 0 "$rc" "a delayed redraw should still clear on one press"$'\n'"$out"
+  [ "$(grep -cx 'C-u' "$dir/fake/keys")" = 1 ] \
+    || fail "a delayed redraw should not cost another press: $(cat "$dir/fake/keys")"
+  assert_grep "/exit" "$dir/fake/literal" "the exit command should follow the settled clear"
+
+  dir=$(new_case discard-read-breaks rl58)
+  add_ship_task "$dir" rl58 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(FM_FAKE_CLEAR_BREAKS_READ=1 run_control "$dir" rl58 exit --discard-composer); rc=$?
+  expect_code 1 "$rc" "an unreadable composer after a press must refuse"
+  assert_contains "$out" "after 1 press(es)" "the refusal should stop at the first unreadable read"
+  [ "$(grep -cx 'C-u' "$dir/fake/keys")" = 1 ] \
+    || fail "no further press may follow an unreadable read: $(cat "$dir/fake/keys")"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the agent must be left running"
+  assert_no_grep "/exit" "$dir/fake/literal" "no exit command may be typed after an unreadable read"
+  pass "fm-control --discard-composer: waits for the redraw and stops on an unreadable composer"
+}
+
+test_discard_composer_refuses_text_it_cannot_name() {
+  local dir out rc
+  dir=$(new_case discard-unnamed rl59)
+  add_ship_task "$dir" rl59 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(FM_FAKE_TEXT_CAPTURE_FAIL=1 run_control "$dir" rl59 exit --discard-composer); rc=$?
+  expect_code 1 "$rc" "pending text that cannot be named must refuse"
+  assert_contains "$out" "could not be captured to name it" "the refusal should say the text was not named"
+  ! grep -qx 'C-u' "$dir/fake/keys" || fail "no clear key may be sent for unnamed text"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the agent must be left running"
+  assert_no_grep "/exit" "$dir/fake/literal" "no exit command may be typed"
+  [ "$(cat "$dir/fake/composer")" = i ] || fail "the composer text must be left untouched"
+  pass "fm-control --discard-composer: refuses pending text it cannot capture and name"
 }
 
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven() {
@@ -3553,6 +3617,8 @@ test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_discard_composer_clears_pending_text_before_exit
 test_discard_composer_refuses_what_it_cannot_clear
+test_discard_composer_waits_for_redraw_and_stops_on_unreadable
+test_discard_composer_refuses_text_it_cannot_name
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_accepts_a_standalone_clone_worktree
