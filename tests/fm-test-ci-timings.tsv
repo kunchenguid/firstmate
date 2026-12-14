@@ -7,6 +7,9 @@
 # refreshed: 2026-12-03
 # fm-mail-check carries its measured sample plus the budget timeouts its
 # new .env budget cases wait out, pending a refresh from green CI.
+# The context-ceiling, fresh-start, outcome-batch, check-audience,
+# fresh-worker-advice, and engine-start-size suites carry provisional local
+# macOS measurements, pending a refresh from green CI.
 path	duration_ms
 tests/fm-abacusai-harness.test.sh	15000
 tests/fm-abacusai-signals-live-e2e.test.sh	345
@@ -82,6 +85,7 @@ tests/fm-capacity.test.sh	6106
 tests/fm-captain-hold-lifecycle.test.sh	349238
 tests/fm-captain-hold-teardown.test.sh	370909
 tests/fm-cd-pretool-check.test.sh	22763
+tests/fm-check-audience.test.sh	550000
 tests/fm-check-unregister.test.sh	411
 tests/fm-ci-workflow.test.sh	12720
 tests/fm-classify-corr-token.test.sh	23401
@@ -102,6 +106,9 @@ tests/fm-composer-codex-idle-live-e2e.test.sh	157
 tests/fm-composer-ghost.test.sh	2848
 tests/fm-composer-lib.test.sh	26738
 tests/fm-composer-matrix-live-e2e.test.sh	115
+tests/fm-context-ceiling-codex-live.test.sh	300
+tests/fm-context-ceiling-live.test.sh	23000
+tests/fm-context-ceiling.test.sh	32000
 tests/fm-contributions.test.sh	235089
 tests/fm-control-herdr-smoke.test.sh	14268
 tests/fm-control-relaunch.test.sh	226252
@@ -126,6 +133,8 @@ tests/fm-fleet-snapshot-view.test.sh	16734
 tests/fm-fleet-sync.test.sh	37803
 tests/fm-forge-detect.test.sh	224
 tests/fm-fork-free-helpers.test.sh	705
+tests/fm-fresh-start-block-live.test.sh	6000
+tests/fm-fresh-start.test.sh	50000
 tests/fm-gate-refuse.test.sh	10678
 tests/fm-gemini-harness.test.sh	1480
 tests/fm-git-push-guard.test.sh	880
@@ -189,6 +198,8 @@ tests/fm-opencode-abs-cwd-rail-live-e2e.test.sh	84
 tests/fm-opencode-primary-live-e2e.test.sh	125
 tests/fm-operational-input.test.sh	2402
 tests/fm-osc7501.test.sh	82360
+tests/fm-outcome-batch-host.test.sh	30000
+tests/fm-outcome-batch.test.sh	13000
 tests/fm-parent-channel-scan-exclusion.test.sh	3415
 tests/fm-park.test.sh	77279
 tests/fm-peek-remote.test.sh	1532
@@ -265,6 +276,7 @@ tests/fm-secondmate-safety.test.sh	75904
 tests/fm-secondmate-sync.test.sh	58302
 tests/fm-self-repo-role.test.sh	7323
 tests/fm-send-agy-confirm.test.sh	7314
+tests/fm-send-fresh-worker-advice.test.sh	27000
 tests/fm-send-inbox-doorbell-live-e2e.test.sh	155
 tests/fm-send-inbox.test.sh	48069
 tests/fm-send-kiro-confirm.test.sh	1009
@@ -301,6 +313,7 @@ tests/fm-stat-shadowing.test.sh	102
 tests/fm-stow-cascade.test.sh	2955
 tests/fm-stow-guard.test.sh	4238
 tests/fm-subagent-pretool-check.test.sh	778
+tests/fm-supervision-engine-start-size-live.test.sh	2500
 tests/fm-supervision-events.test.sh	1320
 tests/fm-supervision-host-attended-live-e2e.test.sh	101
 tests/fm-supervision-host-drain.test.sh	34020
