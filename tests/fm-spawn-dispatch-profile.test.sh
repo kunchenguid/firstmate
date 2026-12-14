@@ -2128,7 +2128,9 @@ printf '%s\0' "$@" > "$FM_ARGV_OUT"
 SH
   chmod +x "$fakebin/$harness"
   : > "$out"
-  FM_ARGV_OUT="$out" PATH="$fakebin:$PATH" bash -c "$launch" >/dev/null 2>&1 \
+  # ENABLE_TOOL_SEARCH is unset where the launch runs, as in a terminal
+  # daemon's fresh pane, so a value the worker sees arrives through the launch.
+  FM_ARGV_OUT="$out" PATH="$fakebin:$PATH" env -u ENABLE_TOOL_SEARCH bash -c "$launch" >/dev/null 2>&1 \
     || fail "could not execute the emitted $harness launch command"
   [ -s "$out" ] || fail "the emitted $harness launch command never reached $harness"
 }
@@ -2449,7 +2451,7 @@ test_lean_tools_claude_single_connector_opt_in_refusals() {
 
 test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
   local rec id out status launch argv settings variant cfg want
-  for variant in env-auto user-auto-n env-false user-false project-false; do
+  for variant in unset env-auto env-auto-n user-auto-n env-true env-false env-unsafe user-false project-false env-false-user-false; do
     id="lean-search-$variant-y11"
     rec=$(make_spawn_case "lean-search-$variant" claude "$id")
     read_case_record "$rec"
@@ -2458,7 +2460,7 @@ test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
     mkdir -p "$cfg"
     case "$variant" in
     user-auto-n) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"auto:10"}}' > "$cfg/settings.json" ;;
-    user-false) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"false"}}' > "$cfg/settings.json" ;;
+    user-false | env-false-user-false) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"false"}}' > "$cfg/settings.json" ;;
     project-false)
       # The project's shared settings reach the worker through its base branch.
       mkdir -p "$PROJ_DIR/.claude"
@@ -2470,7 +2472,10 @@ test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
     esac
     case "$variant" in
     env-auto) export FM_TEST_ENABLE_TOOL_SEARCH=auto ;;
-    env-false) export FM_TEST_ENABLE_TOOL_SEARCH=false ;;
+    env-auto-n) export FM_TEST_ENABLE_TOOL_SEARCH=auto:5 ;;
+    env-true) export FM_TEST_ENABLE_TOOL_SEARCH=true ;;
+    env-false | env-false-user-false) export FM_TEST_ENABLE_TOOL_SEARCH=false ;;
+    env-unsafe) export FM_TEST_ENABLE_TOOL_SEARCH="fa'lse" ;;
     *) unset FM_TEST_ENABLE_TOOL_SEARCH ;;
     esac
     out=$(FM_TEST_CLAUDE_CONFIG_DIR="$cfg" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
@@ -2482,13 +2487,17 @@ test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
     exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
     settings=$(argv_after "$argv" --settings)
     case "$variant" in
-    *-false) want='has("env") | not' ;;
+    env-false) want='.env.ENABLE_TOOL_SEARCH == "false"' ;;
+    env-unsafe | *-false) want='has("env") | not' ;;
     *) want='.env.ENABLE_TOOL_SEARCH == "true"' ;;
     esac
     printf '%s' "$settings" | jq -e "$want" >/dev/null \
-      || fail "claude $variant: the tool-search pin must apply only to an unset or auto value: $settings"
+      || fail "claude $variant: the inline settings must satisfy '$want': $settings"
+    if [ "$variant" = env-unsafe ]; then
+      assert_contains "$out" "notice: the launch environment's ENABLE_TOOL_SEARCH" "an uncarriable launch-environment value must print a notice"
+    fi
   done
-  pass "the lean launch pins tool search under auto and leaves an explicit operator value alone"
+  pass "the lean launch pins tool search under auto, carries an explicit launch-environment value, and leaves a settings-file value alone"
 }
 
 test_batch_forwards_shared_profile_flags() {
