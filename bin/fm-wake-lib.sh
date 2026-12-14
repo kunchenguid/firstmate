@@ -1813,10 +1813,7 @@ fm_lock_acquire_wait_bounded() {
       </dev/null >/dev/null 2>&1 &
   wait_pid=$!
   rc=0
-  while :; do
-    if wait "$wait_pid" 2>/dev/null; then rc=0; else rc=$?; fi
-    kill -0 "$wait_pid" 2>/dev/null || break
-  done
+  fm_wait_for_background_job "$wait_pid" 2>/dev/null || rc=$?
 
   owner_pid=$(cat "$lockdir/pid" 2>/dev/null || true)
   if [ "$owner_pid" = "$caller_pid" ]; then

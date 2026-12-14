@@ -23,6 +23,10 @@
 # state/<id>.backlog-close first, so a process killed between the halves leaves
 # the next session start enough to finish it once physical cleanup is verified.
 # An interrupted return leaves both the marker and task record for teardown retry.
+# Plain teardown can resume an Orca ship after its worktree and selector are
+# gone, when the forge confirms the recorded PR merged at the recorded head.
+# This path closes the endpoint and retires records without removing a
+# worktree or branch. A present worktree still passes the ordinary checks.
 # A backlog close that fails after physical cleanup preserves its pending
 # record for the next session start to replay. The transition is skipped on a
 # config/backlog-backend=manual home and in a markdown home that keeps no
@@ -293,8 +297,8 @@
 #   own refusals in force, then reads the branch back: a branch the host dropped
 #   is recreated at the recorded commit, and a branch at another commit or a
 #   missing tag refuses before the record is retired. That late refusal names
-#   the git commands that restore each ref; with the worktree gone, only
-#   --force, on the captain's explicit approval, can then retire the record.
+#   the git commands that restore each ref. Plain teardown of a missing
+#   worktree requires the recorded PR head to be confirmed merged.
 #
 # Transient / stale worktree git lock recovery (teardown-lock-race): a crew process
 # killed mid-git-operation can leave a .git/worktrees/<wt>/index.lock (or, for a
@@ -572,7 +576,7 @@ teardown_prune_status_archives() {  # <task-directory>
   return 0
 }
 
-teardown_retire_status() {  # <state> <task-id> [<archive-relative-directory>]
+teardown_retire_status_log() {  # <state> <task-id> [<archive-relative-directory>]
   local state=$1 task=$2 relative=${3:-$2} dir part archive n=0 entry
   teardown_guard_task_runtime "$state" "$task" || return 1
   teardown_receipt_handoffs "$FM_HOME" "$state" \
@@ -622,6 +626,15 @@ teardown_retire_status() {  # <state> <task-id> [<archive-relative-directory>]
   for entry in "$DATA"/*; do
     teardown_prune_status_archives "$entry"
   done
+}
+
+teardown_retire_status() {  # <state> <task-id> [<target> [<archive-relative-directory>]]
+  TEARDOWN_RETIRING_STATE=$1
+  teardown_retire_status_log "$1" "$2" "${4:-$2}" || return 1
+  if [ "$#" -ge 3 ]; then
+    fm_wake_queue_prune_task "$1" "$2" "$3" 2>/dev/null || true
+  fi
+  TEARDOWN_RETIRING_STATE=
 }
 
 teardown_export_records() {  # <state> <task-id>
@@ -704,35 +717,11 @@ if [ "$FORCE" = --force ] && [ "$(fm_lease_actor)" = branch ]; then
   echo "error: forced teardown refused - the supervision branch cannot discard work" >&2
   exit "$FM_LEASE_REFUSE_EXIT"
 fi
-fm_lease_guard "$ID" "teardown (fm-teardown)"
 
 META="$STATE/$ID.meta"
 TREEHOUSE_PROJECT_LOCK=
 TREEHOUSE_PROJECT_LOCK_HELD=0
 TREEHOUSE_SLOT_LOCK_REQUIRED=0
-if [ -f "$META" ] && [ ! -L "$META" ]; then
-  TEARDOWN_LOCK_KIND=$(fm_meta_get "$META" kind)
-  [ -n "$TEARDOWN_LOCK_KIND" ] || TEARDOWN_LOCK_KIND=ship
-  TEARDOWN_LOCK_BACKEND=$(fm_meta_get "$META" backend)
-  [ -n "$TEARDOWN_LOCK_BACKEND" ] || TEARDOWN_LOCK_BACKEND=tmux
-  TEARDOWN_LOCK_WT=$(fm_meta_get "$META" worktree)
-  TEARDOWN_LOCK_PROJECT=$(fm_meta_get "$META" project)
-  if [ "$TEARDOWN_LOCK_KIND" != secondmate ] \
-     && [ "$TEARDOWN_LOCK_BACKEND" != orca ] \
-     && { fm_treehouse_pool_slot "$TEARDOWN_LOCK_PROJECT" "$TEARDOWN_LOCK_WT" ||
-          fm_worktrunk_managed_path "$TEARDOWN_LOCK_WT"; }; then
-    TREEHOUSE_SLOT_LOCK_REQUIRED=1
-    TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$TEARDOWN_LOCK_PROJECT") || {
-      echo "REFUSED: cannot resolve the shared Treehouse project lock for ${TEARDOWN_LOCK_PROJECT:-<missing>}; nothing was changed" >&2
-      exit 1
-    }
-    fm_lock_try_acquire "$TREEHOUSE_PROJECT_LOCK" || {
-      echo "REFUSED: another Treehouse slot allocation or return is in progress for $TEARDOWN_LOCK_PROJECT; nothing was changed" >&2
-      exit 1
-    }
-    TREEHOUSE_PROJECT_LOCK_HELD=1
-  fi
-fi
 CONTROL_LOCK="$STATE/.control-$ID.lock"
 CONTROL_LOCK_HELD=0
 FAILOVER_LOCK=
@@ -750,6 +739,12 @@ DESCENDANT_TASK_HOMES=()
 DESCENDANT_TREEHOUSE_LOCK_PATHS=()
 teardown_release_locks() {
   local status=$? i
+  # A TERM can arrive during status retirement or the queue rewrite. These
+  # inner locks still belong to this shell until their helpers return.
+  if [ -n "${TEARDOWN_RETIRING_STATE:-}" ]; then
+    fm_lock_release "$TEARDOWN_RETIRING_STATE/.status-presentation-lock" || true
+    fm_lock_release "$TEARDOWN_RETIRING_STATE/.wake-queue.lock" || true
+  fi
   if declare -F teardown_release_herdr_locks >/dev/null 2>&1; then
     teardown_release_herdr_locks || true
   fi
@@ -818,6 +813,31 @@ teardown_release_slot_locks_and_settle() {
   fi
 }
 trap teardown_release_locks EXIT
+trap 'fm_stop_background_jobs; exit 143' TERM
+fm_lease_guard "$ID" "teardown (fm-teardown)"
+if [ -f "$META" ] && [ ! -L "$META" ]; then
+  TEARDOWN_LOCK_KIND=$(fm_meta_get "$META" kind)
+  [ -n "$TEARDOWN_LOCK_KIND" ] || TEARDOWN_LOCK_KIND=ship
+  TEARDOWN_LOCK_BACKEND=$(fm_meta_get "$META" backend)
+  [ -n "$TEARDOWN_LOCK_BACKEND" ] || TEARDOWN_LOCK_BACKEND=tmux
+  TEARDOWN_LOCK_WT=$(fm_meta_get "$META" worktree)
+  TEARDOWN_LOCK_PROJECT=$(fm_meta_get "$META" project)
+  if [ "$TEARDOWN_LOCK_KIND" != secondmate ] \
+     && [ "$TEARDOWN_LOCK_BACKEND" != orca ] \
+     && { fm_treehouse_pool_slot "$TEARDOWN_LOCK_PROJECT" "$TEARDOWN_LOCK_WT" ||
+          fm_worktrunk_managed_path "$TEARDOWN_LOCK_WT"; }; then
+    TREEHOUSE_SLOT_LOCK_REQUIRED=1
+    TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$TEARDOWN_LOCK_PROJECT") || {
+      echo "REFUSED: cannot resolve the shared Treehouse project lock for ${TEARDOWN_LOCK_PROJECT:-<missing>}; nothing was changed" >&2
+      exit 1
+    }
+    fm_lock_try_acquire "$TREEHOUSE_PROJECT_LOCK" || {
+      echo "REFUSED: another Treehouse slot allocation or return is in progress for $TEARDOWN_LOCK_PROJECT; nothing was changed" >&2
+      exit 1
+    }
+    TREEHOUSE_PROJECT_LOCK_HELD=1
+  fi
+fi
 fm_lock_try_acquire "$CONTROL_LOCK" || {
   echo "error: another lifecycle action is already running for task $ID; nothing was changed" >&2
   exit 1
@@ -1967,21 +1987,9 @@ $unpushed
 EOF
 }
 
-# Is the worktree's PR merged for local work contained in that PR? Resolves the
-# PR from the recorded pr= URL first, then from the branch name, and asks the
-# forge for both the PR state and head: a recorded Forgejo URL is read through
-# tea (fm_pr_forgejo_read_record), and everything else through GitHub. Returns
-# non-zero when the PR is not merged, the current work is not contained in the
-# PR head, no PR is found, or any forge read error occurs - the caller then
-# falls back to the content check.
-pr_is_merged() {
-  local branch=$1 target view state remainder head resolved_url current landed=0
-  if [ -n "$PR_URL" ]; then
-    target=$PR_URL
-  else
-    target=$(fm_pr_number_from_branch "$WT" "$branch") || return 1
-  fi
-  [ -n "$target" ] || return 1
+# Read the forge's merged head and URL into the caller's head and resolved_url.
+read_merged_pr() {  # <PR target> <directory for gh>
+  local target=$1 repo=$2 view state remainder
   if fm_pr_url_parse "$target" && [ "$FM_PR_PROVIDER" = forgejo ]; then
     fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 1
     [ "$FM_PR_RECORD_MERGED" = true ] || return 1
@@ -1989,7 +1997,7 @@ pr_is_merged() {
     fm_pr_head_valid "$head" || return 1
     resolved_url=$FM_PR_URL
   else
-    view=$(cd "$WT" && gh pr view "$target" --json state,headRefOid,url -q '.state + "\t" + .headRefOid + "\t" + .url' 2>/dev/null) || return 1
+    view=$(cd "$repo" && gh pr view "$target" --json state,headRefOid,url -q '.state + "\t" + .headRefOid + "\t" + .url' 2>/dev/null) || return 1
     state=${view%%$'\t'*}
     remainder=${view#*$'\t'}
     [ "$state" != "$view" ] || return 1
@@ -2001,7 +2009,19 @@ pr_is_merged() {
       *) return 1 ;;
     esac
   fi
-  [ -n "$head" ] || return 1
+  [ -n "$head" ]
+}
+
+# A present copy must also prove that its local commits landed in the merged
+# PR. Resolve a PR by branch only when no PR URL was recorded.
+pr_is_merged() {
+  local branch=$1 target head resolved_url current landed=0
+  target=$PR_URL
+  if [ -z "$target" ]; then
+    target=$(fm_pr_number_from_branch "$WT" "$branch") || return 1
+  fi
+  [ -n "$target" ] || return 1
+  read_merged_pr "$target" "$WT" || return 1
   ensure_commit_object "$target" "$head" || return 1
   current=$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null) || return 1
   if git -C "$WT" merge-base --is-ancestor "$current" "$head" 2>/dev/null; then
@@ -2015,6 +2035,18 @@ pr_is_merged() {
     PR_URL=$resolved_url
   fi
   return 0
+}
+
+orca_resume_merged_ship() {
+  local head resolved_url recorded_head
+  [ "$KIND" = ship ] && [ "$MODE" != local-only ] && [ -z "$CLEANUP_RECOVERY" ] || return 1
+  recorded_head=$(fm_meta_get "$META" pr_head)
+  fm_pr_head_valid "$recorded_head" || return 1
+  fm_pr_url_parse "$PR_URL" || return 1
+  case "$FM_PR_PROVIDER" in github|forgejo) ;; *) return 1 ;; esac
+  fm_backend_orca_worktree_confirmed_gone "$ORCA_WORKTREE_ID" "$WT" || return 1
+  read_merged_pr "$PR_URL" "$PROJ" || return 1
+  [ "$resolved_url" = "$PR_URL" ] && [ "$head" = "$recorded_head" ]
 }
 
 # Is the branch's content already present in the up-to-date default branch? Fetches
@@ -4181,8 +4213,7 @@ cleanup_firstmate_home_children() {
       child_busy_gen=$(cat "$sub_state/$child_id.busy-gen" 2>/dev/null || true)
     fi
     retire_busy_state "$sub_state" "$child_id" "$child_busy_gen" || return 1
-    teardown_retire_status "$sub_state" "$child_id" "$archive_parent/children/$child_id" || return 1
-    fm_wake_queue_prune_task "$sub_state" "$child_id" "$child_t" 2>/dev/null || true
+    teardown_retire_status "$sub_state" "$child_id" "$child_t" "$archive_parent/children/$child_id" || return 1
     if [ "$child_kind" != secondmate ]; then
       "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$sub_state/lane-budget" "$child_meta" || return 1
     fi
@@ -4478,24 +4509,29 @@ release_verify_kept_refs() {
   fi
   tag_sha=$(git --git-dir="$RELEASE_COMMON_DIR" rev-parse --verify -q "refs/tags/$RELEASE_TAG^{commit}" 2>/dev/null) || tag_sha=
   if [ "$branch_sha" != "$RELEASE_SHA" ] || [ "$tag_sha" != "$RELEASE_SHA" ]; then
-    echo "REFUSED: release of task $ID removed its worktree, but branch $RELEASE_BRANCH reads '${branch_sha:-missing}' and backup tag $RELEASE_TAG reads '${tag_sha:-missing}', not $RELEASE_SHA; the task record is kept. Restore each missing ref at the released commit with git --git-dir=$RELEASE_COMMON_DIR branch $RELEASE_BRANCH $RELEASE_SHA and git --git-dir=$RELEASE_COMMON_DIR tag $RELEASE_TAG $RELEASE_SHA. The worktree is already removed, so plain teardown and --release both refuse now; the kept task record can then be retired only with bin/fm-teardown.sh $ID --force, which needs the captain's explicit approval." >&2
+    echo "REFUSED: release of task $ID removed its worktree, but branch $RELEASE_BRANCH reads '${branch_sha:-missing}' and backup tag $RELEASE_TAG reads '${tag_sha:-missing}', not $RELEASE_SHA; the task record is kept. Restore each missing ref at the released commit with git --git-dir=$RELEASE_COMMON_DIR branch $RELEASE_BRANCH $RELEASE_SHA and git --git-dir=$RELEASE_COMMON_DIR tag $RELEASE_TAG $RELEASE_SHA. The worktree is already removed, so --release cannot run again. Plain teardown requires the recorded PR head to be confirmed merged, otherwise use --force only with the captain's explicit approval." >&2
     exit 1
   fi
 }
 
+ORCA_CLEANUP_RESUME=0
 if [ "$RELEASE" = 1 ]; then
   teardown_release_preflight
 elif [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$FORCE" != "--force" ]; then
-  if ! inspectable_git_worktree "$WT"; then
+  if inspectable_git_worktree "$WT"; then
+    require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$WT" || exit 1
+    ORCA_PATH_MATCH_VERIFIED=1
+  elif orca_resume_merged_ship; then
+    ORCA_CLEANUP_RESUME=1
+    echo "teardown: resuming cleanup for $ID after Orca worktree removal and confirmed merge of $PR_URL"
+  else
     echo "REFUSED: Orca ship task $ID has no inspectable git worktree at ${WT:-<missing>}." >&2
     echo "Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force." >&2
     exit 1
   fi
-  require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$WT" || exit 1
-  ORCA_PATH_MATCH_VERIFIED=1
 fi
 
-if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+if [ "$ORCA_CLEANUP_RESUME" = 0 ] && teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   if validate_worktree_teardown_safety; then
     :
   else
@@ -4546,7 +4582,7 @@ fi
 # kind=secondmate: a secondmate home's own runtime lifecycle is owned by the
 # dedicated process-event and firstmate-home removal machinery further below,
 # not by task-worktree cleanup.
-if [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$RELEASE" != 1 ]; then
+if [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$RELEASE" != 1 ] && [ "$ORCA_CLEANUP_RESUME" = 0 ]; then
   conclude_task_no_mistakes_run "$WT"
 fi
 
@@ -4644,13 +4680,13 @@ fi
 if [ "$RELEASE" = 1 ]; then
   # A release stops nothing: a process that appeared since the preflight refuses.
   release_require_no_task_processes
-elif [ "$KIND" != secondmate ] && teardown_owns_worktree; then
+elif [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$ORCA_CLEANUP_RESUME" = 0 ]; then
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
 elif [ "$KIND" != secondmate ]; then
   reap_task_worktree_processes tasktmp "$TASK_TMP"
 fi
 
-if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
+if [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$ORCA_CLEANUP_RESUME" = 0 ]; then
   teardown_guard_task_runtime "$STATE" "$ID" || exit 1
   teardown_receipt_handoffs "$FM_HOME" "$STATE" "$WT" "$TASK_TMP" || exit 1
 else
@@ -4661,7 +4697,7 @@ fi
 # A worker can write after the first proof, including while its run is concluded
 # or its processes exit. Inspect the stopped copy before dropping its branch or
 # returning it on either backend path.
-if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+if [ "$ORCA_CLEANUP_RESUME" = 0 ] && teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   validate_worktree_teardown_safety || exit 1
 fi
 # A release proves the copy is still clean and keeps a backup tag before the
@@ -4768,7 +4804,14 @@ if [ "$BACKEND" = t3code ]; then
   }
 fi
 # Best-effort: drop the local task branch so the shared repo does not accumulate refs.
-if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
+if [ "$ORCA_CLEANUP_RESUME" = 1 ]; then
+  fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" \
+    || { endpoint_close_refusal "$ID" "$BACKEND" "$T" 0; exit 1; }
+  fm_backend_orca_worktree_confirmed_gone "$ORCA_WORKTREE_ID" "$WT" || {
+    echo "REFUSED: Orca worktree absence for $ID could no longer be verified; preserving metadata." >&2
+    exit 1
+  }
+elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   if [ "$ORCA_PATH_MATCH_VERIFIED" != 1 ]; then
     require_orca_worktree_path_match_if_present "$ORCA_WORKTREE_ID" "$WT" || exit 1
     ORCA_PATH_MATCH_VERIFIED=1
@@ -4994,8 +5037,7 @@ if fm_board_dispatch_record_on; then
     fi
   fi
 fi
-teardown_retire_status "$STATE" "$ID" || exit 1
-fm_wake_queue_prune_task "$STATE" "$ID" "$T" 2>/dev/null || true
+teardown_retire_status "$STATE" "$ID" "$T" || exit 1
 if [ "$KIND" != secondmate ]; then
   "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1
 fi
@@ -5116,7 +5158,11 @@ else
   META_LOCK_HELD=0
 fi
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
-  "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
+  fleet_prune=${FM_FLEET_PRUNE:-1}
+  # Fleet sync assumes gone upstream refs with no worktree have landed.
+  # A resumed teardown has no local worktree HEAD to establish that proof.
+  [ "$ORCA_CLEANUP_RESUME" = 0 ] || fleet_prune=0
+  FM_FLEET_PRUNE=$fleet_prune "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi
 # A secondmate retirement may remove the home containing an overridden control
 # state directory. Do not let the side-band refresh recreate that retired home.

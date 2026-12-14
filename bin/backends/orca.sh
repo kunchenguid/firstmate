@@ -361,6 +361,31 @@ try {
 ' "$1"
 }
 
+fm_backend_orca_error_code() {
+  node -e '
+const fs = require("fs");
+try {
+  const data = JSON.parse(fs.readFileSync(0, "utf8"));
+  const code = data.ok === false && data.error && data.error.code;
+  if (typeof code === "string") process.stdout.write(code);
+} catch (_) {
+  process.exit(1);
+}
+' 2>/dev/null
+}
+
+# A missing filesystem path alone could be a moved worktree or a backend
+# outage. Resume only when the exact Orca selector is absent as well.
+fm_backend_orca_worktree_confirmed_gone() {  # <worktree-id> <recorded-worktree-path>
+  local worktree_id=$1 path=$2 out
+  case "$path" in /*) ;; *) return 1 ;; esac
+  [ -n "$worktree_id" ] || return 1
+  [ "$(fm_backend_orca_recorded_path_state "$path")" = absent ] || return 1
+  out=$(FM_ORCA_CLI_CACHE=0 fm_backend_orca_blip_read fm_orca_cli worktree show \
+    --worktree "id:$worktree_id" --json 2>/dev/null) || true
+  [ "$(printf '%s' "$out" | fm_backend_orca_error_code)" = selector_not_found ]
+}
+
 # fm_backend_orca_remove_worktree removes a task worktree through Orca. It
 # passes `--force` unless the third argument is `--no-force`, which leaves
 # Orca's own refusals in force: a live terminal or agent session, or a dirty
@@ -384,18 +409,7 @@ fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [-
     rm -f -- "$err_file"
     return 0
   fi
-  error_code=$(printf '%s' "$out" | node -e '
-const fs = require("fs");
-let data;
-try {
-  data = JSON.parse(fs.readFileSync(0, "utf8"));
-} catch (_) {
-  process.exit(1);
-}
-const code = data.error && data.error.code;
-if (!code) process.exit(1);
-process.stdout.write(String(code));
-' 2>/dev/null || true)
+  error_code=$(printf '%s' "$out" | fm_backend_orca_error_code || true)
   if [ "$error_code" = selector_not_found ]; then
     if [ -z "$worktree_path" ]; then
       echo "error: Orca no longer lists worktree $worktree_id, but no recorded path was provided to prove it is absent; refusing removal" >&2

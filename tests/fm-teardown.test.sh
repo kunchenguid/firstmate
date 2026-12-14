@@ -668,8 +668,8 @@ run_teardown() {
     "$TEARDOWN" task-x1 "$@"
 }
 
-configure_orca_teardown_case() {  # <case-dir>
-  local case_dir=$1
+configure_orca_teardown_case() {  # <case-dir> [mode]
+  local case_dir=$1 mode=${2:-local-only}
   fm_write_meta "$case_dir/state/task-x1.meta" \
     'window=fm-task-x1' \
     'endpoint_task_id=task-x1' \
@@ -677,7 +677,7 @@ configure_orca_teardown_case() {  # <case-dir>
     "project=$case_dir/project" \
     'harness=claude' \
     'kind=ship' \
-    'mode=local-only' \
+    "mode=$mode" \
     'yolo=off' \
     'spawn_gen=teardown-test-task-x1' \
     'backend=orca' \
@@ -688,6 +688,10 @@ configure_orca_teardown_case() {  # <case-dir>
 #!/usr/bin/env bash
 case "${1:-} ${2:-}" in
   "worktree show")
+    if [ "${FM_ORCA_SHOW_RESULT:-}" = selector-not-found ]; then
+      printf '{"ok":false,"error":{"code":"selector_not_found","message":"selector not found"}}\n'
+      exit 1
+    fi
     printf '{"ok":true,"result":{"worktree":{"id":"wt-task-x1::/orca/wt-task-x1","path":"%s"}}}\n' "${FM_ORCA_RECORDED_PATH:?}"
     ;;
   "terminal close")
@@ -789,9 +793,9 @@ test_orca_other_remove_error_is_visible_and_retains_records() {
 # FM_ORCA_FAIL_HANDLE, fails every paired-environment list when
 # FM_ORCA_REMOTE_LIST_FAIL=1, and removes the worktree directory on
 # `worktree rm`.
-configure_orca_sweep_case() {  # <case-dir>
+configure_orca_sweep_case() {  # <case-dir> [mode]
   local case_dir=$1
-  configure_orca_teardown_case "$case_dir"
+  configure_orca_teardown_case "$case_dir" "${2:-local-only}"
   cat > "$case_dir/fakebin/orca" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${FM_ORCA_SWEEP_LOG:?}"
@@ -944,6 +948,100 @@ backlog_row_state() {
   local case_dir=$1
   tasks-axi show task-x1 --file "$case_dir/data/backlog.md" 2>/dev/null |
     sed -n 's/^  state: *//p' | head -1
+}
+
+test_orca_resume_after_worktree_removal() {
+  local case_dir head outcome rc show_result
+  for outcome in merged open different-head forge-error moved dangling-path; do
+    case_dir=$(make_case "orca-resume-$outcome")
+    configure_orca_teardown_case "$case_dir" no-mistakes
+    seed_backlog_in_flight "$case_dir"
+    wt_commit_file "$case_dir" change.txt 'merged change'
+    head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    printf 'pr=https://github.com/example/repo/pull/7\npr_head=%s\n' "$head" >> "$case_dir/state/task-x1.meta"
+    printf 'remaining runtime state\n' > "$case_dir/state/task-x1.live.json"
+    if [ "$outcome" = merged ]; then
+      # Simulate a surviving local ref with a later commit and a deleted
+      # upstream. Recovery cannot use the missing worktree as proof it landed.
+      wt_commit_file "$case_dir" later.txt 'unlanded change'
+      git -C "$case_dir/project" branch keep-local-tip fm/task-x1
+      git -C "$case_dir/project" update-ref refs/remotes/origin/keep-local-tip "$head"
+      git -C "$case_dir/project" branch --set-upstream-to=origin/keep-local-tip keep-local-tip >/dev/null
+      git -C "$case_dir/project" update-ref -d refs/remotes/origin/keep-local-tip
+    fi
+    rm -rf "$case_dir/wt"
+    [ "$outcome" != dangling-path ] || ln -s "$case_dir/missing" "$case_dir/wt"
+    add_gh_pr_merged_for_head "$case_dir" "$head"
+    case "$outcome" in
+      open) sed 's/MERGED/OPEN/' "$case_dir/fakebin/gh" > "$case_dir/gh.stub" ;;
+      different-head) sed "s/$head/0123456789012345678901234567890123456789/" "$case_dir/fakebin/gh" > "$case_dir/gh.stub" ;;
+      forge-error) printf '#!/usr/bin/env bash\nexit 1\n' > "$case_dir/gh.stub" ;;
+    esac
+    if [ -f "$case_dir/gh.stub" ]; then
+      cat "$case_dir/gh.stub" > "$case_dir/fakebin/gh"
+    fi
+    show_result=selector-not-found
+    [ "$outcome" != moved ] || show_result=present
+
+    rc=0
+    # A recovery may inspect the selector and close the exact terminal, but
+    # this fake backend rejects any attempt to remove a worktree again.
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SHOW_RESULT="$show_result" \
+      FM_ORCA_REMOVE_RESULT=backend-error run_teardown "$case_dir" \
+        > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    if [ "$outcome" = merged ]; then
+      expect_code 0 "$rc" "merged Orca resume: $(cat "$case_dir/stderr")"
+      assert_absent "$case_dir/state/task-x1.meta" "resume retained the task record"
+      assert_absent "$case_dir/state/task-x1.live.json" "resume retained runtime state"
+      [ "$(backlog_row_state "$case_dir")" = 'done' ] || fail "resume did not close the backlog"
+      git -C "$case_dir/project" show keep-local-tip:later.txt > "$case_dir/local-tip" \
+        || fail "resume pruned a local branch whose tip was unverified"
+      assert_grep 'unlanded change' "$case_dir/local-tip" "resume changed the unverified local tip"
+    else
+      expect_code 1 "$rc" "unsafe Orca resume ($outcome)"
+      assert_present "$case_dir/state/task-x1.meta" "unsafe resume retired the task ($outcome)"
+      assert_present "$case_dir/state/task-x1.live.json" "unsafe resume retired runtime state ($outcome)"
+      [ "$(backlog_row_state "$case_dir")" = in_flight ] || fail "unsafe resume closed the backlog ($outcome)"
+    fi
+  done
+  pass "Orca teardown resumes a removed worktree whose recorded PR head merged"
+}
+
+test_orca_term_after_removal_releases_locks() {
+  local case_dir head rc=0
+  case_dir=$(make_case orca-term-after-removal)
+  configure_orca_sweep_case "$case_dir" no-mistakes
+  seed_backlog_in_flight "$case_dir"
+  wt_commit_file "$case_dir" change.txt 'merged change'
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  printf 'pr=https://github.com/example/repo/pull/7\npr_head=%s\n' "$head" >> "$case_dir/state/task-x1.meta"
+  add_gh_pr_merged_for_head "$case_dir" "$head"
+  touch "$case_dir/config/status-archive"
+  printf '1\t1\tsignal\ttask-x1.status\tdone\n' > "$case_dir/state/.wake-queue"
+  cat > "$case_dir/fakebin/awk" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = "${FM_TERM_CASE:?}/state/.wake-queue" ] &&
+     [ -f "$FM_TERM_CASE/data/task-x1/status.log" ]; then
+    kill -TERM "$PPID"
+  fi
+done
+exec /usr/bin/awk "$@"
+SH
+  chmod +x "$case_dir/fakebin/awk"
+  FM_SUPERVISION_ACTOR=main FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_TERM_CASE="$case_dir" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 143 "$rc" "interrupted Orca teardown: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/wt" "fixture did not reach worktree removal"
+  assert_present "$case_dir/data/task-x1/status.log" "fixture did not archive the status"
+  assert_present "$case_dir/state/task-x1.backlog-close" "interrupted close lost its marker"
+  assert_present "$case_dir/state/task-x1.meta" "interrupted close lost its task record"
+  assert_absent "$case_dir/state/.fm-lease-command.lock" "TERM retained the lease-command lock"
+  assert_absent "$case_dir/state/.wake-queue.lock" "TERM retained the wake-queue lock"
+  assert_absent "$case_dir/state/.control-task-x1.lock" "TERM retained the control lock"
+  assert_absent "$case_dir/state/.failover-task-x1.lock" "TERM retained the failover lock"
+  [ "$(backlog_row_state "$case_dir")" = in_flight ] || fail "interrupted cleanup closed the backlog"
+  pass "TERM after Orca worktree removal releases teardown locks and preserves retry records"
 }
 
 # Build the teardown test's executable search path without lsof, regardless of
@@ -6955,6 +7053,8 @@ test_forced_child_missing_adapter_sibling_refuses_before_cleanup
 test_forced_secondmate_own_missing_adapter_sibling_refuses_before_child_cleanup
 test_retained_sources_still_reach_the_ordinary_refusal
 test_orca_selector_not_found_with_absent_path_completes_cleanup
+test_orca_resume_after_worktree_removal
+test_orca_term_after_removal_releases_locks
 test_orca_selector_not_found_with_present_path_refuses_and_retains_records
 test_orca_other_remove_error_is_visible_and_retains_records
 test_orca_teardown_sweeps_task_terminals_on_every_environment
