@@ -53,6 +53,15 @@ relaunch_cleanup() {
 }
 trap relaunch_cleanup EXIT
 
+# A claude relaunch goes through fm-spawn's real bin/fm-claude-trust.sh, which
+# records workspace trust with node. Without node every claude case refuses at
+# trust pre-registration, before the guard or launch it is meant to exercise,
+# and reports a misleading assertion (for example the late tmux guard's
+# missing refusal message). Name the missing precondition instead; non-login
+# WSL shells often lack a node that login profiles put on PATH.
+command -v node >/dev/null 2>&1 \
+  || fail 'test needs node on PATH: claude relaunches pre-register workspace trust through bin/fm-claude-trust.sh'
+
 # The same lifecycle-modelling tmux stub as tests/fm-control.test.sh: the
 # harness's exit command stops the agent, and a launch-brief literal starts the
 # harness named in `becomes`.
