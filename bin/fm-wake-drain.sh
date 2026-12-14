@@ -613,15 +613,19 @@ EOF
 }
 
 # Print PENDING CAPTAIN NOTES: every announced captain inbox note still in
-# state/inbox. A note's single check row is consumed by any --ack-through that
-# covers it, read or not, and fm-inbox.sh never announces a note twice, so
-# without this a filtered drain loses the note for good. A note that tracks
-# announcement but is not yet announced is left to fm-inbox.sh's announce
-# path, which owns both markers.
-print_pending_captain_notes_section() {  # [<deduped-raw-rows>]
+# state/inbox whose wake row is no longer queued. A note's single check row is
+# consumed by any --ack-through that covers it, read or not, and fm-inbox.sh
+# never announces a note twice, so without this a filtered drain loses the note
+# for good. A note whose row is still queued, for main or a branch grant, is
+# presented by that row instead. Run it under FM_WAKE_QUEUE_LOCK, which
+# fm-inbox.sh holds while it appends a note's row and writes its announced
+# marker. A note that tracks announcement but is not yet announced is left to
+# fm-inbox.sh's announce path, which owns both markers.
+print_pending_captain_notes_section_locked() {
   [ "$ACTOR" = main ] || return 0
-  local rows=${1:-} note id body line shown=0 omitted=0
+  local queued note id body line shown=0 omitted=0
   local output='' used=0 bytes item_bytes=220 global_bytes=2000
+  queued=$(awk -F '\t' 'NF >= 5 { print $4 }' "$FM_WAKE_QUEUE") || return 1
 
   for note in "$STATE"/inbox/*.note; do
     [ -f "$note" ] || continue
@@ -631,7 +635,7 @@ print_pending_captain_notes_section() {  # [<deduped-raw-rows>]
       && sed -n '/^--$/q;/^announce_marker=1$/p' "$note" | grep -q .; then
       continue
     fi
-    if [ -n "$rows" ] && printf '%s\n' "$rows" | awk -F '\t' -v key="inbox:$id" '$4 == key { found=1 } END { exit !found }'; then
+    if printf '%s\n' "$queued" | grep -qxF "inbox:$id"; then
       continue
     fi
     body=$(awk 'found { print; next } /^--$/ { found=1 }' "$note" | tr '\n\t' '  ')
@@ -1083,10 +1087,11 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
       ;;
     pending:handling:*|announced:handling:*) RECOVERY_ACK_REQUIRED=true ;;
   esac
+  PENDING_NOTES=$(print_pending_captain_notes_section_locked) || PENDING_NOTES=
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
   (print_status_presentation) || true
-  print_pending_captain_notes_section || true
+  [ -z "$PENDING_NOTES" ] || printf '%s\n' "$PENDING_NOTES" || true
   print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
     printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
@@ -1106,10 +1111,11 @@ if [ "$ACTOR" = main ]; then
     # drain that prints nothing while the queue is visibly non-empty reads as a
     # lost wake, and leaves the caller with no idea who owns what is queued.
     print_branch_held_notice
+    PENDING_NOTES=$(print_pending_captain_notes_section_locked) || PENDING_NOTES=
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     DRAIN_LOCK_HELD=false
     (print_status_presentation) || true
-    print_pending_captain_notes_section || true
+    [ -z "$PENDING_NOTES" ] || printf '%s\n' "$PENDING_NOTES" || true
     print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
     assert_watcher_liveness
     exit "$BRANCH_OUTCOMES_RC"
@@ -1173,11 +1179,12 @@ if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh 
   "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2 && [ "$ACTOR" = main ]; then
   record_main_presented_rows_locked || rm -f -- "$MAIN_PRESENTED_FILE" || true
 fi
+PENDING_NOTES=$(print_pending_captain_notes_section_locked) || PENDING_NOTES=
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
 
 (print_status_presentation "$RAW_ROWS") || true
-print_pending_captain_notes_section "$RAW_ROWS" || true
+[ -z "$PENDING_NOTES" ] || printf '%s\n' "$PENDING_NOTES" || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
 assert_watcher_liveness
 exit "$BRANCH_OUTCOMES_RC"

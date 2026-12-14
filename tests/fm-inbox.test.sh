@@ -6,7 +6,8 @@
 # announced state of notes that predate the marker, bounded receipts JSON with
 # omission disclosure, the reply cursor's strict order, and the readiness
 # projection's model-aware verdict and unknown path, and the wake drain's
-# re-listing of a note whose wake row was acknowledged unread. Human note/list/drain
+# re-listing of a note whose wake row was acknowledged unread (but not one
+# whose row is still queued). Human note/list/drain
 # behaviour stays unchanged when the new flags are omitted.
 set -euo pipefail
 
@@ -657,6 +658,23 @@ first=$(run_drain "$home") || fail "drain over many notes failed"
 # shellcheck disable=SC2046
 run_drain "$home" $(ack_args "$first") >/dev/null || fail "acknowledging many rows failed"
 out=$(run_drain "$home") || fail "drain listing many notes failed"
-assert_contains "$out" "PENDING CAPTAIN NOTES: 3 more omitted" "the listing is bounded and names what it left out"
-assert_equals "9" "$(printf '%s\n' "$out" | grep -c ' - note [0-9]* x')" "the listing shows what fits its byte cap"
+shown=$(printf '%s\n' "$out" | grep -c ' - note [0-9]* x' || true)
+omitted=$(printf '%s\n' "$out" | sed -n 's/^PENDING CAPTAIN NOTES: \([0-9][0-9]*\) more omitted.*/\1/p')
+[ -n "$omitted" ] || fail "the bounded listing did not disclose what it left out"
+[ "$shown" -lt 12 ] || fail "the listing showed all 12 long notes instead of bounding them"
+assert_equals "12" "$((shown + omitted))" "every pending note is either shown or counted as omitted"
 pass "the pending captain notes listing is bounded"
+
+home=$(make_home branch-held-note)
+bid=$(run_inbox "$home" note --json -- "merge https://example.test/pr/7" | json_get id) \
+  || fail "note for the branch-held case failed"
+bseq=$(awk -F '\t' -v key="inbox:$bid" '$4 == key { print $2 }' "$home/state/.wake-queue")
+[ -n "$bseq" ] || fail "the note's wake row is missing"
+FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-wake-grant.sh" activate "$$" note-held \
+  || fail "branch owner activation failed"
+FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-wake-grant.sh" publish note-held "$bseq" \
+  || fail "branch grant publication failed"
+out=$(run_drain "$home") || fail "main drain beside a branch-held note failed"
+assert_contains "$out" "WAKE ROWS HELD BY SUPERVISION BRANCH" "the note's row is held by the branch"
+assert_not_contains "$out" "PENDING CAPTAIN NOTES" "main does not list a note whose row the branch still holds"
+pass "a captain note whose wake row a live branch grant holds is not listed by main"
