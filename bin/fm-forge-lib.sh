@@ -26,6 +26,30 @@ fm_forge_normalize_host() {
     | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/\.$//'
 }
 
+fm_forge_ssh_port_is_valid() {
+  local port=${1:-}
+
+  case "$port" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  while [ "${port#0}" != "$port" ]; do
+    port=${port#0}
+  done
+  [ -n "$port" ] || return 1
+  [ "${#port}" -le 5 ] || return 1
+  [ "$port" -ge 1 ] 2>/dev/null && [ "$port" -le 65535 ] 2>/dev/null
+}
+
+fm_forge_ssh_port_is_default() {
+  local port=${1:-}
+
+  fm_forge_ssh_port_is_valid "$port" || return 1
+  while [ "${port#0}" != "$port" ]; do
+    port=${port#0}
+  done
+  [ "$port" = 22 ]
+}
+
 # fm_forge_detect_provider <path-to-checkout>
 # Resolves a project checkout's `origin` remote to a provider. Does not
 # guess: unknown/missing remotes are reported as "unknown", never silently
@@ -157,6 +181,10 @@ fm_forge_safe_ssh_config_file() {
         printf '%s\n' "$line"
         ;;
       hostname)
+        printf '%s\n' "$line"
+        ;;
+      port)
+        fm_forge_ssh_port_is_valid "$rest" || return 1
         printf '%s\n' "$line"
         ;;
       proxycommand|proxyjump|canonicalizehostname|canonicaldomains|canonicalizemaxdots|canonicalizefallbacklocal|canonicalizepermittedcnames)
@@ -467,7 +495,8 @@ fm_forge_detect_provider() {
 # Resolves HTTPS, Git, and SSH remote URLs to a lowercase hostname.
 fm_forge_resolve_host() {
   local remote_url=${1:-} host="" resolve_ssh=0 resolve_requested=${2:-1} checkout=${3:-}
-  local ssh_command ssh_executable
+  local ssh_command ssh_executable remote_authority ssh_port=''
+  local -a ssh_args
 
   [ -n "$remote_url" ] || return 1
   case "$resolve_requested" in
@@ -476,6 +505,18 @@ fm_forge_resolve_host() {
   esac
   case "$remote_url" in
     ssh://*|git+ssh://*)
+      remote_authority=${remote_url#*://}
+      remote_authority=${remote_authority%%/*}
+      remote_authority=${remote_authority##*@}
+      case "$remote_authority" in
+        \[*\]:*) ssh_port=${remote_authority##*:} ;;
+        \[*\]) ;;
+        *:*) ssh_port=${remote_authority##*:} ;;
+      esac
+      if [ -n "$ssh_port" ] || [[ "$remote_authority" == *:* && "$remote_authority" != \[*\] ]]; then
+        fm_forge_ssh_port_is_default "$ssh_port" || return 1
+        ssh_port=22
+      fi
       host=${remote_url#*://}
       host=${host#*@}
       host=${host%%/*}
@@ -511,8 +552,11 @@ fm_forge_resolve_host() {
     ssh_command=$(fm_forge_effective_ssh_command "$checkout") || return 1
     ssh_executable=$(fm_forge_ssh_command_executable "$ssh_command") || return 1
     ssh_config=$(fm_forge_safe_ssh_config_for_checkout "$checkout") || return 1
-    resolved=$(printf '%s\n' "$ssh_config" | "$ssh_executable" -G -F /dev/stdin -- "$host" 2>/dev/null \
-      | awk '$1=="hostname"{print $2; exit}') || return 1
+    ssh_args=(-G -F /dev/stdin)
+    [ -z "$ssh_port" ] || ssh_args+=(-p "$ssh_port")
+    ssh_args+=(-- "$host")
+    resolved=$(printf '%s\n' "$ssh_config" | "$ssh_executable" "${ssh_args[@]}" 2>/dev/null \
+      | awk '$1=="hostname"{hostname=$2} $1=="port"{port=$2} END{if (hostname != "" && port == "22") print hostname}') || return 1
     [ -n "$resolved" ] || return 1
     host=$resolved
   fi

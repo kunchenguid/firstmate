@@ -1271,6 +1271,61 @@ SH
   pass "bootstrap honors repository core.sshCommand for forge classification"
 }
 
+test_forge_ssh_port_boundary() {
+  local case_dir project custom out status
+
+  case_dir="$TMP_ROOT/forge-ssh-port-boundary"
+  project="$case_dir/home/projects/port-check"
+  custom="$case_dir/custom.conf"
+  mkdir -p "$project" "$case_dir/home/.ssh"
+  printf '%s\n' 'Host github.com' '  HostName github.com' '  Port 22' > "$case_dir/home/.ssh/config"
+  printf '%s\n' 'Host github.com' '  HostName github.com' '  Port 22' > "$custom"
+  git -C "$project" init -q
+  git -C "$project" remote add origin git@github.com:example/project.git
+  git -C "$project" config core.sshCommand "ssh -F $custom"
+  out=$(HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  [ "$out" = github.com ] || fail "explicit default SSH port must remain supported, got: $out"
+  git -C "$project" config --unset core.sshCommand || true
+  out=$(HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  [ "$out" = github.com ] || fail "default SSH port must remain supported, got: $out"
+  printf '%s\n' 'Host github.com' '  HostName github.com' '  Port 29418' > "$case_dir/home/.ssh/config"
+  set +e
+  out=$(HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  status=$?
+  set -e
+  [ "$status" -ne 0 ] && [ -z "$out" ] \
+    || fail "non-default default-config SSH port must fail closed"
+  printf '%s\n' 'Host github.com' '  HostName github.com' '  Port 29418' > "$custom"
+  git -C "$project" config core.sshCommand "ssh -F $custom"
+  set +e
+  out=$(HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  status=$?
+  set -e
+  [ "$status" -ne 0 ] && [ -z "$out" ] \
+    || fail "non-default explicit SSH port must fail closed"
+  out=$(HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host ssh://github.com:22/example/project.git 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  [ "$out" = github.com ] || fail "explicit SSH URL port 22 must override config port, got: $out"
+  set +e
+  out=$(HOME="$case_dir/home" bash -c \
+    '. "$1"; fm_forge_resolve_host ssh://github.com:29418/example/project.git 1 "$2"' _ \
+    "$ROOT/bin/fm-forge-lib.sh" "$project")
+  status=$?
+  set -e
+  [ "$status" -ne 0 ] && [ -z "$out" ] \
+    || fail "non-default explicit SSH URL port must fail closed"
+  pass "SSH provider classification enforces the supported port boundary"
+}
+
 test_forge_explicit_ssh_config_ignores_default_system_config() {
 local case_dir custom result system_seen
 case_dir="$TMP_ROOT/forge-explicit-ssh-config-boundary"
@@ -3176,6 +3231,7 @@ test_lavish_axi_min_version
 test_forge_provider_cli_policy_and_auth_host
 test_forge_ssh_effective_destination_controls_provider_and_auth
 test_forge_custom_git_ssh_command_controls_provider_and_auth
+test_forge_ssh_port_boundary
 test_forge_explicit_ssh_config_ignores_default_system_config
 test_forge_custom_ssh_wrapper_fails_closed
 test_forge_path_ssh_wrapper_fails_closed
