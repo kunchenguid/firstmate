@@ -198,7 +198,7 @@ fm_forge_safe_ssh_config_file() {
         while IFS= read -r pattern; do
           [ -n "$pattern" ] || continue
           case "$pattern" in
-            "~/"*) candidate="${HOME:-}/${pattern:2}" ;;
+            \~/*) candidate="${HOME:-}/${pattern:2}" ;;
             "~"*|*\$*|*%*) return 1 ;;
             /*) candidate=$pattern ;;
             *) candidate="$root/$pattern" ;;
@@ -280,7 +280,7 @@ fm_forge_ssh_literal_path() {
       '~')
         [ "$i" -eq 0 ] && [ "${path:1:1}" = / ] || return 2
         ;;
-      '$'|'%'|'\'|'"'|"'"|'`'|';'|'&'|'|'|'<'|'>'|'('|')'|'['|']'|'{'|'}'|'*'|'?'|'!')
+      '$'|'%'|\\|'"'|"'"|'`'|';'|'&'|'|'|'<'|'>'|'('|')'|'['|']'|'{'|'}'|'*'|'?'|'!')
         return 2
         ;;
     esac
@@ -358,7 +358,7 @@ fm_forge_safe_ssh_config_for_checkout() {
     return 0
   fi
   case "$config" in
-    "~/"*) config="${HOME:-}/${config:2}" ;;
+    \~/*) config="${HOME:-}/${config:2}" ;;
     /*) ;;
     *)
       checkout_root=$(cd "$checkout" 2>/dev/null && pwd -P) || return 1
@@ -592,10 +592,6 @@ fm_forge_provider_tools() {
       ;;
     local|unknown)
       return 5
-      ;;
-    unknown)
-      echo "FORGE_UNSUPPORTED"
-      return 1
       ;;
     *)
       return 2

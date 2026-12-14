@@ -1639,23 +1639,6 @@ detect_local_tools() {
   fi
  forge_report_registry_refused || true
  forge_report_unsupported || true
-  # Auth is a deferred network check, but it belongs to the same provider
-  # boundary as local tool detection. Unknown and registry-refused projects are
-  # already reported above; only known forge providers reach the auth probe.
-  FORGE_AUTH_CHECKED=""
-  while IFS=$'\t' read -r _proj_id _proj_provider _proj_host; do
-    [ -n "${_proj_provider:-}" ] || continue
-    case "$_proj_provider" in
-      github|gitlab) : ;;
-      *) continue ;;
-    esac
-    _pair="$_proj_provider:${_proj_host:-}"
-    case " $FORGE_AUTH_CHECKED " in
-      *" $_pair "*) continue ;;
-    esac
-    FORGE_AUTH_CHECKED="$FORGE_AUTH_CHECKED $_pair"
-    fm_forge_check_auth "$_proj_provider" "${_proj_host:-}"
-  done <<< "$FORGE_PROJECTS"
 }
 
 treehouse_pool_report() {

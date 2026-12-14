@@ -616,14 +616,15 @@ test_custom_git_ssh_command_fails_closed_for_sync() {
 }
 
 test_unsupported_ssh_include_fails_closed_for_sync() {
-  local home clone out before after provider
+  local home clone out before after provider tilde
 
   home=$(new_home)
   clone=$(build_pair "$home" unsupported-include-sync)
   advance_origin "$home" unsupported-include-sync C1
   git -C "$clone" remote set-url origin git@github.com:example/project.git
   mkdir -p "$home/.ssh"
-  printf '%s\n' 'Include ~otheruser/.ssh/config' > "$home/.ssh/config"
+  tilde=$(printf '\176')
+  printf '%s\n' "Include ${tilde}otheruser/.ssh/config" > "$home/.ssh/config"
   provider=$(HOME="$home" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
     bash -c '. "$1"; fm_forge_detect_provider "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$clone")

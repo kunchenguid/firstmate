@@ -1171,9 +1171,10 @@ SH
 }
 
 test_forge_custom_git_ssh_command_controls_provider_and_auth() {
-  local case_dir fakebin out project custom tilde_custom backslash_custom calls token option ssh_command status
+  local case_dir fakebin out project custom tilde tilde_custom backslash_custom calls token option ssh_command status
 
   case_dir="$TMP_ROOT/forge-custom-git-ssh-command"
+  tilde=$(printf '\176')
   project="$case_dir/home/projects/custom-ssh"
   custom="$case_dir/custom.conf"
   mkdir -p "$project" "$case_dir/home/config" "$case_dir/home/.ssh/ssh.d"
@@ -1217,17 +1218,17 @@ SH
   tilde_custom="$case_dir/home/.ssh/custom.conf"
   mkdir -p "${tilde_custom%/*}"
   printf '%s\n' 'Host github.com' '  HostName review.example' > "$tilde_custom"
-  git -C "$project" config core.sshCommand 'ssh -F ~/.ssh/custom.conf'
+  git -C "$project" config core.sshCommand "ssh -F ${tilde}.ssh/custom.conf"
   out=$(HOME="$case_dir/home" bash -c \
     '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$project")
   [ "$out" = review.example ] || fail "tilde SSH config paths must remain supported, got: $out"
   printf '%s\n' 'Host github.com' '  HostName review.example' > "$case_dir/home/.ssh/config"
   for ssh_command in \
-    'ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes' \
-    'ssh -i~/.ssh/id_ed25519 -oIdentitiesOnly=no' \
-    "ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -F $custom" \
-    "ssh -i~/.ssh/id_ed25519 -oIdentitiesOnly=no -F$custom"; do
+    "ssh -i ${tilde}.ssh/id_ed25519 -o IdentitiesOnly=yes" \
+    "ssh -i${tilde}.ssh/id_ed25519 -oIdentitiesOnly=no" \
+    "ssh -i ${tilde}.ssh/id_ed25519 -o IdentitiesOnly=yes -F $custom" \
+    "ssh -i${tilde}.ssh/id_ed25519 -oIdentitiesOnly=no -F$custom"; do
     git -C "$project" config core.sshCommand "$ssh_command"
     out=$(HOME="$case_dir/home" bash -c \
       '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
@@ -1236,7 +1237,7 @@ SH
   done
   for ssh_command in \
     'ssh -o ProxyCommand=none' \
-    'ssh -o IdentityFile=~/.ssh/id_ed25519' \
+    "ssh -o IdentityFile=${tilde}.ssh/id_ed25519" \
     'ssh -oIdentitiesOnly=maybe'; do
     git -C "$project" config core.sshCommand "$ssh_command"
     set +e
@@ -1250,7 +1251,8 @@ SH
   done
   backslash_custom="$case_dir/unsafe\\config"
   printf '%s\n' 'Host github.com' '  HostName github.com' > "$backslash_custom"
-  for token in '$SSH_CFG' '~otheruser/.ssh/config' '%h.conf' "$case_dir/unsafe*.conf" "$backslash_custom"; do
+  ssh_cfg=$(printf '\044SSH_CFG')
+  for token in "$ssh_cfg" "${tilde}otheruser/.ssh/config" '%h.conf' "$case_dir/unsafe*.conf" "$backslash_custom"; do
     for option in spaced attached; do
       if [ "$option" = spaced ]; then
         ssh_command="ssh -F $token"
@@ -2125,13 +2127,14 @@ EOF
 }
 
 test_forge_unsupported_ssh_include_fails_closed() {
-  local case_dir fakebin out project calls
+  local case_dir fakebin out project calls tilde
 
   case_dir="$TMP_ROOT/forge-ssh-unsupported-include"
   project="$case_dir/home/projects/unsupported-include"
   mkdir -p "$project" "$case_dir/home/config" "$case_dir/home/.ssh"
   printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
-  printf '%s\n' 'Include ~otheruser/.ssh/config' > "$case_dir/home/.ssh/config"
+  tilde=$(printf '\176')
+  printf '%s\n' "Include ${tilde}otheruser/.ssh/config" > "$case_dir/home/.ssh/config"
   git -C "$project" init -q
   git -C "$project" remote add origin git@github.com:example/project.git
   fakebin=$(make_fake_toolchain "$case_dir")
