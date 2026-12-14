@@ -2458,8 +2458,9 @@ unprivileged_drain_available() {
 }
 
 # prepare_unprivileged_drain <case-dir> <state>: make the fixture reachable and
-# writable by the uid the drain will run as. Returns 2 when this host offers no
-# unprivileged drain, 1 when the fixture could not be prepared.
+# writable by the uid the drain will run as. Returns 2 when this host cannot run
+# the drain as that uid at all - no unprivileged identity, or a temp root whose
+# parent chain it cannot traverse - and 1 when the fixture could not be prepared.
 prepare_unprivileged_drain() {
   local dir=$1 state=$2
   unprivileged_drain_available || return 2
@@ -2472,6 +2473,10 @@ prepare_unprivileged_drain() {
     mkdir -p "$FM_UNPRIV_BIN" && cp -a "$ROOT/bin/." "$FM_UNPRIV_BIN" \
       && chmod -R a+rX "$FM_UNPRIV_BIN" || return 1
   fi
+  setpriv --reuid="$FM_UNPRIV_UID" --regid="$FM_UNPRIV_GID" --clear-groups \
+    sh -c '[ -x "$1" ] && [ -x "$2" ] && [ -x "$3" ] && [ -w "$3" ] \
+      && [ -r "$4" ] && [ -x "$4" ]' _ \
+    "$TMP_ROOT" "$dir" "$state" "$FM_UNPRIV_BIN/fm-wake-drain.sh" || return 2
 }
 
 # run_drain_as_unprivileged <case-dir> <state> <out> <err>
@@ -2503,8 +2508,8 @@ test_drain_leaves_a_stale_row_unresolved_when_its_inbox_is_unsearchable() {
   append_wake "$state" stale 'sess:fm-t1' \
     "stale: sess:fm-t1 (unread firstmate instruction: stuck-busy after 2 consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)" \
     || fail "stale append failed"
-  prepare_unprivileged_drain "$dir" "$state"
-  rc=$?
+  rc=0
+  prepare_unprivileged_drain "$dir" "$state" || rc=$?
   if [ "$rc" -eq 2 ]; then
     pass "wake queue: unsearchable-inbox guard NOT verified here (no unprivileged drain available to uid $(id -u))"
     return 0
@@ -2512,8 +2517,8 @@ test_drain_leaves_a_stale_row_unresolved_when_its_inbox_is_unsearchable() {
   [ "$rc" -eq 0 ] || fail "could not prepare an unprivileged drain of the fixture"
 
   chmod 000 "$inbox"
-  run_drain_as_unprivileged "$dir" "$state" "$out" "$dir/drain.err"
-  rc=$?
+  rc=0
+  run_drain_as_unprivileged "$dir" "$state" "$out" "$dir/drain.err" || rc=$?
   chmod 755 "$inbox"
   [ "$rc" -eq 0 ] || fail "drain failed on an unsearchable inbox: $(cat "$dir/drain.err")"
   grep -F "$rec stays unhandled" "$out" >/dev/null \
