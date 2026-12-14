@@ -826,14 +826,30 @@ secondmate_liveness_sweep() {
     done
     return 0
   fi
+  # Each relaunch runs in its own process group, so a stage bound that
+  # terminates bootstrap would not reach it; stop it here, before the caller
+  # releases the startup lease, or it could spawn under the next owner.
+  trap secondmate_relaunch_cancel TERM INT HUP
   for id in $SECONDMATE_RELAUNCH_IDS; do
     rc=0
     fm_run_bash_timeout "$bound" secondmate_liveness_timed relaunch "$STATE/$id.meta" "$id" || rc=$?
     ! fm_timed_out "$rc" \
       || echo "SECONDMATE_LIVENESS: secondmate $id: relaunch stopped at its ${bound}s bound"
   done
+  trap - TERM INT HUP
   bootstrap_parallel_finish
   return 0
+}
+
+# Kills the running relaunch and its watchdog (each its own process group) and
+# waits for them, then ends bootstrap as the signal would have.
+secondmate_relaunch_cancel() {
+  local pid
+  for pid in $(jobs -p); do kill -TERM -- "-$pid" 2>/dev/null || true; done
+  sleep 0.2
+  for pid in $(jobs -p); do kill -KILL -- "-$pid" 2>/dev/null || true; done
+  wait
+  exit 143
 }
 
 secondmate_liveness_timed() {  # <probe|relaunch> <meta> <id>

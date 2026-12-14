@@ -579,6 +579,35 @@ test_sweep_bounds_a_hung_close_and_recovers_the_rest() {
   pass "sweep: a hung close is held to the relaunch bound and the remaining dead mates still recover"
 }
 
+test_terminated_sweep_leaves_no_relaunch_running() {
+  local w fb tmuxfb log boot i=0
+  w=$(new_world sweep-terminated)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  # The startup stage bound terminates bootstrap while sm1's relaunch is stuck
+  # in its close. That relaunch has its own process group, so it must be
+  # stopped by bootstrap itself, not left to spawn after the lease is released.
+  PATH="$tmuxfb:$fb:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$w/home" \
+    FM_TEST_PANE_CMD=zsh FM_TMUX_CALL_LOG="$log" FM_TEST_KILL_HANG=1 \
+    FM_SECONDMATE_LIVENESS_TIMEOUT=60 "$ROOT/bin/fm-bootstrap.sh" >/dev/null 2>&1 &
+  boot=$!
+  while ! grep -q 'kill-window -t =firstmate:=fm-sm1' "$log" 2>/dev/null && [ "$i" -lt 200 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  grep -q 'kill-window' "$log" || fail "the relaunch never reached its close"
+  kill -TERM "$boot"
+  wait "$boot" 2>/dev/null || true
+
+  ! ps -eo args= | grep -F "$tmuxfb/tmux kill-window" | grep -vq grep \
+    || fail "the relaunch outlived the terminated bootstrap"
+  sleep 0.5
+  assert_not_contains "$(cat "$log")" "new-window" "a cancelled relaunch must never spawn"
+  pass "sweep: terminating bootstrap mid-relaunch stops the relaunch before returning"
+}
+
 test_sweep_skips_mate_whose_liveness_lock_is_held() {
   local w fb tmuxfb log out holder i=0
   w=$(new_world sweep-lock-held)
@@ -1109,6 +1138,7 @@ test_sweep_keeps_tmux_best_effort_kill_when_close_fails
 test_sweep_relaunches_every_dead_mate_one_at_a_time
 test_sweep_bounds_a_wedged_relaunch_and_recovers_the_rest
 test_sweep_bounds_a_hung_close_and_recovers_the_rest
+test_terminated_sweep_leaves_no_relaunch_running
 test_sweep_leaves_alive_secondmate_untouched
 test_sweep_respawns_authoritatively_missing_pi_secondmate
 test_sweep_respawns_authoritatively_missing_pi_signed_secondmate
