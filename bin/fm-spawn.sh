@@ -594,13 +594,14 @@
 #                  state/<task-id>.claude-settings.json for a secondmate. The
 #                  inline object carries "disableClaudeAiConnectors":true when
 #                  the launch hides the reserved claude.ai-connectors entry, and
-#                  "env":{"ENABLE_TOOL_SEARCH":"true"} whenever the lean list
-#                  applies and ENABLE_TOOL_SEARCH is unset, auto, or auto:N in
-#                  the launch environment and the worker's user and project
-#                  Claude settings (claude_tool_search_unset_or_auto), so both
-#                  ride the launch itself rather than an inherited environment
-#                  a terminal daemon's pane would not receive, and an explicit
-#                  operator value stays in force.
+#                  "env":{"ENABLE_TOOL_SEARCH":"<value>"} whenever the lean
+#                  list applies (claude_lean_tool_search): nothing when the
+#                  worker's user or project Claude settings hold an explicit
+#                  value other than auto or auto:N, else the launch
+#                  environment's explicit value carried literally, else true,
+#                  so both ride the launch itself rather than an inherited
+#                  environment a terminal daemon's pane would not receive, and
+#                  an explicit operator value stays in force.
 #     __PIBIN__    quoted concrete Pi-family executable path resolved from PATH
 #     __PITUIMODE__ optional --tui-mode regular when that executable advertises it
 #     __PIAPPROVE__ optional --approve on a seeded Pi/pi-signed secondmate when
@@ -3941,27 +3942,33 @@ claude_config_root() {
   fi
 }
 
-# claude_tool_search_unset_or_auto: succeed when ENABLE_TOOL_SEARCH is unset,
-# auto, or auto:N in the launch environment and in the env of every Claude
-# settings file the worker reads (its config root's settings.json and the
-# worktree's .claude/settings.json and .claude/settings.local.json), so the
-# lean launch's tool-search pin never overrides an explicit operator value.
-claude_tool_search_unset_or_auto() {
+# claude_lean_tool_search: the ENABLE_TOOL_SEARCH value a lean Claude launch's
+# inline --settings carries, or nothing. An explicit value other than auto or
+# auto:N in a Claude settings file the worker reads itself (its config root's
+# settings.json, or the worktree's .claude/settings.json or
+# .claude/settings.local.json) carries nothing, so that file stays in force.
+# Otherwise an explicit launch-environment value is carried literally, because a
+# terminal daemon's pane does not inherit the launcher's environment; it rides
+# inside a single-quoted shell word and a JSON string, so only a value of
+# letters, digits, colon, dot, underscore, and hyphen is carried, and any other
+# carries nothing with a notice. Otherwise (unset, auto, or auto:N everywhere)
+# it is true, the pin the lean launch needs.
+claude_lean_tool_search() {
   local file value
-  for file in "" "$(claude_config_root)/settings.json" "$WT/.claude/settings.json" "$WT/.claude/settings.local.json"; do
-    if [ -z "$file" ]; then
-      value=${ENABLE_TOOL_SEARCH:-}
-    elif [ -f "$file" ]; then
-      value=$(jq -r '.env.ENABLE_TOOL_SEARCH? | select(. != null) | tostring' "$file" 2>/dev/null) || value=
-    else
-      continue
-    fi
+  for file in "$(claude_config_root)/settings.json" "$WT/.claude/settings.json" "$WT/.claude/settings.local.json"; do
+    [ -f "$file" ] || continue
+    value=$(jq -r '.env.ENABLE_TOOL_SEARCH? | select(. != null) | tostring' "$file" 2>/dev/null) || value=
     case "$value" in
     '' | auto | auto:[0-9]*) ;;
-    *) return 1 ;;
+    *) return 0 ;;
     esac
   done
-  return 0
+  value=${ENABLE_TOOL_SEARCH:-}
+  case "$value" in
+  '' | auto | auto:[0-9]*) printf '%s' true ;;
+  *[!A-Za-z0-9:._-]*) echo "notice: the launch environment's ENABLE_TOOL_SEARCH holds characters a launch cannot carry, so this worker does not receive it; set it in the worker's Claude settings instead" >&2 ;;
+  *) printf '%s' "$value" ;;
+  esac
 }
 
 # relaunch_claude_resume_args: `--resume <session-id> ` for a Claude worker
@@ -8001,9 +8008,12 @@ case "$LAUNCH" in
     # Claude Code turns it off once the hidden servers drop the deferrable
     # schemas below its threshold, and then sends every deferrable built-in
     # tool's schema eagerly (docs/verification/runtime-backends.md). An
-    # explicit operator value is left alone.
-    [ "$FM_TOOLS_LEAN" != applied ] || ! claude_tool_search_unset_or_auto \
-      || claude_lean_settings="$claude_lean_settings"',"env":{"ENABLE_TOOL_SEARCH":"true"}'
+    # explicit operator value stays in force (claude_lean_tool_search).
+    if [ "$FM_TOOLS_LEAN" = applied ]; then
+      claude_tool_search=$(claude_lean_tool_search)
+      [ -z "$claude_tool_search" ] \
+        || claude_lean_settings="$claude_lean_settings"',"env":{"ENABLE_TOOL_SEARCH":"'"$claude_tool_search"'"}'
+    fi
     claude_settings="'{\"feedbackDrafts\":\"off\"${claude_lean_settings}__CLAUDEATTRIBUTION__}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
   fi
