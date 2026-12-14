@@ -180,7 +180,7 @@ age_of() {  # <epoch> - seconds since, or empty when unreadable
 
 stage_budget() {  # <locked>
   local budget=${FM_STARTUP_NETWORK_TIMEOUT:-120} meta mates=0
-  case "$budget" in ''|*[!0-9]*|0) budget=120 ;; esac
+  case "$budget" in ''|*[!0-9]*|0*) budget=120 ;; esac
   if [ "$1" = 1 ]; then
     for meta in "$STATE"/*.meta; do
       [ -f "$meta" ] || continue

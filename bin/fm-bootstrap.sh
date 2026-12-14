@@ -793,11 +793,13 @@ secondmate_liveness_sweep() {
   # Two passes. Probes run concurrently, because a remote probe is network
   # bound. Relaunches then run one at a time, in a stable order: every fresh
   # spawn owns the home's task-set lock, and a host recovering several dead
-  # mates at once has no memory to spare for parallel launches. Each relaunch is
-  # bounded by fm_secondmate_liveness_relaunch_bound, which
-  # bin/fm-startup-network.sh budgets once per registered mate.
+  # mates at once has no memory to spare for parallel launches. Each relaunch
+  # attempt - re-probe, close, resume, lock wait, and spawn - shares one
+  # fm_secondmate_liveness_relaunch_bound deadline, which
+  # bin/fm-startup-network.sh budgets once per registered mate, so a hung close
+  # cannot starve the mates after it.
   [ -d "$STATE" ] || return 0
-  local meta id parallel=0
+  local meta id parallel=0 bound rc
   SECONDMATE_RESPAWNED_IDS=""
   SECONDMATE_RELAUNCH_IDS=""
   if bootstrap_parallel_begin; then
@@ -814,9 +816,23 @@ secondmate_liveness_sweep() {
     fi
   done
   [ "$parallel" -eq 0 ] || bootstrap_parallel_finish
+  [ -n "$SECONDMATE_RELAUNCH_IDS" ] || return 0
+  bound=$(fm_secondmate_liveness_relaunch_bound)
+  # The bash mechanism is the one fm-timeout-lib runner that can bound a shell
+  # function; its child reports respawned ids through the parallel directory.
+  if ! bootstrap_parallel_begin; then
+    for id in $SECONDMATE_RELAUNCH_IDS; do
+      secondmate_liveness_timed relaunch "$STATE/$id.meta" "$id"
+    done
+    return 0
+  fi
   for id in $SECONDMATE_RELAUNCH_IDS; do
-    secondmate_liveness_timed relaunch "$STATE/$id.meta" "$id"
+    rc=0
+    fm_run_bash_timeout "$bound" secondmate_liveness_timed relaunch "$STATE/$id.meta" "$id" || rc=$?
+    ! fm_timed_out "$rc" \
+      || echo "SECONDMATE_LIVENESS: secondmate $id: relaunch stopped at its ${bound}s bound"
   done
+  bootstrap_parallel_finish
   return 0
 }
 
@@ -873,7 +889,7 @@ secondmate_relaunch_one() {  # <meta> <id>
   fi
   fm_secondmate_liveness_probe "$meta" "$id" poll
   if [ "$FM_SM_LIVE_STATUS" = relaunchable ]; then
-    if fm_secondmate_liveness_relaunch "$meta" "$id" "$(fm_secondmate_liveness_relaunch_bound)"; then
+    if fm_secondmate_liveness_relaunch "$meta" "$id"; then
       [ "$FM_SM_LIVE_RESUME" = 1 ] || secondmate_note_respawned "$id"
       report_relaunch "$id" "$FM_SM_LIVE_CAUSE" "$FM_SM_LIVE_WHERE"
     elif [ "$FM_SM_LIVE_STATUS" = skipped ]; then

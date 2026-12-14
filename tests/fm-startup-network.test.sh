@@ -510,6 +510,27 @@ EOF
   pass "fm-startup-network: a locked run budgets one relaunch bound per registered secondmate"
 }
 
+# A zero-padded relaunch bound such as 08 is not valid octal; it must fall back
+# to the documented 120s default instead of breaking the budget arithmetic.
+test_a_zero_padded_relaunch_bound_uses_the_default() {
+  local rec home root log
+  rec=$(new_world padded-relaunch-bound)
+  IFS='|' read -r home root log <<EOF
+$rec
+EOF
+  printf '%s\n' $$ > "$home/state/.lock"
+  printf 'window=firstmate:fm-sm1\nkind=secondmate\n' > "$home/state/sm1.meta"
+
+  FM_FAKE_BOOTSTRAP_LOG="$log" FM_FAKE_BOOTSTRAP_SLEEP=3 FM_STARTUP_NETWORK_TIMEOUT=2 \
+    FM_SECONDMATE_LIVENESS_TIMEOUT=08 run_stage "$home" "$root" run --locked 1 >/dev/null \
+    || fail "a locked run with a zero-padded relaunch bound did not finish"
+  assert_grep 'budget=122' "$home/state/.startup-network.status" \
+    "a zero-padded relaunch bound did not fall back to the 120s default"
+  assert_grep 'state=done' "$home/state/.startup-network.status" \
+    "a zero-padded relaunch bound cut the stage short"
+  pass "fm-startup-network: a zero-padded relaunch bound uses the 120s default"
+}
+
 # A worker killed before publication leaves a `running` record behind.
 # That record must read as work to redo, not as work still in flight.
 test_an_abandoned_run_reads_as_needing_a_rerun() {
@@ -910,6 +931,7 @@ test_deferred_invalid_secondmate_markers_queue_durable_findings
 test_mutating_sweeps_are_refused_when_the_lock_changed_hands
 test_the_stage_bound_is_reported_not_swallowed
 test_the_stage_budgets_one_relaunch_per_registered_secondmate
+test_a_zero_padded_relaunch_bound_uses_the_default
 test_an_abandoned_run_reads_as_needing_a_rerun
 test_locked_start_is_not_satisfied_by_an_inflight_probe
 test_start_is_single_flight
