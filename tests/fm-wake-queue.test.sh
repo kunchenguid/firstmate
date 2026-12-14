@@ -2424,6 +2424,68 @@ EOF
   pass "wake queue: stale rows naming the inbox before the record are reconciled"
 }
 
+# Search permission only constrains an unprivileged process: root searches any
+# directory whatever its mode. So the reconciliation guards that key on search
+# permission are exercised only by draining as another uid, which needs a copy of
+# bin/ that uid can read (the checkout itself is usually private to root).
+FM_UNPRIV_UID=
+FM_UNPRIV_GID=
+FM_UNPRIV_BIN=
+FM_UNPRIV_READY=
+
+unprivileged_drain_available() {
+  local uid gid
+  case "$FM_UNPRIV_READY" in
+    0) return 0 ;;
+    1) return 1 ;;
+  esac
+  FM_UNPRIV_READY=1
+  if [ "$(id -u)" != 0 ]; then
+    FM_UNPRIV_UID=$(id -u)
+    FM_UNPRIV_GID=$(id -g)
+    FM_UNPRIV_READY=0
+    return 0
+  fi
+  command -v setpriv >/dev/null 2>&1 || return 1
+  uid=$(id -u nobody 2>/dev/null) || uid=65534
+  gid=$(id -g nobody 2>/dev/null) || gid=65534
+  [ "$uid" != 0 ] || return 1
+  [ "$(setpriv --reuid="$uid" --regid="$gid" --clear-groups id -u 2>/dev/null)" = "$uid" ] || return 1
+  FM_UNPRIV_UID=$uid
+  FM_UNPRIV_GID=$gid
+  FM_UNPRIV_READY=0
+  return 0
+}
+
+# prepare_unprivileged_drain <case-dir> <state>: make the fixture reachable and
+# writable by the uid the drain will run as. Returns 2 when this host offers no
+# unprivileged drain, 1 when the fixture could not be prepared.
+prepare_unprivileged_drain() {
+  local dir=$1 state=$2
+  unprivileged_drain_available || return 2
+  chmod a+x "$TMP_ROOT" "$dir" || return 1
+  chmod -R a+rwX "$state" || return 1
+  mkdir -p "$dir/unprivileged-home" && chmod a+rwx "$dir/unprivileged-home" || return 1
+  [ "$FM_UNPRIV_UID" != "$(id -u)" ] || return 0
+  if [ -z "$FM_UNPRIV_BIN" ]; then
+    FM_UNPRIV_BIN="$TMP_ROOT/unprivileged-bin"
+    mkdir -p "$FM_UNPRIV_BIN" && cp -a "$ROOT/bin/." "$FM_UNPRIV_BIN" \
+      && chmod -R a+rX "$FM_UNPRIV_BIN" || return 1
+  fi
+}
+
+# run_drain_as_unprivileged <case-dir> <state> <out> <err>
+run_drain_as_unprivileged() {
+  local dir=$1 state=$2 out=$3 err=$4
+  if [ "$FM_UNPRIV_UID" = "$(id -u)" ]; then
+    FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$err"
+    return
+  fi
+  setpriv --reuid="$FM_UNPRIV_UID" --regid="$FM_UNPRIV_GID" --clear-groups \
+    env HOME="$dir/unprivileged-home" FM_STATE_OVERRIDE="$state" \
+    "$FM_UNPRIV_BIN/fm-wake-drain.sh" > "$out" 2> "$err"
+}
+
 # An absent record only proves resolution when the directory holding it could be
 # searched. An inbox that loses search permission after its row was queued makes
 # every lookup fail, and reporting that failure as a confirmed removal would
@@ -2441,13 +2503,16 @@ test_drain_leaves_a_stale_row_unresolved_when_its_inbox_is_unsearchable() {
   append_wake "$state" stale 'sess:fm-t1' \
     "stale: sess:fm-t1 (unread firstmate instruction: stuck-busy after 2 consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)" \
     || fail "stale append failed"
-  if [ "$(id -u)" = 0 ]; then
-    pass "wake queue: unsearchable-inbox reconciliation skipped as root (mode 000 does not restrict root)"
+  prepare_unprivileged_drain "$dir" "$state"
+  rc=$?
+  if [ "$rc" -eq 2 ]; then
+    pass "wake queue: unsearchable-inbox guard NOT verified here (no unprivileged drain available to uid $(id -u))"
     return 0
   fi
+  [ "$rc" -eq 0 ] || fail "could not prepare an unprivileged drain of the fixture"
 
   chmod 000 "$inbox"
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err"
+  run_drain_as_unprivileged "$dir" "$state" "$out" "$dir/drain.err"
   rc=$?
   chmod 755 "$inbox"
   [ "$rc" -eq 0 ] || fail "drain failed on an unsearchable inbox: $(cat "$dir/drain.err")"
@@ -2458,7 +2523,7 @@ test_drain_leaves_a_stale_row_unresolved_when_its_inbox_is_unsearchable() {
   [ -e "$rec" ] || fail "the still-pending record vanished from the unsearchable inbox"
 
   mv "$rec" "$inbox/handled/"
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "drain failed"
+  run_drain_as_unprivileged "$dir" "$state" "$out" "$dir/drain.err" || fail "drain failed"
   grep -F '[resolved: 002.msg was acknowledged before this row was read]' "$out" >/dev/null \
     || fail "the same row stopped reconciling once the inbox was searchable again"
   pass "wake queue: a failed inbox search is never reported as a confirmed removal"
