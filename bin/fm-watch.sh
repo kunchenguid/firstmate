@@ -35,7 +35,11 @@
 #                          both surfaced at once, except that, in a home with
 #                          config/finished-parked-stale-bound (off by default), a
 #                          finished-and-parked lane (finished_parked_stale_bound)
-#                          alarms once per record and logs later redraws as parked. A provably-working stale past the
+#                          alarms once per record and logs later redraws as parked, and
+#                          in a home with config/control-park-stale-bound (off by
+#                          default), a worker stopped by fm-control exit
+#                          (control_parked_stale_bound) is absorbed with a long
+#                          recheck. A provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
 #                          count in the reason; at FM_WEDGE_DEMAND_INSPECT_COUNT
 #                          consecutive escalations on the SAME pane, the reason
@@ -3524,6 +3528,8 @@ unknown_alive_progressing() {  # <task>
   return "$rc"
 }
 
+# Opt-in: only a home with config/control-park-stale-bound (docs/configuration.md)
+# applies this bound; without it a park record changes nothing here.
 # A worker firstmate stopped on purpose (bin/fm-control.sh exit records
 # state/<task>.control-parked) is parked, not stale: its idle display can still
 # churn (a shell prompt clock), and every new hash used to re-alarm a stop the
@@ -3538,6 +3544,7 @@ STALE_PARK_REASON=
 control_parked_stale_bound() {  # <window> <task> [agent-state]
   local win=$1 task=$2 agent_state=${3-} record park age
   STALE_PARK_REASON=
+  [ -e "$CONFIG/control-park-stale-bound" ] || return 1
   [ -n "$task" ] || return 1
   park="$STATE/$task.control-parked"
   [ -f "$park" ] || return 1
@@ -5066,7 +5073,8 @@ EOF
               _wedge_cap_markers_clear "$key"
               wake "$stale_reason"
             fi
-          elif [ -e "$ssf" ] && [ -e "$STATE/$task.control-parked" ]; then
+          elif [ -e "$ssf" ] && [ -e "$STATE/$task.control-parked" ] \
+            && [ -e "$CONFIG/control-park-stale-bound" ]; then
             # An unchanged parked pane: the dead-record probe owns its recheck.
             wedge_timer_check "$w" "$ssf" "stale (parked by fm-control exit)" "$ewf" "$task" "$h" "$dialog"
           fi

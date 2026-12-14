@@ -2066,6 +2066,48 @@ test_superseded_wait_check_skips_away_mode() {
   pass "with the away-mode flag present an armed busy paused worker at a human gate behaves exactly as with the flag absent: no superseded wake and no crew-state read"
 }
 
+# Leave the park record fm-control exit writes, and set the opt-in switch the
+# watcher's park bound needs (on) or leave it absent (off).
+park_fixture() {  # <dir> <on|off>
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$1/state/held-merge.control-parked"
+  [ "$2" = off ] || : > "$1/config/control-park-stale-bound"
+}
+
+# The park bound is opt-in through config/control-park-stale-bound. Without it a
+# park record changes nothing: the stopped worker's churn alarms on every new
+# hash on both stale branches, and in away mode each new hash is handed off as
+# before, all with the plain wording.
+test_control_park_bound_is_off_without_the_switch() {
+  local spec name line dir state out capture round wakes
+  command -v tasks-axi >/dev/null 2>&1 \
+    || fail "tasks-axi is required (park switch off)"
+  for spec in \
+    'park-off-worker-line|working: implementing the fix|' \
+    'park-off-delivery|done: PR https://example.invalid/pull/6 checks green|' \
+    'park-off-away|working: implementing the fix|afk'
+  do
+    name=${spec%%|*}; line=${spec#*|}; line=${line%|*}
+    dir=$(make_hold_home "$name" "$line" nohold) || fail "[$name] could not build a parked fixture"
+    state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+    park_fixture "$dir" off
+    [ "${spec##*|}" != afk ] || date '+%s' > "$state/.afk"
+    round=1
+    while [ "$round" -le 2 ]; do
+      hold_watch_surface "$dir" "$out" "$capture" "prompt clock $round" \
+        || fail "[$name] without the switch a parked worker stopped alarming on round $round"
+      wakes=$(hold_stale_wakes "$state")
+      [ "$wakes" -eq 1 ] || fail "[$name] round $round produced $wakes wakes instead of one"
+      grep -q 'by fm-control exit' "$state/.wake-queue" \
+        && fail "[$name] without the switch the wake used park wording: $(cat "$state/.wake-queue")"
+      ack_stopped_cycle "$state" || fail "[$name] could not acknowledge round $round"
+      round=$((round + 1))
+    done
+    grep -q 'parked by fm-control exit' "$state/.watch-triage.log" 2>/dev/null \
+      && fail "[$name] without the switch the triage log recorded a park absorb"
+  done
+  pass "without config/control-park-stale-bound a parked worker alarms on every new hash as before"
+}
+
 # A worker firstmate stopped with fm-control exit sits at a shell whose prompt
 # can still churn, and its last line is whatever the worker wrote before the
 # stop. The park record that exit leaves makes that deliberate stop quiet on
@@ -2084,7 +2126,7 @@ test_control_parked_worker_churn_stays_quiet() {
     dir=$(make_hold_home "$name" "$line" nohold) || fail "[$name] could not build a parked fixture"
     state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
     park="$state/held-merge.control-parked"
-    printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+    park_fixture "$dir" on
 
     hold_watch_churn "$dir" "$out" "$capture" 'prompt clock' 2 \
       || fail "[$name] watcher exited on the idle display of a parked worker: $(cat "$out")"
@@ -2118,7 +2160,7 @@ test_control_parked_quiet_pane_still_rechecks() {
     || fail "could not build a parked fixture"
   state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
   park="$state/held-merge.control-parked"
-  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+  park_fixture "$dir" on
 
   hold_watch_churn "$dir" "$out" "$capture" 'quiet prompt' 1 \
     || fail "watcher exited on the first sight of a parked worker: $(cat "$out")"
@@ -2142,7 +2184,7 @@ test_control_parked_churn_stays_quiet_in_away_mode() {
   dir=$(make_hold_home parked-afk 'working: implementing the fix' nohold) \
     || fail "could not build a parked fixture"
   state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
-  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$state/held-merge.control-parked"
+  park_fixture "$dir" on
   date '+%s' > "$state/.afk"
 
   hold_watch_churn "$dir" "$out" "$capture" 'prompt clock' 2 \
@@ -2161,7 +2203,7 @@ control_parked_away_quiet_recheck() {  # <name> <keep-afk: 0|1>
     || fail "[$name] could not build a parked fixture"
   state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
   park="$state/held-merge.control-parked"
-  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+  park_fixture "$dir" on
   date '+%s' > "$state/.afk"
 
   hold_watch_churn "$dir" "$out" "$capture" 'quiet prompt' 1 \
@@ -2245,6 +2287,7 @@ fm_test_run \
   test_silent_recheck_flag_on_wakes_when_declared_time_is_due \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
   test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \
+  test_control_park_bound_is_off_without_the_switch \
   test_control_parked_worker_churn_stays_quiet \
   test_control_parked_quiet_pane_still_rechecks \
   test_control_parked_churn_stays_quiet_in_away_mode \
