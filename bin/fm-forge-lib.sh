@@ -50,6 +50,22 @@ fm_forge_ssh_port_is_default() {
   [ "$port" = 22 ]
 }
 
+fm_forge_url_port_is_default() {
+  local scheme=${1:-} port=${2:-} expected
+
+  case "$scheme" in
+    https|git+https) expected=443 ;;
+    http|git+http) expected=80 ;;
+    git) expected=9418 ;;
+    *) return 1 ;;
+  esac
+  fm_forge_ssh_port_is_valid "$port" || return 1
+  while [ "${port#0}" != "$port" ]; do
+    port=${port#0}
+  done
+  [ "$port" = "$expected" ]
+}
+
 # fm_forge_detect_provider <path-to-checkout>
 # Resolves a project checkout's `origin` remote to a provider. Does not
 # guess: unknown/missing remotes are reported as "unknown", never silently
@@ -495,7 +511,7 @@ fm_forge_detect_provider() {
 # Resolves HTTPS, Git, and SSH remote URLs to a lowercase hostname.
 fm_forge_resolve_host() {
   local remote_url=${1:-} host="" resolve_ssh=0 resolve_requested=${2:-1} checkout=${3:-}
-  local ssh_command ssh_executable remote_authority ssh_port=''
+  local ssh_command ssh_executable remote_authority ssh_port='' url_scheme url_port
   local -a ssh_args
 
   [ -n "$remote_url" ] || return 1
@@ -523,12 +539,22 @@ fm_forge_resolve_host() {
       host=${host%%:*}
       ;;
     https://*|http://*|git://*|git+https://*|git+http://*)
+      url_scheme=${remote_url%%://*}
       host=${remote_url#*://}
       host=${host%%/*}
       host=${host##*@}
       case "$host" in
-        \[*\]*) host=${host#\[}; host=${host%%\]*} ;;
-        *:*) host=${host%%:*} ;;
+        \[*\]:*)
+          url_port=${host##*]:}
+          fm_forge_url_port_is_default "$url_scheme" "$url_port" || return 1
+          host=${host#\[}; host=${host%%\]*}
+          ;;
+        \[*\]) host=${host#\[}; host=${host%%\]*} ;;
+        *:*)
+          url_port=${host##*:}
+          fm_forge_url_port_is_default "$url_scheme" "$url_port" || return 1
+          host=${host%%:*}
+          ;;
       esac
       resolve_ssh=0
       ;;

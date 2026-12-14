@@ -1325,6 +1325,33 @@ test_forge_ssh_port_boundary() {
   set -e
   [ "$status" -ne 0 ] && [ -z "$out" ] \
     || fail "non-default explicit SSH URL port must fail closed"
+  for url in \
+    https://github.com:443/example/project.git \
+    http://github.com:80/example/project.git \
+    git://github.com:9418/example/project.git \
+    git+https://github.com:443/example/project.git \
+    git+http://github.com:80/example/project.git; do
+    out=$(HOME="$case_dir/home" bash -c \
+      '. "$1"; fm_forge_resolve_host "$3" 1 "$2"' _ \
+      "$ROOT/bin/fm-forge-lib.sh" "$project" "$url")
+    [ "$out" = github.com ] || fail "default URL port must remain supported: $url -> $out"
+  done
+  for url in \
+    https://github.com:8443/example/project.git \
+    http://github.com:8080/example/project.git \
+    git://github.com:29418/example/project.git \
+    git+https://github.com:8443/example/project.git \
+    git+http://github.com:8080/example/project.git \
+    https://github.com:not-a-port/example/project.git; do
+    set +e
+    out=$(HOME="$case_dir/home" bash -c \
+      '. "$1"; fm_forge_resolve_host "$3" 1 "$2"' _ \
+      "$ROOT/bin/fm-forge-lib.sh" "$project" "$url")
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] && [ -z "$out" ] \
+      || fail "non-default or invalid URL port must fail closed: $url -> $out"
+  done
   pass "SSH provider classification enforces the supported port boundary"
 }
 

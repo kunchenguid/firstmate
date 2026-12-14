@@ -293,9 +293,10 @@ jobs:
                     sleep 1
                     pane_get=$(herdr_call pane get "$pane_id" 2>>"$details" || true)
                     observed_cwd=$(printf '%s' "$pane_get" | "$JQ" -r '.result.pane.foreground_cwd // empty' 2>/dev/null || true)
-                    expected_normalized=$(printf '%s' "$stub_cwd" | tr '\' '/' | tr '[:upper:]' '[:lower:]')
-                    observed_normalized=$(printf '%s' "$observed_cwd" | tr '\' '/' | tr '[:upper:]' '[:lower:]')
-                    if [ -n "$observed_cwd" ] && printf '%s' "$observed_normalized" | grep -Fq "$expected_normalized"; then
+                    if expected_normalized=$(printf '%s' "$stub_cwd" | tr '\134' '/' | tr '[:upper:]' '[:lower:]') &&
+                      observed_normalized=$(printf '%s' "$observed_cwd" | tr '\134' '/' | tr '[:upper:]' '[:lower:]') &&
+                      [ -n "$observed_cwd" ] && [ -n "$expected_normalized" ] && [ -n "$observed_normalized" ] &&
+                      printf '%s' "$observed_normalized" | grep -Fq "$expected_normalized"; then
                       record 'Live cwd tracking' PASS "pane get reported the changed worktree stub cwd: $observed_cwd"
                     else
                       record 'Live cwd tracking' DEGRADED "pane launch cwd worked, but changed foreground_cwd was unavailable or mismatched: ${observed_cwd:-empty}"

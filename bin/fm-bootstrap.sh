@@ -1637,8 +1637,6 @@ detect_local_tools() {
   if command -v tasks-axi >/dev/null 2>&1 && ! fm_tasks_axi_compatible; then
     echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires $(tasks_axi_requirement); upgrade: $(upgrade_cmd tasks-axi))"
   fi
- forge_report_registry_refused || true
- forge_report_unsupported || true
 }
 
 treehouse_pool_report() {
@@ -1851,6 +1849,8 @@ detect_home_summary_publication() {
 # fleet_sync and others assign plain names like `start` without `local`, and
 # bash's dynamic scoping would let them overwrite a stamp held by a caller.
 local_phase && detect_local_tools
+forge_report_registry_refused || true
+forge_report_unsupported || true
 if network_phase; then
   __fm_timing_stamp=$(fm_timing_now_ms)
   # Authentication is checked for each registered supported forge. An unknown
