@@ -84,7 +84,8 @@
 #     (docs/supervision-host.md). A "supervision-host: branch-outcome:"
 #     hand-back still needs main after the supervision need vanished, because
 #     the handled turn that recorded its captain outcomes is often the one
-#     that cleaned up the last task. On a home that opted out nothing below
+#     that cleaned up the last task. A "supervision-host: away-stow:" hand-off
+#     is kept the same way: its once-per-window claim is already spent. On a home that opted out nothing below
 #     changes.
 #   - Translation: while supervision is still needed (or a branch-outcome
 #     hand-back needs main, above) and AFK remains inactive,
@@ -281,7 +282,7 @@ need_supervision || exit 0
 need_main() {
   need_supervision && return 0
   [ "${HOST_MODE:-0}" -eq 1 ] && [ -n "${OUT:-}" ] \
-    && grep -q '^supervision-host: branch-outcome:' "$OUT" 2>/dev/null
+    && grep -Eq '^supervision-host: (branch-outcome|away-stow):' "$OUT" 2>/dev/null
 }
 
 # --- stale session-lock recovery ---------------------------------------------

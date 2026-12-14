@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [end-of-away stow](#end-of-away-stow-configafk-stow), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -516,6 +516,27 @@ A compacted primary still picks up pending wakes and decisions from disk, becaus
 
 This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocompact setting.
 `bin/fm-warm-compact-lib.sh` owns the guards, with coverage in [`tests/fm-warm-compact.test.sh`](../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../tests/fm-warm-compact-herdr-live-e2e.test.sh).
+
+## End-of-away stow (config/afk-stow)
+
+Create the empty, home-local `config/afk-stow` file to have an away window end with one run of the [`stow` skill](../.agents/skills/stow/SKILL.md).
+The feature is off when the file is absent, the file is not inherited, and its content is not interpreted.
+A long session's prompt cache expires overnight, so a stow run on the captain's return costs far more than one run while the window's work has just finished.
+
+It acts only on a home that runs the [supervision host](#supervision-host-configsupervision-host) while an away record exists.
+After the host handles an away wake, it hands main one `away-stow` line instead of parking when all of these hold:
+
+- No ordinary worker record is live.
+- The wake queue holds no row.
+- The structured backlog lists no dispatchable queued task.
+  A manual backlog backend or an unreadable backlog never counts as idle.
+- This window has not claimed its stow.
+
+Main runs the stow skill once and records a one-line outcome, and the return brief shows it under "Handled while away".
+The claim is made when the line is handed over, so a window never stows twice, even when the stow turn fails, and a replaced mandate keeps its window's claim.
+Nothing else changes: the feature dispatches, merges, and steers nothing, and the stow skill alone owns what a stow may write.
+It does not stow before a compaction (see [Warm-cache compaction](#warm-cache-compaction-configwarm-compact)).
+`bin/fm-afk-stow.sh` owns the test and the claim, with coverage in [`tests/fm-afk-stow.test.sh`](../tests/fm-afk-stow.test.sh).
 
 ## Freshness gate (config/fm-ask-freshness)
 

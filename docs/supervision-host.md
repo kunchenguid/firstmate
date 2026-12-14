@@ -142,6 +142,8 @@ Every close goes to the engine; captain outcomes remain in the store until the r
 Every turn that starts attended meets the attended rule again at its start, and the offer's scan is the scope the turn claims: a close accepted away whose turn starts attended, because the captain returned in between, or an attended close whose task turned main-only (a decision appeared) while the successor started, reaches main unchanged and leaves that successor cycle running, with the handoff that turn had confirmed handed back to downtime as already announced, so that successor does not announce the same close again.
 A captain who leaves while an attended turn runs turns its captain outcomes into away outcomes: they wait for the return too.
 
+With the opt-in [end-of-away stow](configuration.md#end-of-away-stow-configafk-stow), a handled away wake that leaves the window idle hands main one `supervision-host: away-stow` line instead of parking, once per window.
+
 ### Quiet mode
 
 `/quiet` asks for what the attended host already does: routine wakes stay off a present captain's main.
