@@ -942,7 +942,7 @@ Paseo and tern stay explicit-only because their runtime markers leak into every 
 ### Accepted backends and secondmate limits
 
 Any value other than `tmux`, `herdr`, `zellij`, `orca`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, or `hc` is rejected until another adapter is implemented and verified.
-`fm-spawn.sh` accepts `tmux`, `herdr`, `zellij`, `orca`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, and `hc` for ship and scout tasks; `backend=orca`, `backend=cmux`, `backend=paseo`, `backend=tern`, and `backend=hc` all still refuse `--secondmate` until secondmate launch semantics are designed for each, while `backend=t3code` supports secondmates and runs only the `claude` and `codex` harnesses.
+`fm-spawn.sh` accepts `tmux`, `herdr`, `zellij`, `orca`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, and `hc` for ship and scout tasks; `backend=cmux`, `backend=paseo`, `backend=tern`, and `backend=hc` all still refuse `--secondmate` until secondmate launch semantics are designed for each, `backend=orca` admits `--secondmate` only for a local `droid` secondmate ([Orca limits](orca-backend.md#active-limits)), while `backend=t3code` supports secondmates and runs only the `claude` and `codex` harnesses.
 
 `codex-app` is not an accepted runtime backend yet; [`docs/codex-app-backend.md`](codex-app-backend.md) owns the Codex App boundary.
 
@@ -2075,7 +2075,7 @@ On Zellij, cmux, Orca, Paseo, and tern a typed-plane Cursor send (a harness-nati
 
 For Muse's supported task kinds and secondmate restriction, see the [harness router](../.agents/skills/harness-adapters/SKILL.md#non-negotiable-safety); [README requirements](../README.md#requirements) list primary support.
 muse is verified for crewmate and scout launches ONLY, and `fm-spawn.sh` refuses it for a secondmate, because muse ships no usable hook surface for a primary session's turn-end supervision; [`docs/verification/muse.md`](verification/muse.md) owns that evidence.
-Droid is verified for crewmate and scout launches only; the [Droid adapter reference](../.agents/skills/harness-adapters/references/harness/droid.md) owns its worker limits, model discovery, selection, effort, and billing distinctions; [`runtime-backends.md`](verification/runtime-backends.md#factory-droid-cli) owns its live worker evidence and model selection mechanics.
+Droid is verified for crewmate and scout launches and for a local secondmate on the Orca route only; the [Droid adapter reference](../.agents/skills/harness-adapters/references/harness/droid.md) owns its worker limits, model discovery, selection, effort, and billing distinctions; [`runtime-backends.md`](verification/runtime-backends.md#factory-droid-cli) owns its live worker evidence and model selection mechanics.
 muse also needs a worker-reachable credential before spawning, and the portable fleet path is the `<config>/muse/auth.json` credential stored by `muse login`, because a caller-only `META_API_KEY` does not cross a long-lived backend daemon.
 
 gemini is likewise refused for secondmates because it has no primary supervision protocol; [its adapter reference](../.agents/skills/harness-adapters/references/harness/gemini.md) owns the credential precondition, canonical-launch wiring, and raw-launch limitations.

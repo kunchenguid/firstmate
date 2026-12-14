@@ -1,6 +1,7 @@
 # Factory Droid CLI
 
-Droid is a verified crewmate and scout harness on the tmux and Orca TUI paths; it has no Firstmate primary supervision protocol and cannot run a secondmate.
+Droid is a verified crewmate and scout harness on the tmux and Orca TUI paths, and runs a local secondmate only on the Orca route; it has no Firstmate primary supervision protocol.
+The secondmate route admits a launch or relaunch through `../../../bin/fm-droid-supervision.sh` and follows [the Droid secondmate protocol](../../../../../docs/supervision-protocols/droid.md).
 `../../../bin/fm-spawn.sh` owns its launch and runtime settings file, while `../../../bin/fm-control-lib.sh` owns interrupt, exit, and relaunch mechanics.
 
 ## Operating facts

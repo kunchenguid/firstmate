@@ -37,7 +37,8 @@ SH
   [ "$(fm_agent_process_classify_name droid-helper)" = other ] || fail "droid identity must be anchored"
   fm_control_harness_supports_kind droid scout || fail "droid must run scouts"
   fm_control_harness_supports_kind droid ship || fail "droid must run ships"
-  fm_control_harness_supports_kind droid secondmate && fail "droid must refuse secondmates" || true
+  fm_control_harness_supports_kind droid secondmate || fail "droid secondmates are gated by wake admission, not the kind table"
+  fm_control_droid_secondmate_admit tmux secondmate droid 2>/dev/null && fail "droid secondmates must refuse off the Orca route" || true
   [ "$(fm_control_interrupt_key droid)" = Escape ] || fail "droid interrupt key changed"
   [ "$(fm_control_interrupt_clear_key droid)" = C-u ] || fail "Droid interrupt must clear a queued prompt"
   [ "$(fm_control_exit_command droid)" = /exit ] || fail "droid exit command changed"
@@ -756,6 +757,32 @@ firstmate'
   pass "the current Droid footer without an ASCII pipe reads empty or pending, never a shell"
 }
 
+# Captured from a live Orca Droid 1.28.0 TUI at idle (borderless composer).
+test_droid_composer_borderless_1_28_shape() {
+  local screen out
+  screen=$(cat "$ROOT/tests/fixtures/droid/idle-orca-1.28.0.txt")
+  out=$(fm_composer_droid_state "$screen" orca)
+  [ "$out" = empty ] || fail "the Droid 1.28.0 idle composer must read empty, got '$out'"
+  out=$(fm_composer_droid_state "${screen/ >/ > lab draft text}" orca)
+  [ "$out" = pending ] || fail "text on the Droid 1.28.0 prompt row must read pending, got '$out'"
+  # After a completed turn the help row starts with Droid's turn timer.
+  out=$(fm_composer_droid_state "${screen/\? for help/[⏱ 1m 53s] ? for help}" orca)
+  [ "$out" = empty ] || fail "the Droid 1.28.0 idle composer after a turn must read empty, got '$out'"
+  out=$(fm_composer_droid_state "${screen/\? for help/[⏱ 1m 53s] ? for help}
+" orca)
+  [ "$out" = empty ] || fail "a trailing blank row after the Droid 1.28.0 frame must still read empty, got '$out'"
+  out=$(fm_composer_droid_state "${screen/\? for help/[⏱ 1m 53s] working ? for help}" orca)
+  [ "$out" = unknown ] || fail "other text before the Droid 1.28.0 help row must stay unknown, got '$out'"
+  out=$(fm_composer_droid_state "$screen
+shell prompt" orca)
+  [ "$out" = unknown ] || fail "a shell prompt below the Droid 1.28.0 frame must stay unknown, got '$out'"
+  out=$(fm_composer_droid_state "${screen/firstmate/other}" orca)
+  [ "$out" = unknown ] || fail "a Droid 1.28.0 frame without Firstmate's status row must stay unknown, got '$out'"
+  out=$(fm_composer_droid_state "${screen/? for help/ ⠃ Thinking...}" orca)
+  [ "$out" = unknown ] || fail "a Droid 1.28.0 frame without its help row must stay unknown, got '$out'"
+  pass "the Droid 1.28.0 borderless composer reads empty or pending only in its complete idle frame"
+}
+
 # --- shared connected-shell absence proof -----------------------------------
 # Stubs are defined only inside the run subshell, so no fake Orca surface
 # leaks into the other cases in this file.
@@ -920,6 +947,7 @@ test_droid_composer_envelope
 test_droid_composer_requires_a_droid_process
 test_droid_orca_composer_uses_the_live_screen
 test_droid_composer_current_footer_shape
+test_droid_composer_borderless_1_28_shape
 test_droid_connected_shell_absence_proof
 test_droid_enables_hooks_with_global_hooks_off
 test_droid_launch_and_hooks

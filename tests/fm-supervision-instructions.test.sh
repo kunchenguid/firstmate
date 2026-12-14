@@ -8,6 +8,49 @@ set -u
 TMP_ROOT=$(fm_test_tmproot fm-supervision-instructions)
 RENDER="$ROOT/bin/fm-supervision-instructions.sh"
 
+test_droid_protocol_is_local_secondmate_reference_only() {
+  local home="$TMP_ROOT/droid-child" parent="$TMP_ROOT/droid-parent"
+  local incomplete="$TMP_ROOT/droid-incomplete" out rc
+  mkdir -p "$home" "$parent" "$incomplete/bin" "$incomplete/docs/supervision-protocols"
+
+  rc=0
+  out=$(FM_HOME="$home" "$RENDER" --harness droid 2>&1) || rc=$?
+  expect_code 1 "$rc" "Droid protocol must refuse an ordinary primary or worker home"
+  assert_contains "$out" "requires a local secondmate home" "wrong-role refusal should explain the boundary"
+
+  printf '%s\n' droid-child > "$home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\n' > "$home/.fm-secondmate-parent"
+  rc=0
+  out=$(FM_HOME="$home" "$RENDER" --harness droid 2>&1) || rc=$?
+  expect_code 1 "$rc" "Droid protocol must refuse a remote secondmate home"
+
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" > "$home/.fm-secondmate-parent"
+  rc=0
+  out=$(FM_HOME="$home" FM_TASK_INBOX="$home/state/worker.inbox" "$RENDER" --harness droid 2>&1) || rc=$?
+  expect_code 1 "$rc" "Droid worker in a local secondmate home must still refuse"
+  assert_contains "$out" "requires the local secondmate steering inbox" "worker-role refusal should explain the inbox boundary"
+
+  out=$(FM_HOME="$home" FM_TASK_INBOX='' "$RENDER" --harness droid --read-only 1) ||
+    fail "a local secondmate should be able to read the Droid protocol"
+  assert_contains "$out" 'Mode: Droid secondmate protocol reference.' 'selector did not render the Droid protocol'
+  assert_contains "$out" 'WAKE_ACK_REQUIRED' 'protocol omitted the durable acknowledgement'
+  assert_contains "$out" 'Do not arm a watcher' 'reference must keep watcher ownership with the parent'
+  assert_contains "$out" 'own generation' 'reference must bind readiness to the launch generation'
+  assert_not_contains "$out" 'Mode: Unknown harness fallback.' 'Droid must not inherit generic arm guidance'
+  out=$(FM_HOME="$home" FM_TASK_INBOX="$parent/state/droid-child.inbox" "$RENDER" --harness droid --repair-line --queue-pending 1) ||
+    fail "local Droid repair readback failed"
+  assert_contains "$out" 'owned by the parent watcher' 'repair must keep parent ownership'
+  assert_not_contains "$out" 'fm-watch-arm' 'repair must not direct an alternate arm'
+
+  cp "$RENDER" "$ROOT/bin/fm-bash-compat-lib.sh" "$incomplete/bin/"
+  rc=0
+  out=$(FM_HOME="$home" "$incomplete/bin/fm-supervision-instructions.sh" --harness droid 2>&1) || rc=$?
+  expect_code 1 "$rc" "an installation without the Droid protocol must refuse"
+  assert_contains "$out" 'Droid secondmate protocol is missing' 'missing-file refusal should explain the boundary'
+  assert_not_contains "$out" 'Mode: Unknown harness fallback.' 'missing Droid protocol must not fall back'
+  pass "renderer binds the Droid protocol to a local secondmate home"
+}
+
 test_muse_primary_block() {
   local out ordinary
   out=$("$RENDER" --harness muse)
@@ -413,6 +456,7 @@ test_context_burn_reply_contract() {
 
 test_supervision_host_protocol_on_a_claude_home_unless_off
 test_supervision_host_protocol_on_every_arm_owner
+test_droid_protocol_is_local_secondmate_reference_only
 test_muse_primary_block
 test_selected_harness_block_only
 test_secondmate_turn_boundary_remains_responsive

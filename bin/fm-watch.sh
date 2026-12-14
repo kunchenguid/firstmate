@@ -419,6 +419,8 @@ esac
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-droid-supervision.sh
+. "$SCRIPT_DIR/fm-droid-supervision.sh"
 # shellcheck source=bin/fm-watchdog-lib.sh
 . "$SCRIPT_DIR/fm-watchdog-lib.sh"
 # shellcheck source=bin/fm-failover-lib.sh
@@ -1071,6 +1073,10 @@ inbox_steer_check() {  # <window> <task>
     fm_run_timed "$WATCH_HELPER_BUDGET" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       bash -c '. "$1/fm-classify-lib.sh" && . "$1/fm-task-inbox-lib.sh" && fm_task_inbox_receipts_sync "$2" "$3"' \
       _ "$SCRIPT_DIR" "$STATE" "$task" 2>/dev/null || true
+  if [ "$(fm_meta_get "$STATE/$task.meta" kind)" = secondmate ] &&
+    [ "$(fm_meta_get "$STATE/$task.meta" harness)" = droid ]; then
+    return 0
+  fi
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -1526,6 +1532,157 @@ secondmate_ring_to_drain() {  # <task> <window>
   fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")"
 }
 
+# Mirror one original parent inbox record into the child queue while holding its
+# normal publication lock. Read and acknowledge the mail through the original
+# inbox, then acknowledge its wake with the normal drain cutoff.
+droid_secondmate_parent_ingress() { # <child-state> <original-record>
+  local STATE=$1 record=$2 key FM_WAKE_QUEUE="$1/.wake-queue" FM_WAKE_QUEUE_LOCK="$1/.wake-queue.lock" status=0
+  [ -f "$record" ] && [ ! -L "$record" ] || return 0
+  [ "$(sed -n '1p' "$record")" = schema=fm-task-inbox.v1 ] || return 0
+  key="parent-mail:${record##*/}"
+  [ ! -L "$FM_WAKE_QUEUE" ] && [ ! -L "$STATE/.wake-queue.seq" ] && [ ! -L "$STATE/.watcher-down" ] || return 1
+  fm_lock_try_acquire "$FM_WAKE_QUEUE_LOCK" || return 0
+  if [ -f "$record" ] && [ ! -L "$record" ] &&
+    ! fm_wake_queued_carries_locked check "$key" 'check: parent mail '; then
+    fm_wake_append_locked check "$key" "check: parent mail ${record##*/} is waiting in the bound steering inbox" || status=$?
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$status"
+}
+
+# bin/fm-droid-supervision.sh owns the process identity and hook acknowledgement
+# shared with launch publication. A failed read keeps wakes pending.
+droid_secondmate_process_identity() { # <pty-id>
+  fm_droid_process_identity "$1"
+}
+
+droid_secondmate_hook_ack() { # <task> <busy-generation>
+  fm_droid_hook_ack "$STATE" "$1" "$2"
+}
+
+# One supervisor-owned watcher per enrolled Droid home. The mate never arms
+# its own watcher; this parent keeps the home's watcher running in managed
+# hold, so it stays alive across queued wakes and child crew events keep
+# reaching the child's durable queue while the mate is busy. The parent's
+# own ring is the only delivery. The child's watcher lock keeps it single-owner.
+droid_secondmate_child_watch_ensure() { # <home>
+  local home=$1 pid
+  [ -d "$home/state" ] && [ ! -L "$home/state" ] || return 0
+  pid=$(cat "$home/state/.watch.lock/pid" 2>/dev/null || true)
+  case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && return 0 ;; esac
+  ( cd "$home" && env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$home" FM_ROOT_OVERRIDE="$FM_ROOT" \
+      FM_WATCH_MANAGED_HOLD=1 nohup setsid "$SCRIPT_DIR/fm-watch.sh" --managed-hold \
+      >>"$home/state/.droid-child-watch.log" 2>&1 </dev/null & ) || true
+}
+
+# Read-only readiness check used before the already fenced watcher sends.
+# A current hook record is necessary even when Orca has an owned live terminal.
+droid_secondmate_delivery_ready() { # <task> <target> <home> <incarnation> <process-identity> <busy-generation>
+  local task=$1 target=$2 home=$3 incarnation=$4 expected_process=$5 busy_gen=$6
+  local ack facts read_status connected host pty wt writable observed process
+  [ -n "$incarnation" ] && [ -n "$expected_process" ] || return 1
+  ack=$(droid_secondmate_hook_ack "$task" "$busy_gen") || return 1
+  fm_backend_source orca || return 1
+  facts=$(fm_run_timed_fn 5 fm_backend_orca_terminal_facts "$target" incarnation) || return 1
+  IFS=$'\037' read -r read_status connected _ host pty wt writable observed <<< "$facts"
+  [ "$read_status" = ok ] && [ "$connected" = true ] && [ "$writable" = true ] &&
+    [ "$host" = local ] && [ -n "$pty" ] && [ "$wt" = "$home" ] && [ "$observed" = "$incarnation" ] || return 1
+  process=$(fm_run_timed_fn 5 droid_secondmate_process_identity "$pty") || return 1
+  [ "$process" = "$expected_process" ] &&
+    [ "$(fm_run_timed_fn 5 fm_backend_composer_state orca "$target" "fm-$task")" = empty ] &&
+    [ "$(fm_run_timed_fn 5 fm_backend_orca_terminal_facts "$target" incarnation)" = "$facts" ] &&
+    [ "$(fm_run_timed_fn 5 droid_secondmate_process_identity "$pty")" = "$process" ] &&
+    [ "$(fm_busy_current_gen "$STATE" "$task")" = "$busy_gen" ] || return 1
+  [ "$(droid_secondmate_hook_ack "$task" "$busy_gen")" = "$ack" ]
+}
+
+# Print the enrolled home of a local Droid secondmate on Orca, read-only.
+# The home must be canonical, outside this home, recorded as the worktree,
+# and bound back to this home's steering inbox for the task.
+droid_secondmate_enrolled_home() { # <task>
+  local task=$1 meta="$STATE/$1.meta" home parent inbox
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  [ "$(fm_meta_get "$meta" backend)" = orca ] && [ "$(fm_meta_get "$meta" kind)" = secondmate ] &&
+    [ "$(fm_meta_get "$meta" harness)" = droid ] && [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 1
+  home=$(fm_backend_meta_exact_value "$meta" home) || return 1
+  parent=$(cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || return 1
+  case "$home/" in "$parent/"*) return 1 ;; esac
+  case "$parent/" in "$home/"*) return 1 ;; esac
+  [ "$home" = "$(cd -P -- "$home" 2>/dev/null && pwd -P)" ] &&
+    [ "$home" = "$(fm_backend_meta_exact_value "$meta" worktree)" ] &&
+    [ -d "$home/state" ] && [ ! -L "$home/state" ] || return 1
+  # shellcheck source=bin/fm-primary-scope-lib.sh
+  . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
+  inbox=$(fm_secondmate_home_inbox "$home") || return 1
+  [ "$inbox" = "$STATE/$task.inbox" ] && [ ! -L "$inbox" ] || return 1
+  printf '%s\n' "$home"
+}
+
+# The ring checks for an enrolled Droid home, shared by the lock-free pre-check
+# and the locked re-check. Sets target, row, marker and proof in the caller.
+droid_secondmate_ring_ready() { # <task> <home>
+  local task=$1 home=$2 meta="$STATE/$1.meta" epoch seq generation busy_gen incarnation expected_process
+  fm_backend_validate_task_endpoint "$meta" "$task" || return 1
+  [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ] || return 1
+  target=$FM_BACKEND_VALIDATED_TARGET
+  [ "$(droid_secondmate_enrolled_home "$task")" = "$home" ] || return 1
+  row=$(secondmate_oldest_queue_row "$home/state/.wake-queue")
+  [ -n "$row" ] || return 1
+  IFS=$'\t' read -r epoch seq _ <<< "$row"
+  generation=$(fm_backend_meta_exact_value "$meta" spawn_gen) || return 1
+  busy_gen=$(fm_backend_meta_exact_value "$meta" busy_gen) || return 1
+  # A later qualified launch must publish these only after binding its hooks.
+  incarnation=$(fm_backend_meta_exact_value "$meta" orca_wake_incarnation) || return 1
+  expected_process=$(fm_backend_meta_exact_value "$meta" orca_wake_process) || return 1
+  fm_busy_token_valid "$generation" && fm_busy_token_valid "$busy_gen" || return 1
+  marker="$STATE/.droid-wake-ring-$task"
+  [ ! -L "$marker" ] && { [ ! -e "$marker" ] || [ -f "$marker" ]; } || return 1
+  proof="$generation $busy_gen $epoch-$seq"
+  [ "$(cat "$marker" 2>/dev/null)" != "$proof" ] || return 1
+  droid_secondmate_delivery_ready "$task" "$target" "$home" "$incarnation" "$expected_process" "$busy_gen"
+}
+
+# Parent watcher owns ring attempts for an enrolled Droid home. Intake runs
+# first and takes no lifecycle lock: it keeps the home's watcher running and
+# mirrors parent mail into the home's queue, so events that arrive during a
+# launch or relaunch are queued rather than delayed. The ring checks then run
+# once without locks, so an undeliverable row never holds a lifecycle lock
+# across its slow terminal reads, and again under the same control and
+# metadata locks used by lifecycle operations, which fence the actual ring
+# against replacement and teardown. This is a polling transport, so a failed or
+# interrupted ring leaves the queue untouched and a replacement may ring the
+# same row again.
+droid_secondmate_wake_tick() ( # <task> <watcher-pid>
+  local task=$1 delivery_owner_pid=$2 meta="$STATE/$1.meta" control="$STATE/.control-$1.lock"
+  local meta_lock home inbox rec row marker proof target verdict tmp
+  [ "$(cat "$STATE/.watch.lock/pid" 2>/dev/null)" = "$delivery_owner_pid" ] || return 0
+  fm_watcher_lock_matches_pid "$STATE" "$WATCH_PATH" "$delivery_owner_pid" "$FM_HOME" || return 0
+  home=$(droid_secondmate_enrolled_home "$task") || return 0
+  inbox="$STATE/$task.inbox"
+  droid_secondmate_child_watch_ensure "$home"
+  rec=$(fm_task_inbox_records_in "$inbox" | sed -n '1p')
+  [ -z "$rec" ] || droid_secondmate_parent_ingress "$home/state" "$inbox/$rec" || return 1
+  droid_secondmate_ring_ready "$task" "$home" || return 0
+  fm_lock_try_acquire "$control" || return 0
+  meta_lock=
+  trap '[ -z "$meta_lock" ] || fm_lock_release "$meta_lock"; fm_lock_release "$control"' EXIT
+  meta_lock=$(fm_meta_lock_path "$meta") || return 1
+  fm_lock_try_acquire "$meta_lock" || return 0
+  droid_secondmate_ring_ready "$task" "$home" || return 0
+  [ "$(cat "$STATE/.watch.lock/pid" 2>/dev/null)" = "$delivery_owner_pid" ] &&
+    fm_watcher_lock_matches_pid "$STATE" "$WATCH_PATH" "$delivery_owner_pid" "$FM_HOME" || return 0
+  [ "$(secondmate_oldest_queue_row "$home/state/.wake-queue")" = "$row" ] || return 0
+  verdict=$(fm_run_timed_fn 20 fm_backend_send_text_submit orca "$target" \
+    ': Firstmate wake waiting: run bin/fm-wake-drain.sh, handle the wake and any referenced unread steering record, file the handled steering record, then acknowledge the wake.' \
+    2 0.4 0.3 "fm-$task") || return 0
+  [ "$verdict" = empty ] || return 0
+  tmp=$(mktemp "$STATE/.droid-wake-ring.XXXXXX") || return 1
+  if ! printf '%s\n' "$proof" > "$tmp" || ! _fm_atomic_replace "$tmp" "$marker"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+)
+
 # Surface one durable parent check when the foreign queue's drain position has
 # not moved for the bounded interval. The progress marker records that position
 # as the same epoch-sequence row identity the stall receipts use, so the timer
@@ -1548,7 +1705,8 @@ secondmate_ring_to_drain() {  # <task> <window>
 secondmate_wake_stall_tick() {
   local now=$(( $(fm_watch_now) )) threshold=$SECONDMATE_WAKE_STALL_SECS
   local meta task kind remote_host home queue row epoch seq row_key marker progress_marker ring_marker progress observed_at observed_key
-  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w
+  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w watcher_pid droid
+  fm_current_pid watcher_pid || return 1
   # Endpoint metadata admits this queue-loop check; secondmate-liveness owns registered mates whose endpoint is missing or dead.
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
@@ -1559,6 +1717,12 @@ secondmate_wake_stall_tick() {
     task=${meta##*/}
     task=${task%.meta}
     case "$task" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    droid=0
+    if [ "$(fm_meta_get "$meta" harness)" = droid ]; then
+      droid=1
+      droid_secondmate_wake_tick "$task" "$watcher_pid" ||
+        echo "watcher: Droid secondmate $task wake tick failed" >&2
+    fi
     home=$(fm_meta_get "$meta" home)
     [ -n "$home" ] || continue
     [ -f "$home/.fm-secondmate-home" ] && [ ! -L "$home/.fm-secondmate-home" ] || continue
@@ -1615,7 +1779,7 @@ EOF
       [ -f "$ring_marker" ] && [ ! -L "$ring_marker" ] || return 1
       [ "$(cat "$ring_marker" 2>/dev/null || true)" = "$row_key" ] && already_rung=1
     fi
-    if [ "$already_rung" -eq 0 ] && secondmate_idle_ring_safe "$w"; then
+    if [ "$droid" -eq 0 ] && [ "$already_rung" -eq 0 ] && secondmate_idle_ring_safe "$w"; then
       if secondmate_ring_to_drain "$task" "$w"; then
         fm_wake_secondmate_ring_marker_write "$task" "$row_key" || return 1
         fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1

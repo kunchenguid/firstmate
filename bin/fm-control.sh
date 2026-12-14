@@ -1281,8 +1281,10 @@ relaunch_record_changed_beyond_tx() {
   local now was branch_line='^control_relaunch_tx='
   # The relaunch token step also writes a branch correction, so it is ours too.
   [ -z "$RELAUNCH_BRANCH_TO" ] || branch_line='^branch='
-  now=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e "$branch_line" "$META" 2>/dev/null || true)
-  was=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e "$branch_line" "$META_PRIOR" 2>/dev/null || true)
+  now=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' \
+    -e "$branch_line" "$META" 2>/dev/null || true)
+  was=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' \
+    -e "$branch_line" "$META_PRIOR" 2>/dev/null || true)
   [ "$now" != "$was" ]
 }
 
@@ -1510,6 +1512,7 @@ resolve_relaunch_profile() {
   # is only reached after the old agent has been stopped. Asking the same
   # capability table here keeps that refusal on the pre-stop side of the
   # transaction, where nothing has changed yet.
+  fm_control_droid_secondmate_admit "$BACKEND" "$KIND" "$TARGET_HARNESS" "$(fm_meta_get "$META" home)" || exit 1
   fm_control_harness_supports_kind "$TARGET_HARNESS" "$KIND" \
     || die "'$TARGET_HARNESS' is not verified to run a $KIND task, so relaunching $ID onto it would stop the running agent for a launch that must be refused; choose an adapter verified for this kind"
   # Moving off Claude is refused when any Claude-specific tooling signal is
@@ -1877,11 +1880,12 @@ do_relaunch() {
     || die "could not lock task $ID's durable record before recording relaunch token $RELAUNCH_TX"
   cp -p "$META" "$META.tx" || die "could not stage relaunch token $RELAUNCH_TX for task $ID"
   {
+    # The stopped agent's Droid delivery binding cannot describe its replacement.
     if [ -n "$RELAUNCH_BRANCH_TO" ]; then
-      grep -v -e '^control_relaunch_tx=' -e '^branch=' "$META" || true
+      grep -v -e '^control_relaunch_tx=' -e '^branch=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' "$META" || true
       printf 'branch=%s\n' "$RELAUNCH_BRANCH_TO"
     else
-      grep -v '^control_relaunch_tx=' "$META" || true
+      grep -v -e '^control_relaunch_tx=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' "$META" || true
     fi
     printf 'control_relaunch_tx=%s\n' "$RELAUNCH_TX"
   } > "$META.tx" || die "could not stage relaunch token $RELAUNCH_TX for task $ID"

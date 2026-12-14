@@ -264,6 +264,31 @@ fm_supervision_instructions_main() {
   fi
 
   case "$HARNESS" in
+    droid)
+      # This entry is the protocol for a local Droid secondmate on the Orca route.
+      # Skip the generic operating block, which assumes an active wake adapter.
+      SNIPPET="$DOC_DIR/droid.md"
+      if [ ! -f "$SNIPPET" ] || [ ! -r "$SNIPPET" ]; then
+        echo 'error: Droid secondmate protocol is missing or unreadable' >&2
+        return 1
+      fi
+      local droid_parent_inbox
+      # shellcheck source=bin/fm-primary-scope-lib.sh
+      . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
+      if ! droid_parent_inbox=$(fm_secondmate_home_inbox "$fmsi_home"); then
+        echo 'error: Droid supervision protocol requires a local secondmate home with a valid parent binding' >&2
+        return 1
+      fi
+      if [ "${FM_TASK_INBOX:-$droid_parent_inbox}" != "$droid_parent_inbox" ]; then
+        echo 'error: Droid supervision protocol requires the local secondmate steering inbox' >&2
+        return 1
+      fi
+      if [ "$REPAIR_LINE" -eq 1 ]; then
+        printf '%s\n' 'Droid secondmate wake delivery is owned by the parent watcher. Do not arm a watcher; preserve pending wakes and report the failed route to the parent.'
+      else
+        cat "$SNIPPET"
+      fi
+      return $? ;;
     hermes)
       echo 'error: hermes is a crewmate/scout adapter only; primary supervision is unsupported' >&2
       return 1 ;;

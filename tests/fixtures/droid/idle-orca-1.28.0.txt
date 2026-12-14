@@ -1,0 +1,7 @@
+   Hooks SessionStart → startup
+ Auto (High) · allow all commands                                                                   Kimi K3.1 Pro (Max)
+
+ >
+
+? for help
+firstmate

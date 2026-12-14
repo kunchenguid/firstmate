@@ -702,6 +702,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": "docs/supervision-protocols/droid.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": "docs/supervision-protocols/grok.md",
       "audience": "agent-runtime"
     },
@@ -875,6 +879,10 @@
     },
     {
       "path": "tests/fixtures/droid/idle-orca-0.230.0.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/droid/idle-orca-1.28.0.txt",
       "audience": "maintainer-verification"
     },
     {

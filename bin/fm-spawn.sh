@@ -2853,8 +2853,28 @@ resolve_orca_launch_env_source() {
 # an agy task will later move to herdr/tmux. Refuse the unsupported backends
 # at backend selection so a --secondmate spawn never proceeds into home
 # mutation or a later "no firstmate home" error on cmux, paseo, orca, or tern.
+spawn_secondmate_candidate_harness() {
+  local h=${HARNESS_ARG:-${POS[2]:-${POS[1]:-}}}
+  case "$h" in
+    claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|droid|polytoken|cortex|kiro|hermes)
+      printf '%s\n' "$h"; return 0 ;;
+  esac
+  if [ -f "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    fm_meta_get "$STATE/$ID.meta" harness
+    return 0
+  fi
+  awk 'NF { print $1; exit }' "$CONFIG/secondmate-harness" 2>/dev/null || true
+}
+
 spawn_backend_secondmate_guard() {  # <backend>
   if [ "$KIND" = secondmate ]; then
+    # Droid secondmates have one narrow Orca route. Other backends get the
+    # shared wake admission diagnostic before any secondmate home changes; the
+    # full Orca preflight runs once the candidate home is resolved.
+    if [ "$(spawn_secondmate_candidate_harness)" = droid ]; then
+      [ "$1" = orca ] && return 0
+      fm_control_droid_secondmate_admit "$1" "$KIND" droid || return 1
+    fi
     case "$1" in
       orca|cmux|paseo|tern|hc)
         echo "error: backend=$1 does not support --secondmate spawns yet" >&2
@@ -2971,6 +2991,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # its endpoint is gone. bin/fm-control-lib.sh also owns the recovery-grade
   # classifier capability table and the fm_control_agent_state read below.
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
+  fm_control_droid_secondmate_admit "$BACKEND" "$(fm_meta_get "$RELAUNCH_META" kind)" \
+    "${HARNESS_ARG:-$RELAUNCH_PRIOR_HARNESS}" "$(fm_meta_get "$RELAUNCH_META" home)" || exit 1
   fm_control_backend_state_verified "$BACKEND" || {
     echo "error: backend '$BACKEND' has no recovery-grade agent-state classifier, so a relaunch cannot prove the previous agent exited; refusing rather than risking two agents in one endpoint" >&2
     exit 1
@@ -3968,7 +3990,14 @@ fi
 # kiro has none either: this task verified only crewmate-side launch, busy state,
 # interrupt, exit, and resume on the V2 engine, and docs/supervision-protocols/
 # carries no kiro wake protocol (kiro-cli 2.21.4).
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = droid ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
+# Non-Orca Droid secondmates refuse here; the Orca preflight needs the resolved
+# home and runs where the home is validated, before any home or endpoint change.
+[ "$BACKEND" = orca ] || fm_control_droid_secondmate_admit "$BACKEND" "$KIND" "$HARNESS" || exit 1
+if [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] && [ "$HARNESS" != droid ]; then
+  echo "error: backend=orca supports --secondmate spawns only for the droid harness; the resolved secondmate harness is $HARNESS" >&2
+  exit 1
+fi
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
   if [ "$HARNESS" = muse ]; then
     echo "error: $HARNESS cannot run a secondmate; its secondmate integration remains unverified. Select a harness verified for secondmates." >&2
   else
@@ -5015,6 +5044,7 @@ if [ "$KIND" = secondmate ]; then
     SECONDMATE_PROJECTS=$SECONDMATE_REGISTRY_MATCH_PROJECTS
   fi
   WT="$PROJ_ABS"
+  fm_control_droid_secondmate_admit "$BACKEND" "$KIND" "$HARNESS" "$PROJ_ABS" || exit 1
   # Local-HEAD sync: before launch, fast-forward this secondmate's worktree to the
   # PRIMARY checkout's current default-branch commit, so a freshly spawned or
   # recovery-respawned secondmate always runs the primary's version (AGENTS.md
@@ -6602,6 +6632,18 @@ EOF
     T="$HC_SES:$HC_TERMINAL"
     ;;
   orca)
+    if [ "$KIND" = secondmate ]; then
+      # Droid secondmate route: one terminal anchored to the already seeded
+      # home. No worktree is created, so no abort path may remove the home.
+      ORCA_WORKTREE_ID=$(fm_backend_orca_home_worktree "$PROJ_ABS") || exit 1
+      ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1
+      [ -n "$ORCA_TERMINAL" ] || {
+        echo "error: orca did not return a terminal handle for $W" >&2
+        exit 1
+      }
+      ORCA_REBIND_ABORT_CLOSE=1
+      T="$ORCA_TERMINAL"
+    else
     set +e
     ORCA_WT_RAW=$(fm_backend_orca_worktree_create "$PROJ_ABS" "$W")
     ORCA_WT_STATUS=$?
@@ -6626,6 +6668,7 @@ EOF
       ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1
     fi
     T="$ORCA_TERMINAL"
+    fi
     ;;
   t3code)
     # Validate the project policy before the first T3 or Treehouse mutation;
@@ -9141,7 +9184,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= -v budget_owned="${SPAWN_BUDGET_RECORD:+1}" '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant ak_gate ak_gate_sha256 ak_adapter upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant ak_gate ak_gate_sha256 ak_adapter upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal orca_wake_incarnation orca_wake_process cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
       if (budget_owned) {
         split("budget_inclusive_hard budget_inclusive_stop budget_fresh_hard budget_fresh_stop budget_launch_at budget_worktree budget_log_root budget_launch_marker budget_launch_fingerprint budget_prior_inclusive budget_prior_fresh budget_started_at", budgets, " ")
@@ -10228,6 +10271,21 @@ if [ "$HARNESS" = droid ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   if ! droid_wait_for_delivery; then
     droid_spawn_fail "$DROID_READY_FAILURE_DETAIL"
     exit 1
+  fi
+  # A Droid secondmate is ready for wake delivery only after this generation's
+  # own Stop hook acknowledges and its Orca terminal and process are bound to
+  # the record. On failure the replacement never becomes deliverable; the
+  # endpoint closes through the ordinary failure path while the home and its
+  # pending wakes stay in place for recovery.
+  if [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ]; then
+    if [ "$SPAWN_META_LOCK_HELD" = 1 ]; then
+      fm_lock_release "$SPAWN_META_LOCK" || exit 1
+      SPAWN_META_LOCK_HELD=0
+    fi
+    if ! "$SCRIPT_DIR/fm-droid-supervision.sh" publish "$STATE_REAL" "$ID"; then
+      droid_spawn_fail "Droid secondmate $ID did not complete its wake readiness handshake"
+      exit 1
+    fi
   fi
 fi
 # polytoken's gate is semantic and scoped to the canonical template: a raw

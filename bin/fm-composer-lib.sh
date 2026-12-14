@@ -3102,13 +3102,34 @@ EOF
 # `IDE` check is end-anchored with `[^[:space:]]+` so a UTF-8 glyph is still
 # trailing on byte-oriented awk. A shell prompt or any other row below the box is
 # unknown, even when an old Droid frame remains visible above it.
+# Droid 1.28.0 draws a borderless composer instead: the autonomy header, one
+# `>` prompt row, the `? for help` row (after a turn it starts with the
+# `[⏱ …]` turn timer), and Firstmate's status row, with only
+# blank rows between them. An empty prompt row reads empty and any text on it
+# reads pending; every other row below the header is unknown.
 fm_composer_droid_state() {  # <styled viewport> <tmux|orca>
-  local plain region
+  local plain region bare
   case "$2" in
     tmux|orca) ;;
     *) printf 'unknown'; return 0 ;;
   esac
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
+  bare=$(printf '%s\n' "$plain" | awk '
+    /^[[:space:]]*Auto \((Off|Low|Medium|High)\)/ { active=1; prompt=""; help=0; status=0; bad=0; next }
+    !active || !NF { next }
+    prompt == "" && !help && $0 ~ /^[[:space:]]*>([[:space:]]|$)/ {
+      line=$0; sub(/^[[:space:]]*>[[:space:]]*/, "", line); sub(/[[:space:]]+$/, "", line)
+      prompt=(line == "" ? "empty" : "pending"); next
+    }
+    prompt != "" && !help && $0 ~ /^(\[⏱ [^]]+\][[:space:]]+)?\? for help[[:space:]]*$/ { help=1; next }
+    help && !status && $0 ~ /^firstmate[[:space:]]*$/ { status=1; next }
+    { bad=1 }
+    END { if (active && !bad && prompt != "" && help && status) printf "%s", prompt }
+  ')
+  if [ -n "$bare" ]; then
+    printf '%s' "$bare"
+    return 0
+  fi
   region=$(printf '%s\n' "$plain" | awk '
     /^[[:space:]]*Auto \((Off|Low|Medium|High)\)/ { active=1; box=$0 "\n"; closed=0; valid=0; footer=0; status=0; next }
     active && !closed {

@@ -1228,6 +1228,11 @@ $HOLDS_BLOCK"
       echo "error: steer not sent to $INBOX_TASK_ID: the task retired or changed endpoint during target resolution" >&2
       exit 1
     fi
+    DROID_SECONDMATE_INBOX=0
+    if [ "$(fm_meta_get "$TARGET_META" kind)" = secondmate ] &&
+      [ "$(fm_meta_get "$TARGET_META" harness)" = droid ]; then
+      DROID_SECONDMATE_INBOX=1
+    fi
     if [ "${FM_SEND_IDEMPOTENT:-0}" = 1 ]; then
       INBOX_RECORD=$(fm_task_inbox_write_idempotent "$STATE" "$INBOX_TASK_ID" "$MESSAGE" \
         "${FIRE_AND_FORGET_ID:+fire-and-forget}") || inbox_write_rc=$?
@@ -1276,6 +1281,8 @@ $HOLDS_BLOCK"
     # Ring the doorbell, best-effort: no ring outcome changes the exit status,
     # because the watcher owns loss detection from here, either through its
     # bounded re-ring ladder or direct unavailable-endpoint recovery.
+    # Droid secondmate mail is mirrored and rung by the home-scoped watcher.
+    [ "${DROID_SECONDMATE_INBOX:-0}" -eq 0 ] || exit 0
     ring_rc=0
     fm_task_inbox_ring "$TARGET_BACKEND" "$T" "$INBOX_RECORD" "$EXPECTED_LABEL" || ring_rc=$?
     ring_retry="the watcher will re-ring"

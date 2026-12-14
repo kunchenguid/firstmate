@@ -110,9 +110,28 @@ fm_control_harness_family() {  # <recorded-harness>
   esac
 }
 
+# Shared read-only preflight for Droid secondmate candidates, used by fresh
+# spawn, direct relaunch and control-plane relaunch before any endpoint
+# changes. bin/fm-droid-supervision.sh owns the checks; a laboratory opt-in is
+# never one of them. Without a home the candidate cannot be checked, so it is
+# refused.
+fm_control_droid_secondmate_admit() {  # <backend> <kind> <harness> [home]
+  [ "$2" = secondmate ] && [ "$3" = droid ] || return 0
+  if [ -z "${4:-}" ]; then
+    if [ "$1" != orca ]; then
+      printf 'error: Droid secondmate wake admission requires Orca (selected backend: %s)\n' "$1" >&2
+    else
+      echo 'error: Droid secondmate wake admission requires the candidate secondmate home' >&2
+    fi
+    return 1
+  fi
+  "$(dirname -- "${BASH_SOURCE[0]}")/fm-droid-supervision.sh" preflight "$1" "$4"
+}
+
 # Which task kinds an adapter is verified to run. muse, gemini, rovo, devin,
 # commandcode, polytoken, cortex, and kiro are crewmate/scout adapters only: none has a primary
-# supervision protocol, and bin/fm-spawn.sh refuses a --secondmate launch on any of them. The control
+# supervision protocol, and bin/fm-spawn.sh refuses a --secondmate launch on any of them. Droid runs
+# a secondmate only on the Orca route that fm_control_droid_secondmate_admit admits. The control
 # plane asks this BEFORE it stops anything, so an incompatible relaunch target is
 # refused while the current agent is still running rather than after it has
 # been stopped.
@@ -121,7 +140,7 @@ fm_control_harness_supports_kind() {  # <harness> <kind>
   fm_control_harness_supported "$harness" || return 1
   case "$harness" in
     hermes) case "$kind" in ship|scout) ;; *) return 1 ;; esac ;;
-    muse|gemini|rovo|devin|commandcode|polytoken|cortex|droid|kiro) [ "$kind" != secondmate ] || return 1 ;;
+    muse|gemini|rovo|devin|commandcode|polytoken|cortex|kiro) [ "$kind" != secondmate ] || return 1 ;;
   esac
   return 0
 }

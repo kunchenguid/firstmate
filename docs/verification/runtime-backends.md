@@ -4186,6 +4186,46 @@ Captures before the key, at +0.3s, and at +2s were byte-identical complete selec
 That run did not establish native trust-key retry because it capped the wait loop at one key, and no launch prompt hook receipted the brief.
 The portable [Droid regression](../../tests/fm-droid-harness.test.sh) covers swallowed-key retries, negative and ambiguous trust selections, blank or failed viewport reads, and bounded model probes; those fixtures do not prove the conditional trust branches against a native dialog.
 
+## Droid secondmate on the Orca route
+
+Verified on 2026-12-10 and 2026-12-14 at head `c2099ce6`, with the rehearsal rerun at `4cf8f011`, with Droid 1.28.0 (pinned binary, sha256 `339ecc5b…7174`), Orca 1.4.287 (portable Linux server with an isolated `ORCA_USER_DATA_PATH`), and tmux, on WSL2 Ubuntu.
+[`bin/fm-droid-supervision.sh`](../../bin/fm-droid-supervision.sh) owns admission and the delivery binding, [`docs/supervision-protocols/droid.md`](../supervision-protocols/droid.md) owns the mate-side protocol, and the opt-in [live proof](../../tests/fm-droid-secondmate-orca-live-e2e.test.sh) owns the end-to-end sequence.
+Each run used a bubblewrap sandbox with its own PID namespace, whose only writable paths were a fresh lab directory and the signed-in Droid profile.
+
+The live run used `kimi-k3.1-pro`, at Max effort, the only effort Droid offers for that model.
+- **Launch and readiness:** the mate became deliverable only after its own launch turn's `Stop` hook acknowledged the current busy generation. The spawn then published the Orca terminal incarnation and the single Droid process identity.
+- **Three-event wake:** one parent-rung wake turn handled and acknowledged all three events:
+  - a fixture worker's turn end;
+  - a fixture worker's stop, read as a dead agent in a live pane;
+  - parent mail sent with `fm-send` while the launch turn was still busy.
+- **Continuity, first attempt:** a fourth event after acknowledgement was rung and started a third turn. The run's Factory credit ceiling then ended that turn before it acknowledged.
+- **Spend:** this run used 116,258 Factory credits over three turns (31,393, 31,804 and 53,061). The third turn's context had grown, so it cost far more than the earlier two.
+- **Continuity, second run:** a two-turn run on 2026-12-14 at `c2099ce6` launched a fresh mate and sent one parent mail after readiness. The parent watcher rang it, and one wake turn handled the mail, moved it to `handled/`, and acknowledged the queue. That run used 51,600 Factory credits (29,534 for the launch turn and 22,066 for the wake turn). It then passed the broken-delivery and pre-stop-refusal phases against the live mate.
+- **Credentials:** Droid refreshes `auth.v2.file` itself when a session starts. Each live run saw a new inode with the same size, while `auth.v2.key` stayed unchanged. The harness reads only the files' metadata, never their contents.
+
+The second run's failed-cutover phase showed a fixture defect, not a delivery fault. The stand-in's `FAKE_DROID_NO_STOP` variable never reached the replacement, which runs inside the Orca terminal. That replacement fired its own `Stop`, so it was correctly admitted. The earlier rehearsals had failed the handshake only because the runtime inherited a 100-second launch sleep. The stand-in now reads a `no-stop` file beside itself, and the rehearsal below reran at the fixed head.
+
+An earlier live run at `654a248f` showed why delivery had stalled:
+- after a completed turn, Droid 1.28.0 starts its help row with the turn timer (`[⏱ 1m 53s] ? for help`);
+- [`fm_composer_droid_state`](../../bin/fm-composer-lib.sh) then read that frame as `unknown`;
+- resuming that recorded session with no prompt now reads `empty` with no model call.
+
+The zero-spend rehearsal (`FM_DROID_SECONDMATE_ORCA_STANDIN=1`) passed every phase at `4cf8f011` in a stand-in that draws the same 1.28.0 composer. It covered three refusal paths; the second live run also passed the first two against a real mate:
+- **Broken delivery check:** with a broken process binding, the wake stays pending with no ring.
+- **Pre-stop refusal:** a relaunch refused before stopping leaves the record and process unchanged.
+- **Failed cutover:** an authorized cutover whose replacement never fires `Stop` exits non-zero and publishes no binding, keeping the home and the pending wake.
+
+Deterministic coverage passed at `c2099ce6`, and `4cf8f011` changes only the live test and its stand-in: `tests/fm-droid-supervision.test.sh`, `tests/fm-droid-harness.test.sh`, `tests/fm-control.test.sh`, `tests/fm-supervision-instructions.test.sh`, `tests/fm-watch-inbox-recovery.test.sh`, `tests/fm-backend-orca.test.sh`, `tests/fm-supervision-events.test.sh`, `tests/fm-supervision-host-hook.test.sh`, `tests/fm-composer-lib.test.sh`, and `tests/fm-spawn-orca-worktree.test.sh` (run under a pseudo-terminal, because its interactive-shell cases stop without one).
+The redacted receipts are kept privately with SHA-256 sums: the timeline, the busy, queue and ring history, per-phase usage, and the credential metadata hashes.
+
+Refresh commands:
+
+```sh
+bash tests/fm-droid-supervision.test.sh
+FM_DROID_SECONDMATE_ORCA=1 FM_DROID_SECONDMATE_ORCA_STANDIN=1 bash tests/fm-droid-secondmate-orca-live-e2e.test.sh
+FM_DROID_SECONDMATE_ORCA=1 FM_DROID_LIVE_CREDIT_CEILING=<credits> bash tests/fm-droid-secondmate-orca-live-e2e.test.sh
+```
+
 ## OpenCode 2 launch and brief delivery
 
 Verified on 2026-10-15 on Linux x86_64 against OpenCode 2.0.11 and 2.0.22, each installed into a scratch npm prefix with scratch `HOME`, XDG directories, and `OPENCODE_DB`, while the host's global OpenCode 1.18 stayed in place.

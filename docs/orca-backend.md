@@ -7,7 +7,7 @@ Firstmate agents load [`firstmate-orca`](../.agents/skills/firstmate-orca/SKILL.
 ## Setup
 
 Pick Orca when you already use the Orca macOS app and want Orca-managed worktrees and terminals instead of Treehouse plus a session multiplexer.
-Orca is macOS-only, explicit-only, and does not support secondmate spawns.
+Orca is macOS-only, explicit-only, and supports no secondmate spawn except a local Droid secondmate.
 
 Prerequisites:
 
@@ -154,7 +154,9 @@ The [Orca environment source](configuration.md#orca-environment-source-configlau
 
 - Orca is macOS-only and explicit-only.
 - The app must be running and report ready.
-- Secondmate spawns are unsupported.
+- Secondmate spawns are unsupported except a local Droid secondmate.
+  That route anchors one terminal to the already seeded home, which Orca registers as a folder and never creates or removes, and `bin/fm-droid-supervision.sh` owns its read-only admission and generation-bound delivery binding.
+  A refused launch or relaunch changes no endpoint, and [the Droid protocol](supervision-protocols/droid.md) owns wake ownership and delivery.
 - Escape and Ctrl+U are verified for Droid only; relaunch stops any other agent by closing its terminal.
 - Orca exposes no stable CLI version or protocol marker, so readiness is the compatibility gate rather than a version floor.
 - Only the verified terminal-handle and worktree result fields are accepted; speculative response shapes are rejected.
