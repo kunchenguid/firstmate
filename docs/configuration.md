@@ -687,6 +687,8 @@ Task meta records `backend=` only for a non-default backend; an absent `backend=
 
 - A tern task additionally records `tern_session_id=`, `tern_tab_id=`, and `tern_block_id=`.
 - For hc endpoint fields and automatic-selection provenance, see [Task shape and metadata](hc-backend.md#task-shape-and-metadata).
+- A crewmate or scout Claude task records `claude_session_id=`, the conversation id its launch passed to `--session-id`, which a move to another backend resumes ([`agent-control.md`](agent-control.md#moving-a-task-to-another-backend)).
+  On Rex the field is recorded only under the `config/rex-claude-resume` opt-in ([`rex-backend.md`](rex-backend.md#active-limits)).
 
 ### Task selectors
 

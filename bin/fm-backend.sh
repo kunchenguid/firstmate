@@ -610,7 +610,7 @@ fm_backend_capability() {  # <backend> <cap>
       ;;
     hc)
       cap_visible_capture=yes cap_push=no cap_keys='Escape Enter C-c C-u'
-      cap_state_verified=no cap_exit=yes cap_relaunch=no
+      cap_state_verified=yes cap_exit=yes cap_relaunch=yes
       cap_secondmate=no cap_remote_secondmate=no cap_supervisor=no
       cap_required_tools='hc jq treehouse'
       ;;
@@ -1829,9 +1829,11 @@ fm_backend_target_exists() {  # <backend> <target> [expected-label]
 # bin/fm-control-lib.sh's fm_control_backend_state_verified does not list it, so
 # no control-plane verb treats a Tern verdict as proof that an agent stopped.
 # hc classifies the one foreground process `hc get` reports through the same
-# classifier and is likewise absent from fm_control_backend_state_verified.
-fm_backend_agent_state() {  # <backend> <target>
-  local backend=$1 target=$2
+# classifier. Given the task's [meta], a live hc terminal counts only when it
+# carries that task's labels and sits on the record's hc_core, so a stop-proving
+# caller passes [meta]; passive readers omit it.
+fm_backend_agent_state() {  # <backend> <target> [meta]
+  local backend=$1 target=$2 meta=${3-}
   fm_backend_source "$backend" || { printf 'unverified'; return 0; }
   case "$backend" in
     tmux) fm_backend_tmux_agent_state "$target" ;;
@@ -1839,7 +1841,13 @@ fm_backend_agent_state() {  # <backend> <target>
     rex) fm_backend_rex_agent_state "$target" ;;
     t3code) fm_backend_t3code_agent_state "$target" ;;
     tern) fm_backend_tern_agent_state "$target" ;;
-    hc) fm_backend_hc_agent_state "$target" ;;
+    hc)
+      if [ -n "$meta" ]; then
+        fm_backend_hc_agent_state "$target" "fm-$(fm_meta_get "$meta" endpoint_task_id)" "$(fm_meta_get "$meta" hc_core)"
+      else
+        fm_backend_hc_agent_state "$target"
+      fi
+      ;;
     *) printf 'unverified' ;;
   esac
 }
@@ -1975,8 +1983,54 @@ fm_backend_runtime_check() {  # <backend>
   esac
 }
 
+# fm_backend_move_target_check: the checks a move to <backend> must pass
+# before the agent it would replace is stopped. hc's core must answer
+# (container_ensure: binary, version, jq, server, and generation); a fresh
+# spawn runs that same ensure at provisioning, so it is not repeated there.
+fm_backend_move_target_check() {  # <backend>
+  fm_backend_runtime_check "$1" || return 1
+  case "$1" in
+    hc) fm_backend_hc_container_ensure >/dev/null ;;
+    *) return 0 ;;
+  esac
+}
+
 fm_backend_validate_harness() {  # <backend> <harness>
   fm_backend_source "$1" || return 1
+  # Command Code's idle placeholder, and Cortex's titled composer box, read
+  # empty only with that harness's pane identity, which tmux and Herdr supply
+  # and the other backends do not, so there the composer would never read
+  # empty and steering would stall.
+  case "$2" in
+    commandcode|cortex)
+      case "$1" in
+        tmux|herdr) ;;
+        *)
+          echo "error: $2 is verified on the tmux and herdr backends only; backend=$1 cannot prove its composer empty. Select backend tmux or herdr." >&2
+          return 1
+          ;;
+      esac
+      ;;
+    abacusai)
+      # abacusai's per-task hooks, Herdr self-registration, and launch screen
+      # gate were built for tmux and Herdr only.
+      case "$1" in
+        tmux|herdr) ;;
+        *)
+          echo "error: abacusai is verified on the tmux and herdr backends only; backend=$1 is unsupported. Select backend tmux or herdr." >&2
+          return 1
+          ;;
+      esac
+      ;;
+    hermes)
+      # Hermes is verified only as a visible tmux worker. Other backends do not
+      # yet prove its profile-prefixed composer or native process identity.
+      [ "$1" = tmux ] || {
+        echo "error: hermes is verified on the tmux backend only; backend=$1 is unsupported" >&2
+        return 1
+      }
+      ;;
+  esac
   case "$1" in
     t3code) fm_backend_t3code_validate_harness "$2" ;;
     *) return 0 ;;
