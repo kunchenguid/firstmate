@@ -623,7 +623,7 @@ EOF
 # fm-inbox.sh's announce path, which owns both markers.
 print_pending_captain_notes_section_locked() {
   [ "$ACTOR" = main ] || return 0
-  local queued note id body line shown=0 omitted=0
+  local queued note id body shown=0 omitted=0 truncated=0
   local output='' used=0 bytes item_bytes=220 global_bytes=2000
   queued=$(awk -F '\t' 'NF >= 5 { print $4 }' "$FM_WAKE_QUEUE") || return 1
 
@@ -638,16 +638,20 @@ print_pending_captain_notes_section_locked() {
     if printf '%s\n' "$queued" | grep -qxF "inbox:$id"; then
       continue
     fi
-    body=$(awk 'found { print; next } /^--$/ { found=1 }' "$note" | tr '\n\t' '  ')
-    line="$id - $body"
-    fm_cap_line_var "$line" $((item_bytes - 1))
-    line=$FM_LINE_CAP_LINE
-    bytes=$(( ${#line} + 1 ))
+    if [ "$omitted" -gt 0 ]; then
+      omitted=$((omitted + 1))
+      continue
+    fi
+    body=$(awk 'found { print; next } /^--$/ { found=1 }' "$note" \
+      | LC_ALL=C head -c "$item_bytes" | tr '\n\t' '  ')
+    cap_outcome_line "$id - $body" $((item_bytes - 1))
+    bytes=$((OUTCOME_LINE_BYTES + 1))
     if [ $((used + bytes)) -gt "$global_bytes" ]; then
       omitted=$((omitted + 1))
       continue
     fi
-    output="$output$line
+    [ "$OUTCOME_LINE" = "$id - $body" ] || truncated=1
+    output="$output$OUTCOME_LINE
 "
     used=$((used + bytes))
     shown=$((shown + 1))
@@ -658,6 +662,9 @@ print_pending_captain_notes_section_locked() {
   printf '%s' "$output" || return 1
   if [ "$omitted" -gt 0 ]; then
     printf 'PENDING CAPTAIN NOTES: %d more omitted (byte cap); bin/fm-inbox.sh list shows them all\n' "$omitted" || return 1
+  fi
+  if [ "$truncated" -eq 1 ]; then
+    printf 'PENDING CAPTAIN NOTES: a line ending in [truncated] is shortened; read its full text with bin/fm-inbox.sh list before acting on it\n' || return 1
   fi
   printf 'PENDING CAPTAIN NOTES: handle each as the captain'"'"'s words, then bin/fm-inbox.sh drain --ack <id>\n' || return 1
 }

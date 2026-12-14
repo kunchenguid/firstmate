@@ -630,6 +630,7 @@ run_drain "$home" $(ack_args "$first") >/dev/null || fail "acknowledging the unr
 second=$(run_drain "$home") || fail "second drain failed"
 assert_contains "$second" "PENDING CAPTAIN NOTES" "an acknowledged-but-pending note is listed on the empty-queue drain"
 assert_contains "$second" "$sid - merge https://example.test/pr/6" "the listing names the note and its text"
+assert_not_contains "$second" "is shortened" "a note shown in full carries no shortened-line hint"
 third=$(run_drain "$home") || fail "third drain failed"
 assert_contains "$third" "$sid - merge" "the listing repeats on every drain until the note is acked"
 run_inbox "$home" drain --ack "$sid" >/dev/null || fail "note ack failed"
@@ -664,6 +665,40 @@ omitted=$(printf '%s\n' "$out" | sed -n 's/^PENDING CAPTAIN NOTES: \([0-9][0-9]*
 [ "$shown" -lt 12 ] || fail "the listing showed all 12 long notes instead of bounding them"
 assert_equals "12" "$((shown + omitted))" "every pending note is either shown or counted as omitted"
 pass "the pending captain notes listing is bounded"
+assert_contains "$out" "is shortened; read its full text with bin/fm-inbox.sh list before acting on it" \
+  "a shortened note line tells the reader where its full text is"
+pass "a shortened pending note line points at the full text"
+
+# A note of three-byte characters must take no more room than an ASCII note of
+# the same visible shape: the listing's limits are byte limits.
+ascii_lines=$(printf '%s\n' "$out" | grep ' - note [0-9]* x')
+home=$(make_home swallowed-multibyte)
+: > "$home/config/supervision-host-off"
+wide=$(printf '\xe5\xad\x97%.0s' $(seq 1 300))
+for n in $(seq 1 12); do
+  run_inbox "$home" note "note $n $wide" >/dev/null || fail "seed multibyte note $n failed"
+done
+first=$(run_drain "$home") || fail "drain over multibyte notes failed"
+# shellcheck disable=SC2046
+run_drain "$home" $(ack_args "$first") >/dev/null || fail "acknowledging multibyte rows failed"
+out=$(run_drain "$home") || fail "drain listing multibyte notes failed"
+wide_lines=$(printf '%s\n' "$out" | grep " - note [0-9]* $(printf '\xe5\xad\x97')" || true)
+[ -n "$wide_lines" ] || fail "no multibyte note was listed"
+max_line_bytes() { printf '%s\n' "$1" | while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C wc -c; done | sort -n | tail -n 1; }
+ascii_max=$(max_line_bytes "$ascii_lines")
+wide_max=$(max_line_bytes "$wide_lines")
+[ "$wide_max" -le "$ascii_max" ] \
+  || fail "a multibyte note line takes $wide_max bytes, more than the $ascii_max of a capped ASCII line"
+ascii_total=$(printf '%s\n' "$ascii_lines" | LC_ALL=C wc -c)
+wide_total=$(printf '%s\n' "$wide_lines" | LC_ALL=C wc -c)
+[ "$wide_total" -le $((ascii_total + ascii_max + 1)) ] \
+  || fail "multibyte note lines take $wide_total bytes against $ascii_total for ASCII"
+printf '%s\n' "$wide_lines" | python3 -c 'import sys; sys.stdin.buffer.read().decode("utf-8")' \
+  || fail "a shortened multibyte note line is not valid UTF-8"
+wide_shown=$(printf '%s\n' "$wide_lines" | grep -c . || true)
+wide_omitted=$(printf '%s\n' "$out" | sed -n 's/^PENDING CAPTAIN NOTES: \([0-9][0-9]*\) more omitted.*/\1/p')
+assert_equals "12" "$((wide_shown + ${wide_omitted:-0}))" "every multibyte note is either shown or counted as omitted"
+pass "the pending captain notes listing counts multibyte text in bytes"
 
 home=$(make_home branch-held-note)
 bid=$(run_inbox "$home" note --json -- "merge https://example.test/pr/7" | json_get id) \
