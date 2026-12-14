@@ -655,7 +655,7 @@ fm_forge_check_auth() {
 # <project-id>\t<provider>\t<host>. Tabs cannot occur in normal Git checkout
 # directory names, so the record remains lossless for spaces in project IDs.
 fm_forge_scan_registered_projects() {
-  local projects_dir=${1:-} entry project_id provider remote_url host raw_host
+  local projects_dir=${1:-} entry project_id provider remote_url host
 
   [ -n "$projects_dir" ] && [ -d "$projects_dir" ] || return 0
   for entry in "$projects_dir"/*/; do

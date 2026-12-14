@@ -2659,11 +2659,6 @@ Every home requires:
 - Compatible quota-axi.
 
 Provider-specific requirements are defined in the provider delta below; local-only homes need neither forge delta.
-Registered GitHub projects additionally require `gh`, GitHub authentication, and compatible `gh-axi`.
-Registered GitLab projects additionally require `glab` and GitLab authentication via `glab auth login`.
-Projects with an explicit `forge=gerrit` binding additionally require `gerrit-axi` and `jq` for Gerrit publishing; bootstrap does not probe Gerrit credentials.
-Projects with an explicit `forge=forgejo` binding additionally require `tea`; bootstrap does not probe Forgejo credentials.
-Local-only homes need neither forge delta.
 [`bin/fm-bootstrap.sh`](../bin/fm-bootstrap.sh) owns the axi-family floor policy and the gh-axi and lavish-axi floors, while [`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) and [`bin/fm-quota-axi-lib.sh`](../bin/fm-quota-axi-lib.sh) hold their own tools' floor constants.
 This section is the single owner of that universal toolchain list; backend guides' prerequisites point here and add only their backend-specific tools.
 Across these requirements, no-mistakes runs the validation pipeline, browser and provider tools cover their respective operations, and tasks-axi plus quota-axi back backlog mutations and quota-aware array dispatch.
