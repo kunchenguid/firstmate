@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Executable handoff regression and failure drill. All state and processes
-# belong to a temporary home. The Orca transport is fake; lock, ack, and the
-# predecessor's self-exit are real.
+# belong to a temporary home. The terminal transports are fake; lock, ack,
+# and the predecessor's self-exit are real.
 set -eu
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -25,7 +25,7 @@ exit 1
 ' > "$FAKEBIN/quota-axi"
 chmod +x "$FAKEBIN/quota-axi"
 # shellcheck disable=SC2090 # These are data values, never shell commands.
-export LAB ROOT
+export LAB ROOT FAKEBIN
 export FM_HOME="$LAB" FM_STATE_OVERRIDE="$LAB/state" FM_CONFIG_OVERRIDE="$LAB/config"
 export FM_ROOT_OVERRIDE="$ROOT" FM_HANDOFF_TEST_HARNESS=claude
 # Lab budgets leave each attempt's half enough headroom for process startup,
@@ -285,6 +285,51 @@ echo "$!" >> "$FM_HANDOFF_TEST_PIDS"
 echo 1 > "$FM_HOME/state/attempts"
 EOF
 chmod +x "$FAKEBIN/tmux"
+mkdir -p "$LAB/login-bin"
+cat > "$FAKEBIN/handoff-login-shell" <<'EOF'
+#!/bin/bash
+[ "$1" = -lc ] || exit 96
+PATH="$FM_HOME/login-bin:$PATH" exec /bin/bash -c "$2"
+EOF
+cat > "$LAB/login-bin/claude" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" > "$FM_HOME/state/herdr-successor-argv"
+exec "$FAKEBIN/claude" "$FM_HOME/successor.sh"
+EOF
+cat > "$FAKEBIN/herdr" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[ "$HERDR_SESSION" = handoff-test ] || exit 96
+case "$*" in *' --session handoff-test') ;; *) exit 96 ;; esac
+case "$1 $2" in
+  'session list')
+    jq -nc --arg socket "$FM_HOME/herdr.sock" \
+      '{sessions:[{name:"handoff-test",running:true,socket_path:$socket}]}' ;;
+  'pane get')
+    [ "$3" = w3:p1 ] || exit 96
+    printf '%s\n' '{"result":{"pane":{"pane_id":"w3:p1","tab_id":"w3:t1","workspace_id":"w3"}}}' ;;
+  'tab get')
+    [ "$3" = w3:t1 ] || exit 96
+    printf '%s\n' '{"result":{"tab":{"tab_id":"w3:t1","workspace_id":"w3"}}}' ;;
+  'workspace list')
+    printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"w9"},{"workspace_id":"w3"}]}}' ;;
+  'tab list')
+    [ "$3 $4" = '--workspace w3' ] || exit 96
+    printf '%s\n' '{"result":{"tabs":[{"tab_id":"w3:t1","label":"firstmate"}]}}' ;;
+  'tab create')
+    [ "$3 $4" = '--workspace w3' ] && [ "$5" = --cwd ] && [ "$6" = "$FM_HOME" ] || exit 96
+    [ "$7" = --label ] && [ "$9" = --no-focus ] || exit 96
+    printf '%s\n' '{"result":{"tab":{"tab_id":"w3:t2"},"root_pane":{"pane_id":"w3:p2"}}}' ;;
+  'status --json')
+    printf '%s\n' '{"client":{"protocol":22},"server":{"running":true}}' ;;
+  'pane run')
+    [ "$3" = w3:p2 ] || exit 96
+    HERDR_PANE_ID=w3:p2 bash -c "$4" >/dev/null 2>&1 &
+    echo "$!" >> "$FM_HANDOFF_TEST_PIDS" ;;
+  *) exit 96 ;;
+esac
+EOF
+chmod +x "$FAKEBIN/handoff-login-shell" "$FAKEBIN/herdr" "$LAB/login-bin/claude"
 cat > "$LAB/successor.sh" <<'EOF'
 #!/usr/bin/env bash
 set -eu
@@ -466,6 +511,7 @@ run_hook_fixture() {
 
 run_case() {
   local mode=$1 limit
+  local pane_env=()
   test_cleanup_processes
   # An earlier case's detached self-exit must record its row in that case.
   limit=$((SECONDS + 30))
@@ -506,7 +552,11 @@ run_case() {
     [ "$mode" != success ] || printf 'at=1 pid=1 nonce=none attempt=0 reason=error\n' > "$LAB/state/.handoff-launch-failed"
   fi
   # Detach the predecessor so its death is not hidden behind an unreaped zombie.
-  (FM_HANDOFF_SUCCESSOR_TIMEOUT_SECS="$budget" FM_HANDOFF_LAB_MODE="$mode" claude "$LAB/predecessor.sh" &
+  if [ "${2:-}" = herdr ]; then
+    pane_env=(HERDR_ENV=1 HERDR_SESSION=handoff-test HERDR_PANE_ID=w3:p1 HERDR_WORKSPACE_ID=w9
+      "HERDR_SOCKET_PATH=$LAB/herdr.sock" "SHELL=$FAKEBIN/handoff-login-shell" TERM_PROGRAM=herdr)
+  fi
+  (env ${pane_env[@]+"${pane_env[@]}"} FM_HANDOFF_SUCCESSOR_TIMEOUT_SECS="$budget" FM_HANDOFF_LAB_MODE="$mode" claude "$LAB/predecessor.sh" &
     echo "$!" >> "$TMP_ROOT/pids")
   limit=$((SECONDS + budget + LAB_SLACK + LAB_STARTUP))
   while [ "$SECONDS" -lt "$limit" ]; do
@@ -525,6 +575,16 @@ test_cleanup_processes() {
     : > "$TMP_ROOT/pids"
   fi
 }
+
+run_case success herdr
+[ "$(cat "$LAB/rc")" = 0 ] || fail "Herdr successor must transfer: $(cat "$LAB/launch.out")"
+nonce=$(sed -n 's/^nonce=//p' "$LAB/state/.handoff-successor")
+ack="$LAB/data/handoff-ack-$nonce.json"
+[ "$(cat "$LAB/state/.lock")" = "$(jq -er .harness_pid "$ack")" ] || fail 'Herdr lock must name the acknowledged successor'
+[ "$(cat "$LAB/state/.lock")" != "$(cat "$LAB/pred.pid")" ] || fail 'Herdr must replace the predecessor lock'
+[ "$(jq -er .terminal_handle "$ack")" = handoff-test:w3:p2 ] || fail 'Herdr ack must name the new pane in the predecessor workspace'
+assert_contains "$(cat "$LAB/state/herdr-successor-argv")" "nonce=$nonce" 'login-PATH Claude receives the nonce-bound launch prompt'
+pass 'Herdr opens a new pane in the live predecessor workspace and hands off to Claude from the login PATH'
 
 run_bug_a_drills() {
   local stop_err stop_rc closed cleanup_rec

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # fm-handoff-launch.sh [options] <handoff-file> - verified primary handoff.
 # Only the current lock owner can prepare a claim. Launches via Orca agent
-# argv (never a shell command string), or tmux's direct argv execution.
+# argv, tmux's direct argv execution, or a new tab in the current Herdr pane's
+# workspace. Herdr resolves the successor executable from the login PATH.
 # Options, each optional, choose the successor runtime without touching any
 # account pin:
 #   --harness claude|codex|agy  successor runtime (default: this session's)
@@ -24,9 +25,8 @@
 # state/supervisor-failover.log and kept in the pending claim and in
 # state/.handoff-successor as successor=.
 # codex follows config/codex-approval-mode and config/codex-permission-mode on
-# tmux, and starts through bin/fm-codex-launch.sh as fm-spawn's Codex launches
-# do, so its tool shells keep TMUX_PANE for the acknowledgement; on Orca, Orca
-# owns the agent's posture, so a non-bypass setting refuses.
+# tmux and Herdr, and starts through bin/fm-codex-launch.sh like fm-spawn.
+# On Orca, Orca owns the agent's posture, so a non-bypass setting refuses.
 # agy launches on tmux only, and only into a home agy already trusts.
 # A tmux pane does not inherit this session's environment, so without
 # --account a claude successor gets this session's CLAUDE_CONFIG_DIR when set,
@@ -159,7 +159,10 @@ case "$SUCC_HARNESS" in
   *) die "successor launcher serves claude, codex, and agy, resolved '$SUCC_HARNESS'" ;;
 esac
 BACKEND=$(fm_backend_name) || die 'cannot determine backend'
-case "$BACKEND" in orca|tmux) command -v "$BACKEND" >/dev/null || die "missing backend $BACKEND" ;; *) die "no successor launcher for backend '$BACKEND'" ;; esac
+case "$BACKEND" in
+  orca|tmux|herdr) command -v "$BACKEND" >/dev/null || die "missing backend $BACKEND" ;;
+  *) die "no successor launcher for backend '$BACKEND'" ;;
+esac
 if [ "$BACKEND" = tmux ]; then
   command -v "$SUCC_HARNESS" >/dev/null || die "missing successor runtime $SUCC_HARNESS"
 fi
@@ -210,6 +213,17 @@ case "$SUCC_HARNESS" in
     PERM_ARGS=(--dangerously-skip-permissions)
     ;;
 esac
+HERDR_SUCC_BIN=
+if [ "$BACKEND" = herdr ]; then
+  fm_backend_source herdr || die 'cannot load the Herdr backend'
+  HERDR_SUCC_BIN=$(fm_run_timed 10 "${SHELL:-/bin/bash}" -lc "command -v $SUCC_HARNESS") \
+    || die "missing successor runtime $SUCC_HARNESS on the login PATH"
+  case "$HERDR_SUCC_BIN" in
+    *$'\n'*|*$'\r'*) die "ambiguous login PATH result for $SUCC_HARNESS" ;;
+    /*) [ -f "$HERDR_SUCC_BIN" ] && [ -x "$HERDR_SUCC_BIN" ] || die "login PATH did not resolve an executable $SUCC_HARNESS" ;;
+    *) die "login PATH did not resolve an absolute executable path for $SUCC_HARNESS" ;;
+  esac
+fi
 ACCOUNT_ROOT=
 if [ -n "$SUCC_ACCOUNT" ]; then
   [ "$SUCC_HARNESS" = claude ] || die '--account names a Claude account and applies to a claude successor only'
@@ -550,10 +564,31 @@ cleanup_failed_successor() { # <handle>
 # The successor's argv for this attempt's prompt; launch data stays argv.
 successor_argv() {
   case "$SUCC_HARNESS" in
-    claude) SUCC_ARGV=(${LAUNCH_ENV[@]+"${LAUNCH_ENV[@]}"} claude "${PERM_ARGS[@]}" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} "$PROMPT") ;;
-    codex) SUCC_ARGV=("${MARKER_ENV[@]}" "${LAUNCH_ENV[@]}" FM_CODEX_BIN= "$SCRIPT_DIR/fm-codex-launch.sh" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} "${PERM_ARGS[@]}" "$PROMPT") ;;
+    claude) SUCC_ARGV=(${LAUNCH_ENV[@]+"${LAUNCH_ENV[@]}"} "${HERDR_SUCC_BIN:-claude}" "${PERM_ARGS[@]}" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} "$PROMPT") ;;
+    codex) SUCC_ARGV=("${MARKER_ENV[@]}" "${LAUNCH_ENV[@]}" "FM_CODEX_BIN=$HERDR_SUCC_BIN" "$SCRIPT_DIR/fm-codex-launch.sh" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} "${PERM_ARGS[@]}" "$PROMPT") ;;
     agy) SUCC_ARGV=("${MARKER_ENV[@]}" agy --prompt-interactive "$PROMPT" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} "${PERM_ARGS[@]}") ;;
   esac
+}
+
+# shellcheck disable=SC2329 # Invoked by fm_run_timed_fn.
+herdr_launch_successor() {
+  local session ids tab pane launch_text
+  exec 9>&-
+  session=$(fm_backend_herdr_session)
+  fm_backend_herdr_launcher_identity "$session" || {
+    printf 'error: cannot verify the Herdr workspace holding the launching pane\n' >&2
+    return 1
+  }
+  # Validate the identity on every attempt. Use the adapter's same tab
+  # creation path as fm-spawn.sh, with no seeded tab to prune.
+  ids=$(fm_backend_herdr_create_task "$session:$FM_BACKEND_HERDR_LAUNCHER_WORKSPACE_ID" "firstmate-handoff-$NONCE" "$FM_HOME" '') || return 1
+  read -r tab pane <<< "$ids"
+  [ -n "$tab" ] && [ -n "$pane" ] && [ "$pane" != "$FM_BACKEND_HERDR_LAUNCHER_PANE_ID" ] || return 1
+  successor_argv
+  launch_text=$(jq -nr '$ARGS.positional | @sh' --args -- env "FM_HOME=$FM_HOME" "${SUCC_ARGV[@]}") || return 1
+  # This is an already verified live session. Submit through its adapter
+  # without asking it to start a server if the session has since gone away.
+  fm_backend_herdr_cli "$session" pane run "$pane" "$launch_text"
 }
 
 for attempt in 1 2; do
@@ -642,6 +677,11 @@ for attempt in 1 2; do
           successor_argv
           fm_run_timed "$remaining" "${BACKEND_EXEC[@]}" tmux "${TMUX_TARGET[@]}" -c "$FM_HOME" -n firstmate "${SUCC_ARGV[@]}" > "$STATE/.handoff-launch-result" 2>&1 || true
         fi
+        ;;
+      herdr)
+        HANDOFF_STARTED=1
+        fm_handoff_event "$event" "$NONCE" "$attempt" "$PRED_PID" "$(fm_handoff_endpoint_handle || true)" awaiting_ack
+        fm_run_timed_fn "$remaining" herdr_launch_successor > "$STATE/.handoff-launch-result" 2>&1 || true
         ;;
     esac
   else

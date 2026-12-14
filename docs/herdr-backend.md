@@ -67,6 +67,12 @@ The required CI lane uses the pinned installers in `bin/fm-install-herdr.sh` and
 Those script headers own release assets, checksums, download bounds, and post-install gates.
 Real harness credential tests remain opt-in rather than part of default CI.
 
+## Primary handoff
+
+A Claude or Codex successor opens in a fresh tab in the launching pane's current workspace and named Herdr session.
+The launcher checks the pane's live workspace and resolves the successor executable from the user's login PATH before starting it.
+See [Configuration](configuration.md#early-handoff-trigger-confighandoff-trigger) for the verified acknowledgement and lock transfer.
+
 ## Client selection
 
 Each operation routed through the adapter's session-scoped CLI helper starts with the first `herdr` on `PATH`, unless that session has already selected another client.

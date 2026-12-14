@@ -552,13 +552,14 @@ The instruction is a planned fresh start, a full handoff to a new session, only 
 A handoff for a failed compaction, a quota limit, or a harness switch is a deliberate handoff that the captain or the session starts on the same path.
 A fresh start asks the session to file its open asks, proposals, and orders as ledger items first, persist its decisions and durable knowledge, write the handoff from the ledger with `bin/fm-ledger.sh handoff` (or, when the backlog cannot be read, write the document by hand and record it with `bin/fm-order.sh handoff --doc`), and hand off to a successor.
 Anything learned after the document is recorded goes into durable records, never into an addendum file, because the successor reads only the hashed document and re-checks live records at pickup.
-A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` on the home's recorded Orca or tmux backend.
+A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` on the home's recorded Orca, tmux, or Herdr backend.
 The launcher and `bin/fm-handoff-ack.sh` implement the acknowledgement and lock-transfer contract owned by `bin/fm-handoff-lib.sh`; its header defines the records and watchdog events.
 Codex successors on Orca can acknowledge with `ORCA_TERMINAL_HANDLE` or `TERM_PROGRAM` stripped, including when a shared daemon serves their tool shells.
 The launcher binds the successor endpoint before acknowledgement, and the contract above owns its verification and refusal rules.
 The launcher refuses rather than guess when the backend or harness cannot be determined, and it does not end the current session before a committed transfer.
 Its `--help` owns background-launch and unfinished-exit behavior.
 Orca uses `orca agent launch` with a prompt argument; tmux executes direct argv.
+For Herdr placement and executable selection, see [Primary handoff](herdr-backend.md#primary-handoff).
 A tmux pane does not inherit the session's environment, so a tmux successor launched without an account choice is given the session's own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
 Orca owns the agent's permission posture; an explicit `auto` home setting currently refuses rather than substituting a shell launch.
 The successor may run on Codex, on agy, or on another signed-in `config/claude-accounts` entry, without changing any account pin, sign-in, or spend setting; the launcher's `--help` owns the options and their backend limits.
