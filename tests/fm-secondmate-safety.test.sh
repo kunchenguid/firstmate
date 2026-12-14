@@ -2749,8 +2749,8 @@ EOF
   [ ! -e "$subhome/state/newtask.meta" ] \
     || fail "a refused spawn still published a durable record"
   [ -e "$lock" ] || fail "a refused spawn removed the teardown's task-set lock"
-  grep -F "task set is locked by a forced teardown" "$err" >/dev/null \
-    || fail "the spawn refusal did not name the task-set contention: $(cat "$err")"
+  grep -F "task set is locked by a forced teardown (pid $(cat "$lock/pid"))" "$err" >/dev/null \
+    || fail "the spawn refusal did not name the task-set holder: $(cat "$err")"
   [ ! -e "$subhome/state/.spawn-newtask.lock" ] \
     || fail "a refused spawn left its own task lock behind"
   kill "$holder" 2>/dev/null || true
@@ -2759,7 +2759,7 @@ EOF
 }
 
 test_fresh_spawn_names_another_spawn_as_task_set_holder() {
-  local home subhome err rec held holder
+  local home subhome err rec held holder lock
   rec=$(seed_task_set_lock_home taskset-two-spawns)
   IFS='|' read -r home subhome <<EOF
 $rec
@@ -2768,13 +2768,16 @@ EOF
   held=$(hold_task_set_lock "$subhome/state" task-spawn) \
     || fail "could not stage a fresh spawn holding the task-set lock"
   holder=${held%% *}
+  lock=${held#* }
   if FM_HOME="$subhome" FM_SPAWN_NO_GUARD=1 \
     "$ROOT/bin/fm-spawn.sh" newtask "$subhome/projects/alpha" --scout >/dev/null 2>"$err"; then
     kill "$holder" 2>/dev/null || true
     fail "a fresh spawn published while another spawn owned the task set"
   fi
-  grep -F "task set is locked by another spawn" "$err" >/dev/null \
+  grep -F "task set is locked by another spawn (pid $(cat "$lock/pid"))" "$err" >/dev/null \
     || fail "the refusal did not name the other spawn: $(cat "$err")"
+  grep -F "forced teardown" "$err" >/dev/null \
+    && fail "a sibling spawn's refusal blamed a forced teardown: $(cat "$err")"
   [ ! -e "$subhome/state/newtask.meta" ] || fail "a refused spawn published a task"
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
