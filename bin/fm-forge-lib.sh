@@ -242,6 +242,23 @@ fm_forge_ssh_command_executable() {
   esac
 }
 
+fm_forge_ssh_literal_path() {
+  local path=${1:-} token i
+
+  [ -n "$path" ] || return 2
+  for ((i = 0; i < ${#path}; i++)); do
+    token=${path:i:1}
+    case "$token" in
+      '~')
+        [ "$i" -eq 0 ] && [ "${path:1:1}" = / ] || return 2
+        ;;
+      '$'|'%'|'\'|'"'|"'"|'`'|';'|'&'|'|'|'<'|'>'|'('|')'|'['|']'|'{'|'}'|'*'|'?'|'!')
+        return 2
+        ;;
+    esac
+  done
+}
+
 fm_forge_ssh_command_config() {
   local command=${1:-} token first config='' i
   local -a argv
@@ -270,22 +287,34 @@ fm_forge_ssh_command_config() {
         [ -z "$config" ] || return 2
         config=${token#-F}
         ;;
+      -i)
+        i=$((i + 1))
+        [ "$i" -lt "${#argv[@]}" ] || return 2
+        token=${argv[$i]}
+        case "$token" in
+          -*) return 2 ;;
+        esac
+        fm_forge_ssh_literal_path "$token" || return 2
+        ;;
+      -i?*)
+        fm_forge_ssh_literal_path "${token#-i}" || return 2
+        ;;
+      -o)
+        i=$((i + 1))
+        [ "$i" -lt "${#argv[@]}" ] || return 2
+        case "${argv[$i]}" in
+          IdentitiesOnly=yes|IdentitiesOnly=no) ;;
+          *) return 2 ;;
+        esac
+        ;;
+      -oIdentitiesOnly=yes|-oIdentitiesOnly=no)
+        ;;
       *) return 2 ;;
     esac
     i=$((i + 1))
   done
   if [ -n "$config" ]; then
-    for ((i = 0; i < ${#config}; i++)); do
-      token=${config:i:1}
-      case "$token" in
-        '~')
-          [ "$i" -eq 0 ] && [ "${config:1:1}" = / ] || return 2
-          ;;
-        '$'|'%'|'\'|'"'|"'"|'`'|';'|'&'|'|'|'<'|'>'|'('|')'|'['|']'|'{'|'}'|'*'|'?'|'!')
-          return 2
-          ;;
-      esac
-    done
+    fm_forge_ssh_literal_path "$config" || return 2
   fi
   printf '%s\n' "$config"
 }

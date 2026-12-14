@@ -1222,6 +1222,32 @@ SH
     '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$project")
   [ "$out" = review.example ] || fail "tilde SSH config paths must remain supported, got: $out"
+  printf '%s\n' 'Host github.com' '  HostName review.example' > "$case_dir/home/.ssh/config"
+  for ssh_command in \
+    'ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes' \
+    'ssh -i~/.ssh/id_ed25519 -oIdentitiesOnly=no' \
+    "ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -F $custom" \
+    "ssh -i~/.ssh/id_ed25519 -oIdentitiesOnly=no -F$custom"; do
+    git -C "$project" config core.sshCommand "$ssh_command"
+    out=$(HOME="$case_dir/home" bash -c \
+      '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+      "$ROOT/bin/fm-forge-lib.sh" "$project")
+    [ "$out" = review.example ] || fail "identity-only SSH options must remain supported: $ssh_command"
+  done
+  for ssh_command in \
+    'ssh -o ProxyCommand=none' \
+    'ssh -o IdentityFile=~/.ssh/id_ed25519' \
+    'ssh -oIdentitiesOnly=maybe'; do
+    git -C "$project" config core.sshCommand "$ssh_command"
+    set +e
+    out=$(HOME="$case_dir/home" bash -c \
+      '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
+      "$ROOT/bin/fm-forge-lib.sh" "$project")
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] && [ -z "$out" ] \
+      || fail "destination-affecting or malformed SSH options must fail closed: $ssh_command"
+  done
   backslash_custom="$case_dir/unsafe\\config"
   printf '%s\n' 'Host github.com' '  HostName github.com' > "$backslash_custom"
   for token in '$SSH_CFG' '~otheruser/.ssh/config' '%h.conf' "$case_dir/unsafe*.conf" "$backslash_custom"; do
