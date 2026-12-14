@@ -1165,14 +1165,18 @@ test_home_summary_pending_landing() {
   for id in review local-ship; do
     printf -- '- [ ] %s - Awaiting merge (repo: alpha) (kind: ship) (since 2026-07-11)\n' "$id" >> "$home/data/backlog.md"
     fm_write_meta "$home/state/$id.meta" "window=firstmate:fm-$id" "worktree=$repo" \
-      "project=$repo" "harness=claude" "kind=ship"
+      "project=$repo" "harness=claude" "kind=ship" "spawn_gen=$id-generation"
     record_claude_idle "$home/state" "$id"
     printf 'done: complete\n' > "$home/state/$id.status"
   done
   printf 'mode=no-mistakes\npr=https://github.com/example/alpha/pull/42\n' >> "$home/state/review.meta"
   printf 'done: ready in branch topic\n' > "$home/state/local-ship.status"
-  printf 'mode=local-only\nbranch=topic\nlocal_done_head=%s\n' "$head" >> "$home/state/local-ship.meta"
-  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf 'mode=local-only\nbranch=topic\n' >> "$home/state/local-ship.meta"
+  PATH="$fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-home-summary-refresh.sh" \
+    || fail "first home summary publication failed"
+  out=$(<"$home/state/home-summary.json")
+  [ "$(sed -n 's/^local_done_head=//p' "$home/state/local-ship.meta")" = "$head" ] \
+    || fail "first publication should record the topic commit"
   printf '%s' "$out" | jq -e '
     .valid and .invalidity == {kind:null,ids:[]} and .active_children == []
   ' >/dev/null || fail "pending landings should leave the summary valid: $out"

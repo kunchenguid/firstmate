@@ -331,8 +331,8 @@ last_nonempty_line() {  # <file>
 # A local crew-state read is bounded so one slow child cannot extend this
 # snapshot without limit. Remote secondmate endpoint liveness is never read here.
 # A local read that hits the bound folds to state unknown.
-crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
-  local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
+crew_state_json() {  # <id> <captured-meta> <captured-status> <pinned-meta-copy>
+  local id=$1 captured_meta=$2 captured_status=$3 pinned_meta_copy=$4 raw rest state source detail sep
   raw=$(
     fm_run_timed "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" \
       env FM_ROOT_OVERRIDE="$FM_ROOT" \
@@ -340,6 +340,7 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_STATE_OVERRIDE="$STATE" \
       FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
       FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
+      FM_CREW_STATE_PINNED_META_COPY="$pinned_meta_copy" \
       FM_DATA_OVERRIDE="$DATA" \
       FM_PROJECTS_OVERRIDE="$PROJECTS" \
       FM_CONFIG_OVERRIDE="$CONFIG" \
@@ -642,7 +643,7 @@ snapshot_task_generation_is_current() {  # <captured-meta> <id>
 
 prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
-  local status_log status_capture report_path report_capture open_file
+  local status_log status_capture report_path report_capture open_file pinned_meta_copy='' observed_meta=$1
   local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
   remote_host=$(meta_value "$meta" remote_host)
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
@@ -666,7 +667,10 @@ prefetch_task_observations() {  # <meta> <id>
       > "$current_file" || current_rc=1
     agent_alive=unknown
   elif [ "$generation_current" = 1 ]; then
-    crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
+    if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
+      pinned_meta_copy="$SNAPSHOT_TASK_DIR/$id.pinned-meta"
+    fi
+    crew_state_json "$id" "$meta" "$status_capture" "$pinned_meta_copy" > "$current_file" &
     current_pid=$!
     backend=$(fm_backend_of_meta "$meta")
     target=$(fm_backend_target_of_meta "$meta")
@@ -691,9 +695,16 @@ prefetch_task_observations() {  # <meta> <id>
   # still outstanding rather than after every read has finished.
   status_open_decisions "$status_capture" "$kind" > "$open_file" || current_rc=1
   [ -z "$current_pid" ] || wait "$current_pid" || current_rc=1
+  # The crew-state read can pin the first local done head. Its private copy
+  # includes that write and still identifies the same task generation.
+  if [ -f "$pinned_meta_copy" ] && jq -e '.state == "done"' "$current_file" >/dev/null; then
+    observed_meta=$pinned_meta_copy
+  fi
   # All mutable observations must belong to the metadata generation captured in
   # the manifest. If teardown/relaunch raced any read, discard the whole sample.
-  if ! snapshot_task_generation_is_current "$meta" "$id"; then
+  if snapshot_task_generation_is_current "$observed_meta" "$id"; then
+    meta=$observed_meta
+  else
     rm -f -- "$status_capture" "$report_capture"
     : > "$open_file" || current_rc=1
     jq -n '{state:"unknown",source:"none",detail:"task generation changed during snapshot",raw:""}' \
