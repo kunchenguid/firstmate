@@ -433,7 +433,10 @@ sync_project() {
   # refresh into an unrequested self-update reported as a project sync. Require
   # $PROJ to be the root of its own work tree before any other git command runs.
   if proj_top=$(fm_forge_clone_root "$PROJ" 2>/dev/null); then
-    :
+    proj_abs=$(cd "$PROJ" && pwd -P) || {
+      echo "$label: skipped: not a clone root (checkout path could not be resolved)"
+      return 0
+    }
   else
     clone_root_status=$?
     if [ "$clone_root_status" -eq 1 ]; then

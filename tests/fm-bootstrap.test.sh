@@ -1206,7 +1206,7 @@ SH
     '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$project")
   status=$?
-  set -e
+  set +e
   [ "$status" -ne 0 ] && [ -z "$out" ] \
     || fail "custom SSH configs must reject unsupported Match context"
   printf '%s\n' 'Host github.com' '  HostName review.example' > "$custom"
@@ -1218,17 +1218,17 @@ SH
   tilde_custom="$case_dir/home/.ssh/custom.conf"
   mkdir -p "${tilde_custom%/*}"
   printf '%s\n' 'Host github.com' '  HostName review.example' > "$tilde_custom"
-  git -C "$project" config core.sshCommand "ssh -F ${tilde}.ssh/custom.conf"
+  git -C "$project" config core.sshCommand "ssh -F ${tilde}/.ssh/custom.conf"
   out=$(HOME="$case_dir/home" bash -c \
     '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$project")
   [ "$out" = review.example ] || fail "tilde SSH config paths must remain supported, got: $out"
   printf '%s\n' 'Host github.com' '  HostName review.example' > "$case_dir/home/.ssh/config"
   for ssh_command in \
-    "ssh -i ${tilde}.ssh/id_ed25519 -o IdentitiesOnly=yes" \
-    "ssh -i${tilde}.ssh/id_ed25519 -oIdentitiesOnly=no" \
-    "ssh -i ${tilde}.ssh/id_ed25519 -o IdentitiesOnly=yes -F $custom" \
-    "ssh -i${tilde}.ssh/id_ed25519 -oIdentitiesOnly=no -F$custom"; do
+    "ssh -i ${tilde}/.ssh/id_ed25519 -o IdentitiesOnly=yes" \
+    "ssh -i${tilde}/.ssh/id_ed25519 -oIdentitiesOnly=no" \
+    "ssh -i ${tilde}/.ssh/id_ed25519 -o IdentitiesOnly=yes -F $custom" \
+    "ssh -i${tilde}/.ssh/id_ed25519 -oIdentitiesOnly=no -F$custom"; do
     git -C "$project" config core.sshCommand "$ssh_command"
     out=$(HOME="$case_dir/home" bash -c \
       '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
@@ -1237,7 +1237,7 @@ SH
   done
   for ssh_command in \
     'ssh -o ProxyCommand=none' \
-    "ssh -o IdentityFile=${tilde}.ssh/id_ed25519" \
+    "ssh -o IdentityFile=${tilde}/.ssh/id_ed25519" \
     'ssh -oIdentitiesOnly=maybe'; do
     git -C "$project" config core.sshCommand "$ssh_command"
     set +e
@@ -1245,7 +1245,7 @@ SH
       '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
       "$ROOT/bin/fm-forge-lib.sh" "$project")
     status=$?
-    set -e
+    set +e
     [ "$status" -ne 0 ] && [ -z "$out" ] \
       || fail "destination-affecting or malformed SSH options must fail closed: $ssh_command"
   done
@@ -1265,7 +1265,7 @@ SH
         '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
         "$ROOT/bin/fm-forge-lib.sh" "$project")
       status=$?
-      set -e
+      set +e
       [ "$status" -ne 0 ] && [ -z "$out" ] \
         || fail "unsupported SSH config token must fail closed: $option $token"
     done
@@ -1300,7 +1300,7 @@ test_forge_ssh_port_boundary() {
     '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$project")
   status=$?
-  set -e
+  set +e
   [ "$status" -ne 0 ] && [ -z "$out" ] \
     || fail "non-default default-config SSH port must fail closed"
   printf '%s\n' 'Host github.com' '  HostName github.com' '  Port 29418' > "$custom"
@@ -1310,7 +1310,7 @@ test_forge_ssh_port_boundary() {
     '. "$1"; fm_forge_resolve_host git@github.com:example/project.git 1 "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$project")
   status=$?
-  set -e
+  set +e
   [ "$status" -ne 0 ] && [ -z "$out" ] \
     || fail "non-default explicit SSH port must fail closed"
   out=$(HOME="$case_dir/home" bash -c \
@@ -1322,7 +1322,7 @@ test_forge_ssh_port_boundary() {
     '. "$1"; fm_forge_resolve_host ssh://github.com:29418/example/project.git 1 "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$project")
   status=$?
-  set -e
+  set +e
   [ "$status" -ne 0 ] && [ -z "$out" ] \
     || fail "non-default explicit SSH URL port must fail closed"
   for url in \
@@ -1350,7 +1350,7 @@ test_forge_ssh_port_boundary() {
       '. "$1"; fm_forge_resolve_host "$3" 1 "$2"' _ \
       "$ROOT/bin/fm-forge-lib.sh" "$project" "$url")
     status=$?
-    set -e
+    set +e
     [ "$status" -ne 0 ] && [ -z "$out" ] \
       || fail "non-default or invalid URL port must fail closed: $url -> $out"
   done
@@ -1368,7 +1368,7 @@ test_forge_ssh_port_boundary() {
       '. "$1"; fm_forge_resolve_host "$3" 1 "$2"' _ \
       "$ROOT/bin/fm-forge-lib.sh" "$project" "$url")
     status=$?
-    set -e
+    set +e
     [ "$status" -ne 0 ] && [ -z "$out" ] \
       || fail "malformed configured GitLab HTTPS port must fail closed: $url -> $out"
   done
