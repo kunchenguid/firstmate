@@ -110,6 +110,7 @@ case "${1:-}" in
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
         *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
+        *pane_title*) cat "$D/pane-title" 2>/dev/null; printf '\n'; exit 0 ;;
         *pane_current_path*)
           if [ -n "${FM_FAKE_CWD_RACE_READY:-}" ]; then
             : > "$FM_FAKE_CWD_RACE_READY"
@@ -119,6 +120,19 @@ case "${1:-}" in
       esac
     done
     printf 'fakepane\n'; exit 0 ;;
+  select-pane)
+    # A pane label write (`select-pane -t <target> -T <label>`): recorded in
+    # $D/relabels, and the pane title the next read returns follows it, so a
+    # relaunch can be asserted to write once and then leave it alone.
+    label=
+    previous=
+    for arg in "$@"; do
+      [ "$previous" = -T ] && label=$arg
+      previous=$arg
+    done
+    printf '%s\n' "$label" >> "$D/relabels"
+    printf '%s' "$label" > "$D/pane-title"
+    exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
     if [ -s "$D/composer" ]; then
@@ -192,6 +206,7 @@ new_case() {
   mkdir -p "$dir/home/state" "$dir/home/data" "$dir/fake"
   : > "$dir/fake/literal"
   : > "$dir/fake/keys"
+  : > "$dir/fake/relabels"
   printf 'claude' > "$dir/fake/command"
   printf 'claude' > "$dir/fake/becomes"
   printf '%s\n' "fm-$id" > "$dir/fake/windows"
@@ -3407,6 +3422,45 @@ test_relaunch_moves_a_drifted_item_back_in_flight() {
   pass "relaunch heals an item that drifted out of In flight while the task stayed live"
 }
 
+# --- pane label across a relaunch -------------------------------------------
+#
+# Lanes are deliberately pinned to different models, so the pane carries
+# "<task-id> <short-model>" (bin/fm-backend.sh pane labels). A relaunch is the
+# one moment that model can change under a live endpoint: the replacement must
+# relabel the pane it inherited, and a replacement that keeps its model must not
+# re-issue the write.
+test_relaunch_relabels_the_pane_for_a_changed_model() {
+  local dir out rc=0
+  dir=$(new_case relabel rl50)
+  add_ship_task "$dir" rl50 claude
+  # The endpoint already carries the label of the model it has been running.
+  printf '%s' 'rl50 claude' > "$dir/fake/pane-title"
+
+  out=$(run_control "$dir" rl50 relaunch --model 'oMLX/DeepSeek-V4.1-Flash-1017-oQ4e-mtp' \
+    --note "moving this lane to the larger model") || rc=$?
+  expect_code 0 "$rc" "a relaunch that pins a different model should succeed"$'\n'"$out"
+  assert_equals 'rl50 DeepSeek-V4.1-Flash-1017' "$(cat "$dir/fake/pane-title")" \
+    "the relaunched lane's pane must carry the new model, with the provider prefix and tags dropped"
+  assert_grep 'rl50 DeepSeek-V4.1-Flash-1017' "$dir/fake/relabels" \
+    "the pane must have been retitled for the model the replacement actually runs"
+  pass "fm-control relaunch: a lane moved to another model is relabelled with that model"
+}
+
+test_relaunch_leaves_a_matching_pane_label_alone() {
+  local dir out rc=0
+  dir=$(new_case relabel-same rl51)
+  add_ship_task "$dir" rl51 claude
+  printf '%s' 'rl51 claude' > "$dir/fake/pane-title"
+
+  out=$(run_control "$dir" rl51 relaunch --note "same model, fresh agent") || rc=$?
+  expect_code 0 "$rc" "a same-model relaunch should succeed"$'\n'"$out"
+  [ ! -s "$dir/fake/relabels" ] \
+    || fail "a pane already labelled for the model being relaunched must not be retitled, but it was: $(cat "$dir/fake/relabels")"
+  assert_equals 'rl51 claude' "$(cat "$dir/fake/pane-title")" \
+    "a same-model relaunch must leave the existing pane label untouched"
+  pass "fm-control relaunch: a lane that keeps its model keeps its pane label without a rewrite"
+}
+
 test_away_branch_relaunch_accepts_existing_dispatchable_items() {
   local dir id out rc state
   command -v tasks-axi >/dev/null 2>&1 || {
@@ -3593,3 +3647,5 @@ test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
 test_away_branch_relaunch_accepts_existing_dispatchable_items
+test_relaunch_relabels_the_pane_for_a_changed_model
+test_relaunch_leaves_a_matching_pane_label_alone

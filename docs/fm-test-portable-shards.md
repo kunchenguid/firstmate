@@ -64,6 +64,7 @@ The packing target is 15 minutes (`serial_budget_ms=900000`).
 
 `bin/fm-test-run.sh` owns the per-shard packing, so its `--check-coverage` output is the current account of lane size and coverage rather than a copied inventory.
 [`tests/fm-test-run.test.sh`](../tests/fm-test-run.test.sh), in `test_portable_serial_packing_budget_boundary`, verifies acceptance exactly at the budget, a singleton overflow, and refusal of a multi-script overflow through the executable runner.
+`tests/fm-watch-retired-endpoint.test.sh` joined the same lane with a local first measurement (19638 ms) that a CI sample should replace when one is available.
 `tests/fm-ci-workflow.test.sh` compares the parsed CI matrix to the executable runner lanes, and the runner rejects parallel `--jobs` on a serial lane even when that shard has only one member.
 
 ## Coverage guard

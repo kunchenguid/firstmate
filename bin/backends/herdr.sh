@@ -3265,6 +3265,33 @@ fm_backend_herdr_send_text_line() {  # <target> <text>
   fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane run "$FM_BACKEND_HERDR_PANE" "$2" >/dev/null 2>&1
 }
 
+# --- pane label --------------------------------------------------------------
+#
+# Herdr keeps a pane LABEL of its own (`.result.pane.label`), set and cleared
+# with `herdr pane rename <pane> <label>|--clear`. It sits beside the terminal
+# title the agent writes for itself, so the agent's own title escapes cannot
+# clobber it, and it is independent of the tab label fm-<id> that task recovery
+# matches on. Verified against herdr 0.7.4: `pane rename` reported
+# `.result.pane.label` as the new value, `pane get` read it back, and `--clear`
+# removed it.
+
+# fm_backend_herdr_pane_label: the pane's Herdr label, or nothing when it carries
+# none or cannot be read.
+fm_backend_herdr_pane_label() {  # <target>
+  fm_backend_herdr_parse_target "$1" || return 1
+  fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane get "$FM_BACKEND_HERDR_PANE" 2>/dev/null \
+    | jq -r '.result.pane.label // empty' 2>/dev/null
+}
+
+# fm_backend_herdr_set_pane_label: label the pane, or replace its label.
+fm_backend_herdr_set_pane_label() {  # <target> <label>
+  fm_backend_herdr_parse_target "$1" || return 1
+  fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane rename "$FM_BACKEND_HERDR_PANE" "$2" >/dev/null 2>&1 || {
+    echo "error: herdr could not label pane $FM_BACKEND_HERDR_PANE" >&2
+    return 1
+  }
+}
+
 # fm_backend_herdr_send_literal: send TEXT as literal, UNSUBMITTED input - the
 # caller sends Enter separately. Mirrors tmux's `send-keys -t T -l text`.
 # Verified: `pane send-text` does NOT auto-submit (contrary to the addendum's

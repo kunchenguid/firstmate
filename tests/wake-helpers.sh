@@ -101,6 +101,12 @@ if [ "${1:-}" = "capture-pane" ]; then
       _prev=$_arg
     done
   fi
+  if [ -n "${FM_FAKE_TMUX_CAPTURE_HOOK:-}" ]; then
+    # Model something landing while the capture is in flight (e.g. a cleanup
+    # removing the task record this pass inventoried); the hook's own status is
+    # ignored so it can only describe the world, never answer for tmux.
+    "$FM_FAKE_TMUX_CAPTURE_HOOK" "$@" || true
+  fi
   if [ -n "${FM_FAKE_TMUX_CAPTURE:-}" ]; then
     cat "$FM_FAKE_TMUX_CAPTURE"
   fi

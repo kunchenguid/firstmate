@@ -1982,3 +1982,125 @@ fm_backend_validate_harness() {  # <backend> <harness>
     *) return 0 ;;
   esac
 }
+
+# --- pane labels -------------------------------------------------------------
+#
+# A lane's endpoint can carry a label naming the task and the model it runs, so
+# a captain scanning several lanes reads "fm-api-fix DeepSeek-V4.1-Flash-1017"
+# instead of the bare harness name every pane shows by default. That matters
+# once lanes are deliberately pinned to different models: the pane is the only
+# place the pin is visible without reading a task record.
+#
+# Retitling a live endpoint is a genuinely optional capability - only some
+# backends expose one - so the contract is three-valued rather than a plain
+# success/failure pair:
+#
+#   0  the endpoint now carries the label (or already carried exactly it)
+#   2  this backend has no way to retitle a live endpoint ("unsupported")
+#   1  a supported backend's attempt failed
+#
+# Callers go through fm_backend_pane_label_apply, which collapses all three into
+# one logged line and always returns 0: an unsupported or failed retitle must
+# never fail a spawn or a relaunch.
+
+# The single owner of both the capability answer and the dispatch, so the two
+# cannot disagree. Each listed backend implements fm_backend_<name>_pane_label
+# (the current label) and fm_backend_<name>_set_pane_label (the retitle).
+FM_BACKEND_PANE_LABEL="tmux herdr"
+
+fm_backend_pane_label_supported() {  # <backend>
+  fm_backend_list_contains "$FM_BACKEND_PANE_LABEL" "$1"
+}
+
+# fm_backend_pane_label_model: the short model name a label shows, from a model
+# reference exactly as a task records it.
+#
+# A label has to stay scannable, so a reference is reduced to the part a captain
+# actually names it by: the provider prefix ("oMLX/", "kimi-code/") and the
+# inference host's quantisation and multi-token-prediction tags ("-oQ4e-mtp",
+# "-Q8_0") are dropped, leaving "DeepSeek-V4.1-Flash-1017". A tag only ever
+# strips as a TRAILING segment that starts with a quant letter, so ordinary
+# model-name segments ("-flash", "-1017", "-sol") are untouched.
+#
+# An unpinned model (empty, or the literal "default") resolves to the harness
+# itself: firstmate does not know which model that harness starts on, and
+# writing "default" on the pane would be a claim about the lane that is false.
+fm_backend_pane_label_model() {  # <model> [<harness>]
+  local model=${1:-} harness=${2:-} short
+  case "$model" in
+    '' | default) short=$harness ;;
+    *) short=${model##*/} ;;
+  esac
+  while :; do
+    case "$short" in
+      *-[Mm][Tt][Pp]) short=${short%-[Mm][Tt][Pp]} ;;
+      *-[Oo][Qq][0-9]*) short=${short%-[Oo][Qq][0-9]*} ;;
+      *-[Qq][0-9]*) short=${short%-[Qq][0-9]*} ;;
+      *) break ;;
+    esac
+  done
+  [ -n "$short" ] || short=$harness
+  printf '%s' "$short"
+}
+
+# fm_backend_pane_label_text: the whole label for a lane, "<task-id> <short-model>".
+# Prints nothing and returns 1 when the pieces could not compose one line, so a
+# caller never writes a broken label into an endpoint.
+fm_backend_pane_label_text() {  # <task-id> <harness> <model>
+  local id=${1:-} model
+  [ -n "$id" ] || return 1
+  model=$(fm_backend_pane_label_model "${3:-}" "${2:-}") || return 1
+  case "$id$model" in
+    *[[:cntrl:]]*) return 1 ;;
+  esac
+  if [ -n "$model" ]; then
+    printf '%s %s' "$id" "$model"
+  else
+    printf '%s' "$id"
+  fi
+}
+
+# fm_backend_pane_label_current: the label <target> carries right now, printed on
+# one line, or nothing when it carries none or cannot be read. Returns 2 for a
+# backend with no label surface, 1 when a supported backend's read failed.
+fm_backend_pane_label_current() {  # <backend> <target>
+  local backend=$1
+  shift
+  fm_backend_pane_label_supported "$backend" || return 2
+  fm_backend_source "$backend" || return 1
+  "fm_backend_${backend}_pane_label" "$@"
+}
+
+# fm_backend_set_pane_label: put <label> on <target>.
+#
+# Idempotent by construction: the current label is read first and an endpoint
+# that already says exactly this is left alone. That is what keeps a relaunch
+# from re-issuing a retitle on every replacement, and it makes the call safe to
+# repeat - a second call after a successful one costs one read, not a write.
+fm_backend_set_pane_label() {  # <backend> <target> <label>
+  local backend=$1 target=$2 label=$3 current
+  fm_backend_pane_label_supported "$backend" || return 2
+  [ -n "$target" ] && [ -n "$label" ] || return 1
+  current=$(fm_backend_pane_label_current "$backend" "$target" 2>/dev/null) || current=
+  [ "$current" != "$label" ] || return 0
+  fm_backend_source "$backend" || return 1
+  "fm_backend_${backend}_set_pane_label" "$target" "$label"
+}
+
+# fm_backend_pane_label_apply: the one call a spawn or relaunch makes. Composes
+# the label for <task-id> from the model that launch resolved, applies it, and
+# reports the one line a caller never has to act on. Always returns 0: a label
+# is a convenience, and losing it must never fail work that already launched.
+fm_backend_pane_label_apply() {  # <backend> <target> <task-id> <harness> <model>
+  local backend=${1:-} target=${2:-} label rc=0
+  [ -n "$backend" ] && [ -n "$target" ] || return 0
+  label=$(fm_backend_pane_label_text "${3:-}" "${4:-}" "${5:-}" 2>/dev/null) || label=
+  [ -n "$label" ] || return 0
+  fm_backend_set_pane_label "$backend" "$target" "$label" || rc=$?
+  case "$rc" in
+    0) ;;
+    2) printf 'notice: the %s backend cannot label a live endpoint, so %s keeps its default title\n' "$backend" "$target" >&2 ;;
+    *) printf 'warning: could not label %s as "%s"; the launch continues without it\n' "$target" "$label" >&2 ;;
+  esac
+  return 0
+}
