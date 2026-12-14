@@ -6,8 +6,22 @@
 # The command does not acquire the session lock, drain wakes, arm watchers,
 # mutate backlog state, or write reports. Its default ledger collector may
 # atomically refresh parent-side cached copies of remote home summaries under
-# state/secondmate-summary-cache; those observational cache writes are its only
-# fleet-state mutation.
+# state/secondmate-summary-cache. Local current-state reads may also pin a
+# local-only ship's first accepted done head via bin/fm-dod-lib.sh.
+#
+# Home-summary inventory (`--secondmate-home-summary`):
+# A failed child or a done child still listed In flight is a
+# `terminal_in_flight` contradiction, except for a done ship awaiting landing.
+# For PR delivery, use the current result's PR or the recorded PR identity.
+# A parseable PR qualifies until the current result reports it merged or closed,
+# or a retirement receipt or merge notification matches that PR. A historical
+# status event alone cannot identify the pending PR.
+# For local-only delivery, the project branch must still point to the pinned
+# done head, and Git must confirm that head is outside the base branch's history.
+# Use the recorded base or the project's default branch when none was recorded.
+# The first summary that pins the head can use it in the same observation.
+# Pending landings do not count as active children.
+# Regression: test_home_summary_pending_landing in tests/fm-fleet-snapshot-view.test.sh.
 #
 # Top-level fields:
 #   schema: stable schema id.
