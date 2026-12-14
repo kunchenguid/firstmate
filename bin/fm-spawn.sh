@@ -6692,6 +6692,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: could not retire $RELAUNCH_PRIOR_HARNESS wiring for task $ID; refusing to arm the replacement" >&2
     exit 1
   }
+  # A replacement agent ends any fm-control exit park, so its own later death
+  # is reported rather than absorbed as that earlier deliberate stop.
+  rm -f "$STATE/$ID.control-parked"
 fi
 if [ "$HARNESS" = polytoken ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   fm_polytoken_require_hooks_free "$WT" || exit 1

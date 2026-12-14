@@ -64,7 +64,7 @@ T3 Code has no composer and its `/mcp` tools offer no session stop, so `exit` re
 
 A successful `exit` leaves a park record at `state/<id>.control-parked`.
 While it stands and the endpoint holds no agent, the watcher treats that stop as deliberate rather than stale: it raises no alarm for the parked endpoint and rechecks it once per long pause cadence.
-`relaunch` and teardown drop the record.
+Any relaunch, whether `relaunch` here or a direct `bin/fm-spawn.sh <id> --relaunch`, drops the record before the replacement agent starts, and teardown drops it too.
 
 **Teardown and discard are not verbs and will not become verbs.**
 `exit` stops an agent and preserves everything else.

@@ -439,6 +439,19 @@ test_relaunch_drops_the_park_record() {
   pass "fm-control relaunch: the replacement agent is not left parked"
 }
 
+test_direct_spawn_relaunch_drops_the_park_record() {
+  local dir out rc
+  dir=$(new_case unpark-direct rl51)
+  add_ship_task "$dir" rl51 claude
+  printf 'parked_at=1 outcome=stopped\n' > "$dir/home/state/rl51.control-parked"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" rl51 --relaunch); rc=$?
+  expect_code 0 "$rc" "a direct fm-spawn --relaunch of a parked worker should succeed"$'\n'"$out"
+  [ ! -e "$dir/home/state/rl51.control-parked" ] \
+    || fail "a worker relaunched directly through fm-spawn must not stay parked"
+  pass "fm-spawn --relaunch: the replacement agent is not left parked"
+}
+
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
   local dir out rc
   dir=$(new_case pending-exit rl43)
@@ -3505,6 +3518,7 @@ test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_drops_the_park_record
+test_direct_spawn_relaunch_drops_the_park_record
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree

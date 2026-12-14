@@ -800,7 +800,7 @@ retire_busy_incarnation() {
 # A stop this verb made is a park: state/<id>.control-parked tells the watcher
 # (bin/fm-watch.sh control_parked_stale_bound) that the stopped endpoint is
 # deliberate rather than stale, so its idle display is not re-alarmed. Only the
-# exit verb writes it; a relaunch drops it before its replacement starts, and
+# exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
 # teardown removes it with the task's other records.
 record_control_park() {  # <outcome>
   local park="$STATE/$ID.control-parked" tmp
@@ -1362,7 +1362,6 @@ do_relaunch() {
   journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
   exit_result=$(do_exit)
   journal_write exited "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
-  rm -f "$STATE/$ID.control-parked"
 
   # The launch owner (fm-spawn --relaunch) clears the previous incarnation's
   # per-task harness wiring before arming the new one, so nothing to do here.
