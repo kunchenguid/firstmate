@@ -5053,15 +5053,22 @@ EOF
             STALE_WAIT_DECLARATION=
             if control_parked_stale_bound "$w" "$task"; then
               printf '%s' "$h" > "$sf"
+              # Arm the idle timer, as the terminal-branch park absorb does, so an
+              # unchanged pane still reaches wedge_dead_record's park recheck.
+              date +%s > "$ssf"
               triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
             else
               stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w}" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
               stale_wait_record "$key"
               printf '%s' "$h" > "$sf"
+              [ -z "$STALE_PARK_REASON" ] || date +%s > "$ssf"
               _wedge_cap_markers_clear "$key"
               wake "$stale_reason"
             fi
+          elif [ -e "$ssf" ] && [ -e "$STATE/$task.control-parked" ]; then
+            # An unchanged parked pane: the dead-record probe owns its recheck.
+            wedge_timer_check "$w" "$ssf" "stale (parked by fm-control exit)" "$ewf" "$task" "$h" "$dialog"
           fi
         elif fm_pause_ceiling_enabled && [ -e "$STATE/.paused-overdue-$task" ]; then
           printf '%s' "$h" > "$sf"

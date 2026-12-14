@@ -2151,6 +2151,42 @@ test_control_parked_churn_stays_quiet_in_away_mode() {
   pass "a worker parked by fm-control exit stays quiet through churn while .afk exists"
 }
 
+# A park first absorbed while .afk exists keeps its long-cadence recheck on a
+# pane that never redraws, both while the away record stands and after it goes.
+control_parked_away_quiet_recheck() {  # <name> <keep-afk: 0|1>
+  local name=$1 keep_afk=$2 dir state out capture park
+  command -v tasks-axi >/dev/null 2>&1 \
+    || fail "[$name] tasks-axi is required (parked away quiet pane)"
+  dir=$(make_hold_home "$name" 'done: PR https://example.invalid/pull/5 checks green' nohold) \
+    || fail "[$name] could not build a parked fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  park="$state/held-merge.control-parked"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+  date '+%s' > "$state/.afk"
+
+  hold_watch_churn "$dir" "$out" "$capture" 'quiet prompt' 1 \
+    || fail "[$name] watcher exited on the first sight of a parked worker in away mode: $(cat "$out")"
+  [ "$(hold_stale_wakes "$state")" -eq 0 ] || fail "[$name] a fresh park alarmed in away mode"
+
+  [ "$keep_afk" -eq 1 ] || rm -f "$state/.afk"
+  set_mtime "$(( $(date +%s) - 5000 ))" "$park"
+  FM_STALE_ESCALATE_SECS=1 hold_watch_surface "$dir" "$out" "$capture" 'quiet prompt 1' \
+    || fail "[$name] a park past the recheck cadence on an unchanged pane never re-surfaced"
+  [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "[$name] the quiet park recheck did not queue exactly one wake"
+  grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
+    || fail "[$name] the quiet park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
+}
+
+test_control_parked_quiet_pane_rechecks_in_away_mode() {
+  control_parked_away_quiet_recheck parked-afk-quiet 1
+  pass "a park absorbed in away mode on a pane that never redraws still rechecks on the park cadence"
+}
+
+test_control_parked_quiet_pane_rechecks_after_away_mode() {
+  control_parked_away_quiet_recheck parked-afk-back 0
+  pass "a park absorbed in away mode still rechecks on an unchanged pane after .afk is removed"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -2211,4 +2247,6 @@ fm_test_run \
   test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \
   test_control_parked_worker_churn_stays_quiet \
   test_control_parked_quiet_pane_still_rechecks \
-  test_control_parked_churn_stays_quiet_in_away_mode
+  test_control_parked_churn_stays_quiet_in_away_mode \
+  test_control_parked_quiet_pane_rechecks_in_away_mode \
+  test_control_parked_quiet_pane_rechecks_after_away_mode
