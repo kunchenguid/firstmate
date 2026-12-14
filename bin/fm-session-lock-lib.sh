@@ -641,6 +641,7 @@ fm_harness_ancestry_pids() {
     elif [ "$extending" -eq 1 ]; then
       break
     elif fm_opencode_shared_service "$FM_PROC_COMM" "$FM_PROC_ARGS"; then
+      # shellcheck disable=SC2034 # Output global, read by the sourcing caller (fm-lock.sh).
       FM_HARNESS_ANCESTRY_SHARED_SERVICE=1
       break
     fi
