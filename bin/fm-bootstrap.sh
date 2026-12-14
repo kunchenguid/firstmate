@@ -251,7 +251,7 @@ FORGE_UNSUPPORTED_REPORTED_PROJECTS=""
 FORGE_REGISTRY_REFUSED_REPORTED_PROJECTS=""
 forge_report_registry_refused() {
   local refused=0
-  while IFS=$'\t' read -r _proj_id _proj_provider _proj_host; do
+  while IFS=$'\t' read -r _proj_id _proj_provider _proj_host _proj_authority; do
     [ -n "${_proj_provider:-}" ] || continue
     if [ "$_proj_provider" = registry-refused ]; then
       refused=1
@@ -267,13 +267,13 @@ forge_report_registry_refused() {
 
 forge_report_unsupported() {
   local unsupported=0
-  while IFS=$'\t' read -r _proj_id _proj_provider _proj_host; do
+  while IFS=$'\t' read -r _proj_id _proj_provider _proj_host _proj_authority; do
     [ -n "${_proj_provider:-}" ] || continue
     if [ "$_proj_provider" = unknown ]; then
       unsupported=1
       if ! printf '%s\n' "$FORGE_UNSUPPORTED_REPORTED_PROJECTS" \
         | grep -F -x -q -- "$_proj_id"; then
-        echo "FORGE_UNSUPPORTED: $_proj_id (host: ${_proj_host:-unresolved})"
+        echo "FORGE_UNSUPPORTED: $_proj_id (host: ${_proj_authority:-${_proj_host:-unresolved}})"
         FORGE_UNSUPPORTED_REPORTED_PROJECTS="${FORGE_UNSUPPORTED_REPORTED_PROJECTS}${_proj_id}"$'\n'
       fi
     fi
@@ -963,16 +963,16 @@ missing_tool_diagnostic() {
 # universal checks continue.
 COMMON_TOOLS="node git no-mistakes chrome-devtools-axi tasks-axi quota-axi"
 FORGE_PROJECTS_RAW=$(fm_forge_scan_registered_projects "$PROJECTS")
-FORGE_PROJECTS=$(while IFS=$'\t' read -r _proj_id _proj_provider _proj_host; do
+FORGE_PROJECTS=$(while IFS=$'\t' read -r _proj_id _proj_provider _proj_host _proj_authority; do
   [ -n "${_proj_provider:-}" ] || continue
   if _proj_mode=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
     "$SCRIPT_DIR/fm-project-mode.sh" "$_proj_id" 2>/dev/null); then
     [ "${_proj_mode%% *}" = local-only ] && continue
   fi
-  printf '%s\t%s\t%s\n' "$_proj_id" "$_proj_provider" "${_proj_host:-}"
+  printf '%s\t%s\t%s\t%s\n' "$_proj_id" "$_proj_provider" "${_proj_host:-}" "${_proj_authority:-${_proj_host:-}}"
 done <<< "$FORGE_PROJECTS_RAW")
 FORGE_PROVIDERS_SEEN=$(printf '%s\n' "$FORGE_PROJECTS" | awk -F '\t' 'NF >= 2 {print $2}' | sort -u)
-while IFS=$'\t' read -r _proj_id _proj_provider _proj_host; do
+while IFS=$'\t' read -r _proj_id _proj_provider _proj_host _proj_authority; do
   [ -n "${_proj_provider:-}" ] || continue
   while read -r _forge_tool; do
     [ -n "${_forge_tool:-}" ] || continue
@@ -1859,18 +1859,18 @@ if network_phase; then
   # The deferred network phase repeats these provider-aware checks rather than a
   # global GitHub probe that mislabels GitLab-only and local homes.
   FORGE_AUTH_CHECKED=""
-  while IFS=$'\t' read -r _proj_id _proj_provider _proj_host; do
+  while IFS=$'\t' read -r _proj_id _proj_provider _proj_host _proj_authority; do
     [ -n "${_proj_provider:-}" ] || continue
     case "$_proj_provider" in
       github|gitlab|gerrit|forgejo|external) : ;;
       *) continue ;;
     esac
-    _pair="$_proj_provider:${_proj_host:-}"
+    _pair="$_proj_provider:${_proj_authority:-${_proj_host:-}}"
     case " $FORGE_AUTH_CHECKED " in
       *" $_pair "*) continue ;;
     esac
     FORGE_AUTH_CHECKED="$FORGE_AUTH_CHECKED $_pair"
-    fm_forge_check_auth "$_proj_provider" "${_proj_host:-}"
+    fm_forge_check_auth "$_proj_provider" "${_proj_host:-}" "${_proj_authority:-${_proj_host:-}}"
   done <<< "$FORGE_PROJECTS"
   fm_timing_record phase forge-auth "$__fm_timing_stamp"
 fi

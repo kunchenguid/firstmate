@@ -1360,6 +1360,18 @@ test_forge_ssh_port_boundary() {
     https://gitlab.example:8443/example/project.git)
   [ "$out" = gitlab.example ] \
     || fail "an explicitly configured self-hosted GitLab HTTPS port must remain supported: $out"
+  for url in \
+    https://gitlab.example:000/example/project.git \
+    https://gitlab.example:not-a-port/example/project.git; do
+    set +e
+    out=$(FM_GITLAB_HOSTS=gitlab.example HOME="$case_dir/home" bash -c \
+      '. "$1"; fm_forge_resolve_host "$3" 1 "$2"' _ \
+      "$ROOT/bin/fm-forge-lib.sh" "$project" "$url")
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] && [ -z "$out" ] \
+      || fail "malformed configured GitLab HTTPS port must fail closed: $url -> $out"
+  done
   pass "SSH provider classification enforces the supported port boundary"
 }
 
@@ -1772,7 +1784,7 @@ SH
     FM_GITLAB_HOSTS=gitlab.example FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
   assert_contains "$out" "MISSING: glab (install: brew install glab  # or the platform's package manager)" \
     "GitLab remote with userinfo and port must require installable glab"
-  assert_contains "$out" "NEEDS_GLAB_AUTH: gitlab.example" \
+  assert_contains "$out" "NEEDS_GLAB_AUTH: gitlab.example:8443" \
     "GitLab remote without glab must still surface the deferred auth diagnostic"
 
   cat > "$fakebin/glab" <<'SH'
@@ -1782,8 +1794,64 @@ SH
   chmod +x "$fakebin/glab"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_GITLAB_HOSTS=gitlab.example FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
-  [ "$out" = "NEEDS_GLAB_AUTH: gitlab.example" ] \
+  [ "$out" = "NEEDS_GLAB_AUTH: gitlab.example:8443" ] \
     || fail "GitLab auth diagnostic must retain the normalized host, got: $out"
+
+  calls="$case_dir/glab.calls"
+  cat > "$fakebin/glab" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_FAKE_GLAB_CALLS:?}"
+case "$*" in
+  "config get api_host --host gitlab.example")
+    printf '%s\n' "${FM_FAKE_GLAB_API_HOST:-gitlab.example}"
+    ;;
+  "config get api_protocol --host gitlab.example")
+    printf '%s\n' "${FM_FAKE_GLAB_API_PROTOCOL:-https}"
+    ;;
+  "auth status --hostname gitlab.example")
+    [ "${FM_FAKE_GLAB_AUTH:-fail}" = ok ]
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$fakebin/glab"
+  : > "$calls"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_GITLAB_HOSTS=gitlab.example FM_FAKE_GLAB_CALLS="$calls" \
+    FM_FAKE_GLAB_API_HOST=gitlab.example:8443 FM_FAKE_GLAB_API_PROTOCOL=https \
+    FM_FAKE_GLAB_AUTH=ok FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 \
+    "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "matching GitLab custom authority must authenticate, got: $out"
+  assert_contains "$(cat "$calls")" "config get api_host --host gitlab.example" \
+    "custom GitLab auth must verify the configured API host"
+  assert_contains "$(cat "$calls")" "config get api_protocol --host gitlab.example" \
+    "custom GitLab auth must verify the configured API protocol"
+  assert_contains "$(cat "$calls")" "auth status --hostname gitlab.example" \
+    "custom GitLab auth must use the hostname as the instance key"
+  assert_not_contains "$(cat "$calls")" "auth status --hostname gitlab.example:8443" \
+    "custom GitLab auth must not pass host:port as the instance key"
+
+  : > "$calls"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_GITLAB_HOSTS=gitlab.example FM_FAKE_GLAB_CALLS="$calls" \
+    FM_FAKE_GLAB_API_HOST=gitlab.example FM_FAKE_GLAB_API_PROTOCOL=https \
+    FM_FAKE_GLAB_AUTH=fail FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 \
+    "$ROOT/bin/fm-bootstrap.sh")
+  [ "$out" = "NEEDS_GLAB_AUTH: gitlab.example:8443" ] \
+    || fail "mismatched GitLab custom authority must fail closed, got: $out"
+  assert_not_contains "$(cat "$calls")" "auth status" \
+    "mismatched GitLab custom authority must not probe auth"
+
+  git -C "$project" remote set-url origin https://gitlab.example/team/project.git
+  : > "$calls"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_GITLAB_HOSTS=gitlab.example FM_FAKE_GLAB_CALLS="$calls" FM_FAKE_GLAB_AUTH=ok \
+    FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "default GitLab authority must authenticate normally, got: $out"
+  [ "$(cat "$calls")" = "auth status --hostname gitlab.example" ] \
+    || fail "default GitLab auth must skip custom-authority probing, got: $(cat "$calls")"
 
   case_dir="$TMP_ROOT/forge-network-only-mixed"
   project="$case_dir/home/projects/unknown"

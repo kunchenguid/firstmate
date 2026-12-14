@@ -50,8 +50,8 @@ fm_forge_ssh_port_is_default() {
   [ "$port" = 22 ]
 }
 
-fm_forge_url_port_is_allowed() {
-  local scheme=${1:-} port=${2:-} host=${3:-} expected
+fm_forge_url_port_is_default() {
+  local scheme=${1:-} port=${2:-} expected
 
   case "$scheme" in
     https|git+https) expected=443 ;;
@@ -63,7 +63,14 @@ fm_forge_url_port_is_allowed() {
   while [ "${port#0}" != "$port" ]; do
     port=${port#0}
   done
-  [ "$port" = "$expected" ] && return 0
+  [ "$port" = "$expected" ]
+}
+
+fm_forge_url_port_is_allowed() {
+  local scheme=${1:-} port=${2:-} host=${3:-}
+
+  fm_forge_ssh_port_is_valid "$port" || return 1
+  fm_forge_url_port_is_default "$scheme" "$port" && return 0
   [ "$scheme" = https ] || return 1
   host=$(fm_forge_normalize_host "$host")
   [ "$host" != gitlab.com ] || return 1
@@ -513,11 +520,12 @@ fm_forge_detect_provider() {
   fi
 }
 
-# fm_forge_resolve_host <remote-url-or-ssh-alias> [resolve-ssh]
+# fm_forge_resolve_host <remote-url-or-ssh-alias> [resolve-ssh] [checkout] [host-var] [authority-var]
 # Resolves HTTPS, Git, and SSH remote URLs to a lowercase hostname.
 fm_forge_resolve_host() {
-  local remote_url=${1:-} host="" resolve_ssh=0 resolve_requested=${2:-1} checkout=${3:-}
-  local ssh_command ssh_executable remote_authority ssh_port='' url_scheme url_port
+  local remote_url=${1:-} resolved_host="" resolve_ssh=0 resolve_requested=${2:-1} checkout=${3:-}
+  local host_var=${4:-} authority_var=${5:-} resolved_authority=""
+  local ssh_command ssh_executable remote_authority ssh_port='' url_scheme='' url_port=''
   local -a ssh_args
 
   [ -n "$remote_url" ] || return 1
@@ -539,38 +547,40 @@ fm_forge_resolve_host() {
         fm_forge_ssh_port_is_default "$ssh_port" || return 1
         ssh_port=22
       fi
-      host=${remote_url#*://}
-      host=${host#*@}
-      host=${host%%/*}
-      host=${host%%:*}
+      resolved_host=${remote_url#*://}
+      resolved_host=${resolved_host#*@}
+      resolved_host=${resolved_host%%/*}
+      resolved_host=${resolved_host%%:*}
       ;;
     https://*|http://*|git://*|git+https://*|git+http://*)
       url_scheme=${remote_url%%://*}
-      host=${remote_url#*://}
-      host=${host%%/*}
-      host=${host##*@}
-      case "$host" in
+      resolved_host=${remote_url#*://}
+      resolved_host=${resolved_host%%/*}
+      resolved_host=${resolved_host##*@}
+      case "$resolved_host" in
         \[*\]:*)
-          url_port=${host##*]:}
-          host=${host#\[}; host=${host%%\]*}
-          fm_forge_url_port_is_allowed "$url_scheme" "$url_port" "$host" || return 1
+          url_port=${resolved_host##*]:}
+          while [ "${url_port#0}" != "$url_port" ]; do url_port=${url_port#0}; done
+          resolved_host=${resolved_host#\[}; resolved_host=${resolved_host%%\]*}
+          fm_forge_url_port_is_allowed "$url_scheme" "$url_port" "$resolved_host" || return 1
           ;;
-        \[*\]) host=${host#\[}; host=${host%%\]*} ;;
+        \[*\]) resolved_host=${resolved_host#\[}; resolved_host=${resolved_host%%\]*} ;;
         *:*)
-          url_port=${host##*:}
-          host=${host%%:*}
-          fm_forge_url_port_is_allowed "$url_scheme" "$url_port" "$host" || return 1
+          url_port=${resolved_host##*:}
+          while [ "${url_port#0}" != "$url_port" ]; do url_port=${url_port#0}; done
+          resolved_host=${resolved_host%%:*}
+          fm_forge_url_port_is_allowed "$url_scheme" "$url_port" "$resolved_host" || return 1
           ;;
       esac
       resolve_ssh=0
       ;;
     *:*)
-      host=${remote_url%%:*}
-      host=${host##*@}
+      resolved_host=${remote_url%%:*}
+      resolved_host=${resolved_host##*@}
       ;;
     *) return 1 ;;
   esac
-  [ -n "$host" ] || return 1
+  [ -n "$resolved_host" ] || return 1
   # SSH config can rewrite aliases only for SSH transports. Applying it to an
   # HTTPS origin could classify the origin from an unrelated SSH alias and send
   # authentication to the wrong forge host.
@@ -586,16 +596,26 @@ fm_forge_resolve_host() {
     ssh_config=$(fm_forge_safe_ssh_config_for_checkout "$checkout") || return 1
     ssh_args=(-G -F /dev/stdin)
     [ -z "$ssh_port" ] || ssh_args+=(-p "$ssh_port")
-    ssh_args+=(-- "$host")
+    ssh_args+=(-- "$resolved_host")
     resolved=$(printf '%s\n' "$ssh_config" | "$ssh_executable" "${ssh_args[@]}" 2>/dev/null \
       | awk '$1=="hostname"{hostname=$2} $1=="port"{port=$2} END{if (hostname != "" && port == "22") print hostname}') || return 1
     [ -n "$resolved" ] || return 1
-    host=$resolved
+    resolved_host=$resolved
   fi
   # A fully-qualified DNS name may carry its optional root label (for
   # example, github.com.).  Forge host policy stores canonical names without
   # that label, so normalize it before provider classification and auth.
-  fm_forge_normalize_host "$host"
+  resolved_host=$(fm_forge_normalize_host "$resolved_host")
+  resolved_authority=$resolved_host
+  if [ -n "$url_port" ] && ! fm_forge_url_port_is_default "$url_scheme" "$url_port"; then
+    resolved_authority="$resolved_host:$url_port"
+  fi
+  if [ -n "$host_var" ]; then
+    printf -v "$host_var" '%s' "$resolved_host"
+    [ -z "$authority_var" ] || printf -v "$authority_var" '%s' "$resolved_authority"
+  else
+    printf '%s\n' "$resolved_host"
+  fi
 }
 
 
@@ -631,15 +651,16 @@ fm_forge_provider_tools() {
   esac
 }
 
-# fm_forge_check_auth <provider> <host>
+# fm_forge_check_auth <provider> <host> [authority]
 # Checks forge authentication, scoped to the specific host. Output is empty on
 # success and one actionable diagnostic on failure.
 fm_forge_check_auth() {
-  local provider=${1:-} host=${2:-}
+  local provider=${1:-} host=${2:-} authority=${3:-}
 
   # Keep the auth boundary canonical even when called directly rather than via
   # fm_forge_scan_registered_projects, which also normalizes its records.
   host=$(fm_forge_normalize_host "$host")
+  authority=${authority:-$host}
 
   case "$provider" in
     github)
@@ -659,15 +680,26 @@ fm_forge_check_auth() {
       ;;
     gitlab)
       if ! command -v glab >/dev/null 2>&1; then
-        if [ -n "$host" ]; then
-          echo "NEEDS_GLAB_AUTH: $host"
+        if [ -n "$authority" ]; then
+          echo "NEEDS_GLAB_AUTH: $authority"
         else
           echo "NEEDS_GLAB_AUTH"
         fi
         return 1
       fi
       if [ -n "$host" ]; then
-        glab auth status --hostname "$host" >/dev/null 2>&1 || { echo "NEEDS_GLAB_AUTH: $host"; return 1; }
+        if [ "$authority" != "$host" ]; then
+          local api_host api_protocol
+          api_host=$(glab config get api_host --host "$host" 2>/dev/null || true)
+          api_protocol=$(glab config get api_protocol --host "$host" 2>/dev/null || true)
+          api_host=${api_host:-$host}
+          api_protocol=${api_protocol:-https}
+          if [ "$api_protocol" != https ] || [ "$api_host" != "$authority" ]; then
+            echo "NEEDS_GLAB_AUTH: $authority"
+            return 1
+          fi
+        fi
+        glab auth status --hostname "$host" >/dev/null 2>&1 || { echo "NEEDS_GLAB_AUTH: $authority"; return 1; }
       else
         glab auth status >/dev/null 2>&1 || { echo "NEEDS_GLAB_AUTH"; return 1; }
       fi
@@ -684,10 +716,11 @@ fm_forge_check_auth() {
 
 # fm_forge_scan_registered_projects <projects-dir>
 # Scans every registered checkout and emits tab-delimited records:
-# <project-id>\t<provider>\t<host>. Tabs cannot occur in normal Git checkout
-# directory names, so the record remains lossless for spaces in project IDs.
+# <project-id>\t<provider>\t<host>\t<authority>. Tabs cannot occur in normal
+# Git checkout directory names, so the record remains lossless for spaces in
+# project IDs.
 fm_forge_scan_registered_projects() {
-  local projects_dir=${1:-} entry project_id provider remote_url host
+  local projects_dir=${1:-} entry project_id provider remote_url host authority
 
   [ -n "$projects_dir" ] && [ -d "$projects_dir" ] || return 0
   for entry in "$projects_dir"/*/; do
@@ -696,10 +729,14 @@ fm_forge_scan_registered_projects() {
     project_id=$(basename "$entry")
     provider=$(fm_forge_detect_provider "$entry")
     host=""
+    authority=""
     remote_url=$(fm_forge_checkout_remote "$entry" 2>/dev/null) || remote_url=""
     if [ -n "$remote_url" ]; then
-      host=$(fm_forge_resolve_host "$remote_url" 1 "$entry" 2>/dev/null || true)
+      fm_forge_resolve_host "$remote_url" 1 "$entry" host authority >/dev/null 2>/dev/null || {
+        host=""
+        authority=""
+      }
     fi
-    printf '%s\t%s\t%s\n' "$project_id" "$provider" "${host:-}"
+    printf '%s\t%s\t%s\t%s\n' "$project_id" "$provider" "${host:-}" "${authority:-${host:-}}"
   done
 }
