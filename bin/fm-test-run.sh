@@ -486,7 +486,7 @@ family_for_basename_var() {
     fm-watchdog-live.test.sh|fm-usage-limit-pane-live.test.sh|\
     fm-merge-review-live.test.sh|fm-failover-live-e2e.test.sh|\
     fm-permission-route-live-e2e.test.sh|\
-    fm-priority-worker-live-e2e.test.sh)
+    fm-priority-worker-live-e2e.test.sh|fm-worktrunk.test.sh)
       REPLY_FAMILY=live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\

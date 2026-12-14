@@ -291,6 +291,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
@@ -1665,6 +1667,14 @@ safe_checkpoint() {
   CHECKPOINT_LINES=()
   [ -n "$WT" ] || die "task $ID has no recorded worktree; refusing to relaunch without a recorded local copy to preserve"
   [ -d "$WT" ] || die "task $ID's recorded worktree $WT is missing; refusing to relaunch and lose track of its work"
+  if [ "$(fm_meta_get "$META" worktree_allocator)" = worktrunk ] ||
+    fm_worktrunk_managed_path "$WT"; then
+    local allocator_project
+    allocator_project=$(fm_meta_get "$META" project)
+    [ "$KIND" != secondmate ] || allocator_project=$FM_ROOT
+    fm_worktrunk_require_owner "$allocator_project" "$WT" "$ID" "$FM_HOME" ||
+      die "cannot verify Worktrunk ownership for $ID at $WT; refusing to relaunch"
+  fi
   if [ "$KIND" != secondmate ] && { [ "$PRIOR_HARNESS" = agy ] || [ "$TARGET_HARNESS" = agy ]; } &&
     fm_treehouse_pool_slot "$(fm_meta_get "$META" project)" "$WT"; then
     fm_treehouse_require_agy_custody || exit 1

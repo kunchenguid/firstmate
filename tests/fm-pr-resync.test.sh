@@ -156,7 +156,7 @@ run_owner() {  # [branch] [--check]
   [ "$#" -eq 0 ] || shift
   # The owner's git sees only this case's hooks, whatever hooks path the caller pins.
   OUT=$(PATH="$STUB_BIN:$PATH" NM_STUB="$D/nm" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
-    GIT_CONFIG_VALUE_0="$D/hooks" bash "$OWNER" "$TASK" "$WT" "$branch" "$@" 2>&1)
+    GIT_CONFIG_VALUE_0="${RESYNC_TEST_HOOKS:-$D/hooks}" bash "$OWNER" "$TASK" "$WT" "$branch" "$@" 2>&1)
   RC=$?
   LAST=$(printf '%s\n' "$OUT" | tail -1)
 }
@@ -431,6 +431,35 @@ for code in recover_custody adopt_published; do
 done
 
 V=$(bs pipeline_owned blocked_pipeline_owned_recoverable recover_custody 'no-mistakes axi sync --recover' 01RUN)
+# The native sync process can run Git in a different repository.
+# Its gate must use its own hooks even when the caller overrides hooksPath.
+for override in parameters count; do
+  fixture "gate-hook-$override"; gate
+  gate_ref=refs/heads/gate-protected
+  git -C "$D/gate.git" update-ref "$gate_ref" "$A"
+  cat > "$D/gate.git/hooks/reference-transaction" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = prepared ] || exit 0
+grep -q ' $gate_ref\$' || exit 0
+touch "$D/gate-hook-fired"
+exit 1
+EOF
+  chmod +x "$D/gate.git/hooks/reference-transaction"
+  git -C "$D/gate.git" config core.hooksPath "$D/gate.git/hooks"
+  resp 1 1 "$V"; resp 2 1 "$V"
+  resp 3 0 recovered "git -C '$D/gate.git' update-ref -d '$gate_ref' '$A' || exit 1"
+  resp 4 0 "$RETURNED"
+  case $override in
+    parameters) GIT_CONFIG_PARAMETERS="'core.hooksPath'='/dev/null'" run_owner ;;
+    count) RESYNC_TEST_HOOKS=/dev/null run_owner ;;
+  esac
+  expect_code 1 "$RC" "gate recovery with inherited $override override: exit"
+  assert_equals 'axi sync --recover' "$(calls | sed -n 3p)" "gate recovery reached native sync"
+  [ -f "$D/gate-hook-fired" ] || fail "native recovery did not run the gate hook"
+  assert_equals "$A" "$(git -C "$D/gate.git" rev-parse -q --verify "$gate_ref")" "gate recovery kept the protected ref"
+  pass "native recovery honors the gate hook with inherited $override override"
+done
+
 fixture still; gate; resp 1 1 "$V"; resp 2 1 "$V"; resp 3 0 recovered; resp 4 1 "$V"; run_owner
 expect_code 1 "$RC" "recovery that does not settle: exit"
 assert_contains "$LAST" "custody=refused" "recovery that does not settle: result line"

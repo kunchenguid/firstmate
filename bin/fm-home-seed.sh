@@ -4,13 +4,12 @@
 # Usage:
 #   fm-home-seed.sh <id> <home|-> {<project>...|--no-projects}
 #       Provision <home> as an isolated firstmate home. If <home> is "-", acquire
-#       a fresh firstmate worktree via "treehouse get --lease", which durably
-#       leases the worktree under the secondmate <id> so the home survives with
-#       no live process and is never recycled until the lease is released with
-#       "treehouse return". A requested home of "-" or a path that does not exist
-#       yet is refused before that lease or clone when bin/fm-disk-alarm.sh --gate
-#       lane refuses, so neither treehouse get nor git clone runs. An existing
-#       home is not gated. bin/fm-disk-alarm.sh owns that reading. Projects are cloned
+#       a fresh firstmate worktree through the configured allocator.
+#       The allocation survives with no live process until teardown releases it.
+#       A requested home of "-" or a path that does not exist yet is refused
+#       before allocation or clone when bin/fm-disk-alarm.sh --gate lane refuses.
+#       An existing home is not gated. bin/fm-disk-alarm.sh owns that reading.
+#       Projects are cloned
 #       from the active home into the secondmate home's projects/ directory.
 #       That project list is non-exclusive provisioning data. Pass --no-projects
 #       instead of a project list to seed a project-less home for a domain whose
@@ -23,8 +22,8 @@
 #       the .fm-secondmate-home identity marker, and data/secondmates.md is updated.
 #       Seeding is transactional: on validation, clone, init, or registry failure,
 #       generated briefs, new homes, new project clones, and registry edits are
-#       rolled back. Treehouse-acquired homes are returned only when the rollback
-#       target is safe; a failed return warns because the lease may still be held.
+#       rolled back. Allocated homes are released only when the rollback target
+#       is safe; a failed release warns and leaves the home for inspection.
 #       Set FM_SECONDMATE_CHARTER='<charter>' to seed from inline charter text
 #       when no filled charter brief exists. Set FM_SECONDMATE_SCOPE='<scope>'
 #       to override the registry routing scope. Otherwise the registry summary
@@ -52,6 +51,8 @@ SUB_HOME_PARENT_MARKER=".fm-secondmate-parent"
 . "$SCRIPT_DIR/fm-secondmate-charter-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 
 usage() {
   echo "usage: fm-home-seed.sh <id> <home|-> {<project>...|--no-projects}" >&2
@@ -390,8 +391,13 @@ seeded_origin_url() {
   normalize_origin_url "$dst" "$url"
 }
 
-acquire_treehouse_home() {
-  local id=$1 home
+acquire_secondmate_home() {
+  local id=$1 home allocator
+  allocator=$(fm_worktree_allocator "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}") || return 1
+  if [ "$allocator" = worktrunk ]; then
+    fm_worktrunk_allocate "$FM_ROOT" "$id" "$FM_HOME"
+    return
+  fi
   # Durably lease a firstmate worktree from the pool. The lease persists with no
   # live process and is skipped by later get/prune, so the home survives restarts
   # until teardown or rollback returns it. treehouse prints only the worktree path
@@ -407,7 +413,7 @@ acquire_treehouse_home() {
 ensure_home() {
   local id=$1 requested=$2 home
   if [ "$requested" = "-" ]; then
-    home=$(acquire_treehouse_home "$id")
+    home=$(acquire_secondmate_home "$id")
     verify_firstmate_home "$home"
     return
   fi
@@ -593,9 +599,14 @@ seed_rollback_target() {
   printf '%s\n' "$abs_target"
 }
 
-seed_return_treehouse_home() {
+seed_return_allocated_home() {
   local home=$1 abs_home
-  abs_home=$(seed_rollback_target "$home" "treehouse-acquired home") || return 0
+  abs_home=$(seed_rollback_target "$home" "allocated home") || return 0
+  if fm_worktrunk_managed_path "$abs_home"; then
+    fm_worktrunk_remove "$FM_ROOT" "$abs_home" "$SEED_ID" "$FM_HOME" ||
+      echo "warning: could not remove Worktrunk home $abs_home during seed rollback" >&2
+    return 0
+  fi
   if ! command -v treehouse >/dev/null 2>&1; then
     echo "warning: failed to return treehouse-acquired home $abs_home during seed rollback; treehouse command not found" >&2
     return 0
@@ -655,7 +666,7 @@ seed_rollback() {
 
   if [ -n "${SEED_HOME:-}" ] && [ "$SEED_HOME" != "/" ]; then
     if [ "$SEED_HOME_ACQUIRED" = 1 ]; then
-      seed_return_treehouse_home "$SEED_HOME"
+      seed_return_allocated_home "$SEED_HOME"
     elif [ "$SEED_HOME_CREATED" = 1 ]; then
       seed_remove_created_home "$SEED_HOME"
     else
@@ -878,6 +889,7 @@ seed_home() {
 
   SEED_ROLLBACK_ACTIVE=1
   SEED_COMMITTED=0
+  SEED_ID=$id
   SEED_HOME=
   SEED_HOME_ACQUIRED=0
   SEED_HOME_CREATED=0
@@ -901,13 +913,19 @@ seed_home() {
   if [ "$requested_home" = "-" ]; then
     "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || return 1
     SEED_HOME_ACQUIRED=1
-    home=$(acquire_treehouse_home "$id")
+    home=$(acquire_secondmate_home "$id")
     SEED_HOME="$home"
     home=$(verify_firstmate_home "$home")
   else
     requested_abs=$(abs_path_for_new "$requested_home")
     refuse_active_home_path "$requested_abs" || return 1
     validate_home_assignment "$id" "$requested_abs" || return 1
+    if fm_worktrunk_managed_path "$requested_abs" &&
+      { [ ! -f "$requested_abs/$SUB_HOME_MARKER" ] ||
+        ! fm_worktrunk_require_owner "$FM_ROOT" "$requested_abs" "$id" "$FM_HOME"; }; then
+      echo "error: cannot verify Worktrunk home ownership for $id at $requested_abs; refusing to seed" >&2
+      return 1
+    fi
     if [ ! -e "$requested_abs" ]; then
       "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || return 1
     fi
@@ -990,6 +1008,9 @@ seed_home() {
   done
 
   cp "$SEED_PARENT_BRIEF" "$home/data/charter.md"
+  if [ "$SEED_HOME_ACQUIRED" = 1 ] && fm_worktrunk_managed_path "$home"; then
+    printf 'worktrunk\n' > "$home/config/worktree-allocator"
+  fi
 
   projects_csv=$(join_projects "$@")
   # Durable record of this home's route to its parent, written once here next

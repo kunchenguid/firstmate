@@ -38,8 +38,9 @@
 # is warn, pause, stop, or unreadable. That reading never blocks the pass,
 # because pruning is what frees the space.
 # Removal is `git worktree remove`, or `orca worktree rm` for a worktree Orca
-# lists so that its list stays correct, never with --force, followed by
-# `git worktree prune`. A refusal is reported. Orca removes the directory after
+# lists so that its list stays correct, never with --force. The pass prunes
+# stale Git registrations only when no Worktrunk owner marker is present.
+# A refusal is reported. Orca removes the directory after
 # it answers, so the pass waits up to 60 seconds for the directory to go, and
 # reports the worktree when it stays. This script deletes no branch.
 # `orca worktree rm` can delete a local branch that Orca proves is merged.
@@ -99,6 +100,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 
 DRY=0
 SCAN=0
@@ -230,18 +233,6 @@ absolute_git_path() {
     /*) (cd "$raw" && pwd -P) ;;
     *) (cd "$wt" && cd "$raw" && pwd -P) ;;
   esac
-}
-
-# 0 when the path is the repository's main checkout, 1 when it is a linked
-# worktree, and 2 when the distinction cannot be read.
-is_main_worktree() {
-  local wt=$1 git_dir common_dir
-  git_dir=$(absolute_git_path "$wt" git) || return 2
-  common_dir=$(absolute_git_path "$wt" common) || return 2
-  if [ "$git_dir" = "$common_dir" ]; then
-    return 0
-  fi
-  return 1
 }
 
 dirt_kind() {
@@ -507,6 +498,24 @@ remove_with_owner() {
   fi
 }
 
+prune_unowned_worktrees() {
+  local repo=$1 common admin marker
+  common=$(absolute_git_path "$repo" common) || return 0
+  admin="$common/worktrees"
+  [ -r "$admin" ] && [ -x "$admin" ] || return 0
+  for admin in "$admin"/* "$admin"/.[!.]* "$admin"/..?*; do
+    [ -d "$admin" ] || continue
+    [ -x "$admin" ] || return 0
+    # Git cannot see the moved checkout, but its admin directory still holds
+    # the ownership record, detached HEAD and reflog. Prune cannot exempt it.
+    marker="$admin/firstmate-worktrunk-owner"
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+      return 0
+    fi
+  done
+  git -C "$repo" worktree prune
+}
+
 remove_worktree() {
   local repo=$1 wt=$2 state=$3 url=$4 orca_listed=$5 lane=${6:-} rc=0
   if [ "$DRY" -eq 1 ]; then
@@ -517,7 +526,7 @@ remove_worktree() {
   case "$rc" in
     0)
       emit "worktree-cleanup: remove $wt pull request $state $url"
-      git -C "$repo" worktree prune
+      prune_unowned_worktrees "$repo"
       [ -z "$lane" ] || forget_lane "$lane" "worktree removed"
       ;;
     2) emit "worktree-cleanup: report $wt Orca removal did not finish" ;;
@@ -528,7 +537,7 @@ remove_worktree() {
 
 consider_worktree() {
   local repo=$1 path=$2 branch=$3 detached=$4 locked=$5 lane=${6:-}
-  local phys pids kind rows row number state head url head_owner main_rc=0 owner_rc orca_listed=0
+  local phys pids kind rows row number state head url head_owner git_dir common_dir marker owner_rc orca_listed=0
   local open_count=0 terminal_count=0 chosen_number=0 chosen_state='' chosen_head='' chosen_url=''
   local current lane_handle
   if [ ! -d "$path" ]; then
@@ -539,18 +548,20 @@ consider_worktree() {
     emit "worktree-cleanup: report $path worktree directory is missing"
     return 0
   }
-  is_main_worktree "$phys" || main_rc=$?
-  case "$main_rc" in
-    0)
-      emit "worktree-cleanup: skip $phys main checkout"
-      return 0
-      ;;
-    1) ;;
-    *)
-      emit "worktree-cleanup: report $phys cannot read worktree status"
-      return 0
-      ;;
-  esac
+  if ! git_dir=$(absolute_git_path "$phys" git) ||
+    ! common_dir=$(absolute_git_path "$phys" common); then
+    emit "worktree-cleanup: report $phys cannot read worktree status"
+    return 0
+  fi
+  if [ "$git_dir" = "$common_dir" ]; then
+    emit "worktree-cleanup: skip $phys main checkout"
+    return 0
+  fi
+  marker="$git_dir/firstmate-worktrunk-owner"
+  if fm_worktrunk_managed_path "$phys" || [ -e "$marker" ] || [ -L "$marker" ]; then
+    emit "worktree-cleanup: report $phys Firstmate Worktrunk allocation owns it"
+    return 0
+  fi
   if fm_treehouse_pool_slot "$repo" "$phys"; then
     emit "worktree-cleanup: report $phys Treehouse pool owns it"
     return 0

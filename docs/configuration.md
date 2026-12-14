@@ -916,7 +916,7 @@ For spawn-capable adapters, the runtime session-provider backend controls where 
 | `tern` | Experimental; no dedicated real-backend CI lane | [`docs/tern-backend.md`](tern-backend.md) |
 | `hc` | Experimental; no dedicated real-backend CI lane | [`bin/backends/hc.sh`](../bin/backends/hc.sh) header |
 
-Treehouse remains the worktree provider for tmux, herdr, zellij, cmux, paseo, rex, t3code, tern, and hc, since herdr, zellij, cmux, paseo, rex, t3code, tern, and hc are session providers only; Orca provides both the task worktree and terminal endpoint.
+Treehouse remains the default worktree provider for tmux, herdr, zellij, cmux, paseo, rex, t3code, tern, and hc, since herdr, zellij, cmux, paseo, rex, t3code, tern, and hc are session providers only; a home can opt into Worktrunk instead (see [Worktree allocator](#worktree-allocator)), and Orca provides both the task worktree and terminal endpoint.
 
 ### Backend selection order
 
@@ -2948,6 +2948,53 @@ FM_DISPATCH_BASE_URL=http://127.0.0.1:8080
 
 The live rule-match evidence is recorded in [`verification/dispatch-resolve.md`](verification/dispatch-resolve.md).
 
+## Worktree allocator
+
+Write `worktrunk` to `config/worktree-allocator` to use Worktrunk v0.83.0 or later.
+A spawn or home seed can override the setting with `FM_WORKTREE_ALLOCATOR`.
+The accepted values are `treehouse` and `worktrunk`.
+The default is Treehouse.
+Worktrunk must be available as `wt` on `PATH`.
+[Worktrunk installation](https://worktrunk.dev/installation/)
+
+Worktrunk creates a separate checkout for each worker and each new secondmate home seeded with `-`.
+A secondmate seeded this way inherits the allocator setting for its workers.
+Orca manages its own worker worktrees.
+Relaunch and teardown follow the recorded checkout and allocator, including after the setting changes.
+Firstmate checks ownership before using or removing the copy.
+If creation is interrupted, the error names the allocation directory for inspection.
+A worker that may have run keeps its checkout for recovery.
+
+Firstmate runs Worktrunk without automatic hooks and leaves the task branch available after removal.
+Worktrunk backs up changes before a forced removal and needs a configured Git author identity to create that backup.
+Worktrunk commands such as `wt list` can inspect these copies.
+Firstmate's usual spawn, relaunch, and teardown commands continue to manage their lifecycle.
+
+To reuse a project's ignored build caches or dependencies in worker copies, create `config/worktrunk-copy-ignored` and list the intended paths in the project's `.worktreeinclude`.
+Worktrunk copies only matching ignored files.
+[Worktrunk copy-ignored](https://worktrunk.dev/step/#wt-step-copy-ignored)
+
+A Worktrunk worker enrolls a project clone owned by its home before creating the checkout.
+Enrollment lives in the clone's Git common directory and persists after worker teardown and allocator changes.
+Retiring a secondmate refuses while an allocation is unresolved, an enrolled clone has unpublished history or working changes, or deleting a clone would also delete Worktrunk recovery refs.
+Firstmate checks live origin heads before removing an enrolled clone and preserves the clone if the origin or surviving history cannot be verified.
+A managed clone with a legacy allocation can be explicitly enrolled with `FM_HOME=<owning home> bin/fm-worktrunk-adopt.sh <project> <checkout> <task-id>` while its journal and checkout ownership marker can still be verified.
+Older clones without surviving ownership evidence require operator inventory before retirement.
+
+### Worktrunk recovery refs
+
+A forced removal of a checkout with working changes stores them in the project clone as `refs/wt-backup/<branch>`, or `refs/wt-backup/HEAD` for a detached checkout.
+Firstmate never replaces an existing recovery ref, so a later forced removal that needs the same ref refuses, and secondmate retirement refuses while any recovery ref exists.
+To clear the way, work in the project clone and on the ref named by the refusal:
+
+1. Record the ref's object id with `git -C <project> rev-parse <ref>`.
+2. Inspect it with `git -C <project> show --stat <oid>` and `git -C <project> show <oid>:<path>`.
+3. Preserve anything still needed, for example with `git -C <project> branch <recovery-branch> <oid>` or by restoring files from it.
+4. Delete the ref only if it still points at the inspected object: `git -C <project> update-ref -d <ref> <oid>`.
+   Git refuses the deletion if the ref changed since you inspected it.
+
+Then rerun the refused teardown or retirement.
+
 ## Toolchain
 
 On session start the first mate detects what its required toolchain is missing or too old and lists each problem with its exact install or upgrade command, or with manual instructions.
@@ -2992,12 +3039,13 @@ The per-backend delta is required only for the backend resolved from `FM_BACKEND
 | `hc` | `hc`, `jq`, `treehouse` |
 
 The JSON-emitting adapters (`herdr`, `zellij`, `cmux`, `paseo`, `rex`, `tern`, `hc`) need `jq` because their spawn and liveness paths parse backend JSON.
-Every session-provider-only backend (`tmux`, `herdr`, `zellij`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, `hc`) uses `treehouse` for worktrees.
+Every session-provider-only backend (`tmux`, `herdr`, `zellij`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, `hc`) uses `treehouse` for worktrees by default.
 
 Backend tool availability uses the adapter's own executable resolver, so bootstrap and spawn agree on supported non-`PATH` locations such as cmux's bundled CLI and the Rex server bundle's `rex`.
 An unknown resolved backend emits `BACKEND_INVALID` and blocks dispatch instead of silently dropping its dependency delta or falling back to tmux.
 
-Orca provides both the task worktree and terminal endpoint (see "Runtime backend" above), so `backend=orca` requires only `orca` on top of the universal toolchain and skips both `treehouse` and every other backend's session CLI.
+Orca provides both the task worktree and terminal endpoint (see "Runtime backend" above), so `backend=orca` skips `treehouse` and every other backend's session CLI.
+With `worktree-allocator=worktrunk`, bootstrap checks Worktrunk and `jq` in place of `treehouse` for every backend, including Orca, because secondmate home seeding uses them independently of the runtime backend.
 A herdr, zellij, cmux, paseo, rex, t3code, tern, or hc home is therefore never told `tmux` is missing, and the `treehouse` durable-lease upgrade check runs only for the backends that actually use treehouse.
 
 **Feature-specific requirements**

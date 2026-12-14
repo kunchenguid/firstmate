@@ -242,6 +242,45 @@ test_merged_pr_removes_worktree_keeps_branch_and_prunes() {
   pass "merged pull request removes the worktree, keeps the branch, and prunes"
 }
 
+test_moved_worktrunk_checkout_is_kept() {
+  local git_dir moved
+  begin_case moved-worktrunk
+  publish_pr MERGED
+  git_dir=$(git -C "$CASE_WT" rev-parse --absolute-git-dir) || fail "could not locate the worktree record"
+  printf 'fixture-ownership-token\n' > "$git_dir/firstmate-worktrunk-owner"
+  moved="$CASE_DIR/moved"
+  git -C "$CASE_REPO" worktree move "$CASE_WT" "$moved" || fail "could not move the checkout"
+  mkdir -p "$moved/.cache"
+  touch "$moved/.cache/fixture"
+  capture_clean "$CASE_DIR"
+  assert_out "Firstmate Worktrunk allocation owns it"
+  [ -f "$moved/.cache/fixture" ] || fail "cleanup removed a cache in the moved checkout"
+  [ -f "$git_dir/firstmate-worktrunk-owner" ] || fail "cleanup removed the worktree ownership record"
+  pass "cleanup preserves a moved Worktrunk checkout and its caches"
+}
+
+test_plain_mv_worktrunk_checkout_survives_cleanup() {
+  local original moved git_dir tip
+  begin_case plain-mv-worktrunk
+  publish_pr MERGED
+  original="$CASE_DIR/original"
+  moved="$CASE_DIR/moved"
+  git -C "$CASE_REPO" worktree add -q --detach "$original" main || fail "could not add detached checkout"
+  git -C "$original" -c user.name=Fixture -c user.email=fixture@example.invalid \
+    commit -qm only-copy --allow-empty || fail "could not commit in detached checkout"
+  tip=$(git -C "$original" rev-parse HEAD) || fail "could not read detached HEAD"
+  [ -z "$(git -C "$CASE_REPO" for-each-ref --contains "$tip")" ] || fail "detached tip has another ref"
+  git_dir=$(git -C "$original" rev-parse --absolute-git-dir) || fail "could not locate the worktree record"
+  printf 'fixture-ownership-token\n' > "$git_dir/firstmate-worktrunk-owner"
+  mv "$original" "$moved" || fail "could not move the checkout"
+  capture_clean "$CASE_DIR"
+  assert_removed
+  assert_out "pull request MERGED $PR_URL"
+  [ -f "$git_dir/firstmate-worktrunk-owner" ] || fail "cleanup pruned the moved Worktrunk ownership record"
+  [ "$(git -C "$moved" rev-parse HEAD)" = "$tip" ] || fail "cleanup lost the detached HEAD"
+  pass "cleanup preserves ownership and the detached HEAD after a plain mv"
+}
+
 test_closed_pr_removes_worktree_keeps_branch() {
   begin_case closed
   publish_pr CLOSED
@@ -1239,6 +1278,8 @@ test_lane_inside_a_registered_project_keeps_the_lane_checks() {
 
 fm_test_run \
   test_merged_pr_removes_worktree_keeps_branch_and_prunes \
+  test_moved_worktrunk_checkout_is_kept \
+  test_plain_mv_worktrunk_checkout_survives_cleanup \
   test_closed_pr_removes_worktree_keeps_branch \
   test_tracked_changes_are_reported \
   test_untracked_files_are_reported \

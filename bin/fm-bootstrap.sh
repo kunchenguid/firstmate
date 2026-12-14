@@ -215,6 +215,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-x-lib.sh"
 # shellcheck source=bin/fm-backend.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 # shellcheck source=bin/fm-remote-readiness-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-remote-readiness-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
@@ -958,6 +960,7 @@ upgrade_cmd() {
 
 manual_install_url() {
   case "$1" in
+    worktrunk) echo "https://worktrunk.dev/installation/" ;;
     herdr) echo "https://herdr.dev" ;;
     paseo) echo "https://paseo.sh" ;;
     rex) echo "https://www.superlogical.com/rex" ;;
@@ -987,6 +990,13 @@ BACKEND_VALID=1
 if ! BACKEND_TOOLS=$(fm_backend_required_tools "$BACKEND"); then
   BACKEND_VALID=0
   BACKEND_TOOLS=""
+fi
+WORKTREE_ALLOCATOR=$(fm_worktree_allocator "$CONFIG") || exit 1
+if [ "$WORKTREE_ALLOCATOR" = worktrunk ]; then
+  # Secondmate home seeding uses Worktrunk even when Orca owns worker checkouts.
+  BACKEND_TOOLS=${BACKEND_TOOLS//treehouse/}
+  BACKEND_TOOLS="$BACKEND_TOOLS worktrunk"
+  fm_backend_list_contains "$BACKEND_TOOLS" jq || BACKEND_TOOLS="$BACKEND_TOOLS jq"
 fi
 TOOLS="$BACKEND_TOOLS $COMMON_TOOLS"
 NO_MISTAKES_MIN=1.46.0
@@ -1670,8 +1680,14 @@ detect_local_tools() {
     echo "BACKEND_INVALID: $BACKEND (known: $FM_BACKEND_KNOWN)"
   fi
   for t in $BACKEND_TOOLS; do
-    fm_backend_required_tool_available "$BACKEND" "$t" \
-      || missing_tool_diagnostic "$t"
+    case "$WORKTREE_ALLOCATOR:$t" in
+      worktrunk:worktrunk)
+        fm_worktrunk_binary >/dev/null 2>&1 || missing_tool_diagnostic "$t" ;;
+      worktrunk:jq)
+        command -v jq >/dev/null || missing_tool_diagnostic "$t" ;;
+      *)
+        fm_backend_required_tool_available "$BACKEND" "$t" || missing_tool_diagnostic "$t" ;;
+    esac
   done
   for t in $COMMON_TOOLS; do
     command -v "$t" >/dev/null || missing_tool_diagnostic "$t"

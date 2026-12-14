@@ -342,8 +342,11 @@ test_valid_grant_launches_in_reserved_copy() {
   # A launch that adopts the copy and then fails before its record exists (the
   # pane never reaches the copy) must keep the lease, claim and reservation the
   # grant depends on.
-  out=$(spawn_ship "$CASE_DIR/unused" lane-v --ak-grant "$grant") || rc=$?
+  printf '#!/bin/sh\nexit 127\n' > "$FAKEBIN_DIR/wt"
+  chmod +x "$FAKEBIN_DIR/wt"
+  out=$(FM_WORKTREE_ALLOCATOR=worktrunk spawn_ship "$CASE_DIR/unused" lane-v --ak-grant "$grant") || rc=$?
   [ "$rc" -ne 0 ] || fail "a launch whose pane never reaches the copy must fail: $out"
+  assert_not_contains "$out" "Worktrunk" "the granted checkout is authoritative even during early failure"
   assert_absent "$HOME_DIR/state/lane-v.meta" "the failed launch published no record"
   assert_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'lane-preflight\tblocked\t' "a failed launch keeps its preflight blocker open"
   printf 'blocked [key=separate-check]: still pending\n' >> "$HOME_DIR/state/lane-v.status"
@@ -358,7 +361,7 @@ test_valid_grant_launches_in_reserved_copy() {
   # NODE_OPTIONS flag so Node-based tasks-axi runs normally while write_stub_gate
   # verifies NODE_OPTIONS is unset before executing the pinned gate bundle.
   out=$(AK_LIFECYCLE_POLICY=unattended AK_LIFECYCLE_SUPERVISOR='' AK_LIFECYCLE_SUPERVISOR_DECLARATION='/stale' \
-    NODE_OPTIONS='--no-deprecation' \
+    FM_WORKTREE_ALLOCATOR=worktrunk NODE_OPTIONS='--no-deprecation' \
     spawn_ship "$copy" lane-v --ak-grant "$grant") || rc=$?
   expect_code 0 "$rc" "a lane with a valid grant must launch from a supervisor under the unattended policy: $out"
   assert_not_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'lane-preflight\t' "successful dispatch closes its preflight blocker"
@@ -374,6 +377,8 @@ test_valid_grant_launches_in_reserved_copy() {
     "the task record keeps the verified gate digest"
   assert_equals "ak_adapter=$FIXTURE_ADAPTER" "$(grep '^ak_adapter=' "$HOME_DIR/state/lane-v.meta")" \
     "the task record keeps the pinned adapter identity"
+  assert_absent "$HOME_DIR/projects/.firstmate-worktrunk" "adopting a granted copy creates no Worktrunk reservation"
+  assert_not_contains "$(cat "$HOME_DIR/state/lane-v.meta")" "worktree_allocator=worktrunk" "the grant stays Treehouse-owned"
   assert_equals 1 "$(pool_slots)" "adopting the reserved copy leases no other"
   assert_not_contains "$(cat "$CASE_DIR/gate.log")" "--phase" "the preflight must not record a phase use for the worker"
   assert_contains "$(cat "$CASE_DIR/gate.log")" "--run lane-preflight-lane-v" "the preflight supplies an explicit run identifier"

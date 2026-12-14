@@ -143,8 +143,15 @@ monitoring_only() {  # <rc-3 result>
   finish 3 "$1" pipeline-active
 }
 
+# Native sync can invoke Git in the gate repository. Let those Git calls
+# use repository hook policy, free of the caller's command-scope overrides.
+nm_sync() (
+  unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+  fm_nm_run_bounded "$wt" "$NM_TIMEOUT" "$@"
+)
+
 nm_check() {
-  v_out=$(fm_nm_run_bounded "$wt" "$NM_TIMEOUT" axi sync --check 2>&1)
+  v_out=$(nm_sync axi sync --check 2>&1)
   v_state=$(fm_nm_branch_sync_state "$v_out")
   v_safety=$(fm_nm_strip_quotes "$(fm_nm_field "$v_out" safety)")
   v_code=$(fm_nm_branch_sync_nested "$v_out" next_action code)
@@ -216,7 +223,7 @@ make_archive() {  # <kind> <commit>
 
 run_fixed() {  # <no-mistakes args...>
   local out rc
-  out=$(fm_nm_run_bounded "$wt" "$NM_TIMEOUT" "$@" 2>&1)
+  out=$(nm_sync "$@" 2>&1)
   rc=$?
   printf '%s\n' "$out"
   [ "$rc" -eq 0 ] || refuse "\`no-mistakes $*\` failed (exit $rc)"

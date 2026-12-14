@@ -2502,6 +2502,70 @@ SH
   pass "a dirty return is reported even when a later teardown step refuses"
 }
 
+test_treehouse_secondmate_retirement_with_local_project_history() {
+  local mode case_dir home project external orphan rc
+  local -a options
+  for mode in ordinary forced; do
+    case_dir=$(make_case "treehouse-secondmate-local-history-$mode")
+    write_meta "$case_dir" local-only secondmate
+    home="$case_dir/secondmate-home"
+    mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
+    printf 'task-x1\n' > "$home/.fm-secondmate-home"
+    printf 'treehouse\n' > "$home/config/worktree-allocator"
+    orphan="$case_dir/.firstmate-worktrunk/interrupted-seed.fixture"
+    mkdir -p "$orphan"
+    external="$case_dir/external-child"
+    mkdir -p "$external"
+    printf 'external-child\n' > "$external/.fm-secondmate-home"
+    printf -- '- external-child - fixture (home: %s; scope: fixture; projects: ; added 2026-07-14)\n' \
+      "$external" > "$home/data/secondmates.md"
+    printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
+    project="$home/projects/local"
+    git clone -q "$case_dir/project" "$project"
+    git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid \
+      commit --allow-empty -qm 'Landed on local main'
+    options=()
+    [ "$mode" != forced ] || options+=(--force)
+    rc=0
+    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" ${options[@]+"${options[@]}"} \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 0 "$rc" "Treehouse-only $mode retirement should succeed"$'\n'"$(cat "$case_dir/stderr")"
+    assert_present "$external/.fm-secondmate-home" "external Treehouse child was changed"
+    assert_present "$orphan" "unattributed Worktrunk reservation was removed"
+    assert_absent "$home" "retired Treehouse-only secondmate home survived"
+    assert_absent "$case_dir/state/task-x1.meta" "retired Treehouse-only secondmate record survived"
+  done
+  pass "Treehouse-only retirement allows commits landed on local main"
+}
+
+test_secondmate_retirement_refuses_unsafe_shared_worktrunk_root() {
+  local mode case_dir home root target rc
+  local -a options
+  for mode in ordinary forced; do
+    case_dir=$(make_case "unsafe-shared-worktrunk-root-$mode")
+    write_meta "$case_dir" local-only secondmate
+    home="$case_dir/secondmate-home"
+    mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
+    printf 'task-x1\n' > "$home/.fm-secondmate-home"
+    printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
+    root="$case_dir/.firstmate-worktrunk"
+    target="$case_dir/relocated-allocations"
+    mkdir -p "$target/reservation/checkout"
+    ln -s "$target" "$root"
+    options=()
+    [ "$mode" != forced ] || options+=(--force)
+    rc=0
+    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" ${options[@]+"${options[@]}"} \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "secondmate retirement must refuse a symlinked shared Worktrunk root ($mode)"
+    assert_grep 'unsafe Worktrunk allocation root' "$case_dir/stderr" "retirement did not report the unsafe root"
+    assert_present "$target/reservation/checkout" "relocated checkout was removed"
+    assert_present "$home/.fm-secondmate-home" "retiring home was removed"
+    assert_present "$case_dir/state/task-x1.meta" "retiring home record was removed"
+  done
+  pass "secondmate retirement refuses symlinked shared Worktrunk roots"
+}
+
 test_forced_secondmate_child_scout_nested_clone_returns_clean() {
   local case_dir home child_wt rc
   case_dir=$(make_case secondmate-child-nested-clean)
@@ -6973,6 +7037,8 @@ test_ship_nested_clone_is_refused_and_bytes_stay
 test_dirty_return_warns_which_slot_was_lost
 test_dirty_return_warns_even_when_a_later_step_refuses
 test_forced_secondmate_child_scout_nested_clone_returns_clean
+test_treehouse_secondmate_retirement_with_local_project_history
+test_secondmate_retirement_refuses_unsafe_shared_worktrunk_root
 test_forced_secondmate_dirty_child_return_warns_and_completes
 test_return_that_removes_copy_warns_cannot_verify
 test_scout_ignored_files_survive_scratch_clean
