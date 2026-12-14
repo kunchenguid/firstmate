@@ -1152,7 +1152,51 @@ EOF
   pass "home-summary excludes kind=secondmate from unowned_current and terminal_in_flight"
 }
 
+test_home_summary_pending_landing() {
+  local home fakebin repo head id out
+  home=$(make_home pending-landing)
+  fakebin=$(make_fakebin "$home")
+  repo=$home/projects/alpha
+  fm_git_init_commit "$repo"
+  git -C "$repo" checkout -qb topic
+  git -C "$repo" -c user.name=Tests -c user.email=tests@example.invalid commit -qm topic --allow-empty
+  head=$(git -C "$repo" rev-parse HEAD)
+  printf '## In flight\n' > "$home/data/backlog.md"
+  for id in review local-ship; do
+    printf -- '- [ ] %s - Awaiting merge (repo: alpha) (kind: ship) (since 2026-07-11)\n' "$id" >> "$home/data/backlog.md"
+    fm_write_meta "$home/state/$id.meta" "window=firstmate:fm-$id" "worktree=$repo" \
+      "project=$repo" "harness=claude" "kind=ship"
+    record_claude_idle "$home/state" "$id"
+    printf 'done: complete\n' > "$home/state/$id.status"
+  done
+  printf 'mode=no-mistakes\npr=https://github.com/example/alpha/pull/42\n' >> "$home/state/review.meta"
+  printf 'done: ready in branch topic\n' > "$home/state/local-ship.status"
+  printf 'mode=local-only\nbranch=topic\nlocal_done_head=%s\n' "$head" >> "$home/state/local-ship.meta"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .valid and .invalidity == {kind:null,ids:[]} and .active_children == []
+  ' >/dev/null || fail "pending landings should leave the summary valid: $out"
+
+  printf 'failed: stopped\n' > "$home/state/review.status"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .invalidity == {kind:"terminal_in_flight",ids:["review"]} and (.reason | contains("review=failed"))
+  ' >/dev/null || fail "a recorded PR must not suppress a failure: $out"
+
+  printf 'done: complete\n' > "$home/state/review.status"
+  git -C "$repo" checkout -q main
+  git -C "$repo" merge -q --ff-only topic
+  printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\nexample/alpha\n42\n' > "$home/state/review.pr-poll-merge-notified"
+  chmod 600 "$home/state/review.pr-poll-merge-notified"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .valid == false and .invalidity == {kind:"terminal_in_flight",ids:["review","local-ship"]}
+  ' >/dev/null || fail "landed ships still in flight should invalidate the summary: $out"
+  pass "done ships remain consistent only while awaiting landing"
+}
+
 fm_test_run \
+  test_home_summary_pending_landing \
   test_empty_fleet_json \
   test_fixture_snapshot_json \
   test_home_summary_excludes_secondmate_from_child_inventory \
