@@ -1022,8 +1022,16 @@ printf '%s\n' "$*" >> "${FM_FAKE_GH_CALLS:?}"
 exit 1
 SH
   chmod +x "$fakebin/gh"
+  : > "$calls"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
-    FM_GITHUB_HOSTS=github.com,github.enterprise.example FM_FAKE_GH_CALLS="$calls" \
+    FM_FAKE_GH_CALLS="$calls" FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 \
+    "$ROOT/bin/fm-bootstrap.sh")
+  [ "$out" = "FORGE_UNSUPPORTED: enterprise (host: github.enterprise.example)" ] \
+    || fail "an unconfigured GitHub Enterprise host must remain unsupported, got: $out"
+  [ ! -s "$calls" ] || fail "an unconfigured GitHub Enterprise host must not invoke GitHub auth"
+  printf '%s\n' github.enterprise.example > "$case_dir/home/config/github-hosts"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_GH_CALLS="$calls" \
     FM_BOOTSTRAP_DETECT_ONLY=1 FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
   [ "$out" = "NEEDS_GH_AUTH: github.enterprise.example" ] \
     || fail "GitHub Enterprise auth must preserve its host, got: $out"
@@ -1091,10 +1099,11 @@ out=$(PATH="$fakebin:$BASE_PATH" HOME="$case_dir/home" FM_HOME="$case_dir/home" 
   project="$case_dir/home/projects/overlap"
   mkdir -p "$project" "$case_dir/home/config"
   printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
+  printf '%s\n' forge.example > "$case_dir/home/config/github-hosts"
   git -C "$project" init -q
   git -C "$project" remote add origin https://forge.example/team/project.git
-  out=$(HOME="$case_dir/home" FM_PROJECTS_OVERRIDE="$case_dir/home/projects" \
-    FM_GITHUB_HOSTS=forge.example FM_GITLAB_HOSTS=forge.example \
+  out=$(HOME="$case_dir/home" FM_HOME="$case_dir/home" FM_PROJECTS_OVERRIDE="$case_dir/home/projects" \
+    FM_GITLAB_HOSTS=forge.example \
     bash -c '. "$1"; fm_forge_detect_provider "$2"' _ \
     "$ROOT/bin/fm-forge-lib.sh" "$project")
   [ "$out" = unknown ] || fail "an overlapping provider host must classify as unknown, got: $out"
@@ -1895,12 +1904,12 @@ cat > "$config_dir/included hosts.conf" <<'EOF'
   Host github-whitespace-work
   HostName = github.com
 EOF
-  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_GITHUB_HOSTS=github.com \
+  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" \
     bash -c '. "$1"; fm_forge_resolve_host git@github-work:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
   [ "$result" = github.com ] || fail "included SSH alias must resolve to its canonical host, got: $result"
   [ ! -e "$marker" ] || fail "SSH Match exec commands must not run during forge detection"
 
-  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_GITHUB_HOSTS=github.com \
+  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" \
     bash -c '. "$1"; fm_forge_resolve_host git@github-whitespace-work:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
   [ "$result" = github.com ] || fail "whitespace around SSH optional equals must resolve to its canonical host, got: $result"
 
@@ -1919,22 +1928,24 @@ EOF
   case_dir="$TMP_ROOT/forge-ssh-global-hostname"
   config_dir="$case_dir/home/.ssh"
   mkdir -p "$config_dir"
+  printf '%s\n' github-global.example > "$case_dir/home/config/github-hosts"
   cat > "$config_dir/config" <<'EOF'
 HostName github-global.example
 Host global-github-work
 EOF
-  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_GITHUB_HOSTS=github-global.example \
+  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_HOME="$case_dir/home" \
     bash -c '. "$1"; fm_forge_resolve_host git@global-github-work:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
   [ "$result" = github-global.example ] || fail "global SSH HostName must resolve to its canonical host, got: $result"
 
   case_dir="$TMP_ROOT/forge-ssh-match-hostname"
   config_dir="$case_dir/home/.ssh"
   mkdir -p "$config_dir"
+  printf '%s\n' github-match.example > "$case_dir/home/config/github-hosts"
   cat > "$config_dir/config" <<'EOF'
 Match host github-match-work
   HostName github-match.example
 EOF
-  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_GITHUB_HOSTS=github-match.example \
+  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_HOME="$case_dir/home" \
     bash -c '. "$1"; fm_forge_resolve_host git@github-match-work:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
   [ "$result" = github-match.example ] || fail "safe Match host HostName must resolve to its canonical host, got: $result"
 
@@ -1977,7 +1988,7 @@ EOF
 Host github-star-work
   HostName github.com
 EOF
-  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_GITHUB_HOSTS=github.com \
+  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" \
     bash -c '. "$1"; fm_forge_resolve_host git@github-star-work:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
   [ "$result" = github.com ] || fail "Host * SSH Include must preserve a universally scoped alias, got: $result"
 
@@ -1994,7 +2005,7 @@ EOF
 Host github-nested-work
   HostName github.com
 EOF
-  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" FM_GITHUB_HOSTS=github.com \
+  result=$(PATH="$BASE_PATH" HOME="$case_dir/home" \
     bash -c '. "$1"; fm_forge_resolve_host git@github-nested-work:org/repo.git 1' _ "$ROOT/bin/fm-forge-lib.sh")
   [ "$result" = github.com ] || fail "nested relative SSH Includes must use the top-level config root, got: $result"
 

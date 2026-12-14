@@ -16,6 +16,10 @@
 
 set -u
 
+_FM_FORGE_LIB_ROOT="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}/.." && pwd)"
+# shellcheck source=bin/fm-github-host-lib.sh
+. "$_FM_FORGE_LIB_ROOT/bin/fm-github-host-lib.sh"
+
 fm_forge_normalize_host() {
   printf '%s' "${1:-}" \
     | tr '[:upper:]' '[:lower:]' \
@@ -30,19 +34,10 @@ fm_forge_normalize_host() {
 # Output: one line, one of: github gitlab gerrit forgejo external local unknown
 # Exit: 0 always (the classification itself is the result; "unknown" is not
 #       a script failure)
-fm_forge_github_hosts() {
-  printf '%s\n' "${FM_GITHUB_HOSTS:-github.com}" \
-    | tr ',' '\n' \
-    | while IFS= read -r host; do
-        host=$(fm_forge_normalize_host "$host")
-        [ -n "$host" ] && printf '%s\n' "$host"
-      done
-}
-
 fm_forge_host_is_github() {
   local host=${1:-}
   [ -n "$host" ] || return 1
-  fm_forge_github_hosts | grep -F -x -q -- "$host"
+  fm_github_host_allowed "$host"
 }
 
 fm_forge_gitlab_hosts() {
