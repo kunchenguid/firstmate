@@ -100,7 +100,7 @@
 #          transitions and restored In-flight rows print BOOTSTRAP_INFO facts.
 #          The `code-root <file>` variant is a detect-only local check that runs
 #          even in a read-only session; detect_code_root_backlog_fork owns what
-#          it reports.
+#          it reports and stays silent when the code root is itself a home.
 #          Set FM_BOOTSTRAP_DETECT_ONLY=1 to skip the six MUTATING sweeps
 #          (backlog_record_reconcile, secondmate_sync,
 #          secondmate_liveness_sweep, secondmate_handoff_resume, x_mode_setup,
@@ -1480,10 +1480,13 @@ detect_local_config() {
 # own file is a queue a cwd-relative tasks-axi write has already forked; a link
 # into the home does not survive such a write (docs/configuration.md "Backlog
 # backend" owns why). Detect-only: neither copy is a safe winner, so nothing is
-# merged here.
+# merged here. A code root that is itself a live operational home (it also
+# carries its own state/ and config/ directories, which a stray write never
+# creates) owns those files legitimately, so it stays silent.
 detect_code_root_backlog_fork() {
   local name root_copy
   [ "$FM_ROOT/data" -ef "$DATA" ] && return 0
+  [ -d "$FM_ROOT/state" ] && [ -d "$FM_ROOT/config" ] && [ -d "$FM_ROOT/data" ] && return 0
   for name in backlog.md done-archive.md; do
     root_copy="$FM_ROOT/data/$name"
     [ -e "$root_copy" ] || [ -L "$root_copy" ] || continue

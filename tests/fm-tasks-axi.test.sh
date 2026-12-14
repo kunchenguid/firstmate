@@ -100,6 +100,22 @@ test_guard_reports_foreign_link_and_archive() {
   pass "bootstrap reports a code-root backlog linked elsewhere and a forked archive"
 }
 
+test_guard_silent_for_code_root_that_is_a_home() {
+  local dir out
+  dir=$(make_split guard-live-root)
+  rm "$dir/code/data/backlog.md"
+  mkdir -p "$dir/code/state" "$dir/code/config" "$dir/code/projects"
+  empty_backlog "$dir/code/data/backlog.md"
+  printf '## Done\n' > "$dir/code/data/done-archive.md"
+  out=$(bootstrap_backlog_lines "$dir/code" "$dir/home")
+  assert_equals "" "$out" "a code root that is itself a home must stay silent"
+  rm -r "$dir/code/state" "$dir/code/config" "$dir/code/projects"
+  out=$(bootstrap_backlog_lines "$dir/code" "$dir/home")
+  assert_contains "$out" "code-root $dir/code/data/backlog.md is not this home's" \
+    "a forked copy without the rest of a home was not reported"
+  pass "bootstrap stays silent for a code root that is itself a home and still reports a fork"
+}
+
 test_guard_silent_for_single_home() {
   local dir out
   dir="$TMP_ROOT/single-guard"
@@ -241,6 +257,7 @@ test_wrapper_single_home() {
 
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
+test_guard_silent_for_code_root_that_is_a_home
 test_guard_silent_for_single_home
 if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_bare_tasks_axi_fork_is_detected
