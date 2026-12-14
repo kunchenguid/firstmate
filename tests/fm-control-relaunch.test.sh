@@ -93,6 +93,11 @@ case "${1:-}" in
     else
       printf '%s\n' "$payload" >> "$D/keys"
       case "$payload" in
+        C-u)
+          # A composer clear empties the modelled composer unless the test
+          # models one whose text survives the key.
+          [ -n "${FM_FAKE_CLEAR_KEEPS_TEXT:-}" ] || : > "$D/composer"
+          ;;
         'export GOTMPDIR='*)
           if [ -n "${FM_FAKE_TRACE_PREPARE:-}" ]; then
             : > "$FM_FAKE_TRACE_PREPARE"
@@ -443,6 +448,59 @@ test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
   assert_no_grep "/exit" "$dir/fake/literal" \
     "the exit command must not be concatenated onto pending composer text"
   pass "fm-control relaunch: pending composer text refuses before the exit command is typed"
+}
+
+# A worker whose session died mid-typing leaves text that is not work in its
+# composer, and every lifecycle path refused on it. --discard-composer is the
+# explicit way past that refusal: it names the text, clears it with the
+# adapter's verified key, and only then types the exit command.
+test_discard_composer_clears_pending_text_before_exit() {
+  local dir out rc
+  dir=$(new_case discard-exit rl53)
+  add_ship_task "$dir" rl53 claude
+  printf 'i' > "$dir/fake/composer"
+
+  out=$(run_control "$dir" rl53 exit --discard-composer); rc=$?
+  expect_code 0 "$rc" "exit --discard-composer should stop the agent"$'\n'"$out"
+  assert_contains "$out" "discarding rl53's pending composer text: i" \
+    "the discarded text should be named"
+  assert_contains "$out" "stopped rl53" "the agent should be reported stopped"
+  assert_grep "C-u" "$dir/fake/keys" "the composer should be cleared with Ctrl+U"
+  [ "$(grep -c '' "$dir/fake/literal")" = 1 ] \
+    || fail "only the exit command should be typed: $(cat "$dir/fake/literal")"
+  assert_grep "/exit" "$dir/fake/literal" "the exit command should be typed once, alone"
+
+  dir=$(new_case discard-relaunch rl54)
+  add_ship_task "$dir" rl54 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(run_control "$dir" rl54 relaunch --discard-composer --note "session died mid-typing"); rc=$?
+  expect_code 0 "$rc" "relaunch --discard-composer should replace the agent"$'\n'"$out"
+  assert_contains "$out" "relaunched rl54" "the replacement should come up"
+  pass "fm-control --discard-composer: names and clears pending text, then exits or relaunches"
+}
+
+test_discard_composer_refuses_what_it_cannot_clear() {
+  local dir out rc
+  dir=$(new_case discard-stuck rl55)
+  add_ship_task "$dir" rl55 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(FM_FAKE_CLEAR_KEEPS_TEXT=1 FM_CONTROL_DISCARD_PRESSES=3 \
+    run_control "$dir" rl55 exit --discard-composer); rc=$?
+  expect_code 1 "$rc" "a composer that stays pending must refuse"
+  assert_contains "$out" "still reads 'pending' after 3 presses" "the refusal should say the clear did not take"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a failed discard must leave the agent running"
+  assert_no_grep "/exit" "$dir/fake/literal" "no exit command may be typed onto what remains"
+
+  dir=$(new_case discard-unverified rl56)
+  add_ship_task "$dir" rl56 codex
+  printf 'codex' > "$dir/fake/command"
+  printf 'i' > "$dir/fake/composer"
+  out=$(run_control "$dir" rl56 exit --discard-composer); rc=$?
+  expect_code 1 "$rc" "a harness with no verified composer clear must refuse"
+  assert_contains "$out" "no composer clear is verified for codex" "the refusal should name the harness"
+  [ ! -s "$dir/fake/keys" ] || ! grep -qx 'C-u' "$dir/fake/keys" \
+    || fail "no clear key may reach an unverified harness"
+  pass "fm-control --discard-composer: refuses a clear that does not take or is not verified"
 }
 
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven() {
@@ -3493,6 +3551,8 @@ test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
+test_discard_composer_clears_pending_text_before_exit
+test_discard_composer_refuses_what_it_cannot_clear
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_accepts_a_standalone_clone_worktree
