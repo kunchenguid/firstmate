@@ -3,9 +3,10 @@
 # optionally acknowledge handled records,
 # annotate every unread line for validated signal status keys, surface unread
 # informational status lines, latest captain-facing statuses not covered by a
-# newer branch outcome, OPEN DECISIONS, captain-call record divergence, and on
-# a supervision-host home the supervision session's new and unprocessed
-# outcomes (BRANCH OUTCOMES), then assert liveness.
+# newer branch outcome, OPEN DECISIONS, captain-call record divergence,
+# announced captain inbox notes never acknowledged, and on a supervision-host
+# home the supervision session's new and unprocessed outcomes (BRANCH
+# OUTCOMES), then assert liveness.
 #
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
@@ -611,6 +612,52 @@ EOF
   printf 'RECORD DIVERGENCE: reconcile each one - record the captain'"'"'s own words with bin/fm-captain-hold.sh answer <task> --decision-file <path>, or re-open the status decision when that resolution was not the captain'"'"'s word.\n' || return 1
 }
 
+# Print PENDING CAPTAIN NOTES: every announced captain inbox note still in
+# state/inbox. A note's single check row is consumed by any --ack-through that
+# covers it, read or not, and fm-inbox.sh never announces a note twice, so
+# without this a filtered drain loses the note for good. A note that tracks
+# announcement but is not yet announced is left to fm-inbox.sh's announce
+# path, which owns both markers.
+print_pending_captain_notes_section() {  # [<deduped-raw-rows>]
+  [ "$ACTOR" = main ] || return 0
+  local rows=${1:-} note id body line shown=0 omitted=0
+  local output='' used=0 bytes item_bytes=220 global_bytes=2000
+
+  for note in "$STATE"/inbox/*.note; do
+    [ -f "$note" ] || continue
+    id=${note##*/}
+    id=${id%.note}
+    if [ ! -f "$STATE/inbox/.announced/$id" ] \
+      && sed -n '/^--$/q;/^announce_marker=1$/p' "$note" | grep -q .; then
+      continue
+    fi
+    if [ -n "$rows" ] && printf '%s\n' "$rows" | awk -F '\t' -v key="inbox:$id" '$4 == key { found=1 } END { exit !found }'; then
+      continue
+    fi
+    body=$(awk 'found { print; next } /^--$/ { found=1 }' "$note" | tr '\n\t' '  ')
+    line="$id - $body"
+    fm_cap_line_var "$line" $((item_bytes - 1))
+    line=$FM_LINE_CAP_LINE
+    bytes=$(( ${#line} + 1 ))
+    if [ $((used + bytes)) -gt "$global_bytes" ]; then
+      omitted=$((omitted + 1))
+      continue
+    fi
+    output="$output$line
+"
+    used=$((used + bytes))
+    shown=$((shown + 1))
+  done
+
+  [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || return 0
+  printf 'PENDING CAPTAIN NOTES (announced, never acknowledged - its wake row may already be gone):\n' || return 1
+  printf '%s' "$output" || return 1
+  if [ "$omitted" -gt 0 ]; then
+    printf 'PENDING CAPTAIN NOTES: %d more omitted (byte cap); bin/fm-inbox.sh list shows them all\n' "$omitted" || return 1
+  fi
+  printf 'PENDING CAPTAIN NOTES: handle each as the captain'"'"'s words, then bin/fm-inbox.sh drain --ack <id>\n' || return 1
+}
+
 # Print BRANCH OUTCOMES: what the supervision host's session recorded since
 # main last drained (docs/supervision-host.md "Captain outcomes"). Off Pi this
 # presentation is what the Pi branch's transcript entries are. It runs only for
@@ -1039,6 +1086,7 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
   (print_status_presentation) || true
+  print_pending_captain_notes_section || true
   print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
     printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
@@ -1061,6 +1109,7 @@ if [ "$ACTOR" = main ]; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     DRAIN_LOCK_HELD=false
     (print_status_presentation) || true
+    print_pending_captain_notes_section || true
     print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
     assert_watcher_liveness
     exit "$BRANCH_OUTCOMES_RC"
@@ -1128,6 +1177,7 @@ fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
 
 (print_status_presentation "$RAW_ROWS") || true
+print_pending_captain_notes_section "$RAW_ROWS" || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
 assert_watcher_liveness
 exit "$BRANCH_OUTCOMES_RC"

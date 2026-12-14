@@ -5,7 +5,8 @@
 # between save and announce, saved-but-unannounced repair, the unknown
 # announced state of notes that predate the marker, bounded receipts JSON with
 # omission disclosure, the reply cursor's strict order, and the readiness
-# projection's model-aware verdict and unknown path. Human note/list/drain
+# projection's model-aware verdict and unknown path, and the wake drain's
+# re-listing of a note whose wake row was acknowledged unread. Human note/list/drain
 # behaviour stays unchanged when the new flags are omitted.
 set -euo pipefail
 
@@ -601,3 +602,61 @@ print([r for r in json.load(sys.stdin)["replies"] if r["id"] == "'"$nid_stdin"'"
 assert_equals "--help from stdin" "$reply_stdin_body" "stdin reply with leading dashes is preserved"
 
 pass "reply option parsing refuses unknown flags and handles --help without recording"
+
+# --- a note whose wake row was acknowledged unread is listed until acked -----
+
+DRAIN_BIN="$ROOT/bin/fm-wake-drain.sh"
+run_drain() {
+  local home=$1
+  shift
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$DRAIN_BIN" "$@" 2>&1
+}
+ack_args() {
+  printf '%s\n' "$1" | sed -n 's/^WAKE_ACK_REQUIRED:.*\(--ack-through [0-9]* --recovery-generation [^ ]*\)$/\1/p' | tail -n 1
+}
+
+home=$(make_home swallowed)
+: > "$home/config/supervision-host-off"
+sid=$(run_inbox "$home" note --json --request-id deck-merge-1 -- "merge https://example.test/pr/6" \
+  | json_get id) || fail "note for the swallow case failed"
+first=$(run_drain "$home") || fail "first drain failed"
+assert_contains "$first" "check: captain inbox note $sid" "the first drain presents the note's own row"
+assert_not_contains "$first" "PENDING CAPTAIN NOTES" "a note whose row this drain printed is not listed again"
+# The agent acknowledges the row without ever reading or acking the note.
+# shellcheck disable=SC2046
+run_drain "$home" $(ack_args "$first") >/dev/null || fail "acknowledging the unread row failed"
+second=$(run_drain "$home") || fail "second drain failed"
+assert_contains "$second" "PENDING CAPTAIN NOTES" "an acknowledged-but-pending note is listed on the empty-queue drain"
+assert_contains "$second" "$sid - merge https://example.test/pr/6" "the listing names the note and its text"
+third=$(run_drain "$home") || fail "third drain failed"
+assert_contains "$third" "$sid - merge" "the listing repeats on every drain until the note is acked"
+run_inbox "$home" drain --ack "$sid" >/dev/null || fail "note ack failed"
+fourth=$(run_drain "$home") || fail "fourth drain failed"
+assert_not_contains "$fourth" "PENDING CAPTAIN NOTES" "an acknowledged note is no longer listed"
+pass "a captain note whose wake row was acknowledged unread is re-listed until the note is acknowledged"
+
+home=$(make_home swallowed-unannounced)
+: > "$home/config/supervision-host-off"
+set +e
+held=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+  "$isolated/bin/fm-inbox.sh" note --request-id unannounced-1 --json "not yet announced" 2>/dev/null)
+set -e
+assert_equals "False" "$(printf '%s' "$held" | json_get announced)" "the isolated note could not announce"
+out=$(run_drain "$home") || fail "drain over an unannounced note failed"
+assert_not_contains "$out" "PENDING CAPTAIN NOTES" "a note not yet announced is left to its own wake"
+pass "a saved but unannounced note is not listed as pending"
+
+home=$(make_home swallowed-many)
+: > "$home/config/supervision-host-off"
+long=$(printf 'x%.0s' $(seq 1 300))
+for n in $(seq 1 12); do
+  run_inbox "$home" note "note $n $long" >/dev/null || fail "seed note $n failed"
+done
+first=$(run_drain "$home") || fail "drain over many notes failed"
+# shellcheck disable=SC2046
+run_drain "$home" $(ack_args "$first") >/dev/null || fail "acknowledging many rows failed"
+out=$(run_drain "$home") || fail "drain listing many notes failed"
+assert_contains "$out" "PENDING CAPTAIN NOTES: 3 more omitted" "the listing is bounded and names what it left out"
+assert_equals "9" "$(printf '%s\n' "$out" | grep -c ' - note [0-9]* x')" "the listing shows what fits its byte cap"
+pass "the pending captain notes listing is bounded"
