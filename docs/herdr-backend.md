@@ -845,8 +845,9 @@ The owner opts out by writing marker files into the session directory, the direc
 
 The wait is up to 60 checks half a second apart, 30 seconds in all.
 A replacement marker that clears with no owner marker hands the session back to the default, so Firstmate starts the server if it is still down.
-A replacement marker left behind fails every operation naming its path, so the owner must remove it when the replacement ends.
-Every operation checks the session directory for a replacement marker once, even when the server reports running, so a replacement marker holds callers off the old server as well as the new one.
+If the marker remains past the wait, operations that wait for the server fail and name the marker's path.
+The owner must remove the marker when the replacement ends.
+The server-start path checks the session directory for a replacement marker even when the server reports running, so a replacement marker holds that path off the old server as well as the new one.
 That check reuses the `status` read Firstmate already makes, which reports the socket even while the server is stopped ([verification](verification/runtime-backends.md#session-directory)); a Herdr whose `status` omits the socket cannot carry the markers and keeps the default behavior.
 
 ### Husks after a server restart
@@ -912,6 +913,7 @@ The process-level proof only decides whether that registration is backed by a ru
 The session-start sweep and the watcher's dedicated secondmate liveness tick use this probe.
 Idle secondmates remain exempt from stale-pane escalation.
 [Secondmate endpoint recovery](architecture.md) owns the shared supervision mechanism.
+For direct worker reports, the watcher treats the liveness probe as `unreadable` if the session directory's replacement marker is present before or after the probe.
 
 ## Agent status authority and relaunch
 
