@@ -56,6 +56,12 @@
 # gate-text adds title_full and reason_full to every gate row, carrying the same
 # text with only whitespace collapsed, for surfaces such as the /bearings lavish
 # board that must never truncate it.
+# Landed titles, decision summaries, and Underway names are shortened the same
+# way; --fields row-text adds landed{what_full}, decisions_open{summary_full},
+# and in_flight{name_full} beside them, whitespace collapsed only, so a surface
+# that shows those rows in full gets whole text while the default stays compact.
+# summary_full is the decision's whole question, led by its deferral note (the
+# until date, age, or every unresolved blocker) when it has one.
 #
 # Main-home inventory validity comes from the canonical snapshot's main_inventory
 # object (orphan structured in-flight without meta, unstructured current rows).
@@ -83,7 +89,7 @@
 #   (default)        compact projection with bounded remote-ledger collection, TOON
 #   --json           the same projected model as JSON (machine/debug; parity form)
 #   --include-prs    ALSO do live GitHub open-PR discovery + checks
-#   --fields <list>  opt in to dropped surfaces: bodies,paths,actions,endpoints,gate-text
+#   --fields <list>  opt in to dropped surfaces: bodies,paths,actions,endpoints,gate-text,row-text
 #   --all-in-flight  include every in-flight task
 #   --all-decisions  include every open decision and captain hold in the bounded snapshot
 #   --all-secondmates include every aggregated secondmate record
@@ -171,8 +177,10 @@ For every registered secondmate, readable structured facts from its own home are
   Parent events and bounded terminal reads are labeled fallback or contradiction
   evidence and never become current work. The provenance and freshness fields
   distinguish live and cached ledgers; a home without either is explicitly unreadable.
-Opt-in surfaces: --fields bodies|paths|actions|endpoints|gate-text
-  (gate-text adds untruncated gates{title_full,reason_full}), --all-in-flight,
+Opt-in surfaces: --fields bodies|paths|actions|endpoints|gate-text|row-text
+  (gate-text adds untruncated gates{title_full,reason_full}; row-text adds
+  untruncated landed{what_full}, decisions_open{summary_full}, in_flight{name_full}),
+  --all-in-flight,
   --all-decisions (all open decisions and captain holds in the bounded snapshot),
   --all-secondmates, --all-landed, --all-reports, --all-queued, --all-recorded-prs,
   --all-unhealthy, --all-pr-repos, --include-prs (adds candidate_prs).
@@ -426,12 +434,17 @@ MODEL=$(printf '%s' "$SNAP" | jq \
     (.hold_reason // .blocked_reason // "-") as $base
     | (hold_note) as $note
     | if $note == null then $base else ($note + ": " + $base) end;
+  def full_hold_note:
+    if .hold_bucket == "blocked" then
+      ("blocked-by " + ((.unresolved_blocker_ids // []) | map(tostring) | join(",")))
+    else hold_note end;
   def full_hold_gate_reason:
     (.hold_reason // .blocked_reason // "-") as $base
-    | (if .hold_bucket == "blocked" then
-         ("blocked-by " + ((.unresolved_blocker_ids // []) | map(tostring) | join(",")))
-       else hold_note end) as $note
+    | (full_hold_note) as $note
     | if $note == null then $base else ($note + ": " + $base) end;
+  def full_hold_summary($question):
+    (full_hold_note) as $note
+    | (if $note == null then $question else ($note + ": " + $question) end) | oneline;
   def hold_summary($title; $base):
     (hold_note) as $note
     | if $note == null then (($title + ": " + $base) | trunc(90))
@@ -451,6 +464,8 @@ MODEL=$(printf '%s' "$SNAP" | jq \
      title_full:(.title | oneline), reason_full:(full_hold_gate_reason | oneline)};
   def gate_text($wanted):
     if $wanted then . else del(.title_full, .reason_full) end;
+  def row_text($wanted; $field):
+    if $wanted then . else del(.[$field]) end;
   def round_robin_landed($n):
     . as $groups
     | [range(0; (($groups | map(length) | max) // 0)) as $i
@@ -463,6 +478,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
   | (($fl | index("actions")) != null) as $f_actions
   | (($fl | index("endpoints")) != null) as $f_endpoints
   | (($fl | index("gate-text")) != null) as $f_gate_text
+  | (($fl | index("row-text")) != null) as $f_row_text
   | ([ .backlog.records[] | select(landed_record)
        | {id, title, kind, hold_kind, pr_url, report_path, local_note, completion,
           home:"(main)", home_id:"(main)"} ]) as $main_done
@@ -529,6 +545,8 @@ MODEL=$(printf '%s' "$SNAP" | jq \
         repo:(.backlog.repo // .project // null),
         name:((.backlog.title // "") as $name
               | (if ($name | test("[^[:space:]]")) then $name else .id end) | trunc(70)),
+        name_full:((.backlog.title // "") as $name
+                   | (if ($name | test("[^[:space:]]")) then $name else .id end) | oneline),
         doing: ((.current_state.detail // "") as $d
                 | (if $d != "" then $d else (.hints.last_event_text // "") end) | trunc(90))
       } ]
@@ -541,6 +559,9 @@ MODEL=$(printf '%s' "$SNAP" | jq \
             name:((.name // "") as $name
                   | (if (($name | type) == "string" and ($name | test("[^[:space:]]")))
                      then $name else ($m.id + "/" + .id) end) | trunc(70)),
+            name_full:((.name // "") as $name
+                       | (if (($name | type) == "string" and ($name | test("[^[:space:]]")))
+                          then $name else ($m.id + "/" + .id) end) | oneline),
             doing:((.doing // .state) | trunc(90))} ]) as $in_flight_all
   | ([ .backlog.records[]
          | . as $record
@@ -548,6 +569,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
          | select(($all_decisions == 1) or live_captain_call)
          | {id,key:.id,verb:"captain-hold",
             summary:hold_summary(.title; .hold_reason),
+            summary_full:full_hold_summary(.title + ": " + .hold_reason),
             question:(.title + ": " + .hold_reason),owner:"(main)"} ]
      + [ (.secondmate_current.records // [])[] as $m
          | ([ $m.decisions_open[]?
@@ -556,6 +578,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
               | {id:($m.id + "/" + .id),key,verb,
                  summary:hold_summary((.summary // .id);
                                       (.reason // "captain decision pending")),
+                 summary_full:full_hold_summary(.question // ((.summary // .id) + ": " + (.reason // "captain decision pending"))),
                  question:(.question // ((.summary // .id) + ": " + (.reason // "captain decision pending"))),owner:$m.id} ]
             + [ $m.queued[]?
                 | select($all_decisions == 1 and .hold_kind == "captain")
@@ -567,6 +590,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                 | {id:($m.id + "/" + .id),key:.id,verb:"captain-hold",
                    summary:hold_summary((.title // .id);
                                         (.hold_reason // "captain decision pending")),
+                   summary_full:full_hold_summary(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),
                    question:(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),owner:$m.id} ])[] ]) as $decisions_all
   | ([ .backlog.records[]
          | . as $record
@@ -663,14 +687,17 @@ MODEL=$(printf '%s' "$SNAP" | jq \
            missing_verdicts:([$measured[].missing_verdicts] | add // 0),
            captain_omitted:([$measured[].captain_omitted] | add // 0),
            captain:[$measured[] as $h | $h.captain[]? | . + {owner:$h.owner}]}),
-      in_flight: (if $all_in_flight == 1 then $in_flight_all else $in_flight_all[:$in_flight_n] end),
+      in_flight: ((if $all_in_flight == 1 then $in_flight_all else $in_flight_all[:$in_flight_n] end)
+                  | map(row_text($f_row_text; "name_full"))),
       secondmates: (if $all_secondmates == 1 then $secondmates_all else $secondmates_all[:$secondmates_n] end),
       secondmate_reconcile: [ (.secondmate_current.records // [])[]
         | select(.reconcile_inventory != null)
         | {id, spawn_gen:(.spawn_gen // null), host:(.host // null), kind:(.reconcile_inventory.kind // null), ids:((.reconcile_inventory.ids // []) | map(select(type == "string")) | sort)} ],
-      decisions_open: (if $all_decisions == 1 then $decisions_all else $decisions_all[:$decisions_n] end),
-      landed: ($done | map({id, what:(.title | trunc(70)),
-                            artifact:(landed_artifact // "-"),owner:.home_id})),
+      decisions_open: ((if $all_decisions == 1 then $decisions_all else $decisions_all[:$decisions_n] end)
+                       | map(row_text($f_row_text; "summary_full"))),
+      landed: ($done | map({id, what:(.title | trunc(70)), what_full:(.title | oneline),
+                            artifact:(landed_artifact // "-"),owner:.home_id}
+                           | row_text($f_row_text; "what_full"))),
       gates: ($return_catchup_gate
               + ($gates_all | newest_filed_first
                  | if $all_queued == 1 then . else .[:$gates_n] end)
@@ -692,6 +719,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
         (if $f_actions then empty else {surface:"watch/steer actions", reveal:"--fields actions"} end),
         (if $f_endpoints then empty else {surface:"healthy endpoint detail", reveal:"--fields endpoints"} end),
         (if $f_gate_text then empty else {surface:"full gate title and reason text", reveal:"--fields gate-text"} end),
+        (if $f_row_text then empty else {surface:"full completed-work title, decision summary, and underway name text", reveal:"--fields row-text"} end),
         (if $all_reports == 1 then empty else {surface:"full scout-report inventory", reveal:"--all-reports"} end),
         (if $all_landed == 0 and ($per_home_capped | length) > ($done | length) then {surface:("landed showing \($done | length) of \($per_home_capped | length)" + (($done | map(.home_id) | unique | map(select(. != "(main)")) | length) as $k | if $k > 0 then " (incl. \($k) secondmate home(s))" else "" end)), reveal:"--all-landed"} else empty end),
         (if $all_landed == 0 and $home_cap_dropped > 0 then {surface:("landed per-home capped at \($landed_per_home_n) for \($home_cap_dropped) home(s)"), reveal:"--all-landed"} else empty end),

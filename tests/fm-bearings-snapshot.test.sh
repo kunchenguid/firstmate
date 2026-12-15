@@ -2659,6 +2659,93 @@ EOF
   pass "--fields gate-text carries each gate's full title and reason while the digest stays bounded"
 }
 
+# A surface that shows Bearings rows in full - a board or an app - needs whole
+# landed titles, decision summaries, and Underway names, while the chat digest
+# keeps its token bounds. A secondmate's rows cross its home-summary handoff
+# first, so they must arrive just as whole as main-home rows.
+test_row_text_carries_whole_landed_decision_and_underway_text() {
+  local home mate fakebin json full_json toon long_ship long_landed long_call long_reason
+  local mate_ship mate_landed mate_call
+  home=$(make_home row-text)
+  : > "$home/data/secondmates.md"
+  mate="$TMP_ROOT/row-text-home"
+  make_valid_secondmate_home text-mate "$mate"
+  append_secondmate_registry "$home" text-mate "$mate"
+  mkdir -p "$home/projects/main-wt" "$mate/projects/mate-child"
+  long_ship="Rename every fleet board row so the captain can tell which task each one is at a glance on a phone"
+  long_landed="Teach the warehouse scanner app to keep the serial pack-screen warning readable on the smallest handheld"
+  long_call="Choose whether the scanner warning ships in the next firmware train or waits for the vendor review"
+  long_reason="waiting on the scanner vendor to confirm which firmware ships next quarter and whether the warning fits"
+  mate_ship="Tighten the ledger contract so every secondmate home publishes the same child names the parent shows"
+  mate_landed="Publish whole child names from every secondmate home so the parent board never cuts a title short"
+  mate_call="Decide whether the secondmate ledger keeps whole titles or returns to the compact handoff bound"
+  cat > "$home/data/backlog.md" <<EOF
+## In flight
+- [ ] main-ship - $long_ship (repo: firstmate) (kind: ship) (since 2026-07-09)
+
+## Queued
+- [ ] main-call - $long_call (repo: firstmate) (kind: captain) (hold: $long_reason) (hold-kind: captain)
+
+## Done
+- [x] main-landed - $long_landed (repo: firstmate) (kind: ship) (merged 2026-07-10)
+EOF
+  fm_write_meta "$home/state/main-ship.meta" \
+    "window=firstmate:fm-main-ship" "worktree=$home/projects/main-wt" "project=firstmate" \
+    "harness=claude" "kind=ship" "mode=no-mistakes"
+  record_claude_state "$home/state" main-ship busy
+  printf 'working: no-mistakes review round 2\n' > "$home/state/main-ship.status"
+  cat > "$mate/data/backlog.md" <<EOF
+## In flight
+- [ ] mate-child - $mate_ship (repo: sample) (kind: ship) (since 2026-07-08)
+
+## Queued
+- [ ] mate-call - $mate_call (repo: sample) (kind: captain) (hold: $long_reason) (hold-kind: captain)
+
+## Done
+- [x] mate-landed - $mate_landed (repo: sample) (kind: ship) (merged 2026-07-11)
+EOF
+  fm_write_meta "$mate/state/mate-child.meta" \
+    "window=firstmate:fm-mate-child" "worktree=$mate/projects/mate-child" "project=sample" \
+    "harness=claude" "kind=ship" "mode=no-mistakes"
+  record_claude_state "$mate/state" mate-child busy
+  printf 'working: waiting on the pipeline\n' > "$mate/state/mate-child.status"
+
+  fakebin=$(make_fakebin "$home")
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    (.in_flight | any(.id == "main-ship" and (.name | endswith("…"))))
+      and (.in_flight | any(.id == "text-mate/mate-child" and (.name | endswith("…"))))
+      and (.landed | any(.id == "main-landed" and (.what | endswith("…"))))
+      and (.landed | any(.id == "mate-landed" and (.what | endswith("…"))))
+      and (.decisions_open | any(.id == "main-call" and (.summary | endswith("…"))))
+      and (.decisions_open | any(.id == "text-mate/mate-call" and (.summary | endswith("…"))))
+      and all(.in_flight[]; has("name_full") | not)
+      and all(.landed[]; has("what_full") | not)
+      and all(.decisions_open[]; has("summary_full") | not)
+      and (.omitted | any(.reveal == "--fields row-text"))
+  ' >/dev/null || fail "the default digest rows lost their compact bounds: $json"
+
+  full_json=$(run "$home" "$fakebin" --json --fields row-text)
+  printf '%s' "$full_json" | jq -e \
+    --arg ship "$long_ship" --arg landed "$long_landed" --arg call "$long_call" \
+    --arg reason "$long_reason" --arg mship "$mate_ship" --arg mlanded "$mate_landed" \
+    --arg mcall "$mate_call" '
+    (.in_flight | any(.id == "main-ship" and .name_full == $ship and (.name | endswith("…"))))
+      and (.in_flight | any(.id == "text-mate/mate-child" and .name_full == $mship))
+      and (.landed | any(.id == "main-landed" and .what_full == $landed and (.what | endswith("…"))))
+      and (.landed | any(.id == "mate-landed" and .what_full == $mlanded))
+      and (.decisions_open | any(.id == "main-call" and .summary_full == ($call + ": " + $reason)
+        and (.summary | endswith("…"))))
+      and (.decisions_open | any(.id == "text-mate/mate-call" and .summary_full == ($mcall + ": " + $reason)))
+      and (.omitted | any(.reveal == "--fields row-text") | not)
+      and all(.gates[]; has("title_full") | not)
+  ' >/dev/null || fail "--fields row-text did not carry whole landed, decision, and underway text: $full_json"
+  toon=$(run "$home" "$fakebin" --fields row-text)
+  assert_contains "$toon" "$long_landed" "TOON did not carry the whole landed title"
+  assert_contains "$toon" "$mate_ship" "TOON did not carry the whole secondmate child name"
+  pass "--fields row-text carries whole landed, decision, and underway text while the digest stays bounded"
+}
+
 test_mixed_secondmate_roles_partial_state_and_captain_readiness() {
   local home fakebin hibit wheel sshhip ha canonical json
   home=$(make_home mixed-domain-regressions)
@@ -3561,6 +3648,7 @@ fm_test_run \
   test_newest_filed_gates_are_selected_before_snapshot_bounds \
   test_underway_and_gate_rows_carry_the_durable_name_and_filed_date \
   test_gate_text_carries_the_full_gate_title_and_reason \
+  test_row_text_carries_whole_landed_decision_and_underway_text \
   test_mixed_secondmate_roles_partial_state_and_captain_readiness \
   test_main_captain_readiness_matches_secondmate_projection \
   test_completed_scout_report_not_pending \
