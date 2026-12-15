@@ -83,20 +83,29 @@ EOF
   # file (dirty, in-use, or leased:<holder>; dirty is the default because the
   # fixture slot carries uncommitted edits), and lease refuses only a slot
   # another holder leased, as the real command also leases an in-use slot.
+  # status lists processes in the slot from treehouse.procs.
   cat > "$TMP_ROOT/fakebin/treehouse" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> '$TMP_ROOT/treehouse.log'
 state=\$(cat '$TMP_ROOT/treehouse.state' 2>/dev/null || echo dirty)
 slot=\$(cat '$TMP_ROOT/treehouse.slot' 2>/dev/null)
+procs='[]'
+[ ! -e '$TMP_ROOT/treehouse.procs' ] || procs='[{"pid":1}]'
 case "\$1" in
   status)
     case "\$state" in
-      leased:*) printf '[{"path":"%s","status":"leased","lease_holder":"%s"}]\n' "\$slot" "\${state#leased:}" ;;
-      *) printf '[{"path":"%s","status":"%s"}]\n' "\$slot" "\$state" ;;
+      leased:*) printf '[{"path":"%s","status":"leased","lease_holder":"%s","processes":%s}]\n' "\$slot" "\${state#leased:}" "\$procs" ;;
+      *) printf '[{"path":"%s","status":"%s","processes":%s}]\n' "\$slot" "\$state" "\$procs" ;;
     esac ;;
   lease)
     [ "\$2" = 1 ] || exit 1
     case "\$state" in leased:*) exit 1 ;; esac
+    # treehouse.race stands in for another home's get entering the slot just
+    # before this lease, which Treehouse still grants.
+    if [ -e '$TMP_ROOT/treehouse.race' ]; then
+      rm -f '$TMP_ROOT/treehouse.race'
+      : > '$TMP_ROOT/treehouse.procs'
+    fi
     printf 'leased:%s\n' "\$4" > '$TMP_ROOT/treehouse.state'
     echo "\$slot" ;;
   *) exit 1 ;;
@@ -401,10 +410,26 @@ if "$relaunch_supported"; then
     fi
   done
   rm -f "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
+  # Another home's get enters the free slot between the status read and the lease.
+  : > "$TMP_ROOT/treehouse.race"
+  if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
+    fail "relaunch rebound a pool slot another home entered before the lease"
+  fi
+  assert_contains "$out" "with no processes inside" "relaunch names the slot another holder entered"
+  assert_equals "$(cat "$META")" "$before" "a slot entered before the lease preserves the task record"
+  assert_equals "$(cat "$TMP_ROOT/treehouse.state")" "leased:$ID" "the lease taken over another holder stays held"
+  [ ! -e "$WT/launch-proof" ] || fail "a slot entered before the lease launched a new worker"
+  # A retry that finds the lease already held still sees the other holder.
+  if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
+    fail "a retry rebound a pool slot another holder is still using"
+  fi
+  assert_contains "$out" "with no processes inside" "a retry still names the slot another holder is using"
+  [ ! -e "$WT/launch-proof" ] || fail "a retry launched into a slot another holder is using"
+  rm -f "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log" "$TMP_ROOT/treehouse.procs"
   out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
   assert_equals "$(cat "$TMP_ROOT/treehouse.state")" "leased:$ID" "relaunch left the slot leased to the task in Treehouse state"
   prove_replacement "$(fm_meta_get "$META" hc_terminal)"
-  pass "hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took"
+  pass "hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took or entered before the lease"
 
   keep_of() { fm_backend_hc_cli "$SES" get --json "$1" | jq -r '.keep // false'; }
   relaunch_fixture "hcplain-$RUN_TAG" /bin/sh -c 'exit 0'

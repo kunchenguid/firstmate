@@ -5227,8 +5227,20 @@ if [ "$RELAUNCH" -eq 1 ]; then
       echo "error: task $ID's recorded Treehouse slot no longer has a verifiable claim for this task and home (owner: $FM_TREEHOUSE_SLOT_OWNER${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch" >&2
       exit 1
     fi
-    if ! fm_treehouse_slot_lease "$PROJ_ABS" "$WT" "$ID" 1 echo 60; then
+    # The lease is checked after it is taken, so a get from another home that
+    # entered the slot after the claim check is caught before anything runs.
+    slot_lease_rc=0
+    fm_treehouse_slot_lease "$PROJ_ABS" "$WT" "$ID" 1 echo 60 || slot_lease_rc=$?
+    if [ "$slot_lease_rc" -eq 2 ]; then
+      echo "error: task $ID's recorded Treehouse slot $WT is leased to it, but Treehouse does not show it leased to $ID with no processes inside; another holder may be using it; refusing to relaunch. The lease stays held so nothing in the slot is stopped or reset; once the slot is confirmed unused, release it with 'treehouse return $WT' from $PROJ_ABS" >&2
+      exit 1
+    elif [ "$slot_lease_rc" -ne 0 ]; then
       echo "error: task $ID's recorded Treehouse slot $WT could not be leased durably to it; another holder may have taken it; refusing to relaunch" >&2
+      exit 1
+    fi
+    fm_treehouse_slot_owner_state "$WT" "$ID"
+    if [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ]; then
+      echo "error: task $ID's recorded Treehouse slot $WT was claimed by another task while it was being leased (owner: $FM_TREEHOUSE_SLOT_OWNER); refusing to relaunch. The lease stays held; once the slot is confirmed unused, release it with 'treehouse return $WT' from $PROJ_ABS" >&2
       exit 1
     fi
   fi

@@ -154,7 +154,10 @@ If the recorded terminal is finished, the task gets a replacement terminal in th
 For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
 It then leases the slot durably in Treehouse's own state, which every home sharing the pool honors, and the lease is taken only when Treehouse reports the slot free, so a slot in use by a live process or leased to another holder blocks replacement.
 A slot already leased to this task counts.
-A short window remains between that check and the lease, and a durable lease held by another home under the same task ID still counts as this task's.
+Treehouse grants a lease over another home's `treehouse get` shell, so after leasing, Treehouse must show the slot leased to this task with no processes inside, and the slot's claim must still name this task.
+That catches a home that entered between the check and the lease, and it also applies to a retry that finds the lease already held.
+When that check fails, replacement stops and the lease stays held, because `treehouse return` would stop the processes inside and reset the copy; release it with `treehouse return` once the slot is confirmed unused.
+A `treehouse get` still preparing the slot when the lease is taken is not covered by this check, and a durable lease held by another home under the same task ID still counts as this task's.
 A retry can reuse an idle replacement terminal left by an earlier attempt.
 The terminal's retention mode must match the task record's `hc_keep`, and a replacement keeps the recorded mode regardless of `FM_HC_KEEP_TASKS`.
 Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
