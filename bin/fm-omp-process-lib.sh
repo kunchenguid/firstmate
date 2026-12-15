@@ -9,8 +9,11 @@
 #     ~/.bun/bin/omp launcher is a symlink to dist/cli.js with a
 #     `#!/usr/bin/env bun` shebang, so `ps -o comm=` reports `bun` and
 #     `ps -o args=` reports `bun <path>/omp` (verified on macOS).
+# A program restart by Rex runs the command omp itself reported, which names
+# the package file, not the launcher: `<bun> <path>/@oh-my-pi/pi-coding-agent/
+# dist/cli.js --restore <session file>` (verified, omp 19.4.6 on rex 1.0.2).
 # Match the exact compiled name, or bun whose argv0 is bun and whose very next
-# argument is a script named exactly `omp`.
+# argument is a script named exactly `omp` or that package file.
 # ps prints argv space-joined, so a script path containing spaces is rebuilt by
 # extending that word until it names an existing file; with no such file the
 # word alone is judged.
@@ -32,5 +35,6 @@ fm_omp_process_matches() {  # <comm> <args>
     script+=" ${words[i]}"
   done
   [ -f "$script" ] || script=${words[1]}
+  case "$script" in */@oh-my-pi/pi-coding-agent/dist/cli.js) return 0 ;; esac
   [ "${script##*/}" = omp ]
 }

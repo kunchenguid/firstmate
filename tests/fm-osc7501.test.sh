@@ -1178,8 +1178,171 @@ t_hc_terminal_with_inherited_herdr_markers() {
   pass "known-aware: an hc terminal reports despite inherited HERDR markers"
 }
 
+held_call() { # <dir> <task> [extra env]
+  env "${CLEAN_UNSET[@]}" REX_BLOCK=b1 FM_OSC7501_TTY="$1/cap" \
+    PATH="$1/bin:$PATH" ${3:+"$3"} bash "$SCRIPT" held \
+    --task "$2" --kind ship --state "$1/state" --config "$1/config" --harness omp
+}
+
+t_native_omp_threshold() {
+  local d=$TMP_ROOT/nativeomp wpid
+  mkhome "$d"; mkfake "$d" omp 'omp/19.4.6'
+  start_term "$d"
+  env "${CLEAN_UNSET[@]}" REX_BLOCK=b1 FM_OSC7501_TTY="$TERM_SLAVE" \
+    PATH="$d/bin:$PATH" bash "$SCRIPT" arm \
+    --task t-omp --harness omp --backend rex --kind ship \
+    --state "$d/state" --config "$d/config" --agent-bin omp
+  sleep 0.3
+  assert_equals "" "$(cat "$d/cap" 2>/dev/null)" "native omp: terminal sees zero bytes"
+  [ -z "$(ls "$d/state"/.osc7501watch-* 2>/dev/null)" ] || fail "native omp 19.4.6 armed a watcher"
+  mkfake "$d" omp 'omp/19.0.0'
+  env "${CLEAN_UNSET[@]}" REX_BLOCK=b1 FM_OSC7501_TTY="$TERM_SLAVE" \
+    PATH="$d/bin:$PATH" bash "$SCRIPT" arm \
+    --task t-omp --harness omp --backend rex --kind ship \
+    --state "$d/state" --config "$d/config" --agent-bin omp
+  wpid=$(watcher_pid "$d/state") || fail "omp 19.0.0 armed no generic watcher"
+  mkfake "$d" omp 'omp unknown'
+  env "${CLEAN_UNSET[@]}" REX_BLOCK=b1 FM_OSC7501_TTY="$TERM_SLAVE" \
+    PATH="$d/bin:$PATH" bash "$SCRIPT" arm \
+    --task t-omp --harness omp --backend rex --kind ship \
+    --state "$d/state" --config "$d/config" --agent-bin omp
+  wait_gone "$wpid" || fail "omp relaunch left the old generic reporter running"
+  [ -z "$(ls "$d/state"/.osc7501watch-* 2>/dev/null)" ] || fail "an omp with an unreadable version armed a watcher"
+  stop_term
+  pass "native gate: omp >= 19.4.6 or of unreadable version arms nothing, older omp keeps the generic reporter"
+}
+
+held_bytes() { # <state> <kind> <title> <msg>
+  local title msg
+  title=$(printf '%s' "$3" | base64 | tr -d '\n')
+  if [ -n "$4" ]; then
+    msg=$(printf '%s' "$4" | base64 | tr -d '\n')
+    printf '\033]7501;state=%s:kind=%s:app=firstmate-omp:title=%s:msg=%s\033\134' "$1" "$2" "$title" "$msg"
+  else
+    printf '\033]7501;state=%s:app=firstmate-omp:title=%s\033\134' "$1" "$title"
+  fi
+}
+
+t_held_writes_blocked_with_task_label() {
+  local d=$TMP_ROOT/heldwrite expect
+  mkhome "$d"
+  printf 'needs-decision [at=1700000000] [key=d]: needs D-1 to D-6\n' >"$d/state/demo-task.status"
+  : >"$d/cap"
+  held_call "$d" demo-task
+  expect=$(held_bytes blocked question fm-demo-task 'demo-task: needs D-1 to D-6')
+  assert_equals "$expect" "$(cat "$d/cap")" "held bytes must name the task and the decision"
+  [ -f "$d/state/.osc7501held-demo-task" ] || fail "held must record that it wrote the waiting record"
+  pass "held: an open decision writes one blocked root record that names the task and the decision"
+}
+
+t_held_kinds() {
+  local d=$TMP_ROOT/heldkinds id line kind
+  mkhome "$d"
+  for line in \
+    'blocked [at=1]: waiting on a build|permission|perm' \
+    'blocked [at=1]: needs a credential|auth|auth' \
+    'captain-held [at=1]: choose a name|question|hold'
+  do
+    id=${line##*|}
+    kind=${line#*|}
+    kind=${kind%%|*}
+    printf '%s\n' "${line%%|*}" >"$d/state/$id.status"
+    : >"$d/cap"
+    held_call "$d" "$id"
+    grep -q "kind=$kind" "$d/cap" || fail "held kind for ${line%%|*} was not $kind: $(cat "$d/cap")"
+  done
+  pass "held: blocked maps to permission, a credential note to auth, a captain hold to question"
+}
+
+t_held_silent_without_open_decision() {
+  local d=$TMP_ROOT/heldquiet
+  mkhome "$d"
+  printf 'working [at=1]: going\n' >"$d/state/t.status"
+  : >"$d/cap"
+  held_call "$d" t
+  assert_equals "" "$(cat "$d/cap")" "a task with no open decision must get zero bytes"
+  [ ! -e "$d/state/.osc7501held-t" ] || fail "a silent held must not leave a marker"
+  pass "held: a task with no open decision gets zero bytes"
+}
+
+t_held_retires_its_record() {
+  local d=$TMP_ROOT/heldretire expect
+  mkhome "$d"
+  printf 'needs-decision [at=1] [key=d]: needs D-1 to D-6\n' >"$d/state/demo-task.status"
+  : >"$d/cap"
+  held_call "$d" demo-task
+  printf 'resolved [key=d] [at=2]: answered\n' >>"$d/state/demo-task.status"
+  busy_rec "$d/state" demo-task idle
+  : >"$d/cap"
+  held_call "$d" demo-task
+  expect=$(held_bytes idle '' fm-demo-task '')
+  assert_equals "$expect" "$(cat "$d/cap")" "a resolved decision must park the record at idle"
+  [ ! -e "$d/state/.osc7501held-demo-task" ] || fail "retire must remove the marker"
+  printf 'needs-decision [at=3] [key=d]: needs D-1 to D-6\n' >>"$d/state/demo-task.status"
+  held_call "$d" demo-task
+  busy_rec "$d/state" demo-task busy
+  printf 'resolved [key=d] [at=4]: answered\n' >>"$d/state/demo-task.status"
+  : >"$d/cap"
+  held_call "$d" demo-task
+  assert_equals "" "$(cat "$d/cap")" "a busy worker must not be parked at idle"
+  [ ! -e "$d/state/.osc7501held-demo-task" ] || fail "a busy retire must still remove the marker"
+  held_call "$d" demo-task
+  assert_equals "" "$(cat "$d/cap")" "a second call after retire must write nothing"
+  pass "held: a resolved decision parks the record at idle once, and never while the worker is busy"
+}
+
+# A retry of the blocked record waits on Rex; the decision is answered while it
+# waits. The fake rex answers it from inside the status read, so the stale
+# retry must not write blocked again.
+t_held_stale_retry_skips_answered_decision() {
+  local d=$TMP_ROOT/heldstale n
+  mkhome "$d"; mkdir -p "$d/bin"
+  printf 'needs-decision [at=1] [key=d]: needs D-1 to D-6\n' >"$d/state/demo-task.status"
+  printf 'backend=rex\nwindow=11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222\n' >"$d/state/demo-task.meta"
+  printf '#!/usr/bin/env bash\nprintf "resolved [key=d] [at=2]: answered\\n" >>"%s/state/demo-task.status"\necho "{\\"records\\":[]}"\n' "$d" >"$d/bin/rex"
+  chmod +x "$d/bin/rex"
+  : >"$d/cap"
+  held_call "$d" demo-task REX_BIN_DIR=
+  n=$(grep -o 'state=blocked' "$d/cap" | wc -l)
+  assert_equals "1" "$(printf '%s' "$n" | tr -d ' ')" "an answered decision must not be written blocked again by a retry"
+  pass "held: a retry stops once the decision it saved has been answered"
+}
+
+t_held_respects_gates() {
+  local d=$TMP_ROOT/heldgates
+  mkhome "$d"
+  printf 'off\n' >"$d/config/osc7501-status"
+  printf 'needs-decision [at=1] [key=d]: needs D-1 to D-6\n' >"$d/state/t.status"
+  : >"$d/cap"
+  held_call "$d" t
+  assert_equals "" "$(cat "$d/cap")" "held must write nothing when status reporting is off"
+  printf 'on\n' >"$d/config/osc7501-status"
+  : >"$d/cap"
+  env "${CLEAN_UNSET[@]}" FM_OSC7501_TTY="$d/cap" bash "$SCRIPT" held \
+    --task t --kind ship --state "$d/state" --config "$d/config" --harness omp
+  assert_equals "" "$(cat "$d/cap")" "held must write nothing on an unknown terminal"
+  local key="$d/cap"
+  printf '1 t 1 omp ship\n' >"$d/state/.osc7501watch-${key//\//_}"
+  : >"$d/cap"
+  held_call "$d" t
+  assert_equals "" "$(cat "$d/cap")" "held must write nothing on a pane whose bridge watcher owns the record"
+  rm -f "$d/state/.osc7501watch-${key//\//_}"
+  printf 'backend=herdr\nwindow=s:p\n' >"$d/state/t.meta"
+  : >"$d/cap"
+  held_call "$d" t
+  assert_equals "" "$(cat "$d/cap")" "held must write nothing for a herdr task"
+  pass "held: off, an unknown terminal, a pane the bridge watcher owns, and herdr write nothing"
+}
+
 fm_test_run \
   t_unknown_terminal_preserves_input \
+  t_native_omp_threshold \
+  t_held_writes_blocked_with_task_label \
+  t_held_kinds \
+  t_held_silent_without_open_decision \
+  t_held_retires_its_record \
+  t_held_stale_retry_skips_answered_decision \
+  t_held_respects_gates \
   t_ghostty_arms_watcher \
   t_status_transitions_and_final_done \
   t_final_idle_after_working \

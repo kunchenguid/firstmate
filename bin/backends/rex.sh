@@ -68,6 +68,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$FM_BACKEND_REX_ROOT/bin/fm-composer-lib.sh"
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$FM_BACKEND_REX_ROOT/bin/fm-agent-process-lib.sh"
+# shellcheck source=bin/fm-omp-process-lib.sh
+. "$FM_BACKEND_REX_ROOT/bin/fm-omp-process-lib.sh"
 # shellcheck source=bin/fm-transition-lib.sh
 . "$FM_BACKEND_REX_ROOT/bin/fm-transition-lib.sh"
 
@@ -774,13 +776,22 @@ fm_backend_rex_process_chain() {  # <target>
 
 # fm_backend_rex_process_kind: agent|shell|other for one process, from its
 # name, install path, argv[0], and live pid through the shared classifier.
+# Rex names a bun-launched omp by its executable, bun, so that one name has
+# its live command line read for the harness.
 fm_backend_rex_process_kind() {  # <pid> <name> <path> <argv0>
-  local pid=$1 name=$2 path=$3 argv0=$4 kind
+  local pid=$1 name=$2 path=$3 argv0=$4 kind args
   kind=$(fm_agent_process_classify "$name" "$argv0" '' "$pid")
   [ "$kind" != agent ] || { printf 'agent'; return 0; }
   if [ -n "$path" ] && [ "$(fm_agent_process_classify_name "$path" "$argv0")" = agent ]; then
     printf 'agent'
     return 0
+  fi
+  if [ -n "$pid" ] && [ "${name##*/}" = bun ]; then
+    args=$(ps -o args= -p "$pid" 2>/dev/null) || args=
+    if fm_omp_process_matches "$name" "$args"; then
+      printf 'agent'
+      return 0
+    fi
   fi
   printf '%s' "$kind"
 }
@@ -1382,7 +1393,7 @@ fm_backend_rex_wait_transition() {  # <session> <timeout_secs> <state_dir> <wind
 # notifications, and streams every change as `program_status_changed`. A
 # record is `ESC ] 7501 ; state=<s>[:kind=<k>][:app=<a>][:id=<i>][:msg=<b64>]
 # ESC \`; a record with an id is independent of the pane's root record, so
-# Firstmate's own records (app=firstmate, id=fm and its validation-progress
+# Firstmate's own records (app=firstmate, id=fm and its progress
 # child id=fm/validate on a worker pane, id=fm-wedge on the supervisor pane)
 # never overwrite a harness's report and a harness never overwrites them.
 # Those records, and the worker-side bridge's app=firstmate-<harness> root
@@ -1487,7 +1498,7 @@ fm_backend_rex_mark() { # <target> <state> [kind] [msg] [expected-label] [notify
   fm_backend_rex_tty_write "$1" "$bytes"
 }
 
-# fm_backend_rex_progress: set Firstmate's validation-progress record
+# fm_backend_rex_progress: set Firstmate's progress record
 # (id=fm/validate, state working) on a task pane, or with <percent> `clear`
 # remove it. An empty <percent> is indeterminate. Rex shows the record's
 # progress and message in the tab and pane hover cards. Same label check as
@@ -1536,6 +1547,37 @@ fm_backend_rex_status_records() { # <target>
   local out
   out=$(fm_backend_rex_block_call "$1" program_status) || return 1
   printf '%s' "$out" | jq -ce '.records | if type == "array" then . else error("no records") end' 2>/dev/null
+}
+
+# fm_backend_rex_resume_pending: 0 while the Rex server has program resume
+# (it answers program_resume_records, OSC 7577) and started less than
+# FM_BACKEND_REX_RESUME_GRACE seconds ago, so Rex itself may still start a
+# saved program in a block that reads as a bare shell. The block's own records
+# cannot answer this: they are empty until the restarted program reports again
+# (verified, rex 1.0.2-preview.2). A server older than program resume has no
+# such method and is never pending; a server that has it but whose start time
+# cannot be read is treated as pending, so no second agent is typed.
+FM_BACKEND_REX_RESUME_GRACE=${FM_BACKEND_REX_RESUME_GRACE:-120}
+fm_backend_rex_resume_pending() {  # <target>
+  local out started
+  out=$(fm_backend_rex_block_call "$1" program_resume_records) || return 1
+  printf '%s' "$out" | jq -e '.records | type == "array"' >/dev/null 2>&1 || return 1
+  # RFC 3339 with Z or a +HH:MM/-HH:MM offset, fractional seconds dropped.
+  started=$(fm_backend_rex_read api call server.status 2>/dev/null \
+    | jq -r '.started_at // empty
+        | capture("^(?<t>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+        | ((.t + "Z") | fromdateiso8601)
+          - (if .z == "Z" then 0
+             else (if .z[0:1] == "+" then 1 else -1 end) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60) end)' 2>/dev/null) || started=
+  case "$started" in '' | *[!0-9]*) return 0 ;; esac
+  [ $(($(date +%s) - started)) -lt "$FM_BACKEND_REX_RESUME_GRACE" ]
+}
+
+# fm_backend_rex_window_label: set the label a task's tab shows in the tab
+# bar. The label is display only: recovery and duplicate refusal use the
+# block's home-scoped label, never this one. It never starts a stopped server.
+fm_backend_rex_window_label() {  # <session-id> <window-id> <label>
+  FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_cli window rename -s "$1" "$2" "$3" >/dev/null
 }
 
 # fm_backend_rex_mark_read: "<state>\t<kind>\t<msg>\t<title>\t<progress>" of
