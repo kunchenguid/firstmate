@@ -6469,6 +6469,12 @@ resurface_after_downtime() {
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
   fi
   wake "check: rearm-resurface"
+  if [ "${FM_WATCH_SECONDMATE_HOLD:-}" = 1 ]; then
+    # The hold loop retries a failed notification separately. Reusing the
+    # startup indication on every pass rings again after the mate handles
+    # the inbox record, even when it has already drained the recovered wake.
+    WATCHER_RECOVERY_PENDING=0
+  fi
 }
 
 # Stall ledger: at most one observe per minute. The stamp check skips the

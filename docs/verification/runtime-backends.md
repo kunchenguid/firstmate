@@ -1116,6 +1116,24 @@ The guard adds no `.codex/hooks.json` entry and never grants or bypasses hook tr
 `FM_TASK_INBOX_CODEX_HOOK_TRUST_WITHHELD=1` turns that one failure into a logged skip, and only while the Codex config records no trust for this checkout's PreToolUse hook; the test header owns the rule.
 The inbox guard still allows the call for a payload missing any of those keys, which `test_guard_allows_everything_it_does_not_own` in `tests/fm-secondmate-inbox-guard.test.sh` pins.
 
+## Codex secondmate watcher after turn exit on tmux
+
+Run the opt-in acceptance check with a logged-in Codex CLI and tmux:
+
+```bash
+FM_CODEX_LIVE_E2E=1 bash tests/fm-codex-continuity-live-e2e.test.sh --secondmate
+```
+
+The check publishes a fresh event after the setup turn completes and verifies that the watcher starts a new turn whose drain reads the event's sequence and writes a parent status result.
+It then restarts the watcher with that wake still durable, restores the inbox after the restart turn ends, and verifies that a new turn drains the same sequence.
+The parent status must contain exactly one matching result and the acknowledged wake must leave no additional inbox record or turn.
+
+Result on 2026-12-02 with codex-cli 0.172.0 and tmux 3.6 on Linux x86_64 under WSL2:
+
+```text
+ok - codex-cli 0.172.0 pickup=1/1 delivery=1/1 restart-replay=1/1 parent-effects=1 event=after-turn-sYlCb3 1
+```
+
 ## Codex secondmate watcher on Herdr
 
 Entry dated 2026-10-29.
