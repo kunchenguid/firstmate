@@ -5075,7 +5075,7 @@ EOF
       case "${t3_state#* }" in
         dead|missing)
           dead_endpoint_report "$w" "${t3_state#* }" "its pane was read and T3 Code confirmed the worker exited" \
-            "$t3_inc" "direct T3 Code report" "$task" || true
+            "$t3_inc" "direct T3 Code report" "$task" && continue
           ;;
       esac
     elif window_is_busy "$w" "$tail40"; then

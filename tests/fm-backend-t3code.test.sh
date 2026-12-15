@@ -1187,7 +1187,8 @@ SH
 }
 
 assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidence>
-  local fail_at=$1 evidence=$2 state hash out _ thread=thread-live key
+  local fail_at=$1 evidence=$2 state hash out queued captures=0 _ thread=thread-live key
+  local -a watch
   key=$(window_key "$thread")
   t3_case "exit-during-busy-$fail_at" running
   state="$CASE_DIR/state"; out="$CASE_DIR/watch.out"
@@ -1200,10 +1201,11 @@ assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidenc
     > "$state/.hash-$key"
   FM_T3_FAIL_READ="$fail_at" t3_world_set 'w.failRunOnRead = Number(process.env.FM_T3_FAIL_READ)' \
     || fail "could not schedule the run failure"
-  FM_HOME="$CASE_DIR" FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$state" \
-    FM_DATA_OVERRIDE="$CASE_DIR/data" FM_WATCH_HANDLING_SUCCESSOR=1 \
-    FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_BUSY_TURN_MAX_SECS=999999 \
-    "$ROOT/bin/fm-watch.sh" > "$out" 2>&1 &
+  watch=(env FM_HOME="$CASE_DIR" FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$state"
+    FM_DATA_OVERRIDE="$CASE_DIR/data" FM_WATCH_HANDLING_SUCCESSOR=1
+    FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_BUSY_TURN_MAX_SECS=999999
+    "$ROOT/bin/fm-watch.sh")
+  "${watch[@]}" > "$out" 2>&1 &
   WATCH_PID=$!
   for _ in $(seq 1 150); do
     kill -0 "$WATCH_PID" 2>/dev/null || break
@@ -1216,12 +1218,29 @@ assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidenc
   assert_grep "$evidence, agent dead" "$out" "the direct report must include the exit evidence on read $fail_at"
   assert_grep 'agent dead' "$state/.wake-queue" "the statusless worker exit must be durably queued"
   assert_absent "$state/worker.status" "the exit must be reported without a worker status"
+
+  queued=$(cat "$state/.wake-queue")
+  : > "$LOG"
+  "${watch[@]}" > "$out" 2>&1 &
+  WATCH_PID=$!
+  for _ in $(seq 1 150); do
+    kill -0 "$WATCH_PID" 2>/dev/null || break
+    captures=$(grep -Fc '"view":"activity"' "$LOG" || true)
+    [ "$captures" -lt 4 ] || break
+    sleep 0.1
+  done
+  assert_equals "$queued" "$(cat "$state/.wake-queue")" "the reported T3 exit must not queue another stale alert"
+  [ "$captures" -ge 4 ] && kill -0 "$WATCH_PID" 2>/dev/null \
+    || fail "the restarted watcher did not keep polling the failed thread: $(cat "$out")"
+  kill "$WATCH_PID" 2>/dev/null || true
+  wait "$WATCH_PID" 2>/dev/null || true
+  WATCH_PID=
 }
 
 test_t3_exit_during_busy_poll() {
   assert_t3_exit_during_busy_poll 3 'its pane was read and T3 Code confirmed the worker exited'
   assert_t3_exit_during_busy_poll 4 'its pane reads busy but has not changed since the last poll'
-  pass "T3 watcher reports statusless exits observed during and after the busy read"
+  pass "T3 watcher reports statusless exits once, during or after the busy read"
 }
 
 test_control_lib_tables() {
