@@ -540,46 +540,47 @@ MODEL=$(printf '%s' "$SNAP" | jq \
        | select(.kind != "secondmate")
        | select(.backlog.current_role != "program")
        | select(.backlog.current_role != "held" or .current_state.state == "working")
+       | ((.backlog.title // "") as $name
+          | if ($name | test("[^[:space:]]")) then $name else .id end) as $label
        | {id, kind,
         state: .current_state.state,
         repo:(.backlog.repo // .project // null),
-        name:((.backlog.title // "") as $name
-              | (if ($name | test("[^[:space:]]")) then $name else .id end) | trunc(70)),
-        name_full:((.backlog.title // "") as $name
-                   | (if ($name | test("[^[:space:]]")) then $name else .id end) | oneline),
+        name:($label | trunc(70)),
+        name_full:($label | oneline),
         doing: ((.current_state.detail // "") as $d
                 | (if $d != "" then $d else (.hints.last_event_text // "") end) | trunc(90))
       } ]
      + [ $secondmate_views[] as $m
          | $m.active_children[]?
+         | ((.name // "") as $name
+            | if (($name | type) == "string" and ($name | test("[^[:space:]]")))
+              then $name else ($m.id + "/" + .id) end) as $label
          | {id:($m.id + "/" + .id),
             kind:(.kind // "secondmate"),
             state:(.state // "working"),
             repo:(.repo // null),
-            name:((.name // "") as $name
-                  | (if (($name | type) == "string" and ($name | test("[^[:space:]]")))
-                     then $name else ($m.id + "/" + .id) end) | trunc(70)),
-            name_full:((.name // "") as $name
-                       | (if (($name | type) == "string" and ($name | test("[^[:space:]]")))
-                          then $name else ($m.id + "/" + .id) end) | oneline),
+            name:($label | trunc(70)),
+            name_full:($label | oneline),
             doing:((.doing // .state) | trunc(90))} ]) as $in_flight_all
   | ([ .backlog.records[]
          | . as $record
          | select(.structured and .hold_bucket != null)
          | select(($all_decisions == 1) or live_captain_call)
+         | (.title + ": " + .hold_reason) as $question
          | {id,key:.id,verb:"captain-hold",
             summary:hold_summary(.title; .hold_reason),
-            summary_full:full_hold_summary(.title + ": " + .hold_reason),
-            question:(.title + ": " + .hold_reason),owner:"(main)"} ]
+            summary_full:full_hold_summary($question),
+            question:$question,owner:"(main)"} ]
      + [ (.secondmate_current.records // [])[] as $m
          | ([ $m.decisions_open[]?
               | select(.source == "backlog" and .verb == "captain-hold")
               | select(($all_decisions == 1) or live_captain_call)
+              | (.question // ((.summary // .id) + ": " + (.reason // "captain decision pending"))) as $question
               | {id:($m.id + "/" + .id),key,verb,
                  summary:hold_summary((.summary // .id);
                                       (.reason // "captain decision pending")),
-                 summary_full:full_hold_summary(.question // ((.summary // .id) + ": " + (.reason // "captain decision pending"))),
-                 question:(.question // ((.summary // .id) + ": " + (.reason // "captain decision pending"))),owner:$m.id} ]
+                 summary_full:full_hold_summary($question),
+                 question:$question,owner:$m.id} ]
             + [ $m.queued[]?
                 | select($all_decisions == 1 and .hold_kind == "captain")
                 | select(.id as $id
@@ -587,11 +588,12 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                             | select(.source == "backlog" and .verb == "captain-hold")
                             | .id]
                          | index($id) | not)
+                | (.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))) as $question
                 | {id:($m.id + "/" + .id),key:.id,verb:"captain-hold",
                    summary:hold_summary((.title // .id);
                                         (.hold_reason // "captain decision pending")),
-                   summary_full:full_hold_summary(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),
-                   question:(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),owner:$m.id} ])[] ]) as $decisions_all
+                   summary_full:full_hold_summary($question),
+                   question:$question,owner:$m.id} ])[] ]) as $decisions_all
   | ([ .backlog.records[]
          | . as $record
          | select(.structured and projected_deferred_hold) ]
