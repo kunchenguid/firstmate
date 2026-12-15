@@ -249,7 +249,7 @@ Only an explicit primary `off` propagates the opt-out.
 A secondmate agent itself always stays in its ordinary parent workspace; only children launched by that home are eligible.
 A secondmate respawn that has to re-create that parent workspace, because its old endpoint was killed or lost, moves the new workspace directly above the first projected child that the home's own task records still name.
 So a relaunched secondmate keeps its surviving workers grouped beneath it instead of appearing at the end of the list.
-An adopted parent workspace never moves, and an ambiguous layout or unverifiable move warns and leaves Herdr's order.
+An adopted parent workspace never moves, and session-lock contention, an ambiguous layout, or an unavailable or unverifiable move warns and leaves Herdr's order.
 An unconverged opt-out keeps the default projection in that home until convergence.
 
 ### Presentation journal
