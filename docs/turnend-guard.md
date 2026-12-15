@@ -379,18 +379,16 @@ A claim or a payload with no session id is judged as before, and so is every che
 
 The auto-arm also records the current session-open mark on line 1 as `session_open`, and a claim taken under an earlier mark is not open.
 The mark is `state/.claude-autoarm-session-open`, which the auto-arm's `SessionStart` firing rewrites on `resume` whenever this session holds the lock.
-Claude Code's `/restart` re-execs the session in place: same pid, start time, and conversation id, and on a repeat restart the same command line, so neither descent nor any pid-identity tells the two images apart.
-The pre-restart image's hook survives as that pid's child, but the new image never delivers its exit 2 ([verification](verification/supervision.md#claude-restart-in-place)), so the new image's async resume SessionStart takes over instead of deferring and can deliver the close without another operator prompt.
-The first eligible Stop or StopFailure remains the takeover backstop.
+The mark distinguishes process images that pid-identity and conversation id cannot distinguish; [restart verification](verification/supervision.md#claude-restart-in-place) records the harness behavior, and [watcher continuity](watcher-continuity.md#claude-stop-hook) owns resume takeover and its turn-end backstop.
 A pre-restart Stop hook still in setup across the restart can capture the replacement's mark before taking its claim; this bounded residual is accepted without launch-identity tracking.
 An entry or a home with no mark compares as empty and is judged as before.
 
-Anything else lets the next Stop-owned firing take the next generation and arm.
+Anything else lets the next eligible auto-arm firing take the next generation and arm.
 That covers a finished outcome, a dead or identity-mismatched owner, an owner orphaned by its session's exit or by an in-place `/restart`, a stuck owner, an identityless entry, an earlier session's claim, or no entry.
 Taking a newer generation is the reclaim, and a steady-state predecessor is never signalled or revoked.
 
 No mutex is held across arming or output.
-`state/.claude-autoarm.lock` survives only as a micro-mutex serializing individual ledger writes.
+`state/.claude-autoarm.lock` serializes individual ledger and session-open mark writes.
 A superseded owner goes completely silent.
 Ownership is re-verified before every arm invocation, episode-state mutation, ledger write, and continuation.
 

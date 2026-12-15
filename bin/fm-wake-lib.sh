@@ -2286,16 +2286,8 @@ fm_failure_episode_reset() {
 #     wake a conversation nobody runs. A claim or a caller without a session
 #     is judged as before.
 #     A claim taken under an earlier session-open mark is not open either.
-#     Claude Code's /restart re-execs the session in place: same pid, start
-#     time, and conversation id, and on a repeat restart the same command
-#     line, so neither descent nor any pid-identity can tell the two images
-#     apart. The pre-restart image's hook survives as that pid's child, but
-#     the new image never delivers its exit 2 (docs/verification/supervision.md),
-#     so deferring to it leaves the home deaf until a captain turn
-#     (tests/fm-claude-stop-autoarm.test.sh,
-#     test_restart_in_place_supersedes_the_pre_restart_claim). The new image's
-#     SessionStart is the one signal it emits, so the auto-arm's SessionStart
-#     firing writes a new mark and takes over, with the first Stop as backstop.
+#     docs/turnend-guard.md, "Auto-arm generation claim", owns the rationale
+#     and links to the harness evidence for in-place session replacement.
 #     A pre-change entry and a home with no mark compare as empty and are judged
 #     as before.
 #   - Every firing DEFERS (exits 0) to an open claim; anything else - a
@@ -2306,8 +2298,8 @@ fm_failure_episode_reset() {
 #     signalled or revoked.
 #   - NO mutex is ever held across a blocking step. The owner lock
 #     state/.claude-autoarm.lock survives only as a micro-mutex serializing
-#     individual ledger reads-then-writes (a few non-blocking file
-#     operations); a holder that dies inside the hold is reclaimed by
+#     individual ledger reads-then-writes and session-open mark writes (a few
+#     non-blocking file operations); a holder that dies inside the hold is reclaimed by
 #     fm_lock_try_acquire's ordinary dead-owner steal.
 #   - A superseded owner goes COMPLETELY silent - cleanup only. Ownership is
 #     re-verified before every side effect: each arm invocation, each
@@ -2550,6 +2542,9 @@ fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
 # FM_AUTOARM_MY_GEN set on success, 2 when a competing claimant won the race
 # (the ledger holds a claim open to this session), and 1 when the micro-mutex
 # is contended, the mandatory identity cannot be computed, or the write failed.
+# Resume waits up to five seconds to acquire the mutex; routine turn ends try
+# once. The firing's session-open snapshot is checked under the mutex so a
+# delayed claim cannot adopt a replacement mark at publication time.
 fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session] [session-open] [resume]
   local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} claude_session=${3:-} lock epoch pid gen identity session_id lock_pid lock_identity tmp interrupted_identity interrupted_session session_open
   session_open=${4-$(fm_autoarm_session_open_mark "$state")}
