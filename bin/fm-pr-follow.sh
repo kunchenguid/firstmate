@@ -65,7 +65,8 @@ surface_available() {
   local owner session
   [ -f "$STATE/.pr-follow-surface" ] && [ ! -L "$STATE/.pr-follow-surface" ] || return 1
   owner=$(cat "$STATE/.lock" 2>/dev/null) || return 1
-  session=$(cat "$STATE/.lock-session" 2>/dev/null) || session=
+  _fm_wake_require_session_lock
+  session=$(fm_session_lock_recorded_session_id "$STATE" "$owner" 2>/dev/null) || session=
   [ -n "$owner" ] || return 1
   jq -e --arg owner "$owner" --arg session "$session" --argjson now "$(date +%s)" '
     .owner == $owner

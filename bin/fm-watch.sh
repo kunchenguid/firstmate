@@ -4091,6 +4091,26 @@ evict_stalled_holder() {
 EVICTED_PID=
 EVICTED_BEAT_AGE=
 BEAT="$STATE/.last-watcher-beat"
+HELM_CLAIM=
+if [ -n "${FM_SUPERVISION_HOST_AUTOARM_GEN:-}" ] || [ "${FM_WATCH_HELM_BOUND:-0}" -eq 1 ]; then
+  HELM_CLAIM="$STATE/.lock.acquire"
+  fm_watch_helm_current || exit 0
+  helm_bound=${FM_STARTUP_NETWORK_TIMEOUT:-120}
+  case "$helm_bound" in ''|*[!0-9]*) helm_bound=120 ;; esac
+  helm_deadline=$((SECONDS + 10#$helm_bound + STARTUP_LOCK_BOUND))
+  trap 'fm_lock_wait_pending_mutation; fm_lock_release "$HELM_CLAIM"' EXIT
+  trap 'exit 0' HUP INT TERM
+  until fm_lock_try_acquire "$HELM_CLAIM"; do
+    fm_watch_helm_current || exit 0
+    if [ "$SECONDS" -ge "$helm_deadline" ] || fm_lock_parent_gone "$HELM_CLAIM"; then
+      echo "watcher: FAILED - session lock stayed busy during startup"
+      exit 1
+    fi
+    sleep 0.1
+  done
+  fm_watch_helm_current || exit 0
+fi
+trap - HUP INT TERM
 while ! fm_lock_try_acquire "$WATCH_LOCK" "$STARTUP_LOCK_BOUND"; do
   if [ -n "${FM_LOCK_HELD_PATH:-}" ]; then
     # The reclaim helper releases its steal and marker locks on publish
@@ -4200,6 +4220,7 @@ pr_poll_publish_release() {
 }
 
 watcher_cleanup() {
+  [ -z "$HELM_CLAIM" ] || fm_lock_release "$HELM_CLAIM"
   local cleanup_status=0 owns_lock=0 transition=release-lock staged lock
   # Join any interrupted owner creation/publication before the release sweep:
   # a child must not publish a lock or staging directory after we removed ours.
@@ -4258,6 +4279,11 @@ if [ -z "$FM_WATCH_DELIVERY_IDENTITY" ] \
   || ! printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/pid-identity" 2>/dev/null; then
   echo "watcher: FAILED - could not publish watcher identity in $WATCH_LOCK"
   exit 1
+fi
+
+if [ -n "$HELM_CLAIM" ]; then
+  fm_lock_release "$HELM_CLAIM"
+  HELM_CLAIM=
 fi
 
 # A bounded startup recovery-lock failure reports the typed line the arm relays; a

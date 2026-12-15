@@ -108,6 +108,26 @@ describe("supervision notes", () => {
     expect(files.has(`${STATE}/.pr-follow-surface`)).toBe(false);
   });
 
+  test("handback resumes PR notices and the heartbeat once the sidecar PID matches the lock", async ($, on) => {
+    const { clock, files, journal } = world(on);
+    const surface = `${STATE}/.pr-follow-surface`;
+    const notice = "MERGED: https://github.com/example/project/pull/1";
+    files.set(`${HOME}/config/pr-follow`, "");
+    files.set(`${STATE}/.lock`, "123\n");
+    files.set(`${STATE}/.lock-session`, "session-1\npid=999\n");
+    files.set(TAIL, tail([{ seq: 1, task: "fleet", verdict: "notice", summary: notice }]));
+    await $.session.start(sessionStart);
+    expect(journal.logs).toEqual([]);
+    expect(files.has(`${STATE}/.branch-notices-cursor`)).toBe(false);
+    expect(files.has(surface)).toBe(false);
+
+    files.set(`${STATE}/.lock-session`, "session-1\npid=123\n");
+    await clock.advance(POLL);
+    expect(journal.logs).toEqual([`⚓ ${notice}`]);
+    expect(files.get(`${STATE}/.branch-notices-cursor`)).toBe("1\n");
+    expect(JSON.parse(files.get(surface)!)).toMatchObject({ surface: "claude-calm", owner: "123", session: "session-1" });
+  });
+
   test("session start replays unprocessed captain rows and unread visible routine rows with Calm off", async ($, on) => {
     const { files, journal } = world(on);
     files.set(TAIL, tail(history));

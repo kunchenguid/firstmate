@@ -67,9 +67,9 @@
 # that ends with no reason line and no healthy successor is resolved against the
 # watcher's identity-bound delivery record: a matching record reports that wake
 # and exits 0, and only a cycle that delivered nothing is the typed nonzero
-# failure. Neither is ever a clean empty completion. On FAILED it exits non-zero
-# so the failure is loud. A live cycle already present means re-arm attaches - do
-# not start a second watcher.
+# failure. See docs/watcher-continuity.md for the lost-helm stand-down.
+# On FAILED it exits non-zero so the failure is loud. When re-arm attaches to
+# an existing live cycle, a second watcher would compete for the singleton.
 #
 # Every observed watcher cycle appends one tab-separated lifecycle record to
 # state/.watch-cycle-exits.log. The arm layer owns that bounded ledger; it records
@@ -387,6 +387,7 @@ healthy_watcher() {
 report_attached() {
   local age
   age=$(fm_path_age "$BEAT")
+  fm_watch_helm_current || return 0
   echo "watcher: attached pid=$HEALTHY_PID (beacon ${age}s)"
 }
 
@@ -426,7 +427,8 @@ wait_for_healthy_successor() {
   # second cannot collapse to a few milliseconds when called near a boundary.
   deadline=$(( $(date +%s) + SUCCESSOR_CONFIRM_TIMEOUT + 1 ))
   while :; do
-    healthy_watcher && return 0
+    fm_watch_helm_current || return 1
+    healthy_watcher && fm_watch_helm_current && return 0
     arm_ground_gone && return 1
     [ "$(date +%s)" -ge "$deadline" ] && return 1
     sleep 0.2
@@ -465,7 +467,8 @@ cycle_delivered_reason() {
 
 # Close a cycle whose reason line this arm could not read against that ledger.
 close_unobserved_cycle() {
-  if cycle_delivered_reason; then
+  fm_watch_helm_current || return 0
+  if cycle_delivered_reason && fm_watch_helm_current; then
     printf '%s\n' "$DELIVERED_REASON"
     return 0
   fi
@@ -495,12 +498,13 @@ attached_holder_live() {
 # does it fail with the typed stalled-holder line so its owner's retry replaces it.
 attach_and_wait() {
   local attached_pid=$1 age
-  while :; do
+  while fm_watch_helm_current; do
     if arm_ground_gone; then
       fail_arm_ground_gone
       return 1
     fi
     if healthy_watcher; then
+      fm_watch_helm_current || return 0
       if [ "$HEALTHY_PID" != "$attached_pid" ] || [ "$HEALTHY_IDENTITY" != "$cycle_watcher_identity" ]; then
         cycle_log_append unknown unknown lock-replaced "attached:$HEALTHY_PID"
         attached_pid=$HEALTHY_PID
@@ -527,6 +531,7 @@ attach_and_wait() {
       report_attached
       continue
     fi
+    fm_watch_helm_current || return 0
     if [ -n "$ARM_GROUND_MISSING" ]; then
       fail_arm_ground_gone
       return 1
@@ -538,6 +543,7 @@ attach_and_wait() {
     cycle_log_append unknown unknown attached-cycle-ended none
     return 1
   done
+  return 0
 }
 
 # shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
@@ -571,7 +577,7 @@ watch_output_reason_type() {
 
 print_watch_output() {
   local out=$1
-  [ -s "$out" ] && cat "$out"
+  fm_watch_helm_current && [ -s "$out" ] && cat "$out"
 }
 
 handling_successor_generation() {
@@ -609,6 +615,21 @@ case "${1:-}" in
     ;;
   *) echo "usage: $(basename "$0") [--restart | --stop | --take-over ARM_PID | --handling-delivered GENERATION --watcher-pid PID]" >&2; exit 2 ;;
 esac
+
+if [ "$mode" != stop ] || [ -n "${FM_SUPERVISION_HOST_AUTOARM_GEN:-}" ]; then
+  _fm_wake_require_session_lock
+  fm_watch_helm_current || exit 0
+  if [ -z "${FM_SUPERVISION_HOST_AUTOARM_GEN:-}" ]; then
+    if fm_session_lock_foreign_owner_live "$STATE"; then
+      exit 0
+    fi
+    if fm_session_lock_owned_by_self "$STATE"; then
+      exec 9< "$STATE/.lock" || exit 0
+      export FM_WATCH_HELM_BOUND=1
+      fm_session_lock_owned_by_self "$STATE" && fm_watch_helm_current || exit 0
+    fi
+  fi
+fi
 
 if [ "$mode" = handling-delivered ]; then
   fm_pid_alive "$handling_watcher_pid" \
@@ -677,7 +698,8 @@ take_over_cycle() {  # <watcher-pid> <identity>
   if fm_pid_alive "$pid"; then
     return 1
   fi
-  if cycle_delivered_reason; then
+  fm_watch_helm_current || return 3
+  if cycle_delivered_reason && fm_watch_helm_current; then
     cycle_log_append unknown unknown taken-over-delivered-wake none
     printf '%s\n' "$DELIVERED_REASON"
     return 3
@@ -722,7 +744,7 @@ fi
 # one - attach to that cycle and wait until it ends so the harness notify fires
 # then, not as an immediate empty wake. (--restart skips this: it just stopped
 # this home's watcher and wants a fresh one.)
-if [ "$mode" = arm ] && healthy_watcher; then
+if [ "$mode" = arm ] && healthy_watcher && fm_watch_helm_current; then
   cycle_mark_predecessor_successor "attached:$HEALTHY_PID"
   cycle_begin "$HEALTHY_PID" attached "$HEALTHY_IDENTITY"
   report_attached
@@ -792,6 +814,7 @@ trap 'handle_arm_signal HUP 129' HUP
 trap 'handle_arm_signal TERM 143' TERM
 trap 'handle_arm_signal INT 130' INT
 
+fm_watch_helm_current || exit 0
 child_out=$(mktemp "$STATE/.watch-arm-output.XXXXXX") || {
   echo "watcher: FAILED - no live watcher with a fresh beacon"
   exit 1
@@ -810,6 +833,10 @@ child_done=0
 
 owned_child_finished() {
   local rc=$1 signal reason_type status
+  if ! fm_watch_helm_current; then
+    cleanup_child
+    return 0
+  fi
   signal=$(cycle_signal_name "$rc")
   if [ "$rc" -eq 0 ] && watch_output_has_wake "$child_out"; then
     reason_type=$(watch_output_reason_type "$child_out")
@@ -838,6 +865,7 @@ owned_child_finished() {
     rm -f "$child_out" 2>/dev/null || true
     child=
     child_out=
+    fm_watch_helm_current || return 0
     if [ -n "$ARM_GROUND_MISSING" ]; then
       fail_arm_ground_gone
       return 1
@@ -871,6 +899,7 @@ owned_child_finished() {
 while :; do
   if healthy_watcher; then
     if [ "$HEALTHY_PID" = "$child" ]; then
+      fm_watch_helm_current || break
       if grep -q '^watcher: replaced stalled pid ' "$child_out" 2>/dev/null; then
         # The child evicted a live holder whose beacon stalled past the hard
         # bound (bin/fm-watch.sh evict_stalled_holder). Ledger that as its own
@@ -937,5 +966,6 @@ trap - HUP TERM INT
 print_watch_output "$child_out"
 cleanup_child
 cycle_log_append "$rc" "$(cycle_signal_name "$rc")" confirmation-timeout none
+fm_watch_helm_current || exit 0
 echo "watcher: FAILED - no live watcher with a fresh beacon"
 exit 1

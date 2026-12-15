@@ -101,7 +101,8 @@ So `clear` or `compact` cannot skip startup sweeps after a truncated run.
 So a proven `clear` or `compact` re-emit re-verifies ownership and proceeds.
 A lock another live session took meanwhile still produces the ordinary read-only digest.
 
-The [`bin/fm-lock.sh` header](../bin/fm-lock.sh) owns claim-lock recovery and refusal behavior.
+The [`bin/fm-lock.sh` header](../bin/fm-lock.sh) owns claim-lock recovery, refusal behavior, and named helm transfer.
+See the [`/handover` procedure](../.agents/skills/handover/SKILL.md#after-it-returns) for when the receiving session runs startup.
 If startup names an unreclaimable lock directory, inspect the reported path's contents and permissions before retrying.
 
 ### Nudge wrapper on a run-tier harness

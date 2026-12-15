@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acquire or inspect the per-home firstmate session lock.
+# Acquire, inspect, or hand over the per-home firstmate session lock.
 #
 # Line 1 of state/.lock is the owning session's anchor pid, resolved by
 # fm_session_lock_anchor_pid in bin/fm-session-lock-lib.sh: the harness (agent)
@@ -24,7 +24,9 @@
 # sidecar written only here and only under the claim lock: refreshed on every
 # confirmed-own acquisition, including the early already-mine exit that waits
 # for the claim lock, removed when the acquiring session proves no trusted id,
-# and left byte-identical when it already names that id. A same-session
+# and left byte-identical when it already names that id for the current pid.
+# Handover binds the incoming trusted id to the incoming pid so readers can
+# reject that id until the new lock is published. A same-session
 # confirmation keeps a live line 1 that is in this session's harness ancestry,
 # because bin/fm-startup-network.sh compares that pid across its deferred
 # sweeps; a dead recorded pid is reclaimed and rewritten to this session's
@@ -48,26 +50,64 @@
 #                             A held lock is not proof the holder is consuming
 #                             wakes. Machine-readable lock fields live on
 #                             fm-inbox.sh ready, from the same inspect helper.
+#        fm-lock.sh attend NAME
+#                             register a live waiter and wait for its transfer.
+#        fm-lock.sh handover --to NAME
+#                             stop supervision and transfer to a named waiter.
+#
+# Both commands require explicit FM_HOME and print the home and effective lock
+# path (under FM_STATE_OVERRIDE when set). NAME is 1 to 64 letters, digits,
+# dots, underscores or dashes, starting with a letter or digit. Only the
+# current holder can transfer, and the named harness must still be attending
+# when the transfer is committed.
+# Before publishing the new holder, handover retires the Claude auto-arm claim,
+# checks the recorded supervision host and active branch grant, and calls the
+# watcher stop command. The durable wake queue is untouched.
+# A refused or interrupted transfer before PID publication leaves the holder
+# in place. Lease replacements are staged under the lease-command lock, with
+# recovery copies for rollback before publication. A published transfer leaves
+# the waiter as holder, even if attendance is cancelled after publication.
+# tests/fm-lock-handover.test.sh covers the transfer and interruption boundaries.
+# See /handover for the session procedure.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_HOME_SET=0
+[ -n "${FM_HOME:-}" ] && FM_HOME_SET=1
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LOCK="$STATE/.lock"
 LOCK_SESSION="$STATE/.lock-session"
+ATTEND_DIR="$STATE/.lock-attend"
+
+LOCK_MODE=${1:-acquire}
+case "$LOCK_MODE" in
+  acquire) [ "$#" -eq 0 ] || LOCK_MODE=invalid ;;
+  status) [ "$#" -eq 1 ] || LOCK_MODE=invalid ;;
+  attend) { [ "$#" -eq 2 ] && [ -n "$2" ]; } || LOCK_MODE=invalid ;;
+  handover) { [ "$#" -eq 3 ] && [ "$2" = --to ] && [ -n "$3" ]; } || LOCK_MODE=invalid ;;
+  *) LOCK_MODE=invalid ;;
+esac
+if [ "$LOCK_MODE" = invalid ]; then
+  echo "usage: fm-lock.sh [status | attend NAME | handover --to NAME]" >&2
+  exit 2
+fi
+if [ "$LOCK_MODE" = attend ] || [ "$LOCK_MODE" = handover ]; then
+  if [ "$FM_HOME_SET" -ne 1 ]; then
+    echo "error: FM_HOME is unset; set it to the home this session serves" >&2
+    exit 1
+  fi
+  printf 'home: %s\nlock: %s\n' "$FM_HOME" "$LOCK"
+fi
+# shellcheck source=bin/fm-session-lock-lib.sh
+. "$SCRIPT_DIR/fm-session-lock-lib.sh"
+
 mkdir -p "$STATE" 2>/dev/null || {
   echo "error: cannot create session-lock state directory $STATE; operate read-only until resolved" >&2
   exit 1
 }
-
-# Harness identity (FM_HARNESS_RE, ancestry walk, holder liveness, trusted
-# session id, anchor pid) is owned by the shared session-lock lib so the Claude
-# Stop auto-arm applies the exact same identity contract.
-# shellcheck source=bin/fm-session-lock-lib.sh
-. "$SCRIPT_DIR/fm-session-lock-lib.sh"
-
-if [ "${1:-}" = "status" ]; then
+if [ "$LOCK_MODE" = status ]; then
   fm_session_lock_inspect "$STATE"
   case "$FM_LOCK_INSPECT_STATE" in
     free) echo "lock: free" ;;
@@ -112,6 +152,14 @@ AUTOARM_LOCK="$STATE/.claude-autoarm.lock"
 AUTOARM_LOCK_HELD=0
 # The live line-1 pid a same-session confirmation is moving off, or empty.
 REANCHOR=
+# Set after supervision is stopped and cleared once the helm record changes.
+HANDOVER_NEEDS_REARM=0
+HANDOVER_LEASE_STAGE=
+HANDOVER_PID=
+HANDOVER_NAME=
+HANDOVER_TMP=
+ATTEND_FILE=
+ATTEND_PROCESS=${BASHPID:-$$}
 # PHASE 0: committed/none. 1: sidecar mutated, line 1 not written. 2: line 1 written, not verified.
 # KIND 0: no backup. 1: restore $LOCK_SESSION_PREV. 2: sidecar was absent.
 LOCK_SESSION_PHASE=0
@@ -155,11 +203,40 @@ commit_lock_session() {
   rm -f "$LOCK_SESSION_PREV" 2>/dev/null || true
 }
 on_lock_exit() {
-  restore_uncommitted_lock_session
+  local rc=$?
+  trap '' HUP INT TERM
+  if finish_handover; then
+    rc=0
+  else
+    restore_uncommitted_lock_session
+    if [ -n "$HANDOVER_LEASE_STAGE" ] && ! restore_handover_leases; then
+      echo "error: cannot restore task leases; recovery copies remain in $HANDOVER_LEASE_STAGE" >&2
+      HANDOVER_LEASE_STAGE=
+    fi
+  fi
+  [ -z "$HANDOVER_LEASE_STAGE" ] || rm -rf "$HANDOVER_LEASE_STAGE"
+  [ -z "$HANDOVER_TMP" ] || rm -f "$HANDOVER_TMP"
+  if [ -n "$ATTEND_FILE" ]; then
+    rc=1
+    if [ "$CLAIM_LOCK_HELD" -eq 1 ] || fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable; then
+      CLAIM_LOCK_HELD=1
+      if read_attend "$ATTEND_NAME" && [ "$ATTEND_WAIT_PID" = "$ATTEND_PROCESS" ]; then
+        rm -f "$ATTEND_FILE"
+        if [ "$(cat "$LOCK" 2>/dev/null)" = "$me" ]; then
+          echo "helm is yours (pid $me); run bin/fm-session-start.sh"
+          rc=0
+        fi
+      fi
+    fi
+  fi
   [ -n "$LOCK_LINE_PRE" ] && rm -f "$LOCK_LINE_PRE"
+  if [ "$HANDOVER_NEEDS_REARM" -eq 1 ]; then
+    echo "error: supervision stopped and the helm did not change; re-arm with bin/fm-watch-arm.sh" >&2
+  fi
   release_autoarm_lock
   release_lease_lock
   release_claim_lock
+  exit "$rc"
 }
 trap on_lock_exit EXIT
 trap 'exit 1' HUP INT TERM
@@ -176,35 +253,286 @@ remember_lock_session() {
   LOCK_SESSION_PHASE=1
 }
 
-# Record the trusted session id beside the lock, or remove a sidecar that no
-# trusted id backs. Called only while the claim lock is held. A sidecar already
-# naming this id is left untouched, so a same-session confirmation keeps it
-# byte-identical.
-publish_lock_session() {
-  local trusted recorded tmp
-  if trusted=$(fm_session_lock_trusted_session_id); then
-    if recorded=$(fm_session_lock_recorded_session_id "$STATE") && [ "$recorded" = "$trusted" ]; then
-      return 0
-    fi
-    remember_lock_session || return 1
-    tmp=$(mktemp "$STATE/.lock-session.XXXXXX" 2>/dev/null) || return 1
-    if ! { printf '%s\n' "$trusted" > "$tmp" && mv -f "$tmp" "$LOCK_SESSION"; } 2>/dev/null; then
-      rm -f "$tmp" 2>/dev/null
-      return 1
+attend_name_ok() {  # <name>
+  case "$1" in
+    [A-Za-z0-9]*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  [ "${#1}" -ge 1 ] && [ "${#1}" -le 64 ]
+}
+
+hold_claim() {
+  if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
+    fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable || exit 1
+    CLAIM_LOCK_HELD=1
+  fi
+}
+
+stop_home_supervision() {
+  local out rc=0
+  # shellcheck source=bin/fm-supervision-engine-lib.sh
+  . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
+  if ! fm_supervision_host_quiesce "$STATE"; then
+    echo "error: supervision host or its branch grant is still active" >&2
+    return 1
+  fi
+  out=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-watch-arm.sh" --stop 2>&1) || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out"
+  [ "$rc" -eq 0 ]
+}
+
+# Called with the claim lock held. An explicit id is the waiting session's
+# identity and must be bound to its incoming pid.
+publish_lock_session() {  # <anchor-pid> [<id>]
+  local pid=$1 id=${2-} tmp record
+  if [ "$#" -eq 1 ]; then
+    id=$(fm_session_lock_trusted_session_id 2>/dev/null || true)
+  fi
+  if [ -z "$id" ] || [ "$id" = "-" ]; then
+    if [ -e "$LOCK_SESSION" ] || [ -L "$LOCK_SESSION" ]; then
+      remember_lock_session || return 1
+      rm -f "$LOCK_SESSION" 2>/dev/null || return 1
     fi
     return 0
   fi
-  if [ -e "$LOCK_SESSION" ] || [ -L "$LOCK_SESSION" ]; then
-    remember_lock_session || return 1
-    rm -f "$LOCK_SESSION" 2>/dev/null || return 1
+  record=$id
+  if [ "$#" -eq 2 ]; then
+    printf -v record '%s\npid=%s' "$id" "$pid"
   fi
-  return 0
+  if [ -f "$LOCK_SESSION" ] && [ ! -L "$LOCK_SESSION" ]; then
+    if [ "$#" -eq 1 ] && [ "$(fm_session_lock_recorded_session_id "$STATE" "$pid")" = "$id" ]; then
+      return 0
+    fi
+    [ "$(cat "$LOCK_SESSION" 2>/dev/null)" != "$record" ] || return 0
+  fi
+  if [ -e "$LOCK_SESSION" ] && [ ! -f "$LOCK_SESSION" ] && [ ! -L "$LOCK_SESSION" ]; then
+    return 1
+  fi
+  remember_lock_session || return 1
+  tmp=$(mktemp "$STATE/.lock-session.XXXXXX" 2>/dev/null) || return 1
+  if ! { printf '%s\n' "$record" > "$tmp" && mv -f "$tmp" "$LOCK_SESSION"; } 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
+    return 1
+  fi
 }
 
 publish_lock_session_or_die() {
-  publish_lock_session && return 0
+  publish_lock_session "$@" && return 0
   echo "error: cannot record the session identity beside the lock; operate read-only until resolved" >&2
   exit 1
+}
+
+ATTEND_PID=
+ATTEND_SESSION=
+ATTEND_IDENTITY=
+ATTEND_WAIT_PID=
+ATTEND_WAIT_IDENTITY=
+read_attend() {  # <name>
+  local file=$ATTEND_DIR/$1 line key val
+  ATTEND_PID=
+  ATTEND_SESSION=
+  ATTEND_IDENTITY=
+  ATTEND_WAIT_PID=
+  ATTEND_WAIT_IDENTITY=
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    key=${line%%=*}
+    val=${line#*=}
+    case "$key" in
+      pid) ATTEND_PID=$val ;;
+      session) ATTEND_SESSION=$val ;;
+      identity) ATTEND_IDENTITY=$val ;;
+      wait_pid) ATTEND_WAIT_PID=$val ;;
+      wait_identity) ATTEND_WAIT_IDENTITY=$val ;;
+    esac
+  done < "$file"
+  [ -n "$ATTEND_PID" ] && [ -n "$ATTEND_SESSION" ] && [ -n "$ATTEND_IDENTITY" ]
+}
+
+waiter_running() {
+  [ -n "$ATTEND_WAIT_IDENTITY" ] && fm_pid_alive "$ATTEND_WAIT_PID" \
+    && [ "$(fm_pid_identity "$ATTEND_WAIT_PID" 2>/dev/null)" = "$ATTEND_WAIT_IDENTITY" ]
+}
+
+waiter_ok() {
+  local current pids
+  fm_session_pid_valid "$ATTEND_PID" || return 1
+  [ "$ATTEND_PID" != "$me" ] || return 1
+  pids=$(fm_harness_ancestry_pids) || return 1
+  if fm_harness_pid_listed "$ATTEND_PID" "$pids"; then
+    return 1
+  fi
+  fm_harness_pid_alive "$ATTEND_PID" || return 1
+  current=$(fm_session_pid_identity "$ATTEND_PID" 2>/dev/null) || return 1
+  [ "$current" = "$ATTEND_IDENTITY" ] && waiter_running
+}
+
+# Return 0 when written, 2 when a live wait already holds the name.
+write_attend() {  # <name>
+  local name=$1 identity session file tmp wait_identity
+  identity=$(fm_session_pid_identity "$me") || return 1
+  wait_identity=$(fm_pid_identity "$ATTEND_PROCESS") || return 1
+  session=$(fm_session_lock_trusted_session_id 2>/dev/null || true)
+  [ -n "$session" ] || session=-
+  case "$identity" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  case "$session" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  if [ -L "$ATTEND_DIR" ]; then
+    return 1
+  fi
+  mkdir -p "$ATTEND_DIR" || return 1
+  file=$ATTEND_DIR/$name
+  if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+    return 1
+  fi
+  if read_attend "$name" && waiter_running; then
+    return 2
+  fi
+  tmp=$(mktemp "$ATTEND_DIR/.tmp.XXXXXX") || return 1
+  if ! {
+    printf 'pid=%s\n' "$me"
+    printf 'session=%s\n' "$session"
+    printf 'identity=%s\nwait_pid=%s\nwait_identity=%s\n' "$identity" "$ATTEND_PROCESS" "$wait_identity"
+  } > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  ATTEND_FILE=$file
+  mv -f "$tmp" "$file"
+}
+
+
+do_attend() {
+  local name=$1 old rc
+  attend_name_ok "$name" || {
+    echo "error: invalid attend name" >&2
+    exit 2
+  }
+  hold_claim
+  if fm_session_lock_owned_by_self "$STATE"; then
+    echo "error: this session already holds the helm" >&2
+    exit 1
+  fi
+  write_attend "$name"
+  rc=$?
+  release_claim_lock
+  if [ "$rc" -eq 2 ]; then
+    echo "error: that name is already a live waiting session" >&2
+    exit 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "error: cannot register this session as waiting" >&2
+    exit 1
+  fi
+  while true; do
+    old=$(cat "$LOCK" 2>/dev/null || true)
+    if [ "$old" = "$me" ]; then
+      exit 0
+    fi
+    if ! fm_session_lock_pid_blocks_reclaim "$old"; then
+      echo "error: no live holder to transfer the helm" >&2
+      exit 1
+    fi
+    sleep 0.2
+  done
+}
+
+finish_handover() {
+  if [ -z "$HANDOVER_PID" ] || [ "$(cat "$LOCK" 2>/dev/null)" != "$HANDOVER_PID" ]; then
+    return 1
+  fi
+  HANDOVER_NEEDS_REARM=0
+  commit_lock_session
+  echo "handed helm to $HANDOVER_NAME pid $HANDOVER_PID"
+  return 0
+}
+
+stage_handover_leases() {
+  HANDOVER_LEASE_STAGE=$(mktemp -d "$STATE/.lease-handover.XXXXXX") || return 1
+  mkdir "$HANDOVER_LEASE_STAGE/new" || return 1
+  fm_lease_rekey_holder "$1" "$2" "$HANDOVER_LEASE_STAGE"
+}
+
+replace_handover_leases() {
+  local next
+  for next in "$HANDOVER_LEASE_STAGE"/new/.lease-*; do
+    [ -f "$next" ] || continue
+    mv -f -- "$next" "$STATE/${next##*/}" || return 1
+  done
+}
+
+restore_handover_leases() {
+  local prior rc=0
+  for prior in "$HANDOVER_LEASE_STAGE"/.lease-*; do
+    [ -f "$prior" ] || continue
+    [ -f "$HANDOVER_LEASE_STAGE/new/${prior##*/}" ] && continue
+    mv -f -- "$prior" "$STATE/${prior##*/}" || rc=1
+  done
+  return "$rc"
+}
+
+do_handover_to() {  # <name>
+  local name=$1 old
+  attend_name_ok "$name" || {
+    echo "error: invalid attend name" >&2
+    exit 2
+  }
+  hold_claim
+  if [ ! -f "$LOCK" ] || [ -L "$LOCK" ] || ! fm_session_lock_owned_by_self "$STATE"; then
+    echo "error: this session does not hold the helm" >&2
+    exit 1
+  fi
+  old=$(cat "$LOCK" 2>/dev/null) || exit 1
+  if ! read_attend "$name"; then
+    echo "error: no session is waiting under that name" >&2
+    exit 1
+  fi
+  if [ "$ATTEND_PID" = "$old" ] || ! waiter_ok; then
+    echo "error: the session waiting under that name is not a live harness with an active wait" >&2
+    exit 1
+  fi
+  if ! fm_lock_acquire_wait_max "$AUTOARM_LOCK" "$LEASE_LOCK_WAIT"; then
+    echo "error: cannot lock Claude supervision; the helm is unchanged" >&2
+    exit 1
+  fi
+  AUTOARM_LOCK_HELD=1
+  fm_autoarm_retire "$STATE" || exit 1
+  HANDOVER_NEEDS_REARM=1
+  if ! stop_home_supervision; then
+    exit 1
+  fi
+  if ! fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
+    echo "error: cannot lock task leases; the helm is unchanged" >&2
+    exit 1
+  fi
+  LEASE_LOCK_HELD=1
+  if ! stage_handover_leases "$old" "$ATTEND_PID"; then
+    echo "error: cannot stage task leases; the helm is unchanged" >&2
+    exit 1
+  fi
+  if ! publish_lock_session "$ATTEND_PID" "$ATTEND_SESSION"; then
+    echo "error: cannot record the waiting session beside the lock; the helm is unchanged" >&2
+    exit 1
+  fi
+  HANDOVER_TMP=$(mktemp "$STATE/.lock.new.XXXXXX") || exit 1
+  printf '%s\n' "$ATTEND_PID" > "$HANDOVER_TMP" || exit 1
+  if ! replace_handover_leases; then
+    echo "error: cannot transfer task leases; the helm is unchanged" >&2
+    exit 1
+  fi
+  if ! read_attend "$name" || ! waiter_ok; then
+    echo "error: the session is no longer waiting; the helm is unchanged" >&2
+    exit 1
+  fi
+  HANDOVER_PID=$ATTEND_PID
+  HANDOVER_NAME=$name
+  if ! mv -f "$HANDOVER_TMP" "$LOCK"; then
+    echo "error: cannot replace the session lock" >&2
+    exit 1
+  fi
+  exit 0
 }
 
 # This session already holds the lock, recorded as pid $1. Line 1 stays exactly
@@ -219,7 +547,7 @@ publish_lock_session_or_die() {
 # and the caller continues with the ordinary live-owner or reclaim path. The
 # prior-session-sweep-is-finishing refusal is a takeover rule and does not
 # apply here.
-confirm_own_lock() {  # <recorded-pid>
+confirm_own_lock() {
   local recorded pids waited=0
   if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
     fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable || exit 1
@@ -235,7 +563,7 @@ confirm_own_lock() {  # <recorded-pid>
       REANCHOR=$recorded
       return 0
     fi
-    publish_lock_session_or_die
+    publish_lock_session_or_die "$recorded"
     commit_lock_session
     release_claim_lock
     echo "lock acquired: harness pid $recorded"
@@ -249,7 +577,7 @@ confirm_own_lock() {  # <recorded-pid>
 
 refuse_live_owner() {  # <recorded-pid>
   local recorded
-  if recorded=$(fm_session_lock_recorded_session_id "$STATE"); then
+  if recorded=$(fm_session_lock_recorded_session_id "$STATE" "$1"); then
     echo "error: another live firstmate session holds the lock (pid $1, session $recorded); operate read-only until resolved" >&2
   else
     echo "error: another live firstmate session holds the lock (pid $1); operate read-only until resolved" >&2
@@ -257,10 +585,16 @@ refuse_live_owner() {  # <recorded-pid>
   exit 1
 }
 
+ATTEND_NAME=${2:-}
+case "$LOCK_MODE" in
+  attend) do_attend "$ATTEND_NAME" ;;
+  handover) do_handover_to "$3" ;;
+esac
+
 if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
   old=$(cat "$LOCK" 2>/dev/null || true)
   if [ "$old" = "$me" ] || fm_session_lock_owned_by_self "$STATE"; then
-    confirm_own_lock "$old"
+    confirm_own_lock
     old=$(cat "$LOCK" 2>/dev/null || true)
   fi
   if [ -z "$REANCHOR" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
@@ -292,9 +626,8 @@ if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
   # A re-anchor decided above has held the claim lock since, so line 1 is the
   # pid it recorded and needs no second verdict.
   if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
-    fm_session_lock_owned_by_self "$STATE" && confirm_own_lock "$old"
-    old=$(cat "$LOCK" 2>/dev/null || true)
-    if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+    fm_session_lock_owned_by_self "$STATE" && confirm_own_lock
+    if [ -z "$REANCHOR" ]; then
       refuse_live_owner "$old"
     fi
   fi
@@ -308,7 +641,7 @@ fi
 # there a HUP, INT, or TERM during the lease move or the bounded
 # .claude-autoarm.lock wait, before commit_lock_session, still runs
 # restore_uncommitted_lock_session with phase 2 and removes the sidecar.
-publish_lock_session_or_die
+publish_lock_session_or_die "$me"
 if [ -f "$LOCK" ]; then
   LOCK_LINE_PRE=$(mktemp "$STATE/.lock.pre.XXXXXX") || {
     echo "error: cannot write session lock; operate read-only until resolved" >&2
