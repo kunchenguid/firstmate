@@ -2920,12 +2920,13 @@ The first line is the sign-in with only the read and operate scopes; the second 
 The backend's floor is T3 0.1.3, so T3 0.1.2 and earlier are refused on purpose.
 In the T3 Code source, `v0.1.2` offers `t3_thread_configuration` and `t3_pending_request_list`, `t3_pending_request_read`, and `t3_pending_request_respond`; `v0.1.3` drops them for `t3_thread_configure` and one action-based `t3_pending_request`.
 
-`bin/fm-t3-mcp.mjs` was verified live on 2026-12-14 against `t3 v0.1.16-nightly.20261211.6081`, run as a loopback lab server with its own `--base-dir` and `T3CODE_TELEMETRY_ENABLED=false`, with Claude Code 2.1.302 or later and node v26.12.1 on Linux x86_64.
+`bin/fm-t3-mcp.mjs` was verified live on 2026-12-14 against `t3 v0.1.16-nightly.20261211.6081`, run as a loopback lab server with its own `--base-dir` and `T3CODE_TELEMETRY_ENABLED=false`, with Claude Code 2.1.346 and node v26.12.1 on Linux x86_64.
 No T3 0.1.3 build itself was run.
 The run drove the helper's verbs directly, without `fm-spawn.sh` or Treehouse, on one `claudeAgent` `claude-haiku-5-5` thread in a scratch project.
 
 ```sh
-bin/fm-t3-mcp.mjs login --url http://127.0.0.1:<port> --access full-access --t3 <t3> --base-dir <t3-base-dir>
+export FM_T3CODE_TOKEN_FILE="<scratch>/t3code-token"
+bin/fm-t3-mcp.mjs login --url "http://127.0.0.1:<port>" --access full-access --t3 "<t3>" --base-dir "<scratch>/t3-base-dir"
 bin/fm-t3-mcp.mjs status
 bin/fm-t3-mcp.mjs project-ensure --root <project>
 bin/fm-t3-mcp.mjs resolve-selection --harness claude --instance claudeAgent --model claude-haiku-5-5 --effort low --project <id>
@@ -2981,14 +2982,14 @@ ok - t3code live: T3 0.0.46-nightly.20261010.2935 with 2.1.296 (Claude Code) (cl
 The token-free guard checks the gate, the project catalog, a typed missing-thread read, and the supervisor lookup against the server the configured credential names, and changes nothing there.
 
 ```sh
-FM_CONFIG_OVERRIDE=<home>/config bin/fm-test-run.sh tests/fm-backend-t3code-live-e2e.test.sh
+FM_T3CODE_LIVE_TOKEN_FILE="${FM_T3CODE_TOKEN_FILE:?}" bin/fm-test-run.sh tests/fm-backend-t3code-live-e2e.test.sh
 ```
 
 ```text
 ok - t3code live transport: T3 0.1.16-nightly.20261211.6081 environment <id> passes the gate (telemetry=off)
 ```
 
-That result is from the 2026-12-14 lab run above; refresh it with the command above after signing in.
+That result is from the 2026-12-14 lab run above. Refresh it in the same shell after signing in to the lab server, then stop that server.
 
 ### Portable regression coverage
 

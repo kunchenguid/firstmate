@@ -540,6 +540,10 @@ test_resolve_selection_uses_t3_catalog() {
   mcp resolve-selection --harness codex --instance codex --model default --effort default --project no-such-project
   expect_code 4 "$RC" "a default model on a project T3 does not list is refused"
   assert_equals project_not_found "$(field "$OUT" error.code)" "the refusal names the missing project"
+  FM_T3_ID="$project" t3_fake_set 'w.projects.find((p) => p.id === process.env.FM_T3_ID).defaultModelSelection = { instanceId: "claudeAgent", model: "claude-sonnet-5-5", options: [{ id: "fastMode", value: true }] }'
+  mcp resolve-selection --harness claude --instance claudeAgent --model default --effort default --project "$project"
+  expect_code 0 "$RC" "a legacy typed boolean needs no values list: $ERR"
+  assert_equals '[{"id":"fastMode","value":true}]' "$(field "$OUT" selection.options)" "the typed boolean survives selection"
   t3_fake_set 'w.providers = [{ providerInstanceId: "codex", driverKind: "codex", constraints: ["Provider instance is disabled."], models: [] }]'
   mcp resolve-selection --harness codex --instance codex --model gpt-5.6-sol --effort default --project "$project"
   expect_code 4 "$RC" "a disabled instance is refused"
@@ -578,6 +582,16 @@ w.projects.find((p) => p.id === process.env.FM_T3_ID).defaultModelSelection = { 
   mcp resolve-selection --harness claude --instance claudeAgent --model default --effort default --project "$project"
   expect_code 4 "$RC" "a non-boolean value for a values [false, true] option is refused"
   assert_contains "$ERR" "takes true or false" "the refusal names the boolean contract"
+  FM_T3_ID="$project" t3_fake_set '
+w.providers[0].models[0].options.find((o) => o.id === "fastMode").values = [false]
+w.projects.find((p) => p.id === process.env.FM_T3_ID).defaultModelSelection.options = [{ id: "fastMode", value: true }]'
+  mcp resolve-selection --harness claude --instance claudeAgent --model default --effort high --project "$project"
+  expect_code 4 "$RC" "an effort override must reject a retained true when the catalog allows only false"
+  assert_contains "$ERR" "option 'fastMode' value 'true' is not one of false" "the refusal lists only the permitted boolean"
+  FM_T3_ID="$project" t3_fake_set 'w.projects.find((p) => p.id === process.env.FM_T3_ID).defaultModelSelection.options = [{ id: "fastMode", value: false }]'
+  mcp resolve-selection --harness claude --instance claudeAgent --model default --effort default --project "$project"
+  expect_code 0 "$RC" "the catalog's only listed boolean resolves: $ERR"
+  assert_equals '[{"id":"fastMode","value":false}]' "$(field "$OUT" selection.options)" "the selection preserves false"
   FM_T3_ID="$project" t3_fake_set 'w.projects.find((p) => p.id === process.env.FM_T3_ID).defaultModelSelection.options = [{ id: "bare", value: "anything" }]'
   mcp resolve-selection --harness claude --instance claudeAgent --model default --effort default --project "$project"
   expect_code 4 "$RC" "a descriptor with neither values nor options never passes a value"

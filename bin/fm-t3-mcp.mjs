@@ -768,10 +768,12 @@ function modelSelection(flags) {
 function optionProblem(model, option) {
   const descriptor = (model.options ?? []).find((d) => d.id === option.id);
   if (!descriptor) return `option '${option.id}' is not one model ${model.id} offers`;
-  const values = Array.isArray(descriptor.values) ? descriptor.values : (descriptor.options ?? []).map((c) => c.id);
-  const boolean = descriptor.type === "boolean" || (values.length > 0 && values.every((v) => typeof v === "boolean"));
-  if (boolean) return typeof option.value === "boolean" ? null : `option '${option.id}' takes true or false`;
-  return values.includes(option.value) ? null : `option '${option.id}' value '${option.value}' is not one of ${values.join(", ")} for model ${model.id}`;
+  const values = Array.isArray(descriptor.values) ? descriptor.values
+    : descriptor.type === "boolean" ? [false, true]
+    : (descriptor.options ?? []).map((c) => c.id);
+  if (values.includes(option.value)) return null;
+  if (values.length === 2 && values.includes(false) && values.includes(true)) return `option '${option.id}' takes true or false`;
+  return `option '${option.id}' value '${option.value}' is not one of ${values.join(", ")} for model ${model.id}`;
 }
 
 async function resolveSelection(flags) {
