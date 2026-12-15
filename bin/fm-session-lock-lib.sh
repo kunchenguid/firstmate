@@ -81,17 +81,21 @@ fm_harness_path_name() {  # <path>
 #     subcommand position may be preceded only by OpenCode's global logging
 #     flags, and `--service` must be a flag of `serve`, never a flag's value,
 #     so a session whose prompt merely mentions `serve` or `--service` stays a
-#     session. ps joins argv with spaces, so the subcommand is read after the
-#     whole executable path, which may itself contain spaces: the command name
-#     when it is that full path (macOS), otherwise an absolute path running up
-#     to its first word named like opencode, with no option word inside it.
+#     session. ps joins argv with spaces, so the executable is identified
+#     before any later word is read, and only the words after it can name the
+#     subcommand: the command name when ps reports it as the full path and
+#     argv starts with it (macOS), otherwise the shortest absolute argv
+#     prefix that is an existing file, which keeps an install path containing
+#     spaces whole, else the first word. Words past the executable are never
+#     scanned for an OpenCode name, so another harness whose prompt mentions
+#     `opencode serve --service` stays that harness.
 fm_opencode_pty_helper() {  # <comm> <args>
   local argv0=${2%% *}
   [ "${1##*/}" = opencode-pty ] || [ "${argv0##*/}" = opencode-pty ]
 }
 
 fm_opencode_shared_service() {  # <comm> <args>
-  local comm=$1 args=$2 exe_base='' word i n in_serve=0 skip=0
+  local comm=$1 args=$2 exe_base='' prefix word i n in_serve=0 skip=0
   local -a words=()
   if [ "${comm#/}" != "$comm" ] && [ "${args#"$comm" }" != "$args" ]; then
     exe_base=${comm##*/}
@@ -102,12 +106,12 @@ fm_opencode_shared_service() {  # <comm> <args>
     [ "$n" -gt 0 ] || return 1
     i=0
     if [ "${words[0]#/}" != "${words[0]}" ]; then
-      while [ "$i" -lt "$n" ]; do
-        case "${words[i]}" in -*) i=0; break ;; esac
-        case "${words[i]##*/}" in *opencode*) break ;; esac
+      prefix=${words[0]}
+      while [ ! -f "$prefix" ] && [ $((i + 1)) -lt "$n" ]; do
         i=$((i + 1))
+        prefix="$prefix ${words[i]}"
       done
-      [ "$i" -lt "$n" ] || i=0
+      [ -f "$prefix" ] || i=0
     fi
     exe_base=${words[i]##*/}
     words=("${words[@]:i+1}")
