@@ -2915,6 +2915,39 @@ The first line is the sign-in with only the read and operate scopes; the second 
 | `fm-control.sh exit` | refused before anything was sent |
 | Teardown, including the archive read-back and slot return | 23.5 s; the thread read `archived:true` with no active run, the record was removed, and the slot read `available` |
 
+### T3 0.1.3 tool names
+
+The backend's floor is T3 0.1.3, so T3 0.1.2 and earlier are refused on purpose.
+In the T3 Code source, `v0.1.2` offers `t3_thread_configuration` and `t3_pending_request_list`, `t3_pending_request_read`, and `t3_pending_request_respond`; `v0.1.3` drops them for `t3_thread_configure` and one action-based `t3_pending_request`.
+
+`bin/fm-t3-mcp.mjs` was verified live on 2026-12-14 against `t3 v0.1.16-nightly.20261211.6081`, run as a loopback lab server with its own `--base-dir` and `T3CODE_TELEMETRY_ENABLED=false`, with Claude Code 2.1.302 or later and node v26.12.1 on Linux x86_64.
+No T3 0.1.3 build itself was run.
+The run drove the helper's verbs directly, without `fm-spawn.sh` or Treehouse, on one `claudeAgent` `claude-haiku-5-5` thread in a scratch project.
+
+```sh
+bin/fm-t3-mcp.mjs login --url http://127.0.0.1:<port> --access full-access --t3 <t3> --base-dir <t3-base-dir>
+bin/fm-t3-mcp.mjs status
+bin/fm-t3-mcp.mjs project-ensure --root <project>
+bin/fm-t3-mcp.mjs resolve-selection --harness claude --instance claudeAgent --model claude-haiku-5-5 --effort low --project <id>
+bin/fm-t3-mcp.mjs launch --project <id> --title <title> --model-selection <json>
+bin/fm-t3-mcp.mjs send --thread <id> --message-file <file> --client-request-id <id>
+bin/fm-t3-mcp.mjs watch --thread <id> --timeout-ms 80000
+bin/fm-t3-mcp.mjs requests --thread <id>
+bin/fm-t3-mcp.mjs respond --thread <id> --request <request-id> --answers-file <file>
+bin/fm-t3-mcp.mjs interrupt --thread <id> --timeout-ms 60000
+bin/fm-t3-mcp.mjs archive --thread <id>
+```
+
+| Step | Result |
+| --- | --- |
+| Capability gate | passed; `telemetry: off` |
+| Catalog resolution | model options are `{id, values}`, boolean `ultracode` as `values: [false, true]`; an unlisted effort was refused |
+| Idle launch and `t3_thread_configure` read-back | accepted, `status: idle` |
+| The thread's question through Claude's question tool | the event wait reported `blocked`; `t3_pending_request` `list` returned `{requestIds}` and `read` returned flat `{requestId, questions}`, with no `request` wrapper |
+| `respond` | the run completed with `Report label chosen: beta.` and the next wait listed the thread as cleared |
+| `interrupt` during a foreground command | `cancel: confirmed` |
+| `archive` | `archived: true`, `activeRunId: null` |
+
 ### Permission approvals in the activity view
 
 The approval part of the pending-request signature was checked against the stable `t3 v0.1.0` source (tag `v0.1.0`, commit `81493efb`); no permission approval was triggered on the live lab server.
@@ -2952,10 +2985,10 @@ FM_CONFIG_OVERRIDE=<home>/config bin/fm-test-run.sh tests/fm-backend-t3code-live
 ```
 
 ```text
-ok - t3code live transport: T3 0.1.0 environment <id> passes the gate (telemetry=off)
+ok - t3code live transport: T3 0.1.16-nightly.20261211.6081 environment <id> passes the gate (telemetry=off)
 ```
 
-That result is from the 2026-10-17 stable 0.1.0 lab run; refresh it with the command above after signing in.
+That result is from the 2026-12-14 lab run above; refresh it with the command above after signing in.
 
 ### Portable regression coverage
 

@@ -1070,7 +1070,7 @@ async function requests(flags) {
   const questions = [];
   for (const requestId of pending.questions) {
     const q = await session.call("t3_pending_request", { action: "read", threadId, requestId });
-    questions.push({ requestId, questions: q?.questions ?? q?.request?.questions ?? [] });
+    questions.push({ requestId, questions: q?.questions ?? [] });
   }
   return { ok: true, threadId, pendingRequestCount: t.pendingRequestCount ?? 0, questions, approvals: pending.approvals, signature: pendingSignature(pending) };
 }
