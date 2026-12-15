@@ -165,6 +165,27 @@ test_predicate_task_pr_poll_is_not_a_custom_check() {
   pass "fm_supervision_needed: a task PR poll without a trust binding is not a registered custom check"
 }
 
+test_predicate_foreign_footprint_check_needs_supervision() {
+  local home="$TMP_ROOT/pred-footprint" state out
+  state="$home/state"
+  mkdir -p "$state" "$home/config" "$home/data"
+  register_custom_check "$state" footprint
+  fm_supervision_needed "$state" 300 \
+    || fail "another owner's check registered under the id footprint did not register as supervision need"
+  [ "$FM_SUP_CHECKS" -eq 1 ] || fail "expected the foreign footprint check to be counted, got $FM_SUP_CHECKS"
+  rm -f "$state/footprint.check.sh" "$state/footprint.check-trust"
+  printf 'enabled on\n' > "$home/config/footprint"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE='' FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-footprint.sh" arm 2>&1) \
+    || fail "arming the footprint daily pass failed: $out"
+  [ -e "$state/footprint.check-trust" ] || fail "arm did not bind the footprint daily shim"
+  if fm_supervision_needed "$state" 300; then
+    fail "the armed footprint daily pass must not by itself need supervision"
+  fi
+  [ "$FM_SUP_CHECKS" -eq 0 ] || fail "the footprint daily shim must not be counted, got $FM_SUP_CHECKS"
+  pass "fm_supervision_status: a foreign check under the id footprint counts, the armed daily-pass shim does not"
+}
+
 test_predicate_relay_shim_is_not_a_custom_check() {
   local state="$TMP_ROOT/pred-relay-not-custom/state"
   mkdir -p "$state"
@@ -2676,6 +2697,7 @@ test_predicate_registered_check_needs_supervision
 test_predicate_registered_check_survives_rebinding_drift
 test_predicate_unregistered_check_needs_nothing
 test_predicate_task_pr_poll_is_not_a_custom_check
+test_predicate_foreign_footprint_check_needs_supervision
 test_predicate_relay_shim_is_not_a_custom_check
 test_hook_silent_when_no_work_in_flight
 test_hook_blocks_when_fresh_beacon_has_no_live_lock

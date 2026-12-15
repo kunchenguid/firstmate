@@ -448,6 +448,73 @@ EOF
   done
 }
 
+# A footprint name that is also allowlisted must start with this task's value,
+# not the one saved in the source session. The staged launch is executed with a
+# probe as the harness, so what it prints is what the worker starts with.
+test_orca_source_does_not_override_the_task_footprint_exports() {
+  local id=orca-env-footprint case_dir home fb out status staged result short key scratch gen
+  case_dir="$TMP_ROOT/$id"
+  home="$case_dir/home"
+  short=$(mktemp -d /tmp/fmow.XXXXXX) || fail "cannot create a short scratch root"
+  short=$(cd -P "$short" && pwd -P) || fail "cannot resolve the short scratch root"
+  FM_TEST_CLEANUP_DIRS+=("$short")
+  mkdir -p "$home/data/$id" "$home/state" "$home/config" "$home/projects"
+  touch "$home/state/.last-watcher-beat"
+  printf 'manual\n' > "$home/config/backlog-backend"
+  printf 'scoped-source\n' > "$home/config/launch-env-tmux-session"
+  printf 'GH_CONFIG_DIR\nFM_TASK_SCRATCH\nFM_DOCKER_LABEL\nCOMPOSE_PROJECT_NAME\n' > "$home/config/launch-env-allowlist"
+  printf 'enabled on\n' > "$home/config/footprint"
+  fm_git_init_commit "$case_dir/project"
+  cat > "$home/data/$id/brief.md" <<EOF
+# Task
+## Captain's intent
+Verify the task's footprint exports under a controlled Orca environment source.
+
+## Firstmate spec
+Execute read-only environment checks.
+EOF
+  cat > "$case_dir/probe.sh" <<'EOF'
+#!/bin/sh
+printf 'gh=%s\nscratch=%s\nlabel=%s\ncompose=%s\n' "${GH_CONFIG_DIR-unset}" "${FM_TASK_SCRATCH-unset}" "${FM_DOCKER_LABEL-unset}" "${COMPOSE_PROJECT_NAME-unset}"
+EOF
+  fb=$(make_orca_fakebin "$case_dir")
+  cat > "$fb/tmux" <<'EOF'
+#!/usr/bin/env python3
+import sys
+data={'GH_CONFIG_DIR':'scoped-gh','FM_TASK_SCRATCH':'/session/scratch','FM_DOCKER_LABEL':'session-label','COMPOSE_PROJECT_NAME':None}
+if sys.argv[1:5] != ['-u','show-environment','-t','=scoped-source']: sys.exit(2)
+names=[sys.argv[5]] if len(sys.argv)>5 else data
+for name in names:
+ if name not in data: sys.exit(1)
+ value=data[name]
+ print('-'+name if value is None else name+'='+value)
+EOF
+  chmod +x "$fb/tmux"
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_SCRATCH_ROOT_OVERRIDE="$short" \
+    FM_TEST_ORCA_LOG="$case_dir/terminal.log" FM_TEST_ORCA_CONSUME=1 \
+    PATH="$fb:$PATH" "$SPAWN" "$id" "$case_dir/project" \
+    --mode direct-PR --yolo off --backend orca --harness "/bin/sh '$case_dir/probe.sh'" 2>&1)
+  status=$?
+  expect_code 0 "$status" "controlled-source spawn with the footprint on should succeed: $out"
+  key=$(bash -c '. "$1/bin/fm-footprint-lib.sh"; fm_footprint_home_key "$2"' _ "$ROOT" "$home")
+  scratch="$short/$key/$id"
+  assert_grep "scratch=$scratch" "$home/state/$id.meta" "the task record must name its scratch area"
+  gen=$(cat "$scratch/.fm-generation")
+  staged=$(sed -n "s/^[^']*'\([^']*\/launch\.[^'\/]*\.sh\)'.*$/\1/p" "$case_dir/terminal.log" | tail -1)
+  [ -f "$staged.copy" ] || fail "Orca did not receive the staged launch path"
+  (umask 077; cp "$staged.copy" "$staged")
+  result=$(env -i HOME="$case_dir/user-home" PATH="$PATH" TERM=xterm /bin/sh -c ". '$staged'") ||
+    fail "controlled-source launch with the footprint on failed"
+  assert_equals "gh=scoped-gh
+scratch=$scratch
+label=firstmate.task=$key/$id/$gen
+compose=fm-$key-$id-$gen" "$result" "an allowlisted footprint name must start with the task's value, and other names keep the source's"
+  pass "Orca source values do not override this task's footprint exports"
+}
+
 # A spawn that fails after Orca accepted the launch leaves the terminal open,
 # and that pane may still be about to source the launch file, so abort cleanup
 # must not delete it out from under the pending source. The fake Orca accepts
@@ -944,6 +1011,7 @@ PY
 test_orca_agy_readiness_and_busy_classification
 test_orca_source_preserves_values_without_utf8_locale
 test_orca_launch_uses_controlled_tmux_environment
+test_orca_source_does_not_override_the_task_footprint_exports
 test_orca_allowlist_without_source_warns
 test_orca_spawn_waits_for_a_slow_pane_before_a_later_failure
 test_orca_unrun_launch_file_is_reclaimed
