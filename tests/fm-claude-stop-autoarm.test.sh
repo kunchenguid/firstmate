@@ -656,17 +656,19 @@ test_turn_failure_stop_account_error_reports_once() {
   pass "auto-arm: with the flag, an account error stops at once and reaches the parent once"
 }
 
-# With the flag, a secondmate whose parent binding is missing cannot deliver
-# the resolution: one transient error must still keep its continuation, and the
-# next Stop with a working binding delivers the resolution and clears the count.
+# With the flag, a secondmate whose parent binding goes missing after its stop was
+# reported cannot deliver the resolution: one transient error must still keep its
+# continuation, and the next Stop with a working binding delivers it and clears the count.
 test_turn_failure_stop_undelivered_resolution_keeps_transient_continuation() {
   local dir rc
   dir=$(make_secondmate_dir "$TMP_ROOT/turn-failure-undelivered")
   : > "$dir/config/claude-turn-failure-stop"
   : > "$dir/state/task.meta"
   write_arm_fixture "$dir" actionable
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=parent\n' > "$dir/.fm-secondmate-parent"
   run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed"}' >/dev/null 2>&1; rc=$?
   expect_code 0 "$rc" "an authentication failure must not schedule another turn"
+  rm -f "$dir/.fm-secondmate-parent"
   run_autoarm "$dir" >/dev/null 2>&1; rc=$?
   expect_code 2 "$rc" "a successful turn must keep its ordinary rewake"
   assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "the home's own record must show the recovery"
@@ -678,6 +680,44 @@ test_turn_failure_stop_undelivered_resolution_keeps_transient_continuation() {
   assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/parent-replies.status" "the retried resolution must reach the parent"
   [ ! -e "$dir/state/.claude-turn-failure-count" ] || fail "a delivered resolution must clear the count"
   pass "auto-arm: with the flag, an undelivered resolution is retried and never holds a transient error to a stop"
+}
+
+# With the flag, a secondmate whose stop cannot reach its parent, through a
+# missing parent binding or an unwritable parent channel, must keep its
+# continuation so a later failure retries the report; once the report lands the
+# stop holds, and a good turn still resolves the blocker recorded meanwhile.
+test_turn_failure_stop_unreported_parent_keeps_continuation() {
+  local dir rc payload
+  payload='{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed"}'
+  dir=$(make_secondmate_dir "$TMP_ROOT/turn-failure-unreported-parent")
+  : > "$dir/config/claude-turn-failure-stop"
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "an account error the parent cannot hear of must keep its continuation"
+  assert_grep 'blocked [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "the home's own record must still show the failure"
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=parent\n' > "$dir/.fm-secondmate-parent"
+  mkdir "$dir/state/parent-replies.status"
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "an account error whose parent channel cannot be written must keep its continuation"
+  rmdir "$dir/state/parent-replies.status"
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "once the parent channel works, the retried report must land and the stop hold"
+  assert_grep 'Claude cannot complete turns (authentication_failed)' "$dir/state/parent-replies.status" "the retried report must reach the parent"
+  run_autoarm "$dir" >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "a successful turn must keep its ordinary rewake"
+  assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/parent-replies.status" "a successful turn must tell the parent it recovered"
+
+  dir=$(make_secondmate_dir "$TMP_ROOT/turn-failure-unreported-parent-recovers")
+  : > "$dir/config/claude-turn-failure-stop"
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "an account error the parent cannot hear of must keep its continuation"
+  run_autoarm "$dir" >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "a successful turn must keep its ordinary rewake"
+  assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "a good turn must resolve a blocker whose parent report never landed"
+  pass "auto-arm: with the flag, a stop the parent cannot hear of keeps the continuation and retries the report"
 }
 
 # With the flag, a count that cannot be saved must not publish a blocker that
@@ -2631,6 +2671,7 @@ test_turn_failure_stop_off_keeps_every_continuation
 test_turn_failure_stop_transient_errors_stop_after_three
 test_turn_failure_stop_account_error_reports_once
 test_turn_failure_stop_undelivered_resolution_keeps_transient_continuation
+test_turn_failure_stop_unreported_parent_keeps_continuation
 test_turn_failure_stop_unsaved_count_keeps_continuation
 test_turn_failure_stop_unrecorded_blocker_keeps_continuation
 test_turn_failure_stop_silences_an_earlier_waiting_hook
