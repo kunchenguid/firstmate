@@ -12,10 +12,12 @@
 # Home-summary inventory (`--secondmate-home-summary`):
 # A failed child or a done child still listed In flight is a
 # `terminal_in_flight` contradiction, except for a done ship awaiting landing.
-# For PR delivery, use the current result's PR or the recorded PR identity.
-# A parseable PR qualifies until the current result reports it merged or closed,
-# or a retirement receipt or merge notification matches that PR. A historical
-# status event alone cannot identify the pending PR.
+# For PR delivery, use the PR in the current state result, falling back to the
+# recorded PR when the result provides no PR identity. A historical status
+# event alone cannot identify the pending PR. A parseable PR qualifies until
+# the result reports a merge or closure, a valid retirement receipt matches its
+# URL, or a merge notification matches its parsed identity. Landing evidence
+# for an earlier PR leaves the current PR eligible.
 # For local-only delivery, the project branch must still point to the pinned
 # done head, and Git must confirm that head is outside the base branch's history.
 # Use the recorded base or the project's default branch when none was recorded.
