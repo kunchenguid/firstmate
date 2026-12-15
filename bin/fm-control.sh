@@ -1424,7 +1424,7 @@ do_relaunch() {
 
   journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
   if [ "$BACKEND" = tmux ] && [ "$(agent_state)" = missing ] && fm_control_release_closed "$META" "$BACKEND" "$T"; then
-    exit_result=endpoint-gone
+    exit_result='endpoint-gone'
   else
     exit_result=$(do_exit)
   fi
