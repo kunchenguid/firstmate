@@ -1196,6 +1196,16 @@ test_home_summary_pending_landing() {
   printf '%s' "$out" | jq -e '
     .valid == false and .invalidity == {kind:"terminal_in_flight",ids:["review","local-ship"]}
   ' >/dev/null || fail "landed ships still in flight should invalidate the summary: $out"
+  # The previous delivery's receipt and merge notification can outlive it.
+  printf 'fm-pr-poll-retirement-v1\nreview\ngithub\nhttps://github.com/example/alpha/pull/42\ngithub.com\nexample/alpha\n42\n%064d\n%064d\n1:2\n1:3\n%064d\n1:4\nmerged\n' \
+    0 0 0 > "$home/state/review.pr-poll-retirement"
+  chmod 600 "$home/state/review.pr-poll-retirement"
+  printf 'done: PR https://github.com/example/alpha/pull/43\n' > "$home/state/review.status"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .invalidity == {kind:"terminal_in_flight",ids:["local-ship"]}
+      and any(.endpoints[]; .id == "review" and .state == "done")
+  ' >/dev/null || fail "old landing evidence overrode a newer ready PR: $out"
   pass "done ships remain consistent only while awaiting landing"
 }
 

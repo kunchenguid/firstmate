@@ -822,7 +822,8 @@ ship_awaiting_landing() (  # <meta> <id> <current-json>
     "PR "*) url=$(fm_dod_ready_note_url "${detail%% · *}") || return 1 ;;
   esac
   fm_pr_url_parse "$url" || return 1
-  if fm_pr_poll_retirement_receipt_valid "$STATE" "$id" && [ "$FM_PR_RETIRE_URL" = "$url" ]; then
+  # Receipt parsing sets FM_PR_* too. Keep the current identity for the marker check.
+  if ( fm_pr_poll_retirement_receipt_valid "$STATE" "$id" && [ "$FM_PR_RETIRE_URL" = "$url" ] ); then
     return 1
   fi
   ! fm_pr_poll_merge_already_notified "$STATE" "$id" \
