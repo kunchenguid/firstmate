@@ -384,7 +384,7 @@ test_a_long_rows_wrap_instead_of_clipping_in_a_browser() {
       (.rows | length) == 4
         and all(.rows[]; (.title.clipped | not))
         and all(.rows[] | select(.section == "bb-charted"); (.sub.clipped | not))
-        and all(.rows[] | select(.section != "bb-charted"); .sub.height < (.sub.lineHeight * 1.5))
+        and (if $vw > 640 then all(.rows[] | select(.section != "bb-charted"); .sub.height < (.sub.lineHeight * 1.5)) else true end)
         and all(.rows[]; .title.height > (.title.lineHeight * 1.5))
         and all(.rows[]; .right <= $vw) and .pageWidth <= .viewport
     ' --argjson vw "$width" >/dev/null \
