@@ -6,10 +6,8 @@
 #
 # Opt-in contract:
 #   - Enabled when FM_WATCH_FAST_WAKE=1, or when FM_WATCH_FAST_WAKE is unset and
-#     <config>/watch-fast-wake exists.
-#   - Disabled when FM_WATCH_FAST_WAKE=0, or when <config>/watch-fast-wake is
-#     absent (default): every call is a fast no-op that writes no file and sends
-#     no signal.
+#     <config>/watch-fast-wake exists. An empty value behaves like unset.
+#   - Otherwise disabled: a ring call writes no file and sends no signal.
 #
 # Safety invariants:
 #   1. Atomic token first: writes state/.watch-doorbell via temp+mv before
