@@ -843,6 +843,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     confidence: $a.confidence, probabilities: $a.probabilities
   }
   + (if $fb.to then {fallback: "\($choice) (\(when_of($choice))) probability \($fb.p) clears its floor \($fb.to_floor); \($picked) probability \($a.probabilities[$picked]) is below its floor \($picked_floor)"} else {} end)
+  + {offered: (if $fb.below or $sel.escalate then $answer_use else ($sel.use // []) end)}
   as $ev |
   if $sel.invalid then $ev + {status: "error", reason: $sel.invalid}
   elif $fb.below and $fb.global then
@@ -908,8 +909,8 @@ STATUS=$(jq -r '.status' <<<"$RESULT") || emit_error "status rendering failed"
 PROFILE_JQ='def proj: if . then {harness, model: (.model // null), effort: (.effort // null)} else null end;'
 PROFILE=$(jq -c "$PROFILE_JQ"'(.chosen.profile // null) | proj' <<<"$RESULT") \
   || emit_error "profile rendering failed"
-# Preserve a sole candidate on abstention so readers can compare it with the launch.
-SUGGESTED=$(jq -c "$PROFILE_JQ"'(if .chosen then null elif (.candidates // [] | length) == 1 then .candidates[0].profile else null end) | proj' <<<"$RESULT") \
+# Preserve a sole offered profile on abstention, regardless of account expansion.
+SUGGESTED=$(jq -c "$PROFILE_JQ"'(if .chosen then null elif (.offered // [] | length) == 1 then .offered[0] else null end) | proj' <<<"$RESULT") \
   || emit_error "suggestion rendering failed"
 record_task "$STATUS" "$PROFILE" "$ANSWER_CONFIDENCE" "$SUGGESTED" || emit_error "could not record the dispatch resolution"
 printf '%s\n' "$TEXT"

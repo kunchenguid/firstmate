@@ -2147,6 +2147,12 @@ run_accounts() {
 cp "$ACCT_RULES" "$RULES"
 printf 'ordinary\n%s\n' "$SECOND_CLAUDE" > "$HOME_DIR/config/claude-accounts"
 reset_log
+write_response "$RESPONSE" rule_1 0.41
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$TASK_BRIEF" --project pager
+assert_equals 'ambiguous 0.41 claude fable xhigh' "$(jq -r '"\(.status) \(.confidence) \(.suggested.harness) \(.suggested.model) \(.suggested.effort)"' "$TASK_RECORD")" \
+  "an abstention preserves the one offered profile when it expands to multiple accounts"
+pass "declared accounts do not hide a sole suggested profile"
+reset_log
 rm -f "$ACCT_HOME/.claude/quota.json"
 acct_quota "$ACCT_HOME/.claude" claude 3 -2.1
 acct_quota "$SECOND_CLAUDE" claude 98 1.67
