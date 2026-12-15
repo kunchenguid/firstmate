@@ -1399,6 +1399,7 @@ test_secondmate_control_command_carries_no_marker() {
   esac
   [ -z "$(find "$home/state/pending-replies" -type f 2>/dev/null | head -n 1)" ] \
     || fail "a control command must not open a pending-reply expectation"
+  assert_absent "$home/state/domain.control-exit" "a secondmate exit must not write a deliberate-stop marker"
   pass "fm-control: a lifecycle command to a secondmate is unmarked and opens no reply expectation"
 }
 

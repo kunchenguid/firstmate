@@ -1429,7 +1429,9 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit)
-    record_control_exit
+    case "$KIND" in
+      ship|scout) record_control_exit ;;
+    esac
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"
     ;;
   relaunch)
