@@ -119,9 +119,10 @@
 #     count across firings. A stop records one keyed claude-turn-failure blocker
 #     in state/supervisor-health.status and on a secondmate's parent channel,
 #     and while it stands no hook commits a continuation, including one an
-#     earlier Stop started; a blocker it cannot record undoes the stop, and so
-#     does a secondmate's report its parent channel cannot take, which leaves
-#     "resolving" after the restored count so the next failure retries the report.
+#     earlier Stop started; a blocker it cannot record undoes the stop. A
+#     secondmate's report its parent channel cannot take keeps the continuation,
+#     leaving "resolving" after the restored count so the next failure retries
+#     the report, unless the count was already 3, which the parent heard of.
 #     The next ordinary Stop resolves it and resets the count; a resolution it cannot
 #     deliver leaves "resolving" (alone or after a restarted count), which the
 #     next Stop retries while StopFailures count from 0 again. It runs before the
@@ -339,9 +340,13 @@ turn_failure_stop() {
   # 1 is a main home, which has no parent to tell.
   [ "$?" -le 1 ] || rc=1
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
-    # A parent that never heard of the stop would wait on a silent mate, so keep the continuation for the next failure to retry the report, and leave "resolving" so a good turn still resolves the recorded blocker.
+    # A count of 3 already reached the parent in an earlier firing, so only a stop the parent has not heard of keeps the continuation.
     if [ "$rc" -ne 0 ]; then
       read -r count _ <<< "$prev"
+      if [ "$count" = 3 ]; then
+        fm_lock_release "$TURN_FAILURE_COUNT.lock"
+        return 1
+      fi
       case "$count" in 1|2) ;; *) count=0 ;; esac
       printf '%s resolving\n' "$count" > "$TURN_FAILURE_COUNT" 2>/dev/null || rm -f "$TURN_FAILURE_COUNT"
       fm_lock_release "$TURN_FAILURE_COUNT.lock"

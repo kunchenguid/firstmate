@@ -485,7 +485,8 @@ With it present, a StopFailure whose `error` field is `authentication_failed`, `
 Any other `error` value, including none, counts toward three in a row, so an ordinary transient API error still gets its continuation.
 A stop records one `claude-turn-failure` blocker in `state/supervisor-health.status`, which the away return brief shows under supervisor health, and a secondmate also reports it once on its parent channel.
 When that blocker cannot be written, the session does not stop and keeps its continuation, so a stop is never left without a record.
-When a secondmate's parent channel cannot take the report, for example because the parent binding is missing, the session also keeps its continuation, and the next failure retries the report until it lands.
+When a secondmate's parent channel cannot take the report of a stop the parent has not yet heard of, for example because the parent binding is missing, the session keeps its continuation, and the next failure retries the report until it lands.
+A stop the parent has already heard of still stops the session, even when a later failure's report cannot be delivered.
 A stop does not re-wake the session.
 An earlier Stop hook still waiting on its watcher does not commit a continuation after a stop either.
 The one exception is a stop that lands during that hook's commit, which can still wake the session once.

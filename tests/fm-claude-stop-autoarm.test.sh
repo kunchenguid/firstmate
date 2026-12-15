@@ -704,6 +704,10 @@ test_turn_failure_stop_unreported_parent_keeps_continuation() {
   FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" "$payload" >/dev/null 2>&1; rc=$?
   expect_code 0 "$rc" "once the parent channel works, the retried report must land and the stop hold"
   assert_grep 'Claude cannot complete turns (authentication_failed)' "$dir/state/parent-replies.status" "the retried report must reach the parent"
+  rm -f "$dir/.fm-secondmate-parent"
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"server_error"}' >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "a transient error after the parent heard the stop must still stop"
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=parent\n' > "$dir/.fm-secondmate-parent"
   run_autoarm "$dir" >/dev/null 2>&1; rc=$?
   expect_code 2 "$rc" "a successful turn must keep its ordinary rewake"
   assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/parent-replies.status" "a successful turn must tell the parent it recovered"
