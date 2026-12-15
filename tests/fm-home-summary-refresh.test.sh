@@ -264,6 +264,29 @@ jq -e '.secondmate_current.records[0]
   || fail "parent fleet snapshot did not preserve the large child invalidity"
 pass "parent snapshot consumes large child ledgers without argument transport"
 
+# A single worker-written status line above Linux MAX_ARG_STRLEN (128 KiB) must
+# ride files through the secondmate record build, not jq argv. The registered
+# secondmate's parent-task status line now exceeds the per-argument limit, so
+# the parent snapshot must preserve that oversized raw event without an exec
+# failure.
+python3 - "$LARGE_PARENT_HOME/state/large-child.status" <<'PY'
+import sys
+with open(sys.argv[1], "w") as handle:
+    handle.write("working: " + "x" * 140000 + "\n")
+PY
+[ "$(wc -c < "$LARGE_PARENT_HOME/state/large-child.status")" -gt 131072 ] \
+  || fail "oversized status fixture did not exceed the per-argument limit"
+PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$LARGE_PARENT_HOME" \
+  FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
+  "$SNAPSHOT" --json > "$TMP_ROOT/status-parent-snapshot.json" \
+  || fail "parent fleet snapshot failed for an oversized secondmate status line"
+jq -e '.secondmate_current.records[0]
+  | .provenance.selected == "structured-home"
+    and (.parent_event.raw | length) > 131072' \
+  "$TMP_ROOT/status-parent-snapshot.json" >/dev/null \
+  || fail "parent snapshot did not preserve the oversized secondmate raw event"
+pass "parent snapshot carries oversized secondmate status lines by file"
+
 mkdir -p "$CADENCE_HOME/state" "$CADENCE_HOME/data" "$CADENCE_HOME/config" \
   "$CADENCE_HOME/projects"
 printf '# Seeded Firstmate home\n' > "$CADENCE_HOME/AGENTS.md"
@@ -720,15 +743,15 @@ seed_fleet_home() {
 }
 
 # Stand in for each task row's composition cost at the one jq call that
-# receives that task's current state: hang it, or hold every row until all of
-# them are being composed at once.
+# receives that task's current state (by value or by file): hang it, or hold
+# every row until all of them are being composed at once.
 COMPOSEBIN="$TMP_ROOT/composebin"
 mkdir -p "$COMPOSEBIN"
 cat > "$COMPOSEBIN/jq" <<'SH'
 #!/usr/bin/env bash
 prev=
 for arg in "$@"; do
-  if [ "$prev" = --argjson ] && [ "$arg" = current_state ]; then
+  if { [ "$prev" = --argjson ] || [ "$prev" = --slurpfile ]; } && [ "$arg" = current_state ]; then
     case "${FM_TEST_COMPOSE_MODE:-}" in
       hang) sleep 30 ;;
       rendezvous)
