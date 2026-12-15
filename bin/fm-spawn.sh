@@ -8338,11 +8338,11 @@ elif [ "$BACKEND" = hc ] && [ "$RELAUNCH" -eq 1 ]; then
   # A shell left behind by a TUI can still receive TUI-encoded keystrokes.
   # Put every launch export in the staged file so relaunch sends one raw line.
   if [ -n "$SPAWN_TRACEPARENT" ] && spawn_record_traceparent; then
-    LAUNCH="export TRACEPARENT=$(shell_quote "$SPAWN_TRACEPARENT"); $LAUNCH"
+    HC_RELAUNCH_PANE_EXPORTS="export TRACEPARENT=$(shell_quote "$SPAWN_TRACEPARENT"); "
   else
-    LAUNCH="unset TRACEPARENT; $LAUNCH"
+    HC_RELAUNCH_PANE_EXPORTS="unset TRACEPARENT; "
   fi
-  LAUNCH="export GOTMPDIR=$(shell_quote "$TASK_TMP/gotmp") FM_TASK_ID=$(shell_quote "$ID"); $LAUNCH"
+  HC_RELAUNCH_PANE_EXPORTS="export GOTMPDIR=$(shell_quote "$TASK_TMP/gotmp") FM_TASK_ID=$(shell_quote "$ID") FM_HOME=$(shell_quote "$SPAWN_WORKER_FM_HOME"); $HC_RELAUNCH_PANE_EXPORTS"
 else
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
@@ -8437,6 +8437,7 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   fi
   LAUNCH="$LAUNCH_ENV_PREFIX /bin/sh -c $(shell_quote "$LAUNCH")"
 fi
+LAUNCH="${HC_RELAUNCH_PANE_EXPORTS:-}$LAUNCH"
 if [ "$BACKEND" = t3code ]; then
   # No pane: the launch is the thread's first message, carrying the same
   # encoded brief the LAUNCH template embeds; MODEL/EFFORT were fixed as the
