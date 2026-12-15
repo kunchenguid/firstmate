@@ -2228,8 +2228,12 @@ fm_treehouse_slot_lease() {  # <project-dir> <worktree> <holder> <require-free:0
   fi
   [ "$require_free" = 1 ] || return 0
   secs=$("$@") || return 2
-  owner=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json "${root[@]}") 2>/dev/null \
-    | jq -r --arg p "$slot_path" \
+  local status_out status_err
+  status_err=$(mktemp) || return 2
+  status_out=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json "${root[@]}") 2>"$status_err") || status_out=
+  [ ! -s "$status_err" ] || status_out=
+  rm -f "$status_err"
+  owner=$(printf '%s' "$status_out" | jq -r --arg p "$slot_path" \
       '[.[] | select(.path == $p)] | first
        | if . != null and .status == "leased" and (.processes | type) == "array"
          then "leased:" + (.lease_holder // "") + ":" + (.processes | length | tostring)

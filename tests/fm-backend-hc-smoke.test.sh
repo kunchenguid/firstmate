@@ -94,7 +94,9 @@ procs='[]'
 case "\$1" in
   status)
     case "\$state" in
-      leased:*) printf '[{"path":"%s","status":"leased","lease_holder":"%s","processes":%s}]\n' "\$slot" "\${state#leased:}" "\$procs" ;;
+      leased:*)
+        [ ! -e '$TMP_ROOT/treehouse.scanwarn' ] || echo 'warning: could not enumerate processes' >&2
+        printf '[{"path":"%s","status":"leased","lease_holder":"%s","processes":%s}]\n' "\$slot" "\${state#leased:}" "\$procs" ;;
       *) printf '[{"path":"%s","status":"%s","processes":%s}]\n' "\$slot" "\$state" "\$procs" ;;
     esac ;;
   lease)
@@ -426,6 +428,14 @@ if "$relaunch_supported"; then
   assert_contains "$out" "with no processes inside" "a retry still names the slot another holder is using"
   [ ! -e "$WT/launch-proof" ] || fail "a retry launched into a slot another holder is using"
   rm -f "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log" "$TMP_ROOT/treehouse.procs"
+  : > "$TMP_ROOT/treehouse.scanwarn"
+  if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
+    fail "relaunch trusted a lease check whose Treehouse process scan warned"
+  fi
+  assert_contains "$out" "with no processes inside" "an unverified process scan refuses the slot"
+  assert_equals "$(cat "$META")" "$before" "an unverified process scan preserves the task record"
+  [ ! -e "$WT/launch-proof" ] || fail "an unverified process scan launched a new worker"
+  rm -f "$TMP_ROOT/treehouse.scanwarn" "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
   out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
   assert_equals "$(cat "$TMP_ROOT/treehouse.state")" "leased:$ID" "relaunch left the slot leased to the task in Treehouse state"
   prove_replacement "$(fm_meta_get "$META" hc_terminal)"
