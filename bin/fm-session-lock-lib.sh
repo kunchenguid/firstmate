@@ -36,7 +36,7 @@ unset _FM_SESSION_LOCK_LIB_DIR
 # (verified, omp 18.1.11) and `agy` or `antigravity`, and a substring match would
 # claim ompd, comp, or unrelated antigravity commands.
 # agy's sandbox-init `exe` name is owned by bin/fm-agy-process-lib.sh.
-# omp's own daemon workers share that name and are excluded by fm_omp_daemon_worker below.
+# omp's own daemon workers are excluded by fm_omp_daemon_worker below.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$'
 
 # True when full argument string $1 is one of omp's daemon worker processes
@@ -47,12 +47,12 @@ FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^ant
 # Only that position counts, so a session whose prompt merely mentions the
 # token is still a session.
 #
-# They run the same omp program as a session, so the identity checks would
-# claim them, but none of them is a session. The daemon broker in particular
-# hosts the bash tool's `name`d services and is shared by every omp process in
-# the same project directory - every firstmate primary, since they all start in
-# this checkout. Its parent is whichever omp launched it (or pid 1 once that
-# process exits), so neither the broker nor anything above it identifies the
+# A compiled worker carries the session's `omp` name, so the name match would
+# claim it, but no worker of either install is a session. The daemon broker
+# in particular hosts the bash tool's `name`d services and is shared by every
+# omp process in the same project directory - every firstmate primary, since
+# they all start in this checkout. Its parent is whichever omp launched it (or
+# pid 1 once that process exits), so neither the broker nor anything above it identifies the
 # session that asked for the command. Verified on omp 18.8.0 through 18.8.4: a
 # `name`d bash call running bin/fm-session-start.sh recorded the broker in
 # state/.lock, where it outlived every session and pinned the lock.
