@@ -2473,6 +2473,7 @@ prepare_unprivileged_drain() {
     mkdir -p "$FM_UNPRIV_BIN" && cp -a "$ROOT/bin/." "$FM_UNPRIV_BIN" \
       && chmod -R a+rX "$FM_UNPRIV_BIN" || return 1
   fi
+  # shellcheck disable=SC2016 # The inner shell, not this one, expands $1-$4.
   setpriv --reuid="$FM_UNPRIV_UID" --regid="$FM_UNPRIV_GID" --clear-groups \
     sh -c '[ -x "$1" ] && [ -x "$2" ] && [ -x "$3" ] && [ -w "$3" ] \
       && [ -r "$4" ] && [ -x "$4" ]' _ \
