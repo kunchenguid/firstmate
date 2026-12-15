@@ -129,6 +129,7 @@ workspace_label() {  # <workspace-id>
 make_secondmate_home() {  # <id>
   local home="$TMP_ROOT/home-2ndmate-$1"
   mkdir -p "$home/state" "$home/config" "$home/data" "$home/projects" "$home/bin"
+  printf 'on\n' > "$home/config/herdr-presentation-spaces"
   printf '%s\n' "$1" > "$home/.fm-secondmate-home"
   printf '# Firstmate secondmate fixture\n' > "$home/AGENTS.md"
   printf 'Secondmate %s charter.\n' "$1" > "$home/data/charter.md"
