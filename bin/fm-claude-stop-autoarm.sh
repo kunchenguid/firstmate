@@ -301,10 +301,14 @@ turn_failure_stop() {
   case "$count" in 1|2|3) ;; resolving) pending=resolving; count=0 ;; *) count=0 ;; esac
   [ "$pending" = resolving ] || pending=
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+    if [ "$count" = 3 ]; then
+      fm_lock_release "$TURN_FAILURE_COUNT.lock"
+      return 1
+    fi
     error=$(printf '%s' "$PAYLOAD" | jq -r '.error // empty | strings' 2>/dev/null || true)
     case "$error" in
       authentication_failed|oauth_org_not_allowed|account_on_hold|billing_error|invalid_request|model_not_found|cloud_credential_error) count=3 ;;
-      *) error=transient_or_unknown; [ "$count" -ge 3 ] || count=$((count + 1)) ;;
+      *) error=transient_or_unknown; count=$((count + 1)) ;;
     esac
     # A blocker published without a saved count would never be resolved, so a failed save keeps the continuation.
     if ! { printf '%s\n' "$count${pending:+ $pending}" > "$TURN_FAILURE_COUNT.tmp" && mv -f "$TURN_FAILURE_COUNT.tmp" "$TURN_FAILURE_COUNT"; } 2>/dev/null \

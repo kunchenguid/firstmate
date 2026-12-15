@@ -772,6 +772,25 @@ test_turn_failure_stop_removed_flag_releases_a_tripped_count() {
   pass "auto-arm: removing config/claude-turn-failure-stop releases a tripped breaker"
 }
 
+# A stop the parent already heard of must not be re-described by a later failure:
+# the first cause stays the only blocker in the home and on the parent channel.
+test_turn_failure_stop_tripped_stop_is_not_republished() {
+  local dir rc
+  dir=$(make_secondmate_dir "$TMP_ROOT/turn-failure-tripped-republish")
+  : > "$dir/config/claude-turn-failure-stop"
+  : > "$dir/state/task.meta"
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=parent\n' > "$dir/.fm-secondmate-parent"
+  write_arm_fixture "$dir" actionable
+  run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed"}' >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "an authentication failure must trip the breaker"
+  FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"server_error"}' >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "a transient error after a tripped stop must still stop"
+  [ "$(grep -c 'blocked \[key=claude-turn-failure\]' "$dir/state/supervisor-health.status")" = 1 ] || fail "a tripped stop must keep exactly one blocker at home"
+  [ "$(grep -c 'Claude cannot complete turns (authentication_failed)' "$dir/state/parent-replies.status")" = 1 ] || fail "the parent must hear the stop exactly once"
+  ! grep -q 'server_error' "$dir/state/supervisor-health.status" "$dir/state/parent-replies.status" 2>/dev/null || fail "a later failure must not re-describe the stop"
+  pass "auto-arm: a failure after a tripped stop neither re-records nor re-reports the blocker"
+}
+
 # With the flag, a Stop hook from an earlier turn may still be waiting on its
 # watcher when the next turn fails with an account error. Once the breaker
 # stops continuations, that earlier hook must not wake the session either.
@@ -2680,6 +2699,7 @@ test_turn_failure_stop_unsaved_count_keeps_continuation
 test_turn_failure_stop_unrecorded_blocker_keeps_continuation
 test_turn_failure_stop_silences_an_earlier_waiting_hook
 test_turn_failure_stop_removed_flag_releases_a_tripped_count
+test_turn_failure_stop_tripped_stop_is_not_republished
 test_stopfailure_failure_continuations_are_paced
 test_stopfailure_paced_rewake_honors_afk_and_need_after_wait
 test_attached_cycle_end_starts_handling_successor
