@@ -86,16 +86,16 @@ It re-arms by parking that awaited hook on `bin/fm-watch-arm.sh` and returning a
 
 ### Claude Stop hook
 
-Claude's `.claude/settings.json` Stop/StopFailure `asyncRewake` hook (`bin/fm-claude-stop-autoarm.sh`) owns routine tokenless re-arm.
+Claude's `.claude/settings.json` `asyncRewake` hook (`bin/fm-claude-stop-autoarm.sh`) owns routine tokenless re-arm.
 Do not run the hook as a manual arm from a tool turn: a short-lived tool process cannot own its park; its header and help own the invocation contract.
 The hook fires on every Stop and StopFailure and on resume SessionStart, covering API-error turn ends and session replacement, except when `FM_TASK_ID` marks the pane a task worker.
 On each event, an eligible primary with supervision need admits one home-scoped owner, which foregrounds `bin/fm-watch-arm.sh` inside the hook-owned process tree.
 If `/restart` re-execs the session in place, the replacement image's async resume SessionStart supersedes the orphaned claim and delivers an actionable close while the session is idle.
 The first eligible Stop or StopFailure remains the backstop for an orphaned claim after session replacement.
-The default supervision host replaces the previous host and starts a fresh cycle against the durable wake queue; plain-arm resume uses the existing watcher restart recovery only when queued wakes and an unacknowledged downtime close need resurfacing.
+The default supervision host replaces the previous host and starts a fresh cycle against the durable wake queue.
+Plain-arm resume selects watcher restart recovery when the wake queue is nonempty and the recovery marker is pending or announced downtime; otherwise it can attach to the existing watcher.
 Ordinary Stop arms can attach to a running watcher through `bin/fm-watch-arm.sh`.
-The hook's `resume` SessionStart registration records the session-open mark and continues through the same admission and arm path; the [generation-claim contract](turnend-guard.md#auto-arm-generation-claim) names the accepted setup-race residual.
-[`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition.
+[`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition and session-open mark, including the accepted setup-race residual.
 While supervision is still needed, or the [supervision host](supervision-host.md#captain-outcomes) hands back captain outcomes, and away mode remains inactive, an actionable close wakes the idle session through exit 2.
 StopFailure-driven continuations are paced rather than dropped during persistent API errors; after waiting, the hook stands down silently if away mode appeared or neither supervision nor such a hand-back still needs main.
 The script header owns the storm-bound mechanics, [configuration](configuration.md#environment-variables) lists the cooldown override, and [StopFailure verification](verification/supervision.md#stopfailure-auto-arm) records the Herdr-hosted evidence and deterministic regression entry point.

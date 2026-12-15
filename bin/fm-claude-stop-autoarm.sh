@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Claude Stop/StopFailure-owned watcher auto-arm (asyncRewake hook).
+# Claude watcher auto-arm (asyncRewake hook).
 #
-# Registered in tracked .claude/settings.json as a Stop command hook AND as a
-# StopFailure command hook, each with "asyncRewake": true and an explicit
+# Registered in tracked .claude/settings.json as Stop, StopFailure, and resume
+# SessionStart command hooks, each with "asyncRewake": true and an explicit
 # multi-hour timeout. Claude Code fires it in the background on EVERY Stop of
 # a Claude primary session, and on EVERY StopFailure (the API-error turn end
 # that skips the entire Stop phase), with no deduplication across firings. The

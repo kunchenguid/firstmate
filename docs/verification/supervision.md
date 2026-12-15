@@ -593,7 +593,7 @@ The timeout hook trapped `TERM`, backgrounded `sleep 300`, waited, and on `TERM`
 
 ### Claude restart in place
 
-This supports the generation-claim rule in [`turnend-guard.md`](../turnend-guard.md#auto-arm-generation-claim) that a claim taken before a `SessionStart` is not open.
+This supports the [session-open generation-claim rule](../turnend-guard.md#auto-arm-generation-claim).
 It was measured on 2026-12-15 on Claude Code 2.1.347 on Linux x86_64, in a scratch git project in a tmux session with no Firstmate hooks loaded.
 The project registered one async `Stop` hook and one logging `SessionStart` hook in `.claude/settings.json`, in an interactive `claude --model haiku` session.
 The `Stop` hook logged its pid, parent pid, and `session_id`, slept 120 seconds, printed a reply request to stderr, and exited 2.
