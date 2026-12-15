@@ -380,7 +380,17 @@ printf '%s\n' "$2" >> "$FM_TEST_SHOW_LOG"
 if [ "${FM_TEST_DONE_ON_SECOND_SHOW:-0}" = 1 ] && [ "$(wc -l < "$FM_TEST_SHOW_LOG")" -eq 2 ]; then
   printf 'done\n' > "$FM_TEST_NATIVE_STATE"
 fi
-printf '  state: %s\n  held: no\n  blocked: no\n  priority: 2\n  created: 2026-01-01\n  blocked_by: none\n  body: "Owner: Numa\\nFinish line: Deliver\\nNext action: Proceed"\n' "$(< "$FM_TEST_NATIVE_STATE")"
+state=$(< "$FM_TEST_NATIVE_STATE")
+held=no
+blocked=no
+if [ -n "${FM_TEST_INELIGIBLE_ON_SECOND_SHOW:-}" ] && [ "$(wc -l < "$FM_TEST_SHOW_LOG")" -eq 2 ]; then
+  case "$FM_TEST_INELIGIBLE_ON_SECOND_SHOW" in
+    held) held=yes ;;
+    blocked) blocked=yes ;;
+    state-held) state=held ;;
+  esac
+fi
+printf '  state: %s\n  held: %s\n  blocked: %s\n  priority: 2\n  created: 2026-01-01\n  blocked_by: none\n  body: "Owner: Numa\\nFinish line: Deliver\\nNext action: Proceed"\n' "$state" "$held" "$blocked"
 SH
 chmod +x "$fixture/bin/tasks-axi"
 export FM_TEST_NATIVE_STATE="$fixture/native-state" FM_TEST_SHOW_LOG="$fixture/native-shows" TASKS_AXI_BACKEND=sqlite
@@ -403,6 +413,17 @@ fi
   || fail 'ready reported native completion as missing fields'
 ! grep -F 'task=native priority=' "$fixture/ready-completed" >/dev/null \
   || fail 'ready selected a completed native task'
+for ineligible in held blocked state-held; do
+  printf 'queued\n' > "$fixture/native-state"
+  : > "$FM_TEST_SHOW_LOG"
+  FM_TEST_INELIGIBLE_ON_SECOND_SHOW="$ineligible" bash "$root/bin/fm-commitment-review.sh" ready > "$fixture/ready-$ineligible" \
+    || fail "ready failed when task became $ineligible between native reads"
+  if [ "$(wc -l < "$FM_TEST_SHOW_LOG")" -ne 2 ] \
+      || grep -F 'task=native priority=' "$fixture/ready-$ineligible" >/dev/null \
+      || grep -F 'task=native needs native' "$fixture/ready-$ineligible" >/dev/null; then
+    fail "ready selected or misreported a task that became $ineligible between its native reads"
+  fi
+done
 # The portable-shell half runs as its own fresh home so the main scenario's
 # shared fixture state cannot mask a portability regression.
 fm_run_timed 120 bash "$root/tests/fm-commitment-followup.test.sh" --portability-fixture \

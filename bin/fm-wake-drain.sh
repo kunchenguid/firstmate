@@ -49,6 +49,7 @@ ACK_REMOVED=0
 PRESENTED_MAX=0
 ACK_FINGERPRINTS=
 ACK_NOTICE_FINGERPRINTS=
+ACK_REVIEW_ROWS=
 PRESENTATION_LOCK_TIMEOUT=${FM_STATUS_PRESENTATION_LOCK_TIMEOUT:-10}
 BRANCH_OUTCOMES_RC=0
 case "$PRESENTATION_LOCK_TIMEOUT" in ''|*[!0-9]*|0) PRESENTATION_LOCK_TIMEOUT=10 ;; esac
@@ -944,16 +945,6 @@ if [ -n "$ACK_THROUGH" ]; then
       exit 1
     }
   else
-    ACK_REVIEW_ROWS=$(awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
-      BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
-      $3 == "check" && $2 ~ /^[0-9]+$/ && $2 <= cutoff && ($2 in owned) &&
-        $4 ~ /^commitment-review:[a-f0-9]+$/ &&
-        $5 ~ /^commitment review due: task=[A-Za-z0-9._-]+ priority=/ {
-          id=$5; sub(/^commitment review due: task=/, "", id); sub(/ priority=.*/, "", id)
-          fingerprint=$4; sub(/^commitment-review:/, "", fingerprint)
-          if (length(fingerprint) == 32) print id "\t" fingerprint
-        }
-    ' "$FM_WAKE_QUEUE") || exit 1
     awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
       BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in owned) { print }
@@ -963,6 +954,18 @@ if [ -n "$ACK_THROUGH" ]; then
       exit 1
     }
   fi
+  ACK_ROWS_FILE=$MAIN_ROWS_FILE
+  [ "$ACTOR" != branch ] || ACK_ROWS_FILE=$ELIGIBLE_ROWS_FILE
+  ACK_REVIEW_ROWS=$(awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$ACK_ROWS_FILE" '
+    BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
+    $3 == "check" && $2 ~ /^[0-9]+$/ && $2 <= cutoff && ($2 in owned) &&
+      $4 ~ /^commitment-review:[a-f0-9]+$/ &&
+      $5 ~ /^commitment review due: task=[A-Za-z0-9._-]+ priority=/ {
+        id=$5; sub(/^commitment review due: task=/, "", id); sub(/ priority=.*/, "", id)
+        fingerprint=$4; sub(/^commitment-review:/, "", fingerprint)
+        if (length(fingerprint) == 32) print id "\t" fingerprint
+      }
+  ' "$FM_WAKE_QUEUE") || exit 1
   HANDOFF_ACK=
   if [ "$ACTOR" = main ] && [ -f "$STATE/.supervision-handoff-pending" ]; then
     HANDOFF_TOKEN=$(cat "$STATE/.supervision-handoff-pending") || exit 1
@@ -993,8 +996,9 @@ if [ -n "$ACK_THROUGH" ]; then
   # Record the review acknowledgement receipt before the queue row disappears:
   # the 300-second follow-up interval starts from that receipt, so a row
   # consumed without it would lose its cadence anchor.
-  if [ "$ACTOR" = main ] && [ -n "$ACK_REVIEW_ROWS" ]; then
+  if [ -n "$ACK_REVIEW_ROWS" ]; then
     while IFS=$'\t' read -r id fingerprint; do
+      [ -n "$id" ] || continue
       FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
         bash "$SCRIPT_DIR/fm-commitment-review.sh" record-ack "$id" "$fingerprint" || {
           echo "wake drain: commitment acknowledgement receipt could not be recorded" >&2

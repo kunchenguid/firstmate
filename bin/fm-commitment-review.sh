@@ -51,6 +51,7 @@ set -eu
 export LC_ALL=C
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 ACCEPTANCE="$STATE/.commitment-intake-acceptance"
@@ -649,7 +650,7 @@ enrolled_ids() {
 }
 needed() {
   local ids snapshot
-  fm_backlog_backend_manual "$FM_HOME/config" && return 1
+  fm_backlog_backend_manual "$CONFIG" && return 1
   ids=$(enrolled_ids) || return 0
   [ -n "$ids" ] || return 1
   # A full scan can prove all bound native tasks done. Any changed native or
@@ -751,11 +752,16 @@ review_row() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$eligible" "$priority" "$fingerprint" "$created" "$due" "$blocked_by" "$state" "$held" "$blocked"
 }
 task_fields() {
-  local id=$1 out=${2-} body field state
+  local id=$1 out=${2-} body field state held blocked
   if [ "$#" -eq 1 ]; then out=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 2; fi
   state=$(printf '%s\n' "$out" | sed -n 's/^  state: *//p' | head -1)
-  state=${state//\"/}
-  case "$state" in queued|in_flight|held) ;; done) return 4 ;; *) return 2 ;; esac
+  held=$(printf '%s\n' "$out" | sed -n 's/^  held: *//p' | head -1)
+  blocked=$(printf '%s\n' "$out" | sed -n 's/^  blocked: *//p' | head -1)
+  state=${state//\"/}; held=${held//\"/}; blocked=${blocked//\"/}
+  case "$state" in queued|in_flight) ;; done|held) return 4 ;; *) return 2 ;; esac
+  case "$held" in yes|no) ;; *) return 2 ;; esac
+  case "$blocked" in yes|no) ;; *) return 2 ;; esac
+  [ "$held" = no ] && [ "$blocked" = no ] || return 4
   body=$(printf '%s\n' "$out" | sed -n 's/^  body: "\(.*\)"$/\1/p' | head -1)
   body=${body//\\n/$'\n'}
   for field in Owner 'Finish line' 'Next action'; do
@@ -772,7 +778,7 @@ scan() {
   local struct_changed anchor_base interval_for_due decision_iso day still_seconds cap_flag fired_flag base_dir row_tmp decision_next
   mkdir -p "$STATE" && [ ! -L "$STATE" ] || return 1
   [ ! -L "$PROGRESS" ] && { [ ! -e "$PROGRESS" ] || [ -f "$PROGRESS" ]; } || return 2
-  fm_backlog_backend_manual "$FM_HOME/config" && return 0
+  fm_backlog_backend_manual "$CONFIG" && return 0
   ids=$(enrolled_ids) || return $?
   snapshot=$(quick_evidence "$ids") || return 1
   ids_digest=$(hash_sha256 "$ids") || return 1
@@ -1104,7 +1110,7 @@ scan() {
 }
 ready() {
   local ids id row eligible priority fingerprint created due blocked_by blocker blockers='' rank count candidate pending='' fields state uncertain=''
-  fm_backlog_backend_manual "$FM_HOME/config" && return 0
+  fm_backlog_backend_manual "$CONFIG" && return 0
   ids=$(enrolled_ids) || return $?
   while IFS= read -r id; do
     [ -n "$id" ] || continue
@@ -1175,20 +1181,36 @@ owner_session() {
   fm_session_pid_valid "$lock_pid" || return 1
   printf '%s\n' "$lock_pid"
 }
+owner_marker_path() {
+  local lock_pid marker candidate selected=''
+  if [ -n "${FM_COMMITMENT_OWNER_MARKER:-}" ]; then
+    case "$FM_COMMITMENT_OWNER_MARKER" in
+      .pi-watch-extension-loaded|.omp-watch-extension-loaded) printf '%s\n' "$STATE/$FM_COMMITMENT_OWNER_MARKER"; return 0 ;;
+    esac
+    return 1
+  fi
+  [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] || return 1
+  lock_pid=$(sed -n '1p' "$STATE/.lock" 2>/dev/null) || return 1
+  fm_session_pid_valid "$lock_pid" || return 1
+  for candidate in .pi-watch-extension-loaded .omp-watch-extension-loaded; do
+    marker="$STATE/$candidate"
+    [ -e "$marker" ] || [ -L "$marker" ] || continue
+    [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+    [ "$(sed -n '2p' "$marker" 2>/dev/null || true)" = "$lock_pid" ] || continue
+    [ -z "$selected" ] || return 1
+    selected=$marker
+  done
+  [ -z "$selected" ] || printf '%s\n' "$selected"
+}
 owner_matches() {
-  local session=$1 generation=$2 marker_name marker lock_pid
-  marker_name="${FM_COMMITMENT_OWNER_MARKER:-.pi-watch-extension-loaded}"
-  marker="$STATE/$marker_name"
-  case "$marker_name" in
-    .pi-watch-extension-loaded|.omp-watch-extension-loaded) ;;
-    *) return 1 ;;
-  esac
+  local session=$1 generation=$2 marker lock_pid
+  marker=$(owner_marker_path) || return 1
   [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] || return 1
   lock_pid=$(sed -n '1p' "$STATE/.lock") || return 1
   fm_session_pid_valid "$lock_pid" || return 1
   fm_harness_pid_alive "$lock_pid" || return 1
   fm_session_lock_owned_by_self "$STATE" || return 1
-  if [ -e "$marker" ] || [ -L "$marker" ]; then
+  if [ -n "$marker" ] && { [ -e "$marker" ] || [ -L "$marker" ]; }; then
     [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
     [ "$(sed -n '2p' "$marker")" = "$lock_pid" ] || return 1
   else
@@ -1270,7 +1292,7 @@ refuse() { printf 'clarification required: current head acceptance unavailable\n
 show_target() {
   local id=$1 row eligibility
   [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || return 3
-  fm_backlog_backend_manual "$FM_HOME/config" && return 3
+  fm_backlog_backend_manual "$CONFIG" && return 3
   row=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 3
   eligibility=$(review_row "$id" "$row") || return 3
   [ "${eligibility%%$'\t'*}" = 1 ] && task_fields "$id" "$row" >/dev/null || return 3
@@ -1299,7 +1321,7 @@ intake() {
   fi
   if [ -n "$supplied_digest" ] && [ "$digest" != "$supplied_digest" ]; then refuse; return 3; fi
   expected=$(< "$ACCEPTANCE")
-  if fm_backlog_backend_manual "$FM_HOME/config"; then revoke "$expected" || return 2; return 3; fi
+  if fm_backlog_backend_manual "$CONFIG"; then revoke "$expected" || return 2; return 3; fi
   FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_probe "$DATA" "$id" >/dev/null 2>&1 || status=$?
   if [ "$status" -ne 0 ]; then
     if [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then revoke "$expected" || return 2; return 3; fi
@@ -1388,7 +1410,7 @@ intake() {
 }
 validate_owner() {
   local marker generation session
-  marker="$STATE/${FM_COMMITMENT_OWNER_MARKER:-.pi-watch-extension-loaded}"
+  marker=$(owner_marker_path) || return 3
   generation=$(owner_generation "$marker") || return 3
   session=$(owner_session) || return 3
   [ -n "$generation" ] && [ -n "$session" ] || return 3
@@ -1397,8 +1419,7 @@ validate_owner() {
 validate_intake() {
   local id=$1 request=$2 digest=$3 home record line last_record='' status=0 marker session generation
   [[ "$id" =~ ^[A-Za-z0-9._-]+$ && "$request" =~ ^[a-f0-9-]{36}$ && "$digest" =~ ^[a-f0-9]{64}$ ]] || return 3
-  marker="$STATE/${FM_COMMITMENT_OWNER_MARKER:-.pi-watch-extension-loaded}"
-  [ -f "$marker" ] && [ ! -L "$marker" ] || return 3
+  marker=$(owner_marker_path) || return 3
   session=$(owner_session) || return 3
   generation=$(owner_generation "$marker") || return 3
   validate_owner "$generation" || return 3
@@ -1423,7 +1444,7 @@ validate_intake() {
     esac
   done < "$LEDGER"
   if [ "$status" -eq 0 ] && [ "$last_record" = "$record" ]; then
-    if fm_backlog_backend_manual "$FM_HOME/config"; then
+    if fm_backlog_backend_manual "$CONFIG"; then
       status=3
     else
       if intake_task_eligible "$id"; then

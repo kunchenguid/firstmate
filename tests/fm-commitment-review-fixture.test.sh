@@ -104,11 +104,11 @@ if [ "$marker_name" = .pi-watch-extension-loaded ]; then
 else
   printf 'sha256:fixture\n%s\n' "\$\$" > "$state/$marker_name"
 fi
-FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_COMMITMENT_OWNER_MARKER="$marker_name" \
+FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
   bash "$root/bin/fm-commitment-review.sh" validate-owner "\$generation"
 # A different generation must be refused, so the passing case above cannot be
 # vacuous.
-if FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_COMMITMENT_OWNER_MARKER="$marker_name" \
+if FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
     bash "$root/bin/fm-commitment-review.sh" validate-owner not-the-owner; then
   exit 1
 fi
@@ -119,4 +119,67 @@ SH
 }
 owner_case .pi-watch-extension-loaded pi
 owner_case .omp-watch-extension-loaded omp
-printf 'ok - native settlement, uncertain reads, ordered readiness, and Pi/OMP ownership\n'
+
+claude_home="$fixture/owner-claude"
+claude_state="$claude_home/state"
+mkdir -p "$claude_state" "$claude_home/data" "$claude_home/config"
+TASKS_AXI_BACKEND=markdown tasks-axi add claude-owned 'claude owned task' \
+  --body $'Owner: Numa\nFinish line: Deliver with evidence\nNext action: Continue authorized work' \
+  --file "$claude_home/data/backlog.md" >/dev/null || fail 'claude native add'
+claude_hash=$(printf '%s' "$claude_home|$claude_state" | sha256_text)
+claude_hash=${claude_hash:0:32}
+printf '<!-- fm-commitment-intake:v2 id=claude-owned home=%s request=44444444-4444-4444-4444-444444444444 digest=%064d -->\n' \
+  "$claude_hash" 0 > "$claude_home/data/commitments.md"
+ln -sf "$(command -v bash)" "$fixture/bin/claude"
+cat > "$fixture/owner-claude.sh" <<SH
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "\$\$" > "$claude_state/.lock"
+printf 'claude-session\n' > "$claude_state/.lock-session"
+FM_HOME="$claude_home" FM_STATE_OVERRIDE="$claude_state" \\
+  bash "$root/bin/fm-commitment-review.sh" validate-owner "\$\$"
+FM_HOME="$claude_home" FM_STATE_OVERRIDE="$claude_state" \\
+  bash "$root/bin/fm-commitment-review.sh" validate-intake claude-owned 44444444-4444-4444-4444-444444444444 $(printf '%064d' 0)
+if FM_HOME="$claude_home" FM_STATE_OVERRIDE="$claude_state" \\
+    bash "$root/bin/fm-commitment-review.sh" validate-intake claude-owned 44444444-4444-4444-4444-444444444444 $(printf '%064d' 1); then
+  exit 1
+fi
+SH
+chmod +x "$fixture/owner-claude.sh"
+env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$fixture/bin/claude" "$fixture/owner-claude.sh" \
+  || fail 'Claude owner path failed'
+
+manual_home="$fixture/override-home"
+manual_config="$fixture/override-config"
+mkdir -p "$manual_home/state" "$manual_home/data" "$manual_home/config" "$manual_config"
+printf 'manual\n' > "$manual_config/backlog-backend"
+manual_hash=$(printf '%s' "$manual_home|$manual_home/state" | sha256_text)
+manual_hash=${manual_hash:0:32}
+printf '<!-- fm-commitment-intake:v2 id=manual-task home=%s request=55555555-5555-5555-5555-555555555555 digest=%064d -->\n' \
+  "$manual_hash" 0 > "$manual_home/data/commitments.md"
+cat > "$fixture/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_TEST_MANUAL_AXI_CALLED"
+exit 99
+SH
+chmod +x "$fixture/fakebin/tasks-axi"
+run_manual() {
+  PATH="$fixture/fakebin:$PATH" FM_TEST_MANUAL_AXI_CALLED="$fixture/manual-axi-called" \
+    FM_HOME="$manual_home" FM_STATE_OVERRIDE="$manual_home/state" FM_CONFIG_OVERRIDE="$manual_config" \
+    bash "$root/bin/fm-commitment-review.sh" "$@"
+}
+rm -f "$fixture/manual-axi-called"
+manual_scan_rc=0
+run_manual scan > "$fixture/manual-scan" 2>&1 || manual_scan_rc=$?
+[ "$manual_scan_rc" -eq 0 ] && [ ! -s "$fixture/manual-scan" ] \
+  || fail 'FM_CONFIG_OVERRIDE manual backend did not suppress scan'
+run_manual ready > "$fixture/manual-ready" 2>&1 || fail 'FM_CONFIG_OVERRIDE manual ready failed'
+[ ! -s "$fixture/manual-ready" ] || fail 'FM_CONFIG_OVERRIDE manual backend did not suppress ready'
+manual_needed_rc=0
+run_manual needed || manual_needed_rc=$?
+[ "$manual_needed_rc" -eq 1 ] || fail 'FM_CONFIG_OVERRIDE manual backend did not suppress needed'
+manual_show_rc=0
+run_manual show-target manual-task > "$fixture/manual-show" 2>&1 || manual_show_rc=$?
+[ "$manual_show_rc" -eq 3 ] || fail 'FM_CONFIG_OVERRIDE manual backend did not suppress show-target'
+[ ! -e "$fixture/manual-axi-called" ] || fail 'FM_CONFIG_OVERRIDE manual backend still invoked tasks-axi'
+printf 'ok - native settlement, uncertain reads, ordered readiness, and harness ownership\n'
