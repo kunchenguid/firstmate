@@ -43,12 +43,12 @@ Notification Center is macOS-only, so `arm` refuses on any other platform.
 
 ## Relationship to the quota process-event source
 
-[`bin/fm-procevent-quota.sh`](../bin/fm-procevent-quota.sh) reads the same `quota-axi` snapshot, so the two are worth telling apart.
-That source arms a blocking poll that fires at most once, wakes firstmate with a durable `check:` event, compares a tracked provider's aggregate `effectivePercentRemaining`, and must be re-armed by hand for any further monitoring.
+The [quota process-event source](../bin/fm-procevent-quota.sh) makes its own `quota-axi` requests and wakes firstmate once per registration with a durable `check:` event.
+See its `--help` for provider selection and trigger conditions.
 This warner is the standing half of that problem: it compares each named window separately and re-arms itself every time a window reads back below its threshold.
 A crossing raises a macOS notification and, once armed, also reaches firstmate as one `check:` wake per crossing, because the armed shim's report line is what the watcher turns into that wake.
 Naming the window is the point, because the session and weekly windows exhaust at very different times, so an aggregate figure does not say which one is about to run out.
-Neither replaces the other, and arming both is reasonable: this one warns per window on every crossing while a window is still closing, and the other fires once on a provider-wide aggregate until it is re-armed by hand.
+You can arm both, but you must re-arm the quota process-event source manually after it fires.
 
 ## Arming
 

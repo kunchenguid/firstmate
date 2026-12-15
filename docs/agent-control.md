@@ -57,6 +57,10 @@ muse is the one verified adapter that restores the cancelled prompt back into it
 The clear is refused before anything is sent when the recorded backend cannot deliver it.
 
 For a typed exit, `exit` reads the composer's state before typing the exit command and requires the exact `empty` verdict; a `pending` verdict refuses by naming the pending text, and any other verdict (`unknown`, `pending-unproven`, or an unreadable read) refuses as not proven empty, matching the fail-safe contract every other consumer that can overwrite composer input follows.
+`--discard-composer` on `exit` or `relaunch` is the explicit operator choice past a `pending` refusal, for composer text that is not work, such as a session that died mid-typing.
+It names the discarded text on stderr before any key is sent, and refuses untouched when that text cannot be captured.
+It deletes the text with the adapter's verified clear key (Claude and muse; other adapters refuse), waiting up to `FM_CONTROL_SETTLE_WAIT` after each press for the composer to redraw, and refuses without another press as soon as a read is anything but `pending` or `empty`.
+It still requires the composer to read `empty` before the exit command is typed.
 `exit` also refuses, naming the dialog as `blocked on a prompt`, when the screen shows a recognised dialog that a further Enter would answer, whether the dialog was open before the exit command was typed or the submitting Enter opened it; it sends no Escape and chooses no option, so closing the dialog is left to the operator.
 A stopped agent whose pane still shows the dialog text is not refused.
 [`fm_composer_blocking_dialog`](../bin/fm-composer-lib.sh) owns the recognised set; see the evidence for [Claude's exit picker](verification/runtime-backends.md#claude-background-task-exit-picker) and [Codex's hook review and browser](verification/runtime-backends.md#hook-review-and-browser-composer-classification).
