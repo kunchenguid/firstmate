@@ -540,6 +540,181 @@ SH
   pass "an instruction or a new turn arriving after the preflight refuses the park before the agent is stopped"
 }
 
+# A lane whose agent a machine restart killed: the window survives holding a
+# bare <foreground> process (zsh by default), no busy record is left, and crew
+# state reads unknown because it will not trust the log over a dead endpoint.
+make_stopped_world() {  # <name> [foreground]
+  local w ps_bin
+  ps_bin=$(command -v ps)
+  w=$(make_world "$1" "$GH_URL")
+  rm -f "$w/state/lane.busy-state"
+  : > "$w/agent.alive"
+  cat > "$w/fakebin/ps" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" -t ttysfake "*) echo "1 1 1 ${2:-zsh}"; exit 0 ;; esac
+exec "$ps_bin" "\$@"
+SH
+  chmod +x "$w/fakebin/ps"
+  printf 'state: unknown · source: pane · harness state unavailable (unknown missing)\n' > "$w/crew-state"
+  gh_fixture "$w/gh.1.json"
+  printf '%s\n' "$w"
+}
+
+test_park_accepts_an_agent_proven_stopped() {
+  local w head out rc=0
+  w=$(make_stopped_world park-stopped)
+  head=$(cat "$w/head")
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "stopped: exit $rc: $out"
+  case "$out" in "parked lane: PR $GH_URL clean at ${head:0:12}; agent stopped") ;; *) fail "stopped: output $out" ;; esac
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "stopped: expected exactly one control exit, got $(cat "$w/control.log")"
+  grep -qx "head=$head" "$w/state/lane.review-park" || fail "stopped: record lacks the parked head"
+  ! grep -q '^pending=' "$w/state/lane.review-park" || fail "stopped: record still pending"
+  tail -1 "$w/state/lane.status" | grep -q "^paused \[at=[0-9]*\]: parked on review: PR $GH_URL" \
+    || fail "stopped: no declared wait in the status log: $(tail -1 "$w/state/lane.status")"
+
+  # A busy record the restart left mid-turn does not outweigh the stop proof.
+  w=$(make_stopped_world park-stopped-stale-busy)
+  printf 'v1 gen=gen1 seq=9 state=busy source=claude-hook event=UserPromptSubmit ts=%s\n' "$(date +%s)" > "$w/state/lane.busy-state"
+  printf 'paused [at=2]: waiting on the code owner review\n' >> "$w/state/lane.status"
+  rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "stopped-stale-busy: exit $rc: $out"
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "stopped-stale-busy: expected one control exit, got $(cat "$w/control.log")"
+  pass "park accepts a finished worker whose agent is proven stopped, even over a stale busy record, and stops it through control exit"
+}
+
+test_park_accepts_a_stopped_agent_with_a_gone_endpoint() {
+  local w out verb rc
+  for verb in "done" paused; do
+    w=$(make_stopped_world "park-stopped-gone-$verb")
+    printf '%s [at=2]: PR ready for review\n' "$verb" >> "$w/state/lane.status"
+    printf 'state: unknown · source: none · backend target gone: fm:fm-lane\n' > "$w/crew-state"
+    rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+    [ "$rc" = 0 ] || fail "stopped-gone-$verb: exit $rc: $out"
+    [ "$(cat "$w/control.log")" = "lane exit" ] || fail "stopped-gone-$verb: expected one control exit"
+    [ -s "$w/state/lane.review-park" ] || fail "stopped-gone-$verb: no park record"
+  done
+  pass "park accepts a ready stopped worker when crew state reports a gone endpoint"
+}
+
+# Oracle: a ready worker with an endpoint proven absent may park just like a
+# stopped worker. Rex and forge replies are deterministic external-CLI fakes,
+# not live evidence; the backend classifier and shared stop proof remain real.
+# Unlike the surviving-shell fixture above, this must produce gone, not dead.
+test_park_accepts_a_ready_worker_with_a_proven_gone_rex_endpoint() (
+  local w target head proof out rc=0
+  w=$(make_world park-proven-gone-rex "$GH_URL")
+  # shellcheck source=tests/rex-fake-fixture.sh
+  . "$ROOT/tests/rex-fake-fixture.sh"
+  make_rex_fake "$w"
+  export FM_REX_FAKE_DIR="$w/fake" REX_BIN_DIR="$w/bin" \
+    FM_BACKEND_REX_BUNDLE_BIN="$w/no-bundle/rex"
+  unset REX_SERVER
+  # An empty server inventory cannot contain these recorded, non-reusable IDs.
+  printf '{"sessions":[]}\n' > "$w/fake/state.json"
+  target=00000001-0000-7000-8000-000000000001:00000002-0000-7000-8000-000000000002
+  fm_write_meta "$w/state/lane.meta" \
+    "backend=rex" "window=$target" "rex_server=unix:///fake/rex.sock" \
+    "endpoint_task_id=lane" "worktree=$w/root/.treehouse/repo-1/3/repo" \
+    "project=$w/project" "kind=ship" "mode=no-mistakes" "harness=claude" \
+    "branch=fm/lane" "pr=$GH_URL"
+  rm -f "$w/state/lane.busy-state"
+  printf 'state: unknown · source: none · backend target gone: %s\n' "$target" > "$w/crew-state"
+  gh_fixture "$w/gh.1.json"
+  proof=$(FM_HOME="$w" bash -c '
+    . "$1/bin/fm-backend.sh"
+    . "$1/bin/fm-control-lib.sh"
+    fm_control_agent_stop_proof rex "$2" "$3"
+  ' _ "$ROOT" "$target" "$w/state/lane.meta") || fail "gone-rex: stop proof failed"
+  [ "$proof" = $'gone\tmissing\t' ] || fail "gone-rex: expected gone from missing endpoint, got $proof"
+  head=$(cat "$w/head")
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "gone-rex: exit $rc: $out"
+  [ "$out" = "parked lane: PR $GH_URL clean at ${head:0:12}; agent stopped" ] || fail "gone-rex: output $out"
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "gone-rex: expected exactly one control exit"
+  grep -qx "head=$head" "$w/state/lane.review-park" || fail "gone-rex: record lacks parked head"
+  ! grep -q '^pending=' "$w/state/lane.review-park" || fail "gone-rex: record still pending"
+  tail -1 "$w/state/lane.status" | grep -q '^paused .*parked on review:' || fail "gone-rex: no declared wait"
+  pass "park accepts a ready worker with a proven gone Rex endpoint (deterministic CLI fakes; shared proof gone/missing)"
+)
+
+expect_park_refused() {  # <world> <label> <reason-substring>
+  local out rc=0
+  rm -f "$1/gh.count"
+  out=$(run_park "$1" park lane 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "$2: park succeeded: $out"
+  case "$out" in *"$3"*) ;; *) fail "$2: refusal does not name '$3': $out" ;; esac
+  [ ! -e "$1/control.log" ] || fail "$2: the agent was stopped: $(cat "$1/control.log")"
+  [ ! -e "$1/state/lane.review-park" ] || fail "$2: a park record was left behind"
+}
+
+test_park_refuses_a_live_or_unproven_agent() {
+  local w
+  # A live agent mid-turn still refuses, naming both verdicts.
+  w=$(make_stopped_world park-live-busy claude)
+  printf 'v1 gen=gen1 seq=9 state=busy source=claude-hook event=UserPromptSubmit ts=%s\n' "$(date +%s)" > "$w/state/lane.busy-state"
+  expect_park_refused "$w" live-busy "the agent is not idle (busy claude-hook) and not proven stopped (alive)"
+
+  # A live agent with no busy record is not idle and not stopped.
+  w=$(make_stopped_world park-live-unknown claude)
+  expect_park_refused "$w" live-unknown "not proven stopped (alive)"
+
+  # An unattributable foreground process is ambiguous, never a stop.
+  w=$(make_stopped_world park-ambiguous vim)
+  expect_park_refused "$w" ambiguous "not proven stopped (unclassified)"
+
+  # A tmux window absent from this seat cannot be proven gone.
+  w=$(make_stopped_world park-unproven)
+  rm -f "$w/agent.alive"
+  expect_park_refused "$w" unproven "not proven stopped (unproven)"
+  pass "a live busy, live unrecorded, ambiguous, or unprovably absent agent still refuses to park without any lifecycle call"
+}
+
+test_park_refuses_a_stopped_agent_with_unresolved_crew_state() {
+  local w verb source
+  for verb in "done" paused; do
+    for source in run-step unreachable no-source; do
+      w=$(make_stopped_world "park-stopped-unknown-$verb-$source")
+      printf '%s [at=2]: PR ready for review\n' "$verb" >> "$w/state/lane.status"
+      case "$source" in
+        run-step) printf 'state: unknown · source: run-step · run inventory unavailable; run id: validating-run\n' ;;
+        unreachable) printf 'state: unknown · source: none · backend unreachable (tmux endpoint state: unknown)\n' ;;
+        no-source) printf 'state: unknown · source: none · no current-state source available\n' ;;
+      esac > "$w/crew-state"
+      expect_park_refused "$w" "unknown-$verb-$source" "the worker has not finished at a ready report"
+      [ "$(tail -1 "$w/state/lane.status")" = "$verb [at=2]: PR ready for review" ] \
+        || fail "unknown-$verb-$source: the ready report was overwritten"
+      [ ! -e "$w/treehouse.log" ] || fail "unknown-$verb-$source: the lane was leased"
+    done
+  done
+  pass "park refuses unresolved run or endpoint state despite a stopped agent and an old ready report"
+}
+
+test_park_refuses_a_stopped_agent_that_has_not_finished() {
+  local w
+  # The log's current declaration is not a ready report.
+  w=$(make_stopped_world park-stopped-working)
+  printf 'working [at=2]: addressing the review\n' >> "$w/state/lane.status"
+  expect_park_refused "$w" stopped-working "the worker has not finished at a ready report"
+
+  # A blocker raised after the done report is not a ready report either.
+  w=$(make_stopped_world park-stopped-blocked)
+  printf 'blocked [at=2]: the review asks for a design change\n' >> "$w/state/lane.status"
+  expect_park_refused "$w" stopped-blocked "the worker has not finished at a ready report"
+
+  # A run still working the branch outranks the log.
+  w=$(make_stopped_world park-stopped-run-working)
+  printf 'state: working · source: run-step · validating (fixing)\n' > "$w/crew-state"
+  expect_park_refused "$w" stopped-run-working "the worker has not finished at a ready report"
+
+  # An unread instruction refuses before the agent is even classified.
+  w=$(make_stopped_world park-stopped-inbox)
+  mkdir -p "$w/state/lane.inbox"
+  printf 'schema=fm-task-inbox.v1\n--\nanswer the review\n' > "$w/state/lane.inbox/001.msg"
+  expect_park_refused "$w" stopped-inbox "an instruction is waiting in the steering inbox"
+  pass "a stopped agent still refuses to park without a ready report, under a working run, or with an unread instruction"
+}
+
 # Starts a park whose stop hangs and kills it outright in the middle of it.
 kill_park_during_stop() {  # <world>
   local w=$1 pid
@@ -1077,6 +1252,66 @@ test_tick_parks_clean_idle_lanes_only_when_opted_in() {
   pass "tick parks nothing without opt-in, reads nothing when opted out of cleanup too, never parks an unclean lane, and parks a clean idle one under config/park-on-review"
 }
 
+# Oracle: park-on-review has the same stopped-ready acceptance and unresolved
+# run refusal as manual park; tick must produce a durable park, not just pass
+# an idle-check stub. Lifecycle calls remain external-boundary fakes.
+test_tick_parks_stopped_ready_workers() {
+  local w out mode
+  for mode in missing stale-busy gone; do
+    w=$(make_stopped_world "auto-park-stopped-$mode")
+    : > "$w/config/park-on-review"
+    case "$mode" in
+      stale-busy)
+        printf 'v1 gen=gen1 seq=9 state=busy source=claude-hook event=UserPromptSubmit ts=%s\n' "$(date +%s)" > "$w/state/lane.busy-state"
+        ;;
+      gone) printf 'state: unknown · source: none · backend target gone: fm:fm-lane\n' > "$w/crew-state" ;;
+    esac
+    out=$(tick_and_report "$w" "auto-park-stopped-$mode")
+    case "$out" in "parked lane: PR $GH_URL clean at "*) ;; *) fail "auto-park-stopped-$mode: $out" ;; esac
+    [ -s "$w/state/lane.review-park" ] || fail "$mode: no durable park record"
+    [ "$(cat "$w/control.log")" = 'lane exit' ] || fail "$mode: expected exactly one control exit"
+  done
+  pass "tick parks a ready proven-stopped worker with missing or stale busy state and a gone endpoint"
+}
+
+test_tick_refuses_stopped_workers_with_unresolved_runs() {
+  local w out phase
+  for phase in selection pre-stop; do
+    w=$(make_stopped_world "auto-park-unresolved-$phase")
+    : > "$w/config/park-on-review"
+    if [ "$phase" = selection ]; then
+      printf 'state: unknown · source: run-step · run inventory unavailable; run id: validating-run\n' > "$w/crew-state"
+      if run_park "$w" idle-check lane > "$w/idle.out" 2>&1; then
+        fail "unresolved run passed automatic readiness"
+      fi
+      out=$(run_park "$w" tick 2>&1) || fail "unresolved tick failed: $out"
+      [ -z "$out" ] || fail "unresolved selection printed: $out"
+      ! compgen -G "$w/state/.review-park-report-*" >/dev/null || fail "unresolved selection started a park action"
+      [ ! -d "$w/state/.review-park-lane.lock" ] || fail "unresolved selection started a lane action"
+    else
+      # The tick selects a ready stopped worker, then its run becomes unresolved
+      # during the detached park's forge read, after the initial preflight.
+      printf 'printf "state: unknown · source: run-step · run inventory unavailable; run id: validating-run\\n" > "%s/crew-state"\n' "$w" > "$w/gh.2.sh"
+      cat > "$w/fakebin/fm-crew-state.sh" <<SH
+#!/usr/bin/env bash
+cat "$w/crew-state"
+if grep -q 'source: run-step' "$w/crew-state"; then : > "$w/unresolved-read"; fi
+SH
+      out=$(run_park "$w" tick 2>&1) || fail "pre-stop tick failed: $out"
+      [ -z "$out" ] || fail "pre-stop starting tick printed: $out"
+      for _ in $(seq 1 200); do
+        if [ -e "$w/unresolved-read" ] && [ ! -d "$w/state/.review-park-lane.lock" ]; then break; fi
+        sleep 0.1
+      done
+      [ -e "$w/unresolved-read" ] && [ ! -d "$w/state/.review-park-lane.lock" ] || fail "pre-stop action did not finish its unresolved readiness check"
+      ! compgen -G "$w/state/.review-park-report-*" >/dev/null || fail "unresolved pre-stop reported a park"
+    fi
+    [ ! -e "$w/control.log" ] || fail "$phase: unresolved run stopped the agent"
+    [ ! -e "$w/state/lane.review-park" ] || fail "$phase: unresolved run left a park record"
+  done
+  pass "tick refuses unresolved run inventory during selection and final pre-stop readiness"
+}
+
 test_land_requires_opt_in_but_always_cleans_parked() {
   local w out rc
   w=$(make_world land-off "$GH_URL")
@@ -1338,6 +1573,12 @@ fm_test_run \
   test_park_refuses_unsupported_backend_before_side_effects \
   test_park_refuses_when_head_moves_after_the_verdict \
   test_park_refuses_when_the_lane_is_steered_before_the_stop \
+  test_park_accepts_an_agent_proven_stopped \
+  test_park_accepts_a_stopped_agent_with_a_gone_endpoint \
+  test_park_accepts_a_ready_worker_with_a_proven_gone_rex_endpoint \
+  test_park_refuses_a_live_or_unproven_agent \
+  test_park_refuses_a_stopped_agent_with_unresolved_crew_state \
+  test_park_refuses_a_stopped_agent_that_has_not_finished \
   test_park_serializes_final_check_with_inbox_delivery \
   test_park_does_not_hold_metadata_lock_through_control_exit \
   test_interrupted_park_reads_as_parking_and_the_tick_settles_it \
@@ -1358,6 +1599,8 @@ fm_test_run \
   test_failed_relaunch_keeps_record_and_stops_retrying \
   test_closed_pr_is_reported_once \
   test_tick_parks_clean_idle_lanes_only_when_opted_in \
+  test_tick_parks_stopped_ready_workers \
+  test_tick_refuses_stopped_workers_with_unresolved_runs \
   test_land_requires_opt_in_but_always_cleans_parked \
   test_land_queue_fails_when_cleanup_request_cannot_be_written \
   test_land_report_keeps_lost_pool_slot_details \
