@@ -307,15 +307,19 @@ fm_backend_t3code_state_row() {  # <probe-row>
   esac
 }
 
+fm_backend_t3code_read_states() {  # <thread-id>
+  fm_backend_t3code_state_row "$(fm_backend_t3code_probe "$1")"
+}
+
 fm_backend_t3code_busy_state() {  # <thread-id>
   local row
-  row=$(fm_backend_t3code_state_row "$(fm_backend_t3code_probe "$1")")
+  row=$(fm_backend_t3code_read_states "$1")
   printf '%s' "${row%% *}"
 }
 
 fm_backend_t3code_agent_state() {  # <thread-id>
   local row
-  row=$(fm_backend_t3code_state_row "$(fm_backend_t3code_probe "$1")")
+  row=$(fm_backend_t3code_read_states "$1")
   printf '%s' "${row#* }"
 }
 

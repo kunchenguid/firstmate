@@ -1186,10 +1186,10 @@ SH
   pass "T3 stale watcher: harness=$harness status=$session turn=${turn:-fresh} -> $expected"
 }
 
-test_t3_exit_after_busy_observation() {
-  local state hash out _ thread=thread-live key
+assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidence>
+  local fail_at=$1 evidence=$2 state hash out _ thread=thread-live key
   key=$(window_key "$thread")
-  t3_case exit-after-busy running
+  t3_case "exit-during-busy-$fail_at" running
   state="$CASE_DIR/state"; out="$CASE_DIR/watch.out"
   mkdir -p "$state" "$CASE_DIR/data"
   fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" \
@@ -1198,7 +1198,8 @@ test_t3_exit_after_busy_observation() {
   hash=$(t3_run 'fm_backend_capture t3code "$1" 40' "$thread") || fail "could not seed the unchanged capture"
   printf '%s' "$hash" | { if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi; } \
     > "$state/.hash-$key"
-  t3_world_set 'w.failRunOnRead = 4' || fail "could not schedule the run failure"
+  FM_T3_FAIL_READ="$fail_at" t3_world_set 'w.failRunOnRead = Number(process.env.FM_T3_FAIL_READ)' \
+    || fail "could not schedule the run failure"
   FM_HOME="$CASE_DIR" FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$state" \
     FM_DATA_OVERRIDE="$CASE_DIR/data" FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_BUSY_TURN_MAX_SECS=999999 \
@@ -1206,17 +1207,21 @@ test_t3_exit_after_busy_observation() {
   WATCH_PID=$!
   for _ in $(seq 1 150); do
     kill -0 "$WATCH_PID" 2>/dev/null || break
-    [ ! -s "$state/.count-$key" ] || fail "the stable busy poll finished without reporting the exit"
+    [ ! -s "$state/.count-$key" ] || fail "the stable poll finished without reporting the exit on read $fail_at"
     sleep 0.1
   done
   kill -0 "$WATCH_PID" 2>/dev/null && fail "the watcher did not report the exit: $(cat "$out")"
   wait "$WATCH_PID" || fail "watcher failed: $(cat "$out")"
   WATCH_PID=
-  assert_grep 'its pane reads busy but has not changed since the last poll, agent dead' "$out" \
-    "the direct probe must report a run that fails after the busy observation"
+  assert_grep "$evidence, agent dead" "$out" "the direct report must include the exit evidence on read $fail_at"
   assert_grep 'agent dead' "$state/.wake-queue" "the statusless worker exit must be durably queued"
   assert_absent "$state/worker.status" "the exit must be reported without a worker status"
-  pass "T3 watcher reports a statusless worker that fails after the busy observation"
+}
+
+test_t3_exit_during_busy_poll() {
+  assert_t3_exit_during_busy_poll 3 'its pane was read and T3 Code confirmed the worker exited'
+  assert_t3_exit_during_busy_poll 4 'its pane reads busy but has not changed since the last poll'
+  pass "T3 watcher reports statusless exits observed during and after the busy read"
 }
 
 test_control_lib_tables() {
@@ -2773,7 +2778,7 @@ test_reported_unknown_stall_is_not_escalated_again_when_idle
 test_t3_stale_watcher failed dead codex fresh
 test_unreadable_thread_defers_like_busy
 test_stale_classifier_resolves_t3_thread
-test_t3_exit_after_busy_observation
+test_t3_exit_during_busy_poll
 test_t3_stale_watcher running absorb
 test_t3_stale_watcher running absorb claude
 test_t3_stale_watcher waiting absorb

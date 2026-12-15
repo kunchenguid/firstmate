@@ -5063,7 +5063,26 @@ EOF
     # harness renders its busy indicator) so busy-looking strings in displayed
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
-    if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
+    if [ "$capture_backend" = t3code ] && { [ "$kind" = ship ] || [ "$kind" = scout ]; } \
+      && [ -n "$task" ] && t3_inc=$(direct_report_incarnation "$task") \
+      && [ "$(fm_backend_of_meta "$STATE/$task.meta")" = t3code ] \
+      && [ "$(fm_backend_target_of_meta "$STATE/$task.meta")" = "$w" ]; then
+      t3_state=$( { fm_backend_source t3code && fm_backend_t3code_read_states "$w"; } 2>/dev/null) || t3_state=''
+      case "$t3_state" in
+        busy\ *) busy_now=0 ;;
+        *) busy_now=1 ;;
+      esac
+      case "${t3_state#* }" in
+        dead|missing)
+          dead_endpoint_report "$w" "${t3_state#* }" "its pane was read and T3 Code confirmed the worker exited" \
+            "$t3_inc" "direct T3 Code report" "$task" || true
+          ;;
+      esac
+    elif window_is_busy "$w" "$tail40"; then
+      busy_now=0
+    else
+      busy_now=1
+    fi
     if [ "$kind" != secondmate ]; then
       # A busy verdict on an unchanged display may be a record nothing will ever
       # settle over a dead agent, and a declared `paused:` wait parks an unchanged

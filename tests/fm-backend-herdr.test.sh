@@ -531,6 +531,29 @@ test_recovery_grade_read_widens_only_at_its_own_boundary() {
   pass "herdr recovery-grade read: a stopped server means missing there, and nowhere else"
 }
 
+test_watch_state_uses_socket_from_stopped_response() {
+  local expected dir resp fb out
+  for expected in unreadable missing; do
+    dir="$TMP_ROOT/watch-stopped-$expected"; resp="$dir/responses"
+    mkdir -p "$resp" "$dir/session"
+    printf '1\n' > "$resp/1.exit"
+    printf '1\n' > "$resp/2.exit"
+    printf '{"error":{"code":"server_not_running"}}\n' > "$resp/2.err"
+    jq -n --arg socket "$dir/session/herdr.sock" '{server: {running: false, socket: $socket}}' > "$resp/3.out"
+    if [ "$expected" = unreadable ]; then
+      : > "$dir/session/firstmate-server-replacing"
+    fi
+    fb=$(make_herdr_fakebin "$dir")
+    out=$(FM_BACKEND_HERDR_BIN="$fb/herdr" FM_BACKEND_HERDR_CLIENT_SESSION=fmtest \
+      FM_HERDR_LOG="$dir/log" FM_HERDR_RESPONSES="$resp" FM_HERDR_SCRIPT_STATUS=1 \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_watch_agent_state fmtest:w1:p2' "$ROOT") \
+      || fail "Herdr watch probe failed"
+    assert_equals "$expected" "$out" "the stopped response's socket must determine whether a replacement is in progress"
+    assert_equals 3 "$(cat "$resp/.count")" "the watch probe must use the same stopped response to check for replacement"
+  done
+  pass "Herdr watch probe respects a replacement marker even when its first status read fails"
+}
+
 # --- stale agent registration over a shell-only pane (issue #4115) -----------
 #
 # Herdr keeps a Pi registration (`agent get` -> agent=pi, agent_status=idle)
@@ -6671,6 +6694,7 @@ test_workspace_label_different_secondmates_get_different_labels
 test_cli_helper_sets_env_and_appends_trailing_session_flag
 test_agent_state_bypasses_a_stale_client_shadowing_a_compatible_one
 test_recovery_grade_read_widens_only_at_its_own_boundary
+test_watch_state_uses_socket_from_stopped_response
 test_stale_registration_over_a_shell_only_pane_is_agent_free
 test_stale_registration_ignores_status_and_reads_the_process
 test_pane_agent_session_ref_reports_a_resumable_reference_with_its_agent

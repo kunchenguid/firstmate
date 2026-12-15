@@ -2530,6 +2530,12 @@ fm_backend_herdr_tab_is_husk() {  # <session> <pane_id>
   esac
 }
 
+fm_backend_herdr_replacing_marker_from_status() {  # <status-json>
+  local socket
+  socket=$(printf '%s' "$1" | jq -r '.server.socket // empty' 2>/dev/null) || return 0
+  [ -z "$socket" ] || printf '%s/%s' "$(dirname "$socket")" "$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
+}
+
 # fm_backend_herdr_server_running_state: whether the named session has a running
 # server, as running|stopped|unknown, read from `status --json`'s own tri-state
 # `.server.running`. `status` is the one command that answers with a
@@ -2540,13 +2546,17 @@ fm_backend_herdr_tab_is_husk() {  # <session> <pane_id>
 # code an operational call happens to return, because the field is version
 # stable across the supported range while the code is not (verified on 0.8.2
 # protocol 20 and 0.9.0 protocol 22 - docs/verification/runtime-backends.md).
-fm_backend_herdr_server_running_state() {  # <session>
-  local session=$1 status
+fm_backend_herdr_server_running_state() {  # <session> [watch]
+  local session=$1 status marker
   command -v jq >/dev/null 2>&1 || { printf 'unknown'; return 0; }
   status=$(fm_backend_herdr_cli "$session" status --json 2>/dev/null) || {
     printf 'unknown'
     return 0
   }
+  if [ "${2-}" = watch ]; then
+    marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
+    [ -z "$marker" ] || [ ! -e "$marker" ] || { printf 'unknown'; return 0; }
+  fi
   printf '%s' "$status" | jq -r '
     if .server.running == true then "running"
     elif .server.running == false then "stopped"
@@ -2576,7 +2586,7 @@ fm_backend_herdr_server_running_state() {  # <session>
 # on exactly the reads they refused on before. A server that is running, or
 # whose state cannot itself be read, still yields `unreadable` here too: absence
 # is claimed only from positive evidence of it.
-fm_backend_herdr_agent_state() {  # <target>
+fm_backend_herdr_agent_state() {  # <target> [watch]
   local target=$1
   fm_backend_herdr_parse_target "$target" || { printf 'unreadable'; return 0; }
   case "$(fm_backend_herdr_pane_agent_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" in
@@ -2584,7 +2594,7 @@ fm_backend_herdr_agent_state() {  # <target>
     no-agent|stale-agent) printf 'dead' ;;
     live) printf 'alive' ;;
     *)
-      case "$(fm_backend_herdr_server_running_state "$FM_BACKEND_HERDR_SESSION")" in
+      case "$(fm_backend_herdr_server_running_state "$FM_BACKEND_HERDR_SESSION" "${2-}")" in
         stopped) printf 'missing' ;;
         *) printf 'unreadable' ;;
       esac
@@ -2593,15 +2603,12 @@ fm_backend_herdr_agent_state() {  # <target>
 }
 
 fm_backend_herdr_watch_agent_state() {  # <target>
-  local target=$1 socket marker='' verdict
+  local target=$1 status marker verdict
   fm_backend_herdr_parse_target "$target" || { printf 'unreadable'; return 0; }
-  socket=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" status --json 2>/dev/null \
-    | jq -r '.server.socket // empty' 2>/dev/null)
-  if [ -n "$socket" ]; then
-    marker="$(dirname "$socket")/$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
-    [ ! -e "$marker" ] || { printf 'unreadable'; return 0; }
-  fi
-  verdict=$(fm_backend_herdr_agent_state "$target")
+  status=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" status --json 2>/dev/null) || status=''
+  marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
+  [ -z "$marker" ] || [ ! -e "$marker" ] || { printf 'unreadable'; return 0; }
+  verdict=$(fm_backend_herdr_agent_state "$target" watch)
   if [ -n "$marker" ] && [ -e "$marker" ]; then
     verdict=unreadable
   fi
